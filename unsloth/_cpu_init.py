@@ -1000,9 +1000,10 @@ def _cpu_model_config(name, adapter_base, where):
 def _refuse_cpu_nemochonk_full_finetuning(config, name, adapter_base, where):
     """As the GPU loaders: a converted or merged copy may have any name."""
     configuration = _import_without_triton("models.nemochonk.configuration").NemoChonkConfig
-    hub = {k: where.get(k) for k in ("token", "cache_dir", "local_files_only", "revision")}
+    names = ("token", "cache_dir", "local_files_only", "revision", "subfolder")
+    hub = {k: where.get(k) for k in names}
     if adapter_base is not None:
-        hub["revision"] = adapter_base[1]
+        hub.update(revision = adapter_base[1], subfolder = None)
     _import_without_triton("models.nemochonk.convert").refuse_full_finetuning(
         name, configuration.from_dict(config), **{k: v for k, v in hub.items() if v is not None}
     )

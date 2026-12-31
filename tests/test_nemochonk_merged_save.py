@@ -90,6 +90,31 @@ def test_a_merged_save_equals_pefts_own_merge(released, tmp_path, parameters):
     _load(str(second))
 
 
+@pytest.mark.parametrize("with_config", [True, False])
+def test_a_copy_in_a_subfolder_loads_its_merged_experts(released, tmp_path, with_config):
+    """save_pretrained keeps the packed format in the config: only the tensor names say which stacks are plain."""
+    from transformers import AutoConfig
+    from unsloth.models.nemochonk.convert import refuse_full_finetuning
+    from unsloth.models.nemochonk.modeling import NemoChonkForCausalLM
+
+    merged = _with_lora(_load(released), EXPERTS).merge_and_unload()
+    merged.save_pretrained(tmp_path / "repo" / "sub")
+    config = AutoConfig.from_pretrained(tmp_path / "repo", subfolder = "sub")
+    assert config.unsloth_experts_format == "mxfp4"
+    refuse_full_finetuning(str(tmp_path / "repo"), config, subfolder = "sub")  # every stack is plain
+    again, info = NemoChonkForCausalLM.from_pretrained(
+        str(tmp_path / "repo"),
+        subfolder = "sub",
+        dtype = torch.bfloat16,
+        output_loading_info = True,
+        **({"config": config} if with_config else {}),
+    )
+    assert not info["missing_keys"] and not info["unexpected_keys"]
+    got, want = again.state_dict(), merged.state_dict()
+    assert got.keys() == want.keys()
+    assert all(torch.equal(got[name], want[name]) for name in want)
+
+
 def test_the_converted_copy_is_made_again_when_it_is_gone(released, tmp_path):
     model = _with_lora(_load(released), None)
     shutil.rmtree(tmp_path / "cache")
