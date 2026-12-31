@@ -146,18 +146,20 @@ def test_only_the_adapter_load_gets_the_names(tmp_path, monkeypatch):
     assert seen == [0, 1, 0]
 
 
-@pytest.mark.skipif(
-    not Version("5.2") <= Version(transformers.__version__) < Version("5.16"),
-    reason = "PEFT or Transformers adds the copies itself",
-)
-def test_a_copy_of_a_quantized_layer_still_runs(tmp_path):
+@pytest.mark.skipif(Version(transformers.__version__).major < 5, reason = "no names are added")
+@pytest.mark.parametrize("bits", [4, 8])
+def test_a_trained_head_over_a_quantized_base(tmp_path, bits):
     pytest.importorskip("bitsandbytes")
-    _trained(tmp_path / "base", "trained_layer").save_pretrained(tmp_path / "lora")
+    trained = _trained(tmp_path / "base", "dora_and_head")
+    trained.save_pretrained(tmp_path / "lora")
+    config = transformers.BitsAndBytesConfig(load_in_4bit = bits == 4, load_in_8bit = bits == 8)
+
     loaded = transformers.AutoModelForSequenceClassification.from_pretrained(
-        tmp_path / "lora",
-        device_map = "cpu",
-        quantization_config = transformers.BitsAndBytesConfig(
-            load_in_4bit = True, llm_int8_skip_modules = ["classifier"]
-        ),
+        tmp_path / "lora", device_map = "cpu", quantization_config = config
     )
+
+    assert type(loaded.bert.encoder.layer[0].output.dense).__name__.startswith(f"Linear{bits}bit")
+    want = trained.base_model.model.classifier.modules_to_save["default"].state_dict()
+    got = loaded.classifier.modules_to_save["default"].state_dict()
+    torch.testing.assert_close(got, want)
     assert torch.isfinite(_logits(loaded)).all()

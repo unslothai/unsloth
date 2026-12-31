@@ -16986,19 +16986,37 @@ def fix_transformers_adapter_tensor_names():
     if getattr(original, "_unsloth_adapter_tensor_names", False):
         return
 
-    def add_names(model, adapter, mapping):
+    def hold_float_weights(model, copies, adapter):
+        """The copy of a bitsandbytes layer reads its weights as quantized, but the saved ones are float."""
         import torch
+
+        bnb = sys.modules.get("bitsandbytes")
+        if bnb is None or adapter not in copies:
+            return
+        for path, layer in list(copies[adapter].named_modules(prefix = adapter)):
+            if not isinstance(layer, (bnb.nn.Linear4bit, bnb.nn.Linear8bitLt)):
+                continue
+            plain = torch.nn.Linear(
+                layer.in_features,
+                layer.out_features,
+                bias = layer.bias is not None,
+                device = layer.weight.device,
+                dtype = model.dtype,
+            )
+            if hasattr(layer, "_hf_hook"):
+                from accelerate.hooks import add_hook_to_module
+                add_hook_to_module(plain, layer._hf_hook)
+            parent, _, name = path.rpartition(".")
+            copies.get_submodule(parent)._modules[name] = plain
+
+    def add_names(model, adapter, mapping):
         from peft.utils.other import AuxiliaryTrainingWrapper
 
         # PEFT saves the magnitudes without the last part of their name.
         names = [(rf"(lora_magnitude_vector\.{re.escape(adapter)})$", r"\1.weight")]
         for name, module in model.named_modules():
             if isinstance(module, AuxiliaryTrainingWrapper):
-                copy = getattr(module, "modules_to_save", {})
-                copy = copy[adapter] if adapter in copy else None
-                # A copy of a quantized layer cannot hold the trained float weights: its forward would fail.
-                if copy and any(type(p) is not torch.nn.Parameter for p in copy.parameters()):
-                    continue
+                hold_float_weights(model, getattr(module, "modules_to_save", {}), adapter)
                 copies = module.adapter_state_dict_load_map(adapter)
                 names += [(f"{name}.{saved}", f"{name}.{live}") for saved, live in copies.items()]
         known = {source for entry in mapping for source in getattr(entry, "source_patterns", ())}
