@@ -287,6 +287,40 @@ test("a chapter at a time, and a finished one is not read again", async () => {
   assert.equal(asked.filter(({ text }) => text === "One.").length, 1);
 });
 
+test("a page opened again reads on after the finished chapters", async (t) => {
+  const store = new Map<string, string>();
+  const real = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const localStorage = {
+    getItem: (name: string) => store.get(name) ?? null,
+    setItem: (name: string, value: string) => void store.set(name, value),
+    removeItem: (name: string) => void store.delete(name),
+  };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage } });
+  t.after(() => (real ? Object.defineProperty(globalThis, "window", real) : Reflect.deleteProperty(globalThis, "window")));
+  const both = job([line("a", "One.")], [line("b", "Two.")]);
+  const finish = async (page: ReturnType<typeof load>) => {
+    for (let i = 0; i < 400 && page.useStoryRun.getState().phase !== "done"; i += 1) await new Promise((go) => setTimeout(go, 1));
+    assert.equal(page.useStoryRun.getState().phase, "done");
+  };
+  const release = holdAt("Two.");
+  const closed = load();
+  closed.readTheStory(both);
+  for (let i = 0; i < 400 && closed.useStoryRun.getState().joined.length < 1; i += 1) await new Promise((go) => setTimeout(go, 1));
+  hold = () => null;
+  const opened = load();
+  opened.readTheStory(both);
+  assert.deepEqual(opened.useStoryRun.getState().clips.map(({ id, title }) => [id, title]), [["story1", "Part 1"]]);
+  await finish(opened);
+  assert.deepEqual(joined.map(({ title }) => title), ["Part 1", "Part 2"]);
+  assert.equal(asked.filter(({ text }) => text === "One.").length, 1);
+
+  const again = load();
+  again.readTheStory(both);
+  await finish(again);
+  assert.equal(asked.filter(({ text }) => text === "One.").length, 2, "a story that was done is read anew");
+  release();
+});
+
 test("a part deleted from the history is made again", async () => {
   let once = true;
   joinFails = () => {

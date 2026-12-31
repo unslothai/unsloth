@@ -68,7 +68,10 @@ export const useAudioCloneStore = create<AudioCloneState>()(
             next && next.id === state.reference?.id
               ? state.referenceText
               : referenceTranscript(next),
-          language: (!state.language && next?.language) || state.language,
+          language:
+            !state.language || state.language === state.reference?.language
+              ? (next?.language ?? "")
+              : state.language,
         })),
       setReferenceText: (referenceText) => set({ referenceText }),
       applyTranscript: (source, text) =>

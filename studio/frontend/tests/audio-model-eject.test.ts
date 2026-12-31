@@ -240,7 +240,7 @@ test("Transcribe reuses a resident model that a legacy key or other casing names
   // An exact compare would reload it and take over dictation's model.
   assert.match(
     source,
-    /const resident = await readSttResidency\(engine\)[\s\S]*?if \(\s*!resident \|\|\s*resident\.engine !== engine \|\|\s*!sttSameModel\(\s*repo,\s*resident\.model,\s*sttSidecarKeyFor,\s*engine,\s*sttRepoIdForSidecarKey,\s*\)\s*\) \{\s*if \(!\(await ensureSttLoaded\(repo, model, engine\)\)\) return null;/,
+    /const resident = await readSttResidency\(engine\)[\s\S]*?if \(\s*!resident \|\|\s*resident\.engine !== engine \|\|\s*!sttSameModel\(\s*repo,\s*resident\.model,\s*sttSidecarKeyFor,\s*engine,\s*sttRepoIdForSidecarKey,\s*\)\s*\) \{\s*\/\/ A hidden page starts no load\.\s*if \(!activeRef\.current \|\| !\(await ensureSttLoaded\(repo, model, engine\)\)\) return null;/,
   );
 });
 
@@ -262,7 +262,7 @@ test("the resident engine is adopted even when the repo id is unchanged", () => 
 test("a pick made while Transcribe reads residency is not overridden by the old run", () => {
   assert.match(
     source,
-    /const generation = sttLoadGeneration\.current;[\s\S]*?await readSttResidency\(engine\)[\s\S]*?if \(sttLoadGeneration\.current !== generation \|\| !activeRef\.current\) return null;\s*const current = selectedSttRepoRef\.current;\s*if \(current !== null && current !== repo\) return null;\s*if \(current === null\) \{\s*selectedSttRepoRef\.current = repo;\s*setSelectedSttRepo\(repo\);\s*\}/,
+    /const generation = sttLoadGeneration\.current;[\s\S]*?await readSttResidency\(engine\)[\s\S]*?if \(sttLoadGeneration\.current !== generation \|\| !\(activeRef\.current \|\| held\)\) return null;\s*const current = selectedSttRepoRef\.current;\s*if \(current !== null && current !== repo\) return null;\s*if \(current === null\) \{\s*selectedSttRepoRef\.current = repo;\s*setSelectedSttRepo\(repo\);\s*\}/,
   );
 });
 
@@ -270,7 +270,7 @@ test("leaving Audio during the residency read skips the transcription load", () 
   // The hidden page has no load to abort yet, so ensureSttLoaded would still post.
   assert.match(
     source,
-    /await readSttResidency\(engine\)[\s\S]{0,400}?\|\| !activeRef\.current\) return null;[\s\S]*?await ensureSttLoaded\(repo, model, engine\)/,
+    /await readSttResidency\(engine\)[\s\S]{0,400}?\|\| !\(activeRef\.current \|\| held\)\) return null;[\s\S]*?if \(!activeRef\.current \|\| !\(await ensureSttLoaded\(repo, model, engine\)\)\)/,
   );
 });
 

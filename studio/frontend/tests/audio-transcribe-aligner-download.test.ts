@@ -92,11 +92,11 @@ test("only a timestamped Transcribe waits for the aligner download", () => {
   );
   assert.match(
     page,
-    /alignerDownload\.runWithAligner\(transcribeOptions\.request\.timestamps, \(\) => \{[\s\S]*?!activeRef\.current \|\|\s*modeRef\.current !== "transcribe" \|\|\s*useAudioTranscribeStore\.getState\(\)\.source\?\.id !== source\.id \|\|\s*transcribeTargetRef\.current !== target\s*\)\s*return;[\s\S]*?startTranscriptionRef\.current\(source\);/,
+    /alignerDownload\.runWithAligner\(transcribeOptions\.request\.timestamps, \(\) => \{[\s\S]*?modeRef\.current !== "transcribe" \|\|\s*useAudioTranscribeStore\.getState\(\)\.source\?\.id !== source\.id \|\|\s*transcribeTargetRef\.current !== target\s*\)\s*return;[\s\S]*?startTranscriptionRef\.current\(source\);/,
   );
   assert.match(
     page,
-    /if \(busyRef\.current !== null\) \{\s*toast\.info\("Times for subtitles are ready"[\s\S]*?return;\s*\}\s*startTranscriptionRef\.current\(source\);/,
+    /if \(!activeRef\.current \|\| busyRef\.current !== null\) \{\s*toast\.info\("Times for subtitles are ready"[\s\S]*?return;\s*\}\s*startTranscriptionRef\.current\(source\);/,
   );
 });
 

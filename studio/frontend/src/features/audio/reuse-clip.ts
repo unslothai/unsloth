@@ -83,9 +83,12 @@ export function editRecipe(clip: {
     speed,
     pitch_steps: pitchSteps,
     original_text,
+    process,
+    cut,
   } = clip.settings ?? {};
   const id = clip.source_clip_id;
-  const transcript = text(original_text);
+  // Trim and effects start from the edited clip, which says the edited words.
+  const transcript = process ? (cut ? "" : clip.prompt) : text(original_text);
   return {
     edited: clip.prompt,
     editedTouched: true,

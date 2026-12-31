@@ -1097,7 +1097,7 @@ function Clock() {
         {formatSeconds(elapsed)}
         {!joining && left !== null && left > 4000 && `, about ${aboutLong(left / 1000)} left`}
       </span>
-      <span className="block text-ui-13 text-[var(--quiet)]">You can close this page. It goes on.</span>
+      <span className="block text-ui-13 text-[var(--quiet)]">You can use other pages. It goes on while Unsloth is open.</span>
     </p>
   );
 }

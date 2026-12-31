@@ -295,6 +295,8 @@ export function useAudioSource({
     });
     recorderRef.current = recorder;
     discardRecording.current = false;
+    // Its card would cover the Stop button.
+    uploadAbort.current?.abort();
     onMicrophoneLost(stream, () => {
       if (recorder.state !== "inactive") recorder.stop();
     });

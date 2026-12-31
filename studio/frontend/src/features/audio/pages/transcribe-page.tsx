@@ -293,17 +293,19 @@ export function TranscribePage({
   const share = transcriptProgressPercent(transcriptionProgress);
   const dropHere = {
     onDragOver: (event: DragEvent<HTMLElement>) => {
-      if (locked || !event.dataTransfer.types.includes("Files")) return;
+      if (!event.dataTransfer.types.includes("Files")) return;
+      // Also while locked, or the browser opens the file in place of Studio.
       event.preventDefault();
-      setDragging(true);
+      if (locked) event.dataTransfer.dropEffect = "none";
+      else setDragging(true);
     },
     onDragLeave: (event: DragEvent<HTMLElement>) => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
     },
     onDrop: (event: DragEvent<HTMLElement>) => {
       setDragging(false);
+      if (event.dataTransfer.types.includes("Files")) event.preventDefault();
       if (locked) return;
-      event.preventDefault();
       const file = event.dataTransfer.files?.[0];
       if (file) add(file);
     },

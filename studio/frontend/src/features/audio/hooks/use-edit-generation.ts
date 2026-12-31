@@ -29,7 +29,7 @@ import {
 import type { EditCoreInputs } from "../tools/types";
 import type { AudioHostState } from "./audio-host-state";
 import type { AudioSourceStatus } from "./audio-source-state";
-import { RECORDING_GONE } from "./audio-source-state";
+import { RECORDING_GONE, sourceErrorOf } from "./audio-source-state";
 import type { RunGeneration } from "./use-generation-run";
 import { useReferenceTranscribe } from "./use-reference-transcribe";
 
@@ -199,7 +199,7 @@ export function useEditGeneration({
     source,
     sourceBusy,
     sourceExpired,
-    sourceError: sourceStatus.phase === "error" ? sourceStatus.message : null,
+    sourceError: sourceErrorOf(source, sourceStatus),
     sourceDurationS: source?.durationS ?? null,
     transcribing: transcriber.transcribing,
     transcript,

@@ -47,12 +47,13 @@ export const REFERENCE_EXPIRED_MESSAGE =
 export const RECORDING_GONE =
   "That recording is no longer kept here. Add it again.";
 
-export const sourceCardEmpty = ({ phase }: AudioSourceStatus) =>
-  phase === "error" || phase === "expired";
-
 export const sourceLost = (status: AudioSourceStatus) =>
   status.phase === "expired" ||
   (status.phase === "error" && status.gone === true);
+
+/** A file refused in place of a picked one blocks nothing: the pick still runs. */
+export const sourceErrorOf = (picked: object | null, status: AudioSourceStatus) =>
+  status.phase === "error" && (picked === null || sourceLost(status)) ? status.message : null;
 
 export function audioSourceReducer(
   state: AudioSourceState,

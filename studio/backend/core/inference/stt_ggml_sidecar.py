@@ -105,6 +105,11 @@ _SERVER_START_TIMEOUT_SECONDS = 120.0
 _TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 
 
+def _transcribe_timeout(duration: Optional[float]) -> float:
+    # One request answers for the whole file, and a slow CPU needs several times its length.
+    return max(_TRANSCRIBE_TIMEOUT_SECONDS, 6.0 * (duration or 0))
+
+
 class SttEngineUnavailableError(SttUnavailableError):
     """whisper-server is not installed; the GGUF dictation engine is off."""
 
@@ -947,6 +952,7 @@ class GgmlSttSidecar:
                     fast,
                     cancel_event,
                     timestamps,
+                    duration = len(decoded_audio) / _TARGET_SAMPLE_RATE,
                     **({"translate": True} if task == "translate" else {}),
                 )
                 if cancel_event is not None and cancel_event.is_set():
@@ -983,6 +989,7 @@ class GgmlSttSidecar:
         cancel_event: Optional[threading.Event] = None,
         timestamps: bool = False,
         translate: bool = False,
+        duration: Optional[float] = None,
     ) -> dict:
         boundary = uuid.uuid4().hex
         fields = {
@@ -1018,7 +1025,7 @@ class GgmlSttSidecar:
         body = b"".join(parts)
         # http.client, not urllib: a cancel needs the socket.
         connection = http.client.HTTPConnection(
-            "127.0.0.1", self._port, timeout = _TRANSCRIBE_TIMEOUT_SECONDS
+            "127.0.0.1", self._port, timeout = _transcribe_timeout(duration)
         )
         pid = getattr(self._process, "pid", None)
         gpu_stop.begin_work(pid)

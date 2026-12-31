@@ -79,6 +79,10 @@ test("an edited recording comes back with the recording, what it said and what i
   assert.equal(edit().mode, "delivery");
   assert.deepEqual(edit().delivery, { speed: 1.2, pitchSteps: 2 });
   assert.equal(edit().transcriptFor, null);
+  for (const [cut, said, of] of [[undefined, "I love old dogs", "before"], [true, "", null]] as const) {
+    useAudioEditStore.setState(editRecipe({ ...clip, settings: { ...clip.settings, process: { effect: "warm" }, cut } }));
+    assert.deepEqual([edit().transcript, edit().transcriptFor], [said, of]);
+  }
   useAudioEditStore.setState(editRecipe({ prompt: "Hello", settings: {} }));
   assert.equal(edit().source?.id, "before");
   assert.equal(edit().edited, "Hello");
