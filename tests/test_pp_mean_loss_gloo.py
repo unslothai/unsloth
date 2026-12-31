@@ -119,10 +119,14 @@ def test_micro_batches_of_unequal_length_add_up_to_the_mean():
     torch.testing.assert_close(sum(halves), mean([0, 1, 2, 3]))
 
     filler = dict(labels = torch.full((1, 9), -100), attention_mask = None)
-    out = SimpleNamespace(logits = logits[:1])
-    loss = _token_share_of_mean_loss(out, torch.tensor(float("nan")), filler, items, False)
-    loss.backward()
-    assert loss == 0 and torch.isfinite(logits.grad).all()
+    nan = torch.tensor(float("nan"))
+    for out in (
+        SimpleNamespace(logits = logits[:1]),
+        (nan, logits[:1]),
+    ):  # a tuple: return_dict = False
+        loss = _token_share_of_mean_loss(out, nan, filler, items, False)
+        loss.backward()
+        assert loss == 0 and torch.isfinite(logits.grad).all()
 
 
 OWN_MEAN = """

@@ -954,13 +954,14 @@ _MEAN_LOSS = "_unsloth_pp_mean_loss"
 
 def _token_share_of_mean_loss(out, loss, kwargs, num_items_in_batch, masked):
     """The mean over this micro-batch's tokens as its share of the whole batch's mean."""
+    logits = out[1] if isinstance(out, (tuple, list)) else out.logits
     shifted = kwargs.get("shift_labels")
     if (
         shifted is not None
     ):  # context parallel shifts, then cuts the rows: this forward shifted its shard only
         summed = torch.nn.functional.cross_entropy(
-            out.logits.flatten(0, 1).float(),
-            shifted.flatten().to(out.logits.device),
+            logits.flatten(0, 1).float(),
+            shifted.flatten().to(logits.device),
             reduction = "sum",
         )
         return summed / num_items_in_batch
@@ -970,7 +971,7 @@ def _token_share_of_mean_loss(out, loss, kwargs, num_items_in_batch, masked):
         kept = kept & (mask[:, -kept.shape[1] :].to(kept.device) != 0)
     tokens = int(kept.sum())
     if not tokens:  # a filler micro-batch: its mean is NaN
-        return out.logits[:, :1].float().sum() * 0
+        return logits[:, :1].float().sum() * 0
     return loss * (tokens / num_items_in_batch)
 
 
