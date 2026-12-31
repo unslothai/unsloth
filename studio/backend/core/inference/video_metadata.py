@@ -292,7 +292,6 @@ def _json(text: Any) -> Any:
 
 
 def read_settings(src: BinaryIO) -> tuple[Optional[dict[str, Any]], Optional[str], list[str]]:
-    """The settings, whose they are, and what of a clip of another program does not come over."""
     try:
         tags = _container_tags(src)
         comment = _json(tags.get("comment"))
@@ -315,7 +314,7 @@ _COMFY_SAMPLERS = (
     "SamplerCustomAdvanced",
     "WanVideoSampler",
 )
-# The same rules as parseComfyPrompt of the Images page; tests/fixtures/workflow_texts.json holds both to them.
+# Must match parseComfyPrompt on the Images page; tests/fixtures/workflow_texts.json checks both.
 _COMFY_TEXT = (
     *("text", "text_g", "t5xxl", "clip_g", "clip_l", "text_l", "mt5xl", "bert"),
     *("prompt", "positive_prompt"),
@@ -348,7 +347,6 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
         return node if isinstance(node, dict) and isinstance(node.get("inputs"), dict) else {}
 
     def source(link: Any) -> Any:
-        """A switch with a readable setting stands for the input it lets through."""
         for _ in range(_COMFY_HOPS):
             node = node_at(link)
             if node.get("class_type") != "ComfySwitchNode":
@@ -365,7 +363,6 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
         return node_at(source(link)).get("inputs")
 
     def is_wired(link: Any) -> bool:
-        """Also to a damaged node, which gives no inputs."""
         link = source(link)
         return isinstance(link, list) and bool(link) and str(link[0]) in graph
 
@@ -379,7 +376,6 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
         return None
 
     def text_at(given: Any, depth: int = 0) -> Optional[str]:
-        """Only a text that arrives as it is written: a node that changes or generates it gives none."""
         given = source(given)
         if isinstance(given, str):
             return given
@@ -407,7 +403,6 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
     controls: dict[str, None] = {}
 
     def texts_of(link: Any, hops: list[int]) -> Optional[list[str]]:
-        """The texts behind a conditioning, in order; None when the way to them is not certain."""
         while hops:
             hops.pop()
             link = source(link)
@@ -427,7 +422,6 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
                 if all(is_wired(inputs.get(side)) for side in pair):
                     both = [texts_of(inputs[side], hops) for side in pair]
                     return None if None in both else list(dict.fromkeys(both[0] + both[1]))
-            # Two outputs: the first is the positive side, the second the negative one.
             output = (link[1] if len(link) > 1 else 0) or 0
             side, names = "", ()
             if output == 0:
@@ -453,7 +447,6 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
     listed: set[int] = set()
 
     def loras_in(given: Any, key: str = "") -> list[str]:
-        """The LoRAs that a loader of an add-on names, without those that are switched off."""
         is_lora = "lora" in key.lower()
         if isinstance(given, str):
             if is_lora and given.lower().endswith(_LORA_FILES):
@@ -482,7 +475,6 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
     loras: list[tuple[str, str]] = []
 
     def model_of(link: Any) -> Optional[str]:
-        """The model file behind a sampler; the LoRAs on the way to it go into loras."""
         model, found = None, []
         while model is None and (node := node_at(source(link))) and id(node) not in walked:
             walked.add(id(node))
@@ -537,7 +529,6 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
         }
     positive, negative = sampler.get("positive"), sampler.get("negative")
     if isinstance(embeds := source(sampler.get("text_embeds")), list) and embeds:
-        # One output that carries both texts.
         positive, negative = embeds, [embeds[0], 1]
     guidance = value(sampler.get("cfg"), ("cfg", "value"))
     audio_guidance = _strength(value(sampler.get("audio_cfg"), ("value",)))

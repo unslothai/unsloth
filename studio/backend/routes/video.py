@@ -2229,7 +2229,6 @@ async def export_gallery_video(
 async def read_video_settings(
     request: Request, current_subject: str = Depends(get_current_subject)
 ):
-    """The Unsloth or ComfyUI settings in an MP4, MOV or WebM; null if there are none or it is unreadable. notes: what does not come over. Nothing is kept."""
     from core.inference.video_metadata import read_settings
 
     try:

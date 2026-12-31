@@ -199,7 +199,6 @@ def test_a_looping_or_odd_comfyui_graph_ends(inputs):
     assert video_metadata.checked_settings(video_metadata._comfy_settings(graph)) == {}
 
 
-# The Images page reads the same table: frontend/tests/workflow-texts.test.ts.
 WORKFLOWS = json.loads(
     (Path(__file__).parent / "fixtures/workflow_texts.json").read_text(encoding = "utf-8")
 )

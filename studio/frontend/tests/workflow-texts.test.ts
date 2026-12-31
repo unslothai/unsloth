@@ -7,7 +7,6 @@ import test from "node:test";
 import { completeImport, importedRecipe, recipeSettings } from "../src/features/images/lib/image-metadata.ts";
 import { readText } from "./helpers/kit.ts";
 
-// The server's reader for clips runs through the same table: backend/tests/test_video_metadata.py.
 const TABLE = JSON.parse(readText("../../backend/tests/fixtures/workflow_texts.json")) as {
   name: string;
   prompt: string;
