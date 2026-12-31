@@ -3,9 +3,11 @@
 
 """A folder named like a published model: a copy gets the hosted files, a fine-tune keeps its own weights."""
 
+import io
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -190,6 +192,48 @@ def test_a_folder_is_read_once(tmp_path, monkeypatch):
     os.utime(file, ns = (before + 10**9, before + 10**9))
     assert own.keeps_own_weights(str(root), base)
     assert len(reads) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows has no change time in os.stat")
+def test_a_fine_tune_copied_over_with_the_same_time_stamp(tmp_path, monkeypatch):
+    base = "Tongyi-MAI/Z-Image-Turbo"
+    _publish(tmp_path, monkeypatch, base, "transformer")
+    root = tmp_path / "mine" / "Z-Image-Turbo"
+    _save(root / "transformer", _weights())
+    assert not own.keeps_own_weights(str(root), base)
+    file = root / "transformer/diffusion_pytorch_model.safetensors"
+    before = file.stat()
+    time.sleep(0.05)
+    _save(root / "transformer", _lora_merged())
+    os.utime(file, ns = (before.st_atime_ns, before.st_mtime_ns))
+    after = file.stat()
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    assert own.keeps_own_weights(str(root), base)
+    own._DIGESTS.clear()
+    assert own.keeps_own_weights(str(root), base)
+
+
+def test_a_drive_that_returns_short_reads(tmp_path, monkeypatch):
+    class Short(io.FileIO):
+        def read(self, size = -1):
+            return super().read(min(size, 700) if size > 0 else size)
+
+        def readinto(self, buffer):
+            return super().readinto(memoryview(buffer)[:700])
+
+    def short_open(
+        path,
+        mode,
+        buffering = -1,
+    ):
+        raw = Short(path)
+        return raw if buffering == 0 else io.BufferedReader(raw)
+
+    _save(tmp_path / "copy", _weights())
+    files = [tmp_path / "copy/diffusion_pytorch_model.safetensors"]
+    expected = own.weights_digest(files)
+    monkeypatch.setattr(own, "open", short_open, raising = False)
+    assert own.weights_digest(files) == expected
 
 
 def test_only_an_unclear_folder_gets_a_notice(tmp_path, monkeypatch):

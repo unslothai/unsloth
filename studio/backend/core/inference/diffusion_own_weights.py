@@ -56,7 +56,7 @@ def _header(fh: Any) -> dict:
 def weights_digest(files: Iterable[Any], open_file: Callable[[Any], Any] = None) -> str:
     """One hash over a piece from the middle of EVERY tensor, so a fine-tune that froze most blocks still shows.
     Sharding, tensor order and float precision do not count."""
-    open_file = open_file or (lambda path: open(path, "rb", buffering = 0))
+    open_file = open_file or (lambda path: open(path, "rb"))
     tensors: dict[str, bytes] = {}
     for path in files:
         with open_file(path) as fh:
@@ -106,13 +106,15 @@ def _weight_files(folder: Path) -> list[Path]:
 
 def _identity(files: list[Path]) -> tuple:
     stats = [path.stat() for path in files]
+    # rsync -a and archives keep the time stamp, so the change time counts too.
     return tuple(
-        (os.path.realpath(path), st.st_size, st.st_mtime_ns) for path, st in zip(files, stats)
+        (os.path.realpath(path), st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        for path, st in zip(files, stats)
     )
 
 
 def _remembered_digest(files: list[Path]) -> Optional[str]:
-    """Read once per set of files (path, size, time stamp), also across restarts. None means not comparable."""
+    """Read once per set of files (path, size, time stamps), also across restarts. None means not comparable."""
     identity = _identity(files)
     with _LOCK:
         if identity in _DIGESTS:
