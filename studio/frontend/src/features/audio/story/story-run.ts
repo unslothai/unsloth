@@ -199,12 +199,12 @@ async function join(part: StoryPart, at: number, job: StoryJob, mine: number, sk
   }
 }
 
-async function dropDeletedChapters() {
+async function dropDeletedChapters(mine: number) {
   const checked = await Promise.all(
     get().clips.map(async (clip) => ({ clip, alive: await audioFileAlive(sourceFileUrl({ kind: "clip", id: clip.id })) })),
   );
   const gone = new Map(checked.filter(({ alive }) => !alive).map(({ clip }) => [clip.id, clip.part]));
-  if (gone.size === 0) return;
+  if (gone.size === 0 || mine !== turn) return;
   const parts = new Set(gone.values());
   set(({ joined, clips, saved }) => ({
     joined: joined.filter((at) => !parts.has(at)),
@@ -214,7 +214,7 @@ async function dropDeletedChapters() {
 }
 
 async function work(job: StoryJob, mine: number, without: boolean) {
-  if (get().clips.length > 0) await dropDeletedChapters();
+  if (get().clips.length > 0) await dropDeletedChapters(mine);
   if (mine !== turn) return;
   set({ ready: countReady(job) });
   let streak = 0;
