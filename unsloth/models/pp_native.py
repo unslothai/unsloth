@@ -950,18 +950,54 @@ def _is_unsloth_function(fn):
     )
 
 
+_MEAN_LOSS = "_unsloth_pp_mean_loss"
+
+
+def _token_share_of_mean_loss(out, loss, kwargs, num_items_in_batch, masked):
+    logits = out[1] if isinstance(out, (tuple, list)) else out.logits
+    shifted = kwargs.get("shift_labels")
+    if (
+        shifted is not None
+    ):  # context parallel shifts, then cuts the rows: this forward shifted its shard only
+        summed = torch.nn.functional.cross_entropy(
+            logits.flatten(0, 1).float(),
+            shifted.flatten().to(logits.device),
+            reduction = "sum",
+        )
+        return summed / num_items_in_batch
+    kept = kwargs["labels"][:, 1:] != -100
+    mask = kwargs.get("attention_mask") if masked else None
+    if isinstance(mask, torch.Tensor) and mask.dim() == 2:
+        kept = kept & (mask[:, -kept.shape[1] :].to(kept.device) != 0)
+    tokens = int(kept.sum())
+    if not tokens:  # a filler micro-batch: its mean is NaN
+        return logits[:, :1].float().sum() * 0
+    return loss * (tokens / num_items_in_batch)
+
+
+def _own_source(fn):
+    """inspect.getsource(fn) shows the wrapped function of a functools.wraps wrapper."""
+    try:
+        return inspect.getsource(getattr(fn, "__code__", fn))
+    except (OSError, TypeError):
+        return ""
+
+
 def _check_loss_normalization(inner):
     """Micro-batch losses are summed, so a forward that drops num_items_in_batch gives n_microbatches times the loss."""
+    inner.__dict__.pop(_MEAN_LOSS, None)
     candidates = _forward_candidates(inner)
     for fn in candidates:
-        try:
-            source = inspect.getsource(fn)
-        except (OSError, TypeError):
-            source = ""
+        source = _own_source(fn)
         passes_kwargs = re.search(r"loss_function\([^()]*(?:\([^()]*\)[^()]*)*\*\*\s*\w+", source)
         if "num_items_in_batch" in source or passes_kwargs:
             return
-        if _is_unsloth_function(fn):
+        shifted = "shift_labels" in source and "CrossEntropyLoss()" in source
+        if shifted or re.search(r"self\.loss_function\(\s*logits\s*=[^*]*?labels\s*=", source):
+            # Gemma 4 on Transformers 5.5, Gemma 3, Qwen3-VL and Qwen3.5 before 5.17, unless a GPU load rewrote them
+            inner.__dict__[_MEAN_LOSS] = "shift_attention_mask" in source
+            return
+        if _is_unsloth_function(fn) and not hasattr(fn, "__wrapped__"):
             return
     names = ", ".join(
         f"{getattr(fn, '__qualname__', type(fn).__name__)}"
@@ -2638,6 +2674,9 @@ class _PPStageModule(nn.Module):
             loss = out[0]
         if not isinstance(loss, torch.Tensor) or loss.dim() != 0:
             raise RuntimeError("Unsloth: the last pipeline stage needs labels to return a loss.")
+        masked = _unwrap(self.model).__dict__.get(_MEAN_LOSS)
+        if masked is not None and ctx.num_items_in_batch is not None:
+            loss = _token_share_of_mean_loss(out, loss, kwargs, ctx.num_items_in_batch, masked)
         if moe is not None:
             stats = self._router_statistics(
                 captured,

@@ -35,7 +35,14 @@ from utils.checkpoint_config import (
     mistral_release_config,
 )
 from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
-from utils.scan_listing import folder_entries, scan_is_dir, scan_is_file, scan_stat, tree_entries
+from utils.scan_listing import (
+    folder_entries,
+    scan_is_dir,
+    scan_is_file,
+    scan_stat,
+    scan_text,
+    tree_entries,
+)
 
 ModelType = Literal["text", "vision", "audio", "embeddings"]
 LocalModelSource = Literal[
@@ -309,7 +316,7 @@ def _read_local_json_object(path: Path) -> dict:
         # is_file() also skips a FIFO, whose read would block the scan forever.
         if not scan_is_file(path) or scan_stat(path).st_size > _MAX_LOCAL_JSON_BYTES:
             return {}
-        data = json.loads(path.read_text(encoding = "utf-8"))
+        data = json.loads(scan_text(path))
         return data if isinstance(data, dict) else {}
     # Deeply nested JSON raises RecursionError, which is not a ValueError.
     except (ValueError, OSError, RecursionError):

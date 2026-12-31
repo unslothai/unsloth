@@ -701,6 +701,8 @@ export {
   renameChatItem,
   unarchiveChatItem,
   useChatSidebarItems,
+  eachChat,
+  writeEachChat,
   type SidebarItem,
 } from "./hooks/use-chat-sidebar-items";
 export {

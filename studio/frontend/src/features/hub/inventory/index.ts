@@ -41,6 +41,7 @@ export {
   type CachedCopyInfo,
   type CompanionAssetInfo,
   type DeleteImpact,
+  type OrphanCompanions,
   type EngramTableDetail,
   type GgufVariantDetail,
   type GgufVariantsResponse,

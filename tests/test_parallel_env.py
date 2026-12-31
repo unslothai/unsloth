@@ -2207,36 +2207,3 @@ def test_full_finetuning_on_tensor_parallel_fsdp2_replicas_is_refused_by_the_tab
         caps.check(_q(fsdp2 = True, **layout))
     caps.check(_q(fsdp2 = False, **layout))
     caps.check(_q(fsdp2 = True, **{**layout, "mode": "lora"}))
-
-
-class _OwnMeanForConditionalGeneration(torch.nn.Module):
-    def forward(
-        self,
-        logits,
-        labels = None,
-        **kwargs,
-    ):
-        return torch.nn.CrossEntropyLoss()(logits.flatten(0, 1), labels.flatten())
-
-
-class _CountedForConditionalGeneration(torch.nn.Module):
-    def forward(
-        self,
-        logits,
-        labels = None,
-        **kwargs,
-    ):
-        return self.loss_function(logits, labels, 8, **kwargs)
-
-
-def test_cp_x_pp_refuses_a_model_that_returns_its_own_mean():
-    from unsloth.models.pp_env import _refuse_own_mean_under_cp
-
-    def stage(model):
-        return types.SimpleNamespace(model = model, num_stages = 2)
-
-    with pytest.raises(
-        NotImplementedError, match = r"_OwnMean\w+\.forward .* own mean\. Upgrade with: "
-    ):
-        _refuse_own_mean_under_cp(stage(_OwnMeanForConditionalGeneration()))
-    _refuse_own_mean_under_cp(stage(_CountedForConditionalGeneration()))

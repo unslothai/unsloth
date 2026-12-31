@@ -1284,6 +1284,7 @@ _cleanup_install_temporaries() {
     [ -n "${_UV_INSTALL_NAME_TOOL_SHIM_DIR:-}" ] && rm -rf "$_UV_INSTALL_NAME_TOOL_SHIM_DIR" 2>/dev/null || true
     [ -n "${_UV_VENV_CAPTURE_DIR:-}" ] && rm -rf "$_UV_VENV_CAPTURE_DIR" 2>/dev/null || true
     [ -n "${_UNSLOTH_TORCH_OVERRIDES:-}" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES" 2>/dev/null || true
+    [ -n "${_STUDIO_PINS:-}" ] && rm -f "$_STUDIO_PINS" 2>/dev/null || true
     # The pinned uv path cleans up only on return; a Ctrl-C would leave staging files on PATH.
     [ -n "${_UIP_WORK:-}" ] && rm -rf "$_UIP_WORK" 2>/dev/null || true
     [ -n "${_UIP_STAGE:-}" ] && rm -f "$_UIP_STAGE" 2>/dev/null || true
@@ -1332,6 +1333,7 @@ _UV_OVERRIDE_TMPDIR=""
 _UV_INSTALL_NAME_TOOL_SHIM_DIR=""
 _UV_VENV_CAPTURE_DIR=""
 _UNSLOTH_TORCH_OVERRIDES=""
+_STUDIO_PINS=""
 _UIP_WORK=""
 _UIP_STAGE=""
 _UIP_STAGE2=""
@@ -8008,6 +8010,29 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
     esac
 }
 
+_write_studio_pins() {
+    _STUDIO_PINS=""
+    [ "$OS" != "macos" ] && [ -z "${UV_CONSTRAINT:-}" ] || return 0
+    _pinned_attempt "download unsloth" uv pip install --python "$_VENV_PY" --no-deps \
+        --upgrade-package unsloth --upgrade-package unsloth-zoo -- "$1" "$_unsloth_zoo_install_spec" || return 0
+    _STUDIO_PINS=$(mktemp) || { _STUDIO_PINS=""; return 0; }
+    if ! "$_VENV_PY" -I -m studio.install_python_stack --write-installer-constraints "$_STUDIO_PINS" >/dev/null 2>&1; then
+        _drop_studio_pins
+    fi
+}
+
+_drop_studio_pins() {
+    rm -f "$_STUDIO_PINS" 2>/dev/null || true
+    _STUDIO_PINS=""
+}
+
+_pinned_attempt() {
+    _pa_spare=${_UNSLOTH_MIRROR_SPARE:-}
+    run_install_cmd "$@" && return 0
+    _UNSLOTH_MIRROR_SPARE=$_pa_spare
+    return 1
+}
+
 _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
@@ -8025,6 +8050,33 @@ _rfi_newest() {
         --output-file "$_rfi_out" - > /dev/null 2>&1 || { rm -f "$_rfi_out"; return 1; }
     sed -n "s/^$1==\([0-9][0-9A-Za-z.+!-]*\).*/\1/p" "$_rfi_out"
     rm -f "$_rfi_out"
+}
+# uv reuses a package list for 10 minutes, so keep --refresh-package. Python, not timeout(1): macOS lacks it.
+_read_newest_unsloth() {
+    _newest_unsloth=""
+    [ "${PACKAGE_NAME:-unsloth}" = unsloth ] && [ "${STUDIO_LOCAL_INSTALL:-false}" != true ] || return 0
+    _newest_unsloth=$("$_VENV_PY" -I -c '
+import os, re, subprocess, sys, tempfile
+os.environ["UV_HTTP_RETRIES"] = "1"
+with tempfile.TemporaryDirectory() as scratch:
+    out = scratch + "/probe.txt"
+    argv = ["uv", "pip", "compile", "--python", sys.executable, "--no-deps", "--resolution", "highest"]
+    argv += ["--no-header", "--no-annotate", "--quiet", "--output-file", out, "-"]
+    argv += ["--refresh-package", "unsloth", "--refresh-package", "unsloth-zoo"]
+    null = subprocess.DEVNULL
+    subprocess.run(argv, input=b"unsloth\nunsloth-zoo\n", stdout=null, stderr=null, timeout=8, check=True)
+    print(re.search(r"(?m)^unsloth==([0-9][0-9A-Za-z.+!-]*)", open(out).read()).group(1))
+' 2>/dev/null) || _newest_unsloth=""
+}
+_warn_if_unsloth_stayed_behind() {
+    [ -n "${_newest_unsloth:-}" ] || return 0
+    "$_VENV_PY" -I -c '
+import re, sys
+a, b = ([int(n) for n in re.findall("[0-9]+", v.split("+")[0])] for v in sys.argv[1:])
+sys.exit(a >= b)
+' "$1" "$_newest_unsloth" 2>/dev/null || return 0
+    substep "[WARN] unsloth $_newest_unsloth is out, but $1 stays installed: a package that the newer version needs" "$C_WARN"
+    substep "is not available for this setup yet. Run \"unsloth studio update\" again later." "$C_WARN"
 }
 _rfi_no_torch_pair() {
     "$_VENV_PY" -I - "$1" "$2" <<'UNSLOTH_PAIR_PY'
@@ -8140,6 +8192,7 @@ _relax_unsloth_floors_to_index() {
             > "$_UNSLOTH_FEED_CEILING_MARKER" 2>/dev/null || true
     fi
 }
+_read_newest_unsloth
 _relax_unsloth_floors_to_index
 
 if [ "$_MIGRATED" = true ]; then
@@ -8413,9 +8466,21 @@ elif [ -n "$TORCH_INDEX_URL" ]; then
         if [ "$PACKAGE_NAME" = "unsloth" ] && [ -n "$_unsloth_desktop_install_spec" ]; then
             _unsloth_install_pkg="$_unsloth_desktop_install_spec"
         fi
-        run_install_cmd_retry "install unsloth" uv pip install --python "$_VENV_PY" \
+        _STUDIO_PINS=""
+        [ "$PACKAGE_NAME" != "unsloth" ] || _write_studio_pins "$_unsloth_install_pkg"
+        if [ -n "$_STUDIO_PINS" ] && _pinned_attempt "install unsloth (pinned)" uv pip install --python "$_VENV_PY" \
             ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
-            --upgrade-package unsloth -- "$_unsloth_install_pkg"
+            -c "$_STUDIO_PINS" -- "$_unsloth_install_pkg"; then
+            _drop_studio_pins
+        else
+            if [ -n "$_STUDIO_PINS" ]; then
+                _drop_studio_pins
+                substep "installing the newest dependencies instead; setup replaces them" "$C_WARN"
+            fi
+            run_install_cmd_retry "install unsloth" uv pip install --python "$_VENV_PY" \
+                ${_UNSLOTH_TORCH_OVERRIDES:+--overrides "$_UNSLOTH_TORCH_OVERRIDES"} \
+                --upgrade-package unsloth -- "$_unsloth_install_pkg"
+        fi
     fi
     [ -n "$_UNSLOTH_TORCH_OVERRIDES" ] && rm -f "$_UNSLOTH_TORCH_OVERRIDES"
     _UNSLOTH_TORCH_OVERRIDES=""
@@ -8487,6 +8552,7 @@ elif [ -n "$_installed_package_version" ]; then
         _installed_package_change=" (was $_PREV_PACKAGE_VERSION)"
     fi
     step "$PACKAGE_NAME" "$_installed_package_version installed$_installed_package_change"
+    _warn_if_unsloth_stayed_behind "$_installed_package_version"
 else
     substep "[WARN] installed $PACKAGE_NAME version could not be determined" "$C_WARN"
 fi

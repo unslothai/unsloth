@@ -7555,6 +7555,50 @@ def _effective_constraints() -> "tuple[Path, list[Path]]":
     return path, temps
 
 
+def _triton_windows_range(torch_version: str, win_arm64: bool) -> "str | None":
+    """The triton-windows that setup.ps1 pairs with this torch (Get-TritonWindowsSpec, Get-TritonWindowsRocmSpec)."""
+    found = re.match(r"2\.(\d+)\.(\d+).*?\+(cu|rocm)", torch_version)
+    if not found:
+        return None
+    minor, patch, family = int(found[1]), int(found[2]), found[3]
+    if family == "rocm":
+        return ">=3.8,<3.9" if minor in (11, 12) else None
+    ranges = {12: (7, 8), 13: (7, 8), 14: (8, 9), 15: (9, 10), 16: (9, 10)}
+    if win_arm64:
+        low, high = ranges.get(minor, (0, 0))
+        if low < 8:
+            return ">=3.8.0.post28"
+        return f">={'3.8.0.post28' if low == 8 else f'3.{low}'},<3.{high}"
+    if minor not in ranges:
+        return "<3.7"
+    if (minor, patch) == (12, 0):
+        return ">=3.7,<3.7.1"
+    return ">=3.{},<3.{}".format(*ranges[minor])
+
+
+def _write_installer_constraints(target: str) -> None:
+    """For install.sh and install.ps1's own resolve. The core pair is fixed, or uv could take an older one."""
+    constraints, temps = _effective_constraints()
+    try:
+        text = [constraints.read_text(encoding = "utf-8")]
+        for name in ("extras.txt", "extras-no-deps.txt", "studio.txt", "diffusers-pin.txt"):
+            req = REQ_ROOT / name
+            rewritten = _datasets_pin_for_torchvision(req)
+            if rewritten is not None:
+                temps.append(rewritten)
+            text.append((rewritten or req).read_text(encoding = "utf-8"))
+    finally:
+        for temp in temps:
+            temp.unlink(missing_ok = True)
+    text += [f"{name}=={importlib.metadata.version(name)}" for name in ("unsloth", "unsloth-zoo")]
+    if IS_WINDOWS:
+        torch_version = _installed_distribution_version("torch") or ""
+        triton = _triton_windows_range(torch_version, _is_win_arm64_interpreter())
+        if triton:
+            text.append(f"triton-windows{triton}")
+    Path(target).write_text("\n".join(text) + "\n", encoding = "utf-8")
+
+
 def _ensure_datasets_tolerates_torchvision() -> None:
     if not _torchvision_lacks_videoreader():
         return
@@ -8865,6 +8909,43 @@ def _no_torch_pair(
         if zoo is not None:
             return version, zoo[0], int(request != unsloth_spec)
         cap = [f"unsloth<{version}"]
+
+
+def _read_newest_unsloth() -> "str | None":
+    argv = ["uv", "pip", "compile", "--python", sys.executable, "--no-deps"]
+    argv += ["--resolution", "highest", "--no-header", "--no-annotate", "--quiet"]
+    argv += ["--refresh-package", "unsloth", "--refresh-package", "unsloth-zoo"]
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch) / "probe.txt"
+            result = subprocess.run(
+                [*argv, "--output-file", str(out), "-"],
+                input = "unsloth\nunsloth-zoo\n",
+                env = {**os.environ, "UV_HTTP_RETRIES": "1"},
+                stdout = subprocess.DEVNULL,
+                stderr = subprocess.DEVNULL,
+                text = True,
+                timeout = 8,
+                **_windows_hidden_subprocess_kwargs(),
+            )
+            if result.returncode != 0:
+                return None
+            found = re.search(r"(?m)^unsloth==([0-9][0-9A-Za-z.+!-]*)", out.read_text("utf-8"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return found.group(1) if found else None
+
+
+def _warn_if_unsloth_stayed_behind(newest: "str | None") -> None:
+    installed = newest and install_manifest.installed_version_probe("unsloth")[0]
+    numbers = lambda version: [int(n) for n in re.findall("[0-9]+", version.split("+")[0])]  # noqa: E731
+    if not installed or numbers(installed) >= numbers(newest):
+        return
+    _note(
+        f"[WARN] unsloth {newest} is out, but {installed} stays installed: a package that the newer version needs "
+        'is not available for this setup yet. Run "unsloth studio update" again later.',
+        _warn,
+    )
 
 
 def _desktop_unsloth_spec(package_name: str) -> "tuple[str, str]":
@@ -11126,6 +11207,8 @@ def install_python_stack() -> int:
         _GFX906_BNB_ABSENT_BEFORE_BASE = not _bitsandbytes_installed()
 
     # 3. Core packages: unsloth-zoo + unsloth (or custom package name)
+    released_core = not skip_base and not local_repo and package_name == "unsloth"
+    newest_unsloth = _read_newest_unsloth() if released_core and USE_UV else None
     if skip_base:
         pass
     elif NO_TORCH:
@@ -11192,6 +11275,7 @@ def install_python_stack() -> int:
                 zoo_spec,
             )
 
+    _warn_if_unsloth_stayed_behind(newest_unsloth)
     # Raise to release the pass lock before the new installer runs.
     if _installer_replaced():
         raise _InstallerReplaced
@@ -11657,6 +11741,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:] == ["--install-data-recipes"]:
         sys.exit(_install_data_recipes())
+    if sys.argv[1:2] == ["--write-installer-constraints"] and len(sys.argv) == 3:
+        _write_installer_constraints(sys.argv[2])
+        sys.exit(0)
     if sys.argv[1:] == ["--retry-security-floors"]:
         _retry_security_floors()
         sys.exit(0)

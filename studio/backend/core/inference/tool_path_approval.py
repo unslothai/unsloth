@@ -1458,6 +1458,13 @@ def _process_substitution_bodies(text: str) -> "list[str]":
 _ATTACHED_REDIR_RE = re.compile(r"(\d*(?:>>|>\||&>>|&>|>|<<<|<<|<))")
 
 
+def _escapes_next(text: str, index: int, quote: str) -> bool:
+    """In double quotes a backslash stays, as in "C:\\Users", unless one of these follows it."""
+    if text[index] != "\\" or quote == "'":
+        return False
+    return not quote or text[index + 1 : index + 2] in ("$", "`", '"', "\\", "\n")
+
+
 def _raw_redirection_targets(text: str) -> "list[tuple[str, bool]]":
     """Token rules get quoted and attached targets wrong, so this reads the raw command."""
     out: "list[tuple[str, bool]]" = []
@@ -1465,7 +1472,7 @@ def _raw_redirection_targets(text: str) -> "list[tuple[str, bool]]":
     index = 0
     while index < len(text):
         char = text[index]
-        if char == "\\" and quote != "'":
+        if _escapes_next(text, index, quote):
             index += 2
             continue
         if quote:
@@ -1492,7 +1499,7 @@ def _raw_redirection_targets(text: str) -> "list[tuple[str, bool]]":
         word = ""
         while index < len(text) and (quote or text[index] not in " \t\n;&|()"):
             char = text[index]
-            if char == "\\" and quote != "'" and index + 1 < len(text):
+            if index + 1 < len(text) and _escapes_next(text, index, quote):
                 word += text[index + 1]
                 index += 2
                 continue

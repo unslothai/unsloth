@@ -591,10 +591,15 @@ async def remove_scan_folder_endpoint(
     folder_id: int, current_subject: str = Depends(get_current_subject)
 ):
     """Remove a registered custom scan folder."""
-    from storage.studio_db import remove_scan_folder
+    from hub.utils.companion_assets import forget_local_folders
+    from storage.studio_db import list_scan_folders, remove_scan_folder
 
+    folders = await asyncio.to_thread(list_scan_folders)
     removed = await asyncio.to_thread(remove_scan_folder, folder_id)
     if removed:
+        for folder in folders:
+            if folder["id"] == folder_id:
+                await asyncio.to_thread(forget_local_folders, folder["path"])
         logger.info("Scan folder removed: id=%s", folder_id)
         from core.inference.local_model_resolver import invalidate_index, warm_index_soon
 

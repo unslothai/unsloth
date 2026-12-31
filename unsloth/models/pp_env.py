@@ -2559,19 +2559,6 @@ def _one_card_note(stage, args):
     )
 
 
-def _refuse_own_mean_under_cp(stage):
-    from ._utils import _forward_consumes_num_items_in_batch, _loss_head
-    head = _loss_head(stage.model)
-    if _forward_consumes_num_items_in_batch(head) is False:
-        import transformers
-        raise NotImplementedError(
-            f"Unsloth: {_env_vars(stage)}: context parallel inside pipeline stages needs a model whose loss counts the "
-            f"tokens of the whole batch, but {type(head).__name__}.forward of transformers "
-            f"{transformers.__version__} returns its own mean. Upgrade with: pip install -U transformers, or drop cp "
-            f"and pp.{_hint()}"
-        )
-
-
 def pp_trainer_setup(trainer):
     """Call after Trainer.__init__ on a model split under UNSLOTH_PP_SIZE."""
     from .tp_native import (
@@ -2663,8 +2650,9 @@ def pp_trainer_setup(trainer):
     if sync is not None:
         _add_dp_sync(trainer, sync)
     needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
-    if needs is None and stage.cp is not None:
-        _refuse_own_mean_under_cp(stage)
+    if needs is None and getattr(trainer, "model_accepts_loss_kwargs", True) is False:
+        # The model's forward takes no token count; the last stage does, so count accumulated batches by tokens.
+        trainer.model_accepts_loss_kwargs = True
     if needs is not None:
         from .pp_driver import install
         install(trainer, stage)
