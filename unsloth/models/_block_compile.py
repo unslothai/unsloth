@@ -2690,7 +2690,7 @@ def _auto_ratio(device):
     if _AUTO_RATIO is not None:
         return _AUTO_RATIO
     if _pipeline_session():
-        return _PIPELINE_RATIO
+        return _PIPELINE_RATIO if _sft_rows() else _PIPELINE_RATIO_PAIRS
     try:
         major = torch.cuda.get_device_capability(device)[0]
     except Exception:
@@ -3763,6 +3763,7 @@ def _auto_fsdp2_step(root, compiling):
 # Two RTX 3060, launch / GPU time: 1.9 gained nothing (a stage keeps decoded 4-bit weights, graphs decode them again),
 # 3 and more took 28 to 40% off a step.
 _PIPELINE_RATIO = 2.5
+_PIPELINE_RATIO_PAIRS = 2.0  # DPO / KTO: 2.1 took 20% off, 1.4 nothing
 
 
 def _pipeline_session():
