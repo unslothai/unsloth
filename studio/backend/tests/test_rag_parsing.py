@@ -52,6 +52,54 @@ def test_pdf_extracts_markdown_table(tmp_path, monkeypatch):
     assert "#" in text or "|" in text
 
 
+@pytest.mark.parametrize("gap, left, merged", [(0, 290, False), (20, 290, False), (0, 50, False), (0, 290, True)])
+def test_invoice_totals_do_not_repeat_the_last_item(monkeypatch, gap, left, merged):
+    import pymupdf
+    pytest.importorskip("pymupdf4llm")
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+
+        def cell(x, y, right, value, height = 24):
+            page.draw_rect((x, y, right, y + height))
+            page.insert_text((x + 5, y + 16), value, fontsize = 10)
+
+        if merged:
+            cell(50, 48, 260, "Order")
+            cell(260, 48, 510, "Costs")
+        for y, row in [
+            (72, ("Item", "Qty", "Rate", "Amount")),
+            (96, ("Labour", "3", "$30.00", "$90.00")),
+            (120, ("Packing", "1", "$24.00", "$24.00")),
+        ]:
+            for x, right, text in zip((50, 200, 260, 390), (200, 260, 390, 510), row):
+                if merged and x == 50 and y > 72:
+                    if y == 96:
+                        cell(x, y, right, "Service", height = 48)
+                else:
+                    cell(x, y, right, text)
+        for i, (label, amount) in enumerate([
+            ("Subtotal", "$114.00"), ("Tax", "$5.00"), ("Total", "$119.00")
+        ]):
+            y = 144 + gap + i * 24
+            cell(left, y, 415, label)
+            cell(415, y, 510, amount)
+        pdf = doc.tobytes()
+
+    text = parsers.parse_pdf_bytes(pdf)[0][0].text
+    assert "|" in text
+    if merged:
+        assert "Order" in text and "Costs" in text
+        assert text.count("Service") == 2
+    else:
+        assert text.count("Packing") == 1
+    assert text.count("$24.00") == 2
+    assert text.count("$30.00") == 1
+    assert "Subtotal" in text and "$119.00" in text
+
+
 def test_pdf_markdown_keeps_text_drawn_over_a_picture(tmp_path, monkeypatch):
     pytest.importorskip("pymupdf4llm")
     import pymupdf

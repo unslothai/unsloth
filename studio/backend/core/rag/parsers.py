@@ -1674,6 +1674,43 @@ def _continues_line(block: dict, following: dict) -> bool:
     return min(bottom, y1) - max(top, y0) > height / 2 and left < x0 <= right + height
 
 
+def _keep_narrow_table_rows(table) -> None:
+    """A totals box touching the item grid can be part of the same detected table."""
+    from types import SimpleNamespace
+
+    rows = table.rows
+    if not rows:
+        return
+    left, _, right, _ = table.bbox
+    above = [None] * len(rows[0].cells)
+    narrow = False
+    for row in rows:
+        top = row.bbox[1]
+        for col, cell in enumerate(row.cells):
+            if cell is not None:
+                above[col] = cell
+            elif above[col] is not None and above[col][3] > top:
+                # A real vertical span, not a missing column outside the grid.
+                row.cells[col] = above[col]
+        cells = [cell for cell in row.cells if cell is not None]
+        if cells and (cells[0][0] > left + _TABLE_SNAP or cells[-1][2] < right - _TABLE_SNAP):
+            narrow = True
+    # Two full-width grids with different dividers may also be joined.
+    if not narrow and any(all(row.cells) for row in rows):
+        return
+
+    # Render the detected cells once. PyMuPDF otherwise fills gaps from the left
+    # and above, copying amounts across columns and whole items down beside totals.
+    grid = SimpleNamespace(
+        rows = rows,
+        row_count = len(rows),
+        col_count = len(above),
+        header = table.header,
+        textpage = table.textpage,
+    )
+    table.to_markdown = functools.partial(type(table).to_markdown, grid, fill_empty = False)
+
+
 # pymupdf4llm drops every line touching a table, though the table prints only its cells.
 @contextlib.contextmanager
 def _lines_beside_tables_kept():
@@ -1703,6 +1740,9 @@ def _lines_beside_tables_kept():
     ):
         if textpage is not None and pymupdf.mupdf_version_tuple >= (1, 28):
             textpage = _WholeLines(textpage)
+        if pymupdf.__version__ in _TABLE_GUARD_PYMUPDF:
+            for table in page.tabs:
+                _keep_narrow_table_rows(table)
         page.text_boxes = column_boxes(*args, textpage = textpage, **kwargs)
         return page.text_boxes
 
