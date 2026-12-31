@@ -517,7 +517,12 @@ def move_time_zone(tz: str) -> None:
         if job["kind"] != "job" or job["timezone"] == tz:
             continue
         fields: dict[str, Any] = {"timezone": tz}
-        if job["schedule"].get("kind") not in ("interval", "hourly") and job["nextRunAt"]:
+        # Only a plain interval counts elapsed time; hours with a window or weekdays are read off the clock.
+        schedule = job["schedule"]
+        elapsed = schedule.get("kind") in ("interval", "hourly") and not (
+            schedule.get("between") or schedule.get("days")
+        )
+        if not elapsed and job["nextRunAt"]:
             following = _next_run(job["schedule"], tz)
             if job["nextRunAt"] > now and following is not None:
                 fields["nextRunAt"] = fields["anchorAt"] = following

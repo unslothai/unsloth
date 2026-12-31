@@ -606,3 +606,28 @@ def test_a_corrected_fact_is_put_back_only_when_that_is_meant(ws, edit):
     edited("Who has the key?", (b5100, f"{b5100}\n- Key: Yusuf"))
     yusuf, annelies = "Key: Yusuf", "Key: Annelies"
     edited("Annelies has the key.", (yusuf, annelies), (annelies, yusuf))
+
+
+@pytest.mark.parametrize(
+    "schedule, before, after",
+    [
+        ("every 2h between 09:00 and 17:00", "13:00", "14:00"),
+        ("every 2h on thu", "14:00", "13:00"),
+        ("0 */3 * * *", "15:00", "14:00"),
+        ("daily 09:00", "09:00", "14:00"),
+        ("every 2h", "14:07", "14:07"),
+        ("*/30 * * * *", "12:30", "12:30"),
+    ],
+)
+def test_a_new_time_zone_moves_what_is_read_off_the_clock(monkeypatch, schedule, before, after):
+    # A Thursday, 12:07 in UTC and 07:07 in New York.
+    now = int(datetime(2026, 12, 31, 12, 7, tzinfo = ZoneInfo("UTC")).timestamp() * 1000)
+    monkeypatch.setattr(store, "now_ms", lambda: now)
+    jobs.manage({"action": "add", "name": "news", "schedule": schedule, "goal": "x"}, "UTC")
+
+    def due():
+        return store.local_time(store.get_job("news")["nextRunAt"], "UTC").strftime("%H:%M")
+
+    assert due() == before
+    jobs.move_time_zone("America/New_York")
+    assert due() == after and store.get_job("news")["timezone"] == "America/New_York"
