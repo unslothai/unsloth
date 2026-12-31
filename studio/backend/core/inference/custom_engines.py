@@ -102,6 +102,8 @@ CUSTOM_ENGINES = {
 _OWNERS = {"tabbyAPI": "tabbyapi", "organization_owner": "lmstudio"}
 # /props describes only the model in memory, whichever one the request names.
 _ONE_MODEL_PROPS = frozenset({"koboldcpp", "tabbyapi"})
+# These answer any model name with the one model they list; elsewhere another name is another model.
+_ANY_NAME = _ONE_MODEL_PROPS | {"llamacpp"}
 _PROPS_ENGINES = _ONE_MODEL_PROPS | {"llamacpp", "llama-swap", "strata", "basalt"}
 
 
@@ -464,12 +466,15 @@ class CustomEngineReader:
         if not entries:
             return None, []
         wanted = entries
-        if model and len(entries) > 1:
+        if model:
             names = (model, f"{model}:latest")
             wanted = [e for e in entries if e["id"] in names] or [
                 e for e in entries if isinstance(e.get("aliases"), list) and model in e["aliases"]
             ]
             wanted = wanted[:1]
+            only = listed_engine(entries[0]) if len(entries) == 1 else None
+            if not wanted and only is not None and only.id in _ANY_NAME:
+                wanted = entries
         found = {e["id"]: r for e in wanted if (r := _from_listing(e)) != {}}
         self.listed = [{"id": i, "reasoning": r} for i, r in found.items()]
         engine = self.recognised = await self.engine((wanted or entries)[0])

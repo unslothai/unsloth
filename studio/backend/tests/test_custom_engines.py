@@ -294,6 +294,15 @@ def test_a_slow_detail_does_not_lose_the_engine(monkeypatch):
     assert server.send(reasoning_effort = "none")["enable_thinking"] is False
 
 
+@pytest.mark.parametrize("owner, sent", [("some-cloud", "high"), ("llamacpp", "low")])
+def test_another_model_name_has_the_listed_levels_only_on_a_one_model_server(
+    monkeypatch, owner, sent
+):
+    server = _Server(monkeypatch, listing("a", owned_by = owner, **LARGE))
+    assert server.send(model = "a", reasoning_effort = "high")["reasoning_effort"] == "low"
+    assert server.send(model = "b", reasoning_effort = "high")["reasoning_effort"] == sent
+
+
 def test_a_slow_probe_does_not_lose_the_listed_levels(monkeypatch):
     models = listing(owned_by = "some-cloud", **LARGE)
     server = _Server(
