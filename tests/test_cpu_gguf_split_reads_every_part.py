@@ -123,6 +123,11 @@ for folder in sys.argv[2:]:
             out[f"{os.path.basename(folder)} {packed}"] = [loss, head is table]
         except Exception as error:
             out[f"{os.path.basename(folder)} {packed}"] = [type(error).__name__, str(error)]
+# A dense load too fetches the other parts with its own token, and not at all with local_files_only.
+unsloth._cpu_init._cpu_gguf_packed_load(
+    {"gguf_file": "m.gguf", "token": "hf_mine", "local_files_only": True}
+)
+out["hub"] = unsloth._cpu_init._gguf_packed_module()._HUB_OPTIONS.get()
 print("PROBE " + json.dumps(out))
 """
 
@@ -161,6 +166,7 @@ def test_a_split_gguf_loads_like_one_file(tmp_path):
     line = next((l for l in run.stdout.splitlines() if l.startswith("PROBE ")), None)
     assert line, run.stderr[-3000:]
     got = json.loads(line[len("PROBE ") :])
+    assert got["hub"] == [True, "hf_mine"]
     for packed in (False, True)[: len(archs)]:
         for arch in archs:
             one, split = (got[f"{arch}-{parts} {packed}"] for parts in (1, 3))

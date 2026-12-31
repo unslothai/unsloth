@@ -428,11 +428,12 @@ def _gguf_packed_module():
 
 
 def _cpu_gguf_packed_load(kwargs, model_name = None):
-    if not kwargs.get("gguf_packed"):
+    if not kwargs.get("gguf_packed") and not kwargs.get("gguf_file"):
         kwargs.pop("gguf_packed", None)
         return None
     gguf_packed = _gguf_packed_module()
-    gguf_packed.check_gguf_packed_request(
+    # Also for a dense load: the parts of a split file are fetched with its token and local_files_only.
+    if not gguf_packed.check_gguf_packed_request(
         kwargs,
         full_finetuning = kwargs.get("full_finetuning", False),
         load_in_fp8 = kwargs.get("load_in_fp8", False),
@@ -440,7 +441,8 @@ def _cpu_gguf_packed_load(kwargs, model_name = None):
         token = kwargs.get("token"),
         model_name = model_name,
         revision = kwargs.get("revision"),
-    )
+    ):
+        return None
     kwargs.pop("gguf_packed", None)
     # The GGUF's own blocks are the quantization: bitsandbytes 4-bit has nothing to add.
     kwargs["load_in_4bit"] = False

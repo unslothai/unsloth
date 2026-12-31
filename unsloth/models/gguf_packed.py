@@ -3142,6 +3142,7 @@ _GGUF_METADATA_HOOKED = []
 @contextlib.contextmanager
 def _gguf_metadata_memo():
     _install_gguf_metadata_memo()
+    _read_every_gguf_part()
     if _GGUF_METADATA_MEMO.get() is not None:
         yield
         return
@@ -3831,13 +3832,11 @@ def _extra_gguf_config_archs():
     added = [arch for arch in EXTRA_GGUF_CONFIG_ARCHS if arch not in table]
     for arch in added:
         table[arch] = EXTRA_GGUF_CONFIG_ARCHS[arch]
-    package, saved_read = _split_aware_gguf_metadata()
+    _split_aware_gguf_metadata()
     try:
         with _extra_gguf_tokenizer_overrides():
             yield
     finally:
-        if package is not None:
-            setattr(package, "read_gguf_metadata", saved_read)
         for arch in added:
             table.pop(arch, None)
 
@@ -4442,7 +4441,8 @@ def _with_extra_splits(set_split_regex, splits):
 
 
 def _split_aware_gguf_metadata():
-    """List every shard's tensor names, so lfm2moe's tie check sees the whole model."""
+    """List every shard's tensor names, so lfm2moe's tie check sees the whole model. Stays, but acts only within
+    `_scanning_gguf_splits`."""
     import sys
 
     try:
@@ -4450,9 +4450,9 @@ def _split_aware_gguf_metadata():
         package = sys.modules["transformers.integrations.gguf"]
         saved = getattr(package, "read_gguf_metadata")
     except Exception:
-        return None, None
+        return
     if getattr(saved, "_unsloth_every_part", False):
-        return None, None  # a dense load has set it for good
+        return
 
     def read_gguf_metadata(gguf_path, *args, **kwargs):
         metadata, names = saved(gguf_path, *args, **kwargs)
@@ -4481,7 +4481,6 @@ def _split_aware_gguf_metadata():
 
     read_gguf_metadata._unsloth_every_part = True
     setattr(package, "read_gguf_metadata", read_gguf_metadata)
-    return package, saved
 
 
 _SPLIT_RE = None
@@ -4500,36 +4499,65 @@ def gguf_split_paths(path):
     paths = [f"{stem}-{i:05d}-of-{count:05d}.gguf" for i in range(1, count + 1)]
     missing = [p for p in paths if not os.path.exists(p)]
     if missing:
-        missing = _fetch_hub_snapshot_shards(missing)
+        missing = _parts_not_on_hub(paths[0], missing) or _fetch_hub_snapshot_shards(missing)
     if missing:
-        raise FileNotFoundError(
-            f"Unsloth: the split GGUF {os.path.basename(os.fspath(path))} needs all {count} shards next to it; "
-            f"missing {', '.join(os.path.basename(p) for p in missing[:3])}."
-        )
+        raise _missing_parts_error(path, count, missing)
     return paths
+
+
+def _missing_parts_error(path, count, missing):
+    return FileNotFoundError(
+        f"Unsloth: the split GGUF {os.path.basename(os.fspath(path))} needs all {count} shards next to it; "
+        f"missing {', '.join(os.path.basename(p) for p in missing[:3])}."
+    )
+
+
+_HUB_SNAPSHOT = r"^((.*)/models--([^/]+)--([^/]+)/snapshots/([^/]+)/)(.+)$"
+
+
+def _hub_reads_allowed():
+    from huggingface_hub.constants import HF_HUB_OFFLINE
+    offline = os.environ.get("HF_HUB_OFFLINE", "0").lower() in ("1", "true", "yes", "on")
+    return not (_HUB_OPTIONS.get()[0] or HF_HUB_OFFLINE or offline)
+
+
+def _parts_not_on_hub(first, missing):
+    """After a first part without tensors, the big downloads are still to come: ask for their names before them."""
+    import struct
+
+    found = re.match(_HUB_SNAPSHOT, os.path.abspath(first).replace("\\", "/"))
+    if found is None or len(missing) < 2:  # a single part fails before its own download
+        return []
+    try:
+        with open(first, "rb") as file:
+            if struct.unpack("<4sIQ", file.read(16))[2] or not _hub_reads_allowed():
+                return []
+        from huggingface_hub import HfApi
+
+        snapshot, _, owner, name, revision, _ = found.groups()
+        files = {os.path.abspath(p).replace("\\", "/")[len(snapshot) :]: p for p in missing}
+        infos = HfApi().get_paths_info(
+            f"{owner}/{name}", list(files), revision = revision, token = _HUB_OPTIONS.get()[1]
+        )
+        there = {info.path for info in infos}
+    except Exception:
+        return []  # the download itself reports it
+    return [path for file, path in files.items() if file not in there]
 
 
 def _fetch_hub_snapshot_shards(missing):
     """A repo id load downloads only `gguf_file`, the first shard. Returns the shards still missing."""
-    import re
-
-    found = re.match(
-        r"^(.*)/models--([^/]+)--([^/]+)/snapshots/([^/]+)/(.+)$",
-        os.path.abspath(os.fspath(missing[0])).replace("\\", "/"),
-    )
+    found = re.match(_HUB_SNAPSHOT, os.path.abspath(os.fspath(missing[0])).replace("\\", "/"))
     if found is None:
         return missing
-    cache_dir, owner, name, revision, _ = found.groups()
+    snapshot, cache_dir, owner, name, revision, _ = found.groups()
     try:
         from huggingface_hub import hf_hub_download
-        from huggingface_hub.constants import HF_HUB_OFFLINE
+        if not _hub_reads_allowed():
+            return missing
     except Exception:
         return missing
-    offline = os.environ.get("HF_HUB_OFFLINE", "0").lower() in ("1", "true", "yes", "on")
-    local_files_only, token = _HUB_OPTIONS.get()
-    if local_files_only or HF_HUB_OFFLINE or offline:
-        return missing
-    snapshot = f"{cache_dir}/models--{owner}--{name}/snapshots/{revision}/"
+    token = _HUB_OPTIONS.get()[1]
     print(
         f"Unsloth: fetching {len(missing)} missing shard(s) of a split GGUF from {owner}/{name}: "
         f"{', '.join(os.path.basename(os.fspath(p)) for p in missing[:3])}."
@@ -5801,6 +5829,11 @@ def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
     split = re.match(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", gguf_file)
     if split is not None:
         stem, count = split.group(1), split.group(3)
+        cached = first[: -len("-00001-of-00001.gguf")]
+        paths = [f"{cached}-{i:05d}-of-{count}.gguf" for i in range(1, int(count) + 1)]
+        missing = _parts_not_on_hub(paths[0], [p for p in paths if not os.path.exists(p)])
+        if missing:
+            raise _missing_parts_error(gguf_file, int(count), missing)
         for i in range(1, int(count) + 1):
             shard = f"{stem}-{i:05d}-of-{count}.gguf"
             if shard != gguf_file:
@@ -6627,7 +6660,6 @@ def gguf_packed_load(gguf_path = None):
 @contextlib.contextmanager
 def reading_whole_gguf():
     """For a dense load: every part of a split file, and the quantization types that transformers lacks (MXFP4)."""
-    _read_every_gguf_part()
     try:
         import transformers.integrations.gguf.dequant as dequant_module
         import transformers.integrations.gguf.kernels as kernels_module
@@ -6665,36 +6697,37 @@ def _read_every_gguf_part():
     try:
         import transformers.quantizers.quantizer_gguf as quantizer_module
         from transformers.integrations.gguf.reader import GgufHeader  # noqa: F401
-
         quantizer_cls = quantizer_module.GgufHfQuantizer
-        read_header, get_state_dict = quantizer_cls.read_header, quantizer_cls.get_state_dict
     except Exception:
         return  # an older transformers has the legacy reader alone (gguf_fast_metadata.py)
-    # Already here, or a packed load is open, whose own patches read all parts: theirs are taken back later.
-    if read_header.__module__ != quantizer_module.__name__:
-        return
 
-    @functools.wraps(read_header)
-    def read_every_header(self, gguf_file):
-        dense = self.quantization_config.dequantize
-        result = read_header(self, gguf_file)
-        if dense and _SCAN_GGUF_SPLITS.get() and getattr(self, "header", None) is not None:
-            if len(gguf_split_paths(gguf_file)) > 1:
-                self.header, self._unsloth_part_owner = _merged_header(gguf_file)
-        return result
+    # Every load comes here before a packed one patches the class, so closing that one restores these.
+    with _READER_TYPES_LOCK:
+        _split_aware_gguf_metadata()
+        read_header, get_state_dict = quantizer_cls.read_header, quantizer_cls.get_state_dict
+        if read_header.__module__ != quantizer_module.__name__:
+            return
 
-    @functools.wraps(get_state_dict)
-    def read_every_tensor(self, checkpoint_file, model):
-        owners = getattr(self, "_unsloth_part_owner", None)
-        if owners and getattr(self, "supported", False):
-            return _split_state_dict(owners, self.header)
-        return get_state_dict(self, checkpoint_file, model)
+        @functools.wraps(read_header)
+        def read_every_header(self, gguf_file):
+            dense = self.quantization_config.dequantize
+            result = read_header(self, gguf_file)
+            if dense and _SCAN_GGUF_SPLITS.get() and getattr(self, "header", None) is not None:
+                if len(gguf_split_paths(gguf_file)) > 1:
+                    self.header, self._unsloth_part_owner = _merged_header(gguf_file)
+            return result
 
-    for wrapper in (read_every_header, read_every_tensor):
-        wrapper.__module__ = __name__
-    quantizer_cls.read_header = read_every_header
-    quantizer_cls.get_state_dict = read_every_tensor
-    _split_aware_gguf_metadata()
+        @functools.wraps(get_state_dict)
+        def read_every_tensor(self, checkpoint_file, model):
+            owners = getattr(self, "_unsloth_part_owner", None)
+            if owners and getattr(self, "supported", False):
+                return _split_state_dict(owners, self.header)
+            return get_state_dict(self, checkpoint_file, model)
+
+        for wrapper in (read_every_header, read_every_tensor):
+            wrapper.__module__ = __name__
+        quantizer_cls.read_header = read_every_header
+        quantizer_cls.get_state_dict = read_every_tensor
 
 
 @_shared_patches
