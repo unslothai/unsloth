@@ -2711,10 +2711,10 @@ def run_server(
         except Exception:
             pass
 
+    from utils import portable_folders as _portable_folders
     from utils.portable import prepare_data as _prepare_portable_data
-    from utils.portable_folders import renew_identities as _renew_identities
 
-    _prepare_portable_data(_renew_identities)
+    _prepare_portable_data(_portable_folders)
 
     # Set up first so import-time native crashes leave evidence.
     _session_log = _setup_server_disk_logging()

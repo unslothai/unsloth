@@ -8,20 +8,31 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from pathlib import Path
 from typing import Callable, Optional
 
 from utils.paths.project_folder_identity import project_working_folder_stable_identity
 
 
-def renew_identities(conn: sqlite3.Connection, followed: set[str]) -> None:
+def _identities(path: str) -> Optional[tuple[int, int, Optional[str]]]:
+    if os.path.islink(path) or not os.path.isdir(path):
+        return None
+    found = os.lstat(path)
+    device_inode = found.st_dev, found.st_ino
+    return *device_inode, project_working_folder_stable_identity(path, device_inode)
+
+
+def place(root: str) -> Optional[str]:
+    """Differs between two copies, also when both have the same path on their computer."""
+    found = _identities(root)
+    return found and (found[2] or "{}:{}".format(*found))
+
+
+def renew_identities(conn: sqlite3.Connection, root: str) -> None:
     """A chosen folder is refused when its device or inode changed, as both do on another disk."""
 
     def identities(path: Optional[str]) -> Optional[tuple[int, int, Optional[str]]]:
-        if path not in followed or os.path.islink(path) or not os.path.isdir(path):
-            return None
-        found = os.lstat(path)
-        device_inode = found.st_dev, found.st_ino
-        return *device_inode, project_working_folder_stable_identity(path, device_inode)
+        return _identities(path) if path and Path(path).is_relative_to(root) else None
 
     def renew(table: str, columns: tuple[str, ...], fresh: Callable[..., Optional[tuple]]) -> None:
         known = {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}

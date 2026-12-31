@@ -282,7 +282,6 @@ _PATH_NAME = re.compile(r"(path|dir|folder|model|repo|id)$", re.IGNORECASE)
 # Settings, those of one chat, and the folders of a project. Messages stay as they were written.
 _JSON_COLUMNS = {"value_json", "settings_json", "working_folders"}
 _QUANT = re.compile(r"::?[\w.-]+$")
-Renew = Callable[[sqlite3.Connection, set[str]], None]
 
 
 def _moved(value: str, old: str, new: str) -> str:
@@ -321,21 +320,22 @@ def _moved_json(value: Any, move: Callable[[str], str]) -> Any:
     return changed
 
 
-def _follow_move(data: Path, old: str, new: str, renew: Renew) -> None:
+def _follow_move(
+    data: Path,
+    old: str,
+    new: str,
+    folders: Any = None,
+) -> None:
     """The databases hold absolute paths. A value changes only if it names something that is in the
     new place, so text that mentions the old folder stays as it was written."""
-
-    followed: set[str] = set()
 
     def move(value: str) -> str:
         moved = _moved(value, old, new)
         if moved == value:
             return value
         # The id of a model can end with ":quant" or "::quant".
-        if not (os.path.lexists(moved) or os.path.lexists(_QUANT.sub("", moved))):
-            return value
-        followed.add(moved)
-        return moved
+        there = os.path.lexists(moved) or os.path.lexists(_QUANT.sub("", moved))
+        return moved if there else value
 
     def move_json(text: str) -> str:
         try:
@@ -364,7 +364,8 @@ def _follow_move(data: Path, old: str, new: str, renew: Renew) -> None:
                             f'UPDATE OR IGNORE "{table}" SET "{column}" = {fresh} '
                             f'WHERE typeof("{column}") = \'text\' AND "{column}" <> {fresh}'
                         )
-                renew(conn, followed)
+                if folders:
+                    folders.renew_identities(conn, new)
         except sqlite3.OperationalError as exc:
             # In use or a full disk. The next start tries again: the new place is not recorded yet.
             raise SystemExit(
@@ -405,9 +406,9 @@ def _seed(build: PortableBuild) -> None:
         partial.rename(target)
 
 
-def prepare_data(renew: Renew = lambda *_: None) -> None:
+def prepare_data(folders: Any = None) -> None:
     """Before the server opens a database. Follows a moved folder and a version change.
-    renew is portable_folders.renew_identities, which needs more than the standard library."""
+    folders is the module portable_folders, which needs more than the standard library."""
     build = portable_build()
     if build is None:
         return
@@ -420,12 +421,16 @@ def prepare_data(renew: Renew = lambda *_: None) -> None:
         if not os.environ.get(DATA_ENV) and read_build(build.versions / ran):
             _write_atomic(build.versions / PREVIOUS, ran + "\n")
     was = state.get("root")
-    if isinstance(was, str) and was and was != root:
-        _follow_move(data, was, root, renew)
-        _renew_install_id(data, was, root)
+    # Another computer can have a copy at the same path.
+    place = folders.place(root) if folders else state.get("place")
+    if isinstance(was, str) and was and (was, state.get("place")) != (root, place):
+        _follow_move(data, was, root, folders)
+        if was != root:
+            _renew_install_id(data, was, root)
     _seed(build)
-    if (ran, was) != (build.app.name, root):
-        _write_atomic(data / STATE, json.dumps({"build": build.app.name, "root": root}) + "\n")
+    fresh = {"build": build.app.name, "root": root, "place": place}
+    if state != fresh:
+        _write_atomic(data / STATE, json.dumps(fresh) + "\n")
     if ran and ran != build.app.name and not os.environ.get(DATA_ENV):
         threading.Thread(target = _remove_old_builds, args = (build,), daemon = True).start()
 

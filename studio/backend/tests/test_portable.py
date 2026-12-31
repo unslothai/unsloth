@@ -311,14 +311,15 @@ def test_a_move_is_tried_again_and_a_damaged_database_is_skipped(
     assert "Could not update the paths in" in capsys.readouterr().err
 
 
-def test_a_copy_keeps_its_chosen_folders(build, tmp_path, monkeypatch):
-    """A copy has new inodes, as after a move to another disk."""
+@pytest.mark.parametrize("same_path", [False, True])
+def test_a_copy_keeps_its_chosen_folders(build, tmp_path, monkeypatch, same_path):
+    """A copy has new inodes, as after a move to another disk or computer."""
     from core.rag import folder_sync
     from storage import studio_db
-    from utils.portable_folders import renew_identities
+    from utils import portable_folders
 
     conn, rag, history = real_databases(build)
-    portable.prepare_data()
+    portable.prepare_data(portable_folders)
     folders = [build.root / "a", build.root / "b"]
     entries = []
     for folder in folders:
@@ -346,9 +347,12 @@ def test_a_copy_keeps_its_chosen_folders(build, tmp_path, monkeypatch):
 
     copied = tmp_path / "copy"
     shutil.copytree(build.root, copied)
+    if same_path:
+        build.root.rename(tmp_path / "original")
+        copied = copied.rename(build.root)
     after = portable.read_build(copied / "app" / build.app.name)
     monkeypatch.setattr(portable, "portable_build", lambda: after)
-    portable.prepare_data(renew_identities)
+    portable.prepare_data(portable_folders)
 
     def row(name, table):
         conn = sqlite3.connect(after.data / "studio" / name)
