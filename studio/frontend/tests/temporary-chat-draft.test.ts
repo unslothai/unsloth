@@ -934,3 +934,236 @@ test("a temporary draft is known by its id and its key, also when its address ho
     for (const name of [id, drafts.composerDraftKey(id)]) assert.equal(drafts.isTemporaryDraft(name), false, name);
   }
 });
+
+for (const existing of [false, true]) {
+  test(`sharing from another chat keeps the adopted files (existing=${existing})`, async () => {
+    const tab = `?tab=${++tabs}`;
+    const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+    const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+    const from = drafts.composerDraftKey("saved");
+    const shared = drafts.composerDraftKey("", true);
+    if (existing) await files.keepDraftFiles(shared, [file("first.pdf")]);
+    drafts.stageComposerDraft(from, "Review this");
+    drafts.flushComposerDraft(from, "Review this");
+    await files.keepDraftFiles(from, [file("brief.pdf")]);
+    assert.equal(drafts.adoptCurrentDraft(), true);
+    const expected = existing ? ["first.pdf", "brief.pdf"] : ["brief.pdf"];
+    assert.deepEqual((await files.draftFiles(shared)).map((f: File) => f.name), expected);
+    assert.deepEqual(rows.get(shared)?.files.map((f) => f.name), expected);
+    assert.equal(rows.has(from), false);
+    assert.deepEqual(await files.draftFiles(from), []);
+    assert.equal(drafts.latestDraft(shared), "Review this");
+  });
+}
+
+test("sharing keeps the first chat's files when one is too large for the shared draft", async () => {
+  const tab = `?tab=${++tabs}`;
+  const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+  const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+  const from = drafts.composerDraftKey("saved");
+  const shared = drafts.composerDraftKey("", true);
+  await files.keepDraftFiles(shared, [file("first.pdf")]);
+  drafts.stageComposerDraft(from, "Review this");
+  await files.keepDraftFiles(from, [Object.defineProperty(file("archive.zip"), "size", { value: 200 * 1024 * 1024 })]);
+  assert.equal(drafts.adoptCurrentDraft(), true);
+  assert.deepEqual((await files.draftFiles(shared)).map((f: File) => f.name), ["first.pdf", "archive.zip"]);
+  assert.deepEqual(rows.get(shared)?.files.map((f) => f.name), ["first.pdf"]);
+  assert.deepEqual(rows.get(from)?.files.map((f) => f.name), ["archive.zip"]);
+});
+
+for (const tooLarge of [true, false]) {
+  test(`Memory off stays with the first chat only while its files do, tooLarge=${tooLarge}`, async () => {
+    const tab = `?tab=${++tabs}`;
+    const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+    const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+    const from = drafts.composerDraftKey(drafts.NEW_CHAT_DRAFT_ID);
+    const shared = drafts.composerDraftKey("", true);
+    const picked = file("private.zip");
+    if (tooLarge) Object.defineProperty(picked, "size", { value: 200 * 1024 * 1024 });
+    await files.keepDraftFiles(shared, [file("first.pdf")]);
+    drafts.keepDraftMemoryOff(from, true);
+    drafts.stageComposerDraft(from, "Private");
+    drafts.flushComposerDraft(from, "Private");
+    await files.keepDraftFiles(from, [picked]);
+    assert.equal(drafts.adoptCurrentDraft(), true);
+    await files.draftFiles(from);
+    await new Promise(setImmediate);
+    const reopened = await import(`../src/features/chat/utils/composer-draft.ts?tab=${++tabs}`);
+    assert.equal(rows.has(from), tooLarge);
+    assert.equal(reopened.draftMemoryIsOff(from), tooLarge);
+    assert.equal(reopened.draftMemoryIsOff(shared), true);
+  });
+}
+
+test("sharing a draft with Memory on is not turned off by an old choice without files", async () => {
+  const tab = `?tab=${++tabs}`;
+  const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+  const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+  const from = drafts.composerDraftKey("saved");
+  const shared = drafts.composerDraftKey("", true);
+  drafts.keepDraftMemoryOff(shared, true);
+  drafts.stageComposerDraft(from, "Review this");
+  await files.keepDraftFiles(from, [file("brief.pdf")]);
+  assert.equal(drafts.adoptCurrentDraft(), true);
+  await files.draftFiles(shared);
+  await new Promise(setImmediate);
+  assert.equal(drafts.draftMemoryIsOff(shared), false);
+});
+
+for (const place of ["shared", "first chat"]) {
+  for (const during of [false, true]) {
+    test(`a photo of the ${place} edited while files move keeps the edit, during the copy=${during}`, async () => {
+      const tab = `?tab=${++tabs}`;
+      const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+      const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+      const from = drafts.composerDraftKey("saved");
+      const shared = drafts.composerDraftKey("", true);
+      const [photo, edited, other] = [file("photo.heic"), file("photo.png"), file("other.pdf")];
+      const inShared = place === "shared";
+      await files.keepDraftFiles(shared, [inShared ? photo : other]);
+      drafts.stageComposerDraft(from, "Review this");
+      await files.keepDraftFiles(from, [inShared ? other : photo]);
+      let finish = () => {};
+      databaseBusy = new Promise((resolve) => (finish = resolve));
+      assert.equal(drafts.adoptCurrentDraft(), true);
+      if (during) await new Promise(setImmediate);
+      const replacing = files.replaceDraftFile(photo, edited);
+      finish();
+      databaseBusy = undefined;
+      await replacing;
+      const expected = inShared ? ["photo.png", "other.pdf"] : ["other.pdf", "photo.png"];
+      assert.deepEqual((await files.draftFiles(shared)).map((f: File) => f.name), expected);
+      await files.draftFiles(from);
+      await new Promise(setImmediate);
+      assert.deepEqual(rows.get(shared)?.files.map((f) => f.name), expected);
+      assert.equal(rows.has(from), false);
+    });
+  }
+}
+
+for (const retry of [false, true]) {
+  test(`a source photo edited during the write stays private, retry=${retry}`, async () => {
+    const tab = `?tab=${++tabs}`;
+    const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+    const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+    const from = drafts.composerDraftKey(drafts.NEW_CHAT_DRAFT_ID);
+    const shared = drafts.composerDraftKey("", true);
+    await files.draftFiles(shared);
+    const photo = file("photo.jpg");
+    drafts.keepDraftMemoryOff(from, true);
+    drafts.stageComposerDraft(from, "Private");
+    await files.keepDraftFiles(from, [photo]);
+    if (retry) {
+      await files.keepDraftFiles(shared, [photo]);
+      files.forgetDraftFiles(shared);
+      assert.notEqual((await files.draftFiles(shared))[0], photo);
+    }
+    let editing: Promise<boolean> | undefined;
+    rows.set = (key, row) => {
+      Reflect.deleteProperty(rows, "set");
+      editing = files.replaceDraftFile(photo, file("edited.png"));
+      return rows.set(key, row);
+    };
+    assert.equal(drafts.adoptCurrentDraft(), true);
+    await files.draftFiles(from);
+    assert.equal(await editing, true);
+    assert.deepEqual(rows.get(from)?.files.map((f) => f.name), ["edited.png"]);
+    const reopened = await import(`../src/features/chat/utils/composer-draft.ts?tab=${++tabs}`);
+    assert.equal(reopened.draftMemoryIsOff(from), true);
+  });
+}
+
+test("the first chat keeps its file when another tab saves over the shared copy", async () => {
+  const tab = `?tab=${++tabs}`;
+  const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+  const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+  const from = drafts.composerDraftKey("saved");
+  const shared = drafts.composerDraftKey("", true);
+  await files.keepDraftFiles(shared, [file("first.pdf")]);
+  drafts.stageComposerDraft(from, "Review this");
+  await files.keepDraftFiles(from, [file("brief.pdf")]);
+  rows.set = (key, row) => {
+    Map.prototype.set.call(rows, key, row);
+    if (key === shared) {
+      Reflect.deleteProperty(rows, "set");
+      const theirs = { ...row, revision: "other tab", files: [row.files[0], { name: "other.pdf" }] };
+      rows.set(key, theirs);
+    }
+    return rows;
+  };
+  assert.equal(drafts.adoptCurrentDraft(), true);
+  await files.draftFiles(from);
+  await new Promise(setImmediate);
+  assert.deepEqual(rows.get(shared)?.files.map((f) => f.name), ["first.pdf", "other.pdf"]);
+  assert.deepEqual(rows.get(from)?.files.map((f) => f.name), ["brief.pdf"]);
+});
+
+for (const when of ["first", "together", "last"]) {
+  test(`a private file another tab shares keeps Memory off, private copy finishes ${when}`, async () => {
+    const open = async () => {
+      const tab = `?tab=${++tabs}`;
+      return {
+        drafts: await import(`../src/features/chat/utils/composer-draft.ts${tab}`),
+        files: await import(`../src/features/chat/utils/draft-files.ts${tab}`),
+      };
+    };
+    const [mine, other] = [await open(), await open()];
+    const shared = mine.drafts.composerDraftKey("", true);
+    const [from, theirs] = ["saved", "private"].map((id) => mine.drafts.composerDraftKey(id));
+    assert.equal(mine.drafts.draftMemoryIsOff(shared), false);
+    await mine.files.draftFiles(shared);
+    mine.drafts.stageComposerDraft(from, "Review this");
+    await mine.files.keepDraftFiles(from, [file("brief.pdf")]);
+    other.drafts.keepDraftMemoryOff(theirs, true);
+    other.drafts.stageComposerDraft(theirs, when === "last" ? "Review this" : "Private");
+    await other.files.keepDraftFiles(theirs, [file("private.pdf")]);
+    let resume = () => {};
+    if (when === "last") {
+      other.files.forgetDraftFiles(theirs);
+      databaseBusy = new Promise((resolve) => (resume = resolve));
+    }
+    assert.equal(other.drafts.adoptCurrentDraft(), true);
+    databaseBusy = undefined;
+    if (when === "first") await other.files.draftFiles(shared);
+    assert.equal(mine.drafts.adoptCurrentDraft(), true);
+    if (when === "last") {
+      await mine.files.draftFiles(shared);
+      await new Promise(setImmediate);
+      resume();
+    }
+    await Promise.all([mine, other].map(({ files }) => files.draftFiles(shared)));
+    for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+    const reopened = await open();
+    const saved = (await reopened.files.draftFiles(shared)).map((f: File) => f.name).sort();
+    assert.deepEqual(saved, ["brief.pdf", "private.pdf"]);
+    assert.equal(reopened.drafts.draftMemoryIsOff(shared), true);
+    if (when === "first") assert.equal(mine.drafts.draftMemoryIsOff(shared), true);
+  });
+}
+
+test("Send waits for files moving into a shared draft that was read before", async () => {
+  const tab = `?tab=${++tabs}`;
+  const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+  const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+  const from = drafts.composerDraftKey("saved");
+  const shared = drafts.composerDraftKey("", true);
+  await files.draftFiles(shared);
+  drafts.stageComposerDraft(from, "Review this");
+  await files.keepDraftFiles(from, [file("brief.pdf")]);
+  assert.equal(files.draftFilesRead(shared), true);
+  assert.equal(drafts.adoptCurrentDraft(), true);
+  assert.equal(files.draftFilesRead(shared), false);
+  const first = files.draftFiles(shared);
+  const next = drafts.composerDraftKey("next");
+  let resume = () => {};
+  files.returnDraftFiles(next, new Promise<File[]>((resolve) => (resume = () => resolve([file("next.pdf")]))));
+  drafts.stageComposerDraft(next, "Second draft");
+  assert.equal(drafts.adoptCurrentDraft(), true);
+  await first;
+  await new Promise(setImmediate);
+  assert.equal(files.draftFilesRead(shared), false);
+  resume();
+  await files.draftFiles(shared);
+  await new Promise(setImmediate);
+  assert.equal(files.draftFilesRead(shared), true);
+});

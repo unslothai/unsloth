@@ -50,7 +50,9 @@ const run = loadWithStubs<typeof import("../src/features/audio/story/story-run.t
     "@/lib/settle-each": { settleEach },
     "./story-lines": storyLines,
     "./story-voices": storyVoices,
+    "../audio-run-request": { sourceFileUrl: () => "" },
     "../api": {
+      audioFileAlive: async () => true,
       runAudio: async ({ text }: { text: string }) => {
         const problem = failing(text);
         if (problem) throw new Error(problem);

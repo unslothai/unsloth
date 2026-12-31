@@ -47,7 +47,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 42,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 44,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -1159,6 +1159,42 @@ def test_gpt_oss_20b_prompt_groups_stop_sooner(tmp_path, monkeypatch):
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
     assert room() == none
+
+
+@pytest.mark.parametrize("quant", ["UD-IQ3_XXS", "UD-Q4_K_XL"])
+def test_the_longer_qwen4_context_on_24_gb_keeps_room_for_prompts(tmp_path, monkeypatch, quant):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    binary = _build(tmp_path, GRAPH_LIBS)
+
+    def room(
+        ctx = "107264",
+        ft = "1152",
+        free = 17750,
+        ub = "2048",
+    ):
+        args = [
+            "-m",
+            f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf",
+            "-c",
+            ctx,
+            "--ubatch-size",
+            ub,
+        ]
+        args += [
+            "--cache-type-k",
+            "q8_0",
+            "--cache-type-v",
+            "q8_0",
+            "--model-draft",
+            "/m/dflash.gguf",
+        ]
+        args += ["--spec-type", "draft-dflash", "--fit", "on", "--fit-target", ft, *CACHE]
+        got = _run(binary, args, arch = "qwen4exp", gpu_free_mib = [free])[1]
+        return got.get(FLOOR), got.get(GRAPHS)
+
+    assert room() == room(ft = "1344") == room(free = 25200) == ("320", "320")
+    for other in (dict(ctx = "65536"), dict(ft = "256"), dict(ub = "1536")):
+        assert room(**other) != ("320", "320"), other
 
 
 def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp_path, monkeypatch):

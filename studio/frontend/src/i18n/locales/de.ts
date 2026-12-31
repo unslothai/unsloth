@@ -6855,6 +6855,7 @@ export const de = {
       descriptionPlaceholder: "{{char}} ist ein pensionierter Leuchtturmwärter, der...",
       greetings: "Begrüßungen",
       greetingsHint: "So beginnt ein neuer Chat.",
+      greetingsOpenWith: "Neue Chats beginnen mit „{greeting}“. Mit den Pfeilen darunter wechselst du zu den anderen.",
       mainGreeting: "Haupt",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Begrüßung hinzufügen",

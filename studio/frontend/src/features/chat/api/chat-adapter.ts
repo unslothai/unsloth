@@ -373,6 +373,7 @@ import {
   providerModelReplaysReasoning,
   providerSupportsPreserveThinking,
   getProviderCapabilities,
+  limitSamplingTemperature,
   providerHostsCodeExecution,
   providerSupportsBuiltinCodeExecution,
   providerSupportsBuiltinImageGeneration,
@@ -773,6 +774,7 @@ interface ServerUsage {
   total_tokens: number;
   // context_tokens: Studio tool loops' context after the turn; total_tokens re-counts earlier completions.
   context_tokens?: number;
+  prior_tool_prompts?: { input: number; cached: number };
   prompt_tokens_details?: {
     cached_tokens?: number;
     cache_write_tokens?: number;
@@ -8072,7 +8074,7 @@ export function createOpenAIStreamAdapter(
               video_base64: findLatestUserVideoBase64(currentTurnMessages),
               ...(resumesText ? { continue_final_message: true } : {}),
               ...(externalCapabilities?.temperature !== false
-                ? { temperature: params.temperature }
+                ? { temperature: limitSamplingTemperature(params.temperature, externalCapabilities) }
                 : {}),
               ...(externalCapabilities?.topP !== false && params.topP < 1
                 ? { top_p: params.topP }

@@ -247,6 +247,12 @@ class StudioStatus(ToolOutput):
     unavailable: dict[str, RouteText] = {}
 
 
+class VideoLimits(ToolOutput):
+    size_presets: list[RouteText] = []
+    frame_counts: Optional[RouteText] = None
+    fps: Optional[RouteText] = None
+
+
 class ModelEntry(ToolOutput):
     id: RouteText
     kind: RouteText
@@ -259,6 +265,7 @@ class ModelEntry(ToolOutput):
     low_vram: Optional[bool] = None
     fits_now: Optional[bool] = None
     source: Optional[RouteText] = None
+    video_limits: Optional[VideoLimits] = None
     audio_workflows: Optional[list[RouteText]] = None
 
 
