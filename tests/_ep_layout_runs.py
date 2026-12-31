@@ -308,7 +308,8 @@ def _launch(out, name, world, layout, args):
     )
     if "keep" in args[3]:
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
-    if "bf16" in args[3]:
+    # A CPU without bfloat16 loads float32 otherwise; Unsloth reads this once, while it is imported.
+    if any(name in args[3] for name in ("bf16", "fp8", "int8")):
         env["UNSLOTH_CPU_BF16"] = "1"
     if "fp32" in args[3]:  # 4-bit experts compute in bfloat16 otherwise
         env["UNSLOTH_CPU_BF16"] = "0"
