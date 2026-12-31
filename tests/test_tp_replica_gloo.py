@@ -554,14 +554,19 @@ def _case_kept(rank, world, tmp):
         return real(tensor, *args, **kwargs)
 
     tp_native._full = counted
-    # A CPU has no peak to judge by: rank 1 has no room from the fourth rollout on.
-    room = {"rounds": 0}
+    # A CPU has no peak to judge by: rank 1 says that it cannot keep the weights after round 4.
+    room, free = {"rounds": 0, "full": 1}, tp_replica._free_bytes
+    # Rank 0 has no room for the LoRA weights in the last rollout: both gather everything again.
+    tp_replica._free_bytes = lambda device: (
+        (1 << 20 if rank == 0 and room["rounds"] == 6 and room.pop("full", 0) else free(device)[0]),
+        "",
+    )
     tp_replica._keeps_whole = lambda replica: (
-        replica.rollout and replica.again and (rank == 0 or room["rounds"] < 4)
+        replica.rollout and replica.again and (rank == 0 or room["rounds"] != 4)
     )
     out = {"gathered": [], "same": [], "moved": [], "tokens": [], "left": []}
     before = None
-    for round_ in range(6):
+    for round_ in range(7):
         room["rounds"] = round_
         _train(model, ids, 1, tp_native.tp_clip_grad_norm_)
         want = [p.full_tensor().clone() for p in lora]
@@ -689,10 +694,10 @@ def test_tp2_generate_gathers_lora_shards_in_buckets():
 def test_tp2_rollouts_keep_the_whole_weights():
     for rank, res in enumerate(_spawn("kept", 2)):
         gathered = [n > 0 for n in res["gathered"]]
-        # The first rollout knows no training peak; round 3 changed a weight; rank 1 has no room after round 4.
-        assert gathered == [True, True, False, True, False, True], res
-        assert res["left"] == [False, True, True, True] + [rank == 0] * 2, res
-        assert res["same"] == [True] * 6 and not res["moved"][2] and not res["moved"][4], res
+        # Round 0 knows no training peak, round 3 has a changed weight, rank 1 let go after 4, rank 0 is full in 6.
+        assert gathered == [True, True, False, True, False, True, True], res
+        assert res["left"] == [False, True, True, True, rank == 0, True, True], res
+        assert res["same"] == [True] * 7 and not res["moved"][2] and not res["moved"][4], res
         assert res["fresh"] and res["dropped"], res
 
 

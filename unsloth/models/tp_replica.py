@@ -430,7 +430,14 @@ def _kept_weights(root, items, group, device):
         old, version, new = kept.get(id(param), (None, None, None))
         return old is param and version == _version(param) and new.device == device
 
-    same = bool(frozen) and all(holds(param) for param in frozen)
+    # The rest is gathered beside them: a rank without room for it must not find out alone.
+    rest = sum(_bytes(param) for param, _ in items if param.requires_grad)
+    need = rest + min(2 * rest, coalesced_gather._bucket_bytes())
+    need += _margin(need)
+    # Emptying the cache takes time: only where what is free without it does not do.
+    fits = device.type == "cuda" and need <= torch.cuda.mem_get_info(device)[0]
+    fits = fits or need <= _free_bytes(device)[0]
+    same = bool(frozen) and fits and all(holds(param) for param in frozen)
     vote = torch.tensor([int(same)], device = _comm_device(group, device))
     _dist().all_reduce(vote, op = _dist().ReduceOp.MIN, group = group)
     return {key: new for key, (_, _, new) in kept.items()} if bool(vote.item()) else {}
