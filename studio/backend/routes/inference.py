@@ -64763,6 +64763,17 @@ def _run_detailer(
         )
         return enhancement.encoded(typed)
 
+    negative = request.negative_prompt
+    if negative is None:
+        # The picture's text; at base CFG off it has none, but Detailer CFG may use the one its workflow gets.
+        workflow = "hires" if result.get("hires") else result.get("workflow")
+        offered = workflow in (status.get("default_negative_prompt_workflows") or ())
+        negative = (
+            result.get("negative_prompt")
+            or (offered and status.get("default_negative_prompt"))
+            or ""
+        )
+
     sd_controls = SimpleNamespace(
         prompt_weighting = getattr(request, "prompt_weighting", None),
         clip_skip = getattr(request, "clip_skip", None),
@@ -64773,13 +64784,7 @@ def _run_detailer(
         result,
         settings,
         prompt_for = _prompt_for,
-        # The submitted negative prompt: the render drops it at base CFG off, but Detailer CFG may use it.
-        # With none submitted, the text the picture was made with, so the redraw matches its picture.
-        negative_prompt = (
-            result.get("negative_prompt")
-            if request.negative_prompt is None
-            else request.negative_prompt
-        ),
+        negative_prompt = negative,
         account = account_access.tracked_generation_account(),
         steps = request.steps,
         guidance = request.guidance,
@@ -65569,7 +65574,9 @@ async def _coalesced_image_generate(
             "repo_id": status.get("repo_id"),
             "model_kind": status.get("model_kind"),
             "gguf_filename": status.get("gguf_filename"),
-            "negative_prompt": generate_kwargs.get("negative_prompt") or None,
+            "negative_prompt": finished.get("negative_prompt")
+            or generate_kwargs.get("negative_prompt")
+            or None,
             "workflow": "txt2img",
         }
 

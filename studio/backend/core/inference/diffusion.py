@@ -24531,6 +24531,7 @@ class DiffusionBackend:
                             failure._unsloth_finished_images = {
                                 "images": list(images),
                                 "seeds": list(per_image_seeds),
+                                "negative_prompt": kwargs.get("negative_prompt") or None,
                             }
                         except Exception:  # noqa: BLE001 - an exception that takes no attributes keeps none
                             pass
