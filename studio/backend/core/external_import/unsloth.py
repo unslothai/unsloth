@@ -419,7 +419,6 @@ def _copy_instructions(db: Path, slug: str, project_id: str, summary: ImportSumm
         with read_only_db(db) as conn:
             row = conn.execute("SELECT * FROM chat_projects WHERE id = ?", (slug,)).fetchone()
         old = dict(row) if row else {}
-        # Older installs only saved typed instructions.
         if not old.get("instructions_file"):
             return
         if not isinstance(old["instructions_file"], str):
