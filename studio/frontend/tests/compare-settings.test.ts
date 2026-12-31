@@ -490,6 +490,22 @@ test("a preset saved in a Compare is listed everywhere and moves only chats that
   assert.notEqual(page.shown()[0], FRENCH);
 });
 
+test("updating the active preset from Compare does not pin it to an untouched draft", async () => {
+  const page = await start();
+  makeCreative(page);
+  page.pick("Creative");
+  page.newChat().resetDraftChatSettings();
+  page.openCompare();
+  page.heat(0.4);
+  page.save("Creative");
+  page.closeCompare();
+  assert.equal(page.shown()[1], 0.4);
+  page.newChat().setActiveThreadId("draft", { fromDraft: true });
+  toChat(page, "draft");
+  await settle();
+  assert.equal(row("draft").temperature, undefined);
+});
+
 test("Reset in a Compare gives each model its recommendation, whatever New chat holds", async () => {
   const page = await start();
   page.heat(1.4);

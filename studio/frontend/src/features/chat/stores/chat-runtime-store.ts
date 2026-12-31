@@ -1372,8 +1372,11 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
   return activeThreadScopedSettings?.[key];
 }
 
-/** Values of sliders moved before the first message: also the defaults, but the chat keeps them. */
-const draftSamplingEdits = new Map<keyof typeof THREAD_SAMPLING_EDIT_MARKERS, number>();
+/** Preset values and slider edits both stay with the chat. Only sliders get edit markers. */
+const draftSamplingEdits = new Map<
+  keyof typeof THREAD_SAMPLING_EDIT_MARKERS,
+  { value: number; fromPreset: boolean }
+>();
 /** Set when the edited draft had an id (the first one after a launch): reopening it keeps its edits. */
 let draftEditsThreadId: string | null = null;
 const explicitlyEditedThreadFields = new Set<string>();
@@ -2636,8 +2639,8 @@ function holdDraftSamplingEdits(saved: ThreadScopedSettings | null): void {
   const modelToCome = state.modelLoading || !state.params.checkpoint;
   const itsOwn = modelToCome ? modelMemory(state, modelOnPage(state)) : {};
   const held: typeof heldThreadScopedEdits = [];
-  for (const [key, value] of draftSamplingEdits) {
-    const edited = state.presetEditedKeys.includes(key);
+  for (const [key, { value, fromPreset }] of draftSamplingEdits) {
+    const edited = !fromPreset && state.presetEditedKeys.includes(key);
     // Replaced since, or about to be by the model to come.
     if (state.params[key] !== value || (itsOwn[key] ?? value) !== value) continue;
     if (saved?.[key] !== undefined || (modelToCome && !edited)) continue;
@@ -3895,6 +3898,8 @@ type ChatRuntimeStore = {
       migrateOwnedGlobalQwenDefaults?: boolean;
       fromPreset?: boolean;
       pinsSampling?: boolean;
+      /** Compare updated the default preset without picking it in the draft. */
+      syncPresetDefaults?: boolean;
     },
   ) => void;
   setCustomPresets: (presets: Preset[]) => void;
@@ -6367,8 +6372,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         ? restoreThreadScopedParams(nextParams)
         : nextParams;
       if (!replayed && options?.fromThinkingMode !== true && !threadCapturesSampling()) {
-        for (const key of draftSamplingEdits.keys()) {
-          if (effective[key] !== state.params[key]) draftSamplingEdits.set(key, effective[key]);
+        for (const [key, edit] of draftSamplingEdits) {
+          if (effective[key] !== state.params[key]) edit.value = effective[key];
         }
       }
       const changedParams = getChangedInferenceParams(
@@ -6393,7 +6398,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       if (fromModelDefaults && hasReceivedLimit(state, nextParams.checkpoint)) {
         delete sharedParams.maxTokens;
       }
-      if (options?.pinsSampling === true && options?.persist !== false) {
+      const pinsSampling = options?.pinsSampling === true && options.persist !== false;
+      if (pinsSampling) {
         for (const key of RECOMMENDED_SAMPLING_KEYS) captureThreadScopedEdit(key);
       }
       const fromPreset = options?.fromPreset === true;
@@ -6405,6 +6411,14 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       }
       if (fromPreset) {
         draftSamplingEdits.clear();
+        if (pinsSampling && !options.syncPresetDefaults && !threadCapturesSampling()) {
+          draftEditsThreadId = settingsChatId();
+          for (const key of RECOMMENDED_SAMPLING_KEYS) {
+            if (isThreadScopedParamKey(key)) {
+              draftSamplingEdits.set(key, { value: effective[key], fromPreset: true });
+            }
+          }
+        }
         deferredPreset = null;
         presetForgottenKeys = presetPickForgetsKeys(state.params);
       }
@@ -6513,7 +6527,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       }
     } else if (editedKey && isThreadScopedParamKey(editedKey)) {
       // The setParams that follows records the new value.
-      draftSamplingEdits.set(editedKey, get().params[editedKey]);
+      draftSamplingEdits.set(editedKey, { value: get().params[editedKey], fromPreset: false });
       draftEditsThreadId = threadId;
     }
     const heldKey = chatKey ? undefined : editedKey;
