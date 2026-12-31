@@ -100,6 +100,7 @@ import { consumeNativePathToken } from "@/features/native-intents/api";
 import { npuDisplayNameNow } from "@/features/npu/use-npu-display-name";
 // eslint-disable-next-line no-restricted-imports -- Avoid the hub barrel's React and download-manager exports.
 import {
+  hfCacheRepoId,
   isOllamaModelId,
   keepRecoveringCopies,
   loadingModelId,
@@ -1930,7 +1931,8 @@ export function useChatModelRuntime() {
       const loraIsAdapter = lora?.exportType === "lora";
       let isLora =
         explicitIsLora ?? model?.isLora ?? loraIsAdapter ?? false;
-      const displayName = model?.name || lora?.name || modelId;
+      const displayName =
+        model?.name || lora?.name || hfCacheRepoId(modelId) || modelId;
       const toastDisplayName = shortModelLabel(displayName);
       const currentRollbackState = useChatRuntimeStore.getState();
       const inheritedPendingRollback = pendingReplacementRollback;

@@ -19,7 +19,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState } from "react";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { holdMessage, placeEdit } from "@/components/image-viewer";
@@ -47,6 +47,7 @@ import { blobToDataUrl } from "@/lib/image-fit";
 import { PaintbrushIcon } from "@/lib/paintbrush-icon";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { submitsOnEnter } from "@/lib/second-click";
 import { useEdgeFades } from "@/hooks/use-edge-fades";
 import type { GalleryImage } from "../api";
 import { ANNOTATION_COLORS } from "../edit-conditioning";
@@ -81,6 +82,7 @@ import {
 } from "./edit-geometry";
 import { type EditDownload, type EditModelOffer, useEditDownload } from "./edit-download";
 import { type EditJob, fetchEditModel, keepCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
+import type { ViewerEditDraft } from "@/components/media-viewer-place";
 import { type EditModel, type EditSource, editRequest, maxReferences, useEditModels } from "./edit-models";
 import { EditModelOffers } from "./edit-offer";
 import { type EditMode, useEditSession } from "./edit-session";
@@ -374,7 +376,7 @@ export default function ImageEditBar({
   itemKey,
   title,
   editor,
-  promptRef,
+  draftRef,
   onOpenEditor,
   className,
   style,
@@ -382,7 +384,7 @@ export default function ImageEditBar({
   itemKey: string;
   title: string;
   editor: ViewerEditor;
-  promptRef: RefObject<string | null>;
+  draftRef: RefObject<ViewerEditDraft | null>;
   onOpenEditor?: () => void;
   className?: string;
   style?: CSSProperties;
@@ -393,8 +395,9 @@ export default function ImageEditBar({
   const job = useEditJob((state) => state.job);
   const { models, model, known, gone, pick } = useEditModels(job !== null);
   const [text, setText] = useState("");
-  useImperativeHandle(promptRef, () => text, [text]);
   const [references, setReferences] = useState<{ id: number; url: string }[]>([]);
+  const urls = useMemo(() => references.map(({ url }) => url), [references]);
+  useImperativeHandle(draftRef, () => ({ prompt: text, references: urls }), [text, urls]);
   const download = useEditDownload((state) => state.now);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [waiting, setWaiting] = useState<{ needs: string; run: (model: EditModel) => void } | null>(null);
@@ -529,7 +532,7 @@ export default function ImageEditBar({
             image,
             width: picture.width,
             height: picture.height,
-            references: references.map((reference) => reference.url),
+            references: urls,
             from: marked ? from : { ...from, original: undefined },
             marked,
           }),
@@ -908,9 +911,7 @@ export default function ImageEditBar({
                 void addReferences(pasted);
               }}
               onKeyDown={(event) => {
-                if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-                event.preventDefault();
-                describe();
+                if (submitsOnEnter(event)) describe();
               }}
               className="field-sizing-content max-h-40 min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-sm leading-5 outline-none placeholder:text-muted-foreground"
             />

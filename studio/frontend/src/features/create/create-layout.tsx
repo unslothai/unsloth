@@ -653,7 +653,7 @@ export function CreateHeader({
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 items-center [&>*]:pointer-events-auto">
           <div className="mr-1 flex shrink-0 items-center text-ui-25 @min-[38rem]/header:min-w-[7em] @max-[38rem]/header:mr-0">
             {back && onHome && (
-              <span className="-ml-2 flex">
+              <span className="-ml-3.5 mr-1.5 flex">
                 <HeaderButton
                   label={`Back to all ${MEDIA.find(({ value }) => value === kind)?.all}`}
                   icon={ChevronLeftStandardIcon}

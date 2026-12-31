@@ -150,13 +150,16 @@ class AdapterOffTeacher(torch.nn.Module):
                 raise
             return getattr(inner, name)
 
-    def __call__(self, *args, **kwargs):
+    def _call_with_adapter_off(self, fn, /, *args, **kwargs):
         with (
             torch.no_grad(),
             _adapter_off(self._unsloth_student),
             _dropout_off(self._dropouts()),
         ):
-            return super().__call__(*args, **kwargs)
+            return fn(*args, **kwargs)
+
+    def __call__(self, *args, **kwargs):
+        return self._call_with_adapter_off(super().__call__, *args, **kwargs)
 
     def forward(self, *args, **kwargs):
         return self._unsloth_student(*args, **kwargs)
@@ -168,13 +171,17 @@ class AdapterOffTeacher(torch.nn.Module):
     def get_input_embeddings(self):
         return _base_module(self._unsloth_adapter_off_student_model.get_input_embeddings())
 
+    def get_decoder(self):
+        # TRL's Liger loss calls the decoder directly, bypassing __call__.
+        model = self._unsloth_adapter_off_student_model
+        getter = getattr(model, "get_decoder", None)
+        decoder = getter() if getter is not None else None
+        if decoder is None:
+            decoder = getattr(model, getattr(model, "base_model_prefix", "model"), model)
+        return functools.partial(self._call_with_adapter_off, decoder)
+
     def generate(self, *args, **kwargs):
-        with (
-            torch.no_grad(),
-            _adapter_off(self._unsloth_student),
-            _dropout_off(self._dropouts()),
-        ):
-            return self._unsloth_student.generate(*args, **kwargs)
+        return self._call_with_adapter_off(self._unsloth_student.generate, *args, **kwargs)
 
     def __repr__(self):
         return f"AdapterOffTeacher({type(self._unsloth_adapter_off_student_model).__name__}, adapter disabled)"
