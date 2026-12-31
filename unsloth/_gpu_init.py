@@ -852,9 +852,9 @@ else:
     _TRITON_MISSING = False
     if DEVICE_TYPE == "hip":
         # Must run before the first kernel compiles.
-        from ._triton_dual_issue import install as _repair_dual_instructions
-        _repair_dual_instructions()
-        del _repair_dual_instructions
+        from . import _triton_dual_issue
+        if _triton_dual_issue.install():
+            _triton_dual_issue.install_in_torch_compile(hip_visible_archs())
 
 if TRITON_IMPORT_ERROR is not None and not _TRITON_OFF:
     if DEVICE_TYPE in ("cuda", "hip") and torch.cuda.is_available():

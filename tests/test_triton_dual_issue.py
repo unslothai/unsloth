@@ -2,7 +2,11 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import importlib.util
+import inspect
 import os
+import pickle
+import subprocess
+import sys
 import types
 
 import pytest
@@ -160,6 +164,53 @@ def test_the_installed_triton_is_one_it_knows(monkeypatch):
     already = getattr(real.make_amdgcn, "_unsloth_dual_issue", False)
     assert D.install(backend)
     assert already or "make_amdgcn" in vars(backend)
+
+
+def test_a_torch_compile_worker_repairs_before_it_compiles():
+    backends = pytest.importorskip("triton.backends").backends
+    if "amd" not in backends:
+        pytest.skip("this Triton has no AMD part")
+    probe = (
+        "getattr(__import__('triton.backends', fromlist = ['x']).backends['amd']"
+        ".compiler.make_amdgcn, '_unsloth_dual_issue', False)"
+    )
+    # Like torch's worker: a fresh process that knows only the pickled task.
+    worker = "import pickle, sys; print(pickle.load(sys.stdin.buffer)(sys.argv[1]), 'unsloth' in sys.modules)"
+    env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_TRITON_DUAL_ISSUE_FIX"}
+    said = [
+        subprocess.run(
+            [sys.executable, "-c", worker, probe],
+            input = pickle.dumps(task),
+            capture_output = True,
+            env = env,
+            timeout = 300,
+        ).stdout.split()
+        for task in (eval, D._RepairedTask(eval))
+    ]
+    assert said == [[b"False", b"False"], [b"True", b"False"]]
+
+
+def test_torch_compile_gets_the_repair_only_on_affected_cards(monkeypatch):
+    async_compile = pytest.importorskip("torch._inductor.async_compile")
+    pytest.importorskip("unsloth_zoo.torch_config")
+    config = pytest.importorskip("torch.compiler.config")
+    task = async_compile._worker_compile_triton
+    task = getattr(task, "task", task)
+    monkeypatch.setattr(async_compile, "_worker_compile_triton", task)
+    monkeypatch.setattr(config, "cache_key_tag", "")
+    monkeypatch.setenv("TORCH_COMPILE_CACHE_KEY_TAG", "")
+    monkeypatch.setenv("UNSLOTH_TRITON_DUAL_ISSUE_FIX", "0")
+    assert not D.install_in_torch_compile(["gfx1151"])
+    monkeypatch.delenv("UNSLOTH_TRITON_DUAL_ISSUE_FIX")
+    assert not D.install_in_torch_compile(["gfx1201", "gfx942", ""])
+    assert async_compile._worker_compile_triton is task and config.cache_key_tag == ""
+    for _ in range(2):
+        assert D.install_in_torch_compile(["gfx1201", "gfx1151"])
+        assert async_compile._worker_compile_triton.task is task
+        assert config.cache_key_tag == "unsloth/dual-issue-1"
+    # torch must still look the task up under this name.
+    submit = inspect.unwrap(async_compile.AsyncCompile.triton).__code__
+    assert "_worker_compile_triton" in D._names(submit)
 
 
 @pytest.mark.parametrize(

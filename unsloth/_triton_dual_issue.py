@@ -8,10 +8,12 @@ such pairs; here each becomes two instructions. UNSLOTH_TRITON_DUAL_ISSUE_FIX=0 
 
 import functools
 import inspect
+import operator
 import os
 import re
+import runpy
 
-__all__ = ["affected_arch", "enabled", "install", "split_unsafe_pairs"]
+__all__ = ["affected_arch", "enabled", "install", "install_in_torch_compile", "split_unsafe_pairs"]
 
 _PAIR = re.compile(r"^(\s*)v_dual_(\w+)\s+([^:;]*?)\s*::\s*v_dual_(\w+)\s+([^:;]*?)\s*(;.*)?$")
 _VGPR = re.compile(r"^v(\d+)$")
@@ -167,4 +169,52 @@ def install(backend = None):
     make_amdgcn._unsloth_dual_issue = True
     backend.make_amdgcn = staticmethod(make_amdgcn)
     backend.hash = hash
+    return True
+
+
+class _Later:
+    """Unpickles as function(*args)."""
+
+    def __init__(self, function, *args):
+        self.call = function, args
+
+    def __reduce__(self):
+        return self.call
+
+
+class _RepairedTask:
+    """torch.compile's worker processes never import Unsloth, so the pickled task brings this file's path."""
+
+    def __init__(self, task):
+        self.task = task
+        functools.update_wrapper(self, task)
+
+    def __call__(self, *args, **kwargs):
+        return self.task(*args, **kwargs)
+
+    def __reduce__(self):
+        names = _Later(runpy.run_path, os.path.abspath(__file__))
+        return functools.partial, (_Later(operator.getitem, names, "_run_repaired"), self.task)
+
+
+def _run_repaired(task, *args, **kwargs):
+    install()
+    return task(*args, **kwargs)
+
+
+def install_in_torch_compile(archs):
+    if not enabled() or not any(map(affected_arch, archs)):
+        return False
+    try:
+        from torch._inductor import async_compile
+        from unsloth_zoo.torch_config import tag_inductor_cache
+
+        # torch keeps finished kernels in its own cache, whose key does not see the repair.
+        tag_inductor_cache("unsloth/dual-issue-1")
+        task = async_compile._worker_compile_triton
+    except Exception:
+        _say_not_repaired("this PyTorch version compiles its kernels in a new way")
+        return False
+    if not isinstance(task, _RepairedTask):
+        async_compile._worker_compile_triton = _RepairedTask(task)
     return True
