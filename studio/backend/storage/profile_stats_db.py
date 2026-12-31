@@ -392,6 +392,7 @@ _USAGE_FIELDS = {
         "cacheWriteHourTokens",
         "contextTokens",
         "largestPromptTokens",
+        "costNanoUsd",
     ),
     "researchUsage": (
         "promptTokens",
@@ -400,6 +401,7 @@ _USAGE_FIELDS = {
         "cachedTokens",
         "cacheWriteTokens",
         "cacheWriteHourTokens",
+        "costNanoUsd",
     ),
     "serverTimings": ("prompt_n", "cache_n", "predicted_n"),
     "timing": (
@@ -510,6 +512,8 @@ def _usage_json(raw: Optional[str], created_at: int) -> Optional[str]:
         usage.setdefault("contextUsage", {})["modelId"] = model
     if _metadata_dict(metadata, "contextUsage").get("speed") == "fast":
         usage["contextUsage"]["speed"] = "fast"
+    if calls := _metadata_dict(metadata, "contextUsage").get("calls"):
+        usage["contextUsage"]["calls"] = calls
     if provider := reply_provider(metadata):
         picked = picked_model_id(metadata)
         details = usage.setdefault("responseDetails", {})

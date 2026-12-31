@@ -1991,12 +1991,15 @@ def _answer_parts(
             else details.get("cache_write_tokens"),
             "cacheWriteHourTokens": hour_cache_writes(usage) or None,
             "largestPromptTokens": usage.get("largest_prompt_tokens"),
+            "costNanoUsd": usage.get("cost_nano_usd"),
         }
         reported = {k: v for k, v in counts.items() if type(v) is int and v >= 0}
         if not reported.keys().isdisjoint(("promptTokens", "completionTokens", "totalTokens")):
             metadata["contextUsage"] = {"modelId": model, **reported}
             if usage.get("speed") == "fast":
                 metadata["contextUsage"]["speed"] = "fast"
+            if calls := usage.get("calls"):
+                metadata["contextUsage"]["calls"] = calls
     parts.extend(answer.steps)
     if answer.content.strip() or not answer.steps:
         parts.append({"type": "text", "text": answer.content})

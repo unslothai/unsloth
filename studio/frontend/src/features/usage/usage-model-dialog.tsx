@@ -11,13 +11,16 @@ import { useLocale } from "@/i18n";
 import type { ReactElement } from "react";
 import { type TimeLabel, UsageChart } from "./usage-chart";
 import { ModelMark } from "./usage-model-mark";
+import { UsageModelPrice } from "./usage-model-price";
 import { KindBar, UsageStat, costLabel, formatAmount } from "./usage-parts";
 import {
+  LOCAL_PROVIDER,
   type UsageMetric,
   type UsageModel,
   type UsageReport,
   cacheShare,
   cacheUnknownInput,
+  chargedPart,
   formatCost,
   providerColors,
   share,
@@ -29,12 +32,14 @@ export function UsageModelDialog({
   report,
   metric,
   timeLabel,
+  onPriced,
   onClose,
 }: {
   model: UsageModel;
   report: UsageReport;
   metric: UsageMetric;
   timeLabel: TimeLabel;
+  onPriced: () => void;
   onClose: () => void;
 }): ReactElement {
   const locale = useLocale();
@@ -64,7 +69,7 @@ export function UsageModelDialog({
             title={formatAmount(model.totalTokens, "tokens", locale, true)}
           />
           <UsageStat
-            label="Estimated cost"
+            label={chargedPart(model) === "all" ? "Charged" : "Estimated cost"}
             value={costLabel(model, model.provider, locale)}
           />
           {model.cost && model.pricedTokens > 0 ? (
@@ -87,6 +92,13 @@ export function UsageModelDialog({
             hint={cacheUnknownInput(model) > 0 ? "Where reported" : undefined}
           />
         </div>
+        {model.provider === LOCAL_PROVIDER ? null : (
+          <UsageModelPrice
+            model={model}
+            updatedAt={report.pricesUpdatedAt}
+            onSaved={onPriced}
+          />
+        )}
         <UsageChart
           starts={report.series.map(({ start }) => start)}
           lines={[

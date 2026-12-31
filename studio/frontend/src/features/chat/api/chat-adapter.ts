@@ -586,6 +586,7 @@ import {
   releaseLiveGenerationRun,
   requestParsesThinkTags,
   usageCacheWriteTokens,
+  usageCachedTokens,
   usageRateDetails,
 } from "../utils/chat-generation-recovery";
 import {
@@ -10215,11 +10216,11 @@ export function createOpenAIStreamAdapter(
         const finalTokPerSec = finalServerTimings?.predicted_per_second;
         const serverPromptEvalTime = resolvedTimings?.prompt_ms;
 
-        const cachedTokens =
-          resolvedTimings?.cache_n ??
-          meta?.usage?.prompt_tokens_details?.cached_tokens ??
-          meta?.usage?.cache_read_input_tokens ??
-          0;
+        const cachedTokens = usageCachedTokens(
+          meta?.usage,
+          resolvedTimings?.cache_n,
+          isExternalRequest,
+        );
         const cacheWriteTokens = usageCacheWriteTokens(meta?.usage);
 
         if (
