@@ -198,6 +198,7 @@ type RecoveryUsage = {
   completion_tokens?: unknown;
   total_tokens?: unknown;
   context_tokens?: unknown;
+  prior_tool_prompts?: { input?: unknown; cached?: unknown };
   prompt_tokens_details?: { cached_tokens?: unknown; cache_write_tokens?: unknown };
   cache_creation_input_tokens?: unknown;
   cache_read_input_tokens?: unknown;
@@ -209,13 +210,18 @@ type RecoveryUsage = {
 export function usageRateDetails(
   usage: RecoveryUsage | undefined,
 ): {
+  priorToolInput?: number;
+  priorToolCache?: number;
   cacheWriteHourTokens?: number;
   largestPromptTokens?: number;
   speed?: "fast";
 } {
+  const prior = usage?.prior_tool_prompts;
   const hour = usage?.cache_creation?.ephemeral_1h_input_tokens;
   const largest = usage?.largest_prompt_tokens;
   return {
+    ...(typeof prior?.input === "number" ? { priorToolInput: prior.input } : {}),
+    ...(typeof prior?.cached === "number" ? { priorToolCache: prior.cached } : {}),
     ...(typeof hour === "number" && hour > 0 ? { cacheWriteHourTokens: hour } : {}),
     ...(typeof largest === "number" ? { largestPromptTokens: largest } : {}),
     ...(usage?.speed === "fast" ? { speed: "fast" } : {}),

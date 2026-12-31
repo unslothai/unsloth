@@ -58,7 +58,7 @@ function setup() {
       getHfEndpoint: () => hub.endpoint,
       useHfEndpoint: () => hub.endpoint,
     },
-    "@huggingface/hub": { listModels, modelInfo },
+    "@/lib/hf-hub-client": { listModels, modelInfo },
     "../lib/hf-cache": { cachedModelInfo: modelInfo, primeCacheFromListing: () => {} },
     "../lib/hf-model-meta": {
       EMBEDDING_TAGS: new Set(),

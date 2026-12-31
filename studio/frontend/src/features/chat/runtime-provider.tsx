@@ -374,7 +374,7 @@ import {
   createRunCheckpointScheduler,
 } from "./utils/run-checkpoint-scheduler";
 import { NEW_CHAT_DRAFT_ID, composerDraftKey, isQueryDraftId } from "./utils/composer-draft";
-import { draftFileNow, keepDraftFiles, replaceDraftFile } from "./utils/draft-files";
+import { draftFileNow, keepDraftFiles, onDraftFilesNotSaved, replaceDraftFile } from "./utils/draft-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
@@ -959,11 +959,11 @@ async function officeFileError(file: File, reason: string): Promise<string> {
 abstract class ReadDocumentAdapter implements AttachmentAdapter {
   abstract accept: string;
   protected abstract label(name: string, type: string): string;
-  protected abstract read(file: File): Promise<string>;
+  protected abstract read(file: File, signal?: AbortSignal): Promise<string>;
   private readonly texts: Readings = new Map();
 
   add({ file }: { file: File }): AsyncGenerator<PendingAttachment, void> {
-    return addWhileReading(file, this.texts, () => this.read(file));
+    return addWhileReading(file, this.texts, (signal) => this.read(file, signal));
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
@@ -974,7 +974,7 @@ abstract class ReadDocumentAdapter implements AttachmentAdapter {
   }
 
   remove(attachment: Attachment): Promise<void> {
-    this.texts.delete(attachment.id);
+    dropReading(this.texts, attachment.id);
     return Promise.resolve();
   }
 }
@@ -1014,11 +1014,12 @@ class OfficeAttachmentAdapter extends ReadDocumentAdapter {
     return byName ?? (type.includes("presentationml") ? "PPTX" : "XLSX");
   }
 
-  protected async read(file: File): Promise<string> {
+  protected async read(file: File, signal?: AbortSignal): Promise<string> {
     const label = this.label(file.name, file.type);
     try {
-      return await extractOfficeAttachmentText(file, label);
+      return await extractOfficeAttachmentText(file, label, signal);
     } catch (cause) {
+      if (signal?.aborted) throw cause;
       const message = (cause as Error | undefined)?.message;
       const tooLarge = `${label} file is too large: ${file.name}`;
       throw new Error(
@@ -5147,6 +5148,12 @@ export function ChatRuntimeProvider({
 
   const aui = useAui({});
   useEffect(endLeftTemporaryChats, []);
+  useEffect(() => onDraftFilesNotSaved((names) => {
+    toast.warning("Could not save these attachments with your draft", {
+      id: "draft-files-not-saved",
+      description: names.join(", "),
+    });
+  }), []);
   useEffect(() => {
     if (!initialThreadId && !newThreadNonce) {
       const { incognito, draftEpoch } = useChatRuntimeStore.getState();

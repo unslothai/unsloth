@@ -17,7 +17,6 @@ export function castNames(scene: ChatScene | null | undefined, characters: Recor
   return names.every((name): name is string => typeof name === "string") ? names : null;
 }
 
-/** Still named after its cast, and due a title from its topic. Roleplay keeps the names unless Auto-title is on. */
 export function awaitsTopicTitle(
   title: string | undefined,
   scene: ChatScene | null | undefined,

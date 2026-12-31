@@ -132,6 +132,7 @@ import {
 } from "./presets/preset-load-config";
 import {
   type ProviderCapabilities,
+  limitSamplingTemperature,
   externalMaxTokensUnboundedAtMax,
   externalServedWindowPending,
   getExternalMaxOutputTokens,
@@ -1552,9 +1553,9 @@ export function ChatSettingsPanel({
             {showTemperature ? (
               <ParamSlider
                 label={t("runSettings.sampling.temperature")}
-                value={params.temperature}
+                value={limitSamplingTemperature(params.temperature, providerCapabilities)}
                 min={0}
-                max={2}
+                max={providerCapabilities?.maxTemperature ?? 2}
                 step={0.01}
                 onChange={set("temperature")}
                 info={t("runSettings.sampling.temperatureInfo")}

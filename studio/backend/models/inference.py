@@ -171,6 +171,7 @@ class LoadRequest(BaseModel):
     _gguf_companion_roots_set: bool = PrivateAttr(default = False)
     # Auto-switch only: the owner-override alias, so the managed path-flag check reads the same row.
     _override_alias_id: Optional[str] = PrivateAttr(default = None)
+    _settings_key: Optional[str] = PrivateAttr(default = None)
     # The catalog id a load by path should keep advertising (Open WebUI /models/load).
     _advertised_id: Optional[str] = PrivateAttr(default = None)
     _submitted_model_path: Optional[str] = PrivateAttr(default = None)
@@ -4510,6 +4511,7 @@ class CompletionUsage(BaseModel):
     total_tokens: int = 0
     # Studio tool loops: final pass's prompt + completion (total_tokens sums every pass's completion).
     context_tokens: Optional[int] = None
+    prior_tool_prompts: Optional[dict[str, int]] = None
     prompt_tokens_details: Optional[dict] = Field(
         default_factory = lambda: {"cached_tokens": 0, "audio_tokens": 0}
     )
@@ -4526,8 +4528,10 @@ class CompletionUsage(BaseModel):
     def _omit_unset_context_tokens(self, handler):
         # Only tool loops set it; elsewhere the OpenAI usage object stays byte-identical.
         data = handler(self)
-        if isinstance(data, dict) and data.get("context_tokens") is None:
-            data.pop("context_tokens", None)
+        if isinstance(data, dict):
+            for name in ("context_tokens", "prior_tool_prompts"):
+                if data.get(name) is None:
+                    data.pop(name, None)
         return data
 
 
@@ -5517,7 +5521,9 @@ class DiffusionLoadRequest(BaseModel):
     local_files_only: bool = Field(
         False,
         description = "Load only local or cached model files. Stop if a required file is missing "
-        "instead of downloading it. Applies to this image load only.",
+        "instead of downloading it. Applies to this image load only. Without it, a load with missing files unloads "
+        "the chat model first and downloads then. To keep that model until the files are here, send true: missing "
+        "files are a 409 before anything is unloaded, and POST /api/inference/images/download-plan names them.",
     )
     planned_te_bf16_auto: bool = Field(
         False,
@@ -7180,6 +7186,10 @@ class DiffusionDownloadPlanResponse(BaseModel):
         "planned model (the model has no such encoder file and no way to make it, or the card cannot run it), or null when it "
         "can be asked for. Null as a whole when no family was resolved.",
     )
+    video_limits: Optional[VideoLimits] = Field(
+        None,
+        description = "Sizes, lengths and frame rates the planned video model takes; null for an image model.",
+    )
 
 
 class ChatImageModelRow(BaseModel):
@@ -7794,7 +7804,7 @@ class DiffusionStatusResponse(BaseModel):
     )
     generation_defaults_from_header: bool = Field(
         False,
-        description = "The loaded file's header names its model, so its file name does not decide the defaults",
+        description = "The model that the load found decides the defaults, not the name of its file",
     )
 
 
@@ -8469,7 +8479,7 @@ class AudioInputTranscribeRequest(SttContextSettings):
     engine: Optional[str] = Field(None, max_length = 64)
     device: Optional[Literal["auto", "cpu", "gpu"]] = None
     language: Optional[str] = Field(None, max_length = 64)
-    purpose: Literal["reference", "convert"] = "reference"
+    purpose: Literal["reference", "convert", "edit"] = "reference"
 
 
 class AudioInputTranscript(BaseModel):
@@ -8649,7 +8659,7 @@ class AudioCatalogModel(BaseModel):
     languages: Optional[List[str]] = None
     status: Optional[Literal["supported", "community", "experimental", "testing", "wip"]] = None
     size_bytes: Optional[int] = None
-    # GiB of GPU memory the load check requires for size_bytes; set per request (it reads the GPUs).
+    # GiB of GPU memory the load check requires for size_bytes; 0: another card than PyTorch's, not checked.
     estimated_resident_gb: Optional[float] = None
     # The smallest variant a GPU runs: a row fits a card when that variant does.
     smallest_size_bytes: Optional[int] = None
@@ -8698,8 +8708,9 @@ class VideoJobCreateRequest(BaseModel):
     )
     size: Optional[str] = Field(
         None,
-        description = "'<width>x<height>', a resolution preset of the loaded family. Left out, a clip "
-        "with a start or end picture takes a canvas near the picture's shape.",
+        description = "'<width>x<height>', a resolution preset of the loaded family (before a load: video_limits of "
+        "GET /api/inference/media/catalog). Left out, a clip with a start or end picture takes a canvas near the "
+        "picture's shape.",
     )
     # Unsloth Studio extensions; a plain OpenAI request leaves them all out.
     seed: MediaSeed = Field(
@@ -8773,7 +8784,6 @@ class VideoJobCreateRequest(BaseModel):
 
     @field_validator(
         "seed",
-        "negative_prompt",
         "steps",
         "guidance",
         "num_frames",
@@ -8861,7 +8871,9 @@ class VideoLoadRequest(BaseModel):
     local_files_only: bool = Field(
         False,
         description = "Load only local or cached model files. Stop if a required file is missing "
-        "instead of downloading it. Applies to this video load only.",
+        "instead of downloading it. Applies to this video load only. Without it, a load with missing files unloads "
+        "the chat model first and downloads then. To keep that model until the files are here, send true: missing "
+        "files are a 409 before anything is unloaded, and POST /api/inference/video/download-plan names them.",
     )
 
     load_token: Optional[str] = Field(
@@ -9172,7 +9184,9 @@ class VideoGenerateRequest(BaseModel):
         None,
         ge = 32,
         le = 2048,
-        description = "Frame width in pixels (a multiple of the loaded family's resolution_multiple near its presets)",
+        description = "Frame width in pixels (a multiple of the loaded family's resolution_multiple near its presets; "
+        "status defaults list both). Before a load they are in video_limits of GET /api/inference/media/catalog and "
+        "POST /api/inference/video/download-plan.",
     )
     height: Optional[int] = Field(
         None,
@@ -9184,7 +9198,8 @@ class VideoGenerateRequest(BaseModel):
         None,
         ge = 1,
         le = MAX_VIDEO_NUM_FRAMES,
-        description = "Number of frames; must lie on the family's temporal lattice (k * frame_step + frame_offset)",
+        description = "Number of frames; must lie on the family's temporal lattice (k * frame_step + frame_offset; "
+        "for the values see width)",
     )
     fps: Optional[int] = Field(
         None, ge = 1, le = 120, description = "Playback frame rate (default per family)"
@@ -9631,20 +9646,9 @@ class VideoLoadProgressResponse(BaseModel):
     )
 
 
-class VideoGenerationDefaults(BaseModel):
-    """Per-family generation defaults + shape constraints for the loaded video model."""
+class VideoLimits(BaseModel):
+    """Sizes, lengths and frame rates a video model family takes."""
 
-    steps: int = Field(..., description = "Default denoising steps")
-    guidance: float = Field(..., description = "Default guidance scale")
-    negative_prompt: Optional[str] = Field(
-        None,
-        description = "The negative prompt a guided request gets when it names none, or null for no text",
-    )
-    fixed_recipe: bool = Field(
-        False,
-        description = "Whether every clip runs at these steps and guidance, whatever a request asks",
-    )
-    from_lora: bool = Field(False, description = "Steps and guidance are those of an active LoRA")
     num_frames: int = Field(..., description = "Default frame count")
     fps: int = Field(..., description = "Default playback frame rate")
     fps_range: Optional[list[int]] = Field(
@@ -9682,6 +9686,22 @@ class VideoGenerationDefaults(BaseModel):
         None,
         description = "Widest long:short ratio accepted off the presets (see custom_size_min_pixels)",
     )
+
+
+class VideoGenerationDefaults(VideoLimits):
+    """Per-family generation defaults + shape constraints for the loaded video model."""
+
+    steps: int = Field(..., description = "Default denoising steps")
+    guidance: float = Field(..., description = "Default guidance scale")
+    negative_prompt: Optional[str] = Field(
+        None,
+        description = "The negative prompt a guided request gets when it names none, or null for no text",
+    )
+    fixed_recipe: bool = Field(
+        False,
+        description = "Whether every clip runs at these steps and guidance, whatever a request asks",
+    )
+    from_lora: bool = Field(False, description = "Steps and guidance are those of an active LoRA")
     canvas_short_edge: Optional[int] = Field(
         None,
         description = "Short edge a source-derived canvas aims for, or null when the family "

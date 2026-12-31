@@ -15,11 +15,13 @@ from fastapi.testclient import TestClient
 
 import core.inference.gpu_arbiter as gpu_arbiter
 import core.inference.video as video_module
+import core.inference.video_cpu_host as video_cpu_host
 import core.inference.video_gallery as gallery_module
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.video_families import (
     VIDEO_CANCELLED_MSG,
     VIDEO_NOT_LOADED_MSG,
+    detect_video_family,
 )
 import routes.video as video_routes
 from routes.video import router as video_router
@@ -34,9 +36,18 @@ def _shared_setup_1(client):
 
 def _nvfp4_not_rerouted(monkeypatch):
     """Blackwell host: explicit nvfp4 still reaches the precision gates."""
+    import types
+
     from core.inference import diffusion_nvfp4_route as nvfp4_route
+
     monkeypatch.setattr(
         nvfp4_route, "device_profile", lambda **kw: nvfp4_route.DeviceProfile("nvidia", ((10, 0),))
+    )
+    # A Mac refuses these picks for another reason first.
+    monkeypatch.setattr(
+        video_module,
+        "resolve_diffusion_device_target",
+        lambda **kw: types.SimpleNamespace(device = "cuda"),
     )
 
 
@@ -175,7 +186,7 @@ class _FakeBackend(video_module.VideoBackend):
             raise ValueError(
                 f"'{model_path}' is not a supported text-to-video model. Supported families: ltx-2."
             )
-        return object()
+        return detect_video_family("Lightricks/LTX-2")
 
     def begin_load(self, model_path, **kwargs):
         self.loaded = True
@@ -254,15 +265,13 @@ def _pin_video_fetch_to_the_named_repo(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
-def _ample_cpu_host_ram(monkeypatch):
-    """CPU-only runners would otherwise check their own host RAM."""
-    import core.inference.video_cpu_host as video_cpu_host
-    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *a, **k: 1 << 30)
-
-
-@pytest.fixture(autouse = True)
 def _healthy_diffusers(healthy_diffusers):
     """Fakes diffusers: the H3 download plan imports it, and backend CI installs none."""
+
+
+def host_with_enough_ram(monkeypatch):
+    """_FakeBackend's family is the real LTX-2: its CPU check must not read this machine's RAM."""
+    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *_a, **_k: 1 << 20)
 
 
 @pytest.fixture
@@ -281,6 +290,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(
         devmod, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cpu")
     )
+    host_with_enough_ram(monkeypatch)
 
     monkeypatch.setattr(gallery_module, "gallery_dir", lambda: tmp_path)
 
@@ -1332,6 +1342,15 @@ def test_video_download_plan_forwards_the_encoder_policy(client, monkeypatch):
     assert resp.status_code == 200
     assert seen["text_encoder_quant"] == "fp8"
     assert seen["hf_token"] == "hf_secret"
+    limits = resp.json()["video_limits"]  # before the load, and the files are not even here
+    assert [768, 512] in limits["resolution_presets"] and [512, 320] not in limits[
+        "resolution_presets"
+    ]
+    assert (limits["frame_step"], limits["frame_offset"], limits["resolution_multiple"]) == (
+        8,
+        1,
+        32,
+    )
 
 
 def test_video_download_plan_of_a_gated_repo_uses_a_managed_accounts_token(client, monkeypatch):

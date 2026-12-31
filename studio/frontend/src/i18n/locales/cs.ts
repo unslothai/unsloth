@@ -3268,7 +3268,7 @@ export const cs = {
           "Stáhnout GGUF uvedený v požadavku API, který ještě není stažený. Kdokoli s klíčem API pak může využívat disk a přenosovou kapacitu.",
         idleUnload: "Automatické uvolnění při nečinnosti",
         idleUnloadDescription:
-          "Uvolnit VRAM po tomto počtu sekund nečinnosti. 0 ponechá model načtený, minimum je 60.",
+          "Uvolnit VRAM po tomto počtu sekund nečinnosti. Další zpráva model znovu načte. 0 ponechá model načtený, minimum je 60.",
         idleSecondsAriaLabel:
           "Sekundy do automatického uvolnění při nečinnosti",
         mediaEnable: "Přepínat model obrázků a videa podle požadavku",
@@ -3282,9 +3282,6 @@ export const cs = {
           "Sekundy do automatického uvolnění modelů obrázků a videa při nečinnosti",
         mediaIdlePaused:
           "Pozastaveno, dokud je zapnutá možnost Ponechat model v paměti GPU.",
-        idleNeedsEnable:
-          "Nejprve zapněte možnost Přepínat model podle požadavku.",
-        idleActiveViaEnv: "Aktivní přes UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Nastavení automatického přepínání modelu se nepodařilo načíst.",
         saveError:
@@ -4282,7 +4279,7 @@ export const cs = {
         keepResident: "Ponechat model v paměti GPU",
         keepResidentDescription: "Zůstat ve VRAM mezi prompty.",
         keepResidentHint:
-          "Dokud je model načtený, nevracet váhy do systémové RAM. Vypne automatické uvolnění při nečinnosti, a pokud váhy přece jen leží v RAM hostitele (sjednocená paměť nebo částečné přesunutí na GPU), předá také --mlock, aby je operační systém nemohl odstránkovat a při dalším promptu znovu nahrávat.",
+          "Dokud je model načtený, nevracet váhy do systémové RAM. Vypne automatické uvolnění při nečinnosti, a pokud váhy přece jen leží v RAM hostitele (sjednocená paměť nebo částečné přesunutí na GPU), předá také --mlock, aby je operační systém nemohl odstránkovat a při dalším promptu znovu nahrávat. Když počítač přejde do režimu spánku, může Windows model přesto přesunout do RAM.",
         noRamReserve: "Nerezervovat pro model systémovou RAM",
         noRamReserveDescription:
           "Omezit RAM hostitele vyhrazenou pro váhy modelu.",
@@ -7132,6 +7129,7 @@ export const cs = {
       descriptionPlaceholder: "{{char}} je bývalý strážce majáku, který...",
       greetings: "Pozdravy",
       greetingsHint: "Jak začíná nový chat.",
+      greetingsOpenWith: "Nové chaty začínají pozdravem „{greeting}“. Šipkami pod ním přepnete na ostatní.",
       mainGreeting: "Hlavní",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Přidat pozdrav",

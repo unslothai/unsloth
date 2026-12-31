@@ -553,7 +553,8 @@ def _lora_survives_requant(model, quantization_method):
 
 
 def _is_gguf_of(path, method):
-    return os.path.basename(path).endswith(f".{method.upper()}.gguf")
+    name = os.path.basename(path)
+    return name.endswith(f".{method.upper()}.gguf") and not name.startswith("mmproj-")
 
 
 @contextlib.contextmanager
@@ -996,6 +997,17 @@ def _cpu_model_config(name, adapter_base, where):
         return {}, name  # the load itself reports it
 
 
+def _refuse_cpu_nemochonk_full_finetuning(config, name, adapter_base, where):
+    """As the GPU loaders: a converted or merged copy may have any name."""
+    configuration = _import_without_triton("models.nemochonk.configuration").NemoChonkConfig
+    hub = {k: where.get(k) for k in ("token", "cache_dir", "local_files_only", "revision")}
+    if adapter_base is not None:
+        hub["revision"] = adapter_base[1]
+    _import_without_triton("models.nemochonk.convert").refuse_full_finetuning(
+        name, configuration.from_dict(config), **{k: v for k, v in hub.items() if v is not None}
+    )
+
+
 def _register_cpu_text_only_class(config):
     if config.get("model_type") == "glm5_next_text":
         _import_without_triton("models.gguf_packed_archs").glm5_next_causal_lm()
@@ -1093,6 +1105,8 @@ def _cpu_from_pretrained(
         config, config_name = _cpu_model_config(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
+        if kwargs.get("full_finetuning") and config.get("model_type") == "nemochonk":
+            _refuse_cpu_nemochonk_full_finetuning(config, config_name, adapter_base, where)
         _register_cpu_text_only_class(config)
         checks.stop_for_mlx_checkpoint(
             config.get("quantization_config"), config_name, where["token"]
@@ -1489,7 +1503,11 @@ def _install_cpu_label_smoothing_shift(trainer_cls):
 
 try:
     from transformers import Trainer as _HFTrainer
+
     _install_cpu_label_smoothing_shift(_HFTrainer)
+    _load_by_file(
+        "_cpu_ddp_defaults", "models", "_ddp_defaults.py"
+    ).patch_trainer_evaluation_before_train(_HFTrainer)
     del _HFTrainer
 except ImportError:
     pass

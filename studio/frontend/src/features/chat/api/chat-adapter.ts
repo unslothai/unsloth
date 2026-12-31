@@ -262,6 +262,7 @@ import {
   CLAUDE_AGENT_PROVIDER_TYPE,
   type ExternalProviderConfig,
   externalModelTakesVideo,
+  savedConnectionFields,
   isExternalModelId,
   isPromptCacheTtl,
   loadExternalProviders,
@@ -372,6 +373,7 @@ import {
   providerModelReplaysReasoning,
   providerSupportsPreserveThinking,
   getProviderCapabilities,
+  limitSamplingTemperature,
   providerHostsCodeExecution,
   providerSupportsBuiltinCodeExecution,
   providerSupportsBuiltinImageGeneration,
@@ -619,7 +621,7 @@ import {
   createOpenAIContainer,
   listOpenAIContainers,
 } from "./openai-containers";
-import { isProviderKeyRotationError } from "./providers-api";
+import { isProviderKeyRotationError, listProviderConfigs } from "./providers-api";
 import { watchSandboxCheck } from "./sandbox-capability";
 import {
   beginExternalResearchFollow,
@@ -772,6 +774,7 @@ interface ServerUsage {
   total_tokens: number;
   // context_tokens: Studio tool loops' context after the turn; total_tokens re-counts earlier completions.
   context_tokens?: number;
+  prior_tool_prompts?: { input: number; cached: number };
   prompt_tokens_details?: {
     cached_tokens?: number;
     cache_write_tokens?: number;
@@ -2449,10 +2452,23 @@ export function findLatestUserVideoBase64(
   return undefined;
 }
 
-function previousVideoTurn(messages: RunMessages) {
-  if (findLatestUserVideoBase64(messages)) return undefined;
-  const earlier = messages.filter((message) => message.role === "user").slice(0, -1);
-  for (const message of earlier.reverse()) {
+function previousVideoTurn(
+  messages: RunMessages,
+  external?: { checkpoint: string; provider: ExternalProviderConfig },
+) {
+  if (external) {
+    const { provider } = external;
+    const type = provider.backendProviderType ?? provider.providerType;
+    if (
+      !["custom", "vllm", "llama_cpp", "ollama"].includes(type) ||
+      provider.apiType === "responses" ||
+      provider.decisionsOnly
+    ) return undefined;
+  }
+  let latest = true;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message?.role !== "user") continue;
     const visible = modelVisibleMessage(message);
     const parts = [
       ...(visible.content ?? []),
@@ -2463,18 +2479,55 @@ function previousVideoTurn(messages: RunMessages) {
     for (const part of parts) {
       const base64 = extractVideoPartBase64(part);
       if (base64) {
+        if (latest) return undefined;
+        if (external) {
+          // A mismatched reply stamp must end the search, not fall back to an older clip.
+          const reply = messages[i + 1];
+          const stamp = reply?.role === "assistant"
+            ? reply.metadata?.custom?.modelStamp as ModelStamp | undefined
+            : undefined;
+          const { id, baseUrl, apiType } = external.provider;
+          if (
+            stamp?.modelId !== external.checkpoint ||
+            !stamp.videoConnectionKey ||
+            stamp.videoConnectionKey !== providerCompactionConnectionKey(id, baseUrl, apiType)
+          ) return undefined;
+        }
         const { mimeType } = part as unknown as { mimeType: string };
         return { id: message.id, url: `data:${mimeType};base64,${base64}` };
       }
     }
+    latest = false;
   }
   return undefined;
+}
+
+// The backend sends to the saved address, which may have changed since this page loaded.
+async function unlessConnectionMoved<T>(
+  replay: T | undefined,
+  provider: ExternalProviderConfig,
+): Promise<T | undefined> {
+  if (!replay) return undefined;
+  const saved = (await listProviderConfigs().catch(() => [])).find((row) => row.id === provider.id);
+  if (!saved) return undefined;
+  const { baseUrl, apiType } = savedConnectionFields(saved);
+  return providerCompactionConnectionKey(saved.id, baseUrl, apiType) ===
+    providerCompactionConnectionKey(provider.id, provider.baseUrl, provider.apiType)
+    ? replay
+    : undefined;
 }
 
 export function hasUncountableChatVideo(messages: RunMessages): boolean {
   if (findLatestUserVideoBase64(messages)) return true;
   const state = useChatRuntimeStore.getState();
   const checkpoint = state.params.checkpoint;
+  if (isExternalModelId(checkpoint)) {
+    const routing = resolveExternalRouting(checkpoint);
+    return routing.kind === "external" && previousVideoTurn(
+      pruneOutboundHistory(messages, true),
+      { checkpoint, provider: routing.provider },
+    ) !== undefined;
+  }
   if (
     !isServedByLlamaCpp({
       loadedIsGguf: state.loadedIsGguf,
@@ -6362,7 +6415,11 @@ export function createOpenAIStreamAdapter(
         uncapped: !isExternalRequest && compactingLlamaCppChat(runtime),
       });
       const replayReasoning = !isExternalRequest || (
-        providerSupportsPreserveThinking(externalProvider?.providerType) &&
+        providerSupportsPreserveThinking(
+          externalProvider?.providerType,
+          externalSelection?.modelId,
+          externalProvider,
+        ) &&
         runtime.preserveThinking
       ) || providerModelReplaysReasoning(
         externalProvider?.providerType,
@@ -6396,8 +6453,12 @@ export function createOpenAIStreamAdapter(
         (isGgufForCompaction || servedByMlx) && activeModel?.hasAudioInput
           ? previousAudioTurn(survivingMessages, !queuedRunSettings && !continuation)
           : undefined;
-      const replayVideo =
-        isGgufForCompaction && activeModel?.hasVideoInput
+      const replayVideo = externalProvider
+        ? await unlessConnectionMoved(
+            previousVideoTurn(survivingMessages, { checkpoint: params.checkpoint, provider: externalProvider }),
+            externalProvider,
+          )
+        : isGgufForCompaction && activeModel?.hasVideoInput
           ? previousVideoTurn(survivingMessages)
           : undefined;
       const lonePicture = sideContext.some(({ pictures }) => pictures)
@@ -6661,10 +6722,15 @@ export function createOpenAIStreamAdapter(
           !imageGenerationEnabledForThisTurn
         ) {
           disabledToolGuard =
-            `You do not have ${webLabel}, code execution, or image generation tools in this conversation. ` +
-            "Answer from your own knowledge. " +
-            "If a request genuinely requires tool use, live data fetch, running code, or image generation, " +
-            "inform the user that you do not have access to these capabilities. " +
+            (deepResearchArmed
+              ? "If deep_research is available, call it for factual questions and research requests " +
+                "as described, even for a single current fact. It can fetch live data for you. " +
+                "If it is unavailable, explain any relevant limitations. " +
+                `Direct ${webLabel}, code execution, and image generation are disabled. `
+              : `You do not have ${webLabel}, code execution, or image generation tools in this conversation. ` +
+                "Answer from your own knowledge. " +
+                "If a request genuinely requires tool use, live data fetch, running code, or image generation, " +
+                "inform the user that you do not have access to these capabilities. ") +
             "Do not return tool-call syntax inside your response.";
         } else if (!anyWebEnabledForThisTurn && !codeExecEnabledForThisTurn) {
           disabledToolGuard =
@@ -6909,6 +6975,9 @@ export function createOpenAIStreamAdapter(
       });
       const modelStamp: ModelStamp = {
         modelId: params.checkpoint,
+        ...(videoBase64 && externalProvider
+          ? { videoConnectionKey: providerCompactionTargetConnectionKey }
+          : {}),
         ...(!isExternalRequest && runtime.activeGgufVariant ? { ggufVariant: runtime.activeGgufVariant } : {}),
         ...((externalSelection?.modelId ?? selectedModelSummary?.name)
           ? { label: externalSelection?.modelId ?? selectedModelSummary?.name }
@@ -7581,15 +7650,16 @@ export function createOpenAIStreamAdapter(
         reasoningEffortDefault,
       );
       const externalReasoningFields: ReasoningRequestFields =
-        externalProvider?.providerType === "custom" &&
-        externalProvider.apiType !== "responses"
-          ? customReasoningRequestFields(
-              externalProvider.reasoningConfig,
-              externalReasoningEnabled,
-              selectedExternalEffort,
-            )
-          : externalReasoningCaps.supportsReasoning
-            ? externalReasoningCaps.reasoningStyle === "reasoning_effort"
+        !externalReasoningCaps.supportsReasoning
+          ? {}
+          : externalProvider?.providerType === "custom" &&
+              externalProvider.apiType !== "responses"
+            ? customReasoningRequestFields(
+                externalProvider.reasoningConfig,
+                externalReasoningEnabled,
+                selectedExternalEffort,
+              )
+            : externalReasoningCaps.reasoningStyle === "reasoning_effort"
               ? externalReasoningEnabled
                 ? { reasoning_effort: selectedExternalEffort }
                 : externalReasoningCaps.supportsReasoningOff
@@ -7599,8 +7669,7 @@ export function createOpenAIStreamAdapter(
                   thinking: {
                     type: externalReasoningEnabled ? "enabled" : "disabled",
                   },
-                }
-            : {};
+                };
       const localReasoningFields: ReasoningRequestFields = supportsReasoning
         ? reasoningStyle === "enable_thinking_effort"
           ?
@@ -7998,7 +8067,11 @@ export function createOpenAIStreamAdapter(
               ...studioToolHistoryRequestFieldsAfterReplay(
                 survivingMessages as unknown as ToolHistoryMessage[],
               ),
-              ...(providerSupportsPreserveThinking(externalProvider?.providerType)
+              ...(providerSupportsPreserveThinking(
+                externalProvider?.providerType,
+                externalSelection.modelId,
+                externalProvider,
+              )
                 ? { preserve_thinking: runtime.preserveThinking }
                 : {}),
               ...(externalProvider?.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE
@@ -8009,7 +8082,7 @@ export function createOpenAIStreamAdapter(
               video_base64: findLatestUserVideoBase64(currentTurnMessages),
               ...(resumesText ? { continue_final_message: true } : {}),
               ...(externalCapabilities?.temperature !== false
-                ? { temperature: params.temperature }
+                ? { temperature: limitSamplingTemperature(params.temperature, externalCapabilities) }
                 : {}),
               ...(externalCapabilities?.topP !== false && params.topP < 1
                 ? { top_p: params.topP }

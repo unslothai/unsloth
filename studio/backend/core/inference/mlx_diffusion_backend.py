@@ -2384,6 +2384,8 @@ class MlxDiffusionBackend:
         from core.inference.diffusion_lora import lora_unavailable_reason
         from hub.utils.gguf import extract_quant_token
 
+        from .diffusion import file_generation_defaults
+
         conditioning = conditioning_capabilities(state.family, ["txt2img"])
         conditioning["reference_resolutions"] = []
         conditioning["notes"] = []
@@ -2407,6 +2409,7 @@ class MlxDiffusionBackend:
             "model_kind": "gguf",
             "gguf_filename": state.gguf_filename,
             "gguf_variant": extract_quant_token(state.gguf_filename),
+            **file_generation_defaults(state),
             "cpu_offload": False,
             "offload_policy": "none",
             # Decided per generation; this is the last one's.

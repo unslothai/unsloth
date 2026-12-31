@@ -1898,6 +1898,8 @@ class WhisperSttSidecar:
         cancel_event: Optional[threading.Event] = None,
         on_progress = None,
         task: str = "transcribe",
+        *,
+        preloaded: bool = False,
     ) -> dict:
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -1943,6 +1945,8 @@ class WhisperSttSidecar:
         if fast:
             generate_kwargs["num_beams"] = 1
         with self._lock:
+            if preloaded and self.loaded_model != model_id:
+                raise SttModelBusyError("The voice model changed. Try this recording again.")
             try:
                 if on_progress is not None:
                     text = self._transcribe_decoded(

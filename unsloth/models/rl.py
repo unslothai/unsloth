@@ -549,7 +549,7 @@ def PatchRL(FastLanguageModel):
 
                         kept = eval_rows_kept(self)
                         if kept is not None:
-                            inputs = score_kept_eval_rows(inputs, *kept)
+                            inputs = score_kept_eval_rows(inputs, *kept, self)
                         try:
                             num_items_in_batch = self._get_num_items_in_batch(
                                 [eval_count_batch(self, inputs)], self.args.device
@@ -701,6 +701,10 @@ try:
 except Exception:
     def _unsloth_reset_stray_compile_cache(self): pass
 try:
+    from unsloth.models._utils import _inside_training_step
+except Exception:
+    def _inside_training_step(): return False
+try:
     from unsloth.models._utils import _unsloth_dataset_column_names
 except Exception:
     def _unsloth_dataset_column_names(dataset): return dataset.column_names
@@ -768,7 +772,20 @@ def prepare_for_training_mode(f):
             keep_media_towers_in_ram_for_training(self)
         except Exception as e:
             print("Unsloth: The vision / audio weights stay on the GPU (" + type(e).__name__ + ": " + str(e)[:200] + ")")
-        output = f(self, *args, **kwargs)
+        try:
+            output = f(self, *args, **kwargs)
+        except BaseException:
+            # A second Ctrl-C starts the reset again. Several processes: it would wait for a rank that may be gone.
+            alone = int(os.environ.get("WORLD_SIZE", "1") or 1) == 1
+            for _ in range(3 if alone and not _inside_training_step() else 0):
+                try:
+                    reset_unsloth_gradient_checkpointing_buffers()
+                    break
+                except KeyboardInterrupt:
+                    pass
+                except Exception:
+                    break
+            raise
         # Restore previous mode when possible
         if hasattr(self, 'model') and hasattr(self.model, "for_inference"):
             if _was_training is False and getattr(self, '_unsloth_tensor_parallel', False):
