@@ -202,6 +202,7 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
     const controller = new AbortController();
     let seen = 0;
     let drawn = 0;
+    let noted = false;
     let drawing = false;
     let latest: Uint8Array<ArrayBuffer> | undefined;
     let output: ImageBitmapRenderingContext | CanvasRenderingContext2D | null = null;
@@ -228,8 +229,9 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
         }
         if (output && "transferFromImageBitmap" in output) output.transferFromImageBitmap(bitmap);
         else output?.drawImage(bitmap, 0, 0);
-        noteFrame();
-        drawn = seen;
+        // A held frame counted when it came: drawing it must not turn a paused preview live.
+        if (!noted) noteFrame();
+        drawn = performance.now();
       }
       bitmap.close();
       if (bitmaps.length) animation = window.requestAnimationFrame(present);
@@ -265,7 +267,8 @@ export function EditorPreviewPanel({ onClose, threadId, shown = true }: { onClos
     const onFrame = (frame: Uint8Array<ArrayBuffer>) => {
       latest = frame;
       // A hidden tab draws one frame a second, and the newest one as soon as it is shown.
-      if (hidden.current && drawn && performance.now() - drawn < 1000) noteFrame();
+      noted = hidden.current && drawn > 0 && performance.now() - drawn < 1000;
+      if (noted) noteFrame();
       else void paint();
     };
     drawLatest.current = () => void paint();

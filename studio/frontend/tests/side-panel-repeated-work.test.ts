@@ -79,6 +79,7 @@ test("a hidden editor preview decodes no frames, and shows the newest one when i
   const drawn: number[] = [];
   let send: (frame: number) => void = () => undefined;
   let end = () => {};
+  let watch = () => {};
   const { EditorPreviewPanel } = load<{ EditorPreviewPanel: react.FC<Props> }>("features/chat/editor-preview/editor-preview-panel.tsx", {
     "@/features/auth": { authFetch: async () => ({ ok: true, body: {}, json: async () => ({ id: "s", pairing: "p" }) }) },
     "@/components/ui/button": { Button: (props: Props) => ((start = (props.children as unknown[])?.includes?.("Start preview") ? (props.onClick as () => void) : start), null) },
@@ -95,7 +96,7 @@ test("a hidden editor preview decodes no frames, and shows the newest one when i
   Object.assign(globalThis, {
     createImageBitmap: async (blob: Blob) => ({ width: 1, height: 1, frame: new Uint8Array(await blob.arrayBuffer())[0], close() {} }),
   });
-  Object.assign(globalThis.window, { location: { hostname: "localhost" }, setInterval: () => 0, clearInterval() {}, setTimeout, clearTimeout });
+  Object.assign(globalThis.window, { location: { hostname: "localhost" }, setInterval: (check: () => void) => (watch = check, 0), clearInterval() {}, setTimeout, clearTimeout });
   Object.assign(globalThis.document, { addEventListener() {}, removeEventListener() {} });
   const container = createContainer();
   const make = container.ownerDocument as unknown as { createElement: (name: string) => object };
@@ -127,8 +128,23 @@ test("a hidden editor preview decodes no frames, and shows the newest one when i
   assert.deepEqual(drawn, [1, 3]);
   await show(false);
   await frame(4);
+  const { now } = performance;
+  performance.now = () => now.call(performance) + 5000;
+  try {
+    await settle(() => watch());
+    assert.match(container.textContent, /Waiting for frames/);
+    await show(true);
+    for (const draw of frames.splice(0)) await settle(draw);
+    assert.deepEqual(drawn, [1, 3, 4]);
+    assert.match(container.textContent, /Waiting for frames/, "a frame held since before the pause does not make the preview live");
+  } finally {
+    performance.now = now;
+  }
+  await frame(5);
+  await show(false);
+  await frame(6);
   await settle(end);
-  assert.deepEqual(drawn, [1, 3, 4], "the last frame of a session that ended while hidden");
+  assert.deepEqual(drawn, [1, 3, 4, 5, 6], "the last frame of a session that ended while hidden");
   make.createElement = createElement;
   await settle(() => root.unmount());
 });
