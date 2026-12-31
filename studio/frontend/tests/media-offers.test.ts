@@ -351,3 +351,21 @@ test("the Hub page of FP8 or 4-bit files offers those files, before the other bu
   const noCard = host("cpu-only", row(["gguf"], ["unsloth/z-image-turbo", "unsloth/z-image-turbo-gguf"]));
   assert.deepEqual(page(bnb, noCard), ["gguf", ["GGUF", "unsloth/Z-Image-Turbo-GGUF"]]);
 });
+
+test("a page's own files say what a PC without a graphics card can do with them", () => {
+  const on = host(
+    "cpu-only",
+    row(["full"], ["ideogram-ai/ideogram-4-nf4", "unsloth/ideogram-4-nf4-diffusers", "ideogram-ai/ideogram-4.6-dev"]),
+    { ...row(["full"], ["nvidia/cosmos3-nano"]), needs_card: true },
+  );
+  const own = (repoId: string, catalog = IMAGE_CATALOG) => {
+    const offer = offersOfPick({ repoId }, catalog, on)?.offers.find((o) => o.kind === "own");
+    return offer && [Boolean(offer.cannotLoad), offer.note];
+  };
+  const slow = "They run on the processor, which is slow.";
+  for (const id of ["ideogram-ai/ideogram-4-nf4", "ideogram-ai/Ideogram-4.6-dev-nf4"])
+    assert.deepEqual(own(id), [false, `The files of this page, already in 4 bits. ${slow}`]);
+  assert.deepEqual(own("ideogram-ai/Ideogram-4.6-dev-fp8"), [false, `The files of this page, already in 8 bits. ${slow}`]);
+  assert.deepEqual(own("unsloth/ideogram-4-nf4-diffusers"), [true, "Needs a graphics card. Studio cannot run these files on this PC."]);
+  assert.deepEqual(own("nvidia/Cosmos3-Nano-FP8", VIDEO_CATALOG), [false, "Needs a graphics card. On this PC one clip takes several hours."]);
+});

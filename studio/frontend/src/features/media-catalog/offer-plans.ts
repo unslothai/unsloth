@@ -38,7 +38,10 @@ type Answers = Partial<Record<DownloadKind | "other_engine", OfferPlan | null>>;
 /** Plans every offer once the window is open; a GGUF for the other engine too. */
 export function useOfferPlans(request: DownloadOffersRequest | null, known: OfferPlan) {
   const [answers, setAnswers] = useState<Answers>(() => (request ? { [request.picked]: known } : {}));
-  const [kind, setKind] = useState<DownloadKind | null>(request?.picked ?? null);
+  const [kind, setKind] = useState<DownloadKind | null>(() => {
+    const picked = request?.offers.find((o) => o.kind === request.picked);
+    return picked && !picked.cannotLoad ? picked.kind : null;
+  });
   const [switched, setOtherEngine] = useState<boolean | null>(null);
   const start = useRef({ request, known });
   useEffect(() => {

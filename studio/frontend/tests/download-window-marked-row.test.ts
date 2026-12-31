@@ -6,7 +6,8 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { offersOfPick } from "../src/features/media-catalog/download-offers.ts";
-import { VIDEO_CATALOG } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
+import { IMAGE_CATALOG, VIDEO_CATALOG } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
+import type { HostClass } from "../src/features/model-picker/components/model-selector/host-artifact-policy.ts";
 import { normalizeMediaOffers } from "../src/lib/media-offers.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -16,9 +17,9 @@ const { useOfferPlans } = loadWithStubs<{ useOfferPlans: (request: object, known
 );
 
 /** The marked row of the window for this page, as it opens. */
-function marked(repoId: string, offers: string[], needs_card: boolean) {
+function marked(repoId: string, offers: string[], needs_card: boolean, hostClass: HostClass = needs_card ? "cpu-only" : "gguf-only") {
   const mediaOffers = normalizeMediaOffers([{ offers, needs_card, models: [repoId] }]);
-  const found = offersOfPick({ repoId }, VIDEO_CATALOG, { hostClass: needs_card ? "cpu-only" : "gguf-only", mediaOffers });
+  const found = offersOfPick({ repoId }, [...IMAGE_CATALOG, ...VIDEO_CATALOG], { hostClass, mediaOffers });
   const known = { plan: { entries: [], total_bytes: 0 }, entries: [{ bytes: 1 }] };
   let seen: ReturnType<typeof useOfferPlans> | undefined;
   const Window = () => {
@@ -36,4 +37,11 @@ test("the window opens with the server's first build marked, also on a PC withou
     assert.deepEqual(marked("Wan-AI/Wan2.2-TI2V-5B-Diffusers", ["gguf", "full"], needsCard), ["gguf", true]);
     assert.deepEqual(marked("Lightricks/LTX-2", ["full"], needsCard), ["full", true]);
   }
+});
+
+test("files that Studio cannot run on this PC are not marked", () => {
+  const nf4 = "ideogram-ai/ideogram-4-nf4";
+  assert.deepEqual(marked(`${nf4}-diffusers`, ["full"], false, "cpu-only"), [null, false]);
+  assert.deepEqual(marked(`${nf4}-diffusers`, ["full"], false, "dense-quant"), ["own", true]);
+  assert.deepEqual(marked(nf4, ["full"], false, "cpu-only"), ["own", true]);
 });

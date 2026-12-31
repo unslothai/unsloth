@@ -32,6 +32,8 @@ export interface DownloadOffer {
   note: string;
   best: boolean;
   needsCard: boolean;
+  /** Studio cannot run it on this PC: never marked, but it can still be downloaded. */
+  cannotLoad?: boolean;
   precision?: "none";
   weighEngines?: boolean;
 }
@@ -82,6 +84,7 @@ export function noteForSize(note: string, smaller: boolean): string {
   return smaller ? note : note.replace(/^Smaller files/, "Larger files");
 }
 
+const NEEDS_CARD = "Needs a graphics card. On this PC one clip takes several hours.";
 const FULL_NOTE = "The original weights. Needs the most memory.";
 
 const TITLES: Record<OfferKind, string> = {
@@ -112,7 +115,7 @@ function noteOf(
   { needsCard, fullIn8Bits, offers }: ModelOffers,
   first: boolean,
 ): string {
-  if (needsCard) return "Needs a graphics card. On this PC one clip takes several hours.";
+  if (needsCard) return NEEDS_CARD;
   if (kind === "fast_fp8") return `The full model in 8 bits.${first ? " The quickest on this card." : ""}`;
   if (kind === "gguf") {
     return !first && slowRowSuffix(artifact, hostClass, !alone, slowRows)
@@ -202,13 +205,13 @@ export function downloadOffersFor(
   }));
 }
 
-const OWN_FILES = /-(?:(fp8|int8)|nvfp4|nf4|nf4-diffusers|bnb-4bit)$/i;
+const OWN_FILES = /-(?:(fp8|int8)|nvfp4|nf4|(nf4-diffusers|bnb-4bit))$/i;
 
 /** The row for a page whose own files are 8 or 4 bits. They need PyTorch, so not where the server offers only a GGUF. */
 function ownFilesOf(
   id: string,
   catalog: CatalogGroup[],
-  { mediaOffers }: DownloadOffersHost,
+  { hostClass, mediaOffers }: DownloadOffersHost,
   builds: readonly DownloadOffer[],
 ): DownloadOffer | null {
   const listed = artifactForRepoId(id, catalog)?.artifact;
@@ -219,14 +222,20 @@ function ownFilesOf(
   const run = builds.some((o) => o.kind !== "gguf") || model?.offers.some((kind) => kind !== "gguf");
   if (!files || !run) return null;
   const bits = files[1] ? 8 : 4;
+  const needsCard = model?.needsCard ?? builds.some((o) => o.needsCard);
+  // Diffusers refuses bitsandbytes files on a processor; Studio reads Ideogram's own NF4 files itself.
+  const cannotLoad = hostClass === "cpu-only" && files[2] !== undefined;
+  const own = `The files of this page, already in ${bits} bits.`;
+  const slow = hostClass === "cpu-only" ? `${own} They run on the processor, which is slow.` : own;
   return {
     kind: "own",
     repoId: listed?.repoId ?? id.trim(),
     loadKind: "pipeline",
     title: `${bits}-bit files`,
-    note: `The files of this page, already in ${bits} bits.`,
+    note: cannotLoad ? "Needs a graphics card. Studio cannot run these files on this PC." : needsCard ? NEEDS_CARD : slow,
     best: false,
-    needsCard: model?.needsCard ?? false,
+    needsCard,
+    cannotLoad,
   };
 }
 
@@ -251,7 +260,7 @@ export function offersOfPick(
   if (pick.kind === undefined) {
     const builds = downloadOffersFor(pick.repoId, catalog, host, groupOfPage(pick.repoId, catalog, host));
     const own = ownFilesOf(pick.repoId, catalog, host, builds);
-    const offers = own ? [own, ...builds] : builds;
+    const offers = !own ? builds : own.cannotLoad ? [...builds, own] : [own, ...builds];
     return offers.length ? { offers, picked: offers[0].kind } : null;
   }
   const offers = downloadOffersFor(pick.repoId, catalog, host);
