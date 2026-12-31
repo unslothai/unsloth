@@ -261,3 +261,10 @@ test("the agent access (MCP) picks persist and reject unknown values", () => {
   assert.equal(out.mcpAgent, null);
   assert.equal(out.mcpOs, null);
 });
+
+test("archived pictures load thumbnails for their small tiles", () => {
+  assert.match(
+    readSrc("features/settings/components/archived-media-dialog.tsx"),
+    /fetchGalleryObjectUrl\(galleryThumbnailUrl\(row\.url\)\)/,
+  );
+});
