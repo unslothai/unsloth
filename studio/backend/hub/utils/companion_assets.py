@@ -198,6 +198,9 @@ _HOSTED_PIPELINE_ENCODER = "pipeline_encoder"
 # Read by a GGUF, and by the others while the released VAE is not on disk.
 _HOSTED_SPARE_VAE = "spare_vae"
 _HOSTED_GGUF_VAE = "gguf_vae"
+_NATIVE_PART = "native_part"
+_LTX23_PART = "ltx23_part"
+_LTX23 = ("video", "ltx-2.3")
 
 
 def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]:
@@ -315,9 +318,18 @@ def _build_hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, s
     try:
         from core.inference.video_minimax_h3 import (
             H3_AUDIO_VAE,
+            H3_GGUF_REPO,
+            H3_QWEN_Q2,
+            H3_QWEN_Q4,
             H3_VIDEO_VAE,
             h3_component_source,
         )
+        from core.inference.video_minimax_h3_te import H3_TE_Q4_K_M, h3_te_auto_scheme
+
+        pipeline_reads_it = h3_te_auto_scheme() == H3_TE_Q4_K_M
+        for owner in by_name.get("minimax-h3", ()):
+            kind = "text_encoder" if pipeline_reads_it else _NATIVE_PART
+            add(H3_GGUF_REPO, [H3_QWEN_Q2, H3_QWEN_Q4], owner, kind)
         for name, kind in ((H3_VIDEO_VAE, _HOSTED_SPARE_VAE), (H3_AUDIO_VAE, _HOSTED_GGUF_VAE)):
             repo = h3_component_source(name)
             for owner in by_name.get("minimax-h3", ()):
@@ -331,9 +343,35 @@ def _build_hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, s
             add(LTX25_TE_HOSTED_REPO, [LTX25_TE_HOSTED_FILE], owner, "text_encoder")
     except Exception as exc:  # noqa: BLE001
         logger.debug("LTX-2.5 encoder table unavailable: %s", exc)
+    try:
+        for registry, fam in families:
+            if registry == "video":
+                owner, kind = (registry, str(fam.name)), _NATIVE_PART
+                if fam.name == "ltx-2":
+                    owner, kind = _LTX23, _LTX23_PART
+                for repo, name in _native_video_parts(fam):
+                    add(repo, [name], owner, kind)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Native video part table unavailable: %s", exc)
 
     image_bases = {_normalise(b) for b in _with_mirrors(_curated_base_ids())}
     return {repo: files for repo, files in table.items() if repo not in image_bases}
+
+
+def _native_video_parts(fam) -> set[tuple[str, str]]:
+    from core.inference.video_sd_cpp import native_files
+
+    if not fam.name.startswith(("ltx", "wan")):
+        return set()
+    own = fam.gguf_repo or fam.base_repo
+    return {
+        (item.repo, item.filename)
+        for pick in ("dev-Q8_0", "distilled-Q8_0", "dev-Q2_K")
+        for item in native_files(fam, own, f"high_noise-{pick}.gguf")
+        if not item.role.endswith("diffusion_model")
+        and (item.role != "llm" or item.repo == own)
+        and not Path(item.repo).is_absolute()
+    }
 
 
 @lru_cache(maxsize = None)
@@ -444,25 +482,57 @@ def _staged_pipeline(repo) -> bool:
 
 def repo_holds_denoiser(repo, *, folders: bool = True) -> bool:
     names = list(_snapshot_relative_names(repo))
-    # folders=False is for artifact mirrors, whose transformer/ shards are no install.
-    if folders and any(holds_denoiser(name) for name in names):
-        return True
     repo_id = str(getattr(repo, "repo_id", "") or "")
+    supporting = hosted_supporting_names(repo_id)
+    # folders=False is for artifact mirrors, whose transformer/ shards are no install.
+    if folders and any(holds_denoiser(name) and name.lower() not in supporting for name in names):
+        return True
     hosted = _hosted_component_table()
     if _normalise(repo_id) in hosted:
         return _hosted_holds_unknown(hosted, repo)
     if _normalise(repo_id) in _component_only_repo_ids():
         return False
     encoder_casts = _te_prequant_names(repo_id)
+    vaes = _native_vae_names(repo_id)
     for name in names:
         if "/" in name or not name.lower().endswith(_WEIGHT_SUFFIXES):
             continue
-        # A pre-cast text encoder at the repo root is a companion, not a checkpoint.
-        if name.lower() in encoder_casts:
+        if name.lower() in encoder_casts or name.lower() in vaes:
             continue
         if _detect_family(repo_id, name) is not None:
             return True
     return bool(_video_pick_names(repo_id, [n for n in names if n.lower() not in encoder_casts]))
+
+
+def leftover_is_needed(repo, copies: Iterable) -> bool:
+    from hub.utils.hf_cache_state import repo_cache_dir_has_incomplete_blobs
+
+    copies = list(copies)
+    repo_id = str(getattr(repo, "repo_id", "") or "")
+    supporting = hosted_supporting_names(repo_id)
+
+    def parts(copy) -> set[str]:
+        return {name.lower() for name in _snapshot_relative_names(copy)} & supporting
+
+    own = parts(repo)
+    if not own:
+        return False
+    if _normalise(repo_id) in _video_gguf_repos() and any(
+        repo_cache_dir_has_incomplete_blobs(Path(copy.repo_path)) for copy in copies
+    ):
+        return True
+    return any(
+        copy.repo_path != repo.repo_path and repo_holds_denoiser(copy) and own - parts(copy)
+        for copy in copies
+    )
+
+
+def _video_gguf_repos() -> set[str]:
+    return {
+        _normalise(fam.gguf_repo)
+        for registry, fam in _family_tables()
+        if registry == "video" and fam.gguf_repo
+    }
 
 
 _VIDEO_COMPONENT_DIRS = frozenset(
@@ -517,6 +587,16 @@ def _te_prequant_names(repo_id: str) -> set[str]:
     except Exception as exc:  # noqa: BLE001 -- no table means no exclusions, as before
         logger.debug("te prequant names unavailable: %s", exc)
         return set()
+
+
+def _native_vae_names(repo_id: str) -> set[str]:
+    key = _normalise(repo_id)
+    vaes = [getattr(fam, "sd_cpp_vae", None) for _registry, fam in _family_tables()]
+    return {
+        str(vae[1]).lower()
+        for vae in vaes
+        if vae and vae[0] and key in {_normalise(rid) for rid in _with_mirrors([vae[0]])}
+    }
 
 
 def _component_only_repo_ids() -> set[str]:
@@ -957,6 +1037,11 @@ def _has_whole_vae(repo) -> bool:
     )
 
 
+def _may_be_ltx23(repo_id: str, names: Iterable[str]) -> bool:
+    from core.inference.video_families import ltx_named_version
+    return any(ltx_named_version(name, repo_id) in (None, "2.3") for name in list(names) or [None])
+
+
 def _add_hosted_dependents(
     required,
     cache_scans,
@@ -978,7 +1063,15 @@ def _add_hosted_dependents(
     dependents: dict[str, tuple[str, set[tuple[str, str]], bool]] = {}
     whole_vaes: set[tuple[str, str]] = set()
 
-    def depend(key: str, repo_id: str, families: set, reads_denoisers: bool) -> None:
+    def depend(
+        key: str,
+        repo_id: str,
+        families: set,
+        reads_denoisers: bool,
+        names: Iterable[str] = (),
+    ) -> None:
+        if ("video", "ltx-2") in families and _may_be_ltx23(repo_id, names):
+            families = families | {_LTX23}
         shown, known, reads = dependents.get(key, (repo_id, set(), False))
         dependents[key] = (shown, known | families, reads or reads_denoisers)
 
@@ -1000,7 +1093,7 @@ def _add_hosted_dependents(
                         *_video_pick_names(repo_id, _snapshot_relative_names(repo)),
                     ]
                     found = _checkpoint_families(repo_id, names)
-                    depend(key, repo_id, found | (families or set()), bool(families))
+                    depend(key, repo_id, found | (families or set()), bool(families), names)
                     continue
                 if not families:
                     continue
@@ -1021,20 +1114,24 @@ def _add_hosted_dependents(
         if file.file is None and not whole:
             continue
         key = os.path.join(file.folder, file.file or "")
-        depend(key, file.name, {(file.kind, str(file.family.name))}, whole)
+        depend(key, key, {(file.kind, str(file.family.name))}, whole)
+        dependents[key] = (file.name, *dependents[key][1:])
         if key.lower().endswith(".gguf"):
             ggufs.add(key)
     for own, (repo_id, families, reads_denoisers) in dependents.items():
         gguf = own in ggufs
-        unread = set() if gguf else {_HOSTED_GGUF_VAE}
+        unread = set() if gguf else {_HOSTED_GGUF_VAE, _NATIVE_PART}
         if not reads_denoisers:
             unread |= {_HOSTED_DENOISER, _HOSTED_PIPELINE_ENCODER}
+        mirrors = {_normalise(name) for name in _with_mirrors([own])}
         for repo_key, owners in listed.items():
             if repo_key == own:
                 continue
+            # Lightricks/LTX-2.5 is gated: its .safetensors file reads the parts of the mirror.
+            skip = unread - {_NATIVE_PART} if repo_key in mirrors else unread
             if any(
                 (r, f) in families
-                and k not in unread
+                and k not in skip
                 and (gguf or k != _HOSTED_SPARE_VAE or (r, f) not in whole_vaes)
                 for r, f, k in (cached[repo_key] if repo_key in cached else owners)
             ):

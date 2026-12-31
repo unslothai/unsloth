@@ -62,6 +62,7 @@ class _Hub:
         self.files = {repo: dict(files) for repo, files in FILES.items()}
         self.fetched: dict[tuple[str, str], int] = {}
         self.gated: set[str] = set()
+        self.xet: dict[str, str] = {}
         hub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -115,6 +116,9 @@ class _Hub:
                 self.send_response(200)
                 self.send_header("X-Repo-Commit", REV[repo])
                 self.send_header("ETag", f'"{_sha(data)}"')
+                if _sha(data) in hub.xet:
+                    self.send_header("X-Xet-Hash", hub.xet[_sha(data)])
+                    self.send_header("X-Xet-Refresh-Route", f"{hub.url}/xet")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 if self.command == "GET":
@@ -151,6 +155,9 @@ _WORKER = textwrap.dedent(
         def refused(*args, **kwargs):
             raise OSError(1314, "A required privilege is not held by the client")
         os.symlink = refused
+    if os.environ.get("TEST_FREE_BYTES"):
+        from utils import download_capacity
+        download_capacity.download_free_bytes = lambda _path: int(os.environ["TEST_FREE_BYTES"])
     from hub.workers import hf_download
     sys.argv = ["hf_download", "--repo-id", sys.argv[2], *sys.argv[4:]]
     hf_download.main()
@@ -165,17 +172,21 @@ def _download(
     *args,
     symlinks = "none",
     ok = True,
+    xet = False,
+    free = None,
 ):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HF_", "HUGGING", "UNSLOTH_"))}
     env.update(
         HF_ENDPOINT = hub.url,
         HF_HOME = str(tmp_path / "home"),
         HF_HUB_CACHE = str(tmp_path / "hub"),
-        HF_HUB_DISABLE_XET = "1",
+        HF_HUB_DISABLE_XET = "0" if xet else "1",
         HF_HUB_DISABLE_TELEMETRY = "1",
         UNSLOTH_STUDIO_HOME = str(tmp_path / "studio"),
         NO_PROXY = "127.0.0.1",
     )
+    if free is not None:
+        env["TEST_FREE_BYTES"] = str(free)
     done = subprocess.run(
         [sys.executable, "-c", _WORKER, str(_BACKEND_DIR), repo, symlinks, *args],
         env = env,
