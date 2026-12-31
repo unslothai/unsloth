@@ -51,6 +51,7 @@ import {
   stopLibraryAudio,
   stopLibraryAudioUnlessShown,
 } from "@/features/library/audio-playback";
+import { matchesSearch, searchTerms } from "@/lib/search-match";
 import { searchNames } from "@/features/library/shown-name";
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
 import "./library-attachment-picker.css";
@@ -167,13 +168,9 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   }, [aui, valid]);
 
   const results = useMemo(() => {
-    const search = query.trim().toLocaleLowerCase();
+    const terms = searchTerms(query);
     return items
-      .filter((item) =>
-        `${searchNames(item).join(" ")} ${item.fileName ?? ""}`
-          .toLocaleLowerCase()
-          .includes(search),
-      )
+      .filter((item) => matchesSearch(terms, ...searchNames(item), item.fileName))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 200);
   }, [items, query]);

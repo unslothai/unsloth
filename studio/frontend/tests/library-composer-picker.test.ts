@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createLibraryComposerAttachment } from "../src/features/library/composer-attachment.ts";
+import * as search from "../src/lib/search-match.ts";
 import { loadWithStubs, stubJsxRuntime, type StubElement } from "./helpers/module-stubs.ts";
 
 type Slot = {
@@ -81,12 +82,13 @@ function pickerHarness({
     "@/features/auth": { getAuthSessionEpoch: () => 1 },
     "@/features/library": {
       createLibraryComposerAttachment,
-      getLibrary: async () => ({ items: [{ id: "upload:report", name: "report.txt", model: null,
+      getLibrary: async () => ({ items: [{ id: "upload:report", name: "report.txt", fileName: "Monthly-March_2026.txt", model: null,
         sizeBytes: 12, contentType: "text/plain", source: "uploaded", updatedAt: 1 }] }),
       libraryItemFile: read,
       fileKind: () => "document",
       LibraryFileTooLarge: class extends Error {},
     },
+    "@/lib/search-match": search,
     "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
     "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
     "@hugeicons/core-free-icons": { GridViewIcon: "GridViewIcon", LeftToRightListBulletIcon: "ListIcon" },
@@ -153,6 +155,26 @@ function selectedRow(tree: StubElement): StubElement {
   assert.ok(row, "the loaded Library file must be selectable");
   return row;
 }
+
+test("the chat picker matches every search word in the saved or original file name", async () => {
+  const host = pickerHarness();
+  const instance = host.mount();
+  host.render(instance);
+  await turn();
+  const input = findNode(host.render(instance), (node) => node.props?.placeholder === "Search Library");
+  assert.ok(input);
+  const searchFor = (query: string) => {
+    (input.props.onValueChange as (value: string) => void)(query);
+    return !!findNode(host.render(instance), (node) => node.type === "CommandItem");
+  };
+  assert.equal(searchFor("2026 March"), true);
+  assert.equal(searchFor("TXT report"), true);
+  assert.equal(searchFor("march travel"), false);
+  assert.equal(searchFor("Monthly-March_2026.txt"), true);
+  assert.equal(searchFor("   "), true);
+  host.unmount(instance);
+});
+
 
 test("leaving Chat while the picker reads a file cancels attachment and closes the old picker", async () => {
   const read = deferred<File>();
