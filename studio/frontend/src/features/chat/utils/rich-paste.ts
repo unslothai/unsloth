@@ -322,9 +322,9 @@ function mathText(node: PasteNode, asShown: boolean): string | null {
     }
     if (asShown || !shown.trim()) return shown;
     if (/[\\^~]/.test(shown)) return null;
-    const tex = shown.replace(/[%#&_{}]/g, "\\$&").replaceAll("$", "\\textdollar ");
+    const tex = shown.replace(/[%#&_{}]/g, "\\$&").replaceAll("$", "\\textdollar ").replaceAll("|", tag === "MTEXT" ? "\\textbar{}" : "\\vert{}");
     if (tag === "MTEXT") return `\\text{${tex}}`;
-    return tag === "MI" && /^\p{L}{2}/u.test(shown) ? `\\operatorname{${tex}}` : tex;
+    return /^\p{L}{2}/u.test(shown) ? `\\operatorname{${tex}}` : tex;
   }
   const inner = parts.map((part) => mathText(part, asShown));
   if (inner.includes(null)) return null;

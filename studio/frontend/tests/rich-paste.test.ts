@@ -116,6 +116,9 @@ test("KaTeX words, set braces, dollars and binomials keep their meaning without 
     ["$\\operatorname{sin}x^{2}$", row(mi("sin"), mo("\u2061"), square(mi("x")))],
     ["$\\text{my\\_var is }x^{2}$", row(el("mtext", "my_var is "), square(mi("x")))],
     ["$\\textdollar 5x^{2}$", row(mi("$"), el("mn", "5"), square(mi("x")))],
+    ["$a\\operatorname{mod}x^{2}$", row(mi("a"), mo("mod"), square(mi("x")))],
+    ["$\\vert{}A\\vert{}x^{2}$", row(mo("|"), mi("A"), mo("|"), square(mi("x")))],
+    ["$\\text{a\\textbar{}b}x^{2}$", row(el("mtext", "a|b"), square(mi("x")))],
     ["$({n \\atop k})$", row(mo("("), choose, mo(")"))],
   ] as const) assert.equal(htmlNodeToMarkdown(katex(math, "drawn")), shown);
 });
