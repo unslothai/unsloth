@@ -17,7 +17,7 @@ import { TelegramLogo } from "../telegram-logo";
 import { patchClawSettings } from "../api";
 import { ClawModelRow, ClawZonePicker } from "../pickers";
 import { SELECT_TRIGGER, SettingsRow } from "../settings/settings-ui";
-import { useClawStore } from "../store";
+import { dispatch, useClawStore } from "../store";
 import { useClawLifecycle } from "./use-claw-lifecycle";
 import { CLAW_AGENT_FILL } from "./claw-bubbles";
 import { CLAW_PANE_TOP } from "./claw-stage";
@@ -52,6 +52,7 @@ export function ClawSetupCard(): ReactElement {
     await start({ zoneChosen: true });
     if (!keepRunning) {
       await patchClawSettings({ enabled: false }).catch(() => undefined);
+      dispatch([{ kind: "settingsChanged" }]);
     }
     setSaving(false);
   };

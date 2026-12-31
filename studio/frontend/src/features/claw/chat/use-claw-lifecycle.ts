@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { useT } from "@/i18n";
 import { browserTimeZone } from "@/lib/time-format";
 import { eraseClaw, patchClawSettings, rebootClaw, startClaw, stopClaw } from "../api";
-import { forgetClaw, refreshClawStatus, useClawStore } from "../store";
+import { dispatch, forgetClaw, refreshClawStatus, useClawStore } from "../store";
 import { firstStartZone } from "../time-zone";
 
 export function useClawLifecycle(): {
@@ -26,6 +26,8 @@ export function useClawLifecycle(): {
       const zone = zoneChosen ? null : firstStartZone(useClawStore.getState().status, browserTimeZone());
       if (zone) await patchClawSettings({ timezone: zone }).catch(() => undefined);
       useClawStore.getState().setStatus(await startClaw());
+      // Before the first start no events are followed, so open settings would keep what they read then.
+      dispatch([{ kind: "settingsChanged" }]);
     } catch (error) {
       toast.error(t("claw.actions.startFailed", { name }), {
         description: error instanceof Error ? error.message : undefined,
