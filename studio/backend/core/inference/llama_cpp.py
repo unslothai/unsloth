@@ -57112,12 +57112,12 @@ class LlamaCppBackend:
                                         break
                             _apply_mmproj_cpu_pin(_mm_floor_ctx, quiet = True)
                             _mm_needs_fit = True
-                            _visit_tokens = extra_args_image_max_tokens(extra_args)
-                            if (
-                                _visit_tokens is None
-                                and self._dflash_small_mmproj_picked
-                                and not _user_sized_fit(extra_args)
-                            ):
+                            _visit_tokens = (
+                                extra_args_image_max_tokens(extra_args)
+                                if self._dflash_small_mmproj_picked
+                                else 0
+                            )
+                            if _visit_tokens is None and not _user_sized_fit(extra_args):
                                 from utils.models.gguf_metadata import (
                                     read_mmproj_vision_projector_type,
                                 )
