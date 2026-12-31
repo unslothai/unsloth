@@ -10646,7 +10646,8 @@ def _forward_weights_router_aux(owner):
                 break
             if fn not in seen:
                 seen.append(fn)
-                if "unsloth_ga_scale_aux_loss" in code.co_names:
+                # Without a GPU Zoo's forward is a closure: the name is in co_freevars.
+                if "unsloth_ga_scale_aux_loss" in code.co_names + code.co_freevars:
                     return True
                 scope = getattr(fn, "__globals__", None) or {}
                 if depth > 0:

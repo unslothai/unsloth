@@ -6116,6 +6116,8 @@ export const zhTW = {
         preferenceKtoBatchSize: "KTO 需要至少 2 的批次大小。",
         preferencePromptLength: "最大提示長度必須小於上下文長度。",
         embeddingLearningRateRange: "請輸入大於 0 且小於 1 的嵌入學習率。",
+        imageLoraTargetRequired:
+          "沒有可訓練的內容。請開啟視覺層或語言層，以及注意力模組或 MLP 模組。",
         cptLoraTargetRequired:
           "請至少選擇一個投影模組，例如 q_proj。embed_tokens 和 lm_head 需要與 LoRA 一起訓練，無法單獨訓練。",
         decisionColumnsMissing:

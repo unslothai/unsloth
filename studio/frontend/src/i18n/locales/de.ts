@@ -6167,6 +6167,8 @@ export const de = {
         preferencePromptLength: "Die maximale Prompt-Länge muss kürzer als die Kontextlänge sein.",
         embeddingLearningRateRange:
           "Geben Sie eine Embedding-Lernrate größer als 0 und kleiner als 1 ein.",
+        imageLoraTargetRequired:
+          "Nichts zu trainieren. Aktivieren Sie Vision- oder Sprach-Schichten und Attention- oder MLP-Module.",
         cptLoraTargetRequired:
           "Wählen Sie mindestens ein Projektionsmodul aus, etwa q_proj. embed_tokens und lm_head trainieren zusammen mit LoRA, nicht allein.",
         decisionColumnsMissing:

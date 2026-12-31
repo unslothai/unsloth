@@ -6066,6 +6066,8 @@ export const ko = {
         preferencePromptLength: "최대 프롬프트 길이는 컨텍스트 길이보다 짧아야 합니다.",
         embeddingLearningRateRange:
           "0보다 크고 1보다 작은 임베딩 학습률을 입력하세요.",
+        imageLoraTargetRequired:
+          "학습할 대상이 없습니다. 비전 또는 언어 레이어와 어텐션 또는 MLP 모듈을 켜세요.",
         cptLoraTargetRequired:
           "q_proj 같은 프로젝션 모듈을 하나 이상 선택하세요. embed_tokens와 lm_head는 LoRA와 함께 학습되며 단독으로는 학습되지 않습니다.",
         decisionColumnsMissing:
