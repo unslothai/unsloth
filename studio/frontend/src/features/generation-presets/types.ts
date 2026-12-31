@@ -40,6 +40,8 @@ export interface VideoGenerationPresetParams {
   flowShift: number | null;
   audioFlowShift: number | null;
   fps?: number | null;
+  /** The user emptied the field; an empty negativePrompt alone is an untouched field. */
+  negativeCleared?: true | null;
 }
 
 export interface TrainingPresetParams {

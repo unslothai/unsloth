@@ -1136,6 +1136,15 @@ def _generation_defaults(state: Any) -> tuple[int, float]:
     return video_lora.recommended_params(pipe) or (default_steps, default_guidance)
 
 
+def _default_negative_prompt(state: Any) -> Optional[str]:
+    from .video_dmd import state_dmd_timesteps
+
+    fam = state.family
+    if not fam.supports_cfg or state_dmd_timesteps(state) is not None:
+        return None
+    return getattr(fam, "default_negative_prompt", None)
+
+
 def _h3_turbo_recipe(fam: Any, pipe: Any) -> Any:
     if getattr(fam, "name", None) != "minimax-h3":
         return None
@@ -21874,6 +21883,12 @@ class VideoBackend:
                             len(dmd_ts),
                         )
                     steps, guidance, negative_prompt = len(dmd_ts), 1.0, None
+                # None is "not named", an empty text is "none".
+                unnamed_negative = (
+                    _default_negative_prompt(state) if max(guidance, guidance_2 or 0) > 1 else None
+                )
+                if negative_prompt is None:
+                    negative_prompt = unnamed_negative
                 if isinstance(state.pipe, video_sd_cpp.NativeVideoRuntime):
                     return video_sd_cpp.generate(
                         self,
@@ -22743,6 +22758,9 @@ class VideoBackend:
                     kwargs["prompt"] = [prompt] + [rider.prompt for rider in riders]
                     row_seeds = [int(seed)] + [int(rider.seed) for rider in riders]
                     kwargs["generator"] = row_generators(row_seeds, generator_device)
+                    for rider in riders:
+                        if rider.negative_prompt is None:
+                            rider.negative_prompt = unnamed_negative
                     negatives = [negative_prompt] + [rider.negative_prompt for rider in riders]
                     if not fam.supports_cfg:
                         for rider in riders:
@@ -24834,6 +24852,7 @@ class VideoBackend:
             "defaults": {
                 "steps": default_steps,
                 "guidance": default_guidance,
+                "negative_prompt": _default_negative_prompt(state),
                 "fixed_recipe": state_dmd_timesteps(state) is not None,
                 "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
                 "num_frames": fam.default_num_frames,
