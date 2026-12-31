@@ -412,7 +412,7 @@ def _linked_pages(*texts: str) -> list[str]:
 
 def _is_link_entry(line: str) -> bool:
     beside = _QUESTION_URL.sub("", _LINK_MARKUP.sub("", line))
-    return len(_linked_pages(line)) == 1 and not re.search(r"\w", beside)
+    return len(_linked_pages(line)) == 1 and not re.search(r"[^\W_]", beside)
 
 
 def _is_link_list(text: str) -> bool:
