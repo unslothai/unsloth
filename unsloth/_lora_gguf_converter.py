@@ -6,8 +6,7 @@ JOINED_TENSORS = ("attn_qkv_gate", "ssm_beta_alpha", "hc_attn_down_inject", "hc_
 PROJECTOR_NAME = r"vision|visual|image|audio|multi_modal_projector|mm_projector"
 DECODER_NAME = r"language_model|text_model"
 
-# Adds `ndim` (Muse Glimmer reads it); unlists the joined tensors converters merge since 2026-12-28; names the vision and
-# audio layers llama.cpp leaves out; converts Mistral 3 with the class that does the work, its wrapper writes the base.
+# Muse Glimmer reads `ndim`; converters merge JOINED_TENSORS since 2026-12-28; Mistral 3's wrapper writes the base.
 LORA_CONVERTER_RUNNER = (
     f"JOINED, PROJECTOR, DECODER = {JOINED_TENSORS!r}, {PROJECTOR_NAME!r}, {DECODER_NAME!r}\n"
     + """

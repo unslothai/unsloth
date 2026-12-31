@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""llama.cpp applies a LoRA GGUF to the text model only: the export says so, and never writes the base model instead."""
-
 import json
 import subprocess
 import sys
@@ -127,7 +125,6 @@ def test_a_lora_on_the_vision_layers_alone_is_refused(tmp_path):
     ],
 )
 def test_mistral_3_is_converted_with_the_class_that_does_the_work(tmp_path, hparams, expected):
-    # The wrapper hands write() to a second model, which holds the base weights and not the LoRA.
     done = _run(tmp_path, _TEXT, hparams, "Wrapper", _INNER)
     arch = {"Ministral3Model": "mistral3", "Mistral4Model": "mistral4"}[expected]
     assert done.stdout.split() == ["CONVERTED", expected, arch], done.stderr
