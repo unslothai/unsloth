@@ -67,20 +67,42 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
             return all(other not in seen and is_random(other, seen) for other in used)
         return kind(name) == "sampler"
 
+    def with_context(mapping):
+        """Adds what the prompt of the answer showed beside the question, such as a passage."""
+        pair = {role: name for name, role in mapping.items()}
+        if len(mapping) != 2 or len(pair) != 2:
+            return mapping
+        shown = _reads(columns.get(pair["assistant"], {})) - mapping.keys()
+        shown = [name for name in names if name in shown and kind(name) not in _GRADES]
+        ends = {"question": pair["user"], "answer": pair["assistant"]}
+        guess = detect_custom_format_heuristic(
+            [
+                {
+                    **{name: row.get(name) for name in shown},
+                    **{k: row.get(v) for k, v in ends.items()},
+                }
+                for row in rows
+            ]
+        )
+        if not guess or (guess.get("question"), guess.get("answer")) != ("user", "assistant"):
+            return mapping
+        return {**mapping, **{name: guess[name] for name in shown if name in guess.keys() - ends}}
+
     system = [name for name in names if "system" in name.lower() and kind(name) not in _GRADES]
     written = [name for name in names if kind(name) in _WRITTEN and name not in system]
     if len(written) > 1:
         mapping = by_name([*system, *written])
         if mapping:
-            return mapping
+            return with_context(mapping)
         for answer in reversed(written):
             shown = [name for name in written if name in _reads(columns[answer]) and name != answer]
             if shown:
                 roles = {shown[0]: "user", answer: "assistant"}
-                return {**{name: "system" for name in system[:1]}, **roles}
-    return by_name(
+                return with_context({**{name: "system" for name in system[:1]}, **roles})
+    mapping = by_name(
         [name for name in names if name in system or not (kind(name) in _GRADES or is_random(name))]
     )
+    return with_context(mapping) if mapping else None
 
 
 def run_mapping(

@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import importlib
 import json
+import sys
+import types
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from datasets import Dataset
@@ -11,6 +15,38 @@ from hub.schemas.datasets import CheckFormatRequest
 from hub.services.datasets.formatting import check_format_response
 from hub.utils.dataset_format import check_dataset_format
 from utils.paths import recipe_datasets_root
+
+_STUBBED: list[str] = []
+
+
+def _stub_if_missing(name, attrs):
+    """Stub unsloth and trl, absent from the backend job; __spec__ None keeps the shadow guard inert."""
+    if name in sys.modules:
+        return
+    try:
+        importlib.import_module(name)
+        return
+    except Exception:  # noqa: BLE001 - unusable here either way, so stub it
+        pass
+    _STUBBED.append(name)
+    mod = types.ModuleType(name)
+    mod.__spec__ = None
+    for attr in attrs:
+        setattr(mod, attr, MagicMock())
+    sys.modules[name] = mod
+    parent, _, child = name.rpartition(".")
+    if parent and parent in sys.modules:
+        setattr(sys.modules[parent], child, mod)
+
+
+_stub_if_missing("unsloth", ("FastLanguageModel", "FastVisionModel", "is_bfloat16_supported"))
+_stub_if_missing("unsloth.chat_templates", ("get_chat_template",))
+_stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
+
+import core.training.trainer as trainer_module  # noqa: E402
+
+for _name in reversed(_STUBBED):
+    sys.modules.pop(_name, None)
 
 _RECIPES = (
     Path(__file__).resolve().parents[2] / "frontend/src/features/data-recipes/learning-recipes"
@@ -149,8 +185,33 @@ def _text(
             ],
             {"system_prompt": "system", "frage": "user", "antwort": "assistant"},
         ),
+        (
+            [
+                {"name": "context", "column_type": "seed-dataset"},
+                _text("question", "Ask about {{ context }}"),
+                _text("answer", "{{ context }} {{ question }}"),
+            ],
+            {"context": "system", "question": "user", "answer": "assistant"},
+        ),
+        (
+            [
+                {"name": "passage", "column_type": "seed-dataset"},
+                {"name": "topic", "column_type": "sampler"},
+                _text("frage", "Ask about {{ passage }}"),
+                _text("antwort", "{{ topic }} {{ passage }} {{ frage }}"),
+            ],
+            {"passage": "system", "frage": "user", "antwort": "assistant"},
+        ),
+        (
+            [
+                {"name": "context", "column_type": "seed-dataset"},
+                _text("question", "Ask about {{ context }}"),
+                _text("answer", "Answer {{ question }}"),
+            ],
+            {"question": "user", "answer": "assistant"},
+        ),
     ],
-    ids = ["own_names", "clear_names", "system"],
+    ids = ["own_names", "clear_names", "system", "passage", "passage_own_names", "unseen_passage"],
 )
 def test_a_recipe_of_your_own(columns, mapping):
     assert _check(_run("own", columns)).suggested_mapping == mapping
@@ -274,7 +335,6 @@ def _formatter():
 
 
 def test_a_run_without_a_mapping_trains_the_same_columns(monkeypatch):
-    trainer_module = pytest.importorskip("core.training.trainer")
     recipe = json.loads((_RECIPES / "text-to-python.json").read_text(encoding = "utf-8"))["recipe"]
     folder = _run("text-to-python", recipe["columns"])
     seen, formatted = _formatter()
@@ -310,7 +370,6 @@ _EVALS = [
 
 @pytest.mark.parametrize("evals, mapping", _EVALS, ids = ["same", "alpaca", "other_names"])
 def test_eval_rows_only_get_columns_that_they_have(monkeypatch, evals, mapping):
-    trainer_module = pytest.importorskip("core.training.trainer")
     train, held_out = _files(_own_recipe(), evals)
     seen, formatted = _formatter()
     monkeypatch.setattr(trainer_module, "format_and_template_dataset", formatted)
