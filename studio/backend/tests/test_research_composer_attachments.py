@@ -836,7 +836,9 @@ def test_links_in_pasted_notes_leave_a_step_for_the_planned_search(
 
 
 @pytest.mark.parametrize("inline", [False, True])
-@pytest.mark.parametrize("line", ["{0}", "- {0}", "1. [Yields]({0})", "[{0}]({0})"])
+@pytest.mark.parametrize(
+    "line", ["{0}", "- {0}", "1. [Yields]({0})", "[{0}]({0})", '- [Yields]({0} "First report")']
+)
 def test_pasted_link_list_is_read_in_full(research_home, monkeypatch, line, inline):
     urls = ["https://docs.test/one", "https://docs.test/two"]
     listed = "\n".join(line.format(url) for url in urls)
@@ -857,6 +859,7 @@ def test_pasted_link_list_is_read_in_full(research_home, monkeypatch, line, inli
         "Our trial improved yields ({0}).",
         "- Yields rose again, as {0} reports.",
         "[Our trial]({0}) improved yields.",
+        '[Our trial]({0} "First report") improved yields (again).',
     ],
 )
 def test_article_with_one_link_per_paragraph_leaves_a_step_for_the_planned_search(
