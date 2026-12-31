@@ -974,6 +974,8 @@ def _trained_beside_the_lora(model, merge_writes_layers = False):
             return trained_base_weights(model)[2]
         except ImportError:
             pass
+    from ._loaded_weights import is_torchao_weight
+
     configs = [model.peft_config.get(a) for a in getattr(model, "active_adapters", None) or ()]
     biases = {getattr(config, "bias", "none") for config in configs} - {"none", None}
     return [
@@ -981,6 +983,7 @@ def _trained_beside_the_lora(model, merge_writes_layers = False):
         for name, param in model.get_base_model().named_parameters()
         if param.requires_grad
         and param.is_floating_point()
+        and not is_torchao_weight(param)
         and not _NO_BASE_WEIGHT.search(f".{name}")
         and not (biases and name.endswith("bias"))
     ]

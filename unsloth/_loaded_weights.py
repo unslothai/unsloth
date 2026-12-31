@@ -10,6 +10,7 @@ import re
 import shutil
 
 __all__ = [
+    "is_torchao_weight",
     "link_or_copy",
     "loaded_weights",
     "names_other_weights",
@@ -113,13 +114,29 @@ def older_zoo_mixes_saves(model):
     return "model.safetensors" in files and any("safetensors" in n for n in others)
 
 
+def _reverses(conversion):
+    """False for the reading of quantized weights (torchao), which has no way back and renames nothing."""
+    try:
+        conversion.reverse_transform()
+    except NotImplementedError:
+        return False
+    return True
+
+
 def _saved_names(model, params):
     """{name in the checkpoint: live tensor}, as save_pretrained names them."""
     from unsloth.import_fixes import _revert_weight_conversion_fn
 
     revert = _revert_weight_conversion_fn()
     if revert is not None:
-        return revert(model, dict(params))
+        conversions = model.__dict__.get("_weight_conversions", None)
+        try:
+            if isinstance(conversions, (list, tuple)):
+                model._weight_conversions = [c for c in conversions if _reverses(c)]
+            return revert(model, dict(params))
+        finally:
+            if isinstance(conversions, (list, tuple)):
+                model._weight_conversions = conversions
     named = {}
     renames = getattr(model, "_checkpoint_conversion_mapping", None) or {}
     for name, param in params.items():
@@ -196,6 +213,11 @@ def _differs(live, name, saved, table):
     return False
 
 
+def is_torchao_weight(param):
+    """A quantized weight of torchao: it does not train, although a load leaves `requires_grad` set."""
+    return type(param).__module__.startswith("torchao.")
+
+
 def trained_since_load(
     model,
     folder,
@@ -212,6 +234,7 @@ def trained_since_load(
         if param.requires_grad
         and param.is_floating_point()
         and param.device.type != "meta"
+        and not is_torchao_weight(param)
         and (only is None or name in only)
     }
     if not params:

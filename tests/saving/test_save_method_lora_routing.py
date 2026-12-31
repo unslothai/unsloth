@@ -409,7 +409,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
         monkeypatch,
         model,
         is_inkling2_config = lambda config: True,
-        base_changed_since_load = lambda model: False,
+        base_changed_since_load = lambda model, **kwargs: False,
         save_inkling2_merged_16bit = writer,
     )
     generic_save(
@@ -435,7 +435,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
         _collect_garbage = lambda before = None: None,
         clean_gpu_cache = None,
         is_inkling2_config = lambda config: True,
-        base_changed_since_load = lambda model: False,
+        base_changed_since_load = lambda model, **kwargs: False,
         save_inkling2_merged_16bit = writer,
     )["unsloth_save_model"]
     written.clear()
