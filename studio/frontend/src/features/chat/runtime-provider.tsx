@@ -915,7 +915,9 @@ class HtmlAttachmentAdapter implements AttachmentAdapter {
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
     const bytes = new Uint8Array(await attachment.file.arrayBuffer());
-    const text = extractHtmlAttachmentText(decodeHtmlAttachmentBytes(bytes));
+    const text = extractHtmlAttachmentText(decodeHtmlAttachmentBytes(bytes), {
+      includeFormValues: true,
+    });
     return documentText(attachment, `[HTML: ${attachment.name}]\n${text}`);
   }
 

@@ -325,6 +325,37 @@ test("extractHtmlAttachmentText keeps the ticked state of check boxes", async ()
   assert.equal(extracted, "☒ Ship\n\n☐ Docs\n\nSmoker: ☒ Yes ☐ No");
 });
 
+test("saved HTML attachments retain the values of visible fields only", async () => {
+  function field(type: string, value: string, parentElement?: object) {
+    const node = {
+      ...element("input"), type, value, parentElement,
+      hasAttribute: (name: string) => name === "value",
+      getAttribute: (name: string) => name === "type" ? type : null,
+      replaceWith(text: string) {
+        const children = node.parent!.childNodes;
+        children[children.indexOf(node)] = textNode(text);
+      },
+    };
+    return node;
+  }
+  const form = () => element(
+    "body",
+    element("p", textNode("Room"), field("text", "Twin room"), textNode("Guests"), field("number", "2")),
+    element("p", field("date", "2027-01-19"), field("time", "18:15"), field("number", "0")),
+    field("number", ""), field("password", "masked"), field("hidden", "internal"),
+    field("submit", "Buy"), field("range", "50"), field("color", "#000000"),
+    field("text", "old", { hidden: true }),
+    field("text", "old", { style: { display: "none" } }),
+    field("text", "old", { style: { visibility: "hidden" } }),
+  );
+  const actual = await withStubDom(form, () =>
+    extractHtmlAttachmentText("<html/>", { includeFormValues: true }),
+  );
+  assert.equal(actual, "Room Twin room Guests 2\n\n2027-01-19 18:15 0");
+  // Notebook outputs use the ordinary HTML callback without the attachment option.
+  assert.equal(await withStubDom(form, () => extractHtmlAttachmentText("<html/>")), "RoomGuests");
+});
+
 test("extractHtmlAttachmentText keeps superscript exponents", async () => {
   const sup = (text: string, attrs: Record<string, string> = {}) => ({
     ...element("sup", textNode(text)),

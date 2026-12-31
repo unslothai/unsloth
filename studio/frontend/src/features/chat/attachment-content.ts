@@ -1289,11 +1289,33 @@ function strictDecode(
   }
 }
 
-export function extractHtmlAttachmentText(html: string): string {
+function readSavedFields(doc: Document): void {
+  // A saved form can store the displayed answer only in the value attribute.
+  // Use the browser's normalized type and value, including its invalid-date handling.
+  for (const input of doc.querySelectorAll("input")) {
+    if (!input.hasAttribute("value") || !input.value) continue;
+    if (!/^(text|search|tel|url|email|number|date|month|week|time|datetime-local)$/.test(input.type)) continue;
+    if (hiddenInForm(input)) continue;
+    input.replaceWith(` ${input.value} `);
+  }
+}
+
+function hiddenInForm(node: HTMLElement | null): boolean {
+  for (; node; node = node.parentElement) {
+    if (node.hidden || node.style?.display === "none" || node.style?.visibility === "hidden") return true;
+  }
+  return false;
+}
+
+export function extractHtmlAttachmentText(
+  html: string,
+  { includeFormValues = false } = {},
+): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
   for (const el of doc.querySelectorAll("script, style, noscript, template")) {
     el.remove();
   }
+  if (includeFormValues) readSavedFields(doc);
   const preformatted: string[] = [];
   return normalizeExtractedText(collectHtmlBlockText(doc.body, preformatted))
     .split("\u0000")
