@@ -298,7 +298,7 @@ def test_a_gtx_10_leads_with_the_gguf(card, h3_plans):
     assert offers["minimaxai/minimax-h3-image"] == ([GGUF, FAST, FULL], False)
     for clip in ("lightricks/ltx-2.5-diffusers", "minimaxai/minimax-h3"):
         assert offers[clip] == ([GGUF, FULL], False)
-    assert offers["wan-ai/wan2.2-ti2v-5b-diffusers"] == ([FULL, GGUF], False)
+    assert offers["wan-ai/wan2.2-ti2v-5b-diffusers"] == ([GGUF, FULL], False)
     assert offers["stabilityai/sdxl-turbo"] == ([FULL], False)
     for capability in ((6, 0), (5, 2)):
         assert card(capability, torch.float16)["tongyi-mai/z-image-turbo"] == ([FULL, GGUF], False)

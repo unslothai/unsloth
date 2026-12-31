@@ -439,11 +439,7 @@ def _order(
     if auto == FAST_FP8:
         gguf_first = _is_gtx_10(target) or short_of_ram
         return [*gguf, FAST_FP8, FULL] if gguf_first else [FAST_FP8, *gguf, FULL]
-    gguf_first = (
-        (_is_gtx_10(target) and name != "wan2.2-ti2v-5b")
-        or _full_cannot_load(model, target)
-        or short_of_ram
-    )
+    gguf_first = _is_gtx_10(target) or _full_cannot_load(model, target) or short_of_ram
     return [*gguf, FULL] if gguf_first else [FULL, *gguf]
 
 
