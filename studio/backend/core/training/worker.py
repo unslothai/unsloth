@@ -3781,6 +3781,7 @@ def _run_mlx_training(
     eval_final_format = ""
     try:
         from utils.datasets import format_and_template_dataset
+        from utils.datasets.recipe_columns import run_mapping
 
         def _fmt_progress(status_message = "", **_kw):
             _send("status", status_message = status_message)
@@ -3896,6 +3897,9 @@ def _run_mlx_training(
             from utils.datasets.chat_templates import with_loader_repairs
 
             tokenizer = with_loader_repairs(tokenizer)
+            from_recipe = format_type == "auto" and not custom_format_mapping and not hf_dataset
+            if from_recipe:
+                custom_format_mapping = run_mapping(config.get("local_datasets"), dataset)
             info = format_and_template_dataset(
                 dataset,
                 model_name = model_name,
@@ -3920,6 +3924,10 @@ def _run_mlx_training(
             dataset_template = info.get("dataset_template")
             eval_final_format = dataset_final_format
             if eval_dataset is not None:
+                if from_recipe:
+                    custom_format_mapping = run_mapping(
+                        config.get("local_eval_datasets"), eval_dataset, custom_format_mapping
+                    )
                 ev = format_and_template_dataset(
                     eval_dataset,
                     model_name = model_name,
@@ -4131,16 +4139,20 @@ def _run_mlx_training(
         eval_dataset = eval_dataset,
         args = MLXTrainingConfig(**mlx_config_kwargs),
     )
-    max_steps, eval_steps_val = _configure_mlx_training_schedule(
-        trainer,
-        requested_max_steps,
-        None if dataset_streaming else len(dataset),
-        batch_size,
-        grad_accum,
-        num_epochs,
-        warmup_ratio = warmup_ratio if warmup_uses_ratio else None,
-        eval_steps_ratio = eval_steps_ratio,
-    )
+
+    def _set_schedule(rows):
+        return _configure_mlx_training_schedule(
+            trainer,
+            requested_max_steps,
+            rows,
+            batch_size,
+            grad_accum,
+            num_epochs,
+            warmup_ratio = warmup_ratio if warmup_uses_ratio else None,
+            eval_steps_ratio = eval_steps_ratio,
+        )
+
+    max_steps, eval_steps_val = _set_schedule(None if dataset_streaming else len(dataset))
     # A step-0 stop may remove only a folder this run created, never one that already existed.
     owns_output_dir = not os.path.exists(output_dir)
     _prepare_mlx_output_dir(trainer, output_dir, ensure_dir, event_queue)
@@ -4202,6 +4214,10 @@ def _run_mlx_training(
             ),
             dataset_template = dataset_template,
         )
+        if masking_applied and not (is_vlm or dataset_streaming):
+            # Chats whose answer was cut away are gone now: an epoch is a pass over the rest.
+            if len(trainer.train_dataset) < len(dataset):
+                max_steps, eval_steps_val = _set_schedule(len(trainer.train_dataset))
         if not masking_applied:
             _send(
                 "warning",

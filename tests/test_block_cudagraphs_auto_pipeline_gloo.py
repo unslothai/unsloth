@@ -6,6 +6,8 @@
 import multiprocessing
 import os
 import sys
+import types
+import weakref
 
 import pytest
 
@@ -171,6 +173,17 @@ def test_pairs_replay_graphs_by_the_pass_that_trains(ranks):
             assert res[name]["phase"] == "off", res[name]
             assert all(tags == ["plain"] for tags in res[name]["steps"]), res[name]
     assert ranks[0]["pairs"]["steps"] == ranks[1]["pairs"]["steps"]
+
+
+def test_a_resumed_run_counts_the_steps_that_are_left():
+    bc = _load("_ublock_compile_cg_pp_left")
+    trainer = type("SFTTrainer", (), {})()
+    trainer.state = types.SimpleNamespace(max_steps = 100, global_step = 40)
+    trainer.args = types.SimpleNamespace(gradient_accumulation_steps = 4)
+    bc._TRAINER[0] = weakref.ref(trainer)
+    assert bc._forwards_left() == 240
+    bc._CUDAGRAPH_STATE["auto"]["ddp"] = {"kind": "PP"}
+    assert bc._forwards_left() == 60
 
 
 def test_several_micro_batches_run_without_graphs(ranks):
