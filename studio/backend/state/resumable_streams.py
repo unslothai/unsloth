@@ -89,10 +89,8 @@ def valid_id(stream_id: object) -> bool:
 
 def _sweep() -> None:
     cutoff = time.monotonic() - _KEEP_AFTER_DONE_S
-    finished = sorted((s.finished_at, i) for i, s in _STREAMS.items() if s.done)
-    excess = len(_STREAMS) - _MAX_KEPT + 1
-    for index, (finished_at, stream_id) in enumerate(finished):
-        if finished_at < cutoff or index < excess:
+    for stream_id, stream in list(_STREAMS.items()):
+        if stream.done and stream.finished_at < cutoff:
             del _STREAMS[stream_id]
 
 
@@ -103,6 +101,13 @@ def reserve(stream_id: object, owner: tuple[str, str]) -> bool:
     _sweep()
     if stream_id in _STREAMS or sum(not s.done for s in _STREAMS.values()) >= _MAX_LIVE:
         return False
+    # Only an accepted reservation needs a slot. Readers and failed reservations
+    # must be able to find a finished reply until it expires or is displaced.
+    if len(_STREAMS) >= _MAX_KEPT:
+        oldest = min(((s.finished_at, i) for i, s in _STREAMS.items() if s.done), default = None)
+        if oldest is None:
+            return False
+        del _STREAMS[oldest[1]]
     _STREAMS[stream_id] = _Stream(owner)
     _CURRENT.set(stream_id)
     return True

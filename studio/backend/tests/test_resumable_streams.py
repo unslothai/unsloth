@@ -245,6 +245,34 @@ def test_live_and_kept_streams_are_capped(monkeypatch):
     assert set(resumable_streams._STREAMS) == {_id("q"), _id("r"), _id("s")}
 
 
+def test_resuming_at_capacity_keeps_the_oldest_finished_reply(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_MAX_KEPT", 2)
+
+    async def run():
+        sid = _id("a")
+        assert resumable_streams.reserve(sid, OWNER)
+        _attach(sid, _reply(["data: first\n\n"], []))
+        await resumable_streams._STREAMS[sid].task
+        assert resumable_streams.reserve(_id("b"), OWNER)
+        assert resumable_streams.resume(_id("z"), OWNER, 0) is None
+        reader = resumable_streams.resume(sid, OWNER, 6)
+        assert reader is not None
+        assert b"".join([chunk async for chunk in reader]) == b"first\n\n"
+
+    asyncio.run(run())
+
+
+def test_refused_reservations_do_not_evict_finished_replies(monkeypatch):
+    monkeypatch.setattr(resumable_streams, "_MAX_KEPT", 2)
+    monkeypatch.setattr(resumable_streams, "_MAX_LIVE", 1)
+    sid = _id("a")
+    assert resumable_streams.reserve(sid, OWNER)
+    resumable_streams.release(sid)
+    assert resumable_streams.reserve(_id("b"), OWNER)
+    assert not resumable_streams.reserve(_id("c"), OWNER)
+    assert resumable_streams.resume(sid, OWNER, 0) is resumable_streams.ENDED
+
+
 def test_finished_replies_expire(monkeypatch):
     sid = _id("w")
     assert resumable_streams.reserve(sid, OWNER)
