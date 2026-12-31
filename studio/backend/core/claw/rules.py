@@ -11,6 +11,7 @@ import functools
 import os
 import stat
 import threading
+import uuid
 from collections import Counter
 from typing import Any, Callable, Optional
 
@@ -80,25 +81,43 @@ def _end(root: str, named: set[str], context: tools.ClawContext) -> list[str]:
                     told.append(_put_back(root, name, old, now, context))
                 except Exception:
                     logger.exception("claw: could not put %s back", name)
+                    told.append(f"[{name} was changed without the owner's yes. Tell the owner.]")
         if not _running:
             _known.clear()
     return told
 
 
+def _set_aside(path: str) -> str:
+    """The name the new text is kept under, "" if it is not: that must never stop the old text's return."""
+    # A folder at the usual name takes no file.
+    for name in (path + KEPT, f"{path}.{uuid.uuid4().hex[:8]}{KEPT}"):
+        with contextlib.suppress(OSError):
+            os.replace(path, name)
+            return os.path.basename(name)
+    logger.warning("claw: could not keep the new text of %s", os.path.basename(path))
+    return ""
+
+
 def _put_back(root: str, name: str, old: str, new: str, context: tools.ClawContext) -> str:
     path = os.path.join(root, name)
+    # The call could also have made the folder read-only.
+    with contextlib.suppress(OSError):
+        mode = stat.S_IMODE(os.stat(root).st_mode)
+        if mode & stat.S_IRWXU != stat.S_IRWXU:
+            os.chmod(root, mode | stat.S_IRWXU)
     there = os.path.lexists(path)
-    if there:
-        os.replace(path, path + KEPT)
+    kept = _set_aside(path) if there else ""
     if old:
         workspace._write(name, old)
+    elif there and not kept:
+        os.unlink(path)
     # Emptied, a link or a folder: no text to show the owner.
     shown = bool(new) or not there
     asked = shown and context.ask_rules is not None and context.ask_rules(name, old, new)
     logger.info("claw: %s was changed without a question, put back, owner asked: %s", name, asked)
     text = f"[{name} needs the owner's yes, so its old text is back."
-    if there:
-        text += f" The new text is in {name}{KEPT}."
+    if kept:
+        text += f" The new text is in {kept}."
     return text + (" The owner has been asked.]" if asked else " edit_file asks the owner.]")
 
 
@@ -120,8 +139,9 @@ def allow(name: str, old: str, new: str) -> bool:
 def forget(name: str, new: str) -> None:
     root = _root()
     with contextlib.suppress(OSError):
-        if _read(root, name + KEPT) == new:
-            os.unlink(os.path.join(root, name + KEPT))
+        for kept in os.listdir(root):
+            if kept.startswith(f"{name}.") and kept.endswith(KEPT) and _read(root, kept) == new:
+                os.unlink(os.path.join(root, kept))
 
 
 def changed_lines(old: str, new: str) -> str:
