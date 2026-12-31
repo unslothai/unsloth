@@ -366,8 +366,14 @@ def _delta_shape(wrapper, adapter):
     return (num, A.shape[1], B.shape[0])
 
 
-def _delta_slice(wrapper, adapter, start, stop):
-    """Must be bit identical to get_delta_weight(adapter)[start:stop]."""
+def _delta_slice(
+    wrapper,
+    adapter,
+    start,
+    stop,
+    dtype = None,
+):
+    """Must be bit identical to get_delta_weight(adapter)[start:stop]. `dtype`: in place of the stack's own."""
     if not _sliceable_delta(wrapper):
         return wrapper.get_delta_weight(adapter)[start:stop]
     num = int(wrapper.num_experts)
@@ -381,8 +387,10 @@ def _delta_slice(wrapper, adapter, start, stop):
         weight_B = weight_B.reshape(weight_B.shape[0], -1, num)[:, :, start:stop]
         spec = "o r e, e r i -> "
     spec += "e o i" if getattr(wrapper, "_did_swap_in_out_features", False) else "e i o"
-    delta = torch.einsum(spec, weight_B, weight_A) * wrapper.scaling[adapter]
+    delta = torch.einsum(spec, weight_B, weight_A).mul_(wrapper.scaling[adapter])
     param = wrapper.get_param()
+    if dtype is not None:
+        return delta.to(param.device, dtype)
     try:
         from peft.tuners.lora.layer import ALLOWED_COMPUTE_DTYPES
         allowed = param.dtype in ALLOWED_COMPUTE_DTYPES

@@ -190,3 +190,71 @@ def test_a_refused_second_adapter_leaves_neither_merged():
     with pytest.raises(ValueError, match = "NaN"):
         model.merge_and_unload(safe_merge = True, adapter_names = ["default", "second"])
     assert wrapper.get_base_layer().down_proj is before and not wrapper.merged_adapters
+
+
+@pytest.mark.parametrize("safe_merge", [False, True])
+@pytest.mark.parametrize("size", [1e-4, 1e-3, 1.0])
+@pytest.mark.parametrize("kind", ["bfloat16", "float16"])
+def test_a_few_experts_at_a_time_give_the_same_stack(monkeypatch, kind, size, safe_merge):
+    whole, wrapper, base, _ = _lora(kind, size)
+    with monkeypatch.context() as patch:
+        patch.setattr(lora_merge, "_merge_stack_in_parts", lambda *args: False)
+        whole.merge_and_unload(safe_merge = safe_merge)
+    for experts in (1, 3, EXPERTS):  # 3: the last part is smaller
+        monkeypatch.setattr(lora_merge, "_PART_ELEMENTS", experts * ROWS * COLUMNS)
+        model, parts, _, _ = _lora(kind, size)
+        monkeypatch.setattr(lora_merge, "_float32_stack", None)
+        model.merge_and_unload(safe_merge = safe_merge)
+        monkeypatch.undo()
+        merged = parts.get_base_layer().down_proj
+        assert torch.equal(merged, wrapper.get_base_layer().down_proj)
+        assert not torch.equal(merged.float(), base) and parts.merged_adapters == ["default"]
+
+
+def test_a_final_merge_never_holds_a_float32_stack(monkeypatch):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    model, wrapper, _, _ = _lora("bfloat16")
+    sizes = []
+
+    class Sizes(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            if isinstance(out, torch.Tensor) and out.dtype == torch.float32 and out.dim() == 3:
+                sizes.append(out.untyped_storage().nbytes() // 4)
+            return out
+
+    monkeypatch.setattr(lora_merge, "_PART_ELEMENTS", ROWS * COLUMNS)
+    with Sizes():
+        model.merge_and_unload()
+    assert wrapper.merged_adapters == ["default"]
+    assert max(sizes) == ROWS * COLUMNS  # one expert of four
+
+
+def test_two_adapters_a_few_experts_at_a_time(monkeypatch):
+    results = []
+    for in_parts in (False, True):
+        model, wrapper, _, _ = _lora("bfloat16")
+        try:
+            model.add_adapter("second", model.peft_config["default"])
+        except ValueError as error:
+            pytest.skip(f"this PEFT: {error}")
+        generator = torch.Generator().manual_seed(3)
+        for factor in (wrapper.lora_A["second"].weight, wrapper.lora_B["second"].weight):
+            factor.data = torch.randn(factor.shape, generator = generator) * 0.01
+        if not in_parts:
+            monkeypatch.setattr(lora_merge, "_merge_stack_in_parts", lambda *args: False)
+        else:
+            monkeypatch.setattr(lora_merge, "_PART_ELEMENTS", 1)
+            monkeypatch.setattr(lora_merge, "_float32_stack", None)
+        model.merge_and_unload(adapter_names = ["default", "second"])
+        monkeypatch.undo()
+        assert wrapper.merged_adapters == ["default", "second"]
+        results.append(wrapper.get_base_layer().down_proj)
+    assert torch.equal(*results)
