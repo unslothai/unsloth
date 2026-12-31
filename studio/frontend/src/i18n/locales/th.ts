@@ -6020,6 +6020,7 @@ export const th = {
         "ความน่าจะเป็นของ dropout สำหรับเลเยอร์ LoRA เพื่อลด overfitting",
       visionLayers: "เลเยอร์วิชัน",
       languageLayers: "เลเยอร์ภาษา",
+      audioLayers: "เลเยอร์เสียง",
       attentionModules: "โมดูล attention",
       mlpModules: "โมดูล MLP",
       targetModules: "โมดูลเป้าหมาย",
@@ -6181,6 +6182,10 @@ export const th = {
         preferencePromptLength: "ความยาวพรอมต์สูงสุดต้องสั้นกว่าความยาวบริบท",
         embeddingLearningRateRange:
           "ป้อนอัตราการเรียนรู้ของ Embedding ที่มากกว่า 0 และน้อยกว่า 1",
+        audioLoraTargetRequired:
+          "ไม่มีอะไรให้ฝึก เปิดเลเยอร์ภาษาหรือเลเยอร์เสียง และโมดูล attention หรือ MLP",
+        imageLoraTargetRequired:
+          "ไม่มีอะไรให้ฝึก เปิดเลเยอร์วิชันหรือเลเยอร์ภาษา และโมดูล attention หรือ MLP",
         cptLoraTargetRequired:
           "เลือกโมดูล projection อย่างน้อยหนึ่งรายการ เช่น q_proj โดย embed_tokens และ lm_head จะฝึกร่วมกับ LoRA ไม่สามารถฝึกเพียงลำพังได้",
         decisionColumnsMissing:

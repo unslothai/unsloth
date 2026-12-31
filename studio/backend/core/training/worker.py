@@ -270,6 +270,11 @@ FORCED_16BIT_WARNING = (
     "This uses more VRAM than a 4-bit load."
 )
 
+EMBEDDING_LORA_WARNING = (
+    "QLoRA is not available for embedding models, so this run trains with LoRA. "
+    "This uses more VRAM than a 4-bit load."
+)
+
 
 def _effective_training_load_in_4bit(
     config: dict, model_load_target: str, hf_token: str | None
@@ -956,8 +961,9 @@ def _apply_diffusion_lm_overrides(trainer, config: dict) -> None:
 
 
 _NOTHING_TO_TRAIN = (
-    "Nothing to train: select at least one layer family (finetune_language_layers or "
-    "finetune_vision_layers) and at least one module type (finetune_attention_modules or "
+    "Nothing to train: select at least one layer family (finetune_language_layers, "
+    "finetune_vision_layers, or finetune_audio_layers for audio data) and at least one module type "
+    "(finetune_attention_modules or "
     "finetune_mlp_modules)."
 )
 
@@ -1001,6 +1007,10 @@ def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
     if _requests_all_linear(config):
         return  # get_peft_model turns all selectors on for this keyword.
     vision, language, attention, mlp = _finetune_selectors(config)
+    audio = config.get("finetune_audio_layers")
+    if audio is not None and getattr(trainer, "is_audio_vlm", False):
+        # Without images a vision tower gets no gradient.
+        vision = bool(audio or (vision and config.get("is_dataset_image")))
     # Mirror get_peft_regex's two guards: one layer family AND one module type.
     if not (vision or language) or not (attention or mlp):
         raise ValueError(_NOTHING_TO_TRAIN)
@@ -5820,6 +5830,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 finetune_language_layers = config.get("finetune_language_layers", True),
                 finetune_attention_modules = config.get("finetune_attention_modules", True),
                 finetune_mlp_modules = config.get("finetune_mlp_modules", True),
+                finetune_audio_layers = config.get("finetune_audio_layers"),
                 target_modules = config.get("target_modules"),
                 auto_vision_targets = config.get("auto_vision_targets", False),
                 lora_r = config.get("lora_r", 16),
@@ -6515,6 +6526,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     loaded_model_for_provenance = model
+    from core.training.provenance import _loaded_model_is_4bit
+
+    if use_lora and config.get("load_in_4bit_forced_16bit") and not _loaded_model_is_4bit(model):
+        event_queue.put({"type": "warning", "message": EMBEDDING_LORA_WARNING, "ts": time.time()})
     if _should_stop:
         event_queue.put({"type": "complete", "output_dir": None, "ts": time.time()})
         return

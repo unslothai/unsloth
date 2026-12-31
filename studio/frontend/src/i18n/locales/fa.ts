@@ -6208,6 +6208,7 @@ export const fa = {
       dropoutTooltip: "احتمال دراپ‌اوت برای لایه‌های LoRA جهت کاهش بیش‌برازش.",
       visionLayers: "لایه‌های بینایی",
       languageLayers: "لایه‌های زبانی",
+      audioLayers: "لایه‌های صوتی",
       attentionModules: "ماژول‌های توجه",
       mlpModules: "ماژول‌های MLP",
       targetModules: "ماژول‌های هدف",
@@ -6374,6 +6375,10 @@ export const fa = {
         preferencePromptLength: "حداکثر طول پرامپت باید از طول زمینه کوتاه‌تر باشد.",
         embeddingLearningRateRange:
           "نرخ یادگیری embedding را بزرگ‌تر از 0 و کوچک‌تر از 1 وارد کنید.",
+        audioLoraTargetRequired:
+          "چیزی برای آموزش نیست. لایه‌های زبانی یا صوتی، و ماژول‌های توجه یا MLP را روشن کنید.",
+        imageLoraTargetRequired:
+          "چیزی برای آموزش نیست. لایه‌های بینایی یا زبانی، و ماژول‌های توجه یا MLP را روشن کنید.",
         cptLoraTargetRequired:
           "دست‌کم یک ماژول projection، مانند q_proj، را انتخاب کنید. embed_tokens و lm_head همراه با LoRA آموزش می‌بینند، نه به‌تنهایی.",
         decisionColumnsMissing:

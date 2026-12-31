@@ -75,6 +75,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+    "LLAMA_PROMPT_ONE_PASS_MIN",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
@@ -120,6 +121,10 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
@@ -161,6 +166,7 @@ ALL = (
     "GGML_HIP_HC_UPMIX",
     "LLAMA_QSA_BIT_MASK",
     "GGML_HIP_FA_256_GROUP",
+    "GGML_HIP_FA_256_Q8",
     "GGML_HIP_MOE_FFN_WMMA",
     "GGML_HIP_GDN_CHUNK16",
     "GGML_HIP_LI_WMMA",
@@ -1887,6 +1893,75 @@ def test_nemochonk_prompt_groups_where_the_ubatch_does_not_divide_the_batch(tmp_
     assert _run(binary, pinned, **card) == ([STRIDE], on)
     monkeypatch.setattr(lc, "_x86_64_linux_or_windows", lambda: False)
     assert _run(binary, pinned, **card) == ([], {})
+
+
+def test_nemochonk_reads_long_prompts_in_one_pass_on_the_measured_launch_only(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    name, member = "LLAMA_PROMPT_ONE_PASS_MIN", "LLAMA_MOE_PROMPT_BY_MEMBER"
+    reads = (name, member, "LLAMA_BATCH_CUTS_BALANCE")
+    binary = _build(tmp_path, {"libllama.so.1.1.1": reads})
+    model = "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf"
+    plan = ["-m", model, "--ubatch-size", "1024", "--fit", "on", *CACHE, *MTP]
+    plan += ["--fit-target", "1815", "--load-mode", "none"]
+    lent = {"LLAMA_KV_LEND": "20480"}
+    card = {"arch": "nemochonk", "gpu_free_mib": (24092,), "cuda_sm": 86}
+    on = {
+        **lent,
+        name: "12000",
+        "LLAMA_SERVER_CKPT_INCALL": "1",
+        "LLAMA_MOE_PROMPT_LEND": "1",
+        member: "1",
+        LM_BATCH: "8192",
+        "LLAMA_BATCH_CUTS_BALANCE": "0",
+        "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": "576",
+    }
+    for args in (plan, [*plan, "-b", "2048"]):
+        assert _run(binary, args, env = dict(lent), **card) == ([name], on), args
+    for args in (
+        [*plan, "-ub", "2048"],
+        [*plan, "-b", "4096"],
+        [*plan, "--fit", "off"],
+        [*plan, "--moe-cache-mib", "8704"],
+        [*plan, "--fit-target", "1024"],
+        [a for a in plan if a not in ("--fit-target", "1815")],
+        [*plan, "-m", model.replace("Q4_K_XL", "IQ3_XXS")],
+        plan[:-2],  # 64 GB of RAM: the experts stay mapped from the file
+        [a for a in plan if a not in MTP],
+    ):
+        assert _run(binary, args, env = dict(lent), **card) == ([], lent), args
+    for other in (
+        {"arch": "qwen4exp"},
+        {"backend": "rocm"},
+        {"n_gpus": 2},
+        {"gpu_free_mib": (15900,)},
+        {"gpu_free_mib": (30991,)},
+        {"gpu_free_mib": None},
+        {"cuda_sm": 89},
+        {"cuda_sm": None},
+    ):
+        assert _run(binary, plan, env = dict(lent), **{**card, **other}) == ([], lent), other
+    for typed in ({name: "0"}, {member: "0"}, {LM_BATCH: "4096"}, {"LLAMA_ARG_BATCH": "2048"}):
+        assert _run(binary, plan, env = {**lent, **typed}, **card) == ([], {**lent, **typed})
+    bare = [a for a in plan if a not in ("--fit-target", "1815")]
+    small = {**lent, "LLAMA_ARG_FIT_TARGET": "512"}
+    assert _run(binary, bare, env = dict(small), **card) == ([], small)
+    assert _run(binary, plan, **card) == ([], {})
+    for switch in ("UNSLOTH_MOE_PROMPT_ONE_PASS", "UNSLOTH_MOE_GROUPS"):
+        monkeypatch.setenv(switch, "0")
+        assert _run(binary, plan, env = dict(lent), **card) == ([], lent), switch
+        monkeypatch.delenv(switch)
+    for i, lost in enumerate(reads):
+        (folder := tmp_path / str(i)).mkdir()
+        old = _build(folder, {"libllama.so.1.1.1": [r for r in reads if r != lost]})
+        assert _run(old, plan, env = dict(lent), **card) == ([], lent), lost
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _run(binary, plan, env = dict(lent), **card) == ([], lent)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert _run(binary, plan, env = dict(lent), **card) == ([], lent)
 
 
 def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypatch):
@@ -4639,6 +4714,80 @@ def test_no_groups_of_6144_tokens_where_untimed(tmp_path, linux, case):
 @pytest.mark.parametrize("name", [*WIDE_GROUPS][1:])
 def test_a_user_value_keeps_today_s_groups(tmp_path, linux, name):
     assert _wide_groups(tmp_path, env = {name: "7"}) == {name: "7"}
+
+
+MAPPED = "LLAMA_MOE_PROMPT_CHAIN_MAPPED"
+MAPPED_CARDS = (86, 120)
+MAPPED_SETS = {CHAIN: "1", MAPPED: "1", EXPERTS_AT: "1", LAYER: "1", WHOLE_MAX: "0.10"}
+SMALL_RAM_CHAT = [
+    *("-m", Q4_GGUF, *CACHE, "--ubatch-size", "1536", "--batch-size", "3072"),
+    *("-c", "65536", "--parallel", "1", *Q8, *MTP),
+]
+
+
+def _mapped_prompts(
+    tmp_path,
+    args = SMALL_RAM_CHAT,
+    *,
+    lacks = "",
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {
+        "arch": "qwen4exp",
+        "cuda_sm": 86,
+        "gpu_free_mib": (11905,),
+        "link_gbps": 31.5,
+        **kw,
+        "env": {**LENDS, "LLAMA_KV_LEND": "8192", "LLAMA_KV_LEND_KEEP": "2", **kw.get("env", {})},
+    }
+    libs = {"libllama.so.1.1.1": tuple(x for x in MAPPED_SETS if x != lacks)}
+    env = _run(_build(at, libs), args, **kw)[1]
+    return {k: v for k, v in env.items() if k in MAPPED_SETS}
+
+
+def test_a_12_gb_card_reads_prompts_faster_from_a_mapped_file(tmp_path, linux, monkeypatch):
+    for sm in MAPPED_CARDS:
+        assert _mapped_prompts(tmp_path, cuda_sm = sm) == MAPPED_SETS
+    assert _mapped_prompts(tmp_path, [*SMALL_RAM_CHAT, "--load-mode", "mmap"]) == MAPPED_SETS
+    for off in ("0", "off"):
+        with monkeypatch.context() as m:
+            m.setenv("UNSLOTH_MOE_PROMPT_CHAIN", off)
+            assert _mapped_prompts(tmp_path) == {}
+    assert _mapped_prompts(tmp_path, env = {MAPPED: "0"}) == {MAPPED: "0"}
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _mapped_prompts(tmp_path) == {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _mapped_prompts(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"lacks": MAPPED},
+        {"cuda_sm": 75},
+        {"cuda_sm": 89},
+        {"cuda_sm": None},
+        {"link_gbps": 7.88},
+        {"link_gbps": None},
+        {"gpu_free_mib": (10000,)},
+        {"gpu_free_mib": (15900,)},
+        {"gpu_free_mib": (11905, 11905), "n_gpus": 2},
+        {"env": {"LLAMA_MOE_CACHE_DEVICE": "0"}},
+        {"env": {"LLAMA_KV_LEND": "0"}},
+        {"env": {POOL: "192"}},
+        {"args": [*SMALL_RAM_CHAT, "--mlock"]},
+        {"args": [*SMALL_RAM_CHAT, "--load-mode", "dio"]},
+        {"args": [*SMALL_RAM_CHAT, "--moe-cache-mib", "0"]},
+        {"args": [*SMALL_RAM_CHAT, "--moe-cache-mib", "4096"]},
+        {"args": [*SMALL_RAM_CHAT, "--parallel", "2"]},
+        {"args": [*SMALL_RAM_CHAT, "--ubatch-size", "1024"]},
+        {"args": [*SMALL_RAM_CHAT, "-m", IQ3_GGUF]},
+        {"args": SMALL_RAM_CHAT[: -len(MTP)]},
+    ],
+)
+def test_a_mapped_file_keeps_today_s_prompts_where_untimed(tmp_path, linux, case):
+    assert _mapped_prompts(tmp_path, **case) == {}
 
 
 TWO_LONG_CHATS = [

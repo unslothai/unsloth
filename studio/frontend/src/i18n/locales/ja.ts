@@ -5854,6 +5854,7 @@ export const ja = {
       dropoutTooltip: "過学習を抑えるための LoRA レイヤーのドロップアウト確率。",
       visionLayers: "ビジョンレイヤー",
       languageLayers: "言語レイヤー",
+      audioLayers: "音声レイヤー",
       attentionModules: "Attention モジュール",
       mlpModules: "MLP モジュール",
       targetModules: "ターゲットモジュール",
@@ -6033,6 +6034,10 @@ export const ja = {
         preferencePromptLength: "最大プロンプト長はコンテキスト長より短くしてください。",
         embeddingLearningRateRange:
           "0 より大きく 1 より小さい埋め込み学習率を入力してください。",
+        audioLoraTargetRequired:
+          "学習する対象がありません。言語レイヤーまたは音声レイヤーと、Attention モジュールまたは MLP モジュールをオンにしてください。",
+        imageLoraTargetRequired:
+          "学習する対象がありません。ビジョンレイヤーまたは言語レイヤーと、Attention モジュールまたは MLP モジュールをオンにしてください。",
         cptLoraTargetRequired:
           "q_proj などのプロジェクションモジュールを 1 つ以上選択してください。embed_tokens と lm_head は LoRA と一緒に学習され、単独では学習できません。",
         decisionColumnsMissing:

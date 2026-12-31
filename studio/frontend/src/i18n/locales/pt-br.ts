@@ -5947,6 +5947,7 @@ export const ptBR = {
         "Probabilidade de dropout para as camadas LoRA para reduzir o overfitting.",
       visionLayers: "Camadas de visão",
       languageLayers: "Camadas de linguagem",
+      audioLayers: "Camadas de áudio",
       attentionModules: "Módulos de atenção",
       mlpModules: "Módulos MLP",
       targetModules: "Módulos de Destino",
@@ -6124,6 +6125,10 @@ export const ptBR = {
         preferencePromptLength: "O comprimento máximo do prompt deve ser menor que o comprimento de contexto.",
         embeddingLearningRateRange:
           "Insira uma taxa de aprendizado do embedding maior que 0 e menor que 1.",
+        audioLoraTargetRequired:
+          "Nada para treinar. Ative as camadas de linguagem ou de áudio e os módulos de atenção ou MLP.",
+        imageLoraTargetRequired:
+          "Nada para treinar. Ative as camadas de visão ou de linguagem e os módulos de atenção ou MLP.",
         cptLoraTargetRequired:
           "Selecione pelo menos um módulo de projeção, como q_proj. embed_tokens e lm_head treinam junto com o LoRA, não sozinhos.",
         decisionColumnsMissing:

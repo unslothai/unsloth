@@ -2346,6 +2346,10 @@ def _int8_nf4_base_forward(self, x):
 
 def _int8_nf4_lora_add(self, x):
     """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
+    from .utils import forward_replaced
+
+    if forward_replaced(self, _int8_nf4_base_forward):
+        return None
     state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
     if state.wq is None:
         return None

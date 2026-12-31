@@ -5997,6 +5997,7 @@ export const fr = {
         "Probabilité de dropout pour les couches LoRA afin de réduire le surapprentissage.",
       visionLayers: "Couches de vision",
       languageLayers: "Couches de langage",
+      audioLayers: "Couches audio",
       attentionModules: "Modules d'attention",
       mlpModules: "Modules MLP",
       targetModules: "Modules cibles",
@@ -6178,6 +6179,10 @@ export const fr = {
         preferencePromptLength: "La longueur maximale du prompt doit être inférieure à la longueur de contexte.",
         embeddingLearningRateRange:
           "Saisissez un taux d'apprentissage des embeddings supérieur à 0 et inférieur à 1.",
+        audioLoraTargetRequired:
+          "Rien à entraîner. Activez les couches de langage ou audio, et les modules d'attention ou MLP.",
+        imageLoraTargetRequired:
+          "Rien à entraîner. Activez les couches de vision ou de langage, et les modules d'attention ou MLP.",
         cptLoraTargetRequired:
           "Sélectionnez au moins un module de projection, comme q_proj. embed_tokens et lm_head s'entraînent avec LoRA, pas seuls.",
         decisionColumnsMissing:

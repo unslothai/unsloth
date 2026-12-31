@@ -5980,6 +5980,7 @@ export const he = {
         "הסתברות ה-Dropout לשכבות ה-LoRA להפחתת התאמת-יתר (Overfitting).",
       visionLayers: "שכבות ראייה",
       languageLayers: "שכבות שפה",
+      audioLayers: "שכבות אודיו",
       attentionModules: "מודולי תשומת לב (Attention)",
       mlpModules: "מודולי MLP",
       targetModules: "מודולי יעד (Target Modules)",
@@ -6139,6 +6140,10 @@ export const he = {
         preferencePromptLength: "אורך ההנחיה המרבי חייב להיות קצר מאורך ההקשר.",
         embeddingLearningRateRange:
           "הזן קצב למידה לשיבוצים הגדול מ-0 וקטן מ-1.",
+        audioLoraTargetRequired:
+          "אין מה לאמן. הפעל שכבות שפה או אודיו, ומודולי תשומת לב (Attention) או MLP.",
+        imageLoraTargetRequired:
+          "אין מה לאמן. הפעל שכבות ראייה או שפה, ומודולי תשומת לב (Attention) או MLP.",
         cptLoraTargetRequired:
           "בחר לפחות מודול הטלה אחד, כמו q_proj. embed_tokens ו-lm_head מתאמנים לצד LoRA, לא לבד.",
         decisionColumnsMissing:

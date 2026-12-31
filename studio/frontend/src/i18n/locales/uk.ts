@@ -6270,6 +6270,7 @@ export const uk = {
         "Імовірність dropout для шарів LoRA, щоб зменшити перенавчання.",
       visionLayers: "Шари зору",
       languageLayers: "Мовні шари",
+      audioLayers: "Аудіошари",
       attentionModules: "Модулі уваги",
       mlpModules: "Модулі MLP",
       targetModules: "Цільові модулі",
@@ -6438,6 +6439,10 @@ export const uk = {
         preferencePromptLength: "Максимальна довжина промпту має бути меншою за довжину контексту.",
         embeddingLearningRateRange:
           "Введіть швидкість навчання ембедингів, більшу за 0 і меншу за 1.",
+        audioLoraTargetRequired:
+          "Немає чого навчати. Увімкніть мовні шари або аудіошари, а також модулі уваги або MLP.",
+        imageLoraTargetRequired:
+          "Немає чого навчати. Увімкніть шари зору або мовні шари, а також модулі уваги або MLP.",
         cptLoraTargetRequired:
           "Виберіть принаймні один проєкційний модуль, наприклад q_proj. embed_tokens і lm_head навчаються разом із LoRA, а не самостійно.",
         decisionColumnsMissing:

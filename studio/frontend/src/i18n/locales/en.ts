@@ -5941,6 +5941,7 @@ export const en = {
         "Dropout probability for LoRA layers to reduce overfitting.",
       visionLayers: "Vision layers",
       languageLayers: "Language layers",
+      audioLayers: "Audio layers",
       attentionModules: "Attention modules",
       mlpModules: "MLP modules",
       targetModules: "Target Modules",
@@ -6100,6 +6101,10 @@ export const en = {
         preferencePromptLength: "The max prompt length must be shorter than the context length.",
         embeddingLearningRateRange:
           "Enter an embedding learning rate greater than 0 and less than 1.",
+        audioLoraTargetRequired:
+          "Nothing to train. Turn on language or audio layers, and attention or MLP modules.",
+        imageLoraTargetRequired:
+          "Nothing to train. Turn on vision or language layers, and attention or MLP modules.",
         cptLoraTargetRequired:
           "Select at least one projection module, such as q_proj. embed_tokens and lm_head train alongside LoRA, not on their own.",
         decisionColumnsMissing:

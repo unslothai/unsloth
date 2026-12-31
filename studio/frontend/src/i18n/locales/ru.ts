@@ -5946,6 +5946,7 @@ export const ru = {
         "Вероятность dropout для слоёв LoRA для уменьшения переобучения.",
       visionLayers: "Слои зрения",
       languageLayers: "Языковые слои",
+      audioLayers: "Аудиослои",
       attentionModules: "Модули внимания",
       mlpModules: "Модули MLP",
       targetModules: "Целевые модули",
@@ -6133,6 +6134,10 @@ export const ru = {
         preferencePromptLength: "Максимальная длина промпта должна быть меньше длины контекста.",
         embeddingLearningRateRange:
           "Введите скорость обучения эмбеддингов больше 0 и меньше 1.",
+        audioLoraTargetRequired:
+          "Нечего обучать. Включите языковые слои или аудиослои, а также модули внимания или MLP.",
+        imageLoraTargetRequired:
+          "Нечего обучать. Включите слои зрения или языковые слои, а также модули внимания или MLP.",
         cptLoraTargetRequired:
           "Выберите хотя бы один проекционный модуль, например q_proj. embed_tokens и lm_head обучаются вместе с LoRA, а не сами по себе.",
         decisionColumnsMissing:
