@@ -13,8 +13,6 @@ export type ConversationMarkdownMessage = {
   readonly content: string;
 };
 
-export const CONVERSATION_MARKDOWN_FORMAT = "markdown";
-export const CONVERSATION_MARKDOWN_LABEL = "Markdown";
 export const CONVERSATION_MARKDOWN_EXTENSION = "md";
 export const CONVERSATION_MARKDOWN_MIME_TYPE = "text/markdown";
 export const CONVERSATION_MARKDOWN_FRAME_PREFIX = "<!-- unsloth-chat-v1:";
