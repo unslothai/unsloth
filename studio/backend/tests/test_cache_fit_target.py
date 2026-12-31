@@ -1116,6 +1116,14 @@ def test_qwen4_with_a_typed_context_keeps_more_room_on_a_free_16gb_radeon_card(t
     # A shorter context leaves room for an expert cache at 5,000 MiB, a longer one does not.
     arms |= {f"small{ctx}": {**arms["small"], "ctx": ctx} for ctx in (40960, 65536)}
     arms |= {f"small_edge{ctx}": {**arms["small"], "ctx": ctx} for ctx in (59136, 59392)}
+    # K/V in RAM leaves room for one at any context.
+    q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    arms["small_kv_arg"] = {**arms["small65536"], "extra_args": [*q8, "--no-kv-offload"]}
+    arms["small_kv_env"] = {
+        **arms["small65536"],
+        "extra_args": q8,
+        "env": {"LLAMA_ARG_KV_OFFLOAD": "0"},
+    }
     typed768 = {**arms["env2048typed32768"], "extra_args": ["--fit-target", "768"]}
     ids = [
         f"rocm-linux|qwen4_35b_a3b_{quant}|v16|g4|r32|{arm}"
@@ -1138,7 +1146,7 @@ def test_qwen4_with_a_typed_context_keeps_more_room_on_a_free_16gb_radeon_card(t
             env.get("LLAMA_MOE_CACHE_DEVICE"),
         )
         small = ("864", "320", "1") if "iq3" in cid else ("760", "240", "1")
-        if cid.endswith(("small40960", "edge59136")):
+        if cid.endswith(("small40960", "edge59136", "kv_arg", "kv_env")):
             small = ("896", "240", "1")
         typed = ("1120" if "LLAMA_KV_LEND" in env else "1152", "384", "1")
         assert have == (small if "small" in cid.rsplit("|", 1)[1] else typed), cid

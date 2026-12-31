@@ -19099,9 +19099,13 @@ def _model_in_row(path: Optional[str], row: _PromptFreeFloor) -> bool:
     )
 
 
-def _no_expert_cache_fits(cmd: Sequence[str], row: _PromptFreeFloor, free_mib: int) -> bool:
+def _no_expert_cache_fits(
+    cmd: Sequence[str], env: Mapping[str, str], row: _PromptFreeFloor, free_mib: int
+) -> bool:
     if row.cacheless_ctx is None:
         return True
+    if not _kv_offload_from_args(cmd, env):
+        return False
     base, per_mib = row.cacheless_ctx
     have = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return have.isdigit() and int(have) >= (free_mib - base) * per_mib
@@ -21796,7 +21800,7 @@ def _prompt_free_floor_argv(
             and (switch == "on" or row.free_mib[0] < free_mib[0] <= row.free_mib[1])
             and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
             and (not row.low_rest or env.get(_CUDA_GRAPH_RESERVE_ENV) == str(row.graph_reserve_mib))
-            and _no_expert_cache_fits(cmd, row, free_mib[0])
+            and _no_expert_cache_fits(cmd, env, row, free_mib[0])
             and _prompt_free_floor_launch(cmd, env, row = row)
         ):
             out = list(cmd)
