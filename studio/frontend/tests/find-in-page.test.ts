@@ -2057,14 +2057,17 @@ test("the time between two searches is not charged to either", () => {
 test("what a seek is allowed to cost is time, not a number of them", () => {
   const probe = `
     let seeks = 0;
+    let scans = 0;
+    let clock = 1;
+    Object.defineProperty(performance, "now", { value: () => clock });
     const Real = Intl.Segmenter;
     Intl.Segmenter = class {
       constructor(...args) { this.inner = new Real(...args); }
       segment(input) {
         const segments = this.inner.segment(input);
         return {
-          containing: (at) => { seeks += 1; return segments.containing(at); },
-          [Symbol.iterator]: () => segments[Symbol.iterator](),
+          containing: (at) => { seeks += 1; clock += 1; return segments.containing(at); },
+          [Symbol.iterator]: () => { scans += 1; return segments[Symbol.iterator](); },
         };
       }
     };
@@ -2083,12 +2086,11 @@ test("what a seek is allowed to cost is time, not a number of them", () => {
     const nodes = [];
     for (let at = 0; at < 13; at += 1) nodes.push({ nodeType: 3, data: run });
     const index = buildTextIndex(el("DIV", [el("P", nodes)]));
-    const started = Date.now();
     // A pair that straddles two flags, so every candidate is rejected and every one asks.
     findMatches(index, flag(1) + flag(2), MAX_MATCHES);
-    const took = Date.now() - started;
-    // A count-based cap spends about 20,000 of these; a budget stops inside a few blocks of them.
-    if (seeks > 2000) throw new Error("seeks: " + seeks + " in " + took + "ms");
+    // One scan would cost about 41 ms and a seek costs 1, so two blocks of them are enough.
+    if (scans !== 1) throw new Error("expected one boundary scan, got " + scans);
+    if (seeks > 100) throw new Error("seeks: " + seeks);
   `;
   const run = spawnSync(
     process.execPath,
