@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
@@ -25,6 +26,7 @@ import {
   SECTION_LABEL,
   localSection,
   mergeChanged,
+  nameLooksGguf,
   normalizePathId,
   orderBySection,
   pathMatchesCacheRepo,
@@ -3157,4 +3159,38 @@ test("pathMatchesCacheRepo and isShadowedByActiveCacheRow keep uncached custom-f
       true,
     );
   }
+});
+
+test("a cache snapshot under a folder named gguf is not taken for a GGUF", () => {
+  const id = "/archive/gguf-cache/hub/models--org--Text/snapshots/abc";
+  assert.equal(nameLooksGguf(id, "hf_cache"), false);
+  assert.equal(nameLooksGguf(id, "custom"), true);
+  assert.equal(nameLooksGguf("/models/Foo-GGUF", undefined), true);
+});
+
+test("paths that differ only by case are separate favorites and loaded rows", () => {
+  const row = (id: string): PickerRow => ({
+    key: id,
+    id,
+    label: id,
+    tab: DEVICE_TAB,
+    kind: "local",
+  });
+  const rows = [row("/models/Foo"), row("/models/foo"), row("/models/foo/")];
+  assert.deepEqual(
+    filterRows(rows, FAVORITES_TAB, "", () => true).map((r) => r.id),
+    ["/models/Foo", "/models/foo"],
+  );
+});
+
+test("the picker matches loaded models by path identity", async () => {
+  const src = await readFile(
+    new URL(
+      "../src/components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(src, /loaded\.set\(normalizePathId\(servedAs\(m\)\), m\)/);
+  assert.match(src, /loaded\.get\(normalizePathId\(row\.id\)\)/);
 });

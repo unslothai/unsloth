@@ -465,7 +465,7 @@ test("a GGUF directory without gguf in its name is still offered as GGUF", () =>
 test("an oMLX folder with a plain name is an MLX row in the On Device picker", async () => {
   const { readFileSync } = await import("node:fs");
   const { localRowIsMlx } = await import("../src/features/hub/lib/format-filters.ts");
-  const { matchesFormat } = await import(
+  const { matchesFormat, nameLooksGguf } = await import(
     "../src/components/assistant-ui/composer-model-picker/picker-model.ts"
   );
   const source = readFileSync(
@@ -477,19 +477,18 @@ test("an oMLX folder with a plain name is an MLX row in the On Device picker", a
   );
   const body = /function loraFormat\(lora: LoraModelOption\): FormatTone \{([\s\S]*?)\n\}/.exec(source);
   assert.ok(body, "loraFormat moved");
-  const looksGguf = /const LOOKS_GGUF = (\/[^\n]+\/[a-z]*);/.exec(source);
   const mlxSegment = /const MLX_PATH_SEGMENT = (\/[^\n]+\/[a-z]*);/.exec(source);
-  assert.ok(looksGguf && mlxSegment, "the format regexes moved");
+  assert.ok(mlxSegment, "the format regex moved");
   const loraFormat = new Function(
     "localRowIsMlx",
-    "LOOKS_GGUF",
+    "nameLooksGguf",
     "MLX_PATH_SEGMENT",
     "lora",
     body[1],
   ).bind(
     null,
     localRowIsMlx,
-    new Function(`return ${looksGguf[1]}`)(),
+    nameLooksGguf,
     new Function(`return ${mlxSegment[1]}`)(),
   ) as (lora: unknown) => string;
 
@@ -511,6 +510,24 @@ test("an oMLX folder with a plain name is an MLX row in the On Device picker", a
     row({ id: "/models/Qwen3-8B-4bit", path: "/models/Qwen3-8B-4bit", source: "custom" }),
   ]);
   assert.equal(custom?.localSource, "custom");
+
+  const snapshot = (folder: string, repo: string) => {
+    const id = `/${folder}/hub/models--${repo.replace("/", "--")}/snapshots/abc`;
+    const [cached] = chatLocalModelOptions([
+      row({
+        id,
+        path: id,
+        source: "hf_cache",
+        active_cache: false,
+        model_id: repo,
+        model_format: "safetensors",
+      }),
+    ]);
+    return loraFormat(cached);
+  };
+  assert.equal(snapshot("gguf-cache", "org/Text"), "checkpoint");
+  assert.equal(snapshot("mlx/old", "org/Text"), "checkpoint");
+  assert.equal(snapshot("old", "mlx-community/Text-4bit"), "mlx");
   assert.equal(loraFormat(custom), "checkpoint");
 });
 

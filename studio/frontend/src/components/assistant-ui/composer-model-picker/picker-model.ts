@@ -312,6 +312,14 @@ export function normalizePathId(value: string | null | undefined): string {
   return trimmed.toLowerCase();
 }
 
+/** A cache snapshot's format is known, so only other rows are judged by name. */
+export function nameLooksGguf(
+  name: string,
+  localSource: string | undefined,
+): boolean {
+  return localSource !== "hf_cache" && /gguf/i.test(name);
+}
+
 export function rowMatchesCheckpoint(
   row: Pick<PickerRow, "id" | "aliases">,
   checkpoint: string | null | undefined,
@@ -359,10 +367,10 @@ export function filterRows<T extends PickerRow>(
   const seen = new Set<string>();
   const inTab = rows.filter((row) => {
     if (tab === FAVORITES_TAB) {
-      if (!isFavorite(row) || seen.has(norm(row.id))) {
+      if (!isFavorite(row) || seen.has(normalizePathId(row.id))) {
         return false;
       }
-      seen.add(norm(row.id));
+      seen.add(normalizePathId(row.id));
       return true;
     }
     return row.tab === tab || row.groups?.includes(tab) === true;
@@ -832,7 +840,9 @@ export function ejectTargetId(
   if (row.id !== chosenId) {
     return row.loadedId ?? row.id;
   }
-  return row.loadedCopies?.every((c) => norm(c.id) !== norm(checkpoint))
+  return row.loadedCopies?.every(
+    (c) => normalizePathId(c.id) !== normalizePathId(checkpoint),
+  )
     ? row.loadedId
     : undefined;
 }

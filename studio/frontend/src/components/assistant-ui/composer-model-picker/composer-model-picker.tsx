@@ -309,6 +309,7 @@ import {
   matchesFormat,
   mergeChanged,
   normalizePathId,
+  nameLooksGguf,
   orderBySection,
   pickerAlignOffset,
   pickerSide,
@@ -451,7 +452,6 @@ function writeTab(tab: string): void {
 }
 
 const HUB_ID = /^([\w.-]+)\/([\w.-]+)$/;
-const LOOKS_GGUF = /gguf/i;
 // Local paths: an `mlx` folder anywhere on the path counts, besides the shared leaf-name rule.
 const MLX_PATH_SEGMENT = /(^|[-_/])mlx([-_/]|$)/i;
 
@@ -461,15 +461,18 @@ function loraFormat(lora: LoraModelOption): FormatTone {
     lora.isGguf ||
     lora.ggufBase ||
     lora.exportType === "gguf" ||
-    LOOKS_GGUF.test(lora.id)
+    nameLooksGguf(lora.id, lora.localSource)
   ) {
     return "gguf";
   }
   if (lora.source !== "local" && lora.exportType !== "merged") {
     return "adapter";
   }
-  return MLX_PATH_SEGMENT.test(lora.id) ||
-    localRowIsMlx({ id: lora.id, display_name: lora.name, source: lora.localSource })
+  // The folders above a cache snapshot say nothing about its format.
+  const id =
+    lora.localSource === "hf_cache" ? (lora.modelId ?? lora.name) : lora.id;
+  return MLX_PATH_SEGMENT.test(id) ||
+    localRowIsMlx({ id, display_name: lora.name, source: lora.localSource })
     ? "mlx"
     : "checkpoint";
 }
@@ -490,7 +493,7 @@ function loraNeedsQuant(lora: LoraModelOption): boolean {
     !lora.ggufBase &&
     (lora.isGguf === true ||
       lora.exportType === "gguf" ||
-      LOOKS_GGUF.test(`${lora.id} ${lora.name}`))
+      nameLooksGguf(`${lora.id} ${lora.name}`, lora.localSource))
   );
 }
 
@@ -2790,25 +2793,25 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     device.push(...npuPickerRows(npuModels, true));
     // Local models load by path and names can repeat, so the checkpoint is the identity.
     const servedAs = (m: (typeof loadedModels)[number]) => m.checkpoint ?? m.id;
-    const selected = servedId.toLowerCase();
+    const selected = normalizePathId(servedId);
     const loaded = new Map<string, (typeof loadedModels)[number]>();
     for (const m of loadedModels) {
-      loaded.set(m.id.toLowerCase(), m);
+      loaded.set(normalizePathId(m.id), m);
     }
     for (const m of loadedModels) {
-      loaded.set(servedAs(m).toLowerCase(), m);
+      loaded.set(normalizePathId(servedAs(m)), m);
     }
     const marked = dedupeRows(device).map((row) => {
       const hit =
-        loaded.get(row.id.toLowerCase()) ??
+        loaded.get(normalizePathId(row.id)) ??
         (row.aliases ?? [])
-          .map((a) => loaded.get(a.toLowerCase()))
+          .map((a) => loaded.get(normalizePathId(a)))
           .find(Boolean);
       if (!hit) {
         return row;
       }
       const copies = loadedModels.filter(
-        (m) => m.quant && m.id.toLowerCase() === hit.id.toLowerCase(),
+        (m) => m.quant && normalizePathId(m.id) === normalizePathId(hit.id),
       );
       if (copies.length < 2) {
         return {
@@ -2819,7 +2822,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         };
       }
       const shown =
-        copies.find((m) => servedAs(m).toLowerCase() === selected) ?? hit;
+        copies.find((m) => normalizePathId(servedAs(m)) === selected) ?? hit;
       return {
         ...row,
         loaded: true,
