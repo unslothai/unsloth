@@ -13,7 +13,6 @@ export const CUSTOM_REASONING_STYLES = [
 ] as const;
 
 export type CustomReasoningStyle = (typeof CUSTOM_REASONING_STYLES)[number];
-/** Each level the user offers, with the value the server gets for it. */
 export type CustomReasoningLevels = Partial<Record<ThinkingLevel, string>>;
 export type CustomReasoningConfig = {
   enabled: boolean;
@@ -36,7 +35,6 @@ export function styleSendsEffort(style: CustomReasoningStyle): boolean {
   return style === "reasoning_effort" || style === "reasoning";
 }
 
-/** The form's draft as it is saved; throws when an API value is missing. */
 export function customReasoningForSave(
   config: CustomReasoningConfig | null,
 ): CustomReasoningConfig | null {
@@ -76,7 +74,6 @@ export function normalizeCustomReasoningConfig(
   };
 }
 
-/** Reasoning settings for a server the form recognised; only a new, untouched form is filled in. */
 export function detectedReasoningConfig(
   current: CustomReasoningConfig | null,
   found: { style: string | null; reasoning: boolean },

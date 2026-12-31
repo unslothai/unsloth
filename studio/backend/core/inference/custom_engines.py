@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What the engine behind a Custom connection says about reasoning. Never loads a model or generates."""
-
 from __future__ import annotations
 
 import asyncio
@@ -37,14 +35,11 @@ class CustomEngine:
     id: str
     name: str
     style: str = "reasoning_effort"
-    # Body path of the on/off field, for engines where an effort alone does not switch thinking.
     switch: tuple[str, ...] = ()
-    # Off sends only the switch, since "none" is refused or taken for a low level, unless the model
-    # has no levels or its template turns off by "none" itself.
+    # Off sends only the switch: "none" is refused or read as a low level, unless the model has
+    # no levels or its template turns off by "none" itself.
     misreads_none: bool = False
-    # Body paths that keep earlier thoughts in the prompt; empty when a request cannot ask for it.
     keep: tuple[tuple[str, ...], ...] = ()
-    # Reads earlier thoughts only from <think> tags in the content.
     tagged_thoughts: bool = False
 
 
@@ -122,7 +117,6 @@ def set_keep(body: dict[str, Any], engine: CustomEngine, keep: bool) -> None:
 
 
 def listed_engine(entry: dict[str, Any]) -> Optional[CustomEngine]:
-    """The engine a /v1/models entry names, without another request."""
     owner, model_id = entry.get("owned_by"), entry.get("id")
     if owner is None:
         return CUSTOM_ENGINES["mlx-vlm"] if "reasoning_efforts" in entry else None
@@ -145,8 +139,6 @@ def _reasoning(
     keeps: Optional[bool] = None,
     keeps_by_default: Optional[bool] = None,
 ) -> Optional[dict[str, Any]]:
-    """A list that may mix level names with off/on or false/true; None when it offers no thinking."""
-
     def word(value: Any) -> Any:
         if value is False or value == "off":
             return "none"
@@ -185,7 +177,6 @@ def _from_listing(entry: dict[str, Any]) -> Optional[dict[str, Any]]:
         return _reasoning(["on"], can_turn_off = record.get("off") is not False)
     efforts = entry.get("reasoning_efforts")
     if entry.get("owned_by") is None and isinstance(efforts, list) and efforts:
-        # Only "none" is a model with a switch and no levels.
         return _reasoning([*efforts, "on"], can_turn_off = True)
     if entry.get("owned_by") == "rapid-mlx" and entry.get("reasoning_parser"):
         return _reasoning(_GUESSED_EFFORTS, can_turn_off = entry.get("always_reasoning") is not True)
@@ -307,7 +298,6 @@ _LISTINGS = {
 def with_unstated(
     engine: Optional[CustomEngine], records: list[dict[str, Any]], entries: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Adds the usual levels for each model nothing is said about, if the engine can keep thoughts."""
     if engine is None or not engine.keep or engine.id in _PROPS_ENGINES or engine.id == "omlx":
         return records
     stated = {record["id"] for record in records}
@@ -334,7 +324,7 @@ class CustomEngineReader:
         params: Any = None,
         post: Any = None,
     ) -> Any:
-        """None for anything but a JSON answer; paths under /models are below the /v1 base."""
+        """Paths under /models are below the /v1 base."""
         from core.inference import external_provider as ep
 
         join = ep._append_provider_path if path.startswith("/models/") else ep._native_server_path
@@ -467,10 +457,6 @@ class CustomEngineReader:
         entries: list[dict[str, Any]],
         model: Optional[str] = None,
     ) -> tuple[Optional[CustomEngine], list[dict[str, Any]]]:
-        """The engine, and a record per model it describes; ``reasoning`` None means no thinking.
-
-        With ``model``, only that one, matched as the server would: by id, alias, or being the only one.
-        """
         from core.inference.external_provider import _with_listed_efforts
 
         entries = [e for e in entries if isinstance(e.get("id"), str) and e["id"]]

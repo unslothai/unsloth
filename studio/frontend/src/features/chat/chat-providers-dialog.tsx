@@ -1432,7 +1432,7 @@ export function ChatProvidersSettings({
         onProvidersChange(next);
       }
       if (!silent) setModelSearchQuery("");
-      // Saving waits for modelsLoading, so a new form cannot be saved before it is filled in.
+      // A new form waits for detecting unless reasoning was touched, so it is filled in before a save.
       if (!editingProviderId && !reasoningTouchedRef.current) await detecting;
       return { listed: modelIds, ticked };
     } catch (error) {

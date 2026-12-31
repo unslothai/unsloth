@@ -11,7 +11,6 @@ import pytest
 from core.inference import external_provider as ep
 from core.inference.custom_engines import CUSTOM_ENGINES, CustomEngineReader, with_unstated
 
-# Can be turned off, takes three levels, and drops old thoughts without the switch.
 TEMPLATE = (
     "{% if preserve_thinking %}{{ m.reasoning_content }}{% endif %}{% if enable_thinking is false %}"
     "<think></think>{% endif %}{% if reasoning_effort in ['low', 'high', 'xhigh'] %}L{% endif %}"
@@ -69,7 +68,6 @@ def listing(*ids, **fields):
 
 
 def told(record):
-    # "off low high* keep": can be turned off, two levels, high by default, can keep thoughts.
     words = [*([] if record["mandatory"] else ["off"]), *(record["supported_efforts"] or ["on"])]
     default = {"none": "off"}.get(record["default_effort"], record["default_effort"])
     words = [f"{word}*" if word == default else word for word in words]
@@ -82,7 +80,6 @@ def group(efforts):
 
 
 def props(template, *levels):
-    # A level the server refuses is marked "!".
     caps = {"reasoning_effort_levels": [v for v in levels if v[0] != "!"]}
     caps["reasoning_effort_rejected"] = [v[1:] for v in levels if v[0] == "!"]
     return {"/props": {"chat_template": template, "chat_template_caps": caps}}

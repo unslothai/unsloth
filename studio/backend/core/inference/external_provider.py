@@ -1236,7 +1236,6 @@ def _vllm_reasoning_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]
 
 
 def _tagged_thoughts(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """For a server that reads past thinking only from <think> tags in the reply's text."""
     out = []
     for message in messages:
         thought = message.get("reasoning_content")
@@ -2007,7 +2006,7 @@ def custom_reasoning_fields(
     if own and not off:
         effort = own[closest_effort(effort, own)]
     elif published_efforts and not off:
-        # llama.cpp answers 400 to a level the model's template refuses, "high" on Qwen3.8 for one.
+        # llama.cpp answers 400 to a level its template refuses, so snap to one it lists.
         effort = closest_effort(effort, published_efforts)
     style = config["style"]
     if style == "reasoning_effort":
@@ -2307,7 +2306,6 @@ class ExternalProviderClient:
         self._listed_efforts: dict[str, list[str]] = {}
         self._asking_ahead = False
         self._sent_ahead: dict[str, asyncio.Task] = {}
-        # Read once by _custom_model_controls, so a send does not ask the same twice.
         self._listed_models: Optional[list[dict[str, Any]]] = None
         self._read_props: tuple[str, Any] = ("", None)
         self._answers_ahead: list[asyncio.Future] = []

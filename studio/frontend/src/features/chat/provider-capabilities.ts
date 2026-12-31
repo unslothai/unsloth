@@ -1427,8 +1427,7 @@ export function getExternalReasoningCapabilities(
     const own = config.effort_levels;
     const ownLevels = own && thinkingLevelsOf(Object.keys(own));
     if (listed && (listed.reasoning || !own)) {
-      // The user's levels replace the listed ones; the listed default and always-on still hold.
-      // Except a default of "none", which would turn thinking off when a saved level is removed.
+      // A listed default of "none" is dropped: it would turn thinking off when a saved level is removed.
       const defaultEffort = listed.defaultEffort === "none" ? null : listed.defaultEffort;
       const entry = ownLevels ? { ...listed, efforts: ownLevels, defaultEffort } : listed;
       const caps = projectCatalogEntry(entry, CATALOG_REASONING_WIRE.custom);
@@ -1626,7 +1625,6 @@ export function providerSupportsPreserveThinking(
   connection?: ExternalReasoningResolveOptions | null,
 ): boolean {
   if (providerType === "custom") {
-    // Only while the connection's reasoning controls are on, and where a request can ask for it.
     return (
       connection?.apiType !== "responses" &&
       normalizeCustomReasoningConfig(connection?.reasoningConfig)?.enabled === true &&
