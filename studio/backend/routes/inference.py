@@ -33563,6 +33563,15 @@ def _build_external_messages(
                 entry["tool_calls"] = _replay_tool_call_ids(entry["tool_calls"], replay_ids)
             if isinstance(entry.get("tool_call_id"), str):
                 entry["tool_call_id"] = replay_ids.get(entry["tool_call_id"], entry["tool_call_id"])
+    if is_deepseek_api(provider_type, base_url):
+        # DeepSeek 400s on a replayed tool call with no reasoning_content; an empty string is accepted.
+        for entry in result:
+            if (
+                entry.get("role") == "assistant"
+                and entry.get("tool_calls")
+                and not entry.get("reasoning_content")
+            ):
+                entry["reasoning_content"] = ""
     promote = supports_vision if promote_mcp_images is None else promote_mcp_images
     # Providers cap images in document order, so leave room for the caller's.
     return promote_mcp_history_images(
