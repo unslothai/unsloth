@@ -405,8 +405,6 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
     name = getattr(model.family, "name", None)
     if not model.gguf or getattr(target, "backend", None) != "cuda":
         return False
-    if not model.video and _ends_the_server(model, target, auto):
-        return True
     if name == "minimax-h3":
         from .video_minimax_h3 import H3_RELEASED_LOAD_HOST_GB, h3_host_total_bytes
         return h3_host_total_bytes() / 1e9 + 0.5 < H3_RELEASED_LOAD_HOST_GB
@@ -430,22 +428,6 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
         _GGUF_GB.get(name, parts[0] * _GGUF_SHARE) * _MIB_PER_GB - once * _GGUF_SHARE
     )
     return _disk_mib_per_step(model, target, gguf, once * _GGUF_SHARE) <= read * _GGUF_READS_AT_MOST
-
-
-def _ends_the_server(model: _Model, target: Any, auto: Optional[str]) -> bool:
-    from . import diffusion_windows_room as windows_room
-
-    if auto != FAST_FP8 or not windows_room.limit_is_known():
-        return False
-    from .diffusion_auto_policy import estimate_dense_quant
-
-    seeded = estimate_dense_quant(
-        model.family, "int8", base_repo = model.base, prequant_available = True
-    )
-    if seeded is None:
-        return False
-    plan = _memory_plan(model, target, seeded.steady_transformer_mib)
-    return not _stays_on_the_card(plan) and windows_room.refusal(model.family, plan) is not None
 
 
 def _order(

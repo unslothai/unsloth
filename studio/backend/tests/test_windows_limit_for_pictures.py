@@ -14,12 +14,10 @@ torch = pytest.importorskip("torch")
 try:
     from . import test_diffusion_pipeline_prequant as loads
     from .test_diffusion_pipeline_prequant import fake_runtime  # noqa: F401
-    from .test_media_offers import card, h3_plans  # noqa: F401
     from .test_staged_torchao_stream import _fake_card, host  # noqa: F401
 except ImportError:
     import test_diffusion_pipeline_prequant as loads
     from test_diffusion_pipeline_prequant import fake_runtime  # noqa: F401
-    from test_media_offers import card, h3_plans  # noqa: F401
     from test_staged_torchao_stream import _fake_card, host  # noqa: F401
 
 from core.inference import diffusion_fast_load, diffusion_windows_room, llama_cpp
@@ -174,18 +172,3 @@ def test_the_load_asks_again_before_it_reads_the_weights(fake_runtime, monkeypat
     with pytest.raises(RuntimeError, match = "too little"):
         loads._load(backend, _pipeline_prequant_planned = "int8")
     assert asked == ["z-image"] and spy.seeds == []
-
-
-def test_the_offers_lead_with_the_gguf_where_the_first_build_is_refused(pc, card):  # noqa: F811
-    models = ("black-forest-labs/flux.2-klein-4b", "tongyi-mai/z-image-turbo")
-
-    def first():
-        offers = card((8, 6), gib = 12)
-        return [offers[model][0][0] for model in models]
-
-    pc(130_000)
-    assert first() == ["fast_fp8", "fast_fp8"]
-    pc(16_000, unread = True)
-    assert first() == ["fast_fp8", "fast_fp8"]
-    pc(16_000)
-    assert first() == ["gguf", "fast_fp8"]  # Z-Image was not measured
