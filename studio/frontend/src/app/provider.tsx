@@ -1186,6 +1186,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
               ? ({
                   ...MAC_NATIVE_CHROME_STYLE,
                   "--studio-mac-traffic-light-inset": "6px",
+                  "--studio-window-edge": "0px",
                 } as CSSProperties)
               : MAC_NATIVE_CHROME_STYLE
           }
