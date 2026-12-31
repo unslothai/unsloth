@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { newRequestId, partlyTaken, requestToSend, sendClip } from "../src/features/video/clip-order.ts";
-import { runSeeds } from "../src/features/video/more-clips.ts";
+import { isNewerClip, runSeeds } from "../src/features/video/more-clips.ts";
 import { remainingSeed } from "../src/lib/remaining-seed.ts";
 import { handler } from "./helpers/page-code.ts";
 
@@ -103,7 +103,8 @@ test("Video: a random seed, a refused first clip and a model without seeds chang
 test("Video: Reuse last seed is the newest clip's, in whatever order the clips report", () => {
   const seen: (number | null)[] = [];
   const show = handler<(clip: { seed: number | null; created_at: string }) => void>(VIDEO, "showNewClip", {
-    sessionSeedAt: { current: "" },
+    newestClip: { current: null },
+    isNewerClip,
     setSessionSeed: (seed: number) => seen.push(seed),
     notifyGalleryChanged: () => undefined,
   });
@@ -112,6 +113,8 @@ test("Video: Reuse last seed is the newest clip's, in whatever order the clips r
   show({ seed: null, created_at: "2026-12-31T10:09:00Z" });
   show({ seed: 105, created_at: "2026-12-31T10:05:00Z" });
   assert.equal(seen.at(-1), 105);
+  for (const seed of [207, 209, 206, 208]) show({ seed, created_at: "2026-12-31T10:06:00Z" });
+  assert.equal(seen.at(-1), 209);
 });
 
 function images(start: { seed: string; count: number; batch: number; variationSeed?: string }) {

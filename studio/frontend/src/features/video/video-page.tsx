@@ -172,7 +172,7 @@ import { LoadedModelDetails } from "./loaded-model-details";
 import { JoinBeforeMenuItem } from "./join-clips-menu-item";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
-import { type MoreClip, clipUnknown, runSeeds, watchForLoss } from "./more-clips";
+import { type MoreClip, clipUnknown, isNewerClip, runSeeds, watchForLoss } from "./more-clips";
 import { useMoreClips } from "./use-more-clips";
 import { useSetAside } from "./use-set-aside";
 import { galleryVideoFrame } from "./video-frame-api";
@@ -2383,7 +2383,7 @@ function VideoGenerator({
   const loadSavedSeed = useCallback(async () => {
     try {
       const { videos } = await getVideoGallery(0, 20);
-      const newest = videos.reduce<GalleryVideo | null>((a, b) => (a && a.created_at >= b.created_at ? a : b), null);
+      const newest = videos.reduce<GalleryVideo | null>((a, b) => (isNewerClip(b, a) ? b : a), null);
       setSavedSeed(typeof newest?.seed === "number" ? newest.seed : null);
     } catch {
     }
@@ -2807,10 +2807,10 @@ function VideoGenerator({
   }, []);
 
   // After a pause of the tab the clips report in any order.
-  const sessionSeedAt = useRef("");
+  const newestClip = useRef<GalleryVideo | null>(null);
   const showNewClip = useCallback((clip: GalleryVideo) => {
-    if (typeof clip.seed === "number" && clip.created_at >= sessionSeedAt.current) {
-      sessionSeedAt.current = clip.created_at;
+    if (typeof clip.seed === "number" && isNewerClip(clip, newestClip.current)) {
+      newestClip.current = clip;
       setSessionSeed(clip.seed);
     }
     notifyGalleryChanged("videos");
