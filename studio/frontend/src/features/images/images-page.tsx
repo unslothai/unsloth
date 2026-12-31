@@ -7541,6 +7541,11 @@ export function ImagesPage({
     void imageRecord(item.id.slice("image:".length)).then(use).catch((error) =>
       toast.error("Could not open the image", { description: error instanceof Error ? error.message : undefined }),
     );
+  // Claimed at the click: a picture chosen while this one is looked up is the newer choice.
+  const runFrom = (item: LibraryItem, use: (image: GalleryImage) => unknown) => {
+    const claimed = ++editRequest.current;
+    withImage(item, (image) => claimed === editRequest.current && use(image));
+  };
   const saveAs = (item: LibraryItem, format: ImageExportFormat) =>
     withImage(item, (image) => downloadImage(image, format, srcById[image.id]));
   const outputRatio =
@@ -8409,7 +8414,7 @@ export function ImagesPage({
                       icon={SparklesIcon}
                       label="Enhance"
                       title="Finish this draft at full size. Small details may change."
-                      onClick={() => withImage(item, enhanceDraft)}
+                      onClick={() => runFrom(item, enhanceDraft)}
                     />
                   )}
                   <ViewerRecipe
@@ -8427,7 +8432,7 @@ export function ImagesPage({
                     <DropdownMenuItem
                       disabled={busy !== null}
                       title={`Re-runs this image's own settings and seed with a new variation seed at strength ${sdCaps?.vary_strength ?? FALLBACK_VARY_STRENGTH}: same composition, small changes`}
-                      onClick={() => withImage(item, handleVary)}
+                      onClick={() => runFrom(item, handleVary)}
                     >
                       <HugeiconsIcon icon={SparklesIcon} strokeWidth={1.75} className="size-icon" />
                       Vary
@@ -8464,7 +8469,7 @@ export function ImagesPage({
                 ratio={outputRatio}
                 run={runTitle}
                 preview={livePreview}
-                onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
+                onEnhance={canEnhance ? (item) => runFrom(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
                 onExample={takeExample}
                 toolStart={toolStart}

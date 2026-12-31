@@ -158,6 +158,7 @@ from core.inference.context_window import (
     truncate_oldest_messages as _truncate_oldest_messages,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
+from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.memory_contract import (
     build_memory_estimate,
     project_estimate_memory_response,
@@ -2013,6 +2014,8 @@ try:
         parse_reasoning_budget_override,
         parse_split_mode_override,
         parse_tensor_split_override,
+        planned_gpu_memory_mode,
+        plans_manual_auto_layers,
         resolve_reasoning_budget,
         resolve_reasoning_budget_message,
         resolve_tensor_parallel,
@@ -2079,6 +2082,8 @@ except ImportError:
         parse_reasoning_budget_override,
         parse_split_mode_override,
         parse_tensor_split_override,
+        planned_gpu_memory_mode,
+        plans_manual_auto_layers,
         resolve_reasoning_budget,
         resolve_reasoning_budget_message,
         resolve_tensor_parallel,
@@ -17701,6 +17706,56 @@ def _cached_inference_devices() -> Optional[list[tuple[int, int, int]]]:
         return None
 
 
+_probed_gpu_card_count: Optional[int] = None
+
+
+def _count_gpu_cards(integrated: list[bool]) -> Optional[int]:
+    """llama.cpp splits a load over the discrete GPUs; an integrated one only counts alone."""
+    return integrated.count(False) or len(integrated) or None
+
+
+def _gpu_card_count(gpu_ids: Optional[list[int]], *, probe: bool = False) -> Optional[int]:
+    """GPUs a load could be placed on: the picked ones, else all. None when nobody knows."""
+    global _probed_gpu_card_count
+    if gpu_ids:
+        return len(set(gpu_ids))
+    cached = getattr(sys.modules.get("main"), "_system_gpu_cache", None)
+    inventory = (cached[1][1] if cached else None) or {}
+    devices = inventory.get("devices") or []
+    if devices and not inventory.get("stale"):
+        return _count_gpu_cards(
+            [bool(d.get("shared_memory") or d.get("unified_memory")) for d in devices]
+        )
+    if probe:
+        # An integrated GPU has no total of its own.
+        rows = LlamaCppBackend._get_gpu_memory(for_llama_server = True)
+        _probed_gpu_card_count = _count_gpu_cards([total <= 0 for _idx, _free, total in rows])
+    return _probed_gpu_card_count
+
+
+async def _plan_manual_auto_layers(request, *, probe: bool = True):
+    """Manual without a layer count on one GPU is loaded, checked and priced as "auto" (#28774)."""
+    if (
+        planned_gpu_memory_mode(
+            request.gpu_memory_mode, request.gpu_layers, request.llama_extra_args
+        )
+        == request.gpu_memory_mode
+    ):
+        return request
+    gpu_ids = getattr(request, "gpu_ids", None) or getattr(request, "selected_gpu_ids", None)
+    try:
+        cards = await asyncio.to_thread(_gpu_card_count, gpu_ids, probe = probe)
+    except Exception as exc:  # noqa: BLE001 -- the load itself reports a failing probe
+        logger.debug("GPU count for Manual with Auto layers failed: %s", exc)
+        return request
+    mode = planned_gpu_memory_mode(
+        request.gpu_memory_mode, request.gpu_layers, request.llama_extra_args, card_count = cards
+    )
+    if mode == request.gpu_memory_mode:
+        return request
+    return request.model_copy(update = {"gpu_memory_mode": mode})
+
+
 class _ManualLayerSplit(NamedTuple):
     ids: list[int]
     shares: list[float]
@@ -23643,6 +23698,7 @@ async def _load_model_impl(
             load_cancel_event = load_cancel_event,
         )
 
+    request = await _plan_manual_auto_layers(request)
     engine_options = None
     if request.engine != "auto":
         request = await _managed_engine_request(request)
@@ -25326,6 +25382,7 @@ async def validate_model(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
+    request = await _plan_manual_auto_layers(request)
     if request.engine != "auto":
         request = await _managed_engine_request(request)
     native_access_deferred = _defers_access_to_native_grant(request)
@@ -26377,6 +26434,8 @@ async def estimate_memory(
     if account_access.managed_account() and not native_access_deferred:
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
     await _require_drafter_access(request)
+    # Priced on every settings change, so no probe of its own.
+    request = await _plan_manual_auto_layers(request, probe = False)
     from core.inference.llama_server_args import (
         _effective_tensor_parallel,
         strip_split_mode_only,
@@ -28097,6 +28156,11 @@ async def _slot_status(current_subject: str):
                 spec_dspark_sidecar_absent = _spec_dspark_sidecar_absent(llama_backend),
                 spec_dflash_sidecar_absent = _spec_dflash_sidecar_absent(llama_backend),
                 gpu_placement_paravirtual = _gpu_placement_paravirtual(),
+                gpu_card_count = (
+                    _gpu_card_count(llama_backend.requested_gpu_ids)
+                    if plans_manual_auto_layers()
+                    else None
+                ),
                 audio_probe_pending = _audio_probe_pending(llama_backend),
                 diffusion_split_supported = _diffusion_split_supported(llama_backend),
                 tensor_parallel_dropped_by_arch_gate = _arch_gate_dropped_tensor_parallel(
@@ -59677,6 +59741,7 @@ def _plan_image_files(
 
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("image")
+@media_plan_route
 async def diffusion_download_plan(
     request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
 ):
@@ -59834,16 +59899,18 @@ async def diffusion_download_plan(
                     for entry in plan["entries"]
                     for name in entry["files"]
                 )
-                warm_media_imports_on_page_open(
-                    to_download = plan["total_bytes"],
-                    then = functools.partial(
-                        backend.prepare_beside_download,
-                        fam,
-                        int8 = hosted_int8,
-                        speed_mode = request.speed_mode,
-                        gpu_ordinal = gpu_ordinal,
-                    ),
-                )
+                # Its thread copies this context, and it prepares the load.
+                with media_plan_scope(False):
+                    warm_media_imports_on_page_open(
+                        to_download = plan["total_bytes"],
+                        then = functools.partial(
+                            backend.prepare_beside_download,
+                            fam,
+                            int8 = hosted_int8,
+                            speed_mode = request.speed_mode,
+                            gpu_ordinal = gpu_ordinal,
+                        ),
+                    )
             from core.inference.diffusion import _memory_request_forces_offload
             from core.inference.diffusion_precision_offers import (
                 text_encoder_options_on_card,

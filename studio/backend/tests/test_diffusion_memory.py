@@ -1082,6 +1082,29 @@ def test_settled_snapshot_takes_max_free_over_reads(monkeypatch):
     assert snap.free_mib == 170_000
 
 
+@pytest.mark.parametrize("reserved, synced", [([0, 0], False), ([0, 5], True)])
+def test_a_plan_waits_for_the_card_only_when_studio_holds_memory_there(
+    monkeypatch, reserved, synced
+):
+    from core.inference import diffusion_cuda_graph as graph
+    from core.inference import diffusion_memory as dm
+    from core.inference.media_plan import media_plan_scope
+
+    torch = pytest.importorskip("torch")
+    waits = []
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda card = None: reserved[card or 0])
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(graph, "synchronize_outside_capture", lambda *_a: waits.append(True))
+    monkeypatch.setattr(graph, "sync_other_cards", lambda *_a: None)
+    idle = DeviceMemory("cuda", "cuda", "discrete_vram", 24000, 24576)
+    monkeypatch.setattr(dm, "snapshot_device_memory", lambda _t: idle)
+    with media_plan_scope():
+        assert dm.settled_snapshot_device_memory(_target(device = "cuda")) is idle
+    assert bool(waits) is synced
+
+
 def test_settled_snapshot_stops_early_when_device_already_idle(monkeypatch):
     from core.inference import diffusion_memory as dm
 

@@ -19068,6 +19068,7 @@ class _PromptFreeFloor(NamedTuple):
     small_ubatch: bool = False
     sets: tuple = ()
     low_rest: bool = False
+    min_fit_target: int = 0
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -19169,6 +19170,8 @@ def _prompt_free_floor_launch(
     if row.kv and _effective_main_cache_types(cmd, env) != (row.kv, row.kv):
         return False
     if row.small_ubatch and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in (None, "512"):
+        return False
+    if row.min_fit_target and (_single_device_fit_margin(cmd, env) or 0) < row.min_fit_target:
         return False
     if row.low_rest and not _prompt_rest_too_low(cmd, env, row.floor_mib, row.graph_reserve_mib):
         return False
@@ -20650,6 +20653,17 @@ _qwen4_12gb_mapped_prompts = functools.partial(
 )
 
 
+def _qwen4_16gb_radeon_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """16 GB cards in PCs with about 32 GB of RAM."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == "544"
+        and env.get(_CUDA_GRAPH_RESERVE_ENV) == "384"
+        and _mapped_experts_locked_for_card(cmd, env)
+    )
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -21498,6 +21512,16 @@ _PROMPT_FREE_FLOORS = (
             (_KV_LEND_FREE_MIB_16, 320),
         )
     ),
+    # 24 GB: a prompt near the end of the context left 151 MiB. With --fit-target 256 this halved the writing speed.
+    _PromptFreeFloor(
+        frozenset({_QWEN35_MOE_ARCH}),
+        "qwen3.6-35b-a3b-ud-q4_k_xl",
+        (_KV_LEND_FREE_MIB_16[1], 24 * 1024),
+        320,
+        320,
+        no_drafter = True,
+        min_fit_target = 736,
+    ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[0],
@@ -22256,8 +22280,7 @@ _QSA_ALLFIT_LIMIT_VULKAN = _PinOptIn(
 )
 
 # unslothai/llama.cpp#1085: a prompt shares each list of attention cells between 2 tokens instead of 8, and sums the
-# experts in one pass. 8K / 32K prompts of UD-Q4_K_XL: Strix Halo 1.06x / 1.11x on Linux and 1.05x / 1.09x on Windows.
-# An RX 9060 XT, with experts in RAM, gained nothing.
+# experts in one pass. An RX 9060 XT, with experts in RAM, gained nothing.
 _QSA_PROMPT_GROUP_ENV = "LLAMA_QSA_PROMPT_GROUP"
 _VK_MOE_SUM_ENV = "GGML_VK_MOE_SUM"
 _QWEN4_VK_PROMPTS_SWITCH = "UNSLOTH_QWEN4_VK_PROMPTS"
@@ -22268,18 +22291,26 @@ def _qwen4_vk_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_vk_quant(model) == "q4" and _argv_fully_gpu_resident(cmd, env)
 
 
-_QWEN4_VK_PROMPT_PIN = _PinOptIn(
-    _VK_MOE_SUM_ENV,
-    _QWEN4_VK_PROMPTS_SWITCH,
-    _GGML_VULKAN_LIB_GLOBS,
-    _QWEN4_ARCHS,
-    backends = frozenset({"vulkan"}),
-    when = _qwen4_vk_prompts,
-    host = _x86_64_linux_or_windows,
-    # The shorter lists alone missed the gain on 8K prompts.
-    sets = ((_QSA_PROMPT_GROUP_ENV, "2"),),
-    hip_archs = frozenset({"gfx1151"}),
-    measured_card_only = True,
+_QWEN4_VK_PROMPT_PINS = tuple(
+    _PinOptIn(
+        _VK_MOE_SUM_ENV,
+        _QWEN4_VK_PROMPTS_SWITCH,
+        _GGML_VULKAN_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"vulkan"}),
+        requires = requires,
+        when = _qwen4_vk_prompts,
+        host = host,
+        # The shorter lists alone missed the gain on 8K prompts.
+        sets = ((_QSA_PROMPT_GROUP_ENV, "2"),),
+        hip_archs = chips,
+        measured_card_only = True,
+    )
+    for requires, host, chips in (
+        ((), _x86_64_linux_or_windows, frozenset({"gfx1151"})),
+        # _vk_pin_env sets both only for one MTP chat on an R9700, the measured launch.
+        (("GGML_VK_HC_POST_NORM", _VK_GDN_PENDING_ENV), _x86_64_linux, frozenset()),
+    )
 )
 
 _PIN_OPT_INS = (
@@ -23006,12 +23037,21 @@ _PIN_OPT_INS = (
             _QWEN4_ARCHS,
             backends = frozenset({"rocm"}),
             requires = requires,
-            when = _qwen4_16gb_radeon_prompts,
+            when = when,
             host = _x86_64_linux,
             free_mib = _KV_LEND_FREE_MIB_16,
-            sets = sets,
-            markers = (b"LLAMA_MOE_PROMPT_IDS_ONCE", b"LLAMA_MOE_PROMPT_CHAIN_LAYER"),
+            sets = (*sets, *mapped) if sets else (),
+            markers = (
+                b"LLAMA_MOE_PROMPT_IDS_ONCE",
+                b"LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                *(env.encode() for env, _value in mapped),
+            ),
             hip_archs = frozenset({"gfx1201"}),
+        )
+        # Model file left mapped: R9700 held to 15,940 MiB free, 2026-12-30: 32K prompts 1.09x, writing 1.00x.
+        for when, mapped in (
+            (_qwen4_16gb_radeon_prompts, ()),
+            (_qwen4_16gb_radeon_mapped_prompts, ((_PROMPT_CHAIN_MAPPED_ENV, "1"),)),
         )
         for name, requires, sets in (
             ("LLAMA_MOE_PROMPT_CHAIN", (), (("LLAMA_MOE_PROMPT_IDS_ONCE", "1"),)),
@@ -23841,7 +23881,7 @@ _PIN_OPT_INS = (
         host = _x86_64_linux_or_windows,
         hip_archs = frozenset({"gfx1151"}),
     ),
-    _QWEN4_VK_PROMPT_PIN,
+    *_QWEN4_VK_PROMPT_PINS,
     # _plan_inkling2_hip_prompts asks the first and the last of these too.
     *(
         _PinOptIn(

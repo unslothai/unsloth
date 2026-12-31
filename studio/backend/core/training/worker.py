@@ -6437,6 +6437,97 @@ def _csv_number(cell):
     return None if text in _NA_CELLS else float(text)
 
 
+_EMBEDDING_SCORE_COLUMNS = ("score", "scores", "label", "labels")
+
+
+def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
+    """The column that says how similar a text pair is, or a warning when it cannot say it."""
+    names = list(dataset.column_names)
+    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
+    if column is None or len(names) != 3:
+        return None, None
+    values = dataset.unique(column)
+    for value in values:
+        if not isinstance(value, (bool, int, float)) or not math.isfinite(value):
+            raise ValueError(
+                f"The '{column}' column must hold a number in every row, but one row has "
+                f"{'no value' if value is None else repr(value)}. Correct or remove such rows, "
+                "or remove the column if all pairs are matches."
+            )
+    # One value for all pairs tells none apart: the pairs are matches, as without the column.
+    if len(values) < 2:
+        if values and values[0] <= 0:
+            return None, (
+                f"The '{column}' column is {values[0]} in every row, which tells no pair from "
+                "another, so every pair is trained as a match."
+            )
+        return None, None
+    if column in ("label", "labels"):
+        classes = getattr(dataset.features[column], "names", None)
+        if classes:
+            # Class 1 can be the non-match: "not_entailment", "different", "negative".
+            non_match = ("no", "un", "dis", "diff", "contra", "neg", "neu", "mis", "false", "irr")
+            similar = len(classes) == 2 and not classes[1].lower().startswith(non_match)
+        else:
+            similar = {-1, 0, 1}.issuperset(values) or any(value % 1 for value in values)
+        if not similar:
+            return None, (
+                f"The '{column}' column holds class numbers, not similarity scores, so every pair "
+                "is trained as a match. Keep only the matching pairs, or name the column 'score' "
+                "if a higher number means more similar texts."
+            )
+    return column, None
+
+
+def _embedding_scores(dataset, eval_dataset):
+    """Both datasets as the loss for scores needs them, the score column and what to tell the user."""
+    warnings = []
+    names = list(dataset.column_names)
+    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
+    keep = ["sentence1", "sentence2", column]
+    unused = [name for name in names if name not in keep]
+    third_text = any(re.match(r"sentence_?\d+$|(hard_?)?neg", name.lower()) for name in unused)
+    pair = {"sentence1", "sentence2"}
+    if column and pair.issubset(names) and not third_text:
+        # The trainer would read an id or a genre as one more text.
+        if unused:
+            warnings.append(
+                f"Training uses the columns {', '.join(keep)}. Not used: {', '.join(unused)}."
+            )
+            dataset = dataset.select_columns(keep)
+        if eval_dataset is not None and pair.issubset(eval_dataset.column_names):
+            eval_dataset = eval_dataset.select_columns(
+                [name for name in eval_dataset.column_names if name in keep]
+            )
+    column, warning = _embedding_score_column(dataset)
+    if warning:
+        warnings.append(warning)
+    if eval_dataset is not None:
+        eval_column, _ = _embedding_score_column(eval_dataset)
+        # Few rows can look different: all scores equal, or class numbers without the third class.
+        if column not in eval_dataset.column_names if column else eval_column and not warning:
+            eval_dataset = None
+            warnings.append(
+                f"Only the {'training' if column else 'evaluation'} data has scores in a "
+                f"'{column or eval_column}' column. Training will continue without evaluation."
+            )
+    return dataset, eval_dataset, column, warnings
+
+
+def _embedding_score_loss(model, scores):
+    """Trains the cosine similarity of a pair towards its score; 0 to 5 or 0 to 100 become 0 to 1."""
+    import torch
+    from sentence_transformers.losses import CosineSimilarityLoss
+
+    highest = max(1.0, *(abs(float(score)) for score in scores))
+
+    class ScoreError(torch.nn.Module):
+        def forward(self, similarity, score):
+            return torch.nn.functional.mse_loss(similarity, score / highest)
+
+    return CosineSimilarityLoss(model, loss_fct = ScoreError())
+
+
 def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> None:
     import math
 
@@ -6849,7 +6940,23 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     ):
         return
 
-    loss = MultipleNegativesRankingLoss(model)
+    # The default loss ignores a score and pulls every pair together, also those marked as different.
+    try:
+        dataset, eval_dataset, score_column, score_warnings = _embedding_scores(
+            dataset, eval_dataset
+        )
+    except ValueError as e:
+        event_queue.put({"type": "error", "error": str(e), "stack": "", "ts": time.time()})
+        return
+    for message in score_warnings:
+        event_queue.put({"type": "warning", "message": message, "ts": time.time()})
+    if score_column:
+        loss = _embedding_score_loss(model, dataset.unique(score_column))
+        score_note = f" (on the scores in the '{score_column}' column)"
+        logger.info("Embedding training%s", score_note)
+    else:
+        loss = MultipleNegativesRankingLoss(model)
+        score_note = ""
 
     _send_status(event_queue, "Configuring training...")
     try:
@@ -6904,7 +7011,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         **_warmup_args(
             config.get("warmup_steps") or None, config.get("warmup_ratio", 0.03) or None
         ),
-        "batch_sampler": BatchSamplers.NO_DUPLICATES,
+        # A text used twice is a false negative for the default loss only.
+        "batch_sampler": BatchSamplers.BATCH_SAMPLER
+        if score_column
+        else BatchSamplers.NO_DUPLICATES,
     }
 
     if eval_dataset is not None:
@@ -6932,7 +7042,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         should_stop = lambda: _should_stop,
     )
 
-    _send_status(event_queue, "Starting embedding training...")
+    _send_status(event_queue, f"Starting embedding training{score_note}...")
     early_stopping = None
     try:
         # Before the trainer is built: it sets an unset WANDB_PROJECT to its own name.
@@ -7011,7 +7121,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             "type": "complete",
             "output_dir": output_dir,
             "status_message": " ".join(
-                ["Embedding training completed", early_stopping_summary(early_stopping)]
+                [
+                    f"Embedding training completed{score_note}",
+                    early_stopping_summary(early_stopping),
+                ]
             ).strip(),
             "ts": time.time(),
         }
