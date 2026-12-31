@@ -10,7 +10,9 @@ import {
   importNotApplied,
   notAppliedNote,
   recipeSettings,
+  unknownRecipeKeys,
 } from "../src/features/images/lib/image-metadata.ts";
+import { fullRecipeOf } from "../src/features/images/lib/draft-recipe.ts";
 
 type Nodes = Record<string, [string, Record<string, unknown>]>;
 const DEFAULTS = { width: 1024, height: 1024, steps: 8, guidance: 3.5 };
@@ -142,4 +144,13 @@ test("the pictures of an imported edit open the tool that takes them", () => {
   assert.deepEqual(seen(["reference", "edit"]), ["reference", 1, []]);
   assert.deepEqual(seen(["edit"]), ["edit", 1, []]);
   assert.deepEqual(seen([]), [undefined, 1, ["2 reference pictures"]]);
+});
+
+test("the file of a draft brings the size and steps it is to be finished at", () => {
+  const drawn = { prompt: "harbor", workflow: "txt2img", width: 384, height: 384, steps: 8, draft: { width: 512, height: 512, steps: 16 } };
+  const { width, height, steps, draft } = fullRecipeOf(recipeSettings(drawn, DEFAULTS));
+  assert.deepEqual({ width, height, steps }, drawn.draft);
+  assert.deepEqual(draft, drawn.draft);
+  assert.deepEqual(unknownRecipeKeys(drawn), []);
+  assert.equal(recipeSettings({ ...drawn, draft: { width: 1e9, height: 512, steps: 16 } }, DEFAULTS).draft, undefined);
 });

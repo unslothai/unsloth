@@ -184,7 +184,7 @@ test("a size the user picks counts as chosen even when the form already shows it
     assert.notEqual(at, -1, start);
     assert.match(source.slice(at + start.length, at + start.length + 40), /^\s*chooseSize\(\);/, start);
   }
-  assert.match(source, /chooseSize\(\);\s*setWidth\(canvas\.width\);/);
+  assert.match(source, /chooseSize\(\);\s*setWidth\(restored\.width\);/);
 });
 
 test("a picked model's own size replaces an automatic size, and only its saved settings replace one chosen by hand", () => {

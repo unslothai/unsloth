@@ -2205,6 +2205,9 @@ def _iter_vlm_responses(responses):
                 except StopIteration:
                     return
             yield response
+            if getattr(response, "finish_reason", None):
+                # mlx-vlm clears its cache next, holding the GIL: let the queue's feeder send the last text first.
+                time.sleep(0.001)
     finally:
         close = getattr(iterator, "close", None)
         if close is not None:
