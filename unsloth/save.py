@@ -5256,19 +5256,25 @@ def _stamp_saved_config_dtype(save_directory, dtype):
         data = json.load(f)
     dtype = str(dtype).removeprefix("torch.")
     wrong = ("bfloat16", "float16") if dtype == "float32" else ("float32",)
+    changed = False
 
     def _walk(obj):
+        nonlocal changed
         if isinstance(obj, dict):
             for key in ("torch_dtype", "dtype"):
                 if obj.get(key) in wrong:
                     obj[key] = dtype
-            for value in obj.values():
-                _walk(value)
+                    changed = True
+            for key, value in obj.items():
+                if key not in ("quantization_config", "compression_config"):
+                    _walk(value)
         elif isinstance(obj, list):
             for value in obj:
                 _walk(value)
 
     _walk(data)
+    if not changed:
+        return
     with open(path, "w", encoding = "utf-8") as f:
         json.dump(data, f, indent = 2, sort_keys = True)
         f.write("\n")
@@ -5281,11 +5287,10 @@ def _dtype_to_load_a_save_in(model, state_dict, dtype):
         or getattr(model, "_unsloth_user_float32", False)
     ):
         return None  # it may overflow in float16
-    names = set()  # transformers loads these in float32 by itself
-    for module in model.modules() if hasattr(model, "modules") else ():
-        names.update(getattr(module, "_keep_in_fp32_modules_strict", None) or ())
-        if dtype == torch.float16:
-            names.update(getattr(module, "_keep_in_fp32_modules", None) or ())
+    # Transformers loads these in float32 by itself. Only the outer model's lists: 4.57 ignores those of its parts.
+    names = set(getattr(model, "_keep_in_fp32_modules_strict", None) or ())
+    if dtype == torch.float16:
+        names.update(getattr(model, "_keep_in_fp32_modules", None) or ())
     kept = re.compile("|".join(rf"(^|\.){re.escape(n)}($|\.)" for n in sorted(names)) or "$^")
     planned = _planned_save_dtypes(model, state_dict, dtype)
     if all(written == dtype or kept.search(key) for key, written in planned.items()):
@@ -10313,6 +10318,8 @@ def unsloth_generic_save(
             _config_dtype = (
                 _target_dtype
                 if _requests_float32(dtype)
+                else None
+                if _model_dtype == _target_dtype
                 else _dtype_to_load_a_save_in(model, state_dict, _target_dtype)
             )
             if (
