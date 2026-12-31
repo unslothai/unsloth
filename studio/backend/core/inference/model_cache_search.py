@@ -6,6 +6,8 @@ from __future__ import annotations
 import os
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional, TypeVar
@@ -18,6 +20,10 @@ logger = get_logger(__name__)
 _LOCATION_TTL_SECONDS = 2.0
 # Leaves time for the Hub inside the 20 s that Settings gives one embedding lookup.
 _SNAPSHOT_SEARCH_BUDGET_S = 8.0
+# Seconds left, held in a list so that threads with a copied context share it.
+_snapshot_search_left: ContextVar[Optional[list[float]]] = ContextVar(
+    "snapshot-search-left", default = None
+)
 _location_lock = threading.Lock()
 # kind "cache" is a Hub cache root, "folder" a custom folder.
 _Row = tuple[str, Path, bool, str]
@@ -306,6 +312,16 @@ def _main_snapshots(hub_cache: Path, repo: str) -> Iterator[Path]:
             continue
 
 
+@contextmanager
+def shared_snapshot_search_budget() -> Iterator[None]:
+    """Only time spent searching counts: a slow Hub answer must not use up the budget."""
+    token = _snapshot_search_left.set([_SNAPSHOT_SEARCH_BUDGET_S])
+    try:
+        yield
+    finally:
+        _snapshot_search_left.reset(token)
+
+
 def find_in_snapshots(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Optional[_T]:
     from utils.hf_cache_settings import active_hf_hub_cache
 
@@ -320,9 +336,11 @@ def find_in_snapshots(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opti
     found = in_cache(active)
     if found is not None:
         return found
-    return search_other_locations(
-        lambda listing: listing.caches_holding(repo),
-        in_cache,
-        active,
-        time.monotonic() + _SNAPSHOT_SEARCH_BUDGET_S,
-    )
+    left = _snapshot_search_left.get() or [_SNAPSHOT_SEARCH_BUDGET_S]
+    started = time.monotonic()
+    try:
+        return search_other_locations(
+            lambda listing: listing.caches_holding(repo), in_cache, active, started + left[0]
+        )
+    finally:
+        left[0] -= time.monotonic() - started

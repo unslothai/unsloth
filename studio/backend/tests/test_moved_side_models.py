@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -838,6 +839,30 @@ def test_an_embedder_lookup_stops_at_its_budget_and_later_ones_get_past_hung_fol
         for folder in hung:
             _, scan = local_inventory._custom_folder_scans[str(folder)]
             scan.exception(timeout = 5)
+
+
+def test_one_settings_lookup_shares_its_search_budget(caches, embedder, monkeypatch):
+    from routes import settings
+
+    given, clock = [], [100.0]
+
+    def search(*args):
+        given.append(args[3] - clock[0])
+        clock[0] += 3
+
+    monkeypatch.setattr(model_cache_search, "search_other_locations", search)
+    monkeypatch.setattr(model_cache_search, "time", SimpleNamespace(monotonic = lambda: clock[0]))
+
+    @settings._with_embedding_resolve_budget
+    def lookup():
+        embedder._resolve_cached_gguf(_EMBED_REPO)
+        clock[0] += 12  # a slow Hub answer
+        settings._cached_embedding_gguf([_EMBED_REPO], require_variant = True)
+
+    lookup()
+    embedder._resolve_cached_gguf(_EMBED_REPO)
+    budget = model_cache_search._SNAPSHOT_SEARCH_BUDGET_S
+    assert given == [budget, budget - 3, budget]
 
 
 def test_reranker_in_a_custom_folder_is_found(caches, embedder, tmp_path):

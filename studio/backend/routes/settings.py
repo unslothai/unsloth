@@ -3870,11 +3870,12 @@ def _with_embedding_resolve_budget(fn):
     def _wrapped(*args, **kwargs):
         if _EMBEDDING_RESOLVE_DEADLINE.get() is not None:
             return fn(*args, **kwargs)
+        from core.inference.model_cache_search import shared_snapshot_search_budget
         from core.rag.embeddings import st_load_proof_scope
 
         marker = _EMBEDDING_RESOLVE_DEADLINE.set(time.monotonic() + _GGUF_LIST_DEADLINE_S)
         try:
-            with st_load_proof_scope():
+            with st_load_proof_scope(), shared_snapshot_search_budget():
                 return fn(*args, **kwargs)
         finally:
             _EMBEDDING_RESOLVE_DEADLINE.reset(marker)
