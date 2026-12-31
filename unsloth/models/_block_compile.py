@@ -8062,7 +8062,8 @@ except ValueError:
 
 
 def _keep_base_pays(layer, experts, hidden_states):
-    """Keep-base pays if reusing layers from here on fit its budget and enough expert layers on this device reuse it."""
+    """Only the last layers that fit the budget reuse anything. A second set of graphs for a few of them costs more
+    than it saves, so at least _KEEP_BASE_MIN_SHARE of this device's expert layers must fit."""
     if hidden_states is None or not torch.is_tensor(hidden_states) or hidden_states.dim() < 2:
         return True
     try:
