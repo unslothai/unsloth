@@ -20452,17 +20452,35 @@ def _qwen4_q4_k_xl_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
-def _qwen4_16gb_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """16 GB cards in Windows PCs with about 32 GB of RAM: UD-Q4_K_XL with MTP and two chats."""
+def _qwen4_windows_mapped_prompts(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    ubatch: str,
+    chats: int,
+    drafts: Callable[[Sequence[str], Mapping[str, str]], bool],
+) -> bool:
+    """Windows PCs with about 32 GB of RAM, UD-Q4_K_XL."""
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
         and _mapped_experts_locked_for_card(cmd, env)
-        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
-        and _extra_args_requests_mtp(cmd, env)
-        and _extra_args_n_parallel(cmd, env) == 2
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == ubatch
+        and _extra_args_n_parallel(cmd, env) == chats
+        and drafts(cmd, env)
         and not _lends_kv(env)
     )
+
+
+_qwen4_16gb_mapped_prompts = functools.partial(
+    _qwen4_windows_mapped_prompts, ubatch = "1024", chats = 2, drafts = _extra_args_requests_mtp
+)
+_qwen4_12gb_mapped_prompts = functools.partial(
+    _qwen4_windows_mapped_prompts,
+    ubatch = "1536",
+    chats = 1,
+    drafts = lambda cmd, env: not _args_run_a_draft_context(cmd, env),
+)
 
 
 _MOE_CACHE_PLACED_MARKER = (
@@ -23032,7 +23050,8 @@ _PIN_OPT_INS = (
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
-    # Model file left mapped, Windows, RTX 5090 held to 16 GB, 2026-12-30: prompts 1.10x to 1.11x, writing 1.00x to 1.03x.
+    # Model file left mapped, Windows, RTX 5090 held to 16 and 12 GB, 2026-12-30: prompts 1.10x to 1.11x and 1.13x to
+    # 1.14x, writing at least 1.00x. EXPERTS_AT added 1% on 12 GB, too little to set it.
     *(
         _PinOptIn(
             name,
@@ -23040,18 +23059,22 @@ _PIN_OPT_INS = (
             _LLAMA_LIB_GLOBS,
             _QWEN4_ARCHS,
             requires = requires,
-            when = _qwen4_16gb_mapped_prompts,
+            when = when,
             host = _x86_64_windows,
-            free_mib = _KV_LEND_FREE_MIB_16,
+            free_mib = free_mib,
             sets = sets,
             markers = (_PROMPT_CHAIN_MAPPED_ENV.encode(),),
             cuda_sms = frozenset({120}),
             min_link_gbps = _PCIE_4_X8_GBPS,
         )
+        for when, free_mib, rows in (
+            (_qwen4_16gb_mapped_prompts, _KV_LEND_FREE_MIB_16, 2),
+            (_qwen4_12gb_mapped_prompts, _KV_LEND_FREE_MIB, 1),
+        )
         for name, requires, sets in (
             ("LLAMA_MOE_PROMPT_CHAIN", (), ((_PROMPT_CHAIN_MAPPED_ENV, "1"),)),
             ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",), ()),
-        )
+        )[:rows]
     ),
     # Model file left mapped (about 32 GB of RAM), 2026-12-30, 32K prompts: RTX 5070 1.41x, RTX 3060 1.25x.
     *(

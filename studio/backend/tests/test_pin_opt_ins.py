@@ -123,6 +123,7 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
@@ -4821,6 +4822,32 @@ def test_a_16_gb_windows_card_reads_prompts_faster_from_a_mapped_file(tmp_path, 
         [*chat, "--mlock"],
         [*chat, "-m", IQ3_GGUF],
         chat[: -len(MTP)],
+    ):
+        assert _mapped_prompts(tmp_path, args, **timed) == {}, args
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
+    assert _mapped_prompts(tmp_path, chat, **timed) == {}
+
+
+def test_a_12_gb_windows_card_reads_prompts_faster_from_a_mapped_file(tmp_path, linux, monkeypatch):
+    chat = ["-m", Q4_GGUF, *CACHE, "--ubatch-size", "1536", "-c", "32768", "--parallel", "1", *Q8]
+    timed = {"cuda_sm": 120, "gpu_free_mib": (11327,), "env": {"LLAMA_KV_LEND": "0"}}
+    assert _mapped_prompts(tmp_path, chat, **timed) == {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _mapped_prompts(tmp_path, chat, **timed) == {CHAIN: "1", MAPPED: "1"}
+    for case in (
+        {"lacks": MAPPED},
+        {"cuda_sm": 86},
+        {"link_gbps": 7.88},
+        {"gpu_free_mib": (9900,)},
+        {"gpu_free_mib": (15411,)},
+        {"env": {"LLAMA_KV_LEND": "8192"}},
+    ):
+        assert _mapped_prompts(tmp_path, chat, **{**timed, **case}) == {}, case
+    for args in (
+        [*chat, "--parallel", "2"],
+        [*chat, "--ubatch-size", "1024"],
+        [*chat, "-m", IQ3_GGUF],
+        [*chat, *MTP],
     ):
         assert _mapped_prompts(tmp_path, args, **timed) == {}, args
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
