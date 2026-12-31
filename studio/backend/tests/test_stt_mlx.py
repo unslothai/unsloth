@@ -252,13 +252,12 @@ def test_a_spawned_worker_transcribes_a_cached_mlx_checkpoint_end_to_end(spawned
     try:
         with sidecar._lock:
             text = sidecar._transcribe_decoded(
-                _REPO, np.zeros(45 * 16000, dtype = np.float32), {"language": "en"}
+                _REPO, np.full(45 * 16000, 0.1, dtype = np.float32), {"language": "en"}
             )
         assert sidecar.loaded_model == _REPO
     finally:
         sidecar.unload()
 
-    # 45 s of silence: one 30 s window, then the 15 s rest.
     assert text == (
         "heard 480000 samples from models--mlx-community--Qwen3-ASR-0.6B-8bit in English "
         "heard 240000 samples from models--mlx-community--Qwen3-ASR-0.6B-8bit in English"
