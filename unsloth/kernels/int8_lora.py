@@ -4,6 +4,7 @@
 """Rotated INT8 frozen-base GEMMs for LoRA (opt-in: UNSLOTH_LORA_BASE_INT8=1); W is stored as codes of W @ H."""
 
 import contextlib
+import functools
 import math
 import os
 import threading
@@ -133,6 +134,7 @@ def _rocm_arch_name(device) -> str:
     return name.split(":")[0].strip().lower()
 
 
+@functools.lru_cache(maxsize = None)
 def _triton_version():
     import re
     m = re.match(
@@ -148,6 +150,9 @@ def _blackwell_triton_floor(capability):
 
 
 _TRITON_SPLITS_8BIT_PREFETCH = _triton_version() >= (3, 8)
+# Triton 3.3 cannot build the fast input gradient. With 3.4 and 3.5 the forward product gains nothing from TMA.
+_FAST_DGRAD_TRITON = (3, 4)
+_FWD_TMA_TRITON = (3, 7)
 
 
 def reset_int8_lora_stats():
@@ -1224,12 +1229,13 @@ def _dgrad_cublas(dy, wq, ws, wqt, delta):
 
 
 _TMA_STATE = {}  # (kernel, device index) -> its TMA form passed the check on this card
+_FAST_DGRAD_OFF = set()  # device indices on which the fast input gradient could not be launched
 
 
-def _warn_no_tma(index, error):
+def _warn_off(what, index, error):
     message = (
-        f"Unsloth: the TMA kernels of the INT8 LoRA base are off on cuda:{index} ({error}); "
-        "the kernels without TMA run instead."
+        f"Unsloth: {what} of the INT8 LoRA base off on cuda:{index} ({error}); "
+        "the kernels without it run instead."
     )
     try:
         from transformers.utils import logging as hf_logging
@@ -1238,12 +1244,16 @@ def _warn_no_tma(index, error):
         print(message)
 
 
-def _tma_failed(kind, index, error):
-    # A full card and tracing errors are not this path's to swallow.
+def _reraise_foreign(error):
+    # A full card and tracing errors are not for the fallbacks here.
     if is_out_of_memory(error) or type(error).__module__.startswith("torch._dynamo"):
         raise error
+
+
+def _tma_failed(kind, index, error):
+    _reraise_foreign(error)
     _TMA_STATE[(kind, index)] = False
-    _warn_no_tma(index, f"{type(error).__name__}: {error}")
+    _warn_off("TMA", index, f"{type(error).__name__}: {error}")
 
 
 def _capability(device):
@@ -1275,7 +1285,7 @@ def _tma_ready(kind, probe, *tensors) -> bool:
             return False
         _TMA_STATE[(kind, index)] = state
         if not state:
-            _warn_no_tma(index, "wrong result in the check")
+            _warn_off("TMA", index, "wrong result in the check")
     return state
 
 
@@ -1368,7 +1378,7 @@ def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
 
 def _mm_tma(xq, xs, wq, ws, delta, lora, out) -> bool:
     """The product into out by the TMA kernel; False = nothing launched, use the pointer kernel."""
-    if out.dtype not in (torch.bfloat16, torch.float16):
+    if out.dtype not in (torch.bfloat16, torch.float16) or _triton_version() < _FWD_TMA_TRITON:
         return False
     probe = lambda: _probe_mm_tma(delta, lora, out.dtype, xq.device)
     if not _tma_ready("fwd", probe, xq, wq, out):
@@ -1515,7 +1525,7 @@ def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
 
 
 def _fast_dgrad_ok(device) -> bool:
-    if not _FAST_KERNELS or _ROCM:
+    if not _FAST_KERNELS or _ROCM or _triton_version() < _FAST_DGRAD_TRITON:
         return False
     cap = _capability(device)
     # With the prefetch pass on, sm_8x tiles of 8-bit dots spill.
@@ -1593,7 +1603,8 @@ def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
 
 def _dgrad_fast(dyq, dys, wqt, delta, lora, out) -> bool:
     """The product into out by the kernel that un-rotates with butterflies; False = nothing launched."""
-    if not _fast_dgrad_ok(dyq.device):
+    index = dyq.device.index
+    if index in _FAST_DGRAD_OFF or not _fast_dgrad_ok(dyq.device):
         return False
     probe = lambda: _probe_dgrad_tma(delta, lora, out.dtype, dyq.device)
     if _tma_ready("dgrad", probe, dyq, wqt):
@@ -1603,8 +1614,14 @@ def _dgrad_fast(dyq, dys, wqt, delta, lora, out) -> bool:
             _count("dgrad_tma")
             return True
         except Exception as error:
-            _tma_failed("dgrad", dyq.device.index, error)
-    _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, False)
+            _tma_failed("dgrad", index, error)
+    try:
+        _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, False)
+    except Exception as error:
+        _reraise_foreign(error)
+        _FAST_DGRAD_OFF.add(index)
+        _warn_off("fast input gradient", index, f"{type(error).__name__}: {error}")
+        return False
     _count("dgrad_fast")
     return True
 

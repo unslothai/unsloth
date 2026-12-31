@@ -32,6 +32,7 @@ def every_card(monkeypatch):
     monkeypatch.setattr(IL, "_FAST_KERNELS", True)
     monkeypatch.setattr(IL, "_FAST_DGRAD_CAPS", {cap})
     monkeypatch.setattr(IL, "_TMA_STATE", {})
+    monkeypatch.setattr(IL, "_FAST_DGRAD_OFF", set())
     monkeypatch.setattr(IL, "_fast_dgrad_ok", lambda device: True)
     IL.reset_int8_lora_stats()
     yield cap
@@ -40,6 +41,10 @@ def every_card(monkeypatch):
 
 def _tma_card(cap):
     return cap in IL._TMA_CAPS and IL.TensorDescriptor is not None
+
+
+def _fwd_tma_card(cap):
+    return _tma_card(cap) and IL._triton_version() >= IL._FWD_TMA_TRITON
 
 
 def _codes(
@@ -100,7 +105,7 @@ def test_forward_keeps_its_bits(monkeypatch, every_card, dtype, M, N, K, R, alph
     for run in runs:
         new, old = _both(monkeypatch, run)
         assert torch.equal(new, old)
-    assert IL.INT8_LORA_STATS["fwd_tma"] == (3 if _tma_card(every_card) else 0)
+    assert IL.INT8_LORA_STATS["fwd_tma"] == (3 if _fwd_tma_card(every_card) else 0)
 
 
 def _dgrad_ref(dyq, dys, wqt):
@@ -198,12 +203,12 @@ def _pair(dtype = torch.bfloat16):
 @gpu
 @pytest.mark.parametrize("how", ["raises", "wrong result"])
 def test_a_tma_kernel_that_fails_falls_back(monkeypatch, every_card, how):
-    if not _tma_card(every_card):
+    if not _fwd_tma_card(every_card):
         pytest.skip("no TMA on this card")
     fwd, dgrad = _pair()
     good = fwd(), dgrad()
     seen = []
-    monkeypatch.setattr(IL, "_warn_no_tma", lambda index, error: seen.append(str(error)))
+    monkeypatch.setattr(IL, "_warn_off", lambda what, index, error: seen.append(str(error)))
     monkeypatch.setattr(IL, "_TMA_STATE", {})
     if how == "raises":
 
@@ -222,8 +227,28 @@ def test_a_tma_kernel_that_fails_falls_back(monkeypatch, every_card, how):
 
 
 @gpu
+def test_a_fast_gradient_that_does_not_compile_falls_back(monkeypatch, every_card):
+    _, dgrad = _pair()
+    with monkeypatch.context() as m:
+        m.setattr(IL, "_fast_dgrad_ok", lambda device: False)
+        good = dgrad()
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("PassManager::run failed")
+
+    seen = []
+    monkeypatch.setattr(IL, "_warn_off", lambda what, index, error: seen.append(what))
+    monkeypatch.setattr(IL, "_launch_dgrad_fast", broken)
+    IL.reset_int8_lora_stats()
+    for _ in range(2):
+        assert torch.equal(dgrad(), good)
+    assert seen == (["TMA"] if _tma_card(every_card) else []) + ["fast input gradient"]
+    assert IL.INT8_LORA_STATS["dgrad_fast"] == 0
+
+
+@gpu
 def test_a_full_card_is_not_taken_for_a_broken_kernel(monkeypatch, every_card):
-    if not _tma_card(every_card):
+    if not _fwd_tma_card(every_card):
         pytest.skip("no TMA on this card")
     fwd, _ = _pair()
     launch = IL._launch_mm_tma
@@ -251,7 +276,7 @@ def test_in_a_cuda_graph(every_card):
     graph.replay()
     assert torch.equal(out[0], eager[0]) and torch.equal(out[1], eager[1])
     assert IL.INT8_LORA_STATS["dgrad_fast"] == 2
-    assert IL.INT8_LORA_STATS["fwd_tma"] == (2 if _tma_card(every_card) else 0)
+    assert IL.INT8_LORA_STATS["fwd_tma"] == (2 if _fwd_tma_card(every_card) else 0)
 
 
 @gpu
@@ -270,8 +295,12 @@ def test_which_cards_get_the_new_kernels(monkeypatch, cap, fast):
     monkeypatch.setattr(IL, "_ROCM", False)
     monkeypatch.setattr(IL, "_capability", lambda device: cap)
     monkeypatch.setattr(IL, "_arch", lambda device: IL._arch_for(cap))
+    monkeypatch.setattr(IL, "_triton_version", lambda: (3, 9, 0))
     device = torch.device("cuda", 0)
     assert IL._fast_dgrad_ok(device) == (fast and cap in IL._FAST_DGRAD_CAPS)
+    with monkeypatch.context() as m:
+        m.setattr(IL, "_triton_version", lambda: (3, 3, 1))
+        assert not IL._fast_dgrad_ok(device)
     # ROCm reports gfx12 as 12.x: never the NVIDIA kernels.
     monkeypatch.setattr(IL, "_ROCM", True)
     assert not IL._fast_dgrad_ok(device)
