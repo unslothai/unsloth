@@ -4608,7 +4608,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     # The NF4 dequant cache (unsloth/kernels/dequant_cache.py) fills the GPU's free memory, which Studio reads
     # to keep or load a chat model during training: off in the worker unless the user's environment sets it.
     os.environ.setdefault("UNSLOTH_NF4_DEQUANT_CACHE", "0")
-    # Studio reports how many rows masking drops, so it needs all of them; large sets are tokenized while training.
+    # Studio reports how many rows masking drops, so it needs all of them; large sets would otherwise be tokenized while training.
     os.environ.setdefault("UNSLOTH_PREPARE_ALL_ROWS", "1")
     _apply_gguf_int8_base(config)
     _apply_training_env_toggles(config)

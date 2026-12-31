@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Builds each SFTTrainer twice, with every row prepared and with those of the run, and compares what they give."""
-
 import copy
 import gc
 import pickle
@@ -18,7 +16,6 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
 
-# The generated trainers are what a card uses.
 _spoof.apply()
 import unsloth  # noqa: E402, F401, I001 -- before trl, which it patches
 
@@ -216,7 +213,6 @@ def _with_long_questions(rows):
     texts = [_text(i) for i in range(ROWS)]
     for i in rows:
         texts[i] = texts[i].replace("what", "please " * 90 + "what")
-    # A few long ones that still fit.
     for i in range(150, ROWS, 90):
         texts[i] = texts[i].replace("what", "unbelievably " * 6 + "what")
     return Dataset.from_dict({"text": texts})
@@ -387,7 +383,6 @@ def test_resume_reads_the_same_rows(monkeypatch, tmp_path):
     import peft
     from transformers import Trainer
 
-    # The pretended card holds no weights and has no random state to save.
     monkeypatch.setattr(peft.peft_model, "infer_device", lambda: "cpu")
     monkeypatch.setattr(peft.utils.save_and_load, "infer_device", lambda: "cpu")
     monkeypatch.setattr(Trainer, "_save_rng_state", lambda *_: None)
@@ -461,7 +456,6 @@ def test_rows_that_only_masking_can_judge(monkeypatch, tmp_path, kind):
     from tokenizers import normalizers
 
     texts = [_text(i) for i in range(ROWS)]
-    # Seldom enough that the run itself reads few or none of them.
     for i in range(200, ROWS, 40):
         texts[i] = _odd_text(kind, i)
     try:
@@ -498,7 +492,6 @@ def test_other_orders_and_loaders(monkeypatch, tmp_path, options):
     ours, theirs = _both(monkeypatch, tmp_path, dataset = _dataset(range(200, ROWS, 9)), **options)
     assert _kind(ours) == "RowsOnRequest"
     for trainer in (ours, theirs):
-        # An unseeded sampler takes its order from here.
         torch.manual_seed(3)
         trainer.train()
     assert _losses(ours) == _losses(theirs) != []
@@ -593,7 +586,6 @@ def test_every_row_is_prepared_as_before(monkeypatch, tmp_path, case):
             _trainer(monkeypatch, tmp_path, False, dataset = rows, **options)
         return
     elif case == "images":
-        # Most TRL versions refuse these without a vision model, others read the text.
         rows, seen = rows.add_column("images", [[]] * ROWS), []
         for every_row in (True, False):
             try:
