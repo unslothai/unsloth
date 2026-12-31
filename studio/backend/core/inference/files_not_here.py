@@ -106,6 +106,16 @@ def refuse(
     raise FilesNotHereError(kind, model, size, unreachable = ask is not None)
 
 
+def refuse_too_large(reason_of: Callable[[], Optional[str]]) -> None:
+    try:
+        reason = reason_of()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("media.too_large: skipped (%r)", exc)
+        return
+    if reason:
+        raise RuntimeError(reason)
+
+
 def _unanswered(ask: Callable[[], Any]) -> bool:
     try:
         ask()
