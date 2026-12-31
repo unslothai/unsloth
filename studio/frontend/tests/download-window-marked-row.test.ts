@@ -13,10 +13,9 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { useOfferPlans } = loadWithStubs<{ useOfferPlans: (request: object, known: object) => { kind: string | null; plan: object | null } }>(
   new URL("../src/features/media-catalog/offer-plans.ts", import.meta.url),
-  { react: React, "../hub/download-manager/required-assets": {}, "../images/lib/engine-choice": { pickedEngine: () => undefined, nativeLeads: () => false } },
+  { react: React, "../hub/download-manager/required-assets": {}, "./refused-build": { refused: () => false, refusalOf: () => null }, "../images/lib/engine-choice": { pickedEngine: () => undefined, nativeLeads: () => false } },
 );
 
-/** The marked row of the window for this page, as it opens. */
 function marked(repoId: string, offers: string[], needs_card: boolean, hostClass: HostClass = needs_card ? "cpu-only" : "gguf-only") {
   const mediaOffers = normalizeMediaOffers([{ offers, needs_card, models: [repoId] }]);
   const found = offersOfPick({ repoId }, [...IMAGE_CATALOG, ...VIDEO_CATALOG], { hostClass, mediaOffers });

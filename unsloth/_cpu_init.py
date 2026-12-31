@@ -1840,6 +1840,10 @@ def _refuse_cpu_cp(trainer_cls, size):
 def _cpu_cp_requested(args, kwargs) -> bool:
     from .parallel_env import env_cp_size
 
+    if env_cp_size() > 1:
+        from .context_parallel import _pipeline_owns_cp
+        if _pipeline_owns_cp():
+            return False
     config = _cpu_cp_config(args, kwargs)
     size = getattr(config, "context_parallel_size", None)
     if "context_parallel_size" in kwargs:

@@ -7,6 +7,7 @@ import { formatDownloadBytes } from "../hub/download-manager/required-assets";
 import type { DiffusionDownloadPlan } from "../images/api";
 import { type PickedEngine, nativeLeads, otherEnginePlan, pickedEngine } from "../images/lib/engine-choice";
 import type { DownloadKind, DownloadOffer } from "./download-offers";
+import { refusalOf, refused } from "./refused-build";
 
 export type { PickedEngine };
 
@@ -31,8 +32,6 @@ export function planSize({ entries }: Pick<OfferPlan, "entries">): string | null
   return formatDownloadBytes(entries.reduce((sum, entry) => sum + entry.bytes, 0));
 }
 
-export const refused = ({ plan }: OfferPlan) => Boolean(plan.incompatible_reason || plan.plan_failed);
-
 type Answers = Partial<Record<DownloadKind | "other_engine", OfferPlan | null>>;
 
 /** Plans every offer once the window is open; a GGUF for the other engine too. */
@@ -55,7 +54,7 @@ export function useOfferPlans(request: DownloadOffersRequest | null, known: Offe
       const planned =
         offer.kind === request.picked
           ? Promise.resolve(known)
-          : request.planOf(offer).catch(() => null);
+          : request.planOf(offer).catch(refusalOf);
       void planned.then(async (answer) => {
         keep(offer.kind, answer);
         if (offer.kind !== "gguf" || !answer || refused(answer)) return;

@@ -264,6 +264,8 @@ import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
   PICTURE_TOOLS,
   offeredWorkflows,
+  missingToolNotice,
+  toolForModel,
   toolForPicture,
   WORKFLOW_PLACEHOLDERS,
   EXAMPLE_SLOTS,
@@ -313,7 +315,10 @@ import { restorableSlots } from "./lib/edit-history";
 import {
   currentMediaCatalog,
   type DownloadOffer,
+  type OfferPlan,
   offerPickMeta,
+  offersInstead,
+  refusalOf,
   promptAfterStarter,
   type ModelRef,
   type Recipe,
@@ -329,6 +334,7 @@ import { IMAGE_EXAMPLES } from "./examples";
 import { StarterGallery } from "./starter-gallery";
 import { imageModelNote } from "./lib/model-note";
 import { ModelAbilities } from "./model-abilities";
+import { missingTool, useModelTools } from "./use-model-tools";
 import { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } from "./lib/quality-tiers";
 import { estimateLabel, estimateSeconds } from "./lib/time-estimate";
 import { useComputerLoad, useComputerModels } from "./computer-models-api";
@@ -2072,6 +2078,8 @@ export function ImagesPage({
   const workflow = useImageWorkflowStore((s) => s.workflow);
   const prompt = prompts[workflow];
   const setWorkflow = useImageWorkflowStore((s) => s.setWorkflow);
+  const autoPicked = useImageWorkflowStore((s) => s.autoPicked);
+  const autoPickWorkflow = useImageWorkflowStore((s) => s.autoPickWorkflow);
   const supported = useImageWorkflowStore((s) => s.supported);
   const setSupported = useImageWorkflowStore((s) => s.setSupported);
   const [initImage, setInitImage] = useState<string | null>(null);
@@ -2084,6 +2092,8 @@ export function ImagesPage({
   const leftPaint = useRef(new Map<object, PaintMemory | null>());
   const [stageView, setStageView] = useState<"paint" | "result">("paint");
   const [uploadOnStage, setUploadOnStage] = useState(false);
+  // An upload left the stage only so that another picture could be looked at. A run's result ends it.
+  const uploadAside = useRef(false);
   const [pendingMask, setPendingMask] = useState<AppliedMask | null>(null);
   const onMaskApplied = useCallback(() => setPendingMask(null), []);
   const onTextMask = useCallback(
@@ -3232,6 +3242,7 @@ export function ImagesPage({
           if (select && loaded && !pickedDuringRunRef.current) {
             setSelectedId(select);
             setUploadOnStage(false);
+            uploadAside.current = false;
           }
           return;
         }
@@ -3261,6 +3272,7 @@ export function ImagesPage({
     setInitImage(dataUrl);
     setInitSourceId(dataUrl ? (galleryId ?? null) : null);
     setUploadOnStage(Boolean(dataUrl) && !galleryId);
+    uploadAside.current = false;
     setMaskImage(null);
     for (const paint of [inpaintPaint, editPaint]) {
       const { now, left } = paintForSource(paint.current, leftPaint.current.get(paint) ?? null, dataUrl);
@@ -5058,9 +5070,56 @@ export function ImagesPage({
         );
         return { plan, entries: diffusionStagingEntries(plan.entries, offer.repoId, target) };
       };
+      const pinnedPipeline = localPipeline || (opts.kind === "pipeline" && opts.displayRepoId && !retiredSnapshot);
+      const ownFiles = Boolean(advanced.text_encoder_file?.length || advanced.vae_file);
+      // Another build would load without the LoRAs.
+      const listed = !ownFiles && !advanced.loras?.length && !pinnedPipeline && source === "hub";
+      const buildsOf = () =>
+        offersOf(
+          { repoId: opts.displayRepoId ?? repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
+          planOffer,
+        );
+      const keepEngine = (offer: DownloadOffer, engine: PickedEngine) => {
+        const key = engineModelKey(offer.repoId, offer.filename);
+        // Written now: the load of a taken offer reads it before the next render.
+        withEngineChoice(readEngineChoices(), key, engine);
+        setEngineChoices((all) => ({ ...all, [key]: engine }));
+      };
+      const take = ({ offer, engine, entries }: OfferPlan & { offer: DownloadOffer; engine?: PickedEngine }) => {
+        if (engine) keepEngine(offer, engine);
+        agreedOffer.current = planKey(entries);
+        takeOfferRef.current(offer);
+        return true;
+      };
       let planned = false;
       try {
-        let { plan, entries } = await planFor(advanced);
+        let thrown: unknown;
+        let { plan, entries } = await planFor(advanced).catch((error: unknown) => {
+          const refusal = refusalOf(error);
+          if (!refusal) throw error;
+          thrown = error;
+          return refusal;
+        });
+        // A reload keeps the message: it is about the setting that was changed, not about the build.
+        if (plan.incompatible_reason && listed && controller && !forceLoad && !superseded()) {
+          const instead = await offersInstead({ plan, entries }, await buildsOf());
+          if (instead && !superseded()) {
+            pickToast.dismiss(pickToastId);
+            const choice = await requestConsent({
+              model: askedModelName(repoId, opts, source),
+              plan: instead.known.plan,
+              entries: instead.known.entries,
+              offers: instead.offers,
+              signal: controller.signal,
+            });
+            if (!superseded()) {
+              if (choice?.offer) return take({ ...choice, offer: choice.offer });
+              setPlannedPrecisionOptions(null);
+              return false;
+            }
+          }
+        }
+        if (thrown) throw thrown;
         planned = true;
         if (controller && !superseded() && !plan.incompatible_reason) {
           if (plan.plan_failed && entries.length > 0) {
@@ -5069,7 +5128,6 @@ export function ImagesPage({
             toast.error("Some required files could not be checked. Try selecting the model again.");
             return false;
           }
-          const pinnedPipeline = localPipeline || (opts.kind === "pipeline" && opts.displayRepoId && !retiredSnapshot);
           const canUpgrade = !pinnedPipeline && canChooseImageEncoder(plan)
             && (!advanced.text_encoder_quant || advanced.text_encoder_quant === "auto")
             && !advanced.text_encoder_file?.length && advanced.engine !== "sd_cpp";
@@ -5081,15 +5139,8 @@ export function ImagesPage({
             pickToastId = undefined;
             const agreed = agreedOffer.current;
             agreedOffer.current = null;
-            const ownFiles = Boolean(advanced.text_encoder_file?.length || advanced.vae_file);
-            // Another build would load without the LoRAs.
-            const offers = canUpgrade || ownFiles || advanced.loras?.length || pinnedPipeline || source !== "hub"
-              || (needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser))
-              ? null
-              : await offersOf(
-                  { repoId: opts.displayRepoId ?? repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
-                  planOffer,
-                );
+            const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
+            const offers = canUpgrade || !listed || companionsOnly ? null : await buildsOf();
             const choice = agreed === planKey(entries) ? { plan, entries, upgrade: false } : await requestConsent({
               model: askedModelName(repoId, opts, source),
               plan,
@@ -5104,17 +5155,10 @@ export function ImagesPage({
             }
             if (choice?.offer && offers && !superseded()) {
               const { offer, engine } = choice;
+              if (offer.kind !== offers.picked) return take({ ...choice, offer });
               if (engine) {
                 advanced = { ...advanced, engine };
-                const key = engineModelKey(offer.repoId, offer.filename);
-                // Written now: the load of a taken offer reads it before the next render.
-                withEngineChoice(readEngineChoices(), key, engine);
-                setEngineChoices((all) => ({ ...all, [key]: engine }));
-              }
-              if (offer.kind !== offers.picked) {
-                agreedOffer.current = planKey(choice.entries);
-                takeOfferRef.current(offer);
-                return true;
+                keepEngine(offer, engine);
               }
             }
             if (choice) {
@@ -6752,6 +6796,7 @@ export function ImagesPage({
         if (visibleImages[0] && !pickedDuringRunRef.current) {
           setSelectedId(visibleImages[0].id);
           setUploadOnStage(false);
+          uploadAside.current = false;
         }
         const runSeed = lastSeedOf(res.images);
         const runAt = Math.max(0, ...res.images.map((image) => image.created_at));
@@ -6943,6 +6988,7 @@ export function ImagesPage({
   const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
   const upscaled = workflow === "upscale" && sourceDims ? upscaledSize(sourceDims, upscaleFactor) : null;
   const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
+  const toolProblem = missingToolNotice(workflow, supported);
   const gateInput = {
     busy,
     presetsHydrated: imagePresets.hydrated,
@@ -6955,6 +7001,7 @@ export function ImagesPage({
     queueWaiting,
     canQueue,
     computerProblem,
+    toolProblem,
     missing:
       workflow !== "create" && !initImage
         ? // The prompt bar shows where it goes.
@@ -7199,10 +7246,12 @@ export function ImagesPage({
   useEffect(() => {
     if (supported === null || pageMode !== "create") return;
     if (supported.includes(workflow)) return;
-    const tool = initImage ? toolForPicture(workflow, supported) : undefined;
-    if (tool) setPrompts((now) => (now[workflow].trim() ? { ...now, [workflow]: "", [tool]: now[workflow] } : now));
-    if (tool ?? supported[0]) setWorkflow(tool ?? supported[0]);
-  }, [supported, workflow, setWorkflow, pageMode, initImage]);
+    const tool = toolForModel(workflow, supported, { hasPicture: Boolean(initImage), autoPicked });
+    if (!tool) return;
+    if (initImage && toolForPicture(workflow, supported))
+      setPrompts((now) => (now[workflow].trim() ? { ...now, [workflow]: "", [tool]: now[workflow] } : now));
+    autoPickWorkflow(tool);
+  }, [supported, workflow, autoPicked, autoPickWorkflow, pageMode, initImage]);
 
   const activeWorkflowTab =
     WORKFLOW_TABS.find((t) => t.id === workflow) ?? WORKFLOW_TABS[0];
@@ -7528,12 +7577,19 @@ export function ImagesPage({
   const stageShown = workflow !== "create";
   const wallShown = !stageShown || (!initImage && !selected && busy !== "generating");
   const showWall = () => setWorkflow("create");
-  const stageUpload = uploadOnStage ? initImage : null;
-  const sourceOnStage = stageUpload !== null || (initSourceId !== null && initSourceId === selected?.id);
+  // It also comes back when the picture shown in its place is archived or deleted.
+  const stageUpload = uploadOnStage || (initSourceId === null && selected?.id !== selectedId) ? initImage : null;
+  const sourceOnStage =
+    !stagePreviewShown && (stageUpload !== null || (initSourceId !== null && initSourceId === selected?.id));
   const withImage = (item: LibraryItem, use: (image: GalleryImage) => unknown) =>
     void imageRecord(item.id.slice("image:".length)).then(use).catch((error) =>
       toast.error("Could not open the image", { description: error instanceof Error ? error.message : undefined }),
     );
+  // Claimed at the click: a picture chosen while this one is looked up is the newer choice.
+  const runFrom = (item: LibraryItem, use: (image: GalleryImage) => unknown) => {
+    const claimed = ++editRequest.current;
+    withImage(item, (image) => claimed === editRequest.current && use(image));
+  };
   const saveAs = (item: LibraryItem, format: ImageExportFormat) =>
     withImage(item, (image) => downloadImage(image, format, srcById[image.id]));
   const outputRatio =
@@ -7565,6 +7621,7 @@ export function ImagesPage({
     const model = findOffer(downloadedThere, toLoad);
     if (model) loadThere(toLoad.providerId, model);
   };
+  const modelTools = useModelTools(imageCatalog, active && selectorOpen && workflow !== "create");
   const modelPicker = (
     <ComposerModel
       choosing={choosing}
@@ -7606,6 +7663,8 @@ export function ImagesPage({
         catalog={imageCatalog}
         mediaCards={mediaCards}
         rowNote={(id) => {
+          const lacks = missingTool(modelTools?.[id], workflow);
+          if (lacks) return <span className="text-ui-11 text-muted-foreground">{lacks}</span>;
           const note = imageModelNote(id, imageCatalog, recommendedSettingsFor(id, "image"));
           return typeof note === "object" ? <ModelAbilities {...note} /> : note;
         }}
@@ -7648,10 +7707,16 @@ export function ImagesPage({
     blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
   })),
   ];
+  const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
+  const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
+  const holdsUpload = Boolean(initImage) && initSourceId === null && !onExample;
+  const latestHoldsUpload = useRef(holdsUpload);
+  latestHoldsUpload.current = holdsUpload;
+  const pickShowsOnly = stripPickShowsOnly(workflow, holdsUpload);
   const takePicture = (picture: StagePicture) =>
     void readSource(picture.read, (dataUrl) => handleInitChange(dataUrl, picture.id));
   const stageButton = stagePicture &&
-    offersStagePicture({ workflow, hasSource: Boolean(initImage), sourceOnStage, generating: busy === "generating" }) && (
+    offersStagePicture({ pickShowsOnly, hasSource: Boolean(initImage), sourceOnStage, generating: busy === "generating" }) && (
       <Button
         size="sm"
         variant="ghost"
@@ -7666,7 +7731,6 @@ export function ImagesPage({
       </Button>
     );
   const pictureAwaited = useRef(false);
-  const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
   const { marks: exampleMarks, loaded: examplesReady } = useLoadedExampleMarks(active);
   const noPictures =
     useLibraryStore(
@@ -7696,15 +7760,15 @@ export function ImagesPage({
       useLibraryStore.getState().items.some((item) => item.archived && item.id === `image:${id}`);
     if (olderVersion && archived(olderVersion.id)) setOlderVersion(null);
     if (initSourceId === null || !archived(initSourceId)) return;
-    pictureAwaited.current = !stripPickShowsOnly(workflow);
+    pictureAwaited.current = !pickShowsOnly;
     handleInitChange(null);
-  }, [watched, shelved, initSourceId, olderVersion, workflow, handleInitChange]);
+  }, [watched, shelved, initSourceId, olderVersion, pickShowsOnly, handleInitChange]);
   const pickTool = (id: string) => {
     const next = id as WorkflowId;
     dropPress();
     setWorkflow(next);
     pictureAwaited.current = next !== "create" && !stagePicture;
-    const source = initImage ? { id: initSourceId, onStage: stageUpload !== null } : null;
+    const source = initImage ? { id: initSourceId, onStage: stageUpload !== null, aside: uploadAside.current } : null;
     if (stagePicture && toolTakesStage({ next, open: workflow, stageId: stagePicture.id, source })) takePicture(stagePicture);
   };
   const tools = {
@@ -7720,7 +7784,6 @@ export function ImagesPage({
     showSource(galleryId);
   };
   const usesExtras = workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit));
-  const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
   const takesMoreImages = usesExtras && !onExample && referenceImages.filter(Boolean).length < maxExtras;
   const withTypedWords = (openTool: () => void) => {
     const { workflow: from } = useImageWorkflowStore.getState();
@@ -7821,22 +7884,40 @@ export function ImagesPage({
       })
     );
   const previewRequest = useRef(0);
-  const showItem = (item: LibraryItem) => {
-    const galleryId = galleryIdOf(item);
-    if (!galleryId) return void readSource(item, workOn);
+  // Only the newest one is shown: an older record can arrive later.
+  const previewRecord = (galleryId: string, show: (image: GalleryImage) => void) => {
     const edit = editRequest.current;
     const claimed = ++previewRequest.current;
-    pictureAwaited.current = false;
     void imageRecord(galleryId).then(
-      (image) =>
-        edit === editRequest.current &&
-        claimed === previewRequest.current &&
-        stripPickShowsOnly(useImageWorkflowStore.getState().workflow) &&
-        pickVersion(image),
+      (image) => {
+        if (edit === editRequest.current && claimed === previewRequest.current) show(image);
+      },
       () => toast.error("Could not open the image"),
     );
   };
-  const pickStripItem = (item: LibraryItem) => (stripPickShowsOnly(workflow) ? showItem(item) : void readSource(item, workOn));
+  const showItem = (item: LibraryItem) => {
+    const galleryId = galleryIdOf(item);
+    if (!galleryId) return void readSource(item, workOn);
+    pictureAwaited.current = false;
+    previewRecord(galleryId, (image) => {
+      const upload = latestHoldsUpload.current;
+      if (!stripPickShowsOnly(useImageWorkflowStore.getState().workflow, upload)) return;
+      uploadAside.current = upload;
+      pickVersion(image);
+    });
+  };
+  const showSourceAgain = () => {
+    if (initSourceId !== null)
+      return previewRecord(initSourceId, (image) => {
+        pickVersion(image);
+        setStageView("paint");
+      });
+    previewRequest.current += 1;
+    setUploadOnStage(true);
+    setPickedDuringRun(true);
+    setStageView("paint");
+  };
+  const pickStripItem = (item: LibraryItem) => (pickShowsOnly ? showItem(item) : void readSource(item, workOn));
   useEffect(() => {
     takeDrop.current = (file, onComposer) => {
       if (onComposer) addPicture(file);
@@ -8337,7 +8418,7 @@ export function ImagesPage({
               <PictureStrip
                 active={active}
                 current={
-                  onExample && !stagePreviewShown && (stageUpload || !stripPickShowsOnly(workflow))
+                  onExample && !stagePreviewShown && (stageUpload || !pickShowsOnly)
                     ? stageExample?.id
                     : stagePreviewShown || stageUpload || !selected
                       ? null
@@ -8349,7 +8430,7 @@ export function ImagesPage({
                       progress={genProgress}
                       current={stagePreviewShown}
                       onPick={() => {
-                        if (stripPickShowsOnly(workflow)) previewRequest.current += 1;
+                        if (pickShowsOnly) previewRequest.current += 1;
                         else editRequest.current += 1;
                         setPickedDuringRun(false);
                         setStageView("result");
@@ -8363,7 +8444,7 @@ export function ImagesPage({
                 onPick={pickStripItem}
                 onReorder={() => {
                   // The stage shows the first picture until one is picked: keep it there, not the moved one.
-                  if (selected && selected.id !== selectedId) {
+                  if (!stageUpload && selected && selected.id !== selectedId) {
                     galleryCache.selectedId = selected.id;
                     setSelectedId(selected.id);
                   }
@@ -8380,7 +8461,7 @@ export function ImagesPage({
                       icon={SparklesIcon}
                       label="Enhance"
                       title="Finish this draft at full size. Small details may change."
-                      onClick={() => withImage(item, enhanceDraft)}
+                      onClick={() => runFrom(item, enhanceDraft)}
                     />
                   )}
                   <ViewerRecipe
@@ -8398,7 +8479,7 @@ export function ImagesPage({
                     <DropdownMenuItem
                       disabled={busy !== null}
                       title={`Re-runs this image's own settings and seed with a new variation seed at strength ${sdCaps?.vary_strength ?? FALLBACK_VARY_STRENGTH}: same composition, small changes`}
-                      onClick={() => withImage(item, handleVary)}
+                      onClick={() => runFrom(item, handleVary)}
                     >
                       <HugeiconsIcon icon={SparklesIcon} strokeWidth={1.75} className="size-icon" />
                       Vary
@@ -8435,7 +8516,7 @@ export function ImagesPage({
                 ratio={outputRatio}
                 run={runTitle}
                 preview={livePreview}
-                onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
+                onEnhance={canEnhance ? (item) => runFrom(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
                 onExample={takeExample}
                 toolStart={toolStart}
@@ -8635,6 +8716,7 @@ export function ImagesPage({
                         src,
                         label: `${imageWord} ${at + 1}`,
                         badge: composerImages.length > 1 ? String(at + 1) : undefined,
+                        onShow: at === 0 && !sourceOnStage ? showSourceAgain : undefined,
                       }))}
                       onRemove={(index) => removePicture(shownSources[index].at)}
                     />
@@ -8739,7 +8821,13 @@ export function ImagesPage({
                   />
                   {generateButton.notice && !loadingThere ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
-                      {generateButton.notice}
+                      {generateButton.notice === toolProblem ? (
+                        <button type="button" className="cursor-pointer text-right underline underline-offset-2" onClick={() => setSelectorOpen(true)}>
+                          {toolProblem}
+                        </button>
+                      ) : (
+                        generateButton.notice
+                      )}
                     </p>
                   ) : null}
                   {(shownEstimate !== null || (drafting && busy === null)) && !generateButton.notice && (

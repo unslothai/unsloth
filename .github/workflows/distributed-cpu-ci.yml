@@ -197,19 +197,39 @@ jobs:
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
           - shard: gloo-cp-files-1
-            split: 1/4
+            split: 1/9
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-2
-            split: 2/4
+            split: 2/9
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-3
-            split: 3/4
+            split: 3/9
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-cp-files-4
-            split: 4/4
+            split: 4/9
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-5
+            split: 5/9
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-6
+            split: 6/9
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-7
+            split: 7/9
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-8
+            split: 8/9
+            selection: >-
+              tests/test_cp_*gloo*.py
+          - shard: gloo-cp-files-9
+            split: 9/9
             selection: >-
               tests/test_cp_*gloo*.py
           - shard: gloo-tp-env-1
@@ -400,7 +420,7 @@ jobs:
       fail-fast: false
       # Two workers: four, each spawning gloo ranks, come close to 16 GB.
       matrix:
-        part: ['1/3', '2/3', '3/3']
+        part: ['1/5', '2/5', '3/5', '4/5', '5/5']
     steps: &floor_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

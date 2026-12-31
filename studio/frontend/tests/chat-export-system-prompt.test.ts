@@ -574,3 +574,30 @@ test("a chat saved to project sources names the project's files, and only its ex
   await exporters.exportConversationMarkdown("support");
   assert.ok(downloads[0].includes(PASSAGE));
 });
+
+test("Markdown exports and project sources keep code that looks like a source mark", async () => {
+  const code = "```py\nprint(values[source:3])\n```";
+  const [user, assistant] = ["user", "assistant"].map((role) =>
+    turns("plain").find((message) => message.role === role),
+  );
+  const stored = [
+    {
+      ...user,
+      content: [{ type: "text", text: "Why is values[source:3] empty?" }],
+      attachments: [{ content: [{ type: "text", text: "rows = values[source:4]" }] }],
+    },
+    { ...assistant, content: [{ type: "text", text: `${code}\n\nRent 【source:2】.` }] },
+  ];
+  const sources: string[] = [];
+  const downloads: string[] = [];
+  const exporters = loadExporters(["plain"], downloads, sources, {
+    listStoredChatMessages: async () => stored,
+  });
+  await exporters.exportConversationMarkdown("plain");
+  await exporters.saveConversationAsProjectSource("plain", "billing", "Plain");
+  for (const text of [downloads[0], sources[0]]) {
+    assert.ok(text.includes("Why is values[source:3] empty?"));
+    assert.ok(text.includes("rows = values[source:4]"));
+    assert.ok(text.includes(`${code}\n\nRent [2].`));
+  }
+});

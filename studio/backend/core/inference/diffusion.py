@@ -105,6 +105,7 @@ from .diffusion_families import (
     comfy_shift_node_for,
     default_generation_params,
     generation_params_with_grid,
+    detect_family,
     detect_family_for_pick,
     excluded_model_reason,
     pinned_copy_of,
@@ -431,6 +432,7 @@ from .diffusion_hires import HiresPass, with_hires
 from .image_orientation import exif_upright
 from .mcp_images import flattened_rgb
 from .media_decode_phase import decode_phase, denoise_phase
+from .media_plan import media_plan_scope
 from .stop_pacing import StopRequested, image_stop_enabled, image_stop_scope, paced_check
 from .diffusion_speed import (
     SPEED_DEFAULT,
@@ -750,6 +752,7 @@ from .diffusion_prequant import (
     PrequantIntoError,
     PrequantSource,
     hosted_fast_accum_conflict,
+    download_follows,
     load_prequantized_transformer,
     local_prequant_path_ready,
     prequant_checkpoint_cached,
@@ -855,7 +858,20 @@ def _negative_prompt_guidance_threshold(family: DiffusionFamily) -> Optional[flo
         return 1.0
     if family.cfg_kwarg == "guidance_scale":
         return 0.0 if family.name in _ZERO_THRESHOLD_NEGATIVE_PROMPT_FAMILIES else 1.0
+    if family.cfg_kwarg == "distilled_guidance_scale":
+        return 1.0
     return None
+
+
+def _set_guider_scale(pipe: Any, family: DiffusionFamily, guidance: float) -> None:
+    """HunyuanImage 2.1 reads the call's value only in the distilled build; the full one runs CFG from its guider files.
+    Set for every request. As in the makers' code, 1 or less runs without the negative branch."""
+    if family.cfg_kwarg != "distilled_guidance_scale":
+        return
+    for name in ("guider", "ocr_guider"):  # the second one: a prompt with quoted text
+        guider = getattr(pipe, name, None)
+        if guider is not None:
+            guider.guidance_scale = max(1.0, float(guidance))
 
 
 _LORA_FILE_SIGS_ATTR = "_unsloth_lora_file_sigs"
@@ -9913,16 +9929,17 @@ class DiffusionBackend:
             own = own if is_own_file(own) else None
             if own is not None and pipeline_planned != own.scheme:
                 raise RuntimeError(own_file_unusable(own))
-            dit_prequant = (
-                None
-                if local_files_only
-                else self._dit_prequant_plan_source(
-                    fam,
-                    kind,
-                    kwargs.get("hf_token"),
-                    {**kwargs, "_pipeline_prequant_planned": pipeline_planned},
+            with download_follows():
+                dit_prequant = (
+                    None
+                    if local_files_only
+                    else self._dit_prequant_plan_source(
+                        fam,
+                        kind,
+                        kwargs.get("hf_token"),
+                        {**kwargs, "_pipeline_prequant_planned": pipeline_planned},
+                    )
                 )
-            )
             skip_transformer_weights = kind == "pipeline" and (
                 dit_prequant is not None or own is not None
             )
@@ -12107,6 +12124,7 @@ class DiffusionBackend:
 
     @replans_on_apu_pool
     @vram_budget_scope("image", load = True)
+    @media_plan_scope()
     def download_plan(
         self,
         repo_id: str,
@@ -19529,7 +19547,12 @@ class DiffusionBackend:
 
         auto = transformer_quant is None or str(transformer_quant).strip().lower() in ("", "auto")
         kept_exact = auto and str(speed_mode or "").strip().lower() == SPEED_OFF
-        if not kept_exact and not _memory_request_forces_offload(memory_mode, cpu_offload):
+        # Not every hosted file takes a LoRA, nor on every card: with one, the load's own plan decides below.
+        if (
+            not kept_exact
+            and not _memory_request_forces_offload(memory_mode, cpu_offload)
+            and not _has_active_lora(loras)
+        ):
             schemes = TQ_SCHEMES if auto else (transformer_quant,)
             return not any(cached(scheme) for scheme in schemes)
         if not auto and cached(TQ_INT8):
@@ -22830,6 +22853,7 @@ class DiffusionBackend:
                             )
                         else:
                             kwargs["guidance_schedule"] = None
+                _set_guider_scale(pipe, state.family, guidance)
                 if not _pipe_takes_kwarg(pipe, state.family.cfg_kwarg):
                     # A guidance-free pipeline (Flux2KleinKVPipeline) would raise on the kwarg.
                     kwargs.pop(state.family.cfg_kwarg, None)
@@ -26240,6 +26264,18 @@ def _family_workflows(fam: DiffusionFamily) -> list[str]:
         workflows.append("inpaint")
         if getattr(fam, "inpaint_preserves_size", True):
             workflows.append("outpaint")
+    return workflows
+
+
+def possible_workflows(repo_id: str) -> Optional[list[str]]:
+    """Across both engines, judged by name only."""
+    fam = detect_family(repo_id)
+    if fam is None:
+        return None
+    workflows = _state_workflows(types.SimpleNamespace(family = fam, repo_id = repo_id))
+    if getattr(fam, "sd_cpp_init_image", False):
+        redraws = ("img2img", "upscale", "inpaint", "outpaint")
+        workflows += [w for w in redraws if w not in workflows]
     return workflows
 
 
