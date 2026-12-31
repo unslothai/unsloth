@@ -227,6 +227,8 @@ def _note_recompile_limit(
 
 
 _RUNNING_BLOCK = [None]
+# (batch, sequence length) of the block that runs.
+_RUNNING_SIZE = [None]
 
 # Block: codes at the recompile limit. A checkpoint recompute must run each piece the way its forward ran.
 _FULL_BLOCKS = {}
@@ -325,6 +327,20 @@ def _forward_ran_compiled(piece):
     return False
 
 
+def _mark_piece_dynamic(frame):
+    """A graph break splits a block, and Dynamo compiles each later piece for the first length, then for all.
+
+    Its inputs come out of graphs or eager calls without the marks of the block's own inputs. Runs only when a piece
+    is about to compile."""
+    if _RUNNING_SIZE[0] is None:
+        return
+    try:
+        batch, seq_len = _RUNNING_SIZE[0]
+        _mark_seq_dynamic(seq_len, list(frame.f_locals.values()), batch)
+    except Exception:
+        pass  # the piece compiles as before
+
+
 def _refuse_at_limit():
     """At the limit, run one frame and all it calls stock, once; Dynamo's own refusal is final for the code."""
     try:
@@ -354,6 +370,7 @@ def _refuse_at_limit():
 
             def at_limit(frame, *args, **kwargs):
                 if not refused(frame):
+                    _mark_piece_dynamic(frame)
                     result = callback(frame, *args, **kwargs)
                     # Compiled, or a frame Dynamo runs stock for a reason of its own, or the first one at the limit.
                     if result.guarded_code is not None or not refused(frame):
@@ -7367,8 +7384,10 @@ def _wrap(
         inline_flag[0] = True
         _IN_BLOCK[0] = mode
         _IN_COMPILED_REGION[0] = True
-        running = _RUNNING_BLOCK[0]
+        running = _RUNNING_BLOCK[0], _RUNNING_SIZE[0]
         _RUNNING_BLOCK[0] = cls.__name__
+        sized = hidden_states.dim() == 3 and hidden_states.shape[1] > 1
+        _RUNNING_SIZE[0] = tuple(hidden_states.shape[:2]) if sized else None
         packed_module = sys.modules.get(_PACKED_MODULE)
         packed = getattr(packed_module, "IN_COMPILED_BLOCK", _NO_PACKED)
         packed_previous = packed[0]
@@ -7519,7 +7538,7 @@ def _wrap(
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
             _IN_COMPILED_REGION[0] = False
-            _RUNNING_BLOCK[0] = running
+            _RUNNING_BLOCK[0], _RUNNING_SIZE[0] = running
             packed[0] = packed_previous
 
     def _graphs_run(self, hidden_states, args, kwargs):

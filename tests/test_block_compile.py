@@ -1120,6 +1120,49 @@ def test_recompile_limit_reached_mid_step_keeps_the_recompute_on_the_forward_gra
     assert len(graphs) == 2
 
 
+def test_the_pieces_of_a_split_block_compile_once_for_all_lengths(monkeypatch):
+    M = _load()
+    real_compile, graphs = torch.compile, []
+
+    def backend(gm, inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    def compile(fn, **kwargs):
+        kept = {k: v for k, v in kwargs.items() if k in ("isolate_recompiles", "recompile_limit")}
+        return real_compile(fn, backend = backend, **kept)
+
+    monkeypatch.setattr(torch, "compile", compile)
+
+    @torch.compiler.disable
+    def mixer(x):
+        return x.cumsum(dim = 1)
+
+    class SplitDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = torch.nn.Linear(8, 8)
+            self.down = torch.nn.Linear(8, 8)
+
+        def forward(self, hidden_states):
+            carried = torch.tanh(self.up(hidden_states))
+            return hidden_states + self.down(mixer(carried) * carried)
+
+    original = SplitDecoderLayer.forward
+    torch._dynamo.reset()
+    M._wrap(SplitDecoderLayer, {})
+    layer = SplitDecoderLayer().train()
+    try:
+        built = []
+        for length in (5, 7, 9):
+            x = torch.randn(2, length, 8, requires_grad = True)
+            torch.testing.assert_close(layer(x), original(layer, x))
+            built.append(len(graphs))
+        assert built[0] >= 2 and built == built[:1] * 3
+    finally:
+        torch._dynamo.reset()
+
+
 def test_recompile_limit_in_a_frame_inside_the_block_is_counted(capsys):
     M = _load()
     M.reset_block_compile_stats()
