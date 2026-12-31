@@ -129,7 +129,6 @@ export function browserAccountKey(
   return isOwnerAccount(account) ? "owner" : (account.accountId ?? account.username);
 }
 
-/** Full access is the installation owner's alone, however many accounts exist. */
 export function isOwnerBrowser(storage?: Pick<Storage, "getItem"> | null): boolean {
   return browserAccountKey(storage) === "owner";
 }

@@ -2069,7 +2069,6 @@ function restoreSavedChatFullAccess(threadId: string, saved: unknown, fromRemote
     dropChatGrants(threadId);
     return;
   }
-  // Not the owner: Full access is not available, so the saved copy goes.
   if (!isOwnerBrowser()) {
     saveChatFullAccess(threadId, false);
     return;
