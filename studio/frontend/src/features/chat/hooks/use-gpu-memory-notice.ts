@@ -5,7 +5,12 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useEffect } from "react";
 import { getInferenceStatus } from "../api/chat-api";
-import { type SqueezeCause, watchGpuMemory } from "../lib/gpu-memory-notice";
+import { isExternalModelId } from "../external-providers";
+import {
+  type SqueezeCause,
+  reloadsTheSlowModel,
+  watchGpuMemory,
+} from "../lib/gpu-memory-notice";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 
 const DESCRIPTIONS = {
@@ -24,11 +29,15 @@ export function provideModelReload(reload: () => void): () => void {
   };
 }
 
-// With several models loaded the slow one is not known, so only the text names the reload.
 function canReload(): boolean {
+  const { params, ...state } = useChatRuntimeStore.getState();
   return (
     reloadModel !== null &&
-    useChatRuntimeStore.getState().loadedModels.length <= 1
+    reloadsTheSlowModel({
+      ...state,
+      checkpoint: params.checkpoint,
+      isExternalModel: isExternalModelId(params.checkpoint),
+    })
   );
 }
 
@@ -50,7 +59,9 @@ export function useGpuMemoryNotice(): void {
               cause === "left_over" && canReload()
                 ? {
                     label: t("modelConfigPage.actions.reloadModel"),
-                    onClick: () => reloadModel?.(),
+                    onClick: () => {
+                      if (canReload()) reloadModel?.();
+                    },
                   }
                 : undefined,
           }),
