@@ -1697,7 +1697,7 @@ def _window_rows(
         # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
         best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
         if best is not None and (
-            over or best[0] < _fold_cost(plan, plan_lengths, per_mb, p, launch)
+            over or best[0] <= _fold_cost(plan, plan_lengths, per_mb, p, launch)
         ):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
@@ -2239,7 +2239,7 @@ def _packs_alone(trainer, stage, input_ids, extra, n):
 
 
 def _packed_saves(stage, packed, rows, seq):
-    """Packing must cost at least a tenth less, since padded rows repeat their step shapes."""
+    """Unless padding costs less: a run that changes between one row and several compiles its layers twice."""
     if packed is None:
         return False
     m, width, _, floor = packed
@@ -2247,7 +2247,7 @@ def _packed_saves(stage, packed, rows, seq):
     p = stage.num_stages
     launch = launch_tokens(stage)
     padded = (m0 + p - 1) * ((rows + pad0) // m0 * _dp_most(stage, seq) + launch)
-    return (max(m, floor) + p - 1) * (width + launch) * 1.1 <= padded
+    return (max(m, floor) + p - 1) * (width + launch) <= padded
 
 
 def _batch_documents(trainer, stage, input_ids, labels, extra):

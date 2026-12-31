@@ -294,3 +294,27 @@ def test_launches_count_in_the_plans_of_packed_and_accumulated_batches():
         plan = pp_env._fold_plan(lengths, 2, 2, 1, None, launch)
         assert plan == [(0, 8, 4)]
         assert pp_env._fold_cost(plan, lengths, 2, 2, launch) == 5 * (200 + launch)
+
+
+def test_rows_of_nearly_one_length_take_the_same_form_as_the_others(monkeypatch):
+    """A change between one packed row and several padded ones compiles every layer again."""
+    from unsloth.models import pp_env
+
+    monkeypatch.setattr(pp_env, "_packs_documents", lambda stage: True)
+    ids = torch.ones(4, 512, dtype = torch.long)
+    forms = set()
+    for lengths in (
+        (512, 512, 512, 512),
+        (512, 510, 505, 500),
+        (500, 470, 460, 450),
+        (512, 150, 90, 80),
+    ):
+        longest = max(lengths)
+        labels = ids[:, :longest].clone()
+        for row, n in enumerate(lengths):
+            labels[row, n:] = -100
+        mask = {"attention_mask": (labels != -100).long()}
+        stage = _stage(_unsloth_pieces = (1, 4, 1000, None))
+        packed = pp_env._window_rows(stage, [(ids[:, :longest], labels, mask)])[3]
+        forms.add(pp_env._packed_saves(stage, packed, 4, longest))
+    assert forms == {True}
