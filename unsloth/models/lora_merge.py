@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import contextvars
 import functools
 import math
+import sys
 import types
 
 import torch
@@ -26,6 +28,43 @@ _PARAM_WRAPPER_MERGE = {}
 _FINAL_MERGE = contextvars.ContextVar("_unsloth_final_lora_merge", default = None)
 _MODEL_DTYPE = contextvars.ContextVar("_unsloth_lora_merge_dtype", default = None)
 _HALF = (torch.float16, torch.bfloat16)
+
+
+@contextlib.contextmanager
+def _writes_offloaded_tensors(layer):
+    """compressed-tensors >= 0.19 hands out copies of an offloaded layer's tensors, and PEFT merges into the copy:
+    merge into one set of copies, then write them back."""
+    base = layer.get_base_layer()
+    cache = sys.modules.get(
+        "compressed_tensors.offload.cache.base"
+    )  # no import: no such layers without it
+    store = base._parameters
+    if cache is None or not isinstance(store, cache.OffloadCache):
+        yield
+        return
+    before = list(layer.merged_adapters)
+    tensors = {name: store[name] for name in store}
+    base._parameters = tensors
+    try:
+        yield
+    finally:
+        base._parameters = store
+    if layer.merged_adapters == before:
+        return
+    for name, tensor in tensors.items():
+        old = store.offloaded_values.get(name)
+        if old is not None and tensor is not None and old.dtype != tensor.dtype:
+            del store[name]  # an update keeps the old dtype
+        store[name] = tensor
+
+
+def _write_back(call):
+    @functools.wraps(call)
+    def wrapper(self, *args, **kwargs):
+        with _writes_offloaded_tensors(self):
+            return call(self, *args, **kwargs)
+
+    return wrapper
 
 
 def _fp8():
@@ -459,13 +498,13 @@ def _patch_param_wrapper():
             _restore_fp8_stack(self.get_base_layer(), self.parameter_name)
         return result
 
-    _PARAM_WRAPPER_MERGE["merge"] = merge
-    ParamWrapper.merge, ParamWrapper.unmerge = merge, unmerge
+    ParamWrapper.merge, ParamWrapper.unmerge = _write_back(merge), _write_back(unmerge)
+    _PARAM_WRAPPER_MERGE["merge"] = ParamWrapper.merge
 
 
 def patch_peft_lora_merge() -> bool:
     try:
-        from peft.tuners.lora.layer import Linear as LoraLinear, LoraLayer
+        from peft.tuners.lora.layer import Embedding, Linear as LoraLinear, LoraLayer, _ConvNd
         from peft.tuners.tuners_utils import BaseTuner
     except Exception:
         return False
@@ -599,8 +638,9 @@ def patch_peft_lora_merge() -> bool:
         fn._unsloth_lora_merge_patched = True
     _patch_bnb_merge()
     _patch_param_wrapper()
-    LoraLinear.merge = merge
-    LoraLinear.unmerge = unmerge
+    LoraLinear.merge, LoraLinear.unmerge = _write_back(merge), _write_back(unmerge)
+    for cls in (Embedding, _ConvNd):
+        cls.merge, cls.unmerge = _write_back(cls.merge), _write_back(cls.unmerge)
     BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge
     BaseTuner.merge_adapter = merge_adapter
     return True
