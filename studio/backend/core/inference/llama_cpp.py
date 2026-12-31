@@ -13853,8 +13853,10 @@ _SCORE_TABLE_ARCHS = frozenset({"nemochonk"})
 _SCORE_TABLE_ENV = "UNSLOTH_SHARED_MEMORY_MASKS"
 _SCORE_TABLE_MIN_CTX = 131072
 _SCORE_TABLE_TRIES = 5
-# Where RAM allows, the prompt cache makes room for the saved states that an edit of the last message needs: at most this
-# share of the RAM, and the prompt cache keeps half of its size and at least this much.
+# Where RAM allows, the prompt cache makes room for more saved states per chat: at most this share of the RAM, and the
+# prompt cache keeps half of its size and at least this much. With 8 an edit three messages back mostly reads under
+# 10,000 tokens; an edit of the last one needs CTX_CHECKPOINTS_FOR_EDITS.
+_STATES_FOR_EDITS_WANTED = 8
 _STATES_FOR_EDITS_ENV = "UNSLOTH_STATES_FOR_EDITS"
 _STATES_FOR_EDITS_RAM_SHARE = 1 / 8
 _STATES_FOR_EDITS_MIN_CACHE_MIB = 1024
@@ -51931,41 +51933,44 @@ class LlamaCppBackend:
         checkpoint_flags: Sequence[str],
         beside_default_cache: bool,
     ) -> Optional[int]:
-        """Raises the saved states of each chat to what an edit of the last message needs; the prompt cache gives the RAM.
+        """Raises the saved states of each chat towards what edits of earlier messages need; the prompt cache gives the RAM.
         Edits cmd in place; returns the new count or None. checkpoint_mib: one state of one chat."""
         kept = int(checkpoint_flags[1]) if len(checkpoint_flags) == 2 else 0
         if (
-            not 0 < kept < CTX_CHECKPOINTS_FOR_EDITS
+            not 0 < kept < _STATES_FOR_EDITS_WANTED
             or checkpoint_mib <= 0
             or _moe_switch(_STATES_FOR_EDITS_ENV) == "off"
         ):
             return None
-        need = math.ceil((CTX_CHECKPOINTS_FOR_EDITS - kept) * checkpoint_mib * max(1, n_parallel))
-        if need > (self._host_memory_capacity_mib() or 0) * _STATES_FOR_EDITS_RAM_SHARE:
-            return None
+        room = (self._host_memory_capacity_mib() or 0) * _STATES_FOR_EDITS_RAM_SHARE
         sized = list(self._sized_cache_ram_flags or ())
         at = None
         if len(sized) == 2 and sized[1].isdigit() and sized[0] in cmd:
             at = len(cmd) - cmd[::-1].index(sized[0])
             cache_mib = int(sized[1])
-            if cache_mib - need < max(_STATES_FOR_EDITS_MIN_CACHE_MIB, cache_mib // 2):
-                return None
+            room = min(room, cache_mib - max(_STATES_FOR_EDITS_MIN_CACHE_MIB, cache_mib // 2))
         # Another size in cmd is one that Studio chose for want of RAM.
         elif sized or not beside_default_cache or _extra_args_set_any_flag(cmd, _CACHE_RAM_FLAGS):
             return None
-        cmd[len(cmd) - cmd[::-1].index(checkpoint_flags[0])] = str(CTX_CHECKPOINTS_FOR_EDITS)
+        step = checkpoint_mib * max(1, n_parallel)
+        states = min(_STATES_FOR_EDITS_WANTED, kept + int(max(0, room) // step))
+        # Fewer than an edit of the last message needs would cost RAM for nothing.
+        if states <= kept or states < CTX_CHECKPOINTS_FOR_EDITS:
+            return None
+        need = math.ceil((states - kept) * step)
+        cmd[len(cmd) - cmd[::-1].index(checkpoint_flags[0])] = str(states)
         if at is not None:
             cmd[at] = str(cache_mib - need)
             self._sized_cache_ram_flags = [sized[0], cmd[at]]
         logger.info(
-            "Saved states: %d -> %d per chat, so that an edit of the last message does not read the whole chat "
+            "Saved states: %d -> %d per chat, so that an edit of one of the last messages reads less of the chat "
             "again; the prompt cache gives the %d MiB (%s=0 skips it).",
             kept,
-            CTX_CHECKPOINTS_FOR_EDITS,
+            states,
             need,
             _STATES_FOR_EDITS_ENV,
         )
-        return CTX_CHECKPOINTS_FOR_EDITS
+        return states
 
     def _card_class_free_mib(self) -> Optional[tuple[int, ...]]:
         free = getattr(self, "_detected_gpu_free_mib", None)

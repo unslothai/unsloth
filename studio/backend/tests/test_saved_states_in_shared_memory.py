@@ -109,14 +109,16 @@ def test_without_a_gpu_a_chat_keeps_the_states_of_its_last_message(tmp_path):
 @pytest.mark.parametrize(
     "states, step_mib, chats, cache, ram_gb, want",
     [
-        (2, 160, 4, 14040, 32, (5, 12120)),  # Inkling 2, 4 chats
-        (4, 200, 2, 5506, 32, (5, 5106)),
-        (2, 160, 4, None, 32, (5, None)),  # llama-server's own size gives way by itself
+        (2, 160, 4, 14040, 32, (8, 10200)),  # Inkling 2, 4 chats
+        (4, 200, 2, 5506, 32, (8, 3906)),
+        (6, 160, 4, 14040, 32, (8, 12760)),
+        (2, 320, 4, 9330, 64, (5, 5490)),  # the prompt cache keeps half: 5 instead of 8
+        (2, 160, 4, None, 32, (8, None)),  # llama-server's own size gives way by itself
         (2, 160, 4, None, 8, (2, None)),  # over an eighth of the RAM
-        (2, 160, 4, 3477, 16, (2, 3477)),  # the prompt cache would lose more than half
-        (3, 200, 2, 1319, 25, (3, 1319)),  # and would keep less than 1 GiB
+        (2, 160, 4, 3477, 16, (2, 3477)),  # half of the prompt cache is less than 5 states need
+        (3, 200, 2, 1319, 25, (3, 1319)),  # it would keep less than 1 GiB
         (3, 200, 2, 0, 64, (3, 0)),  # no prompt cache to take from
-        (5, 160, 4, 14040, 32, (5, 14040)),
+        (8, 160, 4, 14040, 32, (8, 14040)),
     ],
 )
 def test_the_prompt_cache_makes_room_for_the_states_of_the_last_message(

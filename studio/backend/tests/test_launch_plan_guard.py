@@ -600,7 +600,9 @@ def test_moe_pin_avail_experts_kill_switch_restores_previous_plans(tmp_path):
     out = tmp_path / "plan.json"
     env = dict(
         os.environ,
-        LAUNCH_PLAN_ENV = json.dumps({"UNSLOTH_MOE_PIN_AVAIL_EXPERTS": "0"}),
+        LAUNCH_PLAN_ENV = json.dumps(
+            {"UNSLOTH_MOE_PIN_AVAIL_EXPERTS": "0", "UNSLOTH_STATES_FOR_EDITS": "0"}
+        ),
         LAUNCH_PLAN_FILTER = "^(" + "|".join(re.escape(cid) for cid in want) + ")$",
     )
     try:

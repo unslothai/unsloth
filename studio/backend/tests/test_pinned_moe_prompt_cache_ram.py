@@ -164,11 +164,13 @@ def chat_plans(tmp_path_factory):
     profiles = {f"free{gb}": {**ram, "avail_mib": gb * 1024} for gb in (22, 28)}
     profiles["named28"] = {**profiles["free28"], "extra_args": ["--cache-ram", "700"]}
     cells = [*CHATS, *CHATS_SAME]
+    # The prompt cache would give part of the free RAM to the saved states of the chats.
+    no_swap = {"UNSLOTH_STATES_FOR_EDITS": "0"}
     return H.plan_variants(
         tmp_path_factory.mktemp("chats"),
         [
-            (cells, {FREE_RAM: "0"}, {"LAUNCH_PLAN_RELEASE": "1"}),
-            (cells, {}, {"LAUNCH_PLAN_RELEASE": "1"}),
+            (cells, {FREE_RAM: "0", **no_swap}, {"LAUNCH_PLAN_RELEASE": "1"}),
+            (cells, no_swap, {"LAUNCH_PLAN_RELEASE": "1"}),
         ],
         profiles,
     )
