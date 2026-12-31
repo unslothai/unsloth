@@ -1393,8 +1393,8 @@ def test_only_a_no_speech_answer_skips_the_transcription(spawned, monkeypatch, a
     assert [m["role"] for m in asked[0]["messages"]] == ["system", "user"]
 
 
-@pytest.mark.parametrize("preloaded", [False, True])
-def test_edit_during_auto_resize_preserves_ownership(spawned, monkeypatch, preloaded):
+@pytest.mark.parametrize("overlap", ["borrow", "startup", "after-load", "decode"])
+def test_edit_during_auto_resize_preserves_ownership(spawned, monkeypatch, overlap):
     from concurrent.futures import ThreadPoolExecutor
     from core.inference import stt_registry
 
@@ -1420,6 +1420,7 @@ def test_edit_during_auto_resize_preserves_ownership(spawned, monkeypatch, prelo
         return True
 
     monkeypatch.setattr(side, "_wait_for_server", ready)
+    preloaded = overlap == "borrow"
     first = stt_registry.load(model, "mtmd", temporary = not preloaded)
     load = side.load
 
@@ -1430,13 +1431,18 @@ def test_edit_during_auto_resize_preserves_ownership(spawned, monkeypatch, prelo
         return side.transcribe(b"audio", model, preloaded = True)
 
     def join(*args, **kwargs):
+        if overlap in ("after-load", "decode"):
+            result = load(*args, **kwargs)
+            start.set()
+            assert resizing.wait(5)
+            return result
         start.set()
         assert resizing.wait(5)
         joining.set()
         return load(*args, **kwargs)
 
     monkeypatch.setattr(side, "load", join)
-    with ThreadPoolExecutor(max_workers = 1) as pool:
+    with ThreadPoolExecutor(max_workers = 2) as pool:
         worker = pool.submit(transcribe)
         if preloaded:
             # Start the resize immediately after a lock-free loading check, if made.
@@ -1449,10 +1455,23 @@ def test_edit_during_auto_resize_preserves_ownership(spawned, monkeypatch, prelo
                 return result
 
             monkeypatch.setattr(side, "is_loading", check)
-        else:
+        elif overlap == "startup":
             start.set()
             assert resizing.wait(5)
         second = stt_registry.load(model, "mtmd", temporary = True)
+        if overlap == "decode":
+            # The worker is intentionally absent until the resize finishes.
+            from concurrent.futures import TimeoutError
+
+            edit = pool.submit(side.transcribe, b"audio", model, preloaded = True)
+            try:
+                with pytest.raises(TimeoutError):
+                    edit.result(timeout = 0.2)
+            finally:
+                joining.set()
+            assert edit.result(timeout = 5)["text"] == "hello"
+        else:
+            joining.set()
         assert worker.result(timeout = 5)["text"] == "hello"
     if first is not None:
         first()

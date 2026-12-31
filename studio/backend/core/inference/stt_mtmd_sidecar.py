@@ -562,11 +562,6 @@ class MtmdSttSidecar:
     def is_loading(self) -> bool:
         return self._loading
 
-    def load_snapshot(self) -> tuple[bool, Optional[str]]:
-        """An Auto resize can release the worker between two lock-free status reads."""
-        with self._lock:
-            return self._loading, self.loaded_model
-
     @property
     def keep_alive_seconds(self) -> float:
         return self._keep_alive_seconds
@@ -745,7 +740,8 @@ class MtmdSttSidecar:
         *,
         context_length: Optional[int] = None,
         auto_start_context: Optional[int] = None,
-    ) -> None:
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Report the resident before and after loading without an intervening Auto resize."""
         _validate_context_length(context_length)
         if request_cancel_event is not None and request_cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
@@ -760,6 +756,7 @@ class MtmdSttSidecar:
             if request_cancel_event is not None and request_cancel_event.is_set():
                 raise SttTranscriptionCancelledError("Transcription cancelled.")
             self._raise_if_update_in_progress()
+            before = self.loaded_model
             self._load_locked(
                 model_id,
                 binary,
@@ -769,6 +766,7 @@ class MtmdSttSidecar:
                 context_length = context_length,
                 auto_start_context = auto_start_context,
             )
+            return before, self.loaded_model
 
     def _load_locked(
         self,
@@ -1060,7 +1058,10 @@ class MtmdSttSidecar:
                     else {}
                 ),
             )
-        with self._lock:
+        # A concurrent Auto resize can restart the server while we decode the WAV.
+        with self._start_lock, self._lock:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SttTranscriptionCancelledError("Transcription cancelled.")
             port = self._port
             api_key = self._api_key
             if port is None or not self._process_alive():
