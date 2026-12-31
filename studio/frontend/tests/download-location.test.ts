@@ -287,6 +287,5 @@ test("the files of a plan go to the folder it names", async () => {
     )[0];
   assert.equal(staged({ download_dir: "/mnt/usb" }).downloadDir, "/mnt/usb");
   assert.equal(staged({ download_dir: null }).downloadDir, null);
-  // An older backend does not say: the choice at the start of the download counts, as before.
   assert.equal("downloadDir" in staged({}), false);
 });

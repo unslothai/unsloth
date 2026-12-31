@@ -221,7 +221,7 @@ def search_other_locations(
     from core.inference.stt_sidecar import _active_hf_hub_cache
 
     scope = account_scope()
-    # The rows leave out the active cache, which one media load can replace.
+    # Rows leave out the active cache, which a media load can replace.
     rows_key = (scope, _norm_key(_active_hf_hub_cache()))
     rows = _memo_get(_location_rows_memo, rows_key)
     if rows is None:

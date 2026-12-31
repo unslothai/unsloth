@@ -60232,7 +60232,6 @@ async def load_diffusion_model(
 
     try:
         with preparing_load("image", request.load_token):
-            # Off the event loop: the drive may not answer.
             folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
             with folder, hub_replay.load_request("image", request):
                 loaded = await load_diffusion_model_gated(

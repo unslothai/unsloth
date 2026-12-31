@@ -37,7 +37,6 @@ class MediaModelPick:
 
     @property
     def reads_from(self) -> Optional[Path]:
-        """A load by repo id has to be told the cache; one by path is not."""
         return None if Path(self.model_path).is_absolute() else self.hub_cache
 
 

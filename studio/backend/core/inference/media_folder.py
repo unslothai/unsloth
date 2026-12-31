@@ -41,7 +41,6 @@ def _managed() -> bool:
 
 
 def known_folder(download_dir: str) -> Optional[ModelFolder]:
-    """Unsloth's own entry for the folder (None: the Models folder); the request's path is only compared, never used."""
     known = known_hf_hub_cache_candidates()
 
     def match() -> ModelFolder | bool:
@@ -50,7 +49,6 @@ def known_folder(download_dir: str) -> Optional[ModelFolder]:
             return False
         asked /= "hub"
         wanted = _key(asked.resolve(strict = False))
-        # Its own entry first: the drive of another one may not answer.
         for hub in sorted(known, key = lambda hub: _key(hub) != _key(asked)):
             if _key(hub.resolve(strict = False)) == wanted:
                 return ModelFolder(hub.parent, hub)
@@ -143,7 +141,6 @@ def plan_in_best_folder(
         others.pop(_key(chosen.hub), None)
     for folder in (*([chosen] if chosen else []), *others.values()):
         if folder is chosen and not folder_answers(folder.home):
-            # The download then says what is wrong with the folder.
             best = _placed(best, folder)
             continue
         with media_hub_cache(folder.hub):

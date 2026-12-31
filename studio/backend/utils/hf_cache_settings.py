@@ -229,7 +229,6 @@ def current_media_hub_cache() -> Optional[Path]:
 
 
 def carry_media_hub_cache(run: Callable[..., Any]) -> Callable[..., Any]:
-    """For a load thread, which starts without the context of its request."""
     hub_cache = _media_hub_cache.get()
     if hub_cache is None:
         return run
@@ -250,7 +249,6 @@ def get_hf_cache_paths() -> HuggingFaceCachePaths:
 
 
 def models_folder_paths() -> HuggingFaceCachePaths:
-    """The Models folder itself, also during a load from another one."""
     with media_hub_cache(None):
         return get_hf_cache_paths()
 

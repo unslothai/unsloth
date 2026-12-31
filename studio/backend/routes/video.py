@@ -442,7 +442,6 @@ async def load_video_model(
 
     try:
         with preparing_load("video", request.load_token):
-            # Off the event loop: the drive may not answer.
             folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
             with folder, hub_replay.load_request("video", request):
                 loaded = await load_video_model_gated(request, current_subject, user_initiated = True)

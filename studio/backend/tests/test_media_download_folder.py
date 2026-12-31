@@ -293,7 +293,6 @@ def test_the_shared_file_fetch_reads_the_folder_then_the_models_folder(folders, 
         return str(file)
 
     there, here = put(folders.usb, MODEL), put(folders.models, BASE)
-    # huggingface_hub keeps the Models folder of the server's start.
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(folders.models / "hub"))
 
     def fetch(repo: str) -> str:
