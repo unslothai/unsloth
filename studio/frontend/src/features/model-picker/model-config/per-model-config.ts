@@ -611,7 +611,6 @@ function normalizeGpuFields(partial: RawConfig): {
     selectedGpuIds?: number[] | null;
     selectedGpuIndexKind?: GpuIndexKind | null;
   } = {};
-  // Persisting "auto" would stop the model following the global.
   if (partial.gpuMemoryMode === "manual") {
     out.gpuMemoryMode = "manual";
   }

@@ -531,6 +531,21 @@ def _target_device(target: Any) -> str:
     return str(getattr(target, "torch_device", None) or getattr(target, "device", "") or "")
 
 
+def _planned_sdpa_kernels(device: str) -> Optional[tuple[str, ...]]:
+    """For a download plan: PyTorch's own card limits (sdp_utils.cpp), as running a kernel opens a CUDA context."""
+    from .media_plan import cuda_media_plan
+
+    if device.split(":")[0] != "cuda" or not cuda_media_plan():
+        return None
+    import torch
+
+    capability = torch.cuda.get_device_capability(device)
+    if not (5, 0) <= capability <= (12, 1):
+        return None
+    flash = capability >= (8, 0) and torch.backends.cuda.is_flash_attention_available()
+    return (*((SDPA_FLASH,) if flash else ()), SDPA_MEM_EFFICIENT, SDPA_MATH)
+
+
 def _sdpa_capability(target: Any) -> tuple[str, ...]:
     device = _target_device(target)
     if device == "cuda":
@@ -552,6 +567,9 @@ def _sdpa_capability(target: Any) -> tuple[str, ...]:
         cached = _SDPA_PROBE_CACHE.get(key)
         if cached is not None:
             return cached
+    known = _planned_sdpa_kernels(device)
+    if known is not None:
+        return known
     try:
         available = _probe_sdpa_kernels(device, dtype)
     except Exception:  # noqa: BLE001 - a probe is a diagnostic; it may never fail a load

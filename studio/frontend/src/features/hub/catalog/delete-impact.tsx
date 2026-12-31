@@ -57,6 +57,7 @@ export function useLocalDeletePlan(
   open: boolean,
   path: string | null | undefined,
   id?: string,
+  trained?: boolean,
 ): LocalDeleteQuestion {
   const asked = open && Boolean(path);
   const [plan, setPlan] = useState<LocalDeletePlan | null>(null);
@@ -64,7 +65,7 @@ export function useLocalDeletePlan(
     setPlan(null);
     if (!asked || !path) return;
     let cancelled = false;
-    fetchLocalDeletePlan(path, id)
+    fetchLocalDeletePlan(path, id, trained)
       .catch((err: unknown) => ({
         file_count: 0,
         size_bytes: 0,
@@ -81,7 +82,7 @@ export function useLocalDeletePlan(
     return () => {
       cancelled = true;
     };
-  }, [asked, path, id]);
+  }, [asked, path, id, trained]);
   return { plan, blocked: asked && (!plan || Boolean(plan.refusal)) };
 }
 
@@ -123,6 +124,27 @@ export function LocalDeletePlanSummary({ plan, blocked }: LocalDeleteQuestion) {
           {kept}
         </span>
       )}
+    </span>
+  );
+}
+
+export function ForeignFilesNote({ path }: { path: string | null | undefined }) {
+  const t = useT();
+  const { foreign, foreign_count = 0 } = useLocalDeletePlan(true, path, undefined, true).plan ?? {};
+  if (!foreign?.length) return null;
+  const names = foreign
+    .map(([name, count]) => {
+      if (count === null) return name;
+      if (count === 1) return t("composerModelPicker.deleteImpact.foreignFolderOne", { name });
+      return t("composerModelPicker.deleteImpact.foreignFolder", { name, count });
+    })
+    .join(", ");
+  const count = foreign_count - foreign.length;
+  return (
+    <span className="late-line-shield mt-2 block break-words text-ui-12p5 text-foreground" data-testid="delete-foreign">
+      {t("composerModelPicker.deleteImpact.foreign", {
+        names: count > 0 ? t("composerModelPicker.deleteImpact.foreignMore", { names, count }) : names,
+      })}
     </span>
   );
 }
@@ -185,9 +207,17 @@ export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null })
     );
   }
   if (impact.blocked_by.length > 0) {
+    const ownFiles = impact.own_files_blocking ?? [];
     return (
-      <span className="mt-2 block text-ui-12p5 text-destructive">
-        {t("composerModelPicker.deleteImpact.blocked", { models: joinNames(impact.blocked_by) })}
+      <span className="mt-2 block space-y-1 text-ui-12p5 [overflow-wrap:anywhere]">
+        <span className="block text-destructive">
+          {t("composerModelPicker.deleteImpact.blocked", { models: joinNames(impact.blocked_by) })}
+        </span>
+        {ownFiles.length > 0 ? (
+          <span className="block text-muted-foreground" data-testid="delete-impact-own-files">
+            {t("composerModelPicker.deleteImpact.ownFiles", { names: joinNames(ownFiles) })}
+          </span>
+        ) : null}
       </span>
     );
   }
@@ -204,6 +234,11 @@ export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null })
       <span className="block text-foreground" data-testid="delete-impact-reclaimed">
         {t("composerModelPicker.deleteImpact.reclaimed", { size: formatBytes(impact.reclaimed_bytes) })}
       </span>
+      {impact.unread_folders?.length ? (
+        <span className="block text-destructive [overflow-wrap:anywhere]" data-testid="delete-impact-unread">
+          {t("composerModelPicker.deleteImpact.unread", { path: joinNames(impact.unread_folders) })}
+        </span>
+      ) : null}
       {ownParts.length > 0 ? (
         <span className="block text-muted-foreground" data-testid="delete-impact-own-parts">
           {t("composerModelPicker.deleteImpact.ownParts", {

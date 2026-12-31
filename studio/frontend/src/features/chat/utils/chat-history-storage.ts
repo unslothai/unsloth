@@ -1073,6 +1073,7 @@ export async function deleteStoredChatProject(
 export async function moveStoredChatItemToProject(
   item: { type: "single" | "compare"; id: string },
   projectId: string | null,
+  options: { ifDeleted?: string } = {},
 ): Promise<MovedFiles[]> {
   const threads: Pick<ThreadRecord, "id" | "projectId">[] =
     item.type === "single"
@@ -1083,7 +1084,7 @@ export async function moveStoredChatItemToProject(
   const done: typeof threads = [];
   for (const thread of threads) {
     try {
-      const files = (await updateStoredChatThread(thread.id, { projectId }))?.movedFiles;
+      const files = (await updateStoredChatThread(thread.id, { projectId }, options))?.movedFiles;
       if (files) moved.push(files);
       done.push(thread);
     } catch (error) {
@@ -1235,7 +1236,7 @@ export async function saveStoredChatThread(
 export async function updateStoredChatThread(
   threadId: string,
   patch: ChatThreadWritePatch,
-  options: { notify?: boolean; signal?: AbortSignal } = {},
+  options: { notify?: boolean; signal?: AbortSignal; ifDeleted?: string } = {},
 ): Promise<PatchedThreadRecord | undefined> {
   if (isThreadIncognito(threadId)) return undefined;
   // Bound like the next write, or the settings write chain can hang.
@@ -1243,7 +1244,10 @@ export async function updateStoredChatThread(
     bounded: true,
     signal: options.signal,
   });
-  if (!thread) return undefined;
+  if (!thread) {
+    if (!options.ifDeleted) return undefined;
+    throw new ChatThreadDeletedError(options.ifDeleted);
+  }
   return updateChatThread(threadId, patch, options);
 }
 
@@ -1281,6 +1285,8 @@ export async function listStoredChatMessagesMany(
   return out;
 }
 
+const SURVIVOR_READS = 12;
+
 export async function deleteStoredChatThreads(
   idsToDelete: string[],
   args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
@@ -1295,16 +1301,19 @@ export async function deleteStoredChatThreads(
   } catch (error) {
     if (ids.length === 0 || isChatNotArchived(error)) throw error;
     // An aborted response doesn't prove failure; confirm rows survived.
-    const survived = await Promise.all(
-      ids.map((id) =>
-        getChatThread(id, { bounded: true }).then(
-          (thread) => thread !== null,
-          () => true,
+    // A few at a time: a browser drops requests past about a thousand. One survivor is enough.
+    for (let at = 0; at < ids.length; at += SURVIVOR_READS) {
+      const survived = await Promise.all(
+        ids.slice(at, at + SURVIVOR_READS).map((id) =>
+          getChatThread(id, { bounded: true }).then(
+            (thread) => thread !== null,
+            () => true,
+          ),
         ),
-      ),
-    );
-    if (survived.some(Boolean)) {
-      throw error;
+      );
+      if (survived.some(Boolean)) {
+        throw error;
+      }
     }
   }
   for (const id of ids) {

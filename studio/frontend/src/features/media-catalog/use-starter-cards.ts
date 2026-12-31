@@ -59,6 +59,7 @@ function useStarterHost(hostClass: HostClass): StarterHost {
     return {
       hostClass,
       isMac,
+      mediaOffers: gpuInfo.mediaOffers,
       budgetKnown: gpu.budgetKnown,
       budget: {
         gpuGb: gpu.memoryTotalGb,
@@ -81,6 +82,7 @@ function useSteadyStarterHost(hostClass: HostClass): StarterHost {
   const moved =
     host.hostClass !== live.hostClass ||
     host.isMac !== live.isMac ||
+    host.mediaOffers !== live.mediaOffers ||
     host.budgetKnown !== live.budgetKnown ||
     Math.abs(now - before) >= RAM_DRIFT_GB ||
     JSON.stringify(steady) !== JSON.stringify(reported);

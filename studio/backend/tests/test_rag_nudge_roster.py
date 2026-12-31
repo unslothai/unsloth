@@ -2,6 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import re
+from pathlib import Path
 
 import pytest
 
@@ -338,3 +340,14 @@ def test_scopeless_rag_scope_yields_no_roster(rag_conn, scope):
     out = _nudge(scope, base = BASE)
     assert "The attached documents are:" not in out
     assert out.startswith(BASE)
+
+
+def test_every_citation_instruction_asks_for_the_marker_the_chat_renders():
+    from core.rag.citation_numbers import CITE_REMINDER
+    from routes import inference
+
+    marks = Path(__file__).parents[2] / "frontend/src/lib/source-marks.ts"
+    pattern = re.search(r"const SOURCE_REF = /(.+?)/gi;", marks.read_text(encoding = "utf-8"))[1]
+    for prompt in (inference._RAG_GROUNDING_NUDGE, CITE_REMINDER.format(example = 3)):
+        assert re.findall(pattern, prompt) == ["3"]
+        assert "[3]" not in prompt

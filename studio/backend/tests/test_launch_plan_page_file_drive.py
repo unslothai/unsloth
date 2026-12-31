@@ -317,6 +317,7 @@ def _step(
     card_mib = 14300,
     chat_mib = 4390,
     typed = False,
+    chats_mib = 8192,
     **more,
 ):
     from core.inference import llama_cpp as L
@@ -332,7 +333,8 @@ def _step(
         backend, "_windows_launch_commit_bytes", lambda *a, **k: (0, card_mib * 1024**2)
     )
     monkeypatch.setattr(backend, "_one_saved_chat_mib", lambda cmd, env: chat_mib)
-    cmd = ["llama-server", "-m", "m.gguf", "-c", "237568", "--parallel", "4", "--cache-ram", "8192"]
+    cmd = ["llama-server", "-m", "m.gguf", "-c", "237568", "--parallel", "4"]
+    cmd += ["--cache-ram", str(chats_mib)]
     argv, notices = backend._spare_page_file_drive(
         list(cmd), [(0, 15100)], more.get("env", {}), backend = "cuda", own_cache_ram = not typed
     )
@@ -357,6 +359,17 @@ def test_the_saved_chats_of_issue_28524(monkeypatch, load, limit):
     """C: with 26 GB free: v0.1.942 let saved chats make the page file 8 GB larger."""
     assert _step(monkeypatch, _page_file(26), **load) == (limit, [])
     assert _step(monkeypatch, _page_file(300), **load) == (limit, [])
+
+
+def test_saved_chats_that_are_off_are_not_named(monkeypatch):
+    from core.inference import llama_cpp as L
+
+    lines = []
+    monkeypatch.setattr(L.logger, "info", lambda text, *args: lines.append(text % args))
+    assert _step(monkeypatch, _page_file(5), card_mib = 14900, chats_mib = 0)[0] == 0
+    assert not [line for line in lines if "--cache-ram" in line]
+    assert _step(monkeypatch, _page_file(5), card_mib = 14900)[0] == 0
+    assert len([line for line in lines if "--cache-ram 8192 -> 0" in line]) == 1
 
 
 @pytest.mark.parametrize("disk_gb", [256, 400, 2048])

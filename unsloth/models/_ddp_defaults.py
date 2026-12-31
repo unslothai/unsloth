@@ -419,6 +419,27 @@ def _is_full_finetune(model):
     return any(p.requires_grad for p in model.parameters())
 
 
+# r = 16 on Qwen3-30B-A3B's experts is 2.4 GiB of gradients. Smaller LoRAs keep torch's default.
+_LARGE_LORA_GRAD_BYTES = 1 << 30
+_LAYOUT_MARKS = ("_unsloth_tp", "_unsloth_pp", "_unsloth_ep", "_unsloth_fsdp2_native")
+
+
+def _cut_by_a_layout(model):
+    return any(vars(m).get(mark) for m in model.modules() for mark in _LAYOUT_MARKS)
+
+
+def _has_large_lora(model):
+    if getattr(model, "peft_config", None) is None or _cut_by_a_layout(model):
+        return False
+    skipped = set(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or ())
+    size = sum(
+        p.numel() * p.element_size()
+        for name, p in model.named_parameters()
+        if p.requires_grad and name not in skipped
+    )
+    return size >= _LARGE_LORA_GRAD_BYTES
+
+
 def _tower_params(model):
     config = getattr(_unwrapped_models(model)[-1], "config", None)
     if not any(
@@ -877,15 +898,20 @@ def _prepare_ddp_handler(
     _exclude_frozen_from_ddp(model)
     _no_dynamo_ddp_graph_split()
     changed = False
-    # Full finetuning only: gradients become bucket views, one copy instead of two.
+    # Full finetuning and large LoRAs: gradients become bucket views, one copy instead of two.
     if (
         os.environ.get("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW", "1") != "0"
         and not handler.gradient_as_bucket_view
-        and _is_full_finetune(model)
     ):
-        handler.gradient_as_bucket_view = True
-        changed = True
-        _note("view", "Unsloth: DDP gradient_as_bucket_view = True (full finetuning).")
+        what = None
+        if _is_full_finetune(model):
+            what = "full finetuning"
+        elif not grpo_peft and _has_large_lora(model):
+            what = "large LoRA"
+        if what is not None:
+            handler.gradient_as_bucket_view = True
+            changed = True
+            _note("view", f"Unsloth: DDP gradient_as_bucket_view = True ({what}).")
     # Opt-in: rounds gradients before the average.
     hook = os.environ.get("UNSLOTH_DDP_COMM_HOOK", "").strip().lower()
     if hook in _COMM_HOOKS and handler.comm_hook == DDPCommunicationHookType.NO:

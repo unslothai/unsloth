@@ -228,6 +228,7 @@ export const ko = {
     noResult: "모델이 이미지를 반환하지 않았습니다. 다시 시도하세요.",
     loadFailed: "{model} 모델을 불러올 수 없습니다. 이미지 페이지에서 한 번 연 후 다시 시도하세요.",
     cannotEdit: "{model} 모델은 새 이미지만 만들 수 있습니다. 이 이미지를 편집하려면 다른 모델을 선택하세요.",
+    pickGone: "지금은 {model} 모델을 사용할 수 없습니다. 이 편집에 사용할 다른 모델을 선택하세요.",
     notExtended: "이미지를 확장하지 못했습니다",
     notExtendedHint: "모델이 새 가장자리를 비워 두었습니다. 변경된 내용이 없습니다.",
     notExtendedPaid: "모델이 새 가장자리를 비워 두었습니다. 제공업체는 이 주문 요금을 그대로 청구합니다. 이미지는 몇 분 후 갤러리에 “{mark}” 표시와 함께 나타납니다.",
@@ -3374,17 +3375,17 @@ export const ko = {
         descriptionCpu:
           "가벼운 설치(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
         action: "전체 설치로 업그레이드",
+        enableFast: "빠른 생성 켜기",
         confirmTitle: "PyTorch를 설치해야 합니다",
-        confirmDescription:
-          "학습, 내보내기, 동영상, 빠른 이미지 생성에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
+        confirmDescription: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
         confirmDescriptionCpu:
           "이 컴퓨터의 CPU로 학습하려면 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 그래픽 카드보다 훨씬 느립니다.",
         runCommand: "Unsloth를 종료한 다음 설치된 컴퓨터에서 다음 명령을 실행하세요:",
         modelTitle: "이 모델에는 PyTorch가 필요합니다",
-        modelDescription: "PyTorch는 디스크 공간 5 GB를 사용합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
-        modelDescriptionNoGguf: "PyTorch는 디스크 공간 5 GB를 사용합니다. 이 모델에는 GGUF 버전이 없습니다.",
+        modelDescription: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
+        modelDescriptionNoGguf: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 이 모델에는 GGUF 버전이 없습니다.",
         useGguf: "GGUF 사용",
-        installPyTorch: "PyTorch 설치",
+        install: "설치",
         keywords:
           "full install upgrade 설치 유형 전체 설치 업그레이드 채팅 전용 chat only gguf add training 학습 훈련 train fine-tune pytorch torch 내보내기 동영상 이미지 생성 safetensors",
       },
@@ -5882,6 +5883,7 @@ export const ko = {
         "과적합을 줄이기 위한 LoRA 레이어의 드롭아웃 확률입니다.",
       visionLayers: "비전 레이어",
       languageLayers: "언어 레이어",
+      audioLayers: "오디오 레이어",
       attentionModules: "어텐션 모듈",
       mlpModules: "MLP 모듈",
       targetModules: "대상 모듈",
@@ -6068,6 +6070,10 @@ export const ko = {
         preferencePromptLength: "최대 프롬프트 길이는 컨텍스트 길이보다 짧아야 합니다.",
         embeddingLearningRateRange:
           "0보다 크고 1보다 작은 임베딩 학습률을 입력하세요.",
+        audioLoraTargetRequired:
+          "학습할 대상이 없습니다. 언어 또는 오디오 레이어와 어텐션 또는 MLP 모듈을 켜세요.",
+        imageLoraTargetRequired:
+          "학습할 대상이 없습니다. 비전 또는 언어 레이어와 어텐션 또는 MLP 모듈을 켜세요.",
         cptLoraTargetRequired:
           "q_proj 같은 프로젝션 모듈을 하나 이상 선택하세요. embed_tokens와 lm_head는 LoRA와 함께 학습되며 단독으로는 학습되지 않습니다.",
         decisionColumnsMissing:
@@ -7549,6 +7555,7 @@ export const ko = {
       chatFilesWaiting: "{count}개는 이를 읽을 수 있는 모델이 로드되면 첨부됩니다.",
       openFilesFailed: "파일을 열지 못했습니다",
       editImageFailed: "편집할 이미지를 열 수 없습니다",
+      notChatModel: "{name}은(는) 채팅 모델이 아닙니다",
       speechModel: "{name}은(는) 음성 모델입니다",
       speechModelDescription: "오디오 페이지의 모델 메뉴에서 선택하세요.",
       noMediaLink: "서버가 이 파일을 재생할 링크를 반환하지 않았습니다.",
@@ -9586,6 +9593,10 @@ export const ko = {
       localCounting: "이 모델에 속한 파일을 확인하는 중…",
       localFiles: "삭제될 파일: {count}개 ({size})",
       localKept: "이 모델의 파일이 아니므로 폴더에 남습니다: {names}",
+      foreign: "이 폴더에는 Unsloth에서 만들지 않은 파일도 있습니다: {names}. 이 파일들도 함께 삭제됩니다.",
+      foreignMore: "{names} 외 {count}개",
+      foreignFolder: "{name} (폴더, 파일 {count}개)",
+      foreignFolderOne: "{name} (폴더, 파일 1개)",
       namesPair: "{first} 및 {second}",
       namesMore: "{first}, {second} 외 {count}개",
       blocked: "{models}에서 아직 필요한 공유 자산이므로 지금은 제거할 수 없습니다. 먼저 해당 모델을 삭제하세요.",
@@ -9597,6 +9608,8 @@ export const ko = {
       ownParts: "{assets}에 있는 이 모델의 파일({size})도 포함됩니다.",
       retained: "공유 자산 {size}은(는) 디스크에 남습니다. {assets}은(는) 여전히 {models}에서 필요합니다.",
       freeable: "다른 곳에서 필요하지 않은 공유 자산 {size}({assets})도 남습니다. 기기 탭의 공간 확보로 제거하세요.",
+      unread: "지금 Unsloth가 {path}을(를) 읽을 수 없습니다. 그곳의 모델에 이 파일이 필요할 수 있습니다.",
+      ownFiles: "{names}은(는) 사용자의 폴더에 있습니다. 모델 폴더에서 해당 폴더를 제거해도 Unsloth가 이 파일을 더 이상 고려하지 않습니다.",
     },
     transport: {
       title: "다른 전송 모드",

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import inspect
 import os
 
 import torch
@@ -925,6 +926,83 @@ def portable_load_weights(
     return len(targets) + len(buffers)
 
 
+def _scores_against_adapter(trainer):
+    return (
+        getattr(trainer, "_unsloth_base_reference", None) is False
+        and getattr(trainer, "ref_model", None) is None
+        and "ref" in (getattr(trainer.model, "peft_config", None) or {})
+    )
+
+
+@contextlib.contextmanager
+def rescored_reference(trainer):
+    """Collective. Computes precompute_ref_log_probs again when the load inside changed the "ref" adapter."""
+    if not (
+        getattr(trainer.args, "precompute_ref_log_probs", False)
+        and _scores_against_adapter(trainer)
+    ):
+        yield
+        return
+    from .rl import _reference_digest, _rescore_base_reference
+
+    before = _reference_digest(trainer.model)
+    yield
+    after = _reference_digest(trainer.model)
+    if after != before:
+        _rescore_base_reference(trainer, "-unsloth-saved-ref-" + after)
+
+
+def restore_reference_adapter(trainer, checkpoint):
+    """Collective. A rank's own state holds trainables only, and the constructor copied "ref" from the loaded policy:
+    read the frozen adapter DPO / KTO score against from the checkpoint's 1-GPU files."""
+    model = trainer.model
+    if not _scores_against_adapter(trainer):
+        return
+    from .fsdp2_native import (
+        _adapter_owner,
+        _has_checkpoint_weights,
+        _peft_save_keys,
+        _peft_saved_key,
+        _peft_trained_layout,
+        _read_checkpoint_weights,
+    )
+
+    folder = os.path.join(checkpoint, "ref")
+    seen = _all_gather_object(_has_checkpoint_weights(folder))
+    if not any(seen):
+        return
+    saved = error = None
+    values, targets = {}, []
+    try:
+        if seen[_rank()]:
+            saved = _read_checkpoint_weights(folder)[0]
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"
+    if not all(seen):  # node-local storage: the writer's node has the only copy
+        parts = _all_gather_object(saved if _rank() == seen.index(True) else None)
+        saved = parts[seen.index(True)]
+    try:
+        if saved is not None:
+            saved = _peft_trained_layout(model, saved, "ref")
+            owner, keys = _adapter_owner(model, ("ref",)), _peft_save_keys(model, "ref")
+            targets = [(n, p) for n, p in model.named_parameters() if owner(n) == "ref"]
+            values = {n: saved[keys.get(n, _peft_saved_key(n, "ref"))] for n, _ in targets}
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"
+    # Every rank stops before the slice maps' collectives if one cannot read its part.
+    error = next((e for e in _all_gather_object(error) if e is not None), None)
+    if error is not None:
+        raise RuntimeError(
+            f"Unsloth: could not load the reference adapter this run was trained against from {folder} ({error}). "
+            "Start from the adapter the first run started from, then resume."
+        )
+    layouts = _layouts_of(model)
+    with rescored_reference(trainer), torch.no_grad():
+        for n, p in targets:
+            local = _local(p)
+            local.copy_(_to_local(n, values[n], _slice_map(model, p, layouts), local))
+
+
 def _regroup(groups, sizes, keys):
     """Merge the adjacent groups tensor parallel / native FSDP2 split back to the saved sizes; None if unmatched."""
 
@@ -1385,10 +1463,13 @@ def saved_muon_groups(model, inner, state):
 
 
 def _with_saved_muon_groups(load):
+    signature = inspect.signature(load)
+
     @functools.wraps(load)
-    def wrapped(model, optimizer, state, *args, **kwargs):
+    def wrapped(*args, **kwargs):
+        model, optimizer, state = signature.bind(*args, **kwargs).args[:3]
         with saved_muon_groups(model, _inner(optimizer), state):
-            return load(model, optimizer, state, *args, **kwargs)
+            return load(*args, **kwargs)
 
     return wrapped
 
@@ -1541,6 +1622,18 @@ def remap_scheduler_state(optimizer, state):
     if mapping is not None and mapping[0] != list(range(mapping[1])):
         state = _remap_scheduler(state, *mapping)
     return _scheduler_lr_types(inner, state)
+
+
+def load_entropy_control(trainer, checkpoint):
+    """GRPO's adaptive entropy state, which TRL reads in the optimizer loader that the parallel loaders replace."""
+    path = os.path.join(checkpoint, "entropy_ctrl_state.json")
+    if getattr(trainer, "use_adaptive_entropy", False) and os.path.isfile(path):
+        import json
+
+        with open(path, encoding = "utf-8") as file:
+            state = json.load(file)
+        trainer.entropy_coef = state["entropy_coef"]
+        trainer._last_world_entropy = state["last_world_entropy"]
 
 
 _SCHEDULER_LR_KEYS = ("base_lrs", "_last_lr", "min_lrs", "max_lrs")

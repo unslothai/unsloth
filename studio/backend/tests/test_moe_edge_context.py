@@ -48,7 +48,10 @@ def plans(tmp_path_factory):
     }
     got = H.plan_variants(
         tmp_path_factory.mktemp("moe_edge"),
-        [(list(ids.values()), {"UNSLOTH_MOE_EDGE_CTX": level}) for level in ("0", "")],
+        [
+            (list(ids.values()), {"UNSLOTH_MOE_EDGE_CTX": level, "UNSLOTH_MOE_LEAST_CONTEXT": "0"})
+            for level in ("0", "")
+        ],
         profiles = {
             f"free_{f}": {"free_mib": f, "total_mib": 24564} for x in _SWEEP.values() for f in x
         },

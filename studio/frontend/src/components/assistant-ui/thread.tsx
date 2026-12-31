@@ -98,12 +98,7 @@ import {
   GeneratedImageOverlayProvider,
   useGeneratedImageOverlay,
 } from "@/components/assistant-ui/generated-image-overlay-context";
-import { withoutSourceMarks } from "@/components/assistant-ui/citation-refs";
-import {
-  type MessageParts,
-  citationsByNumber,
-  numberedCitations,
-} from "@/components/assistant-ui/citation-utils";
+import { numberedSourceMarks, withoutSourceMarks } from "@/components/assistant-ui/citation-refs";
 import { AutoReadAloud } from "@/components/assistant-ui/auto-read-aloud";
 import { VoiceShortcuts } from "@/components/assistant-ui/voice-shortcuts";
 import { SelectionQuoteLayer } from "@/components/assistant-ui/selection-quote-layer";
@@ -10235,13 +10230,7 @@ const RewindMessageButton: FC = () => {
 function replyText(
   message: ReturnType<ReturnType<typeof useAui>["message"]>,
 ): string {
-  const cited = citationsByNumber(
-    numberedCitations(message.getState().parts as MessageParts),
-  );
-  return withoutSourceMarks(
-    stripSearchImageTokens(message.getCopyText()),
-    [...cited].map(([number, { text }]) => ({ number, text })),
-  );
+  return withoutSourceMarks(stripSearchImageTokens(message.getCopyText()));
 }
 
 const CopyButton: FC = () => {
@@ -10409,7 +10398,7 @@ const EditAssistantMessageMenuItem: FC = () => {
 async function exportMessageMarkdown(content: string): Promise<void> {
   try {
     await downloadFile(
-      stripSearchImageTokens(content),
+      numberedSourceMarks(stripSearchImageTokens(content)),
       `message-${Date.now()}.md`,
       "text/markdown",
     );
