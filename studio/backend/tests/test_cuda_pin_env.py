@@ -504,8 +504,10 @@ class _Warnings:
         return self._logger.warning(text, *args, **kwargs)
 
 
-def test_spawn_survives_gpu_selection_failure(tmp_path, monkeypatch):
-    """A planner throw before devices are priced still launches (the pin gate reads the device count)."""
+# The first step of the planner, and one just before it prices the devices.
+@pytest.mark.parametrize("step", ["_gguf_read_bytes", "_sysmem_fallback_risk"])
+def test_spawn_survives_gpu_selection_failure(tmp_path, monkeypatch, step):
+    """The launch reads values the planner sets, so each needs one before a planner throw (#28908)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from core.inference import llama_cpp
     from test_llama_cpp_placement import _backend, _launch
@@ -518,14 +520,15 @@ def test_spawn_survives_gpu_selection_failure(tmp_path, monkeypatch):
         "logger",
         _Warnings(llama_cpp.logger, warnings),
     )
+    answer = {"_gguf_read_bytes": 1024, "_sysmem_fallback_risk": False}[step]
 
     def boom(*_args, **_kwargs):
         # Fails until the planner has given up: the real method never raises, so a later question is answered.
         if not any("GPU selection failed" in text for text in warnings):
             raise RuntimeError("injected")
-        return False
+        return answer
 
-    backend._sysmem_fallback_risk = boom
+    monkeypatch.setattr(backend, step, boom)
     launched = _launch(backend, gguf, speculative_type = "off", n_ctx = 0, n_parallel = 1)
     assert any("GPU selection failed" in text for text in warnings), "the planner never failed"
     assert launched["cmd"][:2] == ["/fake/llama-server", "-m"]
