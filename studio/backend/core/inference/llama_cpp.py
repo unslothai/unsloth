@@ -9631,7 +9631,6 @@ _CHECKPOINT_LINE_RE = re.compile(
 _PROMPT_SPEED_LINE_RE = re.compile(r"\| prompt eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
 _PROMPT_SPEED_MIN_TOKENS = 512
 
-# What a request does to a slot's chat: how much of it stays, or that another chat takes the slot.
 _SLOT_REUSE_LINE_RE = re.compile(
     r"\bid\s+(\d+) \| task -?\d+ \| "
     r"(?:cached n_tokens = (\d+)|selected slot by LCP similarity.* f_keep = ([\d.]+)|selected slot by |clearing prompt with )"
@@ -27932,7 +27931,6 @@ class LlamaCppBackend:
         self._prompt_speeds: dict[Any, float] = {}
         # /slots does not report restored tokens until the next message, so they are kept here.
         self._slots_restored: Optional[tuple[object, dict[int, int]]] = None
-        # (process, slot -> entry) of restored files that may serve again; entry["common"] tokens of it still begin the slot's chat.
         self._slot_files_held: Optional[tuple[object, dict[int, dict]]] = None
         # Saves that got no answer: the server may still write them until it exits.
         self._unfinished_slot_files: list[Path] = []
@@ -78099,7 +78097,6 @@ class LlamaCppBackend:
                     sorted(skip),
                     least,
                 )
-            # A restored file still serves while the model reads what came after it this quickly.
             reuse = {
                 slot
                 for slot, entry in list(self._held_slot_files().items())

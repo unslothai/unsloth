@@ -1467,8 +1467,6 @@ def test_a_chat_restored_and_not_continued_keeps_its_file(monkeypatch, tmp_path)
 
 
 class _Slots:
-    """A llama-server's slot files; each POST save writes one."""
-
     def __init__(self, monkeypatch, tmp_path, backend):
         self.dir, self.backend = tmp_path, backend
         self.tokens = {0: 0}
@@ -1496,7 +1494,6 @@ class _Slots:
         return sorted(p.name for p in self.dir.glob("resume-*"))
 
     def reload(self, manifest):
-        """The model leaves the memory and comes back."""
         from core.inference import llama_keepwarm
 
         self.backend.drop_held_kv()
@@ -1541,7 +1538,6 @@ def test_thirty_pictures_in_a_chat_write_its_file_a_few_times(slots, monkeypatch
         assert manifest and len(slots.files()) == 1
         slots.reload(manifest)
         assert len(slots.files()) == 1
-        # The end of the reply is read again, then a new message and its picture.
         tokens += 900
         slots.message(tokens, slots.tokens[0] - 60)
     # 900 new tokens a picture at 1,000 tokens per second: every 22nd one.
@@ -1555,11 +1551,9 @@ def test_thirty_pictures_in_a_chat_write_its_file_a_few_times(slots, monkeypatch
     [
         (110_000, 99_000, (), 1),
         (125_000, 99_000, (), 2),
-        # edited near the end, in the middle, and at the start with little left
         (99_000, 95_000, (), 1),
         (95_000, 40_000, (), 2),
         (9_000, 200, (), 1),
-        # the server put another chat into the slot
         (
             101_000,
             100_500,

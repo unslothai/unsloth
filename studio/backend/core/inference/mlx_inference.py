@@ -6949,7 +6949,6 @@ _PROMPT_SPEED_MIN_TOKENS = 512
 class MLXInferenceBackend:
     _last_generation_stats = None
     _prompt_speed = None
-    # (manifest, [(store, key, tokens)]) of the save this load was restored from, while its files are there
     _resumed_from = None
 
     @property
@@ -6981,8 +6980,6 @@ class MLXInferenceBackend:
         return tokens / self._prompt_speed[1] < slot_save_min_read_s()
 
     def _resumed_save_still_serves(self, kept):
-        """Whether the files this load was restored from begin these chats, and the rest is read quickly."""
-        # The parent may have deleted them meanwhile, or a retune changed what a save has to match.
         if (
             self._resumed_from is None
             or not os.path.isdir(self._resumed_from[0]["dir"])
@@ -7214,7 +7211,6 @@ class MLXInferenceBackend:
                 logger.debug("MLX prompt cache: nothing to save fits the save budget")
                 return None
             if self._resumed_from is not None:
-                # Not both at a time on the disk.
                 shutil.rmtree(self._resumed_from[0]["dir"], ignore_errors = True)
                 self._resumed_from = None
             slots = []

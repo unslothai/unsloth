@@ -535,7 +535,6 @@ class InferenceOrchestrator:
     _replies_read = 0
 
     _load_download_keys: Sequence[str] = ()
-    # The manifest an MLX model was restored from, while its files may serve again.
     _held_resume: Optional[dict] = None
 
     def __init__(self):

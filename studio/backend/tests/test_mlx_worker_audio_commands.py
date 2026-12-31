@@ -258,7 +258,6 @@ def test_a_restored_save_stays_until_it_is_written_again_or_the_worker_ends(monk
     first = orch.save_prompt_cache_for_resume()
     kw.restore_kv_resume(orch, dict(first))
     assert folders() == [first["dir"]] and kw.kept_kv_bytes() == 2
-    # The worker answers with the save it was restored from.
     again.append(first)
     assert orch.save_prompt_cache_for_resume() == first
     assert folders() == [first["dir"]] and kw.kept_kv_bytes() == 0

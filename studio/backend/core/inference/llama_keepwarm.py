@@ -642,7 +642,6 @@ def _resume_bytes(manifest) -> int:
     return total
 
 
-# Loaded models that may use the file they were restored from again.
 _kv_holders: weakref.WeakSet = weakref.WeakSet()
 
 
