@@ -14,6 +14,7 @@ import operator
 import os
 import random
 import threading
+import unicodedata
 import warnings
 import weakref
 
@@ -333,7 +334,8 @@ class _Preparation:
         import pyarrow.compute as pc
 
         limit = self._limit()
-        if not self._normalizer()[1]:
+        normalizer, known = self._normalizer()
+        if not known:
             return limit
         field = getattr(self.args, "dataset_text_field", None) or "text"
         sizes = pc.binary_length(self.source.data.column(field)).to_numpy()
@@ -341,15 +343,22 @@ class _Preparation:
             sizes = sizes[self.source._indices.column(0).to_numpy()]
         order = np.argsort(-sizes, kind = "stable")
         longest = max(map(len, self.some(order[:_FIRST_ROWS])[0]["input_ids"]))
+        if limit and longest >= limit:
+            return longest
+        if repr(normalizer) in ("NFC()", "NFKC()"):
+            # These can make letters that are not ASCII longer.
+            normal = functools.partial(unicodedata.normalize, repr(normalizer)[:-2])
+            texts = (t for b in self.source.select_columns([field]).iter(10_000) for t in b[field])
+            sizes = [len(t if t.isascii() else normal(t).encode()) for t in texts]
+            sizes = np.array(sizes, np.int64)
+            order = np.argsort(-sizes, kind = "stable")
         # No text has more tokens than bytes: only these can be longer rows.
         more = int((sizes + _TOKENS_TO_SPARE > longest).sum())
-        if more <= _FIRST_ROWS or (limit and longest >= limit):
-            return longest
         if more > _ROWS_IN_MEMORY:
             most = int(sizes[order[0]]) + _TOKENS_TO_SPARE
             return min(most, limit or most)
-        rows = self.some(order[_FIRST_ROWS:more])[0]
-        return max(longest, *map(len, rows["input_ids"]))
+        rows = self.some(order[:more])[0]
+        return max(longest, *map(len, rows["input_ids"]), 0)
 
     def rows_to_train_on(self):
         if self.kept is None:

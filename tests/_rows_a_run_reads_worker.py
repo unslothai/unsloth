@@ -221,18 +221,18 @@ def test_planning_a_run_on_a_card_prepares_no_more_rows(monkeypatch, tmp_path, m
     assert _kind(ours) == "RowsOnRequest"
 
 
-@pytest.mark.parametrize("others", ["short", "long", "normalizer"])
+@pytest.mark.parametrize("others", ["short", "long", "normalizer", "NFKC"])
 def test_the_planned_memory_fits_the_longest_row(monkeypatch, tmp_path, others):
     from datasets import Dataset
     from tokenizers import normalizers
 
     from unsloth.models._utils import _tokenized_row_lengths
 
-    texts = [f"row {i}" if others == "short" else _text(i) for i in range(ROWS)]
+    texts = [f"row {i}" if others in ("short", "NFKC") else _text(i) for i in range(ROWS)]
     for i in range(10, ROWS, 10):
-        texts[i] = "please " * 60
+        texts[i] = "ation" * 30 if others == "NFKC" else "please " * 60
     # Not the longest text, but the most tokens.
-    texts[1235] = "0123456789" * 7
+    texts[1235] = "\ufdfa" * 4 if others == "NFKC" else "0123456789" * 7
     try:
         _loaded.clear()
         if others == "normalizer":
@@ -240,6 +240,8 @@ def test_the_planned_memory_fits_the_longest_row(monkeypatch, tmp_path, others):
             parts = [normalizers.Replace("7", "7 7 7 ")]
             parts += [backend.normalizer] if backend.normalizer else []
             backend.normalizer = normalizers.Sequence(parts)
+        if others == "NFKC":
+            _model()[1].backend_tokenizer.normalizer = normalizers.NFKC()
         ours, theirs = _both(
             monkeypatch,
             tmp_path,
@@ -248,8 +250,8 @@ def test_the_planned_memory_fits_the_longest_row(monkeypatch, tmp_path, others):
         )
         planned, exact = (_tokenized_row_lengths(t.train_dataset).max() for t in (ours, theirs))
         assert _kind(ours) == "RowsOnRequest"
-        assert planned == (exact if others == "short" else 80)
-        assert exact > 70
+        assert planned == (exact if others in ("short", "NFKC") else 80)
+        assert exact >= 70
     finally:
         _loaded.clear()
 
