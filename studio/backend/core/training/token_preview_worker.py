@@ -439,6 +439,9 @@ def run_token_preview_process(*, cmd_queue: Any, resp_queue: Any, config: dict) 
         try:
             import unsloth.chat_templates  # noqa: F401
             import unsloth_zoo.dataset_utils  # noqa: F401
+            from utils.datasets.chat_templates import with_loader_repairs
+
+            tokenizer = with_loader_repairs(tokenizer)
             _skip_fingerprint_hashing()
         except Exception:  # noqa: BLE001 - the request that needs them reports the failure
             pass
