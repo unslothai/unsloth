@@ -340,7 +340,6 @@ function ModelStatusChips({
   isDataset: boolean;
   isGguf: boolean;
   chatOnly: boolean;
-  /** A computer without a GPU that still runs this model, through PyTorch on the processor. */
   runsOnCpu: boolean;
   unslothSupport: UnslothSupport;
   vramInfo: VramInfo;
@@ -762,6 +761,7 @@ export const ModelInspector = memo(function ModelInspector({
     !runsOnMediaRuntime &&
     !runsAsMlx &&
     !model.isGguf &&
+    !isEmbeddingOnly(model) &&
     loadsOnTorchCpu({
       id: model.hubRepoId ?? model.id,
       isGguf: false,
