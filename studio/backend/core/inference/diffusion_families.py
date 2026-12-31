@@ -2569,10 +2569,15 @@ _CALLER_SUPPLIED_COMPONENTS = {"HiDreamImagePipeline": frozenset({"text_encoder_
 _UNLOADED_COMPONENTS = {
     "Cosmos3OmniPipeline": COSMOS3_UNUSED_COMPONENTS,
     "Cosmos3OmniDiffusersPipeline": COSMOS3_UNUSED_COMPONENTS,
+    # LTX-2 has no use for it; LTX-2.5 loads it apart from the pipeline.
+    "LTX2Pipeline": frozenset({"latent_upsampler"}),
 }
 _IN_TREE_PORT_LIBRARIES = {
     ("pipeline_moss_image", "MOSSImageTransformer"): "diffusers",
     ("pipeline_moss_image", "MOSSImageScheduler"): "diffusers",
+    ("ltx2", "LTX2TextConnectors"): "diffusers",
+    ("ltx2", "LTX2Vocoder"): "diffusers",
+    ("ltx2", "LTX2VocoderWithBWE"): "diffusers",
 }
 # The load uses variant=None, which cannot open *.fp16.safetensors.
 _LOCAL_PIPELINE_WEIGHT_FORMATS = (

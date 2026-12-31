@@ -119,7 +119,6 @@ class unsloth_gc_train_scope:
 
 
 def drop_whole_weights(trainer):
-    """The whole weights a tensor parallel rollout left for the next one."""
     replica, model = sys.modules.get("unsloth.models.tp_replica"), getattr(trainer, "model", None)
     if replica is not None and model is not None:
         replica.drop_kept(model)

@@ -2575,8 +2575,10 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
 
         install_rocm_wide_head_sdpa_guard()
         from core._gtx10_attention import attend_in_float32_on_gtx10
+        from core.inference.diffusion_slow_half import float32_where_half_is_slow
 
         attend_in_float32_on_gtx10()
+        float32_where_half_is_slow()
         if config.get("wait_for_server"):
             config["_wait_on"] = cmd_queue
         tokenizer, model = _load(config)

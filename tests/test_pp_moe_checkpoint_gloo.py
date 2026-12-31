@@ -431,10 +431,7 @@ def test_layers_that_do_not_compile_train_eagerly(stages, failing_graph, tmp_pat
 @pytest.mark.parametrize("memory", ["none", "gc", "unsloth_gc", "unsloth_offload"])
 @pytest.mark.parametrize("compile", ["eager", "block"])
 def test_the_default_run_is_supported(mode, memory, compile):
-    packed = {"packing": True}  # with block compile: no run yet, so those blocks train eager
-    for kw in ({}, {"router_aux_loss": False}, {"expert_lora": False}, packed):
-        if kw is packed and compile == "block":
-            continue
+    for kw in ({}, {"router_aux_loss": False}, {"expert_lora": False}, {"packing": True}):
         kw = {**kw, "compile": compile}
         caps, query = _query(mode = mode, memory = memory, **kw)
         status, cell = caps.cell_status(query)
@@ -446,14 +443,10 @@ def test_what_no_run_covers_stays_refused():
         {"pp": 3},
         {"pp": 4, "mode": "qlora"},
         {"compile": "block", "torch": (2, 12)},
-        {"compile": "block", "packing": True},
-        {"compile": "block", "pp": 4},
         {"family": "glm4_moe"},
         {"mode": "full"},
         {"tp": 4},
         {"tp": 2, "dp": 2},
-        {"tp": 2, "compile": "block"},
-        {"dp": 2, "fsdp2": True, "compile": "block"},
     ):
         caps, query = _query(**kw)
         with pytest.raises(NotImplementedError):
@@ -543,6 +536,131 @@ def test_an_unproven_family_still_runs_eager_on_new_torch(monkeypatch):
     assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is True
     assert caps._compile_mode(model) == "eager"
     caps.check(caps.query_from(_Layout(), object, model, None))
+
+
+@pytest.mark.parametrize("asked", [False, True])
+@pytest.mark.parametrize("cp", [1, 2])
+def test_compiled_layers_keep_the_default_rows_of_each_layout(cp, asked, monkeypatch):
+    from unsloth.models import tp_env
+
+    caps, _ = _query()
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 13))
+    layout = type("Layout", (_Layout,), {"cp": cp, "cp_backend": "ulysses" if cp > 1 else None})()
+    monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
+    packs = caps.pipeline_packs_rows(object, _compiled_model("qwen3_moe"), None, asked = asked)
+    assert packs == (asked or cp > 1)
+
+
+def _settled(
+    monkeypatch,
+    kind,
+    switch = None,
+    family = "qwen3_moe",
+    **layout,
+):
+    """(trainer, model) as Unsloth leaves them before train()."""
+    caps, _ = _query()
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    if switch is not None:
+        monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE", switch)
+    monkeypatch.setattr(caps, "_trainer_kind", lambda cls: kind)
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 13))
+    for blocker in ("_tp_blocker", "_ep_blocker"):  # the stand-in model has nothing to shard
+        monkeypatch.setattr(caps, blocker, lambda model, size: "")
+    layout = type("Layout", (_Layout,), layout)()
+    trainer, model = type("Trainer", (), {})(), _compiled_model(family)
+    assert caps.settle_pipeline_moe_defaults(layout, object, model, None, trainer) is False
+    caps.check(caps.query_from(layout, object, model, None))
+    return trainer, model
+
+
+def _compiles(model):
+    modes = {layer.__dict__.get("_unsloth_block_mode") for layer in model.layers}
+    assert modes in ({None}, {0}), modes
+    return modes == {None}
+
+
+def _begin(
+    monkeypatch,
+    trainer,
+    model,
+    max_steps,
+    done = 0,
+    others = 1,
+):
+    """train() reaches on_train_begin; `others`: what the other ranks want."""
+    from types import SimpleNamespace
+
+    from unsloth.models import pp_env
+
+    dist = SimpleNamespace(
+        ReduceOp = SimpleNamespace(MIN = "min"),
+        all_reduce = lambda value, op: value.clamp_(max = others),
+    )
+    monkeypatch.setattr(pp_env, "_dist", lambda: dist)
+    monkeypatch.setattr(pp_env, "_comm_device", lambda stage: "cpu")
+    monkeypatch.setattr(pp_env, "_print_rank0", print)
+    callbacks = []
+    trainer.add_callback = callbacks.append
+    pp_env._add_compile_long_runs(trainer, SimpleNamespace(model = model))
+    for callback in callbacks:
+        callback.on_train_begin(None, SimpleNamespace(max_steps = max_steps, global_step = done), None)
+    return _compiles(model)
+
+
+@pytest.mark.parametrize(
+    "kind,layout,least",
+    [
+        ("dpo", {}, 150),
+        ("kto", {}, 150),
+        ("orpo", {}, 150),
+        ("grpo", {}, 500),
+        ("other_rl", {}, 500),
+        ("sft", {"pp": 4}, 150),
+        ("sft", {"dp": 2}, 150),
+        ("sft", {"family": "gemma4", "dp": 2, "fsdp2": True}, 150),
+        ("sft", {"family": "gemma4", "tp": 2}, 150),
+        ("sft", {"dp": 2, "ep": 2}, 150),
+        ("grpo", {"family": "gemma4", "tp": 2}, 500),
+        ("grpo", {"dp": 2, "ep": 2}, 500),
+    ],
+)
+def test_only_runs_with_enough_steps_ahead_compile(kind, layout, least, monkeypatch, capsys):
+    # (max_steps, steps of the checkpoint it resumes from, compiles)
+    for steps, done, compiles in (
+        (60, 0, False),
+        (least - 1, 0, False),
+        (least, 0, True),
+        (-1, 0, True),
+        (least + 99, 100, False),
+        (least + 100, 100, True),
+    ):
+        trainer, model = _settled(monkeypatch, kind, **layout)
+        assert not _compiles(model)
+        assert _begin(monkeypatch, trainer, model, steps, done) == compiles, (steps, done)
+        said = capsys.readouterr().out
+        assert said.count("without torch.compile") == (not compiles) == said.count("\n"), said
+    trainer, model = _settled(monkeypatch, kind, **layout)
+    assert not _begin(monkeypatch, trainer, model, 10**6, others = 0), "another rank stays eager"
+
+
+def test_the_switches_and_padded_sft_do_not_count_steps(monkeypatch):
+    for kind in ("sft", "dpo", "grpo"):
+        trainer, model = _settled(monkeypatch, kind, "1")
+        assert _begin(monkeypatch, trainer, model, 60), kind
+        trainer, model = _settled(monkeypatch, kind, "0")
+        assert not trainer.__dict__.get("_unsloth_compile_from_steps"), kind
+    trainer, model = _settled(monkeypatch, "sft")
+    assert _compiles(model) and _begin(monkeypatch, trainer, model, 60)
+
+
+def test_a_later_run_decides_for_itself(monkeypatch):
+    trainer, model = _settled(monkeypatch, "dpo")
+    assert not _begin(monkeypatch, trainer, model, 60)
+    assert _begin(monkeypatch, trainer, model, 150)
+    assert _begin(monkeypatch, trainer, model, 60), "compiled already: nothing left to pay"
 
 
 def test_layers_another_layout_keeps_eager_still_count_as_block_compiled():

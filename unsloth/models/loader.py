@@ -342,6 +342,16 @@ def _revision_for_resolved_repo(
     return None
 
 
+def _wanted_labels(kwargs, user_config = None):
+    """{"num_labels": n} if the caller asks for a label count in any of the ways the load takes, else {}."""
+    if kwargs.get("id2label"):
+        return {"num_labels": len(kwargs["id2label"])}
+    num_labels = kwargs.get("num_labels")
+    if num_labels is None:
+        num_labels = _get_user_task_config_attrs(user_config).get("num_labels")
+    return {} if num_labels is None else {"num_labels": num_labels}
+
+
 def _adapter_base_in_fp8(
     base,
     mapped,
@@ -357,6 +367,7 @@ def _adapter_base_in_fp8(
     text_only = False,
     token = None,
     trust_remote_code = False,
+    **labels,
 ):
     revision = (source or {}).get("revision")
     if load_in_fp8 == False:
@@ -386,6 +397,7 @@ def _adapter_base_in_fp8(
             revision = revision,
             token = token,
             trust_remote_code = trust_remote_code,
+            **labels,
         ),
         fp8_mode,
     )
@@ -2319,6 +2331,7 @@ def _resolve_adapter_base(
     text_only,
     fp8_source,
     on_model_resolved,
+    user_config = None,
 ):
     """Returns the repo to load, the precision flags, the offline FP8 mode, its revision and a ModelScope (repo id, folder)."""
     local_files_only = kwargs.get("local_files_only", False)
@@ -2357,6 +2370,7 @@ def _resolve_adapter_base(
         text_only = text_only,
         token = token,
         trust_remote_code = trust_remote_code,
+        **_wanted_labels(kwargs, user_config),
     )
     # No online FP8 over FP8 weights: vLLM refuses it below an H100. Without vLLM the flag also packs MoE experts in FP8.
     if (
@@ -2841,6 +2855,7 @@ class FastLanguageModel(FastLlamaModel):
                 revision = revision,
                 token = token,
                 trust_remote_code = trust_remote_code,
+                **_wanted_labels(kwargs),
             )
         elif not use_exact_model_name:
             assert new_model_name is not None
@@ -3847,6 +3862,7 @@ class FastModel(FastBaseModel):
                 revision = revision,
                 token = token,
                 trust_remote_code = trust_remote_code,
+                **_wanted_labels(kwargs, user_config),
             )
         elif not use_exact_model_name:
             assert new_model_name is not None
@@ -4330,6 +4346,7 @@ class FastModel(FastBaseModel):
                 text_only = text_only,
                 fp8_source = adapter_fp8_source,
                 on_model_resolved = on_model_resolved,
+                user_config = user_config,
             )
             if _snapshot is not None:
                 modelscope_repo_id, modelscope_dir = _snapshot
