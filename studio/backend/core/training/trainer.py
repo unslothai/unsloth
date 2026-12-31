@@ -128,6 +128,7 @@ from utils.datasets.completion_masking import (
 from utils.datasets.iterable import is_streaming_dataset as detect_streaming_dataset
 from utils.datasets.iterable import take_rows
 from utils.datasets.own_pictures import own_pictures
+from utils.datasets.recipe_columns import run_mapping
 from utils.datasets.pretokenized import (
     PRETOKENIZED_FORMAT,
     has_custom_labels,
@@ -4411,6 +4412,10 @@ class UnslothTrainer:
             # ========== FORMAT FIRST ==========
             logger.info(f"Formatting dataset with format_type='{format_type}'...\n")
 
+            from_recipe = format_type == "auto" and not custom_format_mapping and not self.is_vlm
+            if from_recipe:
+                custom_format_mapping = run_mapping(local_datasets, dataset)
+
             dataset_info = format_and_template_dataset(
                 dataset,
                 model_name = self.model_name,
@@ -4454,6 +4459,10 @@ class UnslothTrainer:
                 _raise_if_empty_train_split(eval_dataset, "in the eval split")
                 eval_n = len(eval_dataset) if hasattr(eval_dataset, "__len__") else "?"
                 logger.info(f"Formatting eval dataset ({eval_n} rows)...\n")
+                if from_recipe:
+                    custom_format_mapping = run_mapping(
+                        local_eval_datasets, eval_dataset, custom_format_mapping
+                    )
                 eval_info = format_and_template_dataset(
                     eval_dataset,
                     model_name = self.model_name,

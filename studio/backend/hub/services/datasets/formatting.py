@@ -855,7 +855,11 @@ def check_format_response(
         # A text model trains on the names, so its preview shows them.
         pictures = _pictures_beside(request.dataset_name) if request.is_vlm else None
         result = check_dataset_format(
-            preview_slice, is_vlm = request.is_vlm, more_rows = more_rows, pictures = pictures
+            preview_slice,
+            is_vlm = request.is_vlm,
+            more_rows = more_rows,
+            source = request.dataset_name if _is_local_dataset_ref(request.dataset_name) else None,
+            pictures = pictures,
         )
 
         logger.info(
