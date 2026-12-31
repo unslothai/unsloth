@@ -13618,21 +13618,27 @@ def _drop_excluded_layers(model, adapter_name, missing):
     exclude = getattr(model.peft_config[adapter_name], "exclude_modules", None)
     if not exclude:
         return
-    if isinstance(exclude, str):
-        excluded = re.compile(exclude).fullmatch
-    else:
-        endings = tuple(f".{name}" for name in exclude)
-        excluded = lambda name: name in exclude or name.endswith(endings)
     fresh, dropped = {}, set()
     for name in missing:
         match = _ADAPTER_TENSOR.fullmatch(name)
         if match and f"{match[3]}.".startswith(f".{adapter_name}."):
             fresh.setdefault(match[1], []).append(name)
+    if not fresh:
+        return
+    if isinstance(exclude, str):
+        rules = [re.compile(exclude).fullmatch]
+    else:
+        rules = [lambda name, end = f".{entry}": f".{name}".endswith(end) for entry in exclude]
+    # A rule that fits a layer here was written for the names of this version.
+    here = [name.removeprefix(_PEFT_PREFIX) for name, _ in model.named_modules()]
+    rules = [rule for rule in rules if not any(map(rule, here))]
     for path, tensors in fresh.items():
         layer = model.get_submodule(path)
         own = [n for n, _ in layer.named_parameters() if f".{adapter_name}" in n and "lora_" in n]
         name = path.removeprefix(_PEFT_PREFIX)
-        if len(tensors) < len(own) or not any(map(excluded, _names_across_versions(name))):
+        if len(tensors) < len(own) or not any(
+            rule(other) for other in _names_across_versions(name) for rule in rules
+        ):
             continue
         dropped.update(tensors)
         with warnings.catch_warnings():
@@ -13642,6 +13648,24 @@ def _drop_excluded_layers(model, adapter_name, missing):
             parent, _, child = path.rpartition(".")
             setattr(model.get_submodule(parent), child, layer.get_base_layer())
     missing[:] = [name for name in missing if name not in dropped]
+
+
+def _config_trains(config, name):
+    """Whether the config asks for this saved tensor. Not if the user changed it to use a part of the LoRA."""
+    from peft.tuners.tuners_utils import check_target_module_exists
+
+    path, tensor, rest = _ADAPTER_TENSOR.fullmatch(name).groups()
+    if "magnitude" in tensor and not getattr(config, "use_dora", False):
+        return False
+    if rest.endswith("bias") and not getattr(config, "lora_bias", False):
+        return False
+    path = path.removeprefix(_PEFT_PREFIX)
+    stack = "." + path.replace(".base_layer", "")
+    for target in getattr(config, "target_parameters", None) or ():
+        owner = target.rpartition(".")[0]
+        if not owner or stack.endswith(f".{owner}"):
+            return True
+    return bool(config.target_modules) and bool(check_target_module_exists(config, path))
 
 
 def _turned_expert_factors(model, state_dict, error):
@@ -13671,7 +13695,7 @@ def patch_peft_adapter_updates_must_fit():
     """Every trained update of a saved LoRA is used, or the load stops.
 
     Transformers versions name the same vision layer differently. PEFT then only warns, and the layer starts from a
-    fresh LoRA. Costs nothing when all names fit."""
+    fresh LoRA. Costs nothing when all names fit. Updates that the config leaves out on purpose are PEFT's business."""
     if importlib.util.find_spec("peft") is None:
         return
     try:
@@ -13716,8 +13740,16 @@ def patch_peft_adapter_updates_must_fit():
                 for name in getattr(result, "unexpected_keys", None) or ()
                 if _ADAPTER_TENSOR.fullmatch(name)
             ]
-            names = [name if name in given else f"{_PEFT_PREFIX}{name}" for name in names]
-            return [name for name in names if name in given]
+            same = {}  # Transformers 5 renames some before PEFT looks for their place
+            if not all(name in given or f"{_PEFT_PREFIX}{name}" in given for name in names):
+                for name in given:
+                    same.setdefault(_layer_across_versions(name), []).append(name)
+            saved = []
+            for name in names:
+                known = [n for n in (name, f"{_PEFT_PREFIX}{name}") if n in given][:1]
+                known = known or same.get(_layer_across_versions(name), ())
+                saved.extend(known if len(known) == 1 else ())
+            return saved
 
         lost = unplaced(result)
         if not hasattr(getattr(model, "config", None), "model_type"):
@@ -13747,6 +13779,7 @@ def patch_peft_adapter_updates_must_fit():
                 if "lora_A" not in k
                 and "lora_embedding_A" not in k
                 and _layer_across_versions(k)[:2] in layers
+                and _config_trains(model.peft_config[adapter_name], k)
                 and bool(given[k].any())
             ]
         if lost:

@@ -168,13 +168,58 @@ def test_the_audio_codec_of_csm_keeps_its_updates(tmp_path):
         assert torch.equal(loaded[name], weight), name
 
 
-def test_an_update_without_a_place_stops_the_load(tmp_path):
-    def other_layer(tensors):
-        return {k.replace("q_proj", "k_proj"): v for k, v in tensors.items()}
+def _change_config(folder, **changes):
+    config = peft.PeftConfig.from_pretrained(folder)
+    for name, value in changes.items():
+        setattr(config, name, value)
+    return config
 
-    _saved(tmp_path, _vision_model(), _config(["q_proj"]), other_layer)
-    with pytest.raises(RuntimeError, match = "have no place in the model"):
+
+def _names_the_other_tower(folder):
+    """A pattern as target_modules that spells the vision layers as the other Transformers version does."""
+    saved = next(k for k in load_file(folder / "adapter_model.safetensors") if BARE in k)
+    tower = re.escape((WRAPPED if WRAPPED in saved else ".vision_tower.encoder.")[1:])
+    targets = rf".*(?:{tower}|language_model\.).*(?:q_proj|v_proj)"
+    _change_config(folder, target_modules = targets).save_pretrained(folder)
+
+
+def test_an_update_without_a_place_stops_the_load(tmp_path):
+    _saved(tmp_path, _vision_model(), _config(), _other_names)
+    _names_the_other_tower(tmp_path)
+    with pytest.raises(RuntimeError, match = "4 trained updates .* have no place in the model"):
         peft.PeftModel.from_pretrained(_vision_model(), tmp_path, torch_device = "cpu")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(target_modules = {"q_proj"}),
+        dict(target_modules = r".*language_model.*(?:q_proj|v_proj)"),
+        dict(layers_to_transform = [0]),
+        dict(exclude_modules = ["v_proj"]),
+        dict(use_dora = False),
+    ],
+    ids = lambda changes: next(iter(changes)),
+)
+def test_a_part_of_a_lora_opens_on_purpose(tmp_path, changes):
+    """PEFT warns about the rest, as it did."""
+    trained = _updates(_saved(tmp_path, _vision_model(), _config(use_dora = True)))
+    config = _change_config(tmp_path, **changes)
+    loaded = _updates(
+        peft.PeftModel.from_pretrained(_vision_model(), tmp_path, config = config, torch_device = "cpu")
+    )
+    assert loaded and loaded.keys() < trained.keys()
+    assert all(torch.equal(trained[name], weight) for name, weight in loaded.items())
+
+
+@pytest.mark.parametrize("fits_here", [False, True])
+def test_exclude_modules_of_this_version_takes_no_further_layer(fits_here):
+    """Only a rule that fits no layer here may be read with the names of another Transformers version."""
+    exclude = r"language_model\.layers\.0\..*" + (r"|model\.vision_tower\..*" if fits_here else "")
+    model = peft.get_peft_model(_vision_model(), _config(exclude_modules = exclude))
+    before = set(_updates(model))
+    peft.set_peft_model_state_dict(model, {})
+    assert (set(_updates(model)) == before) is fits_here
 
 
 def test_an_empty_update_without_a_place_loads(tmp_path):
