@@ -100,7 +100,6 @@ _TORCH_FILES_MAY_ANSWER = False
 _confirm_thread: Optional[threading.Thread] = None
 _confirm_thread_loads = False
 _HELPER_LOCK = threading.Lock()
-# The detection whose verdict torch confirmed from a helper process.
 _HELPER_CONFIRMED_GENERATION: Optional[int] = None
 
 
@@ -1923,7 +1922,6 @@ def _torch_confirms_in_a_helper() -> bool:
 
 
 def confirm_torch(load: bool = False) -> None:
-    """Training and export run in processes of their own, so only Video needs torch loaded here."""
     ensure_hardware_detected()
     if _VERDICT_FROM_TORCH_FILES and (load or not _torch_confirms_in_a_helper()):
         _has_torch()

@@ -65,7 +65,6 @@ export function routeNeedsHardware(pathname: string): boolean {
   );
 }
 
-/** Video renders inside the server; training and export start processes of their own. */
 export function routeLoadsTorch(pathname: string): boolean {
   return pathname === "/video" || pathname.startsWith("/video/");
 }

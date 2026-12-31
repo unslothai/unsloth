@@ -110,7 +110,6 @@ test("only a hardware page also asks for the PyTorch import", async () => {
   await fetchDeviceType({ detectHardware: true, confirmTorch: true });
   await fetchDeviceType({ force: true, confirmTorch: true });
   assert.deepEqual(urls, ["/api/health?detect_hardware=true&confirm_torch=true", "/api/health"]);
-  // Only Video renders inside the server, so only it asks for PyTorch to be loaded there.
   await fetchDeviceType({ detectHardware: true, confirmTorch: true, loadTorch: true });
   assert.equal(urls.at(-1), "/api/health?detect_hardware=true&confirm_torch=true&load_torch=true");
   assert.deepEqual(["/video", "/video/x", "/studio", "/export", "/chat"].map(routeLoadsTorch), [true, true, false, false, false]);

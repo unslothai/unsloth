@@ -140,7 +140,6 @@ def test_training_and_export_learn_from_a_helper_what_torch_says(installed, monk
     assert hardware.get_device() == hardware.DeviceType.CUDA
     hardware.confirm_torch_in_background()
     hardware._confirm_thread.join(30)
-    # The page asks again each second and each training start waits for the answer: one helper is enough.
     first = hardware._confirm_thread
     hardware.confirm_torch_in_background()
     hardware.confirm_torch()
