@@ -97,12 +97,11 @@ _TILE = (128, 128, 64, 8, 4, 4)
 # Input gradient (BLOCK_M, BLOCK_R, GROUP_M, warps, stages)
 _DGRAD_TILE = (128, 128, 8, 8, 3)
 _DGRAD_TILE_SM80 = (64, 128, 8, 4, 3)
-# TMA loads and the shorter un-rotation of the input gradient; 0 = the kernels without them.
+# TMA loads and the un-rotation of the input gradient by butterflies; 0 = the kernels without them.
 _FAST_KERNELS = os.environ.get("UNSLOTH_INT8_LORA_FAST_KERNELS", "1") != "0"
 _TMA_CAPS = {(12, 0)}
 _FAST_DGRAD_CAPS = {(8, 9), (12, 0)}
 _FAST_DGRAD_TILE = (128, 64, 8, 4, 4)
-_FAST_DGRAD_MAX_N = 16640  # 8 * 127 * 127 * N has to fit int32
 _ROTQ_ROWS = 16
 # Longest row that the one-pass quantization kernels take.
 _ONE_PASS_MAX = 16384
@@ -781,7 +780,7 @@ if triton is not None:
         c_desc.store([om, on], y.to(OUT_DTYPE))
 
     @triton.jit
-    def _int32_butterfly(
+    def _butterfly(
         x,
         BLOCK_M: tl.constexpr,  # rows of x
         G: tl.constexpr,  # columns of x
@@ -795,7 +794,6 @@ if triton is not None:
     @triton.jit(do_not_specialize = ["M"])
     def _int8_dgrad_fast_kernel(
         as_ptr,
-        h_ptr,
         d_ptr,
         la_ptr,
         lb_ptr,
@@ -810,8 +808,6 @@ if triton is not None:
         stride_lbk,
         alpha,  # runtime fp32 LoRA scale: one binary for every scale
         inv_alpha,
-        shrink,  # power of two: keeps the int32 sums inside fp16
-        inv_shrink,
         a,  # dyq [M, N]: a TMA descriptor, else the tensor
         b,  # the transposed codes [K, N], likewise
         HAS_D: tl.constexpr,  # add d (the running input gradient) in the epilogue
@@ -825,8 +821,8 @@ if triton is not None:
         GROUP_M: tl.constexpr,  # row tiles per swizzle group, for L2 reuse of the b tiles
         PREFETCH_OFF: tl.constexpr,  # compiled without the sm_8x prefetch pass (cache key only)
     ):
-        # _int8_dgrad_kernel with a cheaper way back from the rotated basis. H_128 = H_8 (x) H_16, so three int32
-        # butterflies do the upper index bits exactly and one 16 x 16 fp16 product does the rest.
+        # _int8_dgrad_kernel with a cheaper way back from the rotated basis: the seven butterflies of H_128 in fp32
+        # instead of two products with H.
         om, ok = _swizzled_tile(M, K, BLOCK_M, G, GROUP_M)
         offs_m = om.to(tl.int64) + tl.arange(0, BLOCK_M)
         offs_k = ok.to(tl.int64) + tl.arange(0, G)
@@ -846,14 +842,15 @@ if triton is not None:
                     b + offs_k[None, :] * N + (r0 + offs_r)[:, None], mask = rmask[:, None], other = 0
                 )
             acc = tl.dot(at, bt, acc, out_dtype = tl.int32)
-        acc = _int32_butterfly(acc, BLOCK_M, G, 64)
-        acc = _int32_butterfly(acc, BLOCK_M, G, 32)
-        acc = _int32_butterfly(acc, BLOCK_M, G, 16)
-        q = tl.arange(0, 16)
-        H = tl.load(h_ptr + q[:, None] * G + q[None, :]).to(tl.float16)
-        x = tl.reshape((acc.to(tl.float32) * shrink).to(tl.float16), (BLOCK_M * (G // 16), 16))
-        z = tl.reshape(tl.dot(x, H, out_dtype = tl.float32), (BLOCK_M, G))
-        z = z * (tl.load(as_ptr + rm)[:, None] * INV_SQRT_G * inv_shrink)
+        z = acc.to(tl.float32)
+        z = _butterfly(z, BLOCK_M, G, 64)
+        z = _butterfly(z, BLOCK_M, G, 32)
+        z = _butterfly(z, BLOCK_M, G, 16)
+        z = _butterfly(z, BLOCK_M, G, 8)
+        z = _butterfly(z, BLOCK_M, G, 4)
+        z = _butterfly(z, BLOCK_M, G, 2)
+        z = _butterfly(z, BLOCK_M, G, 1)
+        z = z * (tl.load(as_ptr + rm)[:, None] * INV_SQRT_G)
         mask = offs_m[:, None] < M
         if HAS_D:
             z += tl.load(
@@ -1517,8 +1514,8 @@ def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
     return out
 
 
-def _fast_dgrad_ok(device, N) -> bool:
-    if not _FAST_KERNELS or _ROCM or N > _FAST_DGRAD_MAX_N:
+def _fast_dgrad_ok(device) -> bool:
+    if not _FAST_KERNELS or _ROCM:
         return False
     cap = _capability(device)
     # With the prefetch pass on, sm_8x tiles of 8-bit dots spill.
@@ -1551,8 +1548,6 @@ def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
     d = delta if delta is not None else out
     la, lb, alpha = lora if lora is not None else (out, out, 1.0)
     R = la.shape[1] if lora is not None else 0
-    # Three butterflies grow the sums 8 times; fp16 ends at 65504.
-    shrink = 2.0 ** -max(0, math.ceil(math.log2(8 * 127 * 127 * N / 65000)))
     off = _arch(dyq.device).prefetch_off
     with _device_ctx(dyq), _no_prefetch(off):
         _launch(
@@ -1560,7 +1555,6 @@ def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
             (((M + bm - 1) // bm) * (K // GROUP),),
             (
                 dys,
-                _hadamard_pm1(dyq.device, torch.bfloat16),
                 d,
                 la,
                 lb,
@@ -1575,12 +1569,10 @@ def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
                 lb.stride(1),
                 alpha,
                 1.0 / alpha,
-                shrink,
-                1.0 / shrink,
                 TensorDescriptor.from_tensor(dyq, [bm, br]) if tma else dyq,
                 TensorDescriptor.from_tensor(wqt, [GROUP, br]) if tma else wqt,
             ),
-            6,
+            5,
             {
                 "HAS_D": delta is not None,
                 "HAS_L": lora is not None,
@@ -1600,8 +1592,8 @@ def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
 
 
 def _dgrad_fast(dyq, dys, wqt, delta, lora, out) -> bool:
-    """The product into out by the kernel with the shorter un-rotation; False = nothing launched."""
-    if not _fast_dgrad_ok(dyq.device, dyq.shape[1]):
+    """The product into out by the kernel that un-rotates with butterflies; False = nothing launched."""
+    if not _fast_dgrad_ok(dyq.device):
         return False
     probe = lambda: _probe_dgrad_tma(delta, lora, out.dtype, dyq.device)
     if _tma_ready("dgrad", probe, dyq, wqt):

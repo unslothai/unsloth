@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TMA forward and the shorter un-rotation of the input gradient against the kernels that they replace."""
+"""TMA forward and the un-rotation of the input gradient by butterflies against the kernels that they replace."""
 
 import math
 
@@ -32,7 +32,7 @@ def every_card(monkeypatch):
     monkeypatch.setattr(IL, "_FAST_KERNELS", True)
     monkeypatch.setattr(IL, "_FAST_DGRAD_CAPS", {cap})
     monkeypatch.setattr(IL, "_TMA_STATE", {})
-    monkeypatch.setattr(IL, "_fast_dgrad_ok", lambda device, N: N <= IL._FAST_DGRAD_MAX_N)
+    monkeypatch.setattr(IL, "_fast_dgrad_ok", lambda device: True)
     IL.reset_int8_lora_stats()
     yield cap
     IL.reset_int8_lora_stats()
@@ -70,7 +70,7 @@ def _both(monkeypatch, run):
     new = run()
     with monkeypatch.context() as m:
         m.setattr(IL, "_FAST_KERNELS", False)
-        m.setattr(IL, "_fast_dgrad_ok", lambda device, N: False)
+        m.setattr(IL, "_fast_dgrad_ok", lambda device: False)
         old = run()
     return new, old
 
@@ -150,7 +150,7 @@ def test_input_gradient_matches_fp64(monkeypatch, every_card, dtype, M, N, K, R,
 
 @gpu
 def test_input_gradient_extreme_codes_do_not_overflow(every_card):
-    N = IL._FAST_DGRAD_MAX_N
+    N = 40960  # the sums pass 2**29
     dyq = torch.full((128, N), 127, dtype = torch.int8, device = "cuda")
     wqt = torch.full((128, N), 127, dtype = torch.int8, device = "cuda")
     dys = torch.full((128,), 1e-6, device = "cuda")
@@ -160,6 +160,30 @@ def test_input_gradient_extreme_codes_do_not_overflow(every_card):
     assert out[5].isnan().all()
     keep = torch.arange(128, device = "cuda") != 5
     assert _rel(out[keep], ref[keep]) < 4e-3
+
+
+@gpu
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_input_gradient_range(monkeypatch, every_card, dtype):
+    """Row norms from 1e-7 to 1e4, sums of one code, and the element bound of the fused gradient test."""
+    M, N, K = 1024, 4096, 512
+    dyq, dys = _codes(M, N)
+    wqt, _ = _codes(K, N, seed = 1)
+    dyq[:128] = 0
+    dyq[:128, 7] = 1  # the smallest sums there are
+    rows = _dgrad_ref(dyq, torch.ones_like(dys), wqt).norm(dim = 1)
+    dys = (torch.logspace(-7, 4, M, device = "cuda", dtype = torch.float64) / rows).float()
+    ref = _dgrad_ref(dyq, dys, wqt)
+    new, old = _both(monkeypatch, lambda: IL._dgrad_mm(dyq, dys, wqt, None, dtype))
+    assert torch.equal(new.isfinite(), old.isfinite())
+    info = torch.finfo(dtype)
+    # What the dtype holds as a normal number may not turn into zero (the floor drops exact zeros with fp64 noise).
+    floor = (2.0**-30 * ref.abs().amax(1, keepdim = True)).clamp_min(info.tiny)
+    assert not bool(((new == 0) & (ref.abs() > floor)).any())
+    ulp = info.eps * ref.abs().clamp_min(info.tiny)
+    bound = ulp * 0.5 + 2.0**-16 * ref.abs().amax(1, keepdim = True)
+    keep = old.isfinite()
+    assert bool(((new.double() - ref).abs() <= bound)[keep].all())
 
 
 def _pair(dtype = torch.bfloat16):
@@ -247,15 +271,8 @@ def test_which_cards_get_the_new_kernels(monkeypatch, cap, fast):
     monkeypatch.setattr(IL, "_capability", lambda device: cap)
     monkeypatch.setattr(IL, "_arch", lambda device: IL._arch_for(cap))
     device = torch.device("cuda", 0)
-    assert IL._fast_dgrad_ok(device, 4096) == (fast and cap in IL._FAST_DGRAD_CAPS)
-    assert not IL._fast_dgrad_ok(device, IL._FAST_DGRAD_MAX_N + 1)
+    assert IL._fast_dgrad_ok(device) == (fast and cap in IL._FAST_DGRAD_CAPS)
     # ROCm reports gfx12 as 12.x: never the NVIDIA kernels.
     monkeypatch.setattr(IL, "_ROCM", True)
-    assert not IL._fast_dgrad_ok(device, 4096)
+    assert not IL._fast_dgrad_ok(device)
     assert not IL._tma_ready("fwd", None, torch.empty(1, 1))
-
-
-def test_the_largest_sums_fit():
-    N = IL._FAST_DGRAD_MAX_N
-    assert 8 * 127 * 127 * N < 2**31
-    assert 8 * 127 * 127 * (N + 16) > 2**31 - 2**22  # the limit is not looser than needed
