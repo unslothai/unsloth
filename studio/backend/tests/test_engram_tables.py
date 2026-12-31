@@ -754,7 +754,7 @@ class TestListing:
         monkeypatch.setattr(gv.account_access, "require_model_access", lambda *a, **k: None)
         assert tables()[1] == []
 
-    @pytest.mark.parametrize("name", ["models--Org--..", "models--a--b--c", "models--"])
+    @pytest.mark.parametrize("name", ["models--Org--a..b", "models--a--b--c", "models--"])
     def test_a_folder_that_names_no_repo_is_never_asked_for(self, name, tmp_path):
         from hub.services.models import gguf_variants as gv
 
