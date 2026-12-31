@@ -2475,7 +2475,8 @@ _PP_MOE_LAYOUTS = (
 _PP_MOE_LAYOUT_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
 _PP_MOE_LAYOUT_CELLS = tuple(
     Cell(
-        f"MoE x pp, two stages{words}, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
+        f"MoE x pp, two stages{words}, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}"
+        + (", block compile" if how == "block" else ""),
         {
             **_MOE_COMMON,
             **_MOE_MODES["pp"],
@@ -2488,15 +2489,19 @@ _PP_MOE_LAYOUT_CELLS = tuple(
             "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
             "loss": ("standard", "fused_rl"),
             "block_swap": (False,),
-            "compile": ("eager",),
+            "compile": (how,),
             "pp": (2,),
             "dp": dp,
             "ep": ep,
         },
         parity = f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}]",
         engagement = f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}] (each stage trains its own layers)",
-        compile = "eager: no compiled region",
+        compile = "eager: no compiled region"
+        if how == "eager"
+        else f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}]",
+        min_torch = None if how == "eager" else BLOCK_COMPILE_TORCH,
     )
+    for how in ("eager", "block")
     for layout, words, dp, ep in (
         ("pp2", "", _ONE, _ONE),
         ("dp2_pp2", " with dp", (2,), _ONE),
@@ -2512,7 +2517,8 @@ _PP_MOE_LAYOUT_CELLS = tuple(
         (("kto", "orpo"), _PP_MOE_LAYOUT_FAMILIES, False),
         (("kto",), _CP_MOE_ROUTER_LOSS, True),
     )
-    if (layout != "pp2" or "kto" in trainers) and (families != ("deepseek_v41",) or mode == "qlora")
+    if (layout != "pp2" or "kto" in trainers)
+    and (families != ("deepseek_v41",) or (mode == "qlora" and how == "eager"))
 )
 _PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
 _PP_MOE_SHARED_CELLS = tuple(
