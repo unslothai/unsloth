@@ -6,7 +6,7 @@ import { authFetch } from "@/features/auth";
 import type { DiffusionDownloadPlan, LoraSpecInput } from "@/features/images/api";
 import type { CosmosGuardrailStatus } from "./cosmos-guardrail";
 import { apiUrl } from "@/lib/api-base";
-import { withDownloadFolder } from "@/lib/download-folder";
+import { requestPlan } from "@/lib/download-folder";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { parseLoadJson } from "@/lib/multi-model-refusal";
 import { withAllowOversizedLoad } from "@/lib/unified-memory-load-refusal";
@@ -200,6 +200,8 @@ export interface VideoLoadRequest {
   local_files_only?: boolean;
   /** The plan's download_dir; "" is the Models folder. */
   download_dir?: string;
+  /** Reload from the folder this model was last loaded from. */
+  same_folder?: boolean;
   allow_oversized_load?: boolean;
   loras?: LoraSpecInput[];
 }
@@ -401,11 +403,7 @@ export async function getVideoDownloadPlan(
   body: VideoLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
   return parseLoadJson(
-    await authFetch("/api/inference/video/download-plan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(withDownloadFolder(withAllowOversizedLoad(body))),
-    }),
+    await requestPlan(authFetch, "/api/inference/video/download-plan", withAllowOversizedLoad(body)),
   );
 }
 

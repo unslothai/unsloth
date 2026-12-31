@@ -241,11 +241,15 @@ def carry_media_hub_cache(run: Callable[..., Any]) -> Callable[..., Any]:
 
 def get_hf_cache_paths() -> HuggingFaceCachePaths:
     hub_cache = _media_hub_cache.get()
-    return models_folder_paths() if hub_cache is None else paths_for_known_hub_cache(hub_cache)
+    if hub_cache is not None:
+        return paths_for_known_hub_cache(hub_cache)
+    return _scan_memoized("hf_cache_paths", _get_hf_cache_paths_uncached)
 
 
 def models_folder_paths() -> HuggingFaceCachePaths:
-    return _scan_memoized("hf_cache_paths", _get_hf_cache_paths_uncached)
+    """The Models folder itself, also during a load from another one."""
+    with media_hub_cache(None):
+        return get_hf_cache_paths()
 
 
 def _get_hf_cache_paths_uncached() -> HuggingFaceCachePaths:

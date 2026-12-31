@@ -269,6 +269,9 @@ export function ImageDownloadConsentDialog({
             lookup={upgrade ? lookup : null}
           />
         )}
+        {canConfirm && selected.plan.folder_notice && (
+          <p className="text-sm [overflow-wrap:anywhere]">{selected.plan.folder_notice}</p>
+        )}
         {folder && (
           <p className="text-sm [overflow-wrap:anywhere]">
             <span className="font-medium">Saved to:</span> {folder}

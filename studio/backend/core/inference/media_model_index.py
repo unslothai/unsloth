@@ -33,8 +33,13 @@ class MediaModelPick:
     gguf_filename: Optional[str] = None
     model_kind: Optional[str] = None
     ambiguous: bool = False
-    # Set when the files are in another folder than the Models folder.
+    # Of a file outside the Models folder.
     hub_cache: Optional[Path] = None
+
+    @property
+    def reads_from(self) -> Optional[Path]:
+        """A load by repo id has to be told the cache; one by path is not."""
+        return None if Path(self.model_path).is_absolute() else self.hub_cache
 
 
 # A name two different models answer to; resolution treats it as no match.
@@ -76,8 +81,15 @@ def _name_keys(info) -> tuple[str, ...]:
 
 
 def _other_hub_cache(info) -> Optional[Path]:
-    """The cache of a row outside the Models folder: a load by repo id has to be told where it is."""
-    if info.source != "hf_cache" or getattr(info, "active_cache", None) is not False:
+    """The cache of a row outside the Models folder, which another account may not use."""
+    from hub.services.models.account_access import managed_account
+
+    if (
+        getattr(info, "source", None) != "hf_cache"
+        or getattr(info, "active_cache", None) is not False
+    ):
+        return None
+    if not getattr(info, "model_id", None) or managed_account():
         return None
     path = Path(info.path).expanduser()
     return next((p.parent for p in (path, *path.parents) if p.name.startswith("models--")), None)
@@ -86,7 +98,7 @@ def _other_hub_cache(info) -> Optional[Path]:
 def _gguf_load_path(info, on_disk: Path, load_dir: Path) -> str:
     """An HF cache repo loads by repo id, since snapshot symlinks into blobs/ are refused by the loader."""
     repo_id = getattr(info, "model_id", None)
-    if (load_dir != on_disk or _other_hub_cache(info)) and isinstance(repo_id, str) and repo_id:
+    if load_dir != on_disk and isinstance(repo_id, str) and repo_id:
         return repo_id
     return str(load_dir)
 
@@ -121,7 +133,12 @@ def _cached_repo_file(repo_id: str, filename: str) -> Optional[Path]:
 
 
 def _add_gguf_picks(
-    index: dict[str, MediaModelPick], info, keys: tuple[str, ...], on_disk: Path, load_dir: Path
+    index: dict[str, MediaModelPick],
+    info,
+    keys: tuple[str, ...],
+    on_disk: Path,
+    load_dir: Path,
+    by_name: Optional[dict[str, MediaModelPick]] = None,
 ) -> bool:
     """A bare id means preferred_quant's pick within default_gguf_scope, as in the chat resolver and picker."""
     from core.inference.openai_auto_download import preferred_quant
@@ -151,13 +168,20 @@ def _add_gguf_picks(
     if not by_quant:
         return False
     load_path = _gguf_load_path(info, on_disk, load_dir)
-    hub_cache = _other_hub_cache(info) if load_path != str(load_dir) else None
-    with media_hub_cache(hub_cache):
-        openable = {
+
+    def readable(load_path: str) -> dict:
+        return {
             quant: variant
             for quant, variant in by_quant.items()
             if _loader_can_open(load_path, variant.filename)
         }
+
+    hub_cache = None
+    openable = readable(load_path)
+    if not openable and by_name is not None and (hub_cache := _other_hub_cache(info)):
+        index, load_path = by_name, info.model_id
+        with media_hub_cache(hub_cache):
+            openable = readable(load_path)
     if not openable:
         return True
     primary_keys: dict[str, str] = {}
@@ -336,6 +360,8 @@ def _task_picks(rows: list[_Row], task: str) -> dict[str, MediaModelPick]:
     index: dict[str, MediaModelPick] = {}
     active_picks: dict[str, MediaModelPick] = {}
     folded_picks: dict[str, MediaModelPick] = {}
+    # Never in place of a pick that needs no folder.
+    other_picks: dict[str, MediaModelPick] = {}
     for row in rows:
         if row.task != task:
             continue
@@ -357,7 +383,8 @@ def _task_picks(rows: list[_Row], task: str) -> dict[str, MediaModelPick]:
                 continue
             on_disk = Path(info.path).expanduser()
             load_dir = _resolve_load_dir(on_disk)
-            if _add_gguf_picks(picks, info, keys, on_disk, load_dir):
+            by_name = (other_picks,) if _other_hub_cache(info) else ()
+            if _add_gguf_picks(picks, info, keys, on_disk, load_dir, *by_name):
                 continue
             if load_dir.is_file():
                 if load_dir.suffix.lower() == ".safetensors" and _loader_can_open(
@@ -380,7 +407,7 @@ def _task_picks(rows: list[_Row], task: str) -> dict[str, MediaModelPick]:
             logger.debug("media auto-switch: skipped %s: %s", getattr(info, "id", "?"), exc)
     for name, pick in active_picks.items():
         _register(index, (name,), pick)
-    for name, pick in folded_picks.items():
+    for name, pick in (*folded_picks.items(), *other_picks.items()):
         index.setdefault(name, pick)
     return index
 

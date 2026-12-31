@@ -5431,7 +5431,11 @@ class DiffusionLoadRequest(BaseModel):
         max_length = 4096,
         description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
         "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
-        "Omitted on a load: the folder this model was last loaded from. Owner only.",
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
     )
 
     load_token: Optional[str] = Field(
@@ -7188,6 +7192,9 @@ class DiffusionDownloadPlanResponse(BaseModel):
         None,
         description = "Folder a load of this plan has to name, where the entries go too; null for the Models folder.",
     )
+    folder_notice: Optional[str] = Field(
+        None, description = "Where the model was, when that folder cannot be read now."
+    )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
         description = "Explicit transformer precision (int8, fp8, nvfp4, mxfp8) -> why a request for it would be "
@@ -8888,7 +8895,11 @@ class VideoLoadRequest(BaseModel):
         max_length = 4096,
         description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
         "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
-        "Omitted on a load: the folder this model was last loaded from. Owner only.",
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
     )
 
     local_files_only: bool = Field(

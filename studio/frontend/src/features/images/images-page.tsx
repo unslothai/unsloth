@@ -4751,6 +4751,7 @@ export function ImagesPage({
           planned_te_bf16_auto: advanced.planned_te_bf16_auto,
           local_files_only: advanced.local_files_only,
           download_dir: advanced.download_dir,
+          same_folder: advanced.download_dir === undefined || undefined,
           attention_backend: advanced.attention_backend,
           int8_attention: advanced.int8_attention,
           lora_fuse: advanced.lora_fuse,

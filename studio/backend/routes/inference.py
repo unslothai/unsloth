@@ -59941,7 +59941,9 @@ def _plan_image_files(
 @hub_replay.replays_plan("image")
 @media_plan_route
 async def diffusion_download_plan(
-    request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
+    request: DiffusionLoadRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """The repos + files this pick needs, so the frontend can stage them through the Hub
     download manager (one mechanism, one panel) instead of the loader downloading inline.
@@ -60095,8 +60097,8 @@ async def diffusion_download_plan(
                 gpu_ordinal,
                 memory_verdict = not training,
             ),
-            request.model_path,
-            request.download_dir,
+            request,
+            via_api_key,
         )
         if fam is not None and planner is backend:
             from utils.torch_warmup import warm_media_imports_on_page_open
@@ -60229,8 +60231,10 @@ async def load_diffusion_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with media_load_folder("image", request), preparing_load("image", request.load_token):
-            with hub_replay.load_request("image", request):
+        with preparing_load("image", request.load_token):
+            # Off the event loop: the drive may not answer.
+            folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
+            with folder, hub_replay.load_request("image", request):
                 loaded = await load_diffusion_model_gated(
                     request, current_subject, user_initiated = True
                 )

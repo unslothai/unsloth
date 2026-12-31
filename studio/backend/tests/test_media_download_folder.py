@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,13 +37,12 @@ def folders(monkeypatch, tmp_path):
     )
     monkeypatch.setattr("storage.studio_db.list_scan_folders", list)
     monkeypatch.setattr(account_access, "managed_account", lambda: False)
-    monkeypatch.setattr(media_folder, "_last", {})
     for memo in ("_location_rows_memo", "_location_listings_memo"):
         monkeypatch.setattr(model_cache_search, memo, {})
     models, usb = tmp_path / "models", tmp_path / "usb"
     settings.set_hf_cache_home(str(models))
     (usb / "hub").mkdir(parents = True)
-    return SimpleNamespace(models = models, usb = usb)
+    return SimpleNamespace(models = models, usb = usb, store = store)
 
 
 def _has(home: Path, *repos: str) -> None:
@@ -59,10 +60,30 @@ def _plan() -> dict:
     }
 
 
-def _request(**fields):
+def _request(download_dir = None, **fields):
     return SimpleNamespace(
-        **{"model_path": MODEL, "gguf_filename": "a.gguf", "download_dir": None, **fields}
+        **{
+            "model_path": MODEL,
+            "gguf_filename": "a.gguf",
+            "download_dir": None if download_dir is None else str(download_dir),
+            "same_folder": False,
+            **fields,
+        }
     )
+
+
+def _planned(download_dir = None, **fields) -> dict:
+    return media_folder.plan_in_best_folder(_plan, _request(download_dir), **fields)
+
+
+def _reads(
+    download_dir = None,
+    *,
+    api = False,
+    **fields,
+) -> Path:
+    with media_folder.load_folder(_request(download_dir, **fields), api):
+        return Path(settings.active_hf_hub_cache())
 
 
 def _missing(plan: dict) -> list[str]:
@@ -70,56 +91,122 @@ def _missing(plan: dict) -> list[str]:
 
 
 def test_a_fresh_download_goes_to_the_chosen_folder(folders):
-    plan = media_folder.plan_in_best_folder(_plan, MODEL, str(folders.usb))
+    settings.remember_cache_home(folders.usb)
+    plan = _planned(folders.usb)
     assert _missing(plan) == [MODEL, BASE]
     assert plan["download_dir"] == str(folders.usb)
-    assert media_folder.plan_in_best_folder(_plan, MODEL, None).get("download_dir") is None
+    assert {entry["download_dir"] for entry in plan["entries"]} == {str(folders.usb)}
+    assert _planned("").get("download_dir") is None
 
 
 def test_files_already_in_another_folder_are_not_downloaded_again(folders):
     settings.remember_cache_home(folders.usb)
     _has(folders.usb, MODEL, BASE)
-    for chosen in (None, str(folders.usb)):
-        plan = media_folder.plan_in_best_folder(_plan, MODEL, chosen)
+    for chosen in ("", folders.usb):
+        plan = _planned(chosen)
         assert plan["entries"] == [] and plan["download_dir"] == str(folders.usb)
+
+
+def test_a_part_in_one_folder_does_not_hide_the_whole_in_the_other(folders):
+    settings.remember_cache_home(folders.usb)
+    _has(folders.models, BASE)
+    _has(folders.usb, MODEL, BASE)
+    assert _planned("")["download_dir"] == str(folders.usb)
 
 
 def test_the_folder_that_lacks_the_least_is_used(folders):
     settings.remember_cache_home(folders.usb)
     _has(folders.usb, BASE)
     _has(folders.models, MODEL)
-    plan = media_folder.plan_in_best_folder(_plan, MODEL, str(folders.usb))
+    plan = _planned(folders.usb)
     assert _missing(plan) == [BASE] and plan.get("download_dir") is None
 
 
+def test_a_request_without_a_folder_is_as_before(folders):
+    settings.remember_cache_home(folders.usb)
+    _has(folders.usb, MODEL, BASE)
+    asked = []
+
+    def plan() -> dict:
+        asked.append(settings.active_hf_hub_cache())
+        return _plan()
+
+    assert media_folder.plan_in_best_folder(plan, _request()) == _plan()
+    assert asked == [str(folders.models / "hub")]
+    assert _reads(folders.usb) == folders.usb / "hub"
+    assert _reads() == folders.models / "hub"
+
+
 def test_a_complete_models_folder_asks_no_other(folders):
+    settings.remember_cache_home(folders.usb)
     _has(folders.models, MODEL, BASE)
     asked = []
-    media_folder.plan_in_best_folder(lambda: asked.append(1) or _plan(), MODEL, str(folders.usb))
+    media_folder.plan_in_best_folder(lambda: asked.append(1) or _plan(), _request(folders.usb))
     assert asked == [1]
 
 
-def test_an_unplugged_folder_is_left_for_the_download_to_report(folders):
-    gone = folders.usb.parent / "gone"
-    plan = media_folder.plan_in_best_folder(_plan, MODEL, str(gone))
-    assert plan["download_dir"] == str(gone) and not gone.exists()
+def _outside(folders, tmp_path) -> dict[str, str]:
+    other = tmp_path / "other"
+    (other / "hub").mkdir(parents = True)
+    return {
+        "outside the list": str(other),
+        "with ..": f"{folders.usb}{os.sep}..{os.sep}usb",
+        "relative": "usb",
+        "below a known one": str(folders.usb / "hub"),
+        "symlink": str(tmp_path / "link"),
+    }
 
 
-def test_a_managed_account_gets_no_folder(folders, monkeypatch):
+@pytest.mark.parametrize("case", ["outside the list", "with ..", "relative", "below a known one"])
+def test_a_folder_unsloth_does_not_know_is_refused(folders, tmp_path, case):
+    settings.remember_cache_home(folders.usb)
+    asked = _outside(folders, tmp_path)[case]
+    for use in (_planned, _reads):
+        with pytest.raises(HTTPException) as refused:
+            use(asked)
+        assert refused.value.status_code == 400
+        assert refused.value.headers == media_folder.UNKNOWN_FOLDER_HEADERS
+
+
+def test_a_symlink_counts_as_the_folder_it_leads_to(folders, tmp_path):
+    settings.remember_cache_home(folders.usb)
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(_outside(folders, tmp_path)["outside the list"], target_is_directory = True)
+    except OSError:
+        pytest.skip("no permission for symlinks")
+    with pytest.raises(HTTPException):
+        _reads(link)
+    link.unlink()
+    link.symlink_to(folders.usb, target_is_directory = True)
+    # Read by the path on Unsloth's own list, not by the link.
+    assert _reads(link) == folders.usb / "hub"
+
+
+def test_another_account_neither_learns_nor_uses_a_folder(folders, monkeypatch):
     settings.remember_cache_home(folders.usb)
     _has(folders.usb, MODEL, BASE)
+    assert _reads(folders.usb) == folders.usb / "hub"
     monkeypatch.setattr(account_access, "managed_account", lambda: True)
-    assert (
-        media_folder.plan_in_best_folder(_plan, MODEL, str(folders.usb)).get("download_dir") is None
-    )
-    with media_folder.load_folder("image", _request(download_dir = str(folders.usb))):
-        assert settings.active_hf_hub_cache() == str(folders.models / "hub")
+    assert _planned(folders.usb) == _plan()
+    assert _reads(same_folder = True) == folders.models / "hub"
+    with pytest.raises(HTTPException) as refused:
+        _reads(folders.usb)
+    assert refused.value.status_code == 403
+
+
+def test_an_api_key_learns_no_folder(folders):
+    settings.remember_cache_home(folders.usb)
+    _has(folders.usb, MODEL, BASE)
+    _reads(folders.usb)
+    assert _planned(folders.usb, via_api_key = True) == _plan()
+    assert _reads(api = True, same_folder = True) == folders.models / "hub"
 
 
 def test_a_load_reads_the_folder_and_its_thread_does_too(folders):
     settings.remember_cache_home(folders.usb)
     seen = []
-    with media_folder.load_folder("image", _request(download_dir = str(folders.usb))):
+    with media_folder.load_folder(_request(folders.usb)):
         body = settings.carry_media_hub_cache(lambda: seen.append(settings.active_hf_hub_cache()))
         assert settings.models_folder_paths().hub_cache == folders.models / "hub"
         assert settings.known_hf_hub_caches()[0] == folders.models / "hub"
@@ -130,39 +217,70 @@ def test_a_load_reads_the_folder_and_its_thread_does_too(folders):
     assert settings.active_hf_hub_cache() == str(folders.models / "hub")
 
 
-def test_a_reload_without_a_folder_keeps_the_last_one(folders):
+def test_a_reload_finds_the_folder_of_the_last_load(folders):
     settings.remember_cache_home(folders.usb)
-    usb, models = str(folders.usb / "hub"), str(folders.models / "hub")
-
-    def reads(**fields) -> str:
-        with media_folder.load_folder("image", _request(**fields)):
-            return settings.active_hf_hub_cache()
-
-    assert reads(download_dir = str(folders.usb)) == usb
-    assert reads() == usb
+    _reads(folders.usb)
+    assert _reads(same_folder = True) == folders.usb / "hub"
+    assert _reads(same_folder = True, gguf_filename = "b.gguf") == folders.models / "hub"
     # "" is the Models folder, and ends it.
-    assert reads(download_dir = "") == models
-    assert reads() == models
-    reads(download_dir = str(folders.usb))
-    assert reads(gguf_filename = "b.gguf") == models
+    _reads("")
+    assert _reads(same_folder = True) == folders.models / "hub"
 
 
-@pytest.mark.parametrize("known", [False, True])
-def test_a_load_refuses_a_folder_it_cannot_use(folders, known):
-    other = folders.usb.parent / "other"
-    if known:
-        settings.remember_cache_home(other)
-    with pytest.raises(HTTPException) as refused:
-        media_folder.load_folder("video", _request(download_dir = str(other)))
-    assert refused.value.status_code == 400
-    assert ("Connect the drive" in refused.value.detail) is known
+def test_an_unplugged_drive_is_named_and_nothing_falls_back(folders):
+    settings.remember_cache_home(folders.usb)
+    _has(folders.usb, MODEL, BASE)
+    _reads(folders.usb)
+    away = folders.usb.rename(folders.usb.parent / "away")
+    for chosen, goes_to in (("", None), (folders.usb, str(folders.usb))):
+        plan = _planned(chosen)
+        assert plan.get("download_dir") == goes_to
+        assert f"It was in {folders.usb}" in plan["folder_notice"]
+    for request in ({"download_dir": folders.usb}, {"same_folder": True}):
+        with pytest.raises(HTTPException) as refused:
+            _reads(**request)
+        assert f"It was in {folders.usb}" in refused.value.detail
+    assert not folders.usb.exists()
+    away.rename(folders.usb)
+    assert _planned("")["entries"] == []
 
 
-def test_a_model_asked_for_by_name_carries_its_folder(folders):
-    snapshot = folders.usb / "hub" / "models--unsloth--Tiny-Image" / "snapshots" / ("a" * 40)
-    row = SimpleNamespace(source = "hf_cache", active_cache = False, path = str(snapshot))
+def test_a_long_path_and_another_case_of_the_drive_letter(folders, tmp_path):
+    home = tmp_path.joinpath(*(["a long folder name for models on another drive"] * 5))
+    try:
+        (home / "hub").mkdir(parents = True)
+    except OSError:
+        pytest.skip("long paths are off on this Windows")
+    assert len(str(home)) > 260
+    settings.remember_cache_home(home)
+    assert _reads(home) == home / "hub"
+    if sys.platform == "win32":
+        drive, rest = os.path.splitdrive(str(home))
+        assert _reads(drive.swapcase() + rest) == home / "hub"
+        assert _reads(str(home).replace("\\", "/")) == home / "hub"
+
+
+def _row(home: Path, **fields):
+    snapshot = home / "hub" / "models--unsloth--Tiny-Image" / "snapshots" / ("a" * 40)
+    return SimpleNamespace(
+        **{
+            "source": "hf_cache",
+            "active_cache": False,
+            "model_id": BASE,
+            "path": str(snapshot),
+            **fields,
+        }
+    )
+
+
+def test_a_model_asked_for_by_name_carries_its_folder(folders, monkeypatch):
+    row = _row(folders.usb)
     assert media_model_index._other_hub_cache(row) == folders.usb / "hub"
-    row.active_cache = True
+    assert media_model_index._other_hub_cache(_row(folders.usb, active_cache = True)) is None
+    by_name = media_model_index.MediaModelPick(BASE, BASE, hub_cache = folders.usb / "hub")
+    by_path = media_model_index.MediaModelPick(BASE, row.path, hub_cache = folders.usb / "hub")
+    assert (by_name.reads_from, by_path.reads_from) == (folders.usb / "hub", None)
+    monkeypatch.setattr(account_access, "managed_account", lambda: True)
     assert media_model_index._other_hub_cache(row) is None
 
 

@@ -3231,6 +3231,7 @@ function VideoGenerator({
           allow_oversized_load: advanced.allow_oversized_load,
           local_files_only: advanced.local_files_only,
           download_dir: advanced.download_dir,
+          same_folder: advanced.download_dir === undefined || undefined,
         });
         const answer = await startRequest;
         pendingEvicted.current = evictedSlotsFrom(answer);

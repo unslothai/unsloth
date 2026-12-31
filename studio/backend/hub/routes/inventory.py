@@ -28,6 +28,7 @@ from hub.schemas.downloads import (
     CancelDownloadRequest,
     DownloadProgressResponse,
     DownloadJobStatus,
+    DownloadFolderRequest,
     DownloadModelRequest,
     DownloadStartResponse,
     TransportStatusResponse,
@@ -285,6 +286,15 @@ async def download_model(
         hf_token,
         allow_ambient_token = allow_ambient_token,
     )
+
+
+@router.post("/download-folder")
+async def register_download_folder(
+    body: DownloadFolderRequest, current_subject: str = Depends(get_current_subject)
+) -> dict:
+    """The checks and the registration of a download into the folder, without a download."""
+    paths = await asyncio.to_thread(downloads._download_cache_paths, body.download_dir)
+    return {"download_dir": str(paths.cache_home)}
 
 
 @router.post("/download/cancel", response_model = CancelDownloadResponse, status_code = 202)

@@ -226,7 +226,9 @@ def _plan_video_files(
 @hub_replay.replays_plan("video")
 @media_plan_route
 async def video_download_plan(
-    request: VideoLoadRequest, current_subject: str = Depends(get_current_subject)
+    request: VideoLoadRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """The repos + files this pick needs, so the frontend stages them through the Hub
     download manager instead of the load downloading inline. Mirrors /images/download-plan."""
@@ -351,8 +353,8 @@ async def video_download_plan(
                 gpu_ordinal,
                 allow_device_probe = not training,
             ),
-            request.model_path,
-            request.download_dir,
+            request,
+            via_api_key,
         )
         if fam is not None:
             from core.inference.video_minimax_h3 import is_h3_native
@@ -439,8 +441,10 @@ async def load_video_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with media_load_folder("video", request), preparing_load("video", request.load_token):
-            with hub_replay.load_request("video", request):
+        with preparing_load("video", request.load_token):
+            # Off the event loop: the drive may not answer.
+            folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
+            with folder, hub_replay.load_request("video", request):
                 loaded = await load_video_model_gated(request, current_subject, user_initiated = True)
     except HTTPException as exc:
         # Raising loads skip the wrappers; the inner loader redacts native paths, not inventory handles.

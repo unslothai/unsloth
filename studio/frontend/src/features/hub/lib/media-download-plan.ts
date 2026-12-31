@@ -9,7 +9,7 @@ import {
   getDiffusionDownloadPlan,
 } from "@/features/images/api";
 import { type VideoLoadRequest, getVideoDownloadPlan } from "@/features/video/api";
-import { withDownloadFolder } from "@/lib/download-folder";
+import { getDownloadDir } from "@/lib/download-folder";
 import { withAllowOversizedLoad } from "@/lib/unified-memory-load-refusal";
 
 export type MediaPlanPage = "images" | "video";
@@ -32,7 +32,8 @@ function planKey(page: MediaPlanPage, body: MediaPlanBody, inventoryVersion: num
     page,
     getAuthSessionEpoch(),
     inventoryVersion,
-    JSON.stringify(withDownloadFolder(withAllowOversizedLoad<DiffusionLoadRequest>(body))),
+    getDownloadDir(),
+    JSON.stringify(withAllowOversizedLoad<DiffusionLoadRequest>(body)),
   ]);
 }
 

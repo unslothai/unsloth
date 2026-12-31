@@ -707,7 +707,7 @@ _SEARCH_TTL_S = 300.0
 def _reads_the_picks_folder(answer: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(answer)
     def wrapper(owner: str, pick: MediaModelPick, *args: Any, **kwargs: Any) -> Any:
-        with media_hub_cache(pick.hub_cache):
+        with media_hub_cache(getattr(pick, "reads_from", None)):
             return answer(owner, pick, *args, **kwargs)
 
     return wrapper

@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which model folder a picture or video load reads: the Models folder, or another one Unsloth downloads to."""
+"""Which model folder a picture or video load reads: the Models folder, or another one Unsloth downloads to.
+
+Only for a request that names a folder: every other one keeps to the Models folder."""
 
 from __future__ import annotations
 
 import contextlib
 import os
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from fastapi import HTTPException
 from utils.hf_cache_settings import (
@@ -17,91 +19,155 @@ from utils.hf_cache_settings import (
     models_folder_paths,
 )
 
+from .model_cache_search import _bounded as in_time
 from .model_cache_search import folder_answers, known_caches_holding
+
+UNKNOWN_FOLDER_HEADERS = {"X-Unsloth-Refusal": "unknown-download-folder"}
+_REMEMBERED_KEY = "media_model_folders"
+_MAX_REMEMBERED = 64
+
+
+class ModelFolder(NamedTuple):
+    home: Path
+    hub: Path
 
 
 def _key(path: Path | str) -> str:
     return os.path.normcase(os.path.normpath(str(path)))
 
 
-def _hub_of(download_dir: Optional[str]) -> Optional[Path]:
-    """None: the Models folder, or a session that may not choose one."""
+def _managed() -> bool:
     from hub.services.models.account_access import managed_account
-
-    if not (download_dir or "").strip() or managed_account():
-        return None
-    home = Path(download_dir.strip()).expanduser()
-    hub = home / "hub"
-    if not home.is_absolute() or _key(hub) == _key(models_folder_paths().hub_cache):
-        return None
-    return hub
+    return managed_account()
 
 
-def _placed(plan: dict[str, Any], hub: Path) -> dict[str, Any]:
-    folder = str(hub.parent)
-    entries = [{**entry, "download_dir": folder} for entry in plan.get("entries") or ()]
-    return {**plan, "entries": entries, "download_dir": folder}
+def known_folder(download_dir: str) -> Optional[ModelFolder]:
+    """Unsloth's own entry for the folder, compared by resolved path; None for the Models folder. Never a free path."""
+
+    def match() -> ModelFolder | bool:
+        asked = Path(download_dir.strip()).expanduser()
+        if not asked.is_absolute() or ".." in asked.parts:
+            return False
+        asked /= "hub"
+        wanted = _key(asked.resolve(strict = False))
+        # Its own entry first: the drive of another one may not answer.
+        for hub in sorted(
+            known_hf_hub_cache_candidates(), key = lambda hub: _key(hub) != _key(asked)
+        ):
+            if _key(hub.resolve(strict = False)) == wanted:
+                return ModelFolder(hub.parent, hub)
+        return False
+
+    found = in_time(download_dir, match)
+    if not found:
+        raise HTTPException(
+            status_code = 400,
+            detail = f"{download_dir} does not answer. Check the drive and try again."
+            if found is None
+            else f"Unsloth does not keep models in {download_dir}.",
+            headers = None if found is None else UNKNOWN_FOLDER_HEADERS,
+        )
+    return None if _key(found.hub) == _key(models_folder_paths().hub_cache) else found
+
+
+def _model_key(request: Any) -> str:
+    return f"{request.model_path.strip().lower()}|{request.gguf_filename or ''}"
+
+
+def _remembered() -> dict[str, str]:
+    from storage.studio_db import get_app_setting
+    from utils.account_context import OWNER, run_as
+
+    try:
+        folders = run_as(OWNER, get_app_setting, _REMEMBERED_KEY, {})
+    except Exception:  # noqa: BLE001 - only a hint where the files were
+        return {}
+    return folders if isinstance(folders, dict) else {}
+
+
+def _remember(request: Any, home: Optional[Path]) -> None:
+    from storage.studio_db import upsert_app_settings
+    from utils.account_context import OWNER, run_as
+
+    folders, key = _remembered(), _model_key(request)
+    if folders.get(key) == (str(home) if home else None):
+        return
+    folders.pop(key, None)
+    if home is not None:
+        folders[key] = str(home)
+    kept = dict(list(folders.items())[-_MAX_REMEMBERED:])
+    with contextlib.suppress(Exception):
+        run_as(OWNER, upsert_app_settings, {_REMEMBERED_KEY: kept})
+
+
+def _placed(plan: dict[str, Any], folder: ModelFolder) -> dict[str, Any]:
+    home = str(folder.home)
+    entries = [{**entry, "download_dir": home} for entry in plan.get("entries") or ()]
+    return {**plan, "entries": entries, "download_dir": home}
 
 
 def plan_in_best_folder(
-    plan: Callable[[], dict[str, Any]], repo_id: str, download_dir: Optional[str]
+    plan: Callable[[], dict[str, Any]],
+    request: Any,
+    via_api_key: bool = False,
 ) -> dict[str, Any]:
     """The plan for the folder that lacks the least, which it names in "download_dir" (None: the Models folder).
 
-    download_dir is where the person's downloads go: it wins a tie, so a fresh download lands there."""
-    from hub.services.models.account_access import managed_account
-
+    The request's folder is where downloads go: it wins a tie, so a fresh download lands there."""
+    if request.download_dir is None or via_api_key or _managed():
+        return plan()
+    chosen = known_folder(request.download_dir) if request.download_dir.strip() else None
     best = plan()
     if best.get("incompatible_reason") or not (best.get("entries") or best.get("plan_failed")):
         return best
-    if managed_account():
-        return best
-    chosen = _hub_of(download_dir)
-    if chosen is not None and not folder_answers(chosen.parent):
-        # The download then says what is wrong with the folder.
-        return _placed(best, chosen)
 
     def lacks(found: dict[str, Any]) -> tuple[bool, int]:
         return bool(found.get("plan_failed")), int(found.get("total_bytes") or 0)
 
-    folders = [chosen] if chosen is not None else []
-    folders += [
-        hub
-        for hub in known_caches_holding([repo_id, *(e["repo_id"] for e in best["entries"])])
-        if chosen is None or _key(hub) != _key(chosen)
-    ]
-    for hub in folders:
-        with media_hub_cache(hub):
+    was_in = _remembered().get(_model_key(request))
+    if was_in and not folder_answers(Path(was_in) / "hub"):
+        best = {**best, "folder_notice": _was_in(was_in)}
+        was_in = None
+    notice = {k: v for k, v in best.items() if k == "folder_notice"}
+    repos = [request.model_path, *(entry["repo_id"] for entry in best["entries"])]
+    hubs = [*([Path(was_in) / "hub"] if was_in else []), *known_caches_holding(repos)]
+    others = {_key(hub): ModelFolder(hub.parent, hub) for hub in hubs}
+    if chosen is not None:
+        others.pop(_key(chosen.hub), None)
+    for folder in (*([chosen] if chosen else []), *others.values()):
+        if folder is chosen and not folder_answers(folder.home):
+            # The download then says what is wrong with the folder.
+            best = _placed(best, folder)
+            continue
+        with media_hub_cache(folder.hub):
             found = plan()
-        if lacks(found) < lacks(best) or (hub is chosen and lacks(found) == lacks(best)):
-            best = _placed(found, hub)
+        if lacks(found) < lacks(best) or (folder is chosen and lacks(found) == lacks(best)):
+            best = _placed({**found, **(notice if found.get("entries") else {})}, folder)
     return best
 
 
-# The last load of each page from another folder, for a reload that does not name one: {kind: (model, hub_cache)}.
-_last: dict[str, tuple[tuple[str, str], Path]] = {}
+def _was_in(home: Path | str) -> str:
+    return (
+        f"The model was not found. It was in {home}, which Unsloth cannot read now. "
+        "Connect the drive and select the model again to use it without a new download."
+    )
 
 
-def load_folder(kind: str, request: Any) -> contextlib.AbstractContextManager[None]:
-    """Refuses a folder that is not one Unsloth downloads to, or whose drive is gone."""
-    model = (request.model_path.strip().lower(), request.gguf_filename or "")
-    hub = _hub_of(request.download_dir)
-    if hub is None:
-        last = _last.get(kind)
-        if request.download_dir is None and last is not None and last[0] == model:
-            if folder_answers(last[1]):
-                return media_hub_cache(last[1])
-        _last.pop(kind, None)
+def load_folder(request: Any, via_api_key: bool = False) -> contextlib.AbstractContextManager[None]:
+    """The folder a load names, or with same_folder the one this model was last loaded from."""
+    named = request.download_dir
+    if named is None and request.same_folder and not via_api_key and not _managed():
+        named = _remembered().get(_model_key(request))
+    if named is None:
         return contextlib.nullcontext()
-    if _key(hub) not in map(_key, known_hf_hub_cache_candidates()):
-        raise HTTPException(
-            status_code = 400,
-            detail = f"Unsloth does not keep models in {hub.parent}. Select the model again.",
-        )
-    if not folder_answers(hub):
-        raise HTTPException(
-            status_code = 400,
-            detail = f"Unsloth cannot read {hub.parent} now. Connect the drive, then load the model again.",
-        )
-    _last[kind] = (model, hub)
-    return media_hub_cache(hub)
+    if named.strip() and _managed():
+        raise HTTPException(status_code = 403, detail = "Only the owner can choose a model folder.")
+    folder = known_folder(named) if named.strip() else None
+    if folder is None:
+        if not _managed():
+            _remember(request, None)
+        return contextlib.nullcontext()
+    if not folder_answers(folder.hub):
+        raise HTTPException(status_code = 400, detail = _was_in(folder.home))
+    _remember(request, folder.home)
+    return media_hub_cache(folder.hub)

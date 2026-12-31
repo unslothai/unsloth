@@ -44,6 +44,7 @@ _FIXED_REVISION = re.compile(r"[0-9a-f]{40}")
 _TOLD_TO_ONE = frozenset(
     (
         "download_dir",
+        "same_folder",
         "pinned_path",
         "local_files_only",
         "planned_te_bf16_auto",
