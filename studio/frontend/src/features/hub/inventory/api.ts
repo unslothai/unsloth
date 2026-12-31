@@ -17,6 +17,7 @@ import {
   discardDeletedInventoryHints,
   discardDeletedModelInventoryHints,
 } from "../download-manager/download-manager-state";
+import type { SharedFiles } from "../lib/freed-bytes";
 import type { ScanFolderStatus } from "../lib/scan-folder-status";
 import type { LocalSource } from "./constants";
 import { bumpGgufVariantsCacheVersion } from "./gguf-variants-cache-events";
@@ -431,6 +432,7 @@ export interface DeleteImpact {
 
 export interface OrphanCompanions {
   companions: CachedCopyInfo[];
+  shared_files?: SharedFiles[];
   total_bytes: number;
   unread_folders?: string[];
   withheld?: boolean;
