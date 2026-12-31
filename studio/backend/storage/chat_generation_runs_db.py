@@ -20,6 +20,7 @@ from typing import Any, Callable, Iterable, Iterator, NamedTuple, Optional, Unio
 from storage.studio_db import (
     get_connection,
     insert_server_chat_message,
+    json_text,
     on_wal_keeper_closed,
     reclaim_free_space,
 )
@@ -309,7 +310,7 @@ def _execute_splice(
 
 
 def _dumps_payload(payload: Any) -> str:
-    return json.dumps(payload, ensure_ascii = False, separators = (",", ":"))
+    return json_text(payload, separators = (",", ":"))
 
 
 def _loads(value: str | None, fallback: Any) -> Any:
@@ -336,7 +337,7 @@ def canonical_request(
     request_payload: dict[str, Any],
     roleplay: Optional[dict[str, Any]] = None,
 ) -> tuple[str, str]:
-    request_json = json.dumps(request_payload, separators = (",", ":"), ensure_ascii = False)
+    request_json = _dumps_payload(request_payload)
     identity = {
         "threadId": thread_id,
         "userMessageId": user_message_id,
@@ -350,12 +351,7 @@ def canonical_request(
     # Omitted when unset, so requests without it hash as before.
     if roleplay:
         identity["replyMetadata"] = {"roleplay": roleplay}
-    identity = json.dumps(
-        identity,
-        sort_keys = True,
-        separators = (",", ":"),
-        ensure_ascii = False,
-    )
+    identity = json_text(identity, sort_keys = True, separators = (",", ":"))
     return request_json, hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
@@ -488,9 +484,6 @@ class LiveRun:
         try:
             if not self.closed:
                 rows = _event_rows(events, self.last_seq)
-                for row in rows:
-                    # SQLite refuses lone surrogates: fail here, before a page shows them.
-                    row.payload_json.encode("utf-8")
                 if rows:
                     self.rows.extend(rows)
                     self.last_seq = rows[-1].seq
@@ -752,7 +745,7 @@ def _sync_assistant_status_locked(
             metadata.pop("incomplete", None)
     conn.execute(
         "UPDATE chat_messages SET metadata_json=? WHERE id=?",
-        (json.dumps(metadata, ensure_ascii = False), row["assistant_message_id"]),
+        (json_text(metadata), row["assistant_message_id"]),
     )
 
 
@@ -838,7 +831,7 @@ def create_run(
                 thread_id,
                 user_message_id,
                 "[]",
-                json.dumps(metadata, ensure_ascii = False),
+                json_text(metadata),
                 created,
             )
         else:
@@ -876,7 +869,7 @@ def create_run(
             merged_metadata.update(metadata)
             conn.execute(
                 "UPDATE chat_messages SET metadata_json=? WHERE id=?",
-                (json.dumps(merged_metadata, ensure_ascii = False), assistant_message_id),
+                (json_text(merged_metadata), assistant_message_id),
             )
 
         try:
@@ -1199,6 +1192,9 @@ def finish_run(
 ) -> dict[str, Any] | None:
     if status not in TERMINAL_STATUSES:
         raise ValueError(f"Invalid terminal status: {status}")
+    if error:
+        # SQLite refuses half an emoji, and the run would stay "running".
+        error = error.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     conn = _connect()
     sync = None
     try:

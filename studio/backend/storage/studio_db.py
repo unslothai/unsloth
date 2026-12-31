@@ -2769,6 +2769,19 @@ def remove_scan_folder(id: int) -> bool:
         conn.close()
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def json_text(value, **kwargs) -> str:
+    """Readable JSON that SQLite and UTF-8 accept: half an emoji stays escaped, so a page can still join the halves."""
+    text = json.dumps(value, ensure_ascii = False, **kwargs)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = _SURROGATE.sub(lambda half: f"\\u{ord(half[0]):04x}", text)
+    return text
+
+
 def _json_loads(value: str | None, fallback):
     if value is None:
         return fallback
@@ -2874,6 +2887,21 @@ def _with_folder(folders: list[dict], folder: dict) -> tuple[list[dict], int]:
     return [*folders, folder], len(folders)
 
 
+# One literal start: searching a long chat stays cheaper than reading it.
+_HALF_EMOJI = re.compile(
+    r"\\ud(?:[89ab][0-9a-f]{2}(?!\\ud[c-f])|(?<!\\ud[89ab][0-9a-f]{2}\\ud)[c-f])"
+)
+
+
+def _message_json_loads(value: str | None, fallback):
+    """Half an emoji in one message would fail every answer that holds it, the whole export too."""
+    data = _json_loads(value, fallback)
+    if value is None or _HALF_EMOJI.search(value) is None:
+        return data
+    text = json.dumps(data, ensure_ascii = False).encode("utf-16", "surrogatepass")
+    return json.loads(text.decode("utf-16", "replace"))
+
+
 def _chat_message_from_row(row: sqlite3.Row) -> dict:
     data = dict(row)
     message = {
@@ -2881,11 +2909,11 @@ def _chat_message_from_row(row: sqlite3.Row) -> dict:
         "threadId": data["thread_id"],
         "parentId": data.get("parent_id"),
         "role": data["role"],
-        "content": _json_loads(data.get("content_json"), []),
+        "content": _message_json_loads(data.get("content_json"), []),
         "createdAt": data["created_at"],
     }
-    attachments = _json_loads(data.get("attachments_json"), None)
-    metadata = _json_loads(data.get("metadata_json"), None)
+    attachments = _message_json_loads(data.get("attachments_json"), None)
+    metadata = _message_json_loads(data.get("metadata_json"), None)
     if attachments is not None:
         message["attachments"] = attachments
     if metadata is not None:
@@ -6282,8 +6310,8 @@ def _detach_research_message_json(
                 key: value for key, value in custom.items() if key not in _SERVER_MANAGED_LINK_KEYS
             }
     return (
-        json.dumps(content, ensure_ascii = False),
-        json.dumps(metadata, ensure_ascii = False) if metadata is not None else None,
+        json_text(content),
+        json_text(metadata) if metadata is not None else None,
     )
 
 

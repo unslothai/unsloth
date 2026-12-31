@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import json
 import asyncio
 import inspect
 import os
@@ -1467,6 +1468,51 @@ def test_compare_and_set_rejects_a_non_finite_number_renderably(monkeypatch):
 
     assert response.status_code == 400
     assert "NaN" not in response.text
+
+
+def test_half_an_emoji_in_one_message_does_not_block_the_chat_or_the_export():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from storage import studio_db
+
+    app = FastAPI()
+    app.include_router(chat_history.router, prefix = "/api/chat")
+    app.dependency_overrides[chat_history.get_current_subject] = lambda: "admin"
+    client = TestClient(app)
+    studio_db.upsert_chat_thread(
+        {"id": "t", "title": "Chat", "modelType": "base", "modelId": "local", "createdAt": 1}
+    )
+    texts = {"cut": "cut \ud83d", "whole": "a \U0001f600", "tail": "\ude00 end"}
+    messages = [
+        {
+            "id": name,
+            "threadId": "t",
+            "role": "user",
+            "content": [{"type": "text", "text": text}],
+            "metadata": {"note": text},
+            "createdAt": 3 + i,
+        }
+        for i, (name, text) in enumerate(texts.items())
+    ]
+    url = "/api/chat/threads/t/messages"
+    # As a browser sends it: json.dumps escapes the half like JSON.stringify.
+    json_body = {"headers": {"Content-Type": "application/json"}}
+    saved = client.put(url, content = json.dumps({"messages": messages}), **json_body)
+    shown = {"cut": "cut \ufffd", "whole": texts["whole"], "tail": "\ufffd end"}
+    changed = {"known": {}, "pageBytes": 100_000}
+    for answer in (
+        saved,
+        client.get(url),
+        client.post(f"{url}:changed", json = changed),
+        client.get("/api/chat/export"),
+    ):
+        assert answer.status_code == 200, answer.text
+        got = {m["id"]: m["content"][0]["text"] for m in answer.json()["messages"]}
+        assert got == shown
+    assert client.get(f"{url}/cut").json()["metadata"] == {"note": shown["cut"]}
+    fork = {"messageId": "tail", "newThreadId": "t2", "createdAt": 9}
+    assert client.post("/api/chat/threads/t/fork", json = fork).status_code == 200
 
 
 def test_fork_route_numbers_the_title_and_reports_the_boundary(tmp_path, monkeypatch):
