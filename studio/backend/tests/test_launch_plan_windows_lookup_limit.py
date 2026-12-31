@@ -21,7 +21,7 @@ for _p in (str(_BACKEND_DIR), str(_TESTS_DIR)):
 import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 import test_llama_cpp_placement as placement  # noqa: E402
-from test_llama_cpp_placement import (  # noqa: F401, E402 -- fixtures by name
+from test_llama_cpp_placement import (  # noqa: F401, E402
     _discrete_linux_host,
     _moe_cache_host,
 )
@@ -90,7 +90,6 @@ def test_lookups_leave_the_gpu_only_past_what_windows_lends_it(tmp_path, group):
             assert DEVICE not in row["env_added"], (name, summ)
         assert user[cell][0]["env_added"].get(DEVICE) != "0", name
     if group == "cuda-win":
-        # Typed, the experts stay locked for the GPU, so the prompt cache must stay small. --mlock locks them as well.
         cram = {
             (who, name): int(H.flag(plans[cells[name]][2], "--cache-ram"))
             for who, plans in (("own", own), ("user", user))
@@ -200,7 +199,7 @@ def _loads(tmp_path, _moe_cache_host, monkeypatch):
         folder = tmp_path / "model"
         folder.mkdir(exist_ok = True)
         backend, gguf = placement._moe_backend(folder, size_gib = 20, memory = placement._IN_BAND_CARD)
-        os.utime(gguf, (1_700_000_000, 1_700_000_000))  # written anew above, but the same file
+        os.utime(gguf, (1_700_000_000, 1_700_000_000))
         backend._can_estimate_kv = lambda: True
         backend._estimate_kv_cache_bytes = lambda *a, **k: GIB // 4
         backend._available_system_memory_mib = lambda: 256 * 1024
@@ -218,7 +217,7 @@ def _loads(tmp_path, _moe_cache_host, monkeypatch):
         with patch.object(subprocess, "Popen", side_effect = fake_popen):
             try:
                 backend.load_model(lc.GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test"))
-            except Exception:  # the stand-in server answers nothing after its health check
+            except Exception:
                 pass
         return spawned
 
@@ -232,7 +231,6 @@ def test_a_crash_first_moves_the_lookups_and_is_remembered(tmp_path, _loads, mon
     assert (device, moved) == (None, "0")
     assert first == second and placement._has_moe_cache(first)
 
-    # This load was pinned: a memory-mapped one of the same model still tries the GPU lookups.
     kept = json.loads((tmp_path / "home" / lc._WINDOWS_AMD_LIMITS_FILE).read_text())
     assert [key.rsplit("|", 1)[1] for key in kept] == ["pinned"]
 

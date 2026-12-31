@@ -42087,7 +42087,6 @@ class LlamaCppBackend:
         if self._cuda_lookups_crashed_before(model, cmd[0], pinned):
             why = "the last start with the expert lookups on the GPU crashed"
         else:
-            # Beside a cache of a fixed size or a typed placement, some experts are on the GPU.
             cache = _last_flag_value(cmd, ("--moe-cache-mib",)) or env.get(
                 "LLAMA_ARG_MOE_CACHE_MIB"
             )
