@@ -98,7 +98,7 @@ export function hydratedParams<Params>(
   return active.name === DEFAULT_PRESET_NAME ? null : active.params;
 }
 
-/** Sends a recipe only when it differs from the last one stored by this page: an untouched window that closes must not undo what another window stored since. */
+/** Skips an unchanged recipe, so an untouched window closing cannot undo another window's later save. */
 export async function storeChangedRecipe(
   stored: { current: string | null },
   recipe: object,

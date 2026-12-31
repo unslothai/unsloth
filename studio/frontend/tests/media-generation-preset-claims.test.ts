@@ -195,7 +195,6 @@ type Row = { activePreset: string; currentParams: Recipe };
 const SAVE_AFTER_MS = 30;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-/** The form of one window, on a server that several windows share. */
 function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: boolean }, kind: "image" | "video" | "training") {
   const leaving = new Set<() => void>();
   const window = {
@@ -248,7 +247,6 @@ function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: 
       params = { ...params, ...next };
       await settle();
     },
-    /** A last change, closed before the page stored it. */
     changeAndClose: async (next: Partial<Recipe>) => {
       params = { ...params, ...next };
       await draw();
