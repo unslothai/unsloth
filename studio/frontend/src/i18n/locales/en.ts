@@ -225,6 +225,7 @@ export const en = {
     noResult: "The model did not return a picture. Try again.",
     loadFailed: "Could not load {model}. Open it once on the Images page, then try again.",
     cannotEdit: "{model} can only draw new pictures. Pick another model to edit this one.",
+    pickGone: "{model} is not available right now. Pick another model for this edit.",
     notExtended: "Could not extend the picture",
     notExtendedHint: "The model left the new edges empty. Nothing was changed.",
     notExtendedPaid: "The model left the new edges empty. The provider still charges for this order. Its picture appears in your gallery in a few minutes, marked “{mark}”.",

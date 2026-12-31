@@ -974,7 +974,7 @@ def _cpu_requested_float32(args, kwargs):
 
 
 def _cpu_model_config(name, adapter_base, where):
-    """config.json of the model, or of its adapter's base, as a dict; empty when it cannot be read."""
+    """config.json of the model, or of its adapter's base, as a dict (empty when it cannot be read), and its name."""
     from transformers import PretrainedConfig
 
     where = {k: v for k, v in where.items() if v is not None}
@@ -990,10 +990,10 @@ def _cpu_model_config(name, adapter_base, where):
             where.pop("subfolder", None)
             where["revision"] = adapter_base[1]
             if _is_network_share(str(name)):
-                return {}
-        return PretrainedConfig.get_config_dict(name, **where)[0]
+                return {}, name
+        return PretrainedConfig.get_config_dict(name, **where)[0], name
     except Exception:
-        return {}  # the load itself reports it
+        return {}, name  # the load itself reports it
 
 
 def _register_cpu_text_only_class(config):
@@ -1088,11 +1088,15 @@ def _cpu_from_pretrained(
                 "_rope_scaling", "models", "_rope_scaling.py"
             )._fold_rope_parameters(kwargs.get("rope_scaling"), kwargs)
     config = {}
+    checks = _load_by_file("_cpu_missing_weights", "models", "_missing_weights.py")
     if not kwargs.get("gguf_file"):
-        config = _cpu_model_config(
+        config, config_name = _cpu_model_config(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
         _register_cpu_text_only_class(config)
+        checks.stop_for_mlx_checkpoint(
+            config.get("quantization_config"), config_name, where["token"]
+        )
         _load_by_file("_model_repairs", "models", "_model_repairs.py").repair_model_type(
             config.get("model_type")
         )
@@ -1113,6 +1117,7 @@ def _cpu_from_pretrained(
         tokenizer_overrides,
         tokenizer_hub,
         pissa_init,
+        checks.adapter_must_fit(kwargs.get("model_name", args[0] if args else None)),
     ):
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):

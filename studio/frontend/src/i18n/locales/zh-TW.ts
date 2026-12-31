@@ -227,6 +227,7 @@ export const zhTW = {
     noResult: "模型沒有傳回圖片。請再試一次。",
     loadFailed: "無法載入 {model}。請先在圖片頁面開啟一次，然後再試一次。",
     cannotEdit: "{model} 只能產生新圖片。請選擇其他模型來編輯這張圖片。",
+    pickGone: "{model} 目前無法使用。請為這次編輯選擇其他模型。",
     notExtended: "無法擴展圖片",
     notExtendedHint: "模型沒有填滿新的邊緣。未做任何變更。",
     notExtendedPaid: "模型沒有填滿新的邊緣。供應商仍會對此訂單收費。圖片會在幾分鐘後出現在圖庫中，並標記為「{mark}」。",

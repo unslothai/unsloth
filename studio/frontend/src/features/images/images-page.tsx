@@ -7,6 +7,7 @@ import {
   LOAD_FAILURE_TOAST_DURATION,
   trackLoadFailureToast,
 } from "@/lib/load-failure-toasts";
+import { offersOf as mediaOffersOf } from "@/lib/media-offers";
 import { cardForRow } from "@/lib/media-load-cards";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
@@ -693,6 +694,7 @@ import {
   engineRequestField,
   engineSelectVisible,
   loadedEngineChoice,
+  leadingEnginePlan,
   loraUnavailableNote,
   nativeLoadAdvanced,
   nativeReloadTarget,
@@ -2379,7 +2381,9 @@ export function ImagesPage({
   });
   const mediaCard = cardForRow(mediaCards.answer);
   const hostClass = useHostClass(mediaCard);
-  const imageModels = useImageModels(useMediaHost(mediaCard, selectorOpen));
+  const mediaHost = useMediaHost(mediaCard, selectorOpen);
+  const { mediaOffers } = mediaHost;
+  const imageModels = useImageModels(mediaHost);
   const offersOf = useDownloadOffers("image", mediaCard);
   const [images, setImages] = useState<GalleryImage[]>(() => galleryCache.images);
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
@@ -5044,7 +5048,7 @@ export function ImagesPage({
       const planOffer = async (offer: DownloadOffer, engine?: PickedEngine) => {
         const target = { kind: offer.loadKind, filename: offer.filename };
         const own = currentLoadAdvanced(offer.repoId, familyOverrideRequired, false, target);
-        const precision = offer.kind === "full" ? "none" : undefined;
+        const { precision } = offer;
         const plan = await withSettledVramBudget(() =>
           requestDownloadPlan(offer.repoId, target, {
             ...own,
@@ -5255,21 +5259,30 @@ export function ImagesPage({
         componentFieldsOwner.current,
         { repoId, ...opts },
       );
-      const plan = await keptMediaDownloadPlan(
-        "images",
-        downloadPlanBody(
-          repoId,
-          opts,
-          modelSelectionAction === "download"
-            ? advanced
-            : {
-                ...advanced,
-                text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
-                vae_file: files.vaeFile || undefined,
-              },
-        ),
-        getInventoryVersion(),
-      );
+      const planWith = (engine?: PickedEngine) =>
+        keptMediaDownloadPlan(
+          "images",
+          {
+            ...downloadPlanBody(
+              repoId,
+              opts,
+              modelSelectionAction === "download"
+                ? advanced
+                : {
+                    ...advanced,
+                    text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
+                    vae_file: files.vaeFile || undefined,
+                  },
+            ),
+            ...(engine && { engine }),
+          },
+          getInventoryVersion(),
+        );
+      const ask = async (engine?: PickedEngine) => ({ plan: await planWith(engine) });
+      const auto = await ask();
+      const weigh =
+        opts.kind === "gguf" && mediaOffersOf(mediaOffers, repoId)?.weighEngines && !engineFor(repoId, opts, advanced);
+      const { plan } = weigh ? await leadingEnginePlan(auto, ask) : auto;
       const requiredBytes = plan.required_bytes ?? 0;
       if (requiredBytes <= 0 || plan.plan_failed) return null;
       return {
@@ -5279,7 +5292,7 @@ export function ImagesPage({
           plan.checkpoint_bytes ?? meta.expectedBytes ?? 0,
       };
     },
-    [currentLoadAdvanced, downloadPlanBody, modelSelectionAction, textEncoderFiles, vaeFile],
+    [currentLoadAdvanced, downloadPlanBody, engineFor, mediaOffers, modelSelectionAction, textEncoderFiles, vaeFile],
   );
 
   const beginPick = useCallback(() => {
@@ -5778,7 +5791,7 @@ export function ImagesPage({
   useEffect(() => {
     takeOfferRef.current = (offer) => {
       if (offer.kind !== "gguf") {
-        const precision = offer.kind === "full" ? "none" : "auto";
+        const precision = offer.precision ?? "auto";
         const set = precisionFor(offer.repoId);
         if (set.transformerQuant !== precision || set.textEncoderQuant !== precision) {
           showPrecisionOf(

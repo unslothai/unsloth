@@ -228,6 +228,7 @@ export const de = {
     noResult: "Das Modell hat kein Bild geliefert. Versuche es erneut.",
     loadFailed: "{model} konnte nicht geladen werden. Öffne es einmal auf der Seite „Bilder“ und versuche es dann erneut.",
     cannotEdit: "{model} kann nur neue Bilder erstellen. Wähle ein anderes Modell, um dieses zu bearbeiten.",
+    pickGone: "{model} ist gerade nicht verfügbar. Wähle für diese Bearbeitung ein anderes Modell.",
     notExtended: "Bild konnte nicht erweitert werden",
     notExtendedHint: "Das Modell hat die neuen Ränder leer gelassen. Es wurde nichts geändert.",
     notExtendedPaid: "Das Modell hat die neuen Ränder leer gelassen. Der Anbieter berechnet diese Bestellung trotzdem. Das Bild erscheint in ein paar Minuten in deiner Galerie, markiert als „{mark}“.",
