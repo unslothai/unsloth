@@ -15095,7 +15095,7 @@ class _AutoCheckpointSkip:
         # A short first batch must still reserve activations for the trainer's maximum batch/length.
         rows = max(1, self.layer_rows)
         longest = self.target_seq or getattr(self.model, "max_seq_length", None) or rows
-        shared = not single and self._cp_size() > 1  # each rank holds a part of every row
+        shared = not single and self._cp_size() > 1
         if shared:
             longest = -(-longest // self._cp_size())
         max_seq = max(rows, longest)
@@ -15891,7 +15891,6 @@ class _AutoCheckpointSkip:
         return None
 
     def _staged(self):
-        """ "pp" once the model is split into stages."""
         try:
             from .pp_native import is_pipeline_parallel
             return "pp" if is_pipeline_parallel(self.model) else None

@@ -46,7 +46,6 @@ def _load(
     tp.is_tensor_parallel = lambda model: tensor_parallel
     pp = types.ModuleType("unsloth_s9stub.models.pp_native")
     pp.is_pipeline_parallel = lambda model: pipeline_parallel
-    # A name: one stage over both ranks, which are peers of that kind.
     import torch.distributed as dist
 
     peers = types.SimpleNamespace(get_group = lambda: dist.group.WORLD)
@@ -431,7 +430,6 @@ def test_unset_default_plans_tensor_and_pipeline_parallel(scenario):
 
 @pytest.mark.parametrize("scenario", ["pp_tp", "pp_cp", "pp_ep", "cp_ep", "tp_ep"])
 def test_ranks_that_share_a_layer_agree_under_two_layouts(scenario):
-    """A recompute re-runs the layer's collectives, so these ranks must keep the same layers."""
     results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
     assert results[0]["kept"] == results[1]["kept"] == [3, 7]
     assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
