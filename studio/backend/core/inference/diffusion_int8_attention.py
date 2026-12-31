@@ -46,7 +46,10 @@ import weakref
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from typing import Any, Callable, Optional
+from loggers import get_logger
 from .diffusion_compiling import is_compiling as _thread_compiling
+
+logger = get_logger(__name__)
 
 INT8_ATTENTION_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL"
 IMPL_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_IMPL"

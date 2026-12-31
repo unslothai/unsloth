@@ -36,8 +36,18 @@ def card(monkeypatch):
         "_functions",
         lambda index, head_dim, config, sinks = False, fold = None: built.append((config, sinks)),
     )
+    told = []
+    monkeypatch.setattr(
+        attn,
+        "logger",
+        types.SimpleNamespace(info = lambda *a: told.append(a), debug = lambda *a: failed.append(a)),
+    )
+    failed = []
     yield built
     attn.end_prebuild()
+    assert not failed
+    if built:
+        assert told and told[-1][1] == len(built)
 
 
 def _wait(index = 0):
