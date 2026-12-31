@@ -18,6 +18,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from functools import partial
 from collections.abc import AsyncIterator, Awaitable, Callable
+from difflib import SequenceMatcher
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
@@ -1187,6 +1188,14 @@ async def _without_repeat(lines: AsyncIterator[str], shown: str, turn: _Turn) ->
             yield _sse({"choices": [{"index": 0, "delta": {"content": held}}]})
 
 
+def _answers_again(reply: str, nudged: str) -> bool:
+    """True for a long reply that was nudged, ran tools and came back nearly word for word. The
+    short line that announces a step may repeat at every step, so it never counts."""
+    if min(len(reply), len(nudged)) < 200:
+        return False
+    return SequenceMatcher(None, reply.split(), nudged.split(), autojunk = False).ratio() >= 0.9
+
+
 def _unrun_provenance(tool_name: str, round_id: int) -> dict[str, Any]:
     provenance: dict[str, Any] = {"source": "local", "round_id": round_id}
     mcp = mcp_display_parts(tool_name)
@@ -1730,6 +1739,7 @@ async def _stream_with_studio_tools(
     last_reprompt_text = ""
     # The reply a nudge followed, until a tool runs.
     nudged_reply = ""
+    last_nudged_reply = ""
     thought_nudged = False
     reply_before_tools = ""
     provider_turns = 0
@@ -2149,7 +2159,9 @@ async def _stream_with_studio_tools(
                     and not answered_before_tools(conversation, reply_before_tools)
                     if thought_only
                     # Asked once and still no call: the reply was the answer (#28572).
-                    else not nudged_reply and is_short_intent_without_action(visible_answer)
+                    else not nudged_reply
+                    and is_short_intent_without_action(visible_answer)
+                    and not _answers_again(visible_answer, last_nudged_reply)
                 )
                 and not is_reprompt_repeat(intent_text, last_reprompt_text)
             ):
@@ -2157,6 +2169,7 @@ async def _stream_with_studio_tools(
                 thought_nudged = thought_nudged or thought_only
                 last_reprompt_text = intent_text
                 nudged_reply = nudged_reply or visible_answer.strip()
+                last_nudged_reply = nudged_reply or last_nudged_reply
                 prompt = reprompt_to_act_message(tool_hint)
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted or visible_answer.strip():
