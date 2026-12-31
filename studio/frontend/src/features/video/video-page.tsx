@@ -167,13 +167,14 @@ import {
   requestToSend,
   sendClip,
 } from "./clip-order";
-import { isSecondClick } from "@/lib/second-click";
+import { isSecondClick, submitsOnEnter } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
 import { JoinBeforeMenuItem } from "./join-clips-menu-item";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
 import { type MoreClip, clipUnknown, runSeeds, watchForLoss } from "./more-clips";
 import { useMoreClips } from "./use-more-clips";
+import { useSetAside } from "./use-set-aside";
 import { galleryVideoFrame } from "./video-frame-api";
 import { VideoQueuePanel } from "./video-queue-panel";
 import { StarterGallery } from "@/features/images/starter-gallery";
@@ -322,6 +323,7 @@ import {
 } from "@/lib/recipe-precision";
 import { ggufQuantLabel, h3TaskOfFile } from "@/features/model-picker";
 import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
+import { loadedSpeedControls } from "@/features/images/lib/loaded-controls";
 import { loraFuseLabel } from "@/features/images/lib/lora-fuse";
 import { reseedAction } from "@/lib/failed-load-reseed";
 import {
@@ -457,6 +459,7 @@ import {
 import { useVideoDeployStore } from "./video-deploy-store";
 import {
   bakedVideoLoraLabels,
+  clipLorasNotLoaded,
   heldVideoLoraSpecs,
   trainedLoraId,
   videoLoraCapable,
@@ -1180,6 +1183,10 @@ type PickRevert = {
 // Compared by identity, so each load releases only its own.
 type LoadHold = { notice: string };
 const SWITCHING_MODELS = "Switching models";
+const tellClipHere = () =>
+  void toast.info("A clip is being made on this computer", {
+    description: "Wait for it or cancel it, then pick another model.",
+  });
 type VideoLoadAdvanced = Pick<
   VideoLoadRequest,
   | "memory_mode"
@@ -1363,7 +1370,23 @@ function VideoGenerator({
     return hold;
   }, []);
   const releaseLoad = useCallback((hold: LoadHold | undefined) => setPendingLoad((cur) => (cur === hold ? null : cur)), []);
+  const [generator, setGenerator] = usePersistedChoice("unsloth_video_run_on", "");
+  const cloudBeforePick = useRef("");
+  // Chosen by hand: a pick taken back later must not undo it.
+  const chooseRunOn = useCallback((id: string) => {
+    cloudBeforePick.current = "";
+    setGenerator(id);
+  }, [setGenerator]);
+  const leaveCloud = useCallback(() => {
+    cloudBeforePick.current = generator || (quantRevert.current ? cloudBeforePick.current : "");
+    setGenerator("");
+  }, [generator, setGenerator]);
+  const returnToCloud = useCallback(() => {
+    if (cloudBeforePick.current) setGenerator(cloudBeforePick.current);
+    cloudBeforePick.current = "";
+  }, [setGenerator]);
   const revertPick = useCallback((r: PickRevert) => {
+    returnToCloud();
     setQuant(r.prev);
     setPickOnTrial(false);
     if (restoredClip.current) restoredClip.current.step = "waiting";
@@ -1381,7 +1404,7 @@ function VideoGenerator({
     dismissModelSettings("video");
     r.releaseRecipeClaim?.();
     r.releaseRecipeClaim = undefined;
-  }, []);
+  }, [returnToCloud]);
   const [pendingModelDefaults, setPendingModelDefaults] = useState<{
     steps: number;
     guidance: number;
@@ -1389,7 +1412,6 @@ function VideoGenerator({
   } | null>(null);
   const [seed, setSeed] = useState("");
   const [runs, setRuns] = useState(1);
-  const [generator, setGenerator] = usePersistedChoice("unsloth_video_run_on", "");
   const hosted = findConnectedVideo(connectedModels, generator);
   const [connectedSettings, setConnectedSettings] = useState<ConnectedVideoSettings>(() => {
     try {
@@ -1436,6 +1458,8 @@ function VideoGenerator({
   // The size chosen by hand on the last visit: the stored form does not say who set its size.
   const [storedHandSize, storeHandSize] = usePersistedChoice("unsloth_video_hand_size", "");
   const handSize = useRef<string | null>(storedHandSize);
+  const [storedHandLength, storeHandLength] = usePersistedChoice("unsloth_video_hand_length", "");
+  const handLength = useRef<string | null>(storedHandLength);
   const durationChosen = useRef(false);
   const [sizePicked, setSizePicked] = useState(false);
   const resolutionIntentRef = useRef(resolutionIntent);
@@ -1724,17 +1748,6 @@ function VideoGenerator({
     toast.info(`Removed the clip to continue: ${why}`);
   }, []);
   useEffect(() => {
-    if (status?.loaded && !supportsContinuation) setContinuationClip(null);
-  }, [status?.loaded, supportsContinuation]);
-  useEffect(() => {
-    if (refusesReferences) {
-      setReferenceImages([]);
-      setReferenceVideos([]);
-      setReferenceAudios([]);
-      setCropPictureIndex(null);
-    }
-  }, [refusesReferences]);
-  useEffect(() => {
     if (!canPickReferenceSize) setReferenceImageSize("match");
   }, [canPickReferenceSize]);
 
@@ -1771,11 +1784,44 @@ function VideoGenerator({
     setHeldStart((held) => held ?? { dataUrl: firstFrame });
     setFirstFrame(null);
   }, [firstFrame, modelKnown, setFirstFrame, supportsFirstFrame]);
-  useEffect(() => {
-    if (!modelKnown || supportsLastFrame || !lastFrame) return;
-    setLastFrame(null);
-    toast.info("Removed the end frame: this model cannot end on a picture");
-  }, [lastFrame, modelKnown, setLastFrame, supportsLastFrame]);
+  const forgetEndFrame = useSetAside({
+    usable: modelKnown ? supportsLastFrame : null,
+    value: lastFrame,
+    free: !continuationClip,
+    put: setLastFrame,
+    what: "the end frame",
+  });
+  const forgetClip = useSetAside({
+    usable: status?.loaded ? supportsContinuation : null,
+    value: continuationClip,
+    free: !(firstFrame || lastFrame || heldStart),
+    put: setContinuationClip,
+    what: "the clip to continue",
+  });
+  const references = useMemo(
+    () =>
+      referenceImages.length + referenceVideos.length + referenceAudios.length > 0
+        ? { images: referenceImages, videos: referenceVideos, audios: referenceAudios }
+        : null,
+    [referenceImages, referenceVideos, referenceAudios],
+  );
+  const forgetReferences = useSetAside({
+    usable: supportsReferences ? true : refusesReferences ? false : null,
+    value: references,
+    free: true,
+    put: (next) => {
+      setReferenceImages(next?.images ?? []);
+      setReferenceVideos(next?.videos ?? []);
+      setReferenceAudios(next?.audios ?? []);
+      setCropPictureIndex(null);
+    },
+    what: "your references",
+  });
+  const forgetAside = useCallback(() => {
+    forgetEndFrame();
+    forgetClip();
+    forgetReferences();
+  }, [forgetEndFrame, forgetClip, forgetReferences]);
   const canvasClip = canvasKeyframe ? null : supportsContinuation ? (continuationClip?.dataUrl ?? null) : null;
   const canvasSource = canvasKeyframe ?? canvasClip;
   useEffect(() => {
@@ -1933,7 +1979,12 @@ function VideoGenerator({
       setAspect(matched.key);
       setPortrait(matched.portrait);
       setMatchSource((on) => on && keepsCanvas);
+      // The stored length is rounded differently while no model is loaded.
+      const sameLength = handLength.current && Math.abs(Number(handLength.current) - params.durationSeconds) < 0.25;
       if (params === videoDefaultRecipe) durationChosen.current = false;
+      else if (sameLength) durationChosen.current = true;
+      handLength.current = null;
+      if (!durationChosen.current) storeHandLength("");
       setDurationIntentSeconds(params.durationSeconds);
       setNegativeChoice(negativeFromStored(params));
       if (params.negativePrompt) setNegativeOpen(true);
@@ -1944,7 +1995,7 @@ function VideoGenerator({
       setAudioFlowShift(params.audioFlowShift);
       return { ...params, fps: rate };
     },
-    [keepsCanvas, numFrames, presetDurationOptions, presetFps, setPickedFps, sizeLimits, statusKnown, videoDefaultRecipe],
+    [keepsCanvas, numFrames, presetDurationOptions, presetFps, setPickedFps, sizeLimits, statusKnown, storeHandLength, videoDefaultRecipe],
   );
   const normalizeVideoPresetParams = useCallback(
     (params: VideoGenerationPresetParams) => {
@@ -2301,6 +2352,9 @@ function VideoGenerator({
     if (attention) setAttentionBackend(attention);
     const int8 = int8AttentionSelection(record.int8_attention);
     if (int8) setInt8Attention(int8);
+    const { speedMode: speed, transformerCache: cache } = loadedSpeedControls(record);
+    if (speed) setSpeedMode(speed);
+    if (cache) setTransformerCache(cache);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- resolvedKey stands for the record
   }, [resolvedKey, failedLoadReseed]);
 
@@ -2341,6 +2395,7 @@ function VideoGenerator({
         return;
       }
       showComposer();
+      forgetAside();
       // A loading pick must not apply defaults or rollback over this restore.
       restoredClip.current = null;
       if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
@@ -2351,7 +2406,7 @@ function VideoGenerator({
       if (video.seed != null) setSeed(String(video.seed));
       const connection = connectedVideoForRestore(connectedModels, video, generator);
       if (video.generator || video.connection_options) {
-        if (connection) setGenerator(connectedVideoId(connection));
+        if (connection) chooseRunOn(connectedVideoId(connection));
         setConnectedSettings({
           duration: video.duration_s != null ? Math.round(video.duration_s) : null,
           ratio: video.aspect_ratio ?? null,
@@ -2367,7 +2422,7 @@ function VideoGenerator({
         );
         return;
       }
-      if (localRefusal === null) setGenerator("");
+      if (localRefusal === null) chooseRunOn("");
       if (video.steps != null) setSteps(video.steps);
       if (video.guidance != null) setGuidance(video.guidance);
       if (video.flow_shift != null) setFlowShift(video.flow_shift);
@@ -2391,6 +2446,7 @@ function VideoGenerator({
       if (clipFps && clipFrames) {
         // The clip's own length, like its steps, does not follow to another model.
         durationChosen.current = false;
+        storeHandLength("");
         setDurationIntentSeconds(clipFrames / clipFps);
         if (!statusKnown) {
           setPendingPresetFps({ fps: clipFps });
@@ -2426,6 +2482,12 @@ function VideoGenerator({
           ? `Settings restored. Add ${conditioned} again to reproduce this clip.`
           : "Settings restored to inputs",
       );
+      const missingLoras = clipLorasNotLoaded(video.baked_loras, restoreStatusRef.current);
+      if (missingLoras.length > 0) {
+        toast.info(`This clip was made with ${missingLoras.length === 1 ? "a LoRA" : "LoRAs"}`, {
+          description: `Load ${missingLoras.join(", ")} with the model to reproduce this clip. A clip does not record the strength.`,
+        });
+      }
       const reloadModel = recipeModelToReload(video, restoreStatusRef.current, ggufQuantLabel);
       if (reloadModel) {
         restoredClip.current = { recipe: video, step: "waiting" };
@@ -2434,7 +2496,7 @@ function VideoGenerator({
         });
       }
     },
-    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf, dropArriving],
+    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf, storeHandLength, dropArriving, forgetAside, chooseRunOn],
   );
 
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3128,6 +3190,7 @@ function VideoGenerator({
         return started;
       };
       setBusy("loading");
+      cloudBeforePick.current = "";
       dismissLoadToast();
       lastLoadSig.current = null;
       loadToast.open(IDLE_PROGRESS, pickToast.take(pickToastId));
@@ -3538,7 +3601,7 @@ function VideoGenerator({
         if (quantRevert.current === revert) {
           revertPick(revert);
           quantRevert.current = null;
-        }
+        } else if (quantRevert.current === null) returnToCloud();
       };
       const started = await runGgufRepoPick({
         isCurrent,
@@ -3564,7 +3627,7 @@ function VideoGenerator({
       if (!started && pickGuard.isLatest(token)) giveBack();
       return started;
     },
-    [applyVideoModelDefaults, guidance, holdForLoad, loadOrStage, pickGuard, quant, releaseLoad, revertPick, steps],
+    [applyVideoModelDefaults, guidance, holdForLoad, loadOrStage, pickGuard, quant, releaseLoad, returnToCloud, revertPick, steps],
   );
 
   const abandonPick = useCallback(() => {
@@ -3597,6 +3660,8 @@ function VideoGenerator({
     }
   }, [abandonPick, active, releaseHiddenPick]);
 
+  const clipHere =
+    (followed !== null && followed.provider === null) || moreClips.some((clip) => clip.provider === null);
   // A diffusion model picked from the chat picker arrives as ?model= on this route. This route's
   // own match, never `strict: false`: that resolves to the ROOT match, whose search is
   // whatever route is live, and /hub names its selection with the same param.
@@ -3605,7 +3670,7 @@ function VideoGenerator({
   const handledRouteModel = useRef<string | null>(null);
   useEffect(() => {
     if (!active) return;
-    if (!videoPresets.hydrated) return;
+    if (!videoPresets.hydrated || recoveringVideo) return;
     const wanted = routeSearch?.model;
     // Reset once query is gone, else re-picking that model does nothing.
     if (!wanted) {
@@ -3624,7 +3689,14 @@ function VideoGenerator({
       confirmLinkedModel(wanted, () => void navigateSelf({ to: "/video", search: linked, replace: true }));
       return;
     }
+    if (busy !== null || clipHere) {
+      void navigateSelf({ to: "/video", search: {}, replace: true });
+      if (clipHere) tellClipHere();
+      else toast.info("Video is busy", { description: "Wait until it is done, then choose Run again." });
+      return;
+    }
     setFamilyOverride("auto");
+    leaveCloud();
     // Claim the page so an earlier staged download cannot land on top.
     const token = pickGuard.claim();
     void navigateSelf({ to: "/video", search: {}, replace: true });
@@ -3671,6 +3743,10 @@ function VideoGenerator({
   }, [
     active,
     applyVideoModelDefaults,
+    busy,
+    clipHere,
+    leaveCloud,
+    recoveringVideo,
     routeSearch?.model,
     routeSearch?.quant,
     routeSearch?.ggufQuant,
@@ -3783,22 +3859,15 @@ function VideoGenerator({
     dismissLoadAnyway();
   }, [pickToast, dismissLoadAnyway]);
 
-  const clipHere =
-    (followed !== null && followed.provider === null) || moreClips.some((clip) => clip.provider === null);
   const handleModelSelect = useCallback(
     (id: string, meta: ModelSelectorChangeMeta) => {
       if (meta.source === "external") {
-        setGenerator(id);
+        chooseRunOn(id);
         return;
       }
       if (busy !== null) return;
-      if (clipHere) {
-        toast.info("A clip is being made on this computer", {
-          description: "Wait for it or cancel it, then pick another model.",
-        });
-        return;
-      }
-      setGenerator("");
+      if (clipHere) return tellClipHere();
+      leaveCloud();
       beginPick();
       // Before any branch, since staging never sets `busy`.
       const token = pickGuard.claim();
@@ -3948,7 +4017,9 @@ function VideoGenerator({
       applyVideoModelDefaults,
       beginPick,
       busy,
+      chooseRunOn,
       clipHere,
+      leaveCloud,
       guidance,
       familyOverride,
       loadGgufRepoPick,
@@ -4026,10 +4097,18 @@ function VideoGenerator({
         return;
       }
       setPageMode("create");
-      if (args.trigger.trim()) setPrompt(args.trigger.trim());
+      const trigger = args.trigger.trim();
+      if (trigger) {
+        setPrompt(trigger);
+        if (prompt.trim() && prompt !== trigger)
+          toast("Your text was replaced", {
+            action: { label: "Undo", onClick: () => setPrompt((now) => (now === trigger ? prompt : now)) },
+          });
+      }
       beginPick();
       const token = pickGuard.claim();
       setFamilyOverride("auto");
+      leaveCloud();
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
       quantRevert.current = revert;
       setQuant(null);
@@ -4057,8 +4136,10 @@ function VideoGenerator({
       busy,
       clipHere,
       guidance,
+      leaveCloud,
       loadOrStage,
       pickGuard,
+      prompt,
       quant,
       revertPick,
       setFamilyOverride,
@@ -4501,7 +4582,10 @@ function VideoGenerator({
     if (busy !== null || generating) return;
     handleModelSelect(option.id, option.meta);
     setPrompt((current) => promptAfterStarter(current, entry, currentMediaCatalog().starters));
-    if (entry.width && entry.height) setResolutionIntent([entry.width, entry.height]);
+    if (entry.width && entry.height) {
+      showResolution([entry.width, entry.height]);
+      resolutionChosen.current = true;
+    }
   };
   const emptyNote = (
     <div className="flex flex-col items-center gap-3 text-muted-foreground">
@@ -4744,7 +4828,7 @@ function VideoGenerator({
         <LoadInlineStatus p={closedLoad} />
       )}
       {localRefusal !== null ? (
-        <CloudVideoPicker models={connectedModels} hosted={hosted} onPick={setGenerator} />
+        <CloudVideoPicker models={connectedModels} hosted={hosted} onPick={chooseRunOn} />
       ) : (
         <ModelSelector
           triggerDataTour="video-model"
@@ -4822,6 +4906,7 @@ function VideoGenerator({
       else if (id === "animate" || id === "continue") setPicking(id);
       else {
         setPicking(null);
+        forgetAside();
         setHeldStart(null);
         setFirstFrame(null);
         setLastFrame(null);
@@ -5054,6 +5139,7 @@ function VideoGenerator({
         const frames = Number(v);
         durationChosen.current = true;
         setDurationIntentSeconds(frames / fps);
+        storeHandLength(String(frames / fps));
         setNumFrames(frames);
       }}
       options={durationOptions.map((o) => [String(o.frames), `${o.seconds.toFixed(1)} s · ${o.frames} frames`])}
@@ -5097,8 +5183,8 @@ function VideoGenerator({
           </p>
         )
       }
-      onPick={setGenerator}
-      onLocal={() => setGenerator("")}
+      onPick={chooseRunOn}
+      onLocal={() => chooseRunOn("")}
     />
   );
   const sizeHint = `Sizes go in steps of ${sizeLimits.multiple} pixels. The model was trained at ${resolutionPresets.map(([w, h]) => `${w} × ${h}`).join(", ")}; other sizes may lower quality.`;
@@ -5407,8 +5493,7 @@ function VideoGenerator({
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
                       if (recallPrompt(e)) return;
-                      if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-                      e.preventDefault();
+                      if (!submitsOnEnter(e)) return;
                       const typed = e.currentTarget.value;
                       flushSync(() => setPrompt(typed));
                       setSubmitAsk((n) => n + 1);

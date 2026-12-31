@@ -5870,3 +5870,28 @@ def test_scheduled_chat_keeps_reported_usage_separate_from_active_context(monkey
     assert compute_profile_stats()["totals"]["totalTokens"] == 100
     _, row = export_usage_csv().splitlines()
     assert row.endswith(f",chat,{answer.model},95,5,100,30")
+
+
+def test_scheduled_chat_counts_the_prompts_of_earlier_tool_passes(monkeypatch):
+    from storage.profile_stats_db import compute_profile_stats
+
+    _serving_llama(monkeypatch, reasoning = False)
+    usage = {
+        "prompt_tokens": 140,
+        "completion_tokens": 40,
+        "total_tokens": 180,
+        "context_tokens": 150,
+        "prompt_tokens_details": {"cached_tokens": 20},
+        "prior_tool_prompts": {"input": 100, "cached": 50},
+    }
+    task, run = claim_manual_run()
+    final = {"choices": [], "usage": usage}
+    stream = _local_stream(
+        _delta("Done."), "data: " + json.dumps(final) + "\n\n", "data: [DONE]\n\n"
+    )
+    answer = generate(monkeypatch, FakeProducer(stream), task)
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+    saved = studio_db.list_chat_messages(thread_id)[1]["metadata"]["contextUsage"]
+    assert (saved["promptTokens"], saved["contextTokens"]) == (140, 150)
+    totals = compute_profile_stats()["totals"]
+    assert (totals["totalTokens"], totals["promptTokens"]) == (280, 240)

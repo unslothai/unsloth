@@ -26,6 +26,7 @@ export { modelCatalogVersion, subscribeModelCatalog } from "./model-catalog";
 
 export interface ProviderCapabilities {
   temperature: boolean;
+  maxTemperature?: number;
   topP: boolean;
   topK: boolean;
   minP: boolean;
@@ -758,6 +759,15 @@ const ALL_SUPPORTED: ProviderCapabilities = {
   presencePenalty: true,
 };
 
+// Keep saved presets unchanged when switching between providers.
+export function limitSamplingTemperature(
+  value: number,
+  capabilities?: ProviderCapabilities | null,
+): number {
+  const max = capabilities?.maxTemperature;
+  return max == null ? value : Math.min(value, max);
+}
+
 const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
   github_copilot: {
     temperature: false, topP: false, topK: false, minP: false,
@@ -796,6 +806,11 @@ const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
     repetitionPenalty: false,
     presencePenalty: false,
   },
+  // Mirror the sampling restrictions in backend/core/inference/providers.py.
+  azure: { ...OPENAI_COMPAT_BASE, temperature: false, topP: false, presencePenalty: false },
+  nvidia: { ...OPENAI_COMPAT_BASE, maxTemperature: 1, presencePenalty: false },
+  xai: { ...OPENAI_COMPAT_BASE, presencePenalty: false },
+  perplexity: { ...OPENAI_COMPAT_BASE, presencePenalty: false },
   mistral: OPENAI_COMPAT_BASE,
   gemini: {
     temperature: true,
