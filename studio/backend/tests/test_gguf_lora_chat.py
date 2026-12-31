@@ -450,7 +450,6 @@ _OFF = [{"id": 0, "scale": 0.0}]
 
 
 def _sides_sent(monkeypatch, real, turns, **request):
-    """The adapter scales and cache switch of every request that reaches llama-server."""
     from .test_gguf_chat_literal_think_tags import _post, _ThinkingGguf
 
     backend = _ThinkingGguf(real)
@@ -477,11 +476,9 @@ def test_a_base_reply_runs_without_the_adapter(monkeypatch, tools, build):
     real = _llama_server(monkeypatch, [_sse({"content": "answer"}), "data: [DONE]\n"])
     real._gguf_lora_path, real._server_build = "/runs/trained.gguf", build
     plain = (None, None)
-    # An older build would answer one side from cached tokens of the other.
     cache = None if build == 12498 else False
     sent = _sides_sent(monkeypatch, real, [None, True, False, True, None], tools = tools)
     assert sent == [plain, plain, (_OFF, cache), (None, cache), (None, cache)]
-    # A server started later holds no base reply.
     real._process = object()
     assert _sides_sent(monkeypatch, real, [True], tools = tools) == [plain]
     real._gguf_lora_path = None
@@ -534,7 +531,6 @@ def test_a_base_reply_keeps_the_adapter_off_through_its_tool_calls(monkeypatch):
     from .test_no_progress_tool_results import _call, _done, _make_backend, _run, _sse
 
     sent = []
-    # The last call has used up the turns, so the reply comes from the request without tools.
     streams = [[_call("a"), _done()], [_call("b"), _done()], [_sse({"content": "Done"}), _done()]]
     backend = _make_backend(monkeypatch, streams, sent)
     monkeypatch.setattr("core.inference.tools.execute_tool", lambda *args, **kwargs: "found")

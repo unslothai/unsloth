@@ -4071,7 +4071,6 @@ _LORA_AWARE_CACHE_BUILD = 12498
 
 
 def base_model_fields(backend, use_adapter) -> dict:
-    """Request fields for a reply without the adapter Studio attached; empty unless asked for."""
     if use_adapter is not False or not getattr(backend, "gguf_lora", None):
         return {}
     build = getattr(backend, "_server_build", None)
@@ -4090,7 +4089,6 @@ def _gave_base_replies(backend) -> bool:
 
 
 def with_cache_of_its_side(backend, payload: dict) -> dict:
-    """Older llama.cpp builds mix cached prompts of both sides of a comparison, so they get no cache there."""
     if "lora" in payload:
         backend._base_reply_process = getattr(backend, "_process", None)
     if not _gave_base_replies(backend):
@@ -79755,7 +79753,6 @@ class LlamaCppBackend:
         props = self._query_server_props()
         if props is None:
             return None
-        # "b13729-7108cc4"; 0 and 1 come from sources without tags.
         build = re.match(r"b(\d+)-", str(props.get("build_info") or ""))
         if build and int(build.group(1)) > 1:
             self._server_build = int(build.group(1))
