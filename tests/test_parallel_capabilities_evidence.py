@@ -762,6 +762,27 @@ def test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused(runs, refused)
         caps.check(dataclasses.replace(query, **refused))
 
 
+@pytest.mark.parametrize("mode", ["lora", "qlora"])
+def test_deepseek_v41_rl_over_stages_runs_dpo_and_grpo_on_two_stages_alone(mode):
+    query = caps.Query(
+        **_PP2,
+        family = "deepseek_v41",
+        moe = True,
+        mode = mode,
+        attention = "eager",
+        torch = (2, 14),
+    )
+    for trainer in ("dpo", "grpo"):
+        asked = dataclasses.replace(query, trainer = trainer)
+        caps.check(asked)
+        for layout in (dict(dp = 2), dict(ep = 2), dict(dp = 2, ep = 2), dict(tp = 2), dict(pp = 4)):
+            with pytest.raises(NotImplementedError):
+                caps.check(dataclasses.replace(asked, **layout))
+    for trainer in ("kto", "orpo", "other_rl"):
+        with pytest.raises(NotImplementedError):
+            caps.check(dataclasses.replace(query, trainer = trainer))
+
+
 @pytest.mark.parametrize("layout", [dict(dp = 2), dict(ep = 2), dict(dp = 2, ep = 2)])
 @pytest.mark.parametrize("trainer", ["sft", "dpo", "grpo"])
 def test_moe_cp_with_replicas_or_expert_parallel_follows_its_runs(trainer, layout):

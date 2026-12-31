@@ -825,7 +825,10 @@ class PipelineDriver:
         self.stats["relayouts"] += 1
         # The first stage embeds: here only the rows' shape and device count.
         shape = ids.new_empty((*ids.shape, 0), dtype = self.stage.activation_dtype)
-        return decoder._forward_segments(segments, ids, shape, want_hidden, **rest)
+        out = decoder._forward_segments(segments, ids, shape, want_hidden, **rest)
+        if out.hidden_states is not None:
+            out["hidden_states"] = _LastHiddenState(out.hidden_states)
+        return out
 
     def _agree_on_cuts(self, cuts, kwargs, rows, seq):
         """Every replica cuts alike: the smallest micro-batch count wins; a batch that cannot take it lowers it."""
@@ -1456,7 +1459,6 @@ class _OwnStagePast:
 
     def after(self, out, kv):
         """The stages before the last leave the decoder's forward at their boundary: its closing steps run here."""
-        self.decoder.__dict__.pop("_unsloth_stage_past", None)
         if not hasattr(out, "last_hidden_state"):
             if self.value.prefilling:
                 self.value.prefilling = False
