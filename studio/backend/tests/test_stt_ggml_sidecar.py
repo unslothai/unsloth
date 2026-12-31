@@ -595,6 +595,27 @@ def test_slim_child_env_reads_vendored_cuda_runtime_from_paired_llama(monkeypatc
     assert str(vendored.resolve()) in env[_loader_path_var()].split(os.pathsep)
 
 
+@pytest.mark.parametrize("system", ["win32", "linux"])
+def test_slim_child_env_finds_the_cublas_of_the_paired_llama_on_windows(
+    monkeypatch, tmp_path, system
+):
+    # Windows ARM64: cublas64_13.dll lies beside llama-server, and no wheel brings it without PyTorch.
+    import utils.prebuilt.runtime_libs as rl
+
+    monkeypatch.setattr(rl, "python_runtime_dirs", lambda: [])
+    monkeypatch.setattr(ggml_module.sys, "platform", system)
+    llama_bin = tmp_path / "llama.cpp" / "build" / "bin" / "Release"
+    llama_bin.mkdir(parents = True)
+    bindir = _make_cuda_bundle(tmp_path, runtime_line = None, linked_from = llama_bin)
+    (bindir / "ggml-cuda.dll").write_text("")
+    env = ggml_module._whisper_server_child_env(str(bindir / _SERVER_NAME))
+    parts = env["PATH" if system == "win32" else "LD_LIBRARY_PATH"].split(os.pathsep)
+    if system == "linux":
+        assert str(llama_bin.resolve()) not in parts
+    else:
+        assert parts.index(str(bindir.resolve())) < parts.index(str(llama_bin.resolve()))
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux loader path only")
 def test_child_env_omits_vendored_cuda_runtime_for_cpu_bundle(monkeypatch, tmp_path):
     import utils.prebuilt.runtime_libs as rl
