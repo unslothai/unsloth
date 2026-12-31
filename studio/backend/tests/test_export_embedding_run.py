@@ -38,12 +38,24 @@ def _run_folder(
     return str(folder)
 
 
+class _Encoder:
+    """A plain encoder; `_backend` declares SimpleNamespace to be the PEFT class."""
+
+    def __init__(self, config):
+        self.config = config
+
+
 class _SentenceModel(list):
     tokenizer = types.SimpleNamespace(save_pretrained = lambda folder: None)
 
-    def __init__(self, model_type):
+    def __init__(
+        self,
+        model_type,
+        adapter = True,
+    ):
         config = types.SimpleNamespace(model_type = model_type)
-        super().__init__([types.SimpleNamespace(auto_model = types.SimpleNamespace(config = config))])
+        encoder = types.SimpleNamespace(config = config) if adapter else _Encoder(config)
+        super().__init__([types.SimpleNamespace(auto_model = encoder)])
         self.saved = []
 
     def save_pretrained(self, folder):
@@ -67,7 +79,7 @@ def exporter(monkeypatch, tmp_path):
         module = sys.modules["test_core_export_backend_adapter_only"]
         monkeypatch.setattr(module, "_IS_CPU_BACKEND", False)
         monkeypatch.setattr(module, "_export_runtime_available", lambda: True)
-        model = _SentenceModel(model_type)
+        model = _SentenceModel(model_type, adapter)
 
         def from_pretrained(**kwargs):
             # The scan does not read the code that modules.json can name.
