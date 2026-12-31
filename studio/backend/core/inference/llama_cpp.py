@@ -14677,6 +14677,8 @@ _GEMMA_RESIDENT_DRAFT_UB = 64
 _GEMMA12_SHARED_MTP_CTX_ENV = "UNSLOTH_GEMMA12_SHARED_MTP_CTX"
 # On 16 GB the longer context would take 1 to 5% of the prompt cache.
 _GEMMA12_CARD_MIB = (11 * 1024, 12.5 * 1024)
+# There the drafter was charged for the micro-batch of the pictures, and it runs one row per chat.
+_GEMMA26_16GB_CARD_MIB = (15 * 1024, 17 * 1024)
 # Gemma-4-26B with one long chat and its drafter on a 24 GB Vulkan card.
 _GEMMA26_VK_ROOM_ENV = "UNSLOTH_GEMMA26_VK_ROOM"
 _GEMMA26_VK_ROOM_MIB = 32
@@ -65215,6 +65217,29 @@ class LlamaCppBackend:
                             )
                         )
                     )
+                    _gemma26_16gb_shared = (
+                        _gemma_shared_res_ub is not None
+                        and _moe_switch(_DRAFT_GRAPH_SWITCH) != "off"
+                        and self._architecture == "gemma4"
+                        and self._mtp_draft_gpu_backend(binary) == "cuda"
+                        and self._n_layers == 30
+                        and self._n_experts == 128
+                        and len(gpus) == 1
+                        and _GEMMA26_16GB_CARD_MIB[0]
+                        <= (total_by_idx.get(gpus[0][0]) or 0)
+                        <= _GEMMA26_16GB_CARD_MIB[1]
+                        and not _unified_margin_ids
+                        and gpu_memory_mode == "auto"
+                        and not use_fit
+                        and not intent.gguf_lora_path
+                        and launch_mmproj_path
+                        and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
+                        and _scratch_cache_type_kv in ("q8_0", "f16")
+                        and (
+                            n_parallel in (1, 2, 4)
+                            or (n_parallel == 3 and not _preempt.preempt_switch_forced())
+                        )
+                    )
                     # Text-only plans would pay for the context with prompt cache.
                     _gemma_chosen_ok = bool(
                         _gemma_shared_res_ub is not None
@@ -65232,6 +65257,7 @@ class LlamaCppBackend:
                         and (
                             (
                                 _gemma12_shared
+                                or _gemma26_16gb_shared
                                 or 19 * 1024 <= (total_by_idx.get(gpus[0][0]) or 0) <= 33 * 1024
                             )
                             if _gemma_shared_res_ub is not None
@@ -65281,7 +65307,7 @@ class LlamaCppBackend:
                             # A draft length set by hand, on the cards of the 26B model.
                             or (
                                 spec_draft_n_max is not None
-                                and not _gemma12_shared
+                                and not (_gemma12_shared or _gemma26_16gb_shared)
                                 and _mtp_eff_n_max in (1, 3, 4)
                             )
                         )
@@ -65334,14 +65360,17 @@ class LlamaCppBackend:
                             <= _gemma_budget,
                         )
                         # CUDA can convert the global Q8 cache in both graphs.
-                        # Preserve headroom on 12 GB and never shorten an existing plan.
+                        # Preserve headroom on 12-16 GB and never shorten an existing plan.
                         if (
                             _gemma_steps is not None
-                            and _gemma12_shared
+                            and (_gemma12_shared or _gemma26_16gb_shared)
                             and _gemma_rd_backend == "cuda"
                             and _scratch_cache_type_kv == "q8_0"
                         ):
-                            _gemma_steps = min(_gemma_steps, 192 * 1024 // 256)
+                            _gemma_steps = min(
+                                _gemma_steps,
+                                max(effective_ctx // 256, 192 * 1024 // 256),
+                            )
                         if _gemma_steps is not None and _gemma_steps * 256 > effective_ctx:
                             _gemma_resident_draft_ub = _gemma_target_draft_ub
                             logger.info(
@@ -65359,7 +65388,7 @@ class LlamaCppBackend:
                             _gemma_may_cost_parking = (
                                 _spec_canon_requested == "auto"
                                 and not _user_named_batch
-                                and not _gemma12_shared
+                                and not (_gemma12_shared or _gemma26_16gb_shared)
                             )
                             effective_ctx = max_available_ctx = _vram_fit_ctx = _gemma_steps * 256
 
