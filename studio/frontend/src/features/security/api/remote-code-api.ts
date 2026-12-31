@@ -101,8 +101,8 @@ export function ggufReviewScan(review: GgufReviewResponse): RemoteCodeScan {
   };
 }
 
-export async function approveGgufReview(fingerprint: string): Promise<void> {
-  const response = await authFetch("/api/models/gguf-review/approve", {
+export async function approveGgufReview(fingerprint: string, request = authFetch): Promise<void> {
+  const response = await request("/api/models/gguf-review/approve", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ fingerprint }),
@@ -121,9 +121,10 @@ export async function getRemoteCodeScan(
     modelLocalPath?: string | null;
     modelSnapshotPath?: string | null;
     modelSnapshotRepoId?: string | null;
+    request?: typeof authFetch;
   },
 ): Promise<RemoteCodeScan> {
-  const response = await authFetch("/api/models/remote-code-scan", {
+  const response = await (options?.request ?? authFetch)("/api/models/remote-code-scan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -173,9 +174,10 @@ export async function getRemoteCodeScan(
 /** Purges only the metadata cache the scan created, never weights. */
 export async function discardRemoteCodeDownload(
   modelName: string,
+  request = authFetch,
 ): Promise<void> {
   try {
-    await authFetch("/api/models/discard-remote-code", {
+    await request("/api/models/discard-remote-code", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model_name: modelName }),

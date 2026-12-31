@@ -33,6 +33,8 @@ export async function confirmStopRunningChatsIfNeeded(
   action = "Loading a different model",
   effect: StopRunningChatsEffect = "reload",
   model?: string,
+  request?: typeof import("@/features/auth").authFetch,
+  accountActive?: () => boolean,
 ): Promise<StopRunningChatsDecision> {
   const { runningByThreadId, localRunByThreadId } =
     useChatRuntimeStore.getState();
@@ -84,7 +86,7 @@ export async function confirmStopRunningChatsIfNeeded(
 
   // Local map is empty on reload, blind to other tabs.
   try {
-    const active = await getActiveGenerations(model);
+    const active = await getActiveGenerations(model, request);
     const entries = active.active ?? [];
     const merged = new Set(running);
     for (const threadId of active.thread_ids ?? []) {
@@ -103,6 +105,7 @@ export async function confirmStopRunningChatsIfNeeded(
     // Backend unreachable or old.
   }
 
+  if (accountActive && !accountActive()) throw new Error("Model selection account changed.");
   if (count === 0) {
     return {
       proceed: true,
@@ -129,6 +132,7 @@ export async function confirmStopRunningChatsIfNeeded(
     titles = [];
   }
 
+  if (accountActive && !accountActive()) throw new Error("Model selection account changed.");
   const confirmed = await useStopRunningChatsDialogStore
     .getState()
     .requestConfirm({ count, titles, action, hasNonChat, effect });

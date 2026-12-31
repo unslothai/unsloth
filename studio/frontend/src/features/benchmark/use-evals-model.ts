@@ -10,8 +10,10 @@ import type {
   ModelSelectorChangeMeta,
 } from "@/features/model-picker/components/model-selector/types";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { benchmarkAccountActive } from "@/features/benchmarks/lib/benchmark-account";
+import { benchmarkAccountActive, benchmarkFetch } from "@/features/benchmarks/lib/benchmark-account";
 import { pickNeedsLoad } from "./lib/needs-load";
+
+const pickerAccount = { active: benchmarkAccountActive, request: benchmarkFetch };
 
 export interface EvalsModel {
   /** On-device GGUFs: evals score through llama-server. */
@@ -36,7 +38,7 @@ export function useEvalsModel(active = true): EvalsModel {
     null,
   );
 
-  const { selectModel, loadingModel, refresh } = useChatModelRuntime();
+  const { selectModel, loadingModel, refresh } = useChatModelRuntime(pickerAccount);
   const inferenceParams = useChatRuntimeStore((s) => s.params);
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const chatModels = useChatRuntimeStore((s) => s.models);
@@ -94,6 +96,8 @@ export function useEvalsModel(active = true): EvalsModel {
           isGguf: meta.isGguf,
           forceReload: true,
           throwOnError: true,
+        }).catch(() => {
+          // The picker already reports load failures. A superseded account just exits.
         });
       }
     },

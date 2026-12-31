@@ -123,6 +123,7 @@ import {
 // eslint-disable-next-line no-restricted-imports -- The hub barrel imports chat; this lifecycle leaf does not.
 import { dismissStartToastsForModelSelection } from "@/features/hub/download-manager";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
+import { modelPickRequests, type ModelPickAccount } from "../api/model-pick-requests";
 import { ModelLoadDescription } from "../components/model-load-status";
 import {
   getDownloadProgress,
@@ -723,6 +724,7 @@ function unloadKeptModel(keptId: string): Promise<boolean> {
 
 export async function syncInferenceStatusToStore(options?: {
   signal?: AbortSignal;
+  account?: ModelPickAccount;
   adopting?: string;
   includeLoras?: boolean;
   preserveIdleUnloaded?: boolean;
@@ -735,9 +737,9 @@ export async function syncInferenceStatusToStore(options?: {
   const includeLoras = options?.includeLoras ?? true;
   const generation = ++syncGeneration;
   const loraGeneration = includeLoras ? ++loraSyncGeneration : null;
-  const superseded = () => generation !== syncGeneration;
+  const superseded = () => generation !== syncGeneration || options?.account?.active() === false;
   const loraSuperseded = () =>
-    loraGeneration !== null && loraGeneration !== loraSyncGeneration;
+    (loraGeneration !== null && loraGeneration !== loraSyncGeneration) || options?.account?.active() === false;
   const { setModels, setLoras, setCheckpoint, setModelsError } =
     useChatRuntimeStore.getState();
   setModelsError(null);
@@ -746,7 +748,7 @@ export async function syncInferenceStatusToStore(options?: {
     const variantAtStart = useChatRuntimeStore.getState().activeGgufVariant;
     const [listRes, statusRes, , idleUnloadArmed] = await Promise.all([
       listModels(),
-      getInferenceStatus(signal, options?.adopting ?? servedSelection()),
+      getInferenceStatus(signal, options?.adopting ?? servedSelection(), options?.account?.request),
       includeLoras
         ? listLoras().then(
             (lorasRes) => {
@@ -974,7 +976,15 @@ function endModelPick(model: { id: string; displayName: string; ggufVariant?: st
   }
 }
 
-export function useChatModelRuntime() {
+function pickerCalls(account?: ModelPickAccount) {
+  return modelPickRequests({
+    getInferenceStatus, fetchGgufStagedMetadata, validateModel, loadModel, unloadModel,
+    getGgufDownloadProgress, getDownloadProgress, getLoadProgress, prepareHfTokenForUse,
+    confirmGgufReview, confirmStopRunningChatsIfNeeded,
+  }, account);
+}
+
+export function useChatModelRuntime(account?: ModelPickAccount) {
   const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
   const models = useChatRuntimeStore((state) => state.models);
   const loras = useChatRuntimeStore((state) => state.loras);
@@ -992,7 +1002,7 @@ export function useChatModelRuntime() {
     let cancelled = false;
     loadMultiModelEnabled("Failed to read the multiple models setting").then(
       (enabled) => {
-        if (!cancelled) {
+        if (!cancelled && (!account || account.active())) {
           useChatRuntimeStore.getState().setKeepModelsLoaded(enabled);
         }
       },
@@ -1001,7 +1011,7 @@ export function useChatModelRuntime() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [account]);
 
   const [loadingModel, setLoadingModel] = useState<{
     id: string;
@@ -1090,13 +1100,14 @@ export function useChatModelRuntime() {
       externalChatSlotLoad?: boolean;
       previous?: { checkpoint: string; ggufVariant: string | null };
     }) => {
+      if (account && !account.active()) return;
       if (options?.waitForServerModel) {
         await refreshAndWaitForServerModel(options);
         return;
       }
-      await syncInferenceStatusToStore(options);
+      await syncInferenceStatusToStore(account ? { ...options, account } : options);
     },
-    [],
+    [account],
   );
 
   useEffect(
@@ -1127,6 +1138,8 @@ export function useChatModelRuntime() {
       expectedRun?: ActiveModelLoadRun,
       preserveCheckpoint = false,
     ): Promise<boolean> => {
+      const { unloadModel, getInferenceStatus } = pickerCalls(account);
+      if (account && !account.active()) return false;
       const run = activeLoadRunRef.current;
       if (!run || (expectedRun && !ownsModelLoadRun(run, expectedRun))) {
         return false;
@@ -1162,7 +1175,7 @@ export function useChatModelRuntime() {
               cancel_load_request_id: run.requestId,
             });
           }
-          if (!preserveCheckpoint) {
+          if (!preserveCheckpoint && (!account || account.active())) {
             if (!useChatRuntimeStore.getState().keepModelsLoaded || run.residentModelUnloaded) {
               clearCheckpoint();
             }
@@ -1170,6 +1183,7 @@ export function useChatModelRuntime() {
           }
           return true;
         } catch (error) {
+          if (account && !account.active()) return false;
           const detail =
             error instanceof Error ? error.message : "Unknown unload error";
           const message = `Failed to stop ${model?.displayName ?? "the model"}`;
@@ -1180,6 +1194,7 @@ export function useChatModelRuntime() {
             // The unabortable /load can still land: read status after the run stops.
             await run.settledPromise;
             await refresh();
+            if (account && !account.active()) return false;
             setModelsError(`${message}: ${detail}`);
           } catch (refreshError) {
             const refreshDetail =
@@ -1219,6 +1234,7 @@ export function useChatModelRuntime() {
                 run.residentModelUnloaded)
             ) {
               try {
+                if (account && !account.active()) throw new Error("Model selection account changed.");
                 restoreRollbackConfigForClear(run);
                 clearCheckpoint();
                 await refresh();
@@ -1241,7 +1257,7 @@ export function useChatModelRuntime() {
       run.cancelPromise = cancelPromise;
       return cancelPromise;
     },
-    [clearCheckpoint, refresh, setLoadToastDismissedState, setModelsError],
+    [account, clearCheckpoint, refresh, setLoadToastDismissedState, setModelsError],
   );
 
   const cancelLoadingWithCheckpointPolicy = useCallback(
@@ -1320,6 +1336,13 @@ export function useChatModelRuntime() {
 
   const selectModel = useCallback(
     async (selection: string | SelectedModelInput) => {
+      const {
+        getInferenceStatus, fetchGgufStagedMetadata, validateModel, loadModel, unloadModel,
+        getGgufDownloadProgress, getDownloadProgress, getLoadProgress, prepareHfTokenForUse,
+        confirmGgufReview, confirmStopRunningChatsIfNeeded,
+      } = pickerCalls(account);
+      const leftAccount = () => account?.active() === false;
+      if (leftAccount()) return;
       const pickedInChat =
         (typeof selection === "string" ? undefined : selection.pickedInChat) ??
         useChatRuntimeStore.getState().chatOwnsModel;
@@ -1343,6 +1366,7 @@ export function useChatModelRuntime() {
       let previousConfigForReplacement =
         typeof selection === "string" ? undefined : selection.previousConfig;
       const restorePreviousConfig = () => {
+        if (leftAccount()) return;
         if (previousConfigForReplacement) {
           applyPerModelConfigToRuntime(previousConfigForReplacement, {
             isDiffusion:
@@ -1416,6 +1440,7 @@ export function useChatModelRuntime() {
             toast.error("Model load cancelled.");
             if (activeRunBeforeCredentials) {
               void activeRunBeforeCredentials.settledPromise.then(async () => {
+                if (leftAccount()) return;
                 if (modelSelectionIntentEpoch !== loadIntentId) return;
                 if (!activeRunBeforeCredentials.residentModelUnloaded) {
                   const current = useChatRuntimeStore.getState();
@@ -1472,6 +1497,7 @@ export function useChatModelRuntime() {
         keepSpeculative = selection.config !== undefined;
       }
       if (modelSelectionIntentEpoch !== loadIntentId) return;
+      if (leftAccount()) return;
       // A prior run may have failed while this pick was waiting for Hub credentials.
       if (activeRunBeforeCredentials && activeLoadRunRef.current !== activeRunBeforeCredentials) {
         const current = useChatRuntimeStore.getState();
@@ -1545,6 +1571,7 @@ export function useChatModelRuntime() {
         };
       };
 
+      if (leftAccount()) return;
       // A different pick supersedes the load in flight.
       while (true) {
         const activeRun = activeLoadRunRef.current;
@@ -1574,6 +1601,7 @@ export function useChatModelRuntime() {
         if (!activeRun) break;
         inheritCancelledRunRollback(activeRun);
         const stopped = await cancelLoadRun(activeRun, true);
+        if (leftAccount()) return;
         // Cancellation can settle after release, so adopt the target again.
         inheritCancelledRunRollback(activeRun);
         if (modelSelectionIntentEpoch !== loadIntentId) {
@@ -1631,6 +1659,7 @@ export function useChatModelRuntime() {
             ),
           ).catch(() => null);
         const residentStatus = await readPickStatus();
+        if (leftAccount()) return;
         const pickedGpuIds = pendingConfig?.selectedGpuIds;
         if (residentStatus && pickedGpuIds !== undefined) {
           await ensureGpuDeviceCache().catch(() => {});
@@ -1654,6 +1683,7 @@ export function useChatModelRuntime() {
         const managedFlags = residentStatus && (!adoptOnly || pickedGpuIds !== undefined)
           ? await loadManagedLlamaFlags().catch(() => null)
           : null;
+        if (leftAccount()) return;
         const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
         const runsPickedSettings = (status: InferenceStatusResponse) =>
           (status.engine ?? "auto") === (comparedConfig.engine ?? "auto") &&
@@ -1817,6 +1847,7 @@ export function useChatModelRuntime() {
       // Hold the lifecycle lease through confirmation and loading. Wait, bounded, or both picks are lost.
       let lifecycleLease: ModelLifecycleLease | null = null;
       while (lifecycleLease === null) {
+        if (leftAccount()) return;
         lifecycleLease = useChatRuntimeStore
           .getState()
           .beginModelLoading("preparing");
@@ -1885,6 +1916,10 @@ export function useChatModelRuntime() {
       } catch (error) {
         releasePreflightLifecycleLease();
         throw error;
+      }
+      if (leftAccount()) {
+        releasePreflightLifecycleLease();
+        return;
       }
       if (!stopDecision.proceed) {
         modelLoadCancelEpoch += 1;
@@ -2348,6 +2383,7 @@ export function useChatModelRuntime() {
             ...nonStackEngineFields(stateBeforeUnload.params.engine),
           };
           try {
+            if (leftAccount()) throw new Error("Model selection account changed.");
             const validateNativePathLease = nativePathToken
               ? (await consumeNativePathToken(nativePathToken, "validate-model")).nativePathLease
               : undefined;
@@ -2629,6 +2665,7 @@ export function useChatModelRuntime() {
                   validation.requires_trust_remote_code,
                 forceCancelActive,
               });
+              if (leftAccount()) throw new Error("Model selection account changed.");
               // The install unloads the previous model even on failure, so later exits must roll back.
               if (
                 useTransformersUpgradeDialogStore
@@ -2650,6 +2687,8 @@ export function useChatModelRuntime() {
               || validation.requires_security_review
             ) {
               const approved = await confirmRemoteCodeIfNeeded({
+                request: account?.request,
+                active: account?.active,
                 modelName: modelId,
                 hfToken,
                 requiresTrustRemoteCode: true,
@@ -2670,6 +2709,7 @@ export function useChatModelRuntime() {
               ? (await consumeNativePathToken(nativePathToken, "load-model")).nativePathLease
               : undefined;
 
+            if (leftAccount()) throw new Error("Model selection account changed.");
             stopQueuedRuns(stopDecision, keepsOthers || touchesOnlySelected);
             if (currentCheckpoint && !keepsOthers) {
               // /load fetches a missing GGUF before stopping the resident; failed download keeps it.
@@ -2934,6 +2974,7 @@ export function useChatModelRuntime() {
             await readLoadedStatus(async () => {
               await refresh({ signal: abortCtrl.signal, adopting: loadResponse.native_load_id ?? modelId });
             }, pickedInChat);
+            if (leftAccount()) return;
             postLoadRefresh.needed = Boolean(
               (loadResponse.is_gguf || isGguf || ggufVariant) &&
                 !isExternalModelId(modelId),
@@ -2959,6 +3000,7 @@ export function useChatModelRuntime() {
               });
             }
           } catch (error) {
+            if (leftAccount()) throw error;
             notifyLocalPromptQueueLoadFailed(lifecycleLease);
             if (abortCtrl.signal.aborted) throw error;
             // An unanswered load may still be running; only roll back an answered failure.
@@ -3580,6 +3622,7 @@ export function useChatModelRuntime() {
         };
 
         const pollProgress = async () => {
+          if (leftAccount()) return;
           if (!downloadComplete && engineLoad && (await pollEngineDownload())) return;
           if (!downloadComplete) {
             await pollDownload();
@@ -3598,6 +3641,7 @@ export function useChatModelRuntime() {
 
         try {
           await performLoad();
+          if (leftAccount()) return;
           if (abortCtrl.signal.aborted) return;
           const notice = loadFallbackNotice(
             keepsModel ? "Settings applied" : `${toastDisplayName} loaded`,
@@ -3627,7 +3671,7 @@ export function useChatModelRuntime() {
             });
           }
         } catch (err) {
-          if (!abortCtrl.signal.aborted) {
+          if (!abortCtrl.signal.aborted && !leftAccount()) {
             const message =
               err instanceof Error ? err.message : "Failed to load model";
             const { summary, detail } = loadFailureToastParts(message);
@@ -3671,12 +3715,16 @@ export function useChatModelRuntime() {
         } finally {
           if (progressInterval) clearInterval(progressInterval);
           resetLoadingUiForRun(loadRun);
-          if (postLoadRefresh.needed && !abortCtrl.signal.aborted) {
+          if (postLoadRefresh.needed && !abortCtrl.signal.aborted && !leftAccount()) {
             void refreshContextUsage({ afterModelLoad: true });
           }
         }
       } catch (error) {
         // A superseded run must not restore over the replacement, which owns restoration.
+        if (leftAccount()) {
+          resetLoadingUiForRun(loadRun);
+          return;
+        }
         if (modelSelectionIntentEpoch === loadIntentId) restorePreviousConfig();
         if (abortCtrl.signal.aborted) return;
         resetLoadingUiForRun(loadRun);
@@ -3720,6 +3768,7 @@ export function useChatModelRuntime() {
       }
     },
     [
+      account,
       cancelLoading,
       checkpoint,
       loras,
@@ -3883,10 +3932,13 @@ export function useChatModelRuntime() {
 
   const pickModel = useCallback<typeof selectModel>(
     (selection) =>
-      trackLocalPick(typeof selection === "string" ? { id: selection } : selection, () =>
-        selectModel(selection),
+      trackLocalPick(
+        typeof selection === "string" ? { id: selection } : selection,
+        () => selectModel(selection),
+        false,
+        account?.active,
       ),
-    [selectModel],
+    [account, selectModel],
   );
   const pickNpuModel = useCallback<typeof loadNpuModel>(
     (modelPath, reload) => trackLocalPick({ id: modelPath }, () => loadNpuModel(modelPath, reload)),
