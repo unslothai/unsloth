@@ -1070,8 +1070,7 @@ def _restaged_checkpoint_refusal(checkpoint_path) -> Optional[str]:
 
 
 def _with_base_processor(tokenizer, *sources: str, **load_kw):
-    """Put a bare tokenizer into the first processor found: the run's own keeps its image settings, a text-only
-    run saved none and the export still needs the base's (mmproj)."""
+    """Put a bare tokenizer into the first processor found: the run's own, else the base's (mmproj needs one)."""
     if tokenizer is None or hasattr(tokenizer, "tokenizer"):
         return tokenizer
     unread = None
@@ -1086,7 +1085,7 @@ def _with_base_processor(tokenizer, *sources: str, **load_kw):
         if not hasattr(processor, "tokenizer"):
             continue
         if unread:
-            # Transformers 4 names some processors only in a config.json, which an adapter folder does not have.
+            # Transformers 4 finds some processors only through config.json, which adapter folders lack.
             with contextlib.suppress(Exception):
                 processor = type(processor).from_pretrained(unread, **load_kw)
         processor.tokenizer = tokenizer
