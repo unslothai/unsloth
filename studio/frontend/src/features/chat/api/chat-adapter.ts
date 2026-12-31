@@ -2479,8 +2479,7 @@ function previousVideoTurn(
       const base64 = extractVideoPartBase64(part);
       if (base64) {
         if (external) {
-          // The reply to this upload identifies its destination. Never fall back
-          // to an older clip if this one belongs to a different connection.
+          // A mismatched reply stamp must end the search, not fall back to an older clip.
           const reply = messages[messages.indexOf(message) + 1];
           const stamp = reply?.role === "assistant"
             ? reply.metadata?.custom?.modelStamp as ModelStamp | undefined
