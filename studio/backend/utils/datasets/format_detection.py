@@ -108,23 +108,23 @@ def _inspect_conversation_column(
 _ASKING_ROLES = frozenset({"user", "human", "input", "system", "developer"})
 
 
-def _asks_only(value) -> bool:
-    """A chat without an answer: the question side of a row, not a chat to train on."""
-    turns = wrapped_messages(value)
-    return (
-        isinstance(turns, list)
-        and bool(turns)
-        and all(
-            isinstance(turn, dict)
-            and str(turn.get("role") or turn.get("from")).strip().lower() in _ASKING_ROLES
-            for turn in turns
-        )
-    )
+def _column_roles(rows, column_name) -> set[str]:
+    """Roles over all rows; empty if a row holds something other than a chat."""
+    roles = set()
+    for row in rows:
+        turns = wrapped_messages(row.get(column_name)) if isinstance(row, dict) else None
+        if turns is None:
+            continue
+        if not isinstance(turns, list) or not all(isinstance(turn, dict) for turn in turns):
+            return set()
+        roles.update(str(turn.get("role") or turn.get("from")).strip().lower() for turn in turns)
+    return roles
 
 
 def _is_question_column(rows, column_name) -> bool:
-    chats = [row.get(column_name) for row in rows if isinstance(row, dict) and row.get(column_name)]
-    return bool(chats) and all(_asks_only(chat) for chat in chats)
+    """Chats without an answer: the question side of a row, not a chat to train on."""
+    roles = _column_roles(rows, column_name)
+    return bool(roles) and roles <= _ASKING_ROLES
 
 
 def _has_message_prompt_completion(
@@ -189,11 +189,17 @@ def _detect_conversation_column(
         return trace_candidates[0]
     if len(trace_candidates) > 1:
         return unknown_exact
-    if len(structural_candidates) == 1:
+    if not questions and len(structural_candidates) == 1:
         return structural_candidates[0]
-    exact = [question for question in questions if question["chat_column"] in CONVERSATION_COLUMNS]
-    if not structural_candidates and (exact or len(questions) == 1):
-        return {**(exact or questions)[0], "asks_only": True}
+    if questions:
+        exact = [q for q in questions if q["chat_column"] in CONVERSATION_COLUMNS]
+        found = exact[:1] or (questions if not structural_candidates else [])
+        if len(structural_candidates) == 1:
+            # A reply without its question is the other half of the row, not the chat.
+            if _column_roles(rows, structural_candidates[0]["chat_column"]) & _ASKING_ROLES:
+                found = structural_candidates
+        if len(found) == 1:
+            return {**found[0], "columns_first": True}
     if unknown_exact is not None:
         return unknown_exact
     return None
@@ -256,7 +262,7 @@ def detect_dataset_format(dataset):
             conversation = wrapped
     if conversation:
         # Every label of a chat without an answer is masked, so another column with the answer goes first.
-        if conversation.pop("asks_only", False) and detect_custom_format_heuristic(dataset):
+        if conversation.pop("columns_first", False) and detect_custom_format_heuristic(dataset):
             conversation = None
     if conversation:
         return conversation
@@ -325,8 +331,12 @@ def detect_custom_format_heuristic(dataset):
         sample = next(iter(dataset))
     except StopIteration:
         return None
-    question_chats = [column for column in sample if _asks_only(sample[column])]
-    all_columns = [column for column in sample if column not in question_chats]
+    rows = _sample_dataset_rows(dataset)
+    message_pair = bool(rows) and _has_message_prompt_completion(rows, list(sample), unwrap = True)
+    question_chats = (
+        [] if message_pair else [column for column in sample if _is_question_column(rows, column)]
+    )
+    all_columns = list(sample.keys())
 
     mapping = {}
 
@@ -560,7 +570,11 @@ def detect_custom_format_heuristic(dataset):
         and not has_keyword(col, assistant_words)
     ]
 
-    assistant_potential = [col for col in content_columns if has_keyword(col, assistant_words)]
+    assistant_potential = [
+        col
+        for col in content_columns
+        if col not in question_chats and has_keyword(col, assistant_words)
+    ]
     user_potential = [
         col
         for col in content_columns
@@ -580,6 +594,23 @@ def detect_custom_format_heuristic(dataset):
         assistant_col = None
 
     user_candidates = []
+    named_chats = [col for col in question_chats if col in user_potential]
+    if question_chats and not (named_chats and _column_roles(rows, assistant_col)):
+        # A text question goes before its chat; a passage beside the chat is only context.
+        texts = [
+            col
+            for col in user_potential
+            if col.lower() in user_words_high_priority
+            and isinstance(sample[col], str)
+            and not is_context_column(col)
+        ]
+        user_potential = texts or (named_chats or question_chats)[:1]
+        if not texts:
+            user_candidates.append((user_potential[0], 0))
+        content_columns = [
+            col for col in content_columns if col not in question_chats or col in user_potential
+        ]
+
     for col in user_potential:
         if col == assistant_col:
             continue
@@ -658,10 +689,6 @@ def detect_custom_format_heuristic(dataset):
     has_user = any(role == "user" for role in mapping.values())
     has_assistant = any(role == "assistant" for role in mapping.values())
 
-    if question_chats and not has_user:
-        mapping[question_chats[0]] = "user"
-        has_user = True
-
     if not has_user and len(remaining_columns) > 0:
         for col in remaining_columns[1:]:
             if (
@@ -679,7 +706,7 @@ def detect_custom_format_heuristic(dataset):
                 mapping[col] = "system"
                 break
 
-    if has_message_prompt_completion(dataset):
+    if message_pair:
         mapping = {
             col: role
             for col, role in mapping.items()

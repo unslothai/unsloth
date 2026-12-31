@@ -83,12 +83,48 @@ def test_the_turns_of_a_question_chat_stay_apart():
 def test_a_chat_with_an_answer_stays_the_chat(rows, column):
     detected = detect_dataset_format(Dataset.from_list(rows))
     assert (detected["format"], detected["chat_column"]) == ("chatml", column)
-    assert "asks_only" not in detected
+    assert "columns_first" not in detected
+
+
+@pytest.mark.parametrize("question", ["prompt", "question", "messages"])
+@pytest.mark.parametrize("context", [None, "Be short."])
+@pytest.mark.parametrize("answer", ["4", _CHAT[1:]], ids = ["text", "chat"])
+def test_a_question_chat_is_joined_with_its_answer_and_context(question, context, answer):
+    row = {question: _ASK, "response": answer, **({"context": context} if context else {})}
+    system = [("system", context)] if context else []
+    assert _turns([row]) == [[*system, ("user", "2 + 2?"), ("assistant", "4")]]
+
+
+def test_a_prompt_completion_chat_keeps_its_context():
+    row = {"prompt": _ASK, "completion": _CHAT[1:]}
+    rows = [{**row, "context": "Be short."}, {**row, "context": ""}]
+    turns = [("user", "2 + 2?"), ("assistant", "4")]
+    assert _turns(rows) == [[("system", "Be short."), *turns], turns]
+    prompts = format_dataset(Dataset.from_list(rows), format_type = "auto")["dataset"]["prompt"]
+    assert [[turn["role"] for turn in prompt] for prompt in prompts] == [
+        ["system", "user"],
+        ["user"],
+    ]
+
+
+def test_a_question_chat_beside_replies_to_compare_reads_as_before():
+    row = {"messages": _ASK, "chosen": _CHAT[1:], "rejected": _CHAT[1:]}
+    assert detect_dataset_format(Dataset.from_list([row]))["chat_column"] == "messages"
+
+
+def test_an_empty_first_chat_does_not_hide_the_question():
+    row = {"messages": _ASK, "answer": "4", "note": "easy"}
+    assert _turns([{**row, "messages": None}, row])[1] == [("user", "2 + 2?"), ("assistant", "4")]
 
 
 @pytest.mark.parametrize("context", ["", "  ", None])
 @pytest.mark.parametrize(
-    "mapping", [None, {"question": "user", "context": "system", "answer": "assistant"}]
+    "mapping",
+    [
+        None,
+        {"question": "user", "context": "system", "answer": "assistant"},
+        {"question": "user", "context": "system", "answer": "assistant", "__system_prompt": ""},
+    ],
 )
 def test_an_empty_context_opens_no_system_turn(context, mapping):
     rows = [{"question": "2 + 2?", "context": context, "answer": "4"}] + [
