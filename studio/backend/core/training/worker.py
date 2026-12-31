@@ -2665,16 +2665,30 @@ def _mlx_audio_rows(
     return rows, image_col
 
 
+def _mlx_training_size(model, processor, resize):
+    """fit(read) is the row that read() returns, with its pictures at the size MLXTrainer uses."""
+    if resize is not None or getattr(processor, "image_processor", None) is None:
+        return None
+    try:
+        from unsloth_zoo.mlx.utils import _resolve_vlm_image_size, _vlm_rows_at_training_size
+    except ImportError:  # an older unsloth-zoo
+        return None
+    return _vlm_rows_at_training_size(
+        _resolve_vlm_image_size(None, getattr(model, "_config", {}), processor)
+    )
+
+
 def _adapt_for_mlx_vlm(
     items,
     resize = None,
     image_layout = None,
     hub = None,
     turn_fields = False,
+    fit = None,
 ):
-    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried."""
-    adapted = []
-    for item in items:
+    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried. With fit, a list gives its rows away."""
+
+    def adapt(item):
         images = []
         videos = []
         messages = []
@@ -2750,8 +2764,20 @@ def _adapt_for_mlx_vlm(
                 'every {"type": "video"} part needs a clip in the same message '
                 "or a video in the row's video column."
             )
-        adapted.append(out)
-    return adapted
+        return out
+
+    if fit is None or not hasattr(items, "__getitem__"):
+        return [adapt(item) for item in items]
+
+    def taken(index):
+        item = items[index]
+        if isinstance(items, list):
+            items[index] = None  # or it keeps the original picture
+        return adapt(item)
+
+    # A broken picture's error is a cycle that holds the formatter's rows, and fit leaves held pictures.
+    gc.collect()
+    return [fit(lambda: taken(index)) for index in range(len(items))]
 
 
 def _own_mlx_video_values(value, hub = None):
@@ -3787,11 +3813,17 @@ def _run_mlx_training(
                     else None
                 )
                 dataset = _adapt_for_mlx_vlm(
-                    dataset, resize = vision_image_size, image_layout = image_layout
+                    dataset,
+                    resize = vision_image_size,
+                    image_layout = image_layout,
+                    fit = _mlx_training_size(model, tokenizer, vision_image_size),
                 )
                 if eval_dataset is not None:
                     eval_dataset = _adapt_for_mlx_vlm(
-                        eval_dataset, resize = vision_image_size, image_layout = image_layout
+                        eval_dataset,
+                        resize = vision_image_size,
+                        image_layout = image_layout,
+                        fit = _mlx_training_size(model, tokenizer, vision_image_size),
                     )
         elif is_vlm:
             from utils.datasets.format_conversion import _HubClips
@@ -3816,11 +3848,12 @@ def _run_mlx_training(
                     else None
                 )
                 dataset = _adapt_for_mlx_vlm(
-                    vlm_info["dataset"],
+                    vlm_info.pop("dataset"),
                     resize = vision_image_size,
                     image_layout = vision_image_layout,
                     hub = clip_hub,
                     turn_fields = vlm_info.get("detected_format") == "sharegpt_with_images",
+                    fit = _mlx_training_size(model, tokenizer, vision_image_size),
                 )
             else:
                 errors = vlm_info.get("errors", [])
@@ -3844,11 +3877,12 @@ def _run_mlx_training(
                         else None
                     )
                     eval_dataset = _adapt_for_mlx_vlm(
-                        ev_info["dataset"],
+                        ev_info.pop("dataset"),
                         resize = vision_image_size,
                         image_layout = vision_image_layout,
                         hub = clip_hub,
                         turn_fields = ev_info.get("detected_format") == "sharegpt_with_images",
+                        fit = _mlx_training_size(model, tokenizer, vision_image_size),
                     )
                 else:
                     eval_errors = ev_info.get("errors", [])
