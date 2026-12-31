@@ -85,6 +85,34 @@ def _running_downloads() -> list:
     return repos
 
 
+def _stopped_downloads(scans) -> list:
+    """Models with an unfinished file, which a user can resume."""
+    from hub.utils.hf_cache_state import repo_cache_dir_has_incomplete_blobs
+
+    known = companion_assets.known_companion_base_ids()
+    # The name of an unfinished file is not on disk, so it counts as both formats.
+    names = ("model.gguf", "transformer/model.safetensors")
+    files = [SimpleNamespace(file_name = name, file_path = name) for name in names]
+    return [
+        SimpleNamespace(
+            repo_id = repo.repo_id,
+            repo_type = "model",
+            repo_path = "",
+            revisions = [SimpleNamespace(files = files)],
+        )
+        for repo_key, copies in _repos_by_id(scans).items()
+        if repo_key not in known
+        for repo in copies
+        if not _repo_holds_denoiser(repo)
+        and repo_cache_dir_has_incomplete_blobs(Path(repo.repo_path))
+    ]
+
+
+def stopped_download_needs(repo_id: str, scans) -> bool:
+    stopped = _stopped_downloads(scans)
+    return bool(stopped) and bool(_required(scans, stopped).get(repo_id.strip().lower()))
+
+
 def _required(scans, running, **kwargs) -> dict[str, set[str]]:
     scans = [*scans, _SingleRepoScan(running)] if running else scans
     return companion_assets.required_companion_bases(scans, **kwargs)
@@ -368,7 +396,13 @@ def _delete_impact_blocking(
         # The orphan list is table-only, so never advertise a base known only by a recorded link.
     parts = companion_assets.hosted_supporting_names(stored_id) if variant else ()
     if parts and removes_last_checkpoint:
-        left = sum(_repo_blob_bytes(r, only = lambda n, _path: n.lower() in parts) for r in repos)
+        left = sum(
+            _repo_blob_bytes(r, only = lambda name, _path: name.lower() in parts) for r in repos
+        )
+        # The deleted file can be one of the parts itself.
+        left -= sum(
+            _variant_bytes(r, variant, preferred_path) for r in repos if not _repo_holds_denoiser(r)
+        )
         holders = sorted(required_after.get(stored_id.strip().lower(), ()))
         if left and (holders or not own.unread):
             entry = {"repo_id": stored_id, "size_bytes": left, "needed_by": holders}
@@ -519,7 +553,10 @@ def _orphan_companions_blocking() -> dict:
         return {"companions": [], "total_bytes": 0, "unread_folders": unread, "withheld": True}
     # A model that this account cannot see needs its files too.
     running = _running_downloads()
-    required = _required(cache_inventory.all_hf_cache_scans(), running, own_files = own.files)
+    everything = cache_inventory.all_hf_cache_scans()
+    required = _required(
+        everything, [*running, *_stopped_downloads(everything)], own_files = own.files
+    )
     downloading = {repo.repo_id.lower() for repo in running}
     known = companion_assets.known_companion_base_ids()
     # A mirror with a GGUF in ANY root is installed; its copies elsewhere feed that GGUF.

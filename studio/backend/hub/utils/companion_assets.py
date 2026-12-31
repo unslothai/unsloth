@@ -513,6 +513,7 @@ def leftover_is_needed(repo, copies: Iterable) -> bool:
     """Whether a copy without a model still serves its own repository."""
     from hub.utils.hf_cache_state import repo_cache_dir_has_incomplete_blobs
 
+    copies = list(copies)
     repo_id = str(getattr(repo, "repo_id", "") or "")
     supporting = hosted_supporting_names(repo_id)
 
@@ -523,8 +524,8 @@ def leftover_is_needed(repo, copies: Iterable) -> bool:
     if not own:
         return False
     # The unfinished file is the model itself.
-    if _normalise(repo_id) in _video_gguf_repos() and repo_cache_dir_has_incomplete_blobs(
-        Path(repo.repo_path)
+    if _normalise(repo_id) in _video_gguf_repos() and any(
+        repo_cache_dir_has_incomplete_blobs(Path(copy.repo_path)) for copy in copies
     ):
         return True
     return any(
@@ -1129,12 +1130,15 @@ def _add_hosted_dependents(
         unread = set() if gguf else {_HOSTED_GGUF_VAE, _NATIVE_PART}
         if not reads_denoisers:
             unread |= {_HOSTED_DENOISER, _HOSTED_PIPELINE_ENCODER}
+        mirrors = {_normalise(name) for name in _with_mirrors([own])}
         for repo_key, owners in listed.items():
             if repo_key == own:
                 continue
+            # Lightricks/LTX-2.5 is gated: its .safetensors file reads the parts of the mirror.
+            skip = unread - {_NATIVE_PART} if repo_key in mirrors else unread
             if any(
                 (r, f) in families
-                and k not in unread
+                and k not in skip
                 and (gguf or k != _HOSTED_SPARE_VAE or (r, f) not in whole_vaes)
                 for r, f, k in (cached[repo_key] if repo_key in cached else owners)
             ):

@@ -1458,6 +1458,50 @@ def test_an_unfinished_model_file_keeps_the_parts_beside_it(monkeypatch, tmp_pat
     assert _offered() == {H3_GGUF: 100}
 
 
+@pytest.mark.parametrize(
+    "parts, model",
+    [
+        (_parts("h3")[0], H3_GGUF),
+        (_parts("h3")[0], "unsloth/MiniMax-H3-Image-GGUF"),
+        (_parts("wan-encoder")[0], "QuantStack/Wan2.2-T2V-A14B-GGUF"),
+        (_base_repo(), GGUF_REPO),
+    ],
+    ids = ["h3", "h3-image", "wan-a14b", "klein"],
+)
+def test_a_stopped_download_in_another_folder_keeps_its_parts(monkeypatch, tmp_path, parts, model):
+    stopped = _repo(model, [], cache = str(tmp_path))
+    _install(monkeypatch, parts, stopped)
+    assert set(_offered()) == {parts.repo_id}
+    part = Path(stopped.repo_path) / "blobs" / f"{'a' * 64}.incomplete"
+    part.parent.mkdir(parents = True)
+    part.write_bytes(b"part")
+    assert _offered() == {}
+    with pytest.raises(HTTPException) as refused:
+        deletion._delete_cached_model_blocking(
+            parts.repo_id, None, None, parts.repo_path, only_if_orphan = True
+        )
+    assert refused.value.status_code == 409
+
+
+def test_the_gated_ltx_2_5_file_keeps_the_parts_of_its_mirror(monkeypatch):
+    from core.inference.video_ltx25 import LTX25_SINGLE_DIT, LTX25_SINGLE_FILE_REPO
+
+    left, _model = _parts("ltx-2.5")
+    model = _repo(LTX25_SINGLE_FILE_REPO, [(LTX25_SINGLE_DIT, 9)])
+    _install(monkeypatch, left, model)
+    assert _offered() == {}
+    assert companion_cleanup.companion_dependents(left.repo_id) == [model.repo_id]
+
+
+def test_a_deleted_part_is_not_named_as_left_behind(monkeypatch):
+    _install(monkeypatch, _repo(H3_GGUF, [(H3_QWEN, 100), H3_AUDIO]))
+    impact = asyncio.run(
+        companion_cleanup.delete_impact_response(H3_GGUF, gguf_variant_key(H3_QWEN))
+    )
+    assert impact["reclaimed_bytes"] == 100
+    assert [row["size_bytes"] for row in impact["freeable_companions"]] == [H3_AUDIO[1]]
+
+
 def test_a_copy_of_the_parts_is_offered_once_the_model_has_its_own(monkeypatch):
     spare = _repo(H3_GGUF, [(H3_QWEN, 100)])
     model = _repo(H3_GGUF, [H3_QUANT_GGUF], cache = "/other-cache")

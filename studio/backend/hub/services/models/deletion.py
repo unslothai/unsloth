@@ -1697,7 +1697,7 @@ def _delete_cached_model_blocking(
                 companion_assets.repo_is_install(repo, scans)
                 or companion_assets.leftover_is_needed(repo, everywhere)
                 for repo in copies
-            )
+            ) and not companion_cleanup.stopped_download_needs(repo_id, scans)
         except Exception as e:
             logger.warning(f"Orphan re-check failed for {repo_id}; refusing delete: {e}")
             raise HTTPException(
