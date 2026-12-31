@@ -53,12 +53,23 @@ def test_real_sharded_model_counts_loaded_tensors_and_preserves_weights(
 
 
 @pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("gguf_loaded_before", [False, True])
 def test_quantized_tensor_is_counted_only_after_success_and_hooks_restore(
-    fail, diffusers_available
+    fail, gguf_loaded_before, diffusers_available, monkeypatch
 ):
+    import logging
+
     import torch
+    from diffusers.loaders import single_file_model
     from diffusers.models import model_loading_utils as loading
 
+    if gguf_loaded_before:
+        from core.inference.diffusion import _install_gguf_dim_restore
+        for module in (loading, single_file_model):
+            monkeypatch.setattr(
+                module, "load_model_dict_into_meta", module.load_model_dict_into_meta
+            )
+        _install_gguf_dim_restore(logging.getLogger("t"))
     model = torch.nn.Linear(3, 2, device = "meta")
     values = torch.nn.Linear(3, 2).state_dict()
     original_set, original_meta = (

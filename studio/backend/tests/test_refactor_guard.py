@@ -110,11 +110,16 @@ def test_no_guarded_function_is_driven_by_a_sentinel():
 
     assert not undrivable, f"no argument fixture for: {undrivable}"
 
+    def always_the_same(func):
+        answers = (repr(refactor_guard._drive(func, text)) for text in corpus)
+        first = next(answers)
+        return all(answer == first for answer in answers)
+
     constant = sorted(
         name
         for module in refactor_guard.BEHAVIOUR_MODULES
         for name, func in refactor_guard._guarded_functions(module)
-        if len({repr(refactor_guard._drive(func, text)) for text in corpus}) == 1
+        if always_the_same(func)
     )
 
     assert len(constant) <= 4, f"too many functions pin a single value: {constant}"

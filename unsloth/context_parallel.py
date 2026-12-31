@@ -784,7 +784,8 @@ def _router_aux_scale(trainer, size: int) -> float:
 
     inner = _router_loss_owner(getattr(trainer, "model", None))
     if inner is not None and any(
-        "unsloth_ga_scale_aux_loss" in fn.__code__.co_names for fn in _forward_functions(inner)
+        "unsloth_ga_scale_aux_loss" in fn.__code__.co_names + fn.__code__.co_freevars
+        for fn in _forward_functions(inner)
     ):
         return 1.0
     compute_loss = getattr(type(trainer), "compute_loss", None)

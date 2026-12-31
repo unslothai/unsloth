@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import sys
 from pathlib import Path
@@ -1996,7 +1997,12 @@ class TestNativeToolFormats:
             ),
         ],
     )
-    def test_a_reply_that_is_not_all_declared_well_formed_blocks_stays_text(self, name, text):
+    def test_a_reply_that_is_not_all_declared_well_formed_blocks_stays_text(
+        self, name, text, request
+    ):
+        # torch.compile in an earlier test raises it, and the 1,100 brackets then parse
+        request.addfinalizer(functools.partial(sys.setrecursionlimit, sys.getrecursionlimit()))
+        sys.setrecursionlimit(1000)
         assert _heal_native(name, text, ("Bash",)) == ([], text)
 
     @pytest.mark.parametrize(

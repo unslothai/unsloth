@@ -374,9 +374,11 @@ def local_cosmos3_pipeline_family(path: Optional[str]) -> Optional[str]:
     import json
     from pathlib import Path
 
+    from utils.scan_listing import scan_text
+
     def _read(name: str) -> Optional[dict]:
         try:
-            data = json.loads((Path(str(path)).expanduser() / name).read_text(encoding = "utf-8"))
+            data = json.loads(scan_text(Path(str(path)).expanduser() / name))
         except (OSError, ValueError, TypeError):
             return None
         return data if isinstance(data, dict) else None

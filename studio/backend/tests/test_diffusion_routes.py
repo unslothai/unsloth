@@ -293,6 +293,20 @@ def test_engine_prediction_runs_off_the_event_loop(client, monkeypatch, post):
     assert on_loop and not any(on_loop)
 
 
+def test_download_plan_names_the_engine_its_files_are_for(client, monkeypatch):
+    import core.inference.diffusion_engine_router as engine_router
+
+    body = dict(model_path = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-image-turbo-Q4_K_S.gguf")
+    assert _post_download_plan(client, **body).json()["engine"] == "diffusers"
+    monkeypatch.setattr(engine_router, "predict_engine", lambda fam, **kw: "mlx")
+    import core.inference.mlx_diffusion_backend as mlx_backend
+
+    monkeypatch.setattr(
+        mlx_backend, "get_mlx_diffusion_backend", diffusion_module.get_diffusion_backend
+    )
+    assert _post_download_plan(client, **body).json()["engine"] == "mlx"
+
+
 def test_load_generate_status_unload_roundtrip(client):
     loaded = _post_load(
         client,

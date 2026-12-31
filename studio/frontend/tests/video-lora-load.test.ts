@@ -190,7 +190,7 @@ test("the video load and Reapply carry the selection; single-file loads never do
     /\.\.\.\(videoLoraKind\(opts\.kind\) && videoLoraSpecs\(opts\.loras, true\) \? \{ loras: videoLoraSpecs\(opts\.loras, true\) \} : \{\}\),/,
   );
   // The download plan needs the LoRAs, so it never stages a hosted quantized denoiser.
-  const plan = page.slice(page.indexOf("const plan = await getVideoDownloadPlan({\n          model_path: opts.displayRepoId ?? repoId,"));
+  const plan = page.slice(page.indexOf("=> getVideoDownloadPlan({\n          model_path: id,"));
   assert.match(
     plan.slice(0, 1400),
     /\.\.\.\(videoLoraKind\(opts\.kind\) && videoLoraSpecs\(opts\.loras, true\) \? \{ loras: videoLoraSpecs\(opts\.loras, true\) \} : \{\}\),\n        \}\);/,

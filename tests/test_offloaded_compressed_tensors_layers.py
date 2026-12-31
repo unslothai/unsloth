@@ -3,6 +3,7 @@
 
 """Compressed-tensors layers that do not fit on the GPU must answer as if they did."""
 
+import gc
 import json
 import os
 import sys
@@ -25,6 +26,8 @@ from _nvfp4_fixtures import (  # noqa: E402
 )
 
 import unsloth  # noqa: E402, F401
+from unsloth import _fp8_copies  # noqa: E402
+from unsloth.models import gguf_packed, loader_utils  # noqa: E402
 from unsloth.models.loader_utils import (  # noqa: E402
     _leave_compressed_tensors_out,
     _prepare_compressed_tensors_model,
@@ -322,3 +325,221 @@ def test_a_packed_layer_already_cast_on_disk_is_refused(tmp_path):
     layer._hf_hook.weights_map = OffloadedWeightsLoader(index = cast, save_folder = str(tmp_path))
     with pytest.raises(RuntimeError, match = "its values are lost"):
         _prepare_compressed_tensors_model(model)
+
+
+GB = 10**9
+
+
+def _room(monkeypatch, folder, ram, disk):
+    folder.mkdir(exist_ok = True)
+    monkeypatch.setattr(gguf_packed, "_host_available_bytes", lambda: ram)
+    monkeypatch.setattr(loader_utils, "_offload_disk", lambda: (str(folder), disk), raising = False)
+    return folder
+
+
+def _packed_in_memory(layer):
+    """16-bit bytes that the layer's quantized weights add to the RAM they already take."""
+    store = layer.self_attn.q_proj._hf_hook.weights_map.dataset
+    linears = [m for m in layer.modules() if hasattr(m, "quantization_scheme")]
+    return sum(2 * m.in_features * m.out_features for m in linears) - sum(
+        v.nbytes for k, v in store.state_dict.items() if "_proj." in k
+    )
+
+
+@pytest.mark.parametrize("kind", ["fp8", "nvfp4", "int4"])
+def test_a_layer_on_disk_stays_there_without_an_offload_folder(tmp_path, monkeypatch, kind):
+    if kind == "nvfp4" and int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip("transformers 4 rounds the global scale of the layer in memory")
+    path = _checkpoint(tmp_path, kind)
+    want = _logits(_load(path, torch.bfloat16))
+    temp = _room(monkeypatch, tmp_path / "temp", ram = 100 * GB, disk = GB)
+    model = _load(path, torch.bfloat16, device_map = ONE_LAYER)
+    assert torch.equal(_logits(model), want)
+    (folder,) = temp.iterdir()
+    assert any("q_proj" in f.name or f.name.startswith("ct_disk") for f in folder.rglob("*"))
+    if not _converts_offloading(kind):
+        store = model.model.layers[1].self_attn.q_proj._hf_hook.weights_map.dataset
+        assert not store.state_dict
+    del model
+    store = None
+    gc.collect()
+    assert not list(temp.iterdir())
+
+
+def test_the_folder_stays_while_a_replaced_layer_still_reads_from_it(tmp_path, monkeypatch):
+    path = _checkpoint(tmp_path, "nvfp4")
+    temp = _room(monkeypatch, tmp_path / "temp", ram = 100 * GB, disk = GB)
+    model = _load(path, torch.bfloat16, device_map = ONE_LAYER)
+    _logits(model)
+    store = model.model.layers[1].self_attn.q_proj._hf_hook.weights_map.dataset
+    name = next(key for key in store.index if key.endswith("q_proj.weight"))
+    del model
+    gc.collect()
+    assert store[name].dtype == torch.bfloat16
+    del store
+    gc.collect()
+    assert not list(temp.iterdir())
+
+
+@pytest.mark.parametrize("kind", ["fp8", "nvfp4", "int4", "int8"])
+@pytest.mark.parametrize("ram", ["enough", "half", "none"])
+def test_a_layer_in_host_memory_moves_to_disk_when_the_ram_is_short(
+    tmp_path, monkeypatch, kind, ram
+):
+    path = _checkpoint(tmp_path, kind)
+    want = _logits(_load(path, torch.bfloat16))
+    model = _load(path, torch.bfloat16)
+    layer = model.model.layers[1]
+    _offload_to_host_memory(layer)
+    share = {"enough": 1.01, "half": 0.5, "none": 0.001}[ram] / gguf_packed._DENSE_HOST_SHARE
+    temp = _room(monkeypatch, tmp_path / "temp", int(_packed_in_memory(layer) * share), GB)
+    assert torch.equal(_logits(model), want)
+    on_disk = [f for f in temp.rglob("*") if f.suffix in (".dat", ".safetensors")]
+    assert bool(on_disk) == (ram != "enough")
+    if not _converts_offloading(kind):
+        weights = sum(f.name.endswith("weight.dat") for f in on_disk)
+        assert weights in {"enough": [0], "half": range(1, 7), "none": [7]}[ram]
+    del model, layer
+    gc.collect()
+    assert not list(temp.iterdir())
+
+
+@pytest.mark.parametrize("kind", ["fp8", "nvfp4"])
+def test_two_layers_with_the_same_names_do_not_share_files(tmp_path, monkeypatch, kind):
+    path = _checkpoint(tmp_path, kind)
+    want = _logits(_load(path, torch.bfloat16))
+    model = _load(path, torch.bfloat16)
+    for layer in model.model.layers:
+        _offload_to_host_memory(layer)
+    temp = _room(monkeypatch, tmp_path / "temp", ram = 1, disk = GB)
+    assert torch.equal(_logits(model), want)
+    assert any(temp.iterdir())
+
+
+@pytest.mark.parametrize("kind", ["fp8", "nvfp4"])
+def test_too_little_ram_and_disk_is_said_before_anything_is_unpacked(tmp_path, monkeypatch, kind):
+    model = _load(_checkpoint(tmp_path, kind), torch.bfloat16)
+    layer = model.model.layers[1]
+    _offload_to_host_memory(layer)
+    store = layer.self_attn.q_proj._hf_hook.weights_map.dataset
+    before = {name: value.dtype for name, value in store.state_dict.items()}
+    temp = _room(monkeypatch, tmp_path / "temp", ram = 1000, disk = 1000)
+    with pytest.raises(RuntimeError, match = "GB of RAM and .* GB of disk"):
+        _prepare_compressed_tensors_model(model)
+    assert {name: value.dtype for name, value in store.state_dict.items()} == before
+    assert not list(temp.iterdir())
+
+
+def test_an_own_offload_folder_is_used_and_kept(tmp_path, monkeypatch):
+    path = _checkpoint(tmp_path, "nvfp4")
+    temp = _room(monkeypatch, tmp_path / "temp", ram = 100 * GB, disk = GB)
+    own = tmp_path / "own"
+    model = _load(path, torch.bfloat16, device_map = ONE_LAYER, offload_folder = str(own))
+    _prepare_compressed_tensors_model(model)
+    del model
+    gc.collect()
+    assert any(own.iterdir()) and not list(temp.iterdir())
+
+
+def test_a_model_without_offloading_never_asks_for_the_free_room(tmp_path, monkeypatch):
+    def asked(*args):
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(gguf_packed, "_host_available_bytes", asked)
+    monkeypatch.setattr(loader_utils, "_offload_disk", asked, raising = False)
+    _logits(_load(_checkpoint(tmp_path, "nvfp4"), torch.bfloat16))
+
+
+def test_the_folder_of_a_killed_process_goes_and_one_in_use_stays(tmp_path):
+    dead, alive = tmp_path / "unsloth-offload-dead", tmp_path / "unsloth-offload-alive"
+    for folder in (dead, alive):
+        folder.mkdir()
+        (folder / "weight.dat").write_bytes(b"1")
+    (dead / _fp8_copies.IN_USE_FILE).touch()
+    assert _fp8_copies.hold(str(alive))
+    users = [torch.nn.Linear(1, 1), torch.nn.Linear(1, 1)]
+    folder = loader_utils._temporary_offload_folder(str(tmp_path), users)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        [alive.name, os.path.basename(folder)]
+    )
+    users.pop()
+    gc.collect()
+    assert os.path.isdir(folder)
+    users.pop()
+    gc.collect()
+    assert not os.path.isdir(folder)
+    _fp8_copies._HELD.pop(str(alive)).close()
+
+
+def test_an_unmarked_folder_with_such_a_name_is_the_users(tmp_path):
+    own = tmp_path / "unsloth-offload-mymodel1"
+    own.mkdir()
+    (own / "weight.dat").write_bytes(b"1")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "weights.safetensors").write_bytes(b"1")
+    killed = tmp_path / "unsloth-offload-abcd_123"
+    unfinished = tmp_path / "unsloth-offload-abcd1234.partial-abcd1234"
+    (unfinished / "copy").mkdir(parents = True)
+    killed.mkdir()
+    (killed / _fp8_copies.IN_USE_FILE).touch()
+    if os.name != "nt":
+        (killed / "layer.safetensors").symlink_to(outside / "weights.safetensors")
+        (killed / "folder").symlink_to(outside)
+        (tmp_path / "unsloth-offload-linked12").symlink_to(outside)
+    user = torch.nn.Linear(1, 1)
+    folder = loader_utils._temporary_offload_folder(str(tmp_path), [user])
+    assert not killed.exists() and not unfinished.exists()
+    assert (own / "weight.dat").exists() and (outside / "weights.safetensors").exists()
+    assert [p.name for p in outside.iterdir()] == ["weights.safetensors"]
+    del user
+    gc.collect()
+    assert not os.path.isdir(folder)
+
+
+@pytest.mark.parametrize("kind", ["fp8", "nvfp4"])
+@pytest.mark.parametrize("ranks", ["1", "2"])
+def test_layers_that_fitted_in_ram_load_without_room_on_disk(tmp_path, monkeypatch, kind, ranks):
+    path = _checkpoint(tmp_path, kind)
+    want = _logits(_load(path, torch.bfloat16))
+    model = _load(path, torch.bfloat16)
+    _offload_to_host_memory(model.model.layers[1])
+    monkeypatch.setenv("LOCAL_WORLD_SIZE", ranks)
+    ram = int(_packed_in_memory(model.model.layers[1]) * 1.05)
+    temp = _room(monkeypatch, tmp_path / "temp", ram, disk = 0)
+    assert torch.equal(_logits(model), want)
+    assert not list(temp.iterdir())
+
+
+@pytest.mark.skipif(
+    not _converts_offloading("fp8"), reason = "accelerate's own offloading has no links"
+)
+@pytest.mark.parametrize("kind", ["fp8", "int4"])
+@pytest.mark.parametrize("place", ["disk", "ram"])
+def test_windows_without_the_right_to_make_links(tmp_path, monkeypatch, kind, place):
+    from compressed_tensors.offload.cache import DiskCache
+
+    path = _checkpoint(tmp_path, kind)
+    want = _logits(_load(path, torch.bfloat16))
+    before = (tmp_path / "model.safetensors").read_bytes()
+
+    def refused(*args, **kwargs):
+        error = OSError("A required privilege is not held by the client")
+        error.winerror = 1314
+        raise error
+
+    # The property itself, so that the test leaves the class as it was.
+    monkeypatch.setattr(
+        DiskCache, "create_checkpoint_symlink", DiskCache.__dict__["create_checkpoint_symlink"]
+    )
+    monkeypatch.setattr(os, "symlink", refused)
+    loader_utils._copy_layers_where_links_are_refused()
+    temp = _room(monkeypatch, tmp_path / "temp", ram = 1, disk = GB)
+    if place == "disk":
+        model = _load(path, torch.bfloat16, device_map = ONE_LAYER)
+    else:
+        model = _load(path, torch.bfloat16)
+        _offload_to_host_memory(model.model.layers[1])
+    assert torch.equal(_logits(model), want)
+    assert any(temp.rglob("ct_disk*"))
+    assert (tmp_path / "model.safetensors").read_bytes() == before

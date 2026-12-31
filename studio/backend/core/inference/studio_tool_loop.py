@@ -1355,8 +1355,8 @@ def _append_user_turn(conversation: list[dict[str, Any]], content: str) -> None:
     conversation.append(LoopNotice(role = "user", content = content))
 
 
-async def _on_loop(call: Callable[..., Any], **kwargs: Any) -> Any:
-    return call(**kwargs)
+async def _on_loop(call: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    return call(*args, **kwargs)
 
 
 def _advance_tool_stream(generator: Any, outcome: dict[str, Any]) -> Any:
@@ -1584,6 +1584,7 @@ async def _stream_with_studio_tools(
     allowed_tool_names = _tool_names(tools)
     tool_call_timeout = policy.timeout
     from state.tool_policy import (
+        OS_SANDBOXED_TOOLS,
         account_tool_stream,
         can_ask_the_user,
         needs_tool_confirmation,
@@ -2267,8 +2268,9 @@ async def _stream_with_studio_tools(
                 permission_mode, bypass_permissions
             )
             python_analyses = PythonCallAnalyses() if name == "python" else None
-            # Computer use looks at the desktop here (window names can take a process to read): off the event loop.
-            off_loop = asyncio.to_thread if name == COMPUTER_TOOL_NAME else _on_loop
+            # These checks can start a process or walk folders: off the event loop.
+            slow_to_check = name == COMPUTER_TOOL_NAME or name in OS_SANDBOXED_TOOLS
+            off_loop = asyncio.to_thread if slow_to_check else _on_loop
             needs_confirmation = await off_loop(
                 needs_tool_confirmation,
                 confirm_tool_calls = confirm_tool_calls,
@@ -2288,7 +2290,8 @@ async def _stream_with_studio_tools(
             needs_confirmation = (
                 needs_confirmation or image_share is not None or paid is not None or quoted
             )
-            strict_isolation = requires_os_isolation(
+            strict_isolation = await off_loop(
+                requires_os_isolation,
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
                 permission_mode = permission_mode,
@@ -2304,34 +2307,37 @@ async def _stream_with_studio_tools(
             decision_slot = (
                 begin_tool_decision(session_id, approval_id) if needs_confirmation else None
             )
-            bind_permission_upgrade(
-                decision_slot,
-                live_permissions,
-                eligible = image_share is None and paid is None and not quoted,
-            )
-            if needs_confirmation:
-                note_host_access(approval_id, name, arguments)
-
-            connection = bind_mcp_approval(decision_slot, decision.tool_name)
-            start_event = await off_loop(decision.tool_start_event)
-            start_event["approval_id"] = approval_id
-            start_event["awaiting_confirmation"] = needs_confirmation
-            if connection:
-                start_event["mcp_connection"] = connection_token(connection)
-            if quoted and needs_confirmation:
-                start_event["quoted_call"] = True
-            if image_share is not None:
-                start_event["image_disclosure"] = image_share["disclosure"]
-            if paid is not None:
-                paid.asked(decision_slot)
-                start_event["paid_picture"] = await asyncio.to_thread(paid.card)
-            sandbox_paths = None
-            if needs_confirmation:
-                sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
-                if sandbox_paths is not None:
-                    start_event["sandbox_paths"] = sandbox_paths.card()
             denied = False
+            # Cancelling a check must drop the slot too.
             try:
+                bind_permission_upgrade(
+                    decision_slot,
+                    live_permissions,
+                    eligible = image_share is None and paid is None and not quoted,
+                )
+                if needs_confirmation:
+                    await off_loop(note_host_access, approval_id, name, arguments)
+
+                connection = bind_mcp_approval(decision_slot, decision.tool_name)
+                start_event = await off_loop(decision.tool_start_event)
+                start_event["approval_id"] = approval_id
+                start_event["awaiting_confirmation"] = needs_confirmation
+                if connection:
+                    start_event["mcp_connection"] = connection_token(connection)
+                if quoted and needs_confirmation:
+                    start_event["quoted_call"] = True
+                if image_share is not None:
+                    start_event["image_disclosure"] = image_share["disclosure"]
+                if paid is not None:
+                    paid.asked(decision_slot)
+                    start_event["paid_picture"] = await asyncio.to_thread(paid.card)
+                sandbox_paths = None
+                if needs_confirmation:
+                    sandbox_paths = await off_loop(
+                        sandbox_paths_for_card, name, arguments, session_id, sandbox_level
+                    )
+                    if sandbox_paths is not None:
+                        start_event["sandbox_paths"] = sandbox_paths.card()
                 yield _status_sse(
                     awaiting_approval_status(name) if needs_confirmation else decision.status_text
                 )

@@ -8,7 +8,9 @@ import pytest
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_cp_tp_rl_gloo import _close, _run, reference  # noqa: E402,F401
+from _cp_tp_rl_runs import close as _close  # noqa: E402
+from _cp_tp_rl_runs import reference  # noqa: E402,F401
+from _cp_tp_rl_runs import run_worker as _run  # noqa: E402
 from test_moe_pp_trainers_gloo import CLASSES  # noqa: E402
 
 pytestmark = pytest.mark.timeout(900)
@@ -45,13 +47,24 @@ def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(
         pytest.skip(reason = "GRPO trains without a router loss, and Gemma 4 has none")
     if run == "lora" and arch != "mm:gemma4_moe":
         pytest.skip(reason = "without the router loss these are checked in 4-bit only")
+    trl = pytest.importorskip("trl")
+    if kind == "grpo" and not hasattr(trl.GRPOTrainer, "_generate_single_turn"):
+        pytest.skip(reason = "the worker records the rollouts of a newer TRL")
+    if (
+        router_loss
+        and arch == "mm:qwen3_5_moe"
+        and not hasattr(trl.SFTConfig, "router_aux_loss_coef")
+    ):
+        pytest.skip(reason = "TRL 0.23 stops: Transformers 5.5 returns no router loss for this model")
     if RUNS[run]["four"]:
         pytest.importorskip("bitsandbytes")
     axes, replicas = LAYOUTS[layout]
     run = dict(RUNS[run], gc = "unsloth")
-    # The router loss is not linear in the rows: one process takes each replica's rows as a micro-batch.
-    alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = replicas))
-    tmp, one = reference(kind, arch, 4, **alone)
+    # The router loss is not linear in the rows: the reference takes each replica's rows as a micro-batch. Without it,
+    # one batch: a forward's own mean weighs accumulated micro-batches equally, not by their tokens.
+    parts = replicas if router_loss else 1
+    alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = parts))
+    tmp, one = reference(kind, arch, 4 * replicas // parts, **alone)
     ranks = _run(tmp, kind, 4, arch, 4, axes, **run)
     whole = dict(ranks[-1], grads = {}, state = {})
     owned = {0: set(), 1: set()}
