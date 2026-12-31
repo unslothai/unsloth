@@ -456,11 +456,15 @@ def test_everything_outside_the_mask_stays_as_it_was(
 def test_extend_fades_only_inside_the_new_area(fake_runtime, tmp_path, monkeypatch):
     import diffusers
     import numpy as np
+    from routes.inference import _inpaint_mask_kwargs
 
     monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", _PilInpaintPipeline, raising = False)
     backend = _loaded_backend(tmp_path)
     job, picture, mask = _picture_job((480, 320), (320, 0, 480, 320))
-    image = np.asarray(backend.generate(**job, extending = True)["images"][0]).astype(int)
+    request = types.SimpleNamespace(workflow = "outpaint")
+    extra = _inpaint_mask_kwargs(backend.generate, request)
+    assert extra == {"extending": True}
+    image = np.asarray(backend.generate(**job, **extra)["images"][0]).astype(int)
     assert np.array_equal(image[mask == 0], picture[mask == 0])
     # 2 % of the kept side: the strip that Extend redraws although it still holds the picture.
     assert (image[:, 327:] == (0, 200, 0)).all()
