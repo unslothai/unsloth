@@ -1127,7 +1127,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         two = _q(cp = 2, cp_backend = "ulysses", **{**moe_q, **extra})
         assert caps.cell_status(two)[0] == "supported", (extra, caps.cell_status(two))
         caps.check(two)
-        for more in (dict(cp = 4), dict(dp = 2), dict(cp_backend = "ring")):
+        for more in (dict(cp = 4), dict(dp = 4), dict(cp_backend = "ring")):
             wider = dataclasses.replace(two, **more)
             assert caps.cell_status(wider)[0] != "supported", (extra, more)
     caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", **moe_q))
