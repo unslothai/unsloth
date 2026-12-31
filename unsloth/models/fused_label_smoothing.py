@@ -229,10 +229,17 @@ def _shift_missed(trainer, model):
 class _StepLabelSmoother:
     """LabelSmoother averages one micro-batch before Transformers 5.15; this averages over the step."""
 
-    def __init__(self, original, num_items_in_batch, count):
+    def __init__(
+        self,
+        original,
+        num_items_in_batch,
+        count,
+        parts = None,
+    ):
         self.original = original
         self.num_items_in_batch = num_items_in_batch
         self.count = count
+        self.parts = parts
         self.epsilon = original.epsilon
         self.ignore_index = original.ignore_index
 
@@ -246,6 +253,8 @@ class _StepLabelSmoother:
         if shift_labels:
             labels = labels[..., 1:]
         active = (labels != self.ignore_index).sum().to(loss.device)
+        if self.parts is not None:
+            return (loss / self.parts).masked_fill(active == 0, 0.0)
         divisor = self.num_items_in_batch
         # Before 5.14 the count of an evaluation batch includes the first column, which nothing predicts.
         if self.count is not None and not torch.is_grad_enabled():
@@ -253,6 +262,19 @@ class _StepLabelSmoother:
         if isinstance(divisor, torch.Tensor):
             divisor = divisor.to(loss.device)
         return (loss * (active / divisor)).masked_fill(active == 0, 0.0)
+
+
+def _micro_batches(trainer):
+    """How many equal parts Trainer adds up to one loss: micro-batches, times the devices it multiplies by."""
+    args = trainer.args
+    parts = 1
+    if torch.is_grad_enabled():
+        parts = getattr(
+            trainer, "current_gradient_accumulation_steps", args.gradient_accumulation_steps
+        )
+    if args.average_tokens_across_devices:
+        parts *= trainer.accelerator.num_processes if args.n_gpu <= 1 else args.n_gpu
+    return parts
 
 
 def _over_the_step(trainer, smoother, num_items_in_batch):
@@ -266,7 +288,11 @@ def _over_the_step(trainer, smoother, num_items_in_batch):
     ):
         return smoother
     return _StepLabelSmoother(
-        smoother, num_items_in_batch, getattr(trainer, "_get_num_items_in_batch", None)
+        smoother,
+        num_items_in_batch,
+        getattr(trainer, "_get_num_items_in_batch", None),
+        # Trainer counts labels != -100: with another ignore_index every micro-batch keeps its own mean.
+        None if smoother.ignore_index == -100 else _micro_batches(trainer),
     )
 
 

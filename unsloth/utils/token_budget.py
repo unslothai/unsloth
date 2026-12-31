@@ -627,7 +627,9 @@ def _repeat_length_groups_after_a_resume(sampler):
     def __iter__(self):
         if self.generator is not None or self._unsloth_seed is None or not self._unsloth_epoch:
             return order(self)
-        self.generator = torch.Generator().manual_seed(self._unsloth_seed + self._unsloth_epoch)
+        # initial_seed() is unsigned: after manual_seed(-1) the sum would not fit in 64 bits.
+        seed = (self._unsloth_seed + self._unsloth_epoch) % 2**64
+        self.generator = torch.Generator().manual_seed(seed)
         try:
             return order(self)
         finally:
