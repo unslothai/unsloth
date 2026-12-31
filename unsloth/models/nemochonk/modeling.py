@@ -529,6 +529,24 @@ class NemoChonkExperts(nn.Module):
         if packed:
             self._register_state_dict_hook(_packed_state_dict_hook)
 
+    def _load_from_state_dict(self, state_dict, prefix, meta, strict, missing, *args):
+        """A loaded model takes the names its own state_dict gives: TRL's reference model is filled this way."""
+        filled = set()
+        for name in ("gate_up", "down"):
+            param = self._parameters.get(f"{name}_proj")
+            keys = [f"{prefix}{name}_{kind}" for kind in ("blocks", "scales")]
+            old = (getattr(param, "data", None), getattr(param, "mxfp4_scales", None))
+            if old[1] is None or any(key not in state_dict for key in keys):
+                continue
+            if any(state_dict[key].shape != tensor.shape for key, tensor in zip(keys, old)):
+                continue  # reported as missing and unexpected keys
+            with torch.no_grad():
+                for key, tensor in zip(keys, old):
+                    tensor.copy_(state_dict.pop(key))
+            filled.add(f"{prefix}{name}_proj")
+        super()._load_from_state_dict(state_dict, prefix, meta, strict, missing, *args)
+        missing[:] = [key for key in missing if key not in filled]
+
     def finalize_packed(self):
         if not any(f"{name}_blocks" in self._parameters for name in ("gate_up", "down")):
             return self

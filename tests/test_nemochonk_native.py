@@ -858,10 +858,41 @@ else:
         env.pop(name, None)
     root = os.path.dirname(os.path.dirname(os.path.abspath(unsloth.__file__)))
     env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
-    command = [sys.executable, "-c", code, checkpoint[0]]
-    run = subprocess.run(command, env = env, capture_output = True, text = True)
-    assert run.returncode == 0, run.stderr[-2000:]
-    assert not cache.exists()
+    import shutil
+
+    renamed = shutil.copytree(
+        checkpoint[1], tmp_path / "my_model"
+    )  # only its config says what it is
+    for path in (checkpoint[0], str(renamed)):
+        command = [sys.executable, "-c", code, path]
+        run = subprocess.run(command, env = env, capture_output = True, text = True)
+        assert run.returncode == 0, run.stderr[-2000:]
+        assert not cache.exists()
+
+
+def test_a_loaded_model_takes_its_own_state_dict(checkpoint):
+    """TRL loads the checkpoint again as the reference model, and the policy's weights are then copied into it."""
+    policy, copy = load(checkpoint[1], torch.float32), load(checkpoint[1], torch.float32)
+    own = {name: value.clone() for name, value in policy.state_dict().items()}
+    assert any(name.endswith("experts.down_scales") for name in own)
+    with torch.no_grad():
+        for name, param in copy.named_parameters():
+            param.zero_()
+            if getattr(param, "mxfp4_scales", None) is not None:
+                param.mxfp4_scales.zero_()
+    copy.load_state_dict(own)
+    ids = checkpoint[2]
+    with torch.no_grad():
+        assert torch.equal(copy(ids, use_cache = False).logits, policy(ids, use_cache = False).logits)
+        own_memory = {p.data_ptr() for p in policy.parameters()}
+        for value in own.values():
+            value.zero_()
+        assert torch.equal(copy(ids, use_cache = False).logits, policy(ids, use_cache = False).logits)
+    assert not own_memory & {p.data_ptr() for p in copy.parameters()}
+    odd = next(name for name in own if name.endswith("experts.down_scales"))
+    own[odd] = own[odd][:1]
+    with pytest.raises(RuntimeError, match = "down_scales"):
+        copy.load_state_dict(own)
 
 
 def test_full_finetuning_takes_a_copy_without_packed_experts(checkpoint, monkeypatch):
