@@ -18075,7 +18075,7 @@ def _cuda_lookups_overfill_windows(expert_bytes: int, total_mib: Optional[int]) 
     if not _cuda_pins_mapped_experts() or not total_mib:
         return False
     half = total_mib * 1024**2 // 2
-    # Under 60 GiB the crash starts a third over the half, as reported in #28094.
+    # Smaller PCs: no crash is known just past the half (#28094), so only from a third over it.
     return expert_bytes > (half if total_mib >= 60 * 1024 else half * 4 // 3)
 
 
