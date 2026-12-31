@@ -2709,6 +2709,7 @@ const EMPTY_SOLE_QUANT_ENTRIES: ReadonlyMap<
   SoleQuantEntry<SoleDownloadedQuant>
 > = new Map();
 const SOLE_QUANT_WORKERS = 6;
+const SOLE_QUANT_GATHER_MS = 50;
 
 function useSoleDownloadedQuants(
   repos: readonly CachedGgufRepo[],
@@ -2767,6 +2768,7 @@ function useSoleDownloadedQuants(
   if (readerRef.current === null) {
     readerRef.current = createSoleQuantReader<SoleDownloadedQuant>({
       workers: SOLE_QUANT_WORKERS,
+      gatherMs: SOLE_QUANT_GATHER_MS,
       // Disk only: the Hub is asked when the row is expanded.
       read: (target) => readSoleQuant(target, hfTokenRef.current),
       commit: (target, quant) => {

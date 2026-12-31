@@ -83,28 +83,47 @@ export function partitionSoleQuants<T>(
 
 export function createSoleQuantReader<T>({
   workers,
+  gatherMs = 0,
   read,
   commit,
 }: {
   workers: number;
+  /** Answers this close together are committed at once: each commit on its own draws the whole picker. */
+  gatherMs?: number;
   read: (target: SoleQuantTarget) => Promise<T | null>;
   commit: (target: SoleQuantTarget, quant: T | null) => void;
 }): { start: (targets: readonly SoleQuantTarget[]) => void } {
   const inFlight = new Map<string, string>();
   const queue: SoleQuantTarget[] = [];
   let active = 0;
+  const answered: (() => void)[] = [];
 
   const owns = (target: SoleQuantTarget) =>
     inFlight.get(target.repoId) === target.key;
+
+  const landAll = () => {
+    for (const land of answered.splice(0)) {
+      land();
+    }
+  };
 
   const drain = async () => {
     while (queue.length > 0) {
       const target = queue.shift();
       if (!(target && owns(target))) continue;
       const quant = await read(target).catch(() => null);
-      if (!owns(target)) continue;
-      inFlight.delete(target.repoId);
-      commit(target, quant);
+      const land = () => {
+        if (!owns(target)) {
+          return;
+        }
+        inFlight.delete(target.repoId);
+        commit(target, quant);
+      };
+      if (gatherMs === 0) {
+        land();
+      } else if (answered.push(land) === 1) {
+        setTimeout(landAll, gatherMs);
+      }
     }
     active -= 1;
   };
