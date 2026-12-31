@@ -509,9 +509,10 @@ def test_extend_fade_leaves_the_kept_picture_alone():
     assert diffusion_mask.extend_fade(small) is small
 
 
+@pytest.mark.parametrize("only_masked", [None, True])
 @pytest.mark.parametrize("mask_blur", [None, 2])
 def test_a_transparent_picture_stays_transparent_outside_the_mask(
-    fake_runtime, tmp_path, monkeypatch, mask_blur
+    fake_runtime, tmp_path, monkeypatch, mask_blur, only_masked
 ):
     import base64
     import io
@@ -520,7 +521,8 @@ def test_a_transparent_picture_stays_transparent_outside_the_mask(
     import numpy as np
     from PIL import Image
 
-    monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", _PilInpaintPipeline, raising = False)
+    pipeline = _PilCropInpaintPipeline if only_masked else _PilInpaintPipeline
+    monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", pipeline, raising = False)
     backend = _loaded_backend(tmp_path)
     job, picture, mask, far = _picture_job((275, 250), (90, 90, 150, 150))
     picture = np.dstack([picture, np.zeros(mask.shape, np.uint8)])
@@ -528,7 +530,9 @@ def test_a_transparent_picture_stays_transparent_outside_the_mask(
     buf = io.BytesIO()
     Image.fromarray(picture).save(buf, format = "PNG")
     job["init_image"] = base64.b64encode(buf.getvalue()).decode()
-    image = backend.generate(**job, mask_blur = mask_blur)["images"][0]
+    image = backend.generate(**job, mask_blur = mask_blur, inpaint_only_masked = only_masked)["images"][
+        0
+    ]
     assert _FakeInpaintPipe.last_kwargs["image"].mode == "RGB"
     out = np.asarray(image)
     assert image.mode == "RGBA" and tuple(out[120, 110]) == (0, 200, 0, 255)
@@ -607,7 +611,10 @@ def test_only_masked_with_blur_is_not_overlaid_twice(fake_runtime, tmp_path, mon
     backend = _loaded_backend(tmp_path)
     out = _inpaint(backend, mask_blur = 4, inpaint_only_masked = True)
     assert _FakeInpaintPipe.last_kwargs["padding_mask_crop"] == 32
-    assert out["images"][0].getpixel((2, 2)) == (0, 200, 0)
+    image = out["images"][0]
+    # A second blend would mix the source into the soft edge.
+    assert image.getpixel((15, 32)) == (0, 200, 0)
+    assert image.getpixel((2, 2)) == (120, 30, 30)
 
 
 @pytest.mark.parametrize("mark, radius", [(0, 4), (255, 16)])

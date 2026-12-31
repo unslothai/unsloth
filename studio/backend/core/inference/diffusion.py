@@ -23035,9 +23035,13 @@ class DiffusionBackend:
                     if inpaint_padding_applied is not None and mask_is_empty(mask_pil):
                         inpaint_padding_applied = None
                     if mask_blur:
-                        # The pipeline binarizes the mask, so an overlay carries the blur; padding_mask_crop already does its own.
-                        if inpaint_padding_applied is None and kept_pil is not None:
-                            soft_overlay = (kept_pil, mask_pil)
+                        # The pipeline binarizes the mask, so an overlay carries the blur.
+                        if kept_pil is not None:
+                            redrawn = mask_pil
+                            if inpaint_padding_applied is not None:
+                                # padding_mask_crop has blended already: only put back what it left alone.
+                                redrawn = mask_pil.point(lambda v: 255 if v else 0)
+                            soft_overlay = (kept_pil, redrawn)
                     elif kept_pil is not None and not aux_pass:
                         # The Detailer feathers its crops itself.
                         if kept_mask.size != kept_pil.size:
