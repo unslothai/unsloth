@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import sys
+import types
 
 import pytest
 import torch
@@ -529,6 +530,43 @@ def test_gguf_dit_loads_at_float32_on_the_route():
     assert lr.gguf_dit_dtype("gguf", torch.bfloat16, False) is torch.bfloat16
     assert lr.gguf_dit_dtype("pipeline", torch.bfloat16, True) is torch.bfloat16
     assert lr.gguf_dit_dtype("single_file", torch.float16, False) is torch.float16
+
+
+@pytest.mark.parametrize("ram_gib", [31, 128])  # on the route, and with room for all of it
+def test_the_ram_check_counts_the_dtype_the_gguf_is_loaded_at(host, monkeypatch, tmp_path, ram_gib):
+    from core.inference import diffusion_gguf_mmap, video_ltx25
+
+    pytest.importorskip("gguf")
+    pytest.importorskip("diffusers")
+    host(torch.float16, ram_gib)
+    memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", 7168, 8192)
+    for name in ("settled_snapshot_device_memory", "snapshot_device_memory"):
+        monkeypatch.setattr(v, name, lambda *a, **k: memory)
+    monkeypatch.setattr(
+        video_ltx25,
+        "start_text_encoder",
+        lambda **_k: types.SimpleNamespace(close = lambda: None),
+    )
+    name = "distilled/ltx-2.5-22b-distilled-BF16.gguf"
+    (tmp_path / "distilled").mkdir()
+    (tmp_path / name).write_bytes(b"GGUF" + bytes(64))
+    counted = []
+
+    def check(_path, dtype):
+        counted.append(dtype)
+        raise RuntimeError("far enough")
+
+    monkeypatch.setattr(diffusion_gguf_mmap, "refuse_cast_without_ram", check)
+    backend = v.VideoBackend()
+    with pytest.raises(RuntimeError, match = "far enough"):
+        backend.load_pipeline(
+            str(tmp_path),
+            gguf_filename = name,
+            base_repo = "Lightricks/LTX-2.5-Diffusers",
+            family_override = "ltx-2.5",
+            _load_token = backend._load_token,
+        )
+    assert counted == [torch.float32]
 
 
 def test_the_ltx25_gguf_load_reads_the_dit_at_the_route_dtype():

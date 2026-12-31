@@ -115,6 +115,7 @@ def _install_lightweight_backend_stubs(monkeypatch):
     monkeypatch.setitem(sys.modules, "core.export", core_export)
     monkeypatch.setitem(sys.modules, "core.inference", core_inference)
     core_export.q4nx = _load_module("core.export.q4nx", "core/export/q4nx.py", monkeypatch)
+    _load_module("core.export.embedding", "core/export/embedding.py", monkeypatch)
     core_export.decision = _load_module(
         "core.export.decision", "core/export/decision.py", monkeypatch
     )

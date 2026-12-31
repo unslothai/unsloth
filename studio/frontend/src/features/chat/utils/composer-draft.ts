@@ -286,9 +286,27 @@ export function subscribeDraft(source: symbol, listener: (text: string) => void)
 // Late autosaves must not reopen a deleted chat's slot.
 const deletedDraftIds = new Set<string>();
 
+// A selection belongs to its source chat even when typed drafts are shared.
+const QUOTE_PREFIX = "chat-draft-quotes:";
+
+export function readQuoteDraft(threadId: string): string | null {
+  return readComposerDraft(QUOTE_PREFIX + threadId);
+}
+
+export function saveQuoteDraft(threadId: string, value: string | null): void {
+  const key = QUOTE_PREFIX + threadId;
+  if (composerDraftClosed(threadId) || !slotIsOurs(key)) return;
+  try {
+    writeSlot(key, value);
+  } catch {}
+}
+
 export function clearComposerDraft(threadId: string): void {
   deletedDraftIds.add(threadId);
   dropPerChatDraft(threadId);
+  try {
+    writeSlot(QUOTE_PREFIX + threadId, null);
+  } catch {}
 }
 
 export function closeComposerDraft(threadId: string): void {

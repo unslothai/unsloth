@@ -72,6 +72,8 @@ export function editRecipe(clip: {
 }): {
   edited: string;
   editedTouched: true;
+  recipeText: string;
+  undo: null;
   mode: EditMode;
   delivery?: EditDelivery;
   source?: AudioSourceSelection;
@@ -89,6 +91,8 @@ export function editRecipe(clip: {
   return {
     edited: clip.prompt,
     editedTouched: true,
+    recipeText: clip.prompt,
+    undo: null,
     mode: mode === "delivery" ? "delivery" : "words",
     ...(mode === "delivery" && {
       delivery: {

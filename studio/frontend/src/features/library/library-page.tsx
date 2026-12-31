@@ -1085,7 +1085,7 @@ function LibraryView({
   const bulkChat = () => {
     const model = selectedModel();
     if (model) chatAbout(model);
-    else void chatAboutItems(navigate, selectedFiles());
+    else void chatAboutItems(navigate, [...selectedFiles(), ...selectedExamples]);
     setSelection(new Set());
   };
   const selectedExamples = examples.filter(({ id }) => selection.has(exampleSelectKey(id)));
@@ -1210,7 +1210,9 @@ function LibraryView({
             </span>
             <button
               type="button"
-              disabled={selectedModel() === null && selectedFiles().length === 0}
+              disabled={selectedModel() !== null
+                ? selectedExamples.length > 0
+                : selectedFiles().length === 0 && selectedExamples.length === 0}
               onClick={bulkChat}
               className={cn(BAR_PILL, "bg-action text-background transition-opacity hover:opacity-85")}
             >

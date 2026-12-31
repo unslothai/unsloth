@@ -71,6 +71,7 @@ import { openUsage } from "@/features/usage/usage-dialog-store";
 import { UsageIcon } from "@/lib/hugeicons-derived";
 import { ConnectionRow, ConnectionStatusLine } from "./connection-row";
 import { ConnectionServerModels } from "./connection-server-models";
+import { CustomReasoningLevelsField } from "./custom-reasoning-levels-field";
 import { mayManageServerModels } from "./server-models";
 import {
   type ConnectionCheck,
@@ -107,7 +108,9 @@ import {
 
 import {
   type CustomReasoningConfig,
+  customReasoningForSave,
   normalizeCustomReasoningConfig,
+  styleSendsEffort,
 } from "./custom-reasoning";
 import { normalizeProviderBaseUrl } from "./provider-base-url";
 import {
@@ -1590,7 +1593,7 @@ export function ChatProvidersSettings({
           ? { compactionMode: compactionModeDraft }
           : {}),
         reasoningConfig: isCustomReasoningConnection
-          ? (showCustomReasoning ? reasoningConfig : null)
+          ? (showCustomReasoning ? customReasoningForSave(reasoningConfig) : null)
           : undefined,
         extraHeaders,
         ...(showShareToggle && sharedDraft ? { shared: true } : {}),
@@ -1789,7 +1792,7 @@ export function ChatProvidersSettings({
           ? (compactionModeDraft === "summary" ? null : compactionModeDraft)
           : undefined,
         reasoningConfig: isCustomReasoningConnection
-          ? (showCustomReasoning ? reasoningConfig : null)
+          ? (showCustomReasoning ? customReasoningForSave(reasoningConfig) : null)
           : undefined,
         extraHeaders,
         ...(showShareToggle && sharedDraft !== (existing.shared === true)
@@ -2650,6 +2653,7 @@ export function ChatProvidersSettings({
                     checked={reasoningConfig?.enabled === true}
                     aria-describedby="provider-reasoning-support-help"
                     onCheckedChange={(checked) => setReasoningConfig({
+                      ...reasoningConfig,
                       enabled: checked === true,
                       style: reasoningConfig?.style ?? "reasoning_effort",
                     })}
@@ -2671,6 +2675,7 @@ export function ChatProvidersSettings({
                     <Select
                       value={reasoningConfig.style}
                       onValueChange={(style) => setReasoningConfig({
+                        ...reasoningConfig,
                         enabled: true,
                         style: style as CustomReasoningConfig["style"],
                       })}
@@ -2696,6 +2701,15 @@ export function ChatProvidersSettings({
                     </p>
                   </div>
                 </div>
+              ) : null}
+              {reasoningConfig?.enabled && styleSendsEffort(reasoningConfig.style) ? (
+                <CustomReasoningLevelsField
+                  levels={reasoningConfig.effort_levels}
+                  onChange={(levels) => {
+                    const { effort_levels: _, ...rest } = reasoningConfig;
+                    setReasoningConfig(levels ? { ...rest, effort_levels: levels } : rest);
+                  }}
+                />
               ) : null}
             </>
           ) : null}

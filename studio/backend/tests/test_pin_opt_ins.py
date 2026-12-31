@@ -4449,7 +4449,7 @@ def _switches_16(
     return {k: env[k] for k in BOTH_16 if k in env}
 
 
-@pytest.mark.parametrize("free", [15000, 15300, 15754, 16100, 17 * 1024])
+@pytest.mark.parametrize("free", [13400, 14800, 15300, 15754, 16100, 17 * 1024])
 def test_qwen4_q4_k_xl_on_a_16_gb_rtx_40_gets_both_prompt_switches(tmp_path, linux, free):
     args = _from_ram("1024", "/models/" + Q4_GGUF)
     assert _switches_16(tmp_path, args, gpu_free_mib = (free,)) == BOTH_16
@@ -4464,7 +4464,7 @@ def test_qwen4_q4_k_xl_on_a_16_gb_rtx_40_gets_both_prompt_switches(tmp_path, lin
         {"args": _from_ram("1536"), "gpu_free_mib": (15754,), "env": {**ROOM, HC_FUSE: "1"}},
         {"args": _from_ram("1024"), "gpu_free_mib": (11300,), "env": {**ROOM, HC_FUSE: "1"}},
         {"args": _from_ram("2048"), "gpu_free_mib": (24100,)},
-        {"gpu_free_mib": (14800,)},
+        {"gpu_free_mib": (13300,)},
         {"gpu_free_mib": None},
         {"cuda_sm": 86},
         {"cuda_sm": 120},
@@ -4956,7 +4956,7 @@ def test_a_16_gb_windows_card_reads_prompts_faster_from_a_mapped_file(tmp_path, 
     assert _mapped_prompts(tmp_path, chat, **{**timed, "gpu_free_mib": (14900,)}) == want
     for case in (
         {"lacks": MAPPED},
-        {"gpu_free_mib": (14800,)},
+        {"gpu_free_mib": (13300,)},
         {"cuda_sm": 89},
         {"cuda_sm": 86},
         {"link_gbps": 7.88},

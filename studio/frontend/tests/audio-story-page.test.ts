@@ -186,6 +186,60 @@ async function page(text: string) {
 
 const SHOW = "Host 1: Welcome.\nHost 2: Hello.\nHost 1: Today, cats.\nHost 2: Good.";
 
+test("Enter lets the speaker form submit but picks the first search result", (t) => {
+  class Input {
+    value = "Zoe";
+    form: object | null = null;
+  }
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "HTMLInputElement");
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "HTMLInputElement", previous);
+    else Reflect.deleteProperty(globalThis, "HTMLInputElement");
+  });
+  Object.assign(globalThis, { HTMLInputElement: Input });
+  const { popupKeys } = loadWithStubs<typeof import("../src/features/audio/simple/popup-list.tsx")>(
+    new URL("../src/features/audio/simple/popup-list.tsx", import.meta.url),
+    { react: { ...react, createContext: () => ({}) }, "react/jsx-runtime": jsxRuntime, "radix-ui": {}, "@/lib/utils": {} },
+  );
+  const press = (form: object | null) => {
+    const did: string[] = [];
+    popupKeys({
+      key: "Enter",
+      target: Object.assign(new Input(), { form }),
+      currentTarget: { querySelectorAll: () => [{ click: () => did.push("first row") }] },
+      nativeEvent: { isComposing: false },
+      preventDefault: () => did.push("form held back"),
+    } as any);
+    return did;
+  };
+  assert.deepEqual(press({}), []);
+  assert.deepEqual(press(null), ["form held back", "first row"]);
+});
+
+test("adding a speaker does not also submit the draft line", async () => {
+  const { SpeakerMenu } = loadWithStubs<typeof import("../src/features/audio/story/story-sheet.tsx")>(
+    new URL("../src/features/audio/story/story-sheet.tsx", import.meta.url),
+    {
+      react, "react/jsx-runtime": jsxRuntime, "@/lib/utils": {},
+      "@/components/ui/popover": { Popover: "Popover", PopoverAnchor: "Anchor", PopoverContent: "Content" },
+      "../simple/look": { colourAt: () => "" }, "../simple/popup-list": { PopupList: "List" },
+      "./story-hear": {}, "./story-text": storyText, "./story-words": storyWords,
+    },
+  );
+  const chosen: string[] = [];
+  const view = open(() => SpeakerMenu({
+    open: true, anchor: { current: null }, cast: [], colours: new Map(), speaker: storyText.NARRATOR,
+    onClose: () => {}, onChoose: (name: string) => chosen.push(name),
+  }));
+  await view.settle();
+  view.find("input")[0].props.onChange({ target: { value: "  zoe " } });
+  await view.settle();
+  let bubbled = true;
+  view.find("form")[0].props.onSubmit({ preventDefault() {}, stopPropagation() { bubbled = false; } });
+  assert.deepEqual(chosen, ["Zoe"]);
+  assert.equal(bubbled, false);
+});
+
 beforeEach(() => {
   run.startOver();
   run.useStoryDesk.setState({ text: "", choices: {}, picks: {}, skipped: [], added: [], voices: {} });
