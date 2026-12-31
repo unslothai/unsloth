@@ -8417,8 +8417,6 @@ _FORMER_LAUNCH = -1
 
 
 class _NemochonkPlans:
-    """How far NemoChonk's longer context gives way, so the prompt cache still holds saved chats."""
-
     WANTED_MIB = 1024
     STEPS = 4
 
@@ -19000,12 +18998,11 @@ def _nemochonk_card24_fit_target_argv(
     return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
 
 
-# RTX 5080 and 5070 Ti, context full: 512 left 147 MiB, 768 left 163; both with the drafter ubatch and the floor 305.
+# RTX 5080 and 5070 Ti, context full: 512 left 147 MiB, 768 left 163; both with the drafter ubatch and the floor 304.
 _NEMOCHONK_CARD16_FIT_TARGET_MIB = 768
 
 
 def _nemochonk_launch_pays(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    # A cache of a fixed size takes none of the lent memory.
     return _lends_kv(env) and _argv_moe_cache_auto(cmd)
 
 
@@ -20273,7 +20270,6 @@ def _nemochonk_draft_head_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Only the launch that was timed: what Auto picks for UD-IQ2_XXS with the Q8_0 drafter and two chats."""
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return (
         _nemochonk_iq2_with_q8_drafter(cmd)
@@ -23648,7 +23644,6 @@ _PIN_OPT_INS = (
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
     ),
-    # On 16 GB the experts must survive a growth, and a short request must get the memory back.
     _PinOptIn(
         "LLAMA_KV_LEND",
         "UNSLOTH_KV_LEND",
@@ -23700,7 +23695,6 @@ _PIN_OPT_INS = (
         cuda_name = "NVIDIA GeForce RTX 4090",
         measured_card_only = True,
     ),
-    # Timed on an RTX 5080 and an RTX 5070 Ti together with the lending row above.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
         "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
@@ -62374,7 +62368,6 @@ class LlamaCppBackend:
                     ):
                         _spill_n_ubatch = _SPILL_MTP_CACHE_12GB_UBATCH
                     if (
-                        # One chat paid for 1024 with most of its context.
                         n_parallel == 1
                         and not explicit_ctx
                         and intent.n_ubatch is None
@@ -73145,7 +73138,6 @@ class LlamaCppBackend:
                         _spawn_argv, _attempt_env = self._with_known_load_mode(
                             _spawn_argv, _attempt_env, server_caps
                         )
-                        # A trial of Auto's launch leaves the typed values out of extra_args.
                         _own_cache_ram = (
                             _cache_ram_named
                             or intent.cache_ram is not None
@@ -73521,7 +73513,6 @@ class LlamaCppBackend:
                                 self._llama_log_path,
                             )
                             self._kill_process()
-                            # A later plan of this load must not start it again either.
                             _AS_AUTO_PLAN.no_nemochonk = _as_auto_trial
                             raise _LentContextPlan(nemochonk = _FORMER_LAUNCH)
                         if (
