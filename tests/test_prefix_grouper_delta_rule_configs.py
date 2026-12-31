@@ -38,6 +38,24 @@ def recompute_w_u_fwd_kernel(x, K: tl.constexpr, V: tl.constexpr):
 def prepare_wy_repr_bwd_kernel(x, K: tl.constexpr, V: tl.constexpr):
     pass
 
+@triton.autotune(
+    configs = [triton.Config({}, num_warps = 4, num_stages = s) for s in (2, 3, 4)], key = ["K", "V"]
+)
+@triton.jit
+def chunk_bwd_kernel_dv_local(x, K: tl.constexpr, V: tl.constexpr):
+    pass
+
+@triton.autotune(
+    configs = [
+        triton.Config({"BK": 32, "BV": 32}, num_warps = 2, num_stages = 3),
+        triton.Config({"BK": 64, "BV": 64}, num_warps = 4, num_stages = 4),
+    ],
+    key = ["K", "V"],
+)
+@triton.jit
+def chunk_fwd_kernel_o(x, K: tl.constexpr, V: tl.constexpr, BK: tl.constexpr, BV: tl.constexpr):
+    pass
+
 @triton.heuristics({"HAS_SCALE": lambda args: args["scale"] is not None})
 @triton.autotune(configs = [triton.Config({}, num_warps = w) for w in (1, 2, 4, 8)], key = ["H"])
 @triton.jit
@@ -102,6 +120,11 @@ def test_every_layer_launches_the_settled_config(kernels, fla_cache, monkeypatch
     monkeypatch.setenv("UNSLOTH_FLA_FULL_AUTOTUNE", full)
     monkeypatch.setattr(fla_cache, "_operand_device", lambda *a: torch.device("cuda", 0))
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 6))
+    timed_kernels = (
+        "prepare_wy_repr_bwd_kernel",
+        "chunk_bwd_kernel_dv_local",
+        "chunk_fwd_kernel_o",
+    )
     timed, launched = [], []
 
     def bench(self, *args, config, **kwargs):
@@ -125,20 +148,15 @@ def test_every_layer_launches_the_settled_config(kernels, fla_cache, monkeypatch
     for _layer in range(3):
         kernels.chunk_local_cumsum_scalar_kernel[(1,)](x, scale = 1.0, H = 16)
         kernels.recompute_w_u_fwd_kernel[(1,)](x, K = 128, V = 128)
-        kernels.prepare_wy_repr_bwd_kernel[(1,)](x, K = 128, V = 128)
+        for name in timed_kernels:
+            getattr(kernels, name)[(1,)](x, K = 128, V = 128)
     if full == "1":
-        assert len(timed) == 4 + 9 + 3
+        assert len(timed) == 4 + 9 + 3 + 3 + 2
     else:
-        assert timed == [2, 3, 4]  # prepare_wy_repr_bwd_kernel, once
-        assert (
-            launched
-            == [
-                ("chunk_local_cumsum_scalar_kernel", 1, 3),
-                ("recompute_w_u_fwd_kernel", 4, 3),
-                ("prepare_wy_repr_bwd_kernel", 4, 4),
-            ]
-            * 3
-        )
+        assert timed == [2, 3, 4] * 2 + [3, 4]  # timed_kernels, once
+        layer = [("chunk_local_cumsum_scalar_kernel", 1, 3), ("recompute_w_u_fwd_kernel", 4, 3)]
+        layer += [(name, 4, 4) for name in timed_kernels]
+        assert launched == layer * 3
 
 
 def test_amd_cards_tune_as_before(kernels, fla_cache, monkeypatch):

@@ -488,6 +488,12 @@ def torch_tree_chunk_gated_delta_rule(
     return torch.cat(outs, dim = 1), None
 
 
+# TRL's copies where the table's pick is 3 to 6% slower than the best (RTX 3060, 3090): they time their variants.
+_TRL_TIMED_KERNELS = frozenset(
+    ("prepare_wy_repr_bwd_kernel", "chunk_fwd_kernel_o", "chunk_bwd_kernel_dv_local")
+)
+
+
 def use_fla_autotuner(kernels):
     """TRL's gated delta kernels are fla's: under fla's autotuner they take its measured configs, not compile all."""
     try:
@@ -503,9 +509,7 @@ def use_fla_autotuner(kernels):
             tuner = kernel if type(kernel) is plain else getattr(kernel, "fn", None)
             if type(tuner) is plain and hasattr(tuner, "keys"):
                 name = tuner.fn.fn.__name__
-                # TRL's tiles are 32 wide on RTX cards, the table's 64: its pick is 4% slower (RTX 3060), so time all.
-                own_tiles = name == "prepare_wy_repr_bwd_kernel"
-                tuner.kernel_name = f"tree_{name}" if own_tiles else name
+                tuner.kernel_name = f"tree_{name}" if name in _TRL_TIMED_KERNELS else name
                 tuner.__class__ = CachedAutotuner
     except Exception:
         pass  # TRL's own autotune
