@@ -49,6 +49,8 @@ interface PlatformState {
   fetched: boolean;
   verdictStale: boolean;
   detectionDeferred: boolean;
+  /** Installed without PyTorch; null until a server says so, and on older ones. */
+  lightInstall: boolean | null;
   deviceTypeReported: boolean;
   isChatOnly: () => boolean;
   isTrainUnavailable: () => boolean;
@@ -87,6 +89,7 @@ export const usePlatformStore = create<PlatformState>()((_, get) => ({
   fetched: false,
   verdictStale: false,
   detectionDeferred: false,
+  lightInstall: null,
   deviceTypeReported: false,
   isChatOnly: () => get().chatOnly,
   isTrainUnavailable: () => get().chatOnly && !get().isCpuTrainingHost(),
@@ -135,6 +138,10 @@ function localPlatformFallback(force?: boolean): DeviceType {
 
 let backendGeneration = 0;
 let requestedHardwareGeneration: number | null = null;
+
+/** Whether the running server took a request to check the hardware. A failed or outdated read leaves this false. */
+export const hardwareCheckStarted = (): boolean => requestedHardwareGeneration === backendGeneration;
+
 let systemVerdictRead: { generation: number; promise: Promise<DeviceType> } | null = null;
 
 export function refreshDeviceTypeAfterSystemInfo(
@@ -315,6 +322,7 @@ async function readHealthOnce(
         secure?: boolean;
         tool_calls_paused?: boolean;
         wav_dictation?: boolean;
+        light_install?: boolean;
         hf_endpoint?: string;
         hf_datasets_server?: string;
         hub_source?: string;
@@ -420,6 +428,7 @@ async function readHealthOnce(
         fetched: (data.device_type !== undefined && !isDetectionDeferred(data)) || keepPlatform,
         verdictStale: previous.verdictStale && isProvisionalVerdict(data) && !isDetectionDeferred(data),
         detectionDeferred: isDetectionDeferred(data),
+        lightInstall: data.light_install ?? (data.version === undefined ? previous.lightInstall : null),
         deviceTypeReported: data.device_type !== undefined || keepPlatform,
       });
       return deviceType;

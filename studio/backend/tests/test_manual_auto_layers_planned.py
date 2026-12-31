@@ -141,6 +141,21 @@ def test_a_load_asks_the_cards_itself_when_the_page_has_not(monkeypatch, listed,
     assert _planned(request).gpu_memory_mode == planned
 
 
+@pytest.mark.parametrize("count, mode", [(0, "auto"), (1, "auto"), (2, "manual")])
+def test_the_first_estimate_counts_the_cards_without_a_probe(monkeypatch, count, mode):
+    """Two GPUs: the first price was that of a tensor split the load drops."""
+
+    def no_probe(**_kw):
+        pytest.fail("the estimate asked the driver for free memory")
+
+    monkeypatch.setattr(LlamaCppBackend, "_get_gpu_memory", staticmethod(no_probe))
+    monkeypatch.setattr(LlamaCppBackend, "_effective_gpu_count", staticmethod(lambda: count))
+    request = _request(EstimateMemoryRequest, gpu_memory_mode = "manual", tensor_parallel = True)
+    priced = asyncio.run(route._plan_manual_auto_layers(request, probe = False))
+    assert priced.gpu_memory_mode == mode
+    assert route._gpu_card_count(None) is None
+
+
 def test_a_failing_probe_leaves_the_request_alone(monkeypatch):
     def failing(binary = None, **_kw):
         raise OSError("no driver")

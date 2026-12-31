@@ -209,6 +209,7 @@ import {
   TRAIN_TOOL,
   useTrainBlocked,
   useTrainNeedsPyTorch,
+  useTrainUnchecked,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -356,6 +357,15 @@ import { formatBytes, formatEta } from "@/features/hub/lib/format";
 import { OnDeviceFoldersDialog } from "@/features/hub/catalog/on-device-folders-dialog";
 import { generatePhaseLabel, sameGenerateProgress } from "@/lib/media-generate-phase";
 import { NegativePromptField } from "@/components/negative-prompt-field";
+import {
+  editedNegative,
+  type NegativeChoice,
+  negativeFromRecord,
+  negativeFromStored,
+  requestedNegative,
+  shownNegative,
+  storedNegative,
+} from "@/lib/negative-prompt-choice";
 import {
   ASPECT_RATIOS,
   DimensionSelect,
@@ -1820,7 +1830,7 @@ type Busy = "loading" | "unloading" | "generating" | null;
 type GenerateForm = {
   workflow: WorkflowId;
   prompt: string;
-  negativePrompt: string;
+  negativeChoice: NegativeChoice;
   width: number;
   height: number;
   steps: number;
@@ -1978,8 +1988,9 @@ export function ImagesPage({
   const [snapback, setSnapback, showSnapback] = usePersistedToggle("unsloth_images_snapback");
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
-  const trainBlocked = useTrainBlocked();
-  const needsPyTorch = useTrainNeedsPyTorch();
+  const trainBlocked = useTrainBlocked("images");
+  const needsPyTorch = useTrainNeedsPyTorch("images");
+  const trainUnchecked = useTrainUnchecked("images");
   const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
     Object.fromEntries(
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
@@ -2016,7 +2027,7 @@ export function ImagesPage({
     },
     [setPromptFor],
   );
-  const [negativePrompt, setNegativePrompt] = useState("");
+  const [negativeChoice, setNegativeChoice] = useState<NegativeChoice>(null);
   const [negativeOpen, setNegativeOpen] = useState(false);
   const [width, setWidth] = useState(1024);
   const [height, setHeight] = useState(1024);
@@ -2524,8 +2535,9 @@ export function ImagesPage({
   }, []);
   const [pickGuard] = useState(createPickGuard);
 
-  const imagePresetParams = useMemo<ImageGenerationPresetParams>(
-    () => ({
+  const imagePresetParams = useMemo<ImageGenerationPresetParams>(() => {
+    const { negativePrompt, negativeCleared } = storedNegative(negativeChoice);
+    return {
       negativePrompt,
       width,
       height,
@@ -2533,9 +2545,9 @@ export function ImagesPage({
       guidance,
       batchSize,
       runs: count,
-    }),
-    [batchSize, count, guidance, height, negativePrompt, steps, width],
-  );
+      negativeCleared,
+    };
+  }, [batchSize, count, guidance, height, negativeChoice, steps, width]);
   const residentDefaults = residentDefaultsKey(
     status?.repo_id ?? "",
     status?.base_repo,
@@ -2676,7 +2688,7 @@ export function ImagesPage({
   }, [active, busy, pickExternal, pickGone]);
   const applyImagePresetParams = useCallback((params: ImageGenerationPresetParams) => {
     restoredRecipe.current = null;
-    setNegativePrompt(params.negativePrompt);
+    setNegativeChoice(negativeFromStored(params));
     if (params.negativePrompt) setNegativeOpen(true);
     setPageSize(
       sameSize(params, DEFAULT_RESOLUTION) && !loadedStartSize.current
@@ -2700,12 +2712,25 @@ export function ImagesPage({
     () => planningPick && !pickRecipeSuperseded.current?.(),
     [planningPick],
   );
+  const negativeCapable = remote
+    ? remote.supports_negative_prompt
+    : !external && status?.supports_negative_prompt !== false;
+  const negativeSource = negativeCapable ? (remote ?? (status?.loaded ? status : null)) : null;
+  const familyNegative = negativeSource?.default_negative_prompt || "";
+  const normalizeImagePresetParams = useCallback(
+    (params: ImageGenerationPresetParams) => ({
+      ...params,
+      negativeCleared: (familyNegative && params.negativeCleared) || null,
+    }),
+    [familyNegative],
+  );
   const imagePresets = useMediaGenerationPresets({
     deferRecipeSave,
     kind: "image",
     defaultParams: imageDefaultRecipe,
     currentParams: imagePresetParams,
     applyParams: applyImagePresetParams,
+    normalizeParams: normalizeImagePresetParams,
   });
   const claimImageRecipe = imagePresets.claimRecipe;
   const formSettings = useRef(UNTOUCHED_SETTINGS);
@@ -2937,9 +2962,6 @@ export function ImagesPage({
   );
   const controlnetEngaged = controlnetRuns({ workflow, controlnetId, controlImage, controlStrength });
   const onlyMaskedSupported = (remote ?? (external ? null : status))?.supports_inpaint_only_masked === true;
-  const negativeCapable = remote
-    ? remote.supports_negative_prompt
-    : !external && status?.supports_negative_prompt !== false;
   const guidanceFixed = remote
     ? !remote.supports_guidance
     : !external && status?.loaded === true && status.supports_guidance === false;
@@ -3028,10 +3050,19 @@ export function ImagesPage({
         detailerEngagesNegative(form.detailerOn, detailerReady, form.detailerOptions, negativeMinGuidance)),
     [negativeCapable, negativeMinGuidance, hiresCapability, detailerReady],
   );
+  const negativeTool = hiresRequest(hires, hiresCapability, workflow)
+    ? "hires"
+    : controlnetEngaged
+      ? "controlnet"
+      : (WORKFLOW_TABS.find((tab) => tab.id === workflow)?.requires ?? "txt2img");
+  const toolNegative = negativeSource?.default_negative_prompt_workflows?.includes(negativeTool) ? familyNegative : "";
+  const modelNegative = negativeEngagedFor(effectiveGuidance, { workflow, hires, detailerOn, detailerOptions })
+    ? toolNegative
+    : "";
   const insertEmbedding = useCallback((trigger: string, target: "prompt" | "negative") => {
-    if (target === "negative") setNegativePrompt((p) => withEmbeddingTrigger(p, trigger));
+    if (target === "negative") setNegativeChoice((c) => withEmbeddingTrigger(shownNegative(c, toolNegative), trigger));
     else setPrompt((p) => withEmbeddingTrigger(p, trigger));
-  }, [setPrompt]);
+  }, [toolNegative, setPrompt]);
   const upsamplerCapability = promptUpsamplerCapability(status, Boolean(external));
   const enhanceFamilyKey = upsamplerCapability.supported ? (status?.family ?? "") : "";
   // Switching to a model or connection without an upsampler must also consume the override.
@@ -3396,8 +3427,10 @@ export function ImagesPage({
     // Negative prompt only applies when guidance>0 (the base pass's, or Hires CFG's for the refine pass); do not
     // restore a hidden value.
     const restoredNegative =
-      image.guidance > 0 || hiresRecordUsedNegative(image) ? (image.negative_prompt ?? "") : "";
-    setNegativePrompt(restoredNegative);
+      image.guidance > 0 || hiresRecordUsedNegative(image)
+        ? negativeFromRecord(image.negative_prompt, image.guidance > 1 || hiresRecordUsedNegative(image))
+        : null;
+    setNegativeChoice(restoredNegative);
     if (restoredNegative) setNegativeOpen(true);
     if (!viaConnection) {
       setSteps(image.steps);
@@ -5611,7 +5644,7 @@ export function ImagesPage({
 
   const generateForm = useMemo<GenerateForm>(
     () => ({
-      workflow, prompt, negativePrompt, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
+      workflow, prompt, negativeChoice, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
       initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
       extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
       upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
@@ -5619,7 +5652,7 @@ export function ImagesPage({
       controlnetId, controlImage, controlType, controlStrength, draftFirst,
     }),
     [
-      workflow, prompt, negativePrompt, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
+      workflow, prompt, negativeChoice, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
       initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
       extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
       upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
@@ -6446,7 +6479,7 @@ export function ImagesPage({
   const handleGenerate = useCallback(async (toQueue = false, submitted?: GenerateForm) => {
     const form = submitted ?? generateForm;
     const {
-      workflow, prompt, negativePrompt, width, height, guidance, seed, pickedBatchSize, count, loras,
+      workflow, prompt, negativeChoice, width, height, guidance, seed, pickedBatchSize, count, loras,
       initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
       extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
       upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
@@ -6667,7 +6700,7 @@ export function ImagesPage({
       const runBaseSeed = varying ? baseSeed : baseSeed + i * batchSize;
       return compareRequest(compare, i, baseSeed, {
         prompt: prompt.trim(),
-        negative_prompt: negativeEngaged ? negativePrompt.trim() || undefined : undefined,
+        negative_prompt: negativeEngaged ? requestedNegative(negativeChoice) : undefined,
         width: omitSize ? undefined : (draft?.width ?? w),
         height: omitSize ? undefined : (draft?.height ?? h),
         steps: draft?.steps ?? effectiveSteps,
@@ -7117,7 +7150,8 @@ export function ImagesPage({
   const compareContext = useMemo<CompareContext>(
     () => ({
       prompt,
-      negativePrompt,
+      negativePrompt: shownNegative(negativeChoice, toolNegative),
+      negativeCleared: toolNegative !== "" && negativeChoice === "",
       negativeCapable,
       negativeMinGuidance,
       guidanceFixed,
@@ -7141,7 +7175,7 @@ export function ImagesPage({
     }),
     // samplerChoice is rebuilt every render; only its two fields matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [prompt, negativePrompt, negativeCapable, negativeMinGuidance, guidanceFixed, effectiveGuidance, samplerOptions, samplerChoice.sampler, samplerChoice.scheduleType, shiftControl, cfgIntervalSupported, loraCapable, loras, availableLoras, compareSdControls, controlnetEngaged, hires, hiresCapability, workflow, detailerOn, detailerReady, detailerOptions],
+    [prompt, negativeChoice, toolNegative, negativeCapable, negativeMinGuidance, guidanceFixed, effectiveGuidance, samplerOptions, samplerChoice.sampler, samplerChoice.scheduleType, shiftControl, cfgIntervalSupported, loraCapable, loras, availableLoras, compareSdControls, controlnetEngaged, hires, hiresCapability, workflow, detailerOn, detailerReady, detailerOptions],
   );
 
   const handleGenerateWithRecall = useCallback(async (submitted?: GenerateForm) => {
@@ -7862,11 +7896,13 @@ export function ImagesPage({
   };
   const tools = {
     label: "Tools",
+    page: "/images" as const,
     tools: toolList,
     value: workflow,
+    making: busy === "generating" || compareRun !== null,
     onPick: pickTool,
     fix: { label: "Select model", onClick: () => setSelectorOpen(true) },
-    apart: { ...TRAIN_TOOL, blocked: trainBlocked, needsPyTorch, onOpen: () => setPageMode("train") },
+    apart: { ...TRAIN_TOOL, blocked: trainBlocked, needsPyTorch, unchecked: trainUnchecked, onOpen: () => setPageMode("train") },
   };
   const workOn = (dataUrl: string, galleryId?: string) => {
     handleInitChange(dataUrl, galleryId);
@@ -9542,8 +9578,8 @@ export function ImagesPage({
                 )}
                 {negativeCapable && (
                   <NegativePromptField
-                    value={negativePrompt}
-                    onChange={setNegativePrompt}
+                    value={shownNegative(negativeChoice, modelNegative)}
+                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative, familyNegative))}
                     open={negativeOpen}
                     onOpenChange={setNegativeOpen}
                     hint={
