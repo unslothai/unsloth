@@ -5418,6 +5418,61 @@ def test_mlx_vlm_resume_keeps_the_boundary_an_edited_turn_extends():
     ]
 
 
+def test_mlx_a_chat_that_is_read_again_quickly_is_not_saved(tmp_path, monkeypatch):
+    from core.inference import mlx_inference
+
+    monkeypatch.setattr(
+        mlx_inference, "save_resume_cache", lambda path, *a: open(path, "wb").close()
+    )
+    monkeypatch.setattr(mlx_inference, "cache_entries_nbytes", lambda entries: 1)
+    monkeypatch.setattr(mlx_inference.MLXInferenceBackend, "_resume_fingerprint", lambda self: "f")
+
+    def backend(**chats):
+        loaded = mlx_inference.MLXInferenceBackend()
+        loaded.active_model_name = "org/m"
+        loaded._prompt_cache_history, loaded._vlm_snapshot_store = (
+            SimpleNamespace(
+                _newest = None,
+                _newest_key = None,
+                resume_entries = lambda include_held, n = n: (
+                    [("k", range(n), [], False)] if n else []
+                ),
+            )
+            for n in (chats.get("text", 0), chats.get("vlm", 0))
+        )
+        return loaded
+
+    def saved(loaded):
+        manifest = loaded.save_prompt_cache_for_resume(str(tmp_path))
+        return manifest and [slot["store"] for slot in manifest["slots"]]
+
+    def read(loaded, tokens, speed):
+        loaded.last_generation_stats = mlx_inference._build_generation_stats(tokens, speed, 5, 50.0)
+
+    loaded = backend(text = 15000)
+    assert saved(loaded) == ["text"]
+    read(loaded, 40, 100.0)
+    assert saved(loaded) == ["text"]
+    read(loaded, 4000, 1000.0)
+    read(loaded, 600, 100.0)
+    assert saved(loaded) is None
+    loaded.last_generation_stats = None
+    assert saved(loaded) is None
+    monkeypatch.setenv("UNSLOTH_SLOT_SAVE_MIN_READ_SECONDS", "0")
+    assert saved(loaded) == ["text"]
+    monkeypatch.delenv("UNSLOTH_SLOT_SAVE_MIN_READ_SECONDS")
+
+    both = backend(text = 15000, vlm = 25000)
+    read(both, 4000, 1000.0)
+    assert saved(both) == ["vlm"]
+
+    again = backend(vlm = 15000)
+    again.restore_prompt_cache_for_resume(
+        {"engine": "mlx", "fingerprint": "f", "prompt_speed": both._prompt_speed}
+    )
+    assert saved(again) is None
+
+
 def test_mlx_prompt_cache_resume_keys_on_the_weights_the_load_read(tmp_path, monkeypatch):
     mx = pytest.importorskip("mlx.core")
     pytest.importorskip("mlx_lm")
