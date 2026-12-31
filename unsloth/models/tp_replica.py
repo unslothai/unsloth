@@ -367,10 +367,10 @@ class _Replica:
         self.hooks = []
         self.streamed = None
         self.split_over_dp = None  # native FSDP2: what splits the shards over dp again
-        self.rollout = False  # generates for an RL trainer
-        self.size = None  # (rows, tokens) of the largest batch it generated
-        self.whole = {}  # id: (sharded parameter, the whole one)
-        self.frozen = []  # those a later rollout may take as they are
+        self.rollout = False
+        self.size = None
+        self.whole = {}
+        self.frozen = []
 
     def set(self, obj, key, value):
         d = obj.__dict__
@@ -401,8 +401,6 @@ def _short(room):
 
 
 class _Rollouts:
-    """What the rollouts of an RL trainer leave for the next one."""
-
     def __init__(self):
         self.whole, self.prints = {}, None
         self.last = self.trained = self.steps = None
@@ -412,7 +410,6 @@ class _Rollouts:
 
 
 def drop_kept(model):
-    """Local: frees what the last rollout left."""
     return tp_root(model).__dict__.pop(_SEEN, None) is not None
 
 
@@ -437,7 +434,6 @@ def _larger(a, b):
 
 
 def _keeps_whole(replica, growth):
-    """Whether this rank can hold the gathered weights while it trains: the peak so far, for a batch `growth` larger."""
     from ._utils import usable_cuda_bytes
 
     device = replica.device
@@ -475,7 +471,6 @@ def _keep(root, replica):
 
 
 def _kept_weights(root, items, frozen, lora, streamed, device):
-    """Collective over all ranks, as _plan is: what the last rollout left if it still holds on each, else nothing."""
     dist, seen = _dist(), root.__dict__.get(_SEEN)
     if dist is None:
         return {}
@@ -489,14 +484,13 @@ def _kept_weights(root, items, frozen, lora, streamed, device):
 
     same = streamed is None and bool(frozen) and all(holds(param) for param in frozen)
     if same:
-        # The rest is gathered beside them: a rank without room for it must not find out alone.
+        # The rest gathers beside them: a rank short of room must not find out alone.
         ids = {id(param) for param in frozen}
         others = [item for item in items if id(item[0]) not in ids]
         rest = sum(_bytes(param) for param, _ in others)
         need = rest + min(2 * rest, coalesced_gather._bucket_bytes())
         need += _workspace([item for item in others if id(item[0]) not in lora])
         need += _margin(need)
-        # Emptying the cache takes time: only where what is free without it does not do.
         fits = device.type == "cuda" and need <= torch.cuda.mem_get_info(device)[0]
         same = (fits or need <= _free_bytes(device)[0]) and prints == _prints(frozen, device)
     vote = torch.tensor([int(same)], device = _comm_device(None, device))
@@ -508,14 +502,14 @@ def _kept_weights(root, items, frozen, lora, streamed, device):
 
 
 def _refill(new, full):
-    """Fills the whole weight of the last rollout: decode graphs hold its address."""
+    """Fills the whole weight in place (decode graphs hold its address); .data would leave a cached LoRA cast stale."""
     if (
         new is None
         or new.is_inference()
         or (new.shape, new.dtype, new.device) != (full.shape, full.dtype, full.device)
     ):
         return None
-    new.copy_(full)  # not through .data: the cast of a LoRA weight is cached by its version
+    new.copy_(full)
     return new
 
 
@@ -630,7 +624,7 @@ def _gather(root, replica, group, tp, keep, what, allow_cpu):
         replica.frozen = [p for p, _ in items if not p.requires_grad and id(p) not in lora]
         kept = _kept_weights(root, items, replica.frozen, lora, streamed, device)
     elif select == "all":
-        drop_kept(root)  # an export needs the room
+        drop_kept(root)
     if not kept:
         items, device, coalesce = _plan(
             root, select, keep, what, allow_cpu, generation_lora, streamed

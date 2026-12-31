@@ -9,7 +9,6 @@ pytest.importorskip("torch.distributed.pipelining")
 
 @pytest.mark.parametrize("layout, world", [("pp=2", 2), ("pp=2,tp=2", 4)])
 def test_one_process_of_a_pipeline_asks_the_tools(layout, world, tmp_path):
-    """The last stage generates; its tensor parallel peers build the same conversation from the first one's answers."""
     pytest.importorskip("trl", minversion = "1.0.0")
     path = str(tmp_path / "model")
     checkpoint("qwen3", path)

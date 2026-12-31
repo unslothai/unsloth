@@ -563,9 +563,7 @@ def _case_kept(
         return real(tensor, *args, **kwargs)
 
     tp_native._full = counted
-    # A CPU has no peak to judge by: the last rank says that it cannot keep the weights after round 5.
     state, free = {"round": 0, "full": 1}, tp_replica._free_bytes
-    # Rank 0 has no room for the LoRA weights in round 7: every rank gathers everything again.
     tp_replica._free_bytes = lambda device: (
         (
             1 << 20
@@ -578,7 +576,7 @@ def _case_kept(
         bool(replica.frozen) and growth == 1 and (rank != world - 1 or state["round"] != 5)
     )
 
-    def write(round_):  # none of these raises the version of the shard
+    def write(round_):  # the .data writes raise no version of the shard
         if round_ == 2:
             adapter.data.mul_(2.0)
         elif round_ == 3:
@@ -597,7 +595,7 @@ def _case_kept(
             n: real(p, p, tp_native._param_layouts(root).get(id(p))).clone()
             for n, p in sharded.items()
         }
-        adapter.requires_grad_(round_ != 2)  # as disable_adapter() leaves it
+        adapter.requires_grad_(round_ != 2)
         seen.clear()
         FastLanguageModel.for_inference(model)
         with _decode_graphs.rl_generation():
@@ -664,7 +662,7 @@ def _case_kept_quantized(rank, world, tmp, kind):
     out, before = {"reused": [], "same": [], "frozen": 0}, {}
     for round_ in range(4):
         step.step()
-        if round_ == 3:  # only the scales change
+        if round_ == 3:
             for module in model.modules():
                 weight = module._parameters.get("weight")
                 state = getattr(weight, "quant_state", None)
@@ -790,17 +788,14 @@ def test_tp2_generate_gathers_lora_shards_in_buckets():
 
 @pytest.mark.parametrize("world", [2, 4])
 def test_rollouts_keep_the_whole_weights(world):
-    """With four ranks each tensor parallel pair has its own weights, but one rank without room counts for all."""
     for rank, res in enumerate(_spawn("kept", world, tp = 2)):
-        # 0 knows no training step, 3 and 4 have a changed weight, the last rank let go after 5, rank 0 is full in 7,
-        # and the longer rows of 9 have not been trained on yet.
+        # 0: no step yet; 3, 4: weight changed; last rank lets go in 5; rank 0 full in 7; 9: rows longer than trained.
         gathers = {0, 1, 3, 4, 6, 7, 10}
         assert res["gathered"] == [r in gathers for r in range(11)], (rank, res)
         lets_go = {0, 9} | ({5} if rank == world - 1 else set())
         assert res["left"] == [r not in lets_go for r in range(11)], (rank, res)
         assert res["same"] == [True] * 11, (rank, res)
         assert [r for r in range(11) if not res["moved"][r]] == [2, 5, 8, 9], (rank, res)
-        # The cast of a LoRA weight is cached by its version.
         assert all(res["versions"][r] > res["versions"][r - 1] for r in (2, 5, 8, 9)), (rank, res)
         assert res["fresh"] and res["dropped"] and not res["copied"], (rank, res)
         assert res["ended"] == (True, True), (rank, res)
@@ -832,7 +827,7 @@ def test_a_refilled_adapter_renews_its_cast_without_an_optimizer_step():
     assert A.requires_grad and A.is_leaf and A.data_ptr() == address
     with torch.inference_mode():
         frozen = torch.zeros(4, 4)
-    assert tp_replica._refill(frozen, wanted) is None  # it has no version: gathered anew
+    assert tp_replica._refill(frozen, wanted) is None
 
 
 def _spoofed_card(monkeypatch, tp_replica, total, peak, used):
@@ -879,7 +874,6 @@ def test_longer_rows_than_any_trained_need_their_own_room(monkeypatch):
     assert run(24, [same, same, (4, 110)]) == [False, True, True]
     assert run(80, [same, same, longer]) == [False, True, True]
     assert run(15, [same, same, same]) == [False, False, False]
-    # Rows of an evaluation were generated, not trained on.
     rollout = _spoofed_card(monkeypatch, tp_replica, 24 * GiB, 10 * GiB, 5 * GiB)
     root = torch.nn.Module()
     kept = [rollout(root, same)]
