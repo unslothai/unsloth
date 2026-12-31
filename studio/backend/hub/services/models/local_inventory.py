@@ -1967,6 +1967,8 @@ def _scan_custom_folder(
                 folder_path, limit = remaining, materialize_links = materialize_ollama_links
             )
         )
+    for row in selectable:
+        row._scan_in_custom_folder = True
     return selectable[:_MAX_MODELS_PER_CUSTOM_FOLDER]
 
 
@@ -2052,10 +2054,18 @@ def _merge_custom_rows_listed_natively(
 def _copies_with_other_quants(
     kept: LocalModelInfo, copies: list[LocalModelInfo]
 ) -> list[LocalModelInfo]:
-    held = set(kept._scan_gguf_quants)
+    # The kept row already offers the quants of current and earlier Models folders.
+    held = set(kept._scan_gguf_quants).union(
+        *(row._scan_gguf_quants for row in copies if not row._scan_in_custom_folder)
+    )
     found = []
     for row in copies:
-        if row is kept or row.partial or row._scan_gguf_quants <= held:
+        if (
+            row is kept
+            or row.partial
+            or not row._scan_in_custom_folder
+            or row._scan_gguf_quants <= held
+        ):
             continue
         held |= row._scan_gguf_quants
         # The id names the repo only, and rows are selected by it.

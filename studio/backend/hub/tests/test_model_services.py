@@ -802,7 +802,11 @@ def test_a_cached_copy_with_another_quant_is_listed_too(tmp_path, reverse, activ
             file.write_bytes(b"" if cache == "models" and name == "Q4_K_M/model.gguf" else b"GGUF")
         (repo / "refs").mkdir()
         (repo / "refs" / "main").write_text("a" * 40)
-        rows += local_inventory._scan_hf_cache(tmp_path / cache, active_cache = cache == active)
+        rows += (
+            local_inventory._scan_hf_cache(tmp_path / cache)
+            if cache == active
+            else local_inventory._scan_custom_folder(tmp_path / cache)
+        )
     if reverse:
         rows.reverse()
     assert len(local_inventory._dedupe_local_models(rows)) == 1

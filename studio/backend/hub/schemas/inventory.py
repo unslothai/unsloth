@@ -281,6 +281,7 @@ class LocalModelInfo(BaseModel):
     _scan_unfinished: bool = PrivateAttr(False)
     _scan_gguf_unfinished: bool = PrivateAttr(False)
     _scan_gguf_quants: frozenset[str] = PrivateAttr(frozenset())
+    _scan_in_custom_folder: bool = PrivateAttr(False)
     _scan_one_file_of: Optional[str] = PrivateAttr(None)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
