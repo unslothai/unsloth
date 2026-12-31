@@ -6,6 +6,7 @@ import triton
 import triton.language as tl
 import torch
 from typing import Tuple
+from .triton_launch import launch_eager
 from .utils import torch_gpu_device, DEVICE_TYPE
 from .rms_layernorm import (
     _BF16_TRACEABLE,
@@ -285,11 +286,17 @@ def _launch_forward(Q, K, Wq, Wk, cos, sin, rope_indices, eps_Q, eps_K, has_indi
     rk = torch.empty((rows, n_heads_K), dtype = torch.float32, device = Q.device)
     BLOCK_H = _block_h(n_heads_Q, n_heads_K, head_dim)
     n_blocks = (n_heads_Q + BLOCK_H - 1) // BLOCK_H + (n_heads_K + BLOCK_H - 1) // BLOCK_H
-    wrap(_qk_norm_rope_forward)[(rows, n_blocks)](
-        Qo, Q, Q.stride(0), Q.stride(1), Wq, rq, n_heads_Q, eps_Q,
-        Ko, K, K.stride(0), K.stride(1), Wk, rk, n_heads_K, eps_K,
-        cos, cos.stride(0), sin, sin.stride(0), rope_indices, seq_len,
-        HEAD_DIM = head_dim, BLOCK_H = BLOCK_H, HAS_ROPE_INDICES = has_indices,
+    launch_eager(
+        wrap(_qk_norm_rope_forward),
+        (rows, n_blocks),
+        (
+            Qo, Q, Q.stride(0), Q.stride(1), Wq, rq, n_heads_Q, eps_Q,
+            Ko, K, K.stride(0), K.stride(1), Wk, rk, n_heads_K, eps_K,
+            cos, cos.stride(0), sin, sin.stride(0), rope_indices, seq_len,
+        ),
+        2,
+        dict(HEAD_DIM = head_dim, BLOCK_H = BLOCK_H, HAS_ROPE_INDICES = has_indices),
+        Q.device,
         num_warps = _num_warps(BLOCK_H, head_dim), enable_fp_fusion = True,
     )  # fmt: skip
     return Qo, Ko, rq, rk
@@ -309,11 +316,17 @@ def _launch_backward(dQo, dKo, Q, K, Wq, Wk, rq, rk, cos, sin, rope_indices, has
     dK = torch.empty((batch, seq_len, n_heads_K, head_dim), dtype = dKo.dtype, device = Q.device)
     BLOCK_H = _block_h(n_heads_Q, n_heads_K, head_dim)
     n_blocks = (n_heads_Q + BLOCK_H - 1) // BLOCK_H + (n_heads_K + BLOCK_H - 1) // BLOCK_H
-    wrap(_qk_norm_rope_backward)[(rows, n_blocks)](
-        dQ, dQo, dQo.stride(0), dQo.stride(1), dQo.stride(2), Q, Q.stride(0), Q.stride(1), Wq, rq, n_heads_Q,
-        dK, dKo, dKo.stride(0), dKo.stride(1), dKo.stride(2), K, K.stride(0), K.stride(1), Wk, rk, n_heads_K,
-        cos, cos.stride(0), sin, sin.stride(0), rope_indices, seq_len,
-        HEAD_DIM = head_dim, BLOCK_H = BLOCK_H, HAS_ROPE_INDICES = has_indices,
+    launch_eager(
+        wrap(_qk_norm_rope_backward),
+        (rows, n_blocks),
+        (
+            dQ, dQo, dQo.stride(0), dQo.stride(1), dQo.stride(2), Q, Q.stride(0), Q.stride(1), Wq, rq, n_heads_Q,
+            dK, dKo, dKo.stride(0), dKo.stride(1), dKo.stride(2), K, K.stride(0), K.stride(1), Wk, rk, n_heads_K,
+            cos, cos.stride(0), sin, sin.stride(0), rope_indices, seq_len,
+        ),
+        2,
+        dict(HEAD_DIM = head_dim, BLOCK_H = BLOCK_H, HAS_ROPE_INDICES = has_indices),
+        Q.device,
         num_warps = _num_warps(BLOCK_H, head_dim), enable_fp_fusion = True,
     )  # fmt: skip
     return dQ, dK

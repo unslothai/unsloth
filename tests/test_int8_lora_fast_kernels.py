@@ -218,7 +218,7 @@ def test_a_tma_kernel_that_fails_falls_back(monkeypatch, every_card, how):
         def broken(*args, **kwargs):
             raise RuntimeError("no descriptor")
 
-        monkeypatch.setattr(IL.TensorDescriptor, "from_tensor", staticmethod(broken))
+        monkeypatch.setattr(IL, "tma_descriptor", broken)
     else:
         monkeypatch.setattr(IL, "_close", lambda out, ref: False)
     IL.reset_int8_lora_stats()
@@ -280,6 +280,29 @@ def test_in_a_cuda_graph(every_card):
     assert torch.equal(out[0], eager[0]) and torch.equal(out[1], eager[1])
     assert IL.INT8_LORA_STATS["dgrad_fast"] == 2
     assert IL.INT8_LORA_STATS["fwd_tma"] == (2 if _fwd_tma_card(every_card) else 0)
+
+
+@gpu
+def test_other_weights_adapters_and_shapes_in_turn(monkeypatch, every_card):
+    """Nothing a launch keeps may belong to the tensors of an earlier one."""
+    a, s = _codes(1024, 512)
+    layers = []
+    for seed, (N, R) in enumerate([(512, 16), (512, 16), (768, 8), (512, 64)]):
+        w, t = _codes(N, 512, seed = seed + 5)
+        layers.append((w, t, *_lora(1024, R, N, torch.bfloat16, seed % 2 == 0, seed = seed)))
+
+    def run():
+        # Fresh memory at every call, freed between the calls.
+        return [
+            IL._mm_lora(a.clone(), s.clone(), w.clone(), t.clone(), L, B, 2.0, torch.bfloat16)
+            for w, t, L, B in layers * 3
+        ]
+
+    new, old = _both(monkeypatch, run)
+    assert all(torch.equal(x, y) for x, y in zip(new, old))
+    layers[0][0].neg_()  # a weight that changes in place
+    changed, old = _both(monkeypatch, run)
+    assert torch.equal(changed[0], old[0]) and not torch.equal(changed[0], new[0])
 
 
 @gpu
@@ -369,6 +392,9 @@ def test_shapes_that_tma_makes_slower_keep_the_pointer_kernel(monkeypatch):
     monkeypatch.setattr(IL, "_sm_count", lambda index: 36)
     device = torch.device("cuda", 0)
     assert [t for t in range(16, 1217, 16) if IL._tma_tail(t, device)] == [176, 320]
+    # RTX 5090: TMA was faster at every count, also where the rule would give the pointer kernel.
+    monkeypatch.setattr(IL, "_sm_count", lambda index: 170)
+    assert not any(IL._tma_tail(t, device) for t in range(16, 6000, 16))
 
 
 @gpu

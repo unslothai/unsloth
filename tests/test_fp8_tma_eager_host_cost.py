@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from unsloth.kernels import fp8 as F8
+from unsloth.kernels import triton_launch
 
 if F8._TensorDescriptor is None:
     pytest.skip("this Triton has no TensorDescriptor", allow_module_level = True)
@@ -106,7 +107,7 @@ def test_cached_fields_do_not_keep_the_first_tensor_alive():
     import gc
     import weakref
 
-    F8._FP8_TMA_DESC_FIELDS.clear()
+    triton_launch._DESCRIPTOR_FIELDS.clear()
     t = torch.zeros(256, 256, dtype = torch.float16)
     ref = weakref.ref(t)
     F8._fp8_tma_descriptor(t, 256, 256, (128, 128))
@@ -115,7 +116,7 @@ def test_cached_fields_do_not_keep_the_first_tensor_alive():
     assert ref() is None
     assert all(
         k not in fields
-        for fields in F8._FP8_TMA_DESC_FIELDS.values()
+        for fields in triton_launch._DESCRIPTOR_FIELDS.values()
         for k in ("base", "shape", "strides")
     )
 

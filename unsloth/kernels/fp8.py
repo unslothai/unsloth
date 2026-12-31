@@ -14,6 +14,7 @@ from typing import List, Optional
 from unsloth_zoo.utils import Version
 
 from .indexing import long_indexing
+from .triton_launch import launch_eager, tma_descriptor
 from ..fake_tensors import is_cpp_fake_tensor
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from ..out_of_memory import is_out_of_memory, out_of_memory_errors
@@ -489,17 +490,18 @@ def act_quant(x: torch.Tensor, block_size: int = 128) -> tuple[torch.Tensor, tor
     y = torch.empty_like(x, dtype = torch.float8_e4m3fn)
     s = x.new_empty(*x.size()[:-1], x.size(-1) // block_size, dtype = torch.float32)
 
-    def grid(meta):
-        return (triton.cdiv(x.numel(), meta["BLOCK_SIZE"]),)
-
     with _fp8_triton_device_context(x):
-        act_quant_kernel[grid](
-            x,
-            y,
-            s,
-            BLOCK_SIZE = block_size,
-            LONG_INDEXING = long_indexing(x),
-            RN_CAST = _fp8_rn_cast(x),
+        launch_eager(
+            act_quant_kernel,
+            (triton.cdiv(x.numel(), block_size),),
+            (x, y, s),
+            3,
+            dict(
+                BLOCK_SIZE = block_size,
+                LONG_INDEXING = long_indexing(x),
+                RN_CAST = _fp8_rn_cast(x),
+            ),
+            x.device,
             enable_fp_fusion = True,
         )
     return y, s
@@ -529,12 +531,12 @@ def _w8a8_block_fp8_matmul(
     stride_As_k,
     stride_Bs_k,
     stride_Bs_n,
+    ONTO,  # None, or a tensor laid out as C that is added before the one rounding
     BLOCK_SIZE_M: tl.constexpr,  # block size along M (rows)
     BLOCK_SIZE_N: tl.constexpr,  # block size along N (out features)
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
     GROUP_SIZE_M: tl.constexpr,  # M tiles per swizzle group
     LONG_INDEXING: tl.constexpr = False,  # int64 offsets past 2**31
-    ONTO = None,  # a tensor laid out as C, added before the one rounding
 ):
     pid = tl.program_id(axis = 0)
     num_pid_m = tl.cdiv(M, BLOCK_SIZE_M)
@@ -620,13 +622,13 @@ def _w8a8_block_fp8_matmul_tma(
     stride_As_k,
     stride_Bs_k,
     stride_Bs_n,
+    onto_desc,  # None, or as c_desc: added before the one rounding
     BLOCK_SIZE_M: tl.constexpr,  # block size along M (rows)
     BLOCK_SIZE_N: tl.constexpr,  # block size along N (out features)
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
     GROUP_SIZE_M: tl.constexpr,  # M tiles per swizzle group
     NUM_STAGES: tl.constexpr,  # pipeline stages
     OUT_DTYPE: tl.constexpr,  # output dtype
-    onto_desc = None,  # as c_desc: added before the one rounding
 ):
     # _w8a8_block_fp8_matmul with A, B and C moved by TMA descriptors (out-of-range rows and K tail
     # are zero filled on load, clipped on store) and a pipelined K loop; same per-tile math and order,
@@ -703,38 +705,11 @@ def _fp8_tma_gemm_ok(A, B, C, BLOCK_SIZE_M, block_n, block_k, long_idx):
     return checked
 
 
-# from_tensor re-validates every field per call: validate once per (dtype, block shape).
-_FP8_TMA_DESC_FIELDS = {}
-
-
 def _fp8_tma_descriptor(tensor, rows, cols, block_shape):
-    key = (tensor.dtype, block_shape)
-    fields = _FP8_TMA_DESC_FIELDS.get(key)
-    if fields is None:
-        proto = _TensorDescriptor.from_tensor(tensor.view(rows, cols), list(block_shape))
-        # Tensor-independent fields only: caching `base` would keep the first GEMM's tensor alive.
-        fields = {
-            k: v
-            for k, v in (getattr(proto, "__dict__", None) or {}).items()
-            if k not in ("base", "shape", "strides")
-        }
-        _FP8_TMA_DESC_FIELDS[key] = fields
     # A sliced weight's row pitch is not its width: keep from_tensor's real strides.
-    if (
-        not fields
-        or rows <= 0
-        or cols <= 0
-        or tensor.numel() != rows * cols
-        or not tensor.is_contiguous()
-    ):
+    if rows <= 0 or cols <= 0 or tensor.numel() != rows * cols or not tensor.is_contiguous():
         return _TensorDescriptor.from_tensor(tensor.view(rows, cols), list(block_shape))
-    desc = _TensorDescriptor.__new__(_TensorDescriptor)
-    desc.__dict__.update(fields)
-    desc.base = tensor
-    desc.shape = [rows, cols]
-    desc.strides = [cols, 1]
-    desc.block_shape = list(block_shape)
-    return desc
+    return tma_descriptor(tensor, [rows, cols], [cols, 1], block_shape)
 
 
 def _launch_fp8_tma_gemm(
@@ -754,35 +729,38 @@ def _launch_fp8_tma_gemm(
     a_desc = _fp8_tma_descriptor(A, M, K, (BLOCK_SIZE_M, block_k))
     b_desc = _fp8_tma_descriptor(B, N, K, (block_n, block_k))
     c_desc = _fp8_tma_descriptor(C, M, N, (BLOCK_SIZE_M, block_n))
-    # Only passed when set: without it the kernel stays the one it was.
-    extra = (
-        {}
-        if onto is None
-        else {"onto_desc": _fp8_tma_descriptor(onto, M, N, (BLOCK_SIZE_M, block_n))}
-    )
+    onto_desc = None if onto is None else _fp8_tma_descriptor(onto, M, N, (BLOCK_SIZE_M, block_n))
     grid = (triton.cdiv(M, BLOCK_SIZE_M) * triton.cdiv(N, block_n),)
-    _w8a8_block_fp8_matmul_tma[grid](
-        a_desc,
-        b_desc,
-        c_desc,
-        As,
-        Bs,
-        M,
-        N,
-        K,
-        As.stride(-2),
-        As.stride(-1),
-        Bs.stride(1),
-        Bs.stride(0),
-        BLOCK_SIZE_M = BLOCK_SIZE_M,
-        BLOCK_SIZE_N = block_n,
-        BLOCK_SIZE_K = block_k,
-        GROUP_SIZE_M = 8,
-        NUM_STAGES = stages,
-        OUT_DTYPE = _TL_OUT_DTYPES[C.dtype],
+    launch_eager(
+        _w8a8_block_fp8_matmul_tma,
+        grid,
+        (
+            a_desc,
+            b_desc,
+            c_desc,
+            As,
+            Bs,
+            M,
+            N,
+            K,
+            As.stride(-2),
+            As.stride(-1),
+            Bs.stride(1),
+            Bs.stride(0),
+            onto_desc,
+        ),
+        0,
+        dict(
+            BLOCK_SIZE_M = BLOCK_SIZE_M,
+            BLOCK_SIZE_N = block_n,
+            BLOCK_SIZE_K = block_k,
+            GROUP_SIZE_M = 8,
+            NUM_STAGES = stages,
+            OUT_DTYPE = _TL_OUT_DTYPES[C.dtype],
+        ),
+        A.device,
         num_warps = 8,
         enable_fp_fusion = True,
-        **extra,
     )
 
 
@@ -834,6 +812,7 @@ def _fp8_tma_gemm_self_check(index):
                 As.stride(-1),
                 Bs.stride(1),
                 Bs.stride(0),
+                None,
                 BLOCK_SIZE_M = 128,
                 BLOCK_SIZE_N = 128,
                 BLOCK_SIZE_K = 128,
@@ -1046,9 +1025,7 @@ def w8a8_block_fp8_matmul_triton(
         A.device, M, N, K, block_n, block_k
     )
 
-    def grid(META):
-        return (triton.cdiv(M, META["BLOCK_SIZE_M"]) * triton.cdiv(N, META["BLOCK_SIZE_N"]),)
-
+    grid = (triton.cdiv(M, BLOCK_SIZE_M) * triton.cdiv(N, BLOCK_SIZE_N),)
     LONG_INDEXING = long_indexing(A, B, C)
     with _fp8_triton_device_context(A):
         if _fp8_tma_gemm_ok(A, B, C, 128 if M > 64 else 64, block_n, block_k, LONG_INDEXING):
@@ -1059,33 +1036,41 @@ def w8a8_block_fp8_matmul_triton(
                 if _fp8_gemm_must_raise(error):
                     raise
                 _fp8_tma_gemm_disable(f"{type(error).__name__}: {error}")
-        _w8a8_block_fp8_matmul[grid](
-            A,
-            B,
-            C,
-            As,
-            Bs,
-            M,
-            N,
-            K,
-            block_n,
-            block_k,
-            A.stride(-2),
-            A.stride(-1),
-            B.stride(1),
-            B.stride(0),
-            C.stride(-2),
-            C.stride(-1),
-            As.stride(-2),
-            As.stride(-1),
-            Bs.stride(1),
-            Bs.stride(0),
-            BLOCK_SIZE_M = BLOCK_SIZE_M,
-            BLOCK_SIZE_N = BLOCK_SIZE_N,
-            BLOCK_SIZE_K = BLOCK_SIZE_K,
-            GROUP_SIZE_M = 8,
-            LONG_INDEXING = LONG_INDEXING,
-            ONTO = onto,
+        launch_eager(
+            _w8a8_block_fp8_matmul,
+            grid,
+            (
+                A,
+                B,
+                C,
+                As,
+                Bs,
+                M,
+                N,
+                K,
+                block_n,
+                block_k,
+                A.stride(-2),
+                A.stride(-1),
+                B.stride(1),
+                B.stride(0),
+                C.stride(-2),
+                C.stride(-1),
+                As.stride(-2),
+                As.stride(-1),
+                Bs.stride(1),
+                Bs.stride(0),
+                onto,
+            ),
+            5,
+            dict(
+                BLOCK_SIZE_M = BLOCK_SIZE_M,
+                BLOCK_SIZE_N = BLOCK_SIZE_N,
+                BLOCK_SIZE_K = BLOCK_SIZE_K,
+                GROUP_SIZE_M = 8,
+                LONG_INDEXING = LONG_INDEXING,
+            ),
+            A.device,
             enable_fp_fusion = True,
             **launch_options,
         )
@@ -1229,28 +1214,36 @@ def fp8_block_small_m_linear(X, weight, weight_scale):
     else:
         partial = arrivals = out
     with _fp8_triton_device_context(X, static_device_count = True):
-        _w8a8_block_fp8_small_m[(tiles, split_k)](
-            X,
-            weight,
-            out,
-            weight_scale,
-            partial,
-            arrivals,
-            M,
-            N,
-            K,
-            K,
-            weight.stride(0),
-            N,
-            weight_scale.stride(0),
-            weight_scale.stride(1),
-            kb_per_split,
-            GROUP_N = 128,
-            BLOCK_SIZE_M = 16,
-            BLOCK_SIZE_N = block_n,
-            BLOCK_SIZE_K = 128,
-            SPLIT_K = split_k,
-            RN_CAST = _fp8_rn_cast(X),
+        launch_eager(
+            _w8a8_block_fp8_small_m,
+            (tiles, split_k),
+            (
+                X,
+                weight,
+                out,
+                weight_scale,
+                partial,
+                arrivals,
+                M,
+                N,
+                K,
+                K,
+                weight.stride(0),
+                N,
+                weight_scale.stride(0),
+                weight_scale.stride(1),
+                kb_per_split,
+            ),
+            6,
+            dict(
+                GROUP_N = 128,
+                BLOCK_SIZE_M = 16,
+                BLOCK_SIZE_N = block_n,
+                BLOCK_SIZE_K = 128,
+                SPLIT_K = split_k,
+                RN_CAST = _fp8_rn_cast(X),
+            ),
+            X.device,
             num_warps = warps,
             num_stages = stages,
             enable_fp_fusion = True,
@@ -1600,28 +1593,32 @@ def _fp8_rowwise_gemv_rows(X, weight, scale, out, rows):
         else out
     )
     with _fp8_triton_device_context(X, static_device_count = True):
-        _fp8_rowwise_gemv_rows_kernel[(triton.cdiv(N, block_n), split_k)](
-            X,
-            weight,
-            scale,
-            out,
-            partials,
-            rows,
-            N,
-            K,
-            weight.stride(0),
-            BLOCK_M = _FP8_GEMV_MAX_ROWS,
-            BLOCK_N = block_n,
-            BLOCK_K = block_k,
-            SPLIT_K = split_k,
-            LONG_INDEXING = long_indexing(weight),
+        launch_eager(
+            _fp8_rowwise_gemv_rows_kernel,
+            (triton.cdiv(N, block_n), split_k),
+            (X, weight, scale, out, partials, rows, N, K, weight.stride(0)),
+            5,
+            dict(
+                BLOCK_M = _FP8_GEMV_MAX_ROWS,
+                BLOCK_N = block_n,
+                BLOCK_K = block_k,
+                SPLIT_K = split_k,
+                LONG_INDEXING = long_indexing(weight),
+            ),
+            X.device,
             num_warps = warps,
             num_stages = stages,
             enable_fp_fusion = True,
         )
         if split_k > 1:
-            _fp8_rowwise_gemv_rows_reduce[(triton.cdiv(rows * N, 1024),)](
-                partials, scale, out, rows, N, SPLIT_K = split_k, BLOCK = 1024, enable_fp_fusion = True
+            launch_eager(
+                _fp8_rowwise_gemv_rows_reduce,
+                (triton.cdiv(rows * N, 1024),),
+                (partials, scale, out, rows, N),
+                3,
+                dict(SPLIT_K = split_k, BLOCK = 1024),
+                X.device,
+                enable_fp_fusion = True,
             )
     return out
 
@@ -1676,17 +1673,13 @@ def fp8_rowwise_gemv(X, weight, weight_scale):
         return _fp8_rowwise_gemv_rows(X, weight, scale, out, rows)
     block_n = 1 if N <= 4096 else (4 if N <= 32768 else 8)
     with _fp8_triton_device_context(X, static_device_count = True):
-        _fp8_rowwise_gemv_kernel[(triton.cdiv(N, block_n),)](
-            X,
-            weight,
-            scale,
-            out,
-            N,
-            K,
-            weight.stride(0),
-            BLOCK_N = block_n,
-            BLOCK_K = 512,
-            LONG_INDEXING = long_indexing(weight),
+        launch_eager(
+            _fp8_rowwise_gemv_kernel,
+            (triton.cdiv(N, block_n),),
+            (X, weight, scale, out, N, K, weight.stride(0)),
+            4,
+            dict(BLOCK_N = block_n, BLOCK_K = 512, LONG_INDEXING = long_indexing(weight)),
+            X.device,
             num_warps = 2,
             enable_fp_fusion = True,
         )
@@ -1868,27 +1861,35 @@ def _fp8_block_gemv(
         y = torch.empty((split, M, N), device = X.device, dtype = torch.float32)
     scale = weight_scale if weight_scale.stride(-1) == 1 else weight_scale.contiguous()
     with _fp8_triton_device_context(X, static_device_count = True):
-        _fp8_block_gemv_kernel[(n_tiles, split)](
-            x2,
-            weight,
-            scale,
-            y,
-            M,
-            N,
-            K,
-            k_per_split,
-            x2.stride(0),
-            weight.stride(0),
-            scale.stride(0),
-            scale.stride(1),
-            y.stride(0),
-            y.stride(1),
-            GROUP_N = group_n,
-            GROUP_K = group_k,
-            BLOCK_M = 16,
-            BLOCK_N = block_n,
-            BLOCK_K = block_k,
-            LONG_INDEXING = long_indexing(weight),
+        launch_eager(
+            _fp8_block_gemv_kernel,
+            (n_tiles, split),
+            (
+                x2,
+                weight,
+                scale,
+                y,
+                M,
+                N,
+                K,
+                k_per_split,
+                x2.stride(0),
+                weight.stride(0),
+                scale.stride(0),
+                scale.stride(1),
+                y.stride(0),
+                y.stride(1),
+            ),
+            4,
+            dict(
+                GROUP_N = group_n,
+                GROUP_K = group_k,
+                BLOCK_M = 16,
+                BLOCK_N = block_n,
+                BLOCK_K = block_k,
+                LONG_INDEXING = long_indexing(weight),
+            ),
+            X.device,
             num_warps = num_warps,
             num_stages = num_stages,
             enable_fp_fusion = True,
@@ -2536,14 +2537,13 @@ def _fp8_unit_scale_epilogue(
     numel = acc.numel()
     if numel:
         with _fp8_triton_device_context(acc, static_device_count = True):
-            _fp8_unit_scale_epilogue_kernel[(triton.cdiv(numel, 1024),)](
-                acc,
-                x_scale,
-                weight_scale,
-                out,
-                acc.shape[1],
-                numel,
-                BLOCK = 1024,
+            launch_eager(
+                _fp8_unit_scale_epilogue_kernel,
+                (triton.cdiv(numel, 1024),),
+                (acc, x_scale, weight_scale, out, acc.shape[1], numel),
+                4,
+                dict(BLOCK = 1024),
+                acc.device,
                 num_warps = 4,
                 enable_fp_fusion = True,
             )
@@ -2947,19 +2947,27 @@ def _fp8_rowwise_direct(
         scale_ub = getattr(weight, "input_scale_ub", None)
         block_k = min(triton.next_power_of_2(K), 16384)
         with _fp8_triton_device_context(X, static_device_count = True):
-            _fp8_act_quant_per_row_kernel[(M,)](
-                x2,
-                x_quantized,
-                x_scale,
-                x_scale if scale_ub is None else scale_ub,
-                K,
-                x2.stride(0),
-                HAS_UB = scale_ub is not None,
-                BLOCK_K = block_k,
-                ONE_BLOCK = block_k >= K,
-                RN_CAST = _fp8_rowwise_rn_cast(X.device),
-                LIKE_TORCHAO = torchao is not None,
-                smallest = 0.0 if torchao is None else torchao[1],
+            launch_eager(
+                _fp8_act_quant_per_row_kernel,
+                (M,),
+                (
+                    x2,
+                    x_quantized,
+                    x_scale,
+                    x_scale if scale_ub is None else scale_ub,
+                    K,
+                    x2.stride(0),
+                ),
+                4,
+                dict(
+                    HAS_UB = scale_ub is not None,
+                    BLOCK_K = block_k,
+                    ONE_BLOCK = block_k >= K,
+                    RN_CAST = _fp8_rowwise_rn_cast(X.device),
+                    LIKE_TORCHAO = torchao is not None,
+                    smallest = 0.0 if torchao is None else torchao[1],
+                ),
+                X.device,
                 num_warps = 4 if block_k <= 4096 else 16,
                 enable_fp_fusion = True,
             )
@@ -2985,13 +2993,13 @@ def _fp8_rowwise_direct(
         W_deq = torch.empty(weight.shape, device = weight.device, dtype = X.dtype)
         numel = W_deq.numel()
         with _fp8_triton_device_context(weight, static_device_count = True):
-            _fp8_rowwise_dequant_kernel[(triton.cdiv(numel, 1024),)](
-                weight,
-                weight_scale,
-                W_deq,
-                numel,
-                K,
-                BLOCK = 1024,
+            launch_eager(
+                _fp8_rowwise_dequant_kernel,
+                (triton.cdiv(numel, 1024),),
+                (weight, weight_scale, W_deq, numel, K),
+                3,
+                dict(BLOCK = 1024),
+                weight.device,
                 num_warps = 4,
                 enable_fp_fusion = True,
             )

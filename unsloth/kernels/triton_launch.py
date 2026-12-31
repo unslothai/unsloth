@@ -23,10 +23,16 @@ except ImportError:
     _spec.loader.exec_module(_rocm_build)
     is_rocm_torch = _rocm_build.is_rocm_torch
 
+try:
+    from triton.tools.tensor_descriptor import TensorDescriptor
+except Exception:  # Triton before 3.4
+    TensorDescriptor = None
+
 __all__ = [
     "launch",
     "launch_eager",
     "relaunch",
+    "tma_descriptor",
     "tag_compile_cache",
     "sync_compile_cache_tag_to_workers",
 ]
@@ -103,6 +109,54 @@ def _number_key(arg):
     return (arg == 1, arg & 15, arg < (1 << 31)) if type(arg) is int else type(arg)
 
 
+def _args_key(args, n_tensors):
+    """What Triton specializes on, one or two entries per argument. Runs at every launch, hence written without helpers."""
+    key = []
+    add = key.append
+    for arg in args[:n_tensors]:
+        if _HIP:
+            add(_tensor_key(arg))
+        else:
+            add(arg.dtype)
+            add(arg.data_ptr() & 15)
+    for arg in args[n_tensors:]:
+        kind = type(arg)
+        if kind is int:
+            add(arg & 15 if 1 < arg < _INT32 else _number_key(arg))
+        elif isinstance(arg, torch.Tensor):
+            add(_tensor_key(arg))
+        elif kind is TensorDescriptor:
+            add((arg.base.dtype, *arg.block_shape))
+        else:
+            add(kind)
+    return tuple(key)
+
+
+# (dtype, block shape) -> the fields of a TensorDescriptor that belong to no tensor; `base` would keep a tensor alive.
+_DESCRIPTOR_FIELDS = {}
+
+
+def tma_descriptor(tensor, shape, strides, block_shape):
+    """A TensorDescriptor without its checks, which run once per dtype and block shape. The caller sees to 16 byte alignment
+    of the base and of every pitch, and to a last stride of 1."""
+    key = (tensor.dtype, block_shape)
+    fields = _DESCRIPTOR_FIELDS.get(key)
+    if not fields:
+        desc = TensorDescriptor(tensor, shape, strides, list(block_shape))
+        _DESCRIPTOR_FIELDS[key] = {
+            name: value
+            for name, value in getattr(desc, "__dict__", {}).items()
+            if name not in ("base", "shape", "strides")
+        }
+        return desc
+    desc = TensorDescriptor.__new__(TensorDescriptor)
+    desc.__dict__.update(fields)
+    desc.base = tensor
+    desc.shape = shape
+    desc.strides = strides
+    return desc
+
+
 def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
     """device_index must be the current device; returns the entry relaunch() takes, or None (always on ROCm)."""
     global _ENABLED
@@ -116,14 +170,8 @@ def launch(kernel, grid, args, n_tensors, constexprs, device_index, **options):
             device_index,
             tuple(constexprs.values()),
             tuple(options.values()),
-            tuple([args[i] for i in known[1]]),
-            tuple(map(_tensor_key, args[:n_tensors])),
-            tuple(
-                [
-                    _tensor_key(arg) if isinstance(arg, torch.Tensor) else _number_key(arg)
-                    for arg in args[n_tensors:]
-                ]
-            ),
+            tuple([args[i] for i in known[1]]) if known[1] else (),
+            _args_key(args, n_tensors),
         )
         entry = _CACHE.get(key)
         if entry is not None:

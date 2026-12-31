@@ -31,12 +31,10 @@ from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 try:
     import triton
     import triton.language as tl
+
+    from .triton_launch import TensorDescriptor, tma_descriptor
 except Exception:
-    triton = None
-try:
-    from triton.tools.tensor_descriptor import TensorDescriptor
-except Exception:
-    TensorDescriptor = None
+    triton = TensorDescriptor = None
 
 __all__ = [
     "INT8_LORA_STATS",
@@ -246,18 +244,22 @@ def _install_prefetch_skip() -> bool:
     return ok
 
 
+_NO_CONTEXT = contextlib.nullcontext()
+
+
 @contextlib.contextmanager
-def _no_prefetch(active):
-    # PREFETCH_OFF gives these compiles their own Triton cache key, so stock and no-prefetch never mix.
-    if not active:
-        yield
-        return
+def _prefetch_skipped():
     previous = getattr(_PREFETCH, "skip", False)
     _PREFETCH.skip = True
     try:
         yield
     finally:
         _PREFETCH.skip = previous
+
+
+def _no_prefetch(active):
+    # PREFETCH_OFF gives these compiles their own Triton cache key, so stock and no-prefetch never mix.
+    return _prefetch_skipped() if active else _NO_CONTEXT
 
 
 def int8_lora_supported(device) -> Optional[str]:
@@ -973,7 +975,7 @@ if triton is not None:
 
 
 def _device_ctx(t):
-    return torch.cuda.device(t.device) if _MULTI_GPU else contextlib.nullcontext()
+    return torch.cuda.device(t.device) if _MULTI_GPU else _NO_CONTEXT
 
 
 def quantize_rotated_rows(x: torch.Tensor, out = None):
@@ -1258,9 +1260,13 @@ def _tma_failed(kind, index, error):
     _warn_off("TMA", index, f"{type(error).__name__}: {error}")
 
 
-def _capability(device):
-    index = device.index if device.index is not None else torch.cuda.current_device()
+@functools.lru_cache(maxsize = None)
+def _capability_at(index):
     return tuple(torch.cuda.get_device_capability(index))
+
+
+def _capability(device):
+    return _capability_at(device.index if device.index is not None else torch.cuda.current_device())
 
 
 def _tma_ready(kind, probe, *tensors) -> bool:
@@ -1272,7 +1278,9 @@ def _tma_ready(kind, probe, *tensors) -> bool:
     if state is False or _capability(tensors[0].device) not in _TMA_CAPS:
         return False
     for t in tensors:
-        if t.data_ptr() % 16 or t.stride(0) * t.element_size() % 16 or min(t.shape) < 1:
+        # Codes or 16-bit rows with a unit column stride.
+        rows, cols = t.shape
+        if (t.data_ptr() | t.stride(0) * t.element_size()) & 15 or rows < 1 or cols < 1:
             return False
     if state is None:
         if torch.cuda.is_current_stream_capturing():
@@ -1364,9 +1372,9 @@ def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
                 lb.stride(1),
                 alpha,
                 1.0 / alpha,
-                TensorDescriptor.from_tensor(xq, [bm, bk]),
-                TensorDescriptor.from_tensor(wq, [bn, bk]),
-                TensorDescriptor.from_tensor(out, [bm, bn]),
+                tma_descriptor(xq, xq.shape, xq.stride(), (bm, bk)),
+                tma_descriptor(wq, wq.shape, wq.stride(), (bn, bk)),
+                tma_descriptor(out, out.shape, out.stride(), (bm, bn)),
             ),
             5,
             {
@@ -1385,15 +1393,21 @@ def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
         )
 
 
+_NO_SLOW_TAIL_SMS = 170  # the RTX 5090 of the sweep in _tma_tail
+
+
 @functools.lru_cache(maxsize = None)
 def _sm_count(index):
     return torch.cuda.get_device_properties(index).multi_processor_count
 
 
 def _tma_tail(tiles, device) -> bool:
-    """Tile counts at which TMA makes the product up to 5% slower, measured on one card, an RTX 5060 Ti (36 SMs): 176 and
-    320. There about one tile per SM is left after one or two full rounds of four. Other sm_120 cards: by their SM count."""
+    """Tile counts at which TMA makes the product up to 5% slower. On an RTX 5060 Ti (36 SMs): 176 and 320, where about one
+    tile per SM is left after one or two full rounds of four. On an RTX 5090 (170 SMs) TMA was faster at every count from 16
+    to 1,552. Cards between the two are not measured and keep the rule."""
     sms = _sm_count(device.index)
+    if sms >= _NO_SLOW_TAIL_SMS:
+        return False
     rounds, left = divmod(tiles, 4 * sms)
     return rounds in (1, 2) and 0.5 * sms < left < 1.2 * sms
 
@@ -1605,8 +1619,8 @@ def _launch_dgrad_fast(dyq, dys, wqt, delta, lora, out, tma):
                 lb.stride(1),
                 alpha,
                 1.0 / alpha,
-                TensorDescriptor.from_tensor(dyq, [bm, br]) if tma else dyq,
-                TensorDescriptor.from_tensor(wqt, [GROUP, br]) if tma else wqt,
+                tma_descriptor(dyq, dyq.shape, dyq.stride(), (bm, br)) if tma else dyq,
+                tma_descriptor(wqt, wqt.shape, wqt.stride(), (GROUP, br)) if tma else wqt,
             ),
             5,
             {
