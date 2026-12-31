@@ -6,6 +6,7 @@
 import contextlib
 import functools
 import os
+import types
 
 import torch
 import weakref
@@ -26,6 +27,9 @@ _STATE_KEYS = ("state1", "state2")
 _AUX_KEYS = {"gnorm_vec": 100, "unorm_vec": 1}
 _GNORM_UNSEEDED = "_unsloth_gnorm_vec_unseeded"
 _TWIN = "_unsloth_one_card_twin"
+_NO_OVERRIDES = types.SimpleNamespace(
+    index2config = {}, pid2config = {}, module_weight_config_triple = ()
+)
 _TORCH_ADAM_KEYS = {"state1": "exp_avg", "state2": "exp_avg_sq"}
 
 
@@ -512,7 +516,8 @@ class _LocalShardMixin:
         """Steps the local shards of all weights like one card's weights. False: nothing changed."""
         own = vars(self)
         if (
-            any(k in own for k in ("update_step", "init_state", "get_config"))
+            torch.compiler.is_compiling()  # no launch takes it, and trying adds a graph break
+            or any(k in own for k in ("update_step", "init_state", "get_config"))
             # Overrides of the state's kind (32-bit embeddings) are settled once the state exists.
             or any(
                 set(override) - {"optim_bits", "min_8bit_size"}
@@ -558,6 +563,8 @@ class _LocalShardMixin:
                 twin = own[_TWIN] = object.__new__(base)
             vars(twin).update({k: v for k, v in own.items() if k != _TWIN})
             twin.param_groups, twin.state = groups, states
+            # Its positions skip weights: an override found by position would hit another weight.
+            twin.mng = _NO_OVERRIDES
             if not launch(twin):
                 return False
         finally:
@@ -627,7 +634,7 @@ class _LocalShardMixin:
         fence = paged or _off_default_stream(self)
         if self._step_in_one_launch():
             if fence:
-                _sync_device(self.param_groups[0]["params"][0])
+                _sync_device(next(p for group in self.param_groups for p in group["params"]))
             return loss
         p = None
         for gindex, group in enumerate(self.param_groups):
@@ -917,6 +924,7 @@ class _LocalShardMixin:
         **kwargs,
     ):
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
+        vars(self).pop(_TWIN, None)  # its launch plans hold the old state
         saved_groups = state_dict["param_groups"]
         torch.optim.Optimizer.load_state_dict(self, {"state": {}, "param_groups": saved_groups})
         # Resolve Trainer's per-module overrides (FP32 embeddings) before init_state allocates state.
