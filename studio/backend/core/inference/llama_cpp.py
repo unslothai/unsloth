@@ -8417,6 +8417,8 @@ _FORMER_LAUNCH = -1
 
 
 class _NemochonkPlans:
+    """How far NemoChonk's longer context gives way, so the prompt cache still holds saved chats."""
+
     WANTED_MIB = 1024
     STEPS = 4
 
@@ -18998,7 +19000,7 @@ def _nemochonk_card24_fit_target_argv(
     return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
 
 
-# RTX 5080 and 5070 Ti, context full: 512 left 147 MiB, 768 left 163; both with the drafter ubatch and the floor 304.
+# RTX 5080, context full: 512 left 147 MiB free, 768 alone 163, 768 with the drafter ubatch and the grow floor 305.
 _NEMOCHONK_CARD16_FIT_TARGET_MIB = 768
 
 
@@ -20270,6 +20272,7 @@ def _nemochonk_draft_head_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Only the launch that was timed: what Auto picks for UD-IQ2_XXS with the Q8_0 drafter and two chats."""
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return (
         _nemochonk_iq2_with_q8_drafter(cmd)
