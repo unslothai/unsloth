@@ -324,7 +324,7 @@ def test_local_prequant_cache_key_follows_the_switch(monkeypatch):
 def _ram_check(model, monkeypatch, free_mib):
     import core.inference.diffusion_memory as dm
 
-    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda *a, **k: free_mib)
+    monkeypatch.setattr(dm, "host_ram_short_of_mib", lambda need: free_mib if need > free_mib else None)
     baked = list(exclude_tokens_for_scheme(TQ_INT8, "qwen-image", baked = True))
     tq.raise_if_no_ram_for_runtime_quant(model, TQ_INT8, "qwen-image", baked)
 
@@ -343,7 +343,6 @@ def test_no_8_bit_copies_without_the_ram_for_them(monkeypatch):
         _ram_check(model, monkeypatch, 100 + need - 1)
     assert all(model.get_submodule(name).weight is weight for name, weight in was.items())
     _ram_check(model, monkeypatch, 4096)
-    _ram_check(model, monkeypatch, None)  # unreadable: as before
 
 
 def test_the_ram_check_counts_what_stays_in_ram_only(monkeypatch):

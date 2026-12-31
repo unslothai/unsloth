@@ -3102,6 +3102,32 @@ def _runtime_leftovers(
 _RUNTIME_QUANT_RESERVE_MIB = 4096
 
 
+def runtime_quant_ram_mib(family: Optional[str]) -> int:
+    """Free RAM a load of the family's hosted INT8 file needs when the card does not hold the denoiser, 0 if unknown."""
+    if not int8_text_stream_enabled() or int8_modulation_mode() == "off":
+        return 0
+    copies = _profile_table("int8_ram_copies_mib").get(str(family or "").strip().lower(), 0)
+    return copies + _RUNTIME_QUANT_RESERVE_MIB if copies else 0
+
+
+def _runtime_quant_copies_mib(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str],
+    baked_excludes: Any,
+    min_features: int = DEFAULT_MIN_LINEAR_FEATURES,
+    device: str = "cpu",
+) -> int:
+    leftovers = _runtime_leftovers(transformer, scheme, family, baked_excludes, min_features)[1]
+    names = {name for name, _module in leftovers}
+    layout = streamed_weight_only_layout(scheme, family)
+    if layout:
+        streamed = tuple(layout["weight_only_name_tokens"])
+        names.update(_modulation_fqns(transformer, streamed, min_features, quantized = False))
+    weights = [transformer.get_submodule(name).weight for name in names]
+    return sum(w.numel() for w in weights if w.device.type == device) >> 20
+
+
 def raise_if_no_ram_for_runtime_quant(
     transformer: Any,
     scheme: str,
@@ -3112,30 +3138,19 @@ def raise_if_no_ram_for_runtime_quant(
 ) -> None:
     """MemoryError before the layers a file keeps in 16 bit become 8-bit copies in RAM.
 
-    Until then they are clean pages of the file, which cost nothing; Linux ends the whole server when the copies do not fit."""
-    names = {
-        name
-        for name, _module in _runtime_leftovers(
-            transformer, scheme, family, baked_excludes, min_features
-        )[1]
-    }
-    layout = streamed_weight_only_layout(scheme, family)
-    if layout:
-        streamed = tuple(layout["weight_only_name_tokens"])
-        names.update(_modulation_fqns(transformer, streamed, min_features, quantized = False))
-    weights = [transformer.get_submodule(name).weight for name in names]
-    need = sum(w.numel() for w in weights if w.device.type == "cpu") >> 20
+    Until then they are clean pages of the file, which cost nothing."""
+    from .diffusion_memory import host_ram_short_of_mib
+
+    need = _runtime_quant_copies_mib(transformer, scheme, family, baked_excludes, min_features)
     if not need:
         return
-    from .diffusion_memory import _allocatable_host_memory_mib
-
-    free = _allocatable_host_memory_mib()
-    if free is None or free >= need + _RUNTIME_QUANT_RESERVE_MIB:
-        return
-    raise MemoryError(
-        f"it needs {(need + _RUNTIME_QUANT_RESERVE_MIB) / 1024:.1f} GB of free system memory and {free / 1024:.1f} GB "
-        "are free; a GGUF build of the model needs less"
-    )
+    need += _RUNTIME_QUANT_RESERVE_MIB
+    free = host_ram_short_of_mib(need)
+    if free is not None:
+        raise MemoryError(
+            f"it needs {need / 1024:.1f} GB of free system memory and {free / 1024:.1f} GB are free; a GGUF build of "
+            "the model needs less"
+        )
 
 
 def quantize_runtime_leftovers(

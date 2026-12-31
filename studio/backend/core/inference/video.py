@@ -16724,11 +16724,12 @@ class VideoBackend:
             if kind == "gguf":
                 from .diffusion_gguf_exact import install_exact_dequant
                 from .diffusion_gguf_lowbit import install_lowbit_iq
-                from .diffusion_gguf_mmap import install_gguf_mmap
+                from .diffusion_gguf_mmap import install_gguf_mmap, refuse_cast_without_ram
 
                 install_lowbit_iq(logger)
                 install_exact_dequant(logger)
                 install_gguf_mmap(logger)
+                refuse_cast_without_ram(checkpoint_path, dtype)
                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                     compute_dtype = dtype
                 )
