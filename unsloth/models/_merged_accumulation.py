@@ -179,7 +179,7 @@ def _groups(samples, size):
     """Neighbouring micro-batches, up to `size` together, smaller where joining them would mostly add padding."""
     out, i = [], 0
     while i < len(samples):
-        n = min(size, len(samples) - i)
+        n = max(1, min(size, len(samples) - i))
         while n > 1 and _padding(samples[i : i + n]) > _PAD_TOKENS * (n - 1):
             n -= 1
         out.append(samples[i : i + n])
@@ -568,9 +568,11 @@ def _plan_step(trainer, samples, items):
         _check(samples)
     except NotMergeable:
         return
-    groups = (
-        [[s] for s in samples] if _control_step(trainer, state) else _groups(samples, state["size"])
-    )
+    apart = _control_step(trainer, state)
+    if not state["size"]:
+        _layers_back_for_apart(trainer, state)
+        return
+    groups = [[s] for s in samples] if apart else _groups(samples, state["size"])
     if all(len(g) == 1 for g in groups) and not state["timing"]["on"]:
         return
     state["step"] = {
