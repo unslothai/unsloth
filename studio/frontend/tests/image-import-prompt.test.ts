@@ -119,8 +119,8 @@ test("a prompt that is not certain is not set, and never the negative one in its
 });
 
 const TOLD = "prompt (no text could be read, the text in the box is kept)";
-const complete = (r: ReturnType<typeof read>, offers: string[]) =>
-  completeImport(r, recipeSettings(r, DEFAULTS), (tool) => offers.includes(tool), (tool) => `typed in ${tool ?? "create"}`);
+const complete = (r: ReturnType<typeof read>, offers: string[], shown = "") =>
+  completeImport(r, recipeSettings(r, DEFAULTS), (tool) => offers.includes(tool), shown, (tool) => `typed in ${tool ?? "create"}`);
 
 test("an import without a prompt keeps the text in the box and says so", () => {
   const { settings, missed } = complete(sampled(["6", 0], ["7", 0], { "6": ["CLIPTextEncode", { text: "", clip: ["38", 0] }] }), []);
@@ -130,6 +130,12 @@ test("an import without a prompt keeps the text in the box and says so", () => {
   assert.deepEqual(complete(pasted, []).missed, [TOLD]);
   const own = complete({ prompt: "", schema_version: 1, workflow: "upscale" }, []);
   assert.deepEqual([own.settings.prompt, own.missed], ["", []]);
+});
+
+test("the kept text moves along when the import opens another tool", () => {
+  const unread = sampled(["9", 0], ["7", 0], { "9": ["ReferenceLatent", { conditioning: ["8", 0], latent: ["12", 0] }], "8": ["SomeConditioning", {}], "12": ["VAEEncode", {}] });
+  const { settings, missed } = complete(unread, ["reference"], "my own words");
+  assert.deepEqual([settings.workflow, settings.prompt, missed], ["reference", "my own words", [TOLD]]);
 });
 
 test("the pictures of an imported edit open the tool that takes them", () => {

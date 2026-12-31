@@ -3664,7 +3664,8 @@ export function ImagesPage({
         recipe,
         recipeSettings(merged, { width, height, steps, guidance }),
         (tool) => isWorkflowEnabled(tool, supported),
-        (tool) => prompts[recipeWorkflowTab(tool)],
+        latestPrompts.current[useImageWorkflowStore.getState().workflow],
+        (tool) => latestPrompts.current[recipeWorkflowTab(tool)],
       );
       const localized = settings.localized_edit;
       const restoredOk = restoreSettings(
@@ -3781,7 +3782,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [restoreSettings, width, height, prompts, supported, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
+    [restoreSettings, width, height, supported, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
   );
   const importSettingsFromFile = useCallback(
     async (file: File | Uint8Array) => {

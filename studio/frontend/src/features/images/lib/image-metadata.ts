@@ -1337,6 +1337,7 @@ export function completeImport(
   recipe: ImportedRecipe,
   settings: RestorableRecipe,
   offers: (tool: "reference" | "edit") => boolean,
+  shown: string,
   textIn: (workflow: string | undefined) => string,
 ): { settings: RestorableRecipe; missed: string[] } {
   const out = { ...settings };
@@ -1349,7 +1350,7 @@ export function completeImport(
     else missed.push(pictures > 1 ? `${pictures} reference pictures` : "reference picture");
   }
   if (!settings.prompt.trim()) {
-    out.prompt = textIn(out.workflow);
+    out.prompt = shown.trim() ? shown : textIn(out.workflow);
     missed.unshift("prompt (no text could be read, the text in the box is kept)");
   }
   return { settings: out, missed };
