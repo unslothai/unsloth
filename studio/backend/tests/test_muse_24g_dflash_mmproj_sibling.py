@@ -204,7 +204,6 @@ def test_a_server_that_dies_with_the_projector_in_ram_starts_without_the_drafter
 
 def test_large_pictures_keep_their_detail(tmp_path):
     H.needs_fork()
-    # The stored release's libmtmd names its picture limit; "pin_oi_lib" above does not.
     card = {"total_mib": 24_564, "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9")}
     profiles = {
         "low": {**card, "free_mib": 20_100},
@@ -214,7 +213,6 @@ def test_large_pictures_keep_their_detail(tmp_path):
         "typed": {**card, "free_mib": 22_000, "extra_args": ["--image-max-tokens", "1500"]},
         "typed_large": {**card, "free_mib": 22_000, "extra_args": ["--image-max-tokens", "4096"]},
         "off": {**card, "free_mib": 22_000, "env": {"UNSLOTH_IMAGE_DETAIL": "0"}},
-        # No limit is set beside a typed margin, so it costs no context.
         "large_file_only_margin": {
             **card,
             "free_mib": 22_600,
@@ -253,14 +251,12 @@ def test_large_pictures_keep_their_detail(tmp_path):
 
 
 def test_pictures_read_on_the_card_from_ram_keep_2048_tokens(tmp_path):
-    """Only the BF16 projector on the PC: it waits in RAM on every card that holds the model and its drafter."""
     H.needs_fork()
     cards = {
         "rtx4090": ("linux", 24, 24_564, ("NVIDIA GeForce RTX 4090", "8.9"), 24_000),
         "rtx3090": ("linux", 24, 24_576, ("NVIDIA GeForce RTX 3090", "8.6"), 23_576),
         "rtx3090_windows": ("win", 24, 24_576, ("NVIDIA GeForce RTX 3090", "8.6"), 23_576),
         "rtx5090": ("linux", 32, 32_607, ("NVIDIA GeForce RTX 5090", "12.0"), 24_600),
-        # Too little room for large pictures, the processor reads them, or part of the model lies in RAM.
         "no_drafter": ("linux", 24, 24_564, ("NVIDIA GeForce RTX 4090", "8.9"), 21_000),
         "on_the_cpu": ("linux", 24, 24_564, ("NVIDIA GeForce RTX 4090", "8.9"), 24_000),
         "rtx5080": ("linux", 16, 16_303, ("NVIDIA GeForce RTX 5080", "12.0"), 15_300),

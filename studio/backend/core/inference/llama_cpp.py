@@ -12327,7 +12327,7 @@ _IMAGE_DETAIL_STEPS = ((4096, 1434), (3072, 1006), (2048, 613))
 # Shared-memory GPUs stop here: larger pages encode too slowly.
 _IMAGE_DETAIL_SHARED_MEMORY_MAX = 2048
 _IMAGE_DETAIL_CTX_SHARE = 4
-# Read on the card with the projector in RAM: up to 2,048 tokens fit in what the text model lends (881 MiB, RTX 4090).
+# Pictures read on the GPU from RAM: 2,048 tokens fit in the 881 MiB the text model lends (RTX 4090).
 _IMAGE_DETAIL_VISIT_FREE_TOKENS = 2048
 _IMAGE_DETAIL_VISIT_ROOM_BYTES = 1024 * 1024 * 1024
 _IMAGE_CAP_MARKERS = (b"image max tokens is capped to",)
@@ -57129,7 +57129,6 @@ class LlamaCppBackend:
                                     extra_args = extra_args,
                                 )
                             if (_visit_tokens or 0) > _IMAGE_DETAIL_VISIT_FREE_TOKENS:
-                                # Larger pictures than these need more than the text model lends.
                                 model_size += _IMAGE_DETAIL_VISIT_ROOM_BYTES
                                 _visit_room = True
                         elif _mm_needs_fit:
@@ -68724,7 +68723,6 @@ class LlamaCppBackend:
                         else None
                     )
                     if _image_tokens and _mmproj_cpu_pinned and not _visit_room:
-                        # The text model lends the memory for no more.
                         _image_tokens = min(_image_tokens, _IMAGE_DETAIL_VISIT_FREE_TOKENS)
                     if _image_tokens and _build_caps_image_tokens(binary):
                         _image_detail_flags = ["--image-max-tokens", str(_image_tokens)]
