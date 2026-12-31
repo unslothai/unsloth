@@ -45,11 +45,9 @@ _WS = "_unsloth_decode_working_set"
 _CALL = "_unsloth_decode_call"
 _PROMOTED = "_unsloth_decode_promoted"
 _RETURN = "_unsloth_layers_return"
-# On the swap: rows of a generate -> bytes it took once its cache of experts was there.
 _BESIDE = "_unsloth_beside_expert_cache"
 # A generate that stops earlier may not have recorded its graphs yet: its bytes plan nothing.
 _BESIDE_FORWARDS = 16
-# On top of those bytes: a few more experts on the card save less than one repeated generate costs.
 _BESIDE_SPARE = 1 << 28
 # Reading experts wastes ~40% of a small generate, so a return waits for this multiple of its cost.
 _RETURN_PAYBACK = 5
@@ -522,8 +520,6 @@ def _expert_cache_room(model, rows, prompt_len, new_tokens, floor):
 
 
 def _beside_floor(swapper, rows):
-    """Recording and compiling the decode step take memory after the cache of experts filled the card, so the first
-    generate keeps the larger floor; later ones keep what an earlier one took."""
     if getattr(swapper, "_disk_tier", None) is not None:
         return _FLOOR_BYTES
     taken = swapper.__dict__.get(_BESIDE, {}).get(rows)
@@ -538,8 +534,6 @@ def _card_free(device):
 
 
 class _Beside:
-    """The bytes a generate takes on `device` after its cache of experts was made."""
-
     def __init__(self, experts, device, spare):
         self.experts, self.device, self.room = experts, device, spare
         self.free = self.low = None
@@ -635,9 +629,7 @@ def _after_out_of_memory(swapper):
 
 @contextlib.contextmanager
 def _more_room_later(on):
-    """An out-of-memory error inside reaches `promoting`, not the decode graphs' own eager run, which keeps the experts."""
     from . import _decode_graphs as G
-
     before, G.MORE_ROOM[0] = G.MORE_ROOM[0], on
     try:
         yield
@@ -836,10 +828,8 @@ def generate_with_decode_promote(generate, for_training = None):
         rng = _rng_state(device) if promoted else None
         hook = self.register_forward_hook(record)
         out_of_memory = False
-        # Elsewhere a redo of the generic graphs must not end the promotion for the process.
         generic = experts is not None and getattr(swapper, "_disk_tier", None) is None
         redos = _eager_redos(generic)
-        # The first plan of the cache can only guess what recording and compiling take: it may fail once.
         again = (
             experts is not None
             and _demotable(swapper)
