@@ -562,6 +562,11 @@ class MtmdSttSidecar:
     def is_loading(self) -> bool:
         return self._loading
 
+    def load_snapshot(self) -> tuple[bool, Optional[str]]:
+        """An Auto resize can release the worker between two lock-free status reads."""
+        with self._lock:
+            return self._loading, self.loaded_model
+
     @property
     def keep_alive_seconds(self) -> float:
         return self._keep_alive_seconds

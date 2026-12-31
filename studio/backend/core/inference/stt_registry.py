@@ -57,8 +57,11 @@ def load(
         downloaded = _model_is_downloaded(engine, model)
         if downloaded:
             unload(others, wait = False)
-        loading = temporary and sidecar.is_loading()
-        before = sidecar.loaded_model if temporary else None
+        if temporary and engine == "mtmd":
+            loading, before = sidecar.load_snapshot()
+        else:
+            loading = temporary and sidecar.is_loading()
+            before = sidecar.loaded_model if temporary else None
         sidecar.load(model, request_cancel_event = request_cancel_event, device = device, **options)
         if not downloaded:
             unload(others, wait = False)

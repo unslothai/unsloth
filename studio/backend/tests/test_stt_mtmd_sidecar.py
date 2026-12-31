@@ -1393,7 +1393,8 @@ def test_only_a_no_speech_answer_skips_the_transcription(spawned, monkeypatch, a
     assert [m["role"] for m in asked[0]["messages"]] == ["system", "user"]
 
 
-def test_edit_during_auto_resize_shares_the_temporary_server(spawned, monkeypatch):
+@pytest.mark.parametrize("preloaded", [False, True])
+def test_edit_during_auto_resize_preserves_ownership(spawned, monkeypatch, preloaded):
     from concurrent.futures import ThreadPoolExecutor
     from core.inference import stt_registry
 
@@ -1419,22 +1420,44 @@ def test_edit_during_auto_resize_shares_the_temporary_server(spawned, monkeypatc
         return True
 
     monkeypatch.setattr(side, "_wait_for_server", ready)
-    first = stt_registry.load(model, "mtmd", temporary = True)
+    first = stt_registry.load(model, "mtmd", temporary = not preloaded)
     load = side.load
 
+    start = threading.Event()
+
+    def transcribe():
+        assert start.wait(5)
+        return side.transcribe(b"audio", model, preloaded = True)
+
     def join(*args, **kwargs):
+        start.set()
+        assert resizing.wait(5)
         joining.set()
         return load(*args, **kwargs)
 
     monkeypatch.setattr(side, "load", join)
     with ThreadPoolExecutor(max_workers = 1) as pool:
-        worker = pool.submit(side.transcribe, b"audio", model, preloaded = True)
-        assert resizing.wait(5)
+        worker = pool.submit(transcribe)
+        if preloaded:
+            # Start the resize immediately after a lock-free loading check, if made.
+            is_loading = side.is_loading
+
+            def check():
+                result = is_loading()
+                start.set()
+                assert resizing.wait(5)
+                return result
+
+            monkeypatch.setattr(side, "is_loading", check)
+        else:
+            start.set()
+            assert resizing.wait(5)
         second = stt_registry.load(model, "mtmd", temporary = True)
         assert worker.result(timeout = 5)["text"] == "hello"
-    first()
+    if first is not None:
+        first()
     assert side.loaded_model == model
     assert side.transcribe(b"audio", model, preloaded = True)["text"] == "hello"
     if second is not None:
         second()
-    assert side.loaded_model is None
+    assert side.loaded_model == (model if preloaded else None)
