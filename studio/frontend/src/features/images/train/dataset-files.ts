@@ -201,7 +201,6 @@ export function existingStemClash(files: File[], existing: string[]): DatasetCol
   return null;
 }
 
-/** The same file again is no replacement. */
 export function replacedPhotos(files: File[], held: { filename: string; size_bytes: number }[]): string[] {
   const sizes = new Map(held.map((item) => [item.filename, item.size_bytes]));
   return files

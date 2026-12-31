@@ -1478,7 +1478,6 @@ const TrainPanel = memo(function TrainPanel({
         model_family: family?.name,
         data_dir: dataset,
         output_dir: outputDir.trim(),
-        // Hidden for a captioned set, but not reset.
         instance_prompt: fullyCaptioned ? undefined : instancePrompt.trim() || undefined,
         resolution,
         train_steps: durationUnit === "epochs" ? undefined : steps,

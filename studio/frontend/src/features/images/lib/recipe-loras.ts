@@ -3,7 +3,7 @@
 
 import type { LoraSpecInput } from "../api";
 
-/** Split on the LAST colon so an id containing ':' survives. */
+// The id may hold a colon.
 export function lorasFromRecipe(entries: readonly string[] | null | undefined): LoraSpecInput[] {
   return (entries ?? []).flatMap((entry) => {
     const at = entry.lastIndexOf(":");

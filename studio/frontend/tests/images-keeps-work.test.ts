@@ -160,7 +160,7 @@ test("a model run from the Hub does not stop the picture being made", () => {
       quantRevert: { current: null },
     })();
     assert.equal(claimed.includes("load"), starts, `${busy} ${action}`);
-    assert.equal(left, 1, "the address is cleared either way");
+    assert.equal(left, 1);
   }
 });
 

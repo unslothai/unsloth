@@ -8,7 +8,6 @@ interface Drafted {
   draft?: { width: number; height: number; steps: number } | null;
 }
 
-/** "Draft first" shrinks the form again, so it takes the full size and steps. */
 export const fullRecipeOf = <T extends Drafted>(image: T): T =>
   image.draft
     ? { ...image, width: image.draft.width, height: image.draft.height, steps: image.draft.steps }

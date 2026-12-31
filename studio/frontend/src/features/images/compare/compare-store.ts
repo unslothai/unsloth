@@ -23,7 +23,7 @@ interface CompareState {
   open: boolean;
 }
 
-/** Outside the panel, which unmounts while its cells still render. */
+// Outside the panel, which unmounts mid-run.
 export const useCompareStore = create<CompareState>(() => ({
   enabled: false,
   axes: [

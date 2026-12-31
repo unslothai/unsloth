@@ -15,13 +15,11 @@ function longestSide(file: File): Promise<number> {
     const image = new Image();
     image.onload = () =>
       resolve(Math.max(image.naturalWidth, image.naturalHeight));
-    // The server says what is wrong with it.
     image.onerror = () => resolve(0);
     image.src = url;
   }).finally(() => URL.revokeObjectURL(url));
 }
 
-/** The server refuses a whole upload for one photo over its limit. */
 export async function fitDatasetPhotos(
   files: File[],
   measure: (file: File) => Promise<number> = longestSide,

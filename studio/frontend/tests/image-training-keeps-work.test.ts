@@ -71,7 +71,7 @@ test("Desktop knows of an image training run until the run has ended", async (t)
   answer = async () => true;
   await next();
   await next();
-  assert.deepEqual(published, [false, true], "asked again after an unanswered question");
+  assert.deepEqual(published, [false, true]);
   answer = async () => {
     throw new Error("busy");
   };
@@ -81,7 +81,7 @@ test("Desktop knows of an image training run until the run has ended", async (t)
   await next();
   assert.deepEqual(published, [false, true, false]);
   noteDiffusionTraining(true);
-  assert.equal(published.at(-1), true, "the Train panel reports a new run at once");
+  assert.equal(published.at(-1), true);
   stop();
   noteDiffusionTraining(false);
   assert.equal(published.at(-1), true);

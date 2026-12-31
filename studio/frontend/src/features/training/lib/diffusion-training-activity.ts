@@ -7,7 +7,6 @@ type Listener = (active: boolean) => void;
 const listeners = new Set<Listener>();
 let known = false;
 
-/** The Train panel polls only while shown; the watch below follows the run it reports. */
 export function noteDiffusionTraining(active: boolean): void {
   if (active === known) return;
   known = active;
@@ -23,7 +22,6 @@ export function watchDiffusionTraining(
   let stopped = false;
   const check = async () => {
     timer = undefined;
-    // No answer says nothing about the run: ask again.
     const active = await read().catch(() => null);
     if (stopped) return;
     if (active !== null) noteDiffusionTraining(active);

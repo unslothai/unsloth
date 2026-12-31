@@ -2052,7 +2052,6 @@ export function ImagesPage({
   }, []);
   const restoredRecipe = useRef<(RestoredRecipe<GalleryImage> & { shown: RecipeForm }) | null>(null);
   const restoredFrom = useRef<GalleryImage | null>(null);
-  // The connected model a pick took the page from, until its load starts.
   const cloudBeforePick = useRef<string | null>(null);
   const leaveCloud = useCallback(() => {
     cloudBeforePick.current = externalModelId ?? (quantRevert.current ? cloudBeforePick.current : null);
@@ -3060,7 +3059,6 @@ export function ImagesPage({
   useEffect(() => {
     if (!controlnetSupported) {
       setAvailableControlNets([]);
-      // Keep the choice: a chat model may only have taken the GPU for a while.
       return;
     }
     let cancelled = false;
@@ -5410,7 +5408,7 @@ export function ImagesPage({
   const handledRouteModel = useRef<string | null>(null);
   useEffect(() => {
     if (!active) return;
-    // The Hub may open this page during a run it has not found yet.
+    // Opened from the Hub, a run may not be found yet.
     if (!imagePresets.hydrated || !generateProbed) return;
     const wanted = routeSearch?.model;
     // Reset once the query is gone, or re-picking the same file does nothing.
@@ -6409,7 +6407,7 @@ export function ImagesPage({
     const drafting = draftFirst && draftCapable && workflow === "create";
     const fastCfgShown = fastCfgAvailable(status, cfg, Boolean(external));
     const loraReload = loraReloadFor(loras);
-    // Taken before any refusal, or they reach the next run.
+    // Before any refusal, or they reach the next run.
     const exact = exactCaption.current;
     exactCaption.current = null;
     const vary = sdCaps?.variation_seed ? varyOnce.current : null;
