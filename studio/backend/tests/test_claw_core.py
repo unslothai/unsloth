@@ -421,6 +421,10 @@ def test_trimmed_and_deleted_job_runs_take_their_threads(monkeypatch):
         store.start_run(run["id"], thread)
         store.finish_run(run["id"], "done", outcome = "nothing")
     assert [studio_db.get_chat_thread(t) is not None for t in threads] == [False, False, True, True]
+    waiting = store.request_run(job["id"])
+    threads.append(_thread([], archived = True))
+    store.start_run(waiting["id"], threads[-1])
+    store.retry_run(waiting["id"], store.now_ms() + 60_000, "timeout", None)
     store.delete_job(job["id"])
     assert all(studio_db.get_chat_thread(t) is None for t in threads)
 

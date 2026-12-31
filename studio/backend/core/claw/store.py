@@ -565,9 +565,7 @@ def _delete_threads(conn: sqlite3.Connection, threads: list[str]) -> None:
 
 def _delete_runs(conn: sqlite3.Connection, where: str, args: tuple) -> None:
     rows = conn.execute(
-        "SELECT id, thread_id FROM claw_job_runs WHERE status NOT IN ('queued', 'running') AND "
-        + where,
-        args,
+        f"SELECT id, thread_id FROM claw_job_runs WHERE status != 'running' AND {where}", args
     ).fetchall()
     if not rows:
         return
@@ -579,6 +577,7 @@ def _delete_runs(conn: sqlite3.Connection, where: str, args: tuple) -> None:
 
 def delete_job(job_id: str) -> None:
     with connect() as conn:
+        # A run waiting to be tried again has a conversation too; one that is going removes its own.
         _delete_runs(conn, "job_id = ?", (job_id,))
         conn.execute("DELETE FROM claw_jobs WHERE id = ?", (job_id,))
 
