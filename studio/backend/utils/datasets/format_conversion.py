@@ -1703,7 +1703,7 @@ def _marker_text(msg):
     return text
 
 
-# <image_1>, <|image|>, <img>, <video> and the like, but not HTML's <img src="a.png">.
+# Not HTML's <img src="a.png">.
 _MEDIA_MARK = re.compile(
     r"<\|?(?:image|img|video|audio|vision)(?:[ _-]?(?:\d+|pad|start|token|placeholder|here))?\s*/?\|?>",
     re.IGNORECASE,
@@ -1807,8 +1807,8 @@ def convert_sharegpt_with_images_to_vlm_format(
         raise ValueError(f"Cannot resolve image: {type(image_data)}")
 
     _reader = cell_reader(dataset, image_column, _resolve_image)
-    empty_list_is_text = (messages_column, image_column) == ("messages", "images")  # TRL's columns
-    marked = []  # for each chat with a picture, whether its text has <image>
+    empty_list_is_text = (messages_column, image_column) == ("messages", "images")
+    marked = []
 
     def _convert_single_sample(index, sample):
         image_data = [] if first_image is None else sample[image_column]
@@ -1903,7 +1903,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     converted_list = PictureKeeper()
     failed_count = text_count = 0
     first_failure = page_reason = ""
-    unmarked_texts = []  # positions of the chats that are text chats only if the others mark their pictures
+    unmarked_texts = []
 
     def _record(row, future):
         nonlocal failed_count, first_failure, page_reason, text_count
