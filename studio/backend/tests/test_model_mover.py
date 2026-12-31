@@ -92,7 +92,11 @@ def move_env(tmp_path, monkeypatch):
     ]
     rows: list[LocalModelInfo] = []
 
+    import time
+    from hub.services.models import own_model_files
+
     async def fake_listing(models_dir: str = "./models"):
+        own_model_files.remember(list(rows), list(registered_folders), time.monotonic())
         return LocalModelListResponse(models_dir = "", hf_cache_dir = str(hf_cache), models = rows)
 
     sources = local_inventory._LocalInventorySources(
@@ -105,6 +109,8 @@ def move_env(tmp_path, monkeypatch):
         (hf_cache,),
         (),
     )
+    monkeypatch.setattr(own_model_files, "_last", None)
+    monkeypatch.setattr(own_model_files, "list_scan_folders", lambda: list(registered_folders))
     monkeypatch.setattr(local_inventory, "list_local_models_response", fake_listing)
     monkeypatch.setattr(local_inventory, "_local_inventory_sources", lambda: sources)
     monkeypatch.setattr(local_inventory, "list_scan_folders", lambda: list(registered_folders))
