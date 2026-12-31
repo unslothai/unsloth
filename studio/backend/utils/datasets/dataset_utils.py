@@ -125,6 +125,9 @@ def _apply_user_mapping(
             for chatml_role in _CHATML_ROLE_ORDER:
                 for col in role_groups[chatml_role]:
                     if col in examples:
+                        if chatml_role == "system" and not cell_text(examples[col][i]).strip():
+                            # An empty context is no instruction: templates would open a system turn for it.
+                            continue
                         convo.extend(
                             cell_turns(
                                 examples[col][i],

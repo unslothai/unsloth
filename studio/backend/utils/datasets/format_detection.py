@@ -104,6 +104,29 @@ def _inspect_conversation_column(
     return None
 
 
+# Turns that never hold an answer; an unknown role may be one.
+_ASKING_ROLES = frozenset({"user", "human", "input", "system", "developer"})
+
+
+def _asks_only(value) -> bool:
+    """A chat without an answer: the question side of a row, not a chat to train on."""
+    turns = wrapped_messages(value)
+    return (
+        isinstance(turns, list)
+        and bool(turns)
+        and all(
+            isinstance(turn, dict)
+            and str(turn.get("role") or turn.get("from")).strip().lower() in _ASKING_ROLES
+            for turn in turns
+        )
+    )
+
+
+def _is_question_column(rows, column_name) -> bool:
+    chats = [row.get(column_name) for row in rows if isinstance(row, dict) and row.get(column_name)]
+    return bool(chats) and all(_asks_only(chat) for chat in chats)
+
+
 def _has_message_prompt_completion(
     rows: list[dict],
     column_names: list[str],
@@ -135,12 +158,16 @@ def _detect_conversation_column(
         return None
 
     unknown_exact = None
+    questions = []
     for column_name in CONVERSATION_COLUMNS:
         if column_name not in column_name_set:
             continue
         inspected = _inspect_conversation_column(rows, column_name, unwrap)
         if inspected and inspected["format"] in {"sharegpt", "chatml"}:
-            return inspected
+            if not _is_question_column(rows, column_name):
+                return inspected
+            questions.append(inspected)
+            continue
         if inspected and unknown_exact is None:
             unknown_exact = inspected
 
@@ -150,7 +177,8 @@ def _detect_conversation_column(
             continue
         inspected = _inspect_conversation_column(rows, column_name, unwrap)
         if inspected and inspected["format"] in {"sharegpt", "chatml"}:
-            structural_candidates.append(inspected)
+            asks = _is_question_column(rows, column_name)
+            (questions if asks else structural_candidates).append(inspected)
 
     trace_candidates = [
         candidate
@@ -163,6 +191,9 @@ def _detect_conversation_column(
         return unknown_exact
     if len(structural_candidates) == 1:
         return structural_candidates[0]
+    exact = [question for question in questions if question["chat_column"] in CONVERSATION_COLUMNS]
+    if not structural_candidates and (exact or len(questions) == 1):
+        return {**(exact or questions)[0], "asks_only": True}
     if unknown_exact is not None:
         return unknown_exact
     return None
@@ -223,6 +254,10 @@ def detect_dataset_format(dataset):
         wrapped = _detect_conversation_column(sample_rows, column_names, unwrap = True)
         if wrapped and wrapped["format"] != "unknown":
             conversation = wrapped
+    if conversation:
+        # Every label of a chat without an answer is masked, so another column with the answer goes first.
+        if conversation.pop("asks_only", False) and detect_custom_format_heuristic(dataset):
+            conversation = None
     if conversation:
         return conversation
 
@@ -290,7 +325,8 @@ def detect_custom_format_heuristic(dataset):
         sample = next(iter(dataset))
     except StopIteration:
         return None
-    all_columns = list(sample.keys())
+    question_chats = [column for column in sample if _asks_only(sample[column])]
+    all_columns = [column for column in sample if column not in question_chats]
 
     mapping = {}
 
@@ -621,6 +657,10 @@ def detect_custom_format_heuristic(dataset):
 
     has_user = any(role == "user" for role in mapping.values())
     has_assistant = any(role == "assistant" for role in mapping.values())
+
+    if question_chats and not has_user:
+        mapping[question_chats[0]] = "user"
+        has_user = True
 
     if not has_user and len(remaining_columns) > 0:
         for col in remaining_columns[1:]:
@@ -1623,6 +1663,16 @@ def detect_vlm_dataset_structure(dataset):
         if candidates:
             candidates.sort(key = lambda x: x[1], reverse = True)
             return candidates[0][0]
+
+        # `multiple_choice_answer` of VQAv2: a keyword match stops at an underscore.
+        for col, value in sample.items():
+            if (
+                col.lower().endswith("_answer")
+                and isinstance(value, str)
+                and value
+                and is_text(col, value)
+            ):
+                return col
 
         return None
 
