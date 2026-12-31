@@ -171,6 +171,7 @@ def test_a_picture_model_whose_name_says_nothing_is_listed_and_still_found(drive
         with open(folder / f"{name}.safetensors", "r+b") as handle:
             extend_sparse(handle, 1 << 30)
         online.add(str(folder / f"{name}.safetensors"))
+    opened.clear()
     monkeypatch.setattr(
         "routes.models.collect_local_models",
         lambda *_args, **_kwargs: local_inventory._scan_models_dir(folder),
