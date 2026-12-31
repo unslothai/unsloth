@@ -21,8 +21,6 @@ export type LastLocalModelLoad = {
 const API_PATH = "/api/settings/last-local-model";
 const LEGACY_STORAGE_KEY = "unsloth.last-local-model-load.v1";
 
-// A manual load can precede the first last-model GET. In that case device
-// preferences may already know which backup was restored.
 let observedRestoreId: string | null | undefined;
 
 function currentRestoreId(): string | null | undefined {
@@ -146,7 +144,6 @@ export async function readLastLocalModelLoad(
       if (backendLoadedAt !== null && typeof data.server_now === "number") {
         backendLoadedAt -= data.server_now - Date.now();
       }
-      // Even an empty backup supersedes pending and acknowledged browser loads.
       if (data.restoreId && legacy?.restoreId !== data.restoreId) {
         writeLegacyRecord(record, false, backendLoadedAt ?? Date.now(), data.restoreId);
         return record;
@@ -204,7 +201,7 @@ export function recordLastLocalModelLoad(input: {
       gguf_variant: record.ggufVariant,
       loaded_at: loadedAt,
       client_now: Date.now(),
-      // Only a retry can be older than a restore; a load that just finished cannot.
+      // Only retries need a restore precondition; a fresh pick wins even in an old tab.
       restoreId: input.loadedAt === undefined ? undefined : restoreId,
     }),
   })

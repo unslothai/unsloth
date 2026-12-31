@@ -261,7 +261,6 @@ test("a delayed acknowledgement cannot mark a load from a new restore synced", a
   await readLastLocalModelLoad();
   const loadedAt = Date.now();
   recordLastLocalModelLoad({ id: "Beta", kind: "model", loadedAt });
-  // Another tab picked the same model at the same time after a restore.
   store.set(LEGACY_KEY, JSON.stringify({ ...legacy(), restoreId: "second" }));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(legacy()?.restoreId, "second");

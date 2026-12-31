@@ -2552,7 +2552,6 @@ class LastLocalModelPayload(BaseModel):
     loaded_at: Optional[int] = Field(default = None, ge = 0)
     # Client clock at send, used to map loaded_at to server time; not persisted.
     client_now: Optional[int] = Field(default = None, ge = 0)
-    # A sync precondition only. The restore marker lives in client preferences.
     restoreId: Optional[str] = Field(default = None, exclude = True)
 
 
