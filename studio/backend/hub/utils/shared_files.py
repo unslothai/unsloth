@@ -172,13 +172,21 @@ def as_protected_as_a_download(path: Path, folder: Path) -> bool:
 
 
 def _can_link(path: Path, folder: Path) -> bool:
+    """Tried with an empty file: Windows may keep a second link to a model that is in use, and so its bytes."""
     probe = folder / f".link-{uuid.uuid4().hex[:8]}"
+    second = probe.with_suffix(".second")
     try:
-        os.link(path, probe)
-        probe.unlink()
+        if os.stat(path).st_dev != os.stat(folder).st_dev:
+            return False
+        probe.touch()
+        os.link(probe, second)
         return True
     except OSError:
         return False
+    finally:
+        for made in (probe, second):
+            with contextlib.suppress(OSError):
+                made.unlink()
 
 
 def _proven(
@@ -442,23 +450,23 @@ def shared_expected_files(
     return _for_a_window(work, token, {}) if files else {}
 
 
-def shared_repo_bytes(repo_id: str, token = None) -> int:
-    """How much of a whole-model download is linked, not fetched."""
+def shared_repo_bytes(repo_id: str, token = None) -> tuple[int, int]:
+    """(linked, fetched) of a whole-model download; zeros when nothing is linked or known."""
 
-    def work(root: Path, token) -> int:
+    def work(root: Path, token) -> tuple[int, int]:
         on_disk = files_to_share(root)
         if not on_disk:
-            return 0
+            return 0, 0
         from huggingface_hub import HfApi
         from hub.utils.gguf_plan import sibling_sha256
         from hub.utils.snapshot_filters import snapshot_download_siblings
 
         info = HfApi(token = token).model_info(repo_id, files_metadata = True)
+        siblings = snapshot_download_siblings(info.siblings)
         files = {
-            s.rfilename: (int(s.size or 0), sha)
-            for s in snapshot_download_siblings(info.siblings)
-            if (sha := sibling_sha256(s))
+            s.rfilename: (int(s.size or 0), sha) for s in siblings if (sha := sibling_sha256(s))
         }
-        return sum(bytes_on_this_pc(repo_id, files, on_disk, root, token).values())
+        linked = sum(bytes_on_this_pc(repo_id, files, on_disk, root, token).values())
+        return (linked, sum(int(s.size or 0) for s in siblings) - linked) if linked else (0, 0)
 
-    return _for_a_window(work, token, 0)
+    return _for_a_window(work, token, (0, 0))

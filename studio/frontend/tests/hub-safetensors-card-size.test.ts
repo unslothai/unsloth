@@ -24,7 +24,7 @@ const noop = () => undefined;
 
 type Plan = { required_bytes: number; total_bytes: number } | null | undefined;
 
-function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<DownloadOffer>, sharedBytes = 0) {
+function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<DownloadOffer>, shared: object | null = null) {
   const seen: { choices?: StubElement["props"]; run?: () => void; whole: number; asked?: string; picked?: string } = { whole: 0 };
   let states = 0;
   const { SafetensorsDownloadCard } = loadWithStubs<{ SafetensorsDownloadCard: (props: object) => never }>(
@@ -69,7 +69,7 @@ function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<Downlo
         useRepoDownload: () => ({ progress: null, cancelling: false, repoPeerActive: false }),
       },
       "../hooks/use-online-status": { useOnlineStatus: () => true },
-      "../hooks/use-shared-bytes": { useSharedBytes: (repoId: string | null) => (repoId ? sharedBytes : 0) },
+      "../hooks/use-shared-bytes": { useSharedBytes: (repoId: string | null) => (repoId ? shared : null) },
       "../inventory": parts,
       "@/features/model-picker/components/model-selector/model-catalog": {
         groupForRepoId: () => ({}),
@@ -202,10 +202,11 @@ test("with an empty plan, and for a chat model, the repository is what Download 
 });
 
 test("a chat model's card leaves out the files that another model on this PC has", () => {
-  assert.equal(card({}, undefined, undefined, 200e9).text, "Safetensors 4.0 GB Download");
-  assert.match(card({ isDownloaded: true }, undefined, undefined, 200e9).text, /204 GB/);
+  const shared = { sharedBytes: 200e9, downloadBytes: 4e9 };
+  assert.equal(card({}, undefined, undefined, shared).text, "Safetensors 4.0 GB Download");
+  assert.match(card({ isDownloaded: true }, undefined, undefined, shared).text, /204 GB/);
   // A plan has them left out already.
-  const planned = card({ assetRuntime: "images" }, { required_bytes: 49.8e9, total_bytes: 5e9 }, undefined, 200e9);
+  const planned = card({ assetRuntime: "images" }, { required_bytes: 49.8e9, total_bytes: 5e9 }, undefined, shared);
   assert.equal(planned.text, "Safetensors 5.0 GB Download");
 });
 

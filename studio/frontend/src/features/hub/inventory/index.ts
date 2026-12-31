@@ -27,6 +27,7 @@ export {
   revealLocalModel,
   fetchDeleteImpact,
   fetchSharedBytes,
+  type SharedBytes,
   fetchOrphanCompanions,
   invalidateGgufVariantsCache,
   listGgufVariants,

@@ -255,7 +255,7 @@ export function SafetensorsDownloadCard({
   }, [repoId, hfToken, sizeKey, setJobExpectedBytes, knownBytes, online, discoverCheckpoints]);
 
   // The size of a planned model has them left out already.
-  const sharedBytes = useSharedBytes(
+  const shared = useSharedBytes(
     online && !assetRuntime && !checkpoint && !installed && !isPartial ? repoId : null,
     hfToken,
   );
@@ -286,7 +286,9 @@ export function SafetensorsDownloadCard({
       : modelTotalBytes;
   const unplanned = Boolean(assetRuntime) && !discovering && !installed;
   const formatOwn = assetRuntime && installed && !checkpoint ? formatDownloadBytes : formatBytes;
-  const ownSize = ownBytes && ownBytes > 0 ? formatOwn(Math.max(1, ownBytes - sharedBytes)) : null;
+  const ownSize = shared
+    ? formatBytes(shared.downloadBytes)
+    : ownBytes && ownBytes > 0 ? formatOwn(ownBytes) : null;
   // Without a plan the size of the download is not known; the repository's would be wrong.
   const sizeLabel = unplanned && !planned
     ? planned === null ? "Size not known" : null
@@ -401,7 +403,7 @@ export function SafetensorsDownloadCard({
             {sizeLabel && (
               <span
                 className="tabular-nums"
-                title={sharedFilesNote([{ repoId, bytes: 0, sharedBytes }]) ?? undefined}
+                title={(shared && sharedFilesNote([{ repoId, bytes: 0, ...shared }])) ?? undefined}
               >
                 {sizeLabel}
               </span>

@@ -228,7 +228,8 @@ async def get_shared_bytes(
     """How much of this download another model on this PC already has."""
     if not is_valid_repo_id(repo_id):
         raise HTTPException(status_code = 400, detail = "Invalid repo_id format")
-    return {"shared_bytes": await asyncio.to_thread(shared_repo_bytes, repo_id, hf_token)}
+    shared, fetched = await asyncio.to_thread(shared_repo_bytes, repo_id, hf_token)
+    return {"shared_bytes": shared, "download_bytes": fetched}
 
 
 _LOCAL_VARIANTS_CONCURRENCY = 4

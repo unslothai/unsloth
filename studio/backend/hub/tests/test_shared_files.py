@@ -444,13 +444,25 @@ def test_the_window_names_what_the_download_fetches(tmp_path, hub, window):
     assert shared_files.less_shared_files(window.plan) == window.plan
     _download(tmp_path, hub, A)
     plan = shared_files.less_shared_files(window.plan, "")
-    assert shared_files.shared_repo_bytes(B) == len(ENCODER) + len(VAE)
+    whole = shared_files.shared_repo_bytes(B)
     _download(tmp_path, hub, B)
     fetched = sum(n for (repo, _name), n in hub.fetched.items() if repo == B)
     assert plan["total_bytes"] == plan["entries"][0]["bytes"] == fetched
+    assert whole == (len(ENCODER) + len(VAE), fetched)
     assert plan["entries"][0]["shared_bytes"] == window.size - fetched == len(ENCODER) + len(VAE)
     # Now it has the files itself, and a plan leaves those out before.
     assert shared_files.less_shared_files(window.plan) == window.plan
+
+
+def test_a_look_at_a_model_in_use_leaves_no_second_link_to_it(tmp_path):
+    """Windows does not delete a link to a mapped file: the model would stay on the disk after Delete."""
+    import mmap
+
+    model = tmp_path / "model.gguf"
+    model.write_bytes(bytes(4096))
+    with open(model, "rb") as file, mmap.mmap(file.fileno(), 0, access = mmap.ACCESS_READ):
+        assert shared_files._can_link(model, tmp_path)
+        assert os.listdir(tmp_path) == [model.name] and os.stat(model).st_nlink == 1
 
 
 def test_a_file_that_is_shared_whole_is_still_a_download(tmp_path, hub, window):
