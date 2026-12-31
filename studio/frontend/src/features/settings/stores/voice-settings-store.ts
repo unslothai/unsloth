@@ -17,6 +17,7 @@ import {
   STT_MODEL_REPOS,
   type SttModel,
   migrateVoiceSettings,
+  tinyasrPackLanguages,
 } from "./stt-model-catalog";
 import { DEFAULT_DICTATION_DICTIONARY_WORDS } from "./default-dictation-dictionary";
 import { syncSttDevicePreference } from "../api/stt-device";
@@ -283,15 +284,14 @@ export function getSttModelRepo(model: SttModel): string {
   return STT_MODEL_REPOS[model as DefaultSttModel] ?? normalizeSttModel(model);
 }
 
+
+
 export function isSttModelLanguageCompatible(
   model: SttModel,
   language: string,
 ): boolean {
-  // TinyASR ships one model per language pack; its pinned variant names the allowed languages.
-  const variant = model.includes(":") ? model.slice(model.indexOf(":") + 1) : "";
-  const pack = /^tinyasr-([a-z]+(?:-[a-z]+)*)-(?:q4_0|q8_0|f16|f32)$/i.exec(variant)?.[1];
   const allowed =
-    (pack ? pack.split("-") : null) ??
+    tinyasrPackLanguages(model) ??
     STT_MODEL_LANGUAGES.get(model) ??
     (getSttModelRepo(model).toLowerCase().endsWith(".en") ? ["en"] : null);
   if (!allowed) {
@@ -1272,6 +1272,19 @@ export function resolveModelDictationLanguage(
   // transliterates the result into Latin letters.
   if (requested === "romanized") return "auto";
   if (requested !== "auto") return requested;
+  // TinyASR cannot detect language; Auto must pick a language from the loaded pack.
+  const pack = tinyasrPackLanguages(model);
+  if (pack?.length) {
+    const locales: Record<string, string> = {
+      hi: "hi-IN", mr: "mr-IN", ur: "ur-PK", en: "en-US", ru: "ru-RU",
+      uk: "uk-UA", es: "es-ES", fr: "fr-FR", de: "de-DE", it: "it-IT",
+      pt: "pt-BR", fa: "fa-IR", ar: "ar-SA", pl: "pl-PL", cs: "cs-CZ",
+      sk: "sk-SK", tr: "tr-TR", az: "az-AZ", id: "id-ID", ms: "ms-MY",
+      km: "km-KH", uz: "uz-UZ",
+    };
+    const first = pack[0];
+    return locales[first] ?? `${first}-${first.toUpperCase()}`;
+  }
   const resolved = resolveDictationLanguage(requested);
   const primary = resolved
     .trim()

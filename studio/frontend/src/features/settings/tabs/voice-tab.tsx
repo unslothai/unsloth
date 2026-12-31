@@ -65,6 +65,7 @@ import { useDebouncedValue, useWheelScrollRef } from "@/hooks";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { AiSpeechIcon } from "@/lib/hugeicons-derived";
+import { MenuTickIcon } from "@/lib/tick-icon";
 import { MicIcon } from "@/lib/mic-icon";
 import { toast } from "@/lib/toast";
 import { Volume02Icon } from "@/lib/volume-icons";
@@ -172,6 +173,11 @@ const DICTATION_LANGUAGES: { value: string; label: string }[] = [
   { value: "vi-VN", label: "Tiếng Việt" },
   { value: "th-TH", label: "ไทย" },
   { value: "hi-IN", label: "हिन्दी" },
+  { value: "mr-IN", label: "मराठी" },
+  { value: "ur-PK", label: "اردو" },
+  { value: "az-AZ", label: "Azərbaycan" },
+  { value: "km-KH", label: "ខ្មែរ" },
+  { value: "uz-UZ", label: "Oʻzbekcha" },
   { value: "ar-SA", label: "العربية" },
   { value: "fa-IR", label: "فارسی" },
   { value: "he-IL", label: "עברית" },
@@ -981,10 +987,17 @@ export function VoiceTab() {
       cancelled = true;
     };
   }, [isLocalEngine, sttModel, hfToken, sttListingNonce]);
-  const sttVariants =
+  // Downloaded packs first, so the installed TinyASR quant is the first choice.
+  const sttVariants = (
     sttVariantListing?.model === sttModel
       ? sttVariantListing.listing.variants
-      : [];
+      : []
+  )
+    .slice()
+    .sort(
+      (a, b) =>
+        Number(b.downloaded === true) - Number(a.downloaded === true),
+    );
   const shownSttVariant = sttShownVariant(
     sttVariant,
     sttLoadedVariant,
@@ -1708,13 +1721,29 @@ export function VoiceTab() {
                   </div>
                   {sttModelAction}
                 </div>
-                {/* A saved key names its own quant, so package folder and external GGUF rows offer one. */}
-                {sttVariants.length > 1 ? (
+                {/* Only models with a downloaded quant offer a picker; downloaded rows sort first. */}
+                {sttVariants.some((variant) => variant.downloaded) ? (
                   // Bound to the pin: picking the running quant must save it, or an idle unload drops back to another one.
                   <Select
-                    value={sttVariant ?? ""}
+                    value={sttVariant ?? shownSttVariant ?? ""}
                     onValueChange={(next) => {
                       setSttGgufVariant(next);
+                      // TinyASR packs require a language from the pack; Auto sends none.
+                      const pack = /^tinyasr-([a-z]+(?:-[a-z]+)*)-/i.exec(next)?.[1]?.split("-");
+                      if (!pack?.length) return;
+                      const current = dictationLanguage.split("-", 1)[0].toLowerCase();
+                      if (!pack.includes(current)) {
+                        const locales: Record<string, string> = {
+                          hi: "hi-IN", mr: "mr-IN", ur: "ur-PK", en: "en-US",
+                          ru: "ru-RU", uk: "uk-UA", es: "es-ES", fr: "fr-FR",
+                          de: "de-DE", it: "it-IT", pt: "pt-BR", fa: "fa-IR",
+                          ar: "ar-SA", pl: "pl-PL", cs: "cs-CZ", sk: "sk-SK",
+                          tr: "tr-TR", az: "az-AZ", id: "id-ID", ms: "ms-MY",
+                          km: "km-KH", uz: "uz-UZ",
+                        };
+                        const first = pack[0];
+                        setDictationLanguage(locales[first] ?? `${first}-${first.toUpperCase()}`);
+                      }
                     }}
                   >
                     <SelectTrigger
@@ -1745,6 +1774,9 @@ export function VoiceTab() {
                             ) : (
                               <span className="size-[calc(5px*var(--ui-space-scale,1))] shrink-0" />
                             )}
+                            {variant.quant === (shownSttVariant ?? sttVariant) ? (
+                              <HugeiconsIcon icon={MenuTickIcon} className="size-3 shrink-0 text-primary" />
+                            ) : null}
                             {ggufVariantDisplayLabel(variant)}
                           </span>
                           <span className="text-ui-10 tabular-nums whitespace-nowrap text-muted-foreground">

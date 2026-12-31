@@ -152,6 +152,13 @@ export function sttModelName(model: SttModel): string {
   );
 }
 
+// TinyASR ships one model per language pack; its pinned variant names the allowed languages.
+export function tinyasrPackLanguages(model: string): string[] | null {
+  const variant = model.includes(":") ? model.slice(model.indexOf(":") + 1) : "";
+  const pack = /^tinyasr-([a-z]+(?:-[a-z]+)*)-(?:q4_0|q8_0|f16|f32)$/i.exec(variant)?.[1];
+  return pack ? pack.split("-") : null;
+}
+
 export function sttModelVariant(
   model: SttModel,
   variant: string,
