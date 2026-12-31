@@ -3805,7 +3805,6 @@ class InferenceOrchestrator:
         restored = int(resp.get("result") or 0)
         if restored:
             self.drop_held_kv()
-            # Ours from here on, the next save may use it again: the caller deletes what is left in the manifest.
             self._held_resume = dict(manifest)
             manifest["slots"] = []
         return restored

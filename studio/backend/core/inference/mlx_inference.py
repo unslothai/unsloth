@@ -7172,7 +7172,6 @@ class MLXInferenceBackend:
             # llama-slots' bounds: a cap, and 1 GiB of disk left after it.
             free = shutil.disk_usage(directory).free
             if self._resumed_from is not None:
-                # Deleted before the new files are written.
                 with suppress(OSError), os.scandir(self._resumed_from[0]["dir"]) as old:
                     free += sum(file.stat().st_size for file in old)
             fits = lambda total: total <= _resume_save_max_bytes() and free >= total + (1 << 30)

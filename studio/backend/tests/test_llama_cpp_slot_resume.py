@@ -1540,7 +1540,6 @@ def test_thirty_pictures_in_a_chat_write_its_file_a_few_times(slots, monkeypatch
         assert len(slots.files()) == 1
         tokens += 900
         slots.message(tokens, slots.tokens[0] - 60)
-    # 900 new tokens a picture at 1,000 tokens per second: every 22nd one.
     assert (slots.restores, slots.writes) == (30, 2)
     slots.backend.drop_held_kv()
     assert slots.files() == []
@@ -1637,7 +1636,6 @@ def test_a_kept_file_goes_with_the_model_the_setting_and_the_limit(slots, monkey
     kw.purge_kv_resume()
     assert slots.files() == []
 
-    # Without an idle timer only the timer's own saves go.
     for origin, kept in ((None, 1), ("swap", 1), ("idle", 0)):
         slots.message(100_000, 0)
         slots.reload({**slots.backend.save_slots_for_resume(), "origin": origin})

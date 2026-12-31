@@ -78291,7 +78291,7 @@ class LlamaCppBackend:
                 continue
             slot, n_saved = int(entry["id"]), int(entry.get("n_saved") or 0)
             self._slots_restored[1][slot] = n_saved
-            # The file is this backend's from here on: the caller deletes what is left in the manifest.
+            # Now this backend's file: the caller deletes only what stays in the manifest.
             manifest["slots"] = [other for other in manifest["slots"] if other is not entry]
             held[slot] = {
                 **entry,
