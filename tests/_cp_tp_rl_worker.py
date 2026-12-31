@@ -613,6 +613,12 @@ torch.save(
             router_aux_loss = query.router_aux_loss,
         ),
         layer_runs = layer_runs,
+        driver = dict(
+            getattr(getattr(trainer, "_unsloth_pipeline_parallel", None), "__dict__", {}).get(
+                "_unsloth_driver_stats"
+            )
+            or {}
+        ),
         seen = sorted(seen),
         exchanges = len(exchanges),
         cp_group = None if manager is None else sorted(manager.mesh.mesh.flatten().tolist()),

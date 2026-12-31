@@ -887,9 +887,7 @@ def _driver_blocker(layout, model):
             parts = _find_parts(model)
         except Exception:
             return None  # the split says what it cannot find
-        if parts.adapter is not None or callable(
-            getattr(type(parts.decoder), "pipeline_stage_forward", None)
-        ):
+        if parts.adapter is not None:
             return f"{type(parts.inner).__name__} (its stages run through a forward of their own)"
     return None
 

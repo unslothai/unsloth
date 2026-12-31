@@ -149,7 +149,7 @@ def test_an_unimportable_hardware_helper_keeps_the_reading(monkeypatch):
 def test_an_edit_priced_cut_or_a_decode_lend_keeps_the_flat_room():
     import inspect
 
-    src = inspect.getsource(dm._refine_plan_from_loaded_weights)
+    src = inspect.getsource(dm._refine_for_the_card)
     block = src[src.index("whole_beside = (") : src.index("if dit_room <= 0 and te_room <= 0")]
     for guard in (
         "not reference_cut",

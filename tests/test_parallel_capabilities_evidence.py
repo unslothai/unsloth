@@ -750,7 +750,7 @@ _PP2 = dict(pp = 2, pp_schedule = "1f1b")
         (dict(_PP2, family = "qwen3_moe"), dict(mode = "full")),
         (dict(_CP2, family = "qwen3_moe"), dict(cp = 4)),
         (dict(_PP2, family = "qwen3_moe"), dict(pp = 4)),
-        (dict(_PP2, family = "gemma4"), dict(family = "deepseek_v41")),
+        (dict(_PP2, family = "deepseek_v41"), dict(family = "glm4_moe")),
         (dict(_CP2, family = "qwen4_moe"), dict(compile = "block")),
         (dict(_CP2, family = "qwen4_exp", router_aux_loss = True), dict(compile = "block")),
     ],
@@ -760,6 +760,27 @@ def test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused(runs, refused)
     caps.check(query)
     with pytest.raises(NotImplementedError, match = "does not run on this model"):
         caps.check(dataclasses.replace(query, **refused))
+
+
+@pytest.mark.parametrize("mode", ["lora", "qlora"])
+def test_deepseek_v41_rl_over_stages_runs_dpo_and_grpo_on_two_stages_alone(mode):
+    query = caps.Query(
+        **_PP2,
+        family = "deepseek_v41",
+        moe = True,
+        mode = mode,
+        attention = "eager",
+        torch = (2, 14),
+    )
+    for trainer in ("dpo", "grpo"):
+        asked = dataclasses.replace(query, trainer = trainer)
+        caps.check(asked)
+        for layout in (dict(dp = 2), dict(ep = 2), dict(dp = 2, ep = 2), dict(tp = 2), dict(pp = 4)):
+            with pytest.raises(NotImplementedError):
+                caps.check(dataclasses.replace(asked, **layout))
+    for trainer in ("kto", "orpo", "other_rl"):
+        with pytest.raises(NotImplementedError):
+            caps.check(dataclasses.replace(query, trainer = trainer))
 
 
 @pytest.mark.parametrize("layout", [dict(dp = 2), dict(ep = 2), dict(dp = 2, ep = 2)])
