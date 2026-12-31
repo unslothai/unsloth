@@ -37,9 +37,7 @@ export interface StarterHost {
     hostPooledMemory?: boolean;
     /** Keyed by lower-case repo id. */
     mediaGgufMaxGb?: Readonly<Record<string, number>>;
-    /** Set where only Vulkan reaches the card; 0 when its size is unread. */
     vulkanCardGb?: number;
-    /** False for a chip that shares the RAM. */
     vulkanCardHasOwnMemory?: boolean;
   };
   isMac: boolean;
@@ -80,7 +78,7 @@ type LicenseLimit = { scope: StarterEntry["scope"]; model: string; files: readon
 
 type Pick = Omit<StarterOption, "modelName" | "settings">;
 
-/** The quant in the name of a file of the same checkpoint as the starter's. A listing's own `quant` can be the whole path (LTX-2.5). */
+/** Quant from the file name: a listing's own `quant` can be a whole path (LTX-2.5). */
 function quantOfFile(filename: string, starter: StarterVariant): string | undefined {
   const checkpoint = starter.filename.slice(0, starter.filename.lastIndexOf(starter.quant));
   if (!filename.toLowerCase().startsWith(checkpoint.toLowerCase())) return undefined;

@@ -8,7 +8,6 @@ import { useCallback, useMemo } from "react";
 import { type MediaGgufHost, vulkanMediaCardGb } from "../model-picker/components/model-selector/leading-gguf";
 import { loadScopedGpu, withMediaLoadRam } from "../model-picker/components/model-selector/recommended-fit";
 
-/** The card that only Vulkan reaches; undefined where there is none. */
 export function useVulkanMediaCardGb(): number | undefined {
   const gpu = useGpuInfo();
   const vulkanGpu = useInferenceGpuInfo();

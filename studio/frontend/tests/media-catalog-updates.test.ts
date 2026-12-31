@@ -148,7 +148,6 @@ test("each computer is offered the versions it can load, with their real downloa
   }
 });
 
-// Every file of these repositories, as the model list gets them.
 const REPOS: Record<string, { default: string; files: [quant: string, filename: string, mib: number][] }> = JSON.parse(
   readFileSync(new URL("./fixtures/media-gguf-files.json", import.meta.url), "utf8"),
 );
@@ -157,7 +156,7 @@ const vulkan = (cardGb: number, ram: number, own = cardGb > 0): StarterHost => {
   return { ...on, budget: { ...on.budget, vulkanCardGb: cardGb, vulkanCardHasOwnMemory: own } };
 };
 
-// Between these sizes the card may name another quant: it knows the size of the text encoder, the list estimates it.
+// Sizes in between are left out: the card knows the size of the text encoder, the list estimates it.
 test("a starter card orders the file that the model list recommends on the same computer", () => {
   const seen = new Set<string>();
   const computers: [string, StarterHost][] = [
@@ -188,7 +187,6 @@ test("where only Vulkan reaches the card, a starter looks at that card", () => {
     assert.equal(best(vulkan(gb, 32))?.meta.ggufVariant, quant, `${gb} GB`);
   }
   assert.equal(best(vulkan(8, 32))?.downloadBytes, 4199565024 + 6983238480);
-  // 16 GB of RAM: the card holds the picture model, so the cards stay, but not where the chip shares the RAM.
   const ids = (on: StarterHost) => cardsOf("image", on).map((c) => c.entry.id);
   assert.deepEqual([ids(cpu(10)), ids(vulkan(12, 10, false)), ids(vulkan(12, 10))], [[], [], ["image-edit", "image-best"]]);
   assert.match(readSrc("features/media-catalog/use-starter-cards.ts"), /const vulkanCardGb = useVulkanMediaCardGb\(\);/);
@@ -217,7 +215,6 @@ test("what is on disk leads and is loaded: a gated repo or another quant, but no
   const dev = sound(mac(64), have("unsloth/ltx-2.5-gguf", "Q4_K_M", "ltx-2.5-22b-dev-Q4_K_M.gguf"));
   assert.equal(dev?.downloaded, false);
   assert.equal(dev?.meta.ggufFilename, "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf");
-  // A listing names a file in a folder by its whole path.
   const path = "distilled/ltx-2.5-22b-distilled-Q4_K_M";
   const kept = sound(mac(64), have("unsloth/ltx-2.5-gguf", path, `${path}.gguf`));
   assert.deepEqual([kept?.downloaded, kept?.meta.ggufVariant, kept?.meta.ggufFilename], [true, path, `${path}.gguf`]);
