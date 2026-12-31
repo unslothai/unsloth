@@ -2285,10 +2285,24 @@ def _openai_llama_admission_context_window(llama_backend) -> Optional[int]:
 _ADMISSION_REPLAY_GUARD = os.environ.get("UNSLOTH_LLAMA_ADMISSION_REPLAY_GUARD", "1") != "0"
 
 
-def _openai_llama_admission_server_replays(llama_backend) -> bool:
+def _openai_llama_admission_server_replays(llama_backend, loop_tools = None) -> bool:
     if not _ADMISSION_REPLAY_GUARD:
         return True
+    # A tool may bring a picture later, and a held lease can wait for room only if idle slots are cleared.
+    if (
+        loop_tools
+        and getattr(llama_backend, "is_vision", False)
+        and not getattr(llama_backend, "idle_slot_clearing_active", False)
+        and any(map(_tool_may_return_a_picture, loop_tools))
+    ):
+        return False
     return getattr(llama_backend, "full_cache_replay_active", False) is True
+
+
+def _tool_may_return_a_picture(tool) -> bool:
+    function = tool.get("function", tool) if isinstance(tool, dict) else None
+    name = function.get("name") if isinstance(function, dict) else None
+    return isinstance(name, str) and is_image_tool(name)
 
 
 def _openai_llama_admission_request_replays(payload, messages) -> bool:
@@ -2693,7 +2707,9 @@ def _openai_llama_admission_estimate(
         context_window = _openai_llama_admission_context_window(llama_backend),
         vision = bool(getattr(llama_backend, "is_vision", False)),
         messages_override = messages_override,
-        server_replays = _openai_llama_admission_server_replays(llama_backend),
+        server_replays = _openai_llama_admission_server_replays(
+            llama_backend, injected_tools if tool_loop else None
+        ),
         server_parks = _openai_llama_admission_server_parks(llama_backend),
     )
 
@@ -2720,7 +2736,9 @@ def _openai_llama_admission_reserve(
         tokens = _openai_llama_admission_tokens(
             payload,
             counted_prompt_tokens = counted_prompt_tokens,
-            server_replays = _openai_llama_admission_server_replays(llama_backend),
+            server_replays = _openai_llama_admission_server_replays(
+                llama_backend, injected_tools if tool_loop else None
+            ),
             messages_override = messages_override,
             budget = budget,
             capacity = capacity,
@@ -3048,7 +3066,7 @@ def _openai_llama_admission_recost(
             prompt_tokens = prompt_tokens,
             context_window = _openai_llama_admission_context_window(llama_backend),
             share = share,
-            replayable = _openai_llama_admission_server_replays(llama_backend)
+            replayable = _openai_llama_admission_server_replays(llama_backend, injected_tools)
             and _openai_llama_admission_request_replays(payload, conversation),
         )
         want = max(1, min(budget, max(share, prompt_tokens + max(0, output_tokens))))

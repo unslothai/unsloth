@@ -443,8 +443,12 @@ class TestWhetherTheServerReplays:
             (["--preempt-ram", "0"], {}, True),
             ([], {"LLAMA_ARG_KV_UNIFIED_PREEMPT": "0"}, False),
             (["--kv-unified-preempt"], {"LLAMA_ARG_KV_UNIFIED_PREEMPT": "0"}, True),
-            ([], {"LLAMA_ARG_NO_KV_UNIFIED_PREEMPT": ""}, False),
-            (["--kv-unified-preempt"], {"LLAMA_ARG_NO_KV_UNIFIED_PREEMPT": "1"}, True),
+            (
+                [],
+                {"LLAMA_ARG_NO_KV_UNIFIED_PREEMPT": "", "LLAMA_ARG_KV_UNIFIED_PREEMPT": "1"},
+                False,
+            ),
+            (["--kv-unified-preempt"], {"LLAMA_ARG_NO_KV_UNIFIED_PREEMPT": ""}, True),
             ([], {"LLAMA_ARG_CONTEXT_SHIFT": "1"}, True),
         ],
     )
@@ -480,3 +484,71 @@ class TestWhetherTheServerReplays:
         caps = LlamaCppBackend.probe_server_capabilities(str(binary))
         assert caps["supports_kv_unified"] is True
         assert caps["supports_kv_unified_preempt"] is known
+
+
+class TestAPictureThatAToolReturnsLater:
+    """Two text chats started at the share; a screenshot then needs more room than a held lease can get."""
+
+    PROMPT, CAP, SHARE = 5, 6200, 5632
+
+    def _charges(
+        self,
+        monkeypatch,
+        name,
+        *,
+        clears = False,
+        vision = True,
+    ):
+        backend = SimpleNamespace(
+            context_length = 2 * self.SHARE,
+            effective_parallel_slots = 2,
+            is_vision = vision,
+            idle_slot_clearing_active = clears,
+            full_cache_replay_active = True,
+        )
+        payload = _chat(max_tokens = self.CAP)
+        tools = [{"type": "function", "function": {"name": name}}]
+
+        async def scenario():
+            queue = LlamaAdmissionQueue("tool-picture")
+            monkeypatch.setattr(inference, "get_llama_admission_queue", lambda _key: queue)
+            monkeypatch.setattr(
+                inference, "_count_gguf_admission_prompt", lambda *_a, **_k: self.PROMPT
+            )
+            reservation, _ = inference._openai_llama_admission_reserve(
+                request = None,
+                llama_backend = backend,
+                payload = payload,
+                tool_loop = True,
+                injected_tools = tools,
+                counted_prompt_tokens = self.PROMPT,
+            )
+            opened = queue.snapshot().committed
+            _openai_llama_admission_recost(
+                reservation,
+                payload.messages,
+                request = None,
+                llama_backend = backend,
+                payload = payload,
+                output_tokens = self.CAP,
+                injected_tools = tools,
+                count_prepared_prompt = True,
+            )
+            return opened, queue.snapshot().committed
+
+        return asyncio.run(scenario())
+
+    @pytest.mark.parametrize("name", ["view_image", "mcp__files__read_media_file"])
+    def test_the_room_is_taken_at_the_start(self, monkeypatch, name):
+        assert self._charges(monkeypatch, name) == (self.PROMPT + self.CAP,) * 2
+
+    @pytest.mark.parametrize(
+        "name, options",
+        [
+            ("view_image", {"clears": True}),
+            ("view_image", {"vision": False}),
+            ("web_search", {}),
+        ],
+    )
+    def test_the_share_stays_where_no_picture_can_strand_the_chat(self, monkeypatch, name, options):
+        assert self._charges(monkeypatch, name, **options) == (self.SHARE,) * 2

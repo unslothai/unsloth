@@ -51994,7 +51994,11 @@ class LlamaCppBackend:
         if _tsb_env is not None:
             env = _tsb_env
         env = _kv_lend_logits_env(cmd, env) or env
-        cmd, env = self._with_known_load_mode(cmd, env, self.probe_server_capabilities(cmd[0]))
+        caps = self.probe_server_capabilities(cmd[0])
+        cmd, env = self._with_known_load_mode(cmd, env, caps)
+        self._full_cache_replay_active = _preempt.full_cache_replays(
+            cmd, supported = bool(caps.get("supports_kv_unified_preempt")), env = env
+        )
         self._launched_argv = list(cmd)
         self._follow_swapped_cache_ram(cmd)
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
