@@ -874,8 +874,11 @@ def _fp8_rows_stay_packed(plan, model, device_map) -> bool:
     reasons = {
         _fp8_experts_keep_16bit_reason(_zoo(), model, torch.device("cuda", c)) for c in cards
     }
-    many = (
-        min(len({idx for idx, _, _ in item["entries"]}) for item in plan) >= _FP8_ROWS_MIN_EXPERTS
+    many = all(
+        len({idx for idx, _, _ in item["entries"]}) >= _FP8_ROWS_MIN_EXPERTS
+        and item["module"]._parameters[item["stacks"][0]].dtype
+        == torch.bfloat16  # the fused kernel's
+        for item in plan
     )
     free = sum(usable_cuda_bytes(card) for card in cards)
     dense, packed = _sizes_in_16bit_and_packed(plan, model)
@@ -928,8 +931,10 @@ def _before_loading(
     stack = plan[0]["stacks"][0]
     joins = _transformers_joins_experts(model, stack)
     formats = {item["fmt"] for item in plan}
-    if joins and formats == {"fp8_row"} and not _fp8_rows_stay_packed(plan, model, device_map):
-        return
+    if joins and formats == {"fp8_row"}:
+        if not _fp8_rows_stay_packed(plan, model, device_map):
+            return
+        plan[0]["transformers_can"] = True
     # Mixtral's NVFP4 experts load right in 16-bit there, and train 16% faster than packed (RTX 3060).
     if formats == {"nvfp4"} and _renamed(plan[0]):
         if _transformers_joins_experts(model, stack, since = (5, 13)):
@@ -1096,6 +1101,50 @@ def _ask_quantizer_for_conversions():
     modeling_utils.get_model_conversion_mapping = get_model_conversion_mapping
 
 
+def _unpack_experts_an_automatic_map_offloads():
+    """max_memory or uneven cards: transformers makes the map after the choice, and can put layers on the CPU or disk."""
+    from transformers import modeling_utils
+
+    mapping = modeling_utils.get_model_conversion_mapping
+    placing = getattr(modeling_utils, "_get_device_map", None)
+    if placing is None:
+        return
+
+    def choice(model):
+        plan = model.__dict__.get(_PLAN_ATTR)
+        return plan[0] if plan and plan[0].get("transformers_can") else None
+
+    @functools.wraps(mapping)
+    def get_model_conversion_mapping(model, *args, **kwargs):
+        conversions = mapping(model, *args, **kwargs)
+        chosen = choice(model)
+        if chosen is not None:
+            again = lambda: modeling_utils.get_model_conversion_mapping(model, *args, **kwargs)
+            chosen["conversions"] = conversions, again
+        return conversions
+
+    @functools.wraps(placing)
+    def _get_device_map(model, device_map, max_memory, *args, **kwargs):
+        chosen = choice(model) if isinstance(device_map, str) else None
+        if chosen is None or "conversions" not in chosen:
+            return placing(model, device_map, max_memory, *args, **kwargs)
+        # transformers changes max_memory in place
+        budget = dict(max_memory) if isinstance(max_memory, dict) else max_memory
+        made = placing(model, device_map, budget, *args, **kwargs)
+        if _target_cards(made):
+            return made
+        conversions, again = chosen["conversions"]
+        _restore(model.__dict__.pop(_PLAN_ATTR), model)
+        conversions[:] = again()
+        print(
+            "Unsloth: the device_map offloads a part of the model, so transformers loads the routed experts in 16 bit."
+        )
+        return placing(model, device_map, max_memory, *args, **kwargs)
+
+    modeling_utils.get_model_conversion_mapping = get_model_conversion_mapping
+    modeling_utils._get_device_map = _get_device_map
+
+
 def _refuse_per_expert_files_on_transformers_4():
     """transformers 4 has fused experts for Qwen3-VL-MoE and joins no per-expert file: they stay random."""
     try:
@@ -1148,6 +1197,9 @@ def install_packed_expert_loading() -> bool:
         # transformers before 5.8 never asks the quantizer.
         update = lambda self, conversions, *args, **kwargs: conversions
         _ask_quantizer_for_conversions()
+
+    if _transformers_scales_experts():
+        _unpack_experts_an_automatic_map_offloads()
 
     def _process_model_before_weight_loading(self, model, **kwargs):
         result = before(self, model, **kwargs)
