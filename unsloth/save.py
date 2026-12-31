@@ -1713,10 +1713,14 @@ def _outside_the_text_decoder(model):
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     text = []
     try:
-        # A model of text alone has no tower, and the encoder of an encoder-decoder model (T5) is text as well.
-        if base.config.get_text_config() is not base.config and not getattr(
-            base.config, "is_encoder_decoder", False
-        ):
+        # Only a config that describes a part besides the text has a tower (Gemma 4's assistant has none), and the
+        # encoder of an encoder-decoder model (T5) is text as well.
+        config, text_config = base.config, base.config.get_text_config()
+        has_tower = text_config is not config and any(
+            hasattr(part, "model_type") and part is not text_config
+            for part in vars(config).values()
+        )
+        if has_tower and not getattr(config, "is_encoder_decoder", False):
             names = {id(module): name for name, module in base.named_modules()}
             decoder = names.get(id(base.get_decoder()))
             table, head = (

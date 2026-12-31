@@ -58,7 +58,9 @@ def test_a_speech_tower_called_encoder_lives_there_too(targets, expected):
         for name in ("encoder", "language_model")
     }
     model = get_peft_model(Speech(parts), LoraConfig(target_modules = targets))
-    model.get_base_model().config = SimpleNamespace(get_text_config = lambda: "text")
+    model.get_base_model().config = SimpleNamespace(
+        get_text_config = lambda: "text", encoder_config = SimpleNamespace(model_type = "speech")
+    )
     assert save_mod._trains_only_projector_parts(model) is expected
 
 

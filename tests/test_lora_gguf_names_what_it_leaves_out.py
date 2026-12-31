@@ -89,7 +89,7 @@ def _run(
         _CONVERTER.format(hparams = hparams or {}, model_class = model_class, inner = inner)
     )
     adapter = tmp_path / "adapter"
-    adapter.mkdir()
+    adapter.mkdir(exist_ok = True)
     header = {"__metadata__": {"format": "pt"}}
     for layer in layers:
         for half in ("lora_A", "lora_B"):
@@ -136,13 +136,21 @@ def test_a_text_lora_is_converted_without_a_word(tmp_path, weights):
         ("class LoraModel(model_class)", "class LoraModel(model_class, object)"),
         ("model_arch = model_class.model_arch", "model_arch = getattr(model_class, 'model_arch')"),
         ("hparams = ", "config = "),
+        ("class LoraTorchTensor", "del Plain.filter_tensors\nclass LoraTorchTensor"),
     ],
 )
 def test_a_converter_with_other_lines_runs_as_it_is(tmp_path, monkeypatch, old, new):
+    converter = _CONVERTER.replace(old, new)
     assert _CONVERTER.count(old) == 1
-    monkeypatch.setitem(globals(), "_CONVERTER", _CONVERTER.replace(old, new))
+    if "filter_tensors" in new:
+        converter = converter.replace("LoraModel.filter_tensors(", "(lambda item: item)(")
+    monkeypatch.setitem(globals(), "_CONVERTER", converter)
     done = _run(tmp_path, _TEXT)
     assert done.stdout.split() == ["CONVERTED", "Plain", "plain"], done.stderr
+    # What it wrote is unknown, so the names of the layers decide.
+    done = _run(tmp_path, _TEXT + _VISION[1:])
+    converted, warning = done.stdout.splitlines()
+    assert warning.startswith("Unsloth: Warning: 2 of the 4 trained layers are vision / audio")
 
 
 def test_the_vision_layers_that_stay_out_are_counted(tmp_path):
@@ -250,7 +258,9 @@ def test_the_model_itself_says_what_its_text_decoder_is(finds_the_decoder):
     )
     text["lm_head"] = torch.nn.Linear(2, 4)
     model = _toy(
-        SimpleNamespace(get_text_config = lambda: "text"),
+        SimpleNamespace(
+            get_text_config = lambda: "text", encoder_config = SimpleNamespace(model_type = "speech")
+        ),
         language_model = text,
         encoder = torch.nn.ModuleDict({"up_proj": torch.nn.Linear(2, 2)}),
     )
@@ -262,15 +272,22 @@ def test_the_model_itself_says_what_its_text_decoder_is(finds_the_decoder):
     assert not outside & {"language_model.model.embed_tokens", "language_model.lm_head"}
 
 
-@pytest.mark.parametrize("encoder_decoder", [True, False])
-def test_a_text_model_has_no_tower(encoder_decoder):
+@pytest.mark.parametrize("kind", ["text", "encoder_decoder", "draft"])
+def test_a_text_model_has_no_tower(kind):
     from types import SimpleNamespace
 
     import torch
 
-    config = SimpleNamespace(is_encoder_decoder = encoder_decoder)
-    config.get_text_config = lambda: "decoder" if encoder_decoder else config
-    model = _toy(config, encoder = torch.nn.Linear(2, 2), decoder = torch.nn.Linear(2, 2))
+    text = SimpleNamespace(model_type = "text")
+    config = SimpleNamespace(is_encoder_decoder = kind == "encoder_decoder")
+    if kind == "encoder_decoder":
+        config.encoder = SimpleNamespace(model_type = "text")
+    if (
+        kind == "draft"
+    ):  # Gemma 4's assistant: a text_config, and projections that llama.cpp converts
+        config.text_config = text
+    config.get_text_config = lambda: config if kind == "text" else text
+    model = _toy(config, pre_projection = torch.nn.Linear(2, 2), decoder = torch.nn.Linear(2, 2))
     model.get_decoder = lambda: model.decoder
     model.get_input_embeddings = model.get_output_embeddings = lambda: None
     assert _names_outside_the_text(model) == set()

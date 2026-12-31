@@ -44,7 +44,9 @@ def layers_in_the_adapter(adapter):
         return set()
     return {bare(n.split(".lora_")[0]) for n in names if ".lora_" in n}
 def recorded(cls):  # the converter's own class, noting which layers of the adapter it writes
-    if not (hasattr(cls, "filter_tensors") and hasattr(cls, "modify_tensors")):
+    global can_ask
+    can_ask = hasattr(cls, "filter_tensors") and hasattr(cls, "modify_tensors")
+    if not can_ask:
         return cls
     class Recorded(cls):
         model_arch = cls.model_arch
@@ -68,6 +70,8 @@ def recorded(cls):  # the converter's own class, noting which layers of the adap
     Recorded.__name__, Recorded.__qualname__ = cls.__name__, cls.__qualname__
     return Recorded
 def check_what_was_written():
+    if not can_ask:
+        return say_what_is_left_out(names, towers)
     # An untrained layer (lora_B still zero) is no loss.
     trained = {
         bare(re.split(r"\\.lora_(?:embedding_)?B", name)[0]) for name, tensor in globals().get("lora_model", {}).items()
@@ -96,17 +100,14 @@ def keep_loras_apart(gguf):
     for tensors in gguf.MODEL_TENSORS.values():
         tensors[:] = [t for t in tensors if gguf.TENSOR_NAMES.get(t, "").rpartition(".")[2] not in JOINED]
 source = re.sub(r"(?m)^import gguf$", "import gguf; keep_loras_apart(gguf)", source, count = 1)
+can_ask = False  # set by `recorded`; a converter that cannot be asked what it wrote is judged by the names
 parent, arch = "class LoraModel(model_class)", "model_arch = model_class.model_arch"
 if parent in source and arch in source and "hparams = " in source:
     source = source.replace(parent, "class LoraModel(lora_class(model_class, hparams))", 1)
     source = source.replace(arch, "model_arch = lora_class(model_class, hparams).model_arch", 1)
-    after = True
-else:
-    after = False
-# By their names alone when all are of a tower, or when this converter cannot be asked what it wrote.
 names = layers_in_the_adapter(sys.argv[1]) if len(sys.argv) > 1 else set()
 towers = {name for name in names if in_tower(name)}
-if towers == names or not after:
+if towers == names:
     say_what_is_left_out(names, towers)
 exec(compile(source, path, "exec"))
 check_what_was_written()
