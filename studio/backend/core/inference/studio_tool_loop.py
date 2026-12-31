@@ -1173,7 +1173,6 @@ async def _without_repeat(lines: AsyncIterator[str], shown: str, turn: _Turn) ->
             or (choice.get("finish_reason") and said != shown)
             or payload.get("_toolEvent")
             or delta.get("tool_calls")
-            or delta.get("extra_content")
         )
         if released and held:
             yield _sse({"choices": [{"index": 0, "delta": {"content": held}}]})
@@ -2132,6 +2131,8 @@ async def _stream_with_studio_tools(
                 break
             if turn.repeated:
                 break
+            if turn.hosted_results:
+                nudged_reply = ""
             visible_answer = "".join(turn.text)
             # A turn that only thought leaves a blank reply (#23890).
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())

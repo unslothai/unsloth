@@ -38,6 +38,7 @@ def _call(call_id):
 
 def _nudged(*turns, **kwargs):
     transport = FakeTransport([*turns])
+    transport.sanitizes_provider_frames = True
     return _run(transport, tools = [WEB], nudge_tool_calls = True, **kwargs), transport
 
 
@@ -93,6 +94,33 @@ def test_a_thinking_only_reply_is_nudged_before_and_after_a_stall(executed):  # 
     for turns in ([thought, _reply(ANSWER)], [_reply(ANSWER), thought]):
         lines, _ = _nudged(*turns, _reply("It is 5."))
         assert _visible_text(lines).endswith("It is 5.")
+
+
+def test_replay_metadata_does_not_bring_a_repeat_back(executed):  # noqa: F811
+    """Gemini signs text chunks and Anthropic sends its blocks before the finish."""
+    signed = [
+        _sse({"content": c, "extra_content": {"google": {"answer_part": {"text": c}}}})
+        for c in ANSWER
+    ]
+    blocks = _sse({"extra_content": {"anthropic": {"content": [{"type": "text", "text": ANSWER}]}}})
+    lines, _ = _nudged(_reply(ANSWER), [*signed, blocks, _sse(finish = "stop"), _DONE])
+
+    assert _visible_text(lines) == ANSWER
+
+
+def test_a_step_after_a_hosted_tool_is_nudged_again(executed):  # noqa: F811
+    events = [
+        {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "h1", "arguments": {}},
+        {"type": "tool_end", "tool_call_id": "h1", "result": "Flights: 3"},
+    ]
+    hosted = [_sse({}, _toolEvent = event) for event in events]
+    lines, _ = _nudged(
+        _reply("I'll search for flights."),
+        [*hosted, *_reply("Next I'll check the hotel prices.")],
+        _reply("The hotel is 90 a night."),
+    )
+
+    assert _visible_text(lines).endswith("The hotel is 90 a night.")
 
 
 def test_usage_of_a_repeat_is_counted_once(executed):  # noqa: F811
