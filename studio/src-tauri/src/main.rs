@@ -138,7 +138,6 @@ static TRAY_ICON_SHOWN: AtomicBool = AtomicBool::new(false);
 const LAUNCH_AT_LOGIN_PREFERENCE: OnOffPreference =
     OnOffPreference::new("launch-at-login-v1", "launch-at-login");
 
-/// On from the restore of a deleted entry until a later start finds it still there.
 const LAUNCH_AT_LOGIN_RESTORED: OnOffPreference =
     OnOffPreference::new("launch-at-login-restored-v1", "restored launch-at-login");
 
@@ -597,7 +596,6 @@ fn harden_autostart_entry(app: &tauri::AppHandle) {
     rewrite_macos_launch_agent(app);
 }
 
-/// Antivirus programs watch writes to the Run key, so a start must not rewrite a value that is right.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn windows_run_value_is_current(value: &str, exe: &str) -> bool {
     quoted_windows_run_command(&format!("{exe} {}", AUTOSTART_ARGS.join(" "))).as_deref()
