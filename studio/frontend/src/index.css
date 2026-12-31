@@ -5190,6 +5190,14 @@ html[data-chat-font] .aui-root {
 		margin-bottom: 0 !important;
 	}
 
+	/* A bubble is as wide as its text: room for the bar of a short code block, which overlays its label. */
+	[data-claw-bubble] [data-streamdown="code-block"] {
+		min-width: min(calc(15rem * var(--ui-space-scale, 1)), 60vw);
+	}
+	[data-claw-bubble] :first-child > [data-streamdown="code-block"]:first-child {
+		margin-top: 0;
+	}
+
 	:where(.aui-assistant-message-content[data-claw-bubbles] > *):where(:not(:first-child)) {
 		margin-top: calc(0.25rem * var(--ui-space-scale, 1));
 	}
