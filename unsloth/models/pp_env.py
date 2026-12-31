@@ -15,6 +15,7 @@ import types
 import torch
 import torch.nn as nn
 
+from ._block_compile import pipeline_row_length, pipeline_step_begins
 from .pp_pieces import forget_pieces, launch_tokens, plan_pieces, planned_pieces, planned_tokens
 
 __all__ = [
@@ -1984,6 +1985,21 @@ def _stack_group(
     return _pad_rows(input_ids, labels, extra, pad) if pad > 0 else (input_ids, labels, extra)
 
 
+def _to_graph_length(stage, input_ids, labels, extra, m):
+    """Pads the rows of a single micro-batch to a length that comes back, so that its CUDA graphs are replayed."""
+    length = input_ids.shape[1]
+    target = pipeline_row_length(length) if m == 1 else length
+    limit = getattr(stage.model, "max_seq_length", None)
+    if (
+        target <= length
+        or (isinstance(limit, int) and 0 < limit < target)
+        or any(v.dim() != 2 or v.shape[1] != length for v in extra.values())
+    ):
+        return input_ids, labels, extra
+    extra = {k: _fit(v, target, _FILL.get(k, 0)) for k, v in extra.items()}
+    return _fit(input_ids, target, 0), _fit(labels, target, -100), extra
+
+
 def _pp_window_step(
     self,
     model,
@@ -2029,6 +2045,8 @@ def _pp_window_step(
         ):
             if aux:
                 _refuse_split_router_aux(stage, max(m, floor))
+            if max(m, floor) == 1:
+                width = pipeline_row_length(width)
             input_ids, labels, extra = _stack_packed(rows, m, width, where, floor, moe)
             return run(input_ids, labels, extra, max(m, floor), scaler, scale)
     stats["schedule_steps"] += len(plan)
@@ -2049,6 +2067,7 @@ def _pp_window_step(
             if aux:
                 _refuse_split_router_aux(stage, m)
             input_ids, labels, extra = _stack_group(rows, start, end, m, per_mb, aux)
+            input_ids, labels, extra = _to_graph_length(stage, input_ids, labels, extra, m)
             loss = run(input_ids, labels, extra, m, scaler, scale)
             total = loss if total is None else total + loss
     return total
@@ -2169,6 +2188,7 @@ def _pp_training_step(
     from .int8_lora_stage import settle
 
     settle(self, stage, inputs)
+    pipeline_step_begins(stage)
     _note_trained(stage)
     driver = stage.__dict__.get("_unsloth_pp_driver")
     if driver is not None and driver.keeper is not None:
@@ -2304,6 +2324,7 @@ def _pp_batch_step(self, model, stage, input_ids, labels, extra, n, documents, s
     ):
         _refuse_split_router_aux(stage, m)
         input_ids, labels, extra = _pad_rows(input_ids, labels, extra, pad)
+        input_ids, labels, extra = _to_graph_length(stage, input_ids, labels, extra, m)
         return run(input_ids, labels, extra, m, scaler, scale)
 
 

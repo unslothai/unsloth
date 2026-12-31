@@ -1044,6 +1044,9 @@ def graph_buckets_wanted():
         return False
     if _CUDAGRAPH_MODE == "on":
         return True
+    session = _CUDAGRAPH_STATE["auto"]["ddp"]
+    if session and session.get("kind") == "PP":
+        return _pipeline_pads(session)
     if _quiet_probe() and _CUDAGRAPH_STATE["auto"].get("began"):
         return False
     return (
@@ -1431,6 +1434,8 @@ def install_bucket_collator(trainer):
             or getattr(collator, "_unsloth_bucket_collator", False)
             or (getattr(collator, "padding_free", False) and not _PACKED_GRAPHS)
             or int(getattr(args, "dataloader_num_workers", 0) or 0) > 0
+            # A pipeline takes a batch apart: it pads the rows that it makes (pipeline_row_length).
+            or getattr(trainer, "_unsloth_pipeline_parallel", None) is not None
         ):
             return False
         trainer.data_collator = _BucketCollator(collator, trainer)
@@ -3484,7 +3489,12 @@ def _dist_packed_refusal():
     if not session:
         return "distributed, not DDP"
     kind = session.get("kind", "DDP")
-    if not _AUTO_DIST_PACKED or auto["moe"] or kind not in ("DDP", "FSDP2") or not _sft_rows():
+    if (
+        not _AUTO_DIST_PACKED
+        or auto["moe"]
+        or kind not in ("DDP", "FSDP2", "PP")
+        or not _sft_rows()
+    ):
         return f"packed / padding-free rows under {kind}"
     return session["why"]
 
@@ -3511,7 +3521,7 @@ def _auto_ddp_agree(auto, session, ddp, live):
             if why is None and session.get("kind") == "FSDP2":
                 if _compiled_module(ddp):
                     why = "torch.compile of the FSDP2 model"
-            elif why is None and _compiled_inside_ddp(ddp):
+            elif why is None and session.get("kind") != "PP" and _compiled_inside_ddp(ddp):
                 why = "torch.compile inside the DDP wrapper"
             if why is not None:
                 _auto_ddp_veto(auto, why)
@@ -3751,6 +3761,113 @@ def _auto_fsdp2_step(root, compiling):
     session["active"] += 1
 
 
+def _pipeline_pads(session):
+    """Changes at a vote only: every stage lays out the batch itself, and all must make the same rows."""
+    return session["why"] is None and not session["done"]
+
+
+def pipeline_row_length(length):
+    """What a stage pads a row of a single micro-batch to, the same on every stage."""
+    session = _CUDAGRAPH_STATE["auto"]["ddp"]
+    if _CUDAGRAPH_MODE == "auto" and session and session.get("kind") == "PP":
+        return graph_bucket_length(length) if _pipeline_pads(session) else length
+    return length
+
+
+def _pipeline_local_reason(layers, device):
+    if not _enabled():
+        return "block compilation disabled"
+    if not layers:
+        return "no compiled blocks in this stage"
+    if device.type != "cuda":
+        return "not a CUDA device"
+    if not _packed_rows_graphable_here():
+        return "no flash attention for packed rows"
+    return _auto_platform_reason()
+
+
+def _pipeline_enroll(stage):
+    """One session over all stages. Collective: every stage calls it at its first training step."""
+    import torch.distributed as dist
+
+    auto = _CUDAGRAPH_STATE["auto"]
+    device, group, why = torch.device(stage.device), stage.group, None
+    backend = str(dist.get_backend(group)).lower()
+    layers = []
+    try:
+        modules = list(stage.model.modules())
+        layers = [m for m in modules if getattr(getattr(m, "forward", None), _MARK, False)]
+        why = _pipeline_local_reason(layers, device)
+        # The other stages' layers count neither for the kept layers nor for what the graphs cost.
+        _set_block_peers(layers)
+        auto["blocks"] = len(layers)
+    except Exception:
+        modules, why = [], "pipeline layout unavailable"
+    session = {
+        "kind": "PP",
+        "owner": weakref.ref(stage),
+        "auto": auto,
+        "members": weakref.WeakSet(modules),
+        "admitted": weakref.WeakKeyDictionary(),
+        "owned": weakref.WeakKeyDictionary(),
+        "why": why,
+        "device": device if "nccl" in backend else torch.device("cpu"),
+        "group": group,
+        "rank": dist.get_rank(group),
+        "vote": None,
+        "count": 0,
+        "next": 1,
+        "interval": 1,
+        "done": False,
+        "switching": False,
+        "active": 0,
+    }
+    _AUTO_DDP_SESSIONS[stage] = session
+    auto["ddp"] = session
+    if auto["first"] is not None and auto["phase"] == "probe":
+        _auto_restart_probe(auto)
+    return session
+
+
+@_DISABLE_DYNAMO
+def pipeline_step_begins(stage):
+    """Before a stage lays out its batch: the stages agree whether their blocks replay graphs (one card's rules)."""
+    if (
+        _CUDAGRAPH_MODE != "auto"
+        or not _AUTO_DDP
+        or _auto_world()
+        != stage.num_stages  # replicas, tensor, context or expert parallel beside it
+        or stage.num_stages < 2
+        or getattr(getattr(stage, "spec", None), "multi", False)
+    ):
+        return
+    session = _AUTO_DDP_SESSIONS.get(stage)
+    auto = _CUDAGRAPH_STATE["auto"]
+    if session is None:
+        session = _pipeline_enroll(stage)
+    if session["done"]:
+        return
+    session["switching"] = False
+    session["count"] += 1
+    if session["count"] >= session["next"]:
+        live = auto is session["auto"] and auto["ddp"] is session
+        _auto_ddp_agree(session["auto"], session, stage, live)
+
+
+@contextlib.contextmanager
+def pipeline_schedule_step(stage, micro_batches):
+    """With several micro-batches under way a block runs again before its backward: graphs would overwrite."""
+    session = _AUTO_DDP_SESSIONS.get(stage) if micro_batches == 1 else None
+    if session is None or session.get("kind") != "PP":
+        yield
+        return
+    session["active"] += 1
+    try:
+        yield
+    finally:
+        session["active"] -= 1
+
+
 _NOT_OURS = object()
 
 
@@ -3800,7 +3917,7 @@ def _auto_ddp_call_reason(session, layer):
         if session["owned"].get(layer, False):
             return _auto_ddp_admit(session, layer)
         return _NOT_OURS
-    hooked = session.get("kind") in ("FSDP2", "DeepSpeed")
+    hooked = session.get("kind") in ("FSDP2", "DeepSpeed", "PP")
     if not (session["active"] if hooked else _DDP._get_active_ddp_module() is owner):
         session["owned"][layer] = False
         return _NOT_OURS
