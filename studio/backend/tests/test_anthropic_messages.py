@@ -6716,7 +6716,6 @@ _READ_TOOL = {"name": "Read", "description": "Read a file", "input_schema": {"ty
 )
 def test_only_a_claude_code_summary_request_is_recognized(headers, content, fields, expected):
     from routes.inference import _claude_code_wants_summary
-
     payload = _basic_payload(
         messages = [{"role": "user", "content": content}], tools = [_READ_TOOL], **fields
     )
@@ -6725,7 +6724,6 @@ def test_only_a_claude_code_summary_request_is_recognized(headers, content, fiel
 
 def test_an_earlier_summary_request_does_not_ban_calls_on_the_next_turn():
     from routes.inference import _claude_code_wants_summary
-
     payload = _basic_payload(
         messages = [
             {"role": "user", "content": _CLAUDE_CODE_SUMMARY},
