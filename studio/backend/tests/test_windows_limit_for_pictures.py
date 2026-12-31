@@ -168,6 +168,32 @@ def test_between_both_limits_the_download_only_says_it_may_not_fit(pc, monkeypat
         assert not said or notices[0].startswith("FLUX.2 klein 4B in INT8 may not fit into")
 
 
+def test_the_size_is_that_of_the_chosen_card(pc, monkeypatch):
+    import contextlib
+    from dataclasses import replace
+
+    current = [0]
+
+    @contextlib.contextmanager
+    def chosen(ordinal):
+        before, current[0] = current[0], ordinal or 0
+        yield
+        current[0] = before
+
+    monkeypatch.setattr(dmod, "diffusion_device_scope", chosen)
+    pc(21_000)
+    fam = _fake_card(monkeypatch, KLEIN, 12_282)
+    card = dmod.snapshot_device_memory(None)
+    cards = (card, replace(card, total_mib = 24_564))
+    monkeypatch.setattr(dmod, "snapshot_device_memory", lambda _target: cards[current[0]])
+    asked = {"repo_id": KLEIN, "_pipeline_prequant_planned": "int8"}
+    said = [
+        DiffusionBackend()._windows_limit(fam, "pipeline", {**asked, "gpu_ordinal": n})
+        for n in (0, 1)
+    ]
+    assert said[0] is not None and said[1] is None
+
+
 def test_before_the_load_other_programs_count_too(pc, monkeypatch):
     pc(16_000, pagefile = 9_000, others = 6_000)
     assert _load_time(monkeypatch, now = False) is None

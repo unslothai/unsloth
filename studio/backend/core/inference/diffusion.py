@@ -8544,7 +8544,8 @@ class DiffusionBackend:
                         local_files_only = bool(kwargs.get("local_files_only")),
                         hf_token = kwargs.get("hf_token"),
                     )
-            memory = snapshot_device_memory(self._target_for_ordinal(fam, ordinal))
+            with diffusion_device_scope(ordinal):
+                memory = snapshot_device_memory(self._target_for_ordinal(fam, ordinal))
             if memory.backend != "cuda" or memory.memory_kind != "discrete_vram":
                 return None
             refusal, doubt = windows_room.answer(
