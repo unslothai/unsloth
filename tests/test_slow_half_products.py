@@ -128,6 +128,8 @@ def _results(dtype):
     yield whole.clone().addmm_(a, b, alpha = 0.5)
     yield torch.zeros(500, 300, dtype = dtype).t().addmm_(a, b, beta = 0)
     yield torch.bmm(random(5, 40, 60), random(5, 60, 30))
+    yield torch.baddbmm(random(30), random(5, 40, 60), random(5, 60, 30), alpha = 0.5)
+    yield random(5, 40, 30).baddbmm_(random(5, 40, 60), random(5, 60, 30), beta = 0.5)
     yield a[:3] @ b
     yield a[:1] @ b
     yield a @ b[:, :1]
@@ -261,6 +263,39 @@ def test_compiled_attention_is_float32_inside_and_float16_outside(monkeypatch):
         assert seen[0] == (inside, (2, 10, 4, 8), inside, (0.0, 1, True))
         assert seen[1] == (inside, inside, (10, 12), (1, False))
     assert S.CALLS["attention"] == 2
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_convolutions_are_float32_inside(monkeypatch, last):
+    seen = []
+
+    def convolve(out, x, w, padding, stride, dilation, groups, *flags):
+        seen.append(x.dtype)
+        found = torch.nn.functional.conv2d(
+            x.float(), w.float(), None, stride, padding, dilation, groups
+        )
+        assert found.shape == out.shape
+        return out.copy_(found)
+
+    monkeypatch.setattr(S, "_convolve", convolve)
+    monkeypatch.setattr(S, "CALLS", dict.fromkeys(S.CALLS, 0))
+    x, w = torch.randn(2, 6, 21, 17).half(), torch.randn(8, 3, 3, 2).half()
+    x = x.to(memory_format = torch.channels_last) if last else x
+    rest = [2, 1], [2, 3], [1, 2], 2, False, False, True
+    good = torch.nn.functional.conv2d(x.float(), w.float(), None, [2, 3], [2, 1], [1, 2], 2)
+    for slow, inside in (({x.device.index}, FULL), (set(), HALF)):
+        monkeypatch.setattr(S, "SLOW", slow)
+        out = S._convolution(x, w, *rest)
+        assert out.dtype == HALF and seen.pop() == inside
+        assert torch.equal(out, good.half())
+        assert out.is_contiguous(memory_format = torch.channels_last) == last
+    monkeypatch.setattr(S, "SLOW", {x.device.index})
+    monkeypatch.setattr(
+        S, "_convolve_backward", lambda g, i, w, *r: (seen.append(g.dtype), i * 2, None)[1:] + (w,)
+    )
+    grads = S._convolution_backward(x, x, w, None)
+    assert seen.pop() == FULL and grads[0].dtype == grads[2].dtype == HALF and grads[1] is None
+    assert S.CALLS["convolution"] == 2
 
 
 def test_mistakes_still_raise(on_the_cpu):

@@ -29,7 +29,7 @@ PART_BYTES = 64 << 20
 # A single row or column is quick in float16: 0.04 ms against 0.21, two rows 0.64 against 0.21 (GTX 1660 Ti).
 FEW_ROWS = 2
 HALF, FULL = torch.float16, torch.float32
-CALLS = {"float32": 0, "stock": 0, "no_memory": 0, "attention": 0}
+CALLS = {"float32": 0, "stock": 0, "no_memory": 0, "attention": 0, "convolution": 0}
 # Card indices whose float16 products are slow.
 SLOW: set = set()
 _LIBRARY = []
@@ -227,6 +227,38 @@ def _addmm_(
     return _addmm_out(start, a, b, beta = beta, alpha = alpha, out = start)
 
 
+def _baddbmm_shape(start, a, b, name):
+    shape = _checked(a, b, 3, name)
+    return start if start.shape == shape else start.expand(shape)
+
+
+def _baddbmm(
+    start,
+    a,
+    b,
+    out_dtype = None,
+    *,
+    beta = 1,
+    alpha = 1,
+):
+    first = _baddbmm_shape(start, a, b, "baddbmm")
+    out = a.new_empty(first.shape, dtype = out_dtype)
+    return _any(out, first, a, b, beta, alpha, out_dtype)
+
+
+def _baddbmm_(
+    start,
+    a,
+    b,
+    *,
+    beta = 1,
+    alpha = 1,
+):
+    if start.shape != _checked(a, b, 3, "baddbmm_"):
+        raise RuntimeError(f"baddbmm_: the output has shape {tuple(start.shape)}")
+    return _any(start, start, a, b, beta, alpha, None)
+
+
 def _wide(half, tensors):
     return [None if t is None else t.to(FULL) if half else t for t in tensors]
 
@@ -307,6 +339,60 @@ def _attention_backward(
     return *grads, None if dbias is None else dbias.to(query.dtype)
 
 
+def _convolve(out, *arguments):
+    return torch.ops.aten.cudnn_convolution.out(*arguments, out = out)
+
+
+def _convolve_backward(*arguments):
+    # The function that PyTorch registers for CUDA under this key too.
+    key = torch._C.DispatchKey.CompositeExplicitAutograd
+    return torch.ops.aten.convolution_backward.default._op_dk(key, *arguments)
+
+
+def _format(tensors):
+    """Channels last as soon as one tensor is, like PyTorch's own choice for cuDNN."""
+    last = {4: torch.channels_last, 5: torch.channels_last_3d}.get(tensors[0].dim())
+    plain = torch.contiguous_format
+    if last is None:
+        return plain
+    for t in tensors:
+        if t.is_contiguous(memory_format = last) and not t.is_contiguous():
+            return last
+    return plain
+
+
+def _convolution(input, weight, padding, stride, dilation, *rest):
+    half = input.dtype == weight.dtype == HALF and input.device.index in SLOW
+    sides = zip(input.shape[2:], weight.shape[2:], padding, stride, dilation)
+    shape = [(n + 2 * p - d * (k - 1) - 1) // s + 1 for n, k, p, s, d in sides]
+    shape, layout = (input.shape[0], weight.shape[0], *shape), _format((input, weight))
+
+    def run(x, w):
+        out = torch.empty(shape, dtype = x.dtype, device = x.device, memory_format = layout)
+        _convolve(out, x, w, padding, stride, dilation, *rest)
+        return out
+
+    if half:
+        try:
+            out = run(input.to(FULL), weight.to(FULL)).to(HALF)
+            CALLS["convolution"] += 1
+            return out
+        except torch.OutOfMemoryError:
+            CALLS["no_memory"] += 1
+    return run(input, weight)
+
+
+def _convolution_backward(grad, input, weight, *rest):
+    if grad.dtype == input.dtype == weight.dtype == HALF and input.device.index in SLOW:
+        try:
+            wide = _convolve_backward(grad.to(FULL), input.to(FULL), weight.to(FULL), *rest)
+            CALLS["convolution"] += 1
+            return tuple(None if t is None else t.to(HALF) for t in wide)
+        except torch.OutOfMemoryError:
+            CALLS["no_memory"] += 1
+    return _convolve_backward(grad, input, weight, *rest)
+
+
 _KERNELS = {
     "_scaled_dot_product_efficient_attention": _attention,
     "_scaled_dot_product_efficient_attention_backward": _attention_backward,
@@ -323,6 +409,12 @@ _KERNELS = {
     "addmm.dtype": _addmm,
     "addmm.dtype_out": _addmm_out,
     "addmm_": _addmm_,
+    # Not baddbmm.out and baddbmm.dtype_out: _multiply is made of them.
+    "baddbmm": _baddbmm,
+    "baddbmm.dtype": _baddbmm,
+    "baddbmm_": _baddbmm_,
+    "cudnn_convolution": _convolution,
+    "convolution_backward": _convolution_backward,
 }
 
 
