@@ -74,6 +74,8 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
+    "LLAMA_KV_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_PROMPT_ONE_PASS_MIN",
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
@@ -6376,11 +6378,63 @@ def test_a_16gb_rtx50_lends_its_chat_memory(tmp_path, linux, monkeypatch):
     assert argv == want
 
 
+LEND_16_FAST_ENV = {
+    k: v for k, v in LEND_16_ENV.items() if k not in (MISS, PROMOTE, "LLAMA_MOE_CPU_LIMIT")
+}
+
+
+# Few or busy cores are no reason against it: the processor computes no experts here.
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"link_gbps": 63.0},
+        {"link_gbps": PCIE_5_X8},
+        {"gpu_free_mib": (14500,)},
+        {"cores": 4, "logical": 8},
+        {"allowed": 5},
+        {"marks": [MISS, "LLAMA_MOE_CPU_LIMIT"]},
+        {"args": [*_from_ram("1024"), *LEND_16, *Q8]},
+    ],
+)
+def test_behind_a_fast_link_the_card_keeps_all_experts(tmp_path, linux, monkeypatch, case):
+    env, argv = _lend_16(tmp_path, monkeypatch, **{"link_gbps": 63.0, **case})
+    assert env == {**LEND_16_FAST_ENV, **LEND_16_PROMPTS}
+    want = [*case.get("args", (*_from_ram("1024"), *LEND_16)), *DRAFTER_ON_GPU]
+    want[want.index("auto")] = "16384"
+    want[want.index("608")] = "736"
+    assert argv == want
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"cuda_sm": 89},
+        {"gpu_free_mib": (14300,)},
+        {"gpu_free_mib": (14500,), "args": [*_from_ram("1024"), *LEND_16, *Q8]},
+        {"n_gpus": 2},
+        {"env": {**ROOM_16, "LLAMA_KV_LEND": "0"}},
+        {"env": {**ROOM_16, MISS: "0"}},
+        {"marks": ["LLAMA_KV_LEND_REPLY_ROOM"]},
+        {"args": [*_from_ram("1024", IQ3_GGUF), *LEND_16]},
+        {"args": [*_from_ram("2048"), *LEND_16]},
+        {"args": [*_from_ram("1024"), *LEND_16, "--moe-cache-mib", "9000"]},
+    ],
+)
+def test_other_launches_behind_a_fast_link_stay(tmp_path, linux, monkeypatch, case):
+    env, argv = _lend_16(tmp_path, monkeypatch, **{"link_gbps": 63.0, **case})
+    assert "LLAMA_KV_LEND_KEEP" not in env and argv is None
+
+
+@pytest.mark.parametrize("switch", ["UNSLOTH_QWEN4_16GB_LEND", "UNSLOTH_KV_LEND"])
+def test_the_fast_link_lending_can_be_turned_off(tmp_path, linux, monkeypatch, switch):
+    monkeypatch.setenv(switch, "off")
+    assert _lend_16(tmp_path, monkeypatch, link_gbps = 63.0) == ({}, None)
+
+
 @pytest.mark.parametrize(
     "case",
     [
         {"link_gbps": PCIE_3_X8},
-        {"link_gbps": PCIE_5_X8},
         {"link_gbps": None},
         {"cores": 4, "logical": 8},
         {"cores": 6, "logical": 6},
@@ -6485,7 +6539,6 @@ def test_a_user_who_turns_cpu_misses_off_in_the_env_keeps_the_old_launch(
     "card",
     [
         {"backend": "rocm", "cuda_sm": None, "link_gbps": None},
-        {"link_gbps": PCIE_5_X8},
         {"cuda_sm": 89},
         {"gpu_free_mib": (11500,)},
     ],
@@ -6496,6 +6549,8 @@ def test_lending_turned_on_by_hand_brings_cpu_misses_only_to_the_measured_card(
     monkeypatch.setenv("UNSLOTH_KV_LEND", "on")
     env, argv = _lend_16(tmp_path, monkeypatch, **card)
     assert env["LLAMA_KV_LEND"] == "20480" and MISS not in env and argv is None
+    env, argv = _lend_16(tmp_path, monkeypatch, link_gbps = 63.0)
+    assert env == {**LEND_16_FAST_ENV, **LEND_16_PROMPTS} and argv[-3:] == DRAFTER_ON_GPU
     env, argv = _lend_16(tmp_path, monkeypatch)
     assert env == {**LEND_16_ENV, **LEND_16_PROMPTS} and argv[-3:] == DRAFTER_ON_GPU
 

@@ -1556,9 +1556,9 @@ def test_a_value_of_auto_beside_a_kv_type_costs_nothing(beside_kv, i):
     assert both[2] == alone[2] and both[0]["env_added"] == alone[0]["env_added"]
 
 
-def test_8_bit_kv_keeps_autos_launch_without_lending(typed_kv):
+def test_8_bit_kv_keeps_autos_launch_behind_a_fast_link(typed_kv):
     (auto, _), (own, _) = typed_kv["x16"], typed_kv["x16_q8"]
-    assert "LLAMA_KV_LEND" not in auto[0]["env_added"]
+    assert auto[0]["env_added"]["LLAMA_KV_LEND"] == "8192"
     assert own[0]["env_added"] == auto[0]["env_added"]
     assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
 
