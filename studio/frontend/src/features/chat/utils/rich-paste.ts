@@ -306,8 +306,6 @@ function resolve(node: PasteNode, parent: Ctx): Ctx {
 
 const LETTERS: Record<string, string> = { bold: "mathbf", "double-struck": "mathbb", script: "mathcal", fraktur: "mathfrak" };
 
-// Chromium drops the TeX from a copy. A formula in one row is read as shown, and
-// powers and fractions are rebuilt; null for any shape that would change meaning.
 function mathText(node: PasteNode, asShown: boolean): string | null {
   const tag = node.nodeName.toUpperCase();
   const parts = elements(node);
@@ -333,7 +331,6 @@ function mathText(node: PasteNode, asShown: boolean): string | null {
   if (tag === "MSQRT") return `\\sqrt{${inner.join("")}}`;
   const [left, right, power] = inner as string[];
   if (!left || !right) return null;
-  // A binomial is a fraction without a bar.
   if (tag === "MFRAC" && Number.parseFloat(attr(node, "linethickness")) === 0) return `{${left} \\atop ${right}}`;
   if (tag === "MFRAC") return `\\frac{${left}}{${right}}`;
   const base = left.length === 1 ? left : `{${left}}`;
@@ -342,7 +339,6 @@ function mathText(node: PasteNode, asShown: boolean): string | null {
   return tag === "MSUBSUP" && power ? `${base}_{${right}}^{${power}}` : null;
 }
 
-// A complete KaTeX span has parallel MathML and visual renderings.
 function katex(node: PasteNode): string | null {
   if (!attr(node, "class").split(/\s+/).includes("katex")) return null;
   const [accessible, visual, extra] = elements(node);
@@ -357,7 +353,6 @@ function katex(node: PasteNode): string | null {
   const tex = annotation?.nodeName.toUpperCase() === "ANNOTATION" && attr(annotation, "encoding") === "application/x-tex"
     ? text(annotation).trim()
     : "";
-  // As when an answer is copied: simple formulas as shown, the rest as TeX.
   const shown = tex ? !/[\^_\\{*]/.test(tex) && tex : mathText(expression, true)?.trim();
   if (shown) return shown;
   // Even an escaped dollar would end the formula.
