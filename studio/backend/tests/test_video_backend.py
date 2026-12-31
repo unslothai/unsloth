@@ -3350,11 +3350,13 @@ def test_ltx2_leaves_out_the_upsampler_and_still_loads_without_the_hub(
     import huggingface_hub
     from core.inference import diffusion
     from core.inference.diffusion_families import prefer_ungated_mirror
+    from core.inference.media_locality import _pipeline_components_present
 
     index = {
         "_class_name": "LTX2Pipeline",
         "transformer": ["diffusers", "LTX2VideoTransformer3DModel"],
         "vae": ["diffusers", "AutoencoderKLLTX2Video"],
+        "connectors": ["ltx2", "LTX2TextConnectors"],
         "vocoder": ["ltx2", "LTX2Vocoder"],
     }
     names = [f"{part}/config.json" for part in index if part != "_class_name"]
@@ -3385,11 +3387,20 @@ def test_ltx2_leaves_out_the_upsampler_and_still_loads_without_the_hub(
         raise ConnectionError("no route to the Hub")
 
     monkeypatch.setattr(huggingface_hub.HfApi, "model_info", _no_route)
-    offline = network == "offline"
-    found = VideoBackend()._predownload_base(
-        "Lightricks/LTX-2", None, kind, local_files_only = offline
-    )
-    assert found == str(snapshot)
+
+    def _found():
+        return VideoBackend()._predownload_base(
+            "Lightricks/LTX-2", None, kind, local_files_only = network == "offline"
+        )
+
+    assert _found() == str(snapshot)
+    assert _pipeline_components_present(snapshot) == (kind == "pipeline")
+    for part in ("connectors", "vocoder"):
+        weights = snapshot / part / "diffusion_pytorch_model.safetensors"
+        weights.rename(tmp_path / "held")
+        assert _found() is None
+        assert not _pipeline_components_present(snapshot)
+        (tmp_path / "held").rename(weights)
 
 
 def test_hv15_720p_repo_gets_720p_family_defaults():

@@ -2575,6 +2575,9 @@ _UNLOADED_COMPONENTS = {
 _IN_TREE_PORT_LIBRARIES = {
     ("pipeline_moss_image", "MOSSImageTransformer"): "diffusers",
     ("pipeline_moss_image", "MOSSImageScheduler"): "diffusers",
+    ("ltx2", "LTX2TextConnectors"): "diffusers",
+    ("ltx2", "LTX2Vocoder"): "diffusers",
+    ("ltx2", "LTX2VocoderWithBWE"): "diffusers",
 }
 # The load uses variant=None, which cannot open *.fp16.safetensors.
 _LOCAL_PIPELINE_WEIGHT_FORMATS = (
