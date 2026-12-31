@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A list must not open files a cloud drive keeps only online: opening one downloads all of it."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import struct
+
+import pytest
+
+from core.inference import diffusion_compat, diffusion_content, diffusion_lora
+from hub.services.models import catalog_classification, local_inventory
+from utils.models import gguf_metadata
+from utils.scan_memo import scan_memo
+
+DIT_KEYS = ("layers.0.attention.to_q.weight", "cap_embedder.0.weight", "x_embedder.weight")
+LORA_KEYS = ("layers.0.attention.to_q.lora_A.weight", "layers.0.attention.to_q.lora_B.weight")
+
+
+class _Flagged:
+    def __init__(self, st, field, value):
+        self._st = st
+        setattr(self, field, value)
+
+    def __getattr__(self, name):
+        return getattr(self._st, name)
+
+    def __getitem__(self, index):
+        return self._st[index]
+
+
+def _gguf(path):
+    def text(value: str) -> bytes:
+        return struct.pack("<Q", len(value)) + value.encode()
+
+    head = struct.pack("<IIQQ", 0x46554747, 3, 0, 1)
+    path.write_bytes(head + text("general.architecture") + struct.pack("<I", 8) + text(""))
+
+
+def _safetensors(path, keys):
+    path.parent.mkdir(exist_ok = True)
+    entry = {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}
+    header = json.dumps(
+        {k: {**entry, "data_offsets": [4 * i, 4 * i + 4]} for i, k in enumerate(keys)}
+    ).encode()
+    path.write_bytes(struct.pack("<Q", len(header)) + header + b"\0" * (4 * len(keys)))
+
+
+@pytest.fixture(params = ["windows", "macos"])
+def drive(request, tmp_path, monkeypatch):
+    """(folder, online: the files kept only online, opened: the model files that were opened)."""
+    folder = (tmp_path / "OneDrive").resolve()
+    folder.mkdir()
+    _gguf(folder / "z-image-turbo-Q4_K_M.gguf")
+    _gguf(folder / "Wan2.2-TI2V-5B-Q4_K_M.gguf")
+    _safetensors(folder / "z_image_turbo_bf16.safetensors", DIT_KEYS)
+    _safetensors(folder / "z_image_style_lora.safetensors", LORA_KEYS)
+    _safetensors(folder / "loras" / "style.safetensors", LORA_KEYS)
+    online = {str(p) for p in folder.rglob("*") if p.is_file()}
+    opened: list[str] = []
+    flag = {"windows": ("st_file_attributes", 0x00400020), "macos": ("st_flags", 0x40000000)}[
+        request.param
+    ]
+    real_stat, real_open = os.stat, io.open
+
+    def stat(path, *args, **kwargs):
+        st = real_stat(path, *args, **kwargs)
+        named = os.fspath(path) if isinstance(path, (str, os.PathLike)) else None
+        return _Flagged(st, *flag) if named in online else st
+
+    def opening(path, *args, **kwargs):
+        if str(path).startswith(str(folder)) and str(path).endswith((".gguf", ".safetensors")):
+            opened.append(os.path.basename(str(path)))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+    monkeypatch.setattr("builtins.open", opening)
+    monkeypatch.setattr(diffusion_lora, "_scan_folder_roots", lambda: [folder, folder / "loras"])
+    monkeypatch.setattr(diffusion_lora, "loras_dir", lambda: tmp_path / "own")
+    for cache in (
+        diffusion_content._CACHE,
+        diffusion_compat._SPEECH_ARCH_CACHE,
+        gguf_metadata._CACHE,
+    ):
+        cache.clear()
+    return folder, online, opened
+
+
+def _listed(folder):
+    with scan_memo():
+        rows = local_inventory._scan_models_dir(folder)
+        found = {}
+        for row in rows:
+            task = catalog_classification._local_model_task(row)
+            name = os.path.basename(row.path)
+            found[name] = catalog_classification.local_media_facts(row, task)[0]
+    return found
+
+
+def test_a_list_names_online_only_models_without_opening_them(drive):
+    folder, online, opened = drive
+    expected = {
+        "z-image-turbo-Q4_K_M.gguf": "z-image",
+        "Wan2.2-TI2V-5B-Q4_K_M.gguf": "wan2.2-ti2v-5b",
+        "z_image_turbo_bf16.safetensors": "z-image",
+    }
+    assert _listed(folder).items() >= expected.items()
+    assert {e.display_name for e in diffusion_lora._scan_local()} == {"style", "z_image_style_lora"}
+    assert opened == []
+    # Downloaded since: the same files are read.
+    online.clear()
+    assert _listed(folder).items() >= expected.items()
+    assert set(expected) <= set(opened)
+
+
+def test_a_load_still_reads_an_online_only_file(drive):
+    folder, _online, opened = drive
+    style = folder / "loras" / "style.safetensors"
+    with scan_memo():
+        assert not diffusion_compat.speech_pick_refusal(str(folder), "z-image-turbo-Q4_K_M.gguf")
+    assert opened == []
+    assert diffusion_content.inspect_checkpoint(str(style)).what != "a file kept only online"
+    diffusion_compat.speech_pick_refusal(str(folder), "z-image-turbo-Q4_K_M.gguf")
+    assert opened == ["style.safetensors", "z-image-turbo-Q4_K_M.gguf"]
+
+
+@pytest.mark.parametrize(
+    ("name", "gib", "role"),
+    [
+        ("My-LoRA.safetensors", 1, diffusion_content.ROLE_LORA),
+        ("loras/style.safetensors", 1, diffusion_content.ROLE_LORA),
+        ("flux1-dev-lora-merged.safetensors", 6, diffusion_content.ROLE_UNKNOWN),
+        ("qwen_image_vae.safetensors", 1, diffusion_content.ROLE_VAE),
+        ("z_image_controlnet.safetensors", 1, diffusion_content.ROLE_CONTROLNET),
+        ("krea2-lora-merged-Q4_K_M.gguf", 1, diffusion_content.ROLE_UNKNOWN),
+    ],
+)
+def test_the_name_tells_what_an_unread_file_is(name, gib, role):
+    assert diffusion_content._role_by_name(f"/models/{name}", gib << 30) == role

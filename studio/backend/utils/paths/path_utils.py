@@ -8,12 +8,14 @@ from typing import Callable, Iterable, Optional, TypeVar
 import structlog
 from loggers import get_logger
 from utils.scan_listing import scan_stat
+from utils.scan_memo import scan_memo_active
 from utils.account_context import is_owner_context
 
 logger = get_logger(__name__)
 
-# Opening a Windows cloud placeholder recalls it; these attributes spot one without reading.
+# Opening a cloud placeholder downloads it; these flags spot one without reading.
 _WINDOWS_CONTENT_RECALL_ATTRIBUTES = 0x00001000 | 0x00040000 | 0x00400000
+_MACOS_DATALESS = 0x40000000  # stat.SF_DATALESS, named from Python 3.13 on
 
 
 def file_contents_available_locally(path, stat_result = None) -> bool:
@@ -22,7 +24,13 @@ def file_contents_available_locally(path, stat_result = None) -> bool:
     except OSError:
         return False
     attributes = int(getattr(info, "st_file_attributes", 0) or 0)
-    return not bool(attributes & _WINDOWS_CONTENT_RECALL_ATTRIBUTES)
+    flags = int(getattr(info, "st_flags", 0) or 0)
+    return not (attributes & _WINDOWS_CONTENT_RECALL_ATTRIBUTES or flags & _MACOS_DATALESS)
+
+
+def left_unread_in_a_list(path) -> bool:
+    """True for an online-only file while a model list is built: only a load may download it."""
+    return scan_memo_active() and not file_contents_available_locally(path)
 
 
 # A stamp this close to the read may hide a same-tick write, so it is never trusted.

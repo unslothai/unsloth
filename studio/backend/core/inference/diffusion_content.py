@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from utils.gguf_dims import drop_padded_dims
+from utils.paths.path_utils import left_unread_in_a_list
 
 ROLE_DIT = "dit"
 ROLE_TEXT_ENCODER = "text_encoder"
@@ -550,6 +551,19 @@ _CACHE_LOCK = threading.Lock()
 _CACHE_MAX = 4096
 
 
+# The group names are ROLE_* values.
+_NAMED_ROLE = re.compile(
+    r"(?P<lora>lora|lokr|lycoris)|(?P<controlnet>controlnet)|(?<![a-z])(?P<vae>vae)"
+)
+
+
+def _role_by_name(path: str, size: int) -> str:
+    """For a file that is not read: its name or folder; one of 4 GiB or more is a merged model."""
+    name = "/".join(Path(path).parts[-2:]).lower()
+    found = name.endswith(".safetensors") and size < 1 << 32 and _NAMED_ROLE.search(name)
+    return found.lastgroup if found else ROLE_UNKNOWN
+
+
 def inspect_checkpoint(path: str) -> CheckpointInfo:
     """Header-only classification of a local ``.safetensors`` / ``.gguf``; never raises."""
     try:
@@ -561,6 +575,8 @@ def inspect_checkpoint(path: str) -> CheckpointInfo:
         hit = _CACHE.get(key)
     if hit is not None:
         return hit
+    if left_unread_in_a_list(path):
+        return CheckpointInfo(_role_by_name(path, st.st_size), what = "a file kept only online")
     reader: Optional[Callable] = None
     low = str(path).lower()
     if low.endswith(".gguf"):

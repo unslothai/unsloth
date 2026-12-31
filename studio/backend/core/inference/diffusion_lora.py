@@ -27,8 +27,13 @@ from .diffusion_content import ROLE_LORA, inspect_checkpoint
 from .diffusion_families import DIFFUSION_CANCELLED_MSG
 from .sd_cpp_args import strip_lora_tags
 from .sd_cpp_lora_copies import KeptLoraCopies, file_identity
-from utils.paths.path_utils import is_appledouble_metadata, names_own_place
+from utils.paths.path_utils import (
+    is_appledouble_metadata,
+    left_unread_in_a_list,
+    names_own_place,
+)
 from utils.scan_listing import is_unlisted
+from utils.scan_memo import in_scan_memo
 
 _ALL_EXTS = (".safetensors", ".gguf")
 # Sidecar kind marking the weight beside it as an image LoRA, not model weights.
@@ -368,6 +373,7 @@ def _pinned_sidecar(weight_path: Path) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+@in_scan_memo
 def _scan_local() -> list[LoraCatalogEntry]:
     root_dir = loras_dir()
     allows = _account_allows()
@@ -434,6 +440,8 @@ def _same_ends(
     b: Path,
     n: int = 1 << 16,
 ) -> bool:
+    if left_unread_in_a_list(a) or left_unread_in_a_list(b):
+        return False
     try:
         with _open_pinned(a) as fa, _open_pinned(b) as fb:
             if fa.read(n) != fb.read(n):
