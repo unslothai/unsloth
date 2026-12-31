@@ -1099,12 +1099,21 @@ def test_a_tagged_build_loaded_by_its_bare_name_is_not_deleted(tmp_path):
     assert not blocks("distilled/Q4_K_M-Paired")
 
     paired = "Q4_K_M-Paired/m-Q4_K_M-Paired"
+    folder = tmp_path / "models"
+    loaded = {"Q4_K_M": False, "Q4_K_M-Paired": True}
+    for name, blocked in loaded.items():
+        file = str(folder / name / f"m-{name}.gguf")
+        args = (str(folder), str(folder), paired, "Q4_K_M", file)
+        assert _loaded_repo_variant_blocks_delete(*args) == blocked
+
     repo, snapshot = _cache_repo(tmp_path, [f"{paired}.gguf"])
-    alias = tmp_path / "current"
+    folder_link, file_link = tmp_path / "current", tmp_path / "m-Q4_K_M.gguf"
     try:
-        alias.symlink_to(snapshot, target_is_directory = True)
+        folder_link.symlink_to(snapshot, target_is_directory = True)
+        file_link.symlink_to(snapshot / f"{paired}.gguf")
     except OSError:
         return
-    assert _loaded_repo_variant_blocks_delete(
-        repo.repo_id, repo.repo_id, paired, "Q4_K_M", str(alias / f"{paired}.gguf")
-    )
+    for file in (folder_link / f"{paired}.gguf", file_link):
+        assert _loaded_repo_variant_blocks_delete(
+            repo.repo_id, repo.repo_id, paired, "Q4_K_M", str(file)
+        )

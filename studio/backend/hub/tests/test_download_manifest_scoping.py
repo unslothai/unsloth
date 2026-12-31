@@ -702,7 +702,7 @@ def test_a_bare_record_of_a_tagged_build_is_no_partial(
     _shared_setup_1(monkeypatch, hub_cache, tmp_path)
     payload = _manifest_payload("Org/Model", variant, str(hub_cache))
     payload["expected_files"] = [
-        {"path": "mmproj-BF16.gguf", "size": 4},
+        {"path": "Q4_K_M-Paired/mmproj-Q4_K_M-Paired.gguf", "size": 4},
         {"path": f"{folder}/model-{folder}-00001-of-00002.gguf", "size": 4},
     ]
     key = ("model", "Org/Model")

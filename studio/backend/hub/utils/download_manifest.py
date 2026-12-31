@@ -184,13 +184,20 @@ def _read_state_payload(path: Path) -> Optional[dict]:
 
 
 def _names_tagged_build(payload: Optional[dict]) -> bool:
-    from utils.gguf_names import in_tagged_quant_folder
+    from utils.gguf_names import in_tagged_quant_folder, is_mmproj_filename, is_mtp_drafter_path
 
     variant, files = (payload or {}).get("variant"), (payload or {}).get("expected_files")
     if not isinstance(variant, str) or "/" in variant or not isinstance(files, list):
         return False
     paths = (file.get("path") for file in files if isinstance(file, dict))
-    return any(isinstance(path, str) and in_tagged_quant_folder(path) for path in paths)
+    return any(
+        isinstance(path, str)
+        and in_tagged_quant_folder(path)
+        # A plain build may use the projector or drafter of a tagged folder.
+        and not is_mmproj_filename(path)
+        and not is_mtp_drafter_path(path)
+        for path in paths
+    )
 
 
 def _manifest_from_payload(
