@@ -284,34 +284,31 @@ def release_lease(
 def _drafter_source(model: Optional[str]):
     """Resolve one visible snapshot for both probes, even if a load lands during a Hub read."""
     from core.inference import model_slots
-    from core.inference.orchestrator import routed_slot
-    from hub.services.models import account_access
-    from routes.inference import _loaded_satisfies, _loaded_slot_ident, get_llama_cpp_backend
-
-    def visible():
-        # Kept slots come from visible(). The primary has separate sharing and allowlist rules.
-        if routed_slot.get() is not None or not account_access.managed_account():
-            return True
-        return not account_access.resident_hidden("chat") and not account_access.resident_hidden(
-            "chat", _loaded_slot_ident()
-        )
+    from core.inference.llama_cpp import chat_load_active
+    from routes.inference import (
+        _benchmark_slot_matches,
+        _benchmark_slot_visible,
+        get_llama_cpp_backend,
+    )
 
     def source():
-        if not visible():
+        if chat_load_active() or not _benchmark_slot_visible():
             return None
         backend = get_llama_cpp_backend()
-        if not backend.is_loaded:
+        if not backend.is_loaded or getattr(backend, "_native_grant_backed", False):
             return None
         path = getattr(backend, "_gguf_path", None)
         repo = getattr(backend, "_hf_repo", None)
-        return (path, repo) if visible() else None
+        # The grant flag is published at the end of a load. A native picker grant
+        # never authorizes walking an enclosing Hub snapshot, even for the owner.
+        if chat_load_active() or getattr(backend, "_native_grant_backed", False):
+            return None
+        return (path, repo) if _benchmark_slot_visible() else None
 
     slot = None
     if model and (kept := model_slots.visible()):
         # serving_slot also considers the primary, and None doubles as its no-match result.
-        slot = model_slots.serving_slot(
-            model, kept, lambda name: visible() and _loaded_satisfies(name)
-        )
+        slot = model_slots.serving_slot(model, kept, _benchmark_slot_matches)
     return model_slots.in_slot(slot, source)
 
 

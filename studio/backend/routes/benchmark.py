@@ -438,12 +438,17 @@ async def run_benchmark(
             raise HTTPException(status_code = 400, detail = "Unknown benchmark task.")
         # With several models kept loaded, every check below reads the one serving this name.
         from hub.services.models import account_access
-        from routes.inference import _require_named_model_access, _route_to_extra_slot
+        from routes.inference import (
+            _benchmark_slot_visible,
+            _require_named_model_access,
+            _route_to_benchmark_slot,
+        )
 
         # Before anything says whether it is loaded: another account's private model answers 404.
         if account_access.managed_account():
             await _require_named_model_access(request.checkpoint_path, http_request)
-        await _route_to_extra_slot(request.checkpoint_path)
+        if not await _route_to_benchmark_slot(request.checkpoint_path):
+            raise HTTPException(status_code = 404, detail = "Model not found")
         if not _gguf_model_loaded():
             raise HTTPException(
                 status_code = 400,
@@ -484,6 +489,8 @@ async def run_benchmark(
         activity = InferenceActivityReservation()
         activity.reserve()
         await activity.start()
+        if not await asyncio.to_thread(_benchmark_slot_visible):
+            raise HTTPException(status_code = 404, detail = "Model not found")
         # An unload already past its own checks finished while start() waited.
         if not _gguf_model_loaded() or not _requested_model_resident(request.checkpoint_path):
             raise HTTPException(

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type * as Store from "../src/features/benchmarks/stores/benchmarks-store.ts";
+import * as transition from "../src/lib/account-transition.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -79,7 +80,7 @@ test("late history writes cannot repopulate a purged prompt for another account"
   let signedIn = true;
   const data = new Map<string, string>();
   const localStorage = {
-    getItem: (key: string) => data.get(key) ?? null,
+    getItem: (key: string) => key === transition.BROWSER_ACCOUNT_KEY ? account : data.get(key) ?? null,
     setItem: (key: string, value: string) => data.set(key, value),
     removeItem: (key: string) => data.delete(key),
   };
@@ -92,10 +93,7 @@ test("late history writes cannot repopulate a purged prompt for another account"
       new URL("../src/features/benchmarks/lib/benchmark-account.ts", import.meta.url),
       {
         "@/features/auth": { hasAuthToken: () => signedIn },
-        "@/lib/account-transition": {
-          browserAccountKey: () => account, accountTransitionPending: () => false,
-          BROWSER_ACCOUNT_FENCE_KEY: "fence",
-        },
+        "@/lib/account-transition": transition,
       },
     );
     return loadWithStubs<typeof Store>(
@@ -126,7 +124,7 @@ test("late history writes cannot repopulate a purged prompt for another account"
   await pending;
   assert.equal(data.size, 0);
   signedIn = true;
-  data.set("fence", "b");
+  data.set(transition.BROWSER_ACCOUNT_FENCE_KEY, "b");
   alice.setConfig({ customPrompt: "while fenced" });
   assert.equal(data.size, 1);
   data.clear();

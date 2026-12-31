@@ -1225,6 +1225,46 @@ def test_drafter_probe_excludes_hidden_primary_but_keeps_visible_slots(monkeypat
         reset_account(binding)
 
 
+def test_native_drafter_source_never_walks_the_enclosing_snapshot(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import llama_cpp as lc
+    import routes.inference as inference_routes
+
+    backend = SimpleNamespace(
+        is_loaded = True,
+        _native_grant_backed = True,
+        _gguf_path = "/synthetic/snapshots/revision/selected/model.gguf",
+        _hf_repo = "org/model",
+    )
+    inspected = []
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "probe_server_capabilities", classmethod(lambda cls: {})
+    )
+    monkeypatch.setattr(lc, "_snapshot_dir_of", lambda path: inspected.append(path))
+    monkeypatch.setattr(lc, "_gguf_snapshot_files", lambda path: inspected.append(path) or [])
+    monkeypatch.setattr(lc, "_companion_repo_files", lambda repo, token: inspected.append(repo) or [])
+    client = _client()
+
+    def drafters():
+        return client.get("/api/benchmarks/capabilities?drafters=true").json()["drafters"]
+
+    unknown = {kind: {"available": None, "reason": None} for kind in ("dspark", "dflash")}
+    assert drafters() == unknown
+    with lc.chat_load_in_flight():
+        backend._native_grant_backed = False
+        assert drafters() == unknown
+    # A load can begin while the path and repo are being captured.
+    with monkeypatch.context() as active:
+        loading = iter([False, True])
+        active.setattr(lc, "chat_load_active", lambda: next(loading))
+        assert drafters() == unknown
+    assert not inspected
+    assert drafters()["dspark"]["available"] is False
+    assert inspected == [backend._gguf_path, backend._hf_repo] * 2
+
+
 def test_a_dflash_sidecar_under_mtp_counts_only_for_qwen4(monkeypatch, tmp_path):
     from core.inference import llama_cpp as lc
 

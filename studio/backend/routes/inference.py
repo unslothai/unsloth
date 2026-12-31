@@ -11325,6 +11325,28 @@ async def _reap_exited_workers() -> None:
         await asyncio.to_thread(_reap_dead_workers, exited)
 
 
+def _benchmark_slot_visible() -> bool:
+    """Benchmarks inspect the selected resident, which can differ from an authorized name."""
+    if not account_access.managed_account():
+        return True
+    if (slot := routed_slot.get()) is not None:
+        return slot in model_slots.visible()
+    return not account_access.resident_hidden("chat") and not account_access.resident_hidden(
+        "chat", _loaded_slot_ident()
+    )
+
+
+def _benchmark_slot_matches(name: str) -> bool:
+    return _benchmark_slot_visible() and _loaded_satisfies(name)
+
+
+async def _route_to_benchmark_slot(requested: str, *, touch: bool = True) -> bool:
+    await _reap_exited_workers()
+    await model_slots.route(requested, _benchmark_slot_matches, touch)
+    # A primary result can also mean no kept slot matched.
+    return await asyncio.to_thread(_benchmark_slot_visible)
+
+
 async def _route_to_extra_slot(
     requested: Optional[str],
     touch: bool = True,

@@ -176,8 +176,10 @@ async def llama_props(
 ):
     """llama-server-compatible ``GET /props``. ``model`` picks one kept loaded beside the primary. The body reveals the resident model, so another account gets the same answer ``/api/inference/status`` gives it."""
     if model:
-        await _inference()._route_to_extra_slot(model, touch = False)
-    if await asyncio.to_thread(_resident_hidden_from_caller):
+        hidden = not await _inference()._route_to_benchmark_slot(model, touch = False)
+    else:
+        hidden = await asyncio.to_thread(_resident_hidden_from_caller)
+    if hidden:
         from hub.services.models.account_access import hidden_resident_response
         return hidden_resident_response()
     return await asyncio.to_thread(_server_props)

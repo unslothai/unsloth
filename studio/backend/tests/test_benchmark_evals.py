@@ -244,6 +244,38 @@ def test_a_managed_account_cannot_eval_a_model_it_cannot_see(monkeypatch):
     assert started == [] and not backend.is_active()
 
 
+@pytest.mark.parametrize("after_wait", [False, True])
+def test_allowed_eval_name_cannot_select_a_hidden_resident(monkeypatch, after_wait):
+    from core.inference import model_slots
+    from core.inference.llama_keepwarm import InferenceActivityReservation
+    from hub.services.models import account_access
+    from routes import benchmarks as leases
+    import routes.inference as inference_routes
+
+    backend, call = _runnable(monkeypatch, lambda params: pytest.fail("must not start"))
+    hidden = not after_wait
+    inspected = []
+
+    async def allowed(name, request):
+        assert name == "org/shared"
+
+    async def start(activity):
+        nonlocal hidden
+        hidden = True
+
+    monkeypatch.setattr(model_slots, "slots", [])
+    monkeypatch.setattr(inference_routes, "_require_named_model_access", allowed)
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: "org/shared")
+    monkeypatch.setattr(account_access, "resident_hidden", lambda *args: hidden)
+    monkeypatch.setattr(InferenceActivityReservation, "start", start)
+    monkeypatch.setattr(benchmark_routes, "_gguf_model_loaded", lambda: inspected.append(hidden) or True)
+    with pytest.raises(benchmark_routes.HTTPException) as refused:
+        run_as(AccountContext("a" * 32, "alice"), call, "arc_easy", "org/shared")
+    assert refused.value.status_code == 404
+    assert inspected == ([False] if after_wait else [])
+    assert not backend.is_active() and leases._lease is None
+
+
 def test_run_records_the_starting_account(monkeypatch):
     backend = _orchestrator(monkeypatch, lambda params: {"results": {}})
     alice = AccountContext("alice-id", "alice")
@@ -1649,6 +1681,13 @@ def test_props_describe_the_kept_model_asked_for(monkeypatch):
     assert slots("unsloth/B-GGUF:Q4_K_M") == 8
     assert slots("unsloth/A-GGUF:Q4_K_M") == 1
     assert slots(None) == 1
+
+    from hub.services.models import account_access
+
+    member = AccountContext("a" * 32, "alice")
+    kept.account = member.account_id
+    monkeypatch.setattr(account_access, "resident_hidden", lambda *args: True)
+    assert run_as(member, slots, "unsloth/B-GGUF:Q4_K_M") == 8
 
 
 def test_a_new_run_never_shows_another_accounts_log(monkeypatch):
