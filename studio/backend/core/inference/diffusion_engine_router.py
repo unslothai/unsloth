@@ -244,16 +244,21 @@ def _reachable_intel_arc_render_node() -> bool:
     return False
 
 
+def _vulkan_mask_selects() -> bool:
+    """ggml reads this mask itself; anything but a list of ordinals selects nothing or throws."""
+    mask = os.environ.get("GGML_VK_VISIBLE_DEVICES")
+    return mask is None or bool(re.fullmatch(r"\s*\d+(?:[\s,]+\d+)*[\s,]*", mask))
+
+
 def _vulkan_gpu_for_cpu_torch() -> bool:
     if not sd_cpp_vulkan_fallback_enabled():
         return False
     if (sys.platform, platform.machine().lower()) not in _VULKAN_SD_CPP_PLATFORMS:
         return False
-    # ggml reads this one itself; anything but a list of ordinals selects nothing or throws. Its
-    # ordinals index the raw Vulkan list, so it never vouches for which card a mixed host gets.
-    vk_mask = os.environ.get("GGML_VK_VISIBLE_DEVICES")
-    if vk_mask is not None and not re.fullmatch(r"\s*\d+(?:[\s,]+\d+)*[\s,]*", vk_mask):
+    if not _vulkan_mask_selects():
         return False
+    # Its ordinals index the raw Vulkan list, so it never vouches for which card a mixed host gets.
+    vk_mask = os.environ.get("GGML_VK_VISIBLE_DEVICES")
     inventory = _physical_inventory()
     if inventory.get("unknown") or "nvidia" in (inventory.get("unanswered") or ()):
         return False
@@ -335,6 +340,8 @@ def _hardware_vulkan_driver(vendors) -> bool:
 def nvidia_runs_vulkan_build() -> bool:
     """Whether our Vulkan sd.cpp build can draw on this PC's NVIDIA card."""
     if (sys.platform, platform.machine().lower()) not in _VULKAN_SD_CPP_PLATFORMS:
+        return False
+    if not _vulkan_mask_selects():
         return False
     if "nvidia" in _masked_vendors():
         cards = [
@@ -429,8 +436,7 @@ def _windows_arm64_vulkan_gpu() -> bool:
         ships = None
     if ships is not True:
         return False
-    vk_mask = os.environ.get("GGML_VK_VISIBLE_DEVICES")
-    if vk_mask is not None and not re.fullmatch(r"\s*\d+(?:[\s,]+\d+)*[\s,]*", vk_mask):
+    if not _vulkan_mask_selects():
         return False
     inventory = _physical_inventory()
     if inventory.get("unknown") or "nvidia" in (inventory.get("unanswered") or ()):

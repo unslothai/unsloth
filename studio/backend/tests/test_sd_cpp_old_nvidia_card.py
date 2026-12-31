@@ -232,6 +232,47 @@ def test_without_vulkan_the_processor_build_of_before_is_kept(old_driver, monkey
     assert old_driver.host.downloads == ["cpu"]
 
 
+def test_offline_the_processor_build_of_before_goes_on_and_the_page_says_why(
+    old_driver, monkeypatch
+):
+    _torch(old_driver.host, monkeypatch, "cpu")
+    monkeypatch.setattr(r, "_cuda_gpu_for_cpu_torch", lambda: False)
+    old_driver.host.image()
+    monkeypatch.setattr(r, "_cuda_gpu_for_cpu_torch", _cuda_gpu_for_cpu_torch)
+    old_driver.host.restart()
+    asked = []
+
+    def _offline(url, dest, **_k):
+        asked.append(url)
+        raise OSError("no network")
+
+    monkeypatch.setattr(sdmod, "_download", _offline)
+    assert [old_driver.host.image() for _ in range(3)] == ["sd_cpp"] * 3
+    assert _installed() == "cpu" and len(asked) == 1
+    assert not r.native_engine_on_gpu_beside_cpu_torch(settled = True)
+    notice = bk.processor_notice("cuda", find_sd_cpp_binary())
+    assert "Vulkan build of the engine is not installed" in notice
+    assert "Connect this PC to the internet" in notice
+
+
+@pytest.mark.parametrize("mask", ["", "-1", "none"])
+def test_cards_hidden_from_vulkan_keep_the_processor(old_driver, monkeypatch, mask):
+    monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", mask)
+    _torch(old_driver.host, monkeypatch, "cpu")
+    assert old_driver.host.image() == "sd_cpp"
+    assert old_driver.host.downloads == ["cpu"]
+
+
+@pytest.mark.parametrize(
+    "mask, build", [("", "cpu"), ("-1", "cpu"), ("0", "vulkan"), ("GPU-1a2b", "vulkan")]
+)
+def test_a_cuda_mask_on_a_pc_with_one_card(old_driver, monkeypatch, mask, build):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    _torch(old_driver.host, monkeypatch, "cpu")
+    old_driver.host.image()
+    assert old_driver.host.downloads == [build]
+
+
 def test_native_video_takes_the_older_driver_card(old_driver, monkeypatch):
     _torch(old_driver.host, monkeypatch, "cpu")
     assert video_sd_cpp._native_accelerator() == "vulkan"
