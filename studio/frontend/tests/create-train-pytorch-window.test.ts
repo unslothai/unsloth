@@ -20,9 +20,10 @@ const LIGHT = {
   deviceType: "windows",
   cpuTraining: false,
   detectionDeferred: false,
+  restarted: false,
   trainable: false,
   isTrainUnavailable: () => !host.trainable,
-  capabilitiesUnknown: () => host.detectionDeferred,
+  capabilitiesUnknown: () => host.detectionDeferred || host.restarted,
 };
 const host = { ...LIGHT };
 const on = (over: Partial<typeof LIGHT> = {}) => Object.assign(host, LIGHT, over);
@@ -32,6 +33,7 @@ const say = (text: string, options: Omit<Toast, "text">) => toasts.push({ text, 
 let pathname = "/video";
 let workflow: string | undefined;
 let checks = 0;
+let started = false;
 let answer = () => {};
 // As useFullInstallUpgrade: no upgrade before the verdict, or where something else blocks training.
 const upgradable = () => host.chatOnlyReason === "no_torch" && !host.chatOnlyHint && !host.detectionDeferred;
@@ -39,6 +41,7 @@ const { load, view } = createShell({
   react: { ...react, Fragment: "Fragment" },
   "@/config/env": {
     usePlatformStore: Object.assign((select: (state: typeof host) => unknown) => select(host), { getState: () => host }),
+    hardwareCheckStarted: () => started,
     fetchDeviceType: () => {
       checks += 1;
       return new Promise<void>((done) => {
@@ -67,6 +70,7 @@ const AMD_HINT = "Studio cannot open /dev/kfd; add this user to the render group
 function rail(train: () => object, onOpen: () => void = () => assert.fail("a blocked Train opened")) {
   toasts.length = 0;
   checks = 0;
+  started = false;
   pathname = "/video";
   workflow = undefined;
   prompt.useFullInstallPrompt.setState({ offerable: true, open: false, openAfter: undefined });
@@ -233,6 +237,22 @@ test("a check that cannot start says so, and the next click tries again", async 
   assert.match(page.seen().toasts[0][0] as string, /Could not check this computer's hardware/);
   await page.press("train");
   assert.equal(checks, 2);
+});
+
+test("a click while the server restarts is ended by a failed read, and kept while the new server checks", async () => {
+  for (const reached of [false, true]) {
+    on({ restarted: true, chatOnlyReason: null });
+    const page = rail(audio);
+    await page.press("train");
+    started = reached;
+    answer();
+    await page.settle();
+    assert.equal(page.seen().toasts.length, reached ? 0 : 1);
+    assert.equal(page.title("train"), reached ? "shell.navigation.trainChecking" : "undefined");
+    on();
+    await page.settle();
+    assert.equal(page.seen().asked, reached);
+  }
 });
 
 test("PyTorch is not offered for speech and video on a computer that cannot train them", () => {

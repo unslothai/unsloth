@@ -135,6 +135,10 @@ function localPlatformFallback(force?: boolean): DeviceType {
 
 let backendGeneration = 0;
 let requestedHardwareGeneration: number | null = null;
+
+/** Whether the running server took a request to check the hardware. A failed or outdated read leaves this false. */
+export const hardwareCheckStarted = (): boolean => requestedHardwareGeneration === backendGeneration;
+
 let systemVerdictRead: { generation: number; promise: Promise<DeviceType> } | null = null;
 
 export function refreshDeviceTypeAfterSystemInfo(

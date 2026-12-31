@@ -5,7 +5,7 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useRouterState } from "@tanstack/react-router";
 import { type CSSProperties, Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
-import { fetchDeviceType, usePlatformStore } from "@/config/env";
+import { fetchDeviceType, hardwareCheckStarted, usePlatformStore } from "@/config/env";
 import { openFullInstall } from "@/lib/full-install-prompt";
 import { useEdgeFades } from "@/hooks/use-edge-fades";
 import { useFullInstallBringsVideo, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
@@ -148,7 +148,7 @@ function ToolButtons({
         .catch(() => undefined)
         .then(() => {
           // A check that started is polled to its end by the sidebar; one that did not will never answer.
-          if (pending.current !== request || !usePlatformStore.getState().detectionDeferred) return;
+          if (pending.current !== request || !usePlatformStore.getState().capabilitiesUnknown() || hardwareCheckStarted()) return;
           endCheck();
           toast.error("Could not check this computer's hardware. Try again.", { id: "create-tool" });
         });
