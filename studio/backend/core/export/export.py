@@ -42,12 +42,6 @@ from huggingface_hub import HfApi, ModelCard
 from hub.utils.hf_tokens import HfTokenArg, apply_token_to_child_env, is_anonymous, normalize_token
 from utils.hardware import clear_gpu_cache
 
-from core.export.embedding import (
-    GGUF_ADAPTER_REFUSAL,
-    MERGED_REFUSAL,
-    gguf_refusal,
-    is_embedding_folder,
-)
 from utils.models import is_vision_model, audio_vlm_multimodal_lm_checked, get_base_model_from_lora
 from utils.models.model_identity import restore_hf_cache_repo_identity
 from utils.models.model_config import (
@@ -1670,6 +1664,8 @@ class ExportBackend:
             if refusal:
                 return False, refusal
 
+            from core.export.embedding import is_embedding_folder
+
             # A causal LM fits none of an embedding run's LoRA and drops its pooling.
             sentence_model = None
             is_sentence_model = not _IS_MLX and is_embedding_folder(checkpoint_path)
@@ -2338,6 +2334,7 @@ class ExportBackend:
             return False, "No model loaded. Please select a checkpoint first.", None
         refusal = self._diffusion_refusal("merged") or self._peft_merge_refusal()
         if not refusal and self.is_embedding and (compressed_method or "16-bit" not in format_type):
+            from core.export.embedding import MERGED_REFUSAL
             refusal = MERGED_REFUSAL
         if refusal:
             return False, refusal, None
@@ -2897,6 +2894,7 @@ class ExportBackend:
             return False, "No model loaded. Please select a checkpoint first.", None
         refusal = self._diffusion_refusal("gguf") or self._peft_merge_refusal()
         if not refusal and self.is_embedding:
+            from core.export.embedding import gguf_refusal
             refusal = gguf_refusal(getattr(self.current_model.config, "model_type", None))
         if refusal:
             return False, refusal, None
@@ -3650,6 +3648,7 @@ class ExportBackend:
             return False, "No model loaded. Please select a checkpoint first.", None
         refusal = self._diffusion_refusal("gguf") if gguf else None
         if gguf and self.is_embedding:
+            from core.export.embedding import GGUF_ADAPTER_REFUSAL
             refusal = GGUF_ADAPTER_REFUSAL
         if refusal:
             return False, refusal, None
