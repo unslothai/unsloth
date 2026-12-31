@@ -201,6 +201,35 @@ def test_a_relinked_soname_and_a_new_library_are_seen(tmp_path):
     assert not lc._lib_dir_matches(tmp_path, lc._LLAMA_LIB_GLOBS, lc._NEMOCHONK_MTP_ROLLBACK_RE)
 
 
+def test_the_links_are_followed_once_until_they_name_another_file(tmp_path, monkeypatch):
+    _lib(tmp_path, _ROLLBACK)
+    _lib(tmp_path, _ENVS, "libllama.so.2")
+    link = tmp_path / "libllama.so.1"
+    followed, real = [], lc._binary_scan.file_identity
+    monkeypatch.setattr(
+        lc._binary_scan, "file_identity", lambda path: followed.append(path) or real(path)
+    )
+
+    def has():
+        return [lc._binary_scan.contains(link, mark) for mark in (b"LLAMA_FA_POS_MASK", _ROLLBACK)]
+
+    assert has() == [False, True]
+    before = len(followed)
+    assert has() == [False, True] and len(followed) == before
+    link.unlink()
+    link.symlink_to("libllama.so.2")
+    assert has() == [True, False] and len(followed) > before
+
+
+def test_a_switch_is_not_found_in_a_longer_name(tmp_path):
+    _lib(tmp_path, b"\0LLAMA_ZZ_SWITCH_MIB\0")
+    reads = [
+        lc._lib_reads_env(tmp_path, lc._LLAMA_LIB_GLOBS, name)
+        for name in ("LLAMA_ZZ_SWITCH", "LLAMA_ZZ_SWITCH_MIB")
+    ]
+    assert reads == [False, True]
+
+
 def test_unreadable_files_fail_closed(tmp_path):
     assert not lc._lib_dir_matches(
         tmp_path / "missing", lc._LLAMA_LIB_GLOBS, lc._NEMOCHONK_MTP_ROLLBACK_RE

@@ -63,6 +63,7 @@ def plans(tmp_path_factory):
         for cid, (row, *_rest) in rows.items():
             out[(arm, cid)] = _readable(row, models_dir)
     # The tight limit is a constant of the module, so it needs its own process.
+    H.materialize(str(models_dir), [H.cell_from_id(c) for c in cells])
     harness = str(_TESTS_DIR / "_launch_plan_harness.py")
     wrapper = root / "tight_cut.py"
     wrapper.write_text(

@@ -10540,6 +10540,9 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
         from .portable_resume import remap_scheduler_state
         state = local if local is not None else _resume_torch_load(path)
         self.lr_scheduler.load_state_dict(remap_scheduler_state(self.optimizer, state))
+    from .portable_resume import load_entropy_control
+
+    load_entropy_control(self, checkpoint)
     self.__dict__.pop("_unsloth_tp_resume", None)
     return None
 
