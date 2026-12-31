@@ -1443,6 +1443,9 @@ def test_the_reading_speed_is_that_of_the_longest_prompt_of_this_server(monkeypa
     # The same launch after a reload has read nothing yet: what it did before still holds.
     backend._process = SimpleNamespace(poll = lambda: None)
     assert backend._chat_read_speed() == 2000
+    # Less of it on the graphics card this time: a shorter prompt already shows it.
+    backend._note_prompt_speed(backend._process, _SPEED.format(ms = 6000, n = 600))
+    assert backend._chat_read_speed() == 100
     backend._note_prompt_speed(backend._process, _SPEED.format(ms = 8000, n = 8000))
     assert backend._chat_read_speed() == 1000
     # Another launch is another speed.

@@ -27905,8 +27905,8 @@ class LlamaCppBackend:
         self._slot_checkpoints_held: Optional[tuple[object, dict[int, float]]] = None
         # (process, tokens, tokens per second) of the longest prompt it read
         self._prompt_speed_seen: Optional[tuple[object, int, float]] = None
-        # The same per launch, for a server that has only read short prompts since its reload.
-        self._prompt_speeds: dict[Any, tuple[int, float]] = {}
+        # Tokens per second per launch, for a server that has only read short prompts since its reload.
+        self._prompt_speeds: dict[Any, float] = {}
         # (process, slot -> tokens) restored onto it: /slots does not report them before the next message.
         self._slots_restored: Optional[tuple[object, dict[int, int]]] = None
         # Saves that got no answer: the server may still write them until it exits.
@@ -77919,11 +77919,11 @@ class LlamaCppBackend:
     def _chat_read_speed(self) -> Optional[float]:
         """Tokens per second at which this model, launched like this on this computer, read its longest prompt."""
         key = (str(self._gguf_path), self._slot_launch_fingerprint())
-        known = self._prompt_speeds.get(key)
         seen = self._prompt_speed_seen
-        if seen is not None and seen[0] is self._process and (known is None or seen[1] >= known[0]):
-            known = self._prompt_speeds[key] = seen[1:]
-        return known[1] if known is not None else self._prompt_tokens_per_s()
+        # This server's own speed wins: the same launch can get fewer layers on the graphics card.
+        if seen is not None and seen[0] is self._process:
+            self._prompt_speeds[key] = seen[2]
+        return self._prompt_speeds.get(key) or self._prompt_tokens_per_s()
 
     def _slot_checkpoint_bytes(self) -> Optional[dict[int, float]]:
         held = self._slot_checkpoints_held
