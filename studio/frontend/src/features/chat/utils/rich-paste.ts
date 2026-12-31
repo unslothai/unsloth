@@ -15,13 +15,14 @@ type Ctx = {
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
   table?: { needsPlainRows: boolean };
   math?: { converted: boolean };
+  task?: boolean;
 };
 
 const STRUCTURE =
   /<a\s[^>]*\bhref|<(?:table|ul|ol|h[1-6]|blockquote|pre|strong|em|del|strike|s|b|i)[\s>]|font-weight:\s*(?:bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?\s*:[^:;"'<>]*\bline-through\b/i;
 const SKIP = new Set([
   "SCRIPT", "STYLE", "HEAD", "TITLE", "META", "LINK", "NOSCRIPT", "TEMPLATE",
-  "SVG", "INPUT", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
+  "SVG", "SELECT", "TEXTAREA", "IMG", "PICTURE", "VIDEO",
   "AUDIO", "IFRAME", "OBJECT", "CANVAS",
 ]);
 const BLOCK = new Set([
@@ -37,8 +38,10 @@ const CODE_BLOCK = "\u0005";
 const STRIKE = "\u0006";
 const BOLD = "\u0007";
 const ITALIC = "\u000e";
+const DONE = "\u000f";
+const TODO = "\u0010";
 const PAIRED: Record<string, string> = { [STRIKE]: "~~", [BOLD]: "**", [ITALIC]: "*" };
-const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}${STRIKE}${BOLD}${ITALIC}]`, "g");
+const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}${STRIKE}${BOLD}${ITALIC}${DONE}${TODO}]`, "g");
 const text = (node: PasteNode) => (node.textContent ?? "").replace(PRIVATE, "");
 
 function attr(node: PasteNode, name: string): string {
@@ -276,21 +279,14 @@ function preBlock(node: PasteNode): string {
   return `\n\n${FENCE_OPEN}${CODE_BLOCK}${fence}${lang}\n${body}\n${fence}${FENCE_CLOSE}\n\n`;
 }
 
-// Markdown renderers include disabled boxes in the copied HTML. An interactive
-// checkbox's checked attribute can describe its initial state, not the current one.
-function taskMarker(item: PasteNode): string {
-  const leading = (parent: PasteNode) => Array.from(parent.childNodes).find(
-    (part) => part.nodeType === 1 || (part.nodeType === 3 && text(part).trim()),
-  );
-  const hidden = (node: PasteNode) =>
-    node.getAttribute?.("hidden") != null || /(?:display:\s*none|visibility:\s*hidden)/i.test(attr(node, "style"));
-  const first = leading(item);
-  if (!first || hidden(first)) return "";
-  const box = /^(SPAN|P)$/i.test(first.nodeName) ? leading(first) : first;
-  if (!box || box.nodeName.toUpperCase() !== "INPUT" || attr(box, "type").toLowerCase() !== "checkbox"
-    || box.getAttribute?.("disabled") == null || hidden(box)) return "";
-  return box.getAttribute?.("checked") != null ? "[x] " : "[ ] ";
-}
+const TASK = new RegExp(`(^|\\n)[ \\t\\u00a0]*([${STRIKE}${BOLD}${ITALIC}]*)([${DONE}${TODO}])(?:\\s+(?![\\s${DONE}${TODO}]))?`, "g");
+const STRAY_BOX = new RegExp(`[${DONE}${TODO}]`, "g");
+
+// GitHub issues hold many tasks in one item, each on its own line.
+const taskMarkers = (item: string) =>
+  item
+    .replace(TASK, (_, start: string, marks: string, box: string) => `${start}[${box === DONE ? "x" : " "}] ${marks}`)
+    .replace(STRAY_BOX, "");
 
 function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
   const start = Number.parseInt(attr(node, "start"), 10);
@@ -305,7 +301,7 @@ function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
     }
     const marker = ordered ? `${index++}.` : "-";
     let fenced = false;
-    const body = clean(children(item, resolve(item, ctx)))
+    const body = clean(taskMarkers(children(item, { ...resolve(item, ctx), task: true })))
       .split("\n")
       .filter((line) => {
         const keep = fenced || line.trim() !== "";
@@ -315,7 +311,7 @@ function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
         return keep;
       });
     const [first = "", ...rest] = body;
-    lines.push(`${marker} ${tag === "LI" ? taskMarker(item) : ""}${first}`);
+    lines.push(`${marker} ${first}`);
     for (const line of rest) lines.push(line ? `${INDENT.repeat(marker.length + 1)}${line}` : "");
   }
   return lines.join("\n");
@@ -463,7 +459,14 @@ function convert(node: PasteNode, parent: Ctx): string {
   }
   if (SKIP.has(tag)) return "";
   const style = attr(node, "style").toLowerCase();
-  const ctx = resolve(node, parent);
+  const hidden = node.getAttribute?.("hidden") != null || /display:\s*none|visibility:\s*hidden/.test(style);
+  if (tag === "INPUT") {
+    // An interactive checkbox's checked attribute can describe its initial state, not the current one.
+    const isTask = parent.task && !hidden && attr(node, "type").toLowerCase() === "checkbox" && node.getAttribute?.("disabled") != null;
+    if (!isTask) return "";
+    return node.getAttribute?.("checked") != null ? DONE : TODO;
+  }
+  const ctx = resolve(node, hidden && parent.task ? { ...parent, task: false } : parent);
   switch (tag) {
     case "BR":
       return "\n";

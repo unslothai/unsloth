@@ -448,6 +448,32 @@ test("pasting a rendered checklist keeps the state of each task, including Studi
   assert.equal(richPasteMarkdown(data, parse), "- [x] Pack shirts\n- [ ] Pack socks\n- [x] Book hotel");
 });
 
+test("a checklist copied from a GitHub issue keeps every box, though one item holds all its tasks", () => {
+  const row = (label: string, attrs: Record<string, string>) =>
+    el("div", { class: "position-relative" }, el("div", { "data-testid": "tasklist-item" }, el("div", { class: "left-aligned-content" },
+      el("div", { class: "drag-drop-container" }),
+      el("div", { class: "checkbox-items" },
+        el("input", { disabled: "", "data-component": "Checkbox", type: "checkbox", ...attrs }),
+        el("div", { class: "task-list-html" }, " ", el("strong", label), " today")),
+    )));
+  const body = el("body", el("ul", { class: "contains-task-list" },
+    el("li", { class: "base-task-list-item" }, el("div", { class: "container" }, el("div", { class: "base-list-item" },
+      row("Pack", { checked: "", "aria-checked": "true" }), row("Book", { "aria-checked": "false" }), row("Pay", { checked: "", "aria-checked": "true" }))))));
+  assert.equal(htmlNodeToMarkdown(body), "- [x] **Pack** today\n  [ ] **Book** today\n  [x] **Pay** today");
+});
+
+test("a task keeps its box inside a label or a crossed-out item, and with no text", () => {
+  const box = { type: "checkbox", disabled: "" };
+  const struck = el("li", el("input", { ...box, checked: "" }), " Pay rent");
+  struck.style = { textDecorationLine: "line-through" };
+  const body = el("body", el("ul",
+    el("li", el("label", el("input", box), " Call")),
+    struck,
+    el("li", el("div", el("input", { ...box, checked: "" })), el("div", el("input", box), " Next")),
+  ));
+  assert.equal(htmlNodeToMarkdown(body), "- [ ] Call\n- [x] ~~Pay rent~~\n- [x]\n  [ ] Next");
+});
+
 test("form controls and hidden or trailing inputs are not task markers", () => {
   const box = { type: "checkbox", disabled: "", checked: "" };
   const body = el("body", el("ol",
