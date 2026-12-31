@@ -298,7 +298,13 @@ def writes_tools_as_text(turns):
     return False
 
 
-def tool_text_forms(tokenizer, render, turns, tools):
+def tool_text_forms(
+    tokenizer,
+    render,
+    turns,
+    tools,
+    results_as_user = True,
+):
     """Better forms of a row that writes its tools as text, best first; none where the row is right as it is."""
     from .chat_templates import _one_call_per_message, _row_tools
 
@@ -351,6 +357,6 @@ def tool_text_forms(tokenizer, render, turns, tools):
     if listed and lossy is not None:
         # gpt-oss drops the reasoning before earlier calls, and refuses results after a call written as text.
         yield lossy, tools
-    if drops_results:
+    if drops_results and results_as_user:
         # Gemma 4 leaves out a result with no real call before it; others refuse the row.
         yield _results_as_user_turns(turns), schemas

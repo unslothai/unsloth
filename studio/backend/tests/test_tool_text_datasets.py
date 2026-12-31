@@ -385,15 +385,19 @@ def test_own_template_is_kept_when_only_it_renders_the_tools():
         "{%- endif %}{{- message.content }}{%- endfor %}"
     )
     roles = {"human": "user", "gpt": "assistant"}
-    row = {
-        "messages": [
-            {"role": roles.get(role, role), "content": text} for role, text in _turns(_hermes())
-        ],
-        "tools": json.dumps(_TOOLS),
-    }
+    rows = [
+        {
+            "messages": [
+                {"role": roles.get(role, role), "content": text}
+                for role, text in _turns(_hermes(), answer)
+            ],
+            "tools": json.dumps(_TOOLS),
+        }
+        for answer in (None, _call("Oslo") + "\nOslo first.")
+    ]
 
     assert chat_templates.keep_renderable_chat_template(
-        tokenizer, Dataset.from_list([row]), "messages", _STRICT
+        tokenizer, Dataset.from_list(rows), "messages", _STRICT
     )
     assert tokenizer.chat_template == _STRICT
 

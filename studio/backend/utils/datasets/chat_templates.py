@@ -550,11 +550,11 @@ def _render_messages(tokenizer, conversation, tools = None, fallback_without_too
     raise first_error
 
 
-def _render_tool_text(tokenizer, turns, tools):
+def _render_tool_text(tokenizer, turns, tools, results_as_user = True):
     """The text of a row that writes its tools as text, or None where the row is right as it is."""
     if not writes_tools_as_text(turns):
         return None
-    forms = tool_text_forms(tokenizer, _render_messages, turns, tools)
+    forms = tool_text_forms(tokenizer, _render_messages, turns, tools, results_as_user)
     while True:
         try:
             form, schemas = next(forms)
@@ -595,7 +595,8 @@ def _call_probe(conversation):
 
 def _template_render_stats(tokenizer, rows):
     def render(conversation, tools = None):
-        text = _render_tool_text(tokenizer, conversation, tools)
+        # Results as user text fit any template, so they must not speak for one.
+        text = _render_tool_text(tokenizer, conversation, tools, results_as_user = False)
         return _render_conversation(tokenizer, conversation, tools) if text is None else text
 
     rendered = 0
