@@ -31008,7 +31008,9 @@ async def openai_audio_transcriptions(
 
     With ``provider_id`` set, the request is proxied to that saved connection.
     Otherwise ``model`` maps to a sidecar model id, with ``whisper-1`` or nothing
-    selecting the default. ``whisper-1`` ignores ``stream``, as at OpenAI. ``response_format`` supports ``json``, ``text`` and
+    selecting the default. OpenAI's ``gpt-*transcribe*`` names select the loaded model, else the
+    default. ``stream`` sends OpenAI's events once the text is complete (``whisper-1`` ignores it,
+    as at OpenAI). ``response_format`` supports ``json``, ``text`` and
     ``verbose_json``; an audio.cpp model also gives segments, words (``timestamp_granularities``)
     and ``diarized_json``. ``prompt`` is a recognition hint (Qwen3-ASR, VibeVoice-ASR); ``options`` is
     a JSON object of audio.cpp request options, e.g. ``{"diarization": true}``, whose words and
@@ -65709,7 +65711,8 @@ async def openai_image_generations(
     """OpenAI-compatible text-to-image (POST /v1/images/generations).
 
     Generates ``n`` images from ``prompt`` on the loaded diffusion model and
-    returns them as URLs, or base64 for GPT Image names as OpenAI does. Steps
+    returns them as URLs (default) or base64 PNGs per ``response_format``; GPT Image names
+    default to base64. ``stream`` sends OpenAI's events once the images are finished. Steps
     and guidance have no OpenAI knob: the x-unsloth fields set them (and width, height,
     seed, negative_prompt), else they default per loaded model.
 
