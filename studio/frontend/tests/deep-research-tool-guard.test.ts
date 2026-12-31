@@ -41,7 +41,8 @@ for (const provider of ["openai", "anthropic"]) {
     for (const user of ["Hello", "Compare today's prices and cite sources."]) {
       const prompt = systemPrompt(provider, true, user, true);
       assert.match(prompt, /^Use metric units\.\n\n/);
-      assert.match(prompt, /if deep_research is available/i);
+      assert.match(prompt, /If deep_research is available, call it .*factual questions/);
+      assert.match(prompt, /can fetch live data/);
       assert.match(prompt, /If it is unavailable, explain/);
       assert.match(prompt, /web search.*code execution.*image generation/);
       if (provider === "anthropic") assert.match(prompt, /web fetch/);
