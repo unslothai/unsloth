@@ -646,3 +646,46 @@ def test_score_is_the_cosine_similarity_to_learn(run_embedding, tmp_path, scores
     error = trainer["loss"].error
     assert error(torch.tensor([wanted]), torch.tensor([float(given)])).item() == pytest.approx(0)
     assert error(torch.tensor([wanted + 0.5]), torch.tensor([float(given)])).item() > 0.2
+
+
+def test_empty_csv_metadata_does_not_remove_scored_pairs(run_embedding, tmp_path):
+    # STS Benchmark has optional source fields after the two sentences.
+    train, valid = tmp_path / "train.csv", tmp_path / "valid.csv"
+    train.write_text(
+        "score,sentence1,sentence2,source1,source2\n"
+        "1,A,B,,\n"
+        "5,C,D,news,news\n"
+        "3,E,,news,news\n"
+    )
+    valid.write_text("sentence1,sentence2,score,genre\nF,G,2,\n,H,0,news\n")
+    trainer, _, events = run_embedding(
+        local_datasets = [str(train)], local_eval_datasets = [str(valid)], eval_steps = 0.5
+    )
+    assert trainer["train_dataset"].to_list() == [
+        {"sentence1": "A", "sentence2": "B", "score": 1.0},
+        {"sentence1": "C", "sentence2": "D", "score": 5.0},
+    ]
+    assert trainer["eval_dataset"].to_list() == [{"sentence1": "F", "sentence2": "G", "score": 2.0}]
+    assert trainer["loss"] != "matches"
+    assert any("Dropped 1 of 3 rows" in e.get("message", "") for e in events)
+
+
+def test_empty_csv_negative_still_removes_the_triplet(run_embedding, tmp_path):
+    train = tmp_path / "train.csv"
+    train.write_text("sentence1,sentence2,negative,score\nA,B,,1\nC,D,E,5\n")
+    trainer, _, _ = run_embedding(local_datasets = [str(train)])
+    assert trainer["train_dataset"].to_list() == [
+        {"sentence1": "C", "sentence2": "D", "negative": "E", "score": 5.0}
+    ]
+    assert trainer["loss"] == "matches"
+
+
+def test_an_evaluation_csv_with_other_names_still_drops_its_empty_texts(run_embedding, tmp_path):
+    train, valid = tmp_path / "train.csv", tmp_path / "valid.csv"
+    train.write_text("sentence1,sentence2,score,genre\nA,B,1,\nC,D,5,news\n")
+    valid.write_text("text1,text2,score\nF,G,2\n,H,0\nI,J,1\n")
+    trainer, _, _ = run_embedding(
+        local_datasets = [str(train)], local_eval_datasets = [str(valid)], eval_steps = 0.5
+    )
+    assert trainer["train_dataset"].num_rows == 2
+    assert trainer["eval_dataset"]["text1"][:] == ["F", "I"]
