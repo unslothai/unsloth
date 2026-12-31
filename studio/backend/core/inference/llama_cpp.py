@@ -77984,8 +77984,8 @@ class LlamaCppBackend:
         except DamagedModelFile:
             self._kill_process()
             raise
-        # Before a failed start is returned: its caller would start the server again.
-        if cancelled() or self._spawn_is_stale():
+        # A failed start waits for the check too: after a cancel there its caller would start the server again.
+        if (healthy or waited or check.pending) and (cancelled() or self._spawn_is_stale()):
             logger.info("Load cancelled while its files were checked")
             self._health_wait_cancelled = True
             return False
