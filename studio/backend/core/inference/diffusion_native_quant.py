@@ -349,7 +349,7 @@ def _missing_rows(rows: int) -> int:
 
 
 def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
-    """The same bits in parts of 32, 64, 96, ... rows, the last one filled up with zeros; None: refused in any size."""
+    """Same bits in parts of 32-multiple rows, the last zero-padded; None if refused at any size."""
 
     @functools.wraps(forward)
     def run(self: Any, x: Any) -> Any:

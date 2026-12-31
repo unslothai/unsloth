@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GTX 16 takes int8 products of 32, 64, 96, ... rows only: the same numbers come from such parts."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -25,7 +23,6 @@ REFUSED = (
 
 @pytest.fixture
 def refusing(monkeypatch):
-    """What a GTX 1660 Ti does: it took 32, 1024, 2080 and 4192 rows, and refused 17, 77, 2064 and 2096."""
     asked = []
 
     def int_mm(a, b):
@@ -53,14 +50,9 @@ def _int8_layer(
 @pytest.mark.parametrize(
     "rows, at_once, first, then",
     [
-        (200, 1000, [200], [224]),  # one part, filled up
-        (192, 180, [96], [96, 96]),  # both halves are taken
-        (
-            224,
-            150,
-            [112],
-            [128, 96],
-        ),  # a taken size cut into refused halves, as 4192 rows into 2 x 2096
+        (200, 1000, [200], [224]),
+        (192, 180, [96], [96, 96]),
+        (224, 150, [112], [128, 96]),
         (230, 100, [77], [96, 96, 64]),
     ],
 )
@@ -90,9 +82,9 @@ def test_a_refused_product_comes_in_32s_and_gives_the_same_bits(
         else:
             assert refusing == then and not nq._INT_MM_IN_32S
         refusing.clear()
-        assert torch.equal(run(x), want)  # the next picture asks for nothing that is refused
+        assert torch.equal(run(x), want)
     assert refusing == then
-    assert nq._FUSED_STATE.get("devices", {}).get(CPU) is None  # the compiled route stays
+    assert nq._FUSED_STATE.get("devices", {}).get(CPU) is None
 
 
 def test_a_few_rows_keep_their_own_way(monkeypatch, refusing):
@@ -124,7 +116,6 @@ def test_a_grouped_layer_asks_for_less_too(monkeypatch, refusing):
 
 @pytest.mark.parametrize("compiled", [True, False])
 def test_a_layer_of_another_width_is_computed_without_int8(monkeypatch, refusing, compiled):
-    """72 columns are refused in any number of rows; such a layer can come in a file from elsewhere."""
     layer = _int8_layer(rot = 16, out = 72)
     x = torch.randn(1, 224, 32)
     fused = layer._forward_fused
@@ -135,7 +126,7 @@ def test_a_layer_of_another_width_is_computed_without_int8(monkeypatch, refusing
     monkeypatch.setitem(nq._FUSED_STATE, "codes", None)
     for _ in range(2):
         assert fused(x) is None and layer._forward_int_mm(x) is None
-    assert refusing == [224]  # asked once
+    assert refusing == [224]
     if not compiled:
         monkeypatch.setattr(layer, "_forward_fused", lambda _x: None)
 
