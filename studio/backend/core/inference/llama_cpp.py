@@ -10309,13 +10309,18 @@ _METAL_PROMPT_KERNELS = (
 )
 
 
-def _apple_m5_runs_metal_tensors(sysctl = None) -> bool:
-    """An M5 with macOS 26.2 or later; older systems lack what the kernel multiplies with."""
+def _apple_m5(sysctl = None) -> bool:
     if sys.platform != "darwin":
         return False
-    read = sysctl or _apple_sysctl
-    if not re.match(r"Apple M5\b", read("machdep.cpu.brand_string", as_str = True) or ""):
+    brand = (sysctl or _apple_sysctl)("machdep.cpu.brand_string", as_str = True)
+    return bool(re.match(r"Apple M5\b", brand or ""))
+
+
+def _apple_m5_runs_metal_tensors(sysctl = None) -> bool:
+    """An M5 with macOS 26.2 or later; older systems lack what the kernel multiplies with."""
+    if not _apple_m5(sysctl):
         return False
+    read = sysctl or _apple_sysctl
     # Not platform.mac_ver(): a Python built with an older SDK is told an older version.
     version = re.match(r"(\d+)(?:\.(\d+))?", read("kern.osproductversion", as_str = True) or "")
     return bool(version) and (int(version[1]), int(version[2] or 0)) >= (26, 2)
@@ -30379,6 +30384,9 @@ class LlamaCppBackend:
             return False
         if _slow_arch_mtp_auto_enabled():
             return False
+        # M5 Max: checking two drafted tokens takes twice as long as writing one. Without the drafter: 1.08x.
+        if _apple_m5():
+            return True
         try:
             binary = self._exec_path_for_launch(binary or self._find_llama_server_binary())
         except Exception as exc:  # noqa: BLE001
@@ -76088,9 +76096,9 @@ class LlamaCppBackend:
             # The reason is reused: its generic "slower than standard decoding" copy fits.
             self._spec_fallback_reason = "mla_mtp_disabled"
             logger.info(
-                "Auto: NemoChonk MTP is slower than no speculation on this llama.cpp "
-                "(no recurrent-state rollback); using %s instead. Choose MTP in the "
+                "Auto: NemoChonk MTP is slower than no speculation on %s; using %s instead. Choose MTP in the "
                 "Speculative Decoding dropdown or set UNSLOTH_NEMOCHONK_AUTO_MTP=1 to force it.",
+                "an Apple M5" if _apple_m5() else "this llama.cpp (no recurrent-state rollback)",
                 "ngram-mod" if caps.get("supports_ngram_mod") else "no speculative decoding",
             )
             if caps.get("supports_ngram_mod"):

@@ -113,3 +113,44 @@ def test_auto_reads_the_rollback_line_from_libllama(monkeypatch, tmp_path, has_l
     backend = _resolver(monkeypatch)
     monkeypatch.setattr(backend, "_find_llama_server_binary", lambda **_k: "/fake/llama-server")
     assert _spec(backend) == ("draft-mtp" if has_line else "ngram-mod")
+
+
+def _chip(
+    monkeypatch,
+    name,
+    platform = "darwin",
+):
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    monkeypatch.setattr(lc, "_apple_sysctl", lambda *_a, **_k: name)
+
+
+@pytest.mark.parametrize("chip", ["Apple M5", "Apple M5 Pro", "Apple M5 Max"])
+def test_auto_leaves_the_drafter_out_on_an_m5(monkeypatch, chip):
+    monkeypatch.delenv("UNSLOTH_NEMOCHONK_AUTO_MTP", raising = False)
+    _install(monkeypatch, _FIXED, fixed_lib = True)
+    monkeypatch.setattr(lc, "_llama_lib_has_nemochonk_rollback", lambda _binary: True)
+    backend = _resolver(monkeypatch)
+    _chip(monkeypatch, chip)
+    assert _spec(backend) == "ngram-mod"
+    assert backend.spec_fallback_reason == "mla_mtp_disabled"
+    assert _spec(_resolver(monkeypatch), "mtp") == "draft-mtp"
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_AUTO_MTP", "1")
+    assert _spec(_resolver(monkeypatch)) == "draft-mtp"
+
+
+@pytest.mark.parametrize(
+    ("chip", "platform", "arch"),
+    [
+        ("Apple M4 Max", "darwin", "nemochonk"),
+        ("Apple M50", "darwin", "nemochonk"),
+        (None, "darwin", "nemochonk"),
+        ("Apple M5 Max", "linux", "nemochonk"),
+        ("Apple M5 Max", "darwin", "qwen4exp"),
+    ],
+)
+def test_other_chips_and_models_keep_the_drafter(monkeypatch, chip, platform, arch):
+    monkeypatch.delenv("UNSLOTH_NEMOCHONK_AUTO_MTP", raising = False)
+    monkeypatch.setattr(lc, "_llama_lib_has_nemochonk_rollback", lambda _binary: True)
+    backend = _resolver(monkeypatch, arch = arch)
+    _chip(monkeypatch, chip, platform)
+    assert backend._auto_mtp_slower_than_ngram("/fake/llama-server") is False
