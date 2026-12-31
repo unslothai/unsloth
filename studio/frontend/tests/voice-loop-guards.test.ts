@@ -9,7 +9,7 @@ test("voice mode takes the mic before the model-bound clip recorder", () => {
   const adapter = readSrc("features/chat/adapters/studio-dictation-adapter.tsx");
   const body = adapter.slice(adapter.indexOf("private createSession()"));
   const voice = body.indexOf('this.voiceLoop && this.chatId !== null && getVoiceMode() === "active"');
-  const clip = body.indexOf("micRecordsForModel(this.chatId)");
+  const clip = body.indexOf("micRecordsForModel(threadId)");
   assert.ok(voice > 0 && clip > 0 && voice < clip);
 });
 
@@ -147,7 +147,7 @@ test("the side chat never mounts a second voice loop, orb or Voice row, and keep
   assert.match(thread, /const voiceAvailable = voiceLoopSupported\(\) && !inSideChat;/);
   assert.match(thread, /if \(!inSideChat\) noteTypedSend\(\);/);
   const provider = readSrc("features/chat/runtime-provider.tsx");
-  assert.match(provider, /new StudioDictationAdapter\(\{ voiceLoop: !detached \}\)/);
+  assert.match(provider, /new StudioDictationAdapter\(\{[^}]*voiceLoop: !detached,/);
 });
 
 test("the mic re-arms for every reply stream, and a deleted saved voice falls back to the model's own", () => {
