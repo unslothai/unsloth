@@ -25,6 +25,7 @@ try:
 except ImportError:
     LongTensor = FloatTensor = None
 logger = logging.get_logger(__name__)
+import hashlib
 import json
 import os
 import shutil
@@ -2187,6 +2188,53 @@ def _choose_ollama_modelfile(tokenizer, mapped):
     return picked
 
 
+def _sha256(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# Only restore the directives construct_chat_template emits. Ollama closes quotes at line end.
+_OLLAMA_QUOTED = r'"""(?:(?!"""\s*[\r\n]).)*"""'
+_OLLAMA_FORMAT_RE = re.compile(
+    r'FROM \{__FILE_LOCATION__\}\n\nTEMPLATE ' + _OLLAMA_QUOTED +
+    r'\n\n(?:PARAMETER stop "(?!")[^\r\n]*"\n)*'
+    r'PARAMETER temperature 1\.5\nPARAMETER min_p 0\.1'
+    r'(?:\nSYSTEM ' + _OLLAMA_QUOTED + r')?',
+    flags = re.DOTALL,
+)
+
+
+def _save_ollama_format(tokenizer):
+    if isinstance(tokenizer, ProcessorMixin):
+        tokenizer = tokenizer.tokenizer
+    init_kwargs = getattr(tokenizer, "init_kwargs", None)
+    if not isinstance(init_kwargs, dict):
+        return
+    init_kwargs.pop("unsloth_ollama", None)
+    modelfile, system_message = tokenizer._ollama_modelfile, tokenizer._ollama_system_message
+    custom = None if modelfile in OLLAMA_TEMPLATES.values() else modelfile
+    if custom or system_message is not None:
+        init_kwargs["unsloth_ollama"] = {
+            "modelfile": custom,
+            "system_message": system_message,
+            "chat_template_sha256": _sha256(tokenizer.chat_template),
+        }
+
+
+def _saved_ollama_format(tokenizer):
+    inner = tokenizer.tokenizer if isinstance(tokenizer, ProcessorMixin) else tokenizer
+    saved = (getattr(inner, "init_kwargs", None) or {}).get("unsloth_ollama")
+    if not isinstance(saved, dict) or saved.get("chat_template_sha256") != _sha256(tokenizer.chat_template):
+        return None, None
+    modelfile, system_message = saved.get("modelfile"), saved.get("system_message")
+    if modelfile is not None:
+        if modelfile == gemma4_empty_thought_ollama or (
+            isinstance(modelfile, str) and _OLLAMA_FORMAT_RE.fullmatch(modelfile)
+        ):
+            return modelfile, None
+        return None, None
+    return None, system_message if isinstance(system_message, str) else None
+
+
 def _escape_jinja_literal(text):
     return text.replace("\\", "\\\\").replace("'", "\\'").replace('"', '\\"').replace("\r", "\\r")
 
@@ -2511,6 +2559,7 @@ def get_chat_template(
 
     tokenizer._ollama_modelfile = ollama_modelfile
     tokenizer._ollama_system_message = ollama_system_message
+    _save_ollama_format(tokenizer)
     tokenizer._system_message   = system_message
     tokenizer._unsloth_chat_template_name = (
         (template_name, chat_template) if template_name is not None else None
@@ -3222,6 +3271,7 @@ extra_eos_tokens = None,
         tokenizer.tokenizer._ollama_system_message = None
         tokenizer.tokenizer._unsloth_input_part  = input_part
         tokenizer.tokenizer._unsloth_output_part = output_part
+    _save_ollama_format(tokenizer)
 
     return dataset.map(formatting_prompts_func, batched = True,)
 
