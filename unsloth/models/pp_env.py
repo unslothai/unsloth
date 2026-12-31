@@ -1696,9 +1696,10 @@ def _window_rows(
     ):
         # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
         best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
-        if best is not None and (
-            over or best[0] <= _fold_cost(plan, plan_lengths, per_mb, p, launch)
-        ):
+        cost = _fold_cost(plan, plan_lengths, per_mb, p, launch)
+        # A tie packs where all of a run's batches then pack: a change of form compiles the layers again.
+        tie = one_step or launch > 0
+        if best is not None and (over or best[0] < cost or (tie and best[0] == cost)):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
 
@@ -2215,8 +2216,9 @@ def _pp_training_step(
             loss = sum(_pp_batch_step(self, model, stage, *entry, scaler) for entry in window)
         return loss.detach().to(self.args.device)
     if ga <= 1 and documents is None and _packs_alone(self, stage, input_ids, side, n):
-        plan = _window_rows(stage, [(input_ids, labels, side)])
-        if _packed_saves(stage, plan[3], *input_ids.shape):
+        # one_step: rows that are not packed run as one padded step.
+        plan = _window_rows(stage, [(input_ids, labels, side)], one_step = True)
+        if plan[3] is not None:
             return (
                 _pp_window_step(self, model, stage, None, n, scaler, plan = plan)
                 .detach()
@@ -2236,18 +2238,6 @@ def _packs_alone(trainer, stage, input_ids, extra, n):
         return False
     may = input_ids.shape[0] > 1 and _foldable(trainer, stage, input_ids, extra, n, alone = True)
     return _dp_agree(stage, may and _packs_documents(stage), input_ids.shape[0])
-
-
-def _packed_saves(stage, packed, rows, seq):
-    """Unless padding costs less: a run that changes between one row and several compiles its layers twice."""
-    if packed is None:
-        return False
-    m, width, _, floor = packed
-    m0, pad0 = resolve_microbatches(stage, rows)
-    p = stage.num_stages
-    launch = launch_tokens(stage)
-    padded = (m0 + p - 1) * ((rows + pad0) // m0 * _dp_most(stage, seq) + launch)
-    return (max(m, floor) + p - 1) * (width + launch) <= padded
 
 
 def _batch_documents(trainer, stage, input_ids, labels, extra):
