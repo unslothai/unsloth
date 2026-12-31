@@ -5326,7 +5326,6 @@ class RaiseUninitialized:
         unused = True,
         headless = False,
     ):
-        """`headless` accepts a missing lm_head; on Transformers 4 `unused = False` accepts tensors the model does not use."""
         import sys
 
         from ._missing_weights import missing_weight_check

@@ -43,7 +43,7 @@ _NEW_HEADS = re.compile(
     r"|cls\.predictions|predictions\.decoder"
 )
 _OUTPUT_HEAD = re.compile(r"(?:^|\.)(?:lm_head|embed_out)\.(?:weight|bias)$")
-# Must match _fp8_adapter.FP8_SOURCE_FILE; the CPU loader runs this file alone, so it cannot import that.
+# Must match _fp8_adapter.FP8_SOURCE_FILE; the CPU loader loads this file alone and cannot import it.
 _FP8_SOURCE_FILE = "unsloth_fp8_source.json"
 _TASK_CLASS = re.compile(r"(?:Classification|QuestionAnswering|MultipleChoice|RewardModel|Reward)$")
 # Parts a checkpoint may omit whole: a multimodal model's towers, or its prediction layers.
@@ -69,7 +69,6 @@ def _optional_part(name):
 
 
 def is_output_head(name):
-    """Whether this is a weight or bias of the layer that predicts the next token."""
     return _OUTPUT_HEAD.search(name) is not None
 
 
@@ -242,7 +241,7 @@ def _report(check, model, load_config, lost):
         return
     quantized = _repo_is_quantized(name, load_config)
     if quantized and all(map(is_output_head, lost)):
-        # Our own FP8 copy lacks its head only if the 16-bit checkpoint does: report it as for that one.
+        # Our FP8 copy lacks its head only if its 16-bit source does, so report it as that source.
         quantized = not os.path.isfile(os.path.join(str(name), _FP8_SOURCE_FILE))
     everywhere = [] if quantized else _in_every_decoder_layer(model, lost)
     if quantized or everywhere:

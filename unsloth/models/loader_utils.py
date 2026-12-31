@@ -3739,7 +3739,7 @@ def _offline_quantize_to_fp8(
                 model.should_save_on_this_rank = lambda is_main_process: is_main_process
             _experts_split_in_host_ram(model)
             heads = filter(is_output_head, lost_weights(model, loading_info["missing_keys"]))
-            # Not the random head: a classifier needs none, and a load that does need it must report it.
+            # Keep the random head out of the copy: a classifier needs none; a load that needs one must report it.
             ignored = getattr(model, "_keys_to_ignore_on_save", None) or ()
             model._keys_to_ignore_on_save = [*ignored, *heads]
             model.save_pretrained(partial, safe_serialization = False, **names)

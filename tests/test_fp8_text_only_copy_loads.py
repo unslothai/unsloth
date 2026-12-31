@@ -342,9 +342,9 @@ def test_the_fp8_copy_of_a_checkpoint_without_lm_head_loads_as_a_classifier(on_c
 HEADS = {
     "Qwen3": dict(TEXT),
     "Qwen3Moe": dict(TEXT, moe_intermediate_size = 128, num_experts = 2, num_experts_per_tok = 1),
-    "Phi": {k: v for k, v in TEXT.items() if k != "head_dim"},  # its head has a bias
+    "Phi": {k: v for k, v in TEXT.items() if k != "head_dim"},
     "GPTNeoX": {k: v for k, v in TEXT.items() if k not in ("head_dim", "num_key_value_heads")},
-    "Blip2": None,  # language_model.lm_head
+    "Blip2": None,
 }
 
 
@@ -402,17 +402,17 @@ def test_the_fp8_copy_reports_a_missing_head_like_its_checkpoint(on_cpu, tmp_pat
     source = tmp_path / "source"
     _without_head(family, source)
     copy = loader_utils._offline_quantize_to_fp8(str(source), "row")
-    assert "random values" not in capsys.readouterr().out  # a classifier needs no head
+    assert "random values" not in capsys.readouterr().out
     names = _tensor_names(Path(copy))
     assert names and not [name for name in names if "lm_head" in name or "embed_out" in name]
-    if family == "Blip2":  # no classifier class
+    if family == "Blip2":
         return
     _, info = transformers.AutoModelForSequenceClassification.from_pretrained(
         copy, num_labels = 3, output_loading_info = True
     )
     assert set(info["missing_keys"]) == {"score.weight"}
 
-    for name in (str(source), copy, copy):  # the last one is a second load
+    for name in (str(source), copy, copy):
         check = RaiseUninitialized()
         try:
             if transformers.__version__.startswith("4."):
