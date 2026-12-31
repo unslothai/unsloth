@@ -864,9 +864,7 @@ class _AsAutoState(threading.local):
     silent = False  # a trial: nothing is started, written, fetched or said
     cards = None  # what the user's own plan read of the cards, for the trials
     threads = None
-    no_nemochonk = (
-        False  # the user's own plan lost the expert cache with NemoChonk's smaller micro-batch
-    )
+    no_nemochonk = False
 
 
 _AS_AUTO_PLAN = _AsAutoState()
@@ -8215,7 +8213,6 @@ def _plan_again_as_auto(load: Callable):
         def _winner(plan: _AsAutoPlan) -> Optional[_AsAutoPlan]:
             """The plan to start in place of the user's own, None to go on with that one."""
             _AS_AUTO_PLAN.compare = None
-            # Auto's launch is then worked out and started without it too.
             _AS_AUTO_PLAN.no_nemochonk = getattr(_LENT_CONTEXT_PLAN, "no_nemochonk", False)
             try:
                 while plan.now is not None and not _cancelled():
@@ -8412,7 +8409,6 @@ class _LentContextPlan(Exception):
         self.ubatch = ubatch
         # _FORMER_LAUNCH, 0 = NemoChonk's longer context, above 0 = that context, but no longer than this.
         self.nemochonk = nemochonk
-        # The launch that this asks for starts as it comes out.
         self.last = last
 
 
@@ -8421,22 +8417,18 @@ _FORMER_LAUNCH = -1
 
 
 class _NemochonkPlans:
-    """How far NemoChonk's longer context gives way, so that the prompt cache holds saved chats as before.
-
-    With one slot the title of a chat takes the chat's place: it must come back from RAM."""
+    """How far NemoChonk's longer context gives way, so the prompt cache still holds saved chats."""
 
     WANTED_MIB = 1024
-    # At most half of the gained context is given up, in four steps.
     STEPS = 4
 
     def __init__(self) -> None:
-        self.longer: Optional[tuple[int, int]] = None  # (context, prompt cache MiB)
+        self.longer: Optional[tuple[int, int]] = None
         self.former: Optional[tuple[int, int]] = None
         self.step = 0
         self.done = False
 
     def again(self, is_former: bool, ctx: int, cache_mib: int) -> Optional[int]:
-        """What to plan next (see _LentContextPlan.nemochonk), None to start this launch."""
         if self.done:
             return None
         if is_former:
@@ -19008,12 +19000,11 @@ def _nemochonk_card24_fit_target_argv(
     return [*out, "--spec-draft-n-ubatch", _NEMOCHONK_CARD24_DRAFT_UBATCH]
 
 
-# RTX 5080 and 5070 Ti, context full: 512 left 147 MiB, 768 alone 163, both with the drafter ubatch and the floor 305.
+# RTX 5080 and 5070 Ti, context full: 512 left 147 MiB, 768 left 163; both with the drafter ubatch and the floor 305.
 _NEMOCHONK_CARD16_FIT_TARGET_MIB = 768
 
 
 def _nemochonk_launch_pays(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Whether NemoChonk's smaller micro-batch brought what it is for: unused chat memory lent to the expert cache."""
     # A cache of a fixed size takes none of the lent memory.
     return _lends_kv(env) and _argv_moe_cache_auto(cmd)
 
@@ -19021,7 +19012,6 @@ def _nemochonk_launch_pays(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 def _nemochonk_plan_again(
     cmd: Sequence[str], env: Mapping[str, str], ub_kept: bool, own_cache_ram: bool
 ) -> Optional[_LentContextPlan]:
-    """What to plan in place of this finished launch, None to start it."""
     plans = getattr(_LENT_CONTEXT_PLAN, "nemochonk_plans", None)
     if ub_kept and not _nemochonk_launch_pays(cmd, env):
         return _LentContextPlan(nemochonk = _FORMER_LAUNCH)
@@ -19044,7 +19034,6 @@ def _nemochonk_card16_lends(
     model_path: Optional[str],
     drafter_path: Optional[str],
 ) -> bool:
-    """Where a 16 GB card lends the unused context of NemoChonk to the expert cache."""
     return bool(
         architecture in _NEMOCHONK_ARCHS
         and _x86_64_linux()
@@ -20268,10 +20257,8 @@ def _nemochonk_lends_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _nemochonk_draft_head_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """What Auto picks for UD-IQ2_XXS with the Q8_0 drafter, after _nemochonk_card16_fit_target_argv."""
     return (
         _nemochonk_iq2_with_q8_drafter(cmd)
-        # Pinned or mapped: a PC with 32 GB of RAM was timed too.
         and _moe_cache_on_mtp(cmd, env)
         and _argv_moe_cache_auto(cmd)
         and _accumulated_spec_types(cmd, env) == {"draft-mtp"}
@@ -20286,7 +20273,6 @@ def _nemochonk_draft_head_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Only the launch that was timed: what Auto picks for UD-IQ2_XXS with the Q8_0 drafter and two chats."""
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return (
         _nemochonk_iq2_with_q8_drafter(cmd)
@@ -52066,7 +52052,6 @@ class LlamaCppBackend:
             one_chat_bytes,
         )
         if plan is None and shorter_chats:
-            # A full chat of this context does not fit, but shorter ones do.
             plan = _hybrid_keep_budget(int(sized[1]), None, per_checkpoint, 1)
             plan = plan and (plan[0], checkpoints)
         if plan is None or not _lib_reads_env(
@@ -62388,7 +62373,7 @@ class LlamaCppBackend:
                     ):
                         _spill_n_ubatch = _SPILL_MTP_CACHE_12GB_UBATCH
                     if (
-                        # Several chats end here too. One chat paid for 1024 with most of its context.
+                        # Timed with one chat, which paid for 1024 with most of its context.
                         n_parallel == 1
                         and not explicit_ctx
                         and intent.n_ubatch is None

@@ -116,7 +116,6 @@ def test_nemochonk_on_16gb_keeps_more_free(monkeypatch):
     assert raised(**base) == [*_cmd("768"), *ctx, *small]
     for other in (
         {"cmd": raised(**base)},
-        # A start that failed asks for 1024 more: that is enough.
         {"cmd": [*_cmd("1536"), *ctx]},
         {"cmd": [*_cmd(), *ctx, "--spec-draft-n-ubatch", "512"]},
         {"cmd": [*_cmd(), *ctx, "-c", "32768"]},

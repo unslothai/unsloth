@@ -1926,7 +1926,6 @@ def test_nemochonk_lends_and_drafts_with_the_short_head_on_16gb(tmp_path, monkey
         _run(binary, args, env = env, arch = "nemochonk", **{**card, **change})
         assert (env.get("LLAMA_KV_LEND_KEEP") == "2") == (lend in env)
         assert (env.get("LLAMA_SHARE_COMPUTE_BUFFERS") == "0") == (lend in env)
-        # The head belongs to the reserve that the launch gets once it lends.
         free = card["gpu_free_mib"] if "gpu_free_mib" not in change else change["gpu_free_mib"]
         again = lc._nemochonk_card16_fit_target_argv(args, env, "nemochonk", free)
         if again:
@@ -1952,7 +1951,6 @@ def test_nemochonk_lends_and_drafts_with_the_short_head_on_16gb(tmp_path, monkey
         ["-ub", "256"],
     ):
         assert run(extra) == (False, False), extra
-    # Two chats on a 24 GB card with other programs on it: as before, without lent memory.
     assert run(["--ubatch-size", "1024"], gpu_free_mib = (17200,)) == (False, False)
     assert run(["--ubatch-size", "512"], gpu_free_mib = (17200,)) == (True, True)
     assert lc._nemochonk_lends_16gb(plan, {})
