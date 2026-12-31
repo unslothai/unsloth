@@ -564,8 +564,8 @@ def test_windows_grows_only_the_launches_timed_on_a_12gb_card(tmp_path):
         "w30_least": {**W12_30, "free_mib": 10600},
     }
     keep = {
-        "full": {**W12, "free_mib": 10599},
-        "w40_full": {**W12_40, "free_mib": 10599},
+        "full": {**W12, "free_mib": 10499},
+        "w40_full": {**W12_40, "free_mib": 10499},
         "x4": {**W12, "width": 4},
         "picked": {**W12, "ctx": 65536},
         "slots": {**W12, "n_parallel": 2},
@@ -650,7 +650,7 @@ def test_a_chosen_8_bit_cache_keeps_autos_context_on_windows(tmp_path):
         for card, have in (("w30", {**W12_30, "free_mib": 10600}), ("w50", W12))
         for how, asked in q8.items()
     }
-    profiles["least"] = {**W12_30, "free_mib": 10599, "kv": "q8_0"}
+    profiles["least"] = {**W12_30, "free_mib": 10499, "kv": "q8_0"}
     cells = [cell + name for name in profiles]
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     on, off = H.plan_variants(
