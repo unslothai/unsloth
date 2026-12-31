@@ -5803,7 +5803,6 @@ class SdCppDiffusionBackend:
             replica_memo: dict[tuple, Any] = {}
 
             def _same_cards_without_torch() -> Any:
-                """Only for the automatic plan, whose weights wait in RAM: a chosen card or memory mode keeps one server."""
                 if gpu_explicit or not automatic_memory or "--offload-to-cpu" not in offload:
                     return None
 

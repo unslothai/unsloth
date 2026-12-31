@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An install without PyTorch on a PC with two equal NVIDIA cards: several pictures are drawn on both, as with PyTorch."""
-
 from __future__ import annotations
 
 import types
@@ -24,7 +22,6 @@ from .test_two_nvidia_cards_ranked_without_torch import SMALL, pc  # noqa: F401
 RTX_3060, RTX_3060_TI = SMALL, ("NVIDIA GeForce RTX 3060 Ti", 8.0, (8, 6), (448.0, 65.0))
 RTX_4060_TI = ("NVIDIA GeForce RTX 4060 Ti", 16.0, (8, 9), (288.0, 88.0))
 PAIR = ((RTX_3060, 0.6), (RTX_3060, 0.1))
-# Z-Image-Turbo Q4_K_S, its encoder and decoder, MiB
 FILES = {"diffusion_model": 4_800, "llm": 2_500, "vae": 320}
 
 
@@ -141,10 +138,10 @@ def test_a_card_picked_by_studio_shares_with_its_twin_too(load):
     "rows, extra",
     [
         (((RTX_3060, 0.6),), {}),
-        (((RTX_3060, 0.6), (RTX_3060_TI, 0.1)), {}),  # another model of card
+        (((RTX_3060, 0.6), (RTX_3060_TI, 0.1)), {}),
         (((RTX_4060_TI, 0.6), (RTX_3060, 0.1)), {}),
-        (((RTX_3060, 0.6), (RTX_3060, 8.0)), {}),  # a game holds the second card
-        (PAIR, {"free_ram": 11_000}),  # no room for a second copy of the model
+        (((RTX_3060, 0.6), (RTX_3060, 8.0)), {}),
+        (PAIR, {"free_ram": 11_000}),
         (PAIR, {"gpu_ordinal": 0, "gpu_explicit": True}),
         (PAIR, {"memory_mode": "low_vram"}),
         (PAIR, {"cpu_offload": True}),
@@ -181,7 +178,7 @@ def test_a_second_copy_of_the_weights_is_paid_from_ram():
 
     assert price(whole, weights_in_ram = True) == (True, False)
     assert price(whole - 1, weights_in_ram = True) == (False, False)
-    assert price(2_000) == (True, False)  # with PyTorch the weights are on the card
+    assert price(2_000) == (True, False)
 
 
 def test_smaller_tiles_or_another_place_of_a_part_are_not_the_same_plan():

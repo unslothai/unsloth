@@ -85,8 +85,7 @@ def price_replica(
     host_room_mib: Optional[int],
     weights_in_ram: bool = False,
 ) -> ReplicaPrice:
-    """Pinned if the host holds the spill, else ``--mmap``, else refused. ``weights_in_ram`` (--offload-to-cpu): the
-    whole model waits there for each picture, so it is never mapped."""
+    """``weights_in_ram`` (--offload-to-cpu): the whole model waits in RAM for each picture, so it is never mapped."""
     card = f"cuda:{ordinal}"
     if limit_mib is None:
         return ReplicaPrice(ordinal, False, reason = f"free memory of {card} is unknown")
@@ -172,8 +171,7 @@ def plan_covers(own: Any, wanted: Any) -> bool:
 
 
 def torchless_selection(primary: Optional[int], same_plan: Callable[[int], bool]) -> Any:
-    """Without PyTorch: the card that draws and the other cards of its model for which Studio would make the same plan.
-    Ordinals are rows of nvidia-smi. None keeps one server, also beside other loaded models, as with PyTorch."""
+    """The other cards equal to the one that draws; ordinals are rows of nvidia-smi. None keeps one server."""
     from utils.hardware import hardware as hw
 
     from .diffusion_device import torchless_cuda_cards
@@ -235,8 +233,7 @@ def plan_for_load(
     host_room: Optional[Callable[[], Optional[int]]] = None,
     without_torch: Any = None,
 ) -> Optional[ReplicaLoadPlan]:
-    """An explicit count may drop a companion split if the host has room; a block split always stays.
-    ``without_torch``: the cards of a load whose weights wait in RAM, from ``torchless_selection``."""
+    """An explicit count may drop a companion split if the host has room; a block split always stays."""
     from .diffusion_multigpu import current_selection, multigpu_all_enabled, peer_selection
 
     mode, cap = replica_setting()
