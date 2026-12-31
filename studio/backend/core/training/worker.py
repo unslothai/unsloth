@@ -3842,6 +3842,8 @@ def _run_mlx_training(
                 progress_callback = _fmt_progress,
                 seed = mlx_max_train_rows_seed,
             )
+            if vlm_info.get("dropped_rows_warning"):
+                _send("warning", message = vlm_info["dropped_rows_warning"])
             if vlm_info.get("success"):
                 vision_image_layout = (
                     _mlx_vlm_resized_image_layout(tokenizer)
@@ -3871,6 +3873,8 @@ def _run_mlx_training(
                     custom_format_mapping = custom_format_mapping,
                     seed = mlx_max_train_rows_seed,
                 )
+                if ev_info.get("dropped_rows_warning"):
+                    _send("warning", message = f"Eval dataset: {ev_info['dropped_rows_warning']}")
                 if ev_info.get("success"):
                     vision_image_layout = (
                         _mlx_vlm_resized_image_layout(tokenizer)
