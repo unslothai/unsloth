@@ -54111,6 +54111,10 @@ class LlamaCppBackend:
 
                 # The APU RAM guard prices system RAM, where a CPU-pinned projector still lives.
                 _mmproj_pinned_bytes = 0
+                # Read after planning, which may fail before it sets them.
+                _mm_may_go_to_ram = _user_margin_fit = _moe_edge_qwen4 = False
+                gguf_size = mmproj_size = 0
+                original_ctx, explicit_ctx = requested_ctx, requested_ctx > 0
                 # Raised after this block so the except below cannot swallow it.
                 _metal_ctx_refusal: Optional[str] = None
                 _metal_ctx_warning: Optional[str] = None
@@ -55885,7 +55889,6 @@ class LlamaCppBackend:
 
                     # When the load does not fit, the projector goes to host RAM first; vision is never dropped.
                     _mm_pin_deferred = False
-                    _mm_may_go_to_ram = False
 
                     def _apply_mmproj_cpu_pin(
                         floor_ctx: int,
