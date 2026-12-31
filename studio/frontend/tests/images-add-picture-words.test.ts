@@ -167,7 +167,7 @@ test("a viewer edit follows the picture into the supported workflow and offers g
     const draft = "Keep the colours.\nDarken the edges.";
     let text = OLD;
     const undo: (() => void)[] = [];
-    const apply = handler<Run>("features/images/images-page.tsx", "applyEditSource", {
+    const scope: Record<string, unknown> = {
       isWorkflowEnabled: (id: string) => id === tool,
       PICTURE_TOOLS,
       latestPrompts: { current: { [tool]: OLD } },
@@ -179,7 +179,9 @@ test("a viewer edit follows the picture into the supported workflow and offers g
         (_said: string, { action }: { action: { onClick: () => void } }) => undo.push(action.onClick),
         { success: () => {} },
       ),
-    });
+    };
+    scope.replacePrompt = handler("features/images/images-page.tsx", "replacePrompt", scope);
+    const apply = handler<Run>("features/images/images-page.tsx", "applyEditSource", scope);
     apply("data:,x", undefined, undefined, "  ");
     assert.equal(text, OLD);
     assert.equal(undo.length, 0);

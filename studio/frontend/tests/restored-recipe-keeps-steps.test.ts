@@ -13,7 +13,11 @@ import * as imageDefaults from "../src/features/images/image-generation-defaults
 import { DEFAULT_SIZE_LIMITS, fitSize, sizeLimitsFrom } from "../src/features/images/image-size.ts";
 import { loraPresetRecipe, pickRecipe } from "../src/features/images/lib/lora-preset.ts";
 import { overrideAfterFamilyChange, promptUpsamplerCapability } from "../src/features/images/lib/prompt-enhance.ts";
+import { controlnetFromRecipe } from "../src/features/images/lib/controlnet-record.ts";
+import { fullRecipeOf } from "../src/features/images/lib/draft-recipe.ts";
+import { loadedSpeedControls } from "../src/features/images/lib/loaded-controls.ts";
 import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
+import { lorasFromRecipe } from "../src/features/images/lib/recipe-loras.ts";
 import { EMPTY_SHIFT, shiftFromRecipe } from "../src/features/images/lib/shift-choice.ts";
 import { shouldApplyModelDefaults } from "../src/features/generation-presets/preset-policy.ts";
 import { keptNumFrames, videoDurationOptions, videoFpsOptions } from "../src/features/video/video-fps.ts";
@@ -112,6 +116,11 @@ function images() {
     isWorkflowEnabled: () => true,
     recipeWorkflowTab: () => "create",
     recipeForm,
+    controlnetFromRecipe,
+    fullRecipeOf,
+    lorasFromRecipe,
+    loadedSpeedControls,
+    sourceEpoch: { current: 0 },
     sizeLimits: DEFAULT_SIZE_LIMITS,
     sizeLimitsFrom,
     fitSize,

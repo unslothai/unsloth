@@ -513,7 +513,7 @@ function reloadFlow(answer: (request: Settings) => Promise<unknown>, accept: boo
       transformer_cache: { requested: "static", value: "static", source: "explicit" },
       cpu_offload: { requested: null, value: false, source: "auto" },
     } },
-    setExternalModelId: noOp, pollTimer: { current: null }, cancelSeq: { current: 0 }, loadSeq: { current: 0 },
+    setExternalModelId: noOp, cloudBeforePick: { current: null }, pollTimer: { current: null }, cancelSeq: { current: 0 }, loadSeq: { current: 0 },
     pickSeq: { current: 0 }, pendingStart: { current: null }, dismissLoadAnyway: noOp, dismissLoadToast: noOp,
     setBusy: set("busy"), lastLoadSig: { current: null }, lastLoad, lastLoadRevert: { current: null }, lastLoadAttempt: { current: null },
     loadToast: { open: noOp, update: noOp }, pickToast: { take: noOp }, IDLE_PROGRESS: {}, SAVING_PROGRESS: {},

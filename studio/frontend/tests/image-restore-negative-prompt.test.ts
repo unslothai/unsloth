@@ -10,6 +10,9 @@ import { restoredInpaintMaskOptions } from "../src/features/images/lib/inpaint-o
 import { detailerNotApplied, restoredDetailer } from "../src/features/images/lib/detailer.ts";
 import { fastCfgEndFromRecipe, fastCfgNotApplied } from "../src/features/images/lib/fast-cfg.ts";
 import { DEFAULT_SIZE_LIMITS } from "../src/features/images/image-size.ts";
+import { controlnetFromRecipe } from "../src/features/images/lib/controlnet-record.ts";
+import { fullRecipeOf } from "../src/features/images/lib/draft-recipe.ts";
+import { lorasFromRecipe } from "../src/features/images/lib/recipe-loras.ts";
 import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
 import * as workflows from "../src/features/images/workflows.ts";
 import { recipeModelToReload } from "../src/lib/recipe-precision.ts";
@@ -48,6 +51,10 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
     sizeLimits: DEFAULT_SIZE_LIMITS,
     MIN_DIM: 256,
     recipeForm,
+    controlnetFromRecipe,
+    fullRecipeOf,
+    lorasFromRecipe,
+    sourceEpoch: { current: 0 },
     matchAspect: () => ({ key: "1:1", portrait: false }),
     restoreInputsNote: () => null,
     CONDITIONED_WORKFLOW_INPUTS: {},
@@ -170,4 +177,36 @@ test("restoring a recipe whose tab the loaded model lacks applies nothing and wa
   assert.equal(capable.restore(image), true);
   assert.equal(capable.state.setWorkflow, "inpaint");
   assert.ok(capable.state.toastSuccess);
+});
+
+test("restoring a Create picture leaves the pictures waiting on the other tools", () => {
+  const picture = { prompt: "a cat", guidance: 5, steps: 30, seed: 7, width: 1024, height: 1024 };
+  const create = restoreSettingsWith(true);
+  create.restore({ ...picture, workflow: "create", controlnet: "qwen-union:depth:0.4" });
+  assert.equal("handleInitChange" in create.state, false);
+  assert.equal("setReferenceImages" in create.state, false);
+  assert.equal("setLocalizedLayer" in create.state, false);
+  assert.equal(create.state.setDraftFirst, false);
+  assert.deepEqual(
+    [create.state.setControlnetId, create.state.setControlType, create.state.setControlStrength],
+    ["qwen-union", "depth", 0.4],
+  );
+
+  const edit = restoreSettingsWith(true);
+  edit.restore({ ...picture, workflow: "edit", reference_image_count: 1 });
+  assert.equal(edit.state.handleInitChange, null);
+  assert.deepEqual(edit.state.setReferenceImages, [""]);
+});
+
+test("a restored draft takes the full size back, a variation keeps the size it was made at", () => {
+  const draft = {
+    prompt: "a cat", guidance: 5, steps: 14, seed: 7, width: 768, height: 768, workflow: "create",
+    draft: { width: 1024, height: 1024, steps: 28 },
+  };
+  const restored = restoreSettingsWith(true);
+  restored.restore(draft);
+  assert.deepEqual([restored.state.setWidth, restored.state.setSteps, restored.state.setDraftFirst], [1024, 28, true]);
+  const varied = restoreSettingsWith(true);
+  varied.restore(draft, true, "vary");
+  assert.deepEqual([varied.state.setWidth, varied.state.setSteps, "setDraftFirst" in varied.state], [768, 14, false]);
 });

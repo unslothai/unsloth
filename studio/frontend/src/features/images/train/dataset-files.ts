@@ -201,6 +201,15 @@ export function existingStemClash(files: File[], existing: string[]): DatasetCol
   return null;
 }
 
+/** The same file again is no replacement. */
+export function replacedPhotos(files: File[], held: { filename: string; size_bytes: number }[]): string[] {
+  const sizes = new Map(held.map((item) => [item.filename, item.size_bytes]));
+  return files
+    .map((file) => ({ name: destinationName(file), size: file.size }))
+    .filter(({ name, size }) => sizes.has(name) && sizes.get(name) !== size)
+    .map(({ name }) => name);
+}
+
 export function existingDatasetName(name: string, datasets: { name: string }[]): string | null {
   const folded = name.trim().toLowerCase();
   return datasets.find((d) => d.name.toLowerCase() === folded)?.name ?? null;

@@ -98,6 +98,7 @@ import {
   isDatasetContinuation,
   metadataKeyedOnSubfolders,
   oversizedChunk,
+  replacedPhotos,
   selectDatasetFiles,
 } from "./dataset-files";
 import { DatasetShowcase } from "./dataset-showcase";
@@ -138,6 +139,8 @@ import {
   offeredFamilies,
   trainsOnClips,
 } from "./train-families";
+import { MAX_UPLOAD_IMAGE_SIDE } from "@/lib/image-fit";
+import { fitDatasetPhotos } from "./fit-dataset-photos";
 import { useDiffusionTrainingStatus } from "./use-diffusion-training-status";
 import { type LrScheduler, lrSchedulePreset } from "./diffusion-train-lr-schedule";
 import {
@@ -468,6 +471,7 @@ interface DiffusionTrainPanelProps {
   baseChoice: string;
   onBaseChoiceChange: (repo: string) => void;
   onFamiliesChange?: (families: FamilyPreset[]) => void;
+  modelPicked?: boolean;
   // One owner per store: Video keeps its Train panel mounted, and two would race the saved selection.
   savedPresets?: boolean;
   onTrainingComplete?: () => void;
@@ -509,6 +513,7 @@ const TrainPanel = memo(function TrainPanel({
   baseChoice,
   onBaseChoiceChange,
   onFamiliesChange,
+  modelPicked = false,
   savedPresets = false,
 }: DiffusionTrainPanelProps) {
   const [info, setInfo] = useState<DiffusionTrainingInfo | null>(null);
@@ -653,6 +658,9 @@ const TrainPanel = memo(function TrainPanel({
   const baseDirty = useRef(false);
   // Set only by the user's family or base pick; until then a finished run's status may seed the form.
   const modelPickedByUser = useRef(false);
+  useEffect(() => {
+    if (modelPicked) modelPickedByUser.current = true;
+  }, [modelPicked]);
   const seededBaseFamily = useRef<string | null>(null);
 
   const [starting, setStarting] = useState(false);
@@ -750,7 +758,7 @@ const TrainPanel = memo(function TrainPanel({
 
   const seededFromLoaded = useRef(false);
   useEffect(() => {
-    if (seededFromLoaded.current) return;
+    if (seededFromLoaded.current || modelPickedByUser.current) return;
     if (!loadedFamily) return;
     if (families.some((f) => f.name === loadedFamily)) {
       setFamilyName(loadedFamily);
@@ -1174,6 +1182,11 @@ const TrainPanel = memo(function TrainPanel({
       .filter((p): p is TrainingSeriesPoint => p.value != null);
   }, [viewRun?.metric_history]);
 
+  const [replaceAsk, setReplaceAsk] = useState<{
+    names: string[];
+    dataset: string;
+    answer: (agreed: boolean) => void;
+  } | null>(null);
   const uploadTo = useCallback(
     async (name: string, picked: File[], createOnly = false) => {
       if (picked.length === 0) return;
@@ -1181,7 +1194,7 @@ const TrainPanel = memo(function TrainPanel({
         toast.error("Give the dataset a folder name, e.g. my-style-photos.");
         return;
       }
-      const { files, skipped, collisions } = selectDatasetFiles(picked);
+      const { files: selected, skipped, collisions } = selectDatasetFiles(picked);
       if (collisions.length > 0) {
         const { kind, first, second } = collisions[0];
         const more =
@@ -1197,7 +1210,7 @@ const TrainPanel = memo(function TrainPanel({
         );
         return;
       }
-      if (files.length === 0) {
+      if (selected.length === 0) {
         toast.error(
           `Nothing to upload. Pick images (${DATASET_IMAGE_EXTS.join(", ")}) or ` +
             `clips (${DATASET_CLIP_EXTS.join(", ")}) and, ` +
@@ -1212,6 +1225,7 @@ const TrainPanel = memo(function TrainPanel({
       uploadInFlight.current = true;
       setUploading(true);
       try {
+        const { files, resized } = await fitDatasetPhotos(selected);
         const misKeyed = await metadataKeyedOnSubfolders(files);
         let maxBytes: number;
         try {
@@ -1233,39 +1247,45 @@ const TrainPanel = memo(function TrainPanel({
           );
           return;
         }
+        const known = await refreshInfo();
         // Only a multi-slice upload can hit a duplicate stem 400 mid-commit.
-        if (chunks.length > 1) {
-          const known = await refreshInfo();
-          if (!known) {
+        if (!known && chunks.length > 1) {
+          toast.error(
+            "Could not read the dataset list, so nothing was uploaded. Try again.",
+          );
+          return;
+        }
+        // A case-insensitive dataset root maps "photos" onto "Photos".
+        const folder =
+          known?.datasets.find((d) => d.name === name) ??
+          known?.datasets.find((d) => d.name.toLowerCase() === name.toLowerCase());
+        if (folder) {
+          let held: Awaited<ReturnType<typeof listDiffusionDatasetImages>>;
+          try {
+            held = await listDiffusionDatasetImages(folder.name);
+          } catch (e) {
             toast.error(
-              "Could not read the dataset list, so nothing was uploaded. Try again.",
+              `Could not read what "${folder.name}" already holds, so nothing was uploaded: ` +
+                `${e instanceof Error ? e.message : "the dataset could not be listed"}. Try again.`,
             );
             return;
           }
-          // A case-insensitive dataset root maps "photos" onto "Photos".
-          const folder =
-            known.datasets.find((d) => d.name === name) ??
-            known.datasets.find((d) => d.name.toLowerCase() === name.toLowerCase());
-          if (folder) {
-            let held: Awaited<ReturnType<typeof listDiffusionDatasetImages>>;
-            try {
-              held = await listDiffusionDatasetImages(folder.name);
-            } catch (e) {
-              toast.error(
-                `Could not read what "${folder.name}" already holds, so nothing was uploaded: ` +
-                  `${e instanceof Error ? e.message : "the dataset could not be listed"}. Try again.`,
-              );
-              return;
-            }
-            const clash = existingStemClash(files, held.images.map((i) => i.filename));
-            if (clash) {
-              toast.error(
-                `"${clash.second}" and "${clash.first}", already in "${folder.name}", differ only by ` +
-                  "extension, so they would share one caption file. Nothing was uploaded; " +
-                  "rename it and try again.",
-              );
-              return;
-            }
+          const clash = existingStemClash(files, held.images.map((i) => i.filename));
+          if (clash) {
+            toast.error(
+              `"${clash.second}" and "${clash.first}", already in "${folder.name}", differ only by ` +
+                "extension, so they would share one caption file. Nothing was uploaded; " +
+                "rename it and try again.",
+            );
+            return;
+          }
+          const replaced = replacedPhotos(files, held.images);
+          if (replaced.length > 0) {
+            const agreed = await new Promise<boolean>((answer) =>
+              setReplaceAsk({ names: replaced, dataset: folder.name, answer }),
+            );
+            setReplaceAsk(null);
+            if (!agreed) return;
           }
         }
         let res = await uploadDiffusionDataset(name, chunks[0], createOnly);
@@ -1290,6 +1310,12 @@ const TrainPanel = memo(function TrainPanel({
             `Uploaded ${sent} file${sent === 1 ? "" : "s"} - ` +
               `"${res.name}" now has ${datasetItemLabel(res)}, ` +
               `${res.caption_count} captioned`,
+          );
+        }
+        if (resized > 0) {
+          toast.info(
+            `${resized} photo${resized === 1 ? " was" : "s were"} larger than ${MAX_UPLOAD_IMAGE_SIDE} px, so ` +
+              `${resized === 1 ? "a smaller copy was" : "smaller copies were"} uploaded.`,
           );
         }
         if (skipped > 0) {
@@ -1452,7 +1478,8 @@ const TrainPanel = memo(function TrainPanel({
         model_family: family?.name,
         data_dir: dataset,
         output_dir: outputDir.trim(),
-        instance_prompt: instancePrompt.trim() || undefined,
+        // Hidden for a captioned set, but not reset.
+        instance_prompt: fullyCaptioned ? undefined : instancePrompt.trim() || undefined,
         resolution,
         train_steps: durationUnit === "epochs" ? undefined : steps,
         num_epochs: durationUnit === "epochs" ? epochs : undefined,
@@ -1498,6 +1525,7 @@ const TrainPanel = memo(function TrainPanel({
     selectedItemCount,
     outputDir,
     instancePrompt,
+    fullyCaptioned,
     resolution,
     steps,
     durationUnit,
@@ -2496,6 +2524,9 @@ const TrainPanel = memo(function TrainPanel({
                   ? ` - ${new Date(viewRun.ended_at * 1000).toLocaleString()}`
                   : ""}
               </p>
+              {viewRun.status !== "completed" && viewRun.message && (
+                <p className="text-ui-11 break-words text-destructive">{viewRun.message}</p>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 {viewRun.saved && viewRun.catalog_path && canDeployFamily(viewRun.family || "") && (
                   <Button
@@ -2771,6 +2802,24 @@ const TrainPanel = memo(function TrainPanel({
         )}
       </div>
 
+      <AlertDialog open={replaceAsk !== null} onOpenChange={(open) => !open && replaceAsk?.answer(false)}>
+        <AlertDialogContent overlayClassName="bg-background/40">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Replace {replaceAsk?.names.length === 1 ? "this item" : `${replaceAsk?.names.length} items`}?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="break-words">
+              "{replaceAsk?.dataset}" already has {replaceAsk?.names.slice(0, 3).join(", ")}
+              {replaceAsk && replaceAsk.names.length > 3 ? ` and ${replaceAsk.names.length - 3} more` : ""}. The new
+              file takes its place and keeps its caption. To keep both, cancel and rename the new one.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => replaceAsk?.answer(true)}>Replace</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={stopDialogOpen} onOpenChange={setStopDialogOpen}>
         <AlertDialogContent overlayClassName="bg-background/40">
           <AlertDialogHeader>
