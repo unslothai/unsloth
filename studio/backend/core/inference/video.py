@@ -311,6 +311,8 @@ from .diffusion_transformer_quant import (
     normalize_transformer_quant,
     quantize_transformer,
     mark_source_precision,
+    stored_text_encoder_precision,
+    stored_transformer_precision,
     explicit_scheme_cached_ok,
     select_transformer_quant_scheme,
     stored_denoiser_precision,
@@ -17346,7 +17348,11 @@ class VideoBackend:
                 install_lowbit_iq(logger)
                 install_exact_dequant(logger)
                 install_gguf_mmap(logger)
-                refuse_cast_without_ram(checkpoint_path, dtype)
+                from .video_ltx25_lowram import gguf_dit_dtype
+
+                refuse_cast_without_ram(
+                    checkpoint_path, gguf_dit_dtype(kind, dtype, lowram_target is not None)
+                )
                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                     compute_dtype = dtype
                 )
@@ -25480,6 +25486,8 @@ class VideoBackend:
                 else None
             ),
             "transformer_quant": state.transformer_quant,
+            "transformer_stored_precision": stored_transformer_precision(state.pipe),
+            "text_encoder_stored_precision": stored_text_encoder_precision(state.pipe),
             "precision_options": precision_options(
                 fam.name,
                 state.base_repo,

@@ -14,6 +14,8 @@ WITH = {
     "auto": {},
     "q8": {"kv": "q8_0"},
     "desktop": {"free_mib": 30_000},
+    "busy_desktop": {"free_mib": 28_000},
+    "very_busy_desktop": {"free_mib": 26_000},
     "no_drafter": {"spec": "off"},
     "ngram": {"spec": "ngram-mod"},
     "ctx256k": {"ctx": 262_144},

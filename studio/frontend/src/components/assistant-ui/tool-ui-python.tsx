@@ -12,6 +12,7 @@ import {
   folderSession,
   isSandboxFileList,
   isTablePreview,
+  pythonOutputForCopy,
   type SandboxFile,
   type TablePreview,
 } from "./sandbox-files";
@@ -341,7 +342,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
                 <span className="text-xs font-medium text-muted-foreground">
                   output
                 </span>
-                <CopyBtn text={displayOutput} />
+                <CopyBtn text={pythonOutputForCopy(displayOutput, table, asText)} />
               </div>
               {table && !asText ? (
                 <ToolTable table={table} onShowText={() => setAsText(true)} />

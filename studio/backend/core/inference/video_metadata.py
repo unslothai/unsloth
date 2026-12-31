@@ -221,7 +221,8 @@ def tagged_header(src: BinaryIO, meta: dict[str, Any]) -> Optional[tuple[int, in
         comment = json.dumps({_ROOT: settings}, ensure_ascii = False)
         if not settings or len(comment) > _COMMENT_MAX:
             return None
-        tags = {_COMMENT: comment}
+        # A join has a gallery title, but no generation recipe to restore.
+        tags = {} if meta.get("joined_from") else {_COMMENT: comment}
         if title := " ".join(settings.get("prompt", "").split()):
             tags[_TITLE] = title if len(title) <= _TITLE_MAX else f"{title[: _TITLE_MAX - 3]}..."
         size = src.seek(0, 2)

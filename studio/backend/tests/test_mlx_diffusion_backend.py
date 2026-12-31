@@ -976,9 +976,11 @@ def test_an_unreadable_gguf_keeps_the_ram_rule(env, monkeypatch):
 def test_working_set_falls_back_to_two_thirds_of_ram(monkeypatch):
     import utils.hardware.hardware as hw
 
-    monkeypatch.setattr(hw, "_metal_recommended_working_set_bytes", lambda: 0)
+    monkeypatch.setattr(hw, "_metal_recommended_working_set_bytes", lambda *, allow_import = True: 0)
     assert mb.working_set_bytes(12 * GIB) == 8 * GIB
-    monkeypatch.setattr(hw, "_metal_recommended_working_set_bytes", lambda: 11 * GIB)
+    monkeypatch.setattr(
+        hw, "_metal_recommended_working_set_bytes", lambda *, allow_import = True: 11 * GIB
+    )
     assert mb.working_set_bytes(12 * GIB) == 11 * GIB
 
 

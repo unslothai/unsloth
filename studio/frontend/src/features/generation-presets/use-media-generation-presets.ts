@@ -349,7 +349,7 @@ export function useMediaGenerationPresets<Params extends object>({
         DEFAULT_PRESET_NAME,
         ...customPresets.map((preset) => preset.name),
       ]);
-      const name =
+      let name =
         trimmed === DEFAULT_PRESET_NAME
           ? getBuiltinVariantName(usedNames)
           : trimmed;
@@ -365,7 +365,12 @@ export function useMediaGenerationPresets<Params extends object>({
       const previousClaim = formClaim.current;
       const claim = claimForm(formClaim);
       try {
-        await upsertMediaGenerationPreset(kind, preset);
+        const copy = trimmed === DEFAULT_PRESET_NAME;
+        const saved = await upsertMediaGenerationPreset(kind, preset, copy);
+        if (saved.name) {
+          name = saved.name;
+          preset.name = name;
+        }
       } catch (error) {
         // A refused write took nothing over, so release its claim.
         if (formClaim.current === claim) formClaim.current = previousClaim;

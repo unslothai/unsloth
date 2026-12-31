@@ -1097,7 +1097,12 @@ _BUCKET_PACKED_KEYS = (
 )
 
 
-def _padded_to_packed(inputs, ids, mask):
+def _padded_to_packed(
+    inputs,
+    ids,
+    mask,
+    ignore_index = -100,
+):
     if ids.shape[0] < 2 or inputs.get("shift_labels") is not None or mask.is_floating_point():
         return None
     batch, length = ids.shape
@@ -1130,7 +1135,9 @@ def _padded_to_packed(inputs, ids, mask):
             from unsloth.utils.packing import mask_packed_boundary_labels
         except Exception:
             return None
-        out["labels"] = mask_packed_boundary_labels(labels, out["packed_seq_lengths"])
+        out["labels"] = mask_packed_boundary_labels(
+            labels, out["packed_seq_lengths"], ignore_index = ignore_index
+        )
     return out
 
 
@@ -1197,6 +1204,7 @@ def bucket_training_inputs(
     inputs,
     training = None,
     pack_padded = False,
+    ignore_index = -100,
 ):
     """Pass pack_padded only if the trainer allows packing; training=True for train batches fetched in eval mode."""
     try:
@@ -1221,7 +1229,7 @@ def bucket_training_inputs(
             and tuple(mask.shape) == tuple(ids.shape)
             and not any(inputs.get(k) is not None for k in _BUCKET_PACKED_KEYS)
         ):
-            converted = _padded_to_packed(inputs, ids, mask)
+            converted = _padded_to_packed(inputs, ids, mask, ignore_index)
             if converted is not None:
                 BUCKET_STATS["converted"] += 1
                 inputs = converted
@@ -1297,7 +1305,7 @@ def bucket_training_inputs(
                 BUCKET_STATS["skipped"] += 1
                 return inputs
             if key in ("labels", "shift_labels"):
-                fill = -100
+                fill = ignore_index
             elif key == "input_ids":
                 pad = getattr(getattr(model, "config", None), "pad_token_id", None)
                 fill = pad if isinstance(pad, int) and pad >= 0 else 0
@@ -1355,6 +1363,17 @@ def bucket_training_inputs(
         return inputs
 
 
+def _added_label(trainer, batch):
+    from unsloth.models.fused_label_smoothing import ignore_index_in_force
+
+    labels = batch.get("labels") if isinstance(batch, Mapping) else None
+    index = ignore_index_in_force(trainer, labels)
+    # Trainer counts labels != -100 and hands that count to a custom loss: more of another label would change it.
+    if index != -100 and callable(getattr(trainer, "compute_loss_func", None)):
+        return None
+    return index
+
+
 class _BucketCollator:
     """Pads nothing in DataLoader workers, which hold a stale copy of the graph state."""
 
@@ -1377,6 +1396,10 @@ class _BucketCollator:
             return batch
         auto = _CUDAGRAPH_STATE["auto"]
         auto["collated"] = auto["decision"] == "on"
+        ignore_index = _added_label(trainer, batch)
+        if ignore_index is None:
+            BUCKET_STATS["kept"] += 1
+            return batch
         return bucket_training_inputs(
             getattr(trainer, "model", None),
             batch,
@@ -1384,6 +1407,7 @@ class _BucketCollator:
             # Set by the Unsloth SFT trainer from its packing verdict; other trainers never pack.
             pack_padded = getattr(getattr(trainer, "args", None), "_unsloth_pack_padded_ok", False)
             is True,
+            ignore_index = ignore_index,
         )
 
     def __getattr__(self, name):

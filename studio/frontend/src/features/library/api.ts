@@ -365,7 +365,7 @@ export async function libraryExampleFile(example: LibraryExample, budget: number
   if (!response.ok) throw new Error(translate("library.toast.downloadFailed", { name: example.name }));
   const blob = await readLimitedBlob(response, budget);
   if (!blob) throw new LibraryFileTooLarge(example.name);
-  return new File([blob], `${example.id}.webp`, { type: blob.type });
+  return new File([blob], `${example.id}.webp`, { type: "image/webp" });
 }
 
 export async function fetchLibraryBlob(

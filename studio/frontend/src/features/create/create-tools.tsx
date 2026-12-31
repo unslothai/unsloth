@@ -2,11 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type CSSProperties, Fragment, useLayoutEffect, useRef } from "react";
+import { useRouterState } from "@tanstack/react-router";
+import { type CSSProperties, Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
-import { usePlatformStore } from "@/config/env";
-import { upgradeAction } from "@/lib/full-install-prompt";
+import { fetchDeviceType, hardwareCheckStarted, usePlatformStore } from "@/config/env";
+import { openFullInstall } from "@/lib/full-install-prompt";
 import { useEdgeFades } from "@/hooks/use-edge-fades";
+import { useFullInstallBringsVideo, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { useT } from "@/i18n";
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -23,6 +26,8 @@ export interface CreateTool {
   busy?: boolean;
   gap?: boolean;
   needsPyTorch?: boolean;
+  /** The hardware was not looked at yet, so a click does that before it opens anything. */
+  unchecked?: boolean;
 }
 
 export const TRAIN_TOOL = {
@@ -32,24 +37,61 @@ export const TRAIN_TOOL = {
   dataTour: "create-train",
 } satisfies CreateTool;
 
-export function useTrainBlocked(): string | undefined {
+type TrainedMedia = "images" | "video" | "audio";
+type Platform = ReturnType<typeof usePlatformStore.getState>;
+
+const NEEDS_PYTORCH = "Training needs PyTorch.";
+const NEEDS_GPU = {
+  audio: "Training a speech or transcription model needs an NVIDIA, AMD or Intel GPU that PyTorch supports.",
+  video: "Training a video model needs an NVIDIA, AMD or Intel GPU that PyTorch supports.",
+};
+
+/** A Mac or a CPU trains text and SDXL, but the backend refuses speech and video there. */
+const lacksGpuFor = (media: TrainedMedia, s: Platform): boolean =>
+  media !== "images" && (s.deviceType === "mac" || s.cpuTraining);
+
+export function useTrainBlocked(media: "images" | "audio"): string | undefined {
   return usePlatformStore((s) => {
     if (!s.isTrainUnavailable() || s.capabilitiesUnknown()) return undefined;
+    if (media === "audio" && lacksGpuFor(media, s)) return NEEDS_GPU.audio;
     return s.chatOnlyReason === "no_torch" || s.chatOnlyReason === "no_gpu"
-      ? "Training needs the full install."
+      ? (s.chatOnlyHint ?? NEEDS_PYTORCH)
       : "This install cannot train. Point at Train in the main sidebar to see why.";
   });
 }
 
-export function useTrainNeedsPyTorch(): boolean {
-  return usePlatformStore((s) => s.chatOnlyReason === "no_torch" && !s.capabilitiesUnknown());
+/** `refusal`: the server's reason against local video, which speaks of generating, not training. */
+export function useVideoTrainBlocked(refusal: string | null): string | undefined {
+  return usePlatformStore((s) => {
+    if (s.capabilitiesUnknown()) return undefined;
+    if (lacksGpuFor("video", s)) return NEEDS_GPU.video;
+    if (s.chatOnlyHint) return s.chatOnlyHint;
+    return s.chatOnlyReason === "no_torch" ? NEEDS_PYTORCH : (refusal ?? NEEDS_PYTORCH);
+  });
+}
+
+export function useTrainNeedsPyTorch(media: TrainedMedia): boolean {
+  return usePlatformStore(
+    (s) => s.chatOnlyReason === "no_torch" && !s.capabilitiesUnknown() && !lacksGpuFor(media, s),
+  );
+}
+
+/** With PyTorch installed, Images and Audio open Train without waiting; Video asks only where local video is refused. */
+export function useTrainUnchecked(media: TrainedMedia): boolean {
+  return usePlatformStore((s) => s.capabilitiesUnknown() && (media === "video" || s.lightInstall !== false));
 }
 
 export interface ToolList {
   label: string;
+  /** Opened again once PyTorch is installed. */
+  page: "/images" | "/video" | "/audio";
   dataTour?: string;
   tools: readonly CreateTool[];
   value: string | null;
+  /** The open workflow, where one tool holds several. */
+  workflow?: string;
+  /** Something is being made: starting that drops a click that still waits. */
+  making?: boolean;
   onPick: (id: string) => void;
   fix?: { label: string; onClick: () => void };
   apart?: CreateTool & { onOpen: () => void };
@@ -72,9 +114,44 @@ export function useToolRailPane(over = false): string {
   return over ? TOOL_RAIL_OVER : TOOL_RAIL_PANE;
 }
 
+/** A click that waits for the hardware check. It belongs to the page and workflow it was made on, which stay mounted when left. */
+export function useHardwareCheck(page: ToolList["page"], workflow: string, making = false) {
+  const onPage = useRouterState({ select: (s) => s.location.pathname.startsWith(page) });
+  const favorites = useOnlyFavorites();
+  const [checking, setChecking] = useState<string | null>(null);
+  const pending = useRef<object | null>(null);
+  const endCheck = () => {
+    pending.current = null;
+    setChecking(null);
+  };
+  const startCheck = (id: string) => {
+    const request = {};
+    pending.current = request;
+    setChecking(id);
+    void fetchDeviceType({ detectHardware: true })
+      .catch(() => undefined)
+      .then(() => {
+        // A check that started is polled to its end by the sidebar; one that did not will never answer.
+        if (pending.current !== request || !usePlatformStore.getState().capabilitiesUnknown() || hardwareCheckStarted()) return;
+        endCheck();
+        toast.error("Could not check this computer's hardware. Try again.", { id: "create-tool" });
+      });
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: leaving any of them drops the click
+  useEffect(() => endCheck, [onPage, workflow, favorites]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only the start of it drops the click
+  useEffect(() => {
+    if (making) endCheck();
+  }, [making]);
+  return { checking, pending, startCheck, endCheck };
+}
+
 function ToolButtons({
+  page,
   tools,
   value,
+  workflow = value ?? "",
+  making = false,
   onPick,
   fix,
   apart,
@@ -84,7 +161,32 @@ function ToolButtons({
   rail?: boolean;
   menu?: ToolMenu;
 }) {
-  const button = (tool: CreateTool, open: () => void) => {
+  const t = useT();
+  const canInstallForTraining = useFullInstallUpgrade() !== null;
+  const canInstallForVideo = useFullInstallBringsVideo() !== null;
+  const asksForPyTorch = (tool: CreateTool) =>
+    Boolean(tool.blocked && tool.needsPyTorch && (tool === apart ? canInstallForTraining : canInstallForVideo));
+  const { checking, pending, startCheck, endCheck } = useHardwareCheck(page, workflow, making);
+  const press = (tool: CreateTool) => {
+    endCheck();
+    if (tool.unchecked) startCheck(tool.id);
+    else if (asksForPyTorch(tool)) openFullInstall(page, undefined, tool === apart);
+    else if (tool.blocked) toast.info(tool.blocked, { id: "create-tool", action: tool === apart ? undefined : fix });
+    else if (tool === apart) apart.onOpen();
+    else onPick(tool.id);
+  };
+  const waiting = checking === null ? undefined : [...tools, ...(apart ? [apart] : [])].find(({ id }) => id === checking);
+  const checked = waiting !== undefined && !waiting.unchecked;
+  const finishCheck = useEffectEvent(() => {
+    if (pending.current && waiting) press(waiting);
+  });
+  useEffect(() => {
+    if (checked) finishCheck();
+  }, [checked]);
+  const button = (tool: CreateTool) => {
+    const busy = tool.busy || tool === waiting;
+    const hint = tool === waiting && tool === apart ? t("shell.navigation.trainChecking") : (tool.blocked ?? tool.hint);
+    const opens = !tool.blocked || tool.unchecked || asksForPyTorch(tool);
     const on = value === tool.id;
     return (
       <button
@@ -92,25 +194,13 @@ function ToolButtons({
         data-tour={tool.dataTour}
         type="button"
         aria-pressed={on}
-        aria-disabled={tool.blocked ? true : undefined}
+        aria-disabled={opens ? undefined : true}
         title={
           rail && menu === "closed"
-            ? [tool.label, tool.blocked ?? tool.hint].filter(Boolean).join(": ")
-            : tool.blocked ?? tool.hint
+            ? [tool.label, hint].filter(Boolean).join(": ")
+            : hint
         }
-        onClick={() =>
-          tool.blocked
-            ? toast.info(tool.blocked, {
-                id: "create-tool",
-                action:
-                  tool.needsPyTorch && upgradeAction()
-                    ? upgradeAction()
-                    : tool.id === apart?.id
-                      ? undefined
-                      : fix,
-              })
-            : open()
-        }
+        onClick={() => press(tool)}
         className={cn(
           "group/tool flex shrink-0 cursor-pointer items-center rounded-full text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
           on
@@ -119,7 +209,7 @@ function ToolButtons({
                 "hover:bg-wash-8 hover:text-foreground",
                 rail ? "text-foreground" : "text-muted-foreground",
               ),
-          tool.blocked &&
+          !opens &&
             !on &&
             "opacity-40 hover:bg-transparent hover:text-muted-foreground",
           rail
@@ -140,7 +230,7 @@ function ToolButtons({
           />
         </span>
         <span className={rail ? RAIL_NAME[menu] : undefined}>{tool.label}</span>
-        {tool.busy && (
+        {busy && (
           <span className="size-1.5 animate-pulse rounded-full bg-primary">
             <span className="sr-only">, working</span>
           </span>
@@ -158,7 +248,7 @@ function ToolButtons({
               className="mx-1 h-4.5 w-px shrink-0 bg-border"
             />
           )}
-          {button(tool, () => onPick(tool.id))}
+          {button(tool)}
         </Fragment>
       ))}
       {apart && (
@@ -172,7 +262,7 @@ function ToolButtons({
                 : "mx-0.5 h-4.5 w-px bg-border",
             )}
           />
-          {button(apart, apart.onOpen)}
+          {button(apart)}
         </>
       )}
     </>

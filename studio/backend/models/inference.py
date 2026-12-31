@@ -171,6 +171,7 @@ class LoadRequest(BaseModel):
     _gguf_companion_roots_set: bool = PrivateAttr(default = False)
     # Auto-switch only: the owner-override alias, so the managed path-flag check reads the same row.
     _override_alias_id: Optional[str] = PrivateAttr(default = None)
+    _settings_key: Optional[str] = PrivateAttr(default = None)
     # The catalog id a load by path should keep advertising (Open WebUI /models/load).
     _advertised_id: Optional[str] = PrivateAttr(default = None)
     _submitted_model_path: Optional[str] = PrivateAttr(default = None)
@@ -6181,6 +6182,11 @@ class DiffusionGenerateRequest(BaseModel):
         description = "The picture before notes were drawn on it or its canvas was enlarged, kept as the original "
         "when init_image is not it. Unused with source_image_id.",
     )
+    init_has_marks: bool = Field(
+        False,
+        description = "init_image is the picture in source_image_id or source_image with notes drawn on it. Marks "
+        "the model copies into its result are replaced with that picture's own pixels.",
+    )
     temporary_chat: Optional[str] = Field(
         None,
         max_length = 128,
@@ -6238,7 +6244,8 @@ class DiffusionGenerateRequest(BaseModel):
     snapback: Optional[bool] = Field(
         None,
         description = "Edit workflow: put the original pixels back where the picture barely changed. Leave it off "
-        "for edits meant to change the whole picture's color or light.",
+        "for edits meant to change the whole picture's color or light. Omitted, only models made for it "
+        "(Ideogram 4.6) do this, when the output has the source's size.",
     )
     connection_options: Optional[Dict[str, str]] = Field(
         None,
@@ -7219,6 +7226,7 @@ class RemoteImageConditioning(BaseModel):
     unified_edit: bool = False
     multi_image_edit: bool = False
     localized_edit_modes: list[Literal["annotate", "paint", "mask"]] = Field(default_factory = list)
+    restores_unchanged_areas: bool = False
     notes: list[str] = Field(default_factory = list, max_length = 10)
 
     @model_validator(mode = "before")
@@ -7513,6 +7521,15 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "Transformer quant engaged on the dense fast path: int8 | fp8 | "
         "nvfp4 | mxfp8 | null (null = the GGUF transformer was loaded)",
+    )
+    transformer_stored_precision: Optional[str] = Field(
+        None,
+        description = "Precision a pre-quantized checkpoint is published in (bnb-4bit, fp8, ...), "
+        "or null for a dense or GGUF one. `dtype` is the compute dtype.",
+    )
+    text_encoder_stored_precision: Optional[str] = Field(
+        None,
+        description = "bnb-4bit or bnb-8bit when the loaded text encoder is a pre-quantized one, else null.",
     )
     transformer_quant_backend: Optional[str] = Field(
         None,
@@ -9844,6 +9861,15 @@ class VideoStatusResponse(BaseModel):
         description = "Dense transformer quant engaged on a pipeline load: int8 | fp8 | nvfp4 | "
         "mxfp8 | null (null = the DiT(s) run at their loaded bf16 precision). For a dual-expert "
         "MoE family both experts share the reported scheme.",
+    )
+    transformer_stored_precision: Optional[str] = Field(
+        None,
+        description = "Precision a pre-quantized checkpoint is published in (bnb-4bit, fp8, ...), "
+        "or null for a dense or GGUF one. `dtype` is the compute dtype.",
+    )
+    text_encoder_stored_precision: Optional[str] = Field(
+        None,
+        description = "bnb-4bit or bnb-8bit when the loaded text encoder is a pre-quantized one, else null.",
     )
     transformer_quant_backend: Optional[str] = Field(
         None,
