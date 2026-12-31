@@ -142,6 +142,7 @@ _ATTACHMENT = re.compile(
 _ANNOTATIONS = re.compile(
     r'<document_annotations file="[^"<>\n]*"(?: url="[^"<>\n]*"| chat="true")?>$', re.MULTILINE
 )
+_ANNOTATIONS_END = "\n</document_annotations>"
 
 
 def enabled() -> bool:
@@ -162,13 +163,12 @@ def _text_of(message: dict) -> str:
     return ""
 
 
-def _annotation_requests(text: str, opening: re.Match) -> list[str]:
-    end = text.find("\n</document_annotations>", opening.end())
-    start = text.find("\n[", opening.end(), end)
-    if end < 0 or start < 0:
+def _annotation_requests(block: str) -> list[str]:
+    start = block.find("\n[")
+    if start < 0:
         return []
     try:
-        items = json.loads(text[start + 1 : end])
+        items = json.loads(block[start + 1 :])
     except (ValueError, RecursionError):
         return []
     return [
@@ -185,12 +185,14 @@ def _instruction_text(text: str, attachment: Optional[re.Match]) -> str:
     if not attachment:
         return text.strip()
     parts = [text[: attachment.start()].strip()]
-    while attachment and text.find("\n<document_annotations ", attachment.end()) >= 0:
-        if attachment["python_file"] == "annotations.txt" and (
-            opening := _ANNOTATIONS.match(text, attachment.end() + 1)
-        ):
-            parts += _annotation_requests(text, opening)
-        attachment = _ATTACHMENT.search(text, attachment.end())
+    # Stop at the first other attachment: its text can imitate an annotation.
+    while attachment and attachment["python_file"] == "annotations.txt":
+        opening = _ANNOTATIONS.match(text, attachment.end() + 1)
+        end = text.find(_ANNOTATIONS_END, opening.end()) if opening else -1
+        if end < 0:
+            break
+        parts += _annotation_requests(text[opening.end() : end])
+        attachment = _ATTACHMENT.match(text, end + len(_ANNOTATIONS_END) + 1)
     return "\n".join(filter(None, parts))
 
 
