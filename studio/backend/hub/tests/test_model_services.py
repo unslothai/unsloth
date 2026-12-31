@@ -785,9 +785,10 @@ def test_local_inventory_compares_all_non_active_cache_copies(tmp_path):
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("active", ["models", None])
-def test_a_cached_copy_with_another_quant_is_listed_too(tmp_path, reverse, active):
+@pytest.mark.parametrize("broken", [None, "Q4_K_M/model.gguf", "model-Q4_K_M-00001-of-00002.gguf"])
+def test_a_cached_copy_with_another_quant_is_listed_too(tmp_path, reverse, active, broken):
     files = {
-        "models": ["Q8_0/model.gguf"],
+        "models": ["Q8_0/model.gguf", *filter(None, [broken])],
         "other": ["Q4_K_M/model.gguf"],
     }
     if active:
@@ -798,7 +799,7 @@ def test_a_cached_copy_with_another_quant_is_listed_too(tmp_path, reverse, activ
         for name in names:
             file = repo / "snapshots" / ("a" * 40) / name
             file.parent.mkdir(parents = True, exist_ok = True)
-            file.write_bytes(b"GGUF")
+            file.write_bytes(b"" if cache == "models" and name == "Q4_K_M/model.gguf" else b"GGUF")
         (repo / "refs").mkdir()
         (repo / "refs" / "main").write_text("a" * 40)
         rows += local_inventory._scan_hf_cache(tmp_path / cache, active_cache = cache == active)

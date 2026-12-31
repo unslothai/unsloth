@@ -880,13 +880,13 @@ def _scan_hf_cache(
             snapshot_partial_resumable = snapshot_partial_resumable,
         )
         rows = _precision_folder_rows(model_id, repo_dir, rows)
-        gguf_files = (
-            _main_gguf_paths(scan_path)
+        gguf_quants = (
+            frozenset(map(str.lower, hf_cache_scan.complete_snapshot_variants(str(scan_path))))
             if any(row.model_format == "gguf" for row in rows)
             else frozenset()
         )
         for row in rows:
-            row._scan_gguf_files = gguf_files
+            row._scan_gguf_quants = gguf_quants
             row._scan_unfinished = snapshot_partial or gguf_partial
             row._scan_gguf_unfinished = gguf_partial and has_gguf_variant_state
         # Denoiser-less pipeline: partial so no picker loads it, flagged so the Hub offers no Continue.
@@ -941,11 +941,6 @@ def _scan_hf_cache(
                 )
         found.extend(rows)
     return found
-
-
-def _main_gguf_paths(root: Path) -> frozenset[str]:
-    names = (path.relative_to(root).as_posix() for path in model_common._iter_gguf_paths(root))
-    return frozenset(name.lower() for name in names if _is_main_gguf_filename(name))
 
 
 def _precision_folder_rows(
@@ -2057,13 +2052,13 @@ def _merge_custom_rows_listed_natively(
 def _copies_with_other_quants(
     kept: LocalModelInfo, copies: list[LocalModelInfo]
 ) -> list[LocalModelInfo]:
-    """A repo split over several caches: each copy holding a quant no earlier one has."""
-    held = set(kept._scan_gguf_files)
+    """A repo split over several caches: each copy holding a whole quant no earlier one has."""
+    held = set(kept._scan_gguf_quants)
     found = []
     for row in copies:
-        if row is kept or row.partial or row._scan_gguf_files <= held:
+        if row is kept or row.partial or row._scan_gguf_quants <= held:
             continue
-        held |= row._scan_gguf_files
+        held |= row._scan_gguf_quants
         # The id names the repo only, and rows are selected by it.
         copy_id = hashlib.sha256(row.path.encode("utf-8", "surrogatepass")).hexdigest()[:12]
         inventory_id = _local_inventory_id(row.source, "gguf", row.model_id, copy_id)
