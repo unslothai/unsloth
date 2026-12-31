@@ -170,7 +170,18 @@ def copy_sections(home: Path, summary: ImportSummary) -> None:
 
     try:
         with read_only_db(_db(home)) as conn:
-            if "app_settings" not in table_names(conn):
+            tables = table_names(conn)
+            if "chat_settings" in tables and summary.new_chat_rows:
+                try:
+                    pins, _ = studio_db._load_chat_pins_in_conn(conn)
+                except (sqlite3.Error, ValueError, TypeError, RecursionError):
+                    logger.warning("external_import_pins_unreadable", exc_info = True)
+                else:
+                    rows = summary.new_chat_rows
+                    incoming = [rows[key] for key in pins or [] if key in rows]
+                    if incoming:
+                        studio_db.migrate_chat_pins(incoming)
+            if "app_settings" not in tables:
                 return
             saved = Layout.model_validate(get_sidebar_layout(conn))
     except (OSError, ValueError, TypeError, RecursionError):
