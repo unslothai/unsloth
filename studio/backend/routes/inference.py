@@ -35176,8 +35176,9 @@ def _external_token_counter(
         estimate_messages, image_parts = _openai_llama_admission_messages_for_estimate(fitted)
         media_tokens = _openai_llama_admission_media_tokens(
             payload,
-            message_image_parts = image_parts,
-            message_video_clips = _conversation_video_clips(fitted),
+            # A clip counts like a picture: by file size, any real one would fill the window.
+            message_image_parts = image_parts + len(_conversation_video_clips(fitted)),
+            message_video_clips = [],
         )
         return (
             estimate_messages_tokens_conservative(
@@ -36280,6 +36281,18 @@ async def _proxy_to_external_provider(
         apply_to_request(payload, payload.context_window)
         size_memory = False
     if _request_has_video(payload):
+        if (
+            saved_provider_snapshot is not None
+            and "provider_base_url" in payload.model_fields_set
+            and (
+                (payload.provider_base_url or "").strip() != (base_url or "").strip()
+                or payload.provider_api_type != api_type
+            )
+        ):
+            raise HTTPException(
+                status_code = 409,
+                detail = "The video connection changed. Refresh and check the destination before retrying.",
+            )
         if provider_type not in _VIDEO_URL_PROVIDER_TYPES or (
             provider_type == "custom" and api_type == "responses"
         ):
