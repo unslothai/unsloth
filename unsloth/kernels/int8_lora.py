@@ -1382,8 +1382,8 @@ def _sm_count(index):
 
 
 def _tma_tail(tiles, device) -> bool:
-    """An SM runs four tiles at a time. When about one tile per SM is left over after the first or the second full
-    round, it runs alone, waits longer for TMA than for plain loads, and the whole product is up to 5% slower."""
+    """Tile counts at which TMA makes the product up to 5% slower, measured on one card, an RTX 5060 Ti (36 SMs): 176 and
+    320. There about one tile per SM is left after one or two full rounds of four. Other sm_120 cards: by their SM count."""
     sms = _sm_count(device.index)
     rounds, left = divmod(tiles, 4 * sms)
     return rounds in (1, 2) and 0.5 * sms < left < 1.2 * sms
