@@ -127,10 +127,11 @@ async function list(kept: TranscriptRecord[]) {
     latest: null as TranscriptRecord | null,
     currentId: null as string | null,
   };
+  const selected: string[] = [];
   const view = open(TranscriptGallery, () => ({
     active: true,
     canSelect: () => true,
-    onSelect: () => undefined,
+    onSelect: (record: TranscriptRecord) => selected.push(record.id),
     onDelete: () => {
       Object.assign(props, { latest: null, currentId: null });
     },
@@ -162,6 +163,7 @@ async function list(kept: TranscriptRecord[]) {
   };
   return {
     server,
+    selected,
     offers,
     view,
     search,
@@ -240,4 +242,24 @@ test("the last transcript deleted is gone, not archived", async () => {
   away.server.kept.push(row("c", "New"));
   await away.show(row("c", "New"));
   assert.equal(away.shown(), undefined);
+});
+
+test("search includes a matching open transcript without reopening it", async () => {
+  const budget = row("a", "our budget");
+  const travel = row("b", "our travel");
+  const page = await list([budget, travel]);
+  await page.show(budget);
+  assert.deepEqual(page.ids(), ["b"]);
+  await page.search("budget");
+  assert.deepEqual(page.ids(), ["a"]);
+  page.shown().onOpen(budget);
+  assert.deepEqual(page.selected, []);
+  await page.search("our");
+  assert.deepEqual(page.ids(), ["a", "b"]);
+  page.shown().onOpen(travel);
+  assert.deepEqual(page.selected, ["b"]);
+  await page.search("missing");
+  assert.deepEqual(page.ids(), []);
+  await page.search("");
+  assert.deepEqual(page.ids(), ["b"]);
 });

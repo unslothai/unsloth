@@ -393,7 +393,7 @@ export function TranscriptGallery({
     (latest && latest.id === currentId ? latest : null);
   const topRow = top(current ? recordMenu(current, true) : null);
   const others = records.filter(
-    ({ id }) => !(leaving.includes(id) || (topRow && id === currentId)),
+    ({ id }) => !(leaving.includes(id) || (!search && topRow && id === currentId)),
   );
   const hasArchived = archivedIds.some((id) => !leaving.includes(id));
   const listShown =
@@ -418,6 +418,7 @@ export function TranscriptGallery({
       onClear={!archived && !query.trim() && records.length > 0 ? () => void askClear() : null}
       onMore={cursor ? () => void loadMore() : null}
       onOpen={(record) => {
+        if (topRow && record.id === currentId) return;
         if (canSelect()) onSelect(record);
       }}
       menuOf={(record) => recordMenu(record, false)}
