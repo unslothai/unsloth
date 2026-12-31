@@ -137,7 +137,7 @@ from utils.host_policy import (
 logger = get_logger(__name__)
 _served_context_lengths: dict[tuple[Any, Any], int] = {}
 _URL_BLOCK = re.compile(
-    r"Title:\s*(?P<title>[^\n]*)\nURL:\s*(?P<url>https?://[^\s]+)\nSnippet:\s*(?P<snippet>.*?)(?=\n\n---|\Z)",
+    r"Title:\s*(?P<title>[^\n]*)\nURL:\s*(?P<url>https?://[^\s]+)\nSnippet:[ \t]*(?P<snippet>.*?)(?=\n\n---|\Z)",
     re.DOTALL,
 )
 _ATTACHMENT_WRAPPER_LINE = re.compile(
