@@ -499,14 +499,32 @@ def test_block_compile_left_on_by_default_runs_eager_where_only_eager_is_proven(
     model = _compiled_model("qwen3_moe")
     assert caps._compile_mode(model) == "block"
     assert (
-        caps.settle_pipeline_moe_defaults(_Layout(), None, model, None) is False
+        caps.settle_moe_compile_defaults(_Layout(), None, model, None) is False
     )  # a plain query: no SFTTrainer
     sft = type("SFTTrainer", (), {})
     monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
-    assert caps.settle_pipeline_moe_defaults(_Layout(), sft, model, None) is True
+    assert caps.settle_moe_compile_defaults(_Layout(), sft, model, None) is True
     assert "without torch.compile" in capsys.readouterr().out.replace("\n", " ")
     assert caps._compile_mode(model) == "eager"
     caps.check(caps.query_from(_Layout(), sft, model, None))
+
+
+@pytest.mark.parametrize("layout", [{"cp": 4}, {"cp": 2, "dp": 2, "fsdp2": True}])
+def test_context_parallel_runs_eager_where_only_eager_is_proven(layout, monkeypatch, capsys):
+    caps, _ = _query()
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.setenv("RANK", "0")
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 14))
+    monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
+    layout = type(
+        "Layout", (_Layout,), {"pp": 1, "schedule": None, "cp_backend": "ulysses", **layout}
+    )()
+    model = _compiled_model("qwen3_moe")
+    with pytest.raises(NotImplementedError):
+        caps.check_layout(layout, object, model, None, cp_backend = "ulysses")
+    assert caps.settle_moe_compile_defaults(layout, object, model, None, "ulysses") is True
+    assert "context parallel runs the 2 decoder layers" in capsys.readouterr().out
+    caps.check_layout(layout, object, model, None, cp_backend = "ulysses")
 
 
 def test_block_compile_the_user_asked_for_keeps_the_refusal(monkeypatch):
@@ -515,7 +533,7 @@ def test_block_compile_the_user_asked_for_keeps_the_refusal(monkeypatch):
     monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE", "1")
     monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
     model = _compiled_model("qwen3_moe")
-    assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is False
+    assert caps.settle_moe_compile_defaults(_Layout(), object, model, None) is False
     with pytest.raises(NotImplementedError, match = "torch >= 2.13 only"):
         caps.check(caps.query_from(_Layout(), object, model, None))
 
@@ -527,7 +545,7 @@ def test_block_compile_stays_on_where_it_is_proven(family, monkeypatch, capsys):
     monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
     monkeypatch.setattr(caps, "_torch_version", lambda: (2, 13))
     model = _compiled_model(family)
-    assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is False
+    assert caps.settle_moe_compile_defaults(_Layout(), object, model, None) is False
     assert caps._compile_mode(model) == "block" and "without" not in capsys.readouterr().out
     caps.check(caps.query_from(_Layout(), object, model, None))
 
@@ -540,7 +558,7 @@ def test_an_unproven_family_still_runs_eager_on_new_torch(monkeypatch):
     monkeypatch.setattr(caps, "_torch_version", lambda: (2, 14))
     model = _compiled_model("gpt_oss")
     model.config._attn_implementation = "eager"
-    assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is True
+    assert caps.settle_moe_compile_defaults(_Layout(), object, model, None) is True
     assert caps._compile_mode(model) == "eager"
     caps.check(caps.query_from(_Layout(), object, model, None))
 
@@ -564,6 +582,6 @@ def test_settling_the_defaults_leaves_every_other_layout_alone(monkeypatch):
     for kw in ({}, {"dp": 2}, {"dp": 2, "fsdp2": True}, {"cp": 2, "cp_backend": "ulysses"}):
         layout = type("Layout", (_Layout,), {"pp": 1, "schedule": None, **kw})()
         model = _compiled_model("qwen3_moe")
-        assert caps.settle_pipeline_moe_defaults(layout, object, model, None) is False
+        assert caps.settle_moe_compile_defaults(layout, object, model, None) is False
         assert caps._compile_mode(model) == "block"
         assert not any("_unsloth_block_mode" in m.__dict__ for m in model.modules())

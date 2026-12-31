@@ -350,10 +350,6 @@ def check_family_run(reference, arch, kind, run):
             pytest.skip(
                 reason = "4-bit under cp: the mixture-of-experts models; Qwen3 is in test_cp_tp_rl_modes_4bit_gloo.py"
             )
-        if kind == "dpo" and arch.startswith("mm:qwen4") and run.startswith("block"):
-            pytest.skip(
-                reason = "refused: test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused"
-            )
     if run.startswith("eager") and kind != "dpo" and "packed" not in run and arch != "Qwen3Moe":
         pytest.skip(
             reason = "without block compile: DPO, and SFT / GRPO of Qwen3Moe, to save CI time"
@@ -489,10 +485,6 @@ def check_layout_run(reference, arch, kind, layout, run):
         )
     if four:
         pytest.importorskip("bitsandbytes")
-        if kind == "dpo" and arch.startswith("mm:qwen4"):
-            compiled = (
-                False  # refused: test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused
-            )
     if arch == "deepseek_v41":
         compiled = False  # its attention stays eager under cp
     if tuple(map(int, torch.__version__.split(".")[:2])) < BLOCK_COMPILE_TORCH:

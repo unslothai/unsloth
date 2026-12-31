@@ -751,8 +751,6 @@ _PP2 = dict(pp = 2, pp_schedule = "1f1b")
         (dict(_CP2, family = "qwen3_moe"), dict(cp = 4)),
         (dict(_PP2, family = "qwen3_moe"), dict(pp = 4)),
         (dict(_PP2, family = "deepseek_v41"), dict(family = "glm4_moe")),
-        (dict(_CP2, family = "qwen4_moe"), dict(compile = "block")),
-        (dict(_CP2, family = "qwen4_exp", router_aux_loss = True), dict(compile = "block")),
     ],
 )
 def test_moe_dpo_in_4bit_outside_the_measured_cells_stays_refused(runs, refused):
