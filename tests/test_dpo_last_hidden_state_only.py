@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL < 0.29 DPO asks for every layer's hidden states and never reads them. The trainer Unsloth generates must not ask
-for them, and must train the same."""
-
 from __future__ import annotations
 
 import ast
@@ -16,6 +13,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from tests._flag_blind import ignore_flag
 
 torch = pytest.importorskip("torch")
 trl = pytest.importorskip("trl")
@@ -104,7 +102,7 @@ def test_every_pass_returns_only_what_the_loss_reads(forward, monkeypatch, honou
 
     def wrap(model):
         """Unsloth's forward: the last hidden state as ``.logits`` under UNSLOTH_RETURN_HIDDEN_STATES=1."""
-        original, last = model.forward, []
+        original, last = model.forward if honour else ignore_flag(model.forward), []
         model.model.register_forward_hook(lambda m, a, out: last.append(out[0]))
 
         def run(*args, **kwargs):

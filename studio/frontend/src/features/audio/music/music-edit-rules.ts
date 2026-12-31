@@ -9,22 +9,22 @@ import type {
 } from "./music-types";
 
 export const MUSIC_EDIT_ACTION_LABEL: Record<MusicEditAction, string> = {
-  repaint: "Repaint",
-  extend: "Extend",
-  cover: "Cover",
-  continue: "Add parts",
-  inpaint: "Inpaint",
-  restyle: "Restyle",
+  repaint: "Redo a part",
+  extend: "Make it longer",
+  cover: "Same tune, new style",
+  continue: "Add instruments",
+  inpaint: "Redo some parts",
+  restyle: "New style",
 };
 
 export const MUSIC_EDIT_ACTION_HINT: Record<MusicEditAction, string> = {
   repaint:
-    "Regenerate the selected part, keep the rest. Drag past the end to make it longer.",
-  extend: "Add new music after the end.",
-  cover: "Same structure, new style.",
-  continue: "Adds new parts across the whole track.",
-  inpaint: "Regenerate the selected parts.",
-  restyle: "Re-render the whole clip in a new style.",
+    "The part you pick is made again, and the rest stays. It can run past the end.",
+  extend: "It goes on after the end.",
+  cover: "The melody and the words stay. The sound around them changes.",
+  continue: "New parts play along with the whole song.",
+  inpaint: "The parts you pick are made again, and the rest stays.",
+  restyle: "The whole song again, in another style.",
 };
 
 export const REPAINT_BEYOND_END_S = 30;
@@ -46,6 +46,50 @@ export function editUsesRanges(action: MusicEditAction | null): boolean {
 export function editUsesStrength(action: MusicEditAction | null): boolean {
   return action === "cover" || action === "restyle";
 }
+
+const TWIN: Partial<Record<MusicEditAction, MusicEditAction>> = {
+  repaint: "inpaint",
+  inpaint: "repaint",
+  cover: "restyle",
+  restyle: "cover",
+};
+
+export function actionFor(
+  actions: readonly MusicEditAction[],
+  wanted: MusicEditAction | null,
+): MusicEditAction | null {
+  if (wanted === null) return actions[0] ?? null;
+  const twin = TWIN[wanted];
+  return actions.includes(wanted)
+    ? wanted
+    : twin && actions.includes(twin)
+      ? twin
+      : null;
+}
+
+type SongToChange = Pick<MusicEditDraft, "action" | "source">;
+
+export const canChange = (rule: MusicModeRule, draft: SongToChange): boolean =>
+  actionFor(rule.actions ?? [], draft.action) !== null &&
+  editSourceTooLong(rule, draft.source?.durationS ?? null) === null;
+
+const EDITORS: readonly [RegExp, MusicModeRule][] = [
+  [
+    /ACE-Step/i,
+    { id: "edit", actions: ["repaint", "extend", "cover"], max_source_s: 600 },
+  ],
+  [
+    /Stable-Audio-3-Medium/i,
+    { id: "edit", actions: ["inpaint", "restyle"], max_source_s: 380 },
+  ],
+  [
+    /Stable-Audio-3-Small-Music/i,
+    { id: "edit", actions: ["inpaint", "restyle"], max_source_s: 120 },
+  ],
+];
+
+export const nameChanges = (id: string, draft: SongToChange): boolean =>
+  EDITORS.some(([name, rule]) => name.test(id) && canChange(rule, draft));
 
 export function editMaxRanges(
   rule: MusicModeRule,
@@ -69,6 +113,8 @@ export function formatEditLimit(seconds: number): string {
     const minutes = seconds / 60;
     return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
   }
+  if (seconds > 120)
+    return `${Math.floor(seconds / 60)} min ${Math.round(seconds % 60)} s`;
   return `${Math.round(seconds)} s`;
 }
 
@@ -78,7 +124,7 @@ export function editSourceTooLong(
 ): string | null {
   if (rule.max_source_s === undefined || sourceDurationS === null) return null;
   return sourceDurationS > rule.max_source_s
-    ? `Edit clips up to ${formatEditLimit(rule.max_source_s)}. Trim it first.`
+    ? `This song is too long. Up to ${formatEditLimit(rule.max_source_s)} works. Trim it first.`
     : null;
 }
 
@@ -117,7 +163,7 @@ export function editRangeProblem(
     }
     if (range.end_s > sourceDurationS + editBeyondEndS(action) + EPSILON) {
       return action === "repaint"
-        ? `A repaint can reach at most ${REPAINT_BEYOND_END_S} s past the end.`
+        ? `The new part can run at most ${REPAINT_BEYOND_END_S} seconds past the end.`
         : "A selected part runs past the end of the clip.";
     }
   }

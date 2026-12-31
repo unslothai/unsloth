@@ -44,7 +44,6 @@ export function useTranscriptionModels() {
         const next = await readSttResidency(controller.signal)
           .then((status) => status && describeSttStatus(status))
           .catch(() => null);
-        // A lifecycle change can make a snapshot stale before it reaches us.
         if (controller.signal.aborted || refreshQueued) return;
 
         setChecking(next === null);
@@ -53,7 +52,7 @@ export function useTranscriptionModels() {
         setPolled((current) =>
           sameLoadedModels(current, next) ? current : next,
         );
-        // Keep a settled notice until a readable snapshot can replace it.
+        // Keep a settled notice until a readable snapshot replaces it.
         setPending((current) => (current?.settled ? undefined : current));
       } finally {
         reading = false;

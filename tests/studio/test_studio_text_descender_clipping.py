@@ -1,6 +1,4 @@
-"""Regression guard: Unsloth text spans must not pair `leading-none` with
-`truncate`, which clips glyph descenders (g, p, q, y, j) in visible labels.
-"""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -27,9 +25,12 @@ def _read(path: Path) -> str:
     return path.read_text(encoding = "utf-8")
 
 
-# The model name truncates in its own span inside the label, inheriting its line height.
 TRIGGER_LABEL_CLASSES = frozenset({"font-heading", "text-ui-16", "whitespace-nowrap"})
-TRIGGER_NAME_SPAN = '<span className="min-w-0 truncate">{triggerTitle}</span>'
+# Whatever the tooltip shows, the name itself is cut short inside the label.
+TRIGGER_NAME_SPAN = re.compile(
+    r'<span\b[^<>]*\bclassName="(?=[^"]*\bmin-w-0\b)(?=[^"]*\btruncate\b)[^"]*"[^<>]*>'
+    r"\s*\{triggerTitle\}\s*</span>"
+)
 
 
 SIDEBAR_ACCOUNT_CLASSES = frozenset(
@@ -38,7 +39,7 @@ SIDEBAR_ACCOUNT_CLASSES = frozenset(
 
 
 def _class_lists(src: str, required: frozenset) -> list[str]:
-    """Matches literals by their class tokens, not the attribute, so a cn() override is still checked."""
+    """Matches class tokens, not the attribute, so a cn() override is still checked."""
     return [
         literal for literal in re.findall(r'"([^"\n]*)"', src) if required <= set(literal.split())
     ]
@@ -48,7 +49,7 @@ def test_model_selector_trigger_label_uses_leading_tight():
     src = _read(MODEL_SELECTOR)
     matches = _class_lists(src, TRIGGER_LABEL_CLASSES)
     assert matches, "could not find ModelSelectorTrigger model-name span"
-    assert TRIGGER_NAME_SPAN in src, "the model name no longer truncates inside the label"
+    assert TRIGGER_NAME_SPAN.search(src), "the model name no longer truncates inside the label"
     for cls in matches:
         assert "leading-tight" in cls.split(), f"expected leading-tight, got: {cls}"
         assert (

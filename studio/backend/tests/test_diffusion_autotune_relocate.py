@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A kernel restored from a compile-cache bundle reads and writes its tuned config under this
-process's inductor cache dir, not the dir of the process that compiled it."""
-
 from __future__ import annotations
 
 import ast
@@ -21,7 +18,7 @@ cache_dir_utils = pytest.importorskip("torch._inductor.runtime.cache_dir_utils")
 from core.inference import diffusion_aot_cache as aot  # noqa: E402
 
 AutotuneCache = autotune_cache.AutotuneCache
-# Torch that rebases unpickled paths itself (pytorch/pytorch#208677): the patch stands down, the behaviour holds.
+# Where torch rebases unpickled paths itself (pytorch/pytorch#208677), the patch stands down.
 PATCHED = not aot._torch_relocates(autotune_cache)
 META = {
     "autotune_local_cache": True,
@@ -54,7 +51,7 @@ def _isolated(monkeypatch, tmp_path):
 
 
 def _dirs(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """Compile dir A sits in a holder that is made read-only once A is gone, as after a moved install."""
+    """Compile dir A's holder is made read-only once A is gone, as after a moved install."""
     holder = tmp_path / "old_home"
     return holder, holder / "inductor", tmp_path / "new_home" / "inductor"
 
@@ -107,7 +104,6 @@ def test_restored_kernel_hits_the_relocated_best_config(monkeypatch, tmp_path):
     heuristics = _heuristics()
     if heuristics is None:
         pytest.skip("no triton")
-    # triton_heuristics imports without triton (triton_compat stubs).
     triton = pytest.importorskip("triton")
     tl = pytest.importorskip("triton.language")
     from torch._inductor.runtime.hints import DeviceProperties, HeuristicType
@@ -143,7 +139,7 @@ def test_restored_kernel_hits_the_relocated_best_config(monkeypatch, tmp_path):
     )
     tuner.prepare_for_pickle()
     blob = pickle.dumps(tuner)
-    # What load_cache_artifacts restores: the tuned config under this process's cache dir.
+    # Mimics load_cache_artifacts: the tuned config goes under this process's cache dir.
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(new))
     filename = str(new / "ab" / "ckernel.py")
     AutotuneCache.create(META, filename, heuristics.hash_configs(configs)).save(configs[1], 1000)

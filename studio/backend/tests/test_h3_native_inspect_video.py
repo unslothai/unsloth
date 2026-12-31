@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""H3 native ``inspect_video`` counts sd-cli WebM from VP8 headers and otherwise equals a full decode."""
-
 from fractions import Fraction
 from pathlib import Path
 
@@ -106,7 +104,7 @@ def _edit_first_frame_tag(
     edit,
     at: int = -3,
 ) -> Path:
-    """Edit one byte of the middle key frame: its frame tag by default, ``at = 0`` its start code."""
+    """Edits the frame tag by default; at = 0 edits the start code."""
     data = bytearray(path.read_bytes())
     start = data.find(b"\x9d\x01\x2a", len(data) // 2)
     assert start > 3

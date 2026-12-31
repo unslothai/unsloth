@@ -3,12 +3,15 @@
 
 import { attachmentOriginal } from "./attachment-originals";
 import { isToolOnlyAttachmentName } from "./open-document-accept";
+import { isTextAttachmentName } from "./text-attachment-accept";
+import { parseAnnotationsContent } from "./utils/document-annotations";
+import { isPlacedIn, type ProjectPlace, splitProjectPath } from "./utils/project-files";
 
 const NAME_BYTES = 80;
 const encoder = new TextEncoder();
 const utf8Length = (text: string) => encoder.encode(text).length;
 
-/** Mirrors sandbox_attachment_path in core/inference/tools.py; must match the server. */
+/** Must match sandbox_attachment_path in core/inference/tools.py. */
 export function sandboxAttachmentPath(sha256: string, name: string): string {
   let base =
     name
@@ -35,10 +38,9 @@ export function sandboxAttachmentPath(sha256: string, name: string): string {
   return `.unsloth_attachments/${sha256.slice(0, 12)}/${base}`;
 }
 
-// Backend cap: past it the whole request is refused.
 const MAX_SANDBOX_ATTACHMENTS = 64;
 
-type Attachment = { name?: string; content?: readonly unknown[] };
+type Attachment = { name?: string; content?: readonly unknown[]; projectPlace?: ProjectPlace };
 
 export function toolOnlyPlaceholder(name: string): string {
   return `[${name}: only the python tool can read this file]`;
@@ -48,7 +50,10 @@ function isToolOnlyPlaceholder(content: readonly unknown[], name: string): boole
   return content.some((part) => (part as { text?: unknown } | null)?.text === toolOnlyPlaceholder(name));
 }
 
-// attachmentContentText's wrapper, which the server-document adapter sends.
+export function lacksPythonCopy(attachment: { name: string; content: readonly unknown[] }, pythonEnabled: boolean, temporary: boolean): boolean {
+  return isToolOnlyPlaceholder(attachment.content, attachment.name) && (!pythonEnabled || (!temporary && !attachmentOriginal(attachment)));
+}
+
 function hasInlineText(content: readonly unknown[]): boolean {
   return content.some((part) => {
     const text = (part as { text?: unknown } | null)?.text;
@@ -63,9 +68,65 @@ function sandboxCopy(attachment: unknown): { sha256: string; path: string } | nu
   return { sha256: original.sha256, path: sandboxAttachmentPath(original.sha256, name) };
 }
 
+function editHint({ sessionId, file, edits }: ProjectPlace, above = false): string {
+  // Told to "edit" a .docx, small models overwrite it with text.
+  const verb = isTextAttachmentName(file) || /\.x?html?$/i.test(file) ? "edit" : "save your change to";
+  const change = `${verb} ${JSON.stringify(file)}${sessionId.startsWith("project-") ? " in the project" : ""}`;
+  if (!edits && !above) return `; only when the user asks to change this file, ${change}; a new version gets its own file`;
+  const label = edits ? `; ${JSON.stringify(edits.trim())} only says which file is meant` : "";
+  const [question, order] = above
+    ? ["a question or a wish for ideas above", "a request above tells you to change something"]
+    : ["a question or a wish for ideas", "the user tells you to change this file"];
+  return `${label}; answer ${question}, such as "how about ...?", "what if ...?", "how would this sound ...?", "could this be shorter?" or "suggest ...", with a suggestion and without changing the file; only when ${order}, such as "shorten this", "translate this" or "can you make this ...?", ${change}; when in doubt, as with "could this be shorter", only answer; a second version gets its own file${above ? '; now handle each "request" above' : ""}`;
+}
+
+function savedNote(name: string, file: string, edit: string): string {
+  const reader = sandboxReader(file);
+  return `[${name} is saved at ${file} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${JSON.stringify(file)}` : ""}${edit}]`;
+}
+
+function withMarkedFile(attachment: unknown, sessionId?: string): unknown {
+  const { content = [], projectPlace } = attachment as Attachment;
+  if (!projectPlace || !isPlacedIn(projectPlace, sessionId)) return attachment;
+  const marks = parseAnnotationsContent((content[0] as { text?: string } | undefined)?.text);
+  if (!marks) return attachment;
+  // Above the marks, small models often only sum up the request.
+  const note = { type: "text", text: savedNote(marks.file, projectPlace.file, editHint(projectPlace, true)) };
+  return { ...(attachment as object), content: [...content, note], projectPlace: undefined };
+}
+
+// Small models change whichever file has the path they read, so rename only paths Studio wrote: the user may mean this folder.
+function withNames(text: string, places: readonly ProjectPlace[]): string {
+  for (const { file, at = -1 } of [...places].sort((a, b) => (b.at ?? -1) - (a.at ?? -1))) {
+    const after = text.slice(at + file.length);
+    if (at >= 0 && text.startsWith(file, at) && !/^\.?[\w/\\-]/.test(after)) text = text.slice(0, at) + splitProjectPath(file).name + after;
+  }
+  for (const { file, edits = "" } of places) {
+    const prompt = edits.trim();
+    if (!prompt) continue;
+    const label = prompt.replace(file, () => splitProjectPath(file).name);
+    text = text.replaceAll(prompt, (match, at: number) =>
+      at === 0 || text.slice(at - 2, at) === "\n\n" ? label : match,
+    );
+  }
+  return text;
+}
+
+function withoutPathsElsewhere(content: readonly unknown[], attachments: readonly unknown[], sessionId?: string): unknown[] | null {
+  const places = attachments.flatMap((attachment) => (attachment as Attachment).projectPlace ?? []);
+  if (!places.length) return null;
+  const here = new Set(places.filter((place) => isPlacedIn(place, sessionId)).map(({ file }) => file));
+  const elsewhere = places.filter(({ file }) => !here.has(file));
+  if (elsewhere.length === 0) return null;
+  return content.map((part) => {
+    const { text } = part as { text?: unknown };
+    return typeof text === "string" ? { ...(part as object), text: withNames(text, elsewhere) } : part;
+  });
+}
+
 export function withSandboxAttachmentPaths<
-  M extends { attachments?: readonly unknown[] },
->(messages: readonly M[]) {
+  M extends { attachments?: readonly unknown[]; content?: readonly unknown[] },
+>(messages: readonly M[], sessionId?: string) {
   const latest = new Map<string, string>();
   for (const message of messages) {
     for (const attachment of message.attachments ?? []) {
@@ -81,26 +142,33 @@ export function withSandboxAttachmentPaths<
     name: path.slice(path.lastIndexOf("/") + 1),
   }));
   const annotated = messages.map((message) => {
+    if (!message.attachments?.length) return message;
     let changed = false;
-    const attachments = (message.attachments ?? []).map((attachment) => {
+    const attachments = message.attachments.map((given) => {
+      const attachment = withMarkedFile(given, sessionId);
+      if (attachment !== given) changed = true;
       const copy = sandboxCopy(attachment);
       if (!copy || !carried.has(copy.path)) return attachment;
       changed = true;
-      const { name = "", content = [] } = attachment as Attachment;
-      const reader = sandboxReader(copy.path);
-      const path = JSON.stringify(copy.path);
-      // By content, not name: an .epub sent before its text was inlined still holds only a placeholder.
+      const { name = "", content = [], projectPlace } = attachment as Attachment;
+      const own = projectPlace && isPlacedIn(projectPlace, sessionId) ? projectPlace : null;
+      const edit = own ? editHint(own) : "";
+      // The sandbox copy misses the last change, so read the file being changed.
+      const file = own?.file ?? copy.path;
+      const reader = sandboxReader(file);
+      const path = JSON.stringify(file);
       const textless =
         isToolOnlyPlaceholder(content, name) || (isToolOnlyAttachmentName(name) && !hasInlineText(content));
       const note = textless
-        ? `[${name} is saved at ${copy.path} in the python tool's working directory${reader ? `; open it with ${reader}, where path = ${path}` : ""}]`
-        : `[${name}: its text is below, so answer from it. For calculations, the python tool has the file at path = ${path}${reader ? `; ${reader}` : ""}]`;
+        ? savedNote(name, file, edit)
+        : `[${name}: its text is below, so answer from it. For calculations, the python tool has the file at path = ${path}${reader ? `; ${reader}` : ""}${edit}]`;
       return {
         ...(attachment as object),
         content: [{ type: "text", text: note }, ...content],
       };
     });
-    return changed ? ({ ...message, attachments } as M) : message;
+    const content = withoutPathsElsewhere(message.content ?? [], message.attachments, sessionId);
+    return changed || content ? ({ ...message, attachments, ...(content && { content }) } as M) : message;
   });
   return { messages: annotated, sandboxAttachments };
 }
@@ -115,7 +183,6 @@ const READERS: ReadonlyArray<readonly [string, string]> = [
     ".pdf,.pptx,.pptm,.ppsx,.potx,.potm,.ppsm,.docm,.dotx,.dotm,.epub,.mobi,.fb2,.cbz,.xps,.oxps",
     "fitz.open(path)",
   ],
-  // No reader for .ods/.odt or Excel: the raw zip XML confuses small models.
   [".odp,.odg", 'zipfile.ZipFile(path).read("content.xml")'],
   [".zip,.jar,.whl,.apk,.kmz,.3mf,.vsdx", "zipfile.ZipFile(path)"],
   [".tar,.tar.gz,.tgz,.tar.bz2,.tbz2,.tbz,.tar.xz,.txz", "tarfile.open(path)"],

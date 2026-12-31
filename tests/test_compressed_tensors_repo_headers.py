@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Every tensor of our FP8 / NVFP4 repositories finds a module parameter of its name and shape. Needs the network but no
-weights: only the safetensors headers are read, into sparse files, and the model stays on the meta device.
-
-UNSLOTH_TEST_HUB_HEADERS=1 runs it (a few minutes, mostly for the MoE models)."""
+"""Needs the network but no weights; UNSLOTH_TEST_HUB_HEADERS=1 runs it."""
 
 import collections
 import json
@@ -43,7 +40,6 @@ REPOS = [
 
 
 def _headers_only(repo, folder):
-    """The repository's config and safetensors files with their real headers and holes for data."""
     import requests
     from huggingface_hub import HfApi, hf_hub_download, hf_hub_url
     from huggingface_hub.utils import build_hf_headers
@@ -75,7 +71,7 @@ def _headers_only(repo, folder):
 
 @pytest.fixture
 def shapes_only(monkeypatch):
-    """The expert loader's plan runs; its fill, which reads the values, compares shapes instead."""
+    """The expert fill, which reads the values, only compares shapes here."""
     from unsloth.models import packed_expert_loader as loader
 
     filled = []

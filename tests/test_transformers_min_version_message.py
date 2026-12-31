@@ -21,7 +21,7 @@ _NAMES = {
 
 
 def _load_helper(registered = (), version = "5.18.0"):
-    """The real helper compiled from its source, without importing unsloth (pulls in torch)."""
+    """Compiled from source: importing unsloth pulls in torch."""
     tree = ast.parse(MINIMUM.read_text(encoding = "utf-8"))
     nodes = [
         n
@@ -44,7 +44,6 @@ def _load_chain_helper():
 
 
 def _unrecognized(model_type):
-    # transformers' AutoConfig wording (4.57 through 5.26).
     return (
         f"The checkpoint you are trying to load has model type `{model_type}` but Transformers "
         "does not recognize this architecture."
@@ -87,7 +86,6 @@ def test_misspelled_type_falls_through(model_type):
 
 @pytest.mark.parametrize("model_type", ["inkling2", "qwen4"])
 def test_release_at_the_minimum_falls_through(model_type):
-    # A released transformers at or above the minimum lacking the type: not a version issue.
     _load_helper(version = "5.30.0")(_unrecognized(model_type))
     with pytest.raises(ImportError):  # a dev build may predate the type
         _load_helper(version = "5.30.0.dev0")(_unrecognized(model_type))
@@ -102,7 +100,7 @@ def test_other_model_types_fall_through(model_type):
 
 @pytest.mark.parametrize("model_type", ["inkling2", "inkling2_loop", "qwen4_moe"])
 def test_registered_type_falls_through(model_type):
-    # transformers >= 5.24 registers Inkling 2 but its GGUF loader still refuses the architecture.
+    # transformers >= 5.24 registers Inkling 2, but its GGUF loader still refuses it.
     gguf = f"GGUF model with architecture {model_type} is not supported yet."
     _load_helper(registered = {model_type})(gguf)
     _load_helper(registered = {model_type})(_unrecognized(model_type))
@@ -139,7 +137,6 @@ def test_error_is_a_picklable_marked_import_error():
 
 def test_chain_names_the_minimum_once():
     check = _load_chain_helper()
-    # A wrapper (e.g. a saved adapter's base probe) re-raises transformers' refusal under its own message.
     try:
         try:
             raise ValueError(_unrecognized("inkling2_loop"))
@@ -159,7 +156,6 @@ def test_chain_stops_at_the_callers_error():
     try:
         raise ValueError(_unrecognized("inkling2_loop"))
     except ValueError as handled:
-        # A later load fails on its own (e.g. missing weights) while the caller still handles that refusal.
         try:
             raise OSError("no weights")
         except OSError as error:
@@ -180,19 +176,28 @@ def test_registry_probe_reads_transformers():
 
 def test_both_loaders_call_helper_before_generic_error():
     tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
+
+    def calls(function, name):
+        return [
+            n
+            for n in ast.walk(function)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name
+        ]
+
     for cls in ("FastLanguageModel", "FastModel"):
         node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls)
         method = next(
             n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == "from_pretrained"
         )
-        calls = [
-            n
-            for n in ast.walk(method)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Name)
-            and n.func.id == "_raise_if_transformers_too_old"
-        ]
-        assert len(calls) == 1, cls
+        assert len(calls(method, "_probe_checkpoint_configs")) == 1, cls
+    probe = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_probe_checkpoint_configs"
+    )
+    named = calls(probe, "_raise_if_transformers_too_old")
+    generic = calls(probe, "_unsupported_architecture_message")
+    assert len(named) == 1 and named[0].lineno < min(n.lineno for n in generic)
 
 
 _CPU_PROBE = r"""
@@ -317,10 +322,10 @@ def test_cpu_loader_names_the_minimum(tmp_path):
         pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
     assert Path(probe["file"]).resolve().is_relative_to(root), probe["file"]
     unregistered, registered = probe["errors"]["False"], probe["errors"]["True"]
-    assert unregistered[2], unregistered  # an ImportError, as on the GPU loaders
+    assert unregistered[2], unregistered
     assert "does not support Inkling 2" in unregistered[1]
     assert '"transformers>=5.24.0"' in unregistered[1]
-    assert registered[0] == "ValueError"  # registered: not a version issue
+    assert registered[0] == "ValueError"
     assert probe["errors"]["in_flight"] == ["OSError", "no weights"], probe["errors"]["in_flight"]
     gguf = probe["errors"]["gguf"]
     if gguf[0] != "ModuleNotFoundError":  # needs the gguf package

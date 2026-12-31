@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Copies a chat's files along when it joins or leaves a project, since its tools then run in another
-folder. Copied, not moved: older replies, and forks, name the folder their files were written in."""
+"""Chat files are copied, not moved: older replies and forks name the folder their files were written in."""
 
 from __future__ import annotations
 
@@ -29,7 +28,7 @@ logger = get_logger(__name__)
 # The move waits for the copy, and a browser gives up on it after 30 seconds.
 MAX_BYTES = SANDBOX_UPLOAD_MAX_BYTES
 _POLL_S = 0.5
-# A folder or a link holds this one file's place. Any other error is the disk's, and stops the move.
+# A folder or link holds this one file's place; any other error is the disk's and stops the move.
 _ONE_FILE = frozenset(
     {None, errno.EEXIST, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG, errno.EINVAL, errno.EILSEQ}
 )
@@ -51,6 +50,7 @@ class MovedFiles:
     _placed: set[str] = field(default_factory = set)
     _replaced: dict[str, tuple[str, str]] = field(default_factory = dict)  # path -> backup, digest
     _rows: list[tuple] = field(default_factory = list)
+    _attachment_edits: list[tuple] = field(default_factory = list)
     _seen: dict[str, Optional[str]] = field(default_factory = dict)
     _source: str = ""
     _since: int = 0
@@ -69,6 +69,8 @@ class MovedFiles:
                     self.put_back(self._replaced[rel][0], rel)
 
     def finish(self) -> None:
+        for edit in self._attachment_edits:
+            _history("copy_attachment_edit", *edit)
         for rel, (spare, digest) in self._replaced.items():
             with contextlib.suppress(OSError):
                 self._drop(spare, self._unedited(spare, digest), rel)
@@ -153,6 +155,122 @@ def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional
             _copy_late_files(thread_id, chat, replied = False)
 
 
+def bring_edits(project_id: str, folder: Optional[str]) -> None:
+    from core.inference import tools
+    from storage.studio_db import chat_attachment_files
+    try:
+        session = tools.project_session_id(project_id)
+        left = os.path.realpath(tools.resolve_sandbox_workdir(session))
+        target = os.path.realpath(folder or tools.managed_workdir(session))
+        if left == target or _tool_in(left):
+            return
+        room = MAX_BYTES
+        for sha256, name in sorted(chat_attachment_files([session])):
+            rel = tools.sandbox_attachment_path(sha256, name)
+            path = os.path.join(left, *rel.split("/"))
+            stamp = tools._spill_stamp(path)
+            size = tools._stamp_size(stamp) if stamp and os.path.realpath(path) == path else None
+            taken = os.path.lexists(os.path.join(target, *rel.split("/")))
+            if taken or size is None or size > room:
+                continue
+            # Looking takes as long as copying.
+            room -= size
+            if tools._file_digest(path) == sha256:
+                continue
+            if time.time() - os.path.getmtime(path) < 1:
+                # Another program may be in the middle of saving.
+                time.sleep(1)
+            with contextlib.suppress(OSError, tools.SandboxUploadExists):
+                copied = _copy_in(path, target, rel, stamp)
+                _history("copy_attachment_edit", left, rel, target, rel, copied)
+                if folder:
+                    tools._git_ignore_dir(os.path.join(target, tools._ATTACHMENTS_DIR))
+    except Exception:  # noqa: BLE001
+        logger.warning("could not bring edited attachments along", exc_info = True)
+
+
+def _tool_in(root: str) -> bool:
+    from core.inference import tools
+    from utils.paths.path_utils import is_path_within
+
+    with tools._calls_lock:
+        folders = list(tools._workdir_calls)
+    return any(is_path_within(os.path.realpath(at), root, allow_root = True) for at in folders)
+
+
+def _copy_in(path: str, target: str, rel: str, stamp: Optional[str]) -> str:
+    from core import library
+    from core.inference import tools
+
+    digest = hashlib.sha256()
+
+    def chunks() -> Iterator[bytes]:
+        yield from _chunks(source, digest)
+        if tools._spill_stamp(path) != stamp:
+            raise tools.SandboxUploadExists(path)
+
+    token = tools._call_started(target)
+    try:
+        with library._open_regular(path) as source:
+            tools._install_upload(target, rel, chunks(), overwrite = False)
+            _keep_mode_and_time(source, os.path.join(target, *rel.split("/")))
+            return digest.hexdigest()
+    finally:
+        tools._call_finished(token)
+
+
+def edits_outlive(root: str, project_id: str) -> dict[str, str]:
+    from core.inference import tools
+    from core.project_git import GitRefused
+    from storage import studio_db
+    from utils.paths.path_utils import is_path_within
+
+    if _tool_in(root):
+        raise GitRefused("tools_busy")
+    users = {root: {project_id}}
+    for project in studio_db.list_chat_projects(include_archived = True):
+        for folder in (project, *project["folders"]):
+            path = folder["workingFolder"] and os.path.realpath(folder["workingFolder"])
+            if path and is_path_within(path, root, allow_root = True):
+                users.setdefault(path, set()).add(project["id"])
+    files, saved = {folder: _attachment_stamps(folder) for folder in users}, {}
+    for folder, rel in [(folder, rel) for folder, found in files.items() for rel in found]:
+        path, prefix = os.path.join(folder, *rel.split("/")), rel.split("/")[1]
+        digest = tools._file_digest(path)
+        if digest and digest.startswith(prefix):
+            continue
+        using = {id for id in users[folder] if studio_db.project_shares_attachment(id, "", prefix)}
+        for user in using or {project_id}:
+            try:
+                home = os.path.realpath(tools.managed_workdir(tools.project_session_id(user)))
+                for name in _numbered(rel):
+                    there = os.path.join(home, *name.split("/"))
+                    if not os.path.lexists(there):
+                        copied = _copy_in(path, home, name, files[folder][rel])
+                        _history("copy_attachment_edit", folder, rel, home, name, copied)
+                    elif not digest or tools._file_digest(there) != digest:
+                        continue
+                    break
+            except (OSError, LookupError, tools.SandboxUploadExists) as exc:
+                raise GitRefused("edits", paths = [rel.rpartition("/")[2]]) from exc
+            saved[rel] = name
+    if any(_attachment_stamps(folder) != found for folder, found in files.items()):
+        raise GitRefused("changed")
+    return saved
+
+
+def _attachment_stamps(root: str) -> dict[str, str]:
+    from core.inference import tools
+
+    hidden, found = os.path.join(root, tools._ATTACHMENTS_DIR), {}
+    for base, _, names in os.walk(hidden) if os.path.realpath(hidden) == hidden else ():
+        for name in names:
+            stamp = tools._spill_stamp(os.path.join(base, name))
+            if stamp and name != ".gitignore":
+                found[os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/")] = stamp
+    return found
+
+
 def note_generated(session_id: Optional[str], result: str) -> None:
     """The file history does not see the picture and video tools, so a project would not know whose file it is."""
     from core.inference import file_history, tools
@@ -161,10 +279,12 @@ def note_generated(session_id: Optional[str], result: str) -> None:
     if not (turn and files and session_id and session_id.startswith(tools._PROJECT_SESSION_PREFIX)):
         return
     folder = tools.get_sandbox_workdir(session_id)
+    names = [made["name"] for made in json.loads(files.partition("\n")[0])]
     rows = [
         (session_id, rel, tools._file_digest(os.path.join(folder, rel)) or "", _another(rel))
-        for rel in (made["name"] for made in json.loads(files.partition("\n")[0]))
+        for rel in names
     ]
+    _history("note_written", turn[0], folder, turn[1], names, *tools._history_walk(folder))
     _history("note_moved", turn[0], rows, session_id, _history("latest") or 0)
 
 
@@ -222,8 +342,7 @@ def _copy_files(
     seen: Optional[dict] = None,
     replied: bool = False,
 ) -> MovedFiles:
-    """With *seen*, only what changed in the old folder since: the rest may be older than the copy.
-    With *replied*, a reply ran on there: a change counts as the chat's own unless another chat may have made it."""
+    """seen: copy only later changes; replied: a change is this chat's unless another chat may have made it."""
     from core.inference import file_history, tools
     from storage.studio_db import ProjectWorkspaceUnavailableError, get_chat_project
 
@@ -302,6 +421,8 @@ def _copy_files(
                     continue
                 if placed in moved._made:
                     room -= size
+                if hidden:
+                    moved._attachment_edits.append((root, rel, dest, placed, digest, thread_id))
                 if placed != _path_of(name):
                     moved.renamed[rel] = placed
                 text = digest if mine(digest) else file_history.OTHERS + digest
@@ -352,8 +473,7 @@ def _changed_there(dest: str, root: str, rel: str, place: Optional[str], left: d
 
 
 def _no_longer_ours(moved: MovedFiles, files: dict, left: dict, target: str) -> list[tuple]:
-    """What the chat left in the folder earlier, where someone else's version or a newer one that could not
-    be copied has taken its place."""
+    """Files the chat left here earlier whose place someone else's or an uncopied newer version has taken."""
     from core.inference import file_history, tools
 
     placed = {name for session, _, _, name in moved._rows if session == target}
@@ -393,8 +513,7 @@ def _numbered(name: str) -> Iterator[str]:
 def _chat_files(
     thread_id: str, root: str, project_id: Optional[str], seen: dict
 ) -> "tuple[dict[str, tuple[str, int, Optional[set]]], list[str], dict]":
-    """This chat's files in *root*, rel -> (its one name in every folder, size, digests of this chat's own
-    text in it, None for any), what stays, and a stamp of every file. One whose stamp is in *seen* is left out."""
+    """rel -> (name in every folder, size, this chat's own digests or None for any), what stays, stamps."""
     from core.inference import compaction_transcript, tools
     from storage.studio_db import project_shares_attachment
 
@@ -459,8 +578,7 @@ def _chat_files(
 
 
 def _left_out(root: str, found: list[str]) -> list[str]:
-    """The folders the history walk passes over that hold anything not *found*: a clone's history,
-    dependencies, which tools install again, and dot folders. Named, not copied."""
+    """Folders the history walk skips that hold anything not found; named, not copied."""
     from core.inference import file_history, tools
 
     left, copied = [], {os.path.join(root, *rel.split("/")) for rel in found}

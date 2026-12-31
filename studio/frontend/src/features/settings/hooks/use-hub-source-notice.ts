@@ -15,7 +15,7 @@ export function useHubSourceNotice(): void {
 
   useEffect(() => {
     if (!isOwner) return;
-    // Not cancelled on cleanup: the grant is spent once claimed.
+    // No cleanup cancel: claiming spends the grant.
     void claimHubSourceNotice().then((granted) => {
       if (!granted) return;
       toast.info(t("settings.general.hub.autoSourceTitle"), {

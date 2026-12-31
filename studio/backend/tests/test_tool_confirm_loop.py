@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each decision is resolved right after tool_start, since the slot already exists by then."""
-
 import pytest
 
 from core.inference.safetensors_agentic import run_safetensors_tool_loop
@@ -46,7 +44,6 @@ def _tool_call(name, args_json):
 
 
 def _multi_turn(turns):
-    """A single_turn generator that yields one full snapshot per turn."""
     turn_iter = iter(turns)
 
     def _gen(_messages):
@@ -70,7 +67,6 @@ def _drive(
     *,
     tools = None,
 ):
-    """Omitting a tool from the advertised tools list makes calls to it disabled, so no prompt."""
     decision_iter = iter(decisions)
     exec_fn = _FakeExecuteTool()
     gen = run_safetensors_tool_loop(
@@ -80,7 +76,7 @@ def _drive(
         execute_tool = exec_fn,
         session_id = _SESSION,
         confirm_tool_calls = True,
-        # Confirm-gate mechanics need every call to prompt; "auto" only gates high-risk calls.
+        # Every call must prompt here; "auto" only gates high-risk calls.
         permission_mode = "ask",
     )
     events = []

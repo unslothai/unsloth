@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# See /studio/LICENSE.AGPL-3.0
-#
-# Show-NpmRegistryHint: a local npm errno gets a local hint, not "registry looks blocked";
-# a socket EACCES (FetchError) gets the "OS refused node's connection" variant.
 
 BeforeAll {
     . (Join-Path $PSScriptRoot 'Get-FunctionSource.ps1')

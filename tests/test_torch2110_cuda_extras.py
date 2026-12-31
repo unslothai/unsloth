@@ -1,18 +1,5 @@
-# Unsloth Zoo - Utilities for Unsloth
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """CUDA extras must pin the torch trio to the +cuXXX build; xformers does not pin torch itself."""
 
@@ -60,6 +47,10 @@ def _extras() -> dict[str, list[str]]:
     with open(PYPROJECT, "rb") as f:
         data = tomllib.load(f)
     return data["project"]["optional-dependencies"]
+
+
+# Windows runs on Unsloth's own kernels.
+BITSANDBYTES = "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0 ; sys_platform != 'win32'"
 
 
 def _extra(name: str) -> list[str]:
@@ -116,11 +107,7 @@ def test_cuda12_torch2110_pins_matching_local_build(cuda: str):
 @pytest.mark.parametrize("variant", ["", "ampere-"])
 def test_torch2110_wrapper_references_matching_leaf(cuda: str, variant: str):
     specs = _extra(f"{cuda}-{variant}torch2110")
-    assert specs == [
-        "unsloth[huggingface]",
-        "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
-        f"unsloth[{cuda}onlytorch2110]",
-    ]
+    assert specs == ["unsloth[huggingface]", BITSANDBYTES, f"unsloth[{cuda}onlytorch2110]"]
 
 
 @pytest.mark.parametrize("cuda", _TORCH212_CUDA)
@@ -143,11 +130,7 @@ def test_cuda12_torch212_pins_matching_local_build(cuda: str, series: str):
 @pytest.mark.parametrize("variant", ["", "ampere-"])
 def test_torch212_wrapper_references_matching_leaf(cuda: str, series: str, variant: str):
     specs = _extra(f"{cuda}-{variant}{series}")
-    assert specs == [
-        "unsloth[huggingface]",
-        "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
-        f"unsloth[{cuda}only{series}]",
-    ]
+    assert specs == ["unsloth[huggingface]", BITSANDBYTES, f"unsloth[{cuda}only{series}]"]
 
 
 @pytest.mark.parametrize("cuda, series", sorted(_CUDA132_TRIO))
@@ -157,14 +140,14 @@ def test_cuda132_extras_pin_builds_that_exist(cuda: str, series: str):
         (req,) = reqs[pkg]
         assert str(req.specifier) == f"=={want}"
         assert req.marker is None, f"the {pkg} pin must apply on every machine"
-    # 0.0.36 needs an mslk built for the same torch; the CUDA 13.0 build of 0.0.35 loads with every CUDA 13 torch.
+    # 0.0.36 needs an mslk built for the same torch; 0.0.35's CUDA 13.0 build loads with every CUDA 13 torch.
     _assert_xformers_035(reqs["xformers"], "cu130", f"{cuda}only{series}")
     assert all(r.url for r in reqs["xformers"]), "PyPI's xformers 0.0.35 is built for CUDA 12"
     assert "mslk" not in reqs
     for variant in ("", "ampere-"):
         assert _extra(f"{cuda}-{variant}{series}") == [
             "unsloth[huggingface]",
-            "bitsandbytes>=0.45.5,!=0.46.0,!=0.48.0",
+            BITSANDBYTES,
             f"unsloth[{cuda}only{series}]",
         ]
 

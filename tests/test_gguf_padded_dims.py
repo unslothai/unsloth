@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GGUF files quantized by a llama.cpp from December 2026 or later: every tensor is stored with 4 dimensions, the
-missing ones as 1. transformers and the `gguf` package read a (32, 16) weight as (1, 1, 32, 16), so
-`from_pretrained(..., gguf_file = ...)` failed with a reshape or size mismatch error, dense and packed."""
-
 import pytest
 import torch
 
@@ -17,7 +13,6 @@ NAME = "tiny.gguf"
 
 @pytest.fixture
 def repos(tmp_path, monkeypatch):
-    """The same tiny model twice: as llama.cpp wrote it before, and with all 4 dimensions."""
     write_tiny_gguf_repo(str(tmp_path / "short"))
     original = gguf.GGUFWriter.add_tensor
 

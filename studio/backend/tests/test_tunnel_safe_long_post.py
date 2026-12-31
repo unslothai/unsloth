@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Quick tunnels cut silent requests at ~100s, so the load pads its body continuously."""
+"""Quick tunnels cut silent requests at ~100s, so the load pads its body."""
 
 from __future__ import annotations
 
@@ -29,19 +29,16 @@ if str(_backend_root) not in sys.path:
 def route(monkeypatch):
     from routes import inference as route_mod
 
-    # Keep the test fast; the real defaults are guarded by the last test below.
     monkeypatch.setattr(route_mod, "_TUNNEL_KEEPALIVE_AFTER_S", 0.05)
     monkeypatch.setattr(route_mod, "_TUNNEL_KEEPALIVE_EVERY_S", 0.02)
     return route_mod
 
 
 async def _collect(response):
-    """Chunks a client would receive, in order."""
     return [chunk async for chunk in response.body_iterator]
 
 
 async def _collect_into(response, sink):
-    """As _collect, but visible to another thread while the stream is still open."""
     async for chunk in response.body_iterator:
         sink.append(chunk)
     return sink
@@ -81,7 +78,7 @@ def test_a_slow_call_pads_then_sends_valid_json(route):
     assert len(chunks) > 2, "a call this slow must be padded more than once"
     assert all(c == b" " for c in chunks[:-1])
     body = b"".join(chunks)
-    # Leading whitespace is legal JSON, which is why no client had to change.
+    # Leading whitespace is legal JSON, so clients need no change.
     assert json.loads(body) == {"status": "loaded", "model": "unsloth/Kimi-K3-GGUF"}
 
 
@@ -143,7 +140,6 @@ def test_an_unexpected_slow_failure_becomes_a_500(route):
 
 
 def test_the_work_survives_a_client_disconnect(route):
-    """Abandoning the stream must not cancel the load: the model still lands."""
     finished = []
 
     async def slow():
@@ -164,7 +160,6 @@ def test_the_work_survives_a_client_disconnect(route):
 
 @pytest.fixture
 def slow_load(route, monkeypatch):
-    """/load whose work outruns the keepalive timer; records the finished model paths."""
     finished = []
 
     async def _slow_impl(request, fastapi_request, current_subject, **kwargs):
@@ -173,7 +168,7 @@ def slow_load(route, monkeypatch):
         return {"status": "loaded", "model": request.model_path}
 
     monkeypatch.setattr(route, "_load_model_impl", _slow_impl)
-    # The sidecar-swap guard reads real install state; it has its own tests.
+    # The sidecar-swap guard reads real install state.
     monkeypatch.setattr(route, "_raise_if_sidecar_swap_in_progress", lambda: None)
     return finished
 
@@ -184,7 +179,6 @@ def _load_request(model_path = "unsloth/Kimi-K3-GGUF"):
 
 
 def test_an_in_process_caller_gets_the_real_result(route, slow_load):
-    """Awaiting load_model_gated blocks until resident; the route returns an undrained stream."""
     result = asyncio.run(route.load_model_gated(_load_request(), None, "admin"))
 
     assert not isinstance(result, StreamingResponse)
@@ -193,8 +187,6 @@ def test_an_in_process_caller_gets_the_real_result(route, slow_load):
 
 
 def test_an_in_process_caller_sees_a_late_failure(route, monkeypatch):
-    """A late failure raises for a direct caller, not a 200 carrying `_deferred_error`."""
-
     async def _slow_boom(request, fastapi_request, current_subject, **kwargs):
         await asyncio.sleep(0.2)
         raise HTTPException(status_code = 507, detail = "CUDA out of memory")
@@ -209,8 +201,6 @@ def test_an_in_process_caller_sees_a_late_failure(route, monkeypatch):
 
 
 def test_the_route_still_pads_the_same_slow_load(route, slow_load):
-    """The other half of the split: real HTTP clients keep the padding."""
-
     async def run():
         response = await route.load_model(_load_request(), None, "admin")
         return response, b"".join(await _collect(response))
@@ -222,7 +212,6 @@ def test_the_route_still_pads_the_same_slow_load(route, slow_load):
 
 
 def test_only_the_route_pads(route):
-    """Padding belongs to the route: a gated-coroutine caller must not inherit a stream."""
     import inspect
 
     assert "_tunnel_safe_json" in inspect.getsource(route.load_model)
@@ -233,7 +222,6 @@ def test_only_the_route_pads(route):
 
 
 def test_preview_awaits_the_gated_load(route):
-    """preview.py is the one in-process caller; it must bypass the padding."""
     src = (_backend_root / "routes" / "preview.py").read_text(encoding = "utf-8")
     assert "load_model_for_preview(" in src
     assert re.search(r"\bawait load_model\(", src) is None, (
@@ -243,9 +231,12 @@ def test_preview_awaits_the_gated_load(route):
 
 
 def test_preview_chat_waits_for_a_slow_checkpoint_load(route, slow_load, monkeypatch, tmp_path):
-    """End to end: /p must not start generating while the checkpoint is still loading."""
     import routes.preview as preview
+    from core.inference import llama_keepwarm
     from models.inference import ChatCompletionRequest
+
+    # A request an earlier test left open would make the preview wait its turn.
+    monkeypatch.setattr(llama_keepwarm, "_admitted_inference", 0)
 
     checkpoint = tmp_path / "run" / "checkpoint-1"
     checkpoint.mkdir(parents = True)
@@ -268,16 +259,15 @@ def test_preview_chat_waits_for_a_slow_checkpoint_load(route, slow_load, monkeyp
         )
 
     assert asyncio.run(run()) == {"ok": True}
-    # Pre-fix this was empty: the padded StreamingResponse returned at the threshold.
     assert loaded_when_chat_started == [[str(checkpoint)]]
     assert not preview._preview_lock.locked()
 
 
-# Sync unload_model blocks the pad generator during a 600 GB teardown, so the proxy 524s.
+# Sync unload_model blocks the pad generator during a large teardown, so the proxy 524s.
 
 
 class _SlowSyncTeardown:
-    """Sync GGUF teardown must run off the loop: on it, no pad byte is ever seen before cap_s."""
+    """Sync GGUF teardown must run off the loop, or no pad byte is seen before cap_s."""
 
     def __init__(
         self,
@@ -310,7 +300,6 @@ class _SlowSyncTeardown:
 
 
 def _no_active_generation_checks(route, monkeypatch):
-    """Neutralise the chat-cancellation gate; test_active_generations owns it."""
     monkeypatch.setattr(route, "_raise_or_cancel_active_generations", lambda **kwargs: 0)
 
     async def _drain(**kwargs):
@@ -320,7 +309,6 @@ def _no_active_generation_checks(route, monkeypatch):
 
 
 def _stub_unsloth_load_over_a_resident_gguf(route, monkeypatch, *, teardown):
-    """POST /load over a resident GGUF: the branch that tears llama-server down first."""
     import core.export
 
     from core.inference import llama_keepwarm as kw
@@ -406,7 +394,6 @@ def _stub_unsloth_load_over_a_resident_gguf(route, monkeypatch, *, teardown):
 
 
 def test_a_slow_gguf_teardown_before_an_unsloth_load_still_pads(route, monkeypatch):
-    """POST /load replacing a resident GGUF with a non-GGUF model."""
     from models.inference import LoadRequest
 
     chunks: list[bytes] = []
@@ -421,7 +408,6 @@ def test_a_slow_gguf_teardown_before_an_unsloth_load_still_pads(route, monkeypat
         return response
 
     response = asyncio.run(run())
-    # Pre-fix the teardown ran in the task's first step: a plain LoadResponse, no pads.
     assert isinstance(
         response, StreamingResponse
     ), "a load whose teardown blocks the loop can never be padded"
@@ -430,7 +416,6 @@ def test_a_slow_gguf_teardown_before_an_unsloth_load_still_pads(route, monkeypat
 
 
 def _stub_gguf_unload(route, monkeypatch, *, teardown):
-    """POST /unload for the already-loaded GGUF: the manual teardown branch."""
     from core.inference import llama_keepwarm as kw
 
     _no_active_generation_checks(route, monkeypatch)
@@ -460,7 +445,6 @@ def _stub_gguf_unload(route, monkeypatch, *, teardown):
 
 
 def test_a_slow_gguf_unload_still_pads(route, monkeypatch):
-    """POST /unload of a resident GGUF: the 160s path /unload is padded for."""
     from models.inference import UnloadRequest
 
     chunks: list[bytes] = []
@@ -483,7 +467,7 @@ def test_a_slow_gguf_unload_still_pads(route, monkeypatch):
 
 
 def test_every_gguf_teardown_on_a_padded_route_is_off_loop():
-    """Fence: a new bare ``unload_model()`` in /load or /unload silently un-pads it."""
+    """A new bare unload_model() in /load or /unload silently un-pads it."""
     import ast
 
     src = (_backend_root / "routes" / "inference.py").read_text(encoding = "utf-8")
@@ -509,8 +493,7 @@ def test_every_gguf_teardown_on_a_padded_route_is_off_loop():
 
 
 def test_a_python_client_can_recognise_the_late_failure(route):
-    """The CLI is not a browser: it treats any 200 as success, so it must know the same
-    `_deferred_error` key and fields or a late OOM reads as a successful load."""
+    """The CLI treats any 200 as success, so it must know the `_deferred_error` key and fields."""
 
     async def slow_boom():
         await asyncio.sleep(0.2)
@@ -522,17 +505,15 @@ def test_a_python_client_can_recognise_the_late_failure(route):
     payload = json.loads(asyncio.run(run()))[route._DEFERRED_ERROR_KEY]
     assert payload == {"status_code": 507, "detail": "CUDA out of memory"}
 
-    # Read as text, not imported: the backend test env need not import the CLI.
+    # Read as text: the backend test env need not import the CLI.
     cli = (_repo_root / "unsloth_cli" / "_inference.py").read_text(encoding = "utf-8")
     assert f'_DEFERRED_ERROR_KEY = "{route._DEFERRED_ERROR_KEY}"' in cli
     assert 'deferred.get("status_code")' in cli
     assert 'deferred.get("detail")' in cli
-    # unsloth_cli/tests/test_inference_chat.py asserts it actually raises.
     assert "def raise_for_deferred_error(" in cli
 
 
 def test_both_clients_reject_a_truncated_padded_body():
-    """A padded 200 with a truncated body is a failure; both CLI and frontend clients must reject it."""
     cli = (_repo_root / "unsloth_cli" / "_inference.py").read_text(encoding = "utf-8")
     assert "def require_completed_padded_body(" in cli
     assert "require_completed_padded_body(url, raise_for_deferred_error(url, body))" in cli
@@ -559,8 +540,7 @@ def test_both_clients_reject_a_truncated_padded_body():
 
 
 def test_the_pad_interval_stays_inside_the_proxy_window():
-    """The tunnel kills a connection ~100s after the last byte, so the pad interval must stay well
-    inside that; the test reads the source so fixture values cannot mask a bad default."""
+    """The tunnel kills a connection ~100s after the last byte; reads source to bypass fixtures."""
     src = (_backend_root / "routes" / "inference.py").read_text(encoding = "utf-8")
     after = float(src.split("_TUNNEL_KEEPALIVE_AFTER_S = ")[1].split("\n")[0])
     every = float(src.split("_TUNNEL_KEEPALIVE_EVERY_S = ")[1].split("\n")[0])

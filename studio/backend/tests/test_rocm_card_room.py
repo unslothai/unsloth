@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discrete Radeon cards: a render leaves room on the card for the kernels it loads, and gets the whole card once if it needs it."""
-
 from __future__ import annotations
 
 import contextlib
@@ -16,6 +14,7 @@ import torch
 from core.inference import host_pinning
 from core.inference import rocm_bf16
 from core.inference import rocm_card_room as R
+from core.inference import video_ltx2_vae_tiles
 from core.inference import video_stream_residency
 from utils import hardware
 
@@ -33,7 +32,7 @@ MIB = 1 << 20
 
 
 class _Card:
-    """A 32 GB card: PyTorch holds ``used`` + ``cached`` MiB, everything else on it is ``native``."""
+    """PyTorch holds used + cached MiB; everything else on the card is native."""
 
     def __init__(self, monkeypatch):
         self.total, self.used, self.cached, self.native = 32_624, 24_000, 0, 300
@@ -41,6 +40,14 @@ class _Card:
         monkeypatch.delenv(R.ROOM_ENV, raising = False)
         monkeypatch.setattr(R, "_LIMITED", {})
         monkeypatch.setattr(R, "_OUTSIDE", {})
+        monkeypatch.setattr(R, "_THREAD", threading.local())
+        monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _index: self.arch)
+        self.arch = "gfx1200"
+        self.made = []  # [data type, limit]
+        monkeypatch.setattr(
+            torch, "ones", lambda _shape, device, dtype: SimpleNamespace(dtype = dtype, device = device)
+        )
+        monkeypatch.setattr(torch, "mm", lambda a, _b: self.made.append((a.dtype, self.fraction)))
         self.late, self.now = (
             [],
             0.0,
@@ -87,7 +94,6 @@ class _Card:
         self.late.append((mib, self.now + self.late_s))
 
     def fill(self):
-        """What a render does to PyTorch's cache: it grows until the limit or the card stops it."""
         self.now += 1.0
         limit = min(round(self.fraction * self.total), self.total - self.native)
         self.cached = max(self.cached, limit - self.used)
@@ -112,7 +118,7 @@ def test_the_room_stays_free_while_the_cache_grows(card, room):
 @pytest.mark.parametrize("known", [False, True])
 @pytest.mark.parametrize("before", [False, True])
 def test_memory_the_driver_reports_late_does_not_lower_the_limit(card, known, before):
-    """R9700: 8 GB given back count as used for 14 ms more. A limit read in that time refused 48 MiB with 9 GB free."""
+    """R9700: freed memory counts as used for some ms, so a limit read then is too low."""
     if known:
         with R.card_room("cuda"):
             pass
@@ -128,7 +134,6 @@ def test_memory_the_driver_reports_late_does_not_lower_the_limit(card, known, be
 @pytest.mark.parametrize("clip", [True, False])
 @pytest.mark.parametrize("late", [0.014, 0.6])
 def test_a_clip_starts_when_the_driver_has_the_cache_back(card, late, clip):
-    """A clip checks its size right after: memory still counted as used there refuses it on a card with room."""
     card.late_s = late
     state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
     for render in range(R._FIRST_RENDERS):
@@ -176,7 +181,7 @@ def test_a_render_that_needs_the_whole_card_gets_it_once(card):
         assert not R.give_up("cuda")
     assert not R.give_up("cuda") and card.fraction == 1.0
     with R.card_room("cuda"):
-        assert card.fraction < 1.0  # the next render leaves room again
+        assert card.fraction < 1.0
 
 
 def test_a_card_that_other_programs_fill_keeps_what_pytorch_holds(card):
@@ -268,6 +273,104 @@ def test_a_load_that_needed_the_whole_card_is_not_limited_again(card):
     assert not _limited(card, state) and not _limited(card, state, [("a.safetensors", 1.0)])
 
 
+def test_the_first_clip_with_a_swapped_lora_leaves_room(card):
+    pipe = SimpleNamespace()
+    state = SimpleNamespace(device = "cuda", pipe = pipe)
+    R.new_kernels_ahead(pipe)
+    assert [_limited(card, state) for _ in range(5)] == [True] * 4 + [False]
+    R.new_kernels_ahead(pipe)
+    assert [_limited(card, state) for _ in range(3)] == [True, False, False]
+
+
+def test_each_thread_makes_its_library_handles_while_the_card_has_room(card):
+    """rocBLAS asked for 25 MiB in the second picture; a full card did not have them, and the server ended."""
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    for _ in range(R._FIRST_RENDERS + 2):
+        _limited(card, state)
+    assert [dtype for dtype, _ in card.made] == [torch.bfloat16, torch.float64]
+    assert not _limited(card, state)
+    card.fill()
+    worker = threading.Thread(target = lambda: _limited(card, state))
+    worker.start()
+    worker.join()
+    assert len(card.made) == 4 and all(limit < 1.0 for _, limit in card.made)
+    assert card.emptied and card.fraction == 1.0
+
+
+@pytest.mark.parametrize(
+    "case", ["gfx1100", "gfx1101", "gfx1102", "gfx1030", "", "nvidia", "integrated", "windows"]
+)
+def test_only_rx_9000_cards_make_handles_early(card, monkeypatch, case):
+    if case == "nvidia":
+        monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: False)
+    elif case == "integrated":
+        monkeypatch.setattr(host_pinning, "device_integrated_status", lambda _device = None: True)
+    elif case == "windows":
+        monkeypatch.setattr(video_stream_residency, "oversubscribing_host", lambda: True)
+    else:
+        card.arch = case
+    with R.render_room(SimpleNamespace(device = "cuda", pipe = SimpleNamespace())):
+        assert not card.made
+    assert card.fraction == 1.0
+
+
+def test_a_handle_that_cannot_be_made_never_stops_a_render(card, monkeypatch):
+    def fail(*_args):
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(torch, "mm", fail)
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    assert _limited(card, state)
+
+
+def _kept_layers(monkeypatch, layers):
+    from core.inference import diffusion_memory
+
+    left, asked = [layers], []
+
+    def release(
+        pipe,
+        need_mib,
+        logger = None,
+        **_kwargs,
+    ):
+        asked.append(need_mib)
+        left[0] = max(0, left[0] - -(-need_mib // 900))
+
+    monkeypatch.setattr(diffusion_memory, "resident_group_mib", lambda _pipe: 900 * left[0])
+    monkeypatch.setattr(diffusion_memory, "release_resident_groups", release)
+    return left, asked
+
+
+def test_layers_stream_only_after_the_whole_card_was_not_enough(card, monkeypatch):
+    left, _ = _kept_layers(monkeypatch, 3)
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    with R.render_room(state):
+        assert not R.stream_more(state, 768) and left == [3]
+        assert R.give_up("cuda") and R.stream_more(state, 768) and left == [2]
+    with R.render_room(state):
+        assert R.stream_more(state, 768) and left == [1]
+        assert R.stream_more(state, 768) and left == [0] and not R.stream_more(state, 768)
+
+
+def test_layers_stream_in_a_later_picture_that_had_no_limit(card, monkeypatch):
+    left, _ = _kept_layers(monkeypatch, 2)
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    for _ in range(R._FIRST_RENDERS):
+        _limited(card, state)
+    with R.render_room(state):
+        assert card.fraction == 1.0 and R.stream_more(state, 768) and left == [1]
+
+
+def test_a_decode_or_another_card_does_not_stream_layers(card, monkeypatch):
+    left, _ = _kept_layers(monkeypatch, 2)
+    state = _second_clip(card)
+    with R.render_room(state):
+        assert R.lift_for_decode(state) and not R.stream_more(state, 768)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: False)
+    assert not R.stream_more(state, 768) and left == [2]
+
+
 def test_a_pass_inside_a_picture_does_not_use_up_the_first_renders(card):
     state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
     for _ in range(R._FIRST_RENDERS + 1):
@@ -303,7 +406,6 @@ def test_the_first_render_with_other_loras_leaves_room(card):
 
 
 def _second_clip(card, **where):
-    """A load that has finished one clip."""
     state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace(), **where)
     assert _limited(card, state)
     return state
@@ -312,7 +414,7 @@ def _second_clip(card, **where):
 def test_a_clips_decode_gets_the_whole_card_from_the_second_one_on(card):
     state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
     assert not R.lift_for_decode(state)
-    assert _limited(card, state, error = ValueError("stopped"))  # does not count as the first
+    assert _limited(card, state, error = ValueError("stopped"))
     with R.render_room(state):
         assert not R.lift_for_decode(state) and card.fraction < 1.0
         assert R.give_up("cuda:0")
@@ -327,6 +429,74 @@ def test_a_clips_decode_gets_the_whole_card_from_the_second_one_on(card):
         assert card.fraction == 1.0 and not R._LIMITED
     with R.render_room(state):
         assert card.fraction == 1.0 and not R.lift_for_decode(state)
+
+
+def _start_16gb(card, native = 241):
+    card.total, card.used, card.cached, card.native = 16_304, 7_192, 694, native
+    return SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+
+
+@pytest.mark.parametrize("desktop", [0, 300])
+def test_the_first_clips_decode_leaves_room_after_its_own_kernels(card, desktop):
+    """1,022 MiB arriving before the first decode once filled the card and ended the server."""
+    state = _start_16gb(card, 241 + desktop)
+    with R.render_room(state, clip = True):
+        assert round(card.fraction * card.total) == 15_295 - desktop
+        card.native += 1_022
+        assert not R.lift_for_decode(state)
+        card.fill()
+        assert abs(card.free - R.DECODE_ROOM_MIB) <= 1
+        # LTX-2.5's largest request there; refused, its decode takes minutes
+        assert desktop or card.fraction * card.total >= 14_753
+        assert (
+            R.give_up("cuda") and card.fraction == 1.0
+        )  # the slower routes still get the whole card
+    assert card.fraction == 1.0 and not R._LIMITED
+
+
+def test_the_first_clips_decode_never_raises_the_limit(card):
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        limit = card.fraction
+        card.native += 500  # the room is not used up
+        assert not R.lift_for_decode(state) and card.fraction == limit
+        card.native -= 400
+        assert not R.lift_for_decode(state) and card.fraction == limit
+
+
+def test_memory_given_back_before_the_first_decode_does_not_lower_the_limit(card):
+    card.late_s = 0.6
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        card.fill()
+        card.native += 1_022
+        card._empty()
+        assert not R.lift_for_decode(state)
+        assert round(card.fraction * card.total) == card.total - card.native - R.DECODE_ROOM_MIB
+
+
+def test_a_first_clip_whose_card_cannot_be_read_keeps_its_limit(card, monkeypatch):
+    state = _start_16gb(card)
+
+    def fail(index):
+        raise RuntimeError("unreadable")
+
+    with R.render_room(state, clip = True):
+        limit = card.fraction
+        monkeypatch.setattr(hardware, "trusted_mem_get_info", fail)
+        with pytest.raises(RuntimeError):  # the clip logs it and decodes under the limit
+            R.lift_for_decode(state)
+        assert card.fraction == limit
+    assert card.fraction == 1.0 and not R._LIMITED
+
+
+def test_the_next_clip_of_a_full_16gb_card_still_gets_the_whole_card(card):
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        card.native += 1_022
+        R.lift_for_decode(state)
+    with R.render_room(state, clip = True):
+        assert R.lift_for_decode(state) and card.fraction == 1.0
 
 
 def test_a_decode_that_runs_out_on_the_whole_card_takes_the_slower_routes(card):
@@ -352,8 +522,6 @@ def test_the_decode_lifts_the_limit_of_the_models_card_only(card):
 
 
 class _FullCardPipe(_CountingPipe):
-    """Runs out of memory on its first calls."""
-
     def __init__(self, failures):
         super().__init__()
         self.failures, self.seeds = failures, []
@@ -384,7 +552,93 @@ def test_a_picture_that_ran_out_is_rendered_once_more_at_its_size(
     )
     out = backend.generate(prompt = "p", seeds = seeds)
     assert out["seeds"] == seeds and pipe.seeds == [seeds, seeds]
-    assert 1 in emptied  # between the two tries
+    assert 1 in emptied
+
+
+def _streaming_backend(
+    tmp_path,
+    monkeypatch,
+    failures,
+    whole = True,
+):
+    asked = []
+    monkeypatch.setattr(
+        R, "give_up", lambda device: whole and not asked and not asked.append("card")
+    )
+    backend, pipe = _load_zimage_backend(tmp_path), _FullCardPipe(failures)
+    object.__setattr__(backend._state, "pipe", pipe)
+    monkeypatch.setattr(
+        R, "stream_more", lambda state, mib, logger = None: asked.append(mib) or len(asked) < 9
+    )
+    return backend, pipe, asked
+
+
+def test_a_picture_takes_the_whole_card_before_it_streams_layers(
+    fake_runtime, tmp_path, monkeypatch
+):
+    backend, pipe, asked = _streaming_backend(tmp_path, monkeypatch, 4)
+    assert backend.generate(prompt = "p", seed = 7)["seeds"] == [7]
+    assert asked == ["card", 768, 1536, 3072] and pipe.seeds == [[7]] * 5
+
+
+def test_a_batch_is_split_before_layers_stream(fake_runtime, tmp_path, monkeypatch):
+    backend, pipe, asked = _streaming_backend(tmp_path, monkeypatch, 1, whole = False)
+    assert backend.generate(prompt = "p", seeds = [1, 2])["seeds"] == [1, 2]
+    assert not asked and pipe.seeds == [[1, 2], [1], [2]]
+
+
+def test_a_timing_run_does_not_stream_layers(fake_runtime, tmp_path, monkeypatch):
+    from core.inference import diffusion as D
+
+    backend, _pipe, asked = _streaming_backend(tmp_path, monkeypatch, 9, whole = False)
+    monkeypatch.setattr(D.batch_idle_race, "racing", lambda: True)
+    with pytest.raises(RuntimeError, match = "out of memory"):
+        backend.generate(prompt = "p", seed = 7)
+    assert not asked
+
+
+def test_a_stop_while_layers_are_released_ends_the_picture(fake_runtime, tmp_path, monkeypatch):
+    backend, pipe, _ = _streaming_backend(tmp_path, monkeypatch, 9, whole = False)
+    calls = []
+
+    def stop(
+        state,
+        mib,
+        logger = None,
+    ):
+        calls.append(mib)
+        backend.cancel_generate()
+        return True
+
+    monkeypatch.setattr(R, "stream_more", stop)
+    with pytest.raises(RuntimeError):
+        backend.generate(prompt = "p", seed = 7)
+    assert calls == [768] and pipe.seeds == [[7]]
+
+
+def test_a_denoiser_kept_whole_for_one_picture_is_not_pinned_again(
+    fake_runtime, tmp_path, monkeypatch
+):
+    from core.inference import diffusion as D
+
+    backend, pipe, asked = _streaming_backend(tmp_path, monkeypatch, 0, whole = False)
+    pins = []
+    monkeypatch.setattr(D, "_whole_tier_for_request", lambda *_a, **_k: (1.0, 2.0, 100))
+
+    def pin(*_args, **_kwargs):
+        pins.append(1)
+        raise _FakeOutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(D, "pin_denoiser_for_call", pin)
+    monkeypatch.setattr(D, "denoise_phase", _entered_at_once)
+    assert backend.generate(prompt = "p", seed = 7)["seeds"] == [7]
+    assert pins == [1] and asked == [768]
+
+
+@contextlib.contextmanager
+def _entered_at_once(_pipe, enter):
+    enter()
+    yield
 
 
 def test_a_second_out_of_memory_is_the_users_error(fake_runtime, tmp_path, monkeypatch):
@@ -405,7 +659,7 @@ def test_a_decode_tries_the_whole_card_before_a_slower_route(monkeypatch, limite
     session = SimpleNamespace(free_others = lambda pipe: True, offload_vae = lambda: True)
     stats, tried = {}, []
 
-    def attempt(tiled, eager):
+    def attempt(tiled, eager, name):
         tried.append(tiled)
         if not limited and not tiled:
             raise _FakeOutOfMemoryError("CUDA out of memory")
@@ -483,7 +737,6 @@ def _order(
     target,
     name = "card_room",
 ):
-    """Entering and leaving the room, and each render between."""
     order = []
 
     @contextlib.contextmanager
@@ -576,3 +829,62 @@ def test_the_background_compile_has_its_own_room(tmp_path, monkeypatch):
     B._background_compile(tmp_path, torch.randn(2, 5, 16))
     assert order == ["in", "out"]
     torch._dynamo.reset()
+
+
+def _after_the_first_steps(card, native, held, used):
+    """PyTorch holds ``held`` MiB, ``used`` of them in use."""
+    card.native, card.used, card.cached = native, used, held - used
+
+
+def _ltx25_tile():
+    vae = SimpleNamespace(
+        spatial_compression_ratio = 32,
+        temporal_compression_ratio = 8,
+        decoder = torch.nn.Linear(1, 1, dtype = torch.bfloat16),
+    )
+    latents = SimpleNamespace(shape = (1, 128, 16, 22, 40), device = torch.device("cuda", 0))
+    return video_ltx2_vae_tiles.plan_tiles(vae, latents)
+
+
+# RX 9060 XT: MiB outside PyTorch, held, in use, set limit; the 22x19 tile was refused in each.
+_REFUSED = {
+    "GGUF INT8": (1_274, 14_290, 7_301, 14_809),
+    "GGUF bf16": (1_341, 13_832, 7_349, 14_771),
+    "Diffusers INT8": (1_234, 14_616, 7_430, 14_755),
+}
+
+
+@pytest.mark.parametrize("name", list(_REFUSED))
+def test_the_first_decode_takes_the_tile_that_fits_the_limit(card, monkeypatch, name):
+    native, held, used, limit = _REFUSED[name]
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda index = None: card.used * MIB)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda index = None: (card.free * MIB, card.total * MIB)
+    )
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        _after_the_first_steps(card, native, held, used)
+        assert _ltx25_tile() == (22, 19)  # what the free memory alone gives
+        card.native = card.total - limit - R.DECODE_ROOM_MIB
+        assert not R.lift_for_decode(state)
+        assert round(card.fraction * card.total) == limit
+        card.native = native  # what the decode reads a moment later
+        assert _ltx25_tile() == (22, 16)
+    assert _ltx25_tile() == (22, 19)  # without a limit as before
+
+
+def test_a_choice_from_free_memory_fits_the_limit(card, monkeypatch):
+    reading = lambda index = None: (card.free * MIB, card.total * MIB)  # noqa: E731
+    monkeypatch.setattr(torch.cuda, "mem_get_info", reading)
+    card.used, card.cached = 20_000, 3_000
+    assert R.mem_get_info("cuda") == reading()
+    with R.card_room("cuda"):
+        for device in ("cuda", "cuda:0", 0, None, torch.device("cuda")):
+            free, total = R.mem_get_info(device)
+            assert abs(free / MIB - (card.free - R.NEW_KERNELS_MIB)) <= 1 and total == reading()[1]
+        assert R.mem_get_info("cuda:1") == reading() and R.over_limit_bytes("cpu") == 0
+        card.cached += 9_000  # more than the limit: free plus cache still ends at the limit
+        free = R.mem_get_info("cuda")[0]
+        assert abs(free / MIB + card.cached + card.used - card.fraction * card.total) <= 1
+        assert R.give_up("cuda") and R.mem_get_info("cuda") == reading()
+    assert R.mem_get_info("cuda") == reading()

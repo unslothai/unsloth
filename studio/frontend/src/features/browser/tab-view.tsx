@@ -82,7 +82,7 @@ function pageAddress(tab: BrowserTab | undefined): string | undefined {
   return tab && entry?.kind === "web" ? (tab.displayUrl ?? entry.url) : undefined;
 }
 
-// Per tab, whether its current load began beside a temporary chat: a reload keeps its entry.
+// Per tab, whether the current load began beside a temporary chat.
 const temporaryLoads = new Map<string, boolean>();
 
 function loadTemporary(tabId: string, entry: BrowserEntry): boolean {
@@ -120,7 +120,7 @@ function useFrameMessages(tabId: string, origin: string | null, entry: BrowserEn
           if (!site || !entry) break;
           const temporary = loadTemporary(tabId, entry) || undefined;
           if ("url" in message) {
-            // Pages can post any address: only one on the page's own site saves, as in a browser.
+            // Pages can post any address: only one on the page's own site saves.
             if (!origin || !sameOrigin(message.url, origin)) break;
             const atClick = agentDownloadRule(tabId, site, message.url);
             const agentRule = (fileUrl: string) => stricterDownloadRule(atClick, agentDownloadRule(tabId, site, fileUrl));
@@ -146,7 +146,7 @@ function useFrameMessages(tabId: string, origin: string | null, entry: BrowserEn
           const tab = store.tabs.find((candidate) => candidate.id === tabId);
           const entry = tab ? currentEntry(tab) : null;
           const favicon = safeFavicon(message.favicon);
-          // Kept by site, so Recents, History and Suggested show it once the tab is gone.
+          // Icons are kept by site, so they still show once the tab is gone.
           if (favicon && tab && entry?.kind === "web") {
             useBrowserHistoryStore.getState().recordIcon(hostOf(tab.displayUrl ?? entry.url), favicon, loadTemporary(tabId, entry));
           }
@@ -231,7 +231,7 @@ function useFrameMessages(tabId: string, origin: string | null, entry: BrowserEn
             else if (key === "r") store.reload(tabId);
             else if (key === "d") store.bookmarkPage();
           };
-          // A full screen page covers the panel; leave it first so the shortcut's result shows.
+          // A full screen page covers the panel; leave it first so the result shows.
           if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined).then(run);
           else run();
           break;
@@ -339,7 +339,7 @@ function WebPage({
   const blocked = state.status === "error" && state.resubmit === true;
   const pageOrigin = state.status === "ready" ? new URL(state.page.url).origin : null;
   const onFrameMessage = useFrameMessages(tab.id, pageOrigin, entry);
-  // A notice's action opens the tab's current address, so it goes with the page it is about.
+  // A notice's action opens the tab's current address, so dismiss it with its page.
   useEffect(
     () => () => {
       for (const type of ["upload", "scriptNavigation", "needsBrowser"] as const) {
@@ -390,18 +390,18 @@ function WebPage({
     }
     const controller = new AbortController();
     updateTab(tab.id, { loading: true });
-    // Now, not when the file arrives: a slow download can outlast the agent's run.
+    // Read now: a slow download can outlast the agent's run.
     const agentRuleAtStart = agentDownloadRule(tab.id, entry.from ?? url, url);
     fetchBrowserPage({ url, method, body, errorPage: true, initiator: entry.from }, controller.signal)
       .then((page) => {
         cachePage(entry, page);
         setState({ status: "ready", page });
         show(page);
-        // unsupported files download only on fresh loads, so revisiting the tab does not prompt again.
+        // Unsupported files download only on fresh loads, so revisits don't prompt again.
         if (page.kind === "raw") {
           const name = page.fileName ?? fileNameFromUrl(page.url);
           if (savesFile(name, page.contentType, page.attachment)) {
-            // use the sender or requested address, not the redirect target, so another site's permission cannot apply.
+            // Site is the sender or requested URL, so a redirect target's permission can't apply.
             void saveBrowserDownload({ blob: page.blob, name, contentType: page.contentType, url: page.url, site: entry.from ?? url, temporary: loadTemporary(tab.id, entry) || undefined, agentRule: stricterDownloadRule(agentRuleAtStart, agentDownloadRule(tab.id, entry.from ?? url, page.url)) });
             if (entry.kind === "web" && entry.from) useBrowserStore.getState().leaveDownload(tab.id, entry);
           }
@@ -426,7 +426,7 @@ function WebPage({
   useEffect(
     () => () => {
       const now = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tab.id);
-      if (now && currentEntry(now) === entry && now.reloadKey === reloadKey) updateTab(tab.id, { loading: false });
+      if (now && currentEntry(now) === entry && now.reloadKey === reloadKey) updateTab(tab.id, { loading: false, typedAt: undefined });
     },
     [tab.id, entry, reloadKey, updateTab],
   );

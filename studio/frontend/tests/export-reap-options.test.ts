@@ -46,14 +46,11 @@ test("kept experts match Core's int(E * sparsity) drop", () => {
 });
 
 test("a sparsity Core would refuse is not offered or sent", () => {
-  // 4 experts, top-3: 50% would keep 2 < 3; 25% keeps 3.
   const small = { num_experts: 4, top_k: 3 };
   assert.deepEqual(reapAllowedSparsities(small), [0.25]);
   const chose50 = { ...DEFAULT_REAP_SETTINGS, enabled: true, sparsity: 0.5 };
   assert.equal(reapRequest(chose50, small)?.sparsity, 0.25);
-  // 3 experts, top-2: 25% drops none, 50% keeps 2.
   assert.deepEqual(reapAllowedSparsities({ num_experts: 3, top_k: 2 }), [0.5]);
-  // Nothing valid: the card is hidden and no request goes out.
   const none = { num_experts: 2, top_k: 2 };
   assert.deepEqual(reapAllowedSparsities(none), []);
   assert.equal(reapRequest(chose50, none), null);
@@ -63,13 +60,12 @@ test("group-limited routers count like Core: per group, at least 2 left in each"
   const dsv3 = { num_experts: 256, top_k: 8, n_group: 8, topk_group: 4 };
   assert.deepEqual(reapAllowedSparsities(dsv3), [0.25, 0.5]);
   assert.equal(reapKeptExperts(dsv3, 0.25), 192);
-  // 8 experts in 4 groups: 50% would leave 1 per group, which Core refuses.
   const tiny = { num_experts: 8, top_k: 2, n_group: 4, topk_group: 2 };
   assert.deepEqual(reapAllowedSparsities(tiny), []);
-  // 12 experts in 4 groups at 25%: int(3) dropped, round(0.75) = 1 per group, 4 in total.
+  // int(3) experts dropped, round(0.75) = 1 per group, 4 in total.
   const odd = { num_experts: 12, top_k: 2, n_group: 4, topk_group: 2 };
   assert.equal(reapKeptExperts(odd, 0.25), 8);
-  // 20 experts in 4 groups at 50%: 10 dropped, round(2.5) = 2 per group (half to even), 8 in total.
+  // round(2.5) = 2 per group (half to even), 8 dropped in total.
   const half = { num_experts: 20, top_k: 2, n_group: 4, topk_group: 2 };
   assert.equal(reapKeptExperts(half, 0.5), 12);
 });
@@ -89,7 +85,6 @@ test("an export waits while REAP is on and the new source has not been probed", 
   assert.equal(reapProbePending(on, "org/moe|", null), true);
   assert.equal(reapProbePending(on, "org/moe|", "org/old|"), true);
   assert.equal(reapProbePending(on, "org/moe|", "org/moe|"), false);
-  // REAP off, or no source selected: nothing to wait for.
   assert.equal(reapProbePending(DEFAULT_REAP_SETTINGS, "org/moe|", null), false);
   assert.equal(reapProbePending(on, "", null), false);
 });
@@ -97,18 +92,14 @@ test("an export waits while REAP is on and the new source has not been probed", 
 test("a failed MoE probe keeps a REAP export blocked until a retry answers or REAP is off", () => {
   const on = { ...DEFAULT_REAP_SETTINGS, enabled: true };
   assert.equal(reapProbeFailed(on, "org/moe|", "org/moe|"), true);
-  // An answer (dense or MoE) for this source, or a failure for an older one, does not block.
   assert.equal(reapProbeFailed(on, "org/moe|", null), false);
   assert.equal(reapProbeFailed(on, "org/moe|", "org/old|"), false);
-  // Turned off: the full model exports.
   assert.equal(reapProbeFailed(DEFAULT_REAP_SETTINGS, "org/moe|", "org/moe|"), false);
 });
 
 test("a source the probe confirms cannot be pruned keeps a REAP export blocked until REAP is off", () => {
   const on = { ...DEFAULT_REAP_SETTINGS, enabled: true };
-  // Answered for this source, not failed, no usable REAP options: blocked.
   assert.equal(reapUnavailable(on, "org/fp8-moe|", "org/fp8-moe|", false, false), true);
-  // Available, still being probed, failed (handled by its own notice), or REAP off: not this gate.
   assert.equal(reapUnavailable(on, "org/moe|", "org/moe|", false, true), false);
   assert.equal(reapUnavailable(on, "org/fp8-moe|", "org/old|", false, false), false);
   assert.equal(reapUnavailable(on, "org/fp8-moe|", "org/fp8-moe|", true, false), false);

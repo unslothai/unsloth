@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""torch 2.16's C++ fake tensors (CPP_FAKETENSOR=1) are plain torch.Tensor objects, so type() checks miss them:
-a raw Triton launch on one raises, and a cached one breaks every later real call."""
+"""torch 2.16's CPP_FAKETENSOR=1 fakes are plain torch.Tensor objects, so type() checks miss them."""
 
 import pytest
 import torch

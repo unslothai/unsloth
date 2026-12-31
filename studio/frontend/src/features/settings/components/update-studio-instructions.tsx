@@ -53,11 +53,13 @@ function dockerCopyDataCommands(docker: DockerInstall, home: string): string[] {
   ];
 }
 
-function dockerVolumeOptions(home: string, projects: string[] = []): string {
+function dockerVolumeOptions(docker: DockerInstall): string {
+  const { ephemeralHome, ephemeralProjects = [], modelVolumes = [] } = docker;
   // Chats know a project by its full path, so it goes back where it was.
   return [
-    `${STUDIO_DOCKER_VOLUME}:${home}`,
-    ...projects.map((folder, index) => `${projectsDockerVolume(index)}:${folder}`),
+    ...(ephemeralHome ? [`${STUDIO_DOCKER_VOLUME}:${ephemeralHome}`] : []),
+    ...ephemeralProjects.map((folder, index) => `${projectsDockerVolume(index)}:${folder}`),
+    ...modelVolumes,
   ]
     .map((volume) => (/^[\w.:/-]+$/.test(volume) ? `-v ${volume}` : `-v "${volume}"`))
     .join(" ");
@@ -88,6 +90,7 @@ export type DockerInstall = {
   ephemeralHome?: string;
   ephemeralProjects?: string[];
   ephemeralSkills?: string;
+  modelVolumes?: string[];
 };
 type UpdateInstallSourceState = UpdateInstallSource | "loading";
 
@@ -288,6 +291,7 @@ export function UpdateStudioInstructions({
     : { opacity: 0, y: -2 };
 
   if (installSource === "docker" && docker) {
+    const modelsLost = Boolean(docker.modelVolumes?.length);
     return (
       <div className={cn("flex flex-col gap-3", className)}>
         {showTitle ? (
@@ -326,23 +330,27 @@ export function UpdateStudioInstructions({
             ))}
           </>
         ) : null}
+        {modelsLost ? (
+          <p className="text-xs text-amber-600 dark:text-amber-400 leading-relaxed">
+            {t("settings.about.update.dockerModelsNotKept")}
+          </p>
+        ) : null}
         <p className="text-xs text-muted-foreground leading-relaxed">
           {t(
             docker.ephemeralHome
               ? "settings.about.update.dockerPullThenAddVolume"
-              : "settings.about.update.dockerPullThenRecreate",
+              : modelsLost
+                ? "settings.about.update.dockerPullAndAddVolume"
+                : "settings.about.update.dockerPullThenRecreate",
           )}
         </p>
         <CopyableCommand
           command={`docker pull ${docker.image}`}
           copyLabel={t("settings.about.update.dockerPullCommand")}
         />
-        {docker.ephemeralHome ? (
+        {docker.ephemeralHome || modelsLost ? (
           <CopyableCommand
-            command={dockerVolumeOptions(
-              docker.ephemeralHome,
-              docker.ephemeralProjects,
-            )}
+            command={dockerVolumeOptions(docker)}
             copyLabel={t("settings.about.update.dockerVolumeOption")}
           />
         ) : null}
@@ -359,8 +367,7 @@ export function UpdateStudioInstructions({
             {t("settings.about.update.title")}
           </p>
         ) : null}
-        {/* The check/update control lives in General, next to the version
-            rows, so there is exactly one place to update from. */}
+        {/* Updating lives only in General. */}
         <UpdateDocsLinks />
       </div>
     );

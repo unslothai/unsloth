@@ -1,22 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Standalone Engram tables a GGUF repo publishes beside its quants, and the files llama.cpp
-reads when one replaces the table a quant ships with.
-
-unsloth/Qwen3.8-Flash-Next-GGUF and unsloth/DeepSeek-V4.1-Flash-1017-GGUF keep every quant's
-``per_layer_token_embd.weight`` in its own split shard and publish the same table at other
-precisions as ``engram/<model>-engram-<PRECISION>.gguf_file``. llama.cpp b12233+ loads one with
-``--ple`` (ggml-org/llama.cpp#31185): it replaces the quant's table, and the quant's table shard
-may then be absent, so the swap needs no renaming or ``split.no`` stamping.
-"""
+"""Standalone Engram tables a GGUF repo publishes beside its quants; llama.cpp b12233+ loads one with --ple."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
-import struct
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,7 +37,6 @@ def engram_table_precision(filename: str) -> Optional[str]:
 
 
 def engram_tables(files: Iterable[tuple[str, int]]) -> list[EngramTable]:
-    """Standalone tables among ``(repo path, size)`` pairs, largest (most precise) first."""
     tables: dict[str, EngramTable] = {}
     for filename, size in files:
         precision = engram_table_precision(filename)
@@ -113,7 +103,6 @@ def remember_listing(
 
 
 def remembered_listing(repo_id: str) -> Optional[tuple[list[EngramTable], dict[str, str]]]:
-    """The tables and per-quant own precisions :func:`remember_listing` kept for ``repo_id``."""
     entry = _read_listings().get(repo_id.strip().lower())
     if not isinstance(entry, dict):
         return None
@@ -141,30 +130,13 @@ def cached_engram_tables(snapshot: Path) -> list[Path]:
     ]
 
 
-def _gguf_counts(path: Path, *, split_total: bool) -> Optional[int]:
-    """The tensor count of a GGUF header, or with ``split_total`` its split.tensors.count."""
-    from utils.models.gguf_metadata import _FIXED_VTYPE_SIZES, _skip_gguf_value
-
-    ints = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}
+def _gguf_tensor_count(path: Path) -> Optional[int]:
+    from utils.models.gguf_metadata import read_gguf_counts
     try:
         with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24 or head[:4] != b"GGUF":
-                return None
-            _, n_tensors, n_kv = struct.unpack_from("<IQQ", head, 4)
-            if not split_total:
-                return n_tensors
-            for _ in range(n_kv):
-                (key_len,) = struct.unpack("<Q", f.read(8))
-                key = f.read(key_len)
-                (vtype,) = struct.unpack("<I", f.read(4))
-                if key == b"split.tensors.count" and vtype in ints:
-                    return struct.unpack(ints[vtype], f.read(_FIXED_VTYPE_SIZES[vtype]))[0]
-                if not _skip_gguf_value(f, vtype):
-                    return None
-    except (OSError, struct.error):
+            return read_gguf_counts(f)[0]
+    except (OSError, ValueError):
         return None
-    return None
 
 
 def repo_snapshots(repo_id: str) -> list[Path]:
@@ -184,7 +156,7 @@ def repo_snapshots(repo_id: str) -> list[Path]:
                     snapshots += [
                         s for s in (repo_dir / "snapshots").iterdir() if s not in snapshots
                     ]
-        except OSError:  # an unreadable root only narrows the search
+        except OSError:
             continue
     return snapshots
 
@@ -237,35 +209,25 @@ def _any_table_shard(snapshots: Sequence[Path]) -> bool:
 
 def _ple_table_type(path: str) -> Optional[str]:
     from core.inference.lookup_tables import PLE_TABLE_TENSOR
-    from utils.models.gguf_metadata import _skip_gguf_value
+    from utils.models.gguf_metadata import iter_gguf_kv, iter_gguf_tensors, read_gguf_counts
     try:
         with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24 or head[:4] != b"GGUF":
-                return None
-            _, n_tensors, n_kv = struct.unpack_from("<IQQ", head, 4)
+            n_tensors, n_kv = read_gguf_counts(f)
             if n_tensors != 1:
                 return None
-            for _ in range(n_kv):
-                (key_len,) = struct.unpack("<Q", f.read(8))
-                f.seek(key_len, 1)
-                (vtype,) = struct.unpack("<I", f.read(4))
-                if not _skip_gguf_value(f, vtype):
-                    return None
-            (name_len,) = struct.unpack("<Q", f.read(8))
-            if f.read(name_len) != PLE_TABLE_TENSOR.encode():
+            for _ in iter_gguf_kv(f, n_kv):
+                pass
+            name, _dims, ggml_type = next(iter_gguf_tensors(f, 1))
+            if name != PLE_TABLE_TENSOR.encode():
                 return None
-            (n_dims,) = struct.unpack("<I", f.read(4))
-            f.seek(8 * n_dims, 1)
-            (ggml_type,) = struct.unpack("<I", f.read(4))
         import gguf
         return gguf.GGMLQuantizationType(ggml_type).name
-    except (OSError, struct.error, ValueError, ImportError):
+    except (OSError, ValueError, ImportError):
         return None
 
 
 def _shard_tables(snapshots: Sequence[Path]) -> dict[str, int]:
-    """Tables cached only as some quant's shard, keyed like standalone ones, for loads with no Hub listing."""
+    """Tables cached only as some quant's shard, for loads with no Hub listing."""
     tables: dict[str, int] = {}
     for path, size in _cached_shards(snapshots):
         precision = _ple_table_type(path)
@@ -292,7 +254,6 @@ def builtin_table_precisions(repo_id: str) -> set[str]:
 
 
 def cached_sizes(repo_id: str, split: Sequence[str]) -> dict[str, int]:
-    """Sizes of the cached ``split`` shards and standalone tables, for a load with no Hub listing."""
     sizes: dict[str, int] = {}
     snapshots = repo_snapshots(repo_id)
     for snapshot in snapshots:
@@ -313,9 +274,7 @@ def cached_sizes(repo_id: str, split: Sequence[str]) -> dict[str, int]:
 
 
 def table_shard_skipped(present: Sequence[Path], total: int) -> bool:
-    """Whether a split set with one shard absent loads with a cached table: standalone or another quant's shard.
-    ``present`` (shard 1 first) is ``total - 1`` shards one tensor short of split.tensors.count,
-    the gap llama.cpp fills from --ple. A shard cut off mid-download leaves more than one."""
+    """A set exactly one tensor short is the gap llama.cpp fills from --ple; a cut-off shard leaves more."""
     if total < 2 or len(present) != total - 1:
         return False
     root = next((p for p in Path(present[0]).parents if p.parent.name == "snapshots"), None)
@@ -325,9 +284,11 @@ def table_shard_skipped(present: Sequence[Path], total: int) -> bool:
     snapshots = [root, *(s for s in repo_snapshots(repo_id) if s != root)]
     if not any(map(cached_engram_tables, snapshots)) and not _any_table_shard(snapshots):
         return False
-    expected = _gguf_counts(present[0], split_total = True)
-    counts = [_gguf_counts(path, split_total = False) for path in present]
-    return expected is not None and None not in counts and sum(counts) == expected - 1
+    from utils.models.gguf_metadata import read_gguf_ints
+
+    expected = read_gguf_ints(str(present[0]), {"split.tensors.count"}).get("split.tensors.count")
+    counts = [_gguf_tensor_count(path) for path in present]
+    return isinstance(expected, int) and None not in counts and sum(counts) == expected - 1
 
 
 def find_engram_table(
@@ -350,12 +311,7 @@ def estimate_table_bytes(repo_id: str, precision: str) -> Optional[int]:
 def bundled_table(
     shards: Iterable[tuple[str, int]], tables: Sequence[EngramTable]
 ) -> Optional[tuple[str, EngramTable]]:
-    """``(shard, table)`` for the split shard that holds a quant's own table.
-
-    The shard differs from the standalone file only in two ``split.*`` integers, so their byte
-    sizes are equal; one match is required. A wrong guess cannot load the wrong weights: llama.cpp
-    accepts one absent shard only when the set is a single tensor short of ``split.tensors.count``.
-    """
+    """The shard and standalone file differ only in two split.* integers, so their byte sizes are equal."""
     shards = list(shards)
     if len(shards) < 2:
         return None
@@ -371,8 +327,7 @@ _STANDALONE_HEADER_MAX_BYTES = 1 << 20
 def single_file_bundled_table(
     table_bytes: int, tables: Sequence[EngramTable]
 ) -> Optional[EngramTable]:
-    """The published table a single-file quant carries, matched on the byte size of its
-    ``per_layer_token_embd`` tensor; one match is required."""
+    """Matched on the byte size of the per_layer_token_embd tensor; one match is required."""
     if table_bytes <= 0:
         return None
     matches = [t for t in tables if 0 <= t.size_bytes - table_bytes <= _STANDALONE_HEADER_MAX_BYTES]
@@ -380,11 +335,7 @@ def single_file_bundled_table(
 
 
 def files_llama_reads(shard_paths: Sequence[str], ple_path: Optional[str]) -> list[str]:
-    """The GGUF files llama-server reads for ``shard_paths`` launched with ``--ple ple_path``.
-
-    Mirrors llama-model-loader.cpp: a backbone shard that is absent, or that holds only the
-    table, is skipped and the external table is appended.
-    """
+    """Mirrors llama-model-loader.cpp: an absent or table-only backbone shard is skipped, the table appended."""
     if not ple_path:
         return list(shard_paths)
     from hub.utils.gguf_lookup_tables import ple_only_local

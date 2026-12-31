@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Per-call sizes stay do_not_specialize (no recompile per shape); every tl.constexpr says why it is static."""
-
 import ast
 import pathlib
 
@@ -17,7 +15,7 @@ CASES = {
     },
     "fp8.py": {"_w8a8_block_fp8_matmul": ("M",), "_w8a8_block_fp8_matmul_tma": ("M",)},
     "nvfp4.py": {"_nvfp4_matmul_fwd_kernel": ("M",), "_nvfp4_matmul_dx_kernel": ("M",)},
-    # S only bounds rows and offsets the per-row LSE / delta; head_dim is the contiguous axis.
+    # S only bounds rows and offsets; head_dim is the contiguous axis.
     "large_head_attention.py": {
         name: ("S",)
         for name in (
@@ -30,7 +28,6 @@ CASES = {
             "_lh_bwd_dkdv_tma",
         )
     },
-    # NUM_TOKENS only feeds row masks and the TMA descriptor's row count, never the vectorized K / N axis.
     "moe/grouped_gemm/kernels/forward.py": {"_grouped_gemm_forward_kernel": ("NUM_TOKENS",)},
     "moe/grouped_gemm/kernels/backward.py": {
         "_grouped_gemm_dX_kernel": ("NUM_TOKENS",),
@@ -38,7 +35,7 @@ CASES = {
         "_grouped_gemm_dW_per_expert_kernel": ("NUM_TOKENS",),
     },
     "rope_embedding.py": {"_rope_embedding_QK": ("seqlen",)},
-    # Token rows only mask rows of the DoRA scale / GLU kernels; N is the contiguous axis.
+    # N is the contiguous axis; token rows only mask.
     "dora.py": {
         name: ("M",)
         for name in (
@@ -48,14 +45,11 @@ CASES = {
             "_dora_glu_backward_kernel",
         )
     },
-    # Element / byte / block counts only bound masks of the bitsandbytes stand-in's quantizer.
     "nf4_quantize.py": {
         "_quant4_kernel": ("n", "n_bytes", "n_blocks"),
         "_quant8_kernel": ("n", "n_blocks"),
     },
-    # The row count only masks the last row group of a program.
     "nf4_gemv.py": {"_gemv_nf4_kernel": ("N_ROWS",), "_gemv_nf4_words_kernel": ("N_ROWS",)},
-    # M (2 to 16 decode rows) and the weight sizes only bound masks and loop limits.
     "nf4_gemm_rows.py": {
         "_nf4_gemm_rows_kernel": ("M", "N", "K", "k_per_split"),
         "_splitk_sum_kernel": ("M", "N"),
@@ -66,7 +60,7 @@ CASES = {
     },
 }
 
-# Must stay specialized: % 16 hint on masked/vector loads; NF4 GEMV M_GROUPS == 1 folds the row split.
+# Stay specialized: % 16 load hint; NF4 GEMV folds M_GROUPS == 1.
 KEEP_SPECIALIZED = {
     "swiglu.py": {"_fg_kernel": ("n_elements",), "_DWf_DW_dfg_kernel": ("n_elements",)},
     "geglu.py": {

@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * Without adopt_load_intent_if_matched's memory and VRAM checks, settings never reach the child.
- */
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -55,7 +51,7 @@ test("a route this backend does not serve is not a reload", () => {
 });
 
 test("an answer that could not be had declines the shortcut", () => {
-  // Asymmetric on purpose: an extra reload is cheaper than silently keeping the old policy.
+  // An extra reload is cheaper than silently keeping the old policy.
   assert.equal(
     serverWideReloadRequired({ modelMemory: "unknown", vramBudget: NO }),
     true,

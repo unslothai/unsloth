@@ -3,6 +3,7 @@
 
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { useAppShellReadySignal } from "@/components/app-readiness";
+import { FieldHint } from "@/components/field-hint";
 import { SectionBox } from "@/components/section-box";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -43,11 +44,6 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/components/ui/tabs";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { hfApiToken, useHfTokenStore, useHubModelSearch } from "@/features/hub";
@@ -154,6 +150,7 @@ const SEARCH_INPUT_REASONS = new Set([
   "input-clear",
 ]);
 
+const NO_QUANTS: string[] = [];
 // Q8_0 falls back to F16 per tensor for dims not divisible by 32; no "auto".
 const LORA_GGUF_OUTTYPES = ["q8_0", "f16", "bf16", "f32"] as const;
 
@@ -233,12 +230,13 @@ export function ExportPage() {
     const s = useExportRuntimeStore.getState();
     return isExportPanelActive(s) && s.summary ? s.summary.method : null;
   });
-  const [quantLevels, setQuantLevels] = useState<string[]>(() => {
+  const [pickedQuants, setQuantLevels] = useState<string[]>(() => {
     const s = useExportRuntimeStore.getState();
     return isExportPanelActive(s) && s.summary?.method === "gguf"
       ? s.summary.quantLevels
       : [];
   });
+  const quantLevels = exportMethod === "gguf" ? pickedQuants : NO_QUANTS;
   const [useImatrix, setUseImatrix] = useState(false);
   const [npuQ4nx, setNpuQ4nx] = useState(false);
   const [reapSettings, setReapSettings] = useState<ReapSettings>(
@@ -391,8 +389,7 @@ export function ExportPage() {
     };
   }, []);
 
-  // Apply the ?run= deep link once its run appears in the checkpoint list: select the run and
-  // default to GGUF. The main checkpoint is auto-selected below, after the model-change effect.
+  // The main checkpoint is auto-selected below, after the model-change effect.
   const { run: preselectRun, imageLora: preselectImageLora } = useSearch({
     from: "/export",
   });
@@ -798,13 +795,6 @@ export function ExportPage() {
     localModelInputRef.current = localModelInput;
   }, [localModelInput]);
 
-  const handleMethodChange = (method: ExportMethod) => {
-    setExportMethod(method);
-    if (method !== "gguf") {
-      setQuantLevels([]);
-    }
-  };
-
   const estimateMethod =
     exportMethod === "gguf" && ggufTarget === "lora" && effectiveIsAdapter
       ? "lora"
@@ -889,16 +879,13 @@ export function ExportPage() {
     customSaveDirectory,
     defaultSaveDirectory,
   );
-  // Each merged format uploads a full model to the repo root, so several to one repo would collide.
-  // GGUF method exporting an adapter checkpoint as a GGUF LoRA; reuses the LoRA export path.
   const ggufAsLora =
     exportMethod === "gguf" &&
     ggufTarget === "lora" &&
     effectiveIsAdapter &&
     !isMacHost;
 
-  // REAP prunes the full model before a merged or full-model GGUF export (torch backends only).
-  // REAP merges the adapter, which the trained QAT scheme export needs kept.
+  // REAP prunes before merged or full-model GGUF export; it merges the adapter, so not QAT.
   const qatSelected =
     exportMethod === "merged" && selectedFormats.includes("qat");
   const reapMethodApplies =
@@ -911,8 +898,7 @@ export function ExportPage() {
     (exportMethod === "merged" || (exportMethod === "gguf" && !ggufAsLora));
   const showReap =
     !!moeInfo && reapAllowedSparsities(moeInfo).length > 0 && reapMethodApplies;
-  // With REAP on, a merged / full-model GGUF export started before the new source's probe
-  // answers would go out unpruned. Other methods never send REAP, so they never wait.
+  // With REAP on, merged or full-model GGUF export must await the probe, or goes unpruned.
   const reapPending =
     reapMethodApplies &&
     reapProbePending(reapSettings, moeProbeKey, moeState?.key);
@@ -1395,31 +1381,11 @@ export function ExportPage() {
                             >
                               <label className={FIELD_LABEL}>
                                 Checkpoint
-                                <Tooltip disableHoverableContent={false}>
-                                  <TooltipTrigger asChild={true}>
-                                    <button
-                                      type="button"
-                                      className="text-foreground/70 hover:text-foreground"
-                                    >
-                                      <HugeiconsIcon
-                                        icon={InformationCircleIcon}
-                                        className="size-3"
-                                      />
-                                    </button>
-                                  </TooltipTrigger>
-                                  <TooltipContent>
-                                    Choose a saved checkpoint to export. Lower loss
-                                    generally means better quality.{" "}
-                                    <a
-                                      href="https://unsloth.ai/docs/basics/inference-and-deployment"
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-primary underline"
-                                    >
-                                      Read more
-                                    </a>
-                                  </TooltipContent>
-                                </Tooltip>
+                                <FieldHint
+                                  text="Choose a saved checkpoint to export. Lower loss generally means better quality."
+                                  label="Checkpoint"
+                                  docsHref="https://unsloth.ai/docs/basics/inference-and-deployment"
+                                />
                               </label>
                               <Select
                                 value={checkpoint ?? ""}
@@ -1737,13 +1703,13 @@ export function ExportPage() {
                           <FullInstallDialog
                             open={fullInstallOpen}
                             onOpenChange={setFullInstallOpen}
-                            onConfirm={() => void fullInstall.repairInstall()}
+                            onConfirm={() => void fullInstall.upgradeToFull()}
                           />
                         )}
 
                         <MethodPicker
                           value={exportMethod}
-                          onChange={handleMethodChange}
+                          onChange={setExportMethod}
                           disabledMethods={
                             adapterExportOnly &&
                             effectiveIsAdapter &&

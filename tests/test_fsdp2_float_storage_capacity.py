@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""fsdp2_qlora is loaded from its file: importing unsloth needs a GPU."""
+"""Loaded from file: importing unsloth needs a GPU."""
 
 import importlib
 import importlib.util
@@ -14,9 +14,9 @@ bnb = pytest.importorskip("bitsandbytes")
 import bitsandbytes.functional as F  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parents[1]
-# (rows, cols): ceil(n / 2) bytes not a multiple of 2 (and 4), then aligned controls.
+# (rows, cols): ceil(n / 2) is not a multiple of 2 (and 4).
 _SHORT = ((2, 3), (3, 6), (5, 10), (7, 7), (1, 1), (129, 130), (130, 129))
-# Odd widths only: even widths hit the native CPU dequant, which views exactly ceil(n / 2) bytes.
+# Even widths hit the native CPU dequant, which views exactly ceil(n / 2) bytes.
 _ODD_WIDTH = tuple(shape for shape in _SHORT if shape[-1] % 2)
 _ALIGNED = ((64, 64), (4, 8), (130, 256))
 _STORAGE = (torch.bfloat16, torch.float16, torch.float32)
@@ -33,7 +33,6 @@ def _load():
 @pytest.fixture
 def q(monkeypatch):
     global bnb, F
-    # Whatever bitsandbytes is live now (an earlier test may have swapped in Unsloth's stand-in).
     bnb = importlib.import_module("bitsandbytes")
     F = importlib.import_module("bitsandbytes.functional")
     if getattr(bnb, "__unsloth_shim__", False):
@@ -50,7 +49,7 @@ def _need(n, storage):
     return -(-(-(-n // 2)) // item) * item
 
 
-# 0.50+ CPU dequantize reads only the payload of a padded buffer; older CPU backends size output from it.
+# bnb 0.50+ CPU dequantize reads only the payload; older ones size output from the padded buffer.
 _PADDED_CPU_DEQUANT = tuple(int(x) for x in bnb.__version__.split(".")[:2]) >= (0, 50)
 
 

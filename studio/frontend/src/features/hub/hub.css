@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
-/* Hub feature CSS, imported once from studio/frontend/src/index.css. */
-
 :root {
   --format-gguf: #60a5fa;
   --format-checkpoint: #f472b6;
@@ -13,8 +11,7 @@
   --status-danger: #ef4444;
   --status-success: #11b686;
   --status-asset: #9270c4;
-  /* Fixed ink for --status-success: --primary-foreground follows a custom accent and would
-   lose contrast. */
+  /* Fixed ink: --primary-foreground follows a custom accent and would lose contrast. */
   --status-success-foreground: #0d0d0d;
 }
 
@@ -45,7 +42,6 @@
 }
 
 @layer base {
-  /* Shared measure for centered Hub columns; container-relative with a floor and a cap. */
   .hub-page {
     --hub-measure: clamp(1100px, 94%, 1760px);
     --hub-measure-compact: clamp(860px, 94%, 1180px);
@@ -66,7 +62,7 @@
     }
   }
 
-  /* Borderless soft-fill control. `!important` beats shadcn Input utilities in the utilities layer. */
+  /* `!important` beats shadcn Input utilities in the utilities layer. */
   .field-soft {
     background-color: color-mix(in srgb, var(--foreground) calc(5% * var(--contrast-wash-gain, 1)), transparent) !important;
     border: 0;
@@ -74,7 +70,7 @@
     transition: background-color 160ms ease;
   }
 
-  /* [aria-expanded] too: option-menu triggers are plain buttons that mark open that way. */
+  /* Option-menu triggers are plain buttons that mark open with aria-expanded. */
   .field-soft:hover,
   .field-soft:active,
   .field-soft[data-state="open"],
@@ -87,8 +83,7 @@
     outline: none;
   }
 
-  /* Rest is --accent held back (not a separate wash) so rest and hover keep their order at
-   every contrast setting. */
+  /* Rest is --accent held back so rest and hover keep their order at every contrast setting. */
   .dark .field-soft {
     background-color: color-mix(in srgb, var(--accent) 60%, transparent) !important;
   }
@@ -329,75 +324,7 @@
     border-color: transparent;
   }
 
-  .hub-page .hub-model-card-art {
-    --hub-model-card-accent: var(
-      --hub-card-art-accent,
-      var(--hub-card-border-accent)
-    );
-    --hub-model-card-art-base: var(--background);
-    position: relative;
-    background: radial-gradient(
-        115% 90% at 18% 8%,
-        color-mix(in srgb, var(--hub-model-card-accent) 20%, transparent),
-        transparent 58%
-      ),
-      radial-gradient(
-        90% 80% at 86% 18%,
-        color-mix(in srgb, var(--hub-model-card-accent) 14%, transparent),
-        transparent 60%
-      ),
-      linear-gradient(
-        160deg,
-        color-mix(
-            in srgb,
-            var(--hub-model-card-accent) 10%,
-            var(--hub-model-card-art-base)
-          )
-          0%,
-        color-mix(
-            in srgb,
-            var(--hub-model-card-accent) 18%,
-            var(--hub-model-card-art-base)
-          )
-          52%,
-        color-mix(
-            in srgb,
-            var(--hub-model-card-accent) 11%,
-            var(--hub-model-card-art-base)
-          )
-          100%
-      );
-  }
-
-  .hub-page .hub-model-card-art::after {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    border-radius: inherit;
-    background: linear-gradient(
-        90deg,
-        var(--hub-card-inner-edge),
-        transparent 72%
-      )
-      top left / 58% 1px no-repeat,
-      linear-gradient(270deg, var(--hub-card-inner-edge), transparent 72%) top
-      right / 42% 1px no-repeat;
-    content: "";
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  html.dark .hub-page .hub-model-card-art {
-    background: linear-gradient(
-      160deg,
-      color-mix(in srgb, var(--hub-model-card-accent) 76%, #0b0b0d) 0%,
-      color-mix(in srgb, var(--hub-model-card-accent) 92%, #0b0b0d) 52%,
-      color-mix(in srgb, var(--hub-model-card-accent) 70%, #0b0b0d) 100%
-    );
-  }
-
   .hub-page .hub-trending-card {
-    /* Flat neutral card surface; the light-theme block recolours it and adds the shadow. */
     --hub-trending-surface: color-mix(in srgb, var(--foreground) calc(7% * var(--contrast-wash-gain, 1)), var(--background));
     --hub-trending-surface-hover: color-mix(in srgb, var(--foreground) calc(10% * var(--contrast-wash-gain, 1)), var(--background));
     --hub-trending-title-ink: rgb(255 255 255 / 0.94);
@@ -450,15 +377,6 @@
     opacity: 0;
   }
 
-  .hub-page .hub-trending-card .hub-model-card-art,
-  html.dark .hub-page .hub-trending-card .hub-model-card-art {
-    background: transparent;
-  }
-
-  .hub-page .hub-trending-card .hub-model-card-art::after {
-    opacity: 0;
-  }
-
   .hub-page .hub-trending-title {
     color: var(--hub-trending-title-ink);
   }
@@ -473,13 +391,6 @@
     color: rgb(255 255 255 / 0.82);
   }
 
-  .hub-page .hub-focused-heading {
-    font-size: calc(1.125rem * var(--ui-font-scale, 1));
-    font-weight: 600;
-    letter-spacing: 0;
-    color: var(--foreground);
-  }
-
   html:not(.dark) .hub-page {
     background-color: var(--background);
   }
@@ -488,10 +399,6 @@
   html:not(.dark) .hub-page .border-r,
   html:not(.dark) .hub-page .border-t.border-border {
     border-color: color-mix(in srgb, var(--foreground) calc(6% * var(--contrast-edge-gain, 1)), transparent);
-  }
-
-  html:not(.dark) .hub-page .hub-side-surface {
-    background-color: var(--background);
   }
 
   html:not(.dark) .hub-page .hub-tag-soft,
@@ -518,10 +425,6 @@
   html.dark .hub-page .border-r,
   html.dark .hub-page .border-t.border-border {
     border-color: color-mix(in srgb, var(--foreground) calc(5% * var(--contrast-edge-gain, 1)), transparent);
-  }
-
-  html.dark .hub-page .hub-side-surface {
-    background-color: transparent;
   }
 
   html.dark .hub-page .hub-tag-soft,
@@ -626,7 +529,6 @@
     color: var(--foreground);
   }
 
-  /* --accent plus a little --foreground: the menu already rests near --accent. */
   html.dark .hub-menu-instant [data-slot="select-item"]:focus,
   html.dark .hub-menu-instant [data-slot="select-item"][data-highlighted],
   html.dark .hub-menu-instant [role="option"][data-highlighted] {
@@ -634,7 +536,7 @@
     color: var(--foreground);
   }
 
-  /* Opaque trigger tone: a floating menu has no fixed backdrop for a translucent one. */
+  /* Opaque: a floating menu has no fixed backdrop for a translucent tone. */
   html.dark .hub-menu-instant {
     background-color: color-mix(in srgb, var(--accent) 60%, var(--popover)) !important;
   }
@@ -670,12 +572,8 @@
     -webkit-user-select: none;
   }
 
-  /* Canonical segmented-control look. Un-scoped from .hub-page so every
-     segmented toggle in the app (Hub Discover/On Device, Models/Datasets,
-     Unsloth/All, Recent/Name/Size, plus Settings + Train tabs) shares one
-     design: a soft track with a white, softly-shadowed sliding pill. */
-  /* The selected pill sits at -z-10 under every segment's label (see
-     SegmentedPill), so the track keeps it from sinking below the page. */
+  /* Deliberately unscoped from .hub-page: every segmented toggle in the app shares this look. */
+  /* The pill is at -z-10, so isolation keeps it from sinking below the page. */
   .hub-tab-toggle {
     isolation: isolate;
   }
@@ -696,8 +594,7 @@
     box-shadow: none;
   }
 
-  /* On elevated panels sink the track toward the page so the halves stay distinct. No wash
-   gain: this one darkens. */
+  /* No wash gain on this track: it darkens. */
   html.dark :is(.menu-soft-surface, .menu-soft-surface-up, [data-slot="dialog-content"]),
   html.dark :is(.menu-soft-surface, .menu-soft-surface-up, [data-slot="dialog-content"]) .bg-background[class*="dark:bg-"] {
     --hub-tab-track: color-mix(in srgb, var(--background) 27%, transparent);
@@ -718,18 +615,13 @@
     background-color: color-mix(in srgb, var(--foreground) calc(5% * var(--contrast-wash-gain, 1)), var(--background));
   }
 
-  /* Code box pills sit on the box, not the page: flat grey. */
   html:not(.dark) .example-pills .hub-tab-toggle-pill,
   html:not(.dark) .example-pills .hub-tab-toggle-pill:hover {
     background-color: color-mix(in srgb, var(--foreground) calc(7% * var(--contrast-wash-gain, 1)), var(--background));
     box-shadow: none;
   }
 
-  /* The selected segment takes --accent, the app's one selection colour, so it
-     reads like every other lit row. As its own wash it was scaled by the wash
-     gain, which falls much further than the token does: at the bottom of the
-     contrast range the selected tab sank to barely above its own track. Hover
-     is the same colour, so a selected segment stays put under the pointer. */
+  /* Selected uses --accent, not a wash: washes fade into the track at low contrast. */
   html.dark .hub-tab-toggle-pill,
   html.dark .hub-tab-toggle-pill:hover {
     background-color: var(--accent);
@@ -737,7 +629,6 @@
     box-shadow: none;
   }
 
-  /* Standalone pill buttons get hover back, mixed into --accent rather than washed. */
   html.dark .hub-tab-toggle-pill.hub-pill-action:hover {
     background-color: color-mix(in srgb, var(--foreground) 8%, var(--accent));
   }
@@ -746,8 +637,6 @@
     background-color: var(--accent);
   }
 
-  /* The Train page's cards sit a step from --accent, so its tabs and toggles take the picker's
-     treatment below: the pill lifts toward white and the track sinks below the card. */
   html.dark .elevated-card {
     --hub-tab-track: color-mix(in srgb, var(--background) 55%, transparent);
   }
@@ -756,11 +645,9 @@
     background-color: color-mix(in srgb, var(--accent), white 7.5%);
   }
 
-  /* The picker's panel is --sidebar, a step from --accent: its controls lift toward white to stand off it. */
+  /* The picker's --sidebar panel is close to --accent, so its controls lift toward white. */
   html.dark .unsloth-model-selector-menu {
     --picker-control-lit: color-mix(in srgb, var(--accent), white 7.5%);
-    /* Sunk further than the panel default's 27%: with the selected pill lifted, the unselected
-       half needs to sit below the panel to read as off. */
     --hub-tab-track: color-mix(in srgb, var(--background) 55%, transparent);
   }
   html.dark .unsloth-model-selector-menu .hub-tab-toggle-pill,
@@ -779,7 +666,6 @@
   html.dark .unsloth-model-selector-menu .field-soft:is(:hover, :active, :focus-visible) {
     background-color: var(--picker-control-lit) !important;
   }
-  /* Open, the trigger keeps the menu's tone so the two read as one piece. */
   html.dark .unsloth-model-selector-menu .field-soft:is([data-state="open"], [aria-expanded="true"]):not(:hover) {
     background-color: color-mix(in srgb, var(--accent), white 3.5%) !important;
   }
@@ -1029,7 +915,7 @@
       bottom right / 34% 82% no-repeat;
   }
 
-  /* Light theme uses a full hairline ring; the corner-mask brackets pixelate on light bg. */
+  /* Light theme uses a full hairline ring; corner-mask brackets pixelate on light bg. */
   html:not(.dark) .hub-avatar-tile::after {
     -webkit-mask: none;
     mask: none;
@@ -1043,7 +929,6 @@
     );
   }
 
-  /* Badge with a check-shaped hole; fill follows currentColor. */
   .hub-verified-badge {
     display: inline-block;
     background-color: currentColor;
@@ -1122,7 +1007,6 @@
     }
   }
 
-  /* Scope paint/layout so large README markdown does not trigger route-wide recalculation. */
   .hub-readme-prose {
     content-visibility: auto;
     contain-intrinsic-size: auto 640px;
@@ -1137,7 +1021,7 @@
     display: none;
   }
 
-  /* data-badge-row: a p/div holding two or more linked images, set by lib/badge-rows.ts. */
+  /* data-badge-row is set by lib/badge-rows.ts. */
   .hub-readme-prose :is(p, div)[data-badge-row] {
     display: flex;
     flex-wrap: wrap;
@@ -1163,7 +1047,6 @@
     margin-block: 0;
   }
 
-  /* Shared inspector action pills; width and disabled tint are layered inline by callers. */
   .hub-action-btn {
     display: inline-flex;
     height: calc(2.25rem * var(--ui-space-scale, 1));
@@ -1196,7 +1079,6 @@
     cursor: not-allowed;
   }
 
-  /* Lock every glyph to one scaled size so swapping icons cannot drift the layout. */
   .hub-action-btn svg {
     width: calc(1rem * var(--ui-space-scale, 1));
     height: calc(1rem * var(--ui-space-scale, 1));
@@ -1212,7 +1094,7 @@
     white-space: nowrap;
     border-radius: 9999px;
     background-color: var(--status-success);
-    /* The play glyph's empty right side reads as padding on the left, so the right gets more. */
+    /* The play glyph's empty right side reads as left padding, so the right gets more. */
     padding: calc(0.625rem * var(--ui-space-scale, 1)) calc(1rem * var(--ui-space-scale, 1))
       calc(0.625rem * var(--ui-space-scale, 1)) calc(0.875rem * var(--ui-space-scale, 1));
     margin-inline-start: calc(0.5rem * var(--ui-space-scale, 1));
@@ -1263,7 +1145,6 @@
     flex-shrink: 0;
   }
 
-  /* Spinner/cancel swap in one 16px slot so the percentage label never shifts. */
   .hub-cta-indicator {
     position: relative;
     display: inline-flex;
@@ -1272,43 +1153,6 @@
     flex-shrink: 0;
     align-items: center;
     justify-content: center;
-  }
-
-  /* Hover-revealed row action; needs a `.group/dl` ancestor for the hover scope. */
-  .hub-row-action {
-    position: absolute;
-    right: calc(0.25rem * var(--ui-space-scale, 1));
-    top: 50%;
-    display: inline-flex;
-    width: calc(1.75rem * var(--ui-space-scale, 1));
-    height: calc(1.75rem * var(--ui-space-scale, 1));
-    transform: translateY(-50%);
-    align-items: center;
-    justify-content: center;
-    border-radius: 9999px;
-    color: var(--muted-foreground);
-    opacity: 0;
-    cursor: pointer;
-    transition: opacity 150ms, color 150ms;
-  }
-
-  .group\/dl:hover .hub-row-action,
-  .hub-row-action:focus-visible {
-    opacity: 1;
-  }
-
-  .hub-row-action:hover {
-    color: rgb(225 29 72);
-  }
-
-  .dark .hub-row-action:hover {
-    color: rgb(251 113 133);
-  }
-
-  .hub-row-action svg {
-    width: calc(1rem * var(--ui-space-scale, 1));
-    height: calc(1rem * var(--ui-space-scale, 1));
-    flex-shrink: 0;
   }
 }
 
@@ -1349,152 +1193,6 @@
     font-weight: 600;
     color: var(--foreground);
     font-variant-numeric: tabular-nums;
-  }
-
-  .hub-page .hub-hero {
-    --hub-hero-fill: color-mix(in srgb, var(--foreground) calc(3.2% * var(--contrast-wash-gain, 1)), transparent);
-    --hub-card-border-accent: var(--foreground);
-    --hub-card-edge-mix: 2.2%;
-    --hub-card-inner-accent: var(--background);
-    --hub-card-inner-mix: 12%;
-    --hub-card-inner-opacity: 0.14;
-    --hub-card-corner-mix: 8.5%;
-    --hub-card-corner-opacity: 0.48;
-    --hub-hero-edge: color-mix(
-      in srgb,
-      var(--hub-card-border-accent) var(--hub-card-edge-mix),
-      transparent
-    );
-    --hub-hero-inner-edge: color-mix(
-      in srgb,
-      var(--hub-card-inner-accent) var(--hub-card-inner-mix),
-      transparent
-    );
-    --hub-hero-corner-edge: color-mix(
-      in srgb,
-      var(--hub-card-border-accent) var(--hub-card-corner-mix),
-      transparent
-    );
-    position: relative;
-    overflow: hidden;
-    border-radius: var(--radius-3xl);
-    border: 1px solid transparent;
-    background-color: var(--hub-hero-fill);
-  }
-
-  .hub-page .hub-hero::before,
-  .hub-page .hub-hero::after {
-    position: absolute;
-    border-radius: inherit;
-    content: "";
-    pointer-events: none;
-  }
-
-  .hub-page .hub-hero::before {
-    inset: 1px;
-    border: 1px solid var(--hub-hero-inner-edge);
-    opacity: 0;
-  }
-
-  .hub-page .hub-hero::after {
-    inset: 0;
-    border: 1px solid var(--hub-hero-corner-edge);
-    opacity: 0;
-    -webkit-mask:
-      linear-gradient(
-        90deg,
-        #000 0 76px,
-        rgb(0 0 0 / 94%) 34%,
-        rgb(0 0 0 / 58%) 76%,
-        transparent 100%
-      )
-      top left / 48% 44px no-repeat,
-      linear-gradient(
-        180deg,
-        #000 0 54px,
-        rgb(0 0 0 / 68%) 86px,
-        transparent 140px
-      )
-      top left / 44px 160px no-repeat,
-      linear-gradient(
-        270deg,
-        #000 0 76px,
-        rgb(0 0 0 / 94%) 34%,
-        rgb(0 0 0 / 58%) 76%,
-        transparent 100%
-      )
-      bottom right / 48% 44px no-repeat,
-      linear-gradient(
-        0deg,
-        #000 0 54px,
-        rgb(0 0 0 / 68%) 86px,
-        transparent 140px
-      )
-      bottom right / 44px 160px no-repeat;
-    mask:
-      linear-gradient(
-        90deg,
-        #000 0 76px,
-        rgb(0 0 0 / 94%) 34%,
-        rgb(0 0 0 / 58%) 76%,
-        transparent 100%
-      )
-      top left / 48% 44px no-repeat,
-      linear-gradient(
-        180deg,
-        #000 0 54px,
-        rgb(0 0 0 / 68%) 86px,
-        transparent 140px
-      )
-      top left / 44px 160px no-repeat,
-      linear-gradient(
-        270deg,
-        #000 0 76px,
-        rgb(0 0 0 / 94%) 34%,
-        rgb(0 0 0 / 58%) 76%,
-        transparent 100%
-      )
-      bottom right / 48% 44px no-repeat,
-      linear-gradient(
-        0deg,
-        #000 0 54px,
-        rgb(0 0 0 / 68%) 86px,
-        transparent 140px
-      )
-      bottom right / 44px 160px no-repeat;
-  }
-
-  html.dark .hub-page .hub-hero {
-    --hub-hero-fill: var(--card);
-    --hub-card-border-accent: var(--foreground);
-    --hub-card-edge-mix: 2.8%;
-    --hub-card-inner-accent: var(--foreground);
-    --hub-card-inner-mix: 2.5%;
-    --hub-card-inner-opacity: 0.22;
-    --hub-card-corner-mix: 9.5%;
-  }
-
-  .hub-page .hub-hero-panel {
-    border-radius: var(--radius-xl);
-    border: 1px solid transparent;
-    background-color: color-mix(in srgb, var(--background) 72%, transparent);
-  }
-
-  html.dark .hub-page .hub-hero-panel {
-    border-color: transparent;
-    background-color: color-mix(in srgb, var(--foreground) calc(3.46% * var(--contrast-wash-gain, 1)), var(--background));
-  }
-
-  .hub-page .hub-hero-orb {
-    position: absolute;
-    border-radius: 9999px;
-    background-color: color-mix(in srgb, var(--foreground) calc(4.5% * var(--contrast-wash-gain, 1)), transparent);
-    opacity: 0.42;
-  }
-
-  .hub-page .hub-hero-orb-accent {
-    background-color: color-mix(in srgb, var(--foreground) calc(8% * var(--contrast-wash-gain, 1)), transparent);
-    opacity: 0.34;
   }
 
   .hub-page .hub-section-chevron {
@@ -1559,10 +1257,8 @@ html.dark .hub-page [data-hub-scroll="true"]::-webkit-scrollbar-thumb {
   background: oklch(0.55 0 0 / 0.16);
 }
 
-/* .hub-modal-pe-guard goes inert behind a modal via region-keyed rules in index.css: a
- body[data-scroll-locked] descendant rule made WebKit re-match a long chat on every modal toggle. */
+/* index.css keys .hub-modal-pe-guard by region: body[data-scroll-locked] rules made WebKit re-match long chats. */
 
-/* Model filter ranges: two thumbs share a track, so smaller than a single slider. */
 .hub-range {
   --hub-range-thumb: calc(1rem * var(--ui-space-scale, 1));
   --hub-range-track: calc(0.1875rem * var(--ui-space-scale, 1));

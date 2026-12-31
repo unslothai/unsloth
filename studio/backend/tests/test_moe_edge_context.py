@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 import sys
 import threading
 from pathlib import Path
@@ -43,15 +42,16 @@ _LOW_RAM = [
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
-    if not hasattr(os, "fork"):
-        pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
     ids = {
         k: f"{k[0]}|{k[1]}|v24|g4|r{k[3] if len(k) > 3 else 64}|free_{k[2]}"
         for k in _CELLS + _LOW_RAM
     }
     got = H.plan_variants(
         tmp_path_factory.mktemp("moe_edge"),
-        [(list(ids.values()), {"UNSLOTH_MOE_EDGE_CTX": level}) for level in ("0", "")],
+        [
+            (list(ids.values()), {"UNSLOTH_MOE_EDGE_CTX": level, "UNSLOTH_MOE_LEAST_CONTEXT": "0"})
+            for level in ("0", "")
+        ],
         profiles = {
             f"free_{f}": {"free_mib": f, "total_mib": 24564} for x in _SWEEP.values() for f in x
         },

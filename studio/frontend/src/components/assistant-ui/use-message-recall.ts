@@ -16,7 +16,8 @@ export function useMessageRecall(enabled: boolean): (event: KeyboardEvent<HTMLTe
       const input = event.currentTarget;
       const { value, selectionStart, selectionEnd } = input;
       if (selectionStart !== selectionEnd || (selectionEnd !== value.length && selectionEnd !== 0)) return;
-      const next = recallMessage(event.key, value, shown.current, sentMessageTexts(aui.thread().getState().messages));
+      const { messages } = aui.thread().getState();
+      const next = recallMessage(event.key, value, shown.current, sentMessageTexts(messages));
       if (!next) return;
       event.preventDefault();
       shown.current = next.text ? next : null;

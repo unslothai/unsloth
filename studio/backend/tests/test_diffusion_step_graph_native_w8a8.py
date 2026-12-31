@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A step CUDA graph is declined over an uncompiled denoiser whose native int8 W8A8 linears run compiled.
-
-The compiled W8A8 function never runs inside a CUDA-graph capture, so the captured step bakes the eager rotate /
-quantise / int_mm / rescale kernels. On a T4, FLUX.3 Klein int8 (fp16, whole-model compile declined) at Speed default
-rendered 42.5 s per image with the graph and 34 s at Speed off; with the graph disabled, Speed default was back to 33.4 s.
-"""
-
 from __future__ import annotations
 
 import types
@@ -41,7 +34,7 @@ def runtime(monkeypatch):
 
 
 def test_a_card_whose_compiled_linear_failed_keeps_its_graph(runtime, monkeypatch):
-    # A per-card failure leaves only eager kernels there, so there is no compiled linear to keep out of a graph.
+    # A failed card has no compiled linear to keep out of a graph.
     dit = _dit(act_int8 = True)
     card = nq._device_key(None)
     monkeypatch.setitem(nq._FUSED_STATE, "devices", {card: "RuntimeError('boom')"})
@@ -113,7 +106,7 @@ def test_apply_speed_optims_declines_the_graph_only_over_an_eager_native_w8a8_de
         )
     except Exception as exc:  # noqa: BLE001 - CPU host: only the graph decision is under test
         pytest.skip(f"apply_speed_optims needs more of a CUDA host here: {exc!r}")
-    # fp16 cards only: a bf16 load keeps its graph whatever its linears are.
+    # fp16 cards only: bf16 keeps its graph.
     declined = native and not applied.get("compiled") and dtype == "float16"
     assert bool(installed) is not declined
     if declined:

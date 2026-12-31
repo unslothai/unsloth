@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU torch.compile: AVX512 and AVX2 runs that share one Inductor cache folder both compute the right result."""
-
 import json
 import os
 import shutil

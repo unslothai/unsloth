@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""r75 expert-first: Auto drops DSpark for DeepSeek-V4.1-Flash-1214 UD-IQ1_S spilled on one 32 GB or 24 GB CUDA card."""
-
 from __future__ import annotations
 
 import inspect
@@ -18,7 +16,6 @@ import core.inference.llama_cpp as lc  # noqa: E402
 SWITCH = "UNSLOTH_DSV41_EXPERT_FIRST"
 MODEL = "/m/dsv4/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf"
 DRAFT = "/m/dsv4/dspark-DeepSeek-V4.1-Flash-1214-Q8_0.gguf"
-# FLEET4 dsv4 box: RTX 5090 32607 MiB, 241 GiB RAM; planner probe at the corrected Auto context.
 GOOD = dict(
     architecture = "deepseek41",
     n_layers = 40,
@@ -61,7 +58,6 @@ def test_kill_switch(value, monkeypatch):
 
 
 SWITCH_24G = "UNSLOTH_DSV41_EXPERT_FIRST_24G"
-# RTX 4090 host: probe 12.9% resident without DSpark vs 5.5% with it.
 GOOD_24G = dict(gpu_total_mib = [24564], host_ram_mib = 251 * 1024, expert_shares = (0.129, 0.055))
 
 
@@ -93,16 +89,16 @@ def test_24g_card_follows_the_master_switch():
         (163840, 24109, 24564, 241 * 1024, {}, True),
         (189440, 24124, 24576, 251 * 1024, {}, True),
         (189440, 23552, 23552, 230 * 1024, {}, True),
-        (189696, 24124, 24576, 251 * 1024, {}, False),  # past 4090 Auto fit ceiling (189440)
+        (189696, 24124, 24576, 251 * 1024, {}, False),  # past 4090 Auto ceiling (189440)
         (130816, 24109, 24564, 241 * 1024, {}, False),
-        (131072, 22000, 24564, 241 * 1024, {}, False),  # occupied 24 GB card (< 23 GiB free)
+        (131072, 22000, 24564, 241 * 1024, {}, False),  # occupied 24 GB (< 23 GiB free)
         (131072, 23034, 23034, 241 * 1024, {}, False),  # L4 22.5 GiB
-        (131072, 24109, 24564, 229 * 1024, {}, False),  # < 230 GiB available RAM
-        (131072, 30000, 32607, 241 * 1024, {}, False),  # occupied 32 GB card stays < 31 GiB rule
-        (161024, 32111, 32607, 241 * 1024, {}, False),  # 32 GB f16 Auto ceiling (160768) unchanged
+        (131072, 24109, 24564, 229 * 1024, {}, False),
+        (131072, 30000, 32607, 241 * 1024, {}, False),  # occupied 32 GB card
+        (161024, 32111, 32607, 241 * 1024, {}, False),  # 32 GB f16 Auto ceiling is 160768
         (131072, 24109, 24564, 241 * 1024, {SWITCH_24G: "0"}, False),
-        (131072, 32111, 32607, 241 * 1024, {SWITCH_24G: "0"}, True),  # 32 GB unaffected
-        (131072, 24109, None, 241 * 1024, {}, False),  # unknown card total stays off
+        (131072, 32111, 32607, 241 * 1024, {SWITCH_24G: "0"}, True),
+        (131072, 24109, None, 241 * 1024, {}, False),
         (131072, 24109, 0, 241 * 1024, {}, False),
         (
             131072,
@@ -111,7 +107,7 @@ def test_24g_card_follows_the_master_switch():
             241 * 1024,
             {"UNSLOTH_DSV41_EXPERT_FIRST": "0"},
             True,
-        ),  # master switch: caller
+        ),
     ],
 )
 def test_24g_fixed_context_window_and_switches(ctx, free, total, avail, env, want):
@@ -132,8 +128,8 @@ def test_24g_fixed_context_window_and_switches(ctx, free, total, avail, env, wan
     "shares, want",
     [
         ((0.129, 0.055), True),
-        ((0.10, 0.05), False),  # < 6 points back
-        ((0.30, 0.16), False),  # the drafter already leaves >= 15% resident
+        ((0.10, 0.05), False),
+        ((0.30, 0.16), False),
         (None, False),
     ],
 )
@@ -170,7 +166,7 @@ def test_other_models(kw):
 @pytest.mark.parametrize(
     "kw",
     [
-        dict(gpu_total_mib = [23034]),  # L4 (22.5 GiB): not measured
+        dict(gpu_total_mib = [23034]),  # L4 (22.5 GiB)
         dict(gpu_total_mib = [16303]),  # 5070 Ti
         dict(gpu_total_mib = [49140]),  # 6000 Ada
         dict(gpu_total_mib = [97887]),  # RTX PRO 6000
@@ -190,10 +186,10 @@ def test_other_hosts(kw):
     [
         ((0.201, 0.126), True),
         ((0.20, 0.14), True),
-        ((0.20, 0.15), False),  # drafter already leaves >= 15% resident
-        ((0.18, 0.13), False),  # < 6 points back
-        ((1.0, 1.0), False),  # resident either way
-        (None, False),  # probe declined
+        ((0.20, 0.15), False),
+        ((0.18, 0.13), False),
+        ((1.0, 1.0), False),
+        (None, False),
     ],
 )
 def test_probe_threshold(shares, want):
@@ -204,7 +200,7 @@ def test_planner_call_site_is_auto_only_and_keeps_ub_1024():
     src = inspect.getsource(lc.LlamaCppBackend)
     i = src.index("_dsv41_expert_first_ok(")
     gate = src[src.rindex("if (", 0, src.rindex("_sidecar_spill_expert_shares()", 0, i)) : i]
-    # Explicit spec choices (DSpark, ngram, off) never reach it; only Auto with an engaged GPU DSpark does.
+    # Only Auto with an engaged GPU DSpark reaches it.
     for cond in (
         '_spec_canon_requested == "auto"',
         '_mtp_effective == "dspark"',

@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Decode with an explicit position past the rows the prefill built, for the models with their own
-decode loop (Gemma2, Cohere, Granite, FalconH1).
-
-The RoPE cache only builds the rows a forward asks for, so a prefill without position_ids on a
-model whose max_position_embeddings exceeds the 32768-row starting cache leaves later rows unbuilt.
-A decode step at such a position must still read a valid row, matching the decode after a prefill
-that built every row. Runs in a subprocess because an out-of-range index is a CUDA device assert.
-"""
+"""Runs in a subprocess because an out-of-range RoPE row index is a CUDA device assert."""
 
 import os
 import subprocess
@@ -156,7 +149,7 @@ class _Rope:
 def test_decode_rotary_seq_len_syncs_only_when_rows_can_be_missing():
     from unsloth.models.llama import _decode_rotary_seq_len
 
-    # Every supported position is in the eager cache (max_position_embeddings <= 32768): no sync.
+    # max_position_embeddings <= 32768: every position is in the eager cache, so no sync.
     assert _decode_rotary_seq_len(_Rope(8192, 8192), 9, _NoSync()) == 9
     assert _decode_rotary_seq_len(_Rope(8192, 8192), 9, None) == 9
     # Lazy rows past the floor: one sync, covering the explicit position.

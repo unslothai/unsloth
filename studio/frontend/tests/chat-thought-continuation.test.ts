@@ -320,8 +320,6 @@ test("Continue response leads the More menu and yields to the Resume bar", () =>
     thread,
     /\{inlineEdit && <EditAssistantMessageButton \/>\}\n\s*\{!researchRunId && !researchActive && \(\n\s*reloadUnavailableReason \? reloadButton : \(\n\s*<ActionBarPrimitive\.Reload[\s\S]*?<\/ActionBarPrimitive\.Reload>\n\s*\)\n\s*\)\}\n\s*\{ttsEnabled && \(\n\s*<MessagePrimitive\.If speaking=\{false\}>\n\s*<ActionBarPrimitive\.Speak[\s\S]*?<MessageStopReading \/>\n\s*<\/MessagePrimitive\.If>\n\s*<ForkCountBadge \/>\n\s*<ForkMessageButton \/>\n\s*<DeleteMessageButton \/>/,
   );
-  // A stopped reply already offers Resume; a reply being edited continues from the saved text;
-  // a blocked reply shows the item disabled with the reason.
   assert.match(
     thread,
     /if \(!completed \|\| reason \|\| editing\) \{\n\s*return null;\n\s*\}\n\s*if \(blocker\) \{\n\s*return \(\n\s*<ActionBarMorePrimitive\.Item\n\s*disabled=\{true\}/,
@@ -337,4 +335,17 @@ test("Vertex shares Gemini's thought replay and resume in the adapter", () => {
     adapter,
     /const hasGeminiReplayContinuation = Boolean\(\s*continuation &&\s*isGeminiApiProviderType\(externalProvider\?\.providerType\)/,
   );
+});
+
+test("a resumed tool turn numbers its thoughts after the finished ones", () => {
+  const time = clock();
+  const tracker = createReasoningDurationTracker(time.now);
+  tracker.seedFinishedGroups(2, [4, 7, 9]);
+  tracker.seedThought({ duration: 9, open: true, textLength: 5 });
+  time.advance(1);
+  tracker.finishGroup();
+  tracker.startGroup();
+  time.advance(2);
+  tracker.finishGroup();
+  assert.deepEqual(tracker.metadata().reasoningDurations, [4, 7, 10, 2]);
 });

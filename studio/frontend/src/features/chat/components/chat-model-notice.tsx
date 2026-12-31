@@ -18,7 +18,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { modelDisplayName } from "../../model-picker/model-config/model-identity";
-import { npuDisplayNameNow } from "@/features/npu";
+import { useNpuDisplayName } from "@/features/npu";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
   type ChatHistoryUpdatedDetail,
@@ -38,11 +38,10 @@ import {
   stepChatModelAutoSwitch,
 } from "./chat-model-notice-switch";
 
-/** reads the saved chat's last used model and waits for queued initialization. */
 export function useChatCreatedModel(
   threadId: string | undefined,
 ): ChatModelSwitchTarget | null {
-  // Keyed by chat: clearing in a passive effect is a frame late and paints the old chat's model.
+  // Keyed by chat: clearing in an effect would paint the old chat's model for a frame.
   const [read, setRead] = useState<{
     threadId: string;
     model: ChatModelSwitchTarget | null;
@@ -52,7 +51,7 @@ export function useChatCreatedModel(
     const reader = createChatModelHistoryReader(threadId, (model) =>
       setRead({ threadId, model }),
     );
-    // Bumped by every newer answer, so a slower re-read never lands over it.
+    // Bumped by newer answers so a slow re-read never overwrites them.
     let readGeneration = 0;
     const onHistoryUpdated = (event: Event): void => {
       const updatedThread = (event as CustomEvent<ChatHistoryUpdatedDetail>)
@@ -62,7 +61,7 @@ export function useChatCreatedModel(
         reader.applyUpdate(updatedThread);
         return;
       }
-      // Another tab's change arrives as a plain Event; this tab's thread-less ones (chunks) are CustomEvents.
+      // Another tab sends a plain Event; this tab's thread-less ones are CustomEvents.
       if (event instanceof CustomEvent) return;
       reader.invalidate();
       const generation = ++readGeneration;
@@ -79,17 +78,34 @@ export function useChatCreatedModel(
     return () => {
       reader.dispose();
       window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, onHistoryUpdated);
-      // Unsubscribed from here on, so coming back must wait for a fresh read.
+      // Unsubscribed now, so coming back must wait for a fresh read.
       setRead(null);
     };
   }, [threadId]);
   return read && read.threadId === threadId ? read.model : null;
 }
 
+const AFTER_LOAD_MS = 600;
+
+function useLoadsEnded(): number {
+  const [loadsEnded, setLoadsEnded] = useState(0);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = useChatRuntimeStore.subscribe((state, previous) => {
+      if (state.modelLoading || !previous.modelLoading) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => setLoadsEnded((count) => count + 1), AFTER_LOAD_MS);
+    });
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+    };
+  }, []);
+  return loadsEnded;
+}
+
 type ChatModelNoticeProps = {
-  /** Keep the history reader mounted while the chat route is hidden. */
   active: boolean;
-  /** The saved chat on screen, or undefined for an unsent New Chat. */
   threadId: string | undefined;
   checkpoint: string;
   activeGgufVariant: string | null;
@@ -102,7 +118,7 @@ type ChatModelNoticeProps = {
   ) => Promise<void> | null;
 };
 
-/** Adopts a chat's model only if loaded or connected; otherwise it is offered, since a local load evicts. */
+/** Only offers an unloaded local model, since loading it evicts. */
 export function ChatModelNotice({
   active,
   threadId,
@@ -114,6 +130,7 @@ export function ChatModelNotice({
   onAutoSwitch,
 }: ChatModelNoticeProps) {
   const createdModel = useChatCreatedModel(threadId);
+  const npuName = useNpuDisplayName(active ? createdModel?.modelId : null);
   const resident =
     createdModel != null &&
     chatModelIsResident(createdModel, checkpoint, activeGgufVariant);
@@ -128,7 +145,6 @@ export function ChatModelNotice({
         : null,
     [createdModel, resident, loadedModels, selectableModelIds],
   );
-  // A send that moves the chat to another model before the switch lands drops the switch.
   const createdKey = createdModel
     ? `${createdModel.modelId}\0${createdModel.ggufVariant ?? ""}`
     : null;
@@ -138,7 +154,8 @@ export function ChatModelNotice({
   }, [createdKey]);
   const autoSwitchRef = useRef<ChatModelAutoSwitch>({ settled: false });
   const [retryTick, setRetryTick] = useState(0);
-  // Unmounting (Compare, a Project) ends the open too, so a pending switch must not land after it.
+  const loadsEnded = useLoadsEnded();
+  // A pending switch must not land after unmount.
   useEffect(
     () => () => {
       autoSwitchRef.current = { settled: false };
@@ -153,6 +170,7 @@ export function ChatModelNotice({
       writePending: threadId ? persistChatModelSelection.isPending(threadId) : false,
       loadedTarget,
       modelLoading: useChatRuntimeStore.getState().modelLoading,
+      loadsEnded,
     });
     autoSwitchRef.current = state;
     if (switchTo) {
@@ -169,12 +187,9 @@ export function ChatModelNotice({
         });
       }
     }
-  }, [active, threadId, resident, loadedTarget, onAutoSwitch, retryTick]);
-  // Drop the portaled UI off-route, retaining the successful read and history subscription.
+  }, [active, threadId, resident, loadedTarget, onAutoSwitch, retryTick, loadsEnded]);
   if (!active) return null;
   if (!createdModel || resident) return null;
-  // A model that has since been deleted, or a connection that is gone: the switch could not be
-  // honoured, and saying so on every open is just noise. A gone snapshot loads its repo's live row.
   const selectableId = chatModelSelectableId(
     createdModel.modelId,
     selectableModelIds,
@@ -185,7 +200,7 @@ export function ChatModelNotice({
   const switchTarget = { ...createdModel, modelId: selectableId };
   const label =
     externalModelLabel(createdModel.modelId) ??
-    npuDisplayNameNow(createdModel.modelId) ??
+    npuName ??
     modelDisplayName(createdModel.modelId);
   return (
     <Popover key={threadId}>
@@ -204,7 +219,6 @@ export function ChatModelNotice({
                 className="size-3.5 shrink-0"
                 aria-hidden={true}
               />
-              {/* Keep the label's spacing inside its clipped box so an icon-only trigger fits. */}
               <span className="min-w-0 truncate before:inline-block before:w-1.5 before:content-['']">
                 {label}
               </span>

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fused AdamW over CPU + CUDA params: both overflowing summed found_inf to 2, so the step was not skipped."""
-
 import os
 import sys
 import types
@@ -24,7 +22,7 @@ class _Handler:
 
 @pytest.fixture(scope = "module")
 def world_of_one():
-    # Once per module: ShardedGradScaler's default process_group argument is bound to the first WORLD.
+    # ShardedGradScaler's default process_group is bound to the first WORLD: init once.
     import torch.distributed as dist
 
     os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(_free_port()))
@@ -66,8 +64,6 @@ def test_mixed_device_fused_adamw_skips_an_overflow_step(world_of_one, explicit_
             overflow,
             "the overflow step changed weights",
         )
-        # The skipped step never reaches the optimizer (as for foreach), so a first-step
-        # overflow leaves no state; a fused kernel call would have left step 0.
         step = float(opt.state[p].get("step", 0.0))
         assert step == 0.0, (overflow, step)
     assert scaler.get_scale() == 2.0**7
@@ -119,8 +115,6 @@ def test_late_device_to_host_copies_keep_the_step_right(world_of_one, explicit_u
                 overflow,
                 "the overflow step changed weights",
             )
-            # The skipped step never reaches the optimizer (as for foreach), so a first-step
-            # overflow leaves no state; a fused kernel call would have left step 0.
             step = float(opt.state[p].get("step", 0.0))
             assert step == 0.0, (overflow, step)
         assert scaler.get_scale() == 2.0**7

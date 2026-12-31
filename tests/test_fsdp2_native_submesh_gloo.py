@@ -1,26 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 on a sub-mesh (gloo world of 4, two disjoint 2-rank meshes [0, 1] and [2, 3], each
-sharding its own model replica on its own data):
-
-* a trainable parameter left replicated (ignored_params) gets its gradient averaged over its own
-  mesh's two ranks, not over all four (the other pair's data would leak in); on a 2 x 2 HSDP mesh
-  over all four ranks, over all four;
-* the per-input media agreement counts only the mesh's ranks: a mixed batch in one pair raises
-  there, while the other pair, whose ranks agree, trains;
-* the one-time layout agreement in shard_model runs over the mesh too: pairs whose GPUs differ pick
-  their own fit layout, and one pair shards while the other never calls shard_model;
-* collective and Trainer saves write from the mesh's own first rank (pair [2, 3] has no rank 0),
-  also with every parameter left unsharded by a forward, both pairs saving at once."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import datetime  # noqa: E402
 import importlib  # noqa: E402
@@ -51,8 +38,7 @@ def _submesh(rank, whole = False):
 
 
 def _layout_flags(calls):
-    # shard_model agrees the layout in one multi-flag call; other agreements (frozen-encoder
-    # replication, GGUF capacity) are single flags, so the last call is not the layout one.
+    # The layout agreement is the one multi-flag call; other agreements are single flags.
     layout = [c for c in calls if len(c) >= 4]
     assert len(layout) == 1, calls
     return layout[0]
@@ -76,7 +62,7 @@ def _case_grads(
     reference(input_ids = ids, labels = ids).loss.backward()
     local = dict(reference.named_parameters())[name].grad.detach().clone()
     every = [torch.zeros_like(local) for _ in range(WORLD)]
-    dist.all_gather(every, local)  # the test's own view of every rank's unreduced gradient
+    dist.all_gather(every, local)
     pair = [0, 1] if rank < 2 else [2, 3]
     want_pair = sum(every[r] for r in pair) / 2
     want_world = sum(every) / WORLD
@@ -110,8 +96,6 @@ def _case_media(rank):
 
 
 def _case_fit(native, rank):
-    """Rank 3's GPU is too small for the fit layout, the others' are not: only pair [2, 3] falls back
-    to the sharded layout."""
     perf = sys.modules["unsloth.models.fsdp2_perf"]
     perf._device_bytes = lambda device = None: 0 if rank == 3 else 1 << 40
     calls = []
@@ -129,7 +113,6 @@ def _case_fit(native, rank):
 
 
 def _case_subgroup(native, rank):
-    """Only pair [0, 1] shards a model; ranks 2 and 3 never call shard_model."""
     import torch.distributed as dist
 
     mesh = _submesh(rank)
@@ -176,7 +159,7 @@ def _case_save(native, rank):
     native.native_save_optimizer(model, optimizer, path)
     state = torch.load(path, weights_only = False)
     res["optimizer_entries"] = len(state.get("state", {}))
-    # Full (gathered) moments: 8 * 8 + 8 + 4 * 8 + 4 elements, not one rank's shards.
+    # Gathered moments: 8 * 8 + 8 + 4 * 8 + 4 elements, not one rank's shards.
     res["exp_avg_numel"] = sum(v["exp_avg"].numel() for v in state["state"].values())
     import torch.distributed as dist
 
@@ -185,7 +168,6 @@ def _case_save(native, rank):
 
 
 def _case_trainer_save(native, rank):
-    """Each pair saves all artifacts at once; pair [2, 3] has should_save False on both ranks."""
     import torch.distributed as dist
 
     _stub_unsloth_save()
@@ -199,14 +181,14 @@ def _case_trainer_save(native, rank):
     trainer.save_model(os.path.join(root, "lora"))
     res["lora_written"] = os.path.isfile(os.path.join(root, "lora", "adapter_model.safetensors"))
     trainer.create_optimizer_and_scheduler(num_training_steps = 2)
-    os.makedirs(os.path.join(root, "ckpt"), exist_ok = True)  # Trainer._save_checkpoint does this
+    os.makedirs(os.path.join(root, "ckpt"), exist_ok = True)
     trainer._save_optimizer_and_scheduler(os.path.join(root, "ckpt"))
     res["optimizer_written"] = os.path.isfile(os.path.join(root, "ckpt", "optimizer.pt"))
     full = native.shard_model(_model(False, 1, root), cfg)
     _trainer(full, root).save_model(os.path.join(root, "full"))
     res["full_written"] = os.path.isfile(os.path.join(root, "full", "model.safetensors"))
     dist.barrier()  # rank 0 hosts the store the other pair still waits on
-    # The scheduler is written after the optimizer wait, so only after the barrier on every rank.
+    # The scheduler is written after the optimizer wait: check it only after the barrier.
     res["scheduler_written"] = os.path.isfile(os.path.join(root, "ckpt", "scheduler.pt"))
     return res
 
@@ -223,7 +205,7 @@ def _worker(rank, world, port, out, case):
     )
     import torch.distributed as dist
 
-    # Ranks 2-3 wait while the other pair shards (30+ s on CI); _run still catches real hangs.
+    # Ranks 2-3 wait while the other pair shards (30+ s on CI).
     dist.init_process_group(
         "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 150)
     )
@@ -296,7 +278,6 @@ def test_replicated_grads_average_over_the_model_mesh_only():
     pytest.importorskip("peft")
     for rank, r in _run("grads").items():
         assert r["mesh_ranks"] == ([0, 1] if rank < 2 else [2, 3]), (rank, r)
-        # The two pairs' data differ, so the world average is measurably another value.
         assert r["world_diff"] > 1e-6 and r["pair_diff"] < r["world_diff"] / 100, (rank, r)
 
 
@@ -351,6 +332,5 @@ def test_sub_mesh_trainer_saves_write_from_the_mesh_first_rank(tmp_path, monkeyp
     results = _run("trainer_save", timeout = 240)
     assert [results[r]["should_save"] for r in range(WORLD)] == [True, False, False, False]
     for rank in range(WORLD):
-        # Every rank returns after its pair's writer wrote (the store wait), so all see the files.
         for key in ("lora_written", "optimizer_written", "scheduler_written", "full_written"):
             assert results[rank][key], (rank, key, results)

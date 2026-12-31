@@ -7,6 +7,7 @@ import ntpath
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -886,9 +887,12 @@ def test_a_tool_list_without_the_terminal_never_probes(windows):
 def test_requests_reuse_the_profile_and_refresh_it_off_the_request_path(windows, monkeypatch):
     calls = windows(bash_cap = _cap(False, MSYS), cmd_cap = _cap(True))
     started = []
-    monkeypatch.setattr(
-        tools.threading, "Thread", lambda target, daemon: started.append(target) or _NoThread()
-    )
+    # Only what `tools` sees: background work of an earlier test may start threads meanwhile.
+    seen = {
+        **vars(threading),
+        "Thread": lambda target, daemon: started.append(target) or _NoThread(),
+    }
+    monkeypatch.setattr(tools, "threading", SimpleNamespace(**seen))
     assert "cmd" in _terminal_description(tools.apply_terminal_profile_for_request(tools.ALL_TOOLS))
     probed = len(calls)
     tools.apply_terminal_profile_for_request(tools.ALL_TOOLS)

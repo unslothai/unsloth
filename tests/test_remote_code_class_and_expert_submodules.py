@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Remote code whose config shares a native class name (Nemotron-H hub checkpoints), and
-LoRA targets on per-expert submodules (`mixer.experts.<i>.up_proj`)."""
 
 import re
 import sys
@@ -41,7 +39,7 @@ def test_old_flag_alone_is_not_flash_support_on_new_transformers():
 
 def test_resolver_does_not_request_flash_for_old_flag_remote_class(monkeypatch):
     U = _utils()
-    # Without flash-attn installed the ladder never reaches flash, so this would pass anyway.
+    # Without this the ladder never reaches flash and the test passes anyway.
     monkeypatch.setattr(U, "HAS_FLASH_ATTENTION", True)
     from transformers.modeling_utils import PreTrainedModel
 
@@ -67,7 +65,6 @@ def test_resolver_does_not_request_flash_for_old_flag_remote_class(monkeypatch):
 
 
 def _install_fake_remote_modules(monkeypatch, package = "transformers_modules.fake_repo.abc123"):
-    """A remote config/model pair whose config class name collides with a native one."""
     from transformers import PretrainedConfig
     from transformers.models.llama.configuration_llama import LlamaConfig  # noqa: F401  (the collision target)
 
@@ -105,7 +102,6 @@ def test_remote_config_resolves_to_remote_model_class(monkeypatch):
 
 
 def test_fetch_of_a_missing_modeling_module_uses_the_load_options(monkeypatch):
-    """A cold-cache fetch uses the load's revision, token and offline flag."""
     U = _utils()
     from transformers import AutoModelForCausalLM
     import transformers.dynamic_module_utils as dmu
@@ -147,7 +143,6 @@ def test_fetch_of_a_missing_modeling_module_uses_the_load_options(monkeypatch):
 
 
 def test_cross_repository_auto_map_skips_the_local_sibling(monkeypatch):
-    """An `other/repo--module.Class` reference must not resolve to a same-named sibling module."""
     U = _utils()
     from transformers import AutoModelForCausalLM
     import transformers.dynamic_module_utils as dmu
@@ -247,12 +242,11 @@ class _Model(torch.nn.Module):
 
 
 def _text_only_regex():
-    """The default FastModel.get_peft_model regex misses nested experts in a text-only model."""
     import importlib
 
     stub = sys.modules.get("unsloth_zoo.peft_utils")
     if stub is not None and getattr(stub, "__file__", None) is None:
-        # Another test file leaves a stub in sys.modules; the real module is wanted here.
+        # Another test file may leave a stub in sys.modules; the real module is needed.
         del sys.modules["unsloth_zoo.peft_utils"]
     peft_utils = importlib.import_module("unsloth_zoo.peft_utils")
     return peft_utils.get_peft_regex(_Model())
@@ -297,7 +291,6 @@ def test_non_moe_model_adds_nothing():
 
 
 def test_only_a_generated_regex_is_widened_to_the_routed_experts():
-    """A caller-written regex is never widened; the generated text-only regex is."""
     U = _utils()
     model = _Model()
     caller_regex = r".*\.shared_experts\.down_proj"
@@ -334,7 +327,6 @@ def test_gate_and_up_expert_leaves_stay_separate():
 
 
 def test_legacy_flash_flag_follows_the_installed_dispatch_check():
-    """The helper reads the installed dispatch check for the legacy flag."""
     U = _utils()
 
     class OldDispatch:
@@ -400,7 +392,6 @@ def test_force_download_bypasses_the_imported_sibling(monkeypatch):
 
 
 def test_every_resolver_probe_forwards_the_trust_decision():
-    """Class probes pass trust_remote_code and the load's hub kwargs."""
     import ast, inspect
     from unsloth.models import llama, loader, loader_utils, vision
 
@@ -433,7 +424,6 @@ def test_every_resolver_probe_forwards_the_trust_decision():
 
 
 def test_a_code_revision_skips_the_materialised_sibling(monkeypatch):
-    """With a code_revision the resolver must ask transformers, not the sibling module."""
     import importlib
     import types
 
@@ -466,7 +456,7 @@ def test_a_code_revision_skips_the_materialised_sibling(monkeypatch):
         )
         is FromCodeRevision
     )
-    # A load revision is the code revision for same-repo code, so it skips the sibling too.
+    # A load revision is also the code revision for same-repo code.
     assert (
         _utils._resolve_remote_model_class(auto, config, trust_remote_code = True, revision = "b")
         is FromCodeRevision
@@ -474,8 +464,7 @@ def test_a_code_revision_skips_the_materialised_sibling(monkeypatch):
 
 
 def test_native_per_expert_layouts_are_not_widened():
-    """Qwen3-MoE on transformers 4.x nests native per-expert Linears the same way; those
-    keep main's targets instead of gaining LoRA on every routed expert."""
+    """Qwen3-MoE on transformers 4.x nests native experts alike; they must not be widened."""
     U = _utils()
 
     class _NativeExpert(_Expert):
@@ -496,7 +485,6 @@ def test_native_per_expert_layouts_are_not_widened():
 
 
 def test_a_native_expert_tower_next_to_remote_code_is_not_widened():
-    """Only the remote expert blocks' own parents gain the nested alternative."""
     U = _utils()
 
     class _NativeExpert(torch.nn.Module):
@@ -524,7 +512,6 @@ def test_a_native_expert_tower_next_to_remote_code_is_not_widened():
 
 
 def test_a_load_that_did_not_ask_for_remote_code_never_fetches(monkeypatch):
-    """Without trust_remote_code the resolver may reuse an imported sibling, never the Hub."""
     import transformers.dynamic_module_utils as dmu
     from unsloth.models import _utils
 
@@ -545,8 +532,6 @@ def test_a_load_that_did_not_ask_for_remote_code_never_fetches(monkeypatch):
 
 
 def test_sentence_transformer_probes_use_the_loads_options(monkeypatch):
-    """Both FastSentenceTransformer class probes see the load's trust, revision, token,
-    cache and offline mode."""
     import ast
     import inspect
 
@@ -631,7 +616,7 @@ def _native_qwen3_moe_4x_model(with_visual = False, dense_first = False):
 
 
 def _explicit_list_regex(model, leaves):
-    """FastLanguageModel's regex for an explicit list (skips mlp.experts.<i>)."""
+    """FastLanguageModel's regex for an explicit list skips mlp.experts.<i>."""
     import importlib
 
     stub = sys.modules.get("unsloth_zoo.peft_utils")
@@ -649,7 +634,6 @@ def _explicit_list_regex(model, leaves):
 
 
 def test_explicit_leaf_list_reaches_native_per_expert_linears():
-    """An explicit gate/up/down list must LoRA native experts, as plain PEFT does."""
     U = _utils()
     model = _native_qwen3_moe_4x_model()
     leaves = ["q_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
@@ -710,8 +694,6 @@ def test_explicit_leaf_list_widening_respects_the_family_filters():
 
 
 def _native_mixtral_4x_model():
-    """Mixtral on transformers 4.x: block_sparse_moe.experts.<i>.w1 / w2 / w3."""
-
     class _Expert(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -781,7 +763,7 @@ def test_explicit_leaf_list_keeps_mixtral_names_and_the_gate_up_shorthand():
 
 
 def test_expert_only_mixtral_list_falls_back_to_the_decoders_experts():
-    """[w1, w2, w3] alone: Zoo's regex matches nothing (no MLP tag), plain PEFT reaches every expert."""
+    """Zoo's regex matches nothing without an MLP tag; plain PEFT reaches every expert."""
     U = _utils()
     model = _native_mixtral_4x_model()
     names = [n for n, m in model.named_modules() if isinstance(m, torch.nn.Linear)]
@@ -846,7 +828,6 @@ def test_gate_up_shorthand_with_down_proj_reaches_split_gate_and_up_experts(leav
 
 
 def test_gate_up_shorthand_with_down_proj_peft_injects_real_hf_split_experts():
-    """Real tiny Qwen3-MoE (text and inside a Llava VLM) with per-expert nn.Linear layers."""
     from transformers import CLIPVisionConfig, LlavaConfig, LlavaForConditionalGeneration
     from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
 

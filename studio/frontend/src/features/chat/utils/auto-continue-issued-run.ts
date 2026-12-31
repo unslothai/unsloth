@@ -3,8 +3,6 @@
 
 import type { AutoContinueIssuedRun } from "./continuation";
 
-/** `startRun` is typed void but returns a promise, so the shape is checked. Non-thenable never
- *  releases early; a rejection settles it too. */
 export function issuedRunFrom(
   started: unknown,
 ): AutoContinueIssuedRun | undefined {

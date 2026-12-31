@@ -848,6 +848,10 @@ def test_auto_spawn_failure_before_dispatch_uses_software_safeguards(monkeypatch
         or envs.append(kwargs.get("env"))
         or Proc(),
     )
+    promised = os_sandbox.prepare_tool_launch(replace(plan, host_fallback = False))
+    with pytest.raises(os_sandbox.SandboxBuildError, match = "Call the tool again"):
+        os_sandbox.spawn_prepared_launch(promised)
+    assert not calls and os_sandbox.cached_tool_isolation("python") is False
     prepared = os_sandbox.prepare_tool_launch(plan)
     os_sandbox.spawn_prepared_launch(prepared)
     assert calls == [plan.argv]

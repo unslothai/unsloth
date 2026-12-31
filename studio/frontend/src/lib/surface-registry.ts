@@ -3,11 +3,7 @@
 
 import { type Ref, type RefCallback, useMemo } from "react";
 
-// Shortcuts read registered surfaces and portals outside the app root, not the whole document.
-
-/** Every element that can match MODAL_BACKDROP_SELECTOR or an open dialog's content. */
 export const MODAL_SURFACE = "modal";
-/** Surfaces keyed by the selector their checks ask for. */
 export const COMPOSER_SURFACE = ".aui-composer-input";
 export const SIDEBAR_SURFACE = '[data-slot="sidebar"]';
 export const FIND_SCOPE_SURFACE = "[data-find-scope]";
@@ -15,12 +11,11 @@ export const FIND_SCOPE_SURFACE = "[data-find-scope]";
 const surfaces = new Map<string, Map<Element, number>>();
 let appRoot: Element | null = null;
 
-/** Called once by the app entry; without it every check reads the document as before. */
+/** Without this call every check reads the document. */
 export function trustSurfaceRegistry(root: Element | null): void {
   appRoot = root;
 }
 
-/** Refcounted: one element may register twice while a ref hands over. Returns the unregister. */
 export function registerSurface(key: string, element: Element): () => void {
   let elements = surfaces.get(key);
   if (!elements) {
@@ -74,9 +69,6 @@ function pushOutsideRoot(
   }
 }
 
-/** The elements `document.querySelectorAll(selector)` would return, in no particular order, read
- * from the registry under `key` plus the document outside the app root. Null when the registry is
- * not trusted, so the caller queries the document itself. */
 export function trackedSurfaces(
   key: string,
   selector: string,
@@ -96,7 +88,6 @@ export function trackedSurfaces(
   return [...out];
 }
 
-/** `document.querySelector(selector) !== null` for a selector only `key`'s producers match. */
 export function hasTrackedSurface(key: string, selector: string): boolean {
   if (typeof document === "undefined") return false;
   const found = trackedSurfaces(key, selector, true);
@@ -117,7 +108,7 @@ function attachRef<T>(ref: Ref<T> | undefined, value: T): () => void {
   return () => undefined;
 }
 
-/** use-composed-ref drops cleanups, so undo via ref(null) too; ignoring it leaked the composer. */
+/** use-composed-ref drops cleanups: also undo on ref(null). */
 function undoableRef<T>(attach: (element: T) => () => void): RefCallback<T> {
   let held: (() => void) | null = null;
   return (element: T | null) => {
@@ -134,7 +125,6 @@ function undoableRef<T>(attach: (element: T) => () => void): RefCallback<T> {
   };
 }
 
-/** One ref feeding several, so a primitive's own ref and a caller's both see the element. */
 export function useMergedRefs<T>(
   ...refs: (Ref<T> | undefined)[]
 ): RefCallback<T> {
@@ -165,7 +155,6 @@ export function surfaceRef<T extends Element>(
   });
 }
 
-/** A ref that registers the element under `key` while mounted and still reaches `forwarded`. */
 export function useSurfaceRef<T extends Element>(
   key: string,
   forwarded?: Ref<T>,

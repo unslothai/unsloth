@@ -107,3 +107,43 @@ test("a failed load is retried by the next diagram", async () => {
   assert.deepEqual(await mermaid.getMermaid().render("m2", "y"), { svg: "<svg>guarded:y</svg>" });
   assert.equal(loads(), 2);
 });
+
+test("Escape in the fullscreen viewer's content closes it, and is left alone elsewhere", async () => {
+  const scope = globalThis as Record<string, unknown>;
+  const saved = { document: scope.document, Element: scope.Element };
+  let onKey: ((event: unknown) => void) | undefined;
+  let closed = 0;
+  const closeButton = { click: () => (closed += 1) };
+  const viewer = { querySelector: (selector: string) => (selector === ":scope > button" ? closeButton : null) };
+  class FakeElement {
+    inContent: boolean;
+    constructor(inContent: boolean) {
+      this.inContent = inContent;
+    }
+    closest(selector: string) {
+      const matches = this.inContent && selector === 'body > [role="button"] > [role="presentation"]';
+      return matches ? { parentElement: viewer } : null;
+    }
+  }
+  scope.Element = FakeElement;
+  scope.document = {
+    addEventListener: (type: string, listener: (event: unknown) => void, capture: boolean) => {
+      assert.deepEqual([type, capture], ["keydown", true]);
+      onKey = listener;
+    },
+  };
+  const press = (key: string, inContent: boolean) => {
+    let stopped = false;
+    closed = 0;
+    onKey?.({ key, target: new FakeElement(inContent), stopPropagation: () => (stopped = true) });
+    return { closed, stopped };
+  };
+  try {
+    await harness().mermaid.getMermaid().render("a", "graph TD");
+    assert.deepEqual(press("Escape", true), { closed: 1, stopped: true });
+    assert.deepEqual(press("Enter", true), { closed: 0, stopped: false });
+    assert.deepEqual(press("Escape", false), { closed: 0, stopped: false });
+  } finally {
+    Object.assign(scope, saved);
+  }
+});

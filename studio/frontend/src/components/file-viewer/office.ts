@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { docxMathText } from "../../lib/office-math.ts";
 import { Inflate, type Unzipped, inflateSync, strFromU8, unzipSync } from "fflate";
+import { savedSystemLanguages } from "../../i18n/system-languages.ts";
 
+import { listNumber } from "../../lib/list-number.ts";
+import { pause } from "./file-text.ts";
 
 const MAX_UNPACKED_BYTES = 200 * 1024 * 1024;
 const MAX_XML_PART_BYTES = 10 * 1024 * 1024;
@@ -24,6 +28,8 @@ const FULL_SHEET_LIMITS: SheetLimits = { sheets: MAX_SHEETS, rows: MAX_SHEET_ROW
 
 export interface SheetCell {
   text: string;
+  /** `text` for the model, set where `text` follows the reader's region. */
+  plain?: string;
   numeric?: boolean;
   bold?: boolean;
   italic?: boolean;
@@ -113,8 +119,7 @@ function inflateEntry(bytes: Uint8Array, view: DataView, entry: ZipEntry): Uint8
 
 type Reader = ((names: Iterable<string>, limit?: number) => Unzipped) & {
   size: (name: string) => number | undefined;
-  head: (name: string, max: number) => Uint8Array | undefined;
-  open: (name: string, max: number) => Growing | undefined;
+  open: (name: string, max: number, whole?: boolean) => Growing | undefined;
 };
 
 function archive(bytes: Uint8Array): Reader {
@@ -141,15 +146,12 @@ function archive(bytes: Uint8Array): Reader {
       }
       return sizes.get(name);
     };
-    const head = (name: string, max: number) => {
-      if ((size(name) ?? 0) > max) throw new Error("File is too large to preview.");
-      return read([name])[name];
-    };
     const open = (name: string, max: number): Growing | undefined => {
-      const data = head(name, max);
+      if ((size(name) ?? 0) > max) throw new Error("File is too large to preview.");
+      const data = read([name])[name];
       return data && { data, done: true, grow() {} };
     };
-    return Object.assign(read, { size, head, open });
+    return Object.assign(read, { size, open });
   }
   const read = (names: Iterable<string>, limit = Infinity) => {
     const files: Unzipped = {};
@@ -161,18 +163,15 @@ function archive(bytes: Uint8Array): Reader {
     }
     return files;
   };
-  const open = (name: string, max: number) => {
+  // `whole` counts all of a part against the limit, however little is unpacked. A stored part's declared size may be false.
+  const open = (name: string, max: number, whole = false) => {
     const entry = index.get(name);
-    return entry && growing(bytes, view, entry, max, charge);
+    if (!entry || !whole) return entry && growing(bytes, view, entry, max, charge);
+    const size = Math.min(entry.method ? entry.originalSize : entry.size, max);
+    charge(size);
+    return growing(bytes, view, entry, size, () => {});
   };
-  const head = (name: string, max: number) => {
-    const entry = index.get(name);
-    if (!entry || entry.originalSize <= max) return read([name])[name];
-    const part = growing(bytes, view, entry, max, charge);
-    while (!part.done) part.grow();
-    return part.data;
-  };
-  return Object.assign(read, { size: (name: string) => index.get(name)?.originalSize, head, open });
+  return Object.assign(read, { size: (name: string) => index.get(name)?.originalSize, open });
 }
 
 export interface Growing {
@@ -190,10 +189,10 @@ function growing(bytes: Uint8Array, view: DataView, entry: ZipEntry, max: number
   if (entry.method === 0) {
     const whole = data.slice(0, max);
     charge(whole.length);
-    return { data: whole, done: true, cut: data.length > max, grow() {} };
+    return { data: whole, done: true, cut: data.length > max || data.length < entry.originalSize, grow() {} };
   }
   if (entry.method !== 8) throw new Error(`Unsupported ZIP compression method ${entry.method}.`);
-  let buffer = new Uint8Array(Math.min(max, 1 << 20));
+  let buffer = new Uint8Array(Math.min(max, entry.originalSize));
   let length = 0;
   let from = 0;
   const inflater = new Inflate((chunk) => {
@@ -292,6 +291,8 @@ function relId(node: Element, name: string): string | null {
 }
 
 
+const ISO_DATE = "yyyy-mm-dd";
+
 const BUILTIN_FORMATS: Record<number, string> = {
   5: '"$"#,##0_);("$"#,##0)',
   6: '"$"#,##0_);[Red]("$"#,##0)',
@@ -306,7 +307,7 @@ const BUILTIN_FORMATS: Record<number, string> = {
   11: "0.00E+00",
   12: "# ?/?",
   13: "# ??/??",
-  14: "m/d/yyyy",
+  14: ISO_DATE,
   15: "d-mmm-yy",
   16: "d-mmm",
   17: "mmm-yy",
@@ -314,7 +315,7 @@ const BUILTIN_FORMATS: Record<number, string> = {
   19: "h:mm:ss AM/PM",
   20: "h:mm",
   21: "h:mm:ss",
-  22: "m/d/yyyy h:mm",
+  22: `${ISO_DATE} h:mm`,
   37: "#,##0 ;(#,##0)",
   38: "#,##0 ;[Red](#,##0)",
   39: "#,##0.00;(#,##0.00)",
@@ -329,6 +330,20 @@ const BUILTIN_FORMATS: Record<number, string> = {
   48: "##0.0E+0",
   49: "@",
 };
+
+interface Signs {
+  group: string;
+  decimal: string;
+}
+
+const US_SIGNS: Signs = { group: ",", decimal: "." };
+
+// In a number format "," and "." stand for the thousands and decimal signs of the reader's region.
+function regionalSigns(): Signs {
+  const parts = new Intl.NumberFormat(savedSystemLanguages()?.[0], { numberingSystem: "latn" }).formatToParts(1234567.8);
+  const sign = (type: keyof Signs) => parts.find((part) => part.type === type)?.value ?? US_SIGNS[type];
+  return { group: sign("group"), decimal: sign("decimal") };
+}
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -358,7 +373,7 @@ const dateTokens = memo((code) => {
 });
 
 /** `m` is minutes after an hour or before a second, otherwise the month. */
-function formatDate(serial: number, code: string): string | null {
+function formatDate(serial: number, code: string, signs: Signs): string | null {
   const { tokens, kinds, twelve, fraction } = dateTokens(code);
   const unit = 1000 / 10 ** fraction;
   // The 1900 system counts a 29 February 1900 that never was (serial 60), so earlier serials run a day ahead.
@@ -402,7 +417,7 @@ function formatDate(serial: number, code: string): string | null {
       }
       if (/^am\/pm$/i.test(token)) return hours < 12 ? "AM" : "PM";
       if (/^a\/p$/i.test(token)) return hours < 12 ? "A" : "P";
-      if (/^\.0+$/.test(token)) return `.${pad(date.getUTCMilliseconds(), 3).slice(0, n - 1)}`;
+      if (/^\.0+$/.test(token)) return `${signs.decimal}${pad(date.getUTCMilliseconds(), 3).slice(0, n - 1)}`;
       if (token.startsWith('"')) return token.slice(1, -1);
       return token.startsWith("\\") ? token.slice(1) : token;
     })
@@ -459,7 +474,7 @@ function formatFraction(value: number, format: string): string | null {
   return `${value < 0 ? "-" : ""}${unquote(format.slice(0, at))}${body}${unquote(format.slice(at + text.length))}`.trim();
 }
 
-function formatElapsed(value: number, format: string): string {
+function formatElapsed(value: number, format: string, signs: Signs): string {
   const tokens: string[] = format.match(/"[^"]*"|\\.|\[[hms]+\]|h+|m+|s+|\.0+|[\s\S]/gi) ?? [];
   const digits = tokens.find((token) => /^\.0+$/.test(token))?.length ?? 1;
   const scale = 10 ** (digits - 1);
@@ -476,7 +491,7 @@ function formatElapsed(value: number, format: string): string {
       if (unit[0] === "h") return pad(Math.floor(total / 3600) % 24, unit.length);
       if (unit[0] === "m") return pad(Math.floor((total % 3600) / 60), unit.length);
       if (unit[0] === "s") return pad(total % 60, unit.length);
-      if (/^\.0+$/.test(token)) return `.${String(ticks % scale).padStart(digits - 1, "0")}`;
+      if (/^\.0+$/.test(token)) return `${signs.decimal}${String(ticks % scale).padStart(digits - 1, "0")}`;
       if (token.startsWith('"')) return token.slice(1, -1);
       return token.startsWith("\\") ? token.slice(1) : token;
     })
@@ -484,8 +499,8 @@ function formatElapsed(value: number, format: string): string {
   return value < 0 ? `-${out}` : out;
 }
 
-function generalText(value: number): string {
-  return String(Number.isInteger(value) ? value : Number(value.toPrecision(15)));
+function generalText(value: number, signs: Signs): string {
+  return String(Number.isInteger(value) ? value : Number(value.toPrecision(15))).replace(".", signs.decimal);
 }
 
 const isPlaceholder = (token: string) => token === "0" || token === "#" || token === "?";
@@ -530,21 +545,21 @@ function decimalFixed(number: number, places: number): string {
   return Number(`${scaled}e-${places}`).toFixed(places);
 }
 
-function placeDigits(number: number, format: string): string {
+function placeDigits(number: number, format: string, signs: Signs): string {
   const { dot, whole, part, first, places, grouped, zeros, before, after } = digitLayout(format);
   const shown = number ? 14 - Math.floor(Math.log10(Math.abs(number))) : 100;
   const [intDigits = "", fracDigits = ""] = decimalFixed(
     number,
     Math.max(0, Math.min(places.length, shown, 100)),
   ).split(".");
-  if (/e/i.test(intDigits)) return generalText(number);
+  if (/e/i.test(intDigits)) return generalText(number, signs);
   const significant = intDigits === "0" ? "" : intDigits;
   let integer: string;
   // No whole-number placeholders (".00"): Excel still shows the integer, just left of the point.
   if (first === -1) {
     integer = `${whole.map(literalText).join("")}${significant}`;
   } else if (grouped) {
-    integer = `${before}${significant.padStart(zeros, "0").replace(/\B(?=(\d{3})+$)/g, ",")}${after}`;
+    integer = `${before}${significant.padStart(zeros, "0").replace(/\B(?=(\d{3})+$)/g, signs.group)}${after}`;
   } else {
     let left = significant;
     const out = whole.map(() => "");
@@ -563,7 +578,7 @@ function placeDigits(number: number, format: string): string {
     digits[i] = emptyPlaceholder(places[i]!);
   }
   let next = 0;
-  return `${integer}.${part.map((token) => (isPlaceholder(token) ? digits[next++] : literalText(token))).join("")}`;
+  return `${integer}${signs.decimal}${part.map((token) => (isPlaceholder(token) ? digits[next++] : literalText(token))).join("")}`;
 }
 
 const CONDITION = /\[(<=|>=|<>|<|>|=)\s*(-?\d+(?:\.\d+)?)\]/;
@@ -664,7 +679,7 @@ function exponentAt(format: string): number {
   return -1;
 }
 
-function formatScientific(value: number, format: string): string {
+function formatScientific(value: number, format: string, signs: Signs): string {
   const at = exponentAt(format);
   const mantissaFormat = format.slice(0, at);
   const exponentFormat = format.slice(at + 2);
@@ -681,23 +696,23 @@ function formatScientific(value: number, format: string): string {
     mantissa = decimalFixed(Number(`${digits}e${at10 - exponent}`), places);
   }
   const expSign = exponent < 0 ? "-" : format[at + 1] === "+" ? "+" : "";
-  return `${placeDigits(Number(mantissa), mantissaFormat)}E${expSign}${placeDigits(Math.abs(exponent), exponentFormat)}`;
+  return `${placeDigits(Number(mantissa), mantissaFormat, signs)}E${expSign}${placeDigits(Math.abs(exponent), exponentFormat, signs)}`;
 }
 
-export function formatNumber(value: number, rawCode: string | undefined, date1904 = false): string {
-  if (!rawCode || rawCode === "General" || rawCode === "@") return generalText(value);
+export function formatNumber(value: number, rawCode: string | undefined, date1904 = false, signs = US_SIGNS): string {
+  if (!rawCode || rawCode === "General" || rawCode === "@") return generalText(value, signs);
   const sections = splitSections(rawCode);
   const { index, sign } = pickSection(value, sections);
   const { tagged, code, kind, percents, scale } = readSection(sections[index] ?? rawCode);
-  if (kind === "elapsed") return `${sign}${formatElapsed(Math.abs(value), tagged)}`;
-  if (kind === "date") return formatDate(date1904 ? value + 1462 : value, tagged) ?? generalText(value);
-  if (kind === "literal") return `${sign}${code.replace(/general/i, generalText(Math.abs(value)))}`.trim();
+  if (kind === "elapsed") return `${sign}${formatElapsed(Math.abs(value), tagged, signs)}`;
+  if (kind === "date") return formatDate(date1904 ? value + 1462 : value, tagged, signs) ?? generalText(value, signs);
+  if (kind === "literal") return `${sign}${code.replace(/general/i, generalText(Math.abs(value), signs))}`.trim();
   const number = (Math.abs(value) * 100 ** percents) / scale;
   const unscaled = (format: string) => (scale === 1 ? format : format.replace(SCALE_COMMAS, "$1"));
-  if (kind === "scientific") return `${sign}${formatScientific(number, unscaled(tagged)).trim()}`;
+  if (kind === "scientific") return `${sign}${formatScientific(number, unscaled(tagged), signs).trim()}`;
   const fraction = formatFraction(number, unscaled(tagged));
   if (fraction !== null) return `${sign}${fraction}`;
-  return `${sign}${placeDigits(number, tagged).trim()}`;
+  return `${sign}${placeDigits(number, tagged, signs).trim()}`;
 }
 
 function formatText(text: string, rawCode: string | undefined): string {
@@ -738,7 +753,7 @@ export function cellsText(sheet: Sheet, rows: [number, number] | null, columns: 
     const row = sheet.rows[r] ?? [];
     const cells: string[] = [];
     for (let c = from!; c <= Math.min(to!, row.length - 1); c++) {
-      if (!sheet.hidden?.columns.has(c)) cells.push((row[c]?.text ?? "").replace(/\s+/g, " ").trim());
+      if (!sheet.hidden?.columns.has(c)) cells.push((row[c]?.plain ?? row[c]?.text ?? "").replace(/\s+/g, " ").trim());
     }
     lines.push(cells.join("\t").trimEnd());
   }
@@ -755,6 +770,7 @@ export function cellsText(sheet: Sheet, rows: [number, number] | null, columns: 
 
 interface CellStyle {
   format?: string;
+  regional?: string;
   bold?: boolean;
   italic?: boolean;
 }
@@ -762,7 +778,20 @@ interface CellStyle {
 function localeFormat(id: number): string | undefined {
   if (id === 32) return "h:mm";
   if (id === 33) return "h:mm:ss";
-  return (id >= 27 && id <= 36) || (id >= 50 && id <= 58) ? "m/d/yyyy" : undefined;
+  return (id >= 27 && id <= 36) || (id >= 50 && id <= 58) ? ISO_DATE : undefined;
+}
+
+/** Excel stores no order for its own date formats and shows the short date of the reader's region. */
+function regionalDate(): string {
+  const options = { dateStyle: "short", calendar: "gregory", numberingSystem: "latn", timeZone: "UTC" } as const;
+  return new Intl.DateTimeFormat(savedSystemLanguages()?.[0], options)
+    .formatToParts(Date.UTC(2026, 2, 8))
+    .map(({ type, value }) => {
+      if (type === "year") return "yyyy";
+      if (type === "month" || type === "day") return type[0]!.repeat(value.length);
+      return `"${value.replace(/[\u200e\u200f]/g, "")}"`;
+    })
+    .join("");
 }
 
 const isOn = (flag: Element) => !["0", "false", "off"].includes(flag.getAttribute("val") ?? "");
@@ -788,11 +817,14 @@ function readStyles(doc: Document | null): { styles: CellStyle[]; cut: boolean }
         italic: children(font, "i").some(isOn),
       }))
     : [];
+  const date = regionalDate();
   const xfs = first(doc, "cellXfs");
   const styles = (xfs ? children(xfs, "xf") : []).map((xf) => {
     const id = Number(xf.getAttribute("numFmtId") ?? 0);
     const font = fonts[Number(xf.getAttribute("fontId") ?? 0)];
-    return { format: formats.get(id) ?? BUILTIN_FORMATS[id] ?? localeFormat(id), ...font };
+    const builtin = BUILTIN_FORMATS[id] ?? localeFormat(id);
+    const regional = !formats.has(id) && builtin?.startsWith(ISO_DATE) ? builtin.replace(ISO_DATE, date) : undefined;
+    return { format: formats.get(id) ?? builtin, regional, ...font };
   });
   return { styles, cut };
 }
@@ -849,17 +881,22 @@ const openTag = (name: string) => new RegExp(`<(?:[\\w.-]+:)?${name}(?=[\\s/>])(
 const closeTag = (name: string) => new RegExp(`</(?:[\\w.-]+:)?${name}\\s*>`, "g");
 
 function* elements(text: string, open: RegExp, close: RegExp): Generator<[string, string]> {
-  open.lastIndex = 0;
-  for (let match = open.exec(text); match; match = open.exec(text)) {
+  let at = 0;
+  for (;;) {
+    // Set each time: another file may be read with the same expressions in between.
+    open.lastIndex = at;
+    const match = open.exec(text);
+    if (!match) return;
+    at = open.lastIndex;
     if (match[2]) {
       yield [match[1]!, ""];
       continue;
     }
-    close.lastIndex = open.lastIndex;
+    close.lastIndex = at;
     const end = close.exec(text);
     if (!end) return;
-    const inner = text.slice(open.lastIndex, end.index);
-    open.lastIndex = close.lastIndex;
+    const inner = text.slice(at, end.index);
+    at = close.lastIndex;
     yield [match[1]!, inner];
   }
 }
@@ -875,6 +912,7 @@ const FORMULA = /<(?:[\w.-]+:)?f(?=[\s/>])([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:[\w.-]
 const PHONETIC = /<(?:[\w.-]+:)?rPh(?=[\s/>])[^>]*?(?:\/>|>[\s\S]*?<\/(?:[\w.-]+:)?rPh\s*>)/g;
 const TEXT_RUN = /<(?:[\w.-]+:)?t(?:\s[^>]*)?>([\s\S]*?)(?:<\/(?:[\w.-]+:)?t\s*>|$)/g;
 const SHEET_DATA = /<(?:[\w.-]+:)?sheetData[\s/>]/;
+const SHEET_DATA_END = /<\/(?:[\w.-]+:)?sheetData\s*>|<(?:[\w.-]+:)?sheetData\s*\/>/;
 
 const MARKUP = /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->/g;
 
@@ -904,10 +942,30 @@ function stringText(xmlText: string): string {
 
 const isTrue = (value: string | null) => value === "1" || value === "true";
 
+export const DEFAULT_COLUMN_WIDTH = 100;
+const MAX_NUMBER_CHARS = 40;
+
+// The viewer's digits are 8px, % and CJK characters 12px, and its cells add 17px of padding and border.
+function numberWidth(text: string): number {
+  return Math.min(text.replace(/[%\u2e80-\uffff]/g, "00").length, MAX_NUMBER_CHARS) * 8 + 21;
+}
+
 const MAX_CELL_TEXT = 32_767;
 const MAX_CELL_BYTES = MAX_CELL_TEXT * 10;
 
-function readSheet(
+const SLICE_MS = 30;
+
+/** Awaited between two pieces of work, lets the page draw and take input once a slice is used up. */
+function slices(signal?: AbortSignal): () => Promise<void> {
+  let since = performance.now();
+  return async () => {
+    if (performance.now() - since < SLICE_MS) return;
+    if (!(await pause(signal))) throw signal!.reason;
+    since = performance.now();
+  };
+}
+
+async function readSheet(
   text: string,
   name: string,
   string: (index: number) => string,
@@ -916,7 +974,9 @@ function readSheet(
   budget: { cells: number },
   limits: SheetLimits,
   keepHidden: boolean,
-): Sheet {
+  signs: Signs,
+  slice: () => Promise<void>,
+): Promise<Sheet> {
   const rows: (SheetCell | undefined)[][] = [];
   const widths: (number | undefined)[] = [];
   const hidden = { rows: new Set<number>(), columns: new Set<number>() };
@@ -940,6 +1000,7 @@ function readSheet(
   let truncated = false;
   let nextRow = 0;
   for (const [rowAttrs, rowBody] of elements(data, ROW_OPEN, ROW_CLOSE)) {
+    await slice();
     const r = Number(attribute(rowAttrs, "r") ?? nextRow + 1) - 1;
     nextRow = r + 1;
     if (r >= limits.rows || budget.cells <= 0) {
@@ -976,17 +1037,23 @@ function readSheet(
       const cellStyle = style(Number(attribute(attrs, "s") ?? 0)) ?? {};
       let value = raw;
       let numeric = false;
+      let plain: string | undefined;
       if (raw === "" && formula && !(type === "str" && cached)) value = `=${formula}`;
       else if (type === "s" || type === "inlineStr" || type === "str") {
         value = formatText(type === "s" ? string(Number(raw)) : type === "inlineStr" ? stringText(body) : decodeXstring(raw), cellStyle.format);
       } else if (type === "b") value = isTrue(raw) ? "TRUE" : "FALSE";
       else if (type !== "str" && type !== "e" && raw !== "" && Number.isFinite(Number(raw))) {
-        value = formatNumber(Number(raw), cellStyle.format, date1904);
+        value = formatNumber(Number(raw), cellStyle.format, date1904, signs);
         numeric = true;
+        if (cellStyle.regional) {
+          plain = value;
+          value = formatNumber(Number(raw), cellStyle.regional, date1904);
+        }
       }
       if (value === "" && !cellStyle.bold) continue;
-      cells[col] = { text: value.slice(0, MAX_CELL_TEXT), numeric, bold: cellStyle.bold, italic: cellStyle.italic };
+      cells[col] = { text: value.slice(0, MAX_CELL_TEXT), plain, numeric, bold: cellStyle.bold, italic: cellStyle.italic };
       budget.cells--;
+      if (numeric) widths[col] = Math.max(widths[col] ?? DEFAULT_COLUMN_WIDTH, numberWidth(value));
     }
     if (!rowHidden) rows[r] = cells;
   }
@@ -996,19 +1063,33 @@ function readSheet(
 const SHEET_CUT_BYTES = 1024 * 1024;
 const MAX_SHEET_XML_BYTES = 64 * 1024 * 1024;
 
-const SHEET_DATA_CLOSE = Array.from("sheetData>", (char) => char.charCodeAt(0));
+const SHEET_DATA_NAME = Array.from("sheetData", (char) => char.charCodeAt(0));
 
-function rowsEnd(bytes: Uint8Array, rows: number): { end: number; capped: boolean; closed?: number } {
+/** Where the last of `rows` rows ends, or where the sheet's data closes before it. Unpacks no more than that takes. */
+async function rowsEnd(part: Growing, from: number, rows: number, unpack: () => Promise<void>): Promise<{ end: number; closed?: number }> {
   let count = 0;
-  let last = -1;
-  for (let i = bytes.indexOf(0x3c); i !== -1; i = bytes.indexOf(0x3c, i + 1)) {
-    if (i > MAX_SHEET_XML_BYTES) return { end: last, capped: true };
-    const skipped = skipMarkup(bytes, i);
-    if (skipped === -1) break;
+  for (let i = from; ; i++) {
+    const length = part.data.length;
+    i = part.data.indexOf(0x3c, i);
+    // The tag may go on past what is unpacked so far.
+    if (!part.done && (i === -1 || i + 64 > length)) {
+      await unpack();
+      i = (i === -1 ? length : i) - 1;
+      continue;
+    }
+    if (i === -1) break;
+    const skipped = skipMarkup(part.data, i);
+    if (skipped === -1) {
+      if (part.done) break;
+      while (!part.done) await unpack();
+      i--;
+      continue;
+    }
     if (skipped !== i) {
       i = skipped;
       continue;
     }
+    const bytes = part.data;
     if (bytes[i + 1] !== 0x2f) continue;
     let name = i + 2;
     for (let j = name; j < i + 40 && bytes[j] !== 0x3e; j++) {
@@ -1018,27 +1099,33 @@ function rowsEnd(bytes: Uint8Array, rows: number): { end: number; capped: boolea
       }
     }
     if (bytes[name] === 0x72 && bytes[name + 1] === 0x6f && bytes[name + 2] === 0x77 && bytes[name + 3] === 0x3e) {
-      last = name + 4;
-      if (++count === rows) return { end: last, capped: false };
-    } else if (SHEET_DATA_CLOSE.every((byte, n) => bytes[name + n] === byte)) {
-      return { end: -1, capped: false, closed: name + SHEET_DATA_CLOSE.length };
+      if (++count === rows) return { end: name + 4 };
+    } else if (SHEET_DATA_NAME.every((byte, n) => bytes[name + n] === byte)) {
+      return { end: -1, closed: name + SHEET_DATA_NAME.length };
     }
   }
-  return { end: -1, capped: false };
+  return { end: -1 };
 }
 
-function sheetText(bytes: Uint8Array, rows: number, whole = true): { text: string; cut: boolean } {
-  if (bytes.length <= SHEET_CUT_BYTES) return { text: strFromU8(bytes), cut: false };
-  const { end, capped, closed } = rowsEnd(bytes, rows);
-  if (closed !== undefined) return { text: strFromU8(bytes.subarray(0, closed)), cut: false };
-  if (end === -1) {
-    return bytes.length > MAX_SHEET_XML_BYTES || capped
-      ? { text: strFromU8(bytes.subarray(0, MAX_SHEET_XML_BYTES)), cut: true }
-      : { text: strFromU8(bytes), cut: false };
-  }
-  const next = rowsEnd(bytes.subarray(end), 1);
-  const more = capped || next.end !== -1 || (!whole && next.closed === undefined);
-  return { text: strFromU8(bytes.subarray(0, end)), cut: more };
+async function sheetText(part: Growing, rows: number, slice: () => Promise<void>): Promise<{ text: string; cut: boolean }> {
+  const unpack = () => {
+    part.grow();
+    return slice();
+  };
+  while (!part.done && part.data.length <= SHEET_CUT_BYTES) await unpack();
+  const text = (end: number) => strFromU8(part.data.subarray(0, end));
+  // A sheet whose data never closes lost its end to a wrong size or a broken writer.
+  const all = () => {
+    const kept = text(MAX_SHEET_XML_BYTES);
+    const cut = part.data.length > MAX_SHEET_XML_BYTES || (!SHEET_DATA_END.test(kept) && (part.cut || SHEET_DATA.test(kept)));
+    return { text: kept, cut };
+  };
+  if (part.data.length <= SHEET_CUT_BYTES) return all();
+  const { end, closed } = await rowsEnd(part, 0, rows, unpack);
+  if (closed !== undefined) return { text: text(closed), cut: false };
+  if (end === -1) return all();
+  const next = await rowsEnd(part, end, 1, unpack);
+  return { text: text(end), cut: next.closed === undefined };
 }
 
 const CDATA_END = [0x5d, 0x5d, 0x3e]; // ]]>
@@ -1156,11 +1243,12 @@ function styleSections(bytes: Uint8Array | undefined): { doc: Document | null; c
   return { doc: parseXml(`${open}${parts.join("")}</${prefix}styleSheet>`), cut };
 }
 
-export function readXlsx(
+export async function readXlsx(
   bytes: Uint8Array,
   limits: SheetLimits = FULL_SHEET_LIMITS,
-  { keepHidden = false } = {},
-): Sheet[] {
+  { keepHidden = false, signal }: { keepHidden?: boolean; signal?: AbortSignal } = {},
+): Promise<Sheet[]> {
+  const slice = slices(signal);
   const read = archive(bytes);
   const main = mainPart(read, "xl/workbook.xml");
   if ((read.size(main) ?? 0) > MAX_XML_PART_BYTES) throw new Error("File is too large to preview.");
@@ -1191,6 +1279,7 @@ export function readXlsx(
     return styles[index];
   };
   const date1904 = ["1", "true"].includes(first(workbook, "workbookPr")?.getAttribute("date1904") ?? "");
+  const signs = regionalSigns();
   const paths = new Map(rels.map((rel) => [rel.id, rel.path]));
   const sheets: Sheet[] = [];
   const budget = { cells: MAX_WORKBOOK_CELLS };
@@ -1210,12 +1299,11 @@ export function readXlsx(
       break;
     }
     const path = paths.get(relId(sheet, "id") ?? "");
-    const part = path ? read.head(path, MAX_SHEET_XML_BYTES + 1) : undefined;
+    const part = path ? read.open(path, MAX_SHEET_XML_BYTES + 1, true) : undefined;
     if (!part) continue;
-    const whole = part.length <= MAX_SHEET_XML_BYTES;
-    const { text, cut } = sheetText(part, Math.min(limits.rows, budget.cells), whole);
+    const { text, cut } = await sheetText(part, Math.min(limits.rows, budget.cells), slice);
     missed = false;
-    const parsed = readSheet(text, sheet.getAttribute("name") ?? "Sheet", string, style, date1904, budget, limits, keepHidden);
+    const parsed = await readSheet(text, sheet.getAttribute("name") ?? "Sheet", string, style, date1904, budget, limits, keepHidden, signs, slice);
     if (cut || missed) parsed.truncated = true;
     sheets.push(parsed);
   }
@@ -1302,10 +1390,12 @@ export interface SlideBox {
     flipV?: boolean;
   };
   placeholder?: string;
-  paragraphs?: { text: string; size?: number; bold?: boolean; align?: string; bullet?: boolean }[];
+  paragraphs?: { text: string; size?: number; bold?: boolean; align?: string; bullet?: boolean; number?: string }[];
   image?: Blob;
   crop?: { l: number; t: number; r: number; b: number };
   table?: string[][];
+  /** The deck's own column widths and total row height, as shares of the table and the slide. */
+  grid?: { columns: number[]; height: number };
   /** Rows of `table` that are headers. Only the first row when absent. */
   headerRows?: number[];
   caption?: string;
@@ -1409,7 +1499,7 @@ export function picturePixels(bytes: Uint8Array): number | undefined {
 
 function boxText(box: SlideBox): number {
   let n = box.caption?.length ?? 0;
-  for (const p of box.paragraphs ?? []) n += p.text.length;
+  for (const p of box.paragraphs ?? []) n += p.text.length + (p.number?.length ?? 0);
   for (const row of box.table ?? []) for (const cell of row) n += cell.length;
   return n;
 }
@@ -1430,10 +1520,17 @@ function readTable(tbl: Element, limit: number): string[][] {
       break;
     }
     cells += row.length;
-    table.push(row.map((tc) => clip(all(tc, "p").map(paragraphText).join("\n"))));
+    table.push(row.map((tc) => clip(numberedTexts(all(tc, "p")).join("\n"))));
   }
   if (cut) table.push(["…"]);
   return table;
+}
+
+function readGrid(tbl: Element, cy: number): SlideBox["grid"] {
+  const total = (nodes: Element[], name: string) => nodes.reduce((sum, node) => sum + (Number(node.getAttribute(name)) || 0), 0);
+  const columns = all(tbl, "gridCol");
+  const width = total(columns, "w");
+  return { columns: width ? columns.map((column) => total([column], "w") / width) : [], height: total(children(tbl, "tr"), "h") / cy };
 }
 
 const MAX_DIAGRAM_NODES = 500;
@@ -1443,7 +1540,7 @@ function readDiagram(doc: Document, limit: number): NonNullable<SlideBox["paragr
   for (const pt of all(doc, "pt")) {
     const type = pt.getAttribute("type");
     if (type && type !== "node") continue;
-    const text = clip(all(pt, "p").map(paragraphText).join("\n"));
+    const text = clip(numberedTexts(all(pt, "p")).join("\n"));
     if (!text.trim()) continue;
     if (paragraphs.length >= Math.min(limit, MAX_DIAGRAM_NODES)) {
       paragraphs.push({ text: "…" });
@@ -1543,6 +1640,16 @@ function readChart(doc: Document, budget: number): { caption?: string; table: st
 
 const clip = (text: string) => (text.length > MAX_CELL_TEXT ? text.slice(0, MAX_CELL_TEXT) : text);
 
+const isEquation = (node: Element) =>
+  node.localName === "m" && node.namespaceURI === "http://schemas.microsoft.com/office/drawing/2010/main";
+
+function alternateBranch(node: Element): Element | undefined {
+  const choice = children(node, "Choice")[0];
+  // The fallback of an equation is a picture, with a blank for the text around it.
+  if (choice && all(choice, "m").some(isEquation)) return choice;
+  return children(node, "Fallback")[0] ?? choice;
+}
+
 function paragraphText(p: Element): string {
   return clip(Array.from(p.children)
     .map((child) =>
@@ -1550,9 +1657,51 @@ function paragraphText(p: Element): string {
         ? "\n"
         : child.localName === "r" || child.localName === "fld"
           ? all(child, "t").map((t) => t.textContent ?? "").join("")
-          : "",
+          : isEquation(child)
+            ? docxMathText(child, "")
+            : "",
     )
     .join(""));
+}
+
+function autoNumber(type: string, n: number): string {
+  const [, letters, size] = /^(alpha|roman)([LU])c/.exec(type) ?? [];
+  const number = listNumber(n, letters && `${size === "L" ? "lower" : "upper"}${letters === "alpha" ? "Letter" : "Roman"}`);
+  if (type.endsWith("ParenBoth")) return `(${number})`;
+  return number + (type.endsWith("ParenR") ? ")" : type.endsWith("Plain") ? "" : ".");
+}
+
+function paragraphNumbers(): (p: Element, text: string) => string | undefined {
+  let body: Node | null = null;
+  let lists: { key: string; n: number }[] = [];
+  return (p, text) => {
+    if (p.parentNode !== body) [body, lists] = [p.parentNode, []];
+    // Blank and deeper paragraphs keep a list going; a plain one at its level ends it.
+    if (!text.trim()) return undefined;
+    const pPr = children(p, "pPr")[0];
+    const level = Math.min(Number(pPr?.getAttribute("lvl")) || 0, 8);
+    lists.length = Math.min(lists.length, level + 1);
+    const auto = pPr && children(pPr, "buAutoNum")[0];
+    if (!auto) {
+      delete lists[level];
+      return undefined;
+    }
+    const type = auto.getAttribute("type") ?? "arabicPeriod";
+    const start = Number(auto.getAttribute("startAt")) || 1;
+    const key = `${type} ${start}`;
+    const n = lists[level]?.key === key ? lists[level].n + 1 : start;
+    lists[level] = { key, n };
+    return autoNumber(type, n);
+  };
+}
+
+function numberedTexts(paragraphs: Element[]): string[] {
+  const numberOf = paragraphNumbers();
+  return paragraphs.map((p) => {
+    const text = paragraphText(p);
+    const number = numberOf(p, text);
+    return number ? `${number} ${text}` : text;
+  });
 }
 
 function point(xfrm: Element | undefined, name: string, a: string, b: string): [number, number] | undefined {
@@ -1695,15 +1844,17 @@ export function readPptx(
       if (left <= 0) return (cut = true);
       const paragraphs: NonNullable<SlideBox["paragraphs"]> = [];
       const list = body.getElementsByTagNameNS("*", "p");
+      const numberOf = paragraphNumbers();
       for (let i = 0, p = list.item(0); p; p = list.item(++i)) {
         const text = paragraphText(p);
+        const number = numberOf(p, text);
         if (!text.trim()) continue;
         if (paragraphs.length === left) {
           cut = true;
           break;
         }
         const runs = all(p, "r");
-        const rPr = runs[0] && first(runs[0], "rPr");
+        const rPr = runs[0] && all(runs[0], "rPr").at(-1);
         const pPr = first(p, "pPr");
         const sz = Number(rPr?.getAttribute("sz"));
         paragraphs.push({
@@ -1712,6 +1863,7 @@ export function readPptx(
           bold: isTrue(rPr?.getAttribute("b") ?? null),
           align: pPr?.getAttribute("algn") ?? undefined,
           bullet: Boolean(pPr && (first(pPr, "buChar") || first(pPr, "buAutoNum"))),
+          number,
         });
       }
       if (!paragraphs.length) return false;
@@ -1746,7 +1898,7 @@ export function readPptx(
       const table = readTable(tbl, left);
       if (!table.some((row) => row.some((cell) => cell.trim()))) return false;
       left -= table.reduce((n, row) => n + row.length, 0);
-      return keep({ frame: place(), table });
+      return keep({ frame: place(), table, grid: readGrid(tbl, cy) });
     };
     const addPicture = (pic: Element): boolean => {
       const blip = first(pic, "blip");
@@ -1783,8 +1935,7 @@ export function readPptx(
     const walk = (parent: Element): boolean => {
       for (let node = parent.firstElementChild; node; node = node.nextElementSibling) {
         const name = node.localName;
-        const branch =
-          name === "AlternateContent" ? (children(node, "Fallback")[0] ?? children(node, "Choice")[0]) : undefined;
+        const branch = name === "AlternateContent" ? alternateBranch(node) : undefined;
         const stop =
           name === "grpSp"
             ? walk(node)
@@ -1810,10 +1961,9 @@ export function readPptx(
         .filter((sp) => first(sp, "ph")?.getAttribute("type") === "sldNum")
         .flatMap((sp) => all(sp, "p")),
     );
-    const noteLines = (notesDoc ? all(notesDoc, "p") : [])
-      .filter((p) => !slideNumber.has(p))
-      .map(paragraphText)
-      .filter((text) => text.trim());
+    const noteLines = numberedTexts((notesDoc ? all(notesDoc, "p") : []).filter((p) => !slideNumber.has(p))).filter((text) =>
+      text.trim(),
+    );
     textLeft -= noteLines.reduce((n, text) => n + text.length, 0);
     if (cut) boxes.push({ paragraphs: [{ text: "…" }] });
     slides.push({ number: index + 1, boxes, ...(noteLines.length > 0 && { notes: noteLines }) });

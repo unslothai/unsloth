@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GPU ids handed to a worker select the card they were ranked on, whatever
-CUDA_DEVICE_ORDER the user exported.
-
-RTX 3060 (PCI 0) + RTX 4090 (PCI 1) with CUDA_DEVICE_ORDER=FASTEST_FIRST: auto
-select ranks nvidia-smi rows (PCI order) and picks 1, and the worker, reading
-CUDA_VISIBLE_DEVICES=1 fastest-first, got the 3060. Without an inherited mask the
-worker now pins PCI_BUS_ID, as every other Studio child does. With a numeric mask
-the ids are CUDA ordinals in the user's order, so telemetry comes from torch."""
-
 import os
 import sys
 from unittest.mock import patch
@@ -28,7 +19,7 @@ def _nvidia_host(monkeypatch):
 
 
 def test_torch_fallback_ids_keep_the_explicit_order(monkeypatch):
-    # No nvidia-smi: torch ordinals list FASTEST_FIRST, so PCI order would pick another card.
+    # Torch ordinals list FASTEST_FIRST, so PCI order would pick another card.
     monkeypatch.setattr(hw, "_unmasked_ids_are_smi_rows", lambda: False)
     with patch.dict(os.environ, {"CUDA_DEVICE_ORDER": "FASTEST_FIRST"}, clear = True):
         hw.apply_gpu_ids([1], backend = DeviceType.CUDA.value)
@@ -51,7 +42,6 @@ def test_only_unmasked_cuda_workers_are_repinned(monkeypatch):
     with patch.dict(os.environ, {"CUDA_DEVICE_ORDER": "FASTEST_FIRST"}, clear = True):
         hw.apply_gpu_ids([0], backend = DeviceType.CUDA.value)
         assert os.environ["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
-    # An inherited mask keeps the user's order: the ids are its entries.
     env = {"CUDA_DEVICE_ORDER": "FASTEST_FIRST", "CUDA_VISIBLE_DEVICES": "0,1"}
     with patch.dict(os.environ, env, clear = True):
         hw.apply_gpu_ids([1], backend = DeviceType.CUDA.value)
@@ -68,7 +58,7 @@ def test_only_unmasked_cuda_workers_are_repinned(monkeypatch):
 
 
 def _torch_rows(indices):
-    # Mask entry i is torch ordinal i: under FASTEST_FIRST entry 0 is the 4090.
+    # Under FASTEST_FIRST, mask entry 0 (torch ordinal 0) is the 4090.
     cards = [(24.0, 0.5), (12.0, 1.0)]
     return [
         {"index": idx, "visible_ordinal": o, "total_gb": cards[o][0], "used_gb": cards[o][1]}
@@ -93,7 +83,6 @@ def _host(monkeypatch, physical = 2):
     monkeypatch.setattr(hw, "rocm_gpu_ids_without_torch_kernels", lambda: set())
     monkeypatch.setattr(hw, "get_visible_gpu_utilization", _smi_utilization)
     monkeypatch.setattr(hw, "_torch_get_per_device_info", _torch_rows)
-    # No out-of-process ordinal mapping here, so the mismatched shape ranks through torch.
     monkeypatch.setattr(hw, "_smi_rows_for_cuda_ordinals", lambda parent_ids: None)
 
 
@@ -107,7 +96,6 @@ _MISMATCHED = {"CUDA_DEVICE_ORDER": "FASTEST_FIRST", "CUDA_VISIBLE_DEVICES": "0,
 
 
 def test_numeric_mask_under_fastest_first_ranks_the_cards_the_ids_select(monkeypatch):
-    # Under FASTEST_FIRST entry 0 is the 4090 that fits; SMI-row ranking picks the 3060.
     _host(monkeypatch)
     assert _auto(_MISMATCHED) == [0]
 
@@ -116,11 +104,10 @@ def test_numeric_mask_under_fastest_first_ranks_the_cards_the_ids_select(monkeyp
     "env",
     [
         {"CUDA_DEVICE_ORDER": "PCI_BUS_ID", "CUDA_VISIBLE_DEVICES": "0,1"},
-        {"CUDA_DEVICE_ORDER": "FASTEST_FIRST"},  # no mask: the worker pins PCI order
+        {"CUDA_DEVICE_ORDER": "FASTEST_FIRST"},
     ],
 )
 def test_smi_ranking_stays_where_its_ids_are_valid(monkeypatch, env):
     _host(monkeypatch)
     assert _auto(env) == [1]
-    # The mismatched shape on the same host ranks through torch.
     assert _auto(_MISMATCHED) == [0]

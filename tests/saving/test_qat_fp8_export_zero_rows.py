@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""fp8 torchao export of an all-zero weight row: torchao's scale is amax / 448 = 0 and its codes 0 / 0 = NaN, while
-QAT trained the row as zeros (scale 1). The export writes zeros with scale 1; every other row is unchanged (CPU)."""
+"""An all-zero row gives torchao fp8 scale 0 and NaN codes; the export writes zeros with scale 1."""
 
 from __future__ import annotations
 
@@ -61,12 +60,11 @@ def test_zero_rows_export_as_finite_zeros_and_other_rows_are_unchanged(which):
     assert torch.isfinite(deq).all()
     zero_rows = (w == 0).all(dim = 1)
     assert (deq[zero_rows] == 0).all()
-    # Nonzero rows: the same codes and scales, bit for bit.
     keep = ~zero_rows
     assert torch.equal(out.qdata[keep].view(torch.uint8), reference.qdata[keep].view(torch.uint8))
     if out.scale.numel() > 1:
         assert torch.equal(out.scale[keep], reference.scale[keep])
-    assert _finite_float8_zero_scales(model) == 0  # idempotent
+    assert _finite_float8_zero_scales(model) == 0
 
 
 def test_no_zero_scale_changes_nothing():
@@ -114,8 +112,7 @@ class _Model(torch.nn.Module):
 
 
 def test_the_fp8_fp8_qat_convert_writes_no_nan(monkeypatch):
-    """_convert_torchao_model (save_pretrained_torchao of a QAT model): torchao's fp8 quantize_ checks for an sm89+
-    GPU, skipped here so the CPU runs the same Float8Tensor.from_hp."""
+    """torchao's sm89+ GPU check is skipped so the CPU runs the same Float8Tensor.from_hp."""
     from torchao.quantization import quant_api
     from unsloth.models._utils import _convert_torchao_model, _prepare_model_for_qat
 

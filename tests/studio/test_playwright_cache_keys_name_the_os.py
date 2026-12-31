@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Playwright browser and apt caches are keyed on the OS release they were built on.
-
-Playwright downloads a WebKit (and Firefox) build per Ubuntu release, e.g.
-webkit-ubuntu-24.04.zip vs webkit-ubuntu-26.04.zip, into the same webkit-<rev> folder.
-A cache saved on one release and restored on another reports a hit, `playwright install`
-skips the download, and WebKit exits at launch (TargetClosedError) even after
-install-deps. That is what broke the WebKit jobs when ubuntu-latest moved to 26.04 (a
-24.04 build restored there) and again on 24.04 in a repo whose cache was saved on 26.04.
-
-`${{ env.ImageOS }}` does not help: the runner's ImageOS / ImageVersion are shell
-variables, not part of the `env` expression context, so they expand to nothing in a key.
-"""
+"""A cross-release browser cache hit breaks WebKit; ${{ env.ImageOS }} is empty, so cannot key it."""
 
 import re
 from pathlib import Path
@@ -30,7 +19,6 @@ RUNNER_ONLY_ENV = re.compile(r"\$\{\{\s*env\.(ImageOS|ImageVersion)\s*\}\}")
 
 
 def _cache_steps():
-    """(workflow, job, steps, index, step) for every actions/cache step over a browser or apt path."""
     out = []
     for wf in sorted(WORKFLOWS.glob("*.yml")):
         data = yaml.safe_load(wf.read_text(encoding = "utf-8")) or {}
@@ -81,7 +69,6 @@ CASES = _cache_steps()
 
 
 def test_the_scan_still_finds_the_browser_caches():
-    # studio-ui-smoke, studio-frontend-ci, studiobench-ci, studiobench-ui-parity.
     browser = [c for c in CASES if "ms-playwright" in str(c[4]["with"]["path"])]
     assert len({(c[0], c[1]) for c in browser}) >= 4, sorted({(c[0], c[1]) for c in browser})
 

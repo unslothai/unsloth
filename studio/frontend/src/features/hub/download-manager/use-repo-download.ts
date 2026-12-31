@@ -25,7 +25,7 @@ export interface DownloadJobProgress {
   expectedBytes: number;
   downloadedBytes: number;
   fraction: number;
-  /** False when the last poll held `downloadedBytes` over from the previous reading (`resolveProgressUpdate`). */
+  /** False when downloadedBytes was held over. */
   measuredTransfer?: boolean;
 }
 
@@ -34,7 +34,7 @@ export interface DownloadJob {
   bytesPerSec: number;
   etaSeconds: number;
   transport: ResolvedTransport | null;
-  /** Set when a Xet run fell back to HTTP; decides the stop control instead of `transport`. */
+  /** After a Xet-to-HTTP fallback, this decides the stop control, not `transport`. */
   cancelTransport: ResolvedTransport | null;
   cancelling: boolean;
   repoPeerActive: boolean;
@@ -58,13 +58,12 @@ export interface RepoDownloadConfig {
   onComplete?: JobListeners["onComplete"];
   onCancelled?: JobListeners["onCancelled"];
   onError?: JobListeners["onError"];
-  // Attach to a running no-variant backend download (GGUF surfaces adopt their own variant).
+  // Adopts a running no-variant download; GGUF surfaces adopt their own.
   autoAdopt?: boolean;
   /** Non-GGUF scoped jobs only: GGUF file jobs belong to the GGUF card. */
   includeScopedJobs?: boolean;
 }
 
-/** Job state lives in the store, so a download keeps running after the card unmounts. */
 export function useRepoDownload(config: RepoDownloadConfig): DownloadJob {
   const {
     kind,
@@ -142,7 +141,7 @@ export function useRepoDownload(config: RepoDownloadConfig): DownloadJob {
   const visibleConflictKey = visibleConflict.key;
   const transportConflict = visibleConflict.info;
 
-  // Chat/Video park this hook on an idle repo id; remember the key so a later real repo clears it.
+  // Chat/Video park on an idle repo id; remember the key so a real repo clears it.
   const repoIdRef = useRef(repoId);
   const preservedConflictKeyRef = useRef<string | null>(null);
   repoIdRef.current = repoId;
@@ -171,7 +170,6 @@ export function useRepoDownload(config: RepoDownloadConfig): DownloadJob {
       expectedBytes: number,
       presentation?: DownloadRequest["presentation"],
     ) => {
-      // This surface renders the conflict resolver, so the awaited result is ignored.
       await downloadManager.requestStart({
         kind,
         repoId,

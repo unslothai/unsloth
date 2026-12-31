@@ -30,6 +30,7 @@ from models.mcp_servers import (
     UnrealToolsInstallResult,
 )
 
+from auth import policy
 from auth.authentication import (
     authenticated_via_api_key,
     get_current_subject,
@@ -54,6 +55,8 @@ from core.inference.mcp_client import (
     close_mcp_sessions,
     complete_oauth_signin,
     connection_error_detail,
+    connection_headers,
+    may_be_local,
     allowed_tool_names,
     mcp_server_snapshot_guard,
     disabled_tool_names,
@@ -85,11 +88,17 @@ from core.inference.mcp_client import (
     tool_visible_to,
     until_signin,
 )
-from core.inference import mcp_connectors, mcp_local_configs, mcp_paste
+from core.inference import (
+    mcp_connectors,
+    mcp_local_configs,
+    mcp_paste,
+    mcp_project_page,
+    mcp_start_help,
+)
 from core.inference.mcp_permissions import (
     ALLOW,
     EVERY_TOOL,
-    may_change_something,
+    asks_by_default,
     permissions_json,
     saved_permissions,
 )
@@ -128,6 +137,7 @@ from models.mcp_servers import (
     McpUiToolCallRequest,
     McpUiToolCallResult,
 )
+from routes.mcp_agent_apps import can_share
 from storage import mcp_servers_db
 from utils.account_context import current_account_id, is_owner_context
 from utils.utils import log_and_http_error
@@ -135,7 +145,14 @@ from utils.utils import log_and_http_error
 logger = structlog.get_logger(__name__)
 
 
-router = APIRouter(dependencies = [Depends(get_current_subject)])
+def _refuse_writes_without_mcp_permission(
+    request: Request, _subject: str = Depends(get_current_subject)
+) -> None:
+    if request.method not in ("GET", "HEAD", "OPTIONS", "DELETE"):
+        policy.refuse_unless_permitted("mcp")
+
+
+router = APIRouter(dependencies = [Depends(_refuse_writes_without_mcp_permission)])
 # Reached without the bearer token; the unguessable state is the secret.
 public_router = APIRouter()
 
@@ -388,6 +405,7 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         program = mcp_paste.program(row["url"], True) if is_stdio(row["url"]) else None,
         tool_permissions = saved_permissions(row),
         all_chat_tools_off = _all_chat_tools_off(row),
+        shared_with_agents = bool(row.get("shared_with_agents")),
         probe_error = probe_problem(row["id"]),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
@@ -701,7 +719,7 @@ def list_mcp_servers(
     rows = mcp_servers_db.list_servers()
     if via_api_key or no_credential:
         # url/headers hold argv/env secrets; blanking url allows bogus commands on update.
-        rows = [row for row in rows if not is_stdio(row["url"])]
+        rows = [row for row in rows if not may_be_local(row)]
     return [
         _row_to_response(row, include_headers = not (via_api_key or no_credential)) for row in rows
     ]
@@ -909,6 +927,12 @@ def _validated_edits(
         changes["tool_permissions_json"] = permissions_json(
             {**saved_permissions(old), **payload.tool_permissions}
         )
+    if payload.shared_with_agents is not None:
+        if via_api_key or no_credential:
+            raise HTTPException(
+                status_code = 403, detail = "Share an app with agents in the Unsloth app itself."
+            )
+        changes["shared_with_agents"] = "1" if payload.shared_with_agents else None
     if payload.disable_tools or payload.enable_tools:
         if "disabled_tools" in payload.model_fields_set:
             raise HTTPException(status_code = 400, detail = "Use either a tool list or tool changes.")
@@ -972,7 +996,7 @@ def _validated_edits(
     if not changes:
         raise HTTPException(status_code = 400, detail = "No fields to update")
     # Check both directions before any side effect; API keys must not repoint http rows or edit stdio env
-    if is_stdio(old["url"]) or is_stdio(changes.get("url", old["url"])):
+    if may_be_local(old) or is_stdio(changes.get("url", old["url"])):
         require_ui_session_for_local_commands(via_api_key)
     # Repointing either way; plain edits such as is_enabled stay open to API keys, as for any http row.
     if "url" in changes and (is_studio_tools(old["url"]) or is_studio_tools(changes["url"])):
@@ -993,14 +1017,22 @@ def _validated_edits(
         and _http_origin(changes["url"]) != _http_origin(old["url"])
     ):
         changes["headers_json"] = None
+    moved = changes.get("url", old["url"]) != old["url"]
     if (
-        changes.get("url", old["url"]) != old["url"]
+        moved
         and (is_stdio(changes["url"]) or _http_origin(changes["url"]) != _http_origin(old["url"]))
         and payload.tool_permissions is None
     ):
         changes["tool_permissions_json"] = permissions_json(
             {name: c for name, c in saved_permissions(old).items() if c != ALLOW}
         )
+    turned_on = (changes.get("is_enabled") and not old["is_enabled"]) or (
+        disabled_tool_names(old) - disabled_tool_names({**old, **changes})
+    )
+    if moved or (turned_on and (via_api_key or no_credential)):
+        changes.setdefault("shared_with_agents", None)
+    if changes.keys() & set(mcp_servers_db.SECRET_COLUMNS):
+        mcp_servers_db.require_readable(old)
     return changes
 
 
@@ -1012,10 +1044,13 @@ async def update_mcp_server(
     current_subject: str = Depends(get_current_subject),
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
+    request: Request = None,
 ):
     old = mcp_servers_db.get_server(server_id)
     if not old:
         raise HTTPException(status_code = 404, detail = "MCP server not found")
+    if payload.shared_with_agents and not can_share(payload.url or old["url"], request):
+        raise HTTPException(status_code = 400, detail = "Agents can only use web-based apps.")
     return await _apply_server_update(old, payload, via_api_key, no_credential)
 
 
@@ -1051,7 +1086,7 @@ async def _apply_server_update(old, payload, via_api_key, no_credential):
         # That await hands the loop to other requests.
         current = mcp_servers_db.get_server(server_id)
         if current is not None and (
-            is_stdio(current["url"]) or is_stdio(changes.get("url", current["url"]))
+            may_be_local(current) or is_stdio(changes.get("url", current["url"]))
         ):
             require_ui_session_for_local_commands(via_api_key)
     if old.get("pending_setup"):
@@ -1086,7 +1121,7 @@ async def delete_mcp_server(
             status_code = 400, detail = "Managed integrations cannot be deleted; disable them instead."
         )
     # Same rule as update: an API key cannot touch a stdio row.
-    if is_stdio(old["url"]):
+    if may_be_local(old):
         require_ui_session_for_local_commands(via_api_key)
     mcp_connectors.cancel_server_flows(server_id)
     if old.get("use_oauth"):
@@ -1153,6 +1188,12 @@ def _tool_summary(tool: dict) -> dict:
     }
 
 
+def _asks_by_default(server_id: str, tool_name: str, tool: Optional[dict]) -> bool:
+    from core.inference.tools import is_high_risk_tool_call
+    name = f"mcp__{server_id}__{tool_name}"
+    return asks_by_default(name, tool_name, tool, {}, lambda: is_high_risk_tool_call(name, {}))
+
+
 @router.get("/{server_id}/tools")
 def list_mcp_server_tools(
     server_id: str,
@@ -1163,7 +1204,7 @@ def list_mcp_server_tools(
     server = mcp_servers_db.get_server(server_id)
     if not server:
         raise HTTPException(status_code = 404, detail = "MCP server not found")
-    if is_stdio(server["url"]):
+    if may_be_local(server):
         require_ui_session_for_local_commands(via_api_key)
     restore_tools(server)
     tools = get_cached_tools(server_id)
@@ -1175,7 +1216,7 @@ def list_mcp_server_tools(
             "name": tool["name"],
             "inputSchema": tool.get("inputSchema") or tool.get("input_schema"),
             **_tool_summary(tool),
-            "changes": may_change_something(tool["name"], tool),
+            "changes": _asks_by_default(server_id, tool["name"], tool),
         }
         for tool in tools
         if isinstance(tool, dict)
@@ -1189,7 +1230,8 @@ def list_mcp_server_tools(
         and (allowed is None or MCP_RESOURCE_TOOL in allowed)
     ):
         if not any(tool["name"] == MCP_RESOURCE_TOOL for tool in listed):
-            listed.append({"name": MCP_RESOURCE_TOOL, "readOnly": True})
+            asks = _asks_by_default(server_id, MCP_RESOURCE_TOOL, None)
+            listed.append({"name": MCP_RESOURCE_TOOL, "readOnly": True, "changes": asks})
     return listed
 
 
@@ -1208,7 +1250,7 @@ async def refresh_mcp_server_tools(
             detail = f"Use the managed integration Test action to check {server['display_name']} readiness.",
         )
     # Refresh uses the stored address.
-    if is_stdio(server["url"]):
+    if may_be_local(server):
         require_ui_session_for_local_commands(via_api_key)
         if not stdio_mcp_enabled():
             raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
@@ -1240,7 +1282,7 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
         with capture_stdio_stderr(server["url"], stderr):
             tools = await list_tools_async(
                 url = server["url"],
-                headers = parse_server_headers(server),
+                headers = connection_headers(server),
                 timeout = probe_timeout(server["url"], use_oauth, server.get("oauth_flow")),
                 use_oauth = use_oauth,
                 **oauth_client_kwargs(server),
@@ -1728,8 +1770,16 @@ def parse_pasted_text(
     no_credential: WithoutCredential = False,
 ):
     trusted = not payload.suggested and _may_read_this_computer(via_api_key, no_credential)
-    env = os.environ if trusted else None
-    drafts, errors = mcp_paste.parse_paste(payload.text, env)
+    from_the_app = not (via_api_key or no_credential)
+    env = os.environ if trusted else {}
+    text, found = payload.text, None
+    if from_the_app and not payload.suggested and (link := mcp_project_page.project(text)):
+        found, problem = mcp_project_page.read(link)
+        if found is None:
+            return McpPasteResult(errors = [problem])
+        text, env = found, {}
+    drafts, errors = mcp_paste.parse_paste(text, env)
+    drafts = [mcp_paste.fill_blanks(draft, payload.fill) for draft in drafts]
     taken = {(row["display_name"], row["url"]) for row in mcp_servers_db.list_servers()}
     return McpPasteResult(
         servers = [
@@ -1738,8 +1788,14 @@ def parse_pasted_text(
                 url = draft.url,
                 local = draft.is_stdio,
                 program = mcp_paste.program(draft.url, draft.is_stdio),
+                **(
+                    dict(zip(("package", "registry"), mcp_paste.package(draft.url)))
+                    if draft.is_stdio
+                    else {}
+                ),
                 headers = draft.headers or {},
                 missing = draft.missing or [],
+                blanks = [blank._asdict() for blank in mcp_paste.blanks(draft)],
                 use_oauth = draft.use_oauth,
                 client_id = draft.client_id,
                 client_secret = draft.client_secret,
@@ -1751,9 +1807,20 @@ def parse_pasted_text(
                 turned_off = draft.turned_off,
                 from_env = draft.from_env,
                 exists = (draft.display_name, draft.url) in taken,
+                **(
+                    dict(
+                        zip(
+                            ("cannot_start", "install_url"),
+                            mcp_start_help.cannot_start(draft.url, draft.headers),
+                        )
+                    )
+                    if draft.is_stdio and from_the_app
+                    else {}
+                ),
             )
             for draft in drafts
         ],
+        text = found,
         errors = errors,
     )
 
@@ -1773,6 +1840,8 @@ async def test_mcp_server(
     use_oauth = payload.use_oauth and not is_stdio(url)
     client_id, client_secret = _oauth_client(payload.oauth_client_id, payload.oauth_client_secret)
     saved = mcp_servers_db.get_server(payload.server_id) if payload.server_id else None
+    if saved:
+        mcp_servers_db.require_readable(saved)
     restored = _restore_masked_token(saved, url, use_oauth, headers) if saved else None
     if restored is not None:
         headers = restored
@@ -1840,7 +1909,15 @@ async def _test_server(url: str, headers, use_oauth: bool, oauth: dict) -> McpSe
         )
         detail = stdio_probe_error(url, connection_error_detail(exc, url), stderr)
         local_callback = use_oauth and oauth.get("oauth_flow") != OAUTH_FLOW_WEB
-        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, local_callback))
+        help_fields = {}
+        if is_stdio(url):
+            reason, keys = mcp_start_help.start_failure(
+                url, connection_error_detail(exc, url), stderr.log, headers
+            )
+            help_fields = {"reason": reason, "log": stderr.log or None, "missing_keys": keys}
+        return McpServerProbeResult(
+            ok = False, error = oauth_probe_error(detail, exc, local_callback), **help_fields
+        )
 
     return McpServerProbeResult(ok = True, tool_count = len(tools))
 
@@ -1897,7 +1974,7 @@ def _ui_server_or_404(server_id: str, via_api_key: bool) -> dict:
     if not server.get("is_enabled"):
         raise HTTPException(status_code = 400, detail = "MCP server is disabled")
     # Managed editors run code here over loopback HTTP, so they take the stdio gate too.
-    if is_stdio(server["url"]) or server.get("builtin_id") in editors.EDITORS:
+    if may_be_local(server) or server.get("builtin_id") in editors.EDITORS:
         require_ui_session_for_local_commands(via_api_key)
         if not stdio_mcp_enabled():
             raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
@@ -1939,7 +2016,7 @@ async def _warm_tool_cache(server: dict) -> None:
             try:
                 tools = await list_tools_async(
                     url = url,
-                    headers = parse_server_headers(server),
+                    headers = connection_headers(server),
                     timeout = probe_timeout(url, use_oauth, server.get("oauth_flow")),
                     use_oauth = use_oauth,
                     **oauth_client_kwargs(server),
@@ -1970,20 +2047,25 @@ def _ui_call_kwargs(
     from core.inference.tools import mcp_project_excludes, mcp_session_scope
     return {
         "url": server["url"],
-        "headers": parse_server_headers(server),
+        "headers": connection_headers(server),
         "timeout": _UI_TIMEOUT,
         "use_oauth": bool(server.get("use_oauth")),
         **oauth_client_kwargs(server),
         # execute_tool's key, so a widget reaches the chat's own stdio subprocess.
         "scope": mcp_session_scope(session_id, thread_id),
         "config_check": lambda: (
-            _row_still_matches(server_id, server, tool_name)
+            policy.permission_granted("mcp")
+            and _row_still_matches(server_id, server, tool_name)
             and not mcp_project_excludes(server_id, session_id)
         ),
     }
 
 
-@router.get("/{server_id}/ui-resource", response_model = McpUiResourceResponse)
+@router.get(
+    "/{server_id}/ui-resource",
+    response_model = McpUiResourceResponse,
+    dependencies = [Depends(policy.require_permission("mcp"))],
+)
 async def read_mcp_ui_resource(
     server_id: str,
     uri: str,
@@ -2232,6 +2314,7 @@ async def start_oauth_sign_in(
         )
     converting = bool(payload.edits and payload.edits.use_oauth is True)
     server = _oauth_row_or_404(server_id, converting = converting)
+    mcp_servers_db.require_readable(server)
     original = server
     staged = None
     if payload.edits:
@@ -2257,8 +2340,7 @@ async def start_oauth_sign_in(
         await _on_signed_in(original, tools, session, staged)
 
     async def retire_previous(candidate):
-        # No awaits between publishing the grant and marking the flow connected.
-        # Cancellation during teardown must not clear the newly selected session.
+        # No awaits from grant publish to marking connected.
         try:
             await _close_server_sessions(original)
         finally:

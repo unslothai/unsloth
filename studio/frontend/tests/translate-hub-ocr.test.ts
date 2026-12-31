@@ -111,5 +111,5 @@ test("only Translate sends its character limit to the document reader", () => {
     /if \(maxChars !== undefined\) form\.append\("max_chars", String\(maxChars\)\);/,
   );
   const chat = readText("../src/features/chat/server-document.ts");
-  assert.match(chat, /extractDocumentText\(file, sameAccount, undefined, false, true\)/);
+  assert.match(chat, /extractDocumentText\(file, sameAccount, undefined, false, true, true\)/);
 });

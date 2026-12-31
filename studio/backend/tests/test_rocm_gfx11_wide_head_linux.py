@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux ROCm on gfx11 (#25195): newer wheels take a head of 512 in fused kernels that compute it wrong. The VAE's
-single-head attention, its compiled decode, cached training latents and the workers' SDPA guard all follow one rule.
-Stand-ins for the platform, the wheel, the KFD topology and the card: no GPU needed."""
+"""Linux ROCm on gfx11 (#25195): newer wheels compute a head of 512 wrong in fused kernels."""
 
 import contextlib
 import sys
@@ -20,8 +18,6 @@ F = torch.nn.functional
 
 
 class _Q:
-    """Just enough of a tensor on cuda:<index> for the rule."""
-
     is_nested = requires_grad = False
     dtype = torch.float32
 
@@ -34,13 +30,32 @@ class _Q:
         self.device = torch.device("cuda", index)
 
 
+def _one_current_card(monkeypatch, refusing):
+    current = [0]
+
+    @contextlib.contextmanager
+    def device(card):
+        before, current[0] = current[0], torch.device(card).index
+        yield
+        current[0] = before
+
+    monkeypatch.setattr(torch.cuda, "device", device)
+    for kernel in ("flash", "efficient"):
+        monkeypatch.setattr(
+            torch.backends.cuda,
+            f"can_use_{kernel}_attention",
+            lambda params, debug: current[0] != refusing,
+        )
+    return current
+
+
 @pytest.fixture
 def linux_rocm(monkeypatch):
     from utils.hardware import amd
 
     try:
         from core import _rocm_wide_head_sdpa as G
-    except ImportError:  # a tree without the rule: the behaviour tests then fail on what it does
+    except ImportError:
         G = None
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(torch.version, "hip", "7.15.26333", raising = False)
@@ -61,6 +76,7 @@ def linux_rocm(monkeypatch):
 
         monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
         monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+        monkeypatch.setattr(torch.cuda, "device", contextlib.nullcontext)
         empty = torch.empty
         monkeypatch.setattr(torch, "empty", lambda *a, device = None, **k: empty(*a, **k))
         monkeypatch.setattr(torch.backends.cuda, "SDPAParams", lambda *a: a)
@@ -152,7 +168,7 @@ def test_vae_decode_compiles_unless_its_head_would_be_wrong(
 def test_kernels_the_probe_turned_off_do_not_count_as_wrong(
     linux_rocm, monkeypatch, by_probe, untrusted
 ):
-    """Off for good, wide heads are on math already and the VAE may compile; off for a moment says nothing."""
+    """Kernels off for good leave wide heads on math already; off for a moment says nothing."""
     from core.inference import diffusion_attention as A
 
     G = linux_rocm(["gfx1102"], takes = False)
@@ -166,11 +182,42 @@ def test_kernels_the_probe_turned_off_do_not_count_as_wrong(
     assert G.linux_wide_heads_untrusted(torch.device("cuda", 0)) is True
 
 
-@pytest.mark.parametrize("takes, apart", [(True, True), (False, False)])
-def test_latents_from_a_wrong_vae_are_not_reused(linux_rocm, takes, apart):
+@pytest.mark.parametrize(
+    "arch, takes, apart",
+    [("gfx1151", True, True), ("gfx1151", False, True), ("gfx1201", True, False)],
+)
+def test_latents_from_a_wrong_vae_are_not_reused(linux_rocm, arch, takes, apart):
     from core.training import diffusion_train_extras as X
-    linux_rocm(["gfx1151"], takes = takes)
+    linux_rocm([arch], takes = takes)
     assert bool(X._latent_cache_salt()) is apart
+
+
+@pytest.mark.parametrize(
+    "arch, takes, apart",
+    [("gfx1151", True, True), ("gfx1151", False, True), ("gfx1201", True, False)],
+)
+def test_captions_from_a_wrong_gemma_4_are_not_reused(
+    linux_rocm, monkeypatch, tmp_path, arch, takes, apart
+):
+    import core.inference.video_ltx25 as v25
+    from core.training import diffusion_dit_trainer as dit
+    from core.training.diffusion_train_extras import PersistentConditioningCache
+
+    cfg = types.SimpleNamespace(base_model = "Lightricks/LTX-2.5-Diffusers", hf_token = None)
+    monkeypatch.setattr(v25, "ltx25_te_prequant_sources", lambda quant, base: {})
+    monkeypatch.setenv(v25.LTX25_TE_QUANT_ENV, "0")
+    monkeypatch.delenv("UNSLOTH_LTX25_TE_BOS", raising = False)
+    linux_rocm([arch], takes = takes)
+    assert (dit._ltx25_conditioning_key(cfg) != "te-bf16-pack-bos") is apart
+    cache = PersistentConditioningCache(str(tmp_path), "z-image", 64)
+    assert cache.text_key("a cat").startswith("txt_v1_z-image_")
+
+
+def test_a_card_is_judged_while_another_one_is_current(linux_rocm, monkeypatch):
+    G = linux_rocm(["gfx1036", "gfx1100"])
+    current = _one_current_card(monkeypatch, refusing = 0)
+    assert G.linux_wide_heads_untrusted(torch.device("cuda", 1)) is True
+    assert current == [0]
 
 
 def _installed(G, monkeypatch):

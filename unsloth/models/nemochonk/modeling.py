@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import contextvars
 import os
 
 import torch
@@ -27,8 +18,21 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..deepseek_v41.indexer_score import indexer_row_ranges, indexer_score, lowest_index_topk
 from ..deepseek_v41.modeling import fp32_linear, sequence_segments
+from ..deepseek_v41.packed_experts import stack_put_on_disk
 from .._cache_kwarg import output_cache, pop_cache_kwarg
+from .._host_inputs import _inputs_to_model_card
 from .configuration import NemoChonkConfig
+from .frozen_experts import frozen_experts
+from .fused_steps import (
+    fused,
+    fused_relu2,
+    gated_norm,
+    mix_qkv,
+    next_window,
+    read_streams,
+    write_streams,
+)
+from .static_cache import StaticStep, fresh, full_width, is_static, static_supported
 
 __all__ = [
     "NemoChonkCache",
@@ -41,16 +45,27 @@ __all__ = [
 NEMOCHONK_STATS = {
     "delta_kernel": 0,
     "delta_torch": 0,
+    "experts_whole": 0,
     "experts_mxfp4": 0,
     "experts_packed": 0,
     "experts_grouped": 0,
     "experts_loop": 0,
     "sparse_topk": 0,
     "dense_attention": 0,
+    "fused_steps": 0,
 }
 
 
+# Set by a layer. Not an argument: the experts' parallel wrappers refuse an extra one.
+_FUSED = contextvars.ContextVar("nemochonk_fused_steps", default = False)
+
 _ATTENTION_LORA = ("q_proj", "k_proj", "v_proj", "o_proj")
+
+
+def _fused_generate():
+    """A kept cache has no gradient, so only passes without one fuse their steps."""
+    value = os.environ.get("UNSLOTH_NEMOCHONK_FUSED_GENERATE", "1").strip().lower()
+    return not torch.is_grad_enabled() and value not in ("0", "false", "off", "no")
 
 
 def _count(key):
@@ -117,6 +132,10 @@ class NemoChonkStreamConnection(NemoChonkStreamRead):
         self.max_forget = max_forget
 
     def write(self, streams, update):
+        if _FUSED.get() and fused(streams, self.write_logit, self.retention_logit):
+            return write_streams(
+                streams, update, self.write_logit, self.retention_logit, self.max_forget
+            )
         acc = _acc(streams)
         keep = 1.0 - self.max_forget * torch.sigmoid(-self.retention_logit.to(acc))
         gain = 2.0 * torch.sigmoid(self.write_logit.to(acc))
@@ -125,6 +144,8 @@ class NemoChonkStreamConnection(NemoChonkStreamRead):
 
 
 def clamped_relu2(x, scale):
+    if _FUSED.get() and fused(x):
+        return fused_relu2(x, scale)
     clamped = (scale * torch.tanh(x.to(_acc(x)) / scale)).to(x.dtype)
     rows = F.relu(clamped)
     # Not square(): pow runs in float32 under autocast, and float32 rows keep the experts off the fused kernels.
@@ -144,6 +165,9 @@ class NemoChonkMLP(nn.Module):
 
 class NemoChonkCache:
     is_compileable = False
+    is_linear = (False,)
+    is_croppable = False
+    visible = None
 
     def __init__(self, num_layers):
         self.layers_state = [None] * num_layers
@@ -171,7 +195,7 @@ _CACHE_NAME = (
 
 def _own_cache(past_key_values, kwargs):
     cache = pop_cache_kwarg(kwargs, past_key_values)
-    return cache if isinstance(cache, NemoChonkCache) else None
+    return cache if isinstance(cache, NemoChonkCache) or is_static(cache) else None
 
 
 def _delta_backend(q):
@@ -207,13 +231,25 @@ def delta_product(
     b, t, h, r, dk = k.shape
     k = _l2_normalize(k).transpose(2, 3).reshape(b, t * r, h, dk)
     v = v.transpose(2, 3).reshape(b, t * r, h, v.shape[-1])
-    beta = beta.transpose(2, 3).reshape(b, t * r, h)
     q = F.pad(_l2_normalize(q).unsqueeze(2), (0, 0, 0, 0, r - 1, 0)).reshape(b, t * r, h, dk)
-    g = F.pad(log_decay.unsqueeze(2), (0, 0, 0, r - 1)).reshape(b, t * r, h)
-    out, state = _delta_backend(q)(
-        q, k, v, g, beta, initial_state = state, output_final_state = output_state
-    )
+    out, state = delta_updates(q, k, v, log_decay, beta, state, output_state)
     return out[:, r - 1 :: r], state
+
+
+def delta_updates(
+    q,
+    k,
+    v,
+    log_decay,
+    beta,
+    state = None,
+    output_state = False,
+):
+    """The rule over one row per update. `q` is zero but on a token's last row, the one to read."""
+    b, t, h, r = beta.shape
+    beta = beta.transpose(2, 3).reshape(b, t * r, h)
+    g = F.pad(log_decay.unsqueeze(2), (0, 0, 0, r - 1)).reshape(b, t * r, h)
+    return _delta_backend(q)(q, k, v, g, beta, initial_state = state, output_final_state = output_state)
 
 
 class NemoChonkLinearAttention(nn.Module):
@@ -242,6 +278,16 @@ class NemoChonkLinearAttention(nn.Module):
         self.decay_bias = nn.Parameter(torch.zeros(h))
         self.o_norm = NemoChonkRMSNorm(h * self.dv, config.rms_norm_eps, groups = h)
 
+    def _decay(self, x):
+        acc = _acc(x)
+        log_decay = -self.decay_log.to(acc).exp() * F.softplus(
+            self.decay_proj(x).to(acc) + self.decay_bias.to(acc)
+        )
+        if self.lower_bound is not None:
+            log_decay = log_decay.clamp_min(self.lower_bound)
+        beta = self.beta_proj(x).to(acc).sigmoid()
+        return log_decay, beta.view(*x.shape[:2], self.heads, self.updates)
+
     def forward(
         self,
         x,
@@ -253,20 +299,24 @@ class NemoChonkLinearAttention(nn.Module):
             # zeroed padding rows add no input to the conv window or the state
             x = x * attention_mask[:, -t:, None].to(x.dtype)
         h, r = self.heads, self.updates
-        qkv = torch.cat([self.q_proj(x), self.k_proj(x), self.v_proj(x)], dim = -1).transpose(1, 2)
+        q, k, v = self.q_proj(x), self.k_proj(x), self.v_proj(x)
         saved = cache.layers_state[self.layer_idx] if cache is not None else None
+        if _FUSED.get() and fused(q, self.qkv_conv, self.o_norm.weight):
+            window, state = (None, None) if saved is None else saved
+            steps = mix_qkv(q, k, v, self.qkv_conv, (h, r, self.dk, self.dv), window)
+            out, state = delta_updates(*steps, *self._decay(x), state, cache is not None)
+            if cache is not None:
+                window = next_window(q, k, v, window, self.kernel - 1)
+                cache.layers_state[self.layer_idx] = (window, state)
+            gate = self.output_gate(x)
+            return self.o_proj(gated_norm(out, gate, self.o_norm.weight, self.o_norm.eps))
+        qkv = torch.cat([q, k, v], dim = -1).transpose(1, 2)
         window = saved[0] if saved is not None else qkv.new_zeros(b, qkv.shape[1], self.kernel - 1)
         qkv = torch.cat([window.to(qkv.dtype), qkv], dim = -1)
         weight = self.qkv_conv.to(qkv.dtype).unsqueeze(1)
         mixed = F.silu(F.conv1d(qkv, weight, groups = qkv.shape[1])).transpose(1, 2)
         q, k, v = mixed.split([h * self.dk, h * r * self.dk, h * r * self.dv], dim = -1)
-        acc = _acc(x)
-        log_decay = -self.decay_log.to(acc).exp() * F.softplus(
-            self.decay_proj(x).to(acc) + self.decay_bias.to(acc)
-        )
-        if self.lower_bound is not None:
-            log_decay = log_decay.clamp_min(self.lower_bound)
-        beta = self.beta_proj(x).to(acc).sigmoid().view(b, t, h, r)
+        log_decay, beta = self._decay(x)
         out, state = delta_product(
             q.reshape(b, t, h, self.dk),
             k.reshape(b, t, h, r, self.dk),
@@ -277,7 +327,8 @@ class NemoChonkLinearAttention(nn.Module):
             output_state = cache is not None,
         )
         if cache is not None:
-            cache.layers_state[self.layer_idx] = (qkv[..., 1 - self.kernel :], state)
+            # A copy: a slice would keep the qkv of the whole prompt alive until the next token.
+            cache.layers_state[self.layer_idx] = (qkv[..., 1 - self.kernel :].clone(), state)
         out = out.reshape(b, t, h * self.dv).to(x.dtype) * F.silu(self.output_gate(x))
         return self.o_proj(self.o_norm(out))
 
@@ -298,6 +349,10 @@ class NemoChonkIndexer(nn.Module):
     def keys(self, x):
         return self.k_norm(self.index_k_proj(x))
 
+    def queries(self, x):
+        q = self.q_b_proj(self.q_input_norm(x)).view(*x.shape[:2], self.heads, self.dim)
+        return q, self.weights_proj(x) * (self.heads * self.dim) ** -0.5
+
     def select(
         self,
         x,
@@ -306,8 +361,7 @@ class NemoChonkIndexer(nn.Module):
     ):
         b, t, _ = x.shape
         n = keys.shape[1]
-        q = self.q_b_proj(self.q_input_norm(x)).view(b, t, self.heads, self.dim)
-        weights = self.weights_proj(x) * (self.heads * self.dim) ** -0.5
+        q, weights = self.queries(x)
         k, offset, picked = min(self.topk, n), n - t, []
         for start, end in indexer_row_ranges(t, b * n, 1 << 27):
             score = indexer_score(q[:, start:end], keys, weights[:, start:end], 1, offset + start)
@@ -344,6 +398,9 @@ class NemoChonkSparseAttention(nn.Module):
         if cache is not None:
             with torch.no_grad():
                 index_keys = self.indexer.keys(x)
+            if cache.visible is not None:
+                out = self._slots(x, q, cache, k, v, index_keys)
+                return self.o_proj(out.reshape(b, t, self.heads * self.head_dim))
             saved = cache.layers_state[self.layer_idx]
             if saved is not None:
                 k, v, index_keys = (
@@ -363,6 +420,38 @@ class NemoChonkSparseAttention(nn.Module):
             _count("dense_attention")
             out = self._dense(q, k, v, key_mask)
         return self.o_proj(out.reshape(b, t, self.heads * self.head_dim))
+
+    def _slots(self, x, q, cache, k, v, index_keys):
+        """New tokens over a fixed-size cache; no host read, so a CUDA graph can hold the step."""
+        k, v, index_keys = cache.append(self.layer_idx, k, v, index_keys)
+        cache.visible = cache.visible.to(q.device)  # no-op unless a split model changes cards
+        b, t, h, d = q.shape
+        n, count, out = k.shape[1], self.indexer.topk, []
+        if n <= count:
+            _count("dense_attention")
+            return self._attend(q, k.unsqueeze(1), v.unsqueeze(1), cache.visible[:, None])
+        _count("sparse_topk")
+        row = torch.arange(b, device = x.device).view(b, 1, 1)
+        for start, end in indexer_row_ranges(t, b * max(n, count * d), 1 << 27):
+            with torch.no_grad():
+                query, weights = self.indexer.queries(x[:, start:end])
+                # Offset n drops the causal mask; `visible` hides later slots.
+                score = indexer_score(query, index_keys, weights, 1, n)
+                score = score.masked_fill(~cache.visible[:, start:end], float("-inf"))
+                picked = lowest_index_topk(score, count)
+                seen = score.gather(-1, picked) > float("-inf")
+            rows = q[:, start:end].reshape(b * (end - start), 1, h, d)
+            keys, values = (y[row, picked].flatten(0, 1).unsqueeze(1) for y in (k, v))
+            part = self._attend(rows, keys, values, seen.flatten(0, 1)[:, None, None])
+            out.append(part.view(b, end - start, h, d))
+        return torch.cat(out, dim = 1)
+
+    def _attend(self, q, k, v, mask):
+        size = (-1, q.shape[2], -1, -1)
+        out = F.scaled_dot_product_attention(
+            q.transpose(1, 2), k.expand(size), v.expand(size), attn_mask = mask
+        )
+        return out.transpose(1, 2)
 
     def _sparse(self, q, k, v, picked):
         from unsloth_zoo.sparse_attention import sparse_gqa_attn
@@ -422,15 +511,20 @@ class NemoChonkExperts(nn.Module):
         packed = getattr(config, "unsloth_experts_format", None) == "mxfp4"
         # Stacks merged with a trained LoRA are plain tensors next to packed ones (convert.dense_expert_stacks).
         dense = getattr(config, "unsloth_dense_expert_stacks", None) or ()
+        # Not zeros(): an offload plan builds the model on meta and only catches empty().
         for name, rows, cols in (("gate_up", I, H), ("down", H, I)):
             if not packed or f"model.layers.{layer_idx}.mlp.experts.{name}_proj" in dense:
-                self.register_parameter(f"{name}_proj", nn.Parameter(torch.zeros(E, rows, cols)))
+                self.register_parameter(
+                    f"{name}_proj", nn.Parameter(torch.empty(E, rows, cols).zero_())
+                )
                 continue
             for kind, shape in (
                 ("blocks", (E, rows, cols // 32, 16)),
                 ("scales", (E, rows, cols // 32)),
             ):
-                raw = nn.Parameter(torch.zeros(shape, dtype = torch.uint8), requires_grad = False)
+                raw = nn.Parameter(
+                    torch.empty(shape, dtype = torch.uint8).zero_(), requires_grad = False
+                )
                 self.register_parameter(f"{name}_{kind}", raw)
         if packed:
             self._register_state_dict_hook(_packed_state_dict_hook)
@@ -440,36 +534,50 @@ class NemoChonkExperts(nn.Module):
             return self
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
+        stacks = []
         for name in ("gate_up", "down"):
             raw = [self._parameters.get(f"{name}_{kind}") for kind in ("blocks", "scales")]
             if any(p is None or p.is_meta for p in raw):
                 continue
-            blocks, scales = raw
+            stacks.append((name, raw[0], *stack_put_on_disk(*raw)))
+        # Nothing above changed the module, so a failed disk read leaves it whole.
+        for name, blocks, disk_ref, scales in stacks:
             for kind in ("blocks", "scales"):
                 del self._parameters[f"{name}_{kind}"]
             param = Mxfp4ExpertParam(
                 blocks.data,
-                mxfp4_scales = scales.data,
+                mxfp4_scales = scales,
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
+            if disk_ref is not None:
+                param._unsloth_disk = disk_ref
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
+            if getattr(blocks, "_unsloth_pp_placeholder", False):
+                param._unsloth_pp_placeholder = True
             # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
             param.ds_shape = param._original_shape
             self.register_parameter(f"{name}_proj", param)
+        _let_peft_read_packed_experts()
         return self
 
-    def _linear(self, name, rows, counts, offsets):
+    def _linear(self, name, rows, counts, offsets, experts):
         param = getattr(self, f"{name}_proj")
+        lora = _expert_lora(self, f"{name}_proj", rows, offsets, experts)
+        inside = {}
         if getattr(param, "mxfp4_scales", None) is not None:
             from unsloth_zoo.mxfp4_stacked_experts import mxfp4_grouped_linear
+
             _count("experts_mxfp4")
-            out = mxfp4_grouped_linear(rows, param, counts)
+            inside = _lora_inside(lora, rows)
+            out = mxfp4_grouped_linear(rows, param, counts, **inside)
         elif getattr(param, "packed_format", None):
             from unsloth_zoo.packed_experts import packed_expert_grouped_linear
+
             _count("experts_packed")
-            out = packed_expert_grouped_linear(rows, param, counts, True)
+            inside = _lora_inside(lora, rows)
+            out = packed_expert_grouped_linear(rows, param, counts, True, **inside)
         elif rows.is_cuda and rows.dtype != torch.float64:
             # Not torch._grouped_mm: torch 2.8 raises on non-sm90 cards, and older torch lacks it.
             from unsloth_zoo.temporary_patches.moe_utils import native_moe_grouped_mm
@@ -479,24 +587,52 @@ class NemoChonkExperts(nn.Module):
             _count("experts_loop")
             parts = torch.split(rows, counts.tolist())
             out = torch.cat([F.linear(p, w.to(p.dtype)) for p, w in zip(parts, param.unbind(0))])
-        lora = _expert_lora(self, f"{name}_proj", rows, offsets)
-        return out if lora is None else out + lora
+        return out if lora is None or inside else out + lora
 
-    def forward(self, x, index, weights):
+    def forward(self, x, top_k_index, weights):
+        # offload_layers reads only the routed experts in generate: it finds their ids by this name.
         self.finalize_packed()
-        tokens, top_k = index.shape
-        flat = index.reshape(-1)
+        whole = frozen_experts(self, x, top_k_index, weights)
+        if whole is not None:
+            _count("experts_whole")
+            return whole
+        tokens, top_k = top_k_index.shape
+        flat = top_k_index.reshape(-1)
         order = torch.argsort(flat, stable = True)
         counts = torch.zeros(self.num_experts, dtype = torch.int64, device = flat.device)
         counts.scatter_add_(0, flat, torch.ones_like(flat))
         offsets = counts.cumsum(0, dtype = torch.int32)
         rows = x[order // top_k]
-        hidden = clamped_relu2(self._linear("gate_up", rows, counts, offsets), self.clamp_scale)
-        out = self._linear("down", hidden, counts, offsets)
+        writing = not torch.is_grad_enabled() and _checkpoint_frame() is None
+        experts = flat[order] if writing else None
+        hidden = self._linear("gate_up", rows, counts, offsets, experts)
+        hidden = clamped_relu2(hidden, self.clamp_scale)
+        out = self._linear("down", hidden, counts, offsets, experts)
         acc = _acc(x)
         scale = weights.reshape(-1)[order].to(acc).unsqueeze(-1)
-        final = torch.zeros(tokens, x.shape[-1], dtype = acc, device = x.device)
-        return final.index_add(0, order // top_k, out.to(acc) * scale).to(x.dtype)
+        out = out.to(acc) * scale
+        if not writing:
+            final = torch.zeros(tokens, x.shape[-1], dtype = acc, device = x.device)
+            return final.index_add(0, order // top_k, out).to(x.dtype)
+        # index_add varies per run on a card, and a decode graph must repeat its eager step.
+        from unsloth_zoo.temporary_patches.moe_utils import combine_permuted_moe_outputs
+
+        return combine_permuted_moe_outputs(out, order, tokens, top_k, x.dtype)
+
+
+def _let_peft_read_packed_experts():
+    """The CPU loader runs no patches of unsloth_zoo, and PEFT alone refuses a LoRA on packed experts."""
+    try:
+        from peft.tuners.lora.layer import ParamWrapper
+    except ImportError:
+        return
+    if hasattr(ParamWrapper.forward, "_unsloth_moe_peft_forward"):
+        return
+    from unsloth_zoo.temporary_patches.moe_utils import patch_param_wrapper_for_moe
+    from unsloth_zoo.temporary_patches.mxfp4 import patch_peft_param_wrapper_mxfp4
+
+    patch_param_wrapper_for_moe()
+    patch_peft_param_wrapper_mxfp4()
 
 
 def _packed_state_dict_hook(module, state_dict, prefix, local_metadata):
@@ -509,12 +645,35 @@ def _packed_state_dict_hook(module, state_dict, prefix, local_metadata):
     return state_dict
 
 
-def _expert_lora(module, name, rows, offsets):
+def _lora_inside(lora, rows):
+    """Packed kernels add the LoRA before they round, so that a small one is not lost. An older unsloth_zoo adds it after."""
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils import _lora_joins_packed_base
+    except ImportError:
+        return {}
+    return {"addend": lora} if lora is not None and _lora_joins_packed_base(rows) else {}
+
+
+def _checkpoint_frame():
+    """Not moe_utils._gc_moe_checkpoint_call: that needs a stored routing, which these experts never store."""
+    if torch.compiler.is_compiling():
+        return None
+    from unsloth_zoo.gradient_checkpointing import _current_routing_frame
+
+    return _current_routing_frame()
+
+
+def _expert_lora(module, name, rows, offsets, experts):
+    from unsloth_zoo.temporary_patches import moe_utils
     from unsloth_zoo.temporary_patches.moe_utils import _apply_lora_grouped_mm, take_moe_lora_stash
 
     lora = take_moe_lora_stash(module, name)
     if lora is None:
         return None
+    by_rows = getattr(moe_utils, "_lora_by_routed_rows", None)
+    if experts is not None and by_rows and by_rows(lora, len(rows), module, name):
+        width = module.intermediate_dim if name == "gate_up_proj" else module.hidden_dim
+        return lora.add_rows(rows.new_zeros(len(rows), width), rows, experts)
     first, second, scaling = lora[0].to(rows.dtype), lora[1].to(rows.dtype), lora[2]
     return _apply_lora_grouped_mm(rows, first, second, offsets, scaling).to(rows.dtype)
 
@@ -545,6 +704,11 @@ class NemoChonkMoE(nn.Module):
         return self.shared_experts(x) + routed
 
 
+def _pipeline_stage(module):
+    ctx = getattr(module.__dict__.get("_unsloth_pp_stage"), "ctx", None)
+    return ctx if ctx is not None and ctx.active else None
+
+
 class NemoChonkDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -569,6 +733,37 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
             )
             self.mlp_streams = NemoChonkStreamConnection(*args)
 
+    def _stream_weights(self):
+        parts = [self.attn_streams, self.input_layernorm]
+        if self.has_mlp:
+            parts += [self.mlp_streams, self.post_attention_layernorm]
+        if self.is_moe:
+            parts += [self.mlp.shortcut_read, self.mlp.shortcut_norm]
+        return [p for part in parts for p in part.parameters()]
+
+    def _attention(self, x, attention_mask, *cache):
+        if not isinstance(attention_mask, tuple):
+            return self.self_attn(x, attention_mask, *cache)
+        # Token mixers would leak across packed documents, so they get per-document padded rows.
+        valid, slots = attention_mask
+        padded = x.new_zeros(valid.numel(), x.size(-1)).index_copy_(0, slots, x[0])
+        y = self.self_attn(padded.view(*valid.shape, -1), valid)
+        return y.flatten(0, 1).index_select(0, slots).unsqueeze(0)
+
+    def _fused_forward(self, streams, attention_mask, cache):
+        """The steps of forward, each read with its norm and each write as one kernel."""
+        _count("fused_steps")
+        reads = [(self.attn_streams.read_logit, self.input_layernorm.weight)]
+        if self.is_moe:
+            reads.append((self.mlp.shortcut_read.read_logit, self.mlp.shortcut_norm.weight))
+        x, *shortcut, streams = read_streams(streams, reads, self.input_layernorm.eps)
+        streams = self.attn_streams.write(streams, self._attention(x, attention_mask, cache))
+        if self.has_mlp:
+            reads = [(self.mlp_streams.read_logit, self.post_attention_layernorm.weight)]
+            x, streams = read_streams(streams, reads, self.post_attention_layernorm.eps)
+            streams = self.mlp_streams.write(streams, self.mlp(x, *shortcut))
+        return streams
+
     def forward(
         self,
         hidden_states,
@@ -576,9 +771,19 @@ class NemoChonkDecoderLayer(GradientCheckpointingLayer):
         cache = None,
         **kwargs,
     ):
-        streams = hidden_states
+        if torch.compiler.is_compiling():
+            return self._forward(hidden_states, attention_mask, cache)
+        token = _FUSED.set(cache is None or _fused_generate())
+        try:
+            return self._forward(hidden_states, attention_mask, cache)
+        finally:
+            _FUSED.reset(token)
+
+    def _forward(self, streams, attention_mask, cache):
+        if _FUSED.get() and fused(streams, *self._stream_weights()):
+            return self._fused_forward(streams, attention_mask, cache)
         shortcut = self.mlp.shortcut(streams) if self.is_moe else None
-        update = self.self_attn(
+        update = self._attention(
             self.input_layernorm(self.attn_streams(streams)), attention_mask, cache
         )
         streams = self.attn_streams.write(streams, update)
@@ -603,7 +808,7 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
     _supports_attention_backend = False
     _can_compile_fullgraph = False
     _supports_cache_class = False
-    _supports_static_cache = False
+    _supports_static_cache = static_supported()
     _keep_in_fp32_modules = ["e_score_correction_bias", "decay_log", "decay_bias"]
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "decay_log", "decay_bias"]
 
@@ -628,8 +833,9 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
         for module in target.modules():
             if callable(getattr(module, "finalize_packed", None)):
                 module.finalize_packed()
-        # Popped: a merged save must not name the untrained release as the base of its adapters.
         source = target.config.__dict__.pop("unsloth_source", None)
+        commit = target.config.__dict__.pop("unsloth_source_commit", None)
+        target.__dict__["_unsloth_converted_base"] = (str(path), commit)
         if source:
             target.name_or_path = target.config._name_or_path = source
         return model
@@ -679,7 +885,13 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
 
     @classmethod
     def _supports_default_dynamic_cache(cls):
-        return False
+        return static_supported()
+
+    def _prepare_cache_for_generation(self, generation_config, model_kwargs, *args, **kwargs):
+        given = model_kwargs.get("cache", model_kwargs.get("past_key_values"))
+        if given is None and generation_config.cache_implementation != "static":
+            return  # the forward makes its own growing cache
+        super()._prepare_cache_for_generation(generation_config, model_kwargs, *args, **kwargs)
 
     def _init_weights(self, module):
         std = self.config.initializer_range
@@ -719,6 +931,10 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         self.gradient_checkpointing = False
         self.post_init()
 
+    @staticmethod
+    def _unsloth_pp_carry(config):
+        return [((config.num_residual_streams, config.hidden_size), None)]
+
     def get_input_embeddings(self):
         return self.embed_tokens
 
@@ -756,20 +972,26 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
                     return self._forward_documents(segments, inputs_embeds, output_hidden_states)
         if use_cache and cache is None:
             cache = NemoChonkCache(len(self.layers))
-        if attention_mask is not None and attention_mask.dim() != 2:
+        compact = isinstance(attention_mask, tuple)  # from _forward_documents
+        if attention_mask is not None and not compact and attention_mask.dim() != 2:
             raise ValueError("Unsloth: NemoChonk takes a 2-D attention mask.")
-        if attention_mask is not None and bool((attention_mask != 0).all()):
+        step = StaticStep(cache, b, t, inputs_embeds.device) if is_static(cache) else None
+        if step is not None and not step.fresh:
+            attention_mask = step.look(attention_mask)
+        elif attention_mask is not None and not compact and bool((attention_mask != 0).all()):
             attention_mask = None
+        if step is not None and step.fresh:
+            cache._unsloth_prompt_padded = attention_mask is not None
         streams = inputs_embeds.unsqueeze(2).expand(-1, -1, self.config.num_residual_streams, -1)
         states = [] if output_hidden_states else None
         for layer in self.layers:
             if states is not None:
                 states.append(self.streams_read(streams))
-            streams = layer(streams, attention_mask, cache)
+            streams = layer(streams, attention_mask, cache if step is None else step)
         hidden = self.norm(self.streams_read(streams))
         if states is not None:
             states.append(hidden)
-        if cache is not None:
+        if cache is not None and step is None:
             cache.seen += t
         return BaseModelOutputWithPast(
             last_hidden_state = hidden,
@@ -783,17 +1005,42 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         inputs_embeds,
         output_hidden_states = None,
     ):
-        from unsloth.utils.packing import relayout_groups
+        from unsloth.utils.packing import _ranks_run_collectives, relayout_groups, report_relayout
 
         b, t, d = inputs_embeds.shape
         flat = inputs_embeds.reshape(b * t, d)
         lengths = [length for _, _, length in segments]
         where, parts = [], []
-        for group in relayout_groups(lengths, b * t):
-            index = torch.full((len(group), max(lengths[g] for g in group)), -1, dtype = torch.long)
+        groups = relayout_groups(lengths, b * t)
+        # Padded tokens even when compact: attention still holds them.
+        report_relayout(self, lengths, groups)
+        compact = (
+            self.training
+            and os.environ.get("UNSLOTH_NEMOCHONK_COMPACT", "1") != "0"
+            and not _ranks_run_collectives()
+        )
+        for group in groups:
+            index = torch.full(
+                (len(group), max(lengths[g] for g in group)), -1, device = "cpu", dtype = torch.long
+            )
             for j, g in enumerate(group):
                 row, start, length = segments[g]
-                index[j, :length] = torch.arange(row * t + start, row * t + start + length)
+                index[j, :length] = torch.arange(
+                    row * t + start, row * t + start + length, device = "cpu"
+                )
+            if compact and 8 * sum(lengths[g] for g in group) <= 7 * index.numel():
+                slots = (index.view(-1) >= 0).nonzero().flatten()
+                source = index.view(-1).index_select(0, slots).to(flat.device)
+                layout = (index.to(flat.device) >= 0, slots.to(flat.device))
+                out = self.forward(
+                    inputs_embeds = flat.index_select(0, source)[None],
+                    attention_mask = layout,
+                    use_cache = False,
+                    output_hidden_states = output_hidden_states,
+                )
+                where.append(source)
+                parts.append([x[0] for x in (out.last_hidden_state, *(out.hidden_states or ()))])
+                continue
             index = index.to(flat.device)
             valid = index >= 0
             out = self.forward(
@@ -803,10 +1050,13 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
                 output_hidden_states = output_hidden_states,
             )
             where.append(index[valid])
-            parts.append([x[valid] for x in (out.last_hidden_state, *(out.hidden_states or ()))])
-        where = (torch.cat(where),)
+            # A device map can leave a hidden state on another GPU than the embeddings.
+            parts.append(
+                [x[valid.to(x.device)] for x in (out.last_hidden_state, *(out.hidden_states or ()))]
+            )
+        where = torch.cat(where)
         full = [
-            x.new_zeros(b * t, d).index_put(where, x).view(b, t, d)
+            x.new_zeros(b * t, d).index_put((where.to(x.device),), x).view(b, t, d)
             for x in map(torch.cat, zip(*parts))
         ]
         return BaseModelOutputWithPast(
@@ -872,15 +1122,29 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
             output_hidden_states = output_hidden_states,
         )
         hidden = out.last_hidden_state
+        stage = _pipeline_stage(self) if labels is not None else None
+        if stage is not None:
+            from unsloth.models.pp_native import PP_FUSED_CE_STATS, _fused_stage_loss
+
+            loss = _fused_stage_loss(
+                self, hidden, labels, kwargs.get("num_items_in_batch"), stage.loss_scaler
+            )
+            if loss is not None:
+                return CausalLMOutputWithPast(loss = loss)
+            PP_FUSED_CE_STATS["own"] += 1
         if labels is None:
             if isinstance(logits_to_keep, int):
                 hidden = hidden[:, -logits_to_keep:] if logits_to_keep > 0 else hidden
             else:
                 hidden = hidden[:, logits_to_keep]
-        if labels is None and os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
-            logits = hidden
-        else:
-            logits = self.lm_head(hidden)
+            if os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
+                return CausalLMOutputWithPast(
+                    loss = None,
+                    logits = hidden,
+                    hidden_states = out.hidden_states,
+                    **{_CACHE_NAME: output_cache(out)},
+                )
+        logits = self.lm_head(hidden)
         loss = None
         if labels is not None:
             loss = self.loss_function(
@@ -902,10 +1166,24 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
         cache = None,  # generate() only passes names found in this signature
         **kwargs,
     ):
+        input_ids, attention_mask, inputs_embeds = _inputs_to_model_card(
+            self, input_ids, attention_mask, inputs_embeds
+        )
         cache = _own_cache(cache if past_key_values is None else past_key_values, kwargs)
-        seen = cache.get_seq_length() if cache is not None else 0
+        if is_static(cache):
+            seen = 0
+            if not fresh(cache):
+                # Its own count is on the card; generate says how many tokens are new.
+                count = kwargs.get("next_sequence_length")
+                seen = int(cache.get_seq_length()) if count is None else input_ids.shape[1] - count
+                attention_mask = full_width(cache, attention_mask)
+                inputs_embeds = None  # the prompt is in the cache, also when seen is 0
+        else:
+            seen = cache.get_seq_length() if cache is not None else 0
         # After an inputs_embeds prompt, input_ids holds only the generated tokens.
-        inputs = {"input_ids": input_ids[:, seen if input_ids.shape[1] > seen else -1 :]}
+        new = input_ids[:, seen if input_ids.shape[1] > seen else -1 :]
+        # A copy: a slice keeps the stride of all tokens so far, which differs between steps.
+        inputs = {"input_ids": new.clone(memory_format = torch.contiguous_format)}
         if inputs_embeds is not None and seen == 0:
             inputs = {"inputs_embeds": inputs_embeds}
         return {

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A floor may only certify a result it was measured for, under the full comparability key."""
-
 from __future__ import annotations
 
 import pytest
@@ -15,7 +13,6 @@ CORPUS = "ac9d5d8e37be2a3844deed559fde6070247ad2322377295fb383b60b5eec5a0c"
 
 
 def _meta(**over) -> dict:
-    """A `run_meta` carrying every key the Recorder requires, shaped like a real one."""
     row = {
         "row_type": "run_meta",
         "tier": "full",
@@ -45,7 +42,7 @@ def _cell(cid: str) -> dict:
 
 
 def _toggle(cid: str, close_ms: float, censored: bool) -> dict:
-    """A censored row keeps its timing, but expect_ok is False so every timing on it is discarded."""
+    """expect_ok False discards every timing on a censored row."""
     timings = {"close_ms": close_ms}
     return {
         "row_type": "action",
@@ -89,7 +86,7 @@ def _write(
 
 RESULT_100K = ((897.6, 631.4), (665.6, 515.5), (665.6, 498.8), (682.1, 532.3))
 NULL_100K = ((681.4, 564.7), (565.7, 515.7), (532.0, 515.1), (498.8, 498.8))
-#: Real 500K null readings; every cell is censored (open settle blew its budget).
+# Every 500K cell is censored: open settle blew its budget.
 NULL_500K = ((1429.9, 2149.6), (1571.0, 1965.3), (1444.1, 1528.6), (1439.2, 1521.4))
 
 
@@ -116,7 +113,6 @@ def _null(tmp_path, censored: bool):
 
 
 def _result(tmp_path):
-    """A result that measured the metric on every cell of the ladder."""
     return _write(tmp_path, "result", _ladder(RESULT_100K, RESULT_100K, False))
 
 
@@ -124,14 +120,12 @@ METRIC = "reasoning_toggle.close_ms"
 
 
 def test_the_censored_null_is_marked_unpoolable_in_the_first_place(tmp_path):
-    """The precondition, stated so a fix that stopped marking it could not pass the rest."""
     floors = floor_table.summarise([_null(tmp_path, censored = True)])
     assert floors[METRIC]["poolable"] is False
     assert "censored" in floors[METRIC]["censoring"]
 
 
 def test_censoring_the_null_tightens_the_floor_it_leaves_behind(tmp_path):
-    """Censoring the null drops its slow pairs, which narrows the floor it leaves behind."""
     whole = floor_table.summarise([_null(tmp_path, censored = False)])[METRIC]
     left = floor_table.summarise([_null(tmp_path, censored = True)])[METRIC]
     wide = max(abs(whole["delta_pct"]), whole["spread_pct"])
@@ -146,7 +140,6 @@ def test_censoring_the_null_tightens_the_floor_it_leaves_behind(tmp_path):
 
 
 def test_a_censored_floor_cannot_certify_a_measured_result(tmp_path, capsys):
-    """The bug. A result measured in full, scored against a floor that is a survivor sample."""
     floors = floor_table.summarise([_null(tmp_path, censored = True)])
     survivors = floor_table.render([_result(tmp_path)], "t", floors = floors)
     printed = capsys.readouterr().out
@@ -163,7 +156,6 @@ def test_a_censored_floor_cannot_certify_a_measured_result(tmp_path, capsys):
 
 
 def test_the_result_is_not_labelled_as_the_censored_one(tmp_path, capsys):
-    """A sound result must not be labelled [*] because its floor was censored; the figure is fine."""
     floors = floor_table.summarise([_null(tmp_path, censored = True)])
     floor_table.render([_result(tmp_path)], "t", floors = floors)
     row = next(
@@ -173,7 +165,6 @@ def test_the_result_is_not_labelled_as_the_censored_one(tmp_path, capsys):
 
 
 def test_the_same_result_scores_normally_against_a_whole_floor(tmp_path, capsys):
-    """NOT A REFUSAL OF EVERYTHING. Identical result, a null control that censored nothing."""
     floors = floor_table.summarise([_null(tmp_path, censored = False)])
     # Under the whole-ladder 67.5% floor this -24.8% result is VOID.
     floor_table.render([_result(tmp_path)], "t", floors = floors)
@@ -185,7 +176,6 @@ def test_the_same_result_scores_normally_against_a_whole_floor(tmp_path, capsys)
 
 
 def test_a_whole_floor_still_certifies_a_real_effect(tmp_path, capsys):
-    """The other half of the non-vacuity check: a large effect over a whole floor still passes."""
     floors = floor_table.summarise([_null(tmp_path, censored = False)])
     tenfold = tuple((b, b / 10.0) for b, _ in RESULT_100K)
     big = _write(tmp_path, "big", _ladder(tenfold, tenfold, False))
@@ -200,7 +190,7 @@ def _floor_and_result(
     result_meta: dict,
     tag: str = "",
 ):
-    """Null and result differ only in run_meta; `tag` gives each call its own dir as Recorder appends."""
+    """`tag` gives each call its own dir because Recorder appends."""
     floor = _write(tmp_path, f"cmp_null{tag}", _ladder(NULL_100K, NULL_100K, False), floor_meta)
     result = _write(
         tmp_path, f"cmp_result{tag}", _ladder(RESULT_100K, RESULT_100K, False), result_meta
@@ -209,7 +199,6 @@ def _floor_and_result(
 
 
 def test_an_older_harness_floor_cannot_score_a_newer_payload(tmp_path):
-    """A floor from an older TOOL_VERSION measures a different quantity under the same metric name."""
     from tests.studio.studiobench.__main__ import TOOL_VERSION
 
     floors, floor_meta, result = _floor_and_result(
@@ -221,7 +210,6 @@ def test_an_older_harness_floor_cannot_score_a_newer_payload(tmp_path):
 
 
 def _meta_differing_in(field: str) -> dict:
-    """A run_meta differing from _meta() in one field, wherever that field is nested."""
     probe = ["100K", "500K", "1M"] if field == "rungs" else "CHANGED"
     changed = _meta()
     changed[field] = probe
@@ -238,7 +226,6 @@ def _meta_differing_in(field: str) -> dict:
 
 
 def test_every_comparability_field_stops_a_floor_from_being_applied(tmp_path):
-    """Every comparability field is checked, so a field added to the key also guards applying a floor."""
     for field in payload_rules.comparability_fields(_meta()):
         floors, floor_meta, result = _floor_and_result(
             tmp_path, _meta(), _meta_differing_in(field), tag = field
@@ -253,7 +240,6 @@ def test_every_comparability_field_stops_a_floor_from_being_applied(tmp_path):
 
 
 def test_an_identically_configured_run_still_scores(tmp_path, capsys):
-    """The refusal must not swallow the ordinary case: same everything, still a verdict."""
     floors, floor_meta, result = _floor_and_result(tmp_path, _meta(), _meta())
     floor_table.render([result], "t", floors = floors, floor_meta = floor_meta)
     row = next(
@@ -263,7 +249,7 @@ def test_an_identically_configured_run_still_scores(tmp_path, capsys):
 
 
 def test_a_payload_that_disagrees_with_its_own_headers_is_not_scored(tmp_path):
-    """`--resume` after a harness upgrade puts two headers in one file. Neither describes it."""
+    """`--resume` after a harness upgrade puts two run_meta headers in one file."""
     floors, floor_meta, _ = _floor_and_result(tmp_path, _meta(), _meta())
     out = tmp_path / "two_headers"
     out.mkdir()
@@ -279,7 +265,6 @@ def test_a_payload_that_disagrees_with_its_own_headers_is_not_scored(tmp_path):
 
 
 def test_a_payload_with_no_run_meta_at_all_is_not_scored(tmp_path):
-    """Absence is not a wildcard here either. Nothing in such a file says what it measured."""
     floors, floor_meta, _ = _floor_and_result(tmp_path, _meta(), _meta())
     out = tmp_path / "headerless"
     out.mkdir()
@@ -293,7 +278,6 @@ def test_a_payload_with_no_run_meta_at_all_is_not_scored(tmp_path):
 
 
 def test_the_cli_applies_both_guards(tmp_path, capsys):
-    """Drives both guards through main, the way a person runs it, since an unreachable guard is no guard."""
     _null(tmp_path, censored = True)
     _result(tmp_path)
     rc = floor_table.main([str(tmp_path / "result"), "--floor", str(tmp_path / "null_censored")])

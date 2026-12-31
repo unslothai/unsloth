@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Muse Glimmer drafts with ngram-mod + DFlash2 on one small CUDA card it spills from (UNSLOTH_DFLASH_SPILL_CHAIN)."""
-
 from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,14 +34,14 @@ CHAIN_CMD = ["llama-server", "--parallel", "1", "--spec-type", "ngram-mod,draft-
 @pytest.mark.parametrize(
     "free_mib, totals_mib, backend, expected",
     [
-        (11_865, [12_227], "cuda", True),  # RTX 5070 12 GB, measured
+        (11_865, [12_227], "cuda", True),
         (7_850, [8_188], "cuda", True),  # 8 GB, measured by holding the 12 GB card to it
         (7_600, [8_188], "cuda", False),  # past the measured size range
-        (12_150, [12_282], "cuda", True),  # an idle headless 12 GB card
-        (12_300, [15_360], "cuda", False),  # nearly fits: a T4 wrote new text at 0.28-0.54x
+        (12_150, [12_282], "cuda", True),
+        (12_300, [15_360], "cuda", False),
         (14_900, [15_360], "cuda", False),
         (15_800, [16_376], "cuda", False),  # the target fits
-        (13_800, [16_376], "cuda", False),  # a busy 16 GB card
+        (13_800, [16_376], "cuda", False),
         (11_865, [24_564], "cuda", False),
         (11_865, [12_227, 12_288], "cuda", False),
         (11_865, [], "cuda", False),
@@ -230,9 +227,9 @@ CELLS = {
 
 
 def _plan(tmp_path_factory, cells, env_extra):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("spillchain")
     models_dir = root / "models"
-    H.materialize(str(models_dir))
     rows = [
         dict(
             id = name,
@@ -254,19 +251,13 @@ def _plan(tmp_path_factory, cells, env_extra):
         )
         env = {k: v for k, v in os.environ.items() if k not in (SWITCH, CHAIN_SWITCH)}
         env["LAUNCH_PLAN_ENV"] = json.dumps(env_extra)
-        res = subprocess.run(
+        H.run(
             [
-                sys.executable,
-                str(_TESTS_DIR / "_launch_plan_harness.py"),
                 *("--group", group, "--cells", str(cdir / "cells.json")),
                 *("--models", str(models_dir), "--workdir", str(cdir), "-j", "3"),
             ],
-            capture_output = True,
-            text = True,
             env = env,
-            timeout = 900,
         )
-        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
         for cid, row in json.loads((cdir / "results.json").read_text(encoding = "utf-8")).items():
             summ = dict(kv.split("=", 1) for kv in H.summary(row, str(models_dir)).split())
             out[cid] = (H.normalize(row.get("argv") or [], str(models_dir)), summ)
@@ -291,7 +282,6 @@ def test_small_cards_draft_with_both(plans, name):
     assert summ["spec"] == CHAIN
     assert summ["b"] == "512"
     assert argv[argv.index("--spec-draft-n-ubatch") + 1] == "64"
-    # Same context, slots and free memory margin as without the drafter.
     for key in ("c", "np", "ub", "kv", "fit", "ft", "ngl", "mmproj"):
         assert summ[key] == base[key], key
 

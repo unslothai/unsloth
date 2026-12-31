@@ -5,8 +5,6 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 
-// Each chat keeps its own browser tabs: switching chats swaps them, and a run in a chat off screen
-// opens its tab there without moving the panel on screen.
 register("./helpers/browser-store-resolver.mjs", import.meta.url);
 const { chatKeyOfThread, chatTabs, currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
 
@@ -28,7 +26,7 @@ test("switching chats keeps each chat's tabs, panel and active tab; a new chat g
   const one = useBrowserStore.getState().activeTabId;
   assert.notEqual(one, two);
 
-  // The panel was open: the next chat opens on a new tab of its own, not on chat a's pages.
+  // The panel was open, so the next chat opens on its own new tab.
   store.showChat(b);
   assert.equal(useBrowserStore.getState().open, true);
   assert.deepEqual(urls(), ["newtab"]);
@@ -36,16 +34,14 @@ test("switching chats keeps each chat's tabs, panel and active tab; a new chat g
   assert.deepEqual(urls(), ["https://three.example/"]);
   store.closePanel();
 
-  // Back in chat a: its two pages, the one it had in front, and its panel open.
   store.showChat(a);
   assert.deepEqual(urls(), ["https://one.example/", "https://two.example/"]);
   assert.equal(useBrowserStore.getState().activeTabId, one);
   assert.equal(useBrowserStore.getState().open, true);
-  // Chat b closed its panel, and comes back closed with its page.
   store.showChat(b);
   assert.equal(useBrowserStore.getState().open, false);
   assert.deepEqual(urls(), ["https://three.example/"]);
-  // A chat's last tab closing closes only its panel; the other chat's tabs stay.
+  // Closing a chat's last tab closes only its panel.
   store.openPanel();
   store.closeTab(chatTabs(useBrowserStore.getState())[0]?.id ?? "");
   assert.equal(useBrowserStore.getState().open, false);
@@ -70,14 +66,13 @@ test("a tab opened for a chat off screen waits there; the chat on screen is unto
   assert.deepEqual(urls(), ["https://mine.example/"]);
   assert.equal(useBrowserStore.getState().tabs.find((tab) => tab.id === agentTab)?.chat, away);
 
-  // The user's own tab in front of that chat when they come back is the agent's.
   store.revealIn(away, agentTab ?? "");
   store.showChat(away);
   assert.equal(useBrowserStore.getState().open, true);
   assert.equal(useBrowserStore.getState().activeTabId, agentTab);
   assert.deepEqual(urls(), ["https://agent.example/"]);
 
-  // Closing a tab of a chat off screen moves that chat's front tab, not this one's.
+  // Closing an off-screen chat's tab moves that chat's front tab, not this one's.
   store.openUrl("https://second.example/");
   const second = useBrowserStore.getState().activeTabId;
   store.showChat(shown);
@@ -95,14 +90,14 @@ test("a new chat's tabs follow it to its id on the first save, and moving a tab 
   store.adoptChat("single:nonce-1", chatKeyOfThread("saved"));
   assert.equal(useBrowserStore.getState().chat, chatKeyOfThread("saved"));
   assert.deepEqual(urls(), ["https://draft.example/", "https://draft2.example/"]);
-  // Other chats' tabs sit between in the full list; the strip order is what moves.
+  // Other chats' tabs sit between in the full list; strip order is what moves.
   const [first, second] = chatTabs(useBrowserStore.getState());
   store.moveTab(second?.id ?? "", 0);
   assert.deepEqual(
     chatTabs(useBrowserStore.getState()).map((tab) => tab.id),
     [second?.id, first?.id],
   );
-  // Opening the same address again focuses this chat's tab, never another chat's.
+  // Reopening an address focuses this chat's tab, never another chat's.
   store.closePanel();
   store.showChat(chatKeyOfThread("other"));
   store.openUrl("https://draft.example/");
@@ -176,7 +171,6 @@ test("deleting the chat on screen drops its tabs; deleting a comparison drops it
   deleted?.(["current"], []);
   assert.equal(useBrowserStore.getState().tabs.some((tab) => tab.chat === chatKeyOfThread("current")), false);
   assert.equal(useBrowserStore.getState().open, false);
-  // The next chat shown does not bring the deleted one's state back.
   store.showChat(chatKeyOfThread("next"));
   assert.equal(chatKeyOfThread("current") in useBrowserStore.getState().chats, false);
 

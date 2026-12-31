@@ -25,7 +25,6 @@ function clampProgress(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
 
-/** Split a progress label into a primary chunk and a secondary row (rate, ETA). */
 function splitProgressLabel(
   label: string | null | undefined,
 ): { primary: string; secondary: string } {
@@ -56,8 +55,7 @@ export function ModelLoadDescription({
         className,
       )}
     >
-      {/* With a title the spinner sits on its line (1.25em = leading-tight), so a description
-          below it or a wrapped title leaves the spinner level with the first line. */}
+      {/* 1.25em matches leading-tight, keeping the spinner level with the title's first line. */}
       <div
         className={cn(
           "flex shrink-0 items-center",
@@ -94,7 +92,6 @@ export function ModelLoadDescription({
   );
 }
 
-/** One line for headers too narrow for the inline bar; it takes only the space its siblings leave. */
 export function ModelLoadCompactStatus({
   label,
   title,
@@ -110,7 +107,11 @@ export function ModelLoadCompactStatus({
       title={title}
     >
       <Spinner className="size-3.5 shrink-0" />
-      <span className="truncate">{label}</span>
+      <span
+        className={cn("truncate", typeof progressPercent === "number" && "@max-[36rem]/composer:sr-only")}
+      >
+        {label}
+      </span>
       {typeof progressPercent === "number" ? (
         <span className="shrink-0 tabular-nums">{Math.round(clampProgress(progressPercent))}%</span>
       ) : null}
@@ -150,8 +151,6 @@ export function ModelLoadInlineStatus({
             className="flex shrink-0 items-center gap-1 text-ui-10 font-medium tracking-[0.08em] text-muted-foreground/80"
             title={progressLabel ?? undefined}
           >
-            {/* Tight inline layout: show only the primary (bytes) chunk;
-                full label (rate/ETA) stays in the tooltip. */}
             <span>{splitProgressLabel(progressLabel).primary}</span>
             <span className="tabular-nums">
               {Math.round(clampProgress(progressPercent))}%

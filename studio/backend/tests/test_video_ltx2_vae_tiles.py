@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import types
 
 import pytest
 
@@ -375,18 +376,18 @@ def test_banded_output_needs_a_discrete_card_host_room_and_the_switch(monkeypatc
 
     monkeypatch.delenv(vt.BANDED_OUTPUT_ENV, raising = False)
     monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: False)
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64 * 1024)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: 64 * 1024)
     assert vt._host_band_output(vae, _Z(), 32, 2)
     assert not vt._host_band_output(vae, cpu_z, 32, 2)
     monkeypatch.setenv(vt.BANDED_OUTPUT_ENV, "0")
     assert not vt._host_band_output(vae, _Z(), 32, 2)
     monkeypatch.delenv(vt.BANDED_OUTPUT_ENV)
     # 0.61 GiB clip: below reserve + clip
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 4 * 1024 + 600)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: 4 * 1024 + 600)
     assert not vt._host_band_output(vae, _Z(), 32, 2)
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: None)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: None)
     assert not vt._host_band_output(vae, _Z(), 32, 2)
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 64 * 1024)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: 64 * 1024)
     monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: True)
     assert not vt._host_band_output(vae, _Z(), 32, 2)
     monkeypatch.setattr(hp, "device_is_integrated", lambda device = None: False)
@@ -722,3 +723,18 @@ def test_ltx25_te_worker_hands_back_its_metal_cache(monkeypatch):
     worker._empty_accelerator_cache("mps")
     worker._empty_accelerator_cache("cpu")
     assert events == ["sync", "empty"]
+
+
+def test_a_full_mac_still_hands_back_its_metal_memory(monkeypatch):
+    from core.inference import diffusion_device as dd
+    from core.inference import video_ltx25_te_worker as worker
+
+    def full():
+        raise RuntimeError("MPS backend out of memory")
+
+    emptied = []
+    monkeypatch.setattr(dd, "mps_synchronize", full)
+    monkeypatch.setattr(torch, "mps", types.SimpleNamespace(empty_cache = lambda: emptied.append(1)))
+    monkeypatch.delenv(worker.MPS_EMPTY_CACHE_ENV, raising = False)
+    worker._empty_accelerator_cache("mps")
+    assert emptied == [1]

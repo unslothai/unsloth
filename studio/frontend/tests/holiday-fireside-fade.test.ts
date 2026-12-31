@@ -18,7 +18,7 @@ test("the ember canvas fades by the same stops as the glow's CSS mask", () => {
     return [Number(m[3]) / 100, alpha];
   });
   assert.deepEqual(stops, FIRESIDE_FADE);
-  // and nothing masks the container over the canvas again (a per-frame offscreen surface)
+  // A mask-image over the canvas costs a per-frame offscreen surface.
   assert.doesNotMatch(css, /\.holiday-fireside \{[^}]*mask-image/);
 });
 

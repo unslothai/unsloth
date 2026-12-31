@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""pymupdf ships wheels for a few platforms per release (2.0 has no win_arm64 one), so a lower bound alone can
-resolve to a release that only has an sdist and build MuPDF from source. Every platform gets one exact pin,
-the same in every file that installs it."""
+"""A lower bound can resolve to an sdist-only release, so pin one exact version per platform."""
 
 from __future__ import annotations
 
@@ -68,8 +66,9 @@ def test_every_file_pins_one_exact_pymupdf_per_platform(platform):
     assert len(set(pins.values())) == 1, (platform, pins)
 
 
-def test_win_arm64_stays_on_the_release_that_has_its_wheel():
-    # 1.28.2 is the only pymupdf release with a win_arm64 wheel; 1.27.x and 2.0 have none.
+@pytest.mark.parametrize("platform", sorted(PLATFORMS))
+def test_every_platform_gets_the_release_with_a_win_arm64_wheel(platform):
+    # No 1.27.x or 2.0 win_arm64 wheel exists, and Windows x64 has signed copies of 1.28.2.
     for source, lines in _requirement_files():
-        (requirement,) = _pymupdf_for(lines, PLATFORMS["win_arm64"])
+        (requirement,) = _pymupdf_for(lines, PLATFORMS[platform])
         assert str(requirement.specifier) == "==1.28.2", (source, str(requirement))

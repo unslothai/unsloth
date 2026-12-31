@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 / H3-Image LoRAs saved by musubi-tuner (kohya ``lora_unet_blocks_0_attn_qkv_proj``, every dot of the
-original module path written as an underscore) read as the same adapter as the dotted original names."""
+"""musubi-tuner's kohya keys write every dot of the module path as an underscore."""
 
 from __future__ import annotations
 
@@ -95,6 +94,19 @@ def test_h3_image_kohya_file_reads_as_the_dotted_one(tmp_path):
     got = h3i.native_lora_deltas(h3i.read_lora_deltas([(kohya, 0.7)]), 1, 128)
     _same(got, want)
     assert "transformer_blocks.0.attn.to_q" in got
+
+
+def test_h3_image_reads_every_layer_of_a_file_in_two_spellings(tmp_path):
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    _, dotted = _files(tmp_path)
+    state = {
+        k.replace("lora_down", "lora.down").replace("lora_up", "lora.up") if ".0." in k else k: v
+        for k, v in _state(lambda m: "diffusion_model." + m).items()
+    }
+    save_file(state, str(tmp_path / "mixed.safetensors"))
+    got = h3i.read_lora_deltas([(str(tmp_path / "mixed.safetensors"), 0.7)])
+    _same(got, h3i.read_lora_deltas([(dotted, 0.7)]))
 
 
 def test_an_unknown_kohya_name_is_left_for_the_loader_to_refuse():

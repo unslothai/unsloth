@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""torchrun ranks import Unsloth with cuda:0 current, so the first CUDA call during import opened a context on
-GPU 0 in every rank. Unsloth makes cuda:LOCAL_RANK current first. Loaded by path: CPU only, no unsloth import."""
+"""Loaded by path: CPU only, no unsloth import."""
 
 import importlib.util
 from pathlib import Path

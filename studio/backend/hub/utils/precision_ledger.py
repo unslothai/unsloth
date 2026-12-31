@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Which snapshot holds each verified MLX precision folder in one Hub cache.
-
-A one-folder download publishes a snapshot that holds only that folder, so a sibling folder
-fetched earlier stays in an older snapshot. Directory age cannot tell a finished copy from an
-interrupted one there, so a folder is admitted off ``refs/main`` only when it is recorded here:
-by the job that verified it, or as it stood when a later publication moved ``refs/main`` off it."""
+"""A folder off refs/main is admitted only if recorded here; directory age cannot prove completeness."""
 
 from __future__ import annotations
 
@@ -22,7 +17,7 @@ _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def ledger_path(repo_dir: Path) -> Path:
-    # Beside refs/main's publication journal: scan_cache_dir skips .locks, and so does inventory.
+    # Under .locks, which scan_cache_dir and inventory skip.
     return repo_dir.parent / ".locks" / repo_dir.name / LEDGER_NAME
 
 
@@ -55,7 +50,6 @@ def _valid_entry(folder: str, entry) -> bool:
 
 
 def read_ledger(repo_dir: Path) -> dict[str, dict]:
-    """Valid entries only; an unreadable ledger reads as empty, which falls back to refs/main."""
     try:
         data = json.loads(ledger_path(repo_dir).read_text(encoding = "utf-8"))
     except (OSError, ValueError):
@@ -66,9 +60,7 @@ def read_ledger(repo_dir: Path) -> dict[str, dict]:
 
 
 def folder_files(expected_files: Iterable) -> dict[str, list[list]]:
-    """Each precision folder among a job's verified files, as ``[path, size, sha256]`` rows."""
     from hub.utils.snapshot_filters import precision_variant_subfolders
-
     by_path = {f.path: f for f in expected_files}
     return {
         folder: [[name, int(by_path[name].size), by_path[name].sha256] for name in sorted(names)]
@@ -77,7 +69,6 @@ def folder_files(expected_files: Iterable) -> dict[str, list[list]]:
 
 
 def recorded_copy(repo_dir: Path, folder: str, entry: dict) -> Optional[Path]:
-    """The recorded folder when every recorded file is still on disk at its size."""
     from hub.utils.download_manifest import ExpectedFile, Manifest, verify_against_disk
 
     snapshot = repo_dir / "snapshots" / entry["commit"]
@@ -100,11 +91,7 @@ def record_verified_folders(
     previous: Optional[str] = None,
     repo_id: Optional[str] = None,
 ) -> None:
-    """Record the folders one verified job fetched at ``commit``. The caller holds the repo's
-    ``studio-main.lock``; the latest-started job (highest ``sequence``) owns each folder.
-
-    When this publication moves ``refs/main`` off ``previous``, each folder readers admitted
-    there a moment ago is recorded as it is on disk (see ``_bootstrap``), so it stays readable."""
+    """Caller holds the repo's studio-main.lock; the highest sequence owns each folder."""
     from hub.utils.mlx_variants import is_complete_precision_checkpoint
 
     if not _COMMIT_SHA.fullmatch(commit or ""):
@@ -138,8 +125,7 @@ def _bootstrap(
     repo_id: str,
     skip = (),
 ) -> bool:
-    """Record, as it stands, each folder readers admit at ``previous``: readers rank refs/main's copy
-    above an older entry, so the entry follows it (keeping its sequence for job ordering)."""
+    """Record folders readers admit at previous; each entry follows refs/main's copy but keeps its job sequence."""
     from hub.utils.inventory_scan import _CACHE_ENTRIES_TO_IGNORE
     from hub.utils.mlx_variants import admitted_main_folders
     from utils.paths.path_utils import is_appledouble_metadata
@@ -172,8 +158,7 @@ def _bootstrap(
 
 
 def preserve_main_folders(repo_dir: Path, repo_id: str) -> None:
-    """Before a move of ``refs/main`` outside the publication journal (a load-time fetch),
-    record the folders readers admit there so they stay readable once it moves."""
+    """Call before refs/main moves outside the publication journal, so folders stay readable."""
     from huggingface_hub.utils import WeakFileLock
 
     ref = repo_dir / "refs" / "main"

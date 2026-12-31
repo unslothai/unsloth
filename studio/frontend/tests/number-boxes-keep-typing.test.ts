@@ -46,11 +46,9 @@ function load(hooks: ReturnType<typeof react>) {
     src("features/studio/sections/params-section-controls.tsx"),
     {
       ...shared,
+      "@/components/field-hint": parts,
       "@/components/ui/slider": parts,
-      "@/components/ui/tooltip": parts,
       "@/hooks/use-number-draft": draft,
-      "@hugeicons/core-free-icons": parts,
-      "@hugeicons/react": parts,
     },
   );
   const { NumberInput } = loadWithStubs<{ NumberInput: (p: Props) => Node }>(
@@ -69,6 +67,8 @@ function load(hooks: ReturnType<typeof react>) {
         "@/config/training": { getUiTargetModules: () => [], isCptTargetModuleActive: () => false },
         "@/features/training": {
           isTrainingLoraVariantSupportedOnDevice: () => true,
+          showsAudioLoraSwitch: () => false,
+          showsImageLoraSwitches: () => false,
           useTrainingConfigStore: (select: (s: Props) => Props) =>
             select({ trainingMethod: "qlora", targetModules: [], ...state }),
         },
@@ -115,8 +115,7 @@ function load(hooks: ReturnType<typeof react>) {
   return { dropoutRow, denoiseBox, NumberInput };
 }
 
-/** Types into a number input the way a browser and React do: a half-typed number reads as empty, and
- * a value prop that differs from it replaces the text. */
+/** As in browsers and React, a half-typed number reads as empty. */
 function type(render: () => Node, keys: string) {
   const reads = (text: string) =>
     /^-?(\d+|\d*\.\d+)(e[+-]?\d+)?$/i.test(text) ? text : /^\d+\.$/.test(text) ? text.slice(0, -1) : "";

@@ -7,7 +7,7 @@ import test from "node:test";
 import { pathMatches, pathStartsWith, plusSearchMatches } from "../src/components/assistant-ui/plus-search-match.ts";
 import { rankMentionSkills } from "../src/components/assistant-ui/skill-mention-token.ts";
 
-// Each row's searchable text: its label, English name and keywords, as matchesPlusQuery joins them.
+// Label, English name and keywords, joined as matchesPlusQuery does.
 const WEB = "Web search Web search internet browse google online";
 const IMAGE =
   "Create image Create image picture image generate draw art visualize mcp";
@@ -30,7 +30,7 @@ test("spacing and punctuation do not matter", () => {
   assert.ok(plusSearchMatches(IMAGE, "createimage"));
 });
 
-// The panel searches per keystroke and closes on no match, so every prefix on the way must match too.
+// The panel searches per keystroke and closes on no match, so every prefix must match.
 const typedOut = (text: string, query: string, label?: string) =>
   [...query].every((_, i) =>
     plusSearchMatches(text, query.slice(0, i + 1), label),

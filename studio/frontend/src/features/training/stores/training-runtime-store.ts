@@ -2,8 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
-// Clears with the session. Relative and extensioned because the test runs under
-// `node --experimental-strip-types`, which cannot resolve `@/`.
+// Relative .ts path: the test cannot resolve `@/`.
 import { AUTH_SESSION_CLEARED_EVENT } from "../../auth/session-events.ts";
 import { normalizeRunParallel } from "../lib/parallel-plan.ts";
 import { isTrainingProgressForJob } from "../lib/training-stream-scope.ts";
@@ -100,6 +99,7 @@ const initialState: TrainingRuntimeState = {
   currentGradNorm: null,
   currentNumTokens: null,
   outputDir: null,
+  historyPolledTo: null,
   lossHistory: [],
   lrHistory: [],
   gradNormHistory: [],
@@ -162,6 +162,9 @@ export function upsertRlPoint(
   points: RlMetricPoint[],
   point: RlMetricPoint,
 ): RlMetricPoint[] {
+  if (!points.length || points[points.length - 1].step < point.step) {
+    return points.concat(point);
+  }
   // An evaluation record at a trained step adds eval_* numbers to that step's point.
   const existing = points.find((candidate) => candidate.step === point.step);
   const next = points.filter((candidate) => candidate.step !== point.step);
@@ -197,8 +200,12 @@ export function mergeRlHistory(
   incoming: RlMetricPoint[] | undefined,
 ): RlMetricPoint[] {
   if (!incoming?.length) return current;
+  let first = Number.POSITIVE_INFINITY;
+  for (const point of incoming) if (point?.step < first) first = point.step;
+  let kept = current.length;
+  while (kept > 0 && current[kept - 1].step >= first) kept -= 1;
   const byStep = new Map<number, RlMetricPoint>();
-  for (const point of current) byStep.set(point.step, point);
+  for (const point of current.slice(kept)) byStep.set(point.step, point);
   let changed = false;
   for (const point of incoming) {
     if (typeof point?.step === "number" && Number.isFinite(point.step)) {
@@ -209,7 +216,9 @@ export function mergeRlHistory(
     }
   }
   if (!changed) return current;
-  return Array.from(byStep.values()).sort((a, b) => a.step - b.step);
+  return current
+    .slice(0, kept)
+    .concat(Array.from(byStep.values()).sort((a, b) => a.step - b.step));
 }
 
 function upsertPoint(
@@ -217,6 +226,9 @@ function upsertPoint(
   step: number,
   value: number,
 ): TrainingSeriesPoint[] {
+  if (!points.length || points[points.length - 1].step < step) {
+    return points.concat({ step, value });
+  }
   const next = points.slice();
   const index = next.findIndex((point) => point.step === step);
   if (index >= 0) {
@@ -263,15 +275,14 @@ function mergeSeries(
     }
   }
 
-  if (currentIndex < current.length) {
-    merged.push(...current.slice(currentIndex));
+  if (!added && incomingIndex === incoming.length) {
+    return current;
   }
-  if (incomingIndex < incoming.length) {
-    merged.push(...incoming.slice(incomingIndex));
-    added = true;
-  }
-
-  return added ? merged : current;
+  // concat, not push(...rest): a long run has more points than a call takes.
+  return merged.concat(
+    current.slice(currentIndex),
+    incoming.slice(incomingIndex),
+  );
 }
 
 function applyMetricHistoryFromStatus(payload: TrainingStatusResponse): {
@@ -404,6 +415,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
           currentGradNorm: null,
           currentNumTokens: null,
           outputDir: null,
+          historyPolledTo: null,
           lossHistory: [],
           lrHistory: [],
           gradNormHistory: [],
@@ -486,6 +498,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
               currentGradNorm: null,
               currentNumTokens: null,
               outputDir: null,
+              historyPolledTo: null,
               lossHistory: [],
               lrHistory: [],
               gradNormHistory: [],
@@ -549,6 +562,9 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
             payload.details?.output_dir !== undefined
               ? payload.details.output_dir
               : runtimeState.outputDir,
+          historyPolledTo:
+            toFiniteNumber(payload.metric_history?.steps?.at(-1)) ??
+            runtimeState.historyPolledTo,
           lossHistory: metricHistory.lossHistory
             ? mergeSeries(runtimeState.lossHistory, metricHistory.lossHistory)
             : runtimeState.lossHistory,

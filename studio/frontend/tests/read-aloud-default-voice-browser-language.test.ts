@@ -60,6 +60,7 @@ function speakWith(
         "@/lib/padded-reply": paddedReply,
         "../search-images/search-images": { stripSearchImageTokens: (text: string) => text },
         "../voice/speech-text": {},
+        "@/features/library/audio-playback": { soundStarted: () => () => {} },
         "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
         "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
         "../voice/read-aloud-selection": { takeReadSelection: () => null },

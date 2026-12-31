@@ -49,7 +49,6 @@ def _run(snippet: str) -> subprocess.CompletedProcess:
 
 
 def test_import_main_does_not_import_torch():
-    """`import main` must leave torch and its scientific stack unimported."""
     proc = _run(_IMPORT_MAIN_SNIPPET)
     assert (
         proc.returncode == 0
@@ -70,7 +69,6 @@ def test_import_main_does_not_import_torch():
     ],
 )
 def test_module_import_does_not_pull_torch(module_path: str):
-    """Each module that used to force torch or pandas must import clean on its own."""
     snippet = (
         "import sys, importlib\n"
         f"importlib.import_module({module_path!r})\n"
@@ -86,8 +84,6 @@ def test_module_import_does_not_pull_torch(module_path: str):
 
 
 def _module_scope_imports(tree: ast.Module) -> list[ast.stmt]:
-    """Imports that run on `import <module>`: module body and nesting like try/if,
-    but nothing inside a function or class."""
     found: list[ast.stmt] = []
     stack: list[ast.stmt] = list(tree.body)
     while stack:
@@ -122,7 +118,6 @@ def test_module_scope_does_not_import_the_seed_plugin(rel_path: str, banned: str
 
 
 def test_detection_sets_still_resolve_under_their_old_names():
-    """The PEP 562 shim must keep `from ... import _VLM_MODEL_TYPES` working."""
     if importlib.util.find_spec("transformers") is None:
         pytest.skip("transformers not installed")
     from utils.models.model_config import (
@@ -141,7 +136,6 @@ def test_detection_sets_still_resolve_under_their_old_names():
 
 
 def test_detection_sets_are_built_once_under_concurrency():
-    """Two requests racing the warm must not each read the registry."""
     from utils.models import model_config as mc
 
     calls = []
@@ -175,8 +169,6 @@ def test_detection_sets_are_built_once_under_concurrency():
 
 
 def test_hardware_is_detected_once_under_concurrency():
-    """ensure_hardware_detected() collapses the warm thread and any request arriving
-    mid-detection into a single run."""
     from utils.hardware import hardware as hw
 
     calls = []
@@ -226,7 +218,6 @@ def test_warm_starts_once_and_honours_the_kill_switch(monkeypatch):
 
 
 def test_the_warm_keeps_optional_gpu_consumers_cold():
-    """Startup prepares hardware and metadata, but first-use integrations stay lazy."""
     from utils import torch_warmup
 
     stage_names = [name for name, _ in torch_warmup._STAGES]
@@ -238,7 +229,6 @@ def test_the_warm_keeps_optional_gpu_consumers_cold():
 
 
 def test_a_failing_warm_stage_is_reported_not_swallowed(monkeypatch, capsys, caplog):
-    """A broken stage must be visible in the log and must not kill the warm."""
     from utils import torch_warmup
 
     def boom():
@@ -267,8 +257,7 @@ _OFFLOAD_REQUIRED = [
     ("routes/training.py", "get_hardware_utilization", "get_gpu_utilization"),
     ("routes/training.py", "_admit_training_request", "ensure_hardware_detected"),
     ("routes/export.py", "_ensure_export_supported", "export_capability"),
-    # list_models only peeks now; test_ml_warmup_idle_runtime.py covers cold first paint.
-    # get_status only peeks now; test_async_singleton_access.py guards it.
+    # list_models and get_status only peek now, so they are deliberately not listed.
     ("routes/inference.py", "get_api_monitor", "_monitor_active_model"),
     ("routes/inference.py", "get_api_monitor", "_monitor_context_length"),
     ("routes/inference.py", "_resolve_gguf_gpu_ids_for_request", "get_device"),
@@ -291,7 +280,6 @@ def _is_to_thread(node: ast.AST) -> bool:
 
 
 def _offloaded_nodes(func: ast.AST) -> set[int]:
-    """Every node lexically inside an asyncio.to_thread(...) argument."""
     offloaded: set[int] = set()
     for node in ast.walk(func):
         if not _is_to_thread(node):
@@ -341,8 +329,7 @@ def test_first_paint_routes_do_not_block_the_event_loop(rel_path, func_name, cal
 
 
 def test_a_failed_detection_degrades_instead_of_raising():
-    """A raising torch must not leave DEVICE None: the warm swallows the failure, every get_device()
-    retries the broken import, and /api/health (which waits on it) answers 500."""
+    """A raising torch must not leave DEVICE None, or /api/health answers 500."""
     from utils.hardware import hardware as hw
 
     saved_device, saved_impl = hw.DEVICE, hw._detect_hardware_locked
@@ -367,12 +354,11 @@ def test_a_failed_detection_degrades_instead_of_raising():
 
 
 def _confine_the_torch_import_error(monkeypatch, hw):
-    """_has_torch() sets hw.TORCH_IMPORT_ERROR as a side effect; a leaked value breaks later tests."""
+    """_has_torch() sets hw.TORCH_IMPORT_ERROR; a leaked value breaks later tests."""
     monkeypatch.setattr(hw, "TORCH_IMPORT_ERROR", hw.TORCH_IMPORT_ERROR)
 
 
 def test_a_broken_torch_counts_as_no_torch(monkeypatch):
-    """_has_torch() must not let a non-ImportError escape into detection."""
     import builtins
 
     from utils.hardware import hardware as hw
@@ -402,7 +388,6 @@ def test_finding_torch_makes_the_first_cpu_vector_math_call_on_one_element(monke
 
 
 def test_purge_partial_import_clears_the_zombie_and_leaves_live_ones():
-    """A half-imported package must not survive into the retry."""
     import sys
 
     from utils.torch_warmup import purge_partial_import
@@ -426,8 +411,7 @@ def test_purge_partial_import_clears_the_zombie_and_leaves_live_ones():
 
 
 def test_purge_declines_when_a_compiled_submodule_is_loaded():
-    """Evicting a loaded C extension is worse than the zombie: re-importing re-runs its module init,
-    and pybind11 calls std::terminate on a second registration of the same type."""
+    """Re-importing a loaded C extension can make pybind11 call std::terminate."""
     import sys
     from importlib.machinery import EXTENSION_SUFFIXES
     from types import ModuleType
@@ -448,8 +432,7 @@ def test_purge_declines_when_a_compiled_submodule_is_loaded():
 
 
 def test_a_broken_torch_purges_its_own_zombie(monkeypatch):
-    """_has_torch() must clean up its failed import: restore the real torch entries exactly, since
-    leaving torch with submodules evicted aborts pytest."""
+    """Restore real torch entries exactly; torch with evicted submodules aborts pytest."""
     import builtins
     import sys
     from types import ModuleType
@@ -480,7 +463,6 @@ def test_a_broken_torch_purges_its_own_zombie(monkeypatch):
 
 
 def test_one_detection_pass_probes_torch_once(monkeypatch):
-    """A detection pass probes torch once: after a broken import a second probe costs the same again."""
     import builtins
     from types import ModuleType
 
@@ -524,9 +506,7 @@ def test_one_detection_pass_probes_torch_once(monkeypatch):
 
 
 def test_every_importing_warm_stage_purges_on_failure():
-    """A failed warm stage must purge its partial package, or a retry gets a package missing attributes."""
     from utils import torch_warmup
-
     importing = {name for name, _ in torch_warmup._STAGES} - {"inference_backend"}
     assert importing <= set(torch_warmup._STAGE_PACKAGE), (
         "a warm stage imports a package with no purge mapping: "
@@ -550,7 +530,6 @@ def test_a_failed_stage_actually_purges(monkeypatch):
 
 
 def test_a_stage_that_imports_nothing_is_not_purged(monkeypatch):
-    """inference_backend builds an object; there is no package to clean up."""
     purged = []
     from utils import torch_warmup
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reload gating and status reporting for a resident non-GGUF model."""
-
 from __future__ import annotations
 
 import logging
@@ -40,14 +38,10 @@ class _Backend:
 
 
 class _NoLlama:
-    """No llama-server resident, so status takes the non-GGUF branch."""
-
     is_loaded = False
 
 
 class _Request:
-    """model_fields_set is what pydantic records."""
-
     def __init__(self, **fields):
         self.model_fields_set = set(fields)
         self.force_reload = fields.pop("force_reload", False)
@@ -158,20 +152,17 @@ def test_local_mlx_load_requires_a_separate_dtype_opt_in(
 
 
 def test_omitted_settings_keep_the_legacy_reuse():
-    """A caller that sends only model_path still reuses."""
     backend = _loaded(max_seq_length = 4096, load_in_4bit = True)
     assert inference_route._non_gguf_runtime_settings_match(backend, _Request())
 
 
 def test_zero_context_expresses_no_preference():
-    """max_seq_length 0 never forces a reload."""
     assert inference_route._non_gguf_runtime_settings_match(
         _loaded(max_seq_length = 2048), _Request(max_seq_length = 0)
     )
 
 
 def test_unrecorded_resident_settings_are_reused_not_reloaded():
-    """An unrecorded resident value is not a mismatch."""
     backend = _Backend({})
     assert inference_route._non_gguf_runtime_settings_match(
         backend, _Request(max_seq_length = 32768, load_in_4bit = False)
@@ -179,7 +170,6 @@ def test_unrecorded_resident_settings_are_reused_not_reloaded():
 
 
 def test_force_reload_is_honored():
-    """force_reload defeats the match."""
     backend = _loaded(max_seq_length = 4096)
     request = _Request(force_reload = True, max_seq_length = 4096)
     assert not inference_route._non_gguf_runtime_settings_match(backend, request)
@@ -190,8 +180,7 @@ def test_force_reload_is_honored():
     [("tensor_parallel", True), ("gpu_memory_mode", "auto"), ("gpu_memory_mode", "manual")],
 )
 def test_gguf_only_knobs_never_block_reuse(field, value):
-    """The chat UI sends gpu_memory_mode ungated and keeps tensor_parallel across a
-    model switch, so neither carries user intent for a transformers load."""
+    """The chat UI sends these knobs without user intent for a transformers load."""
     assert inference_route._non_gguf_runtime_settings_match(_loaded(), _Request(**{field: value}))
 
 
@@ -213,7 +202,6 @@ class TestNonGgufStatusReportsWhatTheLoadAskedFor:
         assert field in self._stamp_block(), f"{field} is never recorded on the resident"
 
     def _status_for(self, monkeypatch, entry):
-        """Checks the published field, not the source spelling, which a refactor changed."""
         import asyncio
 
         backend = _Backend(entry)
@@ -279,7 +267,7 @@ class TestNonGgufStatusReportsWhatTheLoadAskedFor:
         assert orphaned == [], f"context_length_enforced without a fitted window at {orphaned}"
 
     def test_the_parent_mirrors_every_context_field_the_worker_sends(self):
-        """The hop the route test cannot see: a field the mirror drops is one no API reports."""
+        """A field the parent's mirror drops is one no API reports."""
         from core.inference.orchestrator import _mirrored_model_entry
 
         sent = {
@@ -310,15 +298,13 @@ class TestNonGgufStatusReportsWhatTheLoadAskedFor:
     def test_a_requested_context_length_is_published_only_when_it_is_a_count(
         self, monkeypatch, requested, published
     ):
-        """0 must survive as auto-size; bools and negatives rejected, numeric strings kept."""
+        """0 means auto-size and must survive."""
         response = self._status_for(monkeypatch, {"max_seq_length_requested": requested})
 
         assert response.requested_context_length == published
 
 
 class TestOmittedPrecisionKeepsTheResidentOne:
-    """An omitted load_in_4bit keeps the resident precision; a reload must not requantize it."""
-
     def test_same_model_inherits_the_resident_precision(self):
         request = _Request(max_seq_length = 0)
         inference_route._inherit_resident_load_in_4bit(

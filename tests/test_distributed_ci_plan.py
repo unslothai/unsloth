@@ -450,6 +450,64 @@ def test_a_function_merged_after_the_record_that_calls_through_an_older_one(repo
     assert _select(repo, data) == {TWO}
 
 
+DEEP = """class Runner:
+    def prepare(self, on):
+        return on and deep()
+
+def middle():
+    return Runner().prepare(True)
+
+def outer():
+    return middle()
+
+def run_outer():
+    return middle()
+
+def deep():
+    return 1
+"""
+
+
+@pytest.mark.parametrize(
+    "before, after, other, tests",
+    [
+        ("m", "m.prepare(True)", "", {ONE, TWO}),
+        ("m", "Runner().prepare(True)", "", {ONE, TWO}),
+        ("m", "outer()", "", {ONE, TWO}),
+        ("m and outer()", "outer()", "", {ONE, TWO}),
+        ("Runner().prepare(False)", "Runner().prepare(True)", "", {ONE, TWO}),
+        ("m", "m.run_outer()", "", {ONE, TWO}),
+        ("m", "m.run_outer()", "def run_outer():\n    return 0\n", {ONE}),
+        ("m", "m.outer()", "", {ONE}),
+    ],
+    ids = [
+        "a method of an object it is given",
+        "a method",
+        "through older functions",
+        "a condition is gone",
+        "another argument",
+        "a name one file defines",
+        "a name several files define",
+        "a name of one word",
+    ],
+)
+def test_a_function_merged_after_the_record_that_calls_what_leads_to_the_change(
+    repo, before, after, other, tests
+):
+    imports = "" if "m." in after else "from .deep import Runner, outer\n"
+    start = imports + "\ndef start(m):\n    return "
+    files = {"unsloth/deep.py": DEEP, "unsloth/other.py": other}
+    _commit(repo, {**files, "unsloth/start.py": start + before})
+    ran = {
+        ONE: {"ran": ["unsloth/deep.py:Runner.prepare", "unsloth/deep.py:deep"]},
+        TWO: {"ran": ["unsloth/start.py:start", "unsloth/deep.py:Runner.prepare"]},
+    }
+    _, data = _record(repo, ran)
+    _commit(repo, {"unsloth/start.py": start + after})
+    _commit(repo, {"unsloth/deep.py": DEEP.replace("return 1", "return 2")})
+    assert _select(repo, data) == tests
+
+
 def test_a_new_file_starts_the_tests_that_read_the_whole_tree(repo):
     many = [f"unsloth/f{i}.py" for i in range(plan.SCANS_FROM_FILES)]
     _, data = _record(repo, {TWO: {"reads": many}, THREE: {"reads": many[:3]}})
@@ -797,3 +855,48 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
     assert files["tests/test_b.py"]["programs"] == ["gcc", "true"]
     assert [files[f"tests/test_{x}.py"]["done"] for x in "abc"] == [4, 1, 0]
     assert any("unsloth/__init__.py:at_import" in names for names in packed["imports"].values())
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason = "sys.monitoring")
+def test_the_backend_recorder_names_calls_and_what_each_file_does_before_its_tests(tmp_path):
+    root, out, site = tmp_path / "repo", tmp_path / "raw", tmp_path / "site"
+    backend = root / "studio/backend"
+    for folder in (backend / "core", backend / "tests", site):
+        folder.mkdir(parents = True)
+    files = {
+        root / "pytest.ini": "[pytest]\n",
+        backend / "core/m.py": "def make(): return 1\nMADE = make()\ndef fixture(): pass\n",
+        backend
+        / "tests/conftest.py": "import sys\nsys.path.insert(0, '.')\nfrom core import m\nm.fixture()\n",
+        backend / "tests/helper.py": "def shared(): pass\n",
+        backend
+        / "tests/test_a.py": "from core import m\nfrom tests import helper\ndef test_a(): m.make(); helper.shared()\n",
+        backend / "tests/test_b.py": "import subprocess, sys\ndef test_b():\n"
+        "    subprocess.run([sys.executable, '-S', '-c', 'pass'], check = True)\n"
+        "    subprocess.run(['git', 'version', '--build-options'], check = True)\n",
+        backend
+        / "tests/test_c.py": "import subprocess, sys\ndef test_c(): subprocess.run([sys.executable, '-S', 'core/m.py'], check = True)\n",
+        site
+        / "sitecustomize.py": f"import sys; sys.path.insert(0, {str(ROOT / 'tests/_shared')!r})\n"
+        "if sys.modules.pop('ran_record', None):\n    sys.monitoring.free_tool_id(3)\n"
+        f"import ran_record; ran_record.start({str(out)!r}, {str(root)!r}, ('studio/backend/',))\n",
+    }
+    for path, text in files.items():
+        path.write_text(text, encoding = "utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST", "COV", "UNSLOTH"))}
+    env["PYTHONPATH"] = str(site)
+    tests = [f"tests/test_{x}.py" for x in "abc"]
+    cmd = [sys.executable, str(ROOT / "tests/_shared/file_processes.py"), "-n", "1"]
+    cmd += ["--conftest", "tests/conftest.py", *tests]
+    cmd += ["--", "-q", "-p", "ran_record", "-p", "no:cacheprovider"]
+    run = subprocess.run(cmd, cwd = backend, env = env, capture_output = True, text = True, timeout = 300)
+    assert run.returncode == 0, run.stdout + run.stderr
+    packed = ran.pack(str(out), "main", "")
+    a, b, c = (packed["files"][f"studio/backend/{name}"] for name in tests)
+    module = "studio/backend/core/m.py"
+    assert packed["errors"] == 0 and [x["done"] for x in (a, b, c)] == [1, 1, 1]
+    assert f"{module}:make" in a["called"] and f"{module}:make" not in b["called"]
+    assert all(f"{module}:fixture" in x["called"] for x in (a, b, c))
+    assert "studio/backend/tests/helper.py" in a["modules"]
+    assert not any("/tests/" in name for name in a["ran"])
+    assert (b["programs"], c["programs"]) == (["git version"], ["python -S"])

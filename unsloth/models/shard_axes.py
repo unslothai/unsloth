@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""What part of a weight this rank's optimizer holds: DTensor shards (native FSDP2, tensor parallel) and expert
-parallel's slices, which are plain tensors tagged by models/ep_native.py. Read by the optimizers whose update needs
-the whole matrix (optimizers/muon.py, adafactor_sharded.py)."""
-
 import torch
 
 __all__ = [
@@ -16,13 +12,12 @@ __all__ = [
     "wire_device",
 ]
 
-# The mesh expert parallel last cut the experts over, ep innermost (models/ep_native.py sets it).
+# Set by models/ep_native.py; ep is the innermost mesh dimension.
 EXPERT_MESH = None
 
 
 class ShardAxes:
-    """local(t): this rank's part of a tensor laid out like the weight. cuts: [(process group, tensor dim)] the whole
-    weight is split over. shape: the whole weight's."""
+    """cuts: [(process group, tensor dim)] the whole weight is split over; shape: the whole weight's."""
 
     __slots__ = ("cuts", "shape", "dtensor")
 
@@ -34,8 +29,7 @@ class ShardAxes:
 
 
 def expert_slice(p):
-    """(mesh, ep dimension of it, tensor dim, whole shape, padded shape) of an expert parallel slice, else None. The
-    order of the experts along the cut does not matter to Muon or Adafactor, and padding rows are zero."""
+    """(mesh, ep mesh dim, tensor dim, whole shape, padded shape), or None if not an expert slice."""
     tag = p.__dict__.get("_unsloth_ep") if hasattr(p, "__dict__") else None
     if not isinstance(tag, tuple) or len(tag) != 6:
         return None  # a frozen packed stack, or an expert module held whole by its rank
@@ -54,7 +48,6 @@ def expert_slice(p):
 
 
 def shard_axes(p):
-    """ShardAxes of a weight cut over ranks; None for a weight this rank holds whole."""
     if hasattr(p, "_local_tensor") and hasattr(p, "placements"):
         mesh, cuts = p.device_mesh, []
         for d, placement in enumerate(p.placements):
@@ -75,7 +68,7 @@ def shard_axes(p):
 
 
 def wire_device(group, device):
-    """Where `group` can reduce a tensor of `device`: NCCL takes no CPU tensors (weights offloaded to the host)."""
+    """Device where `group` can reduce a tensor of `device`: NCCL takes no CPU tensors (e.g. offloaded weights)."""
     import torch.distributed as dist
 
     if device.type == "cpu" and "gloo" not in str(dist.get_backend(group)):
@@ -84,15 +77,13 @@ def wire_device(group, device):
 
 
 def may_miss_grad(p):
-    """Expert slices, and tensor parallel's, whose experts no token of the step may have reached on this rank alone."""
     if hasattr(p, "_local_tensor"):
         return "tp" in (getattr(p.device_mesh, "mesh_dim_names", None) or ())
     return expert_slice(p) is not None
 
 
 def join_missing_grads(params, which = may_miss_grad):
-    """A rank none of whose experts were routed holds no gradient where its peers hold one, and would skip a step whose
-    collectives they wait in: it gets zeros. A weight no rank has a gradient for stays without one."""
+    """A rank with no routed experts gets zeros, or it would skip a step whose collectives its peers wait in."""
     import torch.distributed as dist
 
     voters = {}

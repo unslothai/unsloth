@@ -79,6 +79,25 @@ def test_stop_kills_every_recorded_server(monkeypatch, tmp_path):
     assert not list(tmp_path.glob("studio-*.pid"))
 
 
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_stop_on_windows_opens_the_card_the_forced_end_can_leave_busy(
+    monkeypatch, tmp_path, platform
+):
+    from studio.backend.utils import gpu_stop
+
+    studio_mod, live, _killed = _install(monkeypatch, tmp_path, alive = {8550})
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(studio_mod, "_signal_stop", live.discard)
+    alive_at_wake = []
+    monkeypatch.setattr(gpu_stop, "wake_card", lambda: alive_at_wake.append(set(live)))
+    _write_pid(tmp_path, "studio-8901-8550.pid", 8550)
+
+    result = _run_stop(studio_mod)
+
+    assert result.exit_code == 0, result.output
+    assert alive_at_wake == ([set()] if platform == "win32" else [])
+
+
 def test_stop_does_not_leave_the_older_instance_running(monkeypatch, tmp_path):
     studio_mod, live, _killed = _install(monkeypatch, tmp_path, alive = {8550, 8600})
     _write_pid(tmp_path, "studio-8901-8550.pid", 8550)

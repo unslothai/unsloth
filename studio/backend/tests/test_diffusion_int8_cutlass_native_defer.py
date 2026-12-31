@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The T4 native W8A8 tile race of a shape with no stored verdict runs between renders, never inside one (CPU, fakes).
-
-Before, ``native_prepare`` raced every (N, K) of the DiT inside its first forward, so the first denoise step of the
-first render after a cache miss paid for every race. A render now runs those shapes on the stock ``_int_mm`` path
-(``native_tile`` None) and the race runs on the deferred-race thread once Studio is idle, one shape per unit; its
-verdict is the one an inline race stores, and a later process reads it back without racing."""
-
 from __future__ import annotations
 
 import contextlib
@@ -28,8 +21,6 @@ _P = len(cut._NATIVE_RACE_M)
 
 
 class _Wq:
-    """A CUDA-looking int8 weight (shape and card only)."""
-
     is_cuda = True
     device = _DEV
 
@@ -48,7 +39,7 @@ def env(monkeypatch):
     ):
         monkeypatch.delenv(env_, raising = False)
     monkeypatch.setenv(defer.IDLE_ENV, "0")
-    # The T4 faked here, whatever card and INT8 library this machine has: no settled tiles, races against eager.
+    # Fake a T4 on any machine: no settled tiles, races against eager.
     monkeypatch.setenv(cut.NATIVE_SETTLED_ENV, "0")
     monkeypatch.setattr(cut, "native_served_kind", lambda index: "eager")
     defer._reset_for_tests()
@@ -110,7 +101,6 @@ def _wait_state(*states, timeout = 10.0):
 
 
 def _render(*weights):
-    """One image render: the forward of each layer calls the request-path hook, as NativeWeightOnlyLinear does."""
     with defer.allow():
         refresh = defer.render_begin()
         for w in weights:
@@ -122,12 +112,11 @@ def test_the_request_path_never_runs_the_tile_race(env):
     table, raced, _ = env
     w1, w2 = _Wq(3072, 3072), _Wq(9216, 3072)
     _render(w1, w2)
-    assert raced == []  # the first step runs the stock _int_mm path
+    assert raced == []
     assert (0, 3072, 3072) not in cut._NATIVE_PLAN and (0, 9216, 3072) not in cut._NATIVE_PLAN
     assert defer.status()["state"] == "pending" and defer.status()["shapes"] == 2
     time.sleep(0.2)
-    assert raced == []  # nothing races while the render runs
-    # the next forward of the same render queues nothing twice
+    assert raced == []
     with defer.allow():
         cut.native_prepare_or_defer(w1, torch.float16, False)
     assert defer.status()["shapes"] == 2
@@ -149,13 +138,11 @@ def test_idle_runs_the_race_and_the_next_render_re_records_on_its_tiles(env):
         cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES and cut._NATIVE_PLAN[(0, 9216, 3072)] == _TILES
     )
     assert not cut._NATIVE_DEFERRED
-    # a tile won: the next render drops its CUDA graphs and records them on the tile
     assert _render(w1, w2) is True
     defer.render_end()
 
 
 def test_the_deferred_verdict_is_the_inline_one(env):
-    """Same race, same inputs, same pick: only where it runs moves (``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0``)."""
     table, raced, _ = env
     cut.native_prepare(_Wq(3072, 3072), torch.float16, False)  # not armed: inline, as before
     inline = dict(cut._NATIVE_PLAN)
@@ -188,12 +175,11 @@ def test_a_request_arriving_mid_race_waits_for_one_unit_only(env):
     t = threading.Thread(target = lambda: (_render(w1, w2, w3), began.set()))
     t.start()
     time.sleep(0.2)
-    assert not began.is_set()  # the shape in flight finishes first
+    assert not began.is_set()
     release.set()
     assert began.wait(10)
     t.join()
     time.sleep(0.3)
-    # only the unit in flight ran; the other shapes wait for the render to end
     assert [s for s, _m, _t in raced] == [(3072, 3072)] * _P
     assert defer.status()["waits"] == 1
     defer.render_end()
@@ -202,8 +188,6 @@ def test_a_request_arriving_mid_race_waits_for_one_unit_only(env):
 
 
 def test_a_back_to_back_client_waits_for_nothing_in_its_first_renders(env, monkeypatch):
-    """Before ``_NATIVE_TRICKLE_AFTER`` back-to-back renders no queued shape races (a render waits only for one in
-    flight)."""
     table, raced, gate = env
     monkeypatch.setenv(defer.IDLE_ENV, "600")  # no idle spell between renders
     w1 = _Wq(3072, 3072)
@@ -235,7 +219,7 @@ def test_a_never_idle_client_still_converges_one_shape_per_render(env, monkeypat
     assert raced == []
     _render(w1, w2)
     defer.render_end()  # the Nth: its end races one shape
-    _render(w1, w2)  # waits for it, if still in flight
+    _render(w1, w2)
     assert [s for s, _m, _t in raced] == [(3072, 3072)] * _P
     defer.render_end()
     _wait_state("done")
@@ -243,7 +227,7 @@ def test_a_never_idle_client_still_converges_one_shape_per_render(env, monkeypat
     assert (
         cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES and cut._NATIVE_PLAN[(0, 9216, 3072)] == _TILES
     )
-    assert _render(w1, w2) is True  # re-records its CUDA graphs on the winners
+    assert _render(w1, w2) is True
     defer.render_end()
 
 
@@ -255,7 +239,7 @@ def test_a_weight_offloaded_at_idle_races_inline_in_the_next_forward(env):
     defer.render_end()
     _wait_state("done")
     assert raced == [] and (0, 3072, 3072) in cut._NATIVE_INLINE
-    w.is_cuda = True  # onloaded for the next forward
+    w.is_cuda = True
     _render(w)
     assert len(raced) == _P and cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES
     defer.render_end()
@@ -283,19 +267,18 @@ def test_the_verdict_persists_and_a_fresh_process_races_nothing(env):
     assert table == {
         "T4|ck|native|auto|vs-eager": {"3072x3072": {str(m): t for m, t in _TILES.items()}}
     }
-    # a fresh process
     cut._NATIVE_PLAN.clear()
     defer._reset_for_tests()
     del raced[:]
     _render(_Wq(3072, 3072))
-    assert raced == [] and cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES  # served from render 1
-    assert defer.status()["state"] == "none"  # nothing queued
+    assert raced == [] and cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES
+    assert defer.status()["state"] == "none"
     defer.render_end()
 
 
 def test_a_load_that_is_not_armed_races_inline_as_before(env, monkeypatch):
     table, raced, _ = env
-    cut.native_prepare_or_defer(_Wq(3072, 3072), torch.float16, False)  # video / no image load arm
+    cut.native_prepare_or_defer(_Wq(3072, 3072), torch.float16, False)
     assert len(raced) == _P and cut._NATIVE_PLAN[(0, 3072, 3072)] == _TILES
     monkeypatch.setenv(defer.DEFER_ENV, "0")
     with defer.allow():
@@ -366,7 +349,6 @@ def test_the_layer_forward_calls_the_request_path_hook():
 
 
 def test_host_offloaded_cpu_int8_weight_stages_temporarily_during_idle_race(env, monkeypatch):
-    """A streamed sm75 weight on the host at idle is staged and raced before render 2; kill switch = inline."""
     table, raced, _ = env
     monkeypatch.delenv(cut.NATIVE_DEFER_STAGE_ENV, raising = False)
 

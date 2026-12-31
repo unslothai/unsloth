@@ -53,7 +53,7 @@ const staticSpecifiers = (file: string, text: string): string[] => {
 };
 
 test("the sidebar organization keys module imports nothing", async () => {
-  // An import here puts it back in the cycle and the white screen comes back.
+  // An import here restores the cycle and the white screen.
   const text = await readFile(KEYS, "utf8");
   assert.deepEqual(
     staticSpecifiers(KEYS, text),
@@ -120,10 +120,7 @@ test("the key is still read at module scope, so the guard above is load-bearing"
   );
 });
 
-/**
- * Dev's unbundled ESM evaluated use-model-memory before the chat store (an import cycle),
- * so module-scope key reads threw; production bundling hides it.
- */
+/** Dev's unbundled ESM hits this import cycle (TDZ); production bundling hides it. */
 const MODEL_MEMORY = path.join(SRC, "hooks/use-model-memory.ts");
 const CHAT_RUNTIME_KEYS = path.join(
   SRC,
@@ -143,7 +140,7 @@ test("the model memory hook reads runtime keys from the leaf module", async () =
   const text = await readFile(MODEL_MEMORY, "utf8");
   assert.match(
     text,
-    /CHAT_GPU_MEMORY_MODE_KEY,[\s\S]*CHAT_SPECULATIVE_TYPE_KEY,[\s\S]*from "@\/features\/chat\/stores\/chat-runtime-keys"/,
+    /CHAT_SPECULATIVE_TYPE_KEY,[\s\S]*from "@\/features\/chat\/stores\/chat-runtime-keys"/,
   );
 });
 

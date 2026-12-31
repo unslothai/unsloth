@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A native FSDP2 sharded GGUF load keeps only the weights a `.scale` tensor scales whole: the other packed weights
-of the same file load as row chunks whose concatenation is bitwise the full load's. Each rank of a 2-rank mesh
-loads in a fresh interpreter on this checkout (bare packages, as the gloo ranks do)."""
-
 import os
 import subprocess
 import sys

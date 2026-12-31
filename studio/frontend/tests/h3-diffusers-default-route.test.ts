@@ -136,6 +136,27 @@ test("a 12 GB card takes the INT8 row once the backend reports its tier, unless 
   }
 });
 
+test("with the 7.5 GiB tier 8 and 10 GB cards pick INT8, unless the GGUF is already there", () => {
+  const extraOffloadFitTiers = {
+    "minimaxai/minimax-h3": [
+      { gpuGb: 7.5, systemRamGb: 38, requiresQuantisedStreaming: true },
+    ],
+  };
+  for (const gpuGb of [7.99, 10]) {
+    const budget = {
+      gpuGb,
+      systemRamGb: 54,
+      quantisedStreaming: true,
+      extraOffloadFitTiers,
+    };
+    const pick = (isDownloaded: (id: string) => boolean) =>
+      pickDefaultArtifact(h3, { ...budget, isDownloaded }).format;
+    assert.equal(pick(notDownloaded), "bf16", String(gpuGb));
+    assert.equal(pick((id) => id === "unsloth/MiniMax-H3-GGUF"), "gguf");
+    assert.equal(curatedArtifactFitsDevice(H3, VIDEO_CATALOG, budget), true);
+  }
+});
+
 test("backend tiers only widen: a host the catalog admits stays admitted with none reported", () => {
   const g4 = { ...HOSTS.g4, quantisedStreaming: true };
   assert.equal(curatedArtifactFitsDevice(H3, VIDEO_CATALOG, g4), true);

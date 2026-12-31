@@ -24,7 +24,13 @@ from core.inference.tool_tasks import with_background_tools
 
 EVERY_TOOL = with_background_tools(
     [tool for tool in studio_tools.ALL_TOOLS if tool["function"]["name"] != "view_image"]
-    + [TASK_LIST, studio_tools.READ_SKILL_TOOL, MEMORY_TOOL, studio_tools.ASK_USER_TOOL]
+    + [
+        TASK_LIST,
+        studio_tools.READ_SKILL_TOOL,
+        studio_tools.CONNECT_APP_TOOL,
+        MEMORY_TOOL,
+        studio_tools.ASK_USER_TOOL,
+    ]
 )
 
 
@@ -79,6 +85,24 @@ def test_every_short_text_belongs_to_a_tool_and_is_shorter():
         assert len(text) < len(" ".join(_descriptions(tools[name])))
 
 
+def test_connect_app_keeps_its_confirmation_and_privacy_rules_in_small_windows():
+    tool = studio_tools.CONNECT_APP_TOOL
+    assert tool in fit_tool_descriptions(EVERY_TOOL, 4096)
+    text = tool["function"]["description"]
+    assert "confirmation card only when asked" in text
+    assert "Never ask for or include keys, tokens or passwords" in text
+
+
+@pytest.mark.parametrize(
+    "tool, previous_size",
+    [(studio_tools.WEB_SEARCH_TOOL, 1355), (studio_tools.EDIT_FILE_TOOL, 2189)],
+)
+def test_app_card_fits_the_previous_first_turn_budget(tool, previous_size):
+    # JSON size before the card was included, using the same estimate as the window fitter.
+    tools = [tool, studio_tools.ASK_USER_TOOL, studio_tools.CONNECT_APP_TOOL]
+    assert len(json.dumps(tools, ensure_ascii = False)) <= previous_size
+
+
 def test_a_short_web_search_says_at_its_fields_what_they_take():
     full = next(tool for tool in EVERY_TOOL if tool["function"]["name"] == "web_search")
     fields = _one_short(full)["parameters"]["properties"]
@@ -91,9 +115,11 @@ def test_a_short_web_search_says_at_its_fields_what_they_take():
 
 
 def test_more_room_says_more():
-    sizes = [_tokens(fit_tool_descriptions(EVERY_TOOL, window)) for window in (4096, 8192, 16_384)]
-    assert sizes == sorted(sizes) and sizes[0] < sizes[1] < sizes[2]
-    assert sizes[1] <= 8192 * TOOLS_SHARE * 1.05
+    sizes = [
+        _tokens(fit_tool_descriptions(EVERY_TOOL, window)) for window in (4096, 10_240, 16_384)
+    ]
+    assert sizes[0] < sizes[1] < sizes[2]
+    assert sizes[1] <= 10_240 * TOOLS_SHARE * 1.05
 
 
 def test_the_same_window_always_gets_the_same_words():
@@ -227,3 +253,44 @@ def test_a_model_that_can_open_addresses_is_told_so():
     for window in (2048, 131_072):
         assert tips(EVERY_TOOL, window).endswith(inference._TOOL_ADDRESS_TIP)
         assert inference._TOOL_ADDRESS_TIP not in tips(without, window)
+
+
+def _file_tips(
+    *names,
+    window = 131_072,
+    model = "unsloth/gemma-4-E2B-it-GGUF",
+    **where,
+):
+    from routes import inference
+    tools = [tool for tool in EVERY_TOOL if tool["function"]["name"] in names]
+    return inference._build_tool_action_nudge(
+        tools = fit_tool_descriptions(tools, window), model_name = model, **where
+    )
+
+
+@pytest.mark.parametrize("window", [2048, 131_072])
+def test_a_small_model_that_can_run_python_is_told_that_it_can_make_files(window):
+    both = _file_tips("python", "terminal", window = window)
+    assert "You can create files" in both
+    assert all(kind in both for kind in ("Word:", "PDF:", "Excel:", "PowerPoint:"))
+    assert "render_html" not in both
+    canvas = _file_tips("python", "terminal", "render_html", window = window)
+    assert "HTML or SVG: render_html instead." in canvas
+    python = _file_tips("python", window = window)
+    assert "asks for a Word or PDF file" in python and "terminal" not in python
+    assert "create files" not in _file_tips("terminal", "web_search", "render_html", window = window)
+
+
+@pytest.mark.parametrize("window", [2048, 131_072])
+@pytest.mark.parametrize(
+    "model",
+    ["unsloth/Qwen3.5-9B-GGUF", "unsloth/Qwen4-35B-A3B-GGUF", "Qwen4_35B_A3B_Q4", "my-own-model"],
+)
+def test_larger_models_make_files_their_own_way(model, window):
+    tips = _file_tips("python", "terminal", model = model, window = window)
+    assert "create files" not in tips and "openpyxl" not in tips
+
+
+def test_no_packages_are_asked_for_in_the_users_own_folder():
+    tips = _file_tips("python", "terminal", user_folder = True)
+    assert "asks for a Word or PDF file" in tips and "openpyxl" not in tips

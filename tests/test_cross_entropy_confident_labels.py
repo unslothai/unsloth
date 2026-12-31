@@ -1,16 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Once the label logit leads the logsumexp of the others by ~16.6 nats, softmax(label) rounds to
-1 in fp32: logsumexp - x and softmax - 1 both become exactly 0 while the other classes keep their
-gradients, so the loss reads 0 and the gradient no longer sums to zero (arXiv 2610.31642)."""
+"""If the label leads by ~16.6 nats, fp32 softmax rounds to 1 (arXiv 2610.31642)."""
 
 import math
 
 import pytest
 from real_accelerator import (
     has_real_cuda,
-)  # tests/_shared, on sys.path via tests/conftest.py
+)
 import torch
 import torch.nn.functional as F
 
@@ -22,7 +20,6 @@ def _reference(
     labels,
     softcap = 0.0,
 ):
-    """fp64 loss and gradient written as softplus(logsumexp(others) - x)."""
     z = logits.double().clone().requires_grad_()
     t = softcap * torch.tanh(z / softcap) if softcap else z
     target = t.gather(-1, labels.clamp(min = 0)[..., None])
@@ -40,7 +37,7 @@ def _reference(
 def test_confident_label_keeps_loss_and_gradient(vocab_size, margin):
     from unsloth.kernels.cross_entropy_loss import Fast_CrossEntropyLoss
 
-    # margin = x - logsumexp(others) with the vocab_size - 1 others at 0
+    # margin = x - logsumexp(others), with all others at 0
     inputs = torch.zeros(3, vocab_size, device = "cuda")
     labels = torch.tensor([3, vocab_size - 1, -100], device = "cuda")
     inputs[0, 3] = inputs[1, vocab_size - 1] = margin + math.log(vocab_size - 1)
@@ -55,7 +52,6 @@ def test_confident_label_keeps_loss_and_gradient(vocab_size, margin):
     torch.testing.assert_close(
         logits.grad[rows, labels[:2]].double(), expected_grad[rows, labels[:2]], rtol = 1e-5, atol = 0
     )
-    # Used to be +exp(-margin): the label's share was rounded away.
     assert logits.grad[:2].double().sum(-1).abs().max() <= 1e-4 * math.exp(-margin)
 
 
@@ -83,7 +79,7 @@ def test_confident_bf16_label():
     from unsloth.kernels.cross_entropy_loss import fast_cross_entropy_loss
 
     inputs = torch.zeros(1, 1, 32000, device = "cuda", dtype = torch.bfloat16)
-    inputs[0, 0, 0] = 32.0  # ~21.6 nats over the others
+    inputs[0, 0, 0] = 32.0
     labels = torch.tensor([[0]], device = "cuda")
     logits = inputs.clone().requires_grad_()
 
@@ -102,7 +98,7 @@ def test_confident_bf16_label():
 def test_hopeless_label_gradient_stays_at_minus_one(vocab_size, label_logit, other):
     from unsloth.kernels.cross_entropy_loss import Fast_CrossEntropyLoss
 
-    # Loss ~100: exp(-loss) is subnormal, the label gradient must be -1 and never past it.
+    # Loss ~100 makes exp(-loss) subnormal; the label gradient must never pass -1.
     inputs = torch.full((1, vocab_size), other, device = "cuda")
     inputs[0, 0] = label_logit
     labels = torch.tensor([0], device = "cuda")

@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Without a GPU, Chromium still has a compositor thread. Letting it step the decorations saves the page's own frame
-// (timer, restyle, commit) for every step. All steps start on one shared 15 fps grid, so they change in the same
-// frame: out of phase, each would redraw the window again.
+// One 15 fps grid: out-of-phase steps each redraw the window.
 
 import { softwareCompositing } from "../chat-background/software-compositing.ts";
 import { isBlink } from "./canvas-2d.ts";
+import { holidayHeld, onHolidayHold } from "./hold.ts";
 
 export const STEP_MS = 1000 / 15;
 const HALF_VSYNC_MS = 1000 / 120;
 
-/** Software-composited Chromium: decorations step on its compositor thread. */
 export function compositorSteps(): boolean {
   return (
     typeof navigator !== "undefined" &&
@@ -24,31 +22,32 @@ export function compositorSteps(): boolean {
 
 let origin: number | undefined;
 
-// Halfway between two frames: on a vsync, rounding could show one step's changes in two different frames.
+// Half a vsync off, so rounding cannot split a step.
 function gridOrigin(): number {
   origin ??= Number(document.timeline.currentTime) + HALF_VSYNC_MS;
   return origin;
 }
 
-/** The last step edge at or before `now` (both on the document timeline, in ms). */
 export function stepEdge(now: number): number {
   const from = gridOrigin();
-  // The epsilon keeps an edge computed by this function on its own step.
   return from + Math.floor((now - from) / STEP_MS + 1e-6) * STEP_MS;
 }
 
 const PREFIXES = ["holiday-", "deco-", "fireside-"];
 
+export function decorationName(name: string): boolean {
+  return PREFIXES.some((p) => name.startsWith(p));
+}
+
 export function endlessDecoration(a: Animation): boolean {
   const name = (a as Partial<CSSAnimation>).animationName;
   return (
     typeof name === "string" &&
-    PREFIXES.some((p) => name.startsWith(p)) &&
+    decorationName(name) &&
     a.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY
   );
 }
 
-/** How many rounds of a `duration` ms animation fill a whole number of steps (within 1%), so its loop stays on the grid. */
 export function wholeRounds(duration: number): number {
   for (let n = 1; n <= 10; n++) {
     const steps = (duration * n) / STEP_MS;
@@ -59,7 +58,6 @@ export function wholeRounds(duration: number): number {
   return 1;
 }
 
-/** The same animation with its progress held between grid edges: `rounds` of it in one iteration of whole steps. */
 export function steppedCopy(
   frames: ComputedKeyframe[],
   timing: EffectTiming,
@@ -84,7 +82,7 @@ export function steppedCopy(
   };
 }
 
-// Each decoration's own CSS animation stays, paused, under its copy: it is what a palette or motion change cancels.
+// Keep the paused source: palette or motion changes cancel it.
 const copies = new Map<Animation, Animation>();
 
 function drop(source: Animation): void {
@@ -115,6 +113,9 @@ function copy(source: Animation): void {
 }
 
 function sync(): void {
+  if (holidayHeld()) {
+    return;
+  }
   for (const source of [...copies.keys()]) {
     if (!endlessDecoration(source) || source.playState !== "paused") {
       drop(source);
@@ -131,6 +132,51 @@ function sync(): void {
   }
 }
 
+function holdCopies(held: boolean): void {
+  const edge = stepEdge(Number(document.timeline.currentTime));
+  for (const made of copies.values()) {
+    if (held) {
+      made.pause();
+    } else {
+      made.startTime =
+        edge - Math.round(Number(made.currentTime) / STEP_MS) * STEP_MS;
+    }
+  }
+}
+
+let pausedByHold: Animation[] = [];
+
+function pauseRunning(): void {
+  for (const a of document.getAnimations?.() ?? []) {
+    if (a.playState === "running" && endlessDecoration(a)) {
+      a.pause();
+      pausedByHold.push(a);
+    }
+  }
+}
+
+function onStartWhileHeld(event: AnimationEvent): void {
+  if (decorationName(event.animationName)) {
+    pauseRunning();
+  }
+}
+
+onHolidayHold((held) => {
+  if (held) {
+    pauseRunning();
+    document.addEventListener("animationstart", onStartWhileHeld);
+    return;
+  }
+  document.removeEventListener("animationstart", onStartWhileHeld);
+  for (const a of pausedByHold) {
+    // A style change may have cancelled it; playing would revive it.
+    if (a.playState === "paused") {
+      a.play();
+    }
+  }
+  pausedByHold = [];
+});
+
 let holders = 0;
 let stopWatching: (() => void) | undefined;
 
@@ -143,19 +189,24 @@ function watch(): () => void {
     });
   };
   const onStart = (event: AnimationEvent) => {
-    if (PREFIXES.some((p) => event.animationName.startsWith(p))) {
+    if (decorationName(event.animationName)) {
       queue();
     }
   };
   document.addEventListener("animationstart", onStart);
-  // A motion setting retimes a running CSS animation without any event.
+  // Motion settings retime running CSS animations with no event.
   const motion = new MutationObserver(queue);
   motion.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["class"],
   });
   sync();
+  const stopHolding = onHolidayHold((held) => {
+    holdCopies(held);
+    sync();
+  });
   return () => {
+    stopHolding();
     document.removeEventListener("animationstart", onStart);
     motion.disconnect();
     clearTimeout(timer);
@@ -168,7 +219,6 @@ function watch(): () => void {
   };
 }
 
-/** Keep the endless holiday CSS animations stepped by the compositor until the returned function runs. */
 export function stepDecorations(): () => void {
   if (!compositorSteps()) {
     return () => undefined;

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""config.patch objects torch builds while importing must not write through Unsloth's thread mirror: on torch 2.16
-that turned nested_graph_breaks on for the whole process and compiled blocks could get wrong gradients."""
+"""On torch 2.16, import-time config.patch wrote through our mirror and could corrupt compiled gradients."""
 
 import os
 import subprocess

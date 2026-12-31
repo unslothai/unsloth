@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""RFC 9535 JSONPath, on Windows in place of jsonpath_rust_bindings, which Smart App Control can refuse. A recipe must not
-depend on the system, so "As the library" marks where this follows that library and not the RFC."""
+"""RFC 9535 JSONPath for Windows; "As the library" marks following jsonpath_rust_bindings, not the RFC."""
 
 from __future__ import annotations
 

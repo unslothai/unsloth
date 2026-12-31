@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 streamed denoiser: a block resident on the card drops its host copy (the conditioner's resident share
-takes that RAM), and a demoted block gets an exact host copy back from the device before it streams again."""
-
 from __future__ import annotations
 
 import logging
+import sys
 
 import pytest
 
@@ -14,7 +12,7 @@ torch = pytest.importorskip("torch")
 
 
 class _HostGroup:
-    """A diffusers-style offload group: ``cpu_param_dict`` holds the host copy, onload gives the weight new storage."""
+    """Mimics a diffusers offload group: onload gives the weight new storage."""
 
     def __init__(
         self,
@@ -35,7 +33,7 @@ class _HostGroup:
 
     def onload_(self):
         for p, host in self.cpu_param_dict.items():
-            p.data = host.clone()  # the "device" copy: distinct storage
+            p.data = host.clone()
         self.where = "cuda"
 
     def offload_(self):
@@ -66,7 +64,7 @@ def _no_cuda(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.delenv("UNSLOTH_H3_RESIDENT_UNPIN", raising = False)
-    # Compaction waits when free RAM is short: the machine's own must not decide.
+    # The machine's own free RAM must not decide whether compaction waits.
     monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (256 * 1024, 256 * 1024))
 
 
@@ -90,7 +88,7 @@ def test_a_demoted_block_streams_from_an_exact_rebuilt_copy(caplog):
     r.fit(sum(r.block_bytes), initial = True)
     assert all(g.cpu_param_dict == {} for g in r.blocks)
     with caplog.at_level(logging.INFO, logger = "h3test"):
-        r.fit(r.block_bytes[0])  # a bigger request: blocks 1 and 2 go back to streaming
+        r.fit(r.block_bytes[0])
     assert r.resident_blocks() == 1
     assert "rebuilt a demoted block's host copy from the device" in caplog.text
     for g, ref in zip(r.blocks[1:], before[1:]):
@@ -100,10 +98,10 @@ def test_a_demoted_block_streams_from_an_exact_rebuilt_copy(caplog):
             assert (
                 p.data.data_ptr() == g.cpu_param_dict[p].data_ptr()
             )  # offload re-pointed at the rebuilt copy
-        g.onload_()  # streams again from the rebuilt copy
+        g.onload_()
         for p, want in zip(g.modules[0].parameters(), ref):
             assert torch.equal(p.data, want)
-    r.fit(sum(r.block_bytes))  # promoted again: released again
+    r.fit(sum(r.block_bytes))
     assert all(g.cpu_param_dict == {} for g in r.blocks)
 
 
@@ -181,11 +179,11 @@ def test_a_refit_that_releases_more_hands_it_to_the_conditioner_once():
     r.topped_bytes = 0
     calls = []
     r.host_top_up = lambda: calls.append(r.released_bytes)
-    r.fit(r.block_bytes[0], initial = True)  # the load's fit (a larger preset): one block
-    r.fit(sum(r.block_bytes))  # the request's fit: every block, more released
-    r.fit(sum(r.block_bytes))  # same request again: nothing new
+    r.fit(r.block_bytes[0], initial = True)
+    r.fit(sum(r.block_bytes))
+    r.fit(sum(r.block_bytes))
     assert calls == [r.block_bytes[0], sum(r.block_bytes)]
-    r.fit(r.block_bytes[0])  # demote: less released, no top-up
+    r.fit(r.block_bytes[0])
     assert len(calls) == 2 and r.topped_bytes == r.block_bytes[0]
 
 
@@ -205,27 +203,25 @@ def test_the_conditioner_top_up_copies_only_what_is_still_mapped(monkeypatch):
 
     holder = _TE()
     holder.model = torch.nn.Module()
-    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (65536, 65536))
+    monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda keep_mib = 0: (65536, 65536))
     monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
     monkeypatch.setattr(te, "_H3_TE_RESIDENT_MIN_MIB", 0)
     assert te.top_up_h3_te_resident(holder) == 0  # not managed by a load yet
     te.keep_h3_te_resident(holder, groups = [group])
     undo = getattr(holder.model, te._TE_RESIDENT_UNDO_ATTR)
     assert len(undo) == 2
-    te.keep_h3_te_resident(holder, groups = [group])  # a top-up: nothing still mapped
+    te.keep_h3_te_resident(holder, groups = [group])
     assert len(undo) == 2
 
 
 def test_a_mostly_released_slab_is_compacted_so_it_can_be_freed(monkeypatch):
-    """First-fit packs a later block's small weights into an earlier slab's tail: once the resident blocks drop their
-    copies, those few weights alone would keep the whole slab pinned. They move to their own copies (exact)."""
     from core.inference import video_minimax_h3_residency as res
 
     monkeypatch.setattr(res, "_H3_COMPACT_MIN_SLAB", 0)
     monkeypatch.setattr(res, "_pin_host_tensor", lambda src: src.clone())
     slab = torch.arange(4096, dtype = torch.float32)
-    big = _HostGroup(0, n = 60)  # 60*60 + 60 = 3660 floats: most of the slab
-    small = _HostGroup(1, n = 4)  # 20 floats in the slab's tail
+    big = _HostGroup(0, n = 60)
+    small = _HostGroup(1, n = 4)
     off = 0
     for g in (big, small):
         for p in g.modules[0].parameters():
@@ -244,7 +240,7 @@ def test_a_mostly_released_slab_is_compacted_so_it_can_be_freed(monkeypatch):
         host = small.cpu_param_dict[p]
         assert host.untyped_storage().data_ptr() != slab.untyped_storage().data_ptr()
         assert torch.equal(host, w)
-        assert p.data.data_ptr() == host.data_ptr()  # the streamed weight reads its new copy
+        assert p.data.data_ptr() == host.data_ptr()
 
 
 def test_a_well_used_slab_is_left_alone(monkeypatch):
@@ -265,7 +261,7 @@ def test_a_well_used_slab_is_left_alone(monkeypatch):
 
 
 def test_a_rebuild_restores_the_load_reserve_not_just_the_floor(monkeypatch):
-    """Demote must restore the load reserve, not just the floor; L4 renderer OOMed without it."""
+    """Demote must restore the load reserve, not just the floor, or the renderer can OOM."""
     from core.inference import diffusion_small_host
 
     monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (53000, 5000))
@@ -277,3 +273,41 @@ def test_a_rebuild_restores_the_load_reserve_not_just_the_floor(monkeypatch):
     r.fit(0)
     need_mib = r.block_bytes[0] >> 20
     assert asked == [(need_mib + 7982 - 5000) << 20]  # the 2 GiB floor alone would ask for nothing
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "madvise and /proc are Linux only")
+@pytest.mark.parametrize("small_radeon", [True, False])
+@pytest.mark.usefixtures("readable_pagemap")
+def test_the_file_pages_of_a_block_on_the_card_leave_ram(tmp_path, monkeypatch, small_radeon):
+    from core.inference import video_minimax_h3_residency as res
+
+    monkeypatch.setattr(res, "_small_radeon_pc", lambda: small_radeon)
+    size = 1 << 20
+    want = torch.randint(-128, 128, (3 * size,), dtype = torch.int8)
+    path = tmp_path / "blocks.bin"
+    path.write_bytes(want.numpy().tobytes())
+    flat = torch.from_file(str(path), shared = False, size = want.numel(), dtype = torch.int8)
+    parts = [flat[i * size : (i + 1) * size] for i in range(3)]
+    r = _residency(3)
+    for g, part in zip(r.blocks, parts):
+        weight = torch.nn.Parameter(part, requires_grad = False)
+        g.modules = [torch.nn.Module()]
+        g.modules[0].weight = weight
+        g.cpu_param_dict = {weight: part}
+        int(part.sum())  # the copy to the card reads the pages
+    r.block_bytes = [size] * 3
+
+    def in_ram(part):
+        import mmap
+
+        first, last = part.data_ptr() // mmap.PAGESIZE, (part.data_ptr() + size) // mmap.PAGESIZE
+        with open("/proc/self/pagemap", "rb", buffering = 0) as pagemap:
+            pagemap.seek(first * 8)
+            raw = memoryview(pagemap.read((last - first) * 8)).cast("Q")
+        return sum(entry >> 63 for entry in raw)
+
+    r.fit(2 * size, initial = True)
+    assert [g.where for g in r.blocks] == ["cuda", "cuda", "cpu"]
+    left = [in_ram(part) for part in parts]
+    assert all(left) if not small_radeon else not any(left[:2]) and left[2]
+    assert torch.equal(flat, want)

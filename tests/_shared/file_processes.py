@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Runs each pytest file in a process of its own, so that no result depends on which other files run beside it.
+"""Runs each pytest file in a process of its own, so no result depends on which other files run beside it.
 
-``python tests/_shared/file_processes.py [-n 4] [--junit DIR] FILE... -- PYTEST ARGUMENTS`` starts the files in the
-given order, N at a time. tests/conftest.py imports unsloth before any test, which takes longer than most files. So
-each of the N slots runs it once and forks per file; the file's own pytest runs the conftest again and finds the
-imports done. A slot looks like an xdist worker: its share of the CPUs, its own ports and compile caches."""
+``python tests/_shared/file_processes.py [-n 4] [--junit DIR] FILE... -- PYTEST ARGUMENTS``. Each of the N
+slots imports tests/conftest.py (or ``--conftest``) once and forks per file."""
 
 from __future__ import annotations
 
@@ -24,7 +22,6 @@ import traceback
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 CONFTEST = os.path.join(os.path.dirname(_HERE), "conftest.py")
-# The conftest sets these from the slot's environment, so the file's own run of it must find them as they were.
 _SET_AGAIN = ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR")
 NOTHING_COLLECTED = 5
 
@@ -33,15 +30,16 @@ def _slug(path: str) -> str:
     return re.sub(r"\W+", "_", path)
 
 
-def _warm() -> None:
-    """The conftest, as a file's pytest would run it first."""
+def _warm(conftest: str, modules: list) -> None:
     sys.path.insert(0, _HERE)
     import xdist_cpu_share
 
     names = (*_SET_AGAIN, *xdist_cpu_share.THREAD_VARS, xdist_cpu_share.MARKER)
     before = {name: os.environ.get(name) for name in names}
-    spec = importlib.util.spec_from_file_location("_warm_conftest", CONFTEST)
+    spec = importlib.util.spec_from_file_location("_warm_conftest", conftest)
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    for name in modules:
+        importlib.import_module(name)
     for name, value in before.items():
         if value is None:
             os.environ.pop(name, None)
@@ -54,7 +52,11 @@ def _test_file(path: str, args: list) -> None:
     sys.argv = ["pytest", *args]
     code = 1
     try:
+        record = sys.modules.get("ran_record")
+        if record is not None:
+            record.only(path)
         import pytest
+
         code = int(pytest.main([path, *args]))
     except BaseException:  # noqa: BLE001 - the parent prints it
         traceback.print_exc()
@@ -72,24 +74,23 @@ def _output_to(log: str) -> None:
 
 
 def _end_group(pid: int) -> None:
-    """Whatever a file's tests left running."""
     try:
         os.killpg(pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
 
 
-def _slot(number: int, files: list, args: list, junit, logs: str, queue: int, results: int) -> None:
-    """Takes the next file from the queue until it is empty. A line of the results pipe is at most 4 KB: atomic."""
+def _slot(
+    number: int, files: list, args: list, junit, logs: str, queue: int, results: int, warm: tuple
+) -> None:
     tell = lambda **row: os.write(results, (json.dumps({"slot": number, **row}) + "\n").encode())
     os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
     os.environ["PYTEST_XDIST_WORKER"] = f"gw{number}"
     log = os.path.join(logs, f"slot{number}.log")
     _output_to(log)
-    # pytest empties it when the slot's next file starts.
     args = [*args, "--basetemp", os.path.join(logs, f"tmp{number}")]
     try:
-        _warm()
+        _warm(*warm)
     except BaseException:  # noqa: BLE001
         traceback.print_exc()
         tell(broken = log)
@@ -125,8 +126,9 @@ def run(
     args: list,
     workers: int = 4,
     junit: str | None = None,
+    conftest: str = CONFTEST,
+    modules: list = (),
 ) -> int:
-    """0 when every file passed. The output of a file that failed is printed, of any other its last line."""
     started, logs = time.time(), tempfile.mkdtemp(prefix = "unsloth_files_")
     if junit:
         os.makedirs(junit, exist_ok = True)
@@ -142,7 +144,7 @@ def run(
             os.close(results)
             code = 1
             try:
-                _slot(number, files, args, junit, logs, queue, tell)
+                _slot(number, files, args, junit, logs, queue, tell, (conftest, modules))
                 code = 0
             finally:
                 os._exit(code)
@@ -150,13 +152,19 @@ def run(
     os.close(queue)
     os.close(tell)
     left, running, failed = dict.fromkeys(files), {}, []
+
+    def interrupted(*_):
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGINT, interrupted)
     try:
         try:
             with os.fdopen(put, "wb") as f:
                 for index in range(len(files)):
                     f.write(index.to_bytes(4, "little"))
         except BrokenPipeError:
-            pass  # no slot is left: every file is reported below
+            pass
         with os.fdopen(results, encoding = "utf-8") as lines:
             for row in map(json.loads, lines):
                 if "warm" in row:
@@ -215,10 +223,19 @@ def main(argv: list) -> int:
     parser = argparse.ArgumentParser(description = __doc__.splitlines()[0])
     parser.add_argument("-n", type = int, default = 4)
     parser.add_argument("--junit")
+    parser.add_argument("--conftest", default = CONFTEST)
+    parser.add_argument("--import", dest = "modules", default = "", help = "also import these once, a,b")
     parser.add_argument("files", nargs = "+")
     own = parser.parse_args(argv[:split])
-    sys.path[0] = os.getcwd()  # as `python -m pytest`
-    return run(list(dict.fromkeys(own.files)), argv[split + 1 :], own.n, own.junit)
+    sys.path[0] = os.getcwd()  # python -m pytest
+    return run(
+        list(dict.fromkeys(own.files)),
+        argv[split + 1 :],
+        own.n,
+        own.junit,
+        own.conftest,
+        list(filter(None, own.modules.split(","))),
+    )
 
 
 if __name__ == "__main__":

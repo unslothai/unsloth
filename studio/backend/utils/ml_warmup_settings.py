@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Persisted, feature-specific opt-ins for loading ML libraries during startup."""
-
 from __future__ import annotations
 
 import os
@@ -18,11 +16,11 @@ ML_WARMUP_FEATURES: tuple[MlWarmupFeature, ...] = (
     "quantization",
 )
 ML_WARMUP_FEATURES_SETTING_KEY = "ml_library_warmup_features"
+ML_WARMUP_MEDIA_AUTOMATIC_SETTING_KEY = "ml_library_warmup_media_automatic"
 _HARDWARE_DEPENDENTS = frozenset({"text", "media", "quantization"})
 
 
 def ml_warmup_disabled_by_env() -> bool:
-    """Preserve the existing operator override for every optional warmup stage."""
     return os.environ.get("UNSLOTH_STUDIO_DISABLE_TORCH_WARM") == "1"
 
 
@@ -53,8 +51,20 @@ def get_ml_warmup_features() -> frozenset[str]:
         return frozenset()
 
 
-def set_ml_warmup_features(features: Iterable[str]) -> frozenset[str]:
-    """Save explicit selections in canonical order; dependencies stay implicit."""
+def media_warmup_was_chosen() -> bool:
+    """Unreadable settings count as chosen, so media never starts on its own."""
+    try:
+        from storage.studio_db import get_app_setting
+        if get_app_setting(ML_WARMUP_FEATURES_SETTING_KEY, None) is None:
+            return False
+        return get_app_setting(ML_WARMUP_MEDIA_AUTOMATIC_SETTING_KEY, None) is not True
+    except Exception:
+        return True
+
+
+def set_ml_warmup_features(
+    features: Iterable[str], *, keep_media_automatic: bool = False
+) -> frozenset[str]:
     selected = _validate_features(features)
     from storage.studio_db import upsert_app_settings
 
@@ -63,6 +73,7 @@ def set_ml_warmup_features(features: Iterable[str]) -> frozenset[str]:
             ML_WARMUP_FEATURES_SETTING_KEY: [
                 feature for feature in ML_WARMUP_FEATURES if feature in selected
             ],
+            ML_WARMUP_MEDIA_AUTOMATIC_SETTING_KEY: keep_media_automatic and "media" not in selected,
         }
     )
     return selected

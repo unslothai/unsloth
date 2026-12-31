@@ -251,3 +251,37 @@ def test_final_merge_frees_fp8_codes_per_layer(monkeypatch):
     merged = model.merge_and_unload()
     assert seen == [0, 0]
     assert not any(LM._FP8_MERGED in m.__dict__ for m in merged.modules())
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_a_merged_4bit_weight_still_decodes_to_the_model_dtype(dtype):
+    # A trained LoRA is large enough for PEFT's own merge, which quantizes a float32 sum.
+    bnb = pytest.importorskip("bitsandbytes")
+    torch.manual_seed(0)
+    model = nn.Module()
+    model.is_loaded_in_4bit = True  # PEFT asks the model
+    model.q_proj = bnb.nn.Linear4bit(128, 64, bias = False, compute_dtype = dtype, quant_type = "nf4")
+    model.q_proj.weight = bnb.nn.Params4bit(
+        torch.randn(64, 128, dtype = dtype) * 0.05, requires_grad = False, quant_type = "nf4"
+    )
+    try:
+        model.q_proj.weight = model.q_proj.weight.to("cpu")
+        assert model.q_proj.weight.quant_state.dtype == dtype
+    except (AssertionError, RuntimeError, AttributeError) as error:
+        pytest.skip(f"bitsandbytes does not quantize on the CPU here: {error}")
+    config = peft.LoraConfig(r = 4, target_modules = ["q_proj"], init_lora_weights = False)
+    model = peft.get_peft_model(model, config)
+    layer = model.base_model.model.q_proj
+    with torch.no_grad():
+        want = layer.get_delta_weight("default").float()
+        want += bnb.functional.dequantize_4bit(
+            layer.base_layer.weight.data, layer.base_layer.weight.quant_state
+        ).float()
+    layer.merge()
+    state = layer.base_layer.weight.quant_state
+    assert state.dtype == dtype
+    merged = bnb.functional.dequantize_4bit(layer.base_layer.weight.data, state)
+    assert merged.dtype == dtype
+    assert (merged.float() - want).norm() < 0.2 * want.norm()
+    layer.unmerge()
+    assert layer.base_layer.weight.quant_state.dtype == dtype

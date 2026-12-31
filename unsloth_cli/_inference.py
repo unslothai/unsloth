@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -132,7 +133,7 @@ def raise_for_deferred_error(url: str, body):
     status = deferred.get("status_code")
     if not isinstance(status, int) or isinstance(status, bool):
         status = 500
-    detail = deferred.get("detail")
+    detail = full_detail = deferred.get("detail")
     if isinstance(detail, dict) and isinstance(detail.get("message"), str):
         detail = detail["message"]
     if not isinstance(detail, str) or not detail:
@@ -140,7 +141,7 @@ def raise_for_deferred_error(url: str, body):
     headers = email.message.Message()
     headers["Content-Type"] = "application/json"
     raise urllib.error.HTTPError(
-        url, status, detail, headers, io.BytesIO(json.dumps({"detail": detail}).encode())
+        url, status, detail, headers, io.BytesIO(json.dumps({"detail": full_detail}).encode())
     )
 
 
@@ -183,8 +184,7 @@ _cache_env_seeded = False
 
 
 def _seed_cache_env() -> None:
-    """Pin cache paths as the backend does: unsloth_zoo's relative UNSLOTH_COMPILE_LOCATION resolves
-    against cwd, leaving unsloth_compiled_cache that cache_cleanup misses (issue 8865)."""
+    """Without this, unsloth_zoo's relative UNSLOTH_COMPILE_LOCATION resolves against cwd (issue 8865)."""
     global _cache_env_seeded
     if _cache_env_seeded:
         return
@@ -434,24 +434,174 @@ def stream_to_stdout(stream, show_thinking: bool) -> str:
     return raw
 
 
+# A "[label]" that a later "[label]: url" line would turn into a link.
+_LINK_LABEL = re.compile(r"\[(?!\s*\])(?:\\.|[^\[\]\\])+\]", re.DOTALL)
+_LINE_BREAK = re.compile(r"\r\n?|\n")
+
+
 class _LatestMarkdown:
     # visible_text() and Markdown() each scan the whole reply: run them per drawn frame, not per chunk.
     def __init__(self, show_thinking: bool):
         self.state = ("", False)  # (raw, final), swapped whole so the Live thread never sees a mix
         self._show_thinking = show_thinking
-        self._built = None
+        self._key = None
+        self._rows = None
+        self._redraw_at = 0.0
+        self._forget_printed()
+
+    def _forget_printed(self):
+        # text[:_mark] is final on screen; _start opens its last block.
+        self._printed = ""
+        self._start = self._mark = 0
+        self._in_fence = False
+        self._refs = {}
+        self._skip = (None, 0)
+
+    def _text(self, state):
+        return visible_text(state[0], self._show_thinking, final = state[1])
 
     def __rich_console__(self, console, options):
+        from rich.segment import Segment
         from rich.text import Text
 
-        state = self.state
-        if self._built is None or self._built[0] is not state:
-            text = visible_text(state[0], self._show_thinking, final = state[1])
-            self._built = (state, _literal_html_markdown(text) if text.strip() else Text(""))
-        yield self._built[1]
+        if self._rows is None:  # Files, pipes and notebooks: the finished reply, once.
+            text = self._text(self.state)
+            yield _literal_html_markdown(text) if text.strip() else Text("")
+            return
+        for row in self._rows:
+            yield from row
+            yield Segment.line()
+
+    def _render(
+        self,
+        console,
+        text,
+        in_fence = False,
+    ):
+        if not text.strip():
+            return []
+        rows = console.render_lines(
+            _literal_html_markdown(text, {"references": dict(self._refs)}),
+            console.options,
+            pad = False,
+        )
+        rows = [_unpadded(row) for row in rows]
+        # An open code block has a blank row below it that moves down as code arrives.
+        return rows[:-1] if in_fence else rows
+
+    def advance(self, console, *, final):
+        """Set the rows to redraw; return the finished rows above them, to print once."""
+        state, (width, height) = self.state, console.size
+        key = (state, width, height, final)
+        if key == self._key:
+            return []
+        started = time.monotonic()
+        # A block that cannot be split may get slow to draw: leave most of the time to the reply.
+        if started < self._redraw_at and not final:
+            return []
+        text = self._text(state)
+        if not text.startswith(self._printed):
+            self._forget_printed()
+        rows = self._render(console, text[self._start :])
+        if self._start < self._mark:
+            if self._skip[0] != width:
+                printed = self._render(console, text[self._start : self._mark], self._in_fence)
+                self._skip = (width, len(printed))
+            skip = self._skip[1]
+        else:  # Rich begins a list with a blank row.
+            skip = int(self._mark > 0 and _plain(rows[:1]) == [""])
+        done = []
+        if not final:
+            cut = self._cut(text, height, len(rows) - skip > height)
+            if cut:
+                start, mark, in_fence, refs = cut
+                previous_refs, self._refs = self._refs, refs
+                above = self._render(console, text[self._start : mark], in_fence)
+                if skip < len(above) and _plain(above) == _plain(rows[: len(above)]):
+                    done = rows[skip : len(above)]
+                    self._start, self._mark, self._in_fence = start, mark, in_fence
+                    self._printed = text[:mark]
+                    self._skip = (None, 0)
+                    skip = len(above)
+                else:
+                    self._refs = previous_refs
+        rows = rows[skip:]
+        # The cursor cannot go above the window: a taller area leaves a copy behind on every redraw.
+        self._rows = (rows if final else rows[-height:]) if text.strip() else [[]]
+        self._key = key
+        finished = time.monotonic()
+        self._redraw_at = finished + 3 * (finished - started)
+        return done
+
+    def _cut(self, text, height, too_tall):
+        """Where the reply can be split: (last block's start, end, inside a code block, link targets)."""
+        # Only whole lines: "2" ends the list above it and "2." continues it.
+        tail = text[self._start : max(text.rfind("\n") + 1, self._start)]
+        env = {"references": dict(self._refs)}
+        tokens = _literal_html_markdown(tail, env).parsed
+        if not isinstance(tokens, list):
+            return None
+        starts, items, limit = [], [], None
+        for index, token in enumerate(tokens):
+            # The "[x] " of a task list is no label.
+            box = (
+                token.content[:4] in ("[x] ", "[X] ") and tokens[index - 2].type == "list_item_open"
+            )
+            if token.level == 0 and token.map and token.nesting >= 0:
+                starts.append(token.map[0])
+                items, last = [], token
+            elif token.level == 1 and token.type == "list_item_open":
+                items.append(token.map[0])
+            elif (
+                token.type == "inline"
+                and _LINK_LABEL.search(token.content, 4 if box else 0)
+                and any(child.type == "text" and "[" in child.content for child in token.children)
+            ):
+                limit = token.map[0] if token.map else starts[-1]
+                break
+        if not starts:
+            return None
+        ends = [0, *(match.end() for match in _LINE_BREAK.finditer(tail))]
+        if limit is not None:
+            starts, items = ([line for line in lines if line <= limit] for lines in (starts, items))
+        start, line, in_fence = starts[-2] if len(starts) > 1 else 0, starts[-1], False
+        if too_tall and limit is None and last.type == "fence":
+            line_in_code = last.map[1] - height // 2
+            if line_in_code > last.map[0] + 1:
+                start, line, in_fence = last.map[0], line_in_code, True
+        elif too_tall and len(items) > 1:
+            first = int(last.attrs.get("start", 1))
+            number = first + len(items) - 1
+            item = tail[ends[items[-1]] :].lstrip(" ")
+            # The tenth item widens the number column of the ones above it.
+            if last.type == "bullet_list_open" or (
+                number >= 9 and item.startswith((f"{number}.", f"{number})"))
+            ):
+                start = line = items[-1]
+            # Rich counts up from the first number, whatever the items say ("1." for each).
+            elif first < 10 <= number + 1:
+                start, line = last.map[0], items[-1]
+        mark = self._start + ends[line]
+        if mark <= self._mark:
+            return None
+        return self._start + ends[start], mark, in_fence, env["references"]
 
 
-def _literal_html_markdown(text):
+def _unpadded(row):
+    # Spaces up to the edge wrap into a second row when the window gets narrower or "^C" is echoed.
+    while row and not (row[-1].style and row[-1].style.bgcolor):
+        text = row[-1].text.rstrip(" ")
+        if text:
+            return [*row[:-1], row[-1]._replace(text = text)]
+        row = row[:-1]
+    return row
+
+
+def _plain(rows):
+    return ["".join(segment.text for segment in row).rstrip() for row in rows]
+
+
+def _literal_html_markdown(text, env = None):
     from rich.markdown import Markdown
 
     markdown = Markdown("")
@@ -465,7 +615,7 @@ def _literal_html_markdown(text):
     # Rich added Markdown tables in 13.4.
     if "table_open" in markdown.elements:
         parser.enable("table")
-    tokens = parser.parse(text)
+    tokens = parser.parse(text, env)
     for token in tokens:
         for child in token.children or ():
             if child.type == "html_inline":
@@ -477,10 +627,23 @@ def _literal_html_markdown(text):
 
 def stream_markdown(stream, show_thinking: bool, *, console) -> str:
     from rich.live import Live
+    from rich.segment import Segment, Segments
+
+    class _ReplyLive(Live):
+        def refresh(self):
+            with self._lock:
+                done = ()
+                if console.is_interactive and not console.is_jupyter:
+                    done = view.advance(console, final = not self.is_started)
+                if done:
+                    line = Segment.line()
+                    console.print(Segments([part for row in done for part in (*row, line)]))
+                else:
+                    super().refresh()
 
     raw = ""
     view = _LatestMarkdown(show_thinking)
-    with Live(view, console = console, refresh_per_second = 12, vertical_overflow = "visible"):
+    with _ReplyLive(view, console = console, refresh_per_second = 12, vertical_overflow = "visible"):
         for chunk in stream:
             if isinstance(chunk, str):
                 raw = chunk
@@ -802,7 +965,9 @@ def resolve_model_config(
     defer_hub_errors: bool = False,
 ):
     ensure_studio_backend_path()
+    from core.inference import hub_replay
     from utils.models import ModelConfig
+    from utils.models.model_config import LocalModelMissingError
 
     from unsloth_cli.commands.studio import _split_repo_variant
 
@@ -811,10 +976,28 @@ def resolve_model_config(
         if os.path.exists(model) or model.startswith(("ollama/", "ollama-manifest:"))
         else _split_repo_variant(model)
     )
+    asked = SimpleNamespace(hf_repo = repo, hf_variant = variant, hf_token = hf_token)
     try:
-        model_config = ModelConfig.from_identifier(
-            model_id = repo, hf_token = hf_token, gguf_variant = variant
-        )
+        with hub_replay.chat_load(asked) as session:
+            model_config = ModelConfig.from_identifier(
+                model_id = repo, hf_token = hf_token, gguf_variant = variant
+            )
+            if session is not None:
+                session.complete = getattr(model_config, "is_gguf", False)
+    except LocalModelMissingError as exc:
+        # The server may run where this path exists (WSL, a container), so let it answer first.
+        if defer_hub_errors:
+            return SimpleNamespace(
+                display_name = Path(repo).name or repo,
+                is_gguf = repo.lower().endswith(".gguf"),
+                is_lora = False,
+                path = repo,
+                base_model = None,
+                gguf_variant = variant,
+                unresolved = True,
+            )
+        typer.echo(f"Error: {exc}", err = True)
+        raise typer.Exit(code = 1)
     except ValueError as exc:
         if not variant:
             raise
@@ -896,14 +1079,24 @@ def _load_gguf_backend(
 
     import asyncio
 
-    loaded = asyncio.run(
-        load_with_tensor_fallback(
-            _attempt_gguf_load,
-            requested_tensor = tensor_parallel,
-            extra_args = extra_args,
-            label = model_config.identifier,
+    from utils.security.gguf_scan import GgufReviewRequired, approve
+
+    def _load() -> bool:
+        return asyncio.run(
+            load_with_tensor_fallback(
+                _attempt_gguf_load,
+                requested_tensor = tensor_parallel,
+                extra_args = extra_args,
+                label = model_config.identifier,
+            )
         )
-    )
+
+    try:
+        loaded = _load()
+    except GgufReviewRequired as exc:
+        _review_gguf_or_exit(exc.review.payload())
+        approve(exc.review.fingerprint)
+        loaded = _load()
     if not loaded:
         typer.echo("Model load failed", err = True)
         raise typer.Exit(code = 1)
@@ -913,15 +1106,51 @@ def _load_gguf_backend(
 _SECURITY_BLOCKS = ("malware_blocked", "remote_code_blocked")
 
 
-def _http_error_text(exc: Exception) -> str:
+def _http_error_detail(exc: Exception):
+    """The server's cause, a text or a dict. The body can be read only once."""
+    import urllib.error
+
+    if not isinstance(exc, urllib.error.HTTPError):
+        return None
+    try:
+        body = json.loads(exc.read() or b"{}")
+        return body.get("detail") or body.get("error", {}).get("message")
+    except Exception:
+        return None
+
+
+def _gguf_review_of(detail) -> Optional[dict]:
+    kinds = ("gguf_review_required", "gguf_blocked")
+    return detail if isinstance(detail, dict) and detail.get("error_kind") in kinds else None
+
+
+def _review_gguf_or_exit(review: dict) -> None:
+    typer.echo(f"Warning: the model file {review.get('model_name')} was flagged:", err = True)
+    for finding in review.get("findings") or ():
+        typer.echo(
+            f"  [{finding.get('severity')}] {finding.get('check')}: {finding.get('evidence')!r}"
+            f" ({finding.get('file')})",
+            err = True,
+        )
+    if not review.get("approvable"):
+        typer.echo(
+            "Error: it can make the model give you commands that start harmful programs, so it was "
+            "not loaded. To use it, pass your own chat template: "
+            "--llama-extra-arg=--chat-template-file --llama-extra-arg FILE",
+            err = True,
+        )
+    elif not sys.stdin.isatty():
+        typer.echo("Error: run this in a terminal, or load it in Unsloth, to review it.", err = True)
+    elif typer.confirm("Load it anyway? Only do this if you trust its author.", err = True):
+        return
+    raise typer.Exit(code = 1)
+
+
+def _http_error_text(exc: Exception, detail = None) -> str:
     # str(HTTPError) is only "HTTP Error <code>: <reason>"; the server's cause is in the body.
     import urllib.error
     if isinstance(exc, urllib.error.HTTPError):
-        try:
-            body = json.loads(exc.read() or b"{}")
-            detail = body.get("detail") or body.get("error", {}).get("message")
-        except Exception:
-            detail = None
+        detail = detail or _http_error_detail(exc)
         if isinstance(detail, dict):
             detail = detail.get("message")
         if isinstance(detail, str) and detail:
@@ -1037,13 +1266,7 @@ def load_chat_backend(
 
 
 def _loopback_candidate_bases(base: str) -> list:
-    """For a bare ``localhost`` base, the concrete IP bases to try, IPv4
-    127.0.0.1 first (where ``unsloth studio`` binds by default). Pinning to one
-    address up front means discovery, the identity check, and the credential we
-    then send all target the same endpoint instead of racing IPv4/IPv6
-    resolution -- which would otherwise let the health probe land on one address
-    and the identity check on another. A literal IP or remote name is unchanged.
-    """
+    """IP bases to try for localhost, 127.0.0.1 first (``unsloth studio``'s default bind); other hosts unchanged."""
     from urllib.parse import urlparse
 
     parsed = urlparse(base)
@@ -1280,11 +1503,7 @@ def chat_resident_key(status: dict) -> Optional[tuple[str, Optional[str]]]:
 
 
 class HttpChatBackend:
-    """Chat against a running Unsloth server over its OpenAI-compatible API.
-
-    close() leaves the model loaded on purpose — the next session (or the
-    UI) starts instantly.
-    """
+    """close() leaves the model loaded on purpose, so the next session starts instantly."""
 
     def __init__(self, base_url: str, token: str) -> None:
         self.image_generator: Optional[str] = None
@@ -1363,6 +1582,26 @@ class HttpChatBackend:
                 param_hint = "--image-generator",
             )
 
+    def _post_load(self, payload: dict):
+        def load():
+            # Read the whole body: closing early drops the only in-band report of a late load failure.
+            return read_json_checking_deferred_error(
+                self._base + "/api/inference/load",
+                self._request("POST", "/api/inference/load", payload),
+            )
+
+        try:
+            return load()
+        except Exception as exc:
+            detail = _http_error_detail(exc)
+            review = _gguf_review_of(detail)
+            if review is None:
+                raise RuntimeError(_http_error_text(exc, detail)) from exc
+        _review_gguf_or_exit(review)
+        body = {"fingerprint": review["fingerprint"]}
+        self._request("POST", "/api/models/gguf-review/approve", body).close()
+        return load()
+
     def ensure_loaded(
         self,
         model: str,
@@ -1439,11 +1678,9 @@ class HttpChatBackend:
         else:
             payload["use_saved_settings"] = True
         try:
-            # Read the whole body, not just headers: closing early discards the only in-band report of a late load failure.
-            loaded = read_json_checking_deferred_error(
-                self._base + "/api/inference/load",
-                self._request("POST", "/api/inference/load", payload),
-            )
+            loaded = self._post_load(payload)
+        except typer.Exit:
+            raise
         except Exception as exc:
             reason = _http_error_text(exc)
             _exit_if_refused_load(model, reason, trust_remote_code)
@@ -1746,9 +1983,13 @@ def connect_studio_server(
     require_idle: bool = False,
     expected_resident: Optional[tuple[str, Optional[str]]] = None,
     attach_native: bool = False,
+    base_url: Optional[str] = None,
 ):
-    """Backend on a running Unsloth server, or None (caller loads locally)."""
-    base_url = find_studio_server()
+    """Backend on a running Unsloth server, or None (caller loads locally).
+
+    *base_url* is find_studio_server()'s answer when the caller has it, "" for no server."""
+    if base_url is None:
+        base_url = find_studio_server()
     if not base_url:
         return None
 
@@ -1826,8 +2067,47 @@ def connect_studio_server(
     return backend
 
 
-def studio_chat_status() -> Optional[dict]:
-    base = find_studio_server()
+def chat_serves_gguf(status: dict) -> bool:
+    # Managed engines report is_gguf False and need no local llama-server.
+    return bool(
+        status.get("is_gguf")
+        or (status.get("gguf_variant") and status.get("engine") not in (None, "auto"))
+    )
+
+
+def find_server_and_warm_gguf(model: str) -> tuple[str, Optional[SimpleNamespace]]:
+    """(server or "", *model*'s config when that server already has this Hub GGUF loaded).
+
+    Saves asking the Hub what the server knows; every other model still gets a None config."""
+    from unsloth_cli.commands.start import _is_hub_model_id
+    from unsloth_cli.commands.studio import _split_repo_variant
+
+    base = find_studio_server() or ""
+    repo, wanted = _split_repo_variant(model)
+    if not base or os.path.exists(model) or not _is_hub_model_id(repo):
+        return base, None
+    status = studio_chat_status(base) or {}
+    quant = status.get("gguf_variant")
+    loaded = (status.get("model_identifier") or "").removesuffix(f":{quant}")
+    if (
+        not (quant and chat_resident(status) and chat_serves_gguf(status))
+        or status.get("loading")
+        or status.get("load_in_flight")
+        or repo.casefold() != loaded.casefold()
+        or wanted not in (None, quant)
+    ):
+        return base, None
+    return base, SimpleNamespace(
+        display_name = f"{loaded.rsplit('/', 1)[-1]} ({quant})",
+        is_gguf = True,
+        is_lora = False,
+        gguf_variant = quant,
+        unresolved = True,
+    )
+
+
+def studio_chat_status(base: Optional[str] = None) -> Optional[dict]:
+    base = base or find_studio_server()
     if not base or not is_loopback_url(base) or not verify_studio_identity(base):
         return None
     token = _studio_token()
