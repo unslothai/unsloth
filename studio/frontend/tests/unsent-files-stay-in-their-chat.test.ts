@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
+import * as drafts from "../src/features/chat/utils/composer-draft.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import ts from "./helpers/typescript.mjs";
@@ -118,13 +119,16 @@ test("Chat about this starts a fresh draft, as it always did", async () => {
       "@/lib/toast": {},
       "@/lib/video-utils": {},
       "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore },
+      "@/features/chat/utils/composer-draft": drafts,
       "@/features/chat/utils/temporary-chat-default": { newChatsStartTemporary: () => false },
       "@/features/model-picker/model-config/model-config-handoff": { createModelConfigHandoffRequestId: () => "nonce" },
       "./chat-handoff-store": {},
     },
   );
   const before = useChatRuntimeStore.getState().draftEpoch;
-  startLibraryChat(() => {
+  startLibraryChat(({ search }: { search: { new: string } }) => {
+    assert.equal(search.new, "library-nonce");
+    assert.ok(drafts.isQueryDraftId(search.new), "the composer must select a separate draft");
     done.push(`navigated at ${useChatRuntimeStore.getState().draftEpoch - before}`);
     return new Promise(() => {});
   }, {});

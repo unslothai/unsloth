@@ -373,6 +373,7 @@ for (const [address, search] of [
   ["the first page", {}],
   ["a project", { project: "p" }],
   ["a link's chat", { new: "query-1" }],
+  ["a Library chat", { new: "library-1" }],
 ] as [string, Search][])
   test(`turning on Temporary in ${address} keeps the draft on screen and takes it out of storage`, async () => {
     const tab = await withPrivateDraft({ search });
@@ -392,6 +393,57 @@ for (const [address, search] of [
     tab.save();
     assert.deepEqual([tab.props.incognito, tab.shown(), stored().sort()], [false, PRIVATE, before], "nothing typed while temporary is stored");
   });
+
+for (const share of [false, true]) {
+  test(`Chat about this keeps both drafts through reload and send, sharing=${share}`, async () => {
+    const original = await withPrivateDraft({ share });
+    const search = { new: "library-scores" };
+    // The runtime clears the composer attachments on the Library handoff.
+    await original.update({ search, attachments: [] });
+    assert.deepEqual(original.shown(), [""]);
+    await original.attach(file("scores.txt"));
+    await original.type("Who won?");
+    original.save();
+
+    const library = await openTab({ search, share });
+    assert.deepEqual(library.shown(), ["Who won?", "scores.txt"]);
+    assert.deepEqual((await openTab({ share })).shown(), PRIVATE);
+    await library.send();
+    await library.update({ remoteId: "sent", search: { thread: "sent" } });
+    assert.deepEqual((await openTab({ share })).shown(), PRIVATE);
+    assert.ok(!stored().includes("scores.txt"));
+    assert.ok(!stored().includes("Who won?"));
+  });
+}
+
+test("a Library chat reloads a large paste from file storage like an ordinary chat", async () => {
+  const search = { new: "library-large" };
+  const chat = await openTab({ search });
+  const pasted = createPastedTextFile("large paste ".repeat(25_000));
+  await chat.attach(pasted);
+  chat.save();
+  assert.ok(!session.items.has("chat-draft-pastes:library-large"));
+  assert.deepEqual((await openTab({ search })).shown(), ["", pasted.name]);
+});
+
+test("another Library handoff retires the previous draft after a reload without clearing New chat", async () => {
+  await withPrivateDraft();
+  const first = "library-first";
+  const drafts = await import(`../src/features/chat/utils/composer-draft.ts?tab=${++tabs}`);
+  drafts.rememberLibraryDraft(first);
+  const old = await openTab({ search: { new: first } });
+  await old.type("first question");
+  await old.attach(file("first.txt"), createPastedTextFile("first paste".repeat(400)));
+  old.save();
+  assert.ok(stored().includes("first.txt"));
+
+  const reloaded = await import(`../src/features/chat/utils/composer-draft.ts?tab=${++tabs}`);
+  reloaded.rememberLibraryDraft("library-next");
+  const next = await openTab({ search: { new: "library-next" } });
+  assert.deepEqual(next.shown(), [""]);
+  assert.ok(!stored().some((value) => value.includes("first")));
+  assert.deepEqual((await openTab()).shown(), PRIVATE);
+});
 
 test("Temporary starts a separate chat during the first attachment upload", async () => {
   const tab = await openTab();

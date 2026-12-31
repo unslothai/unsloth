@@ -11,11 +11,25 @@ const LEGACY_PASTE_DRAFT_PREFIX = "chat-draft-pastes:";
 export const NEW_CHAT_DRAFT_ID = "__new__";
 export const NEW_COMPARE_DRAFT_ID = "__compare_new__";
 export const QUERY_DRAFT_ID_PREFIX = "query-";
+export const LIBRARY_DRAFT_ID_PREFIX = "library-";
 
 const TEMPORARY_DRAFT_ID_PREFIX = "temporary-";
 
 export function isQueryDraftId(threadId: string | null | undefined): threadId is string {
-  return threadId?.startsWith(QUERY_DRAFT_ID_PREFIX) ?? false;
+  // Both routes own the draft named by ?new=. Library files also persist across reloads.
+  return !!threadId && (threadId.startsWith(QUERY_DRAFT_ID_PREFIX) || threadId.startsWith(LIBRARY_DRAFT_ID_PREFIX));
+}
+
+// Keep only the latest unsent Library handoff in this tab, including across reloads.
+export function rememberLibraryDraft(id: string): void {
+  const key = "chat-draft-library";
+  try {
+    const previous = window.sessionStorage.getItem(key);
+    window.sessionStorage.setItem(key, id);
+    if (previous?.startsWith(LIBRARY_DRAFT_ID_PREFIX) && previous !== id) dropPerChatDraft(previous);
+  } catch {
+    // Storage can be disabled.
+  }
 }
 
 function slotId(key: string): string {
