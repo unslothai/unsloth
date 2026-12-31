@@ -29,6 +29,11 @@ def _switched_on():
     return value not in ("0", "false", "no", "off")
 
 
+def fuse_streams_now():
+    """Asked where a layer is called, not inside it: its recomputation then runs the code its forward ran."""
+    return not torch.compiler.is_compiling() and not _STATE["failed"] and _switched_on()
+
+
 def _seconds_saved(layers, tokens):
     """In one forward and backward. RTX 3090, layers in RAM: 0.6 / 4 / 16 ms per layer at 512 / 1,024 / 2,048 tokens; on the card more."""
     size = tokens / 1024
@@ -119,7 +124,9 @@ class _NormalizedProduct(Function):
         x, fn, product, rsqrt = ctx.saved_tensors
         grad = grad.float()
         slope = (grad * product).sum(-1, keepdim = True) * rsqrt.pow(3) / x.shape[-1]
-        return _run(_rsqrt_backward, x, _product(grad * rsqrt, fn.float()), slope), None, None
+        args = x, _product(grad * rsqrt, fn.float()), slope
+        out = _guarded(_run, _rsqrt_backward, *args)
+        return _rsqrt_backward(*args) if out is None else out, None, None
 
 
 def _fits(hc, x):
@@ -131,9 +138,7 @@ def _fits(hc, x):
         and hc.fn.device
         == x.device  # offloaded: accelerate loads the weights in the module's forward hook
         and not hc.fn.requires_grad
-        and not _STATE["failed"]
         and not torch.compiler.is_compiling()
-        and _switched_on()
     )
 
 
@@ -145,11 +150,12 @@ def _guarded(function, *args):
     except (_StopRecomputationError, CheckpointError, *out_of_memory_errors()):
         raise  # gradient checkpointing ends a recomputation with the first one
     except Exception as error:
+        if not _STATE["failed"]:
+            print(
+                "Unsloth: DeepSeek-V4.1 trains without its fused residual streams, which is slower: "
+                f"{type(error).__name__}: {str(error)[:200]}"
+            )
         _STATE["failed"] = True
-        print(
-            "Unsloth: DeepSeek-V4.1 trains without its fused residual streams, which is slower: "
-            f"{type(error).__name__}: {str(error)[:200]}"
-        )
         return None
 
 
@@ -160,9 +166,10 @@ def _mixes(hc, x):
     )
 
 
-def fused_mixing(hc, x):
+def fused_mixing(hc, x, fuse):
     """hc(x), or None: then the module's own code runs. The same holds for the two functions below."""
-    return _guarded(_mixes, hc, x) if _fits(hc, x) else None
+    # `fuse` last: a compiled layer never reads it, so it does not compile again when it changes.
+    return _guarded(_mixes, hc, x) if _fits(hc, x) and fuse else None
 
 
 def read_streams(x, pre):

@@ -54,7 +54,13 @@ except Exception:
 
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
-from ._fused_streams import fused_mixing, read_streams, weigh_run, write_streams
+from ._fused_streams import (
+    fuse_streams_now,
+    fused_mixing,
+    read_streams,
+    weigh_run,
+    write_streams,
+)
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
 from ...out_of_memory import out_of_memory_errors
 
@@ -519,11 +525,11 @@ def _mixing_in_one_kernel(hc, x, rounds):
     return pre, post, rounds(comb.softmax(dim = -1) + eps, hc.sinkhorn_iters, eps)
 
 
-def _mixing(hc, x, one_token):
+def _mixing(hc, x, one_token, fuse):
     """hc(x), then the functions that read and write the streams of this sublayer."""
     if one_token:
         return _token_mixing(hc, x), hc_pre, hc_post
-    out = fused_mixing(hc, x)
+    out = fused_mixing(hc, x, fuse)
     return (hc(x), hc_pre, hc_post) if out is None else (out, _fused_pre, _fused_post)
 
 
@@ -1641,6 +1647,7 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
         engram_rows = None,
         engram_mask = None,
         decode_cache = None,
+        fuse_streams = False,
         **kwargs,
     ):
         if shared is None:
@@ -1652,7 +1659,9 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
                 x = self.engram(x, engram_rows, engram_mask)
             residual = x
             one_token = decode_cache is not None and not decode_cache.prefilling
-            (attn_pre, attn_post, attn_comb), read, write = _mixing(self.attn_hc, x, one_token)
+            (attn_pre, attn_post, attn_comb), read, write = _mixing(
+                self.attn_hc, x, one_token, fuse_streams
+            )
             h = self.input_layernorm(read(x, pre_mix))
             # keyword: accelerate's offload hooks exempt `shared` (_skip_keys_device_placement)
             group = shared._d if hasattr(shared, "_d") else shared
@@ -1666,7 +1675,9 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
                     decode_cache.capture(self.self_attn, attn_input, group)
             x = write(h, residual, attn_post, attn_comb)
             residual = x
-            (ffn_pre, ffn_post, ffn_comb), read, write = _mixing(self.ffn_hc, x, one_token)
+            (ffn_pre, ffn_post, ffn_comb), read, write = _mixing(
+                self.ffn_hc, x, one_token, fuse_streams
+            )
             h = self.post_attention_layernorm(read(x, attn_pre))
             h = self.mlp(h)
             x = write(h, residual, ffn_post, ffn_comb)
@@ -2434,6 +2445,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     shared = shared,
                     engram_rows = engram_rows.get(layer.layer_idx),
                     engram_mask = token_mask,
+                    fuse_streams = fuse_streams_now(),
                 )
             h = self.norm(hc_pre(h, pre_mix))
             if output_hidden_states:
@@ -2617,6 +2629,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                 shared = group_state,
                 engram_rows = rows.get(layer.layer_idx),
                 engram_mask = token_mask,
+                fuse_streams = fuse_streams_now(),
             )
         if end >= len(self.layers):
             h = self.norm(hc_pre(h, pre_mix))
