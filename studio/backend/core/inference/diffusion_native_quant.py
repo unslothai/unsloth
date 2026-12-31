@@ -64,7 +64,8 @@ def short_token_half(x: Any) -> int:
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Keeps the compiled linear's peak memory (6 B per element) within eager's.
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
-# Cards whose cuBLAS refused an int8 product: a GTX 1660 Ti takes only multiples of 32 rows, of any size.
+# Cards whose cuBLAS refused an int8 product: a GTX 1660 Ti takes rows and out_features in multiples of 32 only.
+# No layer that Studio quantises has other out_features.
 _INT_MM_IN_32S: set = set()
 # Rotated fp16 + int8 codes: 3 bytes per input feature per row.
 _CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
@@ -383,22 +384,6 @@ def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
         return out.reshape(*x.shape[:-1], self.out_features)
 
     return run
-
-
-def int_mm(codes: Any, weight_t: Any) -> Any:
-    """torch._int_mm also where cuBLAS wants multiples of 32 rows."""
-    import torch
-
-    if _thread_compiling() or codes.device not in _INT_MM_IN_32S:
-        try:
-            return torch._int_mm(codes, weight_t)
-        except RuntimeError as exc:
-            if not product_refused(exc):
-                raise
-        _INT_MM_IN_32S.add(codes.device)
-    rows = codes.shape[0]
-    codes = torch.nn.functional.pad(codes, (0, 0, 0, _missing_rows(rows)))
-    return torch._int_mm(codes, weight_t)[:rows]
 
 
 def int8_fused_disabled() -> bool:

@@ -25,7 +25,7 @@ REFUSED = (
 
 @pytest.fixture
 def refusing(monkeypatch):
-    """What a GTX 1660 Ti does: it took 1024, 1632, 2080 and 4192 rows, and refused 1048, 1104, 2064 and 2096."""
+    """What a GTX 1660 Ti does: it took 32, 1024, 2080 and 4192 rows, and refused 17, 77, 2064 and 2096."""
     asked = []
 
     def int_mm(a, b):
@@ -116,14 +116,6 @@ def test_a_grouped_layer_asks_for_less_too(monkeypatch, refusing):
         want = run(Layer(), x)
     assert torch.equal(run(Layer(), x), want)
     assert refusing == [200, 224]
-
-
-def test_a_layer_read_on_a_small_pc_does_the_same(refusing):
-    a = torch.randint(-9, 9, (200, 32), dtype = torch.int8)
-    w = torch.randint(-9, 9, (64, 32), dtype = torch.int8)
-    for _ in range(2):
-        assert torch.equal(nq.int_mm(a, w.t()), a.int() @ w.int().t())
-    assert refusing == [200, 224, 224]
 
 
 @pytest.mark.parametrize("text", ["CUDA error: an illegal memory access was encountered", REFUSED])
