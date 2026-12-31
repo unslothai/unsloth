@@ -591,6 +591,7 @@ import {
   MAX_LORAS,
   lorasOverLimit,
   newerRecipeSchema,
+  notAppliedNote,
   pastedParameters,
   pngRecipe,
   readEmbeddedRecipe,
@@ -759,14 +760,17 @@ import { ExpandArrowsIcon } from "@/lib/expand-icons";
 
 function withEngagedFamily(
   { repoId, kind, filename, displayRepoId, textEncoderFiles, vaeFile }: RememberedImageModel,
-  status: Pick<DiffusionStatus, "resolved" | "display_repo_id">,
+  status: Pick<DiffusionStatus, "resolved" | "display_repo_id" | "generation_defaults" | "default_size">,
 ): RememberedImageModel {
   const family = explicitFamily(resolvedFamilyOverrideSelection(status.resolved?.family_override));
   const name = displayRepoId ?? status.display_repo_id;
+  const { steps, guidance } = status.generation_defaults ?? {};
   return {
     repoId,
     kind,
     ...(name ? { displayRepoId: name } : {}),
+    ...(typeof steps === "number" && typeof guidance === "number" ? { generationDefaults: { steps, guidance } } : {}),
+    ...(status.default_size ? { defaultSize: status.default_size } : {}),
     ...(filename ? { filename } : {}),
     ...(family ? { familyOverride: family } : {}),
     ...(textEncoderFiles?.length ? { textEncoderFiles } : {}),
@@ -2584,10 +2588,14 @@ export function ImagesPage({
     explicitFamily(resolvedFamilyOverrideSelection(status?.resolved?.family_override)),
   );
   const shownModel = external ? null : (pendingModelDefaults?.model ?? residentModel);
+  // With nothing loaded, Generate loads the last model again: Default is that model's.
+  const recall = external || shownModel ? null : rememberedModel;
   const shownSettings = useModelSettings(
     "image",
-    shownModel,
-    pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance },
+    recall
+      ? { repoId: recall.displayRepoId ?? recall.repoId, filename: recall.filename, family: recall.familyOverride }
+      : shownModel,
+    recall ? recall.generationDefaults : (pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance }),
   );
   const { steps: startSteps, guidance: startGuidance, width: startWidth, height: startHeight } =
     shownSettings?.start ?? { steps: residentSteps, guidance: residentGuidance };
@@ -2599,7 +2607,7 @@ export function ImagesPage({
       modelKind: status?.model_kind,
       transformerQuant: status?.transformer_quant,
       transformerQuantSource: status?.resolved?.transformer_quant?.source,
-      defaultSize: ownStartSize && known ? known : (loadStartSize ?? known),
+      defaultSize: ownStartSize && known ? known : (loadStartSize ?? recall?.defaultSize ?? known),
     });
     return {
       negativePrompt: "",
@@ -2621,6 +2629,8 @@ export function ImagesPage({
     status?.transformer_quant,
     status?.resolved?.transformer_quant?.source,
     loadStartSize,
+    recall?.defaultSize,
+    ownStartSize,
   ]);
   const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(
     () => (remote ? { negativePrompt: "", ...remote.defaults, batchSize: 1, runs: 1 } : localDefaultRecipe),
@@ -3582,7 +3592,7 @@ export function ImagesPage({
     ];
     if (notApplied.length > 0) {
       toast.warning("Some settings in this image were not applied", {
-        description: `Not applied: ${notApplied.join(", ")}. This model or build does not support them.`,
+        description: notAppliedNote(notApplied),
       });
     }
     const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
@@ -3767,11 +3777,7 @@ export function ImagesPage({
       }
       if (notApplied.length > 0 || newerRecipeSchema(recipe)) {
         toast.warning("Some settings in this image were not applied", {
-          description:
-            (notApplied.length > 0 ? `Not applied: ${notApplied.join(", ")}. ` : "") +
-            (newerRecipeSchema(recipe)
-              ? "It was made with a newer Unsloth; update to use every setting."
-              : "This model or build does not support them."),
+          description: notAppliedNote(notApplied, newerRecipeSchema(recipe)),
         });
       }
       return true;

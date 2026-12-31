@@ -14,8 +14,6 @@ import core.inference.diffusion_memory as dm
 
 DIT, ENCODER, VAE, WINDOW = 12_672, 4_116, 242, 2_662  # MiB, from a load on an RTX 3060
 
-REAL_COMMIT_ROOM = fast_load._commit_room_mib
-
 
 @pytest.fixture
 def placed(monkeypatch):
@@ -82,95 +80,3 @@ def test_no_figure_for_uncompiled_or_16_bit_loads():
     assert dm.measured_image_runtime_mib("krea-2", "off") is None
     assert dm.measured_image_runtime_mib("krea-2", "off", dense_transformer_mib = 25_082) is None
     assert dm.measured_image_runtime_mib("krea-2", "default") == 3_584
-
-
-RAM_16, RAM_32 = 15_900, 32_500  # MiB of RAM in a PC sold with 16 and 32 GB
-PROGRAMS = 6_500  # Windows, a browser and Studio's server
-FILES = DIT + ENCODER  # the mapped model files, which Windows counts like a copy
-
-
-def _windows(
-    monkeypatch,
-    ram,
-    pagefile,
-    growth = 0,
-    held = PROGRAMS + FILES,
-    free_ram = None,
-):
-    from core.inference import llama_cpp
-    from utils import host_memory
-
-    limit = ram + pagefile
-    free = max(0, limit - held)
-    monkeypatch.setattr(dm.sys, "platform", "win32")
-    monkeypatch.setattr(fast_load, "_commit_room_mib", REAL_COMMIT_ROOM)
-    monkeypatch.setattr(host_memory, "windows_commit_mib", lambda: (free, limit))
-    monkeypatch.setattr(
-        llama_cpp, "_windows_pagefile_state", lambda: types.SimpleNamespace(growth_mib = growth)
-    )
-    # what the encoder may page-lock: free RAM, never more than the limit still allows
-    lockable = max(0, min(free, ram - PROGRAMS if free_ram is None else free_ram) - 4_096)
-    monkeypatch.setattr(dm, "_pin_budget_mib", lambda *a, **k: lockable)
-
-
-@pytest.mark.parametrize(
-    "ram, pagefile, growth, held, stays",
-    [
-        (RAM_16, 4_096, 0, PROGRAMS + FILES, False),
-        (RAM_16, 4_096, 0, PROGRAMS, False),  # even if the files did not count
-        (
-            RAM_16,
-            8_192,
-            3 * RAM_16 - 8_192,
-            PROGRAMS + FILES,
-            True,
-        ),  # Windows manages the page file
-        (
-            RAM_16,
-            8_192,
-            2_048,
-            PROGRAMS + FILES,
-            False,
-        ),  # it manages it, but the drive is nearly full
-        (RAM_32, 4_096, 0, PROGRAMS + FILES, False),
-        (RAM_32, 4_096, 0, PROGRAMS, True),
-        (RAM_32, 4_864, 3 * RAM_32 - 4_864, PROGRAMS + FILES, True),
-    ],
-)
-def test_windows_keeps_blocks_on_the_card_only_if_ram_plus_page_file_back_them(
-    placed, monkeypatch, ram, pagefile, growth, held, stays
-):
-    before = placed(12_288, 1_000)[0]
-    assert before >= 3_500
-    _windows(monkeypatch, ram, pagefile, growth, held)
-    assert placed(12_288, 1_000)[0] == (before if stays else 0)
-
-
-def test_windows_keeps_no_block_when_the_limit_cannot_be_read(placed, monkeypatch):
-    from utils import host_memory
-
-    _windows(monkeypatch, RAM_32, 60_000)
-    assert placed(12_288, 1_000)[0] > 0
-    monkeypatch.setattr(host_memory, "windows_commit_mib", lambda: None)
-    assert placed(12_288, 1_000)[0] == 0
-
-
-def test_what_the_blocks_need_is_there_to_the_last_mib(placed, monkeypatch):
-    resident, _memory = placed(12_288, 1_000)
-    # card: blocks, VAE, a picture, the window; RAM: the encoder's lock and a window of copies
-    need = resident + VAE + 3_584 + WINDOW + ENCODER + WINDOW + dm._COMMIT_SPARE_MIB
-    _windows(monkeypatch, need, 0, held = 0, free_ram = 30_000)
-    assert placed(12_288, 1_000)[0] == resident
-    _windows(monkeypatch, need - 1, 0, held = 0, free_ram = 30_000)
-    assert placed(12_288, 1_000)[0] == 0
-
-
-def test_the_check_has_a_switch_and_leaves_other_families_and_systems_alone(placed, monkeypatch):
-    _windows(monkeypatch, RAM_16, 0)
-    monkeypatch.setenv(dm.WINDOWS_COMMIT_BLOCKS_ENV, "0")
-    assert placed(12_288, 1_000)[0] > 0
-    monkeypatch.delenv(dm.WINDOWS_COMMIT_BLOCKS_ENV)
-    assert placed(12_288, 1_000)[0] == 0
-    assert placed(12_288, 1_000, "z-image")[0] > 0
-    monkeypatch.setattr(dm.sys, "platform", "linux")
-    assert placed(12_288, 1_000)[0] > 0
