@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 
 import pytest
@@ -17,6 +16,8 @@ if HERE not in sys.path:
 import _launch_plan_harness as H  # noqa: E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
+
+pytestmark = pytest.mark.xdist_group("moe_cache_thin_cpu_share")
 
 
 @pytest.mark.parametrize(
@@ -69,13 +70,12 @@ CELLS = {
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("moe_cache_thin_share")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--out",
             str(out),
             "-j",
@@ -83,12 +83,8 @@ def plans(tmp_path_factory):
             "--root",
             str(root / "work"),
         ],
-        capture_output = True,
-        text = True,
-        timeout = 900,
         env = {**os.environ, "LAUNCH_PLAN_FILTER": pat},
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         res = json.load(f)["results"]
     assert set(res) == set(CELLS.values())

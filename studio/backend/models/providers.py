@@ -6,15 +6,34 @@
 from __future__ import annotations
 
 import re
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 from urllib.parse import quote
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError, field_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    StrictBool,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_serializer,
+)
 
 from utils.first_token_timeout import MAX_MINUTES as FIRST_TOKEN_MAX_MINUTES
+from utils.lazy_model import BaseModel
 
 ProviderApiType = Literal["chat_completions", "responses", "systemone"]
-ProviderCompactionMode = Literal["summary", "rolling", "checkpoint"]
+ProviderCompactionMode = Literal["summary", "provider", "rolling", "checkpoint"]
+
+ReasoningLevel = Literal["minimal", "low", "medium", "high", "xhigh", "max"]
+# One line of printable text with no space at either end.
+ReasoningLevelValue = Annotated[
+    str,
+    StringConstraints(
+        max_length = 64,
+        pattern = r"^[^\s\x00-\x1f\x7f]([^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?$",
+    ),
+]
 
 
 class ProviderReasoningConfig(BaseModel):
@@ -26,6 +45,16 @@ class ProviderReasoningConfig(BaseModel):
     style: Literal[
         "reasoning_effort", "reasoning", "thinking", "chat_template_kwargs.enable_thinking"
     ]
+    # Level to the value sent for it, on the two styles that send one; unset keeps the server's list.
+    effort_levels: Optional[dict[ReasoningLevel, ReasoningLevelValue]] = Field(None, min_length = 1)
+
+    @model_serializer(mode = "wrap")
+    def _omit_unset_levels(self, handler):
+        # Clients from before effort_levels reject a config with a key they do not know.
+        data = handler(self)
+        if data.get("effort_levels") is None:
+            data.pop("effort_levels", None)
+        return data
 
 
 def normalize_provider_reasoning_config(value) -> Optional[dict]:
@@ -36,6 +65,17 @@ def normalize_provider_reasoning_config(value) -> Optional[dict]:
         return ProviderReasoningConfig.model_validate(value).model_dump()
     except (ValidationError, TypeError, ValueError):
         return None
+
+
+def custom_effort_levels(config: Optional[dict]) -> dict[str, str]:
+    """The levels set on a Custom connection, each with the value to send; empty when not in use."""
+    if (
+        not config
+        or not config["enabled"]
+        or config["style"] not in ("reasoning_effort", "reasoning")
+    ):
+        return {}
+    return config.get("effort_levels") or {}
 
 
 def validate_provider_reasoning_contract(provider_type: str, api_type: str, config) -> None:
@@ -299,8 +339,9 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
         description = (
             "What chats on this connection do once they pass the auto-compact trigger: "
             "'summary' (the default) asks the same model to summarise the older turns; "
+            "'provider' has Claude or OpenAI compact them itself, else is 'summary'; "
             "'rolling' drops just enough whole oldest turns on each request; 'checkpoint' "
-            "resets to the latest turn. Neither makes a summary call, and dropped turns go "
+            "resets to the latest turn. These two make no summary call, and dropped turns go "
             "to the thread's archive, where search_conversation finds them"
         ),
     )
@@ -316,6 +357,14 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
     request_usage: bool = Field(
         False,
         description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
+    remote_tools_only: bool = Field(
+        False,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: bool = Field(
+        False,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
     )
 
 
@@ -359,8 +408,9 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
         description = (
             "What chats on this connection do once they pass the auto-compact trigger: "
             "'summary' (the default) asks the same model to summarise the older turns; "
+            "'provider' has Claude or OpenAI compact them itself, else is 'summary'; "
             "'rolling' drops just enough whole oldest turns on each request; 'checkpoint' "
-            "resets to the latest turn. Neither makes a summary call, and dropped turns go "
+            "resets to the latest turn. These two make no summary call, and dropped turns go "
             "to the thread's archive, where search_conversation finds them"
         ),
     )
@@ -380,6 +430,14 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
     request_usage: Optional[bool] = Field(
         None,
         description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
+    )
+    remote_tools_only: Optional[bool] = Field(
+        None,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: Optional[bool] = Field(
+        None,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
     )
 
 
@@ -454,6 +512,14 @@ class ProviderResponse(BaseModel):
         False,
         description = "Ask this Custom connection for exact streamed token usage (stream_options.include_usage)",
     )
+    remote_tools_only: bool = Field(
+        False,
+        description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: bool = Field(
+        False,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
+    )
     shared_by_owner: bool = Field(
         False,
         description = "The installation owner shared this connection; this account can use but not edit it",
@@ -480,6 +546,7 @@ class ProviderModelReasoningInfo(BaseModel):
     mandatory: bool = False
     default_effort: Optional[str] = None
     default_enabled: Optional[bool] = None
+    preserve_thinking_default: Optional[bool] = None
 
 
 class ProviderSpeechModelInfo(BaseModel):
@@ -491,6 +558,23 @@ class ProviderSpeechModelInfo(BaseModel):
 class ProviderVoiceInfo(BaseModel):
     id: str = Field(..., description = "What to send as `voice` in /audio/speech")
     name: str = Field(..., description = "How the connection names the voice")
+
+
+class ProviderServerModel(BaseModel):
+    id: str
+    state: Literal["loaded", "loading", "unloading", "unloaded", "failed"]
+
+
+class ProviderServerModels(BaseModel):
+    server: Optional[Literal["llama_swap", "llama_server", "ollama", "lm_studio"]] = Field(
+        None, description = "Null when the server has no calls to list and unload its models"
+    )
+    can_load: bool = False
+    models: list[ProviderServerModel] = Field(default_factory = list)
+
+
+class ProviderServerModelRequest(BaseModel):
+    model: str = Field(..., min_length = 1, max_length = 1000)
 
 
 class ProviderModelCapabilityInfo(BaseModel):

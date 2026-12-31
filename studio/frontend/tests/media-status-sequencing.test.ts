@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Reads can be in flight across an eject and land out of order; a ticket drops stale ones.
+// Reads can land out of order across an eject; a ticket drops stale ones.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -9,7 +9,6 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 const PAGES = [
-  // Images also publishes the finished build's status from its mount probe.
   ["images", "features/images/images-page.tsx", "getDiffusionStatus", "unloadDiffusionModel", 4],
   ["video", "features/video/video-page.tsx", "getVideoStatus", "unloadVideoModel", 3],
 ] as const;
@@ -34,12 +33,10 @@ for (const [name, path, read, unload, writes] of PAGES) {
   test(`the ${name} page lets only the newest status read write`, () => {
     const page = readSrc(path);
     assert.match(page, /const statusTicket = useRef\(0\);/);
-    // Checks the guard semantically so equivalent spellings pass.
     const body = callbackBody(page, "setStatusIfNewest");
     const write = body.indexOf("setStatus(");
     assert.notEqual(write, -1, "setStatusIfNewest no longer writes the status");
     const held = /if\s*\(\s*ticket\s*===\s*statusTicket\.current\s*\)[\s{]*setStatus\(/.exec(body);
-    // The stale branch's return must be bare, not return setStatus(next).
     const early = /if\s*\(\s*ticket\s*!==\s*statusTicket\.current\s*\)[\s{]*return\s*(?:[;}]|\r?\n)/.exec(
       body,
     );
@@ -54,7 +51,6 @@ for (const [name, path, read, unload, writes] of PAGES) {
       1,
       "setStatusIfNewest must write the status exactly once, under the ticket guard",
     );
-    // The write must be reachable past the stale branch's block.
     if (early && !held && /\{/.test(early[0])) {
       const open = body.indexOf("{", early.index);
       let depth = 0;

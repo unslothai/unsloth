@@ -5,19 +5,16 @@ use crate::update;
 use log::{error, info, warn};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 const BACKEND_STARTUP_GRACE_PERIOD: Duration = Duration::from_secs(5 * 60);
 const HEALTH_WATCHDOG_INTERVAL: Duration = Duration::from_secs(15);
 const HEALTH_WATCHDOG_MAX_FAILURES: u32 = 3;
-/// Busy budget: a timed-out strike costs ~25s (sleep + probe), so 12 strikes is ~300s.
-/// Only stalls after a busy answer get it; refused connections use the plain budget.
+/// Only stalls after a busy answer get this budget (~300s); refused connections use the plain one.
 const HEALTH_WATCHDOG_MAX_FAILURES_BUSY: u32 = 12;
-/// Generous: warm-thread imports hold the GIL for seconds. Must stay below HEALTH_WATCHDOG_INTERVAL.
-/// Not the preflight budget, which stays 2s (test_health_answers_within_probe_budget.py).
+/// Must stay below HEALTH_WATCHDOG_INTERVAL; warm-thread imports hold the GIL for seconds.
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a loopback connect gets to be refused. Windows retransmits the SYN (~2030ms first),
-/// so its window is (2030, 2500], capped at a quarter of HEALTH_PROBE_TIMEOUT.
+/// Windows refuses only after SYN retransmits (~2030ms); cap is a quarter of HEALTH_PROBE_TIMEOUT.
 #[cfg(windows)]
 const REFUSAL_PROBE_TIMEOUT: Duration = Duration::from_millis(2_500);
 #[cfg(not(windows))]
@@ -63,8 +60,7 @@ fn watchdog_confirm_keeps_backend(confirmed: &BackendLiveness) -> bool {
     confirmed.alive || (confirmed.inference_active && confirmed.probe_timed_out)
 }
 
-/// One long last-chance probe before a kill, for a generation that started between probes.
-/// Only on a stall; a refused port still dies at three strikes.
+/// Confirm only on a stall; a refused port still dies at three strikes.
 fn watchdog_should_confirm_before_death(
     consecutive_failures: u32,
     budget: u32,
@@ -73,8 +69,7 @@ fn watchdog_should_confirm_before_death(
     consecutive_failures >= budget && probe_timed_out
 }
 
-/// Probes await up to ~40s; a restart (new generation) or stop may land meanwhile, so recheck
-/// before killing or the replacement gets killed.
+/// Recheck after the probes: a restart or stop may have landed meanwhile.
 fn watchdog_may_still_act(
     current_generation: u64,
     watched_generation: u64,
@@ -186,6 +181,19 @@ pub async fn desktop_preflight(
         started.elapsed().as_millis()
     );
 
+    if result.disposition != crate::preflight::DesktopPreflightDisposition::ManagedReady
+        && process::owned_backend_snapshot(&state)?.is_some_and(|s| s.awaiting_window)
+    {
+        info!("Stopping the backend started at launch: the install is not ready");
+        let (state, shutdown) = (state.inner().clone(), shutdown.inner().clone());
+        let diagnostics = diagnostics.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            process::stop_launch_backend(&state, &shutdown, &diagnostics)
+        })
+        .await
+        .map_err(|e| format!("stop backend task failed: {e}"))??;
+    }
+
     if let Some((generation, newly_adopted)) = adopted_watchdog_generation {
         if newly_adopted {
             if let Some(port) = result.port {
@@ -214,77 +222,48 @@ pub async fn desktop_preflight(
     Ok(result)
 }
 
-/// Runs `unsloth -h` so a partial install (deps missing) reports false.
-#[tauri::command]
-pub async fn check_install_status() -> bool {
-    let Some(bin) = process::find_unsloth_binary() else {
-        return false;
-    };
+fn start_watched_backend(
+    app: &AppHandle,
+    state: &BackendState,
+    shutdown: &ShutdownFlag,
+    diagnostics: &DiagnosticsState,
+    port: u16,
+    awaiting_window: bool,
+) -> Result<u64, String> {
+    let generation =
+        process::start_backend(app, state, port, shutdown, diagnostics, awaiting_window)?;
+    tokio::spawn(health_watchdog(
+        app.clone(),
+        state.clone(),
+        shutdown.clone(),
+        diagnostics.clone(),
+        generation,
+        false,
+    ));
+    Ok(generation)
+}
 
-    let mut cmd = match process::build_managed_cli_command_tokio(&bin, &["-h"]) {
-        Ok(cmd) => cmd,
-        Err(e) => {
-            warn!(
-                "Install check: cannot run the managed CLI for {:?}: {}",
-                bin, e
-            );
-            return false;
-        }
-    };
-    cmd.stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-
-    if let Err(error) = process::apply_managed_cli_context_tokio(&mut cmd) {
-        warn!("Install check: no usable working directory: {}", error);
-        return false;
-    }
-
-    #[cfg(windows)]
+pub async fn start_backend_at_launch(app: AppHandle) {
+    let state = app.state::<BackendState>();
+    let shutdown = app.state::<ShutdownFlag>();
+    let diagnostics = app.state::<DiagnosticsState>();
+    let update = app.state::<update::UpdateState>();
+    if !crate::preflight::launch_starts_managed_backend().await
+        || install::is_install_running(&app.state::<install::InstallState>())
+        || update::is_update_running(&update)
+        || update::is_repair_running(&update)
+        || shutdown.load(std::sync::atomic::Ordering::SeqCst)
     {
-        cmd.creation_flags(crate::process::CREATE_NO_WINDOW);
+        info!("Backend not started at launch; left to the window's preflight");
+        return;
     }
-
-    #[cfg(target_os = "linux")]
-    crate::process::scrub_appimage_python_env_tokio(&mut cmd);
-
-    // Inherited roots are dropped; the desktop's own root is passed instead, as in process.rs.
-    cmd.env_remove("UNSLOTH_STUDIO_HOME");
-    cmd.env_remove("STUDIO_HOME");
-    if let Some(root) = crate::studio_home::chosen_root() {
-        cmd.env(crate::studio_home::STUDIO_HOME_ENV, root);
-    }
-
-    let mut child = match process::with_studio_runtime_launch_guard(|| {
-        cmd.spawn().map_err(|error| error.to_string())
-    }) {
-        Ok(c) => c,
-        Err(e) => {
-            warn!("Install check: failed to spawn {:?}: {}", bin, e);
-            return false;
-        }
-    };
-
-    match tokio::time::timeout(std::time::Duration::from_secs(10), child.wait()).await {
-        Ok(Ok(status)) => {
-            let ok = status.success();
-            if !ok {
-                warn!("Install check: `unsloth -h` exited with {}", status);
-            }
-            ok
-        }
-        Ok(Err(e)) => {
-            warn!("Install check: wait failed: {}", e);
-            false
-        }
-        Err(_) => {
-            warn!("Install check: `unsloth -h` timed out after 10s");
-            let _ = child.kill().await;
-            false
-        }
+    let port = crate::desktop_port::DEFAULT_PORT;
+    match start_watched_backend(&app, &state, &shutdown, &diagnostics, port, true) {
+        Ok(generation) => info!("Backend started at launch, generation={generation}"),
+        Err(error) => warn!("Backend not started at launch; left to the window: {error}"),
     }
 }
 
-/// Start the backend and spawn a health watchdog that emits `server-crashed` if it hangs.
 #[tauri::command]
 pub async fn start_server(
     app: AppHandle,
@@ -294,29 +273,9 @@ pub async fn start_server(
     port: u16,
 ) -> Result<(), String> {
     info!("start_server command called with port {}", port);
-
-    let diagnostics_state = diagnostics.inner().clone();
-    let generation = process::start_backend(&app, &state, port, &shutdown, &diagnostics_state)?;
-
-    let watchdog_state = state.inner().clone();
-    let watchdog_shutdown = shutdown.inner().clone();
-    let watchdog_app = app.clone();
-    tokio::spawn(async move {
-        health_watchdog(
-            watchdog_app,
-            watchdog_state,
-            watchdog_shutdown,
-            diagnostics_state,
-            generation,
-            false,
-        )
-        .await;
-    });
-
-    Ok(())
+    start_watched_backend(&app, &state, &shutdown, &diagnostics, port, false).map(|_| ())
 }
 
-/// Start the managed backend without reusing an existing backend.
 #[tauri::command]
 pub async fn start_managed_server(
     app: AppHandle,
@@ -327,30 +286,25 @@ pub async fn start_managed_server(
 ) -> Result<(), String> {
     info!("start_managed_server command called with port {}", port);
 
+    if let Some((logs, port)) = process::take_launch_backend(&state) {
+        info!("start_managed_server took over the backend started at launch, port={port:?}");
+        for line in logs {
+            let _ = app.emit("server-log", line);
+        }
+        if let Some(port) = port {
+            let _ = app.emit("server-port", port);
+        }
+        return Ok(());
+    }
+
     let started = Instant::now();
-    let diagnostics_state = diagnostics.inner().clone();
-    let generation = process::start_backend(&app, &state, port, &shutdown, &diagnostics_state)?;
+    let generation = start_watched_backend(&app, &state, &shutdown, &diagnostics, port, false)?;
 
     info!(
         "start_managed_server spawned generation={} in {}ms",
         generation,
         started.elapsed().as_millis()
     );
-
-    let watchdog_state = state.inner().clone();
-    let watchdog_shutdown = shutdown.inner().clone();
-    let watchdog_app = app.clone();
-    tokio::spawn(async move {
-        health_watchdog(
-            watchdog_app,
-            watchdog_state,
-            watchdog_shutdown,
-            diagnostics_state,
-            generation,
-            false,
-        )
-        .await;
-    });
 
     Ok(())
 }
@@ -396,7 +350,6 @@ struct BackendLiveness {
     answered: bool,
 }
 
-/// Check if an Unsloth backend is running on the given port.
 /// Expects JSON with status=="alive" (or "healthy") AND service=="Unsloth UI Backend".
 #[tauri::command]
 pub async fn check_health(port: u16) -> Result<bool, String> {
@@ -501,8 +454,7 @@ fn we_manage_a_backend_on(state: &BackendState, port: u16) -> bool {
     process::owned_backend_on_port_is_running(state, port)
 }
 
-/// Deliberately wider than presence: a live backend of ours that has not reported a port yet
-/// may be about to bind THIS one, and a refusal about it is not proof of anything.
+/// Wider than presence: our backend with no port yet may be about to bind this one.
 fn we_could_be_bringing_up(state: &BackendState, port: u16) -> bool {
     process::owned_backend_could_bind_port(state, port)
 }
@@ -512,8 +464,6 @@ fn backend_is_present(liveness: &BackendLiveness, we_manage_it: bool) -> bool {
     liveness.alive || ((liveness.probe_timed_out || liveness.answered) && we_manage_it)
 }
 
-/// Uses /api/liveness (health awaits hardware detection), falling back to /api/health on 404.
-/// The budget is a parameter so the last-chance probe can use a wider one.
 async fn check_health_inner(
     port: u16,
     budget: Duration,
@@ -571,8 +521,7 @@ async fn check_health_inner(
         .get("torch_warm_in_progress")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    // Fallback for older backends. A deferred warm sets hardware_detection_deferred and must not count
-    // as warming, or the grace would never end.
+    // A deferred warm must not count as warming, or the grace would never end.
     let detecting = json
         .get("hardware_detecting")
         .and_then(|v| v.as_bool())
@@ -622,9 +571,6 @@ async fn check_watchdog_health(
         }
         _ => return BackendLiveness::default(),
     };
-    let Some(owner) = snapshot.owner else {
-        return BackendLiveness::default();
-    };
     // Classify the failure here first: the ownership probe folds every transport error into not-verified.
     let served = match check_health_inner(port, budget).await {
         Ok(liveness) => liveness,
@@ -632,7 +578,7 @@ async fn check_watchdog_health(
     };
     // HEALTH_PROBE_TIMEOUT, not the 2s default, or every request times out during the GIL stall.
     let ownership = crate::desktop_backend_owner::probe_owned_backend_state_with_timeout(
-        owner,
+        snapshot.owner,
         Some(port),
         false,
         budget,
@@ -656,25 +602,11 @@ fn adopted_backend_liveness(
     BackendLiveness {
         alive: verified,
         warming_up: verified && served.warming_up,
-        // Not gated on verification: the pre-probe busy marker is the evidence the confirm probe needs.
-        // A takeover (different_owner) still clears it.
+        // Not gated on verification: the confirm probe needs the pre-probe busy marker.
         inference_active: served.inference_active && !different_owner,
-        // Ownership's extra requests can time out on a saturated backend; the pre-probe answer
-        // makes it a stall.
+        // Ownership requests can time out on a saturated backend; the pre-probe answer makes it a stall.
         probe_timed_out: adopted_failure_is_a_stall(verified, served.alive, different_owner),
         answered: served.answered || served.alive,
-    }
-}
-
-/// Return buffered server logs.
-#[tauri::command]
-pub fn get_server_logs(state: tauri::State<'_, BackendState>) -> Vec<String> {
-    match state.lock() {
-        Ok(proc) => proc.logs.iter().cloned().collect(),
-        Err(e) => {
-            error!("Failed to lock state for logs: {}", e);
-            vec![]
-        }
     }
 }
 
@@ -710,7 +642,6 @@ pub fn open_models_dir(webview: tauri::Webview, path: String) -> Result<(), Stri
     open_existing_dir(std::path::Path::new(&path))
 }
 
-/// Run the platform installer with --tauri, streaming progress.
 /// Returns "NEEDS_ELEVATION" if system packages need elevated install (Linux only).
 #[tauri::command]
 pub async fn start_install(
@@ -814,14 +745,13 @@ fn backend_update_confirmed(
     }
 }
 
-/// Before stopping the attached server to update: the conflict check with `port` ignored, then, last,
-/// that `port` still serves this install's backend, since the stop sends it the desktop secret.
+/// The port check must come last: the stop sends that port the desktop secret.
 #[tauri::command]
 pub async fn attached_update_blocker(port: u16) -> Option<String> {
     if let Some(conflict) = crate::preflight::mutation_blocking_backend_ignoring(&[port]).await {
         return Some(external_conflict_message(&conflict));
     }
-    (!crate::preflight::attachable_backend_on(port).await).then(|| {
+    (!crate::preflight::attachable_backend_on(port, Duration::from_secs(2)).await).then(|| {
         format!(
             "Port {port} no longer serves the Unsloth server this app was connected to, so nothing was stopped. Quit and reopen the app, then try again."
         )
@@ -896,20 +826,24 @@ pub async fn start_backend_update(
         .map_err(|e| format!("Update task panicked: {e}"))?
 }
 
-/// Whether a native path lease this app signs can be verified: the key is per process, so only a
-/// backend THIS process spawned holds it; adopted ones advertise support with another key.
+/// Whether this app can sign grants the live server accepts, including one it did not start.
 #[tauri::command]
 pub async fn native_path_leases_usable(
     backend_state: tauri::State<'_, BackendState>,
+    native_state: tauri::State<'_, crate::native_intents::NativeIntakeState>,
+    port: Option<u16>,
 ) -> Result<bool, String> {
-    Ok(
-        matches!(process::owned_backend_snapshot(backend_state.inner())?,
-            Some(snapshot) if !snapshot.is_adopted),
-    )
+    let key =
+        crate::desktop_auth::path_lease_key(&backend_state, native_state.lease_secret(), port)
+            .await;
+    if let Err(error) = &key {
+        log::debug!("Native path grants unavailable: {error}");
+    }
+    Ok(key.is_ok())
 }
 
-/// Repair a stale managed Unsloth install.
 /// `force_installer` skips `studio update`, which keeps a CPU-only torch; only the installer re-selects it.
+/// `full_install` adds PyTorch to a light install; without it a repair keeps the recorded install type.
 #[tauri::command]
 pub async fn start_managed_repair(
     app: AppHandle,
@@ -919,11 +853,14 @@ pub async fn start_managed_repair(
     install_state: tauri::State<'_, install::InstallState>,
     diagnostics: tauri::State<'_, DiagnosticsState>,
     force_installer: Option<bool>,
+    full_install: Option<bool>,
 ) -> Result<(), String> {
-    let force_installer = force_installer.unwrap_or(false);
+    let full_install = full_install.unwrap_or(false);
+    // `studio update` keeps the install type, so an upgrade always needs the installer.
+    let force_installer = force_installer.unwrap_or(false) || full_install;
     info!(
-        "start_managed_repair command called (force_installer={})",
-        force_installer
+        "start_managed_repair command called (force_installer={}, full_install={})",
+        force_installer, full_install
     );
 
     if install_state
@@ -1003,8 +940,7 @@ pub async fn start_managed_repair(
             }
         },
         Err(msg) => {
-            // A stop is the user quitting, not a broken install; running the installer would
-            // half-build the venv.
+            // A stop is the user quitting; running the installer would half-build the venv.
             if msg == update::UPDATE_STOPPED {
                 info!("Managed repair update stopped; skipping installer fallback");
                 diagnostics::finish_repair_group(
@@ -1060,6 +996,7 @@ pub async fn start_managed_repair(
             install_diagnostics,
             install_repair_group_id,
             force_installer,
+            full_install,
         )
     })
     .await
@@ -1123,8 +1060,6 @@ mod tests {
         } else {
             String::new()
         };
-        // Only an owned backend can advertise lease support; ready_health(false)
-        // stands in for a terminal-started server, which never can.
         let leases = if include_owner {
             r#""native_path_leases_supported":true,"#
         } else {
@@ -1704,8 +1639,6 @@ mod tests {
 
     #[test]
     fn the_adopted_ownership_probe_uses_the_watchdog_budget() {
-        // The ownership probe must use HEALTH_PROBE_TIMEOUT or the warm-up read never runs.
-        // Normalise CRLF: include_str! embeds Windows checkouts verbatim.
         let src = include_str!("commands.rs").replace("\r\n", "\n");
         let start = src
             .find("async fn check_watchdog_health")
@@ -2097,8 +2030,7 @@ mod tests {
     async fn a_port_with_nothing_on_it_reads_as_death_not_a_stall() {
         let client = crate::loopback_http::client(Duration::from_secs(5)).unwrap();
 
-        // Draw from below the ephemeral range: a freed port-0 port can be rebound by a sibling test,
-        // and retrying a port that answered would consume another test's one-shot connection.
+        // Below the ephemeral range, so a sibling test can't rebind the freed port.
         let port = {
             let mut free = None;
             for candidate in 20_000..20_064u16 {
@@ -2302,8 +2234,6 @@ mod tests {
         }
     }
 
-    /// Mirrors health_watchdog's failure accounting (it needs an AppHandle and real sleeps) using the
-    /// same helpers; returns the second the backend was declared dead.
     fn simulate_watchdog(probes: &[Probe], confirms: &[Probe]) -> Option<u64> {
         let interval = super::HEALTH_WATCHDOG_INTERVAL.as_secs();
         let probe_budget = super::HEALTH_PROBE_TIMEOUT.as_secs();
@@ -2580,8 +2510,6 @@ mod tests {
 
     #[test]
     fn the_watchdog_rereads_the_generation_after_the_confirm_probe() {
-        // Up to 40s separates the generation check from the kill; without the re-read a restart gets killed.
-        // Normalise CRLF: include_str! embeds CRLF on the Windows runner.
         let src = include_str!("commands.rs").replace("\r\n", "\n");
         let start = src
             .find("async fn health_watchdog")
@@ -2605,8 +2533,6 @@ mod tests {
     }
 }
 
-/// Periodic check for hung backends. Failures are ignored during the startup grace; afterwards 3
-/// failures (12 when last seen generating and probes time out) emit `server-crashed`.
 async fn health_watchdog(
     app: AppHandle,
     state: BackendState,

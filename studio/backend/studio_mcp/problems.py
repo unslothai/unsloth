@@ -17,7 +17,6 @@ from core.inference.ensure_model import PAGES
 
 PROBLEM_HEADER = "x-unsloth-problem"
 _CODE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
-# Fields the tag repeats, per code: the rest stay in the message.
 TAG_FIELDS = {
     "not_loaded": ("kind",),
     "needs_user_load": ("kind", "page"),
@@ -32,9 +31,8 @@ WHAT = {
     "image": "image model",
     "video": "video model",
 }
-# load_model's kind for each not_loaded kind; a music model loads as tts.
 LOAD_KINDS = {"tts": "tts", "audio": "tts", "stt": "stt", "image": "image", "video": "video"}
-# multi_model_always names the slot as the arbiter does (chat); unload_model calls it llm.
+# unload_model's llm is chat in multi_model_always.
 UNLOAD_KINDS = {"chat": "llm", "audio": "audio", "image": "image", "video": "video"}
 
 _UPDATE_AUDIO_RUNTIME = (
@@ -78,7 +76,7 @@ def caller_tools() -> frozenset[str]:
         profile = current_caller().profile
     except RuntimeError:
         profile = AGENT
-    # A hint must not name a tool the access middleware refuses; cached, so cheap on the loop.
+    # A hint must not name a tool the access middleware refuses.
     disabled = mcp_access.disabled_tools()
     return frozenset() if disabled is None else surface(profile) - disabled
 
@@ -169,7 +167,6 @@ def hint(problem: Problem, tools: frozenset[str]) -> Optional[str]:
     if problem.code == "not_loaded":
         return load_hint(kind or "llm", tools)
     if problem.code == "needs_user_load":
-        # The route's message already says what the user must do and why.
         return None
     if problem.code == "needs_download":
         return download_hint(kind or "llm", problem.fields.get("model"), tools)

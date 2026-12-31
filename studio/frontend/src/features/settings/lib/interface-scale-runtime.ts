@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/**
- * macOS draws the titlebar at a size webview zoom does not touch, so insets are divided by zoom.
- * Single source for provider.tsx's var() fallbacks and the tests.
- */
+/** macOS titlebar ignores webview zoom; divide insets by it. */
 export const NATIVE_MAC_TITLEBAR_HEIGHT_PX = 34;
 export const NATIVE_MAC_TRAFFIC_LIGHT_INSET_PX = 78;
 
@@ -14,7 +11,6 @@ export const NATIVE_MAC_TRAFFIC_LIGHT_INSET_VAR = `var(--studio-native-traffic-l
 let appliedInterfaceZoom = 1;
 const appliedInterfaceZoomListeners = new Set<() => void>();
 
-/** Page zoom is not observable from JS, so this is the last zoom handed to the webview. */
 export function getAppliedInterfaceZoom(): number {
   return appliedInterfaceZoom;
 }

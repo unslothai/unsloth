@@ -9,6 +9,7 @@ import io
 import json
 import math
 import os
+import sys
 import time
 import wave
 from urllib.parse import quote
@@ -448,8 +449,8 @@ def test_a_prepared_reference_is_24k_mono_cut_to_thirty_seconds_and_cached():
     assert (source.kind, source.name) == ("input", "long.wav")
     assert _frames(path) == (24000, 1, 30 * 24000)
     assert path.parent == audio_inputs.inputs_dir() and path.name.startswith(record["id"])
-    mtime = path.stat().st_mtime_ns
-    assert audio_inputs.prepare_reference({"input_id": record["id"]})[1].stat().st_mtime_ns == mtime
+    made = path.stat().st_ino
+    assert audio_inputs.prepare_reference({"input_id": record["id"]})[1].stat().st_ino == made
     assert _frames(audio_inputs.prepared_path(source, 24000, max_seconds = 1.0))[2] == 24000
 
 
@@ -513,6 +514,7 @@ def test_transcribe_sends_a_16k_mono_copy_and_saves_nothing(client, monkeypatch)
         device,
         *,
         context_length = 0,
+        temporary = False,
     ):
         with wave.open(io.BytesIO(raw)) as w:
             calls.append(
@@ -524,6 +526,7 @@ def test_transcribe_sends_a_16k_mono_copy_and_saves_nothing(client, monkeypatch)
                     engine,
                     device,
                     context_length,
+                    temporary,
                 )
             )
         return {"text": " Okay, I'm Cemo. ", "language": "English"}
@@ -533,7 +536,7 @@ def test_transcribe_sends_a_16k_mono_copy_and_saves_nothing(client, monkeypatch)
     url = f"{INPUTS}/{record['id']}/transcribe"
     response = client.post(url, json = {"model": model, "device": "cpu", "context_length": 4096})
     assert response.json() == {"text": "Okay, I'm Cemo.", "language": "English", "model": model}
-    assert calls == [(16000, 1, model, None, None, "cpu", 4096)]
+    assert calls == [(16000, 1, model, None, None, "cpu", 4096, False)]
     source, clip_q = f"{INPUTS}/source/transcribe", {"clip_id": _clip()["id"]}
     assert client.post(source, params = clip_q, json = {"model": "m"}).status_code == 200
     assert client.post(url, params = clip_q, json = {"model": "m"}).status_code == 400
@@ -547,18 +550,24 @@ def test_a_convert_source_is_transcribed_past_the_clone_reference_cap(client, mo
 
     seconds = []
 
-    async def fake_transcribe(raw, *args, **kwargs):
+    async def fake_transcribe(
+        raw,
+        *args,
+        temporary = False,
+        **kwargs,
+    ):
         with wave.open(io.BytesIO(raw)) as w:
-            seconds.append(round(w.getnframes() / w.getframerate()))
+            seconds.append((round(w.getnframes() / w.getframerate()), temporary))
         return {"text": "words"}
 
     monkeypatch.setattr(inference, "_transcribe_audio_result", fake_transcribe)
     record = _upload(client, encode("wav", "pcm_s16le", 16000, "mono", 40.0), "long.wav").json()
     url = f"{INPUTS}/{record['id']}/transcribe"
-    for purpose in ("reference", "convert"):
+    for purpose in ("reference", "convert", "edit"):
         response = client.post(url, json = {"model": "m", "purpose": purpose})
         assert response.status_code == 200, response.text
-    assert seconds == [30, 40]
+    assert client.post(url, json = {"model": "m", "purpose": "other"}).status_code == 422
+    assert seconds == [(30, False), (40, False), (30, True)]
 
 
 def test_the_byte_cap_counts_only_kept_inputs(client, monkeypatch):
@@ -639,6 +648,51 @@ def test_the_sweep_lists_prepared_copies_once_for_every_live_input(monkeypatch):
     assert globs == []
 
 
+def test_uploads_never_push_out_a_transcripts_recording(monkeypatch):
+    clock = [1_000_000.0]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+
+    def save(freq, kept = False):
+        clock[0] += 10
+        made = _save(encode("wav", "pcm_s16le", 16000, "mono", 0.5, freq))["id"]
+        if kept:
+            audio_inputs.hold(made, True)
+        return made
+
+    def here(*ids):
+        return [audio_inputs.input_path(i) is not None for i in ids]
+
+    first, second = save(300.0, kept = True), save(400.0, kept = True)
+    one = (audio_inputs.inputs_dir() / f"{first}.wav").stat().st_size
+    monkeypatch.setattr(audio_inputs, "BYTE_CAP", int(one * 2.5))
+    source, target = save(500.0), save(600.0)
+    assert here(first, second, source, target) == [True] * 4
+    clock[0] += audio_inputs._IN_USE_SECONDS
+    newest = save(700.0)
+    assert here(first, second, source, target, newest) == [True, True, False, False, True]
+    third = save(800.0, kept = True)
+    audio_inputs.sweep()
+    assert here(first, second, third) == [False, True, True]
+
+
+def test_a_kept_recording_lets_go_of_its_working_copy_after_a_day(monkeypatch):
+    clock = [time.time()]
+    monkeypatch.setattr(audio_inputs, "_now", lambda: clock[0])
+    recording = _save(encode("wav", "pcm_s16le", 44100, "mono", 0.5))["id"]
+    audio_inputs.hold(recording, True)
+    source = audio_inputs.resolve_source({"input_id": recording})
+    copy = audio_inputs.prepared_path(source, 16000, max_seconds = 30.0)
+    os.utime(copy, (clock[0] - audio_inputs.TTL_SECONDS,) * 2)
+    os.utime(source.path, (clock[0] - 2 * audio_inputs.TTL_SECONDS,) * 2)
+    assert audio_inputs.prepared_path(source, 16000, max_seconds = 30.0) == copy
+    audio_inputs.sweep()
+    assert copy.is_file()
+    clock[0] += audio_inputs.TTL_SECONDS + 60
+    audio_inputs.sweep()
+    assert not copy.exists() and audio_inputs.input_path(recording) == source.path
+    assert audio_inputs.prepared_path(source, 16000, max_seconds = 30.0).is_file()
+
+
 def test_the_sweep_sizes_prepared_copies_like_the_per_input_glob(monkeypatch):
     directory = audio_inputs.inputs_dir()
     now = time.time()
@@ -708,3 +762,42 @@ def test_a_media_cut_is_decoded_once_and_stored_as_cut(
     assert not created and again["id"] == record["id"]
     leftovers = [p.name for p in audio_inputs.inputs_dir().iterdir() if p.name.startswith(".")]
     assert leftovers == []
+
+
+def test_a_refused_pyav_is_named_and_not_called_missing(client, monkeypatch, tmp_path):
+    from core.inference import audio_peaks, video_gallery
+    from routes.inference import _decode_audio_mono
+
+    class Refuse:
+        def find_spec(
+            self,
+            name,
+            path = None,
+            target = None,
+        ):
+            if name == "av":
+                raise ImportError(
+                    "DLL load failed while importing _bundle: "
+                    "An Application Control policy has blocked this file."
+                )
+
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(wav_bytes())
+    for name in [name for name in sys.modules if name.partition(".")[0] == "av"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, "librosa", None)
+    monkeypatch.setattr(sys, "meta_path", [Refuse(), *sys.meta_path])
+
+    upload = _upload(client, clip.read_bytes(), "clip.wav")
+    assert upload.status_code == 501, upload.text
+    assert "Windows blocked a library" in upload.text
+    with clip.open("rb") as handle:
+        for call in (
+            lambda: audio_peaks._decoded_peaks(handle),
+            lambda: video_gallery.first_frame_webp(clip),
+            lambda: video_gallery.frame_png(clip, "first"),
+            lambda: video_gallery._transcode_gif(clip),
+            lambda: _decode_audio_mono(b"\0" * 4000),
+        ):
+            with pytest.raises((RuntimeError, ValueError), match = "Windows blocked a library"):
+                call()

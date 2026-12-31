@@ -13,6 +13,8 @@ import {
 import type { MonitorSample } from "./live-history";
 import { type ChartSeries, TimeSeriesChart } from "./time-series";
 
+/** `/page` is the nearest card's width, `/monitor` the whole view's: under 5xl everything is denser. */
+export const MONITOR_ROOT = "[container:page_monitor/inline-size]";
 export const SURFACE = "elevated-card bg-card";
 export const DIVIDER = "glass-divider border-border/60 dark:border-background";
 export const COLORS = {
@@ -21,6 +23,56 @@ export const COLORS = {
   tertiary: "var(--chart-5)",
   warm: "var(--chart-4)",
 } as const;
+
+const MODEL_COLORS = [
+  COLORS.primary,
+  COLORS.tertiary,
+  COLORS.secondary,
+  COLORS.warm,
+  "var(--chart-2)",
+];
+
+export function modelColors(
+  names: readonly string[],
+): ReadonlyMap<string, string> {
+  return new Map(
+    names.map((name, i) => [
+      name,
+      MODEL_COLORS[i] ??
+        `oklch(0.7 0.15 ${(260 + (i - MODEL_COLORS.length) * 137.508) % 360})`,
+    ]),
+  );
+}
+
+export function PrecisionBadge({
+  value,
+}: { value: string | null }): ReactElement {
+  return value ? (
+    <span
+      className="inline-flex max-w-36 shrink-0 items-center rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-ui-11 leading-tight text-foreground/85"
+      title={`Precision · ${value}`}
+    >
+      <span className="sr-only">Precision </span>
+      <span className="truncate">{value}</span>
+    </span>
+  ) : (
+    <span className="text-muted-foreground" title="Precision unavailable">
+      –
+    </span>
+  );
+}
+
+export function ModelSwatch({
+  color,
+}: { color?: string }): ReactElement | null {
+  return color ? (
+    <span
+      aria-hidden="true"
+      className="inline-block size-2 shrink-0 rounded-full"
+      style={{ backgroundColor: color }}
+    />
+  ) : null;
+}
 
 export function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
@@ -35,6 +87,38 @@ export function formatClock(t: number, seconds = true): string {
         : { hour: "numeric", minute: "2-digit" },
     ),
   );
+}
+
+export function formatChartTime(t: number, windowMs: number): string {
+  if (windowMs < 86_400_000) {
+    return formatClock(t);
+  }
+  return new Date(t).toLocaleString(
+    [],
+    withTimeFormat({
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }),
+  );
+}
+
+export function peakSeries(
+  color: string,
+  values: readonly (number | null | undefined)[],
+): ChartSeries[] {
+  return values.some((value) => value !== undefined)
+    ? [
+        {
+          label: "Peak",
+          color: `color-mix(in oklab, ${color} 45%, transparent)`,
+          values: values.map((value) => value ?? null),
+          fill: false,
+          beside: true,
+        },
+      ]
+    : [];
 }
 
 export function formatTokPerSec(
@@ -68,7 +152,7 @@ export function IconChip({
 }: { icon: IconSvgElement; tint: string }): ReactElement {
   return (
     <span
-      className="train-section-chip inline-flex size-7 shrink-0 items-center justify-center rounded-full"
+      className="train-section-chip inline-flex size-7 shrink-0 items-center justify-center rounded-full @max-5xl/monitor:size-6"
       style={{ "--chip-tint": tint } as CSSProperties}
     >
       <HugeiconsIcon
@@ -110,6 +194,7 @@ export function LiveDot({
 export function MetricCard({
   icon,
   title,
+  titleHint,
   badge,
   value,
   unit,
@@ -121,6 +206,7 @@ export function MetricCard({
 }: {
   icon: IconSvgElement;
   title: string;
+  titleHint?: string;
   badge?: ReactNode;
   value?: string;
   unit?: string;
@@ -141,9 +227,12 @@ export function MetricCard({
         className,
       )}
     >
-      <div className="flex items-center gap-2.5 px-4 pt-4">
+      <div className="flex items-center gap-2.5 px-4 pt-4 @max-5xl/monitor:gap-2 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-3">
         <IconChip icon={icon} tint={COLORS.primary} />
-        <h2 className="min-w-0 truncate text-ui-13 font-medium text-foreground">
+        <h2
+          className="min-w-0 truncate text-ui-13 font-medium text-foreground"
+          title={titleHint}
+        >
           {title}
         </h2>
         {badge && (
@@ -152,43 +241,47 @@ export function MetricCard({
           </span>
         )}
       </div>
-      {value !== undefined && (
-        <div className="flex items-baseline gap-1 px-4 pt-3">
-          <span
-            className={cn(
-              "font-heading text-ui-30 font-semibold leading-none tracking-[-0.03em] tabular-nums",
-              muted ? "text-muted-foreground/60" : "text-foreground",
+      <div className="flex min-w-0 flex-col @2xs/page:@max-5xl/monitor:flex-row @2xs/page:@max-5xl/monitor:items-baseline @2xs/page:@max-5xl/monitor:justify-between">
+        {value !== undefined && (
+          <div className="flex items-baseline gap-1 px-4 pt-3 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-2">
+            <span
+              className={cn(
+                "font-heading text-ui-30 @max-5xl/monitor:text-ui-21 font-semibold leading-none tracking-[-0.03em] tabular-nums",
+                muted ? "text-muted-foreground/60" : "text-foreground",
+              )}
+            >
+              {value}
+            </span>
+            {unit && !muted && (
+              <span className="text-ui-13 text-muted-foreground">{unit}</span>
             )}
-          >
-            {value}
-          </span>
-          {unit && !muted && (
-            <span className="text-ui-13 text-muted-foreground">{unit}</span>
-          )}
-        </div>
-      )}
-      {caption && (
-        <div className="min-h-[1lh] truncate px-4 pt-1.5 text-ui-12 text-muted-foreground">
-          {Array.isArray(caption)
-            ? caption.map((part, index) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: parts are positional.
-                <Fragment key={index}>
-                  {index > 0 && " · "}
-                  {part}
-                </Fragment>
-              ))
-            : caption}
-        </div>
-      )}
+          </div>
+        )}
+        {caption && (
+          <div className="min-h-[1lh] truncate px-4 pt-1.5 text-ui-12 text-muted-foreground @max-5xl/monitor:px-3 @max-5xl/monitor:pt-1 @max-5xl/monitor:text-ui-11">
+            {Array.isArray(caption)
+              ? caption.map((part, index) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: parts are positional.
+                  <Fragment key={index}>
+                    {index > 0 && " · "}
+                    {part}
+                  </Fragment>
+                ))
+              : caption}
+          </div>
+        )}
+      </div>
       {children && (
-        <div className="flex flex-col gap-2.5 px-4 pt-3.5">{children}</div>
+        <div className="flex flex-col gap-2.5 px-4 pt-3.5 @max-5xl/monitor:gap-2 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-2">
+          {children}
+        </div>
       )}
       {chart ? (
-        <div className="mt-auto flex min-h-14 flex-1 flex-col pt-3">
+        <div className="mt-auto flex min-h-14 flex-1 flex-col pt-3 @max-5xl/monitor:min-h-8 @max-5xl/monitor:pt-2">
           {chart}
         </div>
       ) : (
-        <div className="pb-4" />
+        <div className="pb-4 @max-5xl/monitor:pb-3" />
       )}
     </section>
   );
@@ -244,13 +337,14 @@ export function CardChart({
   return (
     <TimeSeriesChart
       ariaLabel={label}
-      className="min-h-14 w-full flex-1"
+      className="min-h-14 w-full flex-1 @max-5xl/monitor:min-h-8"
       times={samples.map((sample) => sample.t)}
+      gaps={samples.map((sample) => sample.gap)}
       series={series}
       windowMs={windowMs}
       max={max}
       formatValue={formatValue}
-      formatTime={(t) => formatClock(t)}
+      formatTime={(t) => formatChartTime(t, windowMs)}
     />
   );
 }

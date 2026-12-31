@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#4539: S3 audio datasets download beside their manifest and the manifest points at them.
-boto3 is faked as in test_s3_dataset.py."""
-
 import csv
 import importlib.util
 import io
@@ -132,6 +129,23 @@ def test_audio_files_download_beside_the_manifest_preserving_structure(monkeypat
     assert (tmp_path / "audio" / "a.wav").exists()
     assert (tmp_path / "audio" / "b.mp3").exists()
     assert not (tmp_path / "notes.txt").exists()
+
+
+def test_training_manifest_can_share_a_held_out_clip(monkeypatch, tmp_path):
+    train = "datasets/train/rows.csv"
+    clip = "datasets/test/shared.wav"
+    client = _install(
+        monkeypatch,
+        [train, "datasets/test/rows.csv", clip, "datasets/test/unused.wav"],
+        contents = {train: "audio,text\n../test/shared.wav,hi\n"},
+    )
+    download = s3_dataset.prepare_s3_dataset_download(_cfg(), dest_dir = str(tmp_path))
+
+    assert [key for _, key, _ in client.downloaded] == [train, clip]
+    with open(download.files[0], encoding = "utf-8", newline = "") as f:
+        path = next(csv.DictReader(f))["audio"]
+    assert download.audio_paths == {path}
+    assert Path(path).is_file()
 
 
 def test_a_manifest_beside_audio_is_not_a_mixed_format_error(monkeypatch, tmp_path):
@@ -1005,9 +1019,7 @@ def test_parallel_audio_errors_raise_the_earliest_key(monkeypatch, tmp_path):
             later_failed.set()
             raise OSError(f"boom {key}")
         if key in keys[11:]:
-            # Keys after keys[10] hold their slot until keys[3] fails, so only earlier keys free
-            # slots before the pool sees an error: keys[-1] starts only if the pool keeps
-            # submitting after seeing one, however slow the box.
+            # Later keys hold their slots until keys[3] fails, so keys[-1] starts only on a submission bug.
             earliest_failed.wait(5)
         original(bucket, key, local_path, **kwargs)
 
@@ -1034,8 +1046,7 @@ def test_parallel_audio_cancel_stops_new_downloads(monkeypatch, tmp_path):
     original = client.download_file
 
     def download_file(bucket, key, local_path, **kwargs):
-        # Cancel on the sixth download to start, whichever key it is: keyed to keys[5], a descheduled worker let the
-        # others start later keys first and the bound below failed with cancellation working (15 < 6 + 8).
+        # Cancel on the sixth start, whichever key; a descheduled worker can reorder keys.
         with lock:
             if cancelled.is_set():
                 started_after_cancel.append(key)

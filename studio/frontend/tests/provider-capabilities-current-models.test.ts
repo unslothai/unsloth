@@ -17,6 +17,7 @@ const {
   getExternalMaxOutputTokens,
   getExternalReasoningCapabilities,
   getProviderCapabilities,
+  limitSamplingTemperature,
   kimiSearchExcludesThinking,
   providerHostsCodeExecution,
   providerModelReplaysReasoning,
@@ -28,6 +29,29 @@ const {
   providerSupportsPreserveThinking,
   resolveExternalReasoningEffort,
 } = await import("../src/features/chat/provider-capabilities.ts");
+
+test("OpenRouter Mistral 5 offers only supported controls before the catalog loads", () => {
+  for (const id of [
+    "mistralai/mistral-5-nano-20261217",
+    "mistralai/mistral-5-flash-20261217",
+    "mistralai/mistral-5-nano",
+    "mistralai/mistral-5-flash",
+    "~mistralai/mistral-5-flash:floor",
+  ]) {
+    const caps = getExternalReasoningCapabilities("openrouter", id);
+    assert.equal(caps.reasoningAlwaysOn, true, id);
+    assert.equal(caps.supportsReasoningOff, false, id);
+    assert.equal(caps.reasoningStyle, "reasoning_effort", id);
+    assert.deepEqual(caps.reasoningEffortLevels, ["low", "high", "max"], id);
+    assert.equal(caps.defaultEffort, "high", id);
+    assert.deepEqual(getProviderCapabilities("openrouter", undefined, id), {
+      temperature: false, topP: true, topK: false, minP: false,
+      repetitionPenalty: false, presencePenalty: true,
+    }, id);
+  }
+  assert.equal(getProviderCapabilities("openrouter", undefined, "mistralai/mistral-5-nano-custom")?.temperature, true);
+  assert.equal(getProviderCapabilities("custom", undefined, "mistralai/mistral-5-nano")?.temperature, true);
+});
 
 test("Gemini image replies are enabled for the native Vertex endpoint", () => {
   const model = "gemini-3.1-flash-image";
@@ -99,8 +123,6 @@ const {
 const { codeToolCanRun, selectCodeToolNames } = await import(
   "../src/features/chat/api/code-tool-placement.ts"
 );
-
-// Capability tables are prefix-based, so an un-widened prefix silently drops a control.
 
 test("Claude 5 and Opus 4.8 expose the adaptive effort ladder", () => {
   for (const model of [
@@ -212,7 +234,7 @@ test("a narrower local ladder clamps to the nearest rung, not to the weakest", (
 });
 
 test("the xhigh -> max alias still wins over the neighbour search", () => {
-  // Claude 4.6 renamed the rung rather than dropping it: same level, not a clamp.
+  // Claude 4.6 renamed this rung, so it is not a clamp.
   assert.equal(
     clampReasoningEffortToLevels("xhigh", ["low", "medium", "high", "max"]),
     "max",
@@ -335,7 +357,6 @@ test("the gpt-5.1 and gpt-5.2 ladders drop minimal for none", () => {
     assert.equal(caps.supportsReasoningOff, false, model);
     assert.deepEqual([...caps.reasoningEffortLevels], levels, model);
   }
-  // Bare gpt-5 keeps the old ladder, so the splits must not swallow it.
   const five = getExternalReasoningCapabilities("openai", "gpt-5");
   assert.equal(five.supportsReasoningOff, false);
   assert.deepEqual(
@@ -345,7 +366,7 @@ test("the gpt-5.1 and gpt-5.2 ladders drop minimal for none", () => {
 });
 
 test("the chat-latest aliases advertise no reasoning at all", () => {
-  // Chat aliases are non-reasoning; advertising reasoning makes the Responses API reject every turn.
+  // Chat aliases are non-reasoning; advertising it makes the Responses API reject every turn.
   for (const model of [
     "gpt-5-chat-latest",
     "gpt-5.1-chat-latest",
@@ -511,12 +532,12 @@ test("a connection override cannot raise a documented per-model cap", () => {
   assert.equal(getExternalMaxOutputTokens("openai", "gpt-5.6-sol", 999999), 128000);
   assert.equal(getExternalMaxOutputTokens("anthropic", "claude-opus-5", 999999), 128000);
   assert.equal(getExternalMaxOutputTokens("openai", "gpt-5.6-sol", 8192), 8192);
-  // a vLLM server hosting an id borrowed from OpenAI has no documented cap of its own
+  // A vLLM server hosting an id borrowed from OpenAI has no documented cap.
   assert.equal(getExternalMaxOutputTokens("vllm", "gpt-5.6-sol", 131072), 131072);
 });
 
 test("earlier Claude 4 and 3.7 Sonnet keep a Thinking control the backend can serve", () => {
-  // models.dev has no entry for these, so the catalog alone left the picker with no control.
+  // models.dev has no entry for these, so the catalog alone gives no Thinking control.
   for (const id of [
     "claude-opus-4-1-20250805",
     "claude-opus-4-20250514",
@@ -569,7 +590,7 @@ test("the Claude sampling panel offers only what the backend sends Anthropic", (
   );
 });
 
-// Claiming a sandbox the backend lacks sends code_execution to a connection that runs nothing.
+// Claiming a sandbox the backend lacks sends code_execution where nothing runs it.
 test("hosted Code is only claimed where the backend registry hosts code_execution", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const source = readFileSync(
@@ -668,13 +689,11 @@ test("Kimi K3 always thinks at a low/high/max effort and leaves k2.x as they wer
 });
 
 test("a saved Search choice survives selecting or reloading Kimi K3", () => {
-  const page = readFileSync(
-    path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/features/chat/chat-page.tsx"),
-    "utf8",
-  );
-  assert.doesNotMatch(page, /const isKimi = \w+\?\.providerType === "kimi"/);
-  // Both sites key on the helper; an automatic adoption skips the fresh-pick reset.
-  assert.equal(page.match(/const isKimi =\s*!(?:adopted|meta\?\.adoptOnly) &&\s*kimiSearchExcludesThinking\(/g)?.length, 2);
+  const chat = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/features/chat");
+  const page = readFileSync(path.join(chat, "chat-page.tsx"), "utf8");
+  const capabilities = readFileSync(path.join(chat, "lib/external-model-capabilities.ts"), "utf8");
+  assert.doesNotMatch(page, /isKimi|=== "kimi"/);
+  assert.match(capabilities, /const isFreshKimiPick =\s*!keepsChoices && kimiSearchExcludesThinking\(/);
 });
 
 test("a fresh load starts at the model's own effort default when it is offered", () => {
@@ -684,9 +703,27 @@ test("a fresh load starts at the model's own effort default when it is offered",
   assert.equal(reasoningEffortOnLoad("medium", qwen4, null, true), "low");
   assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", true), "high");
   assert.equal(reasoningEffortOnLoad("low", qwen4, "high", true), "high");
-  // A reload of the same model keeps the user's level.
   assert.equal(reasoningEffortOnLoad("low", qwen4, "high", false), "low");
   assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "high");
-  // A default the model does not offer is ignored.
   assert.equal(reasoningEffortOnLoad("medium", ["low", "medium", "xhigh"], "high", true), "medium");
+});
+
+test("Run settings omit the sampling parameters removed by the connection", () => {
+  for (const type of ["azure", "nvidia", "xai", "perplexity"]) {
+    const caps = getProviderCapabilities(type);
+    assert.equal(caps?.presencePenalty, false, type);
+    assert.equal(caps?.temperature, type !== "azure", type);
+    assert.equal(caps?.topP, type !== "azure", type);
+  }
+  assert.equal(getProviderCapabilities("vllm")?.presencePenalty, true);
+});
+
+test("NIM limits preset temperatures without changing them on other connections", () => {
+  const nim = getProviderCapabilities("nvidia");
+  assert.equal(nim?.maxTemperature, 1);
+  assert.equal(limitSamplingTemperature(1.55, nim), 1);
+  assert.equal(limitSamplingTemperature(0.7, nim), 0.7);
+  for (const type of ["xai", "perplexity", "vllm", null]) {
+    assert.equal(limitSamplingTemperature(1.55, getProviderCapabilities(type)), 1.55);
+  }
 });

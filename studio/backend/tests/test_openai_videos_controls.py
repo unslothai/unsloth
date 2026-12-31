@@ -220,6 +220,20 @@ def test_every_control_reaches_begin_generate_from_multipart(client, backend, mo
     assert [_decoded(url) for url in second["reference_audios"]] == [_WAV, _WAV]
 
 
+@pytest.mark.parametrize("sent", ["json", "multipart", "urlencoded"])
+def test_an_empty_negative_prompt_means_none_not_the_models_own(client, backend, monkeypatch, sent):
+    calls = _capture(monkeypatch, backend)
+    for fields in ({"prompt": "x", "negative_prompt": ""}, {"prompt": "x"}):
+        if sent == "multipart":
+            resp = _create(client, fields)
+        else:
+            resp = client.post("/v1/videos", **{"json" if sent == "json" else "data": fields})
+        assert resp.status_code == 200, resp.json()
+    empty, omitted = calls
+    assert empty["negative_prompt"] == ""
+    assert "negative_prompt" not in omitted
+
+
 def test_an_empty_audio_upload_is_refused(client, backend, monkeypatch):
     calls = _capture(monkeypatch, backend)
     resp = client.post(
@@ -682,6 +696,27 @@ def test_unreadable_reference_audio_is_refused_before_the_switch(
     assert switched["completed"] is False and calls == []
 
 
+def test_reference_audio_without_a_decoder_says_what_to_do(client, backend, monkeypatch):
+    from core.inference import video_minimax_h3
+    from utils.media_tracks import UNREADABLE_SOUND, UnreadableTrack
+
+    def _decode(blob, **_kwargs):
+        raise UnreadableTrack(UNREADABLE_SOUND)
+
+    monkeypatch.setattr(video_minimax_h3, "decode_h3_reference_audio", _decode)
+    _capture(monkeypatch, backend)
+    _switch_to(monkeypatch, "MiniMaxAI/MiniMax-H3", "minimax_h3_ref2va-Q4_K_M.gguf")
+    body = {
+        "prompt": "x",
+        "model": "H3",
+        "reference_images": [_reference_data_url("PNG", "image/png")],
+        "reference_audios": ["data:audio/wav;base64,AAAA"],
+    }
+    resp = client.post("/v1/videos", json = body)
+    assert resp.status_code == 400, resp.json()
+    assert resp.json()["error"]["message"] == f"reference_audios[0]: {UNREADABLE_SOUND}"
+
+
 def test_readable_reference_audio_goes_on_to_the_switch(client, backend, monkeypatch):
     from core.inference import video_minimax_h3
 
@@ -799,8 +834,6 @@ def test_seconds_auto_beside_num_frames_is_not_both(client, backend, monkeypatch
 
 
 def test_a_custom_fps_is_judged_on_the_state_that_renders(client, backend, monkeypatch):
-    # status() still reads LTX-2, but MiniMax-H3 committed before the reservation: the fps check
-    # must judge the state begin_generate is pinned to, not the earlier read.
     from core.inference.video_families import detect_video_family
 
     calls = _capture(monkeypatch, backend)
@@ -823,8 +856,7 @@ def test_a_custom_fps_is_judged_on_the_state_that_renders(client, backend, monke
 
 
 def test_resident_audio_the_decoder_cannot_open_is_a_400(client, backend):
-    # A WAV naming a codec FFmpeg has no decoder for fails with AttributeError, not ValueError,
-    # inside begin_generate. No switch runs the preflight here, so the route must.
+    # FFmpeg lacking a WAV's codec raises AttributeError, not ValueError; with no switch, the route must catch it.
     import struct
 
     from core.inference.video_families import detect_video_family

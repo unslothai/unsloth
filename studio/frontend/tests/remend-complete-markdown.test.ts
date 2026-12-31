@@ -17,27 +17,7 @@ import {
   hasIncompleteLinkRepair,
 } from "../src/components/assistant-ui/streaming-render-schedule.ts";
 
-/**
- * WHY THIS FILE EXISTS. `remend` is the incomplete-markdown repair Streamdown runs over a message
- * before parsing it, and Unsloth runs it on every settled body (marker completions only on a cut
- * one), so a version bump is a rendering change.
- *
- * These are RUN, not scraped. Every assertion below is either a call into the resolved package or
- * a render through Streamdown, so the file fails if the dependency is downgraded, if the override
- * that forces one copy of it is dropped, or if the settled branch stops asking for the repair.
- * That last one is checked by EVALUATING the `parseIncompleteMarkdown` expression that
- * `markdown-text.tsx` writes and handing the result to a real
- * `<Streamdown>` -- not by asserting on the package in isolation and hoping the wiring agrees.
- *
- * WHAT THIS FILE DOES NOT COVER, so that the paragraph above is not read as wider than it is: the
- * render below is a bare `<Streamdown mode="streaming">` to static markup. It carries none of the
- * other props `markdown-text.tsx` passes (`STREAMDOWN_PLUGINS`, `STREAMDOWN_COMPONENTS`,
- * `parseMarkdownIntoBlocksFn`, `BlockComponent`), none of the `preprocessLaTeX` /
- * `stabilizeStreamingMarkdown` pipeline that runs upstream of it, and no DOM. A regression that
- * lives in one of those is not caught here.
- *
- * The first test fails on remend 1.3.0, which is the point of the bump.
- */
+/** Unsloth runs remend on settled bodies, so a version bump is a rendering change. */
 
 // remend 1.3.0 misreads `\(`/`\[` math subscripts as open emphasis and appends a stray `_`.
 const COMPLETE_LATEX_DOCUMENTS = [
@@ -78,7 +58,6 @@ test("ordinary complete markdown is returned unchanged", () => {
 });
 
 test("a truncated stream is still repaired", () => {
-  // Ensures the repair still runs; dropping it would otherwise pass the tests above.
   const repairs: [string, string][] = [
     ["see [the docs](https://exa", "]("],
     ["this is **bol", "**"],
@@ -103,7 +82,6 @@ const MARKDOWN_TEXT = new URL(
   import.meta.url,
 );
 
-/** The settled `parseIncompleteMarkdown`, evaluated from the source rather than restated. */
 function settledParseIncompleteMarkdown(cut: boolean): boolean {
   const source = readFileSync(MARKDOWN_TEXT, "utf8");
   const opened = source.indexOf("<Streamdown");
@@ -164,7 +142,6 @@ test("a settled unfinished link remains text without a blocked placeholder", () 
 });
 
 test("the settled render path runs the repair, not just the package", () => {
-  // The tests above call `remend` directly, so only a render shows the UI still repairs cut bodies.
   for (const [truncated, repaired] of [
     ["this is **bol", 'data-streamdown="strong"'],
     ["call `foo(", 'data-streamdown="inline-code"'],
@@ -264,7 +241,6 @@ test("a finished reply keeps remend's literal escapes", () => {
 
 const FRONTEND_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-// A package's private copy lives at <package>/node_modules; scoped dirs hold packages.
 function collectRemendCopies(nodeModules: string, found: string[]): string[] {
   let entries: Dirent[];
   try {
@@ -289,7 +265,7 @@ function collectRemendCopies(nodeModules: string, found: string[]): string[] {
 }
 
 test("every remend in the tree is the pinned one, including Streamdown's", async () => {
-  // remend pinned exactly; without overrides.remend npm nests old copies. Check Streamdown's.
+  // Without overrides.remend npm nests old copies.
   const copies = collectRemendCopies(
     path.join(FRONTEND_ROOT, "node_modules"),
     [],
@@ -331,4 +307,4 @@ test("every remend in the tree is the pinned one, including Streamdown's", async
   }
 });
 
-/* No timing assertion: a 15% margin would fail on a busy runner; the claim belongs in the PR. */
+/* No timing assertion: a 15% margin would fail on a busy runner. */

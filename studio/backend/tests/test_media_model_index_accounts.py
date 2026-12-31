@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The media resolver index is one account's answer, not whoever warmed it first: a cache keyed only by task hands the next account the previous one's picks for the whole TTL."""
-
 from __future__ import annotations
 
 import pytest
@@ -22,12 +20,10 @@ BOB = AccountContext("b" * 32, "bob")
 @pytest.fixture
 def home(monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
-    # The scan also walks every known HF cache home: a host HF_HOME and the platform default
-    # ($XDG_CACHE_HOME or ~/.cache), which the suite-wide empty hub cache does not cover. On a
-    # machine with image models downloaded, they would be listed beside the private ones.
+    # The scan also reads host HF_HOME and $XDG_CACHE_HOME or ~/.cache caches.
     monkeypatch.delitem(hf_cache_settings._EXPLICIT_CACHE_ENV, "HF_HOME", raising = False)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
-    # The scan also reads hf_default_cache_dir() (ignores XDG), the LM Studio / Hermes / Ollama / oMLX dirs and ./models.
+    # It also reads hf_default_cache_dir() (ignores XDG), other apps' model dirs and ./models.
     from hub.services.models import local_inventory
 
     monkeypatch.setattr(local_inventory, "hf_default_cache_dir", lambda: tmp_path / "default_hub")

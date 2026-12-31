@@ -61,8 +61,7 @@ def _dequantize_branch():
 
 
 def _locals_read_by(branch):
-    """`name = ...` statements ahead of `branch` in each block enclosing it within its function,
-    outermost first, whose name the branch reads (e.g. `_fp8_full_finetune` from #15367)."""
+    """Earlier assignments in enclosing blocks that `branch` reads."""
     parents = {child: node for node in ast.walk(TREE) for child in ast.iter_child_nodes(node)}
     read = {
         n.id for n in ast.walk(branch) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)

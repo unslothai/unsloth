@@ -4,10 +4,7 @@
 import type * as React from "react";
 import { useCallback } from "react";
 
-/**
- * Chromium draws hover pills on whole CSS pixels, so fractional scaled padding makes the gap
- * uneven. Rounds once at mount: a style read, no layout.
- */
+/** Chromium draws hover pills on whole pixels. */
 export function snapInlinePadding(element: HTMLElement | null): void {
   if (!element || typeof window === "undefined") return;
   const style = getComputedStyle(element);
@@ -24,7 +21,6 @@ const ROW_SELECTOR =
 
 const ROW_WAIT_MS = 3000;
 
-/** Measures the first row's real inset on each side and corrects both at the surface, not per layer. */
 function balanceRowInsets(surface: HTMLElement): boolean {
   const width = surface.offsetWidth;
   if (!width) return false;
@@ -38,18 +34,17 @@ function balanceRowInsets(surface: HTMLElement): boolean {
   if (!row) return false;
   const box = surface.getBoundingClientRect();
   const rect = row.getBoundingClientRect();
-  // The open animation scales the surface; offsets scale with it.
+  // Opening scales the surface.
   const scale = box.width / width || 1;
   const style = getComputedStyle(surface);
   const left = (rect.left - box.left) / scale;
   const right = (box.right - rect.right) / scale;
-  // Insets within a pixel are meant to match, so both land on the same whole pixel.
   const even = Math.abs(left - right) < 1;
   const padLeft = Number.parseFloat(style.paddingLeft);
   const padRight = Number.parseFloat(style.paddingRight);
   let targetLeft = even ? Math.round((left + right) / 2) : Math.round(left);
   let targetRight = even ? targetLeft : Math.round(right);
-  // A surface padded less than the correction can only widen its inset, so round up.
+  // A surface padded less than the correction can only widen, so round up.
   if (padLeft + targetLeft - left < 0 || padRight + targetRight - right < 0) {
     targetLeft = even ? Math.ceil(Math.max(left, right)) : Math.ceil(left);
     targetRight = even ? targetLeft : Math.ceil(right);

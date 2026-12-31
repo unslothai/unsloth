@@ -63,6 +63,7 @@ export const MemoryToolUI: ToolCallMessagePartComponent<MemoryArgs> = ({
 
   return (
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       open={open}
       onOpenChange={setOpen}
       awaitingApproval={awaitingApproval}

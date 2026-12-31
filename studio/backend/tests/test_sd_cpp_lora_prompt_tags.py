@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A <lora:...> tag typed into a prompt must never reach sd-cli unless the account selected that adapter."""
-
 from __future__ import annotations
 
 import re
@@ -31,7 +29,7 @@ _TAGS = [
 
 
 def _sdcli_lora_names(prompt: str) -> list[str]:
-    """Mirrors sd-cli's extract_and_remove_lora: search, record, drop the first match, repeat."""
+    """Mirrors sd-cli's extract_and_remove_lora: search, record, drop first match, repeat."""
     names = []
     while (m := _SDCLI_RE.search(prompt)) is not None:
         names.append(m.group(1))

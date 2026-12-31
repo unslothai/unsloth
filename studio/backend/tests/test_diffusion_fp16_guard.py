@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""fp16 guard for fp16-only cards: capability resolution, kill switch, bf16 untouched, and the post-norm rescale on a
-tiny block shaped like Z-Image's (CPU, real torch)."""
-
 from __future__ import annotations
 
 import pytest
@@ -21,7 +18,7 @@ from core.inference.video_families import _FAMILIES as _VIDEO_FAMILIES  # noqa: 
 @pytest.fixture(autouse = True)
 def _clean_env(monkeypatch):
     monkeypatch.delenv(guard.FP16_GUARD_ENV, raising = False)
-    # The structural probe reads the installed diffusers; pin it so the resolution tests do not depend on it.
+    # Pin the probe of installed diffusers so the resolution tests do not depend on it.
     monkeypatch.setattr(guard, "_recipe_supported", lambda fam, recipe: True)
 
 
@@ -50,7 +47,7 @@ def test_unguarded_incompatible_family_still_promotes():
 
 
 def test_video_families_declare_only_native():
-    # The video loader resolves the dtype but installs no guard hooks, so a patching recipe there would render black.
+    # The video loader installs no guard hooks, so a patching recipe there would render black.
     for fam in _VIDEO_FAMILIES:
         assert fam.fp16_guard in (None, "native"), fam.name
 
@@ -68,13 +65,11 @@ _VIDEO_NATIVE_FP16 = (
 def test_video_capability_flags():
     for name in _VIDEO_NATIVE_FP16:
         assert guard.fp16_promotes_to_fp32(_video(name)) is False, name
-    # unmeasured families keep the blanket promotion
     for name in ("ltx-2", "minimax-h3"):
         assert guard.fp16_promotes_to_fp32(_video(name)) is True, name
 
 
 def test_only_the_measured_video_families_keep_fp16():
-    # Exactly these stay fp16 on an fp16-only card; every other fp16-incompatible video family still promotes.
     kept = {
         f.name
         for f in _VIDEO_FAMILIES
@@ -225,7 +220,7 @@ def _overflowing_model():
     model = nn.Sequential(_Block(), _Block())
     with torch.no_grad():
         for blk in model:
-            # Z-Image-like: FFN gate product/output and attention output exceed float16's range.
+            # Z-Image-like: FFN and attention outputs exceed float16's range.
             blk.feed_forward.w1.weight.mul_(40.0)
             blk.feed_forward.w3.weight.mul_(40.0)
             blk.feed_forward.w2.weight.mul_(400.0)
@@ -314,7 +309,6 @@ def test_block_with_bias_is_not_guarded():
 
 @needs_fp16
 def test_guard_matches_real_zimage_block():
-    """The recipe still recognises the installed diffusers ZImageTransformerBlock and is a no-op on in-range input."""
     zmod = pytest.importorskip("diffusers.models.transformers.transformer_z_image")
     z = detect_family("Tongyi-MAI/Z-Image-Turbo")
     guard._SUPPORTED.clear()
@@ -355,7 +349,6 @@ class _LoRALinear(nn.Module):
 
 @needs_fp16
 def test_guard_holds_through_a_lora_injected_after_install():
-    """LoRA wrappers replace Linear children after the guard; the rescale lives on the parents."""
     targets = ["w1", "w2", "w3", "to_q", "to_k", "to_v", "to_out.0"]
 
     def adapted(model):
@@ -384,7 +377,7 @@ def test_guard_holds_through_a_lora_injected_after_install():
 
 
 class _Layers(nn.Module):
-    """A ZImageTransformer2DModel-shaped root: ``layers`` is what the per-checkpoint headroom check reads."""
+    """The per-checkpoint headroom check reads the root's `layers`."""
 
     def __init__(self, n = 3):
         super().__init__()
@@ -397,8 +390,7 @@ class _Layers(nn.Module):
 
 
 def _undistilled_like_model(norm_std = 0.6):
-    """Branch magnitudes of the undistilled Z-Image base (bf16 L4: to_out 2.9e6, FFN w2 5.3e7), scaled down: past
-    what (16, 128) keeps finite, and an ffn_norm1 weight spread like the base checkpoint's (std 0.565)."""
+    """Magnitudes mimic the undistilled Z-Image base, past what the (16, 128) recipe keeps finite."""
     torch.manual_seed(0)
     model = _Layers()
     with torch.no_grad():
@@ -414,7 +406,6 @@ def _undistilled_like_model(norm_std = 0.6):
 
 @needs_fp16
 def test_undistilled_checkpoint_stays_finite_and_accurate():
-    """Z-Image base on a T4 decoded NaN: its FFN w2 output overflowed float16 even at 1/128."""
     model = _undistilled_like_model()
     x = torch.randn(2, 16, 64)
     with torch.no_grad():
@@ -433,7 +424,6 @@ def test_checkpoint_headroom_resolution():
     assert guard.resolve_checkpoint_recipe(_undistilled_like_model(0.6), "rescale_post_norm") == (
         "rescale_post_norm_wide"
     )
-    # Turbo's spread (0.350) and roots without `layers` keep the declared recipe; other recipes never widen.
     assert (
         guard.resolve_checkpoint_recipe(_undistilled_like_model(0.3), "rescale_post_norm")
         == "rescale_post_norm"
@@ -450,8 +440,6 @@ def test_checkpoint_headroom_resolution():
 
 @needs_fp16
 def test_distilled_checkpoint_is_bit_identical_to_the_declared_recipe(monkeypatch):
-    """A Turbo-like checkpoint (low ffn_norm1 spread) installs exactly the (16, 128) recipe it always had."""
-
     def turbo_like():
         model = _Layers()
         model.layers = nn.ModuleList(_overflowing_model())
@@ -489,8 +477,6 @@ def test_wide_recipe_is_removable():
 
 
 class _ModBlock(_Block):
-    """Modulated like Z-Image's main layers: attention(attention_norm1(x) * scale_msa)."""
-
     def __init__(self, scale_msa):
         super().__init__()
         self.register_buffer("scale_msa", torch.full((64,), float(scale_msa)))
@@ -502,8 +488,7 @@ class _ModBlock(_Block):
 
 @needs_fp16
 def test_undistilled_modulated_attention_input_stays_finite():
-    """The base checkpoint's scale_msa reaches 5.4e4 (layers.28 at t=0), so attention_norm1(x) * scale_msa overflows
-    float16 before the attention runs: the wide recipe scales attention_norm1's output, not the attention input."""
+    """scale_msa overflows float16 before attention, so the wide recipe scales attention_norm1's output."""
     torch.manual_seed(0)
     model = _Layers()
     model.layers = nn.ModuleList([_ModBlock(2e4) for _ in range(3)])

@@ -18,6 +18,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
 import { ChartsSection } from "./sections/charts-section";
 import { ProgressSection } from "./sections/progress-section";
+import { historicalSessionStartStep } from "./sections/progress-section-lib";
 import { mapRunConfigToOverride } from "./sections/run-config-override";
 import { PlayIcon } from "@/lib/play-icon";
 
@@ -84,6 +85,9 @@ function mapToViewData(
         ? (run.final_step / run.total_steps) * 100
         : 0,
     elapsedSeconds: run.duration_seconds,
+    sessionStartStep: historicalSessionStartStep(
+      detail.config?.resume_from_checkpoint,
+    ),
     etaSeconds: null,
     evalEnabled: evalLossHistory.length > 0,
     message:
@@ -106,6 +110,7 @@ function mapToViewData(
       detail.config?.rl_method,
     ),
     isDecision: detail.config?.is_decision === true,
+    isEmbedding: detail.config?.is_embedding === true,
     lossHistory,
     lrHistory,
     gradNormHistory,
@@ -238,8 +243,6 @@ export function HistoricalTrainingView({
         configOverride={configOverride}
       />
       <ChartsSection
-        currentStep={viewData.currentStep}
-        totalSteps={viewData.totalSteps}
         isTraining={false}
         evalEnabled={viewData.evalEnabled}
         lossHistory={viewData.lossHistory}

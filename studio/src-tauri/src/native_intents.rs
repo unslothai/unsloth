@@ -1,3 +1,4 @@
+use crate::desktop_auth::path_lease_key;
 use crate::native_backend_lease::{
     encode_secret_env, now_ms, random_token, sign_path_lease, NativePathKind,
     NativePathLeaseRequest, NativePathLeaseResponse, NativePathOperation, NativePathSourceKind,
@@ -7,11 +8,13 @@ use crate::native_path_policy::{
     classify_artifact_path, classify_native_attachment_path, classify_native_dataset_path,
     classify_native_document_folder, classify_native_model_path, has_transport_stream_extension,
     is_audio_only_3gp, is_binary_office_template, is_binary_property_list, is_binary_tracker_mod,
-    is_binary_vobsub, is_compiled_fortran_mod, is_mpeg_transport_stream, is_text_attachment_name,
-    office_template_mime_type, reveal_target, ClassifiedPath, NativeArtifactKind,
+    is_binary_vobsub, is_compiled_fortran_mod, is_mpeg_transport_stream, is_network_path,
+    is_text_attachment_name, office_template_mime_type, reveal_target, ClassifiedPath,
+    NativeArtifactKind,
 };
+use crate::process::BackendState;
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -105,7 +108,6 @@ pub struct NativeDocumentFolderSelection {
 #[derive(Default)]
 struct NativeIntakeInner {
     tokens: HashMap<String, NativePathEntry>,
-    queued_intents: VecDeque<NativeIntent>,
     // Paths Rust saw land on the window, so the renderer can only register what the user dropped.
     recent_drops: HashMap<PathBuf, u64>,
 }
@@ -115,8 +117,7 @@ pub struct NativeIntakeState {
     lease_secret: Vec<u8>,
 }
 
-/// Per process, deliberately not persisted: spent nonces live only in memory, so a persisted key
-/// would let a consumed lease replay against a restarted backend.
+/// Not persisted: spent nonces are in memory, so a saved key would allow lease replay.
 pub fn new_native_intake_state() -> NativeIntakeState {
     NativeIntakeState {
         inner: Mutex::new(NativeIntakeInner::default()),
@@ -129,16 +130,8 @@ impl NativeIntakeState {
         encode_secret_env(&self.lease_secret)
     }
 
-    #[allow(dead_code)]
-    pub fn enqueue_model_path(
-        &self,
-        path: impl AsRef<Path>,
-        source_kind: NativePathSourceKind,
-    ) -> Result<NativeIntent, String> {
-        let intent = self.register_model_path(path, source_kind)?;
-        let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
-        inner.queued_intents.push_back(intent.clone());
-        Ok(intent)
+    pub(crate) fn lease_secret(&self) -> &[u8] {
+        &self.lease_secret
     }
 
     fn register_model_path(
@@ -159,17 +152,19 @@ impl NativeIntakeState {
         inner.recent_drops.retain(|_, expires| *expires > now);
         let expires_at = now + DROP_GRACE.as_millis() as u64;
         for path in paths {
+            // Raw too: matches a share without contacting its server.
+            inner.recent_drops.insert(path.clone(), expires_at);
             if let Ok(canonical) = path.canonicalize() {
                 inner.recent_drops.insert(canonical, expires_at);
             }
         }
     }
 
-    fn was_recently_dropped(&self, canonical: &Path) -> Result<bool, String> {
+    fn was_recently_dropped(&self, path: &Path) -> Result<bool, String> {
         let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
         let now = now_ms();
         inner.recent_drops.retain(|_, expires| *expires > now);
-        Ok(inner.recent_drops.contains_key(canonical))
+        Ok(inner.recent_drops.contains_key(path))
     }
 
     fn register_attachment_path(
@@ -177,7 +172,8 @@ impl NativeIntakeState {
         path: impl AsRef<Path>,
         source_kind: NativePathSourceKind,
     ) -> Result<NativeIntent, String> {
-        let classified = classify_native_attachment_path(path.as_ref())?;
+        let path = path.as_ref();
+        let classified = classify_native_attachment_path(path, self.was_recently_dropped(path)?)?;
         // A webview script could name any readable path; only user-dropped paths may register.
         if !self.was_recently_dropped(&classified.canonical_path)? {
             return Err("Attachments must come from a file dropped on the window.".to_string());
@@ -217,12 +213,13 @@ impl NativeIntakeState {
 
     fn sign_document_folder_path(
         &self,
+        key: &[u8],
         path: impl AsRef<Path>,
     ) -> Result<NativeDocumentFolderSelection, String> {
         let classified = classify_native_document_folder(path.as_ref())?;
         let token = random_token("path_");
         let lease = sign_path_lease(
-            &self.lease_secret,
+            key,
             NativePathLeaseRequest {
                 operation: NativePathOperation::LinkDocuments,
                 canonical_path: portable_path_string(&classified.canonical_path),
@@ -288,12 +285,6 @@ impl NativeIntakeState {
         Ok(entry)
     }
 
-    fn drain_intents(&self) -> Result<Vec<NativeIntent>, String> {
-        let mut inner = self.inner.lock().map_err(|e| e.to_string())?;
-        prune_expired(&mut inner);
-        Ok(inner.queued_intents.drain(..).collect())
-    }
-
     fn entry_for_operation(
         &self,
         token: &str,
@@ -313,13 +304,14 @@ impl NativeIntakeState {
 
     fn sign_grant(
         &self,
+        key: &[u8],
         token: &str,
         operation: NativePathOperation,
     ) -> Result<NativePathLeaseResponse, String> {
         let entry = self.entry_for_operation(token, operation)?;
         validate_entry_path(&entry, operation)?;
         sign_path_lease(
-            &self.lease_secret,
+            key,
             NativePathLeaseRequest {
                 operation,
                 canonical_path: entry.canonical_path.to_string_lossy().to_string(),
@@ -355,7 +347,8 @@ fn validate_entry_path(
         NativePathValidationPolicy::Model => classify_native_model_path(&entry.canonical_path)?,
         NativePathValidationPolicy::Dataset => classify_native_dataset_path(&entry.canonical_path)?,
         NativePathValidationPolicy::Attachment => {
-            classify_native_attachment_path(&entry.canonical_path)?
+            let path = &entry.canonical_path;
+            classify_native_attachment_path(path, is_network_path(path))?
         }
         NativePathValidationPolicy::Artifact(kind) => {
             classify_artifact_path(kind, &entry.canonical_path)?
@@ -396,9 +389,6 @@ impl NativePathEntry {
 fn prune_expired(inner: &mut NativeIntakeInner) {
     let now = now_ms();
     inner.tokens.retain(|_, entry| entry.expires_at_ms > now);
-    inner
-        .queued_intents
-        .retain(|intent| intent.path.expires_at_ms > now);
 }
 
 pub(crate) fn ensure_main_window(webview: &tauri::Webview) -> Result<(), String> {
@@ -407,15 +397,6 @@ pub(crate) fn ensure_main_window(webview: &tauri::Webview) -> Result<(), String>
     } else {
         Err("Native path commands are only available to the main window.".to_string())
     }
-}
-
-#[tauri::command]
-pub fn drain_native_intents(
-    webview: tauri::Webview,
-    state: tauri::State<'_, NativeIntakeState>,
-) -> Result<Vec<NativeIntent>, String> {
-    ensure_main_window(&webview)?;
-    state.drain_intents()
 }
 
 #[tauri::command]
@@ -492,6 +473,15 @@ pub async fn pick_native_model_folder(
     pick_local_folder(&app, "Choose a model folder").await
 }
 
+#[tauri::command]
+pub async fn pick_native_working_folder(
+    webview: tauri::Webview,
+    app: AppHandle,
+) -> Result<Option<String>, String> {
+    ensure_main_window(&webview)?;
+    pick_local_folder(&app, "Choose a working folder").await
+}
+
 async fn pick_local_folder(app: &AppHandle, title: &str) -> Result<Option<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
@@ -520,6 +510,8 @@ pub async fn pick_native_document_folder(
     webview: tauri::Webview,
     app: AppHandle,
     state: tauri::State<'_, NativeIntakeState>,
+    backend_state: tauri::State<'_, BackendState>,
+    port: Option<u16>,
 ) -> Result<Option<NativeDocumentFolderSelection>, String> {
     ensure_main_window(&webview)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -535,22 +527,28 @@ pub async fn pick_native_document_folder(
     let path = folder_path
         .into_path()
         .map_err(|_| "Only local filesystem folders are supported.".to_string())?;
-    state.sign_document_folder_path(path).map(Some)
+    let key = path_lease_key(&backend_state, state.lease_secret(), port).await?;
+    state.sign_document_folder_path(&key, path).map(Some)
 }
 
 #[tauri::command]
-pub fn consume_native_path_token(
+pub async fn consume_native_path_token(
     webview: tauri::Webview,
     state: tauri::State<'_, NativeIntakeState>,
+    backend_state: tauri::State<'_, BackendState>,
     token: String,
     operation: NativePathOperation,
+    port: Option<u16>,
 ) -> Result<NativePathLeaseResponse, String> {
     ensure_main_window(&webview)?;
     match operation {
         NativePathOperation::Reveal | NativePathOperation::Open => {
             Err("Reveal/Open do not use backend path grants.".to_string())
         }
-        _ => state.sign_grant(&token, operation),
+        _ => {
+            let key = path_lease_key(&backend_state, state.lease_secret(), port).await?;
+            state.sign_grant(&key, &token, operation)
+        }
     }
 }
 
@@ -627,6 +625,8 @@ const MAX_NATIVE_OPEN_DOCUMENT_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_NATIVE_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 // Mirrors rawLimitFor in reference-budget.ts; each caller still enforces its own tighter limit.
 const MAX_NATIVE_VIDEO_BYTES: u64 = 75_497_280;
+// Past the composer's own audio limit, so it can offer a transcript instead of failing the read.
+const MAX_NATIVE_AUDIO_BYTES: u64 = MAX_NATIVE_VIDEO_BYTES;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -745,8 +745,7 @@ pub(crate) fn open_attachment_file(path: &Path) -> Result<fs::File, String> {
             .open(path)
             .map_err(|_| unavailable())
     }
-    // Open the reparse point itself, then refuse it. Literals: windows-sys is built without
-    // Win32_Storage_FileSystem here.
+    // Literal flags: windows-sys is built without Win32_Storage_FileSystem here.
     #[cfg(windows)]
     {
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -793,6 +792,8 @@ fn read_attachment_payload(entry: &NativePathEntry) -> Result<NativeAttachmentFi
         MAX_NATIVE_IMAGE_BYTES
     } else if mime_type.starts_with("video/") {
         MAX_NATIVE_VIDEO_BYTES
+    } else if mime_type.starts_with("audio/") {
+        MAX_NATIVE_AUDIO_BYTES
     } else if crate::native_path_policy::is_server_document_attachment(path)
         || mime_type.starts_with("application/vnd.oasis.opendocument.")
         || mime_type.starts_with("application/vnd.openxmlformats-officedocument.")
@@ -856,7 +857,7 @@ fn read_attachment_payload(entry: &NativePathEntry) -> Result<NativeAttachmentFi
         return Err("Attachment is unavailable or too large.".to_string());
     }
     // Reapply the audio cap once a provisional 3GP is identified as audio-only.
-    if mime_type.starts_with("audio/") && bytes.len() as u64 > MAX_NATIVE_ATTACHMENT_BYTES {
+    if mime_type.starts_with("audio/") && bytes.len() as u64 > MAX_NATIVE_AUDIO_BYTES {
         return Err("Attachment is unavailable or too large.".to_string());
     }
     let name = path
@@ -895,8 +896,6 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_path(name: &str) -> PathBuf {
-        // Parallel tests plus macOS's microsecond clock can collide on names; the counter keeps
-        // them unique.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = SystemTime::now()
@@ -1003,7 +1002,7 @@ mod tests {
     fn audio_only_3gp_read_reapplies_the_audio_cap() {
         let path = temp_path("oversized-recording").with_extension("3gp");
         let mut raw = three_gp_with_tracks(&[*b"soun"]);
-        raw.resize(MAX_NATIVE_ATTACHMENT_BYTES as usize + 1, 0);
+        raw.resize(MAX_NATIVE_AUDIO_BYTES as usize + 1, 0);
         fs::write(&path, raw).unwrap();
         let (_state, entry) = attachment_entry(&path);
         let Err(error) = read_attachment_payload(&entry) else {
@@ -1292,7 +1291,7 @@ mod tests {
     #[test]
     fn audio_read_refuses_more_than_the_audio_cap() {
         let path = temp_path("huge").with_extension("wav");
-        fs::write(&path, vec![0u8; MAX_NATIVE_ATTACHMENT_BYTES as usize + 1]).unwrap();
+        fs::write(&path, vec![0u8; MAX_NATIVE_AUDIO_BYTES as usize + 1]).unwrap();
         let (_state, entry) = attachment_entry(&path);
         let Err(err) = read_attachment_payload(&entry) else {
             panic!("expected the read to be refused");
@@ -1342,10 +1341,18 @@ mod tests {
             .register_model_path(&path, NativePathSourceKind::Dialog)
             .unwrap();
         let validate = state
-            .sign_grant(&intent.path.token, NativePathOperation::ValidateModel)
+            .sign_grant(
+                state.lease_secret(),
+                &intent.path.token,
+                NativePathOperation::ValidateModel,
+            )
             .unwrap();
         let load = state
-            .sign_grant(&intent.path.token, NativePathOperation::LoadModel)
+            .sign_grant(
+                state.lease_secret(),
+                &intent.path.token,
+                NativePathOperation::LoadModel,
+            )
             .unwrap();
         assert_ne!(validate.native_path_lease, load.native_path_lease);
         assert!(validate.display_label.ends_with(".gguf"));
@@ -1361,7 +1368,11 @@ mod tests {
             .register_model_path(&path, NativePathSourceKind::Dialog)
             .unwrap();
         let err = state
-            .sign_grant(&intent.path.token, NativePathOperation::DatasetImport)
+            .sign_grant(
+                state.lease_secret(),
+                &intent.path.token,
+                NativePathOperation::DatasetImport,
+            )
             .unwrap_err();
         assert!(err.contains("does not allow"));
         let _ = fs::remove_file(path);
@@ -1377,7 +1388,11 @@ mod tests {
             .register_dataset_path(&path, NativePathSourceKind::Drop)
             .unwrap();
         let grant = state
-            .sign_grant(&intent.path.token, NativePathOperation::DatasetImport)
+            .sign_grant(
+                state.lease_secret(),
+                &intent.path.token,
+                NativePathOperation::DatasetImport,
+            )
             .unwrap();
         assert!(grant.display_label.ends_with(".jsonl"));
         let _ = fs::remove_file(path);
@@ -1393,7 +1408,11 @@ mod tests {
             .unwrap();
         fs::write(&path, b"changed").unwrap();
         let err = state
-            .sign_grant(&intent.path.token, NativePathOperation::ValidateModel)
+            .sign_grant(
+                state.lease_secret(),
+                &intent.path.token,
+                NativePathOperation::ValidateModel,
+            )
             .unwrap_err();
         assert!(err.contains("changed"), "unexpected error: {err}");
         let _ = fs::remove_file(path);
@@ -1421,6 +1440,27 @@ mod tests {
             .contains(&NativePathOperation::Attach));
         assert_eq!(intent.path.size_bytes, Some(5));
         let _ = fs::remove_file(path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_dropped_from_a_share_can_be_read() {
+        let local = temp_path("share").with_extension("txt");
+        fs::write(&local, b"notes").unwrap();
+        let text = portable_path_string(&local.canonicalize().unwrap());
+        let share = PathBuf::from(format!(r"\\localhost\{}${}", &text[..1], &text[2..]));
+        if !share.exists() {
+            eprintln!("skipped: this machine does not serve its drives");
+            return;
+        }
+        let state = new_native_intake_state();
+        assert!(state
+            .register_attachment_path(&share, NativePathSourceKind::Drop)
+            .is_err());
+        let (state, entry) = attachment_entry(&share);
+        assert!(read_attachment_payload(&entry).is_ok());
+        drop(state);
+        let _ = fs::remove_file(local);
     }
 
     #[test]
@@ -1457,7 +1497,9 @@ mod tests {
         let path = temp_path("document-folder");
         fs::create_dir(&path).unwrap();
 
-        let lease = state.sign_document_folder_path(&path).unwrap();
+        let lease = state
+            .sign_document_folder_path(state.lease_secret(), &path)
+            .unwrap();
         assert!(lease.token.contains('.'));
         let payload = lease.token.split('.').next().unwrap();
         let payload: serde_json::Value =

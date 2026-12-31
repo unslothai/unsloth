@@ -3,6 +3,7 @@
 
 """dataset template fallback and consistency across splits (#11321)."""
 
+import pytest
 from datasets import Dataset
 
 from utils.datasets import apply_chat_template_to_dataset
@@ -124,6 +125,172 @@ def test_own_template_replaces_an_override_that_silently_drops_tools(monkeypatch
     assert result["success"] is True
     assert all(text.startswith("[tools]") for text in result["dataset"]["text"])
     assert tokenizer.chat_template == OWN
+
+
+class _CallTokenizer(_TemplatedTokenizer):
+    def apply_chat_template(
+        self,
+        conversation,
+        tools = None,
+        **kwargs,
+    ):
+        text = super().apply_chat_template(conversation, **kwargs)
+        if tools:
+            text += " catalog: get_weather"
+        for turn in conversation:
+            calls = turn.get("tool_calls") or []
+            if self.chat_template == OVERRIDE:
+                calls = calls[: self.limit]
+            for call in calls:
+                text += " call: " + call["function"]["name"]
+        return text
+
+
+def _call_convo(index, count = 1):
+    return [
+        {"role": "user", "content": "Use get_weather"},
+        {"role": "assistant", "content": "", "tool_calls": [_WEATHER] * count},
+    ]
+
+
+def test_assistant_call_survives_without_a_catalog(monkeypatch):
+    tokenizer = _CallTokenizer()
+    tokenizer.limit = 0
+    result = _format(_dataset_info(_call_convo), tokenizer, monkeypatch)
+    assert result["success"] and tokenizer.chat_template == OWN
+    assert all(text.endswith(" call: get_weather") for text in result["dataset"]["text"])
+
+
+def test_catalog_and_first_call_do_not_hide_a_missing_second_call(monkeypatch):
+    tokenizer = _CallTokenizer()
+    tokenizer.limit = 1
+    info = _dataset_info(lambda i: _call_convo(i, 2))
+    info["dataset"] = info["dataset"].add_column("tools", [[_WEATHER]] * 8)
+    result = _format(info, tokenizer, monkeypatch)
+    assert result["success"] and tokenizer.chat_template == OWN
+    assert all(text.count(" call: get_weather") == 2 for text in result["dataset"]["text"])
+
+
+def test_sparse_assistant_call_on_a_selected_split(monkeypatch):
+    tokenizer = _CallTokenizer()
+    tokenizer.limit = 0
+    info = _dataset_info(lambda i: _call_convo(i) if i == 2 else _plain_convo(i), rows = 40)
+    info["dataset"] = info["dataset"].select(range(39, -1, -1))
+    result = _format(info, tokenizer, monkeypatch)
+    assert result["success"] and tokenizer.chat_template == OWN
+    assert result["dataset"][37]["text"].endswith(" call: get_weather")
+
+
+def test_override_kept_when_it_renders_calls(monkeypatch):
+    tokenizer = _CallTokenizer()
+    tokenizer.limit = 1
+    result = _format(_dataset_info(_call_convo), tokenizer, monkeypatch)
+    assert result["success"] and tokenizer.chat_template == OVERRIDE
+
+
+@pytest.mark.parametrize("parts", [False, True])
+def test_restored_mistral_call_keeps_system_in_the_last_instruction(monkeypatch, parts):
+    # The v0.3 and NeMo templates add the system only when the last turn is a user.
+    class Mistral(_CallTokenizer):
+        limit = 0
+
+        def apply_chat_template(self, conversation, **kwargs):
+            if self.chat_template != OVERRIDE and conversation[-1]["role"] != "user":
+                conversation = [t for t in conversation if t["role"] != "system"]
+            return super().apply_chat_template(conversation, **kwargs)
+
+    tokenizer = Mistral()
+    tokenizer.chat_template = "[INST] loop.last and system_message is defined [TOOL_CALLS]"
+
+    def convo(i):
+        turns = _plain_convo(i) + _call_convo(i)
+        if parts:
+            turns = [{"role": "system", "content": "Use Celsius"}, *turns]
+            turns = [{**t, "content": [{"type": "text", "text": t["content"]}]} for t in turns]
+        return turns
+
+    info = _dataset_info(convo)
+    if not parts:
+        info["dataset"] = info["dataset"].add_column("system", ["Use Celsius"] * 8)
+    result = _format(info, tokenizer, monkeypatch)
+    assert result["success"]
+    for text in result["dataset"]["text"]:
+        assert text.count("Use Celsius") == 1
+        assert "user: Use Celsius\n\nUse get_weather" in text
+        assert text.endswith(" call: get_weather")
+
+
+class _NineCharIdTokenizer(_CallTokenizer):
+    limit = 0
+
+    def __init__(self):
+        self.chat_template = "{% if tool_call.id|length != 9 %} own {% endif %}"
+
+    def apply_chat_template(self, conversation, **kwargs):
+        if self.chat_template == OVERRIDE:
+            return super().apply_chat_template(conversation, **kwargs)
+        text = ""
+        for turn in conversation:
+            text += f"{turn['role']}: {turn.get('content')}"
+            for call in turn["tool_calls"] if "tool_calls" in turn else ():
+                assert len(call["id"]) == 9
+                text += f" call {call['function']['name']} {call['id']}"
+            if "tool_calls" in turn and not turn["tool_calls"]:
+                text += " [TOOL_CALLS] ["
+            if turn["role"] == "tool":
+                assert len(turn["tool_call_id"]) == 9
+                text += f" for {turn['tool_call_id']}"
+            text += "\n"
+        return text
+
+
+@pytest.mark.parametrize(
+    "ids", [("call_abc", "call_def"), (None, None), ("abcdef001", "abcdef002")]
+)
+def test_calls_with_other_ids_are_trained(monkeypatch, ids):
+    results = ids if ids[0] is None else ids[::-1]
+    convo = [
+        {"role": "user", "content": "Two calls"},
+        {"role": "assistant", "content": "", "tool_calls": [{**_WEATHER, "id": i} for i in ids]},
+        *({"role": "tool", "content": f"result {i}", "tool_call_id": i} for i in results),
+        {"role": "assistant", "content": "done", "tool_calls": []},
+    ]
+    tokenizer = _NineCharIdTokenizer()
+    result = _format(_dataset_info(lambda i: convo), tokenizer, monkeypatch)
+    assert result["success"], result["errors"]
+    first, second = ids if len(ids[0] or "") == 9 else ("call00001", "call00002")
+    shown = (first, second) if ids[0] is None else (second, first)
+    for text in result["dataset"]["text"]:
+        assert f"call get_weather {first} call get_weather {second}\n" in text
+        assert text.endswith(
+            f"tool: result {results[0]} for {shown[0]}\n"
+            f"tool: result {results[1]} for {shown[1]}\nassistant: done\n"
+        )
+
+
+@pytest.mark.parametrize(
+    "call_ids, result_ids, order",
+    [
+        ((None, None), ("call_abc", "call_def"), (1, 2)),
+        (("", ""), ("call_abc", "call_def"), (1, 2)),
+        (("call_a", None), (None, "call_a"), (2, 1)),
+        (("call_a", None), (None, None), (1, 2)),
+    ],
+)
+def test_results_that_name_no_call_follow_the_call_order(monkeypatch, call_ids, result_ids, order):
+    convo = [
+        {"role": "user", "content": "Two calls"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{**_WEATHER, "id": i} for i in call_ids],
+        },
+        *({"role": "tool", "content": "result", "tool_call_id": i} for i in result_ids),
+    ]
+    result = _format(_dataset_info(lambda i: convo), _NineCharIdTokenizer(), monkeypatch)
+    assert result["success"], result["errors"]
+    for text in result["dataset"]["text"]:
+        assert text.endswith("".join(f"tool: result for call0000{n}\n" for n in order))
 
 
 def test_sparse_tool_catalog_is_included_in_the_template_probe(monkeypatch):

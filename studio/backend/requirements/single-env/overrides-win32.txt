@@ -1,0 +1,3 @@
+# mcp requires pywin32 for one module (mcp/os/win32/utilities.py). backend/utils/mcp_without_pywin32.py gives that
+# module the few functions it uses, so Windows does without the 59 native files.
+pywin32; sys_platform == "never"

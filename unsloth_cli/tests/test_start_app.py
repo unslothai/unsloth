@@ -155,7 +155,39 @@ def test_codex_app_switches_the_app_while_running_and_back_on_exit(studio):
     assert ("POST", f"{BASE}/api/auth/api-keys", {"name": "Codex app"}) in studio["calls"]
     assert ("DELETE", f"{BASE}/api/auth/api-keys/7", None) in studio["calls"]
     assert APP_KEY not in result.output
-    assert "Switched the Codex app back" in result.output
+    assert "Switched Codex back" in result.output
+
+
+@pytest.mark.parametrize(
+    ("platform", "name", "returncode", "opens"),
+    [
+        ("darwin", "posix", 0, "com.openai.codex"),
+        ("darwin", "posix", 1, None),
+        ("win32", "nt", 0, "OpenAI.Codex_*!*"),
+        ("win32", "nt", 1, None),
+        ("linux", "posix", 0, None),
+    ],
+)
+def test_codex_app_opens_the_chatgpt_app_or_says_so(
+    monkeypatch, capsys, platform, name, returncode, opens
+):
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return start.subprocess.CompletedProcess(command, returncode)
+
+    monkeypatch.setattr(start, "sys", SimpleNamespace(platform = platform))
+    monkeypatch.setattr(start, "os", SimpleNamespace(name = name))
+    monkeypatch.setattr(start.subprocess, "run", run)
+
+    start._open_codex_app()
+
+    told = "Open the ChatGPT app now" in capsys.readouterr().out
+    assert told == (opens is None)
+    if opens:
+        assert opens in commands[0][-1]
+    assert bool(commands) == (platform != "linux")
 
 
 def test_codex_app_switches_back_when_unsloth_stops_answering(studio, monkeypatch):
@@ -284,6 +316,38 @@ def test_app_refuses_a_remote_server_without_an_explicit_key(studio, monkeypatch
     assert result.exit_code == 1
     assert "--api-key" in result.output
     assert not (studio["home"] / ".codex").exists()
+
+
+def test_app_never_sends_its_saved_key_to_an_unverified_server(studio, monkeypatch, tmp_path):
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising = False)
+    monkeypatch.setattr(start, "_opencode_command", lambda *_: ("opencode", False))
+    sent, http_json = [], start._http_json
+
+    def recorded(method, url, token, *args, **kwargs):
+        sent.append(token)
+        return http_json(method, url, token, *args, **kwargs)
+
+    monkeypatch.setattr(start, "_http_json", recorded)
+    config = studio["home"] / ".config" / "opencode" / "opencode.json"
+    for _ in range(2):
+        assert CliRunner().invoke(start.start_app, ["opencode", "--app"]).exit_code == 0
+    assert studio["minted"] == 1 and APP_KEY in sent
+    before = config.read_text()
+
+    # A key the user passed with --api-key gets this far without the identity check.
+    cache = tmp_path / "agent_api_key.json"
+    cache.write_text(json.dumps({"servers": {BASE: {"saved": [CLI_KEY], "minted": []}}}))
+    monkeypatch.setattr(start, "verify_studio_identity", lambda base: False)
+    sent.clear()
+    result = CliRunner().invoke(start.start_app, ["opencode", "--app"])
+
+    assert set(sent) == {CLI_KEY}
+    assert result.exit_code == 1 and "--api-key" in result.output
+    assert config.read_text() == before
+
+    result = CliRunner().invoke(start.start_app, ["opencode", "--app", "--api-key", CLI_KEY])
+    assert result.exit_code == 0, result.output
+    assert APP_KEY not in sent
 
 
 def test_codex_app_never_revokes_an_explicit_key(studio, monkeypatch):
@@ -1485,7 +1549,7 @@ def _record_loads(monkeypatch) -> list:
     return loads
 
 
-@pytest.mark.parametrize("resident", [2048, 4096, 8192, 27008, 65536, 131072, 262144])
+@pytest.mark.parametrize("resident", [40960, 65536, 131072, 262144])
 def test_claude_app_uses_the_served_context(studio, claude_desktop, monkeypatch, resident):
     monkeypatch.setitem(MODEL, "context_length", resident)
     monkeypatch.setitem(MODEL, "max_context_length", 524288)
@@ -1500,12 +1564,38 @@ def test_claude_app_uses_the_served_context(studio, claude_desktop, monkeypatch,
 
 @pytest.mark.parametrize(
     ("flags", "expected"),
-    [(["--context-length", "32768"], 32768), (["--gpu-memory-mode", "auto"], 0)],
+    [(["--context-length", "65536"], 65536), (["--gpu-memory-mode", "auto"], 0)],
 )
 def test_claude_app_reload_context(studio, claude_desktop, monkeypatch, flags, expected):
     loads = _record_loads(monkeypatch)
     _claude_app("--model", MODEL["id"], *flags)
     assert [load.get("max_seq_length") or 0 for load in loads] == [expected]
+
+
+@pytest.mark.parametrize("resident", [16384, 32768])
+def test_claude_app_refuses_a_context_its_prompt_would_fill(
+    studio, claude_desktop, monkeypatch, resident
+):
+    monkeypatch.setitem(MODEL, "context_length", resident)
+    monkeypatch.setitem(MODEL, "native_context_length", 40960)
+
+    result = _claude_app("--model", MODEL["id"])
+
+    assert result.exit_code == 1
+    assert f"{resident:,} tokens of context, too few for Claude Desktop" in result.output
+    assert "--app --max-seq-length 40960" in result.output
+    assert studio["minted"] == 0 and studio["opened"] == 0
+    assert not claude_desktop.exists()
+
+
+def test_claude_app_refuses_a_small_requested_context_before_loading(
+    studio, claude_desktop, monkeypatch
+):
+    loads = _record_loads(monkeypatch)
+    result = _claude_app("--model", MODEL["id"], "--context-length", "16384")
+    assert "too few for Claude Desktop" in result.output
+    assert "Connection" not in result.output
+    assert loads == []
 
 
 def test_claude_app_loads_a_picked_model_with_auto_context(studio, claude_desktop, monkeypatch):
@@ -1689,3 +1779,27 @@ def test_claude_app_reconnect_checks_the_bound_key_after_reset(studio, claude_de
     assert result.exit_code == 0, result.output
     assert checked == [(3, "old-key", "old-proof")]
     assert studio["opened"] == MODEL["context_length"]
+
+
+@pytest.mark.parametrize("released", [True, False])
+def test_claude_app_reconnect_releases_a_sealed_key_by_its_creation_time(
+    studio, claude_desktop, monkeypatch, released
+):
+    calls = []
+    storage = SimpleNamespace(
+        desktop_key_proof = lambda *args: "new-proof",
+        revoke_matching_api_key = lambda *args: False,
+        revoke_desktop_key = lambda *args: calls.append(args) or released,
+    )
+    monkeypatch.setattr(start, "_desktop_auth_storage", lambda: storage)
+    start._claude_desktop.connect(
+        BASE,
+        "__sealed__:v1:opaque",
+        "old",
+        key_id = 3,
+        key_created_at = "2026-12-21T00:00:00+00:00",
+        key_proof = "old-proof",
+        key_row_proof = "row-proof",
+    )
+    assert start._release_desktop_key(start._claude_desktop.state()) is released
+    assert calls == [(3, "2026-12-21T00:00:00+00:00", "row-proof")]

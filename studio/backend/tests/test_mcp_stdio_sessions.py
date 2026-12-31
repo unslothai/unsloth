@@ -138,7 +138,9 @@ def test_stdio_sessions_scoped_per_chat(fake_clients):
 def test_dead_stdio_session_recovers(fake_clients):
     assert call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat") == "call-1"
     fake_clients[0].dead = True
-    assert call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat") == "call-1"
+    again = call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat")
+    assert again == mcp_client.RESTARTED_NOTE + "call-1"
+    assert call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat") == "call-2"
     assert len(fake_clients) == 2
     assert _settled(fake_clients[0]) == 1
 
@@ -465,18 +467,21 @@ def test_idle_reap_closes_session(fake_clients, monkeypatch):
     call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat")
     key = mcp_client._session_key(STDIO_URL, None, "chat")
     assert key in mcp_client._mcp_key_locks
-    monkeypatch.setattr(mcp_client, "_SESSION_IDLE_TTL", 0.0)
+    mcp_client._reap_idle_sessions(time.monotonic() + mcp_client._SESSION_IDLE_TTL + 1)
+    assert key in mcp_client._mcp_sessions, "a local server keeps its state longer"
+    monkeypatch.setattr(mcp_client, "_STDIO_SESSION_IDLE_TTL", 0.0)
     mcp_client._reap_idle_sessions()
     assert _settled(fake_clients[0]) == 1
     assert mcp_client._mcp_sessions == {}
     assert key not in mcp_client._mcp_key_locks
-    assert call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat") == "call-1"
+    again = call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat")
+    assert again == mcp_client.RESTARTED_NOTE + "call-1"
     assert len(fake_clients) == 2
 
 
 def test_reap_skips_in_flight_session(fake_clients, monkeypatch):
     call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat")
-    monkeypatch.setattr(mcp_client, "_SESSION_IDLE_TTL", 0.0)
+    monkeypatch.setattr(mcp_client, "_STDIO_SESSION_IDLE_TTL", 0.0)
     session = next(iter(mcp_client._mcp_sessions.values()))
     with mcp_client._mcp_sessions_lock:
         session.in_flight = 1
@@ -910,8 +915,7 @@ def test_recently_used_http_session_is_not_reprobed(fake_clients):
 
 
 def test_idle_stdio_session_is_not_reprobed(monkeypatch, fake_clients):
-    """stdio is exempt: _transport_dead answers there, and a live subprocess does
-    not expire on its own the way a server-side HTTP session does."""
+    """A live stdio subprocess does not expire."""
     monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
     call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat")
     call_tool_sync(STDIO_URL, None, "t", {}, scope = "chat")
@@ -936,3 +940,15 @@ def test_http_tool_error_keeps_session(fake_clients):
     assert call_tool_sync(HTTP_URL, None, "t", {}, scope = "chat").startswith("Error:")
     assert len(mcp_client._mcp_sessions) == 1
     assert len(fake_clients) == 1
+
+
+def test_a_call_lost_on_the_way_says_it_may_have_happened(fake_clients, monkeypatch):
+    async def lost(self, *args, **kwargs):
+        raise RuntimeError("Connection closed")
+
+    monkeypatch.setattr(FakeClient, "call_tool", lost)
+    out = call_tool_sync(STDIO_URL, None, "send", {}, scope = "chat")
+    assert out == (
+        "Error: MCP tool 'send' failed: the server stopped during the call. "
+        + mcp_client.OUTCOME_UNKNOWN
+    )

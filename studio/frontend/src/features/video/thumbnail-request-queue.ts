@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Poster generation decodes a video, so cap fan-out; shared by both galleries. */
+/** Posters decode video: cap fan-out. */
 export const VIDEO_THUMBNAIL_CONCURRENCY = 3;
 
 interface WaitingTask {
@@ -56,27 +56,3 @@ export class ThumbnailRequestQueue {
 }
 
 export const videoThumbnailQueue = new ThumbnailRequestQueue();
-
-// Like the archived view: retry a blip, but stop on a clip that truly cannot decode.
-export const VIDEO_THUMBNAIL_RETRY_LIMIT = 2;
-export const VIDEO_THUMBNAIL_RETRY_DELAY_MS = 750;
-
-/** Only the final rethrow may be treated as permanent. */
-export async function withThumbnailRetries<T>(
-  attempt: () => Promise<T>,
-  limit = VIDEO_THUMBNAIL_RETRY_LIMIT,
-  delayMs = VIDEO_THUMBNAIL_RETRY_DELAY_MS,
-): Promise<T> {
-  for (let tries = 0; ; tries += 1) {
-    try {
-      return await attempt();
-    } catch (error) {
-      if (tries >= limit) {
-        throw error;
-      }
-      await new Promise((resolve) =>
-        setTimeout(resolve, delayMs * (tries + 1)),
-      );
-    }
-  }
-}

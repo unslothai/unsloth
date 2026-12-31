@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""More free VRAM never keeps less of the denoiser resident: the text encoders give way to the denoiser."""
-
 from __future__ import annotations
 
 import types
@@ -112,7 +110,7 @@ def _plan(
 
 
 def _denoiser_key(plan, dit_mib):
-    """(per-step streaming, -resident denoiser MiB); None for whole-module offload (not a residency tier)."""
+    """(per-step streaming, -resident MiB); None for whole-module offload, which is not a residency tier."""
     if plan.offload_policy == dm.OFFLOAD_MODEL:
         return None
     if plan.offload_policy == dm.OFFLOAD_NONE or not plan.stream_transformer:
@@ -163,8 +161,6 @@ def test_more_free_vram_never_keeps_less_of_the_denoiser(monkeypatch, family, qu
 
 @pytest.mark.parametrize("gib, frac", [(24, 0.9), (32, 0.7), (48, 0.5), (80, 0.3)])
 def test_int8_flux_keeps_the_denoiser_resident_past_the_encoder_floor(monkeypatch, gib, frac):
-    """Past ~19.9 GiB of budget the flat plan keeps the 9.3 GiB encoders resident; main then held 5.3 GiB of the
-    11.4 GiB int8 denoiser instead of all of it. The denoiser now stays whole and the encoders stream."""
     _patch_weights(monkeypatch, FLUX_INT8_LOADED, torchao = True)
     total = gib * GIB
     free = int(total * frac)
@@ -180,7 +176,6 @@ def test_int8_flux_keeps_the_denoiser_resident_past_the_encoder_floor(monkeypatc
 
 
 def test_encoders_stay_resident_when_they_cost_the_denoiser_nothing(monkeypatch):
-    """Room for the whole denoiser beside the resident encoders: the encoders-resident plan is kept."""
     _patch_weights(monkeypatch, FLUX_INT8_LOADED, torchao = True)
     total = 96 * GIB
     for free in range(20 * GIB, 60 * GIB, STEP_MIB):
@@ -195,7 +190,6 @@ def test_encoders_stay_resident_when_they_cost_the_denoiser_nothing(monkeypatch)
 
 
 def test_fast_that_offloads_is_refined_like_auto(monkeypatch):
-    """A fast load that does not fit resident gets auto's measured placement, never a more streamed one."""
     _patch_weights(monkeypatch, FLUX_INT8_LOADED, torchao = True)
     plans = {
         mode: dm.plan_diffusion_memory(
@@ -257,8 +251,6 @@ def _speed_key(plan, dit_mib):
 def test_more_free_vram_never_trades_whole_module_offload_for_streaming(
     monkeypatch, family, quant, learned, calibrated
 ):
-    """Below the streamed tiers' floor whole-module offload holds the whole denoiser; a few hundred MiB more used to
-    stream it every step instead (FLUX.2-klein-4B bf16 on B200: 0.34 s -> 0.60 s per 4-step 1024^2 image)."""
     q8, dense, encoders, vae = FAMILIES[family]
     eight, torchao, fp8_stored, compute = {**QUANTS, "bf16": (False, False, False, None)}[quant]
     dit = q8 if eight else dense
@@ -320,14 +312,12 @@ def test_bf16_klein_keeps_whole_module_offload_past_the_streamed_floor(monkeypat
     assert above.offload_policy == dm.OFFLOAD_MODEL
     assert above.estimates["whole_module_kept_below_floor_mib"] == 10400
     assert any("uploading it once per call" in reason for reason in above.reasons)
-    # The resident-transformer tier still wins once it fits.
     resident = _plan(20 * GIB, 24 * GIB, flat, family = "flux.2-klein", torchao = False)
     assert resident.offload_policy == dm.OFFLOAD_GROUP and not resident.stream_transformer
 
 
 def test_streamed_plans_that_pin_the_whole_denoiser_or_hold_torchao_are_kept(monkeypatch):
-    """A refined group plan already holding the whole denoiser beats whole-module offload; a torchao denoiser's
-    whole-module tier is streaming, so its ladder is unchanged."""
+    """A torchao denoiser's whole-module tier is streaming, so its ladder is unchanged."""
     q8, dense, encoders, vae = FAMILIES["flux.2-klein"]
     te = sum(encoders.values())
     loaded = {
@@ -353,8 +343,6 @@ def test_streamed_plans_that_pin_the_whole_denoiser_or_hold_torchao_are_kept(mon
 
 
 def test_bf16_partial_residency_gives_way_to_whole_module_offload(monkeypatch):
-    """A learned peak pins 4.7 of the 7.4 GB bf16 denoiser past the floor; whole-module offload still holds all of it
-    (B200, 12.25 GiB free: 0.37 s whole-module vs 0.73 s with 5.5 GB pinned)."""
     q8, dense, encoders, vae = FAMILIES["flux.2-klein"]
     te = sum(encoders.values())
     loaded = {
@@ -373,7 +361,7 @@ def test_bf16_partial_residency_gives_way_to_whole_module_offload(monkeypatch):
     _patch_weights(monkeypatch, loaded, torchao = False, learned = 3072)
     plan = _plan(12544, 24 * GIB, flat, family = "flux.2-klein", torchao = False)
     assert plan.offload_policy == dm.OFFLOAD_MODEL
-    # the same learned peak on an fp16 denoiser (the T4 dtype) keeps its partial residency
+    # fp16 is the T4 dtype; the same learned peak keeps its partial residency.
     _patch_weights(monkeypatch, loaded, torchao = False, compute = 2, learned = 3072)
     fp16 = _plan(12544, 24 * GIB, flat, family = "flux.2-klein", torchao = False, compute = 2)
     assert fp16.offload_policy == dm.OFFLOAD_GROUP and 0 < fp16.resident_transformer_mib < dense
@@ -384,8 +372,7 @@ def test_bf16_partial_residency_gives_way_to_whole_module_offload(monkeypatch):
     [("flux.2-klein", "fp16"), ("flux.2-klein", "fp8_stored"), ("z-image", "fp8_stored")],
 )
 def test_unmeasured_denoisers_keep_the_streamed_plan(monkeypatch, family, quant):
-    """fp16 (the T4 dtype, where stock whole-module offload measured slower than streaming), fp8-stored and packed
-    denoisers keep the streamed group plan past the floor: only bf16 was measured faster whole-module."""
+    """Only bf16 was measured faster whole-module; fp16, fp8-stored and packed stay streamed."""
     q8, dense, encoders, vae = FAMILIES[family]
     eight, torchao, fp8_stored, compute = QUANTS[quant]
     dit = q8 if eight else dense
@@ -481,8 +468,6 @@ def _priced(
     ],
 )
 def test_whole_module_offload_is_kept_only_where_it_is_cheaper(monkeypatch, card, steps, whole):
-    """B200 0.336 vs 0.595 s and A100 2.336 vs 3.429 s at 4 steps (whole-module faster); RTX PRO 6000 0.762 vs 0.743 s
-    at 4 steps (streamed faster), 1.022 vs 1.181 s at 8, 0.561 vs 0.458 s at 2."""
     flat = _klein_above_floor(monkeypatch)
     refined, plan = _priced(monkeypatch, 12544, flat, steps = steps, card = card)
     assert refined.offload_policy == dm.OFFLOAD_GROUP and refined.stream_transformer
@@ -503,7 +488,7 @@ def replace_fields(plan):
 
 
 def test_cost_model_fits_the_measured_crossovers():
-    """Per-card crossover of whole-module vs streamed (steps where they cost the same): RTX PRO 6000 measured 4.2-4.35."""
+    """RTX PRO 6000 measured its whole-module vs streamed crossover at 4.2-4.35 steps."""
 
     def crossover(card):
         h2d, tflops = _card_probe(card)
@@ -522,7 +507,7 @@ def test_cost_model_fits_the_measured_crossovers():
 
 
 def test_unpriced_or_kill_switch_keep_their_meaning(monkeypatch):
-    """No steps or no measurement: the unconditional switch (#15129). ``1`` always switches, ``0`` never does."""
+    """With no steps or no measurement the switch is unconditional; 1 always switches, 0 never."""
     flat = _klein_above_floor(monkeypatch)
     _, unpriced = _priced(monkeypatch, 12544, flat, steps = None, card = "rtx_pro_6000")
     assert unpriced.offload_policy == dm.OFFLOAD_MODEL
@@ -554,7 +539,6 @@ def test_unpriced_or_kill_switch_keep_their_meaning(monkeypatch):
 @pytest.mark.parametrize("card", sorted(CARDS))
 @pytest.mark.parametrize("steps", (2, 4, 8))
 def test_plans_outside_the_window_are_unchanged_by_pricing(monkeypatch, card, steps):
-    """Below the floor, at the resident tiers and on an fp16 denoiser the priced call returns the same plan."""
     for compute in (None, 2):
         flat = _klein_above_floor(monkeypatch, compute = compute)
         for free in range(4 * GIB, 24 * GIB + 1, STEP_MIB):
@@ -573,7 +557,7 @@ def test_plans_outside_the_window_are_unchanged_by_pricing(monkeypatch, card, st
 @pytest.mark.parametrize(
     "probe, decisions",
     [
-        # real probe readings: B200, and RTX PRO 6000 (measured streamed at 2 and 4 steps, whole at 8)
+        # Real probe readings: B200, then RTX PRO 6000.
         ((51.5, 1490.0), {2: True, 4: True, 8: True}),
         ((52.97, 309.0), {2: False, 4: False, 8: True}),
     ],

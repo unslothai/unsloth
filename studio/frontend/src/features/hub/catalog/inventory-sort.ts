@@ -5,7 +5,9 @@ import {
   type FormatFilterModelFormat,
   namedOrTaggedMlx,
 } from "../lib/format-filters";
+import { scoreInventoryRow } from "../lib/inventory-search";
 import type { CachedInventoryRow, LocalInventoryRow } from "../types";
+import type { InventorySort } from "./models-table";
 
 export type InventoryItem =
   | { variant: "cached"; row: CachedInventoryRow }
@@ -16,10 +18,10 @@ export function inventoryItemTitle(item: InventoryItem): string {
 }
 
 export function inventoryItemSize(item: InventoryItem): number {
-  return item.variant === "cached" ? item.row.bytes : (item.row.bytes ?? 0);
+  return item.row.totalBytes ?? item.row.bytes ?? 0;
 }
 
-/** The scan never reports "mlx"; an MLX folder says so in its name, library, tags or oMLX source. */
+/** The scan never reports "mlx"; it is inferred from name, library, tags or oMLX source. */
 export function inventoryRowFormat(
   row: CachedInventoryRow | LocalInventoryRow,
 ): FormatFilterModelFormat {
@@ -47,7 +49,6 @@ const FORMAT_RANK: Record<FormatFilterModelFormat, number> = {
   unknown: 4,
 };
 
-/** The format dropdown's order: GGUF, Safetensors, MLX, then adapters and the rest. */
 export function inventoryItemFormatRank(item: InventoryItem): number {
   return FORMAT_RANK[inventoryRowFormat(item.row)];
 }
@@ -58,7 +59,6 @@ export function inventoryItemUpdatedAt(item: InventoryItem): number | null {
     : item.row.updatedAt;
 }
 
-/** Newest first; ties and unknowns keep source order. */
 export function compareInventoryItemsByRecent(
   a: InventoryItem,
   b: InventoryItem,
@@ -75,4 +75,49 @@ export function compareInventoryItemsByRecent(
     return -1;
   }
   return bUpdatedAt - aUpdatedAt;
+}
+
+/** The On Device list from top to bottom. */
+export function orderInventoryItems({
+  cachedRows,
+  localRows,
+  pinRank,
+  tokens,
+  sort,
+}: {
+  cachedRows: readonly CachedInventoryRow[];
+  localRows: readonly LocalInventoryRow[];
+  pinRank: (item: InventoryItem) => number;
+  tokens: readonly string[];
+  sort: InventorySort;
+}): InventoryItem[] {
+  const byTitle = (a: InventoryItem, b: InventoryItem) =>
+    inventoryItemTitle(a).localeCompare(inventoryItemTitle(b));
+  const bySort: Record<
+    InventorySort,
+    (a: InventoryItem, b: InventoryItem) => number
+  > = {
+    recent: compareInventoryItemsByRecent,
+    size: (a, b) =>
+      inventoryItemSize(b) - inventoryItemSize(a) || byTitle(a, b),
+    format: (a, b) =>
+      inventoryItemFormatRank(a) - inventoryItemFormatRank(b) || byTitle(a, b),
+    name: byTitle,
+  };
+  return [
+    ...cachedRows.map((row) => ({ variant: "cached" as const, row })),
+    ...localRows.map((row) => ({ variant: "local" as const, row })),
+  ]
+    .map((item) => ({
+      item,
+      pin: pinRank(item),
+      score: scoreInventoryRow(item.row, tokens),
+    }))
+    .sort(
+      (a, b) =>
+        a.pin - b.pin ||
+        b.score - a.score ||
+        (tokens.length > 0 ? 0 : bySort[sort](a.item, b.item)),
+    )
+    .map(({ item }) => item);
 }

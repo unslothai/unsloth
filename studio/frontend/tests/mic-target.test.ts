@@ -10,7 +10,6 @@ import * as audioCppCatalog from "../src/features/audio/audio-cpp-catalog.ts";
 import {
   beginDictationSession,
   dictationProducedClip,
-  markDictationClip,
 } from "../src/features/chat/adapters/dictation-outcome.ts";
 import {
   clipStillAttached,
@@ -27,6 +26,7 @@ import { AUDIO_ATTACHMENT_ACCEPT, MAX_AUDIO_SIZE } from "../src/lib/audio-utils.
 import * as sttModelCatalog from "../src/features/settings/stores/stt-model-catalog.ts";
 import * as openAIModelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
 import * as sttContext from "../src/features/settings/stores/stt-context.ts";
+import * as sttVocabulary from "../src/features/settings/stores/stt-vocabulary.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -44,6 +44,7 @@ const { useVoiceSettingsStore } = loadWithStubs<
     "zustand/middleware": zustandMiddleware,
     "./stt-model-catalog": sttModelCatalog,
     "./stt-context": sttContext,
+    "./stt-vocabulary": sttVocabulary,
     "../api/stt-device": { syncSttDevicePreference: () => undefined },
     "../api/openai-model-catalog": openAIModelCatalog,
   },
@@ -90,17 +91,17 @@ test("the settings option is disabled without an audio-input model", () => {
 
 test("Compare and the adapter route only through the gate", () => {
   const source = readSrc("features/chat/adapters/studio-dictation-adapter.tsx");
-  assert.match(source, /if \(chatId === null \|\| !audioClipTarget\) return false;/);
+  assert.match(source, /if \(!audioClipTargets\.get\(threadId\)\) return false;/);
   assert.match(
     source,
     /micSendsAudioToModel\(micTarget, activeModel\?\.hasAudioInput === true\)/,
   );
   assert.match(
     source,
-    /if \(clipTarget && micRecordsForModel\(this\.chatId\)\) \{[\s\S]*?listenForAudioClip\(clipTarget\.add, room\);\s*discardClipWhenModelChanges\(session, useChatRuntimeStore\)/,
-  );  assert.match(source, /discardClipOnRelease\(session, clipTarget\.onRelease\)/);
+    /if \(clipTarget && micRecordsForModel\(threadId\)\) \{[\s\S]*?listenForAudioClip\(clipTarget\.add, room\);\s*discardClipWhenModelChanges\(session, useChatRuntimeStore\)/,
+  );
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  const register = thread.slice(thread.indexOf("setMicAudioClipTarget({"));
+  const register = thread.slice(thread.indexOf("setMicAudioClipTarget(composerIdentity, {"));
   assert.match(register.slice(0, 700), /\[aui, composerIdentity\]/);
 });
 
@@ -112,10 +113,10 @@ test("a recorded clip is a WAV named for the attachment chip", () => {
 });
 
 test("a clip marks the session and resets on the next one", () => {
-  beginDictationSession();
+  const outcome = beginDictationSession();
   assert.equal(dictationProducedClip(), null);
   const clip = new File([new Uint8Array(4)], "recording.wav", { type: "audio/wav" });
-  markDictationClip(clip);
+  outcome.clip = clip;
   assert.equal(dictationProducedClip(), clip);
   beginDictationSession();
   assert.equal(dictationProducedClip(), null);
@@ -229,7 +230,7 @@ test("the model clip path gates on PCM support, not MediaRecorder", () => {
   const source = readSrc("features/chat/adapters/studio-dictation-adapter.tsx");
   assert.match(
     source,
-    /if \(clipTarget && micRecordsForModel\(this\.chatId\)\) \{\s*if \(!PcmRecorder\.isSupported\(\)\)/,
+    /if \(clipTarget && micRecordsForModel\(threadId\)\) \{\s*if \(!PcmRecorder\.isSupported\(\)\)/,
   );
 });
 
@@ -276,6 +277,6 @@ test("over plain HTTP the model mic picks recording files and attaches them", as
   const fallback = thread.slice(thread.indexOf('currentDictationEntryMode() === "recording-file"'));
   assert.match(
     fallback.slice(0, 400),
-    /if \(micRecordsForModel\(\)\) \{\s*pickAudioForModel\(\(file\) => aui\.composer\(\)\.addAttachment\(file\)\);\s*\} else \{\s*audioUpload\.openDialog\(\);/,
+    /if \(micRecordsForModel\(composerIdentity\)\) \{\s*pickAudioForModel\(\(file\) => aui\.composer\(\)\.addAttachment\(file\)\);\s*\} else \{\s*audioUpload\.openDialog\(\);/,
   );
 });

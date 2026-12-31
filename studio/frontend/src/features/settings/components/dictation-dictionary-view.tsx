@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 import {
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
@@ -70,7 +71,7 @@ export function DictationDictionaryView({ onBack }: { onBack: () => void }) {
             <Input
               value={entry}
               onChange={(e) => updateDictionaryEntry(index, e.target.value)}
-              // Tabbing to remove must not commit-splice first, which would delete the wrong entry.
+              // Tabbing to remove must not commit-splice first, which deletes the wrong entry.
               onBlur={(e) => {
                 if (
                   e.relatedTarget instanceof HTMLElement &&
@@ -92,7 +93,7 @@ export function DictationDictionaryView({ onBack }: { onBack: () => void }) {
               data-remove-index={index}
               // Prevent blur on an empty input, which would splice this row and delete the next.
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => removeDictionaryEntry(index)}
+              onClick={onceOnDoubleClick(() => removeDictionaryEntry(index))}
               aria-label={t("settings.voice.dictionary.removeEntryAria", {
                 index: index + 1,
               })}

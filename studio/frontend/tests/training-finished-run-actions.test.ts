@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The finished-run actions open Export on that run, and a past run with its output on disk gets them too. */
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -51,4 +49,21 @@ test("a past run shows the finished-run actions only while its output exists", (
   );
   assert.match(progress, /data\.artifactsAvailable !== false &&/);
   assert.match(history, /artifactsAvailable: run\.artifacts_available,/);
+});
+
+test("an embedding run offers its export, and no chat", () => {
+  assert.match(
+    progress,
+    /const showCompletedHint =\s*data\.phase === "completed" && !data\.isDecision && !data\.isEmbedding;/,
+  );
+  assert.match(
+    progress,
+    /data\.isEmbedding\s*\? "studio\.training\.exportModel"\s*: "studio\.progress\.exportGguf"/,
+  );
+  assert.match(
+    progress,
+    /navigate\(\{ to: "\/export", search: \{ run: exportRunName \} \}\)/,
+  );
+  // A past run shows what it was, not what the form is set to now.
+  assert.match(history, /isEmbedding: detail\.config\?\.is_embedding === true,/);
 });

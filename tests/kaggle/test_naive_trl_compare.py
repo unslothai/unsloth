@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""fp16 stacks disagree, so the control asserts only: it ran, converged, same step count as arm."""
-
 from __future__ import annotations
 
 import ast
@@ -21,9 +19,6 @@ def _trace(*losses):
 
 
 def test_a_control_that_never_ran_is_a_failure_not_a_silence():
-    """The finding this file exists for. A missing arm must not read as a pass:
-    "no comparison" and "the comparison agreed" are opposite outcomes and only
-    one of them is evidence."""
     assert comparison_failures(None, [{"loss": 1.0}])
     assert comparison_failures({"error": "OOM"}, [{"loss": 1.0}])
     assert "did not run" in comparison_failures({"error": "OOM"}, None)[0]
@@ -49,15 +44,11 @@ def test_a_non_finite_loss_fails_and_short_circuits():
 
 
 def test_the_arms_must_have_run_the_same_number_of_steps():
-    """Arms must run the same steps, or a short control is printed as the same experiment."""
     broken = comparison_failures(_trace(9.0, 5.0, 2.0), [{"loss": 1.0}] * 10)
     assert broken and "different numbers of steps" in broken[0]
 
 
 def test_the_arms_are_never_asserted_equal():
-    """Mutation-proof against the obvious "improvement". Two wildly different
-    converging traces must PASS, because asserting agreement is what would make
-    this check red on every ordinary version bump."""
     assert (
         comparison_failures(
             _trace(10.3222, 6.0, 1.0), [{"loss": 6.4367}, {"loss": 3.0}, {"loss": 0.5}]
@@ -67,7 +58,6 @@ def test_the_arms_are_never_asserted_equal():
 
 
 def test_the_control_module_never_imports_unsloth():
-    """The control must never import unsloth, which patches transformers, trl and peft underneath it."""
     tree = ast.parse((PAYLOAD / "naive_trl_compare.py").read_text(encoding = "utf-8"))
     imported = set()
     for node in ast.walk(tree):
@@ -80,7 +70,6 @@ def test_the_control_module_never_imports_unsloth():
 
 
 def test_the_payload_runs_the_control_in_a_separate_process():
-    """The control runs in a separate process after the cycles, so two 4bit models never share the T4."""
     src = (PAYLOAD / "run_t4_smoke.py").read_text(encoding = "utf-8")
     assert "naive_trl_compare.py" in src
     assert "if args.compare_naive_trl:" in src
@@ -90,23 +79,19 @@ def test_the_payload_runs_the_control_in_a_separate_process():
 
 
 def test_the_control_arm_loads_the_repo_unsloth_resolved():
-    """Both arms load the repo unsloth resolved, since the plain path quantises the original and OOMs."""
     src = (ROOT / "tests" / "kaggle" / "t4_smoke" / "run_t4_smoke.py").read_text(encoding = "utf-8")
     assert 'control_model = runs[0].get("resolved_checkpoint") or args.model' in src
     assert '("--model", control_model),' in src
 
 
 def test_the_control_arm_uses_gradient_checkpointing():
-    """The control needs gradient checkpointing too, or it is measured with the biggest memory lever off."""
     src = (PAYLOAD / "naive_trl_compare.py").read_text(encoding = "utf-8")
     assert "use_gradient_checkpointing = True" in src
     assert "gradient_checkpointing = True," in src
-    # Non-reentrant, or a PEFT model's inputs carry no grad and backward fails.
     assert 'gradient_checkpointing_kwargs = {"use_reentrant": False}' in src
 
 
 def test_a_load_time_oom_can_be_reported_rather_than_failed():
-    """Load-time OOM on gemma-4-E2B-it is a card-and-checkpoint fact, so it is reported, not failed."""
     oom = {"error": "OutOfMemoryError: CUDA out of memory. Tried to allocate 8.75 GiB"}
     assert comparison_failures(oom, [{"loss": 1.0}], allow_oom = True) == []
 
@@ -117,7 +102,6 @@ def test_an_oom_is_still_a_failure_when_the_leg_did_not_opt_in():
 
 
 def test_an_oom_after_training_started_is_still_a_failure():
-    """Only a failure to load is about the card; an OOM during training still fails the run."""
     oom = {
         "error": "OutOfMemoryError: CUDA out of memory",
         "metrics": [{"step": 1, "loss": 3.0}],

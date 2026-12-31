@@ -10,7 +10,7 @@ from utils.prebuilt import update_flow as flow
 
 @pytest.fixture(autouse = True)
 def _no_github_token(monkeypatch):
-    # The rate-limit advice depends on it, and a CI runner may export either.
+    # A CI runner may export either token, which changes the advice.
     monkeypatch.delenv("GH_TOKEN", raising = False)
     monkeypatch.delenv("GITHUB_TOKEN", raising = False)
 
@@ -34,7 +34,6 @@ def test_format_installer_failure_prefers_fallback_reason_over_path_noise():
 
 
 def test_format_installer_failure_does_not_name_llama_for_a_whisper_install():
-    # whisper.cpp updates share stream_installer and the same 403 text.
     lines = [
         "[whisper-prebuilt] prebuilt install failed: GitHub API returned 403 for "
         "https://api.github.com/repos/unslothai/whisper.cpp/releases/latest; "
@@ -52,7 +51,6 @@ def test_format_installer_failure_falls_back_to_tail_without_actionable_line():
 
 
 def test_format_installer_failure_prefers_the_verdict_over_an_earlier_rate_limit_retry():
-    # A retry line must never outrank the exit reason.
     lines = [
         "[llama-prebuilt] fetch failed (1/4) for "
         "https://api.github.com/repos/unslothai/llama.cpp/releases/tags/b10679: "
@@ -77,7 +75,6 @@ def _run_fake_installer(tmp_path, body: str) -> flow.InstallerExit:
 
 
 def test_stream_installer_keeps_reason_a_long_system_report_pushes_out_of_the_tail(tmp_path):
-    # The report outruns the bounded tail, so keep the reason as it streams.
     exc = _run_fake_installer(
         tmp_path,
         "print('[llama-prebuilt] prebuilt fallback reason: failed to inspect published "
@@ -113,8 +110,6 @@ def test_stream_installer_keeps_the_verdict_behind_a_run_of_rate_limit_retries(t
 
 
 def test_stream_installer_keeps_a_multiline_verdict_whole(tmp_path):
-    # The linux preflight failure names one binary per line; truncating at the
-    # first line leaves "preflight failed:" and nothing to act on.
     exc = _run_fake_installer(
         tmp_path,
         "print('[llama-prebuilt] prebuilt install path failed; falling back to source build')\n"
@@ -135,7 +130,6 @@ def test_stream_installer_keeps_a_multiline_verdict_whole(tmp_path):
 
 
 def test_stream_installer_reports_a_fatal_error_that_follows_a_survived_retry(tmp_path):
-    # A retry that later succeeded must not let its stale hint replace the real fatal error.
     exc = _run_fake_installer(
         tmp_path,
         "url = 'https://api.github.com/repos/unslothai/llama.cpp/releases/tags/b10679'\n"
@@ -153,7 +147,6 @@ def test_stream_installer_reports_a_fatal_error_that_follows_a_survived_retry(tm
 
 
 def test_stream_installer_keeps_the_output_when_only_a_rate_limit_hint_is_present(tmp_path):
-    # With no verdict line, the rate-limit hint annotates the output instead of replacing it.
     exc = _run_fake_installer(
         tmp_path,
         "url = 'https://api.github.com/repos/unslothai/llama.cpp/releases/tags/b10679'\n"
@@ -169,7 +162,6 @@ def test_stream_installer_keeps_the_output_when_only_a_rate_limit_hint_is_presen
 
 
 def test_format_installer_failure_tells_an_authenticated_run_to_wait(monkeypatch):
-    # The token is already set, so its quota ran out; setting it again is useless advice.
     monkeypatch.setenv("GH_TOKEN", "x")
     lines = [
         "[llama-prebuilt] prebuilt fallback reason: failed to inspect published "
@@ -205,7 +197,7 @@ def test_stream_installer_reads_the_token_from_the_installer_environment(tmp_pat
 
 
 def test_stream_installer_keeps_a_verdict_a_child_announcement_interrupts(tmp_path):
-    # A server-start announcement on the same stream must not be taken for the system report.
+    # A child's server-start announcement must not be taken for the system report.
     exc = _run_fake_installer(
         tmp_path,
         "print('[llama-prebuilt] prebuilt fallback reason: linux extracted binary "

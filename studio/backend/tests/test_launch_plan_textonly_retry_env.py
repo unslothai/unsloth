@@ -1,26 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The text-only mmproj retry (_start_llama_process) launches with the llama.cpp switches of the vision
-attempt it replaces: the plan was priced with them, and a switch set only on that retry never reaches a
-normal launch."""
-
 from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 
 import pytest
 
-pytestmark = pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+pytestmark = [
+    pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness"),
+    pytest.mark.xdist_group("launch_plan_textonly_retry_env"),
+]
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-# Reapplied by the retry itself on the base env (the CUDA 12 FA compaction stopgap).
+# The retry itself reapplies these on the base env.
 RETRY_ONLY_OK = {"GGML_CUDA_FA_COMPACT_CHUNKS"}
-# Priced by the planner (QSA scratch, KQ mask), so the retry must keep them.
+# Priced by the planner, so the retry must keep them.
 PRICED = {
     "LLAMA_QSA_COMPACT_INDEXER",
     "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
@@ -40,16 +38,17 @@ def _switches(env):
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    import _launch_plan_harness as H
+
+    H.needs_fork()
     out = tmp_path_factory.mktemp("textonly_retry") / "plan.json"
     env = {**os.environ, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
     try:
         jobs = str(max(2, min(8, len(os.sched_getaffinity(0)))))
     except (AttributeError, OSError):
         jobs = "2"
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--only",
             "|bigub",
             "--out",
@@ -57,12 +56,8 @@ def plans(tmp_path_factory):
             "-j",
             jobs,
         ],
-        capture_output = True,
-        text = True,
-        timeout = 1800,
         env = env,
     )
-    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     with open(out) as f:
         return json.load(f)["results"]
 

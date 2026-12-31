@@ -1,31 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Hunt the volatile behind a null-control parity mismatch: WHICH BYTES MOVED, not how many.
+"""Print the bytes that differ between two arms of one ref.
 
-`sweep/ui_parity.py` has pointed at `parity_null_control.py --hunt` since it was written, and the
-tool did not exist. This is it, and the gap it fills is the difference between fixing a
-normalisation gap and guessing at one.
+    python -m tests.studio.studiobench --parity-raw --attach A --attach-b B --ab REF --out DIR
+    python -m tests.studio.studiobench.sweep.parity_null_control --hunt DIR
 
-THE PROBLEM WITH A DIGEST. `msg22(assistant):7400->7400c` says two DOMs of identical length hashed
-differently. It cannot say what changed, so every response to it is a guess, and a wrong guess
-added to `parity.js` is worse than the mismatch: a normaliser that erases something real turns the
-instrument into a decoration that always passes. `scene/parity.js` has carried a `raw` option for
-exactly this since it was written, returning the NORMALISED signature text beside the digest, and
-`studiobench --parity-raw` is what asks for it.
-
-So: run a base-vs-base null control with `--parity-raw`, point this at it, and it prints the exact
-substring that differs between the two arms, in context, with the characters that moved marked.
-Then the question "is this genuinely volatile, or is the normaliser dropping something it should
-keep" is answerable by reading rather than by argument.
-
-    python -m tests.studio.studiobench --tier fast --rungs 100K --reps 2 --parity-raw \\
-        --attach http://127.0.0.1:5399 --attach-b http://127.0.0.1:5400 \\
-        --ab <the same ref> --out outputs/null
-    python -m tests.studio.studiobench.sweep.parity_null_control --hunt outputs/null
-
-WHAT IT REFUSES. A payload recorded without `--parity-raw` carries digests only, and a hunt over it
-would report "no differences found" from a run that had plenty. That is reported as a refusal, not
-as a clean result.
+A run without `--parity-raw` is refused.
 """
 
 from __future__ import annotations
@@ -55,7 +35,6 @@ def common_prefix(a: str, b: str) -> int:
 
 
 def common_suffix(a: str, b: str, floor: int) -> int:
-    """Longest common suffix, not overrunning `floor` characters already matched as a prefix."""
     i = 0
     while i < (min(len(a), len(b)) - floor) and a[len(a) - 1 - i] == b[len(b) - 1 - i]:
         i += 1
@@ -63,13 +42,6 @@ def common_suffix(a: str, b: str, floor: int) -> int:
 
 
 def first_divergence(base: str, treat: str) -> dict | None:
-    """The one differing region between two normalised signatures, in context.
-
-    Prefix/suffix trimming rather than a real diff: the two strings are two serialisations of the
-    same page, so a mismatch is almost always ONE substitution, and naming it exactly beats a
-    hunk-based diff that has to be read. When there are several the first one is still the one to
-    fix, and `--hunt` aggregates across every pair anyway.
-    """
     if base == treat:
         return None
     pre = common_prefix(base, treat)
@@ -84,7 +56,6 @@ def first_divergence(base: str, treat: str) -> dict | None:
     }
 
 
-#: Name the mechanism behind a differing region. First match wins.
 SHAPES = (
     ("a bare integer", re.compile(r"^\d+$")),
     ("an integer inside a longer token", re.compile(r"^[\w:.\-/]*\d+[\w:.\-/]*$")),
@@ -105,7 +76,6 @@ def shape_of(region: str) -> str:
 
 
 def raw_pairs(paths: list[Path]) -> tuple[list[tuple], int, int]:
-    """[(action, cell, kind, index, base raw, treatment raw)] over every pair that carries raw."""
     got = collect(paths)
     out, with_raw, without = [], 0, 0
     for (_shard, rung, rep, _sid, action), sides in sorted(got["pairs"].items()):

@@ -11,13 +11,14 @@ import socket
 import time
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
+from pydantic import ConfigDict, Field, FiniteFloat, ValidationError
 
 from integrations.blender.runtime import runtime_path
 from integrations.editor_preview.thread_scope import thread_scope
 from state.tool_policy import get_tool_policy
 from utils.account_context import current_account
 from utils.host_policy import loopback_bind_active, tunnel_connector_active
+from utils.lazy_model import BaseModel
 
 ADDRESS = "builtin:hosted-blender"
 BRIDGE_PORT = 9876
@@ -77,14 +78,7 @@ def configured() -> bool:
 
 
 def authorized() -> bool:
-    account = current_account()
-    return (
-        configured()
-        and get_tool_policy() is not False
-        and account.is_owner
-        and account.credential_gen is not None
-        and not account.via_api_key
-    )
+    return configured() and get_tool_policy() is not False and current_account().is_signed_in_owner
 
 
 def is_server(server: dict) -> bool:

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gate on the non-modal menu dismiss guard: swallow the dismissing click and nothing else."""
+"""Gate: the menu dismiss guard swallows the dismissing click and nothing else."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ async () => {
 }
 """
 
-# Counts clicks on window in bubble phase: a click swallowed in document capture never reaches it.
+# Bubble phase on window: a click swallowed in document capture never reaches it.
 FACTS_JS = """
 () => {
   const api = window.__heavyThread;
@@ -217,8 +217,7 @@ async def until(
     timeout: int,
     arg = None,
 ) -> None:
-    """Wait for `condition` up to `timeout` ms without raising: a broken build spends the bound and
-    is then judged on the same facts it always was. Replaces flat sleeps sized for a fast machine."""
+    """Never raises on timeout: the verdict is still judged on the facts."""
     try:
         await page.wait_for_function(condition, arg = arg, timeout = timeout)
     except Exception:  # noqa: BLE001  (PlaywrightTimeout; the verdict below reads the state)
@@ -245,7 +244,7 @@ async def hover_last_assistant(page) -> None:
     )
     if box:
         await page.mouse.move(box["x"], box["y"])
-        # What the cases need from the hover: a Copy button whose centre hit-tests to itself.
+        # The cases need a Copy button whose centre hit-tests to itself.
         await until(page, f"() => ({FACTS_JS})().targetUncovered", 3000)
         await frames(page)
 
@@ -256,7 +255,6 @@ async def one_case(
     engine: str = "chromium",
     context = None,
 ) -> dict:
-    """Open the menu, attack the Copy button one way, report whether the click reached it."""
     await hover_last_assistant(page)
     # Control: a click with no menu open must register, else zero means a blind counter.
     control = await page.evaluate(FACTS_JS)
@@ -270,7 +268,7 @@ async def one_case(
             "case": case,
             "error": f"a direct click on Copy was counted {counted} times, not once",
         }
-    # The control click focused Copy; the focus cases below must start where they always did.
+    # The control click focused Copy; blur so the focus cases start unfocused.
     await page.evaluate("() => document.activeElement && document.activeElement.blur()")
     await hover_last_assistant(page)
     opened = await page.evaluate(OPEN_MENU_JS)
@@ -360,8 +358,7 @@ async def one_case(
         before_space = await page.evaluate(FOCUS_FACTS_JS)
         await page.keyboard.press("Space")
     elif case == "dismiss_on_composer":
-        # Dismissing into the composer must preserve its caret; the click must land on the composer,
-        # not the menu, since PR/issue 13615 the menu can open over its middle.
+        # The click must land on the composer: the menu can open over its middle (13615).
         spot = await page.evaluate(
             """() => {
               const c = window.__heavyThread.composer();
@@ -379,7 +376,7 @@ async def one_case(
         if spot.get("error"):
             return {"case": case, "error": spot["error"]}
         await page.mouse.click(spot["x"], spot["y"])
-        # A focus steal would come from the close-autofocus, which runs once the menu unmounts.
+        # A focus steal would come from close-autofocus, which runs after the menu unmounts.
         await until(page, MENU_CLOSED, 1500)
         await frames(page)
         await page.keyboard.type("zz")
@@ -518,7 +515,7 @@ async def one_case(
             await page.mouse.down()
             await page.mouse.move(4, 4)
             await page.mouse.up()
-        # Inside the grace window on purpose: waiting it out passed on a tree that still ate the click.
+        # Stay inside the grace window: waiting it out passes a tree that still eats the click.
         await page.wait_for_timeout(150)
         await page.mouse.click(spot["x"], spot["y"])
         await until(page, "() => window.__dismissProbe.neutralClicks > 0", 600)
@@ -563,8 +560,7 @@ async def one_case(
     else:
         return {"case": case, "error": f"unknown case {case}"}
 
-    # Wait for the menu to close (1500 ms bound), then 300 ms: a touch click can land after it
-    # closes.
+    # The extra 300 ms is because a touch click can land after the menu closes.
     await until(page, MENU_CLOSED, 1500)
     await page.wait_for_timeout(300)
     after = await page.evaluate(FACTS_JS)

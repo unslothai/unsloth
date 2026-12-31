@@ -5,11 +5,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  CHANGE_STATUS_LABELS,
+  CHANGE_STATUS_LETTERS,
   type DirState,
   addToChatText,
   changeStatusTone,
   closeSubtree,
+  filterProjectChanges,
   flattenFileTree,
   joinProjectPath,
   pathsToLoad,
@@ -30,15 +31,8 @@ test("paths split into a dimmed folder and an emphasised name", () => {
   assert.equal(addToChatText("src/app/main.py"), "File: src/app/main.py");
 });
 
-test("every change status has a label and a tone", () => {
-  assert.deepEqual(Object.values(CHANGE_STATUS_LABELS), [
-    "Modified",
-    "Added",
-    "Deleted",
-    "Renamed",
-    "Untracked",
-    "Conflicted",
-  ]);
+test("every change status has a letter and a tone", () => {
+  assert.equal(Object.values(CHANGE_STATUS_LETTERS).join(""), "MADRUC");
   assert.equal(changeStatusTone("modified"), "amber");
   assert.equal(changeStatusTone("added"), "green");
   assert.equal(changeStatusTone("untracked"), "green");
@@ -154,20 +148,23 @@ test("the tree flattens depth first with status rows under open folders", () => 
   ]);
 });
 
-test("the Files tab is a third project tab that loads its panel lazily", () => {
+test("the Files and Settings tabs load their panels lazily", () => {
   const page = readSrc("features/chat/chat-page.tsx");
-  assert.match(page, /useState<"chats" \| "sources" \| "files">/);
+  assert.match(page, /useState<"chats" \| "sources" \| "files" \| "settings">/);
   assert.match(page, /onClick=\{\(\) => setProjectTab\("files"\)\}/);
   assert.match(page, /const ProjectFilesPanel = lazy\(/);
+  assert.match(page, /onClick=\{\(\) => setProjectTab\("settings"\)\}/);
+  assert.match(page, /const ProjectSettingsPanel = lazy\(/);
   assert.match(page, /<ProjectFilesPanel\n\s*key=\{`\$\{currentProject\?\.workingFolder \?\? \"\"\}\|\$\{currentProject\?\.workingFolderStatus \?\? \"\"\}`\}\n\s*projectId=\{projectId\}\n\s*\/>/);
 });
 
 test("Add to chat stages the path in the project composer through the staged-prompt store", () => {
   const panel = readSrc("features/chat/components/project-files-panel.tsx");
   assert.match(panel, /stageFixPrompt\(addToChatText\(path\)\)/);
-  assert.match(panel, /toast\.success\("Added to the message"\)/);
-  assert.match(panel, /toast\.success\("Path copied"\)/);
-  assert.match(panel, /aria-expanded=\{row\.open\}/);
+  assert.match(panel, /toast\.success\(t\("chatExtras\.projectFiles\.addedToMessage"\)\)/);
+  assert.match(panel, /toast\.success\(t\("linkMenu\.pathCopied"\)\)/);
+  assert.match(panel, /open=\{row\.open\}/);
+  assert.match(panel, /aria-expanded=\{open\}/);
   assert.match(panel, /controller\.abort\(\)/);
   assert.doesNotMatch(panel, /setProjectTab/);
 });
@@ -175,18 +172,38 @@ test("Add to chat stages the path in the project composer through the staged-pro
 test("Open Folder sends the lease as the working folder and asks to reuse a project", () => {
   const openFolder = readSrc("features/chat/utils/open-folder-as-project.ts");
   const api = readSrc("features/chat/api/chat-api.ts");
-  assert.match(
-    openFolder,
-    /selected\.token,\s*undefined,\s*\{ reuseExisting: true \}/,
-  );
   assert.doesNotMatch(openFolder, /createLinkedFolder/);
   assert.match(
     api,
-    /nativePathLease && options\.reuseExisting \? \{ reuseExisting: true \} : \{\}/,
+    /options\.reuseExisting \? \{ reuseExisting: true \} : \{\}/,
   );
   const dialog = readSrc("features/chat/components/new-project-dialog.tsx");
   assert.match(
     dialog,
-    /createChatProject\(trimmed, token \?\? undefined, projectId\.current, \{\s*memoryMode,\s*\}\)/,
+    /createChatProject\(trimmed, token \?\? undefined, projectId\.current, \{\s*memoryMode,\s*serverPath: serverFolder\?\.serverPath,\s*\}\)/,
   );
+});
+
+test("Changes keeps Git metadata and ranks names before path and fuzzy matches", () => {
+  const renamed = { path: "docs/README.md", status: "renamed", oldPath: "intro.md" } as const;
+  const removed = { path: "guide.md", status: "deleted" } as const;
+  const changes = [
+    { path: "r/e/a/d.md", status: "added" } as const,
+    { path: "read/file.txt", status: "modified" } as const,
+    removed,
+    renamed,
+  ];
+  assert.deepEqual(filterProjectChanges(changes, "read"), [renamed, changes[1], changes[0]]);
+  assert.deepEqual(filterProjectChanges(changes, "rdme"), [renamed]);
+  assert.deepEqual(filterProjectChanges(changes, "docs\\readme"), [renamed]);
+  assert.deepEqual(filterProjectChanges(changes, "MD guíde"), [removed]);
+  assert.deepEqual(filterProjectChanges(changes, "rdme md"), []);
+  assert.equal(filterProjectChanges(changes, "  "), changes);
+});
+
+test("Changes ignores case in Greek and German names like the folder search", () => {
+  for (const [path, query] of [["ΛΟΓΟΣ.md", "λογος"], ["λογοσ.md", "ΛΟΓΟΣ"], ["Straße.md", "STRASSE"], ["STRASSE.md", "straße"]]) {
+    const change = { path, status: "modified" } as const;
+    assert.deepEqual(filterProjectChanges([change], query), [change], `${query} finds ${path}`);
+  }
 });

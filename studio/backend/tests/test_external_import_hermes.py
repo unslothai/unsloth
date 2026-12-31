@@ -580,7 +580,8 @@ def test_hermes_reads_a_path_only_for_its_screenshot_marker(home, tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "POSIX symlink traversal")
 @pytest.mark.parametrize(
-    "session", ["telegram", "desktop", "desktop_branch", "nested_branch", "orphaned_branch"]
+    "session",
+    ["telegram", "desktop", "local_branch", "desktop_branch", "nested_branch", "orphaned_branch"],
 )
 def test_hermes_reads_only_its_own_files_for_a_messaging_session(
     home, tmp_path, monkeypatch, session
@@ -600,13 +601,14 @@ def test_hermes_reads_only_its_own_files_for_a_messaging_session(
     def branch(of):
         return {"parent_session_id": of, "model_config": json.dumps({"_branched_from": of})}
 
-    if session in ("desktop_branch", "nested_branch"):
-        _session(conn, "t", 900.0, source = "telegram")
+    if session in ("local_branch", "desktop_branch", "nested_branch"):
+        _session(conn, "t", 900.0, source = "cli" if session == "local_branch" else "telegram")
     if session == "nested_branch":
         _session(conn, "m", 950.0, source = "desktop", **branch("t"))
     source = "telegram" if session == "telegram" else "desktop"
     # Deleting the parent clears parent_session_id; the _branched_from marker stays.
     parent = {
+        "local_branch": branch("t"),
         "desktop_branch": branch("t"),
         "nested_branch": branch("m"),
         "orphaned_branch": {**branch("t"), "parent_session_id": None},
@@ -623,7 +625,7 @@ def test_hermes_reads_only_its_own_files_for_a_messaging_session(
     run_import(hermes.SOURCE)
     image = {"type": "image", "image": f"data:image/png;base64,{PNG}"}
     read = [image, {"type": "text", "text": "What is wrong here?"}]
-    local = session == "desktop"
+    local = session in ("desktop", "local_branch")
     assert [m["content"] for m in _chat(hermes.SOURCE, "g")[1]] == [
         read if local else [{"type": "text", "text": _attached(outside)}],
         read if local else [{"type": "text", "text": _attached(link)}],
@@ -785,6 +787,28 @@ def test_hermes_mcp_servers_from_config(home):
     assert sorted(servers) == ["notion", "time"]
     assert servers["notion"].headers == {"Authorization": "Bearer x"}
     assert servers["time"].local
+
+
+def test_hermes_mcp_servers_keep_their_tool_limits(home):
+    (home / "config.yaml").write_text(
+        "mcp_servers: {gh: {command: gh-mcp, tools: {include: [read], exclude: [read]}},"
+        " db: {command: db-mcp, tools: {exclude: [drop_table]}}}"
+    )
+    servers = {s.name: s for s in MCP_READERS["hermes"]()}
+    assert (servers["gh"].allowed_tools, servers["gh"].disabled_tools) == (["read"], [])
+    assert (servers["db"].allowed_tools, servers["db"].disabled_tools) == (None, ["drop_table"])
+
+
+@pytest.mark.parametrize("exclude", ["drop_table", "drop_*"])
+def test_hermes_tool_limit_written_as_a_string_or_pattern(home, exclude):
+    (home / "config.yaml").write_text(
+        f"mcp_servers: {{db: {{command: db-mcp, tools: {{exclude: '{exclude}'}}}}}}"
+    )
+    [server] = MCP_READERS["hermes"]()
+    if "*" in exclude:
+        assert server.problem
+    else:
+        assert server.problem is None and server.disabled_tools == ["drop_table"]
 
 
 def test_hermes_legacy_multi_undo_migration_does_not_resurrect_deleted_turn(home):

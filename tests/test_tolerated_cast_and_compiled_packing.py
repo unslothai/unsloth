@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Unquantized casts inside the tolerated load, and padding-free on compiled models."""
 
 import torch
 import torch.nn as nn
@@ -32,7 +31,6 @@ def _tiny():
     ],
 )
 def test_an_unquantized_cast_inside_the_tolerated_load_is_not_dropped(call):
-    """The context must not swallow a cast on an unquantized model."""
     model = _tiny()
     with _tolerate_dtype_cast_on_quantized_model(True):
         call(model)
@@ -55,8 +53,6 @@ def test_a_compiled_model_keeps_padding_free():
 
 
 def test_a_fixed_signature_is_still_refused():
-    """The negative control: the Phi-4 shape must still block padding-free."""
-
     class Fixed(nn.Module):
         def forward(
             self,

@@ -933,6 +933,7 @@ class TestCachedQuantLoads:
             expected_files = [ExpectedFile(n, 1) for n in (*recorded, _table_name("Q5_1"))],
             metadata_derived = False,
             commit_hash = None,
+            older_copies = {},
         )
         monkeypatch.setattr(w, "_gguf_variant_target_plan", unavailable)
         monkeypatch.setattr(dm, "read_manifest", lambda *a, **k: manifest)
@@ -1517,6 +1518,11 @@ class TestUnloadLeavesNoCancelForTheNextLoad:
             hf_token = None,
             engram_precision = "Q8_0",
         )
+
+    @pytest.fixture(autouse = True)
+    def _file_check(self, monkeypatch):
+        # The outer wrapper that unwrap() leaves out makes one for each load (#28693).
+        monkeypatch.setattr(lc._FILE_CHECK, "now", lc._FileCheck(lambda: False), raising = False)
 
     @staticmethod
     def _load(backend, intent, load_cancel_event):

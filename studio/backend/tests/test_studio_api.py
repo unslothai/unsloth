@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""OpenAI and Anthropic endpoint tests on a live server: need a GPU and a ~2 GB GGUF download."""
+"""These live-server tests need a GPU and a ~2 GB GGUF download."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from pathlib import Path
 
 DEFAULT_MODEL = "unsloth/Qwen3-1.7B-GGUF"
 DEFAULT_VARIANT = "UD-Q4_K_XL"
-PORT = 18222  # high port unlikely to collide
+PORT = 18222
 HOST = "127.0.0.1"
 STARTUP_TIMEOUT = 120
 LOG_FILE = Path(__file__).resolve().parent.parent.parent.parent / "temp" / "test_studio_api.log"
@@ -34,7 +34,6 @@ def _http(
     headers: dict | None = None,
     timeout: int = 60,
 ) -> tuple[int, str]:
-    """Minimal stdlib HTTP helper.  Returns (status_code, body_text)."""
     data = json.dumps(body).encode() if body else None
     req = urllib.request.Request(url, data = data, headers = headers or {}, method = method)
     if body:
@@ -53,7 +52,6 @@ def _stream_http(
     headers: dict,
     timeout: int = 60,
 ) -> tuple[int, list[dict]]:
-    """POST a streaming request and collect SSE chunks."""
     data = json.dumps(body).encode()
     req = urllib.request.Request(url, data = data, headers = headers, method = "POST")
     req.add_header("Content-Type", "application/json")
@@ -74,11 +72,7 @@ def _stream_http(
 
 
 def test_help_output():
-    """``unsloth studio run --help`` should show all documented options."""
-    # Rich lays the help out at 80 columns when stdout is not a terminal and cuts the
-    # "--max-seq-length, --context-length" cell to "--max-seq-lengt…". Typer passes an inherited
-    # TERMINAL_WIDTH as an explicit width, and GITHUB_ACTIONS / FORCE_COLOR / PY_COLORS force a
-    # terminal whose colour codes split every flag, so pin both. The child writes UTF-8.
+    # Pin width and colour, or Rich truncates or splits flag names; the child writes UTF-8.
     result = subprocess.run(
         ["unsloth", "studio", "run", "--help"],
         capture_output = True,
@@ -113,7 +107,6 @@ def test_help_output():
 
 
 def test_curl_basic(base_url: str, api_key: str):
-    """Example 1: basic non-streaming chat completion via HTTP."""
     status, text = _http(
         "POST",
         f"{base_url}/v1/chat/completions",
@@ -132,7 +125,6 @@ def test_curl_basic(base_url: str, api_key: str):
 
 
 def _collect_streamed_content(chunks: list[dict]) -> str:
-    """Extract text from SSE chunks, skipping role-only and usage chunks."""
     parts = []
     for c in chunks:
         choices = c.get("choices", [])
@@ -146,7 +138,6 @@ def _collect_streamed_content(chunks: list[dict]) -> str:
 
 
 def test_curl_streaming(base_url: str, api_key: str):
-    """Example 2: streaming chat completion via HTTP SSE."""
     status, chunks = _stream_http(
         f"{base_url}/v1/chat/completions",
         body = {
@@ -163,7 +154,6 @@ def test_curl_streaming(base_url: str, api_key: str):
 
 
 def test_openai_sdk(base_url: str, api_key: str):
-    """Example 3: OpenAI Python SDK streaming completion."""
     try:
         from openai import OpenAI
     except ImportError:
@@ -189,7 +179,7 @@ def test_openai_sdk(base_url: str, api_key: str):
 
 
 def test_curl_with_tools(base_url: str, api_key: str):
-    """enable_tools always returns SSE; the model may show no content, so only success is asserted."""
+    """enable_tools always returns SSE and the model may show no content, so assert only success."""
     status, chunks = _stream_http(
         f"{base_url}/v1/chat/completions",
         body = {
@@ -202,8 +192,7 @@ def test_curl_with_tools(base_url: str, api_key: str):
             "stream": True,
             "enable_tools": True,
             "enabled_tools": ["python"],
-            # The shape the API keys tab hands out. The confirm gate only asks over the
-            # opt-in X-Unsloth-Events frames, so this says the tools run unprompted.
+            # The API keys tab hands out "off"; the confirm gate only asks over X-Unsloth-Events frames.
             "permission_mode": "off",
             "session_id": "test-session",
         },
@@ -213,14 +202,14 @@ def test_curl_with_tools(base_url: str, api_key: str):
     assert status == 200, f"Expected 200, got {status}"
     assert len(chunks) > 0, "No SSE chunks received for tools request"
 
-    # The snippet shape has no X-Unsloth-Events, so only `choices` chunks can arrive.
+    # Without X-Unsloth-Events, only `choices` chunks can arrive.
     has_valid_chunk = any("choices" in c for c in chunks)
     assert has_valid_chunk, "No valid chunks in tools response"
     full = _collect_streamed_content(chunks)
     print(f"  PASS  curl with tools: {len(chunks)} chunks, {len(full)} chars content")
 
 
-# OpenAI tools/tool_choice pass-through to llama-server; needs a tool-capable GGUF.
+# The tool pass-through tests need a tool-capable GGUF.
 
 _WEATHER_TOOL = {
     "type": "function",
@@ -242,7 +231,7 @@ _WEATHER_TOOL = {
 
 
 def _collect_streamed_tool_calls(chunks: list[dict]) -> list[dict]:
-    """OpenAI sends each tool call's id and name once, then its arguments as fragments across chunks."""
+    """OpenAI sends each tool call's id and name once, then argument fragments across chunks."""
     by_index: dict[int, dict] = {}
     for c in chunks:
         choices = c.get("choices") or []
@@ -282,7 +271,6 @@ def _final_finish_reason(chunks: list[dict]) -> str | None:
 
 
 def test_openai_tools_nonstream(base_url: str, api_key: str):
-    """llama-server's tool_calls must be forwarded verbatim, not flattened to plain text."""
     status, text = _http(
         "POST",
         f"{base_url}/v1/chat/completions",
@@ -323,7 +311,6 @@ def test_openai_tools_nonstream(base_url: str, api_key: str):
 
 
 def test_openai_tools_stream(base_url: str, api_key: str):
-    """Standard OpenAI function calling, streaming, tool_choice='required'."""
     status, chunks = _stream_http(
         f"{base_url}/v1/chat/completions",
         body = {
@@ -353,7 +340,6 @@ def test_openai_tools_stream(base_url: str, api_key: str):
 
 
 def test_openai_tools_multiturn(base_url: str, api_key: str):
-    """The message model must accept role='tool' and assistant tool_calls, beyond system/user/assistant."""
     status, text = _http(
         "POST",
         f"{base_url}/v1/chat/completions",
@@ -397,7 +383,6 @@ def test_openai_tools_multiturn(base_url: str, api_key: str):
 
 
 def test_openai_sdk_tool_calling(base_url: str, api_key: str):
-    """OpenAI Python SDK round trip — the real client shape opencode et al. use."""
     try:
         from openai import OpenAI
     except ImportError:
@@ -425,7 +410,6 @@ def test_openai_sdk_tool_calling(base_url: str, api_key: str):
 
 
 def test_invalid_key_rejected(base_url: str):
-    """Requests with a bad API key should be rejected."""
     status, _text = _http(
         "POST",
         f"{base_url}/v1/chat/completions",
@@ -440,7 +424,6 @@ def test_invalid_key_rejected(base_url: str):
 
 
 def test_no_key_rejected(base_url: str):
-    """Requests without any auth header should be rejected."""
     status, _text = _http(
         "POST",
         f"{base_url}/v1/chat/completions",
@@ -484,7 +467,6 @@ def _stream_anthropic_http(
 
 
 def _collect_anthropic_text(events: list[tuple[str, dict]]) -> str:
-    """Extract text content from Anthropic SSE events."""
     parts = []
     for etype, data in events:
         if etype == "content_block_delta":
@@ -495,7 +477,6 @@ def _collect_anthropic_text(events: list[tuple[str, dict]]) -> str:
 
 
 def test_anthropic_basic(base_url: str, api_key: str):
-    """Anthropic Messages API: non-streaming."""
     status, text = _http(
         "POST",
         f"{base_url}/v1/messages",
@@ -519,7 +500,6 @@ def test_anthropic_basic(base_url: str, api_key: str):
 
 
 def test_anthropic_streaming(base_url: str, api_key: str):
-    """Anthropic Messages API: streaming SSE."""
     status, events = _stream_anthropic_http(
         f"{base_url}/v1/messages",
         body = {
@@ -543,7 +523,6 @@ def test_anthropic_streaming(base_url: str, api_key: str):
 
 
 def test_anthropic_sdk(base_url: str, api_key: str):
-    """Anthropic Python SDK: non-streaming."""
     try:
         from anthropic import Anthropic
     except ImportError:
@@ -564,7 +543,6 @@ def test_anthropic_sdk(base_url: str, api_key: str):
 
 
 def test_anthropic_with_tools(base_url: str, api_key: str):
-    """Anthropic Messages API: streaming with tools."""
     status, events = _stream_anthropic_http(
         f"{base_url}/v1/messages",
         body = {
@@ -609,7 +587,6 @@ def test_anthropic_with_tools(base_url: str, api_key: str):
 
 
 def test_anthropic_tool_choice_any(base_url: str, api_key: str):
-    """tool_choice {type: any} must be forwarded as tool_choice required, not dropped with a warning."""
     status, events = _stream_anthropic_http(
         f"{base_url}/v1/messages",
         body = {
@@ -717,7 +694,6 @@ def _start_server(model: str, variant: str | None) -> tuple[subprocess.Popen, st
 
 
 def _kill_server(proc: subprocess.Popen):
-    """Send SIGTERM to the process group and wait for cleanup."""
     try:
         os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
     except (ProcessLookupError, PermissionError):

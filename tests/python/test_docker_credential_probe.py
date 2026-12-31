@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""Docker Hub rejects org tokens on legacy /v2/repositories routes; delete via namespace routes."""
+"""Docker Hub rejects org tokens on legacy /v2/repositories routes."""
 
 from __future__ import annotations
 
@@ -46,8 +46,7 @@ def _run(
     (bin_dir / "curl").write_text(
         "#!/usr/bin/env bash\n"
         f"printf '%s\\n' \"$*\" >> {log}\n"
-        # The token request body is sent on stdin (--data-binary @-), so log it from there;
-        # only read stdin when that flag is present, since cat would hang.
+        # The token body arrives on stdin; read it only with that flag, else cat would hang.
         f"case \"$*\" in *'--data-binary @-'*) cat >> {log} ;; esac\n"
         'case "$*" in\n'
         f'  *auth/token*) printf \'{{"access_token": "{token}"}}\' ;;\n'
@@ -64,7 +63,7 @@ def _run(
     env.update(
         REGISTRY_USERNAME = "unsloth", IMAGE_NAME = "unsloth/unsloth", PROBE_TAG = "credential-probe"
     )
-    # Bind the step's env: too; expand only the expected secret so a wrong name fails.
+    # Expand only the expected secret, so a wrong name in the step's env fails.
     for name, value in (step.get("env") or {}).items():
         env[name] = re.sub(r"\$\{\{\s*secrets\.DOCKER_API_KEY\s*\}\}", SECRET, str(value))
         assert "${{" not in env[name], (
@@ -114,7 +113,6 @@ def test_no_token_means_no_delete_and_a_failure(delete_step: dict, tmp_path: Pat
 
 
 def test_every_step_that_reads_the_key_is_given_the_key():
-    """Every workflow step that reads DOCKER_API_KEY from the environment must also be given it in env:."""
     offenders = []
     for path in sorted(WORKFLOW.parent.glob("docker-*.yml")):
         doc = yaml.safe_load(path.read_text(encoding = "utf-8"))

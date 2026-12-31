@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Writes (and with --enable/--start, loads) Studio's optional launchd user agent. Must stay bash 3.2 compatible.
+# Must stay bash 3.2 compatible.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,7 +32,7 @@ Options:
 EOF
 }
 
-# sed, not ${v//&/...}: bash 5.2 reads & in the replacement as the match, bash 3.2 keeps quotes that would stop it.
+# sed, not ${v//&/...}: bash 5.2 and 3.2 treat that replacement differently.
 _xml_escape() {
     printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
@@ -62,7 +62,7 @@ if [ ! -x "$_UNSLOTH_EXE" ]; then
     echo "ERROR: unsloth executable not found or not executable: $_UNSLOTH_EXE" >&2
     exit 1
 fi
-# Not [0-9]: that is a collation range, and some locales put full-width digits in it.
+# Not [0-9]: in some locales that range includes full-width digits.
 case "$_PORT" in
     ''|*[!0123456789]*) echo "ERROR: --port must be an integer from 1 to 65535." >&2; exit 2 ;;
 esac
@@ -100,7 +100,6 @@ if [ "$_DO_ENABLE" = true ]; then
         echo "ERROR: launchctl not found; launchd is required." >&2
         exit 1
     fi
-    # Over SSH with nobody logged in at the console there is no GUI domain to load into.
     if ! launchctl print "$_domain" >/dev/null 2>&1; then
         echo "ERROR: no GUI login session for this user (SSH only?); log in on the Mac once, then re-run." >&2
         exit 1
@@ -117,20 +116,19 @@ if [ -n "$_STUDIO_HOME" ]; then
 else
     _run_home="$HOME/.unsloth/studio"
 fi
-# launchd does not create WorkingDirectory and refuses to start without it.
+# launchd needs an existing WorkingDirectory.
 mkdir -p "$_run_home"
 
-# launchd starts jobs with only /usr/bin:/bin:/usr/sbin:/sbin on PATH.
+# launchd jobs get only the system PATH.
 _exe_dir="$(dirname "$_UNSLOTH_EXE")"
 _path="$_exe_dir:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-# setup.sh keeps a system Node (e.g. nvm) instead of a managed one; Studio finds it on PATH.
 _node="$(command -v node 2>/dev/null || true)"
 case "$_node" in
     *[[:cntrl:]]*) ;;
     /*) _path="$_exe_dir:$(dirname "$_node"):${_path#"$_exe_dir:"}" ;;
 esac
 
-# launchd scans the login account's home at login, not a redirected $HOME.
+# launchd scans the login account's home, not a redirected $HOME.
 _account_home="$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | awk '{print $2}' || true)"
 case "$_account_home" in /*) ;; *) _account_home="$HOME" ;; esac
 _agent_dir="$_account_home/Library/LaunchAgents"
@@ -152,7 +150,7 @@ while IFS= read -r _line || [ -n "$_line" ]; do
             if [ -n "$_env_home" ]; then
                 printf '    <key>UNSLOTH_STUDIO_HOME</key>\n    <string>%s</string>\n' "$(_xml_escape "$_env_home")"
             fi
-            # launchd hands the job the account's HOME; Studio resolves its llama.cpp dir from the one it was installed under.
+            # Studio resolves llama.cpp from the install-time HOME; launchd gives the account's.
             if [ "$HOME" != "$_account_home" ]; then
                 printf '    <key>HOME</key>\n    <string>%s</string>\n' "$(_xml_escape "$HOME")"
             fi
@@ -176,12 +174,12 @@ _fail_load() {
     exit 1
 }
 
-# Clears a `launchctl disable` override, which would otherwise keep it from loading at login.
+# Clears a `launchctl disable` override that would block loading at login.
 launchctl enable "$_domain/$LABEL" || _fail_load "launchctl enable $_domain/$LABEL failed"
 if [ "$_DO_START" = true ]; then
     if launchctl print "$_domain/$LABEL" >/dev/null 2>&1; then
         launchctl bootout "$_domain/$LABEL" >/dev/null 2>&1 || true
-        # bootstrap fails ("5: Input/output error") until the old job unloads; wait past ExitTimeOut (120s).
+        # bootstrap fails ("5: Input/output error") until the old job unloads; ExitTimeOut is 120s.
         _waited=0
         while launchctl print "$_domain/$LABEL" >/dev/null 2>&1; do
             if [ "$_waited" -ge 130 ]; then

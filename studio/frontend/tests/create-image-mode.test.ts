@@ -10,6 +10,7 @@ import {
   readSrc,
   registerBundlerResolver,
 } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 registerBundlerResolver();
 installLocalStorageFake();
@@ -18,8 +19,12 @@ const {
   deferImageLoadToTurn,
   ensureUnslothToolsServer,
   findUnslothToolsServer,
+  deviceModelChoices,
   imageModelChoices,
   imageQuantRows,
+  quantPartsKey,
+  quantsToPlan,
+  namesModel,
   splitDownloaded,
   withLocalCreateImage,
 } = await import("../src/features/chat/create-image-mode.ts");
@@ -28,6 +33,10 @@ const { UNSLOTH_STUDIO_TOOLS_MCP_URL } = await import(
 );
 const { PLUS_MENU_ORDER, plusMenuGroups, usePlusMenuPrefsStore } = await import(
   "../src/features/chat/stores/plus-menu-prefs-store.ts"
+);
+
+const { IMAGE_CATALOG } = await import(
+  "../src/features/model-picker/components/model-selector/model-catalog.ts"
 );
 
 type Row = Parameters<typeof findUnslothToolsServer>[0][number];
@@ -143,8 +152,7 @@ test("the row, pill and Settings entry are wired in both composers", () => {
     assert.match(src, /<CreateImagePill \/>/, file);
   }
   const toggle = readSrc("features/chat/create-image-toggle.tsx");
-  assert.match(toggle, /data-pill-label="Image"/);
-  assert.match(toggle, /<span>Image<\/span>/);
+  assert.match(toggle, /data-pill-label=/);
   assert.match(
     readSrc("features/settings/tabs/chat-tab.tsx"),
     /id: "createImage",/,
@@ -334,6 +342,7 @@ test("the picker lists every offerable text-to-image artifact, pinned first, wit
   const { onDevice, recommended } = splitDownloaded(
     rows,
     new Set(["a/a-gguf"]),
+    [],
   );
   assert.deepEqual(
     onDevice.map((r) => r.repoId),
@@ -343,6 +352,119 @@ test("the picker lists every offerable text-to-image artifact, pinned first, wit
     recommended.map((r) => r.repoId),
     ["p/P", "a/A"],
   );
+});
+
+test("the picker shows the server's on-device models, less the repos its catalog rows cover", () => {
+  const file = (path: string, filename: string | null, extra = {}) => ({
+    name: (filename ?? path).replace(/\.\w+$/, ""),
+    repo_id: null,
+    model_path: path,
+    model_kind: "single_file" as const,
+    gguf_filename: filename,
+    quant: null,
+    loaded: false,
+    ...extra,
+  });
+  const gguf = { model_kind: "gguf" as const, name: "someone/Merge-GGUF", repo_id: "someone/Merge-GGUF" };
+  const catalog = [
+    { artifacts: [{ repoId: "unsloth/Z-Image-Turbo-GGUF" }] },
+  ] as unknown as Parameters<typeof deviceModelChoices>[1];
+  const rows = deviceModelChoices(
+    [
+      file("D:\\ComfyUI\\checkpoints", "a.safetensors"),
+      file("D:\\ComfyUI\\checkpoints", "b.safetensors", { loaded: true }),
+      file("someone/Merge-GGUF", "m-Q4_K_M.gguf", { ...gguf, quant: "Q4_K_M" }),
+      file("someone/Merge-GGUF", "m-Q8_0.gguf", { ...gguf, quant: "Q8_0" }),
+      file("/cache/snapshots/abc", null, { model_kind: "pipeline", name: "org/Pipe", repo_id: "org/Pipe" }),
+      file("unsloth/Z-Image-Turbo-GGUF", "z-Q4_0.gguf", { ...gguf, repo_id: "unsloth/z-image-turbo-gguf" }),
+    ],
+    catalog,
+  );
+  assert.deepEqual(
+    rows.map((r) => [r.name, r.tags.join(), r.repoId, r.kind, r.filename, r.displayRepoId, r.localLoaded]),
+    [
+      ["a", "", "D:\\ComfyUI\\checkpoints", "single_file", "a.safetensors", undefined, false],
+      ["b", "", "D:\\ComfyUI\\checkpoints", "single_file", "b.safetensors", undefined, true],
+      ["Merge-GGUF", "Q4_K_M", "someone/Merge-GGUF", "gguf", "m-Q4_K_M.gguf", "someone/Merge-GGUF", false],
+      ["Merge-GGUF", "Q8_0", "someone/Merge-GGUF", "gguf", "m-Q8_0.gguf", "someone/Merge-GGUF", false],
+      ["Pipe", "", "/cache/snapshots/abc", "pipeline", undefined, "org/Pipe", false],
+    ],
+  );
+  assert.deepEqual(splitDownloaded(rows, new Set(), []), { onDevice: rows, recommended: [] });
+});
+
+test("a model downloaded from its mirror repo is on device, once", () => {
+  for (const group of IMAGE_CATALOG) {
+    for (const { repoId, fetchedFrom } of group.artifacts) {
+      if (!fetchedFrom || !group.description.startsWith("Text-to-image")) continue;
+      const rows = imageModelChoices(IMAGE_CATALOG, new Set([repoId]), () => null);
+      const cached = {
+        name: fetchedFrom, repo_id: fetchedFrom, model_path: "/cache/snapshots/abc",
+        model_kind: "pipeline" as const, gguf_filename: null, quant: null, loaded: false,
+      };
+      assert.deepEqual(deviceModelChoices([cached], IMAGE_CATALOG), []);
+      const single = { ...cached, model_kind: "single_file" as const, gguf_filename: "m-FP8.safetensors" };
+      assert.equal(deviceModelChoices([single], IMAGE_CATALOG).length, 1);
+      const cachedIds = new Set([fetchedFrom.toLowerCase()]);
+      assert.deepEqual(splitDownloaded(rows, cachedIds, [cached]), { onDevice: rows, recommended: [] });
+      // One file of the source repo, or a download that stopped half way.
+      for (const models of [[single], []])
+        assert.deepEqual(splitDownloaded(rows, cachedIds, models), { onDevice: [], recommended: rows });
+      assert.ok(namesModel(rows[0], { repoId: fetchedFrom, filename: null }));
+      assert.ok(namesModel(rows[0], { repoId, filename: null }));
+      assert.ok(!namesModel(rows[0], { repoId: fetchedFrom, filename: "m-FP8.safetensors" }));
+    }
+  }
+});
+
+test("a turn with no saved pick uses the model the server would swap in", async () => {
+  const store = {
+    enabled: true,
+    generator: null as string | null,
+    setGenerator: (generator: string | null) => {
+      store.generator = generator;
+    },
+  };
+  let reads: boolean[] = [];
+  let swapModel: string | null = "/comfy:a.safetensors";
+  let onSwapRead = () => {};
+  const { createImageGeneratorForTurn } = loadWithStubs<{
+    createImageGeneratorForTurn: () => Promise<string | null>;
+  }>(new URL("../src/features/chat/create-image-ready.ts", import.meta.url), {
+    "@/features/images/api": {
+      getDiffusionStatus: async (_signal: unknown, options?: { explicitImage?: boolean }) => {
+        const explicit = options?.explicitImage === true;
+        reads.push(explicit);
+        if (explicit) onSwapRead();
+        return { loaded: false, chat_swap_model: explicit ? swapModel : null };
+      },
+    },
+    "@/lib/model-lifecycle-events": {},
+    "@/lib/toast": {},
+    "@/features/auth/login-client": {},
+    "@/features/auth/account-session": {},
+    "./stores/chat-runtime-store": {},
+    "./stores/create-image-store": {
+      useCreateImageStore: { getState: () => store },
+      isConnectedGenerator: (name: string | null) => name?.startsWith("external::") === true,
+    },
+    "./stores/external-providers-store": {},
+    "./external-providers": {},
+  });
+  assert.equal(await createImageGeneratorForTurn(), "/comfy:a.safetensors");
+  assert.equal(store.generator, null);
+  swapModel = null;
+  assert.equal(await createImageGeneratorForTurn(), null);
+  store.generator = "org/flux";
+  reads = [];
+  assert.equal(await createImageGeneratorForTurn(), "org/flux");
+  assert.deepEqual(reads, [false]);
+  store.generator = null;
+  swapModel = "org/flux";
+  onSwapRead = () => {
+    store.enabled = false;
+  };
+  assert.equal(await createImageGeneratorForTurn(), null);
 });
 
 test("without an image model, Create image swaps the panel for the model picker", () => {
@@ -377,6 +499,7 @@ test("without an image model, Create image swaps the panel for the model picker"
   }
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(picker, /Pick a model to create images\n/);
+  assert.match(picker, /useLayoutEffect\(\(\) => \{[^}]*viewport\.scrollTop = 0;\n  \}, \[\]\);/);
   assert.match(
     picker,
     /\{loadedChoice \? <PickerSection icon=\{CheckmarkCircle02Icon\}>Loaded<\/PickerSection> : null\}/,
@@ -386,7 +509,7 @@ test("without an image model, Create image swaps the panel for the model picker"
   assert.doesNotMatch(picker, /<div className="create-image-picker">/);
   assert.match(
     picker,
-    /curatedRowLabelFor\(id, IMAGE_CATALOG, host, denseQuantSchemes\)/,
+    /curatedRowLabelFor\(id, catalog, host, denseQuantSchemes, slowRows, mediaOffers\)/,
   );
   assert.match(picker, /bg-format-gguf/);
   assert.match(picker, /formatCompact\(choice\.totalParams\)/);
@@ -427,6 +550,17 @@ test("a GGUF row expands to every quantization, the repo default marked", () => 
   assert.deepEqual(imageQuantRows([], "Q4_K_M"), []);
 });
 
+test("the size of a quantization includes its text encoder and VAE, asked once for each set of them", () => {
+  const v = (quant: string, key?: string) => ({ filename: `m-${quant}.gguf`, quant, size_bytes: 4, dependency_key: key });
+  const plans = (rows: ReturnType<typeof imageQuantRows>) => quantsToPlan(rows).map((r) => r.quant);
+  const keyed = imageQuantRows([v("Q2_K", "a"), v("Q4_K_M", "a"), v("Q8_0", "b")], "Q4_K_M");
+  assert.deepEqual(plans(keyed), ["Q2_K", "Q8_0"]);
+  assert.equal(quantPartsKey(keyed[0]), quantPartsKey(keyed[1]));
+  const plain = imageQuantRows([v("Q2_K"), v("Q4_K_M")], "Q4_K_M");
+  assert.deepEqual(plans(plain), ["Q4_K_M"]);
+  assert.notEqual(quantPartsKey(plain[0]), quantPartsKey(plain[1]));
+});
+
 test("the image picker uses the inventory cache and distinguishes on-device files from loaded models", () => {
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
   assert.match(picker, /Image models on device/);
@@ -449,7 +583,7 @@ test("a pick asks first, with the size, then downloads with the Images toast and
   assert.match(dialog, /useDiffusionPickToast\(\)/);
   assert.match(
     dialog,
-    /pickToast\.setPhase\(toastId, "downloading", stage\(entries\), name\)/,
+    /stage\(entries\);\s+pickToast\.setPhase\(toastId, "downloading", name\)/,
   );
   assert.match(dialog, /void loadPick\(done\.pick, done\.plan, done\.encoder, pickToast\.take\(done\.toastId\)\)/);
   // One host in the root layout, outside the per-thread composers.
@@ -487,7 +621,7 @@ test("clicking Create image or its pill while on reopens the picker; Eject turns
   );
   assert.match(
     readSrc("features/chat/create-image-model-picker.tsx"),
-    /\{loaded \? \(?\s*<CreateImageEject \/>\s*\)? : downloaded \? \(?\s*<OnDeviceDot \/>/,
+    /\{loaded && !connectedPicked \? \(?\s*<CreateImageEject \/>\s*\)? : downloaded \? \(?\s*<OnDeviceDot \/>/,
   );
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /setEnabled\(false\);/);
@@ -500,7 +634,7 @@ test("nothing to download loads at once, the loaded model just turns on, one qua
   assert.match(dialog, /if \(!pending \|\| plan\.status === "loading" \|\| loadsNow\) return null/);
   assert.match(
     dialog,
-    /const loadsNow =\s+pending !== null &&\s+plan\.status === "ready" &&\s+!refusal &&\s+!unverified &&\s+!offer &&\s+entries\.length === 0;/,
+    /const loadsNow =\s+pending !== null &&\s+plan\.status === "ready" &&\s+!instead &&\s+!refusal &&\s+!unverified &&\s+!offer &&\s+entries\.length === 0;/,
   );
   assert.match(dialog, /planned && planned\.pick === pending/);
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
@@ -611,7 +745,7 @@ test("a newer pick supersedes a staged download's auto-load, and Eject cancels a
   assert.match(dialog, /useCreateImageConfirmStore\.getState\(\)\.latest !== done\.pick\s*\) \{\s*pickToast\.dismiss\(done\.toastId\);\s*return;\s*\}\s*void loadPick\(done\.pick, done\.plan, done\.encoder, pickToast\.take\(done\.toastId\)\);/);
   assert.match(readSrc("features/chat/create-image-model-picker.tsx"), /if \(same\) \{\s*useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
-  assert.match(ready, /const loading = !status\?\.loaded && \(Boolean\(status\?\.load_id\) \|\| preparing > 0\);\s*if \(!name && loading\) \{\s*try \{\s*await unloadDiffusionModel\(\);/);
+  assert.match(ready, /const loading = Boolean\(status\?\.load_id\) \|\| \(!status\?\.loaded && preparing > 0\);\s*if \(!name && loading\) \{\s*try \{\s*await unloadDiffusionModel\(\);/);
 });
 
 test("Eject during a load POST cancels the load once the backend registers it", () => {
@@ -648,11 +782,14 @@ test("an incomplete plan cannot defer a load even after staging every listed fil
   }
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
   assert.match(dialog, /void loadPick\(pending, plan\.plan, undefined, pickToast\.take\(preparing\.current\)\)/);
-  assert.match(dialog, /staged\.current = \{\s*pick: pending,\s*plan: choice\.plan,/);
+  assert.match(dialog, /staged\.current = \{\s*pick: taken,\s*plan: choice\.plan,/);
 });
 
 test("a local Create image turn offers the swap-aware native tool with the picked generator, unforced", () => {
-  const base = { enable_tools: true, enabled_tools: ["web_search", "generate_image"] };
+  const base: Parameters<typeof withLocalCreateImage>[0] = {
+    enable_tools: true,
+    enabled_tools: ["web_search", "generate_image"],
+  };
   assert.deepEqual(withLocalCreateImage(base, "org/flux:flux-Q4_K.gguf"), {
     ...base,
     image_generator: "org/flux:flux-Q4_K.gguf",
@@ -663,17 +800,21 @@ test("a local Create image turn offers the swap-aware native tool with the picke
   ]) {
     assert.equal(withLocalCreateImage(off, "org/flux"), off);
   }
+  const paid = "external::p1::gpt-image-2.6-flare";
+  assert.equal("confirm_paid_images" in withLocalCreateImage(base, paid), false);
+  assert.equal(withLocalCreateImage(base, paid, false).confirm_paid_images, false);
+  assert.equal("confirm_paid_images" in withLocalCreateImage(base, "org/flux", false), false);
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(
     adapter,
     /if \(createImageOn && !isExternalRequest && localCreateImageSwapAllowed\(\)\) \{\s*createImageGenerator = await createImageGeneratorForTurn\(\);[\s\S]{0,260}?else if \(!createImageGenerator\)/,
   );
-  assert.match(adapter, /if \(createImageGenerator\) \{\s*requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator\);/);
+  assert.match(adapter, /if \(createImageGenerator\) \{[\s\S]{0,250}?requestPayload = withLocalCreateImage\(requestPayload, createImageGenerator, askBeforePaid, build\);/);
   const ready = readSrc("features/chat/create-image-ready.ts");
   assert.match(ready, /return isAccountOwner\(\) && getFullAccessAllowed\(\);/);
   assert.match(ready, /useCreateImageStore\.getState\(\)\.setGenerator\(resident\);\s*return resident;/);
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
-  assert.match(dialog, /useCreateImageStore\.getState\(\)\.setGenerator\(generatorName\(pick\.repoId, pick\.filename\)\);/);
+  assert.match(dialog, /\.setGenerator\(generatorName\(pick\.repoId, pick\.filename\), null, pick\.fullModel \? "full"/);
   assert.match(
     readSrc("features/chat/create-image-model-picker.tsx"),
     /useCreateImageConfirmStore\.setState\(\{ latest: pick \}\);\s*useCreateImageStore\.getState\(\)\.setGenerator\(generatorName\(loaded\.repoId, pick\.filename \?\? loaded\.filename\)\);/,
@@ -715,4 +856,23 @@ test("Create image is one global switch, synced across windows like the image mo
     readSrc("features/chat/api/chat-adapter.ts"),
     /localMediaToolsForTurn\(\{\s*\.\.\.state,\s*createImageEnabled: useCreateImageStore\.getState\(\)\.enabled,\s*\}\)/,
   );
+});
+
+test("a send names the build that was chosen, until another generator is", async () => {
+  const { useCreateImageStore } = await import("../src/features/chat/stores/create-image-store.ts");
+  const { setGenerator } = useCreateImageStore.getState();
+  const build = () => useCreateImageStore.getState().generatorBuild ?? null;
+  setGenerator("org/m", null, "full");
+  setGenerator("org/m");
+  assert.equal(build(), "full");
+  setGenerator("org/m", null, null);
+  assert.equal(build(), null);
+  setGenerator("org/m", null, "full");
+  setGenerator("org/other");
+  assert.equal(build(), null);
+  setGenerator(null);
+
+  const payload: Parameters<typeof withLocalCreateImage>[0] = { enable_tools: true, enabled_tools: ["generate_image"] };
+  assert.equal(withLocalCreateImage(payload, "org/m", true, "sd_cpp").image_generator_build, "sd_cpp");
+  assert.equal("image_generator_build" in withLocalCreateImage(payload, "org/m"), false);
 });

@@ -42,7 +42,7 @@ export async function readFrames(
   }
 }
 
-/** Resolves true on an orderly rotation after receiving frames. Other closes use HTTP fallback. */
+/** False means: fall back to HTTP. */
 export function readSocketFrames(
   socket: WebSocket,
   signal: AbortSignal,

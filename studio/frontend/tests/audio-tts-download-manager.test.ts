@@ -20,7 +20,7 @@ test("uncached remote TTS GGUFs stage the picked quant through the shared manage
   );
   assert.match(
     source,
-    /const exactGguf = exactGgufLoadSelector\(meta\)[\s\S]*loadOrStageTtsModel\(id, exactGguf, meta\)/,
+    /const exactGguf = exactGgufLoadSelector\(meta\)[\s\S]*loadOrStageTtsModel\(id, exactGguf, meta, tool\)/,
   );
 });
 
@@ -73,7 +73,7 @@ test("a preflight that loses to generation queues its load until generation ends
   );
   assert.match(
     source,
-    /generateAbort\.current = null;\s*updateGenerationPhase\(null\);\s*busyRef\.current = null;\s*setBusy\(null\);\s*if \(activeRef\.current && modeRef\.current === "speak"\)\s*replayQueuedTtsPick\(\)/,
+    /generateAbort\.current = null;\s*job\.onEnd\?\.\(\);\s*release\(\);\s*if \(activeRef\.current && modeRef\.current === "speak"\)\s*replayQueuedTtsPick\(\)/,
   );
 });
 
@@ -90,7 +90,7 @@ test("a completed load keeps controls disabled until status catches up", () => {
 test("managed completion loads the exact GGUF only when Audio is active and idle", () => {
   assert.match(
     source,
-    /onReady: \(\) => \{[\s\S]*if \(!active \|\| busyRef\.current !== null\)[\s\S]*stagedTtsLoadDeferred\.current = true/,
+    /onReady: \(\) => \{[\s\S]*!active \|\|\s*busyRef\.current !== null \|\|\s*useRunQueueStore\.getState\(\)\.waiting\.length > 0\s*\) \{\s*stagedTtsLoadDeferred\.current = true/,
   );
   assert.match(
     source,
@@ -119,7 +119,7 @@ test("switching to Transcribe invalidates a pending staged TTS auto-load", () =>
   );
   assert.match(
     source,
-    /if \(nextMode === mode\)[\s\S]*return true;[\s\S]*if \(\s*!canTransitionAudioMode\(busyRef\.current, generationPhaseRef\.current\)\s*\)[\s\S]*return false;[\s\S]*if \(nextMode === "transcribe"\) invalidatePendingTtsSelection\(\)/,
+    /if \(nextMode === mode\)[\s\S]*return true;[\s\S]*if \(!canTransitionAudioMode\(busyRef\.current\) && !fetching\)[\s\S]*return false;[\s\S]*if \(nextMode === "transcribe"\) invalidatePendingTtsSelection\(\)/,
     "a rejected mode switch must not discard the still-owned staged load",
   );
 });
@@ -141,6 +141,6 @@ test("Mac sibling inspection reserves the lifecycle slot before awaiting invento
 test("a cancelled, failed or session-reset staged TTS download clears the pending load", () => {
   assert.match(
     source,
-    /useStagedDownload\(\{\s*scopeId: "audio",[\s\S]*?onCancelled: invalidatePendingStagedTts,\s*onReset: invalidatePendingStagedTts,\s*\}\);/,
+    /useStagedDownload\(\{\s*scopeId: "audio",[\s\S]*?onCancelled: forgetStagedTts,\s*onReset: forgetStagedTts,\s*\}\);/,
   );
 });

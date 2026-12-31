@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Load Spark-TTS LoRA checkpoints whose adapter_config.json names the repo root instead of LLM/."""
-
 from __future__ import annotations
 
 import contextlib
@@ -24,7 +22,7 @@ _ADAPTER_VIEW_SKIP = ("optimizer", "scheduler", "rng_state", "training_args")
 def _spark_tts_llm_dir(
     base: str, hf_token: Optional[str] | bool, local_files_only: Optional[bool]
 ) -> Optional[Path]:
-    """``<base>/LLM`` when ``base`` is a Spark-TTS repo root (no config.json of its own), else None."""
+    """Returns <base>/LLM for a Spark-TTS repo root (no config.json), else None."""
     if not base or base.replace("\\", "/").rstrip("/").lower().endswith("/llm"):
         return None
     root = Path(base).expanduser()
@@ -55,11 +53,7 @@ def spark_tts_adapter_load_target(
     hf_token: Optional[str] | bool = None,
     local_files_only: Optional[bool] = None,
 ):
-    """Yield a path FastModel.from_pretrained can load a Spark-TTS checkpoint from.
-
-    Adapters saved before #13411 name the repo root (no config.json) as their base; they load through a temporary
-    copy whose adapter_config.json names LLM/, leaving the checkpoint untouched.
-    """
+    """Adapters saved before #13411 name the repo root; load a temp copy naming LLM/, original untouched."""
     checkpoint = Path(checkpoint_path).expanduser()
     llm = None
     try:

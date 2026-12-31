@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""The published tag list must stay short: :core, :latest, :studio, the release tags,
-and one dated nightly pin per image. Per-run handles are removed by cleanup."""
-
 from __future__ import annotations
 
 import os
@@ -94,7 +91,7 @@ def _run_pin(step: dict, tmp_path: Path, *, gh: str) -> tuple[subprocess.Complet
 
 
 def test_the_pin_date_is_the_run_creation_date(doc: dict, tmp_path: Path):
-    """created_at is fixed at the first attempt, unlike run_started_at and the clock, so a late rerun cannot claim today's pin with an older commit."""
+    """created_at is fixed at the first attempt, so a late rerun cannot claim today's pin."""
     step = _pin_step(doc)
     assert doc["jobs"]["prepare"]["permissions"].get("actions") == "read"
     assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
@@ -140,7 +137,7 @@ def cleanup_job(doc: dict) -> dict:
 
 
 def test_cleanup_runs_after_everything_except_an_overridden_dispatch(cleanup_job: dict, doc: dict):
-    """A default-input dispatch on the default branch publishes the stable tags, so its handles are not its only names and must go like a push's."""
+    """A default-input dispatch on the default branch publishes stable tags, so its handles must go."""
     assert set(cleanup_job["needs"]) == {"merge", "merge-studio", "hub-readme", "smoke-test"}
     cond = cleanup_job["if"]
     assert cond.startswith("${{ always() && (github.event_name != 'workflow_dispatch' || (")
@@ -248,7 +245,7 @@ def test_a_new_dated_pin_is_created(doc: dict, job: str, tmp_path: Path):
 @pytest.mark.parametrize("job", ["merge", "merge-studio"])
 @pytest.mark.parametrize("code", ["000", "429", "503"])
 def test_an_unanswered_probe_stops_the_merge(doc: dict, job: str, code: str, tmp_path: Path):
-    """Anything but 404 used to count as absent, and bash -e is off inside the probe's condition, so a transport failure or a 429 became an overwrite."""
+    """bash -e is off inside the probe's condition, so only a 404 may count as absent."""
     step = _manifest_step(doc, job)
     res, log = _run_manifest(
         step,
@@ -388,7 +385,7 @@ def test_the_daily_run_prunes_only_old_dated_pins(cleanup_job: dict, tmp_path: P
 
 
 def test_the_prune_follows_every_page(cleanup_job: dict, tmp_path: Path):
-    """The listing is newest first and two pins a day pass 100 tags inside the retention window, so expired pins live on pages a single request never returns."""
+    """The listing is newest first, so expired pins sit beyond the first page."""
     step = cleanup_job["steps"][-1]["run"]
     res, log = _run_cleanup(
         step,

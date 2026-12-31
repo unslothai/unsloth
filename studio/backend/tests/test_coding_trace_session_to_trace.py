@@ -314,6 +314,11 @@ _STOPPED = {"incomplete": {"reason": "cancelled"}}
         (_STOPPED, [], [("user", "go"), ("assistant", "Response stopped")]),
         (_STOPPED, _text("   "), [("user", "go"), ("assistant", "Response stopped")]),
         (
+            {"researchRunId": "r", "researchStatus": "cancelled"},
+            [],
+            [("user", "go"), ("assistant", "Response stopped")],
+        ),
+        (
             {"incomplete": {"reason": "length"}},
             [{"type": "reasoning", "text": "hmm"}, _call("k", result = None)],
             [("user", "go"), ("assistant", "Response hit the Max Tokens limit")],

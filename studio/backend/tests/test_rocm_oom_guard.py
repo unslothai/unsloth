@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins ROCm OOM-guard classification and fraction policy; Strix Halo was once misread as discrete."""
-
 from __future__ import annotations
 
 import re
@@ -23,7 +21,7 @@ from core.training.worker import (
 
 GIB = 1024**3
 
-# Derived from the reserve: below this pool size the percentage arm wins, above it the byte arm.
+# Below this pool size the percentage arm wins, above it the byte arm.
 _CROSSOVER_BYTES = int(_UNIFIED_OS_RESERVE_BYTES / _UNIFIED_MAX_RESERVE_FRACTION)
 _HISTORICAL_CAP = 1.0 - _UNIFIED_MAX_RESERVE_FRACTION
 
@@ -33,19 +31,15 @@ _CLAMP_BYTES = int(_UNIFIED_OS_RESERVE_BYTES / (1.0 - _DISCRETE_MEM_FRACTION))
 
 
 def _expected_unified_fraction(total_bytes: int) -> float:
-    """The reserve policy, restated independently of the implementation."""
     reserve = min(_UNIFIED_MAX_RESERVE_FRACTION, _UNIFIED_OS_RESERVE_BYTES / total_bytes)
     return min(1.0 - reserve, _DISCRETE_MEM_FRACTION)
 
 
 def _props(**kwargs) -> SimpleNamespace:
-    """Build a fake device-properties object with the given attributes."""
     return SimpleNamespace(**kwargs)
 
 
 class TestIsIntegratedSignal:
-    """A truthy hipDeviceProp_t.integrated upgrades an APU, and 0 or absent never downgrades."""
-
     def test_integrated_upgrades_unknown_apu(self) -> None:
         props = _props(gcnArchName = "gfx1103", name = "Radeon 780M", is_integrated = 1)
         gcn, is_unified = _rocm_classify_unified_memory(props)
@@ -76,17 +70,15 @@ class TestIsIntegratedSignal:
 
 
 class TestCanonicalGcnArchName:
-    """gcnArchName is present and populated."""
-
     @pytest.mark.parametrize(
         "arch, expected_unified",
         [
-            ("gfx1150", True),  # Strix Point
-            ("gfx1151", True),  # Strix Halo
-            ("gfx1152", True),  # Krackan Point
-            ("gfx1100", False),  # Navi 31 (RX 7900 XTX), discrete
-            ("gfx906", False),  # MI50, discrete
-            ("gfx1201", False),  # RX 9070 XT, discrete
+            ("gfx1150", True),
+            ("gfx1151", True),
+            ("gfx1152", True),
+            ("gfx1100", False),
+            ("gfx906", False),
+            ("gfx1201", False),
         ],
     )
     def test_canonical_attr(self, arch: str, expected_unified: bool) -> None:
@@ -96,15 +88,12 @@ class TestCanonicalGcnArchName:
         assert is_unified is expected_unified
 
     def test_arch_with_colon_suffix_stripped(self) -> None:
-        """gcnArchName can carry xnack/sramecc suffix; only the base is kept."""
         props = _props(gcnArchName = "gfx1151:xnack-", name = "irrelevant")
         gcn, is_unified = _rocm_classify_unified_memory(props)
         assert gcn == "gfx1151"
         assert is_unified is True
 
     def test_canonical_attr_wins_over_name(self) -> None:
-        """Arch attr takes priority; device name is ignored."""
-        # Discrete arch, but name looks like a unified SKU — arch must win.
         props = _props(gcnArchName = "gfx1100", name = "Radeon 890M")
         gcn, is_unified = _rocm_classify_unified_memory(props)
         assert gcn == "gfx1100"
@@ -112,8 +101,6 @@ class TestCanonicalGcnArchName:
 
 
 class TestAlternateSpellingFallback:
-    """gcnArchName is missing but an alternate attr spelling is present."""
-
     @pytest.mark.parametrize(
         "attr_name",
         ["gcn_arch_name", "arch_name", "gfx_arch_name"],
@@ -135,7 +122,6 @@ class TestAlternateSpellingFallback:
         assert is_unified is False
 
     def test_first_non_empty_attr_wins(self) -> None:
-        """With multiple alternate attrs, the first non-empty one wins."""
         props = _props(gcn_arch_name = "gfx1151", arch_name = "gfx1100", name = "irrelevant")
         gcn, is_unified = _rocm_classify_unified_memory(props)
         assert gcn == "gfx1151"
@@ -143,41 +129,31 @@ class TestAlternateSpellingFallback:
 
 
 class TestDeviceNameFallback:
-    """ALL arch attrs absent — classifier must rely solely on device name."""
-
     @pytest.mark.parametrize(
         "device_name",
         [
-            # gfx1150 Strix Point
             "Radeon 890M",
             "AMD Radeon 890M Graphics",
             "RADEON 890M",
             "Radeon 880M",
             "AMD Radeon 880M Graphics",
-            # gfx1151 Strix Halo / Gorgon Halo
             "Radeon 8060S Graphics",
             "AMD Radeon 8060S",
             "Radeon 8050S Graphics",
             "AMD Radeon 8050S",
             "Radeon 8065S Graphics",
             "AMD Radeon 8065S",
-            # gfx1152 Krackan Point
             "Radeon 860M",
             "AMD Radeon 860M Graphics",
             "Radeon 840M",
             "AMD Radeon 840M Graphics",
-            # gfx1153 Krackan Point 2 (Ryzen AI 5 330)
             "AMD Radeon(TM) 820M Graphics",
-            # gfx1151 Strix Halo (Ryzen AI Max 380)
             "AMD Radeon 8040S Graphics",
-            # gfx1103 Phoenix / Hawk Point
             "AMD Radeon(TM) 780M",
             "AMD Radeon 760M Graphics",
             "AMD Radeon 740M",
-            # gfx1035 Rembrandt
             "AMD Radeon 680M",
             "AMD Radeon(TM) 660M",
-            # gfx1036 Raphael / Dragon Range, gfx1037 Mendocino
             "AMD Radeon(TM) 610M",
             "RADEON 8060S GRAPHICS",
             "radeon 8050s",
@@ -217,7 +193,6 @@ class TestDeviceNameFallback:
         ), f"discrete device {device_name!r} should NOT be classified as unified-memory"
 
     def test_empty_name_returns_false(self) -> None:
-        """Absent name must not crash and must default to discrete."""
         props = _props()
         gcn, is_unified = _rocm_classify_unified_memory(props)
         assert gcn == ""
@@ -234,7 +209,7 @@ _WORKER_PY = Path(__file__).resolve().parents[1] / "core" / "training" / "worker
 
 
 class TestMemFractionSelection:
-    """Native Windows total is already the WDDM budget, so a sub-1.0 fraction would double-tax it."""
+    """Windows total is already the WDDM budget; a sub-1.0 fraction would double-tax it."""
 
     def test_unified_win32_uses_budget_exact_fraction(self) -> None:
         assert _rocm_memory_fraction(128 * GIB, True, "win32") == 1.0
@@ -244,13 +219,11 @@ class TestMemFractionSelection:
         assert _rocm_memory_fraction(128 * GIB, False, "linux") == _DISCRETE_MEM_FRACTION
 
     def test_win32_unified_logs_vgm_hint(self) -> None:
-        """Users must learn the WDDM budget is raisable (BIOS UMA / AMD
-        Software Variable Graphics Memory) instead of assuming a bug."""
         source = _WORKER_PY.read_text(encoding = "utf-8")
         assert "Variable Graphics Memory" in source
 
     def test_guard_delegates_to_the_fraction_helper(self) -> None:
-        """Section 1g runs only on ROCm, which CI lacks, so this pins the source wiring instead."""
+        """ROCm-only code that CI cannot run, so pin the source wiring."""
         source = _WORKER_PY.read_text(encoding = "utf-8")
         assert "_mem_fraction = _gpu_memory_fraction(" in source
         # From torch 2.10 the allocator multiplies by totalGlobalMem; before that, the driver's total.
@@ -258,7 +231,6 @@ class TestMemFractionSelection:
         assert "if _env_fraction is not None" in source
 
     def test_guard_reports_a_props_vs_driver_total_gap(self) -> None:
-        """The guard must report both totals; no CI machine reproduces a props-vs-driver gap."""
         source = _WORKER_PY.read_text(encoding = "utf-8")
         assert "mem_get_info(_mem_index)[1]" in source
         assert "if not _allocator_divides_by_props_total(" in source
@@ -268,8 +240,6 @@ class TestMemFractionSelection:
 
 
 class TestUnifiedLinuxReserve:
-    """Unified Linux pools reserve min(20% of total, 16 GiB), not a flat 0.80 that withheld ~25 GiB."""
-
     @pytest.mark.parametrize("share_of_crossover", [0.1, 0.2, 0.4, 0.8, 1.0])
     def test_at_or_below_crossover_is_unchanged(self, share_of_crossover: float) -> None:
         # Exact, not approx: approx(0.80) would accept 0.7999999999999999.
@@ -288,7 +258,7 @@ class TestUnifiedLinuxReserve:
 
     @pytest.mark.parametrize("pool_gib", [96, 128, 156, 160, 161, 256, 1024])
     def test_never_exceeds_the_090_recorded_as_starving(self, pool_gib: int) -> None:
-        # 0.90 is a field measurement (128 GiB pool starved the OS); deliberately not derived.
+        # 0.90 starved the OS on a 128 GiB pool; deliberately not derived.
         assert _rocm_memory_fraction(pool_gib * GIB, True, "linux") <= 0.90
 
     def test_huge_pools_clamp_to_the_discrete_cap(self) -> None:
@@ -305,8 +275,6 @@ class TestUnifiedLinuxReserve:
 
 
 class TestAllocatorDenominator:
-    """Torch's allocator divides by props.total_memory from 2.10, so the fraction is solved per version."""
-
     @pytest.mark.parametrize(
         "version, props_total",
         [
@@ -383,8 +351,6 @@ class TestAllocatorDenominator:
 
 
 class TestMemFractionEnvOverride:
-    """UNSLOTH_ROCM_MEM_FRACTION overrides the computed fraction; bad values are ignored, never fatal."""
-
     def test_override_wins_over_computed(self) -> None:
         assert _rocm_memory_fraction(128 * GIB, True, "linux", "0.95") == 0.95
 
@@ -404,22 +370,17 @@ class TestMemFractionEnvOverride:
 
 
 class TestParseMemFractionEnv:
-    """The guard's log line tags the fraction 'from <env>' off this parse, so a
-    rejected value has to be indistinguishable from an unset one -- otherwise the
-    log credits an override the user never got."""
-
     @pytest.mark.parametrize("raw, expected", [("0.95", 0.95), ("1.0", 1.0), (" 0.5 ", 0.5)])
     def test_usable_values_parse(self, raw: str, expected: float) -> None:
         assert _parse_mem_fraction_env(raw) == pytest.approx(expected)
 
     @pytest.mark.parametrize("raw", [None, "", "  ", "abc", "O.95", "0", "0.0", "-0.5", "1.5"])
     def test_unusable_values_are_none(self, raw: str | None) -> None:
-        # None is what makes the log say "computed" instead of naming the env var.
         assert _parse_mem_fraction_env(raw) is None
 
     @pytest.mark.parametrize("raw", ["nan", "NaN", "inf", "-inf", "Infinity"])
     def test_non_finite_values_are_rejected(self, raw: str) -> None:
-        # NaN fails every comparison; rewriting the bound as `<= 0.0 or > 1.0` would let it through.
+        # NaN fails every comparison, so a `<= 0.0 or > 1.0` bound would let it through.
         assert _parse_mem_fraction_env(raw) is None
 
     @pytest.mark.parametrize("raw", ["abc", "1.5", "0"])

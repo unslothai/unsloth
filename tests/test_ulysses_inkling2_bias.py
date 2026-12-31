@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The Ulysses Inkling 2 whole sequence bias equals the gather over an int64 [T, T] distance (the formulation it
-replaces) bit for bit, values and gradients, without building any [T, T] index."""
-
 import itertools
 
 import pytest

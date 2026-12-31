@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The literal gates in redact_log_text skip only rules that cannot match, so the output must equal running every rule."""
-
 from __future__ import annotations
 
 import random
@@ -14,7 +12,7 @@ from utils import log_redaction as lr
 
 
 def _reference(text: str) -> str:
-    """Every rule, ungated, in the same order as redact_log_text."""
+    """Must apply rules in redact_log_text order."""
     if not text:
         return text
     if lr._ANSI_INTRODUCER_RE.search(text):
@@ -116,7 +114,7 @@ _FRAGMENTS = [
     "{",
     "\n",
     "\r",
-    # Characters IGNORECASE folds onto ASCII letters: lowercasing alone would miss these.
+    # IGNORECASE folds these onto ASCII letters, so lowercasing alone would miss them.
     "K",
     "ſ",
     "İ",
@@ -139,7 +137,7 @@ _FRAGMENTS = [
     "eos_token_id",
     "checkpoint-sk-9f8a",
 ]
-# One real-shaped secret per alternative of every gated rule: a gate missing a literal leaves its sample clear.
+# One secret per alternative of each gated rule, to catch a gate missing a literal.
 _SHAPED_SECRETS = [
     "hf_abcdefghijklmnopqrstuvwx",
     "hf_oauth_abcdefghijklmnopqrstuvwx",
@@ -237,7 +235,7 @@ def test_every_pattern_gate_literal_is_in_its_rule():
                 literal,
                 pattern.pattern,
             )
-            # A case-insensitive rule could match the literal in another case, which the plain substring gate misses.
+            # A plain substring gate misses other cases of case-insensitive rules.
             assert not pattern.flags & re.IGNORECASE or literal.upper() == literal.lower(), literal
 
 

@@ -12,7 +12,7 @@ test("the disabled-control lookup on pointermove skips message rows instead of w
   const fn = src.slice(src.indexOf("function disabledUnder"), src.indexOf("\n}\n", src.indexOf("function disabledUnder")));
   assert.match(fn, /hasAttribute\("data-role"\) \? NodeFilter\.FILTER_REJECT/);
   assert.match(fn, /if \(!hit\.querySelector\("\[data-role\]"\)\)/);
-  // The skip relies on message rows (and only them) carrying data-role.
+  // Only message rows may carry data-role.
   const thread = read("components/assistant-ui/thread.tsx");
   assert.match(thread, /data-role="assistant"/);
   assert.match(thread, /data-role="user"/);

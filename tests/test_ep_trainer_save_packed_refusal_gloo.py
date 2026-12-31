@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Expert parallel whole-model saves with frozen packed expert stacks (gloo CPU, 2 ranks): the Trainer's save_model
-refuses as save_pretrained does, instead of handing the writer only rank 0's experts; adapter saves still write."""
 
 import multiprocessing
 import os
@@ -55,7 +53,7 @@ class _Block(torch.nn.Module):
     def __init__(self, pe):
         super().__init__()
         self.experts = _Experts(pe)
-        self.gate = torch.nn.Linear(2, 4, bias = False)  # trainable router
+        self.gate = torch.nn.Linear(2, 4, bias = False)
 
 
 class _Model(torch.nn.Module):
@@ -69,7 +67,6 @@ class _Model(torch.nn.Module):
         state_dict = None,
         **kwargs,
     ):
-        # Writes exactly what it is handed, as transformers' save_pretrained does with an explicit state dict.
         torch.save(
             {k: v.data.clone() if hasattr(v, "data") else v for k, v in state_dict.items()},
             os.path.join(directory, "state.pt"),
@@ -153,7 +150,7 @@ def _worker(rank, world, tmp, case, kwargs):
     )
     try:
         res = globals()[case](rank, world, tmp, **kwargs)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-3000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
@@ -191,7 +188,7 @@ def _spawn(
 
 def _ok(results):
     assert all(r is not None and "error" not in r for r in results), results
-    for r in results:  # each arm imports its own tree
+    for r in results:
         assert r["file"].startswith(os.path.join(REPO, "unsloth")), (r["file"], REPO)
 
 
@@ -202,5 +199,4 @@ def test_trainer_save_model_refuses_a_whole_model_with_packed_expert_stacks():
     for r in results:
         assert r["local"][0] == 2, results  # each rank keeps 2 of the 4 packed experts
         assert r["save_pretrained"].startswith("refused"), results
-        # main wrote rank 0's 2 experts as the whole model ((2, 1, 32) of the (4, 1, 32) stack)
         assert str(r["trainer"]).startswith("refused"), results

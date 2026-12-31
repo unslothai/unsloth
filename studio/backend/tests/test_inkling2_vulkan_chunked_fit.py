@@ -24,6 +24,8 @@ from core.inference.llama_cpp import (  # noqa: E402
 )
 from test_inkling2_banded_quant_kv import _inkling2_mini  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("inkling2_vulkan_chunked_fit")
+
 MIB = 1 << 20
 CTX, SLOTS, UB = 180224, 2, 512
 # Reporter's startup log (bundled b13171-mix-b01aa90, Vulkan0).
@@ -147,8 +149,8 @@ def test_other_backends_and_unknown_builds_are_unchanged(monkeypatch, support):
     assert on == off
 
 
-@pytest.mark.parametrize("kv,fa", [("q8_0", True), ("q4_0", True), ("f16", False)])
-def test_vulkan_quantized_cache_or_no_flash_attention_keeps_the_unchunked_bound(kv, fa):
+@pytest.mark.parametrize("kv,fa", [("q8_0", False), ("q4_0", False), ("f16", False)])
+def test_vulkan_without_flash_attention_keeps_the_unchunked_bound(kv, fa):
     b = _inkling2_mini(VULKAN_B13171)
     dense = UB * (8 * 24 + 4)
     assert b._compute_buffer_ctx_bytes(CTX, UB, kv, flash_attn = fa, n_parallel = SLOTS) >= dense * CTX
@@ -188,8 +190,9 @@ def _fit(
 
 
 def test_context_search_finds_a_fit_past_a_chunk_step(monkeypatch):
-    # The chunk drops from 128 to 64 rows past 174,592 cells, so 180K is cheaper than 174K; a plain
-    # bisection over 300,032 gave up at 146,432 though 185,344 fits.
+    # Price drops at chunk steps defeat plain bisection.
+    # Windows with a CUDA build keeps more of the card free, which moves both numbers.
+    monkeypatch.setattr(LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *a: False))
     b = _inkling2_mini(VULKAN_B13171)
     assert _fit(b, 9000, requested = 300032)[0] == 185344
     monkeypatch.setattr(b, "_ctx_price_drops", lambda *a, **k: ())

@@ -23,7 +23,7 @@ from studio_mcp.forward import forward, parse_json
 from studio_mcp.outputs import JobStatus, VideoJobRef
 from studio_mcp.tools import as_dict, number, opt_text, try_json
 
-# core/inference/video_families.py VIDEO_GENERATION_BUSY_MSG; a test pins the two together.
+# Copy of VIDEO_GENERATION_BUSY_MSG in core/inference/video_families.py.
 BUSY_MESSAGE = "A video generation is already in progress."
 PREFIX = "vq_"
 POLL_S = 2.0
@@ -41,27 +41,23 @@ PROGRESS = "/api/inference/video/generate-progress"
 class QueuedVideo:
     id: str
     account_id: str
-    # Dropped once settled: the body can carry ~40 MiB of reference images and the caller its token.
+    # Dropped once settled: the body can hold ~40 MiB and the caller a token.
     caller: Optional[Caller] = field(repr = False)
     body: Optional[dict] = field(repr = False)
     hints: Optional[dict] = field(default = None, repr = False)
-    # queued, submitted, failed or cancelled.
     status: str = "queued"
     video_id: Optional[str] = None
     error: Optional[str] = None
-    # True while its POST is in flight, when it can no longer be withdrawn.
     posting: bool = False
     enqueued_at: float = field(default_factory = time.monotonic)
 
 
 _items: "OrderedDict[str, QueuedVideo]" = OrderedDict()
 _waiting: dict[str, deque] = {}
-# account -> (video id, monotonic submission time) of the video this account's queue waits on.
 _running: dict[str, tuple[str, float]] = {}
 _admission: dict[str, asyncio.Lock] = {}
-# account -> seconds the last video in this queue took.
 _clip_s: dict[str, float] = {}
-# Held here so each pump outlives the tool call that started it.
+# Held so each pump outlives its tool call.
 _pumps: dict[str, asyncio.Task] = {}
 
 
@@ -92,7 +88,7 @@ def _is_busy(response: httpx.Response) -> bool:
 
 
 def _ended(item: QueuedVideo) -> bool:
-    # Videos run one at a time: a submitted one keeps its queue id valid until the next starts.
+    # A submitted video's queue id stays valid until the next one starts.
     if item.status == "queued" or item.posting:
         return False
     running = _running.get(item.account_id)
@@ -141,7 +137,6 @@ def _settle(
     if waiting and item in waiting:
         waiting.remove(item)
     item.status, item.error, item.posting = status, error, False
-    # Only _submit reads these, and only while queued; a settled record answers get_job alone.
     item.body, item.hints, item.caller = None, None, None
 
 
@@ -151,18 +146,16 @@ async def _wait_for_running(caller: Caller) -> None:
     while (running := _running.get(caller.account_id)) is not None:
         video_id, submitted_at = running
         try:
-            # Bounded: a stalled read counts as a failed one rather than holding the queue forever.
             read = await asyncio.wait_for(try_json(caller, _video_path(video_id)), READ_S)
         except asyncio.TimeoutError:
             read = None
         job = as_dict(read)
-        # A failed read is no proof the video ended: only a run of them (it is gone) ends the wait.
         misses = 0 if isinstance(read, dict) else misses + 1
         if job.get("status") in RUNNING or 0 < misses < MAX_MISSES:
             seen = seen or job.get("status") in RUNNING
             await asyncio.sleep(POLL_S)
             continue
-        # Only a video this wait saw running gives a clip time; an old one would inflate every ETA.
+        # Time only videos seen running; old ones inflate ETAs.
         if job.get("status") == "completed" and seen:
             _clip_s[caller.account_id] = time.monotonic() - submitted_at
         if _running.get(caller.account_id) == running:
@@ -170,7 +163,6 @@ async def _wait_for_running(caller: Caller) -> None:
 
 
 def _retry_after(response: httpx.Response) -> Optional[float]:
-    # gpu_busy comes flat ({error, retry_after}) or inside detail / an OpenAI error.
     body = _json(response) if response.status_code in (409, 503) else {}
     busy = next(
         (
@@ -197,7 +189,6 @@ async def _submit(item: QueuedVideo) -> Optional[float]:
             item.caller, "POST", "/v1/videos", json_body = item.body, hub_header = True
         )
     except httpx.HTTPError:
-        # Unsloth Studio restarting or slow to answer: the clip stays queued.
         return RETRY_S
     finally:
         item.posting = False
@@ -240,7 +231,6 @@ async def _pump(account_id: str) -> None:
                 _settle(head, "failed", error = "Unsloth Studio could not start the queued video.")
         if caller is None:
             return
-        # Follow the last clip it started to the end, so its record can be dropped once it is done.
         with contextlib.suppress(Exception):
             await _wait_for_running(caller)
         if not _waiting.get(account_id):
@@ -254,7 +244,7 @@ async def post_or_queue(
     hints: Optional[dict] = None,
 ) -> Union[dict, VideoJobRef]:
     """POST the video, or queue it when Unsloth Studio is busy with another video (or this account already has videos waiting, to keep their order). Returns the route's job, or the queued video's reference."""
-    # One admission at a time per account; a second call cannot overtake a first still queued.
+    # One admission per account, so a later call cannot overtake one still queuing.
     async with _admission.setdefault(caller.account_id, asyncio.Lock()):
         return await _admit(caller, body, hints)
 
@@ -269,7 +259,7 @@ async def _admit(caller: Caller, body: dict, hints: Optional[dict]) -> Union[dic
                 _running[caller.account_id] = (video_id, time.monotonic())
             return job
     if caller.call_scoped:
-        # A queued clip is posted later with this caller's token, which is revoked when this call returns.
+        # This caller's token is revoked on return, so its clip cannot be queued.
         raise tool_error(
             "Unsloth Studio is making another video, so this one was not started. Try again once it finishes.",
             tag = "gpu_busy",
@@ -288,7 +278,6 @@ async def _position_eta(item: QueuedVideo) -> tuple[Optional[int], Optional[floa
         return None, None
     position = waiting.index(item) + 1
     try:
-        # Bounded, like every status read here: a stalled one leaves the ETA unknown.
         return position, await asyncio.wait_for(_eta(item.caller, position), READ_S)
     except Exception:
         return position, None
@@ -323,7 +312,7 @@ def lookup(account_id: str, queue_id: str) -> QueuedVideo:
 
 async def job_status(item: QueuedVideo) -> JobStatus:
     """get_job's answer for a queue id that has not become a real video."""
-    # Read before the await: the queue can start the item while its position is being priced.
+    # Read before the await: the queue can start the item meanwhile.
     status = item.status
     position, eta = await _position_eta(item) if status == "queued" else (None, None)
     return JobStatus(
@@ -354,7 +343,7 @@ def cancel(account_id: str, queue_id: str) -> tuple[bool, str]:
 def _reset() -> None:
     """Test hook."""
     for task in _pumps.values():
-        with contextlib.suppress(RuntimeError):  # its event loop may be closed already
+        with contextlib.suppress(RuntimeError):
             task.cancel()
     for state in (_items, _waiting, _running, _clip_s, _pumps, _admission):
         state.clear()

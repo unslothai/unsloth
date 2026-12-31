@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Permanent G1 guard for the video queue, shared-denoise clips and the image slot turn: one clip alone never waits,
-is byte-identical under every UNSLOTH_VIDEO_BATCH mode, and is priced and run as one clip."""
+"""G1 guard: one video clip alone never waits and runs as one clip."""
 
 from __future__ import annotations
 
@@ -289,8 +288,11 @@ def test_g1_a_single_image_job_takes_the_slot_without_waiting(monkeypatch):
     monkeypatch.setattr(image_routes, "_engine_rendering", lambda: False)
     sleeps: list = []
     real_sleep = asyncio.sleep
+    owner = threading.get_ident()
 
     async def _sleep(delay, *args, **kwargs):
+        if threading.get_ident() != owner:
+            return await real_sleep(delay, *args, **kwargs)
         if delay:
             sleeps.append(delay)
         return await real_sleep(0)

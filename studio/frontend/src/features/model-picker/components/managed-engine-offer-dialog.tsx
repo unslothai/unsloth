@@ -32,7 +32,7 @@ const QUANTIZATION_NAMES: Record<string, string> = {
   exl3: "EXL3",
 };
 
-/** Root-mounted: a Default-engine load only vLLM / SGLang can run waits here for an engine. */
+/** Default-engine loads that only vLLM / SGLang can run wait here. */
 export function ManagedEngineOfferDialog() {
   const open = useManagedEngineOfferStore((s) => s.open);
   const modelName = useManagedEngineOfferStore((s) => s.modelName);
@@ -44,8 +44,7 @@ export function ManagedEngineOfferDialog() {
     return engine ? [engine] : [];
   });
   const ready = offered.filter((engine) => isEngineReady(engine));
-  // Install sections stay mounted while open, so even an install that finishes between polls
-  // still reaches its success effect and hands the load to that engine.
+  // Install sections stay mounted so an install finishing between polls still fires its success effect.
   const [shown, setShown] = useState<readonly string[]>([]);
   const unshown = offered
     .filter((engine) => !shown.includes(engine.engine))
@@ -90,7 +89,6 @@ export function ManagedEngineOfferDialog() {
         </AlertDialogHeader>
         {offered.length === 0 ? (
           error ? (
-            // The check keeps retrying; say why it is stuck rather than spinning silently.
             <p role="alert" className="text-center text-ui-12 text-destructive">
               Could not check installed engines: {error}
             </p>
@@ -106,7 +104,6 @@ export function ManagedEngineOfferDialog() {
               <section
                 key={engine.engine}
                 aria-label={nameOf(engine.engine)}
-                // The title already names a lone engine; a choice of two needs each labelled.
                 className={cn(
                   "space-y-2",
                   visible.length > 1 && "rounded-2xl border p-3",

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A retry of retry-with-apt-lock.sh first finishes a dpkg its timed-out attempt left interrupted."""
-
 import os
 import stat
 import subprocess
@@ -72,7 +70,7 @@ def _run(
     return proc, log
 
 
-# The helper probes only lock files that exist, so the stubbed fuser never frees `held` without one.
+# The helper probes only existing lock files; without one the stubbed fuser never frees `held`.
 @pytest.mark.skipif(
     not any(Path(p).exists() for p in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock")),
     reason = "needs a dpkg lock file",

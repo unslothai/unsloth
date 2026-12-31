@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A download's first ``unsloth_zoo`` import holds the media import window, so it cannot interleave
-with the post-warm worker's torchao and diffusers imports (half-built ``torchao.kernel``)."""
+"""The first unsloth_zoo import must hold the media import window."""
 
 from __future__ import annotations
 

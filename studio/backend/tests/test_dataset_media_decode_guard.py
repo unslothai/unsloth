@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's dataset media cells and image strings open only files it may read, and never reach
-the Hub with the server's own token; the owner decodes as before."""
-
 from __future__ import annotations
 
 import io
@@ -41,7 +38,7 @@ def guarded(monkeypatch, tmp_path):
     monkeypatch.setattr(hf_cache_settings, "known_hf_hub_caches", lambda: [cache])
     try:
         from utils.security import dataset_media
-    except ImportError:  # a tree without the guard: the tests below show what it lets through
+    except ImportError:
         return
     dataset_media.install()
     dataset_media.install()
@@ -82,9 +79,7 @@ def test_managed_image_cell_naming_a_host_file_is_refused(outside_png):
 
 
 def test_managed_chained_cell_whose_first_hop_reads_a_host_file_is_refused(outside_png):
-    # fsspec opens the first hop of `file://x::hf://...`; only archive hops read through.
-    # Windows: tmp_path (C:) and the checkout (D:) can sit on different drives, so relpath
-    # raises; the drive-letter form `file://C:/...::hf://...` exercises the same guard.
+    # fsspec opens the first hop of a chained path; relpath fails across Windows drives.
     try:
         first_hop = os.path.relpath(outside_png)
     except ValueError:
@@ -334,7 +329,6 @@ def test_managed_member_of_its_own_extracted_archive_still_decodes(extracted_roo
     )
     member = {"bytes": None, "path": str(extracted_root / _extract(archive, ALICE) / "member.png")}
     assert _decode(member, {}).getpixel((0, 0)) == (5, 6, 7)
-    # A later process reads the record left beside the extraction.
     getattr(dataset_media, "_extracted_sources", {}).clear()
     assert _decode(member, {}).getpixel((0, 0)) == (5, 6, 7)
 
@@ -353,7 +347,6 @@ def test_managed_member_of_another_accounts_extracted_archive_is_refused(extract
     with pytest.raises(PermissionError):
         _decode(member, {})
 
-    # An extraction nothing recorded (or whose record names a different archive) has no readable source.
     unrecorded = extracted_root / ("0" * 64) / "member.png"
     unrecorded.parent.mkdir()
     unrecorded.write_bytes(_png((2, 2, 2)))
@@ -394,7 +387,6 @@ def test_managed_extraction_record_is_published_whole(extracted_root):
     from datasets.utils.extract import ExtractManager
 
     top = ExtractManager(cache_dir = None)._get_output_path(str(archive))
-    # A record left empty by an interrupted writer is replaced by the next extraction.
     (extracted_root / (os.path.basename(top) + ".unsloth-source")).write_text("")
     member = {"bytes": None, "path": str(extracted_root / _extract(archive, ALICE) / "member.png")}
     dataset_media._extracted_sources.clear()
@@ -411,7 +403,6 @@ def test_managed_oversized_extraction_record_is_refused_unread(extracted_root, m
     top = _extract(archive, ALICE)
     member = {"bytes": None, "path": str(extracted_root / top / "member.png")}
     sidecar = extracted_root / (top + ".unsloth-source")
-    # A record padded far past any path length is refused without being read whole.
     sidecar.write_text(str(archive) + "\0" * (16 << 20))
     dataset_media._extracted_sources.clear()
     import tracemalloc
@@ -452,7 +443,6 @@ def test_managed_extraction_record_planted_as_fifo_is_refused_without_blocking(
     reader.start()
     reader.join(5)
     if reader.is_alive():
-        # Unblock the stuck open so the thread can end, then fail.
         with open(sidecar, "wb"):
             pass
         reader.join(5)
