@@ -175,6 +175,27 @@ def test_clips_are_held_out_when_there_is_no_separate_evaluation_split(
     assert load(eval_steps = 0)[1] is None
 
 
+@pytest.mark.parametrize("eval_steps", [0.1, 0])
+def test_one_whisper_clip_trains_and_says_that_it_has_no_evaluation(
+    audio_trainer, monkeypatch, eval_steps
+):
+    datasets = pytest.importorskip("datasets")
+    clip = datasets.Dataset.from_dict({"text": ["a"]})
+    monkeypatch.setattr(tmod, "load_dataset", lambda **kw: clip)
+    monkeypatch.setattr(tmod, "ensure_audio_decoding", lambda: True)
+    monkeypatch.setattr(datasets.Dataset, "cast_column", lambda self, *a: self)
+    monkeypatch.setattr(tmod, "require_audio_columns", lambda *a: ("audio", "text", None))
+    monkeypatch.setattr(audio_trainer, "_encode_audio_rows", lambda rows, *a, **k: _NoFormat(rows))
+    audio_trainer.tokenizer = types.SimpleNamespace(feature_extractor = None)
+    audio_trainer._audio_type = "whisper"
+    train, evaluation = audio_trainer.load_and_format_dataset(
+        "org/data", eval_split = "train", eval_steps = eval_steps
+    )
+    assert train["text"] == ["a"] and evaluation is None
+    warnings = audio_trainer.training_progress.warnings
+    assert any("only one clip" in w for w in warnings) is bool(eval_steps)
+
+
 class _NoFormat:
     def __init__(self, rows):
         self._text = list(rows["text"])

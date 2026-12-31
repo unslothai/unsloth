@@ -3607,6 +3607,11 @@ class UnslothTrainer:
             splits = dataset.train_test_split(test_size = 0.06, seed = 42)
             dataset = splits["train"]
             eval_dataset_raw = splits["test"]
+        elif eval_split:
+            self._record_warning(
+                "Evaluation is enabled, but the training dataset has only one clip, so this run "
+                "has no evaluation."
+            )
 
         logger.info(
             f"Whisper preprocessing: audio_col='{audio_col}', text_col='{text_col}', "

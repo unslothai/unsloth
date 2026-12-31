@@ -67,24 +67,22 @@ test("the trained rows follow the inclusive train slice", () => {
 test("an automatic eval holdout shrinks the one-pass recommendation", () => {
   const text = {
     isAudioModel: false,
-    isVisionModel: false,
-    isDatasetAudio: false,
+    selectedModel: "unsloth/Qwen3-4B",
     trainingMethod: "lora",
     datasetFormat: "auto",
   } as const;
-  const audio = { ...text, isAudioModel: true, isDatasetAudio: true };
-  const audioVlm = { ...audio, isVisionModel: true };
-  assert.equal(
-    llmStepGuidance(rowsAfterAutomaticEvalHoldout(48, text, false), 1, 1)?.suggestedSteps,
-    32,
-  );
-  assert.equal(
-    llmStepGuidance(rowsAfterAutomaticEvalHoldout(48, audio, false), 1, 1)?.suggestedSteps,
-    48,
-  );
-  assert.equal(rowsAfterAutomaticEvalHoldout(48, audioVlm, false), 48);
-  assert.equal(rowsAfterAutomaticEvalHoldout(48, audioVlm, true), 32);
-  assert.equal(rowsAfterAutomaticEvalHoldout(48, { ...audioVlm, isDatasetAudio: false }, false), 32);
+  const audio = { ...text, isAudioModel: true, selectedModel: "unsloth/csm-1b" };
+  const whisper = { ...audio, selectedModel: "unsloth/whisper-large-v3" };
+  for (const config of [text, audio]) {
+    assert.equal(
+      llmStepGuidance(rowsAfterAutomaticEvalHoldout(48, config, false), 1, 1)?.suggestedSteps,
+      32,
+    );
+    assert.equal(rowsAfterAutomaticEvalHoldout(31, config, false), 31);
+  }
+  assert.equal(rowsAfterAutomaticEvalHoldout(48, whisper, false), 45);
+  assert.equal(rowsAfterAutomaticEvalHoldout(2, whisper, false), 1);
+  assert.equal(rowsAfterAutomaticEvalHoldout(1, whisper, false), 1);
   assert.equal(rowsAfterAutomaticEvalHoldout(32, { ...text, datasetFormat: "raw" }, false), 32);
   assert.equal(rowsAfterAutomaticEvalHoldout(32, { ...text, trainingMethod: "cpt" }, false), 32);
   assert.equal(rowsAfterAutomaticEvalHoldout(1, text, false), 1);
