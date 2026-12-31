@@ -211,6 +211,38 @@ def test_a_few_experts_at_a_time_give_the_same_stack(monkeypatch, kind, size, sa
         assert not torch.equal(merged.float(), base) and parts.merged_adapters == ["default"]
 
 
+@pytest.mark.parametrize("first, passes", [(1.0, 1), (1e-3, 2)])
+def test_only_a_first_part_unlike_the_rest_costs_a_second_pass(monkeypatch, first, passes):
+    from unsloth.models import _qat_lora_merged_experts as slices
+
+    merged, seen, plain = [], [], slices._delta_slice
+
+    def counted(
+        wrapper,
+        adapter,
+        start,
+        stop,
+        dtype = None,
+    ):
+        seen.append(start)
+        return plain(wrapper, adapter, start, stop, dtype)
+
+    for in_parts in (False, True):
+        model, wrapper, _, _ = _lora("bfloat16")
+        # Small weights keep the LoRA when rounded to nearest, those of the other experts do not.
+        wrapper.get_base_layer().down_proj.data[0] *= first
+        if in_parts:
+            monkeypatch.setattr(lora_merge, "_PART_ELEMENTS", ROWS * COLUMNS)
+            monkeypatch.setattr(slices, "_delta_slice", counted)
+        else:
+            monkeypatch.setattr(lora_merge, "_merge_stack_in_parts", lambda *args: False)
+        model.merge_and_unload()
+        monkeypatch.undo()
+        merged.append(wrapper.get_base_layer().down_proj)
+    assert torch.equal(*merged)
+    assert seen == [*range(EXPERTS)] * passes
+
+
 def test_a_final_merge_never_holds_a_float32_stack(monkeypatch):
     from torch.utils._python_dispatch import TorchDispatchMode
 

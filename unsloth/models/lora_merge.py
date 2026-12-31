@@ -292,19 +292,27 @@ def _merge_stack_in_parts(wrapper, experts, name, key, adapters, safe_merge):
                 part += _delta_slice(wrapper, adapter, start, start + len(part), torch.float32)
             yield start, part
 
-    # Rounded to nearest first; the same rows as `sample_rows` of the whole stack say whether that keeps the LoRA.
+    def keep(start, part):
+        if chance:
+            part = chance_16bit(part.flatten(0, 1), dtype, key, first_row = start * rows)
+            part = part.view(-1, rows, cols)
+        out[start : start + step] = part
+
+    # The same rows as `sample_rows` of the whole stack decide the rounding; those of the first part foretell it.
     out = torch.empty_like(base)
     every = max(1, experts_count * rows // _SAMPLE_ROWS)
     before, after = [], []
     for start, part in merged_parts():
-        out[start : start + step] = part
         picked = slice(-start * rows % every, None, every)
         before.append(base[start : start + step].flatten(0, 1)[picked].float())
         after.append(part.flatten(0, 1)[picked].clone())  # not a view, which would keep the part
-    if not nearest_keeps_16bit(torch.cat(before), torch.cat(after), dtype):
+        if start == 0:
+            chance = not nearest_keeps_16bit(before[0], after[0], dtype)
+        keep(start, part)
+    if chance == nearest_keeps_16bit(torch.cat(before), torch.cat(after), dtype):
+        chance = not chance
         for start, part in merged_parts():
-            flat = chance_16bit(part.flatten(0, 1), dtype, key, first_row = start * rows)
-            out[start : start + step] = flat.view(part.shape)
+            keep(start, part)
     if safe_merge and not all(torch.isfinite(expert).all() for expert in out):
         raise ValueError(
             f"NaNs detected in the merged weights. The adapters {adapters} seem to be broken"
