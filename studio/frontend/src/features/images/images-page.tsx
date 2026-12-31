@@ -208,6 +208,7 @@ import {
   TRAIN_TOOL,
   useTrainBlocked,
   useTrainNeedsPyTorch,
+  useTrainUnchecked,
   PanelCount,
   PanelField,
   PanelGroup,
@@ -477,6 +478,8 @@ import {
   maxAdditionalImages,
   raiseToEditResolution,
   type ReferenceRaise,
+  editOutputSize,
+  snapbackRequest,
   resolveEditSize,
   restoreInputsNote,
   processorEditNote,
@@ -1980,11 +1983,11 @@ export function ImagesPage({
   const lost = external ? null : lostComputer(unreachableComputers, externalModelId);
   const checkingPick = !external && pickUnconfirmed(imageConnections, externalModelId);
   const [connectionChoices, setConnectionChoices] = useState<Record<string, string>>({});
-  const [snapback, setSnapback, showSnapback] = usePersistedToggle("unsloth_images_snapback");
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
-  const trainBlocked = useTrainBlocked();
-  const needsPyTorch = useTrainNeedsPyTorch();
+  const trainBlocked = useTrainBlocked("images");
+  const needsPyTorch = useTrainNeedsPyTorch("images");
+  const trainUnchecked = useTrainUnchecked("images");
   const [prompts, setPrompts] = useState<Record<WorkflowId, string>>(() =>
     Object.fromEntries(
       WORKFLOW_TABS.map(({ id }) => [id, readLastPrompt(`images:${id}`)]),
@@ -2381,6 +2384,9 @@ export function ImagesPage({
   );
   const sizeLimits = useMemo(() => sizeLimitsFrom(conditioning), [conditioning]);
   const unifiedEdit = Boolean(conditioning?.unified_edit);
+  const modelSnapback = Boolean(conditioning?.restores_unchanged_areas);
+  const snapbackDefault = modelSnapback && editSizing === "source";
+  const [snapback, setSnapback, showSnapback] = usePersistedToggle("unsloth_images_snapback", snapbackDefault);
   const localizedEdit = Boolean(conditioning?.localized_edit_modes?.length);
   const localizedModeFor = useCallback(
     (picked: LocalizedEditMode | null) => (picked && conditioning?.localized_edit_modes?.includes(picked) ? picked : null),
@@ -6156,6 +6162,7 @@ export function ImagesPage({
       ),
     [editSizing, sourceDims, matchResolution, width, height, sizeLimits, loadedFamily],
   );
+  const editOutput = editOutputSize(editSizing, sourceDims, editSize, loadedFamily);
   const processorNote =
     !external && busy === null && (workflow === "edit" || workflow === "reference") && sourceDims
       ? processorEditNote(status, workflow === "reference" ? { width, height } : unifiedEdit ? editSize : sourceDims)
@@ -6660,7 +6667,7 @@ export function ImagesPage({
         seed_is_random: seedPicked || compare ? undefined : true,
         batch_size: batchSize,
         source_image_id: usesInit ? (initSourceId ?? undefined) : undefined,
-        snapback: isEdit && snapback ? true : undefined,
+        snapback: isEdit ? snapbackRequest(snapback, snapbackDefault, modelSnapback) : undefined,
         init_image: condInit,
         mask_image: condMask,
         strength: condStrength,
@@ -6943,7 +6950,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [sources, setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
+  }, [sources, setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, snapbackDefault, modelSnapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -7846,11 +7853,13 @@ export function ImagesPage({
   };
   const tools = {
     label: "Tools",
+    page: "/images" as const,
     tools: toolList,
     value: workflow,
+    making: busy === "generating" || compareRun !== null,
     onPick: pickTool,
     fix: { label: "Select model", onClick: () => setSelectorOpen(true) },
-    apart: { ...TRAIN_TOOL, blocked: trainBlocked, needsPyTorch, onOpen: () => setPageMode("train") },
+    apart: { ...TRAIN_TOOL, blocked: trainBlocked, needsPyTorch, unchecked: trainUnchecked, onOpen: () => setPageMode("train") },
   };
   const workOn = (dataUrl: string, galleryId?: string) => {
     handleInitChange(dataUrl, galleryId);
@@ -9363,7 +9372,7 @@ export function ImagesPage({
                     <p className="text-ui-11 tabular-nums text-muted-foreground">
                       {editSizing === "source" && !sourceDims
                         ? "Add Image 1 to size the output from it."
-                        : `${editSize.width} × ${editSize.height}`}
+                        : `${editOutput.width} × ${editOutput.height}`}
                     </p>
                   </PanelField>
                   {editSizing === "custom" && sizeControls}
@@ -9386,7 +9395,7 @@ export function ImagesPage({
               {workflow === "edit" && (
                 <PanelSwitch
                   label="Keep unchanged areas"
-                  hint="Edit models redraw the whole picture, so colours and small details drift even where you asked for nothing. This puts the source's own pixels back wherever the edit left the picture alone. Turn it off for edits that change everything, such as a new style."
+                  hint="Edit models redraw the whole picture, so colours and small details drift even where you asked for nothing. This puts the source's own pixels back wherever the edit left the picture alone. Turn it off for edits that change everything, such as a new style or other light."
                   checked={snapback}
                   onChange={setSnapback}
                 />

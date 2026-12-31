@@ -2781,10 +2781,10 @@ def _load_ideogram(backend, tmp_path):
 def test_ideogram_rejects_single_file_and_gguf_kinds(fake_runtime, tmp_path):
     backend = DiffusionBackend()
     write_whole(tmp_path / "model.gguf")
-    with pytest.raises(ValueError, match = "full diffusers pipeline"):
+    with pytest.raises(ValueError, match = "Pick the full repository"):
         _load_into(backend, tmp_path, base_repo = None, family_override = "ideogram-4")
     write_whole(tmp_path / "model.safetensors")
-    with pytest.raises(ValueError, match = "full diffusers pipeline"):
+    with pytest.raises(ValueError, match = "Pick the full repository"):
         _load_into(
             backend,
             tmp_path,

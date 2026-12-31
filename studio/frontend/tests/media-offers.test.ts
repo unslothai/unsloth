@@ -301,6 +301,22 @@ test("an open list keeps its order and names", () => {
     assert.match(readSrc(`features/${page}`), /useMediaHost\(mediaCard, selectorOpen\)/);
 });
 
+test("our GGUF that no list shows is a build of its model, on its Hub page and on the Create pages", () => {
+  const on = host(
+    "dense-quant",
+    row(["full", "gguf"], ["lightricks/ltx-2", "unsloth/ltx-2-fp8", "unsloth/ltx-2-gguf"]),
+    row(["gguf"], ["qwen/qwen-image-edit", "unsloth/qwen-image-edit-gguf"]),
+  );
+  const builds = (pick: Parameters<typeof offersOfPick>[0], catalog = VIDEO_CATALOG) =>
+    offersOfPick(pick, catalog, on)?.offers.map((o) => [o.kind, o.repoId, o.loadKind]);
+  const ltx = [["full", "Lightricks/LTX-2", "pipeline"], ["gguf", "unsloth/LTX-2-GGUF", "gguf"]];
+  for (const pick of [{ repoId: "Lightricks/LTX-2" }, { repoId: "unsloth/LTX-2-FP8" }, { repoId: "Lightricks/LTX-2", kind: "pipeline" }])
+    assert.deepEqual(builds(pick), ltx);
+  assert.deepEqual(builds({ repoId: "Qwen/Qwen-Image-Edit" }, IMAGE_CATALOG), [["gguf", "unsloth/Qwen-Image-Edit-GGUF", "gguf"]]);
+  const old = host("dense-quant", row(["full"], ["lightricks/ltx-2"]));
+  assert.deepEqual(downloadOffersFor("Lightricks/LTX-2", VIDEO_CATALOG, old).map((o) => o.kind), ["full"]);
+});
+
 test("a model without a build for this PC stays listed as the host decides", () => {
   const ids = (offers: ReturnType<typeof normalizeMediaOffers>) =>
     catalogToModelOptions(IMAGE_CATALOG, "cpu-only", [], undefined, offers).map((o) => o.id);

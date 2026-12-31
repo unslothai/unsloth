@@ -18,7 +18,7 @@ torch = pytest.importorskip("torch")
 from core.inference import diffusion, diffusion_families, diffusion_memory
 from core.inference import diffusion_minimax_h3_image
 from core.inference import diffusion_speed
-from core.inference import media_offers, video, video_minimax_h3
+from core.inference import media_catalog, media_offers, video, video_families, video_minimax_h3
 from core.inference import diffusion_transformer_quant as tq
 from core.inference.diffusion_device import DiffusionDeviceTarget
 
@@ -124,7 +124,7 @@ def test_only_a_build_that_fetches_8_bit_files_is_called_fast_fp8(card):
         "qwen/qwen-image-edit-2511": [FULL, GGUF],
         "black-forest-labs/flux.2-klein-9b": [FULL, GGUF],
         "lightricks/ltx-2.3": [FULL, GGUF],
-        "lightricks/ltx-2": [FULL],
+        "lightricks/ltx-2": [FULL, GGUF],
         "krea/krea-2-raw": [FULL],
     }.items():
         assert offers[model] == (order, False), model
@@ -371,6 +371,53 @@ def test_without_pytorch_only_the_native_engine_offers():
     assert offers["alpha-vllm/lumina-image-2.0"] == ([], False)
     assert offers["minimaxai/minimax-h3"] == ([GGUF], True)
     assert _offers(None, native_gpu = True)["minimaxai/minimax-h3"] == ([GGUF], False)
+
+
+def test_our_ggufs_that_no_list_shows_are_offered(pc):
+    plenty, little = pc(12, 512), pc(12, 16)
+    for base, gguf, order in (
+        ("black-forest-labs/flux.2-dev", "flux.2-dev", [FAST, GGUF, FULL]),
+        ("black-forest-labs/flux.2-klein-base-9b", "flux.2-klein-base-9b", [FULL, GGUF]),
+        ("black-forest-labs/flux.2-klein-base-4b", "flux.2-klein-base-4b", [FULL, GGUF]),
+        ("lightricks/ltx-2", "ltx-2", [FULL, GGUF]),
+        # The load takes these bases only as a GGUF.
+        ("qwen/qwen-image-edit", "qwen-image-edit", [GGUF]),
+        ("qwen/qwen-image-edit-2509", "qwen-image-edit-2509", [GGUF]),
+    ):
+        assert plenty[base] == plenty[f"unsloth/{gguf}-gguf"] == order, base
+        if "klein-base-4b" not in base:
+            assert little[base][0] == GGUF, base
+    listed = {repo.lower() for repo in media_catalog._IMAGE_GGUFS}
+    listed |= {(fam.gguf_repo or "").lower() for fam in video_families._FAMILIES}
+    assert not listed & {repo.lower() for repo in media_offers._UNLISTED_GGUFS}
+    for repo in media_offers._UNLISTED_GGUFS:
+        assert repo.lower() in plenty, repo
+
+
+def test_a_full_model_that_the_load_refuses_is_not_offered():
+    offers = _offers(_target("mps"))
+    for model in media_offers._models():
+        backend = video if model.video else diffusion
+        known = (
+            backend._is_trusted_video_repo if model.video else backend._is_trusted_diffusion_repo
+        )
+        assert known(model.base) or offers[model.base.lower()][0] == [GGUF], model.base
+
+
+def test_the_native_engine_is_not_offered_the_ltx_2_gguf_that_it_refuses(monkeypatch):
+    from core.inference import torch_free, video_sd_cpp
+
+    monkeypatch.setattr(video_sd_cpp, "torch_absent", lambda: True)
+    offers = _offers(None)
+    for base in ("Lightricks/LTX-2", "Lightricks/LTX-2.3"):
+        gguf = f"unsloth/{base.split('/')[1]}-GGUF"
+        fam = video_families.detect_video_family(gguf)
+        try:
+            video_sd_cpp.refuse_without_torch(fam, "gguf", gguf)
+            runs = [GGUF]
+        except torch_free.TorchRequiredError:
+            runs = []
+        assert offers[base.lower()][0] == runs, base
 
 
 def test_every_full_or_gguf_row_of_the_lists_has_an_answer():
