@@ -815,6 +815,26 @@ def test_kept_quantized_weights_equal_a_fresh_gather(kind):
         assert res["same"] == [True] * 4 and not res["cached"], (rank, res)
 
 
+def test_a_refilled_adapter_renews_its_cast_without_an_optimizer_step():
+    tp_replica = pytest.importorskip("unsloth.models.tp_replica")
+    kernels = pytest.importorskip("unsloth.kernels.utils")
+    A, B = (torch.nn.Parameter(torch.randn(4, 4)) for _ in range(2))
+    steps, address = kernels._OPTIMIZER_STEPS, A.data_ptr()
+    with torch.no_grad():
+        kernels._fast_lora_weights(A, B, torch.bfloat16)
+        for mode in (torch.no_grad, torch.inference_mode):
+            wanted = torch.randn(4, 4)
+            with mode():
+                assert tp_replica._refill(A, wanted) is A
+                cast = kernels._fast_lora_weights(A, B, torch.bfloat16)[0]
+            assert torch.equal(cast, wanted.to(torch.bfloat16))
+    assert kernels._OPTIMIZER_STEPS == steps
+    assert A.requires_grad and A.is_leaf and A.data_ptr() == address
+    with torch.inference_mode():
+        frozen = torch.zeros(4, 4)
+    assert tp_replica._refill(frozen, wanted) is None  # it has no version: gathered anew
+
+
 def _spoofed_card(monkeypatch, tp_replica, total, peak, used):
     from types import SimpleNamespace
 
