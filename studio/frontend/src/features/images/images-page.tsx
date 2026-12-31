@@ -676,7 +676,7 @@ import {
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
 import { getPromptUpsamplerStatus } from "./prompt-upsampler-api";
 import { recipeTimeLabel } from "./lib/recipe-time";
-import { offersStagePicture, stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
+import { type ToolSource, ToolSources, offersStagePicture, stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
 import { upscaledSize } from "./lib/upscale-size";
 import {
   LORA_FUSE_CONTROL_HINT,
@@ -2094,6 +2094,8 @@ export function ImagesPage({
   const [uploadOnStage, setUploadOnStage] = useState(false);
   // An upload left the stage only so that another picture could be looked at. A run's result ends it.
   const uploadAside = useRef(false);
+  const [sources] = useState(() => new ToolSources());
+  useEffect(() => useLibraryStore.subscribe(({ items }) => sources.seen(items)), [sources]);
   const [pendingMask, setPendingMask] = useState<AppliedMask | null>(null);
   const onMaskApplied = useCallback(() => setPendingMask(null), []);
   const onTextMask = useCallback(
@@ -3238,17 +3240,18 @@ export function ImagesPage({
         const epoch = stripEpoch.current;
         const fresh = () => stripEpoch.current === epoch && refreshSeq.current === ticket;
         if (await resyncWindow(galleryCache.images.length, fresh)) {
-          const loaded = galleryCache.images.some((image) => image.id === select);
+          const loaded = galleryCache.images.find((image) => image.id === select);
           if (select && loaded && !pickedDuringRunRef.current) {
             setSelectedId(select);
             setUploadOnStage(false);
             uploadAside.current = false;
+            sources.finished(loaded.id, recipeWorkflowTab(loaded.workflow), useImageWorkflowStore.getState().workflow);
           }
           return;
         }
       }
     })().catch(() => void loadGallery());
-  }, [loadGallery, resyncWindow]);
+  }, [loadGallery, resyncWindow, sources]);
 
   const showFinished = useCallback(
     (first?: string) => {
@@ -3267,7 +3270,7 @@ export function ImagesPage({
   // Counts source changes, so inputs still being read back never land on a source picked meanwhile.
   const sourceEpoch = useRef(0);
   const [paintRound, setPaintRound] = useState(0);
-  const handleInitChange = useCallback((dataUrl: string | null, galleryId?: string) => {
+  const showInit = useCallback((dataUrl: string | null, galleryId?: string) => {
     sourceEpoch.current += 1;
     setInitImage(dataUrl);
     setInitSourceId(dataUrl ? (galleryId ?? null) : null);
@@ -3282,6 +3285,18 @@ export function ImagesPage({
     setPaintRound((n) => n + 1);
     setStageView("paint");
   }, []);
+  const changeInit = useCallback(
+    (dataUrl: string | null, galleryId: string | undefined, picked: boolean) => {
+      const { workflow: tool } = useImageWorkflowStore.getState();
+      sources.put(tool, dataUrl ? { image: dataUrl, galleryId: galleryId ?? null } : null, picked);
+      showInit(dataUrl, galleryId);
+    },
+    [showInit, sources],
+  );
+  const handleInitChange = useCallback(
+    (dataUrl: string | null, galleryId?: string) => changeInit(dataUrl, galleryId, true),
+    [changeInit],
+  );
   const restoreInputs = useCallback(
     async (image: GalleryImage, slots: NonNullable<ReturnType<typeof restorableSlots>>, detail?: { description: string }) => {
       const epoch = sourceEpoch.current;
@@ -6153,6 +6168,7 @@ export function ImagesPage({
     places.set(slot, place);
     void arriving.pick(slot, read, (dataUrl) => {
       const at = places.get(slot);
+      sources.keep(useImageWorkflowStore.getState().workflow);
       flushSync(() =>
         setReferenceImages((prev) =>
           at !== undefined && prev[at] === "" ? prev.map((p, j) => (j === at ? dataUrl : p)) : [...prev, dataUrl],
@@ -6797,6 +6813,7 @@ export function ImagesPage({
           setSelectedId(visibleImages[0].id);
           setUploadOnStage(false);
           uploadAside.current = false;
+          sources.finished(visibleImages[0].id, recipeWorkflowTab(visibleImages[0].workflow), useImageWorkflowStore.getState().workflow);
         }
         const runSeed = lastSeedOf(res.images);
         const runAt = Math.max(0, ...res.images.map((image) => image.created_at));
@@ -6895,7 +6912,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
+  }, [sources, setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -7248,10 +7265,12 @@ export function ImagesPage({
     if (supported.includes(workflow)) return;
     const tool = toolForModel(workflow, supported, { hasPicture: Boolean(initImage), autoPicked });
     if (!tool) return;
-    if (initImage && toolForPicture(workflow, supported))
+    if (initImage && toolForPicture(workflow, supported)) {
+      sources.move(tool);
       setPrompts((now) => (now[workflow].trim() ? { ...now, [workflow]: "", [tool]: now[workflow] } : now));
+    }
     autoPickWorkflow(tool);
-  }, [supported, workflow, autoPicked, autoPickWorkflow, pageMode, initImage]);
+  }, [supported, workflow, autoPicked, autoPickWorkflow, pageMode, initImage, sources]);
 
   const activeWorkflowTab =
     WORKFLOW_TABS.find((t) => t.id === workflow) ?? WORKFLOW_TABS[0];
@@ -7715,6 +7734,10 @@ export function ImagesPage({
   const pickShowsOnly = stripPickShowsOnly(workflow, holdsUpload);
   const takePicture = (picture: StagePicture) =>
     void readSource(picture.read, (dataUrl) => handleInitChange(dataUrl, picture.id));
+  const startOnStage = (picture: StagePicture, tool: WorkflowId) =>
+    void readSource(picture.read, (dataUrl) => {
+      if (useImageWorkflowStore.getState().workflow === tool) changeInit(dataUrl, picture.id, false);
+    });
   const stageButton = stagePicture &&
     offersStagePicture({ pickShowsOnly, hasSource: Boolean(initImage), sourceOnStage, generating: busy === "generating" }) && (
       <Button
@@ -7742,14 +7765,24 @@ export function ImagesPage({
     if (!pictureAwaited.current || !(stagePicture || noPictures)) return;
     pictureAwaited.current = false;
     if (workflow === "create" || initImage) return;
-    if (stagePicture) takePicture(stagePicture);
-    else workOnExample(keptExamples(IMAGE_EXAMPLES)[0]);
+    if (stagePicture) startOnStage(stagePicture, workflow);
+    else workOnExample(keptExamples(IMAGE_EXAMPLES)[0], (dataUrl) => changeInit(dataUrl, undefined, false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stagePicture, noPictures, workflow]);
   const shelved = useLibraryStore((s) => {
     const ids = [initSourceId, olderVersion?.id].filter(Boolean).map((id) => `image:${id}`);
     return ids.length > 0 && s.items.some((item) => item.archived && ids.includes(item.id));
   });
+  const putBack = useCallback(
+    (own: ToolSource, tool: WorkflowId) => {
+      if (own.image !== initImage) showInit(own.image, own.galleryId ?? undefined);
+      // Reference goes on showing its results. The other tools show the picture that they are about to change.
+      if (tool === "reference" || busy === "generating") return;
+      if (own.galleryId) showSource(own.galleryId);
+      else setUploadOnStage(true);
+    },
+    [busy, initImage, showInit, showSource],
+  );
   const watched = `${initSourceId} ${olderVersion?.id}`;
   const lastWatched = useRef({ watched, shelved });
   useEffect(() => {
@@ -7760,16 +7793,24 @@ export function ImagesPage({
       useLibraryStore.getState().items.some((item) => item.archived && item.id === `image:${id}`);
     if (olderVersion && archived(olderVersion.id)) setOlderVersion(null);
     if (initSourceId === null || !archived(initSourceId)) return;
+    const previous = sources.back(workflow);
+    if (previous) return putBack(previous, workflow);
     pictureAwaited.current = !pickShowsOnly;
     handleInitChange(null);
-  }, [watched, shelved, initSourceId, olderVersion, pickShowsOnly, handleInitChange]);
+  }, [watched, shelved, initSourceId, olderVersion, pickShowsOnly, handleInitChange, putBack, sources, workflow]);
+  useLayoutEffect(() => {
+    const own = sources.open(workflow);
+    if (own) putBack(own, workflow);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workflow]);
   const pickTool = (id: string) => {
     const next = id as WorkflowId;
     dropPress();
+    const own = sources.own(next);
     setWorkflow(next);
-    pictureAwaited.current = next !== "create" && !stagePicture;
+    pictureAwaited.current = next !== "create" && !stagePicture && !own;
     const source = initImage ? { id: initSourceId, onStage: stageUpload !== null, aside: uploadAside.current } : null;
-    if (stagePicture && toolTakesStage({ next, open: workflow, stageId: stagePicture.id, source })) takePicture(stagePicture);
+    if (stagePicture && !own && toolTakesStage({ next, open: workflow, stageId: stagePicture.id, source })) startOnStage(stagePicture, next);
   };
   const tools = {
     label: "Tools",
@@ -7817,8 +7858,10 @@ export function ImagesPage({
     { claimed, from, tool }: { claimed: number; from: WorkflowId; tool?: WorkflowId },
   ) => {
     const leftTool = workflow === "create" && from !== "create";
-    if (initImage && (takesMoreImages || leftTool) && (!tool || tool === workflow))
+    if (initImage && (takesMoreImages || leftTool) && (!tool || tool === workflow)) {
+      sources.keep(leftTool ? from : workflow);
       return keepReferences(filledOrRead, [dataUrl]);
+    }
     if (![claimed, addedLast.current].includes(editRequest.current)) return;
     addedLast.current = ++editRequest.current;
     if (tool)
@@ -8133,7 +8176,7 @@ export function ImagesPage({
     setWorkflow("upscale");
     setPromptFor("upscale", image.prompt);
     exactCaption.current = image.enhanced_prompt?.trim() || image.prompt;
-    handleInitChange(source, image.id);
+    changeInit(source, image.id, false);
     setUpscaleFactor(factor);
     setUpscaleStrength(DRAFT_DETAIL);
     setUpscaleModel(null);
