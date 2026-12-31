@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL 0.22 and 0.23: a prompt over max_prompt_length is generated from as the loss scores it."""
-
 import re
 import textwrap
 import types
@@ -10,7 +8,7 @@ import types
 import pytest
 
 
-# Copied from trl 0.22.2 grpo_trainer.py, shortened between the steps that move prompts; the same in 0.23.1.
+# Excerpt of trl 0.22.2 grpo_trainer.py; the same in 0.23.1.
 _SOURCE = """
     def _generate_and_score_completions(self, inputs):
         images = [example.get("image") for example in inputs]
@@ -106,7 +104,6 @@ class _Tokenizer:
 
 
 def _truncate(ids, mask, target_length, protected_tokens):
-    """trl.trainer.utils.truncate_with_protected_tokens of 0.22.2: keeps the protected and the rightmost others."""
     import torch
 
     rows = []
@@ -195,12 +192,10 @@ def test_prompts_within_the_limit_stay_text(limit):
 
 
 def test_a_pad_token_inside_the_prompt_stays():
-    # pad = eos: the turns of a chat end on it.
     text = "<bos>" + _words(4) + "<pad>" + _words(2, 10) + "<pad>"
     scored, sent = _run([text, _SHORT], 5)
     assert scored[0] == _Tokenizer().encode(text)[-5:] and scored[0].count(_PAD) == 2
     assert [row["prompt_token_ids"] for row in sent] == scored
-    # The text of a cut prompt keeps it at the start too.
     scored, sent = _run([text], 4, vllm_mode = "server")
     assert _Tokenizer().encode(sent[0]) == scored[0] and scored[0][0] == _PAD
 
@@ -213,7 +208,7 @@ def test_a_tensor_parallel_group_gathers_the_clipped_ids(monkeypatch):
         mine,
         group = None,
     ):
-        out[:] = [mine, [_SHORT]]  # the other rank had nothing to clip
+        out[:] = [mine, [_SHORT]]
 
     monkeypatch.setattr(torch.distributed, "all_gather_object", gather, raising = False)
     scored, sent = _run([_LONG], 6, vllm_tensor_parallel_size = 2)
@@ -246,7 +241,6 @@ def test_a_picture_stays_one_marker_wherever_the_cut_is(family, words):
     (long, short) = sent
     assert long["multi_modal_data"] == {"image": "picture"} and short == _SHORT
     assert long["prompt"].count(marker) == 1 and "<img><img>" not in long["prompt"]
-    # What is left of the words is the same in both.
     words_only = [x for x in scored[0] if x > _ROW]
     assert [x for x in _Tokenizer().encode(long["prompt"]) if x > _ROW] == words_only
 
