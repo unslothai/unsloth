@@ -1006,6 +1006,11 @@ PAIRED_KEY = "Q4_K_M-Paired/model-Q4_K_M-Paired"
         ("Q4_K_M-4.83bpw-X/m-Q4_K_M-4.83bpw-X.gguf", "Q4_K_M-4.83bpw-X/m-Q4_K_M-4.83bpw-X"),
         ("Q4_K_M-Paired/model-Q4_K_M.gguf", "Q4_K_M"),
         ("model-Q4_K_M-Paired.gguf", "Q4_K_M"),
+        ("RCO-IQ3_S/m-RCO-IQ3_S-00001-of-00002.gguf", "RCO-IQ3_S/m-RCO-IQ3_S"),
+        # The prefix is the model's name, or part of the quant.
+        ("model-Q4_K_M/model-Q4_K_M.gguf", "Q4_K_M"),
+        ("RCO-IQ3_S/model-IQ3_S.gguf", "IQ3_S"),
+        ("UD-Q4_K_XL/model-UD-Q4_K_XL.gguf", "UD-Q4_K_XL"),
     ],
 )
 def test_a_tagged_quant_folder_is_its_own_build(path, expected):
@@ -1046,9 +1051,12 @@ def test_a_saved_bare_name_still_finds_a_lone_tagged_build():
     assert dict(_legacy_variant_aliases([paired]))["q4_k_m"] == PAIRED_KEY
     assert "q4_k_m" not in dict(_legacy_variant_aliases([paired, plain]))
     assert "q4_k_m" not in dict(_legacy_variant_aliases([paired, other]))
-    distilled = LTX_FILES[1][0]
-    row = GgufVariantInfo(distilled, gguf_variant_key(distilled), 10)
-    assert "q6_k" not in dict(_legacy_variant_aliases([row]))
+    for path, bare in (
+        (LTX_FILES[1][0], "q6_k"),
+        ("distilled/Q4_K_M-X/m-Q4_K_M-X.gguf", "q4_k_m"),
+    ):
+        row = GgufVariantInfo(path, gguf_variant_key(path), 10)
+        assert bare not in dict(_legacy_variant_aliases([row]))
 
 
 @pytest.mark.parametrize("torn_plain", [False, True])

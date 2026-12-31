@@ -1044,7 +1044,8 @@ def _loaded_repo_variant_blocks_delete(
     wanted = delete_variant.replace("\\", "/").lower()
     if loaded_file and in_tagged_quant_folder(wanted):
         # A saved Q4_K_M can have loaded the Q4_K_M-Paired file.
-        if wanted.split("/")[-2] in loaded_file.replace("\\", "/").lower().split("/"):
+        in_snapshot = loaded_file.replace("\\", "/").rpartition("/snapshots/")[2]
+        if gguf_variant_key(in_snapshot.partition("/")[2]).lower() == wanted:
             return True
     return loaded_variant.lower() == wanted
 

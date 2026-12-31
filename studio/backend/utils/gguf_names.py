@@ -28,19 +28,28 @@ _FILE_ENDING_RE = re.compile(r"(?:-[0-9]+-of-[0-9]+)?(?:\.gguf)?$", re.IGNORECAS
 
 def in_tagged_quant_folder(path: str) -> bool:
     """Takes a file path or a path-qualified variant key."""
-    *folders, name = path.replace("\\", "/").split("/")
-    stem = _FILE_ENDING_RE.sub("", name, count = 1)
-    return any(is_tagged_quant_folder(folder, stem) for folder in folders)
+    *folders, name = path.replace("\\", "/").lower().split("/")
+    # `in` first: this runs for every file of every listing.
+    return any(
+        folder in name and is_tagged_quant_folder(folder, _FILE_ENDING_RE.sub("", name, count = 1))
+        for folder in folders
+    )
 
 
 def is_tagged_quant_folder(folder: str, stem: str) -> bool:
-    """Q4_K_M-Paired/model-Q4_K_M-Paired is another build than Q4_K_M/model-Q4_K_M.
+    """Q4_K_M-Paired/model-Q4_K_M-Paired is another build than Q4_K_M/model-Q4_K_M; so is RCO-Q4_K_M/.
 
     Judged on one path: a cache holding only one of the two must name it as the Hub listing does.
     """
-    quant = GGUF_QUANT_RE.match(folder)
-    if quant is None or not stem.lower().endswith(folder.lower()):
+    if not folder or not stem.lower().endswith(folder.lower()):
         return False
+    quant = GGUF_QUANT_RE.search(folder)
+    if quant is None:
+        return False
+    if quant.start():
+        # In model-Q4_K_M/model-Q4_K_M.gguf the prefix is the model's name, not a tag.
+        before = stem[: -len(folder)]
+        return folder[quant.start() - 1] in "-_" and before.endswith(("-", "_", "."))
     return BPW_SUFFIX_RE.sub("", folder[quant.end() :], count = 1)[:1] in ("-", "_")
 
 

@@ -349,11 +349,7 @@ def default_gguf_scope(
     def _is_root(item) -> bool:
         value = str(key_of(item) or "").replace("\\", "/")
         # Rows can be file names, where a plain quant folder is no root either.
-        return "/" not in value or (
-            not is_gguf_filename(value)
-            and _gguf_names.in_tagged_quant_folder(value)
-            and all(_is_quant_directory(folder) for folder in value.split("/")[:-1])
-        )
+        return "/" not in value or (not is_gguf_filename(value) and is_root_tagged_build(value))
 
     root = [item for item in rows if _is_root(item)]
     if not root:
@@ -913,6 +909,12 @@ def is_h3_denoiser_variant_key(key: str) -> bool:
 
 def _is_quant_directory(segment: str) -> bool:
     return _select_quant_match(segment) is not None
+
+
+def is_root_tagged_build(key: str) -> bool:
+    """Only quant folders above it: older versions keyed such a build by its bare quant."""
+    folders = key.replace("\\", "/").split("/")[:-1]
+    return _gguf_names.in_tagged_quant_folder(key) and all(map(_is_quant_directory, folders))
 
 
 def gguf_variant_key(filename: str) -> str:

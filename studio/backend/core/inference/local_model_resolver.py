@@ -267,8 +267,7 @@ def local_gguf_companion_state(roots: tuple[str, ...]) -> tuple:
 def _legacy_variant_aliases(variants, on_disk = ()) -> tuple[tuple[str, str], ...]:
     """on_disk adds incomplete builds, which keep their names. Never raises: that drops the repo."""
     try:
-        from hub.utils.gguf import bare_quant_alias
-        from utils.gguf_names import in_tagged_quant_folder
+        from hub.utils.gguf import bare_quant_alias, is_root_tagged_build
         from utils.models.model_config import _extract_quant_label, _qualified_variant_name
 
         current = {str(v.quant).lower() for v in (*variants, *on_disk) if getattr(v, "quant", None)}
@@ -279,7 +278,7 @@ def _legacy_variant_aliases(variants, on_disk = ()) -> tuple[tuple[str, str], ..
             if not quant or not filename:
                 continue
             names = {_qualified_variant_name(filename, _extract_quant_label(filename)).lower()}
-            if in_tagged_quant_folder(str(quant)):
+            if is_root_tagged_build(str(quant)):
                 names.add(bare_quant_alias(str(quant)).lower())
             for key in names - current - {""}:
                 seen[key] = None if key in seen else str(quant)
