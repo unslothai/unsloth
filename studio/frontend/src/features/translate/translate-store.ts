@@ -928,7 +928,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     // Hy-MT2 may refuse saved languages: output reads stale, and `attempt` blocks an as-you-type rerun.
     set({
       source: entry.source,
-      sourceFile: null,
+      sourceFile: entry.source === get().source ? get().sourceFile : null,
       output: entry.output,
       error: null,
       result: { ...attempt, from, ...(target ? { target } : {}) },

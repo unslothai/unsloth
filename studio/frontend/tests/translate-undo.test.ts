@@ -244,6 +244,17 @@ test("a History download does not take the open video's name", async () => {
   assert.equal(await subtitleName(), "science.es.srt");
 });
 
+test("a second translation of the open file keeps its name when opened from History", async () => {
+  const lab = srt("Lab");
+  await page.set(MINE, [{ ...entry(lab), output: srt("Labo") }]);
+  await page.openFile("science.srt", lab);
+  assert.equal(await subtitleName(), "science.es.srt");
+  await page.click("Labo");
+  page.view.find("Button", { "aria-label": "translate.downloadSubtitles" })[0].props.onClick();
+  await page.view.settle();
+  assert.equal(page.downloads.at(-1), "science.fr.srt");
+});
+
 test("clearing a file and pasting captions starts an unnamed track", async () => {
   await page.openFile("science.srt", srt("Lab"));
   page.state().clear();
