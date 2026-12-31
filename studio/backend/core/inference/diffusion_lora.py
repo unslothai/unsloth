@@ -309,7 +309,6 @@ def _scan_folder_roots() -> list[Path]:
         _add((root, *subdirs[:_MAX_SCAN_FOLDER_SUBDIRS]))
         if recursive:
             from hub.services.models.local_inventory import nested_scan_roots
-
             _add(nested_scan_roots(root, skip_model_dirs = False))
         _add(comfy_lora_scan_roots(root))
     return roots
