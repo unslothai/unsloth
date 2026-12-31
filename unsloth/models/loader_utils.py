@@ -3542,6 +3542,19 @@ def _copy_tokenizer_files(
     return count
 
 
+def _classifier_class(config):
+    """The auto class of a checkpoint saved as a classifier or reward model, else None."""
+    import transformers
+    from ._utils import resolve_model_class
+
+    for name in getattr(config, "architectures", None) or ():
+        for task in ("SequenceClassification", "TokenClassification"):
+            auto_model = getattr(transformers, f"AutoModelFor{task}")
+            if name.endswith(f"For{task}") and resolve_model_class(auto_model, config) is not None:
+                return auto_model
+    return None
+
+
 def _offline_quantize_to_fp8(
     model_name: str,
     fp8_mode: str,
@@ -3550,6 +3563,7 @@ def _offline_quantize_to_fp8(
     revision: str = None,
     token = None,
     trust_remote_code: bool = False,
+    num_labels: int = None,
 ) -> str:
     """Quantize to fp8 via torchao and return the saved path; the cache name must name the revision too."""
     from transformers import (
@@ -3603,6 +3617,13 @@ def _offline_quantize_to_fp8(
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
         cache_name += "-text-only"
+    # A trained classifier is converted as one: the text class would leave its head out.
+    classifier = None if is_vlm or text_config is not None else _classifier_class(config)
+    if num_labels not in (None, getattr(config, "num_labels", None)):
+        classifier = None  # the head is made anew
+    if classifier is not None:
+        # Copies made without this lack the head.
+        cache_name += "-classifier"
     from ._missing_weights import is_output_head, lost_weights
     from ._utils import (
         RaiseUninitialized,
@@ -3652,7 +3673,7 @@ def _offline_quantize_to_fp8(
             config = text_config
         if nested_names:
             _merge_key_mapping(load_kwargs, nested_names)
-        auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
+        auto_model = AutoModelForImageTextToText if is_vlm else classifier or AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
         skips = None
         if fp8_mode == "block":

@@ -432,3 +432,45 @@ def test_a_missing_head_does_not_hide_another_missing_weight(on_cpu, tmp_path):
     with pytest.raises(Exception, match = "input_layernorm"):
         loader_utils._offline_quantize_to_fp8(str(tmp_path / "source"), "row")
     assert not [name for name in os.listdir(tmp_path) if "fp8" in name]
+
+
+@pytest.mark.parametrize("mode", ["row", "block"])
+@pytest.mark.parametrize(
+    "task, labels",
+    [("SequenceClassification", 3), ("SequenceClassification", 1), ("TokenClassification", 3)],
+)
+def test_the_fp8_copy_of_a_classifier_keeps_its_trained_head(on_cpu, tmp_path, task, labels, mode):
+    import transformers
+
+    source = tmp_path / "source"
+    config = transformers.Qwen3Config(**TEXT, num_labels = labels)
+    model = getattr(transformers, "Qwen3For" + task)(config).to(torch.bfloat16)
+    model.save_pretrained(source)
+    copy = loader_utils._offline_quantize_to_fp8(str(source), mode)
+    loader_utils._allow_torchao_perblock_safetensors()
+    loaded, info = getattr(transformers, "AutoModelFor" + task).from_pretrained(
+        copy, output_loading_info = True
+    )
+    assert not info["missing_keys"] and not info["unexpected_keys"], info
+    assert loaded.config.num_labels == labels
+    assert torch.equal(loaded.score.weight.float(), model.score.weight.float())
+    quantized = loaded.model.layers[0].mlp.down_proj.weight
+    assert isinstance(quantized, kernel_utils.Float8Tensor), type(quantized)
+
+
+def test_a_classifier_with_another_number_of_labels_gets_a_new_head(on_cpu, tmp_path):
+    import transformers
+
+    source = tmp_path / "source"
+    config = transformers.Qwen3Config(**TEXT, num_labels = 3)
+    transformers.Qwen3ForSequenceClassification(config).to(torch.bfloat16).save_pretrained(source)
+    copies = {
+        labels: loader_utils._offline_quantize_to_fp8(str(source), "row", num_labels = labels)
+        for labels in (None, 3, 5)
+    }
+    assert copies[None] == copies[3] != copies[5]
+    model, info = transformers.AutoModelForSequenceClassification.from_pretrained(
+        copies[5], num_labels = 5, output_loading_info = True
+    )
+    assert model.score.weight.shape[0] == 5
+    assert set(info["missing_keys"]) == {"score.weight"}

@@ -342,6 +342,10 @@ def _revision_for_resolved_repo(
     return None
 
 
+def _wanted_labels(num_labels):
+    return {} if num_labels is None else {"num_labels": num_labels}
+
+
 def _adapter_base_in_fp8(
     base,
     mapped,
@@ -357,6 +361,7 @@ def _adapter_base_in_fp8(
     text_only = False,
     token = None,
     trust_remote_code = False,
+    num_labels = None,
 ):
     revision = (source or {}).get("revision")
     if load_in_fp8 == False:
@@ -386,6 +391,7 @@ def _adapter_base_in_fp8(
             revision = revision,
             token = token,
             trust_remote_code = trust_remote_code,
+            **_wanted_labels(num_labels),
         ),
         fp8_mode,
     )
@@ -2357,6 +2363,7 @@ def _resolve_adapter_base(
         text_only = text_only,
         token = token,
         trust_remote_code = trust_remote_code,
+        num_labels = kwargs.get("num_labels"),
     )
     # No online FP8 over FP8 weights: vLLM refuses it below an H100. Without vLLM the flag also packs MoE experts in FP8.
     if (
@@ -2841,6 +2848,7 @@ class FastLanguageModel(FastLlamaModel):
                 revision = revision,
                 token = token,
                 trust_remote_code = trust_remote_code,
+                **_wanted_labels(kwargs.get("num_labels")),
             )
         elif not use_exact_model_name:
             assert new_model_name is not None
@@ -3847,6 +3855,7 @@ class FastModel(FastBaseModel):
                 revision = revision,
                 token = token,
                 trust_remote_code = trust_remote_code,
+                **_wanted_labels(kwargs.get("num_labels")),
             )
         elif not use_exact_model_name:
             assert new_model_name is not None
