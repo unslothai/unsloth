@@ -83,8 +83,11 @@ def price_replica(
     text_encoder_mib: int,
     vae_mib: int,
     host_room_mib: Optional[int],
+    weights_in_ram: bool = False,
+    cache_room_mib: Optional[int] = None,
 ) -> ReplicaPrice:
-    """Pinned if the host holds the spill, else ``--mmap``, else refused."""
+    """Pinned if the host holds the spill, else ``--mmap``, else refused. ``weights_in_ram`` (--offload-to-cpu): each
+    picture reads the whole model from there, so it is mapped only if ``cache_room_mib`` keeps the file in RAM."""
     card = f"cuda:{ordinal}"
     if limit_mib is None:
         return ReplicaPrice(ordinal, False, reason = f"free memory of {card} is unknown")
@@ -95,6 +98,8 @@ def price_replica(
             False,
             reason = f"the diffusion model ({diffusion_mib} MiB) does not fit {card} ({limit_mib} MiB)",
         )
+    if weights_in_ram:
+        spill = diffusion_mib + text_encoder_mib + vae_mib
     if host_room_mib is None:
         return ReplicaPrice(ordinal, False, spill_mib = spill, reason = "host RAM is unknown")
     pinned = replica_host_mib(spill, False)
@@ -107,7 +112,8 @@ def price_replica(
             reason = f"{card}: {spill} MiB on the host, {pinned} of {host_room_mib} MiB host RAM",
         )
     mapped = replica_host_mib(spill, True)
-    if spill and mapped <= host_room_mib:
+    may_map = not weights_in_ram or pinned <= (cache_room_mib or 0)
+    if spill and may_map and mapped <= host_room_mib:
         return ReplicaPrice(
             ordinal,
             True,
@@ -123,7 +129,7 @@ def price_replica(
         ordinal,
         False,
         spill_mib = spill,
-        reason = f"host RAM: {card} needs {mapped if spill else pinned} MiB, {host_room_mib} MiB free",
+        reason = f"host RAM: {card} needs {mapped if spill and may_map else pinned} MiB, {host_room_mib} MiB free",
     )
 
 
@@ -149,6 +155,53 @@ def accelerator_ok(binary: Optional[str]) -> bool:
     """CUDA builds only: the per-card mask is CUDA_VISIBLE_DEVICES."""
     from .sd_cpp_engine import binary_accelerator
     return binary_accelerator(binary) == "cuda"
+
+
+def plan_covers(own: Any, wanted: Any) -> bool:
+    """A card's own offload flags put the same parts on it as ``wanted``, with tiles at least as large."""
+
+    def parts(flags: Any) -> tuple[list[str], int]:
+        rest, tile = [f for f in flags if f != "--mmap"], 0
+        if "--vae-tile-size" in rest:
+            at = rest.index("--vae-tile-size")
+            tile = int(rest[at + 1])
+            del rest[at : at + 2]
+        return rest, tile
+
+    (mine, room), (theirs, tile) = parts(own), parts(wanted)
+    return mine == theirs and room >= tile
+
+
+def torchless_selection(primary: Optional[int], same_plan: Callable[[int], bool]) -> Any:
+    """Without PyTorch: the card that draws and the other cards of its model for which Studio would make the same plan.
+    Ordinals are rows of nvidia-smi. None keeps one server, also beside other loaded models, as with PyTorch."""
+    from utils.hardware import hardware as hw
+
+    from .diffusion_device import torchless_cuda_cards
+    from .diffusion_multigpu import MultiGpuSelection, models_kept_loaded, multigpu_mode
+
+    if (
+        multigpu_mode() == "off"
+        or os.environ.get("CUDA_VISIBLE_DEVICES") is not None
+        or not hw._cuda_order_matches_smi()
+        or models_kept_loaded()
+    ):
+        return None
+    cards = torchless_cuda_cards() or []
+    # The engine takes the first card when none is pinned and the weights wait in RAM.
+    first = int(primary or 0)
+    if len(cards) < 2 or first >= len(cards) or [c["index"] for c in cards] != [*range(len(cards))]:
+        return None
+    kind = (cards[first].get("name"), cards[first].get("memory_total_gb"))
+    twins = tuple(
+        o
+        for o, card in enumerate(cards)
+        if o != first
+        and None not in kind
+        and (card.get("name"), card.get("memory_total_gb")) == kind
+        and same_plan(o)
+    )
+    return MultiGpuSelection(primary = first, secondaries = twins, automatic = True) if twins else None
 
 
 def cuda_mask_entry(ordinal: int) -> str:
@@ -181,16 +234,18 @@ def plan_for_load(
     server_mode: bool,
     limit_of: Optional[Callable[[int], Optional[int]]] = None,
     host_room: Optional[Callable[[], Optional[int]]] = None,
+    without_torch: Any = None,
 ) -> Optional[ReplicaLoadPlan]:
-    """An explicit count may drop a companion split if the host has room; a block split always stays."""
+    """An explicit count may drop a companion split if the host has room; a block split always stays.
+    ``without_torch``: the cards of a load whose weights wait in RAM, from ``torchless_selection``."""
     from .diffusion_multigpu import current_selection, multigpu_all_enabled, peer_selection
 
     mode, cap = replica_setting()
     if mode == "off" or not server_mode or device != "cuda" or off_torch is not None:
         return None
-    if list(offload or ()):
+    if list(offload or ()) and without_torch is None:
         return None
-    selection = peer_selection(current_selection())
+    selection = without_torch or peer_selection(current_selection())
     if selection is None or not multigpu_all_enabled() or not selection.secondaries:
         return None
     if mode == "auto" and not selection.automatic:
@@ -803,7 +858,15 @@ class ReplicaPool:
 
     def _price_lane(self, lane: _Lane, host_room: Optional[int]) -> ReplicaPrice:
         from .sd_cpp_multigpu import card_limit_mib
+
         diffusion, encoders, vae = model_sizes(self.state.files)
+        flags = tuple(getattr(self.state, "offload_flags", None) or ())
+        weights_in_ram, cache_room = "--offload-to-cpu" in flags, None
+        if weights_in_ram and host_room is not None:
+            from .diffusion_small_host import host_ram_mib, host_reserve_mib
+            from .sd_cpp_args import gpu_offload_maps_weights
+            if gpu_offload_maps_weights(getattr(self.state.server, "binary", None), flags):
+                cache_room = host_room + host_reserve_mib(host_ram_mib()[0])
         return price_replica(
             ordinal = lane.ordinal,
             # The load's own budget, as in its server's --max-vram: the slider may have moved since.
@@ -814,6 +877,8 @@ class ReplicaPool:
             text_encoder_mib = encoders,
             vae_mib = vae,
             host_room_mib = host_room,
+            weights_in_ram = weights_in_ram,
+            cache_room_mib = cache_room,
         )
 
     def publish_server(self, lane: _Lane, server: Any) -> bool:
