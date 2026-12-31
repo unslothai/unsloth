@@ -623,7 +623,7 @@ def _loaded_model_is_4bit(model: Any) -> bool:
     return False
 
 
-def cpu_loaded_16bit_instead(model: Any) -> bool:
+def _cpu_loaded_16bit_instead(model: Any) -> bool:
     """On a CPU, Unsloth answers a 4-bit request with 16-bit weights when they fit in RAM."""
     return any(
         isinstance(_object_value(current, "_unsloth_cpu_4bit_skipped"), str)
@@ -735,7 +735,7 @@ def build_worker_provenance_event(
     model_load_in_4bit: bool,
     dataset_loaded_from_exact_snapshot: bool,
 ) -> dict[str, Any]:
-    cpu_4bit_skipped = model_load_in_4bit and cpu_loaded_16bit_instead(model)
+    cpu_4bit_skipped = model_load_in_4bit and _cpu_loaded_16bit_instead(model)
     model_repo_id, model_snapshot, model_load_mode, model_reason = attest_loaded_model(
         config,
         model,
