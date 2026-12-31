@@ -1044,8 +1044,8 @@ def graph_buckets_wanted():
         return False
     if _CUDAGRAPH_MODE == "on":
         return True
-    session = _CUDAGRAPH_STATE["auto"]["ddp"]
-    if session and session.get("kind") == "PP":
+    session = _pipeline_session()
+    if session is not None:
         return _pipeline_pads(session)
     if _quiet_probe() and _CUDAGRAPH_STATE["auto"].get("began"):
         return False
@@ -3761,6 +3761,16 @@ def _auto_fsdp2_step(root, compiling):
     session["active"] += 1
 
 
+# Two RTX 3060, launch / GPU time: 1.9 gained nothing (a stage keeps decoded 4-bit weights, graphs decode them again),
+# 3 and more took 28 to 40% off a step.
+_PIPELINE_RATIO = 2.5
+
+
+def _pipeline_session():
+    session = _CUDAGRAPH_STATE["auto"]["ddp"]
+    return session if session and session.get("kind") == "PP" else None
+
+
 def _pipeline_pads(session):
     """Changes at a vote only: every stage lays out the batch itself, and all must make the same rows."""
     return session["why"] is None and not session["done"]
@@ -3768,10 +3778,10 @@ def _pipeline_pads(session):
 
 def pipeline_row_length(length):
     """What a stage pads a row of a single micro-batch to, the same on every stage."""
-    session = _CUDAGRAPH_STATE["auto"]["ddp"]
-    if _CUDAGRAPH_MODE == "auto" and session and session.get("kind") == "PP":
-        return graph_bucket_length(length) if _pipeline_pads(session) else length
-    return length
+    session = _pipeline_session()
+    if _CUDAGRAPH_MODE != "auto" or session is None or not _pipeline_pads(session):
+        return length
+    return graph_bucket_length(length)
 
 
 def _pipeline_local_reason(layers, device):
@@ -4125,7 +4135,7 @@ def _auto_decide(auto, device):
     ratio = host / max(gpu, 1e-9)
     detail = f"block launch {host * 1e3 / len(auto['host']):.2f} ms vs GPU {gpu * 1e3 / len(auto['gpu']):.2f} ms"
     auto["ratio"] = ratio
-    if ratio < _auto_ratio(device):
+    if ratio < (_PIPELINE_RATIO if _pipeline_session() else _auto_ratio(device)):
         _auto_off(auto, f"GPU-bound: {detail}")
         return
     try:

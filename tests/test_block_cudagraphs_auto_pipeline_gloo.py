@@ -107,7 +107,7 @@ def _worker(rank, port, out):
     res["lengths"] = _scenario(
         bc, "lengths", steps = 14, lengths = [100, 110, 120, 125, 127, 101, 128] * 2
     )
-    res["one_gpu_bound"] = _scenario(bc, "one_gpu_bound", host = 3e-3 if rank else 1e-3, gpu = 2e-3)
+    res["one_gpu_bound"] = _scenario(bc, "one_gpu_bound", host = 6e-3 if rank else 3e-3, gpu = 2e-3)
     res["micro_batches"] = _scenario(bc, "micro_batches", micro_batches = 4)
     res["one_reason"] = _scenario(bc, "one_reason", why = "torch < 2.7" if rank else None)
     # One stage gives its graphs up late: the other one goes on padding with it until both have voted.
