@@ -7,6 +7,7 @@ Each micro-batch copies every offloaded layer to the GPU and unpacks its weights
 The trainer still sees its own micro-batches: rows, token counts, steps, scheduler, callbacks and logs stay the same.
 """
 
+import contextlib
 import functools
 import os
 import statistics
@@ -198,14 +199,69 @@ def _router_loss_scope(model):
 
         owner = _router_loss_owner(model)
         scope = _forward_globals(owner) if owner is not None else None
-        if scope is not None and _takes_standard_arguments(scope[_ROUTER_LOSS]):
+        if (
+            scope is not None
+            and _takes_standard_arguments(scope[_ROUTER_LOSS])
+            and _token_share() is not False
+        ):
             return scope
     except Exception:
         pass
     return None
 
 
-def _router_loss_per_micro_batch(original, group, calls):
+def _token_share():
+    """Zoo's module that weighs each micro-batch's router loss by its share of the step's tokens; None in a Zoo
+    without it, False in one that counts them in another way."""
+    try:
+        from unsloth_zoo.fused_losses import aux_loss
+    except ImportError:
+        return None
+    return aux_loss if hasattr(aux_loss, "_local_count") else False
+
+
+def _tokens_per_micro_batch(count, group, parts):
+    """The scaler multiplies the summed router loss by one token count: the one that weighs every part by its own."""
+    calls = []
+
+    def _local_count(labels, attention_mask, loss_kwargs, model):
+        if not parts or calls:
+            raise NotMergeable("a second loss term weighed by tokens")
+        calls.append(1)
+        total = sum(parts[0])
+        own = [
+            count(s["labels"], s.get("attention_mask"), dict(s), model).to(
+                device = total.device, dtype = torch.float32
+            )
+            for s in group
+        ]
+        weighed = sum(part.float() * n for part, n in zip(parts[0], own))
+        return torch.where(total == 0, sum(own), weighed / total.float())
+
+    return _local_count
+
+
+@contextlib.contextmanager
+def _joined_router_loss(scope, group):
+    """The router loss of the joined batch as its micro-batches would have had it."""
+    parts = []
+    share = _token_share()
+    original = scope[_ROUTER_LOSS]
+    scope[_ROUTER_LOSS] = _router_loss_per_micro_batch(original, group, parts)
+    if share:
+        count = share._local_count
+        share._local_count = _tokens_per_micro_batch(count, group, parts)
+    try:
+        yield
+    finally:
+        scope[_ROUTER_LOSS] = original
+        if share:
+            share._local_count = count
+    if len(parts) != 1:
+        raise NotMergeable("a router loss this model computes elsewhere")
+
+
+def _router_loss_per_micro_batch(original, group, parts_out):
     """The router loss multiplies two means over the batch: only the sum over the micro-batches is the same loss."""
     from .moe_router_aux import packed_real_prefix
 
@@ -238,13 +294,13 @@ def _router_loss_per_micro_batch(original, group, calls):
             raise NotMergeable("a router loss with an unknown attention mask")
         if any(g.shape[0] != sum(parts) for g in gates):
             raise NotMergeable("router logits that do not match the micro-batches")
-        calls.append(len(group))
-        total, at = 0, 0
+        losses, at = [], 0
         for n, own in zip(parts, rows):
             mask = None if attention_mask is None else attention_mask[at : at + n].view(own, -1)
-            total = total + original(tuple(g[at : at + n] for g in gates), num_experts, top_k, mask)
+            losses.append(original(tuple(g[at : at + n] for g in gates), num_experts, top_k, mask))
             at += n
-        return total
+        parts_out.append(losses)
+        return sum(losses)
 
     return load_balancing_loss_func
 
@@ -523,20 +579,14 @@ def _run_group(trainer, inner, model, group, state, items, args, kwargs):
 
     merged = merge_micro_batches(group, state["pad"])
     scope = _router_loss_scope(model) if _router_loss_on(trainer, model, group) else None
-    calls = []
+    router = contextlib.nullcontext() if scope is None else _joined_router_loss(scope, group)
     before, int8_lora.JOINED[0] = int8_lora.JOINED[0], _int8_rows(group)
-    if scope is not None:
-        original = scope[_ROUTER_LOSS]
-        scope[_ROUTER_LOSS] = _router_loss_per_micro_batch(original, group, calls)
     try:
-        loss = inner(trainer, model, merged, items, *args, **kwargs)
+        with router:
+            loss = inner(trainer, model, merged, items, *args, **kwargs)
     finally:
         int8_lora.JOINED[0] = before
-        if scope is not None:
-            scope[_ROUTER_LOSS] = original
     if scope is not None:
-        if len(calls) != 1:
-            raise NotMergeable("a router loss this model computes elsewhere")
         _spread_router_metric(trainer, len(group))
     return loss
 

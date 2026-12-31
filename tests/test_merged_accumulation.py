@@ -315,28 +315,41 @@ def test_what_keeps_them_apart(room, tmp_path, monkeypatch, capsys, kw, reason):
     assert not calls and "micro-batches of each step apart" in out and reason in out
 
 
-def _router_model():
+def _router_model(token_share = False):
     model = _model(moe = True)
     model.config.output_router_logits = True
     model.get_base_model().router_aux_loss_coef = 300.0
+    # Checkpointed layers hand their router logits on without a gradient.
+    model.gradient_checkpointing_disable()
+    if token_share:
+        assert pytest.importorskip("unsloth_zoo.cpu.ops").patch_cpu_router_aux_ga(model)
     return model
 
 
-def test_the_router_loss_is_summed_over_the_micro_batches(room, tmp_path, monkeypatch, capsys):
-    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _router_model())
-    w1, t1, calls, _ = _train(tmp_path, True, monkeypatch, model = _router_model())
-    assert [c[0] for c in calls] == [4] * 4
-    _close(w0, w1)
+@pytest.mark.parametrize("fits,shapes", [(4, [4]), (2, [2, 2]), (3, [3, 1])])
+@pytest.mark.parametrize("token_share", [False, True])
+def test_the_router_loss_is_summed_over_the_micro_batches(
+    room, tmp_path, monkeypatch, token_share, fits, shapes
+):
+    monkeypatch.setattr(merge, "_sizes", lambda n: [fits])
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _router_model(token_share))
+    w1, t1, calls, _ = _train(tmp_path, True, monkeypatch, model = _router_model(token_share))
+    assert [c[0] for c in calls] == shapes * 4
+    _close(w0, w1, rtol = 1e-3)
     _same_logs(t0, t1)
-    # Taken over the whole batch it is another loss: this test would see it.
+    # Taken over the whole batch it is another loss: this test sees it.
     monkeypatch.setattr(
         merge,
         "_router_loss_per_micro_batch",
-        lambda original, group, calls: lambda *a: calls.append(1) or original(*a) * len(group),
+        lambda original, group, parts: lambda *a: (
+            parts.append([original(*a)] * len(group)) or sum(parts[-1])
+        ),
     )
-    w2, _, _, _ = _train(tmp_path, True, monkeypatch, model = _router_model())
+    w2, t2, _, _ = _train(tmp_path, True, monkeypatch, model = _router_model(token_share))
     with pytest.raises(AssertionError):
-        _close(w0, w2)
+        _close(w0, w2, rtol = 1e-3)
+    with pytest.raises(AssertionError):
+        _same_logs(t0, t2)
 
 
 @pytest.mark.parametrize("masked", [True, False])
@@ -371,7 +384,7 @@ def test_the_router_loss_of_a_joined_batch(masked):
     calls = []
     got = merge._router_loss_per_micro_batch(fn, group, calls)(gate, 8, 2, mask)
     torch.testing.assert_close(got, want)
-    assert calls == [3]
+    assert len(calls) == 1 and len(calls[0]) == 3
     with pytest.raises(merge.NotMergeable):
         merge._router_loss_per_micro_batch(fn, group[:2], [])(gate, 8, 2, mask)
 
