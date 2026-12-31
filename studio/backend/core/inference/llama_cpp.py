@@ -7227,7 +7227,8 @@ def _plan_again_with_small_mmproj(load: Callable):
     return wrapped
 
 
-_DRAFTER_KEEPS_PROMPT_CACHE_MIB = 1024
+# The projector may take RAM from the saved chats, but not below this.
+_PROJECTOR_KEEPS_PROMPT_CACHE_MIB = 1024
 
 
 class _ProjectorInRamPlan(Exception):
@@ -7237,12 +7238,14 @@ class _ProjectorInRamPlan(Exception):
         ubatch: int = 0,
         on: bool = True,
         cache_mib: int = 0,
+        for_chats: bool = False,
     ):
         super().__init__(today)
         self.today = today
         self.ubatch = ubatch
         self.on = on
         self.cache_mib = cache_mib
+        self.for_chats = for_chats
 
     def settle(
         self,
@@ -7262,12 +7265,18 @@ class _ProjectorInRamPlan(Exception):
                 or plan.full_kv < self.today.full_kv
                 or ubatch != self.ubatch
                 or plan.gpu_projector
-                or cache_mib < min(self.cache_mib, _DRAFTER_KEEPS_PROMPT_CACHE_MIB)
+                or cache_mib < min(self.cache_mib, _PROJECTOR_KEEPS_PROMPT_CACHE_MIB)
             ):
                 raise _ProjectorInRamPlan(self.today, on = False)
         if (
             spilled
-            or (not recover_drafter and self.today.ctx >= plan.ctx * _MMPROJ_KEEPS_CTX_SHARE)
+            or (
+                plan.slots <= self.today.slots
+                or not plan._replace(gpu_projector = True).keeps(self.today)
+                or cache_mib < min(self.cache_mib, _PROJECTOR_KEEPS_PROMPT_CACHE_MIB)
+                if self.for_chats
+                else not recover_drafter and self.today.ctx >= plan.ctx * _MMPROJ_KEEPS_CTX_SHARE
+            )
             or plan.slots < self.today.slots
             or plan.drafter < self.today.drafter
             or ubatch < self.ubatch
@@ -7275,6 +7284,15 @@ class _ProjectorInRamPlan(Exception):
             or (self.cache_mib and not cache_mib)
         ):
             raise _ProjectorInRamPlan(self.today, on = False)
+        if self.for_chats:
+            logger.info(
+                "Auto: the vision projector stays in system RAM for %d chats at once; in VRAM it would leave "
+                "%d. Pictures are still read on the GPU (%s=0 keeps it in VRAM).",
+                plan.slots,
+                self.today.slots,
+                _MMPROJ_KEEPS_CTX_ENV,
+            )
+            return
         logger.info(
             "Auto: the vision projector stays in system RAM for %d tokens of context; in VRAM it would leave "
             "%d. Pictures are still read on the GPU. For the shorter context, pass --mmproj-offload in the "
@@ -68919,6 +68937,12 @@ class LlamaCppBackend:
                         raise _SmallMmprojPlan(
                             _this_plan, in_ram = getattr(self, "_dflash_mmproj_in_ram", False)
                         )
+                    _projector_costs_chats = bool(
+                        intent.n_parallel_from_default
+                        and _this_plan.drafter
+                        and _this_plan.slots < _AS_AUTO_DEFAULT_SLOTS
+                        and _this_plan.ctx >= _KV_STEP_AUTO_TARGET_CTX
+                    )
                     if _projector_plan is not None:
                         _projector_plan.settle(
                             _this_plan,
@@ -68932,10 +68956,13 @@ class LlamaCppBackend:
                         and _this_plan.gpu_projector
                         and not use_fit
                         and gpu_memory_mode != "manual"
-                        and 0 < _this_plan.ctx < _KV_STEP_AUTO_TARGET_CTX
-                        and _kv_bytes(int(_this_plan.ctx / _MMPROJ_KEEPS_CTX_SHARE))
-                        - _kv_bytes(_this_plan.ctx)
-                        <= mmproj_size * self._MMPROJ_VRAM_SAFETY
+                        and (
+                            _projector_costs_chats
+                            or 0 < _this_plan.ctx < _KV_STEP_AUTO_TARGET_CTX
+                            and _kv_bytes(int(_this_plan.ctx / _MMPROJ_KEEPS_CTX_SHARE))
+                            - _kv_bytes(_this_plan.ctx)
+                            <= mmproj_size * self._MMPROJ_VRAM_SAFETY
+                        )
                         and (self._available_system_memory_mib() or 0) - mmproj_size // 1024**2
                         >= 2 * _HOST_RAM_HEADROOM_MIB
                         and self._pictures_read_on_gpu_from_ram(
@@ -68946,6 +68973,7 @@ class LlamaCppBackend:
                             _this_plan,
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             cache_mib = _cache_mib,
+                            for_chats = _projector_costs_chats,
                         )
                     _least_ctx_goal = (
                         0
