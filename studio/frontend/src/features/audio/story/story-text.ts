@@ -794,7 +794,6 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
   return { title, chapters: built, cast, script };
 }
 
-/** A podcast cue belongs in the editable script. Keep the override for prose or ambiguous labels. */
 export function changePodcastSpeaker(
   text: string,
   story: Story,
@@ -806,28 +805,31 @@ export function changePodcastSpeaker(
   const paragraphs = story.chapters.flatMap((chapter) => chapter.paragraphs);
   const at = paragraphs.findIndex(({ spans }) => spans.some((span) => span.said && span.key === key));
   const cue = paragraphs[at]?.cue;
-  if (!cue?.label) return null;
-  // Keep the original line breaks, indentation, and spacing after the label.
+  if (!cue) return null;
   const lines = text.split(/(\r\n?|\n)/);
-  const label = cue.label.trimEnd();
-  const formatted = relabel(cue.label, cue.name, name);
-  // An ASCII colon without a space can follow a Chinese name, but not a Latin one.
-  const next = /\p{Lo}:$/u.test(cue.label) && !/\p{Lo}:$/u.test(formatted.trimEnd()) ? formatted : formatted.trimEnd();
-  const row = cue.line * 2;
-  if (!lines[row]?.trimStart().startsWith(label)) return null;
-  lines[row] = lines[row].replace(label, () => next);
-  // A continuation after stage directions still belongs to the old speaker.
-  const following = paragraphs.slice(at + 1).find((paragraph) => paragraph.cue || !paragraph.runsOn)?.cue;
-  if (following?.label === "" && cue.name !== name) {
-    const start = following.line * 2;
-    lines[start] = lines[start].replace(/^\s*/, (indent) => indent + relabel("", "", following.name));
-  }
+  const writeCue = ({ line, label, name: from }: NonNullable<StoryParagraph["cue"]>, to: string) => {
+    const row = line * 2;
+    const original = lines[row];
+    const body = original?.trimStart();
+    if (!body?.startsWith(label.trimEnd())) return false;
+    const formatted = relabel(label, from, to);
+    const space = !label || (/\p{Lo}:$/u.test(label) && !/\p{Lo}:$/u.test(formatted.trimEnd()));
+    const indent = original.slice(0, original.length - body.length);
+    lines[row] = indent + (space ? formatted : formatted.trimEnd()) + body.slice(label.trimEnd().length);
+    return true;
+  };
+  if (!writeCue(cue, name)) return null;
+  let i = at + 1;
+  while (paragraphs[i]?.runsOn && !paragraphs[i].cue) i++;
+  const following = paragraphs[i]?.cue;
+  if (following?.label === "" && cue.name !== name && !writeCue(following, following.name)) return null;
   const changed = lines.join("");
   const remaining = { ...choices };
   delete remaining[key];
-  // One label fewer can drop a speaker below what the parser recognizes, so the names are kept.
-  const names = [...new Set([...added, ...paragraphs.flatMap((paragraph) => paragraph.cue?.name ?? []), name])];
-  // A new name can change which labels the parser recognizes. Only commit an equivalent reading.
+  // A speaker left with just one cue may no longer be recognized.
+  const known = new Set(added);
+  for (const paragraph of paragraphs) if (paragraph.cue) known.add(paragraph.cue.name);
+  const names = [...known.add(name)];
   const spoken = (story: Story) => story.chapters.flatMap(({ paragraphs }) =>
     paragraphs.flatMap(({ spans }) => spans.filter((span) => span.speaker !== null)),
   );

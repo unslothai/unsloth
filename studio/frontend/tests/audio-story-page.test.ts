@@ -396,6 +396,16 @@ test("a podcast correction changes only the chosen repeated cue and preserves la
   assert.deepEqual(run.useStoryDesk.getState().choices, {});
 });
 
+test("reassigning a continuation survives edits without changing the next speaker", async () => {
+  const source = "Sam: Hello.\n[Beat]\n  More words.\n[Pause]\nNext line.\nMina: Hi.\nSam: Bye.";
+  const { shown, view, write } = await page(source);
+  await assign(view, 1, "Mina");
+  await write(shown.text.replace("More", "Other"));
+  const story: storyText.Story = view.find("StorySheet")[0].props.story;
+  assert.equal(story.chapters[0].paragraphs[2].spans.at(-1)?.speaker, "mina");
+  assert.equal(shown.text, source.replace("More", "Mina: Other").replace("Next", "Sam: Next"));
+});
+
 test("the selected label survives a change elsewhere in a multilingual script", async () => {
   const { shown, view, write } = await page("小明：你好。\n小红：很好。\n小明：再见。");
   await assign(view, -1, "小红");
