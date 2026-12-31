@@ -15,6 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { formatBytes } from "@/features/hub/lib/format";
 import {
   type CachedCopyInfo,
+  type OrphanCompanions,
   deleteCachedModel,
   fetchOrphanCompanions,
 } from "../inventory";
@@ -39,6 +40,7 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [companions, setCompanions] = useState<CachedCopyInfo[]>([]);
+  const [unread, setUnread] = useState<Pick<OrphanCompanions, "unread_folders" | "withheld">>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [deleting, setDeleting] = useState(false);
   const hfToken = useHfTokenStore((s) => s.token);
@@ -49,6 +51,7 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
     try {
       const result = await fetchOrphanCompanions();
       setCompanions(result.companions);
+      setUnread(result);
       // Empty, not everything: every row in this delete dialog is opt-in.
       setSelected(new Set());
     } catch (e) {
@@ -110,8 +113,8 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
           <DialogTitle>Free up space</DialogTitle>
           <DialogDescription>
             Shared model assets, such as text encoders, VAE and tokenizers, that no installed
-            model needs any more. Anything still in use by a model on this device is not listed
-            and cannot be removed here.
+            model needs any more. Anything that a model on this device still needs, including the
+            models in your own folders, is not listed and cannot be removed here.
           </DialogDescription>
         </DialogHeader>
         {loading ? (
@@ -120,6 +123,12 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
           </div>
         ) : error ? (
           <p className="py-6 text-ui-13 text-destructive">{error}</p>
+        ) : unread.withheld ? (
+          <p className="py-6 text-ui-13 text-muted-foreground [overflow-wrap:anywhere]" data-testid="free-up-space-withheld">
+            Unsloth cannot read {unread.unread_folders?.join(", ")} now. A model there may need any
+            of these files, so none are listed. Connect the drive, or remove the folder from your
+            model folders.
+          </p>
         ) : companions.length === 0 ? (
           <p className="py-6 text-ui-13 text-muted-foreground" data-testid="free-up-space-empty">
             Nothing to clean up. Every cached asset is still needed by a model you have
@@ -157,6 +166,11 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
             ))}
           </ul>
         )}
+        {!loading && !error && !unread.withheld && unread.unread_folders?.length ? (
+          <p className="text-ui-12p5 text-muted-foreground [overflow-wrap:anywhere]" data-testid="free-up-space-unread">
+            Not checked, because Unsloth cannot read it: {unread.unread_folders.join(", ")}
+          </p>
+        ) : null}
         <DialogFooter>
           <Button
             variant="ghost"

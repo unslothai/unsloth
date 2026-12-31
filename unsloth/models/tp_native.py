@@ -13,7 +13,9 @@ import dataclasses
 import functools
 import inspect
 import math
+import os
 import re
+import sys
 import textwrap
 import types
 import weakref
@@ -1675,6 +1677,8 @@ def _replicate_grad(grad):
 
 
 def _is_params4bit(t):
+    if type(t) in (torch.Tensor, nn.Parameter):
+        return False  # walking the bases of these two breaks a compiled block
     return any(cls.__name__ == "Params4bit" for cls in type(t).__mro__)
 
 
@@ -3860,6 +3864,100 @@ def _mixed_dtype_linear(x, W, bias):
     return _FrozenUpcastLinear.apply(x, W, bias)
 
 
+_TP_LORA_FIRST = os.environ.get("UNSLOTH_LORA_FIRST_PEFT", "1") != "0"
+
+
+class _Shard:
+    """A plain class: a SimpleNamespace here breaks compiled blocks."""
+
+    bias = None
+
+
+def _tp_lora_first(self, base, W, x, bias, rows):
+    utils = sys.modules.get("unsloth.kernels.utils")
+    lora_A = self._modules.get("lora_A")
+    if (
+        not _TP_LORA_FIRST
+        or not getattr(utils, "LORA_FUSED_PASSES", True)
+        or lora_A is None
+        or base._modules.get("weight_fake_quantizer") is not None
+        or getattr(self, "disable_adapters", True)
+        or getattr(self, "merged", False)
+        or x.dim() < 2
+        or not (self.training or x.shape[-2] > 1)
+    ):
+        return None
+    compiling = torch.compiler.is_compiling()
+    if compiling and _TP_LORA_NO_COMPILED_ADDMM:
+        return None
+    adapters = [a for a in _active_adapter(self) or () if a in lora_A]
+    magnitudes = self._modules.get("lora_magnitude_vector") or ()
+    if not adapters or any(a in magnitudes for a in adapters):
+        return None
+    autocast = torch.is_autocast_enabled(x.device.type)
+    dtype = torch.get_autocast_dtype(x.device.type) if autocast else x.dtype
+    if dtype is not torch.bfloat16:
+        return None
+    x2 = x.reshape(-1, x.shape[-1]).to(dtype)
+    local, packed = _local_base(base), False
+    if local is not None:
+        packed = True
+        local.training = self.training
+        add = getattr(local, "_unsloth_lora_add", None)
+        add = None if add is None else add(x2)
+    elif "_unsloth_tp_packed4" in base.__dict__:
+        packed = True
+        shard = _Shard()
+        shard.weight_packed, shard.weight_scale = _packed4_operands(base)
+        shard.in_features = shard.weight_packed.shape[1] * 2
+        shard.compute_dtype = getattr(base, "compute_dtype", None)
+        if base.__dict__["_unsloth_tp_packed4"][0] == "nvfp4":
+            shard.weight_global_scale = _frozen_local(base.weight_global_scale)
+            shard._unsloth_nvfp4_dtype = base.__dict__.get("_unsloth_nvfp4_dtype", torch.bfloat16)
+        add = getattr(type(base), "_unsloth_lora_add", None)
+        add = None if add is None else add(shard, x2)
+    elif "_unsloth_tp_fp8" in base.__dict__:
+        return None
+    elif _is_params4bit(W):
+        from ..kernels.bnb_override import _nf4_lora_add
+
+        packed = True
+        shard = _Shard()
+        shard.weight = W
+        shard.compute_dtype = getattr(base, "compute_dtype", None)
+        shard.compute_type_is_set = getattr(base, "compute_type_is_set", False)
+        add = _nf4_lora_add(shard, x2)
+    elif (
+        _is_float8_linear(base)
+        or W.requires_grad
+        or W.dim() != 2
+        or type(W) not in (torch.Tensor, nn.Parameter)
+        or not (W.dtype is dtype or (autocast and W.dtype is torch.float32))
+    ):
+        return None
+    if packed and add is None:
+        return None
+    delta = None if bias is None else bias.to(dtype)
+    for adapter in adapters:
+        A = _local(lora_A[adapter].weight).to(dtype)
+        B = _local(self.lora_B[adapter].weight)
+        if rows is not None:
+            B = _kv_rows(B, rows)
+        xA = _lora_dropout(self, adapter, x).to(dtype) @ A.t()
+        xA, Bt = xA.reshape(-1, xA.shape[-1]), B.to(dtype).t()
+        if delta is None:
+            delta = torch.addmm(xA.new_zeros(1), xA, Bt, alpha = self.scaling[adapter], beta = 0)
+        else:
+            delta = torch.addmm(delta, xA, Bt, alpha = self.scaling[adapter])
+    if packed:
+        out = add(delta)
+    elif compiling:
+        out = torch.addmm(delta, x2, W.to(dtype).t())
+    else:
+        out = delta.addmm_(x2, W.to(dtype).t())
+    return out.view(*x.shape[:-1], out.shape[-1])
+
+
 def _tp_projection_compute(self, x):
     weight, base = _weight(self)
     W = _fake_quantized(base, _local(weight))
@@ -3876,6 +3974,9 @@ def _tp_projection_compute(self, x):
     input_dtype = x.dtype
     if base.__dict__.get("_unsloth_tp_grouped"):
         return _tp_grouped_compute(self, base, x, W, bias)
+    first = _tp_lora_first(self, base, W, x, bias, rows)
+    if first is not None:
+        return first
     local = _local_base(base)
     if local is not None:
         local.training = self.training

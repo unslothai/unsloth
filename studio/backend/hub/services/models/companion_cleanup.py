@@ -15,6 +15,7 @@ from utils.scan_memo import in_scan_memo
 from hub.utils import companion_assets, download_registry
 from hub.utils.gguf import gguf_variant_key
 from hub.services.models import cache_inventory
+from hub.services.models.own_model_files import OwnFiles, own_model_files
 from hub.services.models.common import _is_main_gguf_filename
 from hub.utils.paths import is_valid_gguf_variant as _is_valid_gguf_variant
 from hub.utils.paths import is_valid_repo_id as _is_valid_repo_id
@@ -148,19 +149,29 @@ def companion_dependents(
     cache_scans = None,
     *,
     ignore_repo_ids = (),
+    own_files = None,
 ) -> list[str]:
     scans = cache_scans if cache_scans is not None else cache_inventory.all_hf_cache_scans()
-    required = companion_assets.required_companion_bases(scans, ignore_repo_ids = ignore_repo_ids)
+    if own_files is None:
+        own_files = own_model_files(scans, fresh = True).files
+    required = companion_assets.required_companion_bases(
+        scans, ignore_repo_ids = ignore_repo_ids, own_files = own_files
+    )
     return sorted(required.get((base_repo_id or "").strip().lower(), set()))
 
 
-def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
+def _variant_is_a_required_companion_asset(repo_id: str, variant: str, own_files) -> bool:
     from hub.services.models.deletion import _variant_is_a_required_companion_asset as _impl
-    return _impl(repo_id, variant)
+    return _impl(repo_id, variant, own_files)
 
 
 def _delete_with(
-    repo_id: str, blockers: list[str], scans, by_id: dict[str, list], target_ids: list[str]
+    repo_id: str,
+    blockers: list[str],
+    scans,
+    by_id: dict[str, list],
+    target_ids: list[str],
+    own_files,
 ) -> list[dict]:
     """Result is ordered most dependent first."""
     # One delete removes one copy, and models can keep using another, mirrors included.
@@ -177,7 +188,9 @@ def _delete_with(
             return
         seen.add(key)
         if companion_assets.is_companion_base(name):
-            for holder in companion_dependents(name, scans, ignore_repo_ids = [name, *target_ids]):
+            for holder in companion_dependents(
+                name, scans, ignore_repo_ids = [name, *target_ids], own_files = own_files
+            ):
                 visit(holder)
         order.append(key)
 
@@ -196,12 +209,14 @@ def _delete_with(
             _SingleRepoScan([repo for repo in scan.repos or () if id(repo) not in gone])
             for scan in scans
         ]
-        required = companion_assets.required_companion_bases(left, ignore_repo_ids = target_ids)
+        required = companion_assets.required_companion_bases(
+            left, ignore_repo_ids = target_ids, own_files = own_files
+        )
         holders = set().union(*(required.get(key, set()) for key in seen))
         return {name.strip().lower() for name in holders}
 
     for key in still_blocking() & chosen.keys():
-        chosen[key] = by_id[key]
+        chosen[key] = by_id.get(key, [])
     if order and still_blocking():
         return []
     return [
@@ -269,10 +284,13 @@ def _delete_impact_blocking(
                 break
 
     ignore = [repo_id, stored_id] if removes_last_checkpoint else []
-    required_after = companion_assets.required_companion_bases(scans, ignore_repo_ids = ignore)
-
     own_bases = companion_assets.required_companion_bases(
         [_SingleRepoScan(repos)] if repos else [],
+    )
+    is_base = companion_assets.is_companion_base(repo_id)
+    own = own_model_files(scans) if is_base or own_bases else OwnFiles()
+    required_after = companion_assets.required_companion_bases(
+        scans, ignore_repo_ids = ignore, own_files = own.files
     )
     retained: list[dict] = []
     freeable: list[dict] = []
@@ -293,6 +311,8 @@ def _delete_impact_blocking(
         entry = {"repo_id": display, "size_bytes": base_bytes, "needed_by": holders}
         if holders:
             retained.append(entry)
+        elif own.unread:
+            continue
         # Must match orphan_companions_response's offerability test, since this row points at that list.
         elif base_key in offerable and any(not _repo_holds_denoiser(r) for r in base_repos):
             if base_key in needed and part_repos.belongs_to(base_key, [repo_id, stored_id]):
@@ -310,10 +330,12 @@ def _delete_impact_blocking(
 
         # The orphan list is table-only, so never advertise a base known only by a recorded link.
     target_ids = [repo_id, stored_id]
+    shared = is_base and (
+        variant is None or _variant_is_a_required_companion_asset(repo_id, variant, own.files)
+    )
     blocked_by = (
-        companion_dependents(repo_id, scans, ignore_repo_ids = target_ids)
-        if companion_assets.is_companion_base(repo_id)
-        and (variant is None or _variant_is_a_required_companion_asset(repo_id, variant))
+        companion_dependents(repo_id, scans, ignore_repo_ids = target_ids, own_files = own.files)
+        if shared
         else []
     )
     return {
@@ -325,7 +347,9 @@ def _delete_impact_blocking(
         "retained_companions": retained,
         "freeable_companions": freeable,
         "blocked_by": blocked_by,
-        "delete_with": _delete_with(repo_id, blocked_by, scans, by_id, target_ids),
+        "own_files_blocking": sorted({f.name for f in own.files} & set(blocked_by)),
+        "delete_with": _delete_with(repo_id, blocked_by, scans, by_id, target_ids, own.files),
+        "unread_folders": [*own.unread, *own.unread_parts] if shared else [],
     }
 
 
@@ -401,6 +425,7 @@ def _shared_folder_extra_bytes(repo_id: str, keys: list[str]) -> int:
     return total
 
 
+@in_scan_memo
 async def delete_impact_response(
     repo_id: str,
     variant: Optional[str] = None,
@@ -444,7 +469,11 @@ async def delete_impact_response(
 def _orphan_companions_blocking() -> dict:
     scans = _account_scans()
     by_id = _repos_by_id(scans)
-    required = companion_assets.required_companion_bases(scans)
+    own = own_model_files(scans)
+    unread = [*own.unread, *own.unread_parts]
+    if own.unread:
+        return {"companions": [], "total_bytes": 0, "unread_folders": unread, "withheld": True}
+    required = companion_assets.required_companion_bases(scans, own_files = own.files)
     known = companion_assets.known_companion_base_ids()
     # A mirror with a GGUF in ANY root is installed; its copies elsewhere feed that GGUF.
     artifact_ggufs = cache_inventory._artifact_gguf_repo_ids(scans)
@@ -479,6 +508,7 @@ def _orphan_companions_blocking() -> dict:
     return {
         "companions": orphans,
         "total_bytes": sum(o["size_bytes"] for o in orphans),
+        "unread_folders": unread,
     }
 
 
