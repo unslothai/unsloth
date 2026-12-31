@@ -601,3 +601,47 @@ test("a model downloaded during a clip still speaks the script that waits for it
   await opened(page, KOKORO);
   assert.deepEqual(made(page), [["speak", POCKET, "First"], ["speak", KOKORO, "Second"]]);
 });
+
+test("Speech corrected before its model is fetched from the voices is what gets spoken", async () => {
+  type Node = { type?: string; props?: { children?: unknown; onClick?: () => void } } | null | undefined;
+  const link = (node: unknown): (() => void) | undefined => {
+    if (Array.isArray(node)) return node.map(link).find(Boolean);
+    const { type, props } = (node as Node) ?? {};
+    return type === "button" ? props?.onClick : props && link(props.children);
+  };
+  const fromPopover = (page: Page) => {
+    return page.act(link(page.find("VoiceChip")[0].props.voice.list)!);
+  };
+  for (const accept of [fromPopover, (page: Page) => page.act(() => page.voices().onGetReadyMade())]) {
+    const page = await audioPage();
+    await page.type("Our trane leaves.");
+    await page.press();
+    await page.type("Our train leaves.");
+    if (accept !== fromPopover) await page.act(() => page.find("ToolBar")[0].props.onPick("voices"));
+    await accept(page);
+    await page.tool("speak");
+    await page.type("Next");
+    await page.act(() => page.world.download?.finish());
+    await page.act(() => page.world.loads.at(-1)?.finish());
+    assert.deepEqual(made(page).map(([, , text]) => text), ["Our train leaves."]);
+  }
+});
+
+test("Speech corrected while a model is looked for is what the chosen one speaks", async () => {
+  const page = await audioPage({ here: [POCKET, KOKORO], opened: ACE });
+  page.world.hold = true;
+  await page.tool("music");
+  await page.describe("Calm piano");
+  await page.press();
+  await page.tool("speak");
+  await page.type("Our trane leaves.");
+  await page.press();
+  assert.equal(page.getting()?.id, null);
+  await page.type("Our train leaves.");
+  await page.pick(KOKORO);
+  await page.type("Next");
+  page.world.hold = false;
+  await page.act(() => page.world.release());
+  await opened(page, KOKORO);
+  assert.deepEqual(made(page).at(-1), ["speak", KOKORO, "Our train leaves."]);
+});

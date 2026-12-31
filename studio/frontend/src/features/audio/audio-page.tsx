@@ -1535,13 +1535,16 @@ export function AudioPage({
     setOpenedOnce(false);
     setAsk(toolKey, !inputsThere ? "choose" : toolKey === "speak" ? { script: prompt } : "run");
   };
+  // Words corrected before a model is accepted count. Later ones are the next draft.
   const takeScript = () => {
-    if (waiting && toolKey === "speak") setAsk("speak", { script: prompt });
+    if (waiting && toolKey === "speak" && gettingHere === null && nextModel === null && later === null)
+      setAsk("speak", { script: prompt });
   };
   const pickStarter = (id: string) => {
     if (busy === "loading") {
       setTried(false);
-      return setAsk(toolKey, asks[toolKey] ?? "choose");
+      if (!choosingModel) setAsk(toolKey, "choose");
+      return;
     }
     if (inputsThere && (ttsWorkflow === "separate" || ttsWorkflow === "convert")) setAsk(toolKey, "run");
     setGettingFor(toolKey);
@@ -1565,6 +1568,10 @@ export function AudioPage({
               }),
       ),
     );
+  };
+  const acceptStarter = (id: string) => {
+    takeScript();
+    pickStarter(id);
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: another tool asks for its own model
   useEffect(() => {
@@ -2233,7 +2240,7 @@ export function AudioPage({
   };
   const pickSimple = (id: string, meta: Parameters<typeof selectModel>[1]) => {
     setFailedTool("");
-    if (frame.getting === null) takeScript();
+    takeScript();
     const opening = busy === "loading" && stopOpening();
     if (meta.source === "external") {
       setLater(null);
@@ -2461,7 +2468,7 @@ export function AudioPage({
     ready: readyVoices,
     busy: busy !== null,
     onGetVoices: () =>
-      pageModelLoaded ? setSelectorOpen(true) : pickStarter(easy.id),
+      pageModelLoaded ? setSelectorOpen(true) : acceptStarter(easy.id),
   };
   const readyMadeSizes = useStarterSizes([READY_MADE], "speak", active && voicesOpen);
   const voicesHost = {
@@ -2470,7 +2477,7 @@ export function AudioPage({
     clones: status?.audio_workflows?.includes("clone") === true,
     ready: readyVoices,
     onUse: pickVoice,
-    onGetReadyMade: () => pickStarter(READY_MADE.id),
+    onGetReadyMade: () => acceptStarter(READY_MADE.id),
     readyMade: readyMadeSizes(READY_MADE.id),
     clips,
   };
@@ -2668,8 +2675,8 @@ export function AudioPage({
         : null),
     waits: waiting,
     onGet: () => {
+      if (!failure) return acceptStarter(easy.id);
       takeScript();
-      if (!failure) return pickStarter(easy.id);
       setGettingFor(toolKey);
       beginGetting(failure.id, Promise.resolve(failure.retry()));
     },
@@ -2895,7 +2902,7 @@ export function AudioPage({
                   />
                   <p className="max-w-[calc(296px*var(--ui-space-scale,1))] px-2 pb-1 text-pretty text-ui-13 text-muted-foreground">
                     The ready-made voices come with the model.{" "}
-                    <button type="button" onClick={() => pickStarter(easy.id)} className={LINK}>
+                    <button type="button" onClick={() => acceptStarter(easy.id)} className={LINK}>
                       {easyHere ? "Show them" : easySize ? `Get it, ${sizeText(easySize.bytes)}` : "Get it"}
                     </button>
                   </p>
