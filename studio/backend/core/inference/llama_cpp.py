@@ -27903,9 +27903,7 @@ class LlamaCppBackend:
         self._slot_loaded_identity: Optional[tuple] = None
         self._slot_ctx_checkpoints: int = 0
         self._slot_checkpoints_held: Optional[tuple[object, dict[int, float]]] = None
-        # (process, tokens, tokens per second) of the longest prompt it read
         self._prompt_speed_seen: Optional[tuple[object, int, float]] = None
-        # Tokens per second per launch, for a server that has only read short prompts since its reload.
         self._prompt_speeds: dict[Any, float] = {}
         # (process, slot -> tokens) restored onto it: /slots does not report them before the next message.
         self._slots_restored: Optional[tuple[object, dict[int, int]]] = None
@@ -77917,7 +77915,6 @@ class LlamaCppBackend:
             self._prompt_speed_seen = (proc, tokens, tokens * 1000.0 / ms)
 
     def _chat_read_speed(self) -> Optional[float]:
-        """Tokens per second at which this model, launched like this on this computer, read its longest prompt."""
         key = (str(self._gguf_path), self._slot_launch_fingerprint())
         seen = self._prompt_speed_seen
         # This server's own speed wins: the same launch can get fewer layers on the graphics card.

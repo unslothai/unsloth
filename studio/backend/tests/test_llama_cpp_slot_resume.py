@@ -1387,7 +1387,6 @@ def _measured_backend(
     *reads,
     n_slots = 1,
 ):
-    """A llama-server that holds ``slots`` and has read prompts of (tokens, seconds)."""
     monkeypatch.delenv("UNSLOTH_SLOT_SAVE_MIN_READ_SECONDS", raising = False)
     backend = _resume_backend(tmp_path, n_slots = n_slots)
     backend._estimate_kv_cache_bytes = lambda *a, **k: 100 << 20
@@ -1440,15 +1439,12 @@ def test_the_reading_speed_is_that_of_the_longest_prompt_of_this_server(monkeypa
     assert backend._chat_read_speed() == 2000
     backend._note_prompt_speed(object(), _SPEED.format(ms = 1000, n = 90000))
     assert backend._chat_read_speed() == 2000
-    # The same launch after a reload has read nothing yet: what it did before still holds.
     backend._process = SimpleNamespace(poll = lambda: None)
     assert backend._chat_read_speed() == 2000
-    # Less of it on the graphics card this time: a shorter prompt already shows it.
     backend._note_prompt_speed(backend._process, _SPEED.format(ms = 6000, n = 600))
     assert backend._chat_read_speed() == 100
     backend._note_prompt_speed(backend._process, _SPEED.format(ms = 8000, n = 8000))
     assert backend._chat_read_speed() == 1000
-    # Another launch is another speed.
     backend._process = SimpleNamespace(poll = lambda: None)
     backend._requested_n_ctx = 123
     assert backend._chat_read_speed() is None

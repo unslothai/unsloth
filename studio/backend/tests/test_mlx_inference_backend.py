@@ -5466,7 +5466,6 @@ def test_mlx_a_chat_that_is_read_again_quickly_is_not_saved(tmp_path, monkeypatc
     read(both, 4000, 1000.0)
     assert saved(both) == ["vlm"]
 
-    # A restored chat brings the speed along: its new load has read nothing yet.
     again = backend(vlm = 15000)
     again.restore_prompt_cache_for_resume(
         {"engine": "mlx", "fingerprint": "f", "prompt_speed": both._prompt_speed}

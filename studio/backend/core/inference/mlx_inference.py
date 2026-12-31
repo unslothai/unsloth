@@ -6943,13 +6943,11 @@ def _drop_clip_padding(model):
         tower.__class__ = _unpadded_tower_class(type(tower))
 
 
-# Shorter prompts are read slower per token than a chat is.
 _PROMPT_SPEED_MIN_TOKENS = 512
 
 
 class MLXInferenceBackend:
     _last_generation_stats = None
-    # (tokens, tokens per second) of the longest prompt this load read
     _prompt_speed = None
 
     @property
