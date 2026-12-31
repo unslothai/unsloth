@@ -31,10 +31,11 @@ def start(tmp_path):
         imports = ("json",),
         warm = None,
         port = "1",
+        per_run = (),
         **env,
     ):
         if warm is None:
-            warm = WarmScripts(tmp_path, imports)
+            warm = WarmScripts(tmp_path, imports, per_run)
             made.append(warm)
         env = dict(os.environ, MASTER_PORT = port, **env)
         run = warm.start(tmp_path / "script.py", [what], env, tmp_path, tmp_path / f"{port}.log")
@@ -61,6 +62,15 @@ def test_exit_code_and_output_of_each_run(start):
     assert ports == ("1", "2", "3") and len(set(parents)) == 1
     _, other = start("0", warm = warm, port = "4", RANK = "1")
     assert other.wait(60) == 0 and _log(other).split()[3] != parents[0]
+
+
+def test_runs_that_overlap_share_the_process(start):
+    warm, first = start("sleep", per_run = ("RANK",), RANK = "0")
+    _, second = start("3", warm = warm, port = "2", RANK = "1")
+    assert second.wait(60) == 3 and first.poll() is None
+    first.kill()
+    assert first.poll() == -signal.SIGKILL and len(warm.servers) == 1
+    assert _log(first).split()[3] == _log(second).split()[3]
 
 
 def test_a_killed_run_leaves_the_process_usable(start):

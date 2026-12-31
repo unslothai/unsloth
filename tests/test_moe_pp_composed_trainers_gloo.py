@@ -24,10 +24,10 @@ RUNS = {
 
 
 def _cases():
-    """A warm process serves one layout and precision: one worker gets all runs of a pair."""
+    """One worker per precision: warm processes on all four would need more than a runner's 16 GB."""
     for layout in LAYOUTS:
         for name, run in RUNS.items():
-            group = pytest.mark.xdist_group(f"moe_pp_composed_{layout}_{run['four']}")
+            group = pytest.mark.xdist_group(f"moe_pp_composed_{run['four']}")
             yield pytest.param(layout, name, marks = group)
 
 
