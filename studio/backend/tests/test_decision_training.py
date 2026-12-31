@@ -1052,3 +1052,14 @@ def test_a_slice_counts_the_rows_of_all_files_together(tmp_path, start, end):
         dataset_slice_end = end,
     )
     assert found == rows[start or 0 : None if end is None else end + 1]
+
+
+@pytest.mark.parametrize(
+    "start, end, states", [(1, 2, [1, 2]), (2, 9, [2]), (3, 9, []), (9, None, [])]
+)
+def test_a_slice_of_a_hub_dataset_may_lie_past_its_last_row(tmp_path, start, end, states):
+    hub = tmp_path / "decisions"
+    hub.mkdir()
+    (hub / "train.jsonl").write_text("".join(json.dumps({"state": i}) + "\n" for i in range(3)))
+    found, _, _ = _load(hf_dataset = str(hub), dataset_slice_start = start, dataset_slice_end = end)
+    assert [row["state"] for row in found] == states

@@ -162,7 +162,8 @@ def _bad_json(path: Path, line: int, exc: json.JSONDecodeError) -> ValueError:
 def _pick(rows, indices: Sequence[int]):
     if len(indices) == len(rows):
         return rows
-    return [rows[i] for i in indices] if isinstance(rows, list) else rows.select(indices)
+    # A list: select rejects an empty range that starts at the row count.
+    return [rows[i] for i in indices] if isinstance(rows, list) else rows.select(list(indices))
 
 
 def _read_local_rows(
