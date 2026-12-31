@@ -718,6 +718,34 @@ def test_a_new_load_invalidates_an_older_temporary_release(voice):
     assert voice.unload_expected == ["large"]
 
 
+def test_release_does_not_wait_for_another_model_to_start(voice, monkeypatch):
+    release = stt_registry.load("small", "transformers", temporary = True)
+    other = _Sidecar("gguf")
+    starting, resume, released = threading.Event(), threading.Event(), threading.Event()
+
+    def start(*args, **kwargs):
+        starting.set()
+        assert resume.wait(5)
+
+    # The other load may evict this engine too; only the owner names its model.
+    voice.unload = lambda wait, expected_model: expected_model == "small" and released.set()
+    other.load = start
+    monkeypatch.setattr(stt_registry, "sidecar_for", {"transformers": voice, "gguf": other}.get)
+    loader = threading.Thread(target = stt_registry.load, args = ("large", "gguf"))
+    loader.start()
+    try:
+        assert starting.wait(5)
+        caller = threading.Thread(target = release)
+        caller.start()
+        caller.join(2)
+        assert not caller.is_alive()
+        assert not released.is_set()
+    finally:
+        resume.set()
+        loader.join(5)
+    assert released.wait(5)
+
+
 def test_edit_borrowing_an_audio_cpp_alias_does_not_eject_it(monkeypatch):
     sidecar = _resident_audiocpp(loaded_as = "audiocpp-qwen3-asr-0.6b")
     monkeypatch.setattr(stt_registry, "STT_ENGINES", ("audiocpp",))
