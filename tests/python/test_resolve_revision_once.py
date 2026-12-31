@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""One revision resolve per load: without it every from_pretrained of transformers asks the Hub again."""
 
 import ast
 import types
@@ -120,8 +119,6 @@ OLD_SHA = "f" * 40
 
 
 class _OldTransformers:
-    """transformers < 5.18 has no resolve_revision: the Hub's answer, and what the disk cache holds for the ref."""
-
     def __init__(self, monkeypatch, cache):
         self.cache, self.asked = cache, []
         self.sha, self.files, self.error = SHA, ["config.json", "model.safetensors"], None
@@ -179,7 +176,6 @@ def test_older_transformers_reads_the_commit_the_cache_has_for_the_ref(old_trans
         first = [loader_utils._resolved_revision("org/model", None, None) for _ in range(3)]
         assert first == [SHA] * 3 and type(first[0]) is str
         assert loader_utils._resolved_revision("org/model", "refs/pr/4", None) == SHA
-        # Another cache folder has no such ref yet: its first read has to be by the branch.
         assert (
             loader_utils._resolved_revision("org/model", None, None, False, str(tmp_path)) is None
         )
@@ -200,7 +196,7 @@ def test_older_transformers_keeps_the_branch_until_the_cache_has_the_new_commit(
 
     def load():
         before = loader_utils._resolved_revision("org/model", None, None)
-        old_transformers.record(SHA)  # what the read by the branch does
+        old_transformers.record(SHA)
         return before, loader_utils._resolved_revision("org/model", None, None)
 
     assert _in_load(load) == (None, SHA)
@@ -243,7 +239,6 @@ def test_older_transformers_keeps_the_branch_when_the_hub_does_not_answer(
 def test_older_transformers_keeps_what_it_does_only_for_a_branch(
     old_transformers, revision, files, trusted, pinned
 ):
-    """It warns about new repo code only without a revision and converts .bin weights only on "main"."""
     old_transformers.record(SHA, revision or "main")
     old_transformers.files = files
     found = _resolve(revision, {"trust_remote_code": trusted})

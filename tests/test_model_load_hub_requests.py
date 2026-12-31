@@ -20,7 +20,7 @@ pytestmark = [
         getattr(unsloth, "_IS_MLX", False), reason = "the MLX loader reads models its own way"
     ),
 ]
-older_transformers = loader_utils._hub_resolve_revision is None  # < 5.18
+older_transformers = loader_utils._hub_resolve_revision is None
 
 
 @pytest.fixture(scope = "module")
@@ -58,7 +58,7 @@ def test_trust_remote_code_alone_does_not_bring_the_questions_back(loads):
 def test_a_new_commit_costs_one_question_and_one_listing(loads, name):
     questions = [r for r in loads[name]["requests"] if "/api/" in r]
     by_ref = {r.rsplit("/", 1)[1] for r in loads[name]["requests"] if "/resolve/main/" in r}
-    allowed = {"hf_quant_config.json"}  # NVIDIA's own file, asked once per commit
+    allowed = {"hf_quant_config.json"}
     if older_transformers:
         # The first file read into a cache folder goes by the branch, which records the commit there.
         assert len(questions) <= 3, questions

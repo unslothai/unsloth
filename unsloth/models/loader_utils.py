@@ -2464,7 +2464,6 @@ except ImportError:
 
 
 def _cached_ref(model_name, revision, cache_dir):
-    """The commit each cache folder of a load holds for the ref, else None."""
     from huggingface_hub import constants
     from huggingface_hub.file_download import repo_folder_name
     from transformers.utils import hub
@@ -2486,11 +2485,7 @@ def _cached_ref(model_name, revision, cache_dir):
 
 
 def _older_resolved_revision(memo, model_name, revision, token, local_files_only, cache_dir):
-    """transformers < 5.18: the commit the Hub names, once the cache has it for the ref.
-
-    Until then a file is read by the branch: that read writes refs/ for later offline loads, and falls back to the
-    older cached commit if the Hub refuses the newer files.
-    """
+    """transformers < 5.18: the Hub's commit once cached; until then a branch read writes refs/ for offline loads."""
     if (
         local_files_only
         or _env_says_offline()
@@ -2720,7 +2715,6 @@ def _load_model_info(
     api = None,
     ask = None,
 ):
-    """model_info, asked once per load for a repo, ref and token; an error is kept only if the Hub refused."""
     if api is None:
         from huggingface_hub import HfApi
         api = HfApi()
@@ -2769,7 +2763,6 @@ def _lacks_more_chat_templates(
     options,
     api = None,
 ):
-    # Only the chat template folder: any other missing path stays the Hub's own error.
     if path_in_repo != "additional_chat_templates" or options.get("repo_type") not in (
         None,
         "model",
@@ -2818,7 +2811,6 @@ def _share_older_transformers_answers():
         if options.get("force_download") or options.get("repo_type") not in (None, "model"):
             return None
         path = f"{subfolder}/{filename}" if subfolder else filename
-        # The Hub's own functions look for this note only behind a branch name.
         if _cached_as_missing(repo_id, path, options.get("revision"), cache_dir):
             raise EntryNotFoundError(f"{path} is not in {repo_id} at {options['revision']}")
 
@@ -7472,7 +7464,6 @@ def _load_commit(
     commit = _pinned_commit(_resolved_revision(model_name, revision, token, cache_dir = cache_dir))
     if commit is not None:
         return commit
-    # The Hub did not name the commit yet.
     key = ("load_commit", model_name, revision, token)
     if key not in memo:
         commit = _hub_live_commit(model_name, revision, token)
