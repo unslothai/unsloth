@@ -26,8 +26,8 @@ _MOST_PROCESSORS = 24
 _LEAD = 1.5
 # No float32 copy of an operand or a result is larger.
 PART_BYTES = 64 << 20
-# With fewer rows the copy of the weight costs more than the product saves.
-FEW_ROWS = 16
+# A single row or column is quick in float16: 0.04 ms against 0.21, two rows 0.64 against 0.21 (GTX 1660 Ti).
+FEW_ROWS = 2
 HALF, FULL = torch.float16, torch.float32
 CALLS = {"float32": 0, "stock": 0, "no_memory": 0, "attention": 0}
 # Card indices whose float16 products are slow.
@@ -37,6 +37,13 @@ _LIBRARY = []
 
 def _multiply(start, a, b, beta, alpha, out):
     """Stock product. PyTorch multiplies a batch of one on CUDA with the same cuBLAS call as `mm`, and never calls `mm`."""
+    if out.dtype != a.dtype and a.dtype in (
+        HALF,
+        torch.bfloat16,
+    ):  # out_dtype = torch.float32, from PyTorch 2.8 on
+        return torch.ops.aten.baddbmm.dtype_out(
+            start.to(out.dtype), a, b, out.dtype, beta = beta, alpha = alpha, out = out
+        )
     return torch.baddbmm(start, a, b, beta = beta, alpha = alpha, out = out)
 
 
@@ -62,7 +69,7 @@ def _slices(size: int, step: int) -> list:
 
 
 def _product(out, start, a, b, beta, alpha):
-    """out = beta * start + alpha * a @ b of 3D float16 tensors; out may be start."""
+    """out = beta * start + alpha * a @ b of 3D float16 tensors; out may be start, and float32."""
     batch, rows, inner = a.shape
     columns = b.shape[2]
     steps = _steps([batch, rows, inner, columns], PART_BYTES)
@@ -74,7 +81,9 @@ def _product(out, start, a, b, beta, alpha):
                 total = left = right = None
                 try:
                     if beta == 0:
-                        total, scale = target.new_empty(target.shape, dtype = FULL), 0
+                        whole = out.dtype == FULL
+                        total = target if whole else target.new_empty(target.shape, dtype = FULL)
+                        scale = 0
                     else:
                         total, scale = first.to(FULL, copy = True), beta
                     for part in inner_parts:
@@ -86,25 +95,28 @@ def _product(out, start, a, b, beta, alpha):
                     CALLS["no_memory"] += 1
                     _multiply(first, a[at, row], b[at, :, column], beta, alpha, target)
                 else:
-                    target.copy_(total)
+                    if total is not target:
+                        target.copy_(total)
     CALLS["float32"] += 1
     return out
 
 
-def _wanted(a, b, *others) -> bool:
+def _wanted(out, start, a, b, out_dtype) -> bool:
+    right = (HALF,) if out_dtype is None else (HALF, FULL)
     return (
-        a.dtype == HALF
-        and all(t.dtype == HALF for t in (b, *others))
+        a.dtype == b.dtype == HALF
+        and out.dtype == (out_dtype or HALF)
+        and out.dtype in right
+        and start.dtype in right
         and a.device.index in SLOW
-        and a.shape[-2] >= FEW_ROWS
-        and b.shape[-1] > 0
+        and min(a.shape[-2], b.shape[-1]) >= FEW_ROWS
         and a.shape[-1] > 0
         and a.shape[0] > 0
     )
 
 
-def _any(out, start, a, b, beta, alpha):
-    if _wanted(a, b, start, out):
+def _any(out, start, a, b, beta, alpha, out_dtype):
+    if _wanted(out, start, a, b, out_dtype):
         return _product(out, start, a, b, beta, alpha)
     CALLS["stock"] += 1
     return _multiply(start, a, b, beta, alpha, out)
@@ -130,31 +142,54 @@ def _sized(out, shape):
     return out
 
 
-def _mm_out(a, b, *, out):
+def _mm_out(
+    a,
+    b,
+    out_dtype = None,
+    *,
+    out,
+):
     _sized(out, _checked(a, b, 2, "mm"))
     whole = out[None]
-    _any(whole, whole, a[None], b[None], 0, 1)
+    _any(whole, whole, a[None], b[None], 0, 1, out_dtype)
     return out
 
 
-def _mm(a, b):
-    return _mm_out(a, b, out = a.new_empty(_checked(a, b, 2, "mm")))
+def _mm(
+    a,
+    b,
+    out_dtype = None,
+):
+    out = a.new_empty(_checked(a, b, 2, "mm"), dtype = out_dtype)
+    return _mm_out(a, b, out_dtype, out = out)
 
 
-def _bmm_out(a, b, *, out):
+def _bmm_out(
+    a,
+    b,
+    out_dtype = None,
+    *,
+    out,
+):
     _sized(out, _checked(a, b, 3, "bmm"))
-    _any(out, out, a, b, 0, 1)
+    _any(out, out, a, b, 0, 1, out_dtype)
     return out
 
 
-def _bmm(a, b):
-    return _bmm_out(a, b, out = a.new_empty(_checked(a, b, 3, "bmm")))
+def _bmm(
+    a,
+    b,
+    out_dtype = None,
+):
+    out = a.new_empty(_checked(a, b, 3, "bmm"), dtype = out_dtype)
+    return _bmm_out(a, b, out_dtype, out = out)
 
 
 def _addmm_out(
     start,
     a,
     b,
+    out_dtype = None,
     *,
     beta = 1,
     alpha = 1,
@@ -162,7 +197,7 @@ def _addmm_out(
 ):
     shape = _checked(a, b, 2, "addmm")
     first = start.expand(shape)
-    _any(_sized(out, shape)[None], first[None], a[None], b[None], beta, alpha)
+    _any(_sized(out, shape)[None], first[None], a[None], b[None], beta, alpha, out_dtype)
     return out
 
 
@@ -170,12 +205,13 @@ def _addmm(
     start,
     a,
     b,
+    out_dtype = None,
     *,
     beta = 1,
     alpha = 1,
 ):
-    out = a.new_empty(_checked(a, b, 2, "addmm"))
-    return _addmm_out(start, a, b, beta = beta, alpha = alpha, out = out)
+    out = a.new_empty(_checked(a, b, 2, "addmm"), dtype = out_dtype)
+    return _addmm_out(start, a, b, out_dtype, beta = beta, alpha = alpha, out = out)
 
 
 def _addmm_(
@@ -276,10 +312,16 @@ _KERNELS = {
     "_scaled_dot_product_efficient_attention_backward": _attention_backward,
     "mm": _mm,
     "mm.out": _mm_out,
+    "mm.dtype": _mm,
+    "mm.dtype_out": _mm_out,
     "bmm": _bmm,
     "bmm.out": _bmm_out,
+    "bmm.dtype": _bmm,
+    "bmm.dtype_out": _bmm_out,
     "addmm": _addmm,
     "addmm.out": _addmm_out,
+    "addmm.dtype": _addmm,
+    "addmm.dtype_out": _addmm_out,
     "addmm_": _addmm_,
 }
 
@@ -293,7 +335,9 @@ def register(key: str = "CUDA") -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # "Overriding a previously registered kernel"
         for name, kernel in _KERNELS.items():
-            library.impl(name, kernel, key)
+            operator, _, overload = name.partition(".")
+            if (overload or "default") in getattr(torch.ops.aten, operator).overloads():
+                library.impl(name, kernel, key)
     _LIBRARY.append(library)
 
 

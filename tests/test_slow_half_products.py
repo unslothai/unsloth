@@ -129,6 +129,8 @@ def _results(dtype):
     yield torch.zeros(500, 300, dtype = dtype).t().addmm_(a, b, beta = 0)
     yield torch.bmm(random(5, 40, 60), random(5, 60, 30))
     yield a[:3] @ b
+    yield a[:1] @ b
+    yield a @ b[:, :1]
     yield a[:0] @ b
     yield a[:, :0] @ b[:0]
     x, w, c = (random(*s).requires_grad_() for s in ((2, 40, 200), (70, 200), (70,)))
@@ -152,6 +154,30 @@ def test_products_and_their_backward_agree_with_stock(
         if theirs.numel():
             assert (ours.float() - theirs.float()).abs().max() <= close * theirs.float().abs().max()
     assert (S.CALLS["float32"] > 8) == (dtype == HALF) and S.CALLS["stock"] > 0
+
+
+@pytest.mark.skipif("dtype" not in torch.ops.aten.mm.overloads(), reason = "from PyTorch 2.8 on")
+@pytest.mark.parametrize("part_bytes", [64 << 20, 40_000])
+def test_a_float32_result_of_float16_inputs(monkeypatch, on_the_cpu, part_bytes):
+    """The fused linear cross entropy of unsloth_zoo asks for it: the head is half of the products."""
+    monkeypatch.setattr(S, "PART_BYTES", part_bytes)
+    on_the_cpu()
+    a, b, c = torch.randn(300, 200).half(), torch.randn(200, 500).half(), torch.randn(300, 500)
+    good = torch.from_numpy(a.double().numpy() @ b.double().numpy())
+    out = torch.empty(300, 500)
+    found = {
+        "mm": (torch.mm(a, b, out_dtype = FULL), good),
+        "mm out": (torch.mm(a, b, out_dtype = FULL, out = out), good),
+        "bmm": (torch.bmm(a[None], b[None], out_dtype = FULL)[0], good),
+        "addmm": (torch.addmm(c, a, b, out_dtype = FULL, alpha = 0.5), c + 0.5 * good),
+        "addmm half": (torch.addmm(c.half(), a, b, out_dtype = FULL), c.half() + good),
+    }
+    assert found["mm out"][0] is out and S.CALLS == {**S.CALLS, "float32": 5, "stock": 0}
+    before = c.clone()
+    torch.addmm(c, a, b, out_dtype = FULL, out = c)
+    found["addmm in place"] = c, before + good
+    for name, (ours, exact) in found.items():
+        assert ours.dtype == FULL and (ours - exact).abs().max() < 1e-4 * exact.abs().max(), name
 
 
 def test_autograd_keeps_float16_tensors_only(on_the_cpu):
