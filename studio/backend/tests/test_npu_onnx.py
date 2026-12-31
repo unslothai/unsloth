@@ -350,25 +350,20 @@ def test_windows_keeps_onnx_models_in_a_short_folder_and_moves_earlier_ones(tmp_
     assert config["models_dir"] == str(tmp_path / "oga")
 
 
-def test_a_model_whose_paths_are_too_long_for_ryzenai_server_says_so(tmp_path, monkeypatch):
-    server = _server(tmp_path)
-    monkeypatch.setattr("sys.platform", "win32")
-    model = nb.NpuModel(
-        id = "Llama-3.2-1B-Instruct-NPU",
-        checkpoint = "amd/Llama-3.2-1B-Instruct_rai_1.9.0_npu",
-        size_gb = 2.0,
-        downloaded = True,
-        labels = ("chat",),
-        max_context_length = None,
-        hf_repo = "amd/Llama-3.2-1B-Instruct_rai_1.9.0_npu",
-        recipe = nb.ONNX_RECIPE,
-    )
-    folder = server.models_dir / "models--amd--Llama-3.2-1B-Instruct_rai_1.9.0_npu"
-    folder.mkdir(parents = True)
+def test_a_model_whose_paths_are_too_long_for_ryzenai_server_keeps_the_loaded_one(npu, monkeypatch):
+    model_id = "Llama-3.2-1B-Instruct-NPU"
+    list(npu.download(model_id))
+    list(npu.download("Qwen3-1.7B-NPU"))
+    npu.load(model_id)
+    folder = npu._server.models_dir / "models--amd--Qwen3-1.7B_rai_1.9.0_npu"
+    folder.mkdir(parents = True, exist_ok = True)
     file = folder / "model.onnx"
     file.write_text("x", encoding = "utf-8")
+    monkeypatch.setattr("sys.platform", "win32")
     monkeypatch.setattr(nb, "_WINDOWS_PATH_LIMIT", len(str(file)) + 1)
-    nb.LemonadeNpuBackend._refuse_long_paths(server, model)
+    assert npu.loadable_model("Qwen3-1.7B-NPU").id == "Qwen3-1.7B-NPU"
     monkeypatch.setattr(nb, "_WINDOWS_PATH_LIMIT", len(str(file)))
-    with pytest.raises(nb.NpuError, match = "UNSLOTH_STUDIO_HOME"):
-        nb.LemonadeNpuBackend._refuse_long_paths(server, model)
+    for refused in (npu.loadable_model, npu.load):
+        with pytest.raises(nb.NpuError, match = "UNSLOTH_STUDIO_HOME"):
+            refused("Qwen3-1.7B-NPU")
+    assert npu.loaded_model.id == model_id

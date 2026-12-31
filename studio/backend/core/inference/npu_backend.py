@@ -1268,6 +1268,7 @@ class LemonadeNpuBackend:
             raise NpuError(str(model.local["problem"]))
         if not model.downloaded:
             raise NpuError(f"{model.id} is not downloaded yet.")
+        self._refuse_long_paths(model)
         return model
 
     def download(
@@ -1498,6 +1499,7 @@ class LemonadeNpuBackend:
                     raise NpuError(str(model.local["problem"]))
                 if not model.downloaded:
                     raise NpuError(f"{model.id} is not downloaded yet.")
+                self._refuse_long_paths(model)
                 if local is not None:
                     files = self._local_files(local)
                 elif model.uses_flm:
@@ -1511,7 +1513,6 @@ class LemonadeNpuBackend:
                     self._raise_if_load_cancelled(model_id)
                 server = self._ensure_running()
                 if not model.uses_flm:
-                    self._refuse_long_paths(server, model)
                     self._install_onnx_runtime(server, model_id)
                     self._raise_if_load_cancelled(model_id)
                 ctx, fits = self._context_for(model, files, context_length)
@@ -1584,12 +1585,12 @@ class LemonadeNpuBackend:
         limit = model.max_context_length
         return (min(requested, limit) if limit else requested), None
 
-    @staticmethod
-    def _refuse_long_paths(server: LemonadeServer, model: NpuModel) -> None:
+    def _refuse_long_paths(self, model: NpuModel) -> None:
         """ryzenai-server crashes on such a file, which lemond only reports as "failed to start"."""
-        if sys.platform != "win32":
+        if sys.platform != "win32" or model.uses_flm:
             return
-        folder = server.models_dir / f"models--{(model.hf_repo or '').replace('/', '--')}"
+        repo = (model.hf_repo or "").replace("/", "--")
+        folder = self._ensure_running().models_dir / f"models--{repo}"
         longest = max(
             (len(os.path.join(base, name)) for base, _, names in os.walk(folder) for name in names),
             default = 0,
