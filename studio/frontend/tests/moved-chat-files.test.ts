@@ -398,3 +398,20 @@ test("copy follows the Python table preview or the selected text view", () => {
   table.rows = [];
   assert.equal(copy("Empty DataFrame", table, false), "Empty DataFrame");
 });
+
+test("the parts of a reply are read once however many text blocks ask", () => {
+  let reads = 0;
+  const parts = Array.from({ length: 40 }, (_, i) => ({
+    ...ran("python", "project-p1", i),
+    get toolName() {
+      reads += 1;
+      return "python";
+    },
+  }));
+  const message = { parts };
+  const answers = parts.map((_, i) => replySandboxSession(message, i));
+  assert.deepEqual(answers, parts.map((_, i) => `project-p1@${Math.max(0, i - 1)}`));
+  assert.equal(replySandboxSession(message), "project-p1@39");
+  assert.equal(replySandboxSession(message, 99), "project-p1@39");
+  assert.equal(reads, parts.length);
+});

@@ -294,3 +294,15 @@ def test_launches_count_in_the_plans_of_packed_and_accumulated_batches():
         plan = pp_env._fold_plan(lengths, 2, 2, 1, None, launch)
         assert plan == [(0, 8, 4)]
         assert pp_env._fold_cost(plan, lengths, 2, 2, launch) == 5 * (200 + launch)
+
+
+def test_documents_of_one_length_stay_one_packed_row(monkeypatch):
+    """Rounded up to a bucket the row is longer than the padded ones: the other form would compile every layer again."""
+    from unsloth.models import pp_env
+
+    monkeypatch.setattr(pp_env, "_packs_documents", lambda stage: True)
+    for length in (105, 97, 129):
+        ids = torch.ones(1, length, dtype = torch.long)
+        stage = _stage(_unsloth_pieces = (1, 4, 1000, None))
+        packed = pp_env._window_rows(stage, [[(length, ids, ids.clone(), {})] * 4])[3]
+        assert packed is not None and packed[0] == 1, (length, packed)

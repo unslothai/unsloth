@@ -986,7 +986,7 @@ def packed_row_bucket():
     """Bucket of the rows DPO / KTO pack inside the model; no padding in auto mode on several ranks."""
     if not (_PACKED_GRAPHS and graph_buckets_wanted() and _packed_rows_graphable_here()):
         return int
-    if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
+    if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1 and _pipeline_session() is None:
         return int
     return graph_bucket_length
 
@@ -1044,6 +1044,9 @@ def graph_buckets_wanted():
         return False
     if _CUDAGRAPH_MODE == "on":
         return True
+    session = _pipeline_session()
+    if session is not None:
+        return _pipeline_pads(session)
     if _quiet_probe() and _CUDAGRAPH_STATE["auto"].get("began"):
         return False
     return (
@@ -1452,6 +1455,8 @@ def install_bucket_collator(trainer):
             or getattr(collator, "_unsloth_bucket_collator", False)
             or (getattr(collator, "padding_free", False) and not _PACKED_GRAPHS)
             or int(getattr(args, "dataloader_num_workers", 0) or 0) > 0
+            # These stages take a batch apart: they pad the rows that they make (pipeline_row_length).
+            or getattr(trainer, "_unsloth_stages_make_rows", False)
         ):
             return False
         trainer.data_collator = _BucketCollator(collator, trainer)
@@ -2705,6 +2710,8 @@ def _auto_ratio(device):
     """Launch / GPU time ratio at or above which auto mode turns graphs on."""
     if _AUTO_RATIO is not None:
         return _AUTO_RATIO
+    if _pipeline_session():
+        return _PIPELINE_RATIO if _sft_rows() else _PIPELINE_RATIO_PAIRS
     try:
         major = torch.cuda.get_device_capability(device)[0]
     except Exception:
@@ -2975,7 +2982,10 @@ def _forwards_left():
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
     try:
         steps = int(trainer.state.max_steps) - int(trainer.state.global_step)
-        return steps * max(1, int(trainer.args.gradient_accumulation_steps)) if steps > 0 else None
+        merged = sys.modules.get("unsloth.models._merged_accumulation")
+        per_step = merged._calls_per_step(trainer) if merged is not None else None
+        per_step = per_step or int(trainer.args.gradient_accumulation_steps)
+        return steps * max(1, per_step) if steps > 0 else None
     except Exception:
         return None
 
@@ -3502,7 +3512,9 @@ def _dist_packed_refusal():
     if not session:
         return "distributed, not DDP"
     kind = session.get("kind", "DDP")
-    if not _AUTO_DIST_PACKED or auto["moe"] or kind not in ("DDP", "FSDP2") or not _sft_rows():
+    # The last stage of a pipeline packs for all stages: the rows of DPO have a bucket length there, as in one process.
+    chosen = kind == "PP" or kind in ("DDP", "FSDP2") and _sft_rows()
+    if not _AUTO_DIST_PACKED or auto["moe"] or not chosen:
         return f"packed / padding-free rows under {kind}"
     return session["why"]
 
@@ -3529,7 +3541,7 @@ def _auto_ddp_agree(auto, session, ddp, live):
             if why is None and session.get("kind") == "FSDP2":
                 if _compiled_module(ddp):
                     why = "torch.compile of the FSDP2 model"
-            elif why is None and _compiled_inside_ddp(ddp):
+            elif why is None and session.get("kind") != "PP" and _compiled_inside_ddp(ddp):
                 why = "torch.compile inside the DDP wrapper"
             if why is not None:
                 _auto_ddp_veto(auto, why)
@@ -3769,6 +3781,124 @@ def _auto_fsdp2_step(root, compiling):
     session["active"] += 1
 
 
+# Two RTX 3060, launch / GPU time: 1.9 gained nothing (a stage keeps decoded 4-bit weights, graphs decode them again),
+# 3 and more took 28 to 40% off a step.
+_PIPELINE_RATIO = 2.5
+_PIPELINE_RATIO_PAIRS = 2.0  # DPO / KTO: 2.1 took 20% off, 1.4 nothing
+
+
+def _pipeline_session():
+    session = _CUDAGRAPH_STATE["auto"]["ddp"]
+    return session if session and session.get("kind") == "PP" else None
+
+
+def _pipeline_pads(session):
+    """Changes at a vote only: every stage lays out the batch itself, and all must make the same rows."""
+    return session["why"] is None and not session["done"]
+
+
+def pipeline_row_length(length):
+    """What a stage pads a row of a single micro-batch to, the same on every stage."""
+    session = _pipeline_session()
+    if _CUDAGRAPH_MODE != "auto" or session is None or not _pipeline_pads(session):
+        return length
+    return graph_bucket_length(length)
+
+
+def _pipeline_local_reason(layers, device):
+    if not _enabled():
+        return "block compilation disabled"
+    if not layers:
+        return "no compiled blocks in this stage"
+    if device.type != "cuda":
+        return "not a CUDA device"
+    if not _packed_rows_graphable_here():
+        return "no flash attention for packed rows"
+    return _auto_platform_reason()
+
+
+def _pipeline_enroll(stage):
+    """One session over all stages. Collective: every stage calls it at its first training step."""
+    import torch.distributed as dist
+
+    auto = _CUDAGRAPH_STATE["auto"]
+    device, group, why = torch.device(stage.device), stage.group, None
+    backend = str(dist.get_backend(group)).lower()
+    layers = []
+    try:
+        modules = list(stage.model.modules())
+        layers = [m for m in modules if getattr(getattr(m, "forward", None), _MARK, False)]
+        why = _pipeline_local_reason(layers, device)
+        # The other stages' layers count neither for the kept layers nor for what the graphs cost.
+        _set_block_peers(layers)
+        auto["blocks"] = len(layers)
+    except Exception:
+        modules, why = [], "pipeline layout unavailable"
+    session = {
+        "kind": "PP",
+        "owner": weakref.ref(stage),
+        "auto": auto,
+        "members": weakref.WeakSet(modules),
+        "admitted": weakref.WeakKeyDictionary(),
+        "owned": weakref.WeakKeyDictionary(),
+        "why": why,
+        "device": device if "nccl" in backend else torch.device("cpu"),
+        "group": group,
+        "rank": dist.get_rank(group),
+        "vote": None,
+        "count": 0,
+        "next": 1,
+        "interval": 1,
+        "done": False,
+        "switching": False,
+        "active": 0,
+    }
+    _AUTO_DDP_SESSIONS[stage] = session
+    auto["ddp"] = session
+    if auto["first"] is not None and auto["phase"] == "probe":
+        _auto_restart_probe(auto)
+    return session
+
+
+@_DISABLE_DYNAMO
+def pipeline_step_begins(stage):
+    """Before a stage lays out its batch: the stages agree whether their blocks replay graphs (one card's rules)."""
+    world = _auto_world()
+    if (
+        _CUDAGRAPH_MODE != "auto"
+        or not _AUTO_DDP
+        or world < 2
+        or world != stage.num_stages  # replicas, tensor, context or expert parallel beside it
+        or getattr(getattr(stage, "spec", None), "multi", False)
+    ):
+        return
+    session = _AUTO_DDP_SESSIONS.get(stage)
+    auto = _CUDAGRAPH_STATE["auto"]
+    if session is None:
+        session = _pipeline_enroll(stage)
+    if session["done"]:
+        return
+    session["switching"] = False
+    session["count"] += 1
+    if session["count"] >= session["next"]:
+        live = auto is session["auto"] and auto["ddp"] is session
+        _auto_ddp_agree(session["auto"], session, stage, live)
+
+
+@contextlib.contextmanager
+def pipeline_schedule_step(stage, micro_batches):
+    """With several micro-batches under way a block runs again before its backward: graphs would overwrite."""
+    session = _AUTO_DDP_SESSIONS.get(stage) if micro_batches == 1 else None
+    if session is None or session.get("kind") != "PP":
+        yield
+        return
+    session["active"] += 1
+    try:
+        yield
+    finally:
+        session["active"] -= 1
+
+
 _NOT_OURS = object()
 
 
@@ -3818,7 +3948,7 @@ def _auto_ddp_call_reason(session, layer):
         if session["owned"].get(layer, False):
             return _auto_ddp_admit(session, layer)
         return _NOT_OURS
-    hooked = session.get("kind") in ("FSDP2", "DeepSpeed")
+    hooked = session.get("kind") in ("FSDP2", "DeepSpeed", "PP")
     if not (session["active"] if hooked else _DDP._get_active_ddp_module() is owner):
         session["owned"][layer] = False
         return _NOT_OURS
@@ -4001,6 +4131,8 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         return "plain"
     if auto["decision"] != "on":
         _note_shape_use(layer, shape)
+    if not torch.is_grad_enabled() and _pipeline_session():
+        return "plain"  # the reference pass of DPO launches less: only what trains decides
     if auto["first"]() is layer:  # a new forward pass
         if auto["decision"] == "on":
             if session:
@@ -4023,6 +4155,9 @@ def _auto_observe(layer, hidden_states, args, kwargs):
 
 def _auto_decide(auto, device):
     host, gpu = sum(auto["host"]), sum(auto["gpu"])
+    if _pipeline_session():
+        # One timed call that compiles would hide the launches: DPO compiles in several of its first passes.
+        host, gpu = (len(auto[k]) * statistics.median(auto[k]) for k in ("host", "gpu"))
     ratio = host / max(gpu, 1e-9)
     detail = f"block launch {host * 1e3 / len(auto['host']):.2f} ms vs GPU {gpu * 1e3 / len(auto['gpu']):.2f} ms"
     auto["ratio"] = ratio

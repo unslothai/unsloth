@@ -15,6 +15,7 @@ import types
 import torch
 import torch.nn as nn
 
+from ._block_compile import pipeline_row_length, pipeline_step_begins
 from .pp_pieces import forget_pieces, launch_tokens, plan_pieces, planned_pieces, planned_tokens
 
 __all__ = [
@@ -887,9 +888,7 @@ def _driver_blocker(layout, model):
             parts = _find_parts(model)
         except Exception:
             return None  # the split says what it cannot find
-        if parts.adapter is not None or callable(
-            getattr(type(parts.decoder), "pipeline_stage_forward", None)
-        ):
+        if parts.adapter is not None:
             return f"{type(parts.inner).__name__} (its stages run through a forward of their own)"
     return None
 
@@ -970,7 +969,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
     """TRL >= 1.x sets the router aux loss later in __init__, so the stage forward re-checks."""
     if not isinstance(model, nn.Module):
         return
-    from ..parallel_capabilities import _trainer_kind
+    from ..parallel_capabilities import RL_TRAINERS, _trainer_kind
     from .pp_native import (
         _router_aux_coef_of,
         _text_config,
@@ -988,7 +987,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
     on = bool(getattr(text, "output_router_logits", False))
     trl = (
         args is not None
-        and _trainer_kind(trainer_cls) in ("sft", "dpo", "grpo", "other_rl")
+        and _trainer_kind(trainer_cls) in ("sft", *RL_TRAINERS)
         and hasattr(args, "router_aux_loss_coef")
         and hasattr(text, "router_aux_loss_coef")
     )
@@ -1014,7 +1013,7 @@ def _refuse_uncarried_router_aux_at_init(trainer_cls, args, model):
 
 def _router_aux_coef_at_init(trainer_cls, args, model):
     """TRL rewrites the router aux config in its __init__, after this check, from args.router_aux_loss_coef."""
-    from ..parallel_capabilities import _trainer_kind
+    from ..parallel_capabilities import RL_TRAINERS, _trainer_kind
     from .pp_native import _PP_MOE_AUX_FAMILIES
 
     if not isinstance(model, nn.Module):
@@ -1027,7 +1026,7 @@ def _router_aux_coef_at_init(trainer_cls, args, model):
     coef = getattr(owner, "router_aux_loss_coef", getattr(text, "router_aux_loss_coef", 0)) or 0
     on = bool(getattr(text, "output_router_logits", False))
     if (
-        _trainer_kind(trainer_cls) in ("sft", "dpo", "grpo", "other_rl")
+        _trainer_kind(trainer_cls) in ("sft", *RL_TRAINERS)
         and args is not None
         and hasattr(args, "router_aux_loss_coef")
         and hasattr(text, "router_aux_loss_coef")
@@ -1698,8 +1697,12 @@ def _window_rows(
     ):
         # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
         best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
+        # Rounded up to a whole bucket a packed row may cost a little more than padded ones: a run that changes between
+        # the two forms compiles every layer again.
         if best is not None and (
-            over or best[0] < _fold_cost(plan, plan_lengths, per_mb, p, launch)
+            over
+            or best[0] - (max(best[1], floor) + p - 1) * _PACK_BUCKET
+            <= _fold_cost(plan, plan_lengths, per_mb, p, launch)
         ):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
@@ -1986,6 +1989,21 @@ def _stack_group(
     return _pad_rows(input_ids, labels, extra, pad) if pad > 0 else (input_ids, labels, extra)
 
 
+def _to_graph_length(stage, input_ids, labels, extra, m):
+    """Pads the rows of a single micro-batch to a length that comes back, so that its CUDA graphs are replayed."""
+    length = input_ids.shape[1]
+    target = pipeline_row_length(length) if m == 1 else length
+    if target <= length:
+        return input_ids, labels, extra
+    limit = getattr(stage.model, "max_seq_length", None)
+    if (isinstance(limit, int) and 0 < limit < target) or any(
+        v.dim() != 2 or v.shape[1] != length for v in extra.values()
+    ):
+        return input_ids, labels, extra
+    extra = {k: _fit(v, target, _FILL.get(k, 0)) for k, v in extra.items()}
+    return _fit(input_ids, target, 0), _fit(labels, target, -100), extra
+
+
 def _pp_window_step(
     self,
     model,
@@ -2031,6 +2049,8 @@ def _pp_window_step(
         ):
             if aux:
                 _refuse_split_router_aux(stage, max(m, floor))
+            if max(m, floor) == 1:
+                width = pipeline_row_length(width)
             input_ids, labels, extra = _stack_packed(rows, m, width, where, floor, moe)
             return run(input_ids, labels, extra, max(m, floor), scaler, scale)
     stats["schedule_steps"] += len(plan)
@@ -2051,6 +2071,7 @@ def _pp_window_step(
             if aux:
                 _refuse_split_router_aux(stage, m)
             input_ids, labels, extra = _stack_group(rows, start, end, m, per_mb, aux)
+            input_ids, labels, extra = _to_graph_length(stage, input_ids, labels, extra, m)
             loss = run(input_ids, labels, extra, m, scaler, scale)
             total = loss if total is None else total + loss
     return total
@@ -2171,6 +2192,7 @@ def _pp_training_step(
     from .int8_lora_stage import settle
 
     settle(self, stage, inputs)
+    pipeline_step_begins(stage)
     _note_trained(stage)
     driver = stage.__dict__.get("_unsloth_pp_driver")
     if driver is not None and driver.keeper is not None:
@@ -2306,6 +2328,7 @@ def _pp_batch_step(self, model, stage, input_ids, labels, extra, n, documents, s
     ):
         _refuse_split_router_aux(stage, m)
         input_ids, labels, extra = _pad_rows(input_ids, labels, extra, pad)
+        input_ids, labels, extra = _to_graph_length(stage, input_ids, labels, extra, m)
         return run(input_ids, labels, extra, m, scaler, scale)
 
 
@@ -2658,6 +2681,7 @@ def pp_trainer_setup(trainer):
         install(trainer, stage)
         how = f"{needs}: the last stage runs the trainer's step over all stages"
     else:
+        trainer.__dict__["_unsloth_stages_make_rows"] = True
         how = "every step runs through the pipeline schedule"
     _print_rank0(f"Unsloth: Trainer under {_env_vars(stage)}: {stage}; {how}.")
     note = _one_card_note(stage, trainer.args)
