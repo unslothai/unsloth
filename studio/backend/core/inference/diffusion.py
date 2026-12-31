@@ -53,6 +53,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
 from utils.hardware import clear_gpu_cache, lost_card
+from utils.hf_cache_settings import carry_media_hub_cache
 
 from .damaged_files import damaged_load_message
 from .diffusion_content import (
@@ -9540,7 +9541,7 @@ class DiffusionBackend:
             )
 
         account_thread(
-            target = carry_load_budget(hub_replay.carry(self._run_load)),
+            target = carry_media_hub_cache(carry_load_budget(hub_replay.carry(self._run_load))),
             kwargs = dict(
                 **picked,
                 local_files_only = local_files_only,
@@ -9651,6 +9652,7 @@ class DiffusionBackend:
                         self._restore_card_after_replica, state = state, primary = record.plan.primary
                     ),
                     load_account = getattr(record, "load_account", None),
+                    hub_cache = getattr(record, "hub_cache", None),
                 )
                 self._card_replica_pool = pool
         if stale is not None:

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import time
 from dataclasses import replace
@@ -17,6 +18,7 @@ from core.inference.media_model_index import MediaModelPick, _hf_cache_epoch
 from core.inference.media_switch_backends import backend_for
 from core.inference.media_switch_errors import UNSIZED_MISSING
 from loggers import get_logger
+from utils.hf_cache_settings import media_hub_cache
 
 logger = get_logger(__name__)
 
@@ -702,6 +704,16 @@ _SEARCHES: dict[tuple, tuple[float, Any, Any, int, Optional[dict]]] = {}
 _SEARCH_TTL_S = 300.0
 
 
+def _reads_the_picks_folder(answer: Callable[..., Any]) -> Callable[..., Any]:
+    @functools.wraps(answer)
+    def wrapper(owner: str, pick: MediaModelPick, *args: Any, **kwargs: Any) -> Any:
+        with media_hub_cache(getattr(pick, "reads_from", None)):
+            return answer(owner, pick, *args, **kwargs)
+
+    return wrapper
+
+
+@_reads_the_picks_folder
 def cached_build(
     owner: str,
     pick: MediaModelPick,
