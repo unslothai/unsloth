@@ -319,19 +319,16 @@ def test_offloaded_layers_share_the_graphs_of_those_on_the_card(monkeypatch, mod
     gp.mark_gguf_fused_lora(model)
     assert gp._marked_gguf_bases(model) == on_card
     if mode == "1":
-        # This forward reads the packed blocks itself: only for layers on the card.
         assert "_unsloth_fused_lora_forward" not in projs[1].base_layer.__dict__
         return
     torch._dynamo.reset()
     counter = torch._dynamo.testing.CompileCounterWithBackend("aot_eager")
-    # As in a decoder layer: one function, the module an argument.
     compiled = torch.compile(lambda proj, x: proj(x), backend = counter)
     x, dy = _data(64)
     for proj in projs:
         for got, want in zip(_run(lambda x: compiled(proj, x), x, dy), _run(proj, x, dy)):
             assert torch.equal(got, want)
     assert counter.frame_count == 1
-    # Layers may change places between the card and host RAM during a run.
     layers.__dict__["_unsloth_block_swap"].indices = [0, 2]
     gp.mark_gguf_fused_lora(model)
     assert gp._marked_gguf_bases(model) == {id(projs[1].base_layer)}

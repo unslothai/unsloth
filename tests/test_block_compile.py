@@ -3575,7 +3575,7 @@ def test_gdn_op_name_pins_its_fake_meta():
         "qwen3_5_gdn_chunk": (2, 64, 4, 64),
         "qwen3_5_gdn_chunk_v2": (2, 64, 16, 64),
     }
-    name = M._gdn_chunk._qualname.split("::")[1]  # the copy has a namespace of its own
+    name = M._gdn_chunk._qualname.split("::")[1]
     assert published[name] == A, (name, A)
 
 
