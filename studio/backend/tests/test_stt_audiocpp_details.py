@@ -890,9 +890,34 @@ def test_a_long_silence_is_cut_out_and_the_times_stay_those_of_the_file(fake, si
     # The fake server answers with 0.12 to 1.0 s and 1.1 to 2.0 s.
     assert [(s["start"], s["end"]) for s in result["segments"]] == [(40.12, 41.0), (41.1, 42.0)]
     assert result["text"] == "Hello there. General Kenobi." and result["duration"] == 60.0
-    spans = {"words": [{"start": 2.0, "end": 2.5}]}
-    stt._back_on_the_clock(spans, [(40 * 16000, 41 * 16000), (55 * 16000, 56 * 16000)], 16000)
-    assert spans["words"] == [{"start": 55.0, "end": 55.5}]
     (heard,) = sent
     assert len(heard) == 7 * 16000 and heard[:16000].all() and heard[32000:48000].all()
     assert not heard[16000:32000].any() and not list(stt._stt_tmp_dir().glob("stt-*"))
+
+
+@pytest.mark.parametrize(
+    "heard, meant",
+    [
+        ((2.0, 2.5), (55.0, 55.5)),
+        ((2.0, 2.0), (55.0, 55.0)),
+        ((1.92, 2.5), (54.92, 55.5)),
+        ((1.9, 1.95), (54.9, 54.9)),
+        ((0.5, 1.1), (40.5, 41.1)),
+        ((0.5, 2.0), (40.5, 42.0)),
+        ((0.5, 2.5), (40.5, 55.5)),
+    ],
+)
+def test_times_beside_a_cut_go_to_the_part_that_was_heard(heard, meant):
+    spans = {"words": [dict(zip(("start", "end"), heard))]}
+    stt._back_on_the_clock(spans, [(40 * 16000, 41 * 16000), (55 * 16000, 56 * 16000)], 16000)
+    assert tuple(spans["words"][0].values()) == meant
+
+
+def test_the_first_word_of_every_part_keeps_its_time_after_many_cuts():
+    parts = [(n * 20 * 16000, n * 20 * 16000 + 160 * (20 + 7 * n)) for n in range(1, 200)]
+    begin, words = 0, []
+    for start, end in parts:
+        words.append({"start": round(begin / 16000, 3), "end": round(begin / 16000 + 0.1, 3)})
+        begin += end - start + 16000
+    stt._back_on_the_clock({"words": words}, parts, 16000)
+    assert [word["start"] for word in words] == [start / 16000 for start, _ in parts]

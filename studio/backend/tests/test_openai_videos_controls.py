@@ -8,10 +8,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import inspect
+import io
 import json
 import sys
 import time
 import types
+import wave
 from pathlib import Path
 
 import pytest
@@ -789,6 +791,25 @@ def test_a_multipart_audio_id_resolves_like_json(
     assert resp.status_code == 200, resp.json()
     (audio,) = calls[0]["reference_audios"]
     assert _decoded(audio) == _WAV
+
+
+def test_a_reference_sound_has_no_silence_added_for_the_picture(audio_store):
+    from core.inference import audio_inputs
+    from models.inference import AudioSourceRef
+
+    input_id = _store_input()
+    path = audio_inputs.input_path(input_id)
+    with wave.open(str(path)) as clip:
+        params, sound = clip.getparams(), clip.readframes(clip.getnframes())
+    with wave.open(str(path), "wb") as clip:
+        clip.setparams(params)
+        clip.writeframes(bytes(20 * params.framerate * params.sampwidth * params.nchannels) + sound)
+    sidecar = path.with_suffix(".json")
+    meta = json.loads(sidecar.read_text()) | {"gaps": [[0, 20 * params.framerate]]}
+    sidecar.write_text(json.dumps(meta))
+    audio = _decoded(video_routes._audio_ref_data_url(AudioSourceRef(input_id = input_id)))
+    with wave.open(io.BytesIO(audio)) as clip:
+        assert clip.readframes(clip.getnframes()) == sound
 
 
 @pytest.mark.parametrize(

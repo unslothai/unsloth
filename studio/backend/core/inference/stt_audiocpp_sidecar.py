@@ -262,19 +262,20 @@ def _without_long_silence(source: Path, parts: list[tuple[int, int]], target: Pa
 
 def _back_on_the_clock(result: dict, parts: list[tuple[int, int]], rate: int) -> None:
     """Moves the times of the shortened recording back to those of the whole one."""
-    begin, moves = 0.0, []
+    begin, moves = 0, []
     for start, end in parts:
-        moves.append((begin, start / rate - begin))
-        begin += (end - start) / rate + 1
+        moves.append((round(begin / rate, 3), (start - begin) / rate))
+        begin += end - start + rate
 
     def moved(time: float, end: bool = False) -> float:
-        # An end on the first moment of a part closes the part before it.
-        shift = [by for at, by in moves if at < time or (at == time and not end)] or [moves[0][1]]
-        return round(time + shift[-1], 3)
+        # Models place words a few frames early: a start late in the added second is the next part's.
+        shift = [by for at, by in moves if (at < time if end else at - 0.5 <= time)]
+        return round(time + (shift or [moves[0][1]])[-1], 3)
 
     for key in ("segments", "words", "speaker_turns"):
         for span in result.get(key) or ():
-            span["start"], span["end"] = moved(span["start"]), moved(span["end"], end = True)
+            start, end = moved(span["start"]), moved(span["end"], end = True)
+            span["start"], span["end"] = start, max(start, end)
 
 
 def _notify(on_phase: Optional[Callable[[str], None]], phase: str) -> None:
