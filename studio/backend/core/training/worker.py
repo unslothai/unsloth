@@ -6254,13 +6254,14 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
 
         save_trainable_adapters(trainer.model, str(ckpt_dir))
         save_optimizer_state(optimizer, str(ckpt_dir))
-        save_trainer_state(
-            {
+        # The same state as in a scheduled checkpoint: best step, early stopping, dropout's random numbers.
+        state = getattr(trainer, "stopped_state", None) or {}
+        if state.get("global_step") != step:
+            state = {
                 "global_step": step,
                 "train_loss_history": list(getattr(trainer, "_train_loss_history", [])),
-            },
-            str(ckpt_dir),
-        )
+            }
+        save_trainer_state(state, str(ckpt_dir))
         logger.info("Saved stop checkpoint to %s", ckpt_dir)
     except Exception:
         logger.exception("Failed to write stop checkpoint under %s", output_dir)
