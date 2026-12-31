@@ -98,7 +98,7 @@ import {
   isDatasetContinuation,
   metadataKeyedOnSubfolders,
   oversizedChunk,
-  replacedPhotos,
+  replacedItems,
   selectDatasetFiles,
 } from "./dataset-files";
 import { DatasetShowcase } from "./dataset-showcase";
@@ -1248,8 +1248,7 @@ const TrainPanel = memo(function TrainPanel({
           return;
         }
         const known = await refreshInfo();
-        // Only a multi-slice upload can hit a duplicate stem 400 mid-commit.
-        if (!known && chunks.length > 1) {
+        if (!known) {
           toast.error(
             "Could not read the dataset list, so nothing was uploaded. Try again.",
           );
@@ -1257,12 +1256,12 @@ const TrainPanel = memo(function TrainPanel({
         }
         // A case-insensitive dataset root maps "photos" onto "Photos".
         const folder =
-          known?.datasets.find((d) => d.name === name) ??
-          known?.datasets.find((d) => d.name.toLowerCase() === name.toLowerCase());
+          known.datasets.find((d) => d.name === name) ??
+          known.datasets.find((d) => d.name.toLowerCase() === name.toLowerCase());
         if (folder) {
-          let held: Awaited<ReturnType<typeof listDiffusionDatasetImages>>;
+          let held: string[];
           try {
-            held = await listDiffusionDatasetImages(folder.name);
+            held = (await listDiffusionDatasetImages(folder.name)).images.map((i) => i.filename);
           } catch (e) {
             toast.error(
               `Could not read what "${folder.name}" already holds, so nothing was uploaded: ` +
@@ -1270,7 +1269,7 @@ const TrainPanel = memo(function TrainPanel({
             );
             return;
           }
-          const clash = existingStemClash(files, held.images.map((i) => i.filename));
+          const clash = existingStemClash(files, held);
           if (clash) {
             toast.error(
               `"${clash.second}" and "${clash.first}", already in "${folder.name}", differ only by ` +
@@ -1279,7 +1278,7 @@ const TrainPanel = memo(function TrainPanel({
             );
             return;
           }
-          const replaced = replacedPhotos(files, held.images);
+          const replaced = replacedItems(files, held);
           if (replaced.length > 0) {
             const agreed = await new Promise<boolean>((answer) =>
               setReplaceAsk({ names: replaced, dataset: folder.name, answer }),

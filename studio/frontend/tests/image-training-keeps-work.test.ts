@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { replacedPhotos } from "../src/features/images/train/dataset-files.ts";
+import { replacedItems } from "../src/features/images/train/dataset-files.ts";
 import { registerBundlerResolver, readSrc } from "./helpers/kit.ts";
 import { effect } from "./helpers/page-code.ts";
 
@@ -17,10 +17,9 @@ const { noteDiffusionTraining, watchDiffusionTraining } = await import(
 const PANEL = "features/images/train/diffusion-train-panel.tsx";
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-test("a photo that takes another one's place is named, the same file again is not", () => {
-  const held = [{ filename: "IMG_1.jpg", size_bytes: 3 }, { filename: "IMG_2.jpg", size_bytes: 3 }];
-  const files = [new File(["other"], "IMG_1.jpg"), new File(["abc"], "IMG_2.jpg"), new File(["x"], "IMG_3.jpg")];
-  assert.deepEqual(replacedPhotos(files, held), ["IMG_1.jpg"]);
+test("a photo that takes another one's place is named, also when both are as large", () => {
+  const files = [new File(["other"], "IMG_1.bmp"), new File(["x"], "IMG_3.jpg"), new File(["a cat"], "IMG_1.txt")];
+  assert.deepEqual(replacedItems(files, ["IMG_1.bmp", "IMG_2.jpg"]), ["IMG_1.bmp"]);
 });
 
 test("a photo over the server's limit goes up smaller, under its own name", async () => {

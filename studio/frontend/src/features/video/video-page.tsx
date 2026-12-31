@@ -3604,9 +3604,12 @@ function VideoGenerator({
   const routeSearch = useSearch({ from: "/video", shouldThrow: false });
   const navigateSelf = useNavigate();
   const handledRouteModel = useRef<string | null>(null);
+  const clipHere =
+    (followed !== null && followed.provider === null) || moreClips.some((clip) => clip.provider === null);
   useEffect(() => {
     if (!active) return;
-    if (!videoPresets.hydrated) return;
+    // On the first open, a clip being made may not be found yet.
+    if (!videoPresets.hydrated || recoveringVideo) return;
     const wanted = routeSearch?.model;
     // Reset once query is gone, else re-picking that model does nothing.
     if (!wanted) {
@@ -3623,6 +3626,11 @@ function VideoGenerator({
       const linked = { model: wanted, quant: routeSearch?.quant, ggufQuant: routeSearch?.ggufQuant };
       void navigateSelf({ to: "/video", search: {}, replace: true });
       confirmLinkedModel(wanted, () => void navigateSelf({ to: "/video", search: linked, replace: true }));
+      return;
+    }
+    if (busy !== null || clipHere) {
+      void navigateSelf({ to: "/video", search: {}, replace: true });
+      toast.info("Video is busy", { description: "Wait until it is done, then choose Run again." });
       return;
     }
     setFamilyOverride("auto");
@@ -3672,6 +3680,9 @@ function VideoGenerator({
   }, [
     active,
     applyVideoModelDefaults,
+    busy,
+    clipHere,
+    recoveringVideo,
     routeSearch?.model,
     routeSearch?.quant,
     routeSearch?.ggufQuant,
@@ -3784,8 +3795,6 @@ function VideoGenerator({
     dismissLoadAnyway();
   }, [pickToast, dismissLoadAnyway]);
 
-  const clipHere =
-    (followed !== null && followed.provider === null) || moreClips.some((clip) => clip.provider === null);
   const handleModelSelect = useCallback(
     (id: string, meta: ModelSelectorChangeMeta) => {
       if (meta.source === "external") {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useMemo, useRef } from "react";
+import { useMemo, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import { Input } from "@/components/ui/input";
@@ -113,19 +113,12 @@ export default function ComparePanel(props: ComparePanelProps) {
   const { context, busy } = props;
   const { enabled, axes, legend, keepRandom, margin, running, grids } = useCompareStore();
   const set = useCompareStore.setState;
-  const mounted = useRef(true);
+  const root = useRef<HTMLDivElement>(null);
 
   const defs = useMemo(() => availableAxes(context), [context]);
   const effective = axes.map((a) => (defs.some((d) => d.id === a.axisId) ? a : { axisId: NOTHING, text: "" }));
   // The real plan is drawn again on click for fresh seeds.
   const preview = planCompare(effective, context, { keepRandomSeeds: keepRandom, rng: () => 0 });
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
 
   const setAxis = (i: number, next: Partial<AxisInput>) =>
     set((prev) => ({ axes: prev.axes.map((a, j) => (j === i ? { ...effective[j], ...next } : effective[j] ?? a)) }));
@@ -178,7 +171,8 @@ export default function ComparePanel(props: ComparePanelProps) {
           if (grid) made.push(grid);
         }
         keepGrids(made);
-        if (made.length && mounted.current) set({ open: true });
+        // No offsetParent: folded away, or on a page that is hidden.
+        if (made.length && root.current?.offsetParent) set({ open: true });
         else if (made.length)
           toast.success("Your compare grid is ready", { action: { label: "Show", onClick: () => set({ open: true }) } });
         if (done < plan.cellCount) toast.info(`Grid made from ${done} of ${plan.cellCount} cells`);
@@ -199,7 +193,7 @@ export default function ComparePanel(props: ComparePanelProps) {
     : "";
 
   return (
-    <div className="flex flex-col gap-1.5">
+    <div ref={root} className="flex flex-col gap-1.5">
       <div className="flex items-center gap-1">
         <label htmlFor="images-compare-toggle" className="text-xs font-medium text-muted-foreground">
           Compare grid

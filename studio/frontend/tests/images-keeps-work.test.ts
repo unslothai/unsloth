@@ -41,6 +41,12 @@ test("a ControlNet and its picture wait while no model is loaded", () => {
   assert.deepEqual(types, ["passthrough"]);
 });
 
+test("a restored ControlNet the loaded model does not offer is not sent", () => {
+  const offered = (ids: string[], id: string) =>
+    handler<(id: string) => boolean>(PAGE, "controlnetOffered", { availableControlNets: ids.map((id) => ({ id })) })(id);
+  assert.deepEqual([offered(["a"], "a"), offered([], "a"), offered(["b"], "a"), offered([], "")], [true, true, false, false]);
+});
+
 test("a size is fitted to a model's limits, never to the lack of a model", () => {
   const page = readSrc(PAGE);
   assert.match(page, /const limitsKey =\s*external \|\| status\?\.loaded \? `[^`]+` : null;/);
@@ -179,6 +185,36 @@ test("a model run from the Hub waits until the page knows of a run", () => {
   assert.equal(touched, 0);
 });
 
+test("a video model run from the Hub waits for the clip being made here", () => {
+  for (const [state, starts, leaves] of [
+    [{ recoveringVideo: true }, false, false],
+    [{ clipHere: true }, false, true],
+    [{ busy: "loading" }, false, true],
+    [{}, true, true],
+  ] as const) {
+    let loads = 0;
+    let left = 0;
+    effect("features/video/video-page.tsx", "const wanted = routeSearch?.model;", {
+      active: true,
+      busy: null,
+      clipHere: false,
+      recoveringVideo: false,
+      videoPresets: { hydrated: true },
+      routeSearch: { model: "org/new" },
+      handledRouteModel: { current: null },
+      modelLinkedFromOutside: () => false,
+      navigateSelf: () => (left += 1),
+      routedGgufLabel: () => null,
+      isH3PipelinePick: () => false,
+      diffusionRoutePick: () => ({ repoId: "org/new", opts: { kind: "pipeline" } }),
+      loadOrStage: async () => (loads += 1),
+      quantRevert: { current: null },
+      ...state,
+    })();
+    assert.deepEqual([loads > 0, left > 0], [starts, leaves], JSON.stringify(state));
+  }
+});
+
 test("a compare grid outlives its panel, and the grid before it is let go", (t) => {
   const revoked: string[] = [];
   t.mock.method(URL, "revokeObjectURL", (url: string) => revoked.push(url));
@@ -191,8 +227,8 @@ test("a compare grid outlives its panel, and the grid before it is let go", (t) 
   keepGrids([grid("blob:2")]);
   assert.deepEqual(revoked, ["blob:1"]);
   const panel = readSrc("features/images/compare/compare-panel.tsx");
-  assert.doesNotMatch(panel, /if \(!mounted\.current\) return;/);
-  assert.match(readSrc(PAGE), /<CompareGridDialog \/>/);
+  assert.match(panel, /if \(made\.length && root\.current\?\.offsetParent\) set\(\{ open: true \}\);\s*else if \(made\.length\)\s*toast\.success\(/);
+  assert.match(readSrc(PAGE), /^ {6}<CompareGridDialog \/>$/m);
 });
 
 test("a pick taken back before its load gives the connected model back", () => {
@@ -219,6 +255,18 @@ test("a pick taken back before its load gives the connected model back", () => {
     assert.equal(picked, started ? null : "cloud:gpt-image");
   }
   assert.match(readSrc(PAGE), /cloudBeforePick\.current = null;\s*setExternalModelId\(null\);/);
+});
+
+test("a model that cannot be loaded here gives the connected model back", () => {
+  for (const inFlight of [false, true]) {
+    const done: string[] = [];
+    handler<() => void>(PAGE, "abandonPick", {
+      quantRevert: { current: inFlight ? {} : null },
+      revertPick: () => done.push("revert"),
+      returnToCloud: () => done.push("cloud"),
+    })();
+    assert.deepEqual(done, [inFlight ? "revert" : "cloud"]);
+  }
 });
 
 test("a file name that cannot be found gives the connected model back", async () => {

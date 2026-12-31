@@ -2955,10 +2955,16 @@ export function ImagesPage({
   const controlnetCapable = !external && controlnetSupported;
   const controlnetNote = controlnetFitNote(controlnetId, status);
   // What Create sends as a ControlNet run (strength 0 runs plain text-to-image): its SDXL pipeline has no CFG rescale.
+  // A restored picture can name another model's ControlNet; an empty list may still be loading.
+  const controlnetOffered = useCallback(
+    (id: string) =>
+      id !== "" && (availableControlNets.length === 0 || availableControlNets.some((c) => c.id === id)),
+    [availableControlNets],
+  );
   const controlnetRuns = useCallback(
     (form: Pick<GenerateForm, "workflow" | "controlnetId" | "controlImage" | "controlStrength">) =>
-      controlnetCapable && Boolean(form.controlnetId && form.controlImage) && form.workflow === "create" && form.controlStrength > 0,
-    [controlnetCapable],
+      controlnetCapable && controlnetOffered(form.controlnetId) && Boolean(form.controlImage) && form.workflow === "create" && form.controlStrength > 0,
+    [controlnetCapable, controlnetOffered],
   );
   const controlnetEngaged = controlnetRuns({ workflow, controlnetId, controlImage, controlStrength });
   const onlyMaskedSupported = (remote ?? (external ? null : status))?.supports_inpaint_only_masked === true;
@@ -5732,8 +5738,8 @@ export function ImagesPage({
       revertPick(quantRevert.current);
       quantRevert.current = null;
       setPickInFlight(quantRevert.current !== null);
-    }
-  }, [revertPick]);
+    } else returnToCloud();
+  }, [returnToCloud, revertPick]);
 
   const handleModelSelect = useCallback(
     (id: string, meta: ModelSelectorChangeMeta) => {
@@ -6745,7 +6751,7 @@ export function ImagesPage({
           return active;
         })(),
         controlnet:
-          controlnetCapable && controlnetId && controlImage && workflow === "create"
+          controlnetCapable && controlnetOffered(controlnetId) && controlImage && workflow === "create"
             ? {
                 id: controlnetId,
                 image: controlImage,
@@ -6993,7 +6999,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [sources, setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
+  }, [sources, setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, controlnetOffered, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -9719,7 +9725,7 @@ export function ImagesPage({
                         </SelectContent>
                       </Select>
                       {controlnetNote && <p className="text-xs text-muted-foreground">{controlnetNote}</p>}
-                      {controlnetId && (
+                      {controlnetOffered(controlnetId) && (
                         <>
                           <ImageDropzone
                             value={controlImage}
@@ -9878,7 +9884,7 @@ export function ImagesPage({
           </CreatePanel>
         </div>
       )}
-      {active && <CompareGridDialog />}
+      <CompareGridDialog />
       {active && consentDialog}
       {loadAnywayDialog}
     </div>
