@@ -119,3 +119,54 @@ def test_try_before_launch(two, one, vk, manual, want, probes, monkeypatch):
     assert load(backend, replace(AUTO, n_parallel_from_default = not manual)) == want
     assert calls == probes
     assert lc._AS_AUTO_PLAN.plan is None
+
+
+@pytest.mark.parametrize(
+    "plain, one, want, probes",
+    [
+        (47104, 142592, ("ngram", 4), ["off", "ngram"]),  # long enough without fewer chats
+        (24576, 49152, ("", 1), ["off", 2, 1]),
+        (24576, 24576, ("ngram", 4), ["off", 2, 1, "ngram"]),
+        (12800, 49152, ("", 1), ["off", 2, 1]),  # dropping the drafter gains too little
+        (12800, 24576, "keep", ["off", 2, 1]),
+    ],
+)
+def test_the_drafter_goes_before_the_chats(plain, one, want, probes, monkeypatch):
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
+    monkeypatch.setattr(lc, "_own_values_as_auto", lambda intent: False)
+    lc._draft_ctx_floor_enabled.cache_clear()
+    backend = SimpleNamespace(
+        _serial_load_lock = threading.RLock(),
+        _cancel_event = threading.Event(),
+        _cpu_fallback_reason = None,
+    )
+    argv = "-c 12288 --parallel 4 -ctk q8_0 -ctv q8_0 --spec-type draft-mtp"
+    own = lc._LaunchFacts.read(argv.split(), {}, True)
+    off = lc._LaunchFacts.read(
+        f"-c {plain} --parallel 4 -ctk q8_0 -ctv q8_0 --spec-type ngram-mod".split(), {}, True
+    )
+    calls = []
+
+    @lc._plan_again_as_auto
+    def load(self, intent, load_cancel_event):
+        state = lc._AS_AUTO_PLAN
+        if state.plan is None:
+            plan = state.compare and state.compare(lc._AsAutoPlan(own, ()), vulkan = True)
+            if plan:
+                raise plan
+            return "keep"
+        now = state.plan.now
+        if now.slot_goal:
+            facts = own._replace(
+                ctx = one if now.keep_slots == 1 else 24576, slots = now.keep_slots, resident = False
+            )
+        else:
+            facts = off
+        if state.silent:
+            calls.append(now.keep_slots if now.slot_goal else now.floor_spec)
+            raise lc._AsAutoFacts(facts)
+        assert state.plan.starts(facts, 0, None)
+        return now.floor_spec, facts.slots
+
+    assert load(backend, AUTO) == want
+    assert calls == probes

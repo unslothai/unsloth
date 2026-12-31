@@ -8333,9 +8333,9 @@ def _plan_again_as_auto(load: Callable):
                 first = _AsAutoTry(own_settings = True, floor_spec = "off", floor_min = least)
                 plan = plan.again(tries = (first, *plan.tries))
             if slot_floor and vulkan:
-                # Give the launch with its drafter the first chance at the floor.
-                tries = _vulkan_slot_tries(plan.own, intent.n_parallel)
-                plan = plan.again(tries = (*tries, *plan.tries))
+                slots = _vulkan_slot_tries(plan.own, intent.n_parallel)
+                short = plan.tries[:1] if plan.now and plan.now.floor_spec else ()
+                plan = plan.again(tries = (*short, *slots, *plan.tries[len(short) :]))
             try:
                 while plan.now is not None and not _cancelled():
                     _AS_AUTO_PLAN.plan = plan
@@ -8374,7 +8374,10 @@ def _plan_again_as_auto(load: Callable):
                             floor = min(facts.ctx, _DRAFTER_TRIM_CTX_FLOOR)
                             plain = plan.again(tries = (plan.now._replace(floor_min = floor),))
                             ngram = plain.now._replace(floor_spec = "ngram")
-                            plan = plan.again(tries = (ngram,))
+                            # Fewer chats only where the launch without the drafter stays short, too.
+                            short = facts.ctx < _REASONING_SLOT_CTX_FLOOR
+                            slots = [now for now in plan.tries if now.slot_goal and short]
+                            plan = plan.again(tries = (*slots, ngram))
                         else:
                             plan = plan.again(tries = plan.tries[1:])
                         continue
