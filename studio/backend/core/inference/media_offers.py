@@ -94,8 +94,13 @@ def _models() -> tuple[_Model, ...]:
 
 
 def offered_ggufs(video: bool) -> tuple[str, ...]:
-    """Every GGUF repository that a model is offered with."""
-    return tuple(dict.fromkeys(m.gguf for m in _models() if m.gguf and m.video is video))
+    """Every GGUF repository that a model is offered with, also where the installed diffusers lacks its pipeline."""
+    from . import video_families as videos
+    from .media_catalog import _IMAGE_GGUFS
+
+    listed = [f.gguf_repo for f in videos._FAMILIES if f.gguf_repo] if video else _IMAGE_GGUFS
+    offered = [m.gguf for m in _models() if m.gguf and m.video is video]
+    return tuple(dict.fromkeys([*offered, *listed]))
 
 
 def _hosted(model: _Model, scheme: str) -> bool:

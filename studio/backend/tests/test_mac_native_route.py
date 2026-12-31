@@ -577,7 +577,9 @@ def all_limits(mac, monkeypatch):
 def test_every_gguf_that_is_offered_has_a_limit(all_limits, gb):
     from core.inference import media_catalog, media_offers, video_families
 
-    offered = {m.gguf.lower() for m in media_offers._models() if m.gguf}
+    offered = {
+        repo.lower() for video in (False, True) for repo in media_offers.offered_ggufs(video)
+    }
     listed = {*media_catalog._IMAGE_GGUFS, *media_offers._UNLISTED_GGUFS}
     listed |= {fam.gguf_repo for fam in video_families._FAMILIES if fam.gguf_repo}
     assert {repo.lower() for repo in listed} <= offered
@@ -678,3 +680,15 @@ def test_a_model_of_unknown_size_gets_no_made_up_limit(all_limits, monkeypatch, 
     )
     assert "a lower quant of the main model will not fit" in message
     assert "A quant whose own GGUF" not in message and "No GGUF of this model" not in message
+
+
+def test_a_diffusers_without_the_pipeline_keeps_the_limit(all_limits, monkeypatch):
+    from core.inference import diffusion_families, media_offers
+
+    full = all_limits(16)
+    monkeypatch.setattr(diffusion_families, "family_selectable", lambda _fam: False)
+    media_offers._models.cache_clear()
+    try:
+        assert all_limits(16) == full
+    finally:
+        media_offers._models.cache_clear()
