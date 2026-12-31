@@ -18070,6 +18070,34 @@ def _cuda_expert_pin_bytes(expert_bytes: int, total_mib: Optional[int], avail_mi
     return max(0, min(expert_bytes, half - 4 * 1024**3, avail - 4 * 1024**3))
 
 
+def _cuda_lookups_overfill_windows(expert_bytes: int, total_mib: Optional[int]) -> bool:
+    """GPU lookups lock every mapped expert. Far past the half of the RAM that Windows lends a GPU, CUDA then crashes."""
+    if not _cuda_pins_mapped_experts() or not total_mib:
+        return False
+    half = total_mib * 1024**2 // 2
+    # Below 64 GB only from a third over it, as reported in #28094. Closer to it no crash is known: a failed start tells.
+    return expert_bytes > (half if total_mib >= 60 * 1024 else half * 4 // 3)
+
+
+def _expert_lookup_crash(
+    model_path: str, binary: Optional[str], ram_mib: Optional[int], pinned: bool
+) -> tuple[str, Callable]:
+    """Where a crash of the GPU lookups is kept, and until what changes: model file, llama.cpp, driver or Windows."""
+
+    def held_for() -> list:
+        from utils.hardware.nvidia import driver_versions
+        parts = (
+            LlamaCppBackend._binary_stamp(Path(model_path)),
+            LlamaCppBackend._binary_revision(binary),
+            driver_versions()[0],
+            platform.version(),
+        )
+        return [hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()]
+
+    mode = "pinned" if pinned else "mapped"
+    return f"expert lookups|{Path(model_path).name}|{ram_mib}|{mode}", held_for
+
+
 def _skip_mapped_experts_copy(cmd: Sequence[str], env: dict, name: Optional[str]) -> bool:
     """CUDA's DEVICE switch stops mappings locking RAM pages."""
     if not name or name in env or _MOE_CACHE_MATERIALIZE_ENV in env:
@@ -24881,6 +24909,15 @@ _MOE_CACHE_ERROR_RE = re.compile(
     r"|the MoE cache is too small for the experts selected in layer",
     re.IGNORECASE,
 )
+
+_CUDA_LOOKUPS_ON_MARKER = "MoE cache lookups of small batches run on the device"
+
+
+def _cuda_lookups_crashed(lines: Sequence[str]) -> bool:
+    """A CUDA call failed (out of memory, shared object initialization) after the lookups went to the GPU."""
+    at = next((i for i, line in enumerate(lines) if _CUDA_LOOKUPS_ON_MARKER in line), None)
+    return at is not None and any("CUDA error" in line for line in list(lines)[at:])
+
 
 _LAZY_READ_TENSORS = _LOOKUP_LAZY_READ_TENSORS
 _LAZY_READ_AUTO_MIN_BYTES = _LOOKUP_LAZY_READ_AUTO_MIN_BYTES
@@ -42017,6 +42054,66 @@ class LlamaCppBackend:
         except Exception:  # noqa: BLE001
             return False
 
+    def _cuda_lookups_crashed_before(
+        self,
+        model: Optional[str],
+        binary: Optional[str],
+        pinned: bool = False,
+    ) -> bool:
+        if not model or not _cuda_pins_mapped_experts():
+            return False
+        key, held_for = _expert_lookup_crash(
+            model, binary, self._host_memory_capacity_mib(), pinned
+        )
+        kept = _windows_amd_limits().get(key)
+        return kept is not None and kept == held_for()
+
+    def _cuda_lookups_leave_gpu(
+        self, expert_bytes: int, model: Optional[str], binary: Optional[str], env: Mapping[str, str]
+    ) -> bool:
+        """For the plan of a memory-mapped load; a typed LLAMA_MOE_CACHE_DEVICE stays."""
+        return _MOE_CACHE_DEVICE_ENV not in env and (
+            _cuda_lookups_overfill_windows(expert_bytes, self._host_memory_capacity_mib())
+            or self._cuda_lookups_crashed_before(model, binary)
+        )
+
+    def _cuda_lookups_on_host_env(self, cmd: Sequence[str], env: dict) -> bool:
+        """Looks the experts up on the CPU where the GPU lookups would lock more RAM than Windows allows."""
+        model = _last_flag_value(cmd, ("-m", "--model"))
+        if (
+            not model
+            or not _cuda_pins_mapped_experts()
+            or _MOE_CACHE_DEVICE_ENV in env
+            or not _moe_cache_on(cmd, env)
+            or not self._cuda_copies_mapped_experts(cmd[0], self._llama_server_runs_on_rocm(cmd[0]))
+        ):
+            return False
+        pinned = _argv_loads_pinned(cmd, env)
+        if self._cuda_lookups_crashed_before(model, cmd[0], pinned):
+            why = "the last start with the expert lookups on the GPU crashed"
+        else:
+            # Beside a cache of a fixed size or a typed placement, some experts are on the GPU.
+            cache = _last_flag_value(cmd, ("--moe-cache-mib",)) or env.get(
+                "LLAMA_ARG_MOE_CACHE_MIB"
+            )
+            if (
+                cache != "auto"
+                or pinned
+                or _extra_args_set_any_flag(cmd, _MOE_CACHE_USER_OWNED_FLAGS - {"--moe-cache-mib"})
+            ):
+                return False
+            experts = (self._gguf_tensor_scan(model) or (None, {}, 0))[2]
+            if not _cuda_lookups_overfill_windows(experts, self._host_memory_capacity_mib()):
+                return False
+            why = f"the GPU lookups would lock {experts / 1024**3:.1f} GB of RAM, more than Windows lends a GPU"
+        env[_MOE_CACHE_DEVICE_ENV] = "0"
+        logger.info(
+            "MoE cache: launching with %s=0, because %s; llama.cpp looks the experts up on the CPU.",
+            _MOE_CACHE_DEVICE_ENV,
+            why,
+        )
+        return True
+
     def _mapped_expert_copy_has_room(
         self,
         binary: Optional[str],
@@ -51500,6 +51597,7 @@ class LlamaCppBackend:
             self._llama_log_path = None
 
         _guard_moe_cache_direct_io(cmd, env)
+        self._cuda_lookups_on_host_env(cmd, env)
         _skip_mapped_experts_copy(cmd, env, getattr(self, "_moe_cache_no_copy_env", None))
         if getattr(self, "_architecture", None) == "nemochonk":
             try:
@@ -67638,7 +67736,12 @@ class LlamaCppBackend:
                             and _mem_env.get(_CUDA_REGISTER_HOST_ENV) != "0"
                             # GPU lookups lock every expert, host lookups only what this budget holds.
                             and (
-                                _moe_cache_copy_cuda
+                                (
+                                    _moe_cache_copy_cuda
+                                    and not self._cuda_lookups_leave_gpu(
+                                        _lock_experts, model_path, binary, _mem_env
+                                    )
+                                )
                                 or _cuda_expert_pin_bytes(
                                     _lock_experts,
                                     self._host_memory_capacity_mib(),
@@ -68161,8 +68264,14 @@ class LlamaCppBackend:
                 if self._moe_cache_flags and (_moe_cache_on_mmap_rocm or _moe_cache_copy_cuda):
                     _mapped_peak = self._host_peak_estimate_bytes
                     _copy_peak: Optional[int] = None
+                    _lookups_leave_gpu = _moe_cache_copy_cuda and self._cuda_lookups_leave_gpu(
+                        _moe_copied_bytes, model_path, binary, env
+                    )
+                    # --mlock keeps every expert in RAM: the prompt cache stays as small as beside the GPU lookups.
+                    _locked = _argv_locks_pages(cmd) and not _lookups_leave_gpu
+                    _cram_grows = _lookups_leave_gpu and not _argv_locks_pages(cmd)
                     if _mapped_peak is not None:
-                        if _argv_locks_pages(cmd) or _rocm_copy_peak is None:
+                        if _locked or _rocm_copy_peak is None:
                             # A libllama without the locked-page release keeps both copies.
                             _copy_peak = _mapped_peak + _moe_copied_bytes
                         else:
@@ -68214,18 +68323,23 @@ class LlamaCppBackend:
                         )
 
                         def _copy_fits_with(extra: int) -> bool:
-                            return _copy_peak is not None and self._rocm_expert_copy_fits(
-                                _copy_peak + _copy_table - _copy_surplus + extra,
-                                _moe_copied_bytes,
-                                _copy_budget,
-                                _copy_commit,
-                                _rocm_copy_growth,
+                            return (
+                                _copy_peak is not None
+                                and not _cram_grows
+                                and self._rocm_expert_copy_fits(
+                                    _copy_peak + _copy_table - _copy_surplus + extra,
+                                    _moe_copied_bytes,
+                                    _copy_budget,
+                                    _copy_commit,
+                                    _rocm_copy_growth,
+                                )
                             )
 
                         _copy_allowed = _copy_fits_with(_copy_extra)
                         _sized_cache = list(self._sized_cache_ram_flags or ())
                         if (
                             not _copy_allowed
+                            and not _cram_grows
                             and _copy_budget is not None
                             and (_moe_cache_copy_cuda or _rocm_copies_mapped_experts())
                             and _rocm_cache_fit is not None
@@ -68233,7 +68347,6 @@ class LlamaCppBackend:
                             and _sized_cache[1].isdigit()
                             and _sized_cache[0] in cmd
                         ):
-                            _locked = _argv_locks_pages(cmd)
 
                             def _cache_cap_with(extra: int) -> Optional[int]:
                                 return self._rocm_copy_cache_cap(
@@ -68297,6 +68410,7 @@ class LlamaCppBackend:
                                 _copy_table / (1024**3),
                                 _ROCM_COPY_COUNT_TABLE_ENV,
                             )
+                        _copy_allowed = _copy_allowed and not _lookups_leave_gpu
                         self._moe_cache_no_copy_env = (
                             None
                             if _copy_allowed
@@ -70096,7 +70210,7 @@ class LlamaCppBackend:
                     # A start within the assumed limit takes the place of the --fit on retry.
                     _did_fit_retry = not label and getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                     _did_fit_load_mode_retry = False
-                    _did_moe_cache_retry = False
+                    _did_moe_cache_retry = _did_lookup_retry = False
                     _did_ubatch_retry = False
                     _did_keep_tail_retry = False
                     _ctx_halvings = 0
@@ -70421,6 +70535,7 @@ class LlamaCppBackend:
                                 _ckpt_flag,
                             )
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
+                        self._cuda_lookups_on_host_env(run_cmd, env)
                         _skip_mapped_experts_copy(run_cmd, env, self._moe_cache_no_copy_env)
                         self._follow_swapped_cache_ram(run_cmd)
                         if _spill_chain_batch_pair:
@@ -71451,6 +71566,14 @@ class LlamaCppBackend:
                                 and self._windows_amd_assumed
                             ):
                                 _remember_windows_amd_limit(*self._windows_amd_assumed[:2])
+                            if _did_lookup_retry and _moe_cache_on(run_cmd, env):
+                                _key, _held_for = _expert_lookup_crash(
+                                    model_path,
+                                    binary,
+                                    self._host_memory_capacity_mib(),
+                                    _argv_loads_pinned(run_cmd, env),
+                                )
+                                _remember_windows_amd_limit(_key, _held_for())
                             if _did_rocm_retry and not _rocm_retry_undone:
                                 self._remember_bundle_only_rocm(binary)
                             if _grow_plain:
@@ -71691,6 +71814,23 @@ class LlamaCppBackend:
                                 run_cmd = _unraised
                                 _did_ubatch_retry = True
                                 continue
+                        if (
+                            _startup_crashed
+                            and _cuda_pins_mapped_experts()
+                            and _MOE_CACHE_DEVICE_ENV not in env
+                            and _moe_cache_on(run_cmd, env)
+                            and _cuda_lookups_crashed(self._stdout_lines)
+                        ):
+                            env[_MOE_CACHE_DEVICE_ENV] = "0"
+                            _did_lookup_retry = True
+                            logger.warning(
+                                "llama-server crashed during startup (exit code %s) with the expert lookups on "
+                                "the GPU; retrying once with %s=0, which keeps the expert cache. Crash log: %s",
+                                _crashed_proc.returncode,
+                                _MOE_CACHE_DEVICE_ENV,
+                                self._llama_log_path,
+                            )
+                            continue
                         if (
                             not _did_moe_cache_retry
                             and _startup_crashed
