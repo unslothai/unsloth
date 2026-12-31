@@ -4861,6 +4861,21 @@ def _batch_gen(passes: tuple[int, ...], batch_size: Any) -> _SdGen:
     return _SdGen(total_steps = sum(passes), passes = passes if len(passes) > 1 else ())
 
 
+def _only_shares_the_ram(state: Any) -> bool:
+    """An offload on a PC whose every Vulkan device is a chip with the RAM as its memory: the copy per request stays
+    inside the RAM (Ryzen AI Max: 52.1 s for four single pictures, 52.0 s for one batch). Mapped files may be read
+    from the disk again, so they do not count."""
+    flags = tuple(state.offload_flags or ())
+    if state.device != "vulkan" or "--offload-to-cpu" not in flags or "--mmap" in flags:
+        return False
+    binary, index = getattr(state.server, "binary", None), 0
+    while (uma := sd_cpp_vulkan_device_is_uma(binary, f"Vulkan{index}", probe = False)) is not None:
+        if not uma:
+            return False
+        index += 1
+    return index > 0
+
+
 def _batch_one_by_one(state: Any) -> bool:
     """One request per image is free only while the server's weights stay on their device."""
     if os.environ.get("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "1").strip().lower() in (
@@ -4872,12 +4887,17 @@ def _batch_one_by_one(state: Any) -> bool:
         return False
     if state.vram_budget is not None:
         return False
-    if without_device_backend_flags(state.offload_flags) and not _picture_model_resident(state):
+    shares_ram = _only_shares_the_ram(state)
+    if (
+        without_device_backend_flags(state.offload_flags)
+        and not _picture_model_resident(state)
+        and not shares_ram
+    ):
         return False
     # Short of memory, the engine rereads what it dropped or could not place for every request.
     if getattr(state.server, "model_dropped", False):
         return False
-    if state.device == "cpu" or _weights_on_card(state.offload_flags):
+    if state.device == "cpu" or shares_ram or _weights_on_card(state.offload_flags):
         # With the encoder in RAM the engine names no placement; it keeps the encoded prompt for the next request.
         return True
     return getattr(state.server, "weights_on_device", None) is True
