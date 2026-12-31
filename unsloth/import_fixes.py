@@ -16549,8 +16549,7 @@ def _peft_prefix_renaming():
 
 
 def fix_transformers_lora_of_a_bare_encoder():
-    """Transformers 5.0 to 5.5 only knows the LoRA names of a model with a head (`base_model.model.model.`). For a
-    bare encoder, `AutoModel` and `SentenceTransformer` on a LoRA folder kept every lora_B at zero. 5.6 adds this name."""
+    """Transformers 5.0-5.5 lack the bare-encoder LoRA name, so lora_B stays zero; 5.6 adds the name."""
     if importlib.util.find_spec("peft") is None:
         return
     try:
