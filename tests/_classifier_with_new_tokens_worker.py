@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import torch
+import transformers.models.deberta_v2.modeling_deberta_v2  # noqa: F401  its torch.jit code cannot see the spoof
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
 from test_trl_fake_train_cpu import _cpu_only_torch, _require_stack  # noqa: E402, F401
@@ -185,3 +186,81 @@ def test_a_float16_language_model_with_a_new_token_runs_without_autocast(name, k
     if head is not None:
         tied = head.weight is model.get_input_embeddings().weight
         assert head.weight.requires_grad and tied == ("ensure_weight_tying" not in options)
+
+
+@pytest.mark.parametrize(
+    "name, target, options",
+    [
+        (name, target, options)
+        for name, target in (
+            ("Bert", "query"),
+            ("DebertaV2", "query_proj"),
+            ("DebertaV2", "dense"),
+        )
+        for options in ({}, {"task_type": "SEQ_CLS"}, {"modules_to_save": ["classifier"]})
+    ]
+    + [
+        ("Bert", "query", {"modules_to_save": ["dense"]}),
+        ("DistilBert", "q_lin", {"modules_to_save": ["pre_classifier"]}),
+    ],
+)
+def test_a_classifier_keeps_the_layers_its_checkpoint_lacks(name, target, options, tmp_path):
+    """A masked language model has no pooler: it starts random, and the next load draws another one."""
+    import transformers
+    from transformers import AutoModelForSequenceClassification
+    from unsloth import FastModel
+
+    if int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip(reason = "Transformers 4 does not report the missing layers")
+    config = getattr(transformers, f"{name}Config")(
+        hidden_size = 16, num_hidden_layers = 1, num_attention_heads = 2, intermediate_size = 24
+    )
+    tokenizer = transformers.AutoTokenizer.from_pretrained(
+        "hf-internal-testing/tiny-random-BertForSequenceClassification"
+    )
+    config.vocab_size = len(tokenizer)
+    base, lora, merged = (str(tmp_path / folder) for folder in ("base", "lora", "merged"))
+    transformers.AutoModelForMaskedLM.from_config(config).float().save_pretrained(base)
+    tokenizer.save_pretrained(base)
+
+    def load(folder):
+        return FastModel.from_pretrained(
+            folder,
+            max_seq_length = 64,
+            dtype = torch.float32,
+            load_in_4bit = False,
+            auto_model = AutoModelForSequenceClassification,
+            num_labels = 2,
+            device_map = {"": "cpu"},
+            use_gradient_checkpointing = False,
+        )
+
+    model, tokenizer = load(base)
+    model = FastModel.get_peft_model(
+        model, r = 4, target_modules = [target], use_gradient_checkpointing = False, **options
+    )
+    batch = tokenizer(["good", "very bad"], return_tensors = "pt", padding = True)
+    model(**batch, labels = torch.tensor([1, 0])).loss.backward()
+    torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr = 1e-2).step()
+    model.save_pretrained(lora)
+    tokenizer.save_pretrained(lora)
+    model.save_pretrained_merged(merged, tokenizer, save_method = "merged_16bit")
+    with torch.no_grad():
+        want = model.eval()(**batch).logits
+        for folder in (lora, merged):
+            got = load(folder)[0].eval()(**batch).logits
+            torch.testing.assert_close(got, want, atol = 1e-5, rtol = 0)
+    # A checkpoint that has every layer adds none.
+    assert not getattr(load(merged)[0], "_unsloth_new_layers", None)
+
+
+def test_a_new_norm_does_not_take_the_norms_of_the_backbone():
+    """PEFT matches the end of a name, so `norm` is left out."""
+    from transformers import SwiftFormerConfig, SwiftFormerForImageClassification
+    from unsloth.models._missing_weights import new_layers
+
+    config = SwiftFormerConfig(depths = [1, 1, 1, 1], embed_dims = [8, 8, 16, 16])
+    model = SwiftFormerForImageClassification(config)
+    missing = [n for n, _ in model.named_parameters() if not n.startswith("swiftformer.")]
+    assert any(n.startswith("norm.") for n in missing)
+    assert new_layers(model, missing) == ["head", "dist_head"]
