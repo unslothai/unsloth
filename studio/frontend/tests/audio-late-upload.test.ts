@@ -17,7 +17,7 @@ const sourceState = await import("../src/features/audio/hooks/audio-source-state
 
 type Source = ReturnType<typeof useAudioSource>;
 
-const uploads: { name: string; land: () => void }[] = [];
+const uploads: { name: string; land: () => void; fail: () => void }[] = [];
 const asked: string[] = [];
 let alive = true;
 let session = 0;
@@ -47,9 +47,10 @@ const { useAudioSource: use } = loadWithStubs<{
       "@/features/settings": { loadUploadLimitSettings: async () => ({}) },
       "../api": {
         uploadAudioInput: (_file: unknown, name: string) =>
-          new Promise((resolve) =>
+          new Promise((resolve, reject) =>
             uploads.push({
               name,
+              fail: () => reject(new Error("Upload failed")),
               land: () => resolve({ id: name, name, url: name, duration_s: 1 }),
             }),
           ),
@@ -320,5 +321,82 @@ test("a refused file does not make a deleted clip usable again", async () => {
   assert.equal(view.find("Chosen").length, 0);
   assert.match(view.find("AddHere")[0].props.problem, /empty/);
   assert.equal(sourceState.sourceLost(status()!), true);
+  view.close();
+});
+
+test("only a successful Edit upload replaces the user's words and offers Undo", async () => {
+  const { audioPage } = await import("./helpers/audio-page.ts");
+  const page = await audioPage();
+  const edit = page.edits.getState;
+  let source = {} as Source;
+  const { EditBox } = loadWithStubs<{ EditBox: Parameters<typeof open>[0] }>(
+    new URL("../src/features/audio/simple/tool-boxes.tsx", import.meta.url),
+    loose({
+      react,
+      "react/jsx-runtime": jsxRuntime,
+      "../stores/audio-edit-store": page.audio("stores/audio-edit-store.ts"),
+      "../hooks/use-edit-generation": page.audio("hooks/use-edit-generation.ts"),
+      "./source-box": {
+        SourceBox: (props: object) => {
+          source = use({ ...props, box: "edit" });
+          return null;
+        },
+      },
+    }),
+  );
+  const view = open(EditBox, () => ({
+    edit: { ...edit(), transcriber: {} },
+    listener: {},
+    onFixing() {},
+  }));
+  const add = async (name: string) => {
+    void source.pickFile(new File(["x"], name));
+    await view.settle();
+    assert.equal(edit().source, null);
+    assert.equal(edit().undo, null);
+  };
+  for (const corrected of [false, true]) {
+    const name = corrected ? "both.wav" : "original.wav";
+    page.edits.setState({ source: oldClip, transcript: "", editedTouched: false });
+    await view.settle();
+    view.find("WriteField")[0].props.onChange("Tuesday");
+    if (corrected) edit().setEdited("Friday");
+    await add(name);
+    await land(name);
+    await view.settle();
+    assert.deepEqual([edit().source.id, edit().transcript, edit().edited], [name, "", ""]);
+    assert.ok(edit().undo);
+    edit().undo();
+    assert.deepEqual(
+      [edit().source, edit().transcriptFor, edit().transcript, edit().edited],
+      [oldClip, oldClip.id, "Tuesday", corrected ? "Friday" : "Tuesday"],
+    );
+  }
+  page.edits.setState({
+    source: { ...oldClip, kind: "input", id: "same.wav" },
+    transcriptFor: "same.wav",
+  });
+  await add("same.wav");
+  await land("same.wav");
+  assert.deepEqual([edit().transcript, edit().edited, edit().undo], ["Tuesday", "Friday", null]);
+  page.edits.setState({ source: oldClip, transcriptFor: oldClip.id });
+  await add("failed.wav");
+  uploads.find(({ name }) => name === "failed.wav")!.fail();
+  await view.settle();
+  assert.equal(edit().undo, null);
+  assert.equal(edit().transcript, "Tuesday");
+  await add("superseded.wav");
+  await add("latest.wav");
+  await land("latest.wav");
+  await land("superseded.wav");
+  assert.equal(edit().source.id, "latest.wav");
+  edit().undo();
+  assert.equal(edit().source, oldClip);
+  await add("cancelled.wav");
+  source.clear();
+  await land("cancelled.wav");
+  assert.equal(edit().source, null);
+  assert.equal(edit().undo, null);
+  assert.equal(edit().edited, "Friday");
   view.close();
 });

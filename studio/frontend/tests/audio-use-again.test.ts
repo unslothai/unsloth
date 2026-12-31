@@ -209,3 +209,32 @@ test("sending the same recording to Edit again keeps the Undo of the correction 
     assert.deepEqual([edit().source?.id, edit().edited], ["a", "Tuesday"], id);
   }
 });
+
+test("history restores a manually typed original without treating a reused recipe as typing", async () => {
+  const { audioPage } = await import("./helpers/audio-page.ts");
+  const page = await audioPage();
+  const edit = page.edits.getState;
+  const step = (id: string, clip: object) =>
+    page.act(() => page.find("SimplePage")[0].props.page.steps({}, clip)
+      .find((one: { id: string }) => one.id === id).run());
+  const first = { id: "a", prompt: "Monday", model: "m", workflow: "speak", duration_s: 4 };
+  const saved = {
+    ...first, id: "c", workflow: "edit", source_clip_id: "b",
+    settings: { original_text: "Tuesday" }, prompt: "Wednesday",
+  };
+  await step("word", first);
+  edit().setTranscript("Friday", "a", "manual");
+  await step("word", first);
+  assert.equal(edit().transcript, "Friday");
+  assert.equal(page.world.actions.length, 0);
+  await step("again", saved);
+  assert.equal(edit().transcript, "Tuesday");
+  const undo = page.world.actions.pop();
+  assert.equal(undo?.label, "Undo");
+  await page.act(() => undo?.onClick());
+  assert.deepEqual([edit().source.id, edit().transcript, edit().edited], ["a", "Friday", "Friday"]);
+  await step("again", saved);
+  page.world.actions.pop();
+  await step("word", first);
+  assert.equal(page.world.actions.length, 0);
+});

@@ -80,6 +80,7 @@ export function SourceBox({
   ask,
   value,
   onChange,
+  onUploadStart,
   onStatus,
   handle,
   clips,
@@ -94,6 +95,7 @@ export function SourceBox({
   ask: SourceAsk;
   value: AudioSourceSelection | null;
   onChange: (source: AudioSourceSelection | null) => void;
+  onUploadStart?: () => (source: AudioSourceSelection) => void;
   onStatus: (status: AudioSourceStatus) => void;
   handle: Ref<AudioSourceInputHandle>;
   clips: readonly AudioGalleryClip[];
@@ -110,6 +112,7 @@ export function SourceBox({
     onChange,
     maxRecordSeconds: seconds,
     active,
+    onUploadStart,
     keep: true,
     box: ask.box,
   });

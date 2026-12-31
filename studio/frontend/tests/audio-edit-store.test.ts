@@ -86,7 +86,7 @@ test("Undo restores the whole persisted draft even after automatic transcription
   });
   const undo = state().undo;
   assert.ok(undo);
-  state().setTranscript("Arrived later", "next", true);
+  state().setTranscript("Arrived later", "next", "automatic");
   assert.equal(state().edited, "Arrived later");
   undo();
   const persisted = JSON.parse(store.get(KEY) ?? "{}").state;
@@ -121,6 +121,37 @@ test("unchanged or blank text does not need Undo", () => {
   for (const text of ["Original", "   "]) {
     state().setEdited(text);
     replaceEditDraft(() => state().setEdited("Replacement"));
+    assert.equal(state().undo, null);
+  }
+});
+
+test("a typed original is recoverable even when the second box follows it", () => {
+  useAudioEditStore.setState({ ...SAVED, editedTouched: false });
+  state().setTranscript("I wrote this.", "in1", "manual");
+  const persisted = () => JSON.parse(store.get(KEY) ?? "{}").state;
+  const before = persisted();
+  assert.equal(before.edited, before.transcript);
+  replaceEditDraft(() => state().setTranscript("Imported", "in1"));
+  assert.ok(state().undo);
+  state().undo?.();
+  assert.deepEqual(persisted(), before);
+  assert.equal(persisted().transcriptTouched, true);
+
+  state().setEdited("Edited");
+  replaceEditDraft(() => state().setTranscript("Another original", "in1"));
+  const undo = state().undo;
+  assert.ok(undo);
+  state().setTranscript("New typing", "in1", "manual");
+  undo();
+  assert.equal(state().transcript, "New typing");
+  assert.equal(state().edited, "Edited");
+});
+
+test("automatic, imported and blank originals do not offer Undo", () => {
+  useAudioEditStore.setState({ ...SAVED, editedTouched: false });
+  for (const origin of ["automatic", undefined, "manual"] as const) {
+    state().setTranscript(origin === "manual" ? "  " : "From a clip", "in1", origin);
+    replaceEditDraft(() => state().setTranscript("Another clip", "in2"));
     assert.equal(state().undo, null);
   }
 });

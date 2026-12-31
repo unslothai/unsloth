@@ -66,7 +66,7 @@ import {
 import { SEPARATE_MAX_SECONDS } from "../separate-policy";
 import { useAudioCloneStore } from "../stores/audio-clone-store";
 import { useAudioConvertStore } from "../stores/audio-convert-store";
-import { useAudioEditStore } from "../stores/audio-edit-store";
+import { replaceEditDraft, useAudioEditStore } from "../stores/audio-edit-store";
 import { useAudioMusicStore } from "../stores/audio-music-store";
 import { useAudioSeparateStore } from "../stores/audio-separate-store";
 import { formatSeconds } from "../components/waveform-peaks";
@@ -362,6 +362,7 @@ export function EditBox({
 }) {
   const { transcript, edited, transcriber, source, adapter, mode, delivery } = edit;
   const store = useAudioEditStore.getState();
+  const replacedSource = useRef<AudioSourceSelection | null>(null);
   const segments = useMemo(
     () => diffSegments(transcript, edited),
     [transcript, edited],
@@ -377,8 +378,22 @@ export function EditBox({
         ask={ASKS.edit}
         value={source}
         onChange={(next) => {
-          setFixing(false);
-          adoptEditSource(next);
+          if (next) replaceEditDraft(() => adoptEditSource(next));
+          else adoptEditSource(null);
+        }}
+        onUploadStart={() => {
+          const draft = useAudioEditStore.getState();
+          // A retry or a second pick can start while the source is already cleared.
+          if (draft.source) replacedSource.current = draft.source;
+          const previous = replacedSource.current;
+          return (next) => {
+            replacedSource.current = null;
+            if (previous?.kind === next.kind && previous.id === next.id) {
+              draft.setSource(next);
+              return;
+            }
+            replaceEditDraft(() => adoptEditSource(next), { ...draft, source: previous });
+          };
         }}
         onStatus={edit.setSourceStatus}
         handle={edit.sourceHandle}
@@ -433,7 +448,7 @@ export function EditBox({
               value={transcript}
               onChange={(next) => {
                 setFixing(true);
-                store.setTranscript(next, source.id);
+                store.setTranscript(next, source.id, "manual");
               }}
               rows={2}
               placeholder="Type what the recording says now, word for word"

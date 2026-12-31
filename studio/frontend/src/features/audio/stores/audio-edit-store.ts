@@ -12,6 +12,7 @@ interface AudioEditState {
   source: AudioSourceSelection | null;
   transcript: string;
   transcriptFor: string | null;
+  transcriptTouched: boolean;
   edited: string;
   editedTouched: boolean;
   recipeText: string | null;
@@ -19,7 +20,11 @@ interface AudioEditState {
   mode: EditMode;
   delivery: EditDelivery;
   setSource: (source: AudioSourceSelection | null) => void;
-  setTranscript: (transcript: string, transcriptFor?: string | null, automatic?: boolean) => void;
+  setTranscript: (
+    transcript: string,
+    transcriptFor?: string | null,
+    origin?: "manual" | "automatic",
+  ) => void;
   setEdited: (edited: string) => void;
   setMode: (mode: EditMode) => void;
   setDelivery: (delivery: Partial<EditDelivery>) => void;
@@ -31,6 +36,7 @@ export const useAudioEditStore = create<AudioEditState>()(
       source: null,
       transcript: "",
       transcriptFor: null,
+      transcriptTouched: false,
       edited: "",
       editedTouched: false,
       recipeText: null,
@@ -38,10 +44,11 @@ export const useAudioEditStore = create<AudioEditState>()(
       mode: "words",
       delivery: { speed: 1, pitchSteps: 0 },
       setSource: (source) => set({ source, undo: null }),
-      setTranscript: (transcript, transcriptFor, automatic = false) =>
+      setTranscript: (transcript, transcriptFor, origin) =>
         set((state) => ({
           transcript,
-          undo: automatic ? state.undo : null,
+          transcriptTouched: origin === "manual",
+          undo: origin === "automatic" ? state.undo : null,
           ...(transcriptFor !== undefined ? { transcriptFor } : {}),
           ...(state.editedTouched ? {} : { edited: transcript }),
         })),
@@ -63,6 +70,7 @@ function savedDraft(state: AudioEditState) {
     source: state.source,
     transcript: state.transcript,
     transcriptFor: state.transcriptFor,
+    transcriptTouched: state.transcriptTouched,
     edited: state.edited,
     editedTouched: state.editedTouched,
     recipeText: state.recipeText,
@@ -77,8 +85,7 @@ function sameDraft(a: ReturnType<typeof savedDraft>, b: ReturnType<typeof savedD
   return key(a) === key(b);
 }
 
-export function replaceEditDraft(replace: () => void) {
-  const state = useAudioEditStore.getState();
+export function replaceEditDraft(replace: () => void, state = useAudioEditStore.getState()) {
   const before = savedDraft(state);
   replace();
   const after = useAudioEditStore.getState();
@@ -88,11 +95,14 @@ export function replaceEditDraft(replace: () => void) {
   }
   const words = before.edited.trim();
   // Reused recordings also set editedTouched to keep transcription from replacing their words.
-  if (!before.editedTouched || !words || words === (before.recipeText ?? before.transcript).trim())
-    return;
+  const correction =
+    before.editedTouched && words && words !== (before.recipeText ?? before.transcript).trim();
+  const original = before.transcriptTouched && before.transcript.trim();
+  if (!original && !correction) return;
   if (
     before.source?.id === after.source?.id &&
     before.source?.kind === after.source?.kind &&
+    before.transcript === after.transcript &&
     before.edited === after.edited
   ) return;
 

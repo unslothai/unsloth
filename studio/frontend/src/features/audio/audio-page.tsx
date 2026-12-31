@@ -2757,7 +2757,10 @@ export function AudioPage({
         note: "It writes down what your recording says, on this computer. You only fetch it once.",
       }),
   };
-  const [fixingHeard, setFixingHeard] = useState(false);
+  // Undo restores the previous source, including which of its two fields was open.
+  const [fixingSource, setFixingSource] = useState<AudioSourceSelection | null>(null);
+  const fixingHeard = edit.source !== null && edit.source === fixingSource;
+  const setFixingHeard = (fixing: boolean) => setFixingSource(fixing ? edit.source : null);
   const sourceRecording = useSourceRecording((state) => state.on);
   const documentInput = useRef<HTMLInputElement>(null);
   const openDocument = async (file: File | undefined) => {
