@@ -38,7 +38,13 @@ model.eval().save_pretrained(root / "lora")
 
 from utils.transformers_backports import restore_adapter_loading
 restore_adapter_loading()
-loaded = transformers.AutoModel.from_pretrained(root / "lora").eval()
+try:
+    loaded = transformers.AutoModel.from_pretrained(root / "lora").eval()
+except ImportError as error:
+    if not (error.name or "").startswith("peft."):
+        raise
+    print("RESULT null")  # this Transformers reads no LoRA folder with a PEFT this old
+    sys.exit()
 ids = torch.arange(1, 9)[None]
 with torch.no_grad():
     want, got = model(input_ids = ids), loaded(input_ids = ids)
@@ -57,7 +63,10 @@ def test_the_trained_lora_is_used(tmp_path, kind):
     )
     lines = [line for line in run.stdout.splitlines() if line.startswith("RESULT ")]
     assert lines, run.stdout[-1500:] + run.stderr[-3000:]
-    off, imported = json.loads(lines[-1][len("RESULT ") :])
+    result = json.loads(lines[-1][len("RESULT ") :])
+    if result is None:
+        pytest.skip("this Transformers needs a newer PEFT for any LoRA folder")
+    off, imported = result
     assert off < 1e-5
     assert not imported
 

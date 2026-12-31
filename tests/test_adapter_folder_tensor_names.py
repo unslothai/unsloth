@@ -16,6 +16,9 @@ import unsloth  # noqa: E402, F401
 if Version(transformers.__version__) in (Version("5.0.0"), Version("5.1.0")):
     pytest.skip("Unsloth does not support this version", allow_module_level = True)
 
+if Version(transformers.__version__) >= Version("5.15.1"):
+    pytest.importorskip("peft.utils.transformers_weight_conversion", reason = "PEFT is too old")
+
 IDS = torch.arange(1, 9)[None]
 CONFIGS = {
     "lora": dict(),
