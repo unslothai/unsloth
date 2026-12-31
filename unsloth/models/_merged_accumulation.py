@@ -5,8 +5,10 @@
 
 import contextlib
 import functools
+import gc
 import os
 import statistics
+import sys
 import time
 import traceback
 from collections.abc import Mapping
@@ -661,13 +663,33 @@ def _apart_again(trainer, state, step, model):
         if kept is not None:
             kept.reset_kept_outputs()
 
-    for clean in (getattr(state["swapper"], "reset", None), kept_outputs, _empty_cache):
+    clean_up = (
+        getattr(state["swapper"], "reset", None),
+        kept_outputs,
+        _checkpoint_buffers_again,
+        _empty_cache,
+    )
+    for clean in clean_up:
         if clean is not None:
             try:
                 clean()
             except Exception:
                 pass
     trainer.__dict__.update(step["counters"])
+
+
+def _checkpoint_buffers_again():
+    """They never shrink from the joined batch by themselves, and a failed forward leaves its layers counted."""
+    checkpoints = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    if checkpoints is None or not (checkpoints.CURRENT_GC_INDEX or checkpoints._CPU_SLOT_TOP):
+        return
+    gc.collect()
+    # The inputs of a graph that is still alive, such as an outer training's, must stay.
+    if checkpoints._CPU_SLOT_TOP != len(checkpoints._FREE_CPU_SLOTS) or any(
+        checkpoints._graph_retained(graph) for graph in checkpoints._SLOT_HOLDERS.values()
+    ):
+        return
+    checkpoints.reset_unsloth_gradient_checkpointing_buffers()
 
 
 def _run_group(trainer, inner, model, group, state, items, args, kwargs):
