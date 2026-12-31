@@ -29,7 +29,7 @@ from .test_media_auto_switch import _switch
 from .test_multi_model_serving import FakeLlama, _gated_load_fakes
 from .test_openai_auto_switch import _FakeBackend, _wired
 from .test_tunnel_safe_long_post import _collect
-from .test_video_routes import _shared_setup_3
+from .test_video_routes import _ample_cpu_host_ram, _shared_setup_3  # noqa: F401 -- fixture
 
 # Shared fixtures, bound by assignment so pytest finds them in this module.
 image_client = _diff.client
@@ -279,16 +279,8 @@ def test_the_image_load_under_off_reports_every_chat_model_it_unloaded(image_cli
     assert status["evicted"] == [] and status["evicted_slots"] == []
 
 
-def _video_setup(monkeypatch):
-    """No card and little RAM (a CI runner): the check for RAM would refuse the model before the setting is asked."""
-    from core.inference import video
-
-    _shared_setup_3(monkeypatch)
-    monkeypatch.setattr(video, "refuse_video_cpu_host_ram", lambda *_args, **_kwargs: None)
-
-
 def test_the_video_load_under_always_refuses_with_the_header(video_client, monkeypatch):
-    _video_setup(monkeypatch)
+    _shared_setup_3(monkeypatch)
     _mode(monkeypatch, "always")
     monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
     evicted = _reporting(monkeypatch, gpu_arbiter.CHAT, _CHAT_SLOTS)
@@ -299,7 +291,7 @@ def test_the_video_load_under_always_refuses_with_the_header(video_client, monke
 
 
 def test_the_video_load_under_off_reports_every_chat_model_it_unloaded(video_client, monkeypatch):
-    _video_setup(monkeypatch)
+    _shared_setup_3(monkeypatch)
     _mode(monkeypatch, "off")
     monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
     evicted = _reporting(monkeypatch, gpu_arbiter.CHAT, _CHAT_SLOTS)
@@ -508,7 +500,7 @@ def test_the_image_load_under_always_refuses_to_replace_another_image_model(
 def test_the_video_load_under_always_refuses_to_replace_another_video_model(
     video_client, monkeypatch
 ):
-    _video_setup(monkeypatch)
+    _shared_setup_3(monkeypatch)
     _mode(monkeypatch, "always")
     monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.VIDEO)
     evicted = _loaded_media(monkeypatch, gpu_arbiter.VIDEO, "video", "org/Wan")
