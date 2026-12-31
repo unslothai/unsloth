@@ -457,7 +457,9 @@ def test_omitted_settings_are_not_sent_and_sizes_snap(engine, server_loop, monke
     tool.run_generate_image({"prompt": "x", **empty}, workdir = str(work))
     first, second, third = seen
     assert third.model_fields_set == {"prompt", "enhance_prompt"}
-    assert third.enhance_prompt is False  # the chat model writes the prompt; the upsampler stays off
+    assert (
+        third.enhance_prompt is False
+    )  # the chat model writes the prompt; the upsampler stays off
     assert "steps" not in first.model_fields_set and "guidance" not in first.model_fields_set
     assert (first.width, first.height) == (1024, 256)
     assert first.model_fields_set == {"prompt", "width", "height", "enhance_prompt"}
