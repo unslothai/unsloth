@@ -118,6 +118,12 @@ class DiffusionFamily:
     base_repo: str
     cfg_kwarg: str = "guidance_scale"
     uses_negative_prompt: bool = True
+    # (id substring, text) overrides; first match wins, None = none.
+    default_negative_prompt: Optional[str] = None
+    default_negative_prompt_variants: tuple[tuple[str, Optional[str]], ...] = field(
+        default_factory = tuple
+    )
+    default_negative_prompt_workflows: tuple[str, ...] = ("txt2img",)
     uses_guidance: bool = True
     prompt_hint: Optional[str] = None
     denoiser_attr: str = "transformer"
@@ -140,6 +146,8 @@ class DiffusionFamily:
     unified_edit: bool = False
     reference_edit: bool = False
     edit_output_size: bool = False
+    # Trained for edits that put the source's own pixels back wherever nothing changed.
+    restores_unchanged_areas: bool = False
     layer_count: int = 0
     layer_resolution: int = 640
     # Includes the init image; overflow is refused, never sliced.
@@ -461,6 +469,20 @@ _FLUX3_CONVROT_SUFFIXES = (
     "ff.linear_in",
     "ff.linear_out",
 )
+
+_QWEN_2512_NEGATIVE_PROMPT = "低分辨率，低画质，肢体畸形，手指畸形，画面过饱和，蜡像感，人脸无细节，过度光滑，画面具有AI感。构图混乱。文字模糊，扭曲"
+_CHROMA_NEGATIVE_PROMPT = (
+    "This low quality greyscale unfinished sketch is inaccurate and flawed. The image is very blurred and lacks "
+    "detail with excessive chromatic aberrations and artifacts. The image is overly saturated with excessive bloom. "
+    "It has a toony aesthetic with bold outlines and flat colors."
+)
+_ANIMA_NEGATIVE_PROMPT = (
+    "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia"
+)
+_HUNYUANIMAGE_NEGATIVE_PROMPT = (
+    "low quality, bad anatomy, extra digits, missing digits, extra limbs, missing limbs"
+)
+_MOSS_NEGATIVE_PROMPT = "nsfw, worst quality, bad anatomy, watermark, jpeg artifact"
 
 _FAMILIES: tuple[DiffusionFamily, ...] = (
     DiffusionFamily(
@@ -911,12 +933,15 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
     ),
     DiffusionFamily(
         name = "qwen-image",
+        default_negative_prompt_variants = (("qwen-image-2512", _QWEN_2512_NEGATIVE_PROMPT),),
+        default_negative_prompt_workflows = ("txt2img", "controlnet"),
         comfy_shift_node = "sd3",
         label = "Qwen-Image",
         profile = FamilyProfile(
             int8_exclude_tokens = _QWENIMAGE_INT8_EXCLUDES,
             int8_runtime_quant_tokens = _QWENIMAGE_TEXT_STREAM_INT8,
             int8_streamed_weight_only_tokens = _QWENIMAGE_MOD_WEIGHT_ONLY,
+            int8_ram_copies_mib = 6480,
             scheme_deny = _QWENIMAGE_SCHEME_DENY,
             train_scheme_deny = _QWENIMAGE_TRAIN_SCHEME_DENY,
             auto_prefer = _GATED_AUTO_PREFER,
@@ -1179,6 +1204,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
     # HiDream-I1 repos lack text_encoder_4, loaded from the unsloth mirror.
     DiffusionFamily(
         name = "lumina-2",
+        default_negative_prompt = "blurry ugly bad",
         comfy_shift_node = "sd3",
         profile = FamilyProfile(auto_bf16_when_resident = _LUMINA2_BF16_WHEN_RESIDENT),
         pipeline_class = "Lumina2Pipeline",
@@ -1195,6 +1221,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
     ),
     DiffusionFamily(
         name = "chroma",
+        default_negative_prompt = _CHROMA_NEGATIVE_PROMPT,
         comfy_shift_node = "sd3",
         label = "Chroma",
         # auto never quantizes bf16 / GGUF weights.
@@ -1212,6 +1239,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
     ),
     DiffusionFamily(
         name = ANIMA_FAMILY_NAME,
+        default_negative_prompt = _ANIMA_NEGATIVE_PROMPT,
+        default_negative_prompt_workflows = ("txt2img", "inpaint", "controlnet"),
+        # Its card says to leave the score tags out, and names no other text.
+        default_negative_prompt_variants = (("aesthetic", None),),
         label = "Anima",
         pipeline_class = "AnimaModularPipeline",
         transformer_class = "CosmosTransformer3DModel",
@@ -1223,6 +1254,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
     ),
     DiffusionFamily(
         name = "hunyuanimage-2.1",
+        default_negative_prompt = _HUNYUANIMAGE_NEGATIVE_PROMPT,
+        default_negative_prompt_variants = (("distilled", None),),
         comfy_shift_node = "sd3",
         profile = FamilyProfile(
             auto_static_skip = (
@@ -1251,6 +1284,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
     ),
     DiffusionFamily(
         name = "hidream-i1",
+        default_negative_prompt = "bad ugly jpeg artifacts",
         comfy_shift_node = "sd3",
         profile = FamilyProfile(
             auto_bf16_when_resident = _HIDREAM_BF16_WHEN_RESIDENT,
@@ -1315,6 +1349,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # With no size given, the output takes the first reference's size.
         reference = True,
         reference_edit = True,
+        restores_unchanged_areas = True,
         max_condition_images = 20,
         # References cost one token per 32 x 32 px, output one per 16 x 16, hence a quarter.
         condition_pixel_weight = 0.25,
@@ -1330,6 +1365,8 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
     # The encoder needs transformers >= 5.3.
     DiffusionFamily(
         name = MOSS_IMAGE_FAMILY_NAME,
+        default_negative_prompt = _MOSS_NEGATIVE_PROMPT,
+        default_negative_prompt_workflows = ("txt2img", "edit", "controlnet"),
         label = "MOSS-Image",
         comfy_shift_node = "sd3",
         profile = FamilyProfile(
@@ -1442,6 +1479,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
     ),
     DiffusionFamily(
         name = "sdxl",
+        default_negative_prompt = "text, watermark",
         textual_inversion = "sdxl",
         label = "SDXL",
         profile = FamilyProfile(
@@ -2118,7 +2156,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     # From the tencent/HunyuanImage-2.1 README.
     ("hunyuanimage-2.1-distilled", 8, 3.25),
     ("hunyuanimage2.1-distilled", 8, 3.25),
-    ("hunyuanimage", 50, 3.25),
+    ("hunyuanimage", 50, 3.5),
     ("hidream-i1-dev", 28, 0.0),
     ("hidream-i1-fast", 16, 0.0),
     ("hidream", 50, 5.0),
@@ -2185,6 +2223,11 @@ def family_for_checkpoint(fam: Any, *identifiers: Optional[str]) -> Any:
     if row is None or row[1] == getattr(fam, "max_condition_images", None):
         return fam
     return replace(fam, max_condition_images = row[1])
+
+
+def default_negative_prompt_for(fam: Any, *identifiers: Optional[str]) -> Optional[str]:
+    row = _first_variant(getattr(fam, "default_negative_prompt_variants", ()), identifiers)
+    return row[1] if row else getattr(fam, "default_negative_prompt", None)
 
 
 def comfy_flow_shift_for(fam: Any, *identifiers: Optional[str]) -> Optional[float]:
@@ -2362,7 +2405,8 @@ def family_prequant_repo(
         for entry_base, entry_scheme, repo_id in fam.prequant_variant_repos:
             if entry_base == base and entry_scheme == scheme:
                 return repo_id
-        if base in (getattr(fam, "prequant_excluded_bases", ()) or ()):
+        # A named variant has weights of its own: the family's file is never right for it.
+        if named or base in (getattr(fam, "prequant_excluded_bases", ()) or ()):
             return None
     for entry_scheme, repo_id in fam.prequant_repos:
         if entry_scheme == scheme:

@@ -19,7 +19,7 @@ PYPROJECT = REPO / "pyproject.toml"
 INSTALL_SH = REPO / "install.sh"
 INSTALL_PS1 = REPO / "install.ps1"
 
-EXPECTED_NO_DEPS_SITES = 4
+EXPECTED_NO_DEPS_SITES = 6
 
 _ZOO_SPEC = re.compile(r"""unsloth[-_]zoo\s*(?:>=|==)\s*[0-9][^"'\s]*""")
 _ZOO_VAR_ASSIGN = re.compile(

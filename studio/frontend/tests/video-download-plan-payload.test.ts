@@ -32,11 +32,11 @@ test("the video download plan is asked with the selected precision", () => {
 
 test("the staged plan pins its controls through the eventual load", () => {
   const flow = source.slice(
-    source.indexOf("const loadOrStage = useCallback("),
+    source.indexOf("const planLoad = useCallback("),
     source.indexOf("// A GGUF pick can arrive"),
   );
   const advancedAt = flow.indexOf("let advanced = currentLoadAdvanced(repoId, opts, familyOverrideRequired);");
-  const planAt = flow.indexOf("const plan = await planFor(opts.displayRepoId ?? repoId, opts, advanced);");
+  const planAt = flow.indexOf("const plan = await planFor(opts.displayRepoId ?? repoId, opts, advanced)");
   assert.ok(advancedAt >= 0, "the staged flow must compute the advanced snapshot");
   assert.ok(planAt >= 0, "the staged flow must request the download plan");
   assert.ok(advancedAt < planAt, "the snapshot must precede the plan request");
@@ -47,7 +47,7 @@ test("the staged plan pins its controls through the eventual load", () => {
 });
 
 test("nothing downloads before its size was accepted, or when no size could be read", () => {
-  const flow = source.slice(source.indexOf("const loadOrStage = useCallback("), source.indexOf("// A GGUF pick can arrive"));
+  const flow = source.slice(source.indexOf("const planLoad = useCallback("), source.indexOf("// A GGUF pick can arrive"));
   const asked = flow.indexOf("await requestConsent({");
   assert.ok(asked > 0 && asked < flow.indexOf("stage(entries);"));
   assert.match(flow, /if \(!choice\) \{\s*setPlannedPrecisionOptions\(null\);\s*return false;/);
@@ -66,7 +66,7 @@ test("the staged plan carries the memory request too", () => {
 
 test("the selected H3 task reaches both the plan and the load", () => {
   const flow = source.slice(
-    source.indexOf("const loadOrStage = useCallback("),
+    source.indexOf("const planLoad = useCallback("),
     source.indexOf("// A GGUF pick can arrive"),
   );
   const planAt = flow.indexOf("=> getVideoDownloadPlan({");

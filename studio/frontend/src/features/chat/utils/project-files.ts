@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { foldSearchText, searchTerms } from "../../../lib/search-match.ts";
 import type {
   ProjectChangeStatus,
+  ProjectChanges,
   ProjectFileEntry,
   ProjectFileListing,
 } from "../api/chat-api";
@@ -17,6 +19,61 @@ export function splitProjectPath(path: string): { dir: string; name: string } {
   return slash < 0
     ? { dir: "", name: trimmed }
     : { dir: trimmed.slice(0, slash), name: trimmed.slice(slash + 1) };
+}
+
+// Ranks like core/project_files.py, whose folder search cannot return deleted paths.
+function pathRank(path: string, term: string): number {
+  const subject = term.includes("/") ? path : splitProjectPath(path).name;
+  if (subject === term) return 0;
+  if (subject.startsWith(term)) return 1;
+  if (!term.includes("/") && subject.includes(term)) return 2;
+  if (path.includes(term)) return 3;
+  return Infinity;
+}
+
+// Python's casefold also expands ß and joins the final sigma.
+function foldPath(text: string): string {
+  return foldSearchText(text).replaceAll("ß", "ss").replaceAll("ς", "σ");
+}
+
+function changeRank(path: string, terms: string[]): number {
+  const rank = pathRank(path, terms.join(" "));
+  if (Number.isFinite(rank)) return rank;
+  if (terms.length > 1) {
+    let worst = 0;
+    for (const term of terms) {
+      worst = Math.max(worst, pathRank(path, term));
+      if (!Number.isFinite(worst)) break;
+    }
+    return worst;
+  }
+  let at = 0;
+  for (const char of terms[0]) {
+    const index = path.indexOf(char, at);
+    if (index < 0) return Infinity;
+    at = index + char.length;
+  }
+  return 4;
+}
+
+export function filterProjectChanges(
+  changes: ProjectChanges["changes"],
+  query: string,
+): ProjectChanges["changes"] {
+  const terms = searchTerms(foldPath(query.replaceAll("\\", "/")));
+  if (!terms.length) return changes;
+  return changes
+    .map((change) => ({
+      change,
+      rank: changeRank(foldPath(change.path), terms),
+    }))
+    .filter(({ rank }) => Number.isFinite(rank))
+    .sort((a, b) =>
+      a.rank - b.rank ||
+      a.change.path.length - b.change.path.length ||
+      a.change.path.localeCompare(b.change.path),
+    )
+    .map(({ change }) => change);
 }
 
 export type ProjectPlace = {

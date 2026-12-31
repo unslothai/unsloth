@@ -232,6 +232,7 @@ export interface TrainingViewData {
   projectName: string | null;
   trainingMethod: string;
   isDecision?: boolean;
+  isEmbedding?: boolean;
 
   lossHistory: TrainingSeriesPoint[];
   lrHistory: TrainingSeriesPoint[];

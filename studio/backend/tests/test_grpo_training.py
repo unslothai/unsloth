@@ -835,6 +835,66 @@ def test_small_powers_of_e_are_not_all_equal():
     assert _score(spec, replies, ["0.0000005"] * 3) == [1] * 3
 
 
+@pytest.mark.parametrize(
+    "reply, sign",
+    [
+        (r"\boxed{\infty}", 1),
+        (r"$\boxed{+\infty}$.", 1),
+        ("**Final Answer:** $+\\infty$", 1),
+        ("The limit is infinity.", 1),
+        (r"\lim_{n\to\infty} \sqrt[n]{n!} = \infty", 1),
+        ("<think>2</think><answer>∞</answer>", 1),
+        ("Step 2\nAnswer: ∞", 1),
+        (r"\boxed{-\infty}", -1),
+        ("minus infinity", -1),
+        ("−∞", -1),
+        ("There are infinitely many.", 0),
+        ("The limit is not infinity.", 0),
+        ("2 as n goes to infinity", 0),
+        (r"\infty - \infty", 0),
+        (r"(2, \infty)", 0),
+        (r"<think>\boxed{\infty}", 0),
+        (r"\ln 0", 0),
+        ("1/0", 0),
+        ("inf", 0),
+        ("1e99999", 0),
+    ],
+)
+def test_numeric_match_compares_an_infinite_answer_by_its_sign(reply, sign):
+    spec = {"type": "numeric_match"}
+    answers = [r"\(+\infty\)", "∞", r"$-\infty$"]
+    assert _score(spec, [_chat(reply)] * 3, answers) == [sign == 1, sign == 1, sign == -1]
+
+
+def test_numeric_match_keeps_finite_answers_next_to_an_infinity():
+    spec = {"type": "numeric_match"}
+    right = [r"As x tends to \infty, the answer is 2", "Answer: 2\n(as n goes to infinity)"]
+    right += [r"\lim_{x\to\infty} f(x) = 2", "The answer is 2 when n = ∞"]
+    assert _score(spec, right, ["2"] * 4) == [1] * 4
+    assert _score(spec, ["Step 2\nAnswer: ∞", r"\ln 0"], ["2", "0"]) == [0, 0]
+    assert _score(dict(spec, extract = "last_number"), ["Step 2\n∞"], ["2"]) == [1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "full"])
+@pytest.mark.parametrize(
+    "answer, reply",
+    [
+        (r"2, \infty", "Answers:\n2\n$\\infty$"),
+        (r"(2, \infty)", "The interval is\n(2, ∞)\nUpper limit: ∞"),
+        (r"\{1, \infty\}", "1\n∞"),
+        ("2\n\\infty", r"2, \infty"),
+        ("2\n\\infty", r"\boxed{2}"),
+    ],
+)
+def test_numeric_match_keeps_several_answers_with_an_infinity(mode, answer, reply):
+    spec = {"type": "numeric_match", "extract": mode}
+    assert _score(spec, [reply, "∞"], [answer] * 2) == [1, 0]
+
+
+def test_numeric_match_reads_an_expected_infinity_in_display_math():
+    assert _score({"type": "numeric_match"}, ["∞", "-∞"], ["\\[\n\\infty\n\\]"] * 2) == [1, 0]
+
+
 def test_numeric_match_reads_scientific_notation_answers():
     cases = [
         (r"3.086 \times 10^{13}", "3.086e13", "13"),
@@ -3095,13 +3155,15 @@ def test_prepare_grpo_dataset_keeps_qa_context():
         g.build_prompt_dataset(held.remove_columns("context"), g.build_prompt_dataset(train)[1])
 
 
-def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
+def test_prepare_grpo_dataset_keeps_boolq_race_and_multirc_reading_material():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     g = _grpo_module()
     rewards = [{"type": "exact_match"}]
     for source, extra, suffix in (
         ("passage", {}, ""),
         ("article", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
+        ("paragraph", {}, ""),
+        ("paragraph", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
     ):
         rows = dataset(
             [
@@ -3125,6 +3187,14 @@ def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
         ({"passage": "Read.", "context": "Original."}, "Original.\n\nWho?"),
         ({"passage": ["metadata"]}, "Who?"),
         ({"passage": "Read.", "article": "Other."}, "Who?"),
+        ({"paragraph": "Other.", "passage": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "article": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "context": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "passage": ["metadata"]}, "Who?"),
+        (
+            {"paragraph": "Other.", "premise": "Read.", "choice1": "Ann", "choice2": "Bob"},
+            "Read.\n\nWho?\n\nA. Ann\nB. Bob",
+        ),
         ({"article": "Read.", "question": "Read. Who?"}, "Read. Who?"),
     ):
         source = dataset([{"question": "Who?", "answer": "B", **row}])
@@ -3709,7 +3779,10 @@ def test_grpo_does_not_show_reference_solutions_or_warn_about_plain_answers():
 @pytest.mark.parametrize("cast", [int, str])
 @pytest.mark.parametrize("first", [0, 1])
 @pytest.mark.parametrize("parsed", [1.0, 0.7])
-@pytest.mark.parametrize("end", ["\\boxed{%d}", "it is %d."])
+@pytest.mark.parametrize(
+    "end",
+    ["\\boxed{%d}", "it is %d.", "\\boxed{%d.0}", "it is %d.00.", "it is %d because 4 is even."],
+)
 def test_grpo_never_shows_worked_solutions_of_small_numeric_answers(cast, first, parsed, end):
     g = _grpo_module()
     rows = []
@@ -3729,6 +3802,75 @@ def test_grpo_never_shows_worked_solutions_of_small_numeric_answers(cast, first,
     assert (selector, answer_col) == ("problem", "answer")
     assert [p[-1]["content"] for p in mapped["prompt"]] == rows["problem"][:]
     assert g.unseen_options(rows, selector, answer_col) is None
+
+
+def _solved(
+    answers,
+    ends,
+    columns = ("solution1", "solution2"),
+):
+    return _dataset(
+        [
+            {
+                "problem": f"Puzzle {i}?",
+                **{c: "It rained, so " + e.replace("@", str(a)) for c, e in zip(columns, ends)},
+                "answer": a,
+            }
+            for i, a in enumerate(answers)
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        _solved("ABBA", ["the answer is @.", "the answer is (@)"]),
+        _solved("ABBA", ["the answer is @ because it fits", "option (@) fits, the other does not"]),
+        _solved([0, 1, 1, 0], ["it is @.0", "see above."]),
+        _solved([0, 1, 1, 0], ["\\boxed{@}", "\\boxed{@}"], ("candidate1", "candidate2")),
+        _solved([7, 8, 9], ["\\boxed{@}", "\\boxed{5}"], ("candidate1", "candidate2")),
+    ],
+    ids = ["letters", "letters before the end", "one ending", "candidates", "one right candidate"],
+)
+def test_grpo_never_shows_worked_solutions_of_other_answers(rows):
+    host = _prepare_harness()
+    info, held = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows.select([1]))
+    assert [p[-1]["content"] for p in info["dataset"]["prompt"]] == rows["problem"][:]
+    assert held[0]["prompt"][-1]["content"] == "Puzzle 1?"
+
+
+@pytest.mark.parametrize(
+    "options, answers, prompt",
+    [
+        ({"answer1": "P = 0.0", "answer2": "P = 1.0"}, [0, 1], "0. P = 0.0\n1. P = 1.0"),
+        ({"option1": "0.0", "option2": "1.0"}, [0, 1], "0. 0.0\n1. 1.0"),
+        ({"option1": "5 apples", "option2": "many"}, ["5 apples", "many"], "- 5 apples\n- many"),
+        ({"option1": "5", "option2": "None of these"}, ["5", "5"], "- 5\n- None of these"),
+        (
+            {"option0": "0 to 1", "option1": "1 to 2", "option2": "2 to 3"},
+            [0, 1, 2],
+            "0. 0 to 1\n1. 1 to 2\n2. 2 to 3",
+        ),
+        ({"A": "A cat", "B": "Vitamin B"}, ["A", "B"], "A. A cat\nB. Vitamin B"),
+        ({"A": "A cat", "B": "A dog"}, ["A", "A"], "A. A cat\nB. A dog"),
+        ({"option1": "0 then 1", "option2": "1 then 0"}, [0, 1], "0. 0 then 1\n1. 1 then 0"),
+        ({"A": "A, then B", "B": "B, then A"}, ["A", "B"], "A. A, then B\nB. B, then A"),
+        (
+            {"option1": "\\boxed{3}", "option2": "\\boxed{ 4 }"},
+            [1, 2],
+            "1. \\boxed{3}\n2. \\boxed{ 4 }",
+        ),
+        (
+            {"option1": "Vitamin A", "option2": "None of these"},
+            ["A", "A", "B"],
+            "A. Vitamin A\nB. None of these",
+        ),
+    ],
+)
+def test_grpo_still_lists_options_that_hold_numbers(options, answers, prompt):
+    rows = _dataset([{"question": "Which?", **options, "label": answer} for answer in answers])
+    mapped, _, _ = _grpo_module().build_prompt_dataset(rows, answer_column = "label")
+    assert mapped[0]["prompt"][-1]["content"] == f"Which?\n\n{prompt}"
 
 
 def test_grpo_preview_warns_only_about_what_ten_rows_can_show():

@@ -26,6 +26,8 @@ export interface VideoResolvedControl {
 export interface VideoGenerationDefaults {
   steps: number;
   guidance: number;
+  /** What a guided clip gets when its request names no negative prompt. */
+  negative_prompt?: string | null;
   /** Every clip runs at steps and guidance above, whatever is asked. */
   fixed_recipe?: boolean;
   from_lora?: boolean;
@@ -92,6 +94,8 @@ export interface VideoStatus {
     stats?: { calls?: number; computed?: number; skipped?: number };
   } | null;
   transformer_quant?: string | null;
+  transformer_stored_precision?: string | null;
+  text_encoder_stored_precision?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
   text_encoder_quant?: string | null;

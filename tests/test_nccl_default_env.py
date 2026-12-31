@@ -78,7 +78,9 @@ def test_init_applies_it_before_anything_can_create_a_process_group():
                 assert sub.level == 0 or mod in (
                     "_import_gc",
                     "_import_metadata_cache",
+                    "_import_stats",
                     "_import_transformers_index",
+                    "_triton_key",
                     "_windows_refused_libraries",
                     "_windows_without_scipy",
                     "_cpu_allocator_env",

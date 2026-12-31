@@ -1495,10 +1495,16 @@ def test_a_package_mix_with_some_of_its_files_lists_as_partial(hub, monkeypatch)
     assert rows["Q4_0"].downloaded and not rows["Q4_0"].partial
 
 
-def test_a_partial_package_mix_prices_every_missing_component(hub, monkeypatch):
+@pytest.mark.parametrize("resumable, remaining", [(True, 21 - 7 - 3 - 3), (False, 21 - 7)])
+def test_a_partial_package_mix_prices_every_missing_component(
+    hub, monkeypatch, resumable, remaining
+):
     import hashlib
 
+    from hub.utils import hf_cache_state
     from utils import hf_cache_settings
+
+    monkeypatch.setattr(hf_cache_state, "hf_partials_are_resumable", lambda _root = None: resumable)
 
     monkeypatch.setenv("HF_HUB_CACHE", str(hub))
     paths = hf_cache_settings.HuggingFaceCachePaths(hub.parent, hub, hub.parent / "xet", "studio")
@@ -1516,8 +1522,7 @@ def test_a_partial_package_mix_prices_every_missing_component(hub, monkeypatch):
     _put(snap, bf16[0], b"x" * 7)
     row = _rows(repo)["BF16"]
     assert row.partial and not row.downloaded
-    # Every component counts, and bytes a resume reuses are credited: 21 - 7 - 3 - 3.
-    assert row.download_remaining_bytes == 8
+    assert row.download_remaining_bytes == remaining
 
 
 def test_download_target_maps_a_folder_row_onto_the_planner_key(hub):

@@ -7,12 +7,14 @@ import copy
 import io
 import pickle
 import sys
+import types
 import weakref
 
 import pytest
 import torch
+from packaging.version import Version
 
-pytest.importorskip("torchao")
+torchao = pytest.importorskip("torchao")
 
 from unsloth.kernels import fp8 as F8, utils as U
 from unsloth.models import loader_utils
@@ -369,14 +371,14 @@ def test_torchao_searches_for_its_kernel_package_only_once(monkeypatch):
     assert len(searches) == 1
 
 
-def _placed_model(monkeypatch, layout):
+def _placed_model(monkeypatch, layout, **options):
     if layout in ("row", "block"):
         layer = _weight(monkeypatch, layout, 128, 256)
     else:
         import torchao.quantization as tq
 
         layer = torch.nn.Linear(256, 128, bias = False, dtype = torch.bfloat16)
-        tq.quantize_(layer, getattr(tq, layout)())
+        tq.quantize_(layer, getattr(tq, layout)(**options))
         layer.weight.requires_grad_(False)
     layer.bias = torch.nn.Parameter(torch.zeros(128, dtype = torch.bfloat16))
     model = torch.nn.Sequential(layer)
@@ -436,7 +438,20 @@ def test_a_real_move_still_moves_the_weight_once(monkeypatch, layout):
 
 @LAYOUTS
 def test_a_placed_layer_can_still_be_saved_whole(monkeypatch, layout):
-    model = _placed_model(monkeypatch, layout)
+    import torchao.quantization as tq
+
+    old = Version(torchao.__version__) < Version("0.17.0")
+    options = {}
+    if (
+        layout == "Int8WeightOnlyConfig"
+    ):  # version 1, the default before torchao 0.18, is not placed
+        if old and "version" not in tq.Int8WeightOnlyConfig.__dataclass_fields__:
+            pytest.skip("this torchao only makes version 1 weights, nothing of ours is saved")
+        options["version"] = 2
+    model = _placed_model(monkeypatch, layout, **options)
+    text = vars(model[0]).get("extra_repr")
+    if old and isinstance(text, types.MethodType) and not hasattr(model[0], text.__name__):
+        pytest.skip("this torchao's own layers cannot be loaded again after torch.save")
     assert "_unsloth_lora_add" in model[0].__dict__
     file = io.BytesIO()
     torch.save(model, file)

@@ -46,6 +46,8 @@ def cache(tmp_path, monkeypatch):
         hf_cache_settings, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = root)
     )
     monkeypatch.setattr(lc, "_hf_offline_if_unreachable", nullcontext)
+    monkeypatch.setattr(snapshot_reuse, "hub_remote_digests", lambda *_a: lambda *_b: {})
+    monkeypatch.setattr(lc, "_HUB_CHECKSUMS_ASKED", {})
     monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_LAST_KNOWN", OrderedDict())
     monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_FORGOTTEN", False)
     snapshot = root / f"models--{REPO.replace('/', '--')}" / "snapshots" / COMMIT
@@ -377,6 +379,190 @@ def test_without_a_recorded_digest_only_a_blob_has_a_checksum(cache, symlinks):
         _check([str(path)], None, VARIANT, lambda: False)
 
 
+class _Hub:
+    """Answers with the checksums of ``root``; ``fault`` delays the answer or takes its place."""
+
+    def __init__(self, root):
+        self.root, self.fault, self.asked, self.threads = root, lambda: None, [], []
+
+    def __call__(self, kind, repo, _token):
+        def ask(commit, paths):
+            self.asked.append((kind, repo, commit, sorted(paths)))
+            self.threads.append(threading.current_thread())
+            digests = {n: hashlib.sha256((self.root / n).read_bytes()).hexdigest() for n in paths}
+            self.fault()
+            return digests
+
+        return ask
+
+    def ended(self):
+        for thread in self.threads:
+            thread.join(10)
+
+
+@pytest.fixture
+def hub(cache, monkeypatch):
+    """Files as a load itself downloads them where links are refused: no record and no blob."""
+    snapshot = cache(*SHARDS, "mmproj-BF16.gguf", symlinks = False)
+    monkeypatch.setattr(download_manifest, "read_manifest", lambda *_a, **_k: None)
+    monkeypatch.setattr(snapshot_reuse, "hub_remote_digests", hub := _Hub(snapshot))
+    return hub
+
+
+def _refused(status):
+    request = httpx.Request("POST", "https://huggingface.co")
+    raise httpx.HTTPStatusError(
+        "refused", request = request, response = httpx.Response(status, request = request)
+    )
+
+
+QUESTION = ("model", REPO, COMMIT, sorted(SHARDS))
+
+
+def _forget_the_run(monkeypatch):
+    monkeypatch.setattr(lc, "_HUB_CHECKSUMS_ASKED", {})
+
+
+def test_a_file_the_load_and_the_hubs_answer_take_at_once_is_read_once(hub, monkeypatch):
+    path = hub.root / SHARDS[0]
+    checksums = {path: hashlib.sha256(path.read_bytes()).hexdigest()}
+    check, meet, unread = lc._FileCheck(lambda: False), threading.Barrier(2, timeout = 10), []
+    known = snapshot_reuse.cached_file_digest
+
+    def both_here(*args, **kwargs):
+        meet.wait()
+        return known(*args, **kwargs)
+
+    monkeypatch.setattr(snapshot_reuse, "cached_file_digest", both_here)
+    takers = [
+        threading.Thread(target = lambda: unread.extend(check._expect(checksums, dict)))
+        for _ in range(2)
+    ]
+    for thread in takers:
+        thread.start()
+    for thread in takers:
+        thread.join(20)
+    assert unread == [path]
+
+
+def test_a_second_taker_does_not_hide_a_change_of_the_file(hub):
+    path = hub.root / SHARDS[0]
+    checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+    check = lc._FileCheck(lambda: False)
+    check._expect({path: checksum}, dict)
+    path.write_bytes(path.read_bytes() + b"more")
+    check._expect({path: checksum}, dict)
+    check._found[path] = checksum
+    with pytest.raises(lc.DamagedModelFile, match = "was changed while it was loading"):
+        check._refuse_damaged()
+
+
+def test_without_a_record_the_hub_is_asked_once_for_good(hub, backend, monkeypatch, hashed):
+    path = str(hub.root / SHARDS[0])
+    check = lc._FileCheck(lambda: False)
+    check.add([path], None, VARIANT)
+    check.add([path], None, VARIANT)
+    hub.ended()
+    check.wait()
+    assert hub.asked == [QUESTION] and sorted(hashed) == sorted(SHARDS)
+    _forget_the_run(monkeypatch)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    _damage(hub.root / SHARDS[1])
+    with pytest.raises(DamagedModelFile, match = SHARDS[1]):
+        _launch(backend, path, REPO, speculative_type = "off")
+    assert hub.asked == [QUESTION]
+
+
+def test_a_late_answer_does_not_hold_up_the_load_and_serves_the_next(hub, backend, monkeypatch):
+    path, answered = str(hub.root / SHARDS[0]), threading.Event()
+    hub.fault = lambda: answered.wait(60)
+    began = time.monotonic()
+    _launch(backend, path, REPO, speculative_type = "off")
+    assert backend.is_loaded and not backend._file_check.pending
+    assert time.monotonic() - began < 30
+    _launch(backend, path, REPO, speculative_type = "off", force_reload = True)
+    answered.set()
+    hub.ended()
+    assert backend.is_loaded and hub.asked == [QUESTION]
+    _damage(hub.root / SHARDS[0])
+    with pytest.raises(DamagedModelFile, match = SHARDS[0]):
+        _launch(backend, path, REPO, speculative_type = "off", force_reload = True)
+    assert hub.asked == [QUESTION]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 429, 503, 0])
+def test_a_refusal_or_no_answer_is_asked_for_again_after_a_new_start(
+    hub, monkeypatch, status, hashed
+):
+    # A refused token is followed by the same question without it.
+    monkeypatch.setattr(huggingface_hub, "get_token", lambda: None)
+
+    def fault():
+        if not status:
+            raise httpx.ConnectError("no network")
+        _refused(status)
+
+    hub.fault = fault
+    for _ in range(2):
+        for _ in range(2):
+            _check([str(hub.root / SHARDS[0])], None, VARIANT, lambda: False)
+            hub.ended()
+        _forget_the_run(monkeypatch)
+    assert hub.asked == [QUESTION] * 2
+    assert not hashed
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_a_token_added_after_a_refusal_asks_again(hub, monkeypatch, saved):
+    token = None
+    monkeypatch.setattr(huggingface_hub, "get_token", lambda: token if saved else None)
+
+    def load():
+        check = lc._FileCheck(lambda: False, None if saved else token)
+        check.add([str(hub.root / SHARDS[0])], None, VARIANT)
+        hub.ended()
+        check.wait()
+
+    hub.fault = lambda: _refused(403)
+    load()
+    token, hub.fault = "hf_added", lambda: None
+    load()
+    assert hub.asked == [QUESTION] * 2
+    _damage(hub.root / SHARDS[1])
+    with pytest.raises(DamagedModelFile, match = SHARDS[1]):
+        load()
+    assert hub.asked == [QUESTION] * 2
+
+
+@pytest.mark.parametrize("how", ["setting", "unreachable"])
+def test_nothing_is_asked_offline(hub, monkeypatch, how):
+    from utils.utils import hub_scope
+
+    if how == "setting":
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    with hub_scope(True) if how == "unreachable" else nullcontext():
+        _check([str(hub.root / SHARDS[0])], None, VARIANT, lambda: False)
+    assert not hub.asked and not lc._HUB_CHECKSUMS_ASKED
+
+
+@pytest.mark.parametrize("server_began", [False, True])
+def test_on_a_hard_disk_an_answer_after_the_server_began_is_left_for_the_next_load(
+    hub, monkeypatch, server_began, hashed
+):
+    monkeypatch.setattr(lc, "_seek_ms", lambda _paths: 9.0)
+    answered = threading.Event()
+    hub.fault = lambda: answered.wait(60)
+    check = lc._FileCheck(lambda: False)
+    check.add([str(hub.root / SHARDS[0])], None, VARIANT)
+    if server_began:
+        check.before_server()
+    answered.set()
+    hub.ended()
+    check.before_server()
+    check.wait()
+    assert sorted(hashed) == ([] if server_began else sorted(SHARDS))
+
+
 def test_the_shards_of_a_model_share_one_read_of_the_record(cache, monkeypatch):
     names = [f"Tiny-{VARIANT}-{i:05d}-of-00004.gguf" for i in range(1, 5)]
     first = cache(*names) / names[0]
@@ -477,6 +663,7 @@ def test_a_damaged_file_ends_the_server_and_is_named(backend, monkeypatch, slow_
     assert slow_read.events.count("server up") == 1, "a crash is not retried with a damaged file"
     assert slow_read.events[slow_read.events.index("read ends") + 1] == "stopped"
     assert not backend.is_loaded
+    assert backend.load_progress() is None
 
 
 def test_a_load_is_cancelled_while_only_the_check_is_left(backend, monkeypatch, slow_read):
@@ -490,6 +677,36 @@ def test_a_load_is_cancelled_while_only_the_check_is_left(backend, monkeypatch, 
     assert not thread.is_alive() and not backend.is_loaded
     assert slow_read.events[-1] == "stopped" or "read cancelled" in slow_read.events
     assert not snapshot_reuse._load_digest_cache()
+
+
+@pytest.mark.parametrize("crashed, cancelled", [(True, True), (False, True), (True, False)])
+def test_a_cancel_during_the_check_ends_a_load_whose_server_failed(
+    backend, monkeypatch, slow_read, crashed, cancelled
+):
+    slow_read.healthy, cancel, results = False, threading.Event(), []
+    load, health = backend.load_model, backend._wait_for_health
+
+    def ended(**kwargs):
+        if crashed and not slow_read.healthy:
+            type(backend._process).poll = lambda _self: 1
+            backend._process.returncode = 1
+        return health(**kwargs)
+
+    def cancellable(intent):
+        results.append(load(intent, load_cancel_event = cancel))
+        return True
+
+    backend._wait_for_health, backend.load_model = ended, cancellable
+    thread, result = _load_in_thread(backend, monkeypatch)
+    assert slow_read.up.wait(20)
+    while (backend.load_progress() or {}).get("phase") != "check":
+        assert thread.is_alive()
+    slow_read.healthy = True
+    (cancel if cancelled else slow_read.read).set()
+    thread.join(20)
+    assert not thread.is_alive() and "error" not in result, result
+    assert results == [not cancelled] and backend.is_loaded is not cancelled
+    assert slow_read.events.count("server up") == (1 if cancelled else 2)
 
 
 def test_no_request_reaches_the_server_before_the_check_has_passed(backend, monkeypatch, slow_read):

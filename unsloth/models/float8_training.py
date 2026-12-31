@@ -3530,6 +3530,8 @@ def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
             continue
         attach = kernels.attach_int8_lora_base if int8 else kernels.attach_fp8_lora_base
         attach(local, offload = False)
+        if int8:
+            local._unsloth_lora_add = types.MethodType(kernels.int8_lora_add, local)
         bases.append(local)
         converted.append(name)
     owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(bases)

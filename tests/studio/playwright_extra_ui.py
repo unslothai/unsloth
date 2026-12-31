@@ -335,17 +335,36 @@ with sync_playwright() as p:
     composer = page.locator('textarea[aria-label="Message input"]')
     composer.wait_for(state = "visible", timeout = 60_000)
 
-    health_resp = evaluate_fetch(
-        page,
-        f"{BASE}/api/health",
-        timeout_ms = FETCH_TIMEOUT_MS,
-    )
-    if health_resp.get("error"):
-        fail(f"/api/health wedged: {health_resp['error']!r}")
+    # Only a signed-in answer says why the host is chat-only, and only a measured one is final.
+    deadline = time.monotonic() + 60
+    while True:
+        health_resp = evaluate_fetch(
+            page,
+            f"{BASE}/api/health?detect_hardware=true",
+            headers = {"Authorization": f"Bearer {token}"},
+            timeout_ms = FETCH_TIMEOUT_MS,
+        )
+        if health_resp.get("error"):
+            fail(f"/api/health wedged: {health_resp['error']!r}")
+            sys.exit(1)
+        health = health_resp.get("body") or {}
+        if not health.get("hardware_detecting"):
+            break
+        if time.monotonic() > deadline:
+            fail("/api/health was still measuring the hardware after 60s")
+            sys.exit(1)
+        page.wait_for_timeout(1000)
+    if "chat_only_reason" not in health:
+        fail(f"/api/health did not say why it is chat-only: {sorted(health)}")
         sys.exit(1)
-    health = health_resp.get("body") or {}
-    chat_only = bool(health.get("chat_only"))
-    info(f"chat_only mode: {chat_only}")
+    # Same rule as trainsOnCpu() in the frontend.
+    trains_on_cpu = (
+        bool(health.get("chat_only"))
+        and health["chat_only_reason"] == "no_gpu"
+        and bool(health.get("cpu_training"))
+    )
+    chat_only = bool(health.get("chat_only")) and not trains_on_cpu
+    info(f"chat_only mode: {chat_only} (trains on the CPU: {trains_on_cpu})")
 
     step("Compare tab: send to two panes")
     compare_opened = False
@@ -519,6 +538,13 @@ with sync_playwright() as p:
             soft_fail("[data-tour='export-cta'] not found in /export")
         else:
             info("OK [data-tour='export-cta'] visible")
+        if trains_on_cpu:
+            adapter_only = page.get_by_text(re.compile(r"Adapter export only", re.I)).first
+            try:
+                adapter_only.wait_for(state = "visible", timeout = 15_000)
+                info("OK /export says that only adapters export without a GPU")
+            except Exception:
+                soft_fail("/export did not say 'Adapter export only' within 15s")
         hf_token = wait_for_first(
             page.get_by_placeholder(re.compile(r"hf[_\\.\\-]", re.I))
             .or_(page.locator('input[placeholder*="token" i], input[placeholder*="huggingface" i]'))
