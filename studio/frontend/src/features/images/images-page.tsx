@@ -2955,7 +2955,7 @@ export function ImagesPage({
   const controlnetCapable = !external && controlnetSupported;
   const controlnetNote = controlnetFitNote(controlnetId, status);
   // What Create sends as a ControlNet run (strength 0 runs plain text-to-image): its SDXL pipeline has no CFG rescale.
-  // A restored picture can name another model's ControlNet; an empty list may still be loading.
+  // An empty list may still be loading, so it counts as offered.
   const controlnetOffered = useCallback(
     (id: string) =>
       id !== "" && (availableControlNets.length === 0 || availableControlNets.some((c) => c.id === id)),

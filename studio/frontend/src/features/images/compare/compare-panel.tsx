@@ -171,7 +171,6 @@ export default function ComparePanel(props: ComparePanelProps) {
           if (grid) made.push(grid);
         }
         keepGrids(made);
-        // No offsetParent: folded away, or on a page that is hidden.
         if (made.length && root.current?.offsetParent) set({ open: true });
         else if (made.length)
           toast.success("Your compare grid is ready", { action: { label: "Show", onClick: () => set({ open: true }) } });
