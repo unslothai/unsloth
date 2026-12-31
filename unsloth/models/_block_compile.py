@@ -228,6 +228,7 @@ def _note_recompile_limit(
 
 _RUNNING_BLOCK = [None]
 _RUNNING_SIZE = [None]  # its (batch, sequence length)
+_RUNNING_LAYER = [None]
 
 # Block: codes at the recompile limit. A checkpoint recompute must run each piece the way its forward ran.
 _FULL_BLOCKS = {}
@@ -353,6 +354,20 @@ def _is_block_frame(frame):
     return type(module).__name__ in names
 
 
+def _tensors_in(values, own):
+    """The tensors a piece works on, without the weights and tables of its layer."""
+    for value in values:
+        if isinstance(value, torch.Tensor):
+            if id(value) not in own and not isinstance(value, torch.nn.Parameter):
+                yield value
+        elif isinstance(value, (tuple, list)):
+            yield from _tensors_in(value, own)
+        elif isinstance(value, dict):
+            yield from _tensors_in(value.values(), own)
+        elif isinstance(value, UserDict):
+            yield value
+
+
 @contextlib.contextmanager
 def _piece_marked_dynamic(frame):
     """Marks batch and length in the inputs of a piece behind a graph break, which lack the block's own marks.
@@ -362,15 +377,26 @@ def _piece_marked_dynamic(frame):
     if _RUNNING_SIZE[0] is not None and not _is_block_frame(frame):
         try:
             batch, seq_len = _RUNNING_SIZE[0]
+            layer = _RUNNING_LAYER[0]
+            own = {id(t): t.shape for t in (*layer.parameters(), *layer.buffers())}
+            sizes = set().union(*own.values())  # weights that the piece unpacked have them too
             named = dict(frame.f_locals)
-            inputs = list(named.values())
+            inputs = list(_tensors_in(named.values(), own))
             _marks_of(inputs, found)
-            _mark_seq_dynamic(seq_len, inputs, batch)
+
+            def plain(size, is_input):
+                if size not in sizes:
+                    return inputs
+                return [t for t in inputs if not isinstance(t, torch.Tensor) or is_input(t)]
+
+            first = lambda t: t.dim() > 1 and t.shape[0] in (1, batch)
+            _mark_seq_dynamic(seq_len, plain(seq_len, first), batch)
             if _DYNAMIC_BATCH and batch > 1:
-                _mark_batch_dynamic(batch, inputs)
+                _mark_batch_dynamic(batch, plain(batch, lambda t: seq_len in t.shape[1:]))
             # Experts and MLPs work on [batch * length, width].
-            _mark_batch_dynamic(batch * seq_len, inputs)
-            for kwargs in (named, *(v for v in inputs if type(v) is dict)):
+            rows = batch * seq_len
+            _mark_batch_dynamic(rows, plain(rows, lambda t: t.grad_fn is not None))
+            for kwargs in (named, *(v for v in named.values() if type(v) is dict)):
                 _mark_packed_dynamic(kwargs, seq_len)
         except Exception:
             pass
@@ -7431,8 +7457,8 @@ def _wrap(
         inline_flag[0] = True
         _IN_BLOCK[0] = mode
         _IN_COMPILED_REGION[0] = True
-        running = _RUNNING_BLOCK[0], _RUNNING_SIZE[0]
-        _RUNNING_BLOCK[0] = cls.__name__
+        running = _RUNNING_BLOCK[0], _RUNNING_SIZE[0], _RUNNING_LAYER[0]
+        _RUNNING_BLOCK[0], _RUNNING_LAYER[0] = cls.__name__, self
         sized = hidden_states.dim() == 3 and hidden_states.shape[1] > 1
         _RUNNING_SIZE[0] = tuple(hidden_states.shape[:2]) if sized else None
         packed_module = sys.modules.get(_PACKED_MODULE)
@@ -7585,7 +7611,7 @@ def _wrap(
             inline_flag[0] = previous
             _IN_BLOCK[0] = _OFF
             _IN_COMPILED_REGION[0] = False
-            _RUNNING_BLOCK[0], _RUNNING_SIZE[0] = running
+            _RUNNING_BLOCK[0], _RUNNING_SIZE[0], _RUNNING_LAYER[0] = running
             packed[0] = packed_previous
 
     def _graphs_run(self, hidden_states, args, kwargs):

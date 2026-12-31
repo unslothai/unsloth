@@ -1212,6 +1212,48 @@ def test_a_weight_as_wide_as_the_row_is_long_keeps_no_mark(monkeypatch, use_reen
 
 
 @needs_compiled_blocks
+@pytest.mark.parametrize("grad", (True, False))
+def test_weights_as_long_as_the_batch_keep_their_size_in_the_graph(monkeypatch, grad):
+    M = _load()
+    graphs = _recorded_graphs(monkeypatch)
+
+    @torch.compiler.disable
+    def mixer(x):
+        return x.cumsum(dim = 0)
+
+    def experts(x, weight, table):
+        return (mixer(torch.tanh(x @ weight.t())) @ weight) * table.float().mean()
+
+    class WideDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.randn(16, 16) * 0.1)
+            self.register_buffer("table", torch.randint(0, 9, (16, 6)))
+
+        def forward(self, hidden_states):
+            out = experts(hidden_states.flatten(0, 1), self.weight, self.table)
+            return hidden_states + out.view_as(hidden_states)
+
+    original = WideDecoderLayer.forward
+    M._wrap(WideDecoderLayer, {})
+    layer = WideDecoderLayer().train()
+    try:
+        built = []
+        with torch.set_grad_enabled(grad):
+            for length in (16, 12, 20):  # the first one: length = width = rows of the weights
+                x = torch.randn(1, length, 16, requires_grad = grad)
+                torch.testing.assert_close(layer(x), original(layer, x))
+                built.append(len(graphs))
+        inputs = (n for gm in graphs for n in gm.graph.nodes if n.op == "placeholder")
+        values = [n.meta["example_value"] for n in inputs]
+        tables = [v for v in values if isinstance(v, torch.Tensor) and v.dtype == torch.int64]
+        assert tables and all(type(size) is int for v in tables for size in v.shape)
+        assert built[1:] == built[1:2] * 2 and (not grad or built[0] == built[1]), built
+    finally:
+        torch._dynamo.reset()
+
+
+@needs_compiled_blocks
 def test_a_block_in_one_piece_gets_no_marks_of_a_piece(monkeypatch):
     M = _load()
     graphs = _recorded_graphs(monkeypatch)
