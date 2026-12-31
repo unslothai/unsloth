@@ -188,12 +188,24 @@ if run.get("save"):  # as the GPU loaders do, before the layout wraps save_pretr
 if compiled:  # aot_eager stands in for inductor, which needs a GPU
     from unsloth.models import _block_compile
 
+    from torch._dynamo.backends.debugging import aot_eager as eager_backend, boxed_nop
+    from torch._inductor.fx_passes.post_grad import view_to_reshape
+
     real_compile, available = torch.compile, torch.cuda.is_available
+
+    def views_as_reshapes(graph, inputs):
+        view_to_reshape(graph)  # as inductor does: saved tensors may have another stride
+        return boxed_nop(graph, inputs)
+
+    def like_inductor(graph, inputs):
+        return eager_backend(
+            graph, inputs, fw_compiler = views_as_reshapes, bw_compiler = views_as_reshapes
+        )
 
     def aot_eager(fn, **kwargs):
         kwargs.pop("options", None)
         return real_compile(
-            fn, **{**kwargs, "backend": os.environ.get("CP_TP_BACKEND", "aot_eager")}
+            fn, **{**kwargs, "backend": os.environ.get("CP_TP_BACKEND") or like_inductor}
         )
 
     _block_compile.torch.cuda.is_available = lambda: True

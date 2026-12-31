@@ -545,12 +545,28 @@ FOUR_CARD_RUNS = (
 )
 
 
+# A run takes one to three minutes of four processes: CI does these three, -m "slow or not slow" does all.
+FOUR_CARD_RUNS_IN_CI = (
+    ("Qwen3Moe", "sft", "pp3-qlora-router_loss"),
+    ("mm:qwen4_moe", "dpo", "cp4-qlora-block"),
+    ("deepseek_v41", "grpo", "pp4-qlora"),
+)
+
+
 def four_card_runs(arch):
     runs = [
         (arch, kind, run if arch in _ROUTER_LOSS else run.removesuffix("-router_loss"))
         for kind, run in FOUR_CARD_RUNS
     ]
-    return pytest.mark.parametrize("arch, kind, run", runs, ids = map("-".join, runs))
+    marked = [
+        pytest.param(
+            *run,
+            id = "-".join(run),
+            marks = () if run in FOUR_CARD_RUNS_IN_CI else pytest.mark.slow,
+        )
+        for run in runs
+    ]
+    return pytest.mark.parametrize("arch, kind, run", marked)
 
 
 def check_four_card_run(reference, arch, kind, run):
