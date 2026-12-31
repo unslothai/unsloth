@@ -2456,7 +2456,7 @@ _PP_MOE_CELLS = tuple(
 _PP_MOE_LAYOUTS = (
     "tests/test_pp_moe_layouts_*_gloo.py::test_two_stages_with_replicas_or_expert_parallel"
 )
-# Apart from _PP_MOE_RL_FAMILIES: a family measured on two stages alone is not measured here.
+# Apart from _PP2_MOE_RL_FAMILIES: a family measured on two stages alone is not measured here.
 _PP_MOE_LAYOUT_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
 _PP_MOE_LAYOUT_CELLS = tuple(
     Cell(
