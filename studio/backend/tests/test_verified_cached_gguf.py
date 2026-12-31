@@ -423,6 +423,40 @@ def _forget_the_run(monkeypatch):
     monkeypatch.setattr(lc, "_HUB_CHECKSUMS_ASKED", {})
 
 
+def test_a_file_the_load_and_the_hubs_answer_take_at_once_is_read_once(hub, monkeypatch):
+    path = hub.root / SHARDS[0]
+    checksums = {path: hashlib.sha256(path.read_bytes()).hexdigest()}
+    check, meet, unread = lc._FileCheck(lambda: False), threading.Barrier(2, timeout = 10), []
+    known = snapshot_reuse.cached_file_digest
+
+    def both_here(*args, **kwargs):
+        meet.wait()
+        return known(*args, **kwargs)
+
+    monkeypatch.setattr(snapshot_reuse, "cached_file_digest", both_here)
+    takers = [
+        threading.Thread(target = lambda: unread.extend(check._expect(checksums, dict)))
+        for _ in range(2)
+    ]
+    for thread in takers:
+        thread.start()
+    for thread in takers:
+        thread.join(20)
+    assert unread == [path]
+
+
+def test_a_second_taker_does_not_hide_a_change_of_the_file(hub):
+    path = hub.root / SHARDS[0]
+    checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+    check = lc._FileCheck(lambda: False)
+    check._expect({path: checksum}, dict)
+    path.write_bytes(path.read_bytes() + b"more")
+    check._expect({path: checksum}, dict)
+    check._found[path] = checksum
+    with pytest.raises(lc.DamagedModelFile, match = "was changed while it was loading"):
+        check._refuse_damaged()
+
+
 def test_without_a_record_the_hub_is_asked_once_for_good(hub, backend, monkeypatch, hashed):
     path = str(hub.root / SHARDS[0])
     check = lc._FileCheck(lambda: False)
@@ -629,6 +663,7 @@ def test_a_damaged_file_ends_the_server_and_is_named(backend, monkeypatch, slow_
     assert slow_read.events.count("server up") == 1, "a crash is not retried with a damaged file"
     assert slow_read.events[slow_read.events.index("read ends") + 1] == "stopped"
     assert not backend.is_loaded
+    assert backend.load_progress() is None
 
 
 def test_a_load_is_cancelled_while_only_the_check_is_left(backend, monkeypatch, slow_read):
@@ -642,6 +677,36 @@ def test_a_load_is_cancelled_while_only_the_check_is_left(backend, monkeypatch, 
     assert not thread.is_alive() and not backend.is_loaded
     assert slow_read.events[-1] == "stopped" or "read cancelled" in slow_read.events
     assert not snapshot_reuse._load_digest_cache()
+
+
+@pytest.mark.parametrize("crashed, cancelled", [(True, True), (False, True), (True, False)])
+def test_a_cancel_during_the_check_ends_a_load_whose_server_failed(
+    backend, monkeypatch, slow_read, crashed, cancelled
+):
+    slow_read.healthy, cancel, results = False, threading.Event(), []
+    load, health = backend.load_model, backend._wait_for_health
+
+    def ended(**kwargs):
+        if crashed and not slow_read.healthy:
+            type(backend._process).poll = lambda _self: 1
+            backend._process.returncode = 1
+        return health(**kwargs)
+
+    def cancellable(intent):
+        results.append(load(intent, load_cancel_event = cancel))
+        return True
+
+    backend._wait_for_health, backend.load_model = ended, cancellable
+    thread, result = _load_in_thread(backend, monkeypatch)
+    assert slow_read.up.wait(20)
+    while (backend.load_progress() or {}).get("phase") != "check":
+        assert thread.is_alive()
+    slow_read.healthy = True
+    (cancel if cancelled else slow_read.read).set()
+    thread.join(20)
+    assert not thread.is_alive() and "error" not in result, result
+    assert results == [not cancelled] and backend.is_loaded is not cancelled
+    assert slow_read.events.count("server up") == (1 if cancelled else 2)
 
 
 def test_no_request_reaches_the_server_before_the_check_has_passed(backend, monkeypatch, slow_read):

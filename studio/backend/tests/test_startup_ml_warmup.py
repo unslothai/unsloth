@@ -72,6 +72,7 @@ def test_deferred_health_already_names_a_light_install(
         reply = client.get("/api/health").json()
     assert reply["hardware_detection_deferred"] is True and reply["chat_only"] is True
     assert reply.get("chat_only_reason") == reason
+    assert reply["light_install"] is (absent and light)
 
 
 def test_deferred_authed_health_still_names_the_host_platform(cold, monkeypatch):

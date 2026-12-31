@@ -31,17 +31,28 @@ test("fresh start does not use vision detection for a text-only model", () => {
   );
 });
 
-test("only supervised methods ask for chat roles of the dataset columns", () => {
+test("only supervised training of a language model asks for chat roles of the dataset columns", () => {
+  const text = { modelType: "text", isEmbeddingModel: false };
   assert.deepEqual(
-    ["preference", "grpo", "qlora", "lora", "full"].map(readsOwnColumns),
+    ["preference", "grpo", "qlora", "lora", "full"].map((trainingMethod) =>
+      readsOwnColumns({ ...text, trainingMethod }),
+    ),
     [true, true, false, false, false],
   );
+  // Its anchor and positive columns have no user or assistant.
+  for (const embedding of [
+    { ...text, isEmbeddingModel: true },
+    { ...text, modelType: "embeddings" },
+  ]) {
+    assert.equal(readsOwnColumns({ ...embedding, trainingMethod: "lora" }), true);
+  }
 });
 
 test("the preview shows the warning of the method that will train", () => {
   const data = { warning: "roles", grpo_warning: "options" };
   const state = {
     modelType: "text",
+    isEmbeddingModel: false,
     trainingMethod: "lora",
     grpoPromptColumn: "",
     grpoAnswerColumn: "",
@@ -53,6 +64,7 @@ test("the preview shows the warning of the method that will train", () => {
   assert.equal(shown({}), "roles");
   assert.equal(shown({ isRawFormat: true }), null);
   assert.equal(shown({ trainingMethod: "preference" }), null);
+  assert.equal(shown({ isEmbeddingModel: true }), null);
   assert.equal(shown({ trainingMethod: "grpo" }), "options");
   assert.equal(
     shown({ trainingMethod: "grpo", grpoPromptColumn: "question" }),

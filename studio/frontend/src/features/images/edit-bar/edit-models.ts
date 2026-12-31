@@ -239,7 +239,7 @@ function savedEditQuality(status: DiffusionStatus) {
 
 export function editRequest(
   model: ReadyEditModel,
-  ask: { prompt: string; title: string; image: string; width: number; height: number; references?: readonly string[]; from?: EditSource },
+  ask: { prompt: string; title: string; image: string; width: number; height: number; references?: readonly string[]; from?: EditSource; marked?: boolean },
 ): DiffusionGenerateRequest {
   const conditioning = conditioningOf(model);
   const limits = sizeLimitsFrom(conditioning);
@@ -274,6 +274,7 @@ export function editRequest(
     seed: Math.floor(Math.random() * 2 ** 32),
     seed_is_random: true,
     ...sourceFields(ask.from),
+    ...(ask.marked ? { init_has_marks: true } : {}),
     live_preview: true,
     ...(remote || (model.kind === "loaded" && model.status.supports_prompt_upsampler) ? { enhance_prompt: false } : {}),
     ...(model.kind === "loaded" ? savedEditQuality(model.status) : {}),

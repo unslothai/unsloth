@@ -247,15 +247,31 @@ class TestMemoization:
             }
             if called & {"_build_pip_cmd", "_build_uv_cmd"}:
                 installers[node.name] = called
-        assert SCRATCH_PREFETCHERS <= set(installers), "an exempted prefetcher no longer builds"
-        assert set(installers) - SCRATCH_PREFETCHERS == {"_pip_install_once", "pip_install_try"}, (
+        exempt = SCRATCH_PREFETCHERS | DRY_RUN_PLANNERS
+        assert exempt <= set(installers), "an exempted function no longer builds"
+        assert set(installers) - exempt == {"_pip_install_once", "pip_install_try"}, (
             f"a new installer entry point appeared: {sorted(installers)}. It has to drop "
             "the torch classification too, or it will answer for the build it replaced"
         )
-        for name in set(installers) - SCRATCH_PREFETCHERS:
+        for name in set(installers) - exempt:
             assert "_invalidate_torch_runtime_probe" in installers[name], (
                 f"{name}() installs packages without dropping the memoized torch " "classification"
             )
+
+    def test_the_planners_only_build_dry_runs(self):
+        tree = ast.parse(Path(stack_mod.__file__).read_text(encoding = "utf-8"))
+        builds = [
+            call
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name in DRY_RUN_PLANNERS
+            for call in ast.walk(node)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id in {"_build_pip_cmd", "_build_uv_cmd"}
+        ]
+        assert builds
+        for call in builds:
+            assert "--dry-run" in {n.value for n in ast.walk(call) if isinstance(n, ast.Constant)}
 
     def test_explicit_invalidation_forces_a_reprobe(self):
         with patch.object(stack_mod.subprocess, "run", return_value = _probe_result()) as mock_run:
@@ -267,6 +283,7 @@ class TestMemoization:
 
 # Safe only because it installs nothing; TestScratchPrefetch holds it to that.
 SCRATCH_PREFETCHERS = {"_prefetch_diffusers_main"}
+DRY_RUN_PLANNERS = {"_specs_that_hold_torch", "plan"}
 
 
 class TestScratchPrefetch:

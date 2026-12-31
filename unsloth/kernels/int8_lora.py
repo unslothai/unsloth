@@ -1701,6 +1701,19 @@ def _int8_base_forward(self, x):
     return y
 
 
+def int8_lora_add(self, x):
+    """Returns add(delta) = delta + this converted base's output without bias, rounded once; None: the base comes first."""
+    state, weight = self.__dict__.get("_unsloth_fp8_lora"), self.weight
+    if state is None or weight.requires_grad or weight.device != x.device:
+        return None
+    x = _fp8.round_input(self, x)
+    state.refresh(weight)
+    if not state._use_fp8(x):
+        _count("fwd_16bit")
+        return lambda delta: torch.addmm(delta, x, state._dense(weight).to(x.dtype).t())
+    return lambda delta: _Int8FrozenLinearAdd.apply(delta, x, weight, state.wq, state.ws, state.wqt)
+
+
 def _device_refusal(device) -> Optional[str]:
     why = int8_lora_supported(device)
     if why is not None:
@@ -2333,6 +2346,10 @@ def _int8_nf4_base_forward(self, x):
 
 def _int8_nf4_lora_add(self, x):
     """Returns a function: delta -> delta + this layer's output without its bias, rounded once; None if ineligible."""
+    from .utils import forward_replaced
+
+    if forward_replaced(self, _int8_nf4_base_forward):
+        return None
     state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
     if state.wq is None:
         return None

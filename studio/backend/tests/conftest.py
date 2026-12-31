@@ -28,8 +28,10 @@ import functools
 import itertools
 import os
 import shutil
+import socketserver
 import sys
 import tempfile
+import threading
 import types
 from pathlib import Path
 
@@ -98,6 +100,9 @@ except ImportError:
 from mkl_first_call import install as _settle_mkl_vector_math  # noqa: E402
 
 _settle_mkl_vector_math()
+
+# serve_forever polls for shutdown every 0.5 s by default; tests stopping one waited that long.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
 
 if os.environ.get("UNSLOTH_BACKEND_READS"):
     pytest_plugins = ("backend_reads",)
@@ -720,12 +725,23 @@ def _forget_queued_media_requests():
     _forget()
 
 
+def _loaded_modules(*parts):
+    names = "\n" + "\n".join(sys.modules) + "\n"
+    found = []
+    for part in parts:
+        at = names.find(part)
+        while at >= 0:
+            end = names.index("\n", at + 1)
+            found.append(sys.modules.get(names[names.rfind("\n", 0, at + 1) + 1 : end]))
+            at = names.find(part, end)
+    return found
+
+
 @pytest.fixture(autouse = True)
 def _forget_load_budget_snapshots():
     def _forget():
-        for name, module in list(sys.modules.items()):
-            if name.endswith("core.inference.diffusion_memory"):
-                getattr(module, "_LOAD_BUDGET_FRACTIONS", {}).clear()
+        for module in _loaded_modules("core.inference.diffusion_memory\n"):
+            getattr(module, "_LOAD_BUDGET_FRACTIONS", {}).clear()
 
     _forget()
     yield
@@ -735,12 +751,11 @@ def _forget_load_budget_snapshots():
 @pytest.fixture(autouse = True)
 def _forget_wsl2_pin_switches():
     def _forget():
-        for name, module in list(sys.modules.items()):
-            if name.endswith("core.inference.diffusion_memory"):
-                for switch in ("_WSL2_PIN_REFUSED", "_WSL2_VIDEO_LOAD"):
-                    event = getattr(module, switch, None)
-                    if event is not None:
-                        event.clear()
+        for module in _loaded_modules("core.inference.diffusion_memory\n"):
+            for switch in ("_WSL2_PIN_REFUSED", "_WSL2_VIDEO_LOAD"):
+                event = getattr(module, switch, None)
+                if event is not None:
+                    event.clear()
 
     _forget()
     yield
@@ -920,8 +935,8 @@ def _isolate_studio_home(_studio_home_root, monkeypatch):
     home = _studio_home_root / f"home-{next(_studio_home_counter)}"
     home.mkdir()
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(home))
-    for name, module in tuple(sys.modules.items()):
-        if name.startswith(("storage.", "hub.storage.")) and hasattr(module, "_schema_ready"):
+    for module in _loaded_modules("\nstorage.", "\nhub.storage."):
+        if hasattr(module, "_schema_ready"):
             monkeypatch.setattr(module, "_schema_ready", set())
 
 
@@ -940,6 +955,47 @@ def _no_sandbox_mover_outlives_its_test(monkeypatch):
     _drain_sandbox_movers()
     yield
     _drain_sandbox_movers()
+
+
+_REAL_WAITS = tuple((cls, cls.wait) for cls in (threading.Condition, threading.Event))
+
+
+@pytest.fixture(autouse = True)
+def _no_token_count_outlives_its_test(monkeypatch):
+    yield
+    ledger = getattr(sys.modules.get("core.inference.usage_cap"), "_ledger", None)
+    if ledger is None or not ledger._threads:
+        return
+    with pytest.MonkeyPatch.context() as real:
+        # Some tests make every wait raise, and their patches are still in place here.
+        for cls, wait in _REAL_WAITS:
+            real.setattr(cls, "wait", wait)
+        # Twice: a call cancelled while it opens books its refund from the ledger thread.
+        for _ in range(2):
+            ledger.submit(lambda: None).result(timeout = 30)
+
+
+@pytest.fixture(autouse = True)
+def _no_encoder_kernel_check_outlives_its_test(monkeypatch):
+    """Its thread looks the check up when it starts, so a late one calls the stand-in of the next test."""
+    yield
+    if "core.inference.diffusion_te_fused" in sys.modules:
+        from .thread_drain import join_when_started
+        for thread in threading.enumerate():
+            if thread.name == "unsloth-te-kernels" and not join_when_started(thread, timeout = 60):
+                raise RuntimeError("a text encoder kernel check did not finish within 60s")
+
+
+@pytest.fixture(autouse = True)
+def _no_idle_gc_outlives_its_test():
+    """A media load collects garbage a moment later, which would stop a later test for a second."""
+    yield
+    settle = sys.modules.get("core.inference.diffusion_gc_settle")
+    if settle is not None and settle._STATE[0]:
+        with settle._LOCK:
+            settle._STATE[0] = False
+            if settle._HOLD[0] == 0:
+                settle._give_threshold_back_locked()
 
 
 @pytest.fixture(autouse = True)
@@ -1126,10 +1182,25 @@ def _isolate_auth_wal_keeper():
         auth_storage.close_auth_readers()
 
 
+@pytest.fixture(scope = "session")
+def _audio_home_root(tmp_path_factory):
+    return tmp_path_factory.mktemp("audio_homes")
+
+
+_audio_home_counter = itertools.count()
+
+
 @pytest.fixture(autouse = True)
-def _isolate_audio_gallery(monkeypatch, tmp_path):
+def _isolate_audio_gallery(monkeypatch, request, _audio_home_root):
     from core.inference import audio_gallery
-    monkeypatch.setattr(audio_gallery, "studio_root", lambda: tmp_path)
+
+    if "tmp_path" in request.fixturenames:
+        home = request.getfixturevalue("tmp_path")
+    else:
+        # Not tmp_path: pytest lists all earlier ones for each new one.
+        home = _audio_home_root / f"h{next(_audio_home_counter)}"
+        home.mkdir()
+    monkeypatch.setattr(audio_gallery, "studio_root", lambda: home)
     yield
 
 
@@ -1886,13 +1957,27 @@ def _nvfp4_diffusion_enabled_for_nvfp4_tests(request, monkeypatch):
     yield
 
 
+_installers_among = ({}, [])
+
+
+def _loaded_installers():
+    global _installers_among
+    loaded = {id(module): module for module in list(sys.modules.values())}
+    before, installers = _installers_among
+    installers = [module for module in installers if id(module) in loaded]
+    for key in loaded.keys() - before.keys():
+        # __dict__: hasattr would trip a lazy __getattr__.
+        if "_rocm_torch_preferred" in (getattr(loaded[key], "__dict__", None) or {}):
+            installers.append(loaded[key])
+    _installers_among = loaded, installers
+    return installers
+
+
 @pytest.fixture(autouse = True)
 def pin_installer_torch_vendor(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FORCE_ROCM_TORCH", raising = False)
-    for module in list(sys.modules.values()):
-        # __dict__: hasattr would trip a lazy __getattr__.
-        if "_rocm_torch_preferred" in (getattr(module, "__dict__", None) or {}):
-            monkeypatch.setattr(module, "_installed_torch_is_rocm", lambda: None)
+    for module in _loaded_installers():
+        monkeypatch.setattr(module, "_installed_torch_is_rocm", lambda: None)
 
 
 @pytest.fixture(autouse = True)

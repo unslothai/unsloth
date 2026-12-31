@@ -45,7 +45,7 @@ import {
   GeneratedImageOverlayProvider,
   useGeneratedImageOverlay,
 } from "@/components/assistant-ui/generated-image-overlay-context";
-import { withoutSourceMarks } from "@/components/assistant-ui/citation-refs";
+import { numberedSourceMarks, withoutSourceMarks } from "@/components/assistant-ui/citation-refs";
 import { AutoReadAloud } from "@/components/assistant-ui/auto-read-aloud";
 import { VoiceShortcuts } from "@/components/assistant-ui/voice-shortcuts";
 import { SelectionQuoteLayer } from "@/components/assistant-ui/selection-quote-layer";
@@ -74,7 +74,6 @@ import { streamActive } from "@/components/assistant-ui/use-reasoning-highlight"
 import { scheduleQuietIdleTask } from "@/lib/schedule-idle-task";
 import { inputPointerHeld } from "@/lib/input-pointer-state";
 import { visibleInterval } from "@/lib/visible-interval";
-import { readableSourceMarks } from "@/lib/source-marks";
 import { MessageHtmlArtifacts } from "@/components/assistant-ui/message-html-artifacts";
 import {
   MessageResponseDetailsSheet,
@@ -9894,7 +9893,7 @@ const EditAssistantMessageMenuItem: FC = () => {
 async function exportMessageMarkdown(content: string): Promise<void> {
   try {
     await downloadFile(
-      readableSourceMarks(stripSearchImageTokens(content)),
+      numberedSourceMarks(stripSearchImageTokens(content)),
       `message-${Date.now()}.md`,
       "text/markdown",
     );

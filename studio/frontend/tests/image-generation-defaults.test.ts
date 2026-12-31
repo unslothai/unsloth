@@ -393,7 +393,7 @@ test("distilled checkpoints get their publishers' recipes, not their family's", 
   ]) {
     assert.deepEqual(defaultsFor(id), { steps: 8, guidance: 3.25 }, id);
   }
-  assert.deepEqual(defaultsFor("hunyuanvideo-community/HunyuanImage-2.1-Diffusers"), { steps: 50, guidance: 3.25 });
+  assert.deepEqual(defaultsFor("hunyuanvideo-community/HunyuanImage-2.1-Diffusers"), { steps: 50, guidance: 3.5 });
   assert.deepEqual(defaultsFor("anima-turbo-v1.1.safetensors"), { steps: 10, guidance: 1 });
   assert.equal(
     defaultsKeyFor("circlestone-labs/Anima", "anima", "split_files/diffusion_models/anima-turbo-v1.1.safetensors"),
