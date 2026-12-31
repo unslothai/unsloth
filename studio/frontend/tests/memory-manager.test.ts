@@ -3,14 +3,13 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
-import ts from "@typescript/typescript6";
 
 import {
   createSettingsSearchIndex,
   settingsSearchRows,
 } from "../src/features/settings/settings-search.ts";
 import { readSrcAsync } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const manager = await readSrcAsync(
   "features/settings/components/memory-manager-section.tsx",
@@ -93,24 +92,32 @@ test("a late manager response cannot replace a newer one", () => {
   assert.match(manager, /if \(seq !== loadSeq\.current\) return;/);
 });
 
-test("a manager request round-trips the displayed account and exact binding version", () => {
-  const source = api.slice(
-    api.indexOf("export function targetQuery"),
-    api.indexOf("export async function saveMemoryRecord"),
-  );
-  const { outputText } = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
+test("manager changes carry the displayed account and exact binding version", async () => {
+  const calls: string[] = [];
+  const api = loadWithStubs<
+    typeof import("../src/features/settings/api/memory-manager.ts")
+  >(
+    new URL("../src/features/settings/api/memory-manager.ts", import.meta.url),
+    {
+      "@/features/auth": {
+        authFetch: async (url: string) => {
+          calls.push(url);
+          return Response.json({});
+        },
+      },
+      "@/lib/format-fastapi-error": {},
     },
-  });
-  const context = {
-    exports: {} as { targetQuery: (target: object) => string },
-    URLSearchParams,
-  };
-  runInNewContext(outputText, context);
+  );
+  await api.saveMemorySettings({ auto_capture: true }, "account-a");
+  await api.saveMemoryProfile("work", "Work", "account-a");
+  assert.deepEqual(
+    calls.map((path) =>
+      new URL(path, "https://studio.test").searchParams.get("expected_account"),
+    ),
+    ["account-a", "account-a"],
+  );
   const query = new URLSearchParams(
-    context.exports.targetQuery({
+    api.targetQuery({
       accountId: "account-a",
       profile: "work",
       threadId: "thread-a",

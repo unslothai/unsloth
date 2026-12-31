@@ -667,7 +667,7 @@ const UNTRANSLATED_ROWS: Partial<
   personalization: [
     {
       label: "Memory manager",
-      keywords: LEARNED_MEMORY_KEYWORDS + " records edit pin archive delete summary consolidate dreaming profile scope",
+      keywords: `${LEARNED_MEMORY_KEYWORDS} records edit pin archive delete summary consolidate dreaming profile scope`,
       before: "settings.chat.memory.title",
     },
     {

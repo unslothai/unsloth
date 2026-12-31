@@ -72,7 +72,6 @@ export function ChatMemorySection() {
   const refused = dirty && unsaved?.base === null;
 
   return (
-    <>
     <SettingsSection
       title={t("settings.chat.memory.title")}
       description={t("settings.chat.memory.description")}
@@ -185,6 +184,5 @@ export function ChatMemorySection() {
         ) : null}
       </div>
     </SettingsSection>
-    </>
   );
 }

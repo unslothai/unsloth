@@ -263,8 +263,9 @@ export function MemoryManagerSection() {
   async function saveSettings(
     patch: Partial<NonNullable<MemoryManagerData>["settings"]>,
   ) {
+    if (!data) return;
     try {
-      const saved = await saveMemorySettings(patch);
+      const saved = await saveMemorySettings(patch, data.account_id);
       setData((current) =>
         current ? { ...current, settings: saved } : current,
       );
@@ -406,7 +407,7 @@ export function MemoryManagerSection() {
 
   async function createProfile() {
     const name = newProfileName.trim();
-    if (!name) return;
+    if (!name || !data) return;
     const id = name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
@@ -417,7 +418,7 @@ export function MemoryManagerSection() {
       return;
     }
     try {
-      await saveMemoryProfile(id, name);
+      await saveMemoryProfile(id, name, data.account_id);
       setNewProfileName("");
       await saveSettings({ profile: id });
       toast.success("Memory profile created.");
@@ -884,7 +885,7 @@ export function MemoryManagerSection() {
           disabled={writeDisabled}
           onClick={() => setConfirmClear("all")}
         >
-          Delete all for this profile{data ? " (" + data.profile + ")" : ""}
+          Delete all for this profile{data ? ` (${data.profile})` : ""}
         </Button>
         <span className="text-xs text-muted-foreground">
           {data
@@ -929,7 +930,7 @@ export function MemoryManagerSection() {
           <AlertDialogHeader>
             <AlertDialogTitle>
               {confirmClear === "all"
-                ? "Delete every memory for profile " + data?.profile + "?"
+                ? `Delete every memory for profile ${data?.profile}?`
                 : "Delete memories in this scope?"}
             </AlertDialogTitle>
             <AlertDialogDescription>

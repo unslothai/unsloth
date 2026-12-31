@@ -696,6 +696,31 @@ def test_schema_migrates_legacy_entries_once(db):
     conn.close()
 
 
+def test_migration_skips_malformed_entries_and_retries_database_failures(db, monkeypatch):
+    from core import chat_memory
+
+    conn = _conn(db)
+    conn.execute("INSERT INTO learned_memory VALUES ('personal', NULL, 1, '[]')")
+    conn.execute(
+        "INSERT INTO learned_memory VALUES ('project:p', 'p', 1, ?)",
+        (json.dumps({"bad": {"value": None}, "stack": {"value": "Rust"}}),),
+    )
+    conn.commit()
+
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError("write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_insert_record", fail)
+        with pytest.raises(sqlite3.OperationalError, match = "write failed"):
+            store.ensure_schema(conn)
+    store.ensure_schema(conn)
+    assert [r["fact"] for r in store.list_records(conn, scopes = [("project", "p")])] == ["Rust"]
+    conn.close()
+    assert chat_memory.read()["entries"] == {}
+    assert set(chat_memory.read("p")["entries"]) == {"stack"}
+
+
 def test_fts_retrieval_ranks_relevant_and_filters_scope(db):
     conn = _conn(db)
     store.add(conn, scope = "personal", fact = "User prefers dark mode.", key = "theme")
@@ -1325,6 +1350,26 @@ def test_editing_a_legacy_key_drops_the_old_fact(db):
     assert entries["preferred_editor"]["value"] == "You prefer Emacs."
 
 
+def test_renaming_a_memory_cannot_take_another_active_key(db):
+    from core import chat_memory
+    from fastapi import HTTPException
+    from routes.memory import MemoryRecordPatch, put_memory_record
+
+    chat_memory.update(None, "editor", "Vim", 0)
+    chat_memory.update(None, "drink", "Tea", 1)
+    conn = _conn(db)
+    row = store._find_by_key(conn, "personal", None, "default", "drink")
+    conn.close()
+    with pytest.raises(HTTPException) as error:
+        put_memory_record(
+            MemoryRecordPatch(id = row["id"], revision = row["revision"], key = "editor"),
+            profile = "default",
+        )
+    assert error.value.status_code == 409
+    chat_memory.update(None, "editor", None, 2)
+    assert chat_memory.read()["entries"]["drink"]["value"] == "Tea"
+
+
 def test_chat_tool_forgets_structured_only_memory(db, monkeypatch):
     from core import chat_memory
 
@@ -1524,11 +1569,14 @@ def test_migration_keeps_a_legacy_fact_over_the_new_length_limit(db):
     store.ensure_schema(conn)
     rows = store.list_records(conn, scopes = [("personal", None)])
     assert [row["fact"] for row in rows] == [long_fact.strip()]
+    with pytest.raises(ValueError, match = "at most"):
+        store.add(conn, scope = "personal", fact = long_fact)
     conn.close()
 
 
 def test_migration_is_idempotent_and_survives_a_repeated_run(db):
     conn = _conn(db)
+    store.ensure_schema(conn)
     conn.execute(
         "INSERT INTO learned_memory(scope, project_id, revision, entries) VALUES(?,?,?,?)",
         (

@@ -395,7 +395,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         meta = dict(
             conn.execute(
                 "SELECT key, value FROM memory_meta WHERE key IN "
-                "('schema_version', 'legacy_migrated', 'fts_checked')"
+                "('schema_version', 'legacy_migrated', 'fts_checked', 'fts_available')"
             ).fetchall()
         )
     except sqlite3.OperationalError:
@@ -412,6 +412,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         stored == str(SCHEMA_VERSION)
         and meta.get("legacy_migrated") == "1"
         and meta.get("fts_checked") == "1"
+        # A repair can leave the search triggers pointing to a missing index.
+        and (meta.get("fts_available") != "1" or _table_exists(conn, "memory_fts"))
     ):
         return
     conn.execute("SAVEPOINT memory_schema")
@@ -428,10 +430,6 @@ def prepare_database(conn: sqlite3.Connection) -> None:
     """studio_db's setup hook: capture triggers must exist before the first chat message."""
     try:
         ensure_schema(conn)
-        if fts_available(conn) and not _table_exists(conn, "memory_fts"):
-            # A database repair left the index out, and the triggers write to it.
-            conn.execute("DELETE FROM memory_meta WHERE key='fts_checked'")
-            ensure_schema(conn)
     except UnsupportedSchemaVersion:
         pass  # Newer memory tables turn memory off; chats must still open.
 
@@ -503,26 +501,40 @@ def _upgrade(conn: sqlite3.Connection, stored: str | None) -> None:
     _meta_set(conn, "schema_version", str(SCHEMA_VERSION))
 
 
+def legacy_entries(raw) -> dict:
+    try:
+        entries = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(entries, dict):
+        return {}
+    return {
+        key: entry
+        for key, entry in entries.items()
+        if isinstance(entry, dict) and isinstance(entry.get("value"), str)
+    }
+
+
 def _migrate_legacy(conn: sqlite3.Connection) -> None:
     if not _table_exists(conn, "learned_memory"):
         return
     rows = conn.execute("SELECT scope, project_id, entries FROM learned_memory").fetchall()
     for row in rows:
         scope, project_id, raw = row[0], row[1], row[2]
-        if scope and scope.startswith("project:"):
+        if isinstance(scope, str) and scope.startswith("project:"):
             # learned_memory.scope is "project:<id>", not "project".
             scope, project_id = "project", scope[len("project:") :]
-        try:
-            entries = json.loads(raw or "{}")
-        except (TypeError, ValueError):
+        if (
+            scope == "project"
+            and not conn.execute("SELECT 1 FROM chat_projects WHERE id=?", (project_id,)).fetchone()
+        ):
             continue
-        for key, entry in entries.items():
-            if not isinstance(entry, dict):
-                continue
+        for key, entry in legacy_entries(raw).items():
             try:
-                fact = str(entry.get("value", "")).strip()
+                fact = entry["value"].strip()
                 if not fact:
                     continue
+                source = entry.get("source_thread_id")
                 _insert_record(
                     conn,
                     scope = scope,
@@ -531,7 +543,7 @@ def _migrate_legacy(conn: sqlite3.Connection) -> None:
                     category = "preference" if scope == "personal" else "project",
                     key = key,
                     fact = fact,
-                    thread_id = entry.get("source_thread_id"),
+                    thread_id = source if isinstance(source, str) else None,
                     message_ids = None,
                     confidence = 0.9,
                     importance = 0.7 if scope == "project" else 0.6,
@@ -545,7 +557,7 @@ def _migrate_legacy(conn: sqlite3.Connection) -> None:
                     # length or pattern check here would silently drop them.
                     validate = False,
                 )
-            except (ValueError, sqlite3.Error):
+            except ValueError:
                 continue
 
 
@@ -565,11 +577,7 @@ def _legacy_load(conn: sqlite3.Connection, scope_key: str):
     ).fetchone()
     if row is None:
         return 0, {}
-    try:
-        entries = json.loads(row["entries"] or "{}")
-    except (TypeError, ValueError):
-        entries = {}
-    return int(row["revision"] or 0), entries
+    return int(row["revision"] or 0), legacy_entries(row["entries"])
 
 
 def _legacy_save(
@@ -692,13 +700,14 @@ def fact_hash(fact: str) -> str:
     return hashlib.sha256(_norm_fact(fact).encode("utf-8")).hexdigest()
 
 
-def validate_fact(fact: str) -> str:
+def validate_fact(fact: str, *, imported: bool = False) -> str:
     if not isinstance(fact, str):
         raise ValueError("A memory must be text.")
     text = fact.strip()
     if not text:
         raise ValueError("A memory cannot be empty.")
-    if len(text) > MAX_FACT_CHARS:
+    # V1 project imports already have an aggregate byte cap, but no per-fact cap.
+    if not imported and len(text) > MAX_FACT_CHARS:
         raise ValueError(f"A memory must be at most {MAX_FACT_CHARS} characters.")
     if any(ord(ch) < 32 and ch not in "\n\t" for ch in text):
         raise ValueError("A memory contains unsupported control characters.")
@@ -960,7 +969,11 @@ def _insert_record(
     validate: bool = True,
 ) -> tuple[dict, bool]:
     scope, project_id = normalize_scope(scope, project_id)
-    fact = validate_fact(fact) if validate else str(fact).strip()
+    fact = (
+        validate_fact(fact, imported = event_actor == "project_import")
+        if validate
+        else str(fact).strip()
+    )
     if not fact:
         raise ValueError("A memory cannot be empty.")
     key = validate_key(key)
@@ -1150,7 +1163,14 @@ def update_record(
             # A human correction outranks any later automatic extraction.
             fields["provenance"] = "user"
     if "key" in patch:
-        fields["key"] = validate_key(patch["key"])
+        key = validate_key(patch["key"])
+        if (
+            key
+            and key != row["key"]
+            and _find_by_key(conn, row["scope"], row["project_id"], row["profile"], key)
+        ):
+            raise ValueError("Another active memory already uses this key.")
+        fields["key"] = key
     if "category" in patch:
         category = patch["category"]
         fields["category"] = category if category in CATEGORIES else "fact"
@@ -1777,18 +1797,25 @@ def retrieve(
     return ranked[:limit]
 
 
-def eligible_entries(conn, scope, project_id, profile, entries):
-    if not entries:
-        return {}
+def eligible_facts(conn, scope, project_id, profile):
+    """Readable legacy facts and their deadlines, including on a read-only import source."""
     active, params = _active_filter()
-    readable = {
-        (row["key"], normalize_fact(row["fact"]))
+    return {
+        (row["key"], normalize_fact(row["fact"])): min(
+            (t for t in (row["expires_at"], row["valid_to"]) if t is not None), default = None
+        )
         for row in conn.execute(
-            "SELECT key, fact FROM memory_records r WHERE profile=? AND scope=? "
+            "SELECT key, fact, expires_at, valid_to FROM memory_records r WHERE profile=? AND scope=? "
             f"AND project_id IS ? AND key IS NOT NULL AND {active}",
             (profile, scope, project_id, *params),
         )
     }
+
+
+def eligible_entries(conn, scope, project_id, profile, entries):
+    if not entries:
+        return {}
+    readable = eligible_facts(conn, scope, project_id, profile)
     return {
         key: entry
         for key, entry in entries.items()

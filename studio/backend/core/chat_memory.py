@@ -190,7 +190,7 @@ def _scope_state(
         row = conn.execute(
             "SELECT revision, entries FROM learned_memory WHERE scope=?", (scope,)
         ).fetchone()
-        return (row["revision"], json.loads(row["entries"])) if row else (0, {})
+        return (row["revision"], memory_store.legacy_entries(row["entries"])) if row else (0, {})
 
     active, params = memory_store._active_filter()
     rows = conn.execute(
@@ -276,7 +276,13 @@ def copy_project(source_id, project_id):
         conn.close()
 
 
-def import_project(project_id, entries, map_thread):
+def import_project(
+    project_id,
+    entries,
+    map_thread,
+    *,
+    eligible = None,
+):
     if not isinstance(entries, dict):
         raise ValueError("Invalid memory")
     if not entries:
@@ -297,6 +303,8 @@ def import_project(project_id, entries, map_thread):
             _validate_fact(key, value)
             if value is None or type(stamp) is not int or not 0 <= stamp < 2**63:
                 raise ValueError("Invalid memory")
+            if eligible is not None and (key, memory_store.normalize_fact(value)) not in eligible:
+                continue
             old = entry.get("source_thread_id")
             thread = map_thread(old) if isinstance(old, str) and old else None
             copied[key] = dict(
@@ -306,10 +314,29 @@ def import_project(project_id, entries, map_thread):
             )
         if size(copied) > max_bytes():
             raise ValueError("Memory is full.")
-        conn.execute(
+        # Only a new scope may import. Re-import must not undo edits or a forget.
+        if not conn.execute(
             "INSERT INTO learned_memory VALUES (?,?,1,?) ON CONFLICT(scope) DO NOTHING",
             ("project:" + project_id, project_id, json.dumps(copied)),
-        )
+        ).rowcount:
+            return
+        for key, entry in copied.items():
+            deadline = (
+                eligible[(key, memory_store.normalize_fact(entry["value"]))] if eligible else None
+            )
+            memory_store.add(
+                conn,
+                scope = "project",
+                project_id = project_id,
+                category = "project",
+                key = key,
+                fact = entry["value"],
+                thread_id = entry["source_thread_id"],
+                expires_at = deadline,
+                provenance = "legacy",
+                actor = "project_import",
+                supersede = False,
+            )
         conn.commit()
     finally:
         conn.close()
@@ -892,7 +919,7 @@ TOOL = {
 
 
 def apply_to_request(payload, resident_context_length = None):
-    from models.inference import ChatCompletionRequest, ChatMessage
+    from models.inference import ChatCompletionRequest, ChatMessage, TextContentPart
 
     _snapshot.set(None)
     limits = (
@@ -905,9 +932,17 @@ def apply_to_request(payload, resident_context_length = None):
     query = ""
     if scheduled is None:
         for message in reversed(payload.messages or []):
-            if message.role == "user" and isinstance(message.content, str):
-                query = message.content
-                break
+            if message.role != "user":
+                continue
+            content = message.content
+            query = (
+                content
+                if isinstance(content, str)
+                else "\n".join(
+                    part.text for part in content or () if isinstance(part, TextContentPart)
+                )
+            )
+            break
     thread_id = getattr(payload, "thread_id", None)
     if scheduled is None and _caller_may_use():
         dreaming.admit_turn(thread_id, getattr(payload, "user_message_id", None))

@@ -483,6 +483,14 @@ def test_m02_manager_mutations_target_the_displayed_profile(db):
     assert listing["profile"] == "work" and [r["id"] for r in listing["records"]] == [a["id"]]
     assert int(listing["binding_version"]) > 2**53
     for call in (
+        lambda: routes.put_memory_settings(
+            routes.MemorySettingsPatch(auto_capture = False),
+            expected_account = "other-account",
+            **kw,
+        ),
+        lambda: routes.put_memory_profile(
+            "work", name = "Wrong account", expected_account = "other-account", **kw
+        ),
         lambda: routes.clear_memory_scope(
             routes.MemoryClearPatch(scope = "all"),
             thread_id = "t1",
@@ -766,6 +774,10 @@ def test_x6_fallback_retrieval_is_term_matched(db):
     assert block["facts"] == [] and block["omitted"] == 3
     small_talk = store.context_block(conn, scopes = scopes, query = "hi", budget_bytes = 8192)
     assert small_talk["facts"] == []
+    found = store.list_records(conn, scopes = scopes, query = "kubernetes")
+    assert [row["key"] for row in found] == ["infra"]
+    assert store.forget_key(conn, scope = "personal", project_id = None, key = "infra") == 1
+    assert store.retrieve(conn, scopes = scopes, query = "kubernetes") == []
     conn.close()
 
 

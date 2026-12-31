@@ -237,9 +237,10 @@ export async function clearMemoryScope(
 export async function saveMemoryProfile(
   id: string,
   name: string,
+  accountId: string,
   fallback = "Could not save profile.",
 ): Promise<{ id: string; name: string; shared: boolean }> {
-  const query = new URLSearchParams({ name });
+  const query = new URLSearchParams({ name, expected_account: accountId });
   const response = await authFetch(
     `/api/settings/memory/profiles/${encodeURIComponent(id)}?${query}`,
     { method: "PUT" },
@@ -272,9 +273,11 @@ export async function saveMemorySummary(
 
 export async function saveMemorySettings(
   patch: Partial<MemorySettings>,
+  accountId: string,
   fallback = "Could not save memory settings.",
 ): Promise<MemorySettings> {
-  const response = await authFetch("/api/settings/memory/settings", {
+  const query = new URLSearchParams({ expected_account: accountId });
+  const response = await authFetch(`/api/settings/memory/settings?${query}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(patch),

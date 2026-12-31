@@ -236,6 +236,29 @@ def test_ranked_recall_rechecks_the_query_and_live_consent(studio):
     assert "Neovim" not in _system_prompt("chat-a")
 
 
+def test_ranked_recall_uses_the_latest_multipart_question(studio):
+    chat_memory.update(None, "editor", "You prefer Neovim.", 0)
+    chat_memory.update(None, "drink", "You drink tea.", 1)
+    request = ChatCompletionRequest(
+        model = "test",
+        thread_id = "chat-a",
+        messages = [
+            ChatMessage(role = "user", content = "Which drink?"),
+            ChatMessage(role = "assistant", content = "Tea."),
+            ChatMessage(
+                role = "user",
+                content = [
+                    {"type": "text", "text": "Which"},
+                    {"type": "image_url", "image_url": {"url": "https://example.org/tea.png"}},
+                    {"type": "text", "text": "editor?"},
+                ],
+            ),
+        ],
+    )
+    text = chat_memory.apply_to_request(request, 131072)
+    assert "Neovim" in text and "tea" not in text
+
+
 def test_an_empty_selection_does_not_follow_a_profile_switch(studio):
     from core.memory import store
 

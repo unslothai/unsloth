@@ -416,21 +416,28 @@ def _document_here(scope, document, previous):
 
 def _copy_project_data(db: Path, slug: str, project_id: str, summary: ImportSummary) -> None:
     from core import chat_memory
+    from core.memory import store
 
     old = {}
     try:
         with read_only_db(db) as conn:
             row = conn.execute("SELECT * FROM chat_projects WHERE id=?", (slug,)).fetchone()
             old = dict(row) if row else {}
-            memory = None
-            if "learned_memory" in table_names(conn):
+            memory = eligible = None
+            tables = table_names(conn)
+            if "learned_memory" in tables:
                 memory = conn.execute(
                     "SELECT entries FROM learned_memory WHERE scope=? AND project_id=?",
                     ("project:" + slug, slug),
                 ).fetchone()
+                if memory and "memory_records" in tables:
+                    eligible = store.eligible_facts(conn, "project", slug, store.DEFAULT_PROFILE)
         if memory:
             chat_memory.import_project(
-                project_id, json.loads(memory["entries"]), lambda tid: thread_id_for(SOURCE, tid)
+                project_id,
+                json.loads(memory["entries"]),
+                lambda tid: thread_id_for(SOURCE, tid),
+                eligible = eligible,
             )
     except (OSError, ValueError, TypeError, RecursionError):
         summary.warnings.append("Could not import the saved memories of a project.")

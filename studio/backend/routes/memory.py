@@ -104,6 +104,11 @@ def _memory_scopes(project_id: Optional[str]) -> list[tuple[str, Optional[str]]]
     return [("personal", None)] + ([("project", project_id)] if project_id else [])
 
 
+def _check_memory_account(expected_account: Optional[str]) -> None:
+    if expected_account is not None and expected_account != current_account().account_id:
+        raise HTTPException(status_code = 409, detail = "Account changed. Reload memory.")
+
+
 def _memory_target(
     conn,
     *,
@@ -142,8 +147,7 @@ def _memory_target(
         profile = profile or store.DEFAULT_PROFILE
         can_write, version = True, 0
     if write:
-        if expected_account is not None and expected_account != current_account().account_id:
-            raise HTTPException(status_code = 409, detail = "Account changed. Reload memory.")
+        _check_memory_account(expected_account)
         if not can_write:
             raise HTTPException(status_code = 403, detail = "This chat's memory profile is read-only.")
         if requested is None:
@@ -584,11 +588,13 @@ def get_memory_settings(
 @router.put("/memory/settings")
 def put_memory_settings(
     payload: MemorySettingsPatch,
+    expected_account: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import dreaming, store
 
+    _check_memory_account(expected_account)
     saved = store.save_settings(payload.model_dump(exclude_none = True))
     # Committed: start, wake or stop this account's worker to match.
     dreaming.resume()
@@ -613,10 +619,12 @@ def put_memory_profile(
     profile_id: str,
     name: str = "",
     shared: bool = False,
+    expected_account: Optional[str] = None,
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ):
     from core.memory import store
+    _check_memory_account(expected_account)
     with _memory_writer() as conn:
         return store.upsert_profile(conn, profile_id, name or profile_id, shared = shared)
 
