@@ -708,10 +708,9 @@ def finalize_packed_experts(model) -> int:
             _fill(item, shards)
     # The merge converters were dropped above: a 16-bit export needs them back.
     model._unsloth_per_expert_checkpoint = True
+    # The CPU loader checks the load's own conversions first and restores them itself.
     if any(p.device.type == "cuda" for item in plan for p in item["module"].parameters()):
-        restore_expert_merges(
-            model
-        )  # the CPU loader does it once it has checked the load's own conversions
+        restore_expert_merges(model)
     names = {
         "nvfp4": "NVFP4",
         "nvfp4_modelopt": "ModelOpt NVFP4",

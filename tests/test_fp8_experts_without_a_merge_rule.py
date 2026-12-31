@@ -278,6 +278,34 @@ def test_saved_experts_have_the_names_of_the_checkpoint(tmp_path, monkeypatch, b
         assert torch.allclose(got[name].float(), value, rtol = 1e-2, atol = 1e-6), name
 
 
+@pytest.mark.parametrize("nvfp4", [False, True])
+@pytest.mark.parametrize("build", ["_qwen3", "_mixtral"])
+def test_experts_joined_in_16bit_can_be_saved(tmp_path, monkeypatch, build, nvfp4):
+    if not loader._transformers_scales_experts():
+        pytest.skip("this transformers cannot join them")
+    monkeypatch.setattr(loader, "_fp8_rows_stay_packed", lambda *args: False)
+    source = globals()[build]()
+    path, saved = str(tmp_path / "packed"), str(tmp_path / "saved")
+    os.mkdir(path)
+    want = _write(source, path, nvfp4 = nvfp4)
+    if build == "_mixtral":
+        _names_of_mixtral(path)
+    model, _ = _load(type(source), path)
+    model.save_pretrained(saved)
+    kinds = (".weight_scale", ".weight_global_scale")
+    names = load_file(os.path.join(path, "model.safetensors"))
+    names = {k.replace(".weight_packed", ".weight") for k in names if not k.endswith(kinds)}
+    assert load_file(os.path.join(saved, "model.safetensors")).keys() == names
+    again, info = type(source).from_pretrained(
+        saved, dtype = torch.bfloat16, output_loading_info = True
+    )
+    assert not info["missing_keys"] and not info["unexpected_keys"], info
+    assert getattr(again.config, "quantization_config", None) is None
+    stacks = dict(again.named_parameters())
+    for name, values in want.items():
+        assert torch.allclose(stacks[name].float(), values.float(), rtol = 1e-2, atol = 1e-6), name
+
+
 def test_experts_transformers_can_join_have_their_scales(tmp_path, monkeypatch):
     source = _qwen3()
     want = _write(source, str(tmp_path))

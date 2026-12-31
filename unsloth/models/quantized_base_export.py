@@ -430,19 +430,27 @@ def _with_released(model, conversions, wanted, merges):
     return kept
 
 
+def _decodes(conversion):
+    ops = getattr(conversion, "operations", None) or ()
+    return any(type(op).__name__.endswith(_DECODE_OPS) for op in ops)
+
+
+def _experts_were_decoded(model):
+    """transformers decoded and joined compressed-tensors experts; it raises when save_pretrained undoes that."""
+    return quantized_base_format(model) != "fp8" and any(
+        _decodes(c) and any(f".{name}".endswith(_EXPERT_STACKS) for name in _targets(c))
+        for c in vars(model).get("_weight_conversions") or ()
+    )
+
+
 def _release_conversions(model):
     """Load conversions without the expert merge or the quantizer's decode, which save_pretrained cannot undo."""
     conversions = vars(model).get("_weight_conversions")
-
-    def decodes(conversion):
-        ops = getattr(conversion, "operations", None) or ()
-        return any(type(op).__name__.endswith(_DECODE_OPS) for op in ops)
-
-    wanted = {_targets(c) for c in conversions or () if decodes(c)}
+    wanted = {_targets(c) for c in conversions or () if _decodes(c)}
     per_expert = getattr(model, "_unsloth_per_expert_checkpoint", False)
     if not wanted and not per_expert:
         return conversions
-    kept = [c for c in conversions or () if not decodes(c)]
+    kept = [c for c in conversions or () if not _decodes(c)]
     return _with_released(model, kept, wanted, per_expert)
 
 
@@ -521,7 +529,10 @@ def patch_packed_experts_save():
         torchao = _reloaded_torchao(self)
         if getattr(self, "_hf_peft_config_loaded", False) or not (
             torchao
-            or getattr(self, "_unsloth_per_expert_checkpoint", False)
+            or (
+                getattr(self, "_unsloth_per_expert_checkpoint", False)
+                or _experts_were_decoded(self)
+            )
             and quantized_base_format(self) is not None  # else the caller is in saved_as_dense
         ):
             return original(self, save_directory, *args, **kwargs)
