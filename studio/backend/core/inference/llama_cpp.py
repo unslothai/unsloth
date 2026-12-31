@@ -66595,9 +66595,19 @@ class LlamaCppBackend:
                             _moe_cache_ram_ok,
                             _moe_cache_lazy_table,
                         ) = _price_moe_cache_ram()
-                        _cuda_pin_falls_back = _moe_switch(
-                            _CUDA_CACHE_PIN_FALLBACK_ENV, env = _fit_env
-                        ) != "off" and self._cuda_copies_mapped_experts(binary, _moe_on_rocm)
+                        # A typed load mode or lock keeps its launch: RAM must then hold the whole file.
+                        _typed_args = [
+                            *(intent.extra_args or ()),
+                            *((_as_auto_try.extra_args or ()) if _as_auto_trial else ()),
+                        ]
+                        _cuda_pin_falls_back = (
+                            _moe_switch(_CUDA_CACHE_PIN_FALLBACK_ENV, env = _fit_env) != "off"
+                            and _moe_cache_dropped_by_mmap(
+                                None, intent.load_mode, _typed_args, _fit_env
+                            )
+                            and not _extra_args_set_any_flag(_typed_args, ("--mlock", "-mlock"))
+                            and self._cuda_copies_mapped_experts(binary, _moe_on_rocm)
+                        )
                         _follow_main_short = (
                             not _moe_cache_ram_ok
                             and self._moe_cache_follow_main

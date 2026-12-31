@@ -26,6 +26,11 @@ CARD = {
 # Available RAM in GB: the pinned file fits in the hole, but not with every expert beside it.
 AROUND, HOLE = (46, 70), (50, 56)
 OFF = {"env": {"UNSLOTH_CUDA_CACHE_PIN_FALLBACK": "0"}}
+TYPED = {
+    "none": {"extra_args": ["--load-mode", "none"]},
+    "mlock": {"extra_args": ["--mlock"]},
+    "nommap": {"extra_args": ["--no-mmap"]},
+}
 
 
 @pytest.fixture(scope = "module")
@@ -34,6 +39,10 @@ def plans(tmp_path_factory):
     for gb in (*AROUND, *HOLE):
         arms[f"on{gb}"] = {**CARD, "avail_mib": gb * 1024 - 300}
         arms[f"off{gb}"] = {**arms[f"on{gb}"], **OFF}
+        if gb in HOLE:
+            for name, typed in TYPED.items():
+                arms[f"on{name}{gb}"] = {**arms[f"on{gb}"], **typed}
+                arms[f"off{name}{gb}"] = {**arms[f"off{gb}"], **typed}
     cells = [f"cuda-linux|{NEMO}|v32|g5|r128|{arm}" for arm in arms]
     got = H.plan_variants(tmp_path_factory.mktemp("cuda_pin_fallback"), [(cells, {})], arms)[0]
     return {cid.rsplit("|", 1)[1]: plan for cid, plan in got.items()}
@@ -68,3 +77,10 @@ def test_the_launch_with_the_cache_keeps_context_chats_and_drafter(plans, gb):
         assert _flag(on, name) == _flag(off, name), name
     # RAM holds every expert here, so saved chats get no more than half of the default.
     assert int(_flag(on, "--cache-ram")) <= 4096
+
+
+@pytest.mark.parametrize("typed", TYPED)
+@pytest.mark.parametrize("gb", HOLE)
+def test_a_typed_load_mode_keeps_its_launch(plans, typed, gb):
+    on, off = plans[f"on{typed}{gb}"], plans[f"off{typed}{gb}"]
+    assert off[2] and on[2] == off[2]
