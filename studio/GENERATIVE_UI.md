@@ -99,9 +99,10 @@ when another series has invalid data.
 - No `Query` or `Mutation` tools are registered, so a generated interface cannot
   fetch data or call tools by itself.
 - `@OpenUrl` is ignored by the action handler. The only accepted action is
-  `@ToAssistant`, which sets the composer text and sends a normal user turn.
+  `@ToAssistant`, which appends a user turn when the composer is empty.
 - The allow-list excludes Image and the text components neutralize Markdown
-  image syntax after evaluating their arguments.
+  image syntax after evaluating their arguments. The renderer strips link
+  destinations, including automatic links in nested Markdown.
 - Both sides cap payload size and structural complexity. The browser also
   bounds repeated references and discrete slider options before rendering.
 - A React error boundary contains render failures. Settled parser and runtime

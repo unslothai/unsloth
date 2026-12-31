@@ -176,6 +176,8 @@ test("streamed prefixes and final payloads are checked without blocking valid li
   assert.ok(readOpenUiPayload({ ui: " ".repeat(120_000) + "root = Stack([])" }).error);
   assert.equal(readOpenUiPayload({ ui: fixture("compound-interest") }).error, null);
   assert.match(readOpenUiPayload({ ui: fixture("compound-interest-failed") }).error!, /@Pow/);
+  // An exponent error precedes the complexity and data-source checks. Never preview that prefix.
+  assert.equal(readOpenUiPayload({ ui: "root = Stack([v])\nv = 2 ** 3\nitems = Query(" }).ui, "");
   assert.equal(readOpenUiPayload({ ui: "root = Stack([root])" }).ui, "");
   const tree = Array.from({ length: 12 }, (_, index) =>
     `sub${index} = Stack([sub${index + 1}, sub${index + 1}])`,

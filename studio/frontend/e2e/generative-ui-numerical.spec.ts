@@ -46,6 +46,17 @@ async function replayTool(page: Page, ui: string, prompt: string) {
   return () => requests;
 }
 
+test("generated Markdown and automatic links stay inert", async ({ page }) => {
+  await openChat(page);
+  await replayTool(page, `root = Stack([note, options])
+note = TextContent("[Read more](https://example.invalid) and ![image](https://example.invalid/x.png)")
+options = OptionCards("pick", "single", [OptionCard("a", "www.example.invalid", "a@example.invalid")])`, "Show options.");
+  const root = page.locator(rootSelector);
+  await expect(root.getByText("Read more")).toBeVisible();
+  await expect(root.getByText("www.example.invalid")).toBeVisible();
+  await expect(root.locator("a[href], img")).toHaveCount(0);
+});
+
 test("a click sends action data only in the follow-up user message", async ({ page }) => {
   await openChat(page);
   const requests = await replayTool(page,

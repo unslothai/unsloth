@@ -41,15 +41,15 @@ export function readOpenUiPayload(args: unknown): OpenUiPayload {
         : "The interface payload has no ui string.",
     };
   }
-  const ui = stripOpenUiFence(raw);
-  if (ui.length === 0) {
-    return { ui: "", error: "The interface payload is empty." };
-  }
   if (raw.length > MAX_OPENUI_CHARS) {
     return {
       ui: "",
       error: `The interface payload is too large (${raw.length} > ${MAX_OPENUI_CHARS} characters).`,
     };
+  }
+  const ui = stripOpenUiFence(raw);
+  if (ui.length === 0) {
+    return { ui: "", error: "The interface payload is empty." };
   }
   if (ui.includes("\u0000")) {
     return {
@@ -61,7 +61,7 @@ export function readOpenUiPayload(args: unknown): OpenUiPayload {
   // accepts only plain programs with no data sources or unbounded iteration.
   const code = ui.replace(COMMENTS_AND_LITERALS, (_match, literal) => literal ? '""' : "");
   if (/\*\*|\^/.test(code)) {
-    return { ui, error: "The interface uses an unsupported exponent operator. Regenerate it using @Pow." };
+    return { ui: "", error: "The interface uses an unsupported exponent operator. Regenerate it using @Pow." };
   }
   if (
     /^\]\]>openui:/m.test(ui) ||

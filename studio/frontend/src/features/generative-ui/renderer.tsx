@@ -58,6 +58,22 @@ interface GenerativeUiRendererProps {
   onError: (errors: readonly OpenUIError[]) => void;
 }
 
+// OpenUI also turns bare addresses in nested Markdown into links, bypassing
+// onAction. Strip destinations on mount and on streamed or reactive updates.
+function disableMarkdownLinks(root: HTMLDivElement | null) {
+  if (!root) return;
+  const strip = () => {
+    for (const link of root.querySelectorAll("a[href]")) {
+      link.removeAttribute("href");
+      link.classList.remove("openui-markdown-renderer-link");
+    }
+  };
+  strip();
+  const observer = new MutationObserver(strip);
+  observer.observe(root, { childList: true, subtree: true, attributeFilter: ["href"] });
+  return () => observer.disconnect();
+}
+
 export default function GenerativeUiRenderer({
   ui,
   isStreaming,
@@ -89,7 +105,7 @@ export default function GenerativeUiRenderer({
   };
 
   return (
-    <div className={scope} data-generative-ui-root="">
+    <div ref={disableMarkdownLinks} className={scope} data-generative-ui-root="">
       <ThemeProvider
         mode={resolved}
         cssSelector={`.${scope}`}

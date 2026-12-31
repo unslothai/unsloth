@@ -30,3 +30,18 @@ def test_search_and_user_are_separate_evidence_fragments():
     args = {"ui": 'root = Stack([BarChart(["a","b","c"],[Series("x",[1,234,5678])])])'}
     assert check(args, ["price $5,678", '{"y":[1,234]}']) == []
     assert check(args, ["[1,234,", "5678]"]) == ["1", "234"]
+
+
+def test_multiline_chart_data_and_trailing_commas_get_the_same_checks():
+    def chart(values):
+        return (
+            "root = Stack([chart])\n"
+            f"values = {values}\n"
+            "$rate = [99]\n"
+            'chart = BarChart(["A", "B"], [Series("Test", values)])'
+        )
+
+    for data in ("[\n777,\n888\n]", "[777,888,]", "[777, 888,\n]"):
+        assert tools.openui_unretrieved_chart_values(chart(data), "A=1 B=2") == ["777", "888"]
+        assert tools.openui_unretrieved_chart_values(chart(data), "A=777 B=888") == []
+    assert "chart Series values" in tools._openui_program_error(chart("[\n777,\nnull\n]"))

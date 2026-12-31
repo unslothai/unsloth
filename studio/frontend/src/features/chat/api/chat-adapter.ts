@@ -2705,7 +2705,7 @@ export async function buildLocalTokenCountHistory(
   const combinedSystemPrompt = characterRun
     ? await withProjectInstructions(threadId, characterRun.system, undefined, { agentsMd: true })
     : await localCountChatInstructions(threadId, params);
-  const systemPromptWithGenerativeUi = generativeUiIsEnabled()
+  const systemPromptWithGenerativeUi = runtimeState.supportsTools && generativeUiIsEnabled()
     ? [combinedSystemPrompt, generativeUiModeInstruction()]
         .filter(Boolean)
         .join("\n\n")
@@ -6669,7 +6669,7 @@ export function createOpenAIStreamAdapter(
             readThreadRecord,
             { agentsMd: true },
           );
-      const systemPromptWithGenerativeUi = generativeUiOn
+      const systemPromptWithGenerativeUi = supportsStudioToolsForThisTurn && generativeUiOn
         ? [combinedSystemPrompt, generativeUiModeInstructionFor(generativeUi)]
             .filter(Boolean)
             .join("\n\n")

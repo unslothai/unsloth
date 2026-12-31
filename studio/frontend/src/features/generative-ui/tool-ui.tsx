@@ -232,7 +232,7 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
     );
   }
 
-  if (!payload.ui) {
+  if (payload.error || !payload.ui) {
     return (
       <Frame label="Generative UI">
         <Loading streaming={streaming} />

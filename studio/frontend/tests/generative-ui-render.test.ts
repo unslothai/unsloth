@@ -51,6 +51,12 @@ test("does not throw on truncated streaming output", () => {
   );
 });
 
+test("fractional progress displays the same value as the bar", () => {
+  const html = render('root = Stack([Progress("Fraction", 0.25, 1, true)])');
+  assert.match(html, /aria-valuenow="0.25"/);
+  assert.match(html, />0\.25 \/ 1</);
+});
+
 test("does not throw on a malformed complete program", () => {
   assert.doesNotThrow(() => render("root = Stack([title"));
 });

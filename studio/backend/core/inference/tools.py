@@ -16955,7 +16955,7 @@ _OPENUI_SYNTAX_TOKEN_RE = re.compile(r'""|[\w$]+|[()[\]{}=+*/%?:<>!,\-]')
 _OPENUI_AT_RE = re.compile(r"@([A-Za-z_]\w*)")
 # A leading @ marks a built-in expression, checked separately.
 _OPENUI_CALL_RE = re.compile(r"(?<![@$\w])([A-Za-z_]\w*)[ \t]*\(")
-_OPENUI_ASSIGNMENT_RE = re.compile(r"(?m)^[ \t]*([A-Za-z_]\w*)[ \t]*=")
+_OPENUI_ASSIGNMENT_RE = re.compile(r"(?m)^[ \t]*(\$?[A-Za-z_]\w*)[ \t]*=(?!=)")
 _OPENUI_ROOT_CHILDREN_RE = re.compile(
     r"(?m)^[ \t]*root[ \t]*=[ \t]*Stack[ \t]*\(\s*\[([\s,\w]+)\]\s*[,)]"
 )
@@ -16992,7 +16992,6 @@ def _openui_form_fields_error(code: str) -> "str | None":
     return None
 
 
-_OPENUI_STATEMENT_RE = re.compile(r"(?m)^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*)$")
 # @Number returns null on invalid input. A comparison tests it without plotting it.
 _OPENUI_NULL_CHECK_RE = re.compile(r"[!=]=\s*\bnull\b|\bnull\b\s*[!=]=")
 _OPENUI_MISSING_VALUE_RE = re.compile(r"\b(?:null|undefined|NaN|Infinity)\b")
@@ -17001,7 +17000,9 @@ _OPENUI_MISSING_VALUE_RE = re.compile(r"\b(?:null|undefined|NaN|Infinity)\b")
 def _openui_series_data(code: str) -> "list[list[str]]":
     """Per Series call: its argument text plus the right-hand side of each statement it
     names. One level of indirection covers the usual `values = [...]` statement."""
-    statements = dict(_OPENUI_STATEMENT_RE.findall(code))
+    # Arrays can span lines. Split at each assignment, including reactive state defaults.
+    parts = _OPENUI_ASSIGNMENT_RE.split(code)
+    statements = dict(zip(parts[1::2], parts[2::2]))
     out = []
     for match in re.finditer(r"\bSeries[ \t]*\(", code):
         depth, end = 0, len(code)
@@ -17035,7 +17036,7 @@ def _openui_chart_gap_error(code: str) -> "str | None":
 # Not after a name or bracket: $rate[0] is an index, not data.
 _OPENUI_NUMBER = r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?"
 _OPENUI_NUMERIC_ARRAY_RE = re.compile(
-    rf"(?<![\w$\])])\[\s*{_OPENUI_NUMBER}(?:\s*,\s*{_OPENUI_NUMBER})*\s*\]"
+    rf"(?<![\w$\])])\[\s*{_OPENUI_NUMBER}(?:\s*,\s*{_OPENUI_NUMBER})*\s*(?:,\s*)?\]"
 )
 _RETRIEVED_NUMBER_RE = re.compile(
     r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?"

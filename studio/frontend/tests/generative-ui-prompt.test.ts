@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import {
   buildOpenUiInstructions,
   buildOpenUiPythonModule,
@@ -14,6 +15,27 @@ import {
   generativeUiModeInstructionFor,
   normaliseGenerativeUiMode,
 } from "../src/features/generative-ui/types.ts";
+import { readSrc } from "./helpers/kit.ts";
+
+test("token counts and sends omit the interface instruction without Studio tools", () => {
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  const prompts = [...adapter.matchAll(/const systemPromptWithGenerativeUi = ([^;]+);/g)];
+  assert.equal(prompts.length, 2);
+  for (const [, expression] of prompts) {
+    for (const supportsTools of [false, true]) {
+      assert.equal(runInNewContext(expression, {
+        combinedSystemPrompt: "User prompt",
+        runtimeState: { supportsTools },
+        supportsStudioToolsForThisTurn: supportsTools,
+        generativeUi: "auto",
+        generativeUiOn: true,
+        generativeUiIsEnabled: () => true,
+        generativeUiModeInstruction: () => "Call render_openui",
+        generativeUiModeInstructionFor: () => "Call render_openui",
+      }), supportsTools ? "User prompt\n\nCall render_openui" : "User prompt");
+    }
+  }
+});
 
 test("prompt names the tool and the allow-listed components", () => {
   const prompt = buildOpenUiInstructions();

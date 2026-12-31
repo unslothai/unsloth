@@ -6,7 +6,7 @@
 
 import "@/index.css";
 
-import GenerativeUiRenderer from "@/features/generative-ui/renderer";
+import GenerativeUiRenderer from "./src/features/generative-ui/renderer";
 import { useTheme } from "@/features/settings";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -79,7 +79,7 @@ saveButton = Button("Apply", @ToAssistant("Apply these settings"), "primary")`,
   },
 ];
 
-function App() {
+export function App() {
   const { setTheme } = useTheme();
   const [lastAction, setLastAction] = useState("");
 

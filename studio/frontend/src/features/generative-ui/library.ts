@@ -344,7 +344,7 @@ const Progress = defineComponent({
             ? React.createElement(
                 "span",
                 { style: { color: "var(--openui-text-neutral-primary)" } },
-                `${Math.round(value)} / ${max}`,
+              `${value} / ${max}`,
               )
             : null,
         ),
