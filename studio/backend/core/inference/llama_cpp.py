@@ -11979,8 +11979,21 @@ _LEAST_CTX_ENV = "UNSLOTH_MOE_LEAST_CONTEXT"
 _LEAST_CTX_GAIN = 1.5
 # gpt-oss-20b writes 0.95x with the expert cache. Without it, 0.77x on an RTX 3060 and 0.38x on an RTX 3090.
 _LEAST_CTX_GOAL = {"gpt-oss": 131072, "qwen35moe": 65536}
+# The sizes that were timed, 41 with an MTP head: gpt-oss-120b has 36 layers, Qwen3.5-122B 48.
+_LEAST_CTX_MAX_LAYERS = {"gpt-oss": 24, "qwen35moe": 41}
 # Least share of the experts on the card, without and with the expert cache.
 _LEAST_CTX_EXPERTS = {False: 0.95, True: 0.7}
+
+
+def _least_ctx_goal_of(arch: Optional[str], layers: Optional[int]) -> int:
+    """0: this model keeps its launch."""
+    return (
+        _LEAST_CTX_GOAL.get(arch, 0)
+        if 0 < (layers or 0) <= _LEAST_CTX_MAX_LAYERS.get(arch, 0)
+        else 0
+    )
+
+
 _MMPROJ_QUANT_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0)$", re.IGNORECASE)
 
 
@@ -66578,7 +66591,9 @@ class LlamaCppBackend:
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             cache_mib = _cache_mib,
                         )
-                    _least_ctx_goal = _LEAST_CTX_GOAL.get(getattr(self, "_architecture", None), 0)
+                    _least_ctx_goal = _least_ctx_goal_of(
+                        getattr(self, "_architecture", None), self._n_layers
+                    )
                     _least_ctx_cards = len(gpu_indices or _detected_gpus or ())
                     if _least_ctx_plan is not None:
                         _least_ctx_plan.settle(
@@ -72640,6 +72655,14 @@ class LlamaCppBackend:
                     )
                     self._kill_process()
                     raise _ProjectorInRamPlan(_projector_plan.today, on = False)
+                if not healthy and _least_ctx_on and not _load_cancelled():
+                    logger.warning(
+                        "llama-server did not start with %d tokens of context; starting it with %d.",
+                        _least_ctx_plan.goal,
+                        _least_ctx_plan.today.ctx,
+                    )
+                    self._kill_process()
+                    raise _LeastCtxPlan(_least_ctx_plan.today, _least_ctx_plan.goal, on = False)
                 # Stalled auto-Vulkan launch (#142): every rung below relaunches the same driver.
                 if not healthy and _vulkan_stall_pending():
                     _stalled_cmd = list(_last_spawn_cmd)

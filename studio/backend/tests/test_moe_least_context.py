@@ -133,3 +133,33 @@ def test_the_second_plan_keeps_autos_kv_type_and_shows_no_warning(tmp_path):
     argv = run[cell][2]
     assert (H.flag(argv, "-c"), H.flag(argv, "--cache-type-k")) == ("65536", "q8_0")
     assert not run[cell][0].get("warning")
+
+
+@pytest.mark.parametrize(
+    "arch, layers, goal",
+    [
+        ("gpt-oss", 24, 131072),
+        ("gpt-oss", 36, 0),
+        ("qwen35moe", 40, 65536),
+        ("qwen35moe", 41, 65536),
+        ("qwen35moe", 48, 0),
+        ("qwen35moe", None, 0),
+        ("qwen4exp", 40, 0),
+        (None, 24, 0),
+    ],
+)
+def test_only_the_timed_sizes_get_the_longer_context(arch, layers, goal):
+    assert lc._least_ctx_goal_of(arch, layers) == goal
+
+
+def test_a_second_plan_whose_server_dies_gives_todays_launch(tmp_path):
+    cell = CELL + "died"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    off, died = H.plan_variants(
+        tmp_path,
+        [([cell], OFF, release), ([cell], {}, {**release, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"})],
+        profiles = {"died": _card(22900)},
+    )
+    row = died[cell][0]
+    assert H.flag(row["argv"], "-c") == "65536"
+    assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == off[cell][2]
