@@ -7192,6 +7192,9 @@ def _plan_again_with_small_mmproj(load: Callable):
     return wrapped
 
 
+_DRAFTER_KEEPS_PROMPT_CACHE_MIB = 1024
+
+
 class _ProjectorInRamPlan(Exception):
     def __init__(
         self,
@@ -7224,6 +7227,8 @@ class _ProjectorInRamPlan(Exception):
                 or plan.full_kv < self.today.full_kv
                 or ubatch != self.ubatch
                 or plan.gpu_projector
+                # The projector may take RAM from the saved chats, but not below this.
+                or cache_mib < min(self.cache_mib, _DRAFTER_KEEPS_PROMPT_CACHE_MIB)
             ):
                 raise _ProjectorInRamPlan(self.today, on = False)
         if (

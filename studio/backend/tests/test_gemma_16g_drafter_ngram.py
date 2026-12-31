@@ -29,6 +29,7 @@ NEW = {
     "rtx5080_low": {**RTX5080, "free_mib": 14_800},
     "rtx5080_high": {**RTX5080, "free_mib": 15_300},
     "rtx4080": RTX4080,
+    "prompt_cache_over_1_gib": {**RTX5080, "avail_mib": 8_000},
 }
 AS_BEFORE = {
     "one_chat_with_drafter": {**RTX5080, "free_mib": 14_500},
@@ -37,6 +38,7 @@ AS_BEFORE = {
     "projector_pinned": {**RTX5080, "extra_args": ["--mmproj-offload"]},
     "pictures_on_the_cpu": {**RTX5080, "env": {"UNSLOTH_MMPROJ_VISIT": "0"}},
     "little_ram": {**RTX5080, "avail_mib": 5_000},
+    "prompt_cache_under_1_gib": {**RTX5080, "avail_mib": 7_000},
     "rtx3090_held": {
         "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"),
         "total_mib": 24_576,
@@ -76,7 +78,8 @@ def plans(tmp_path_factory):
         profiles[f"g16_{name}"] = card
         system = "win" if name == "windows" else "linux"
         gen = 5 if card["cuda_card"][1] == "12.0" else 4
-        cells[name] = f"cuda-{system}|gemma4_26b_a4b_q4kxl|v16|g{gen}|r64|g16_{name}"
+        ram = 16 if name.startswith("prompt_cache") else 64
+        cells[name] = f"cuda-{system}|gemma4_26b_a4b_q4kxl|v16|g{gen}|r{ram}|g16_{name}"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     new, old = H.plan_variants(
         work,
@@ -105,3 +108,10 @@ def test_the_drafter_returns_beside_four_chats(plans, name):
 @pytest.mark.parametrize("name", [*AS_BEFORE, "windows"])
 def test_no_other_launch_puts_ngram_before_the_drafter(plans, name):
     assert _facts(plans[name][0])["spec"] != "ngram-mod,draft-mtp"
+
+
+def test_the_saved_chats_keep_a_gib_of_ram(plans):
+    kept, today, _ = plans["prompt_cache_under_1_gib"]
+    assert kept == today
+    new, today, _ = plans["prompt_cache_over_1_gib"]
+    assert 1024 <= int(H.flag(new, "--cache-ram")) < int(H.flag(today, "--cache-ram"))
