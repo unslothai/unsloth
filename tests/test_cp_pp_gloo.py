@@ -7,8 +7,7 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pp_gloo_train import MOE, checkpoint, close, merged, same_training, train  # noqa: E402
-from test_pp_driver_gloo import _same_logs  # noqa: E402
+from pp_gloo_train import MOE, checkpoint, close, merged, same_logs, same_training, train  # noqa: E402
 
 
 def _pipelines(ranks):
@@ -191,7 +190,7 @@ def test_cp_x_pp_preference_trainers_match_one_process(trainer, family, tmp_path
     _engaged(four)
     for ranks in _pipelines(four):
         same_training(ranks, one)
-    _same_logs(four, one)
+    same_logs(four, one)
 
 
 @pytest.mark.parametrize("family, accumulated", [("llama", 1), ("qwen3", 1), ("qwen3", 2)])
@@ -214,7 +213,7 @@ def test_cp_x_pp_grpo_matches_one_process(family, accumulated, tmp_path):
     assert four[-1]["driver"]["decode_steps"] > 0, four[-1]["driver"]
     for ranks in _pipelines(four):
         same_training(ranks, one, limit = 2e-4, loss = 1e-4)
-    _same_logs(four, one)
+    same_logs(four, one)
 
 
 _MODES = {
