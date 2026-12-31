@@ -4,12 +4,12 @@
 import { useEffect, useRef } from "react";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { composerDraftKey, draftMemoryIsOff, draftTextWaits, isQueryDraftId, keepDraftMemoryOff, latestDraft, pendingMemoryFiles } from "../utils/composer-draft";
-import { draftFiles } from "../utils/draft-files";
+import { draftFiles, draftFilesRead } from "../utils/draft-files";
 
 const linksShown = new Set<string>();
 const slotsShown = new Set<{ key: string }>();
 
-type Reading = { before: boolean; choices: readonly string[]; initial: string; adopted?: string; added: boolean };
+type Reading = { before: boolean; choices: readonly string[]; initial: string; attachments: string; adopted?: string; added: boolean };
 
 function syncDraftMemoryOff(key: string, off: boolean): void {
   keepDraftMemoryOff(key, off);
@@ -57,9 +57,12 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, t
     if (same) {
       const off = choices.includes("");
       if (run && choices !== run.choices) reading.current = null;
-      else if (run) {
-        const value = run.adopted === undefined ? text + attachments : text;
-        run.added ||= off && value !== "" && value !== run.initial && value !== run.adopted;
+      else if (run && off && key) {
+        const typed = text !== "" && text !== run.initial && text !== run.adopted;
+        // Imported chips cannot appear until the shared files have been read.
+        const attached = attachments !== "" && attachments !== run.attachments &&
+          (run.adopted === undefined || !draftFilesRead(key));
+        run.added ||= typed || attached;
       }
       if (key && (!reading.current || run?.added)) keepDraftMemoryOff(key, off);
       return;
@@ -83,7 +86,8 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, t
     const next = {
       before: !textWaits && off,
       choices: useChatRuntimeStore.getState().draftMemoryOff,
-      initial: pending ? text : textWaits ? text + attachments : "",
+      initial: textWaits ? text : "",
+      attachments: textWaits ? attachments : "",
       adopted: pending ? latestDraft(key) : undefined,
       added: false,
     };
