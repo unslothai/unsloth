@@ -46,6 +46,7 @@ import {
   normalizeEscapedInlineMath,
 } from "@/lib/escaped-inline-math";
 import { preprocessLaTeX } from "@/lib/latex";
+import { keepLoneNumber } from "@/lib/lone-number";
 import { mathSafeRemendOptions } from "@/lib/math-safe-remend";
 import { withDataImageSupport } from "@/lib/markdown-data-images";
 import { downloadFile, isDownloadCancelled, urlToBlob } from "@/lib/native-files";
@@ -1645,7 +1646,7 @@ function MarkdownTextRenderer({
       ? addMissingCitations(text, citations.passages)
       : text;
   }, [citations, isStreaming, text]);
-  const displayText = useCoalescedStreamingText(citedText, isStreaming, messageId);
+  const displayText = keepLoneNumber(useCoalescedStreamingText(citedText, isStreaming, messageId));
   const [settledEscapedMath] = useState<SettledEscapedMath>(() => ({
     prefix: "",
     ranges: [],
