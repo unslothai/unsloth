@@ -164,6 +164,7 @@ def test_what_each_engine_states(monkeypatch, engine, owner, entry, routes, expe
     "engine, owner, ids, routes, expected",
     [
         ("ollama", "library", [*"abcdef", "h", "i", "g"], OLLAMA_API, OLLAMA_TOLD),
+        ("ollama", "user", ["a"], OLLAMA_API, OLLAMA_TOLD[:1]),
         ("lmstudio", "organization_owner", ["a", "a:2", "b"], LMS_API, LMS_TOLD),
         ("omlx", "omlx", [*"abcd", "b2"], {"/v1/models/status": OMLX}, OMLX_TOLD),
         ("koboldcpp", "koboldcpp", ["x/second", "a"], SECOND, [ALL]),

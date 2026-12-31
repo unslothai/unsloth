@@ -370,8 +370,8 @@ class CustomEngineReader:
             return CUSTOM_ENGINES["mlx-lm"] if await self._is_mlx_lm() else None
         if owner == "user":
             info = await self._json("/v1/internal/model/info")
-            named = isinstance(info, dict) and "model_name" in info and "loader" in info
-            return CUSTOM_ENGINES["textgen"] if named else None
+            if isinstance(info, dict) and "model_name" in info and "loader" in info:
+                return CUSTOM_ENGINES["textgen"]
         is_ollama, info = await asyncio.gather(
             self._client.serves_ollama(), self._json("/model_group/info")
         )
