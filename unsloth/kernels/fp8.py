@@ -3511,8 +3511,6 @@ def _fp8_block_lora_add(self, x):
         or x.dtype is not torch.bfloat16
         or x.dim() != 2
         or _is_per_row_scale(weight, scale)
-        # RTX 5060 Ti: Qwen3-0.6B took 1% more time per step, layers of 2048 and wider none.
-        or weight.shape[-1] < _FP8_ADD_MIN_WIDTH
         # RTX 5060 Ti: 1 x 512 took 1% longer without compile. No guard on the rows in compiled layers.
         or (not torch.compiler.is_compiling() and x.shape[0] < _FP8_BLOCK_ADD_MIN_ROWS)
         # Hopper multiplies blocks with cuBLASLt or FBGEMM, which cannot add onto a tensor.
@@ -3524,8 +3522,22 @@ def _fp8_block_lora_add(self, x):
     return lambda delta: FP8BlockQuantLinear.apply(x, weight, scale, block_size, delta)
 
 
+def _narrow_layers_skip_lora_add(init):
+    """RTX 5060 Ti: Qwen3-0.6B took 1% more time per step with the add, layers of 2048 inputs and wider none."""
+
+    @functools.wraps(init)
+    def __init__(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        # Decided here once: a width check in _fp8_block_lora_add would run for every layer in every step.
+        if self.in_features < _FP8_ADD_MIN_WIDTH:
+            self._unsloth_lora_add = None
+
+    return __init__
+
+
 if FP8Linear is not None:
     FP8Linear._unsloth_lora_add = _fp8_block_lora_add
+    FP8Linear.__init__ = _narrow_layers_skip_lora_add(FP8Linear.__init__)
     FP8Linear.forward = FP8Linear._unsloth_own_forward = module_forward_patch(
         fp8_block_quant_linear, "weight_scale_inv", _fp8_per_row_linear
     )

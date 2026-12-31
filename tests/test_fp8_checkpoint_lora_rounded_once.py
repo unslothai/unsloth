@@ -3,6 +3,7 @@
 
 """FP8 checkpoints with 128 x 128 blocks (Qwen's own): base + LoRA is rounded once, so small updates arrive."""
 
+import copy
 import functools
 import types
 
@@ -126,10 +127,24 @@ def test_output_and_gradients_match_the_old_order(device, compiled, rows):
 
 def test_narrow_layers_and_few_rows_keep_the_faster_order():
     x = torch.randn(1000, 2048, dtype = BF16)
-    assert _layer("cpu", K = 384).base_layer._unsloth_lora_add(x[:, :384]) is None
+    assert _layer("cpu", K = 384).base_layer._unsloth_lora_add is None
     wide = _layer("cpu").base_layer
     assert wide._unsloth_lora_add(x) is not None
     assert wide._unsloth_lora_add(x[:512]) is None
+
+
+@pytest.mark.parametrize("K,asked", [(384, 0), (2048, 1)])
+def test_narrow_layers_are_not_asked_in_every_step(K, asked, monkeypatch):
+    calls, add = [], fp8._fp8_block_lora_add
+    monkeypatch.setattr(
+        fp8.FP8Linear, "_unsloth_lora_add", lambda self, x: calls.append(1) or add(self, x)
+    )
+    layer = copy.deepcopy(_layer("cpu", K = K))
+    x = torch.randn(1, 1000, K).to(BF16)
+    with torch.autocast("cpu", dtype = BF16, cache_enabled = False):
+        for _ in range(3):
+            layer(x)
+    assert len(calls) == 3 * asked
 
 
 @pytest.mark.parametrize("compiled", [False, True])
