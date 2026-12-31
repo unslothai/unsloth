@@ -246,11 +246,8 @@ def join_question_options(
     return result
 
 
-def cell_turns(
-    value,
-    role,
-    empty_is_messages = False,
-):
+def message_turns(value, empty_is_messages = False):
+    """Return chat turns, or None when the caller should format the cell as a scalar."""
     turns = wrapped_messages(value)
     if turns is None and value is not None and empty_is_messages:
         turns = []
@@ -262,6 +259,13 @@ def cell_turns(
             else {**message, "content": _turn_text(message["content"])}
             for message in messages
         ]
+    return None
+
+
+def cell_turns(value, role, empty_is_messages = False):
+    messages = message_turns(value, empty_is_messages)
+    if messages is not None:
+        return messages
     return [{"role": role, "content": cell_text(value)}]
 
 

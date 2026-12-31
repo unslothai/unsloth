@@ -316,3 +316,58 @@ def test_untyped_stream_keeps_rows_of_a_file_without_the_pair(mapping):
     assert (first["prompt"], first["completion"]) == ([_user("Sky?")], [_assistant("Blue")])
     assert second["messages"] == chat["messages"]
     assert not {"prompt", "completion"} & second.keys()
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_system_prompt_preserves_multi_turn_prompt_and_completion(streaming):
+    prompt = [_user("Capital of France?"), _assistant("Paris"), _user("And Italy?")]
+    data = Dataset.from_list([{"prompt": prompt, "completion": [_assistant("Rome")]}])
+    if streaming:
+        data = data.to_iterable_dataset()
+    mapping = {**_MAPPING, "__system_prompt": _SYSTEM["content"]}
+    result = format_dataset(data, custom_format_mapping = mapping)
+    assert next(iter(result["dataset"]))["conversations"] == [_SYSTEM, *prompt, _assistant("Rome")]
+
+
+def test_label_mapping_preserves_messages_next_to_a_scalar_label():
+    data = Dataset.from_list([{"prompt": [{"from": "human", "value": "Great!"}], "label": 1}])
+    mapping = {"prompt": "user", "label": "assistant", "__label_mapping": {"label": {"1": "pos"}}}
+    result = format_dataset(data, custom_format_mapping = mapping)
+    assert result["dataset"][0]["conversations"] == [_user("Great!"), _assistant("pos")]
+
+
+def test_system_prompt_keeps_existing_system_and_tool_calls():
+    call = {"role": "assistant", "content": None, "tool_calls": [_CALL]}
+    data = Dataset.from_list([{"prompt": [_SYSTEM, _user("Weather?")], "completion": [call]}])
+    result = format_dataset(data, custom_format_mapping = {**_MAPPING, "__system_prompt": "Be helpful."})
+    system, question, assistant = result["dataset"][0]["conversations"]
+    assert system["content"] == "Be helpful.\n\nAnswer in one word."
+    assert system["role"] == "system"
+    assert question["content"] == "Weather?"
+    assert assistant["role"] == "assistant"
+    assert assistant["content"] is None
+    assert assistant["tool_calls"] == [_CALL]
+
+
+def test_metadata_mapping_keeps_wrapped_history_between_scalar_columns():
+    data = Dataset.from_list(
+        [{
+            "topic": "Math",
+            "task": "Practice",
+            "history": {"turns": [_user("1+1?"), _assistant("2")]},
+            "question": "2+2?",
+            "answer": "4",
+        }]
+    )
+    mapping = {
+        "topic": "user",
+        "task": "user",
+        "history": "user",
+        "question": "user",
+        "answer": "assistant",
+        "__system_prompt": _SYSTEM["content"],
+    }
+    result = format_dataset(data, custom_format_mapping = mapping)
+    assert result["dataset"][0]["conversations"] == [
+        _SYSTEM, _user("Math\nPractice"), _user("1+1?"), _assistant("2"), _user("2+2?"), _assistant("4")
+    ]
