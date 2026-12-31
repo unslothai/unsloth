@@ -128,6 +128,8 @@ export interface TrainingConfigState {
   gradientAccumulation: number;
   weightDecay: number;
   warmupSteps: number;
+  /** Embedding runs warm up over this share of the run; null once steps are picked or imported. */
+  warmupRatio: number | null;
   maxSteps: number;
   saveSteps: number;
   saveTotalLimit: number;

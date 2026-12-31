@@ -5,6 +5,7 @@ import * as yaml from "js-yaml";
 import type { BackendModelConfig } from "../api/models-api";
 import type { TrainingConfigState } from "../types/config";
 import { drafterRequestFrom } from "./drafter-config";
+import { exportedWarmup } from "./embedding-warmup";
 import { grpoRequestFrom } from "./grpo-config";
 import { preferenceRequestFrom } from "./preference-config";
 import { loraTargetModules } from "./training-methods";
@@ -86,7 +87,7 @@ export function serializeConfigToYaml(
     embedding_learning_rate: state.embeddingLearningRate,
     batch_size: state.batchSize,
     gradient_accumulation_steps: state.gradientAccumulation,
-    warmup_steps: state.warmupSteps,
+    ...exportedWarmup(state),
     max_steps: state.maxSteps,
     save_steps: state.saveSteps,
     save_total_limit: state.saveTotalLimit,
