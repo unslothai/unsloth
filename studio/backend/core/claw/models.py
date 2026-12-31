@@ -520,7 +520,13 @@ class ModelKeeper:
             return False, str(exc)[:400]
         return True, ""
 
-    async def borrow(self, job: dict, model: str, unattended: bool) -> Any:
+    async def borrow(
+        self,
+        job: dict,
+        model: str,
+        unattended: bool,
+        cancel: Optional[threading.Event] = None,
+    ) -> Any:
         from core.inference.llama_keepwarm import unattended_activity
         from core.scheduled_tasks.scheduler import RunFailed, _plan_swap, _restore_after_swap
 
@@ -536,11 +542,13 @@ class ModelKeeper:
                 WAITING, f"{model_label(model)} loads when nobody is using the current model."
             ) from None
         with unattended_activity():
-            ok, detail = await self.load_model(model, attended = False)
+            ok, detail = await self.load_model(model, cancel, attended = False)
         if ok:
             return swap
         # A failed load can have unloaded the model it was replacing: put that back, as scheduled tasks do.
         await _restore_after_swap(swap, self.claw.app)
+        if cancel is not None and cancel.is_set():
+            raise TurnFailed("cancelled")
         if ok is None:
             raise TurnFailed(WAITING if unattended else "busy", _reason(detail))
         raise TurnFailed(

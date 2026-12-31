@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.claw import carry, engine, lane, models, prompt, runner, store
+from core.claw import carry, engine, lane, models, prompt, runner, store, workspace
 from core.claw import config as claw_config
 from core.claw.approvals import claw_confirmation_rule
 from core.claw.engine import TurnFailed
@@ -385,3 +385,58 @@ async def test_a_borrowed_model_is_given_back_when_the_agent_stops(claw, monkeyp
         assert given == [] and service.runner.swaps == [swap]
     else:
         assert await _until(lambda: not service.runner.swaps) and given == [swap, swap]
+
+
+@pytest.mark.asyncio
+async def test_a_job_brief_fits_the_window_of_the_model_that_runs_it(claw, monkeypatch):
+    service, script, _ = claw
+    run = _own_job("org/small-GGUF:Q4_K_M")
+    workspace.write_job_state("own", "- machine 12 was fine\n" * 600)
+
+    async def state(model = None):
+        window = 4096 if model else 131072
+        return {"ready": True, "loading": False, "model": model, "context": window, "vision": False}
+
+    monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: True)
+    monkeypatch.setattr(service.models, "model_state", state)
+    _run_job(service, "own")
+    assert await _until(lambda: script.calls and run().get("finishedAt"))
+    asked = next(m["content"] for m in script.calls[0]["messages"] if m["role"] == "user")
+    saved = [m for m in studio_db.list_chat_messages(run()["threadId"]) if m["role"] == "user"]
+    assert len(asked) < 3000 and [m["content"][0]["text"] for m in saved] == [asked]
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_job_stops_the_load_of_its_model(claw, monkeypatch):
+    service, script, _ = claw
+    run = _own_job("org/other-GGUF:Q4_K_M")
+    swap, loading, ended, restored = object(), asyncio.Event(), [], []
+
+    async def planned(*_):
+        return swap
+
+    async def restore(given, app):
+        restored.append(given)
+
+    async def load(
+        model,
+        cancel = None,
+        attended = True,
+    ):
+        loading.set()
+        until = time.monotonic() + 3
+        while not (cancel and cancel.is_set()) and time.monotonic() < until:
+            await asyncio.sleep(0.02)
+        ended.append(bool(cancel and cancel.is_set()))
+        return False, "cancelled"
+
+    monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: False)
+    monkeypatch.setattr(scheduler, "_plan_swap", planned)
+    monkeypatch.setattr(scheduler, "_restore_after_swap", restore)
+    monkeypatch.setattr(service.models, "load_model", load)
+    _run_job(service, "own")
+    await asyncio.wait_for(loading.wait(), 10)
+    assert (await service.runner.stop("own")).startswith("Stopped")
+    assert await _until(lambda: not service.runner.tasks)
+    assert ended == [True] and restored == [swap] and script.calls == []
+    assert run()["status"] == "stopped"

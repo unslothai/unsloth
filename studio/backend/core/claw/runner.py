@@ -246,28 +246,28 @@ class JobRunner:
             window = None
             if not is_connection(self.turn_model(job)):
                 window = (await claw.models.model_state()).get("context")
-            if question:
-                user = prompt.user_text(question)
-            elif kind == "heartbeat":
-                user = await asyncio.to_thread(
-                    jobs.heartbeat_user_message,
-                    tasks,
-                    started,
-                    job["timezone"],
-                    await asyncio.to_thread(store.last_delivered_message, job["id"]),
-                    window,
-                )
-            else:
-                user = await asyncio.to_thread(
-                    jobs.run_user_message, job, started, previous, run, window
-                )
             user_id = question["id"] if question else str(uuid.uuid4())
             brief = {"jobRunId": run["id"], "brief": kind, "job": job["slug"]}
-            if not question:
-                await asyncio.to_thread(
-                    save_message, thread_id, user_id, None, "user", user, brief, store.now_ms()
-                )
+
+            def write_brief(window: Optional[int]) -> str:
+                if kind == "heartbeat":
+                    last = store.last_delivered_message(job["id"])
+                    text = jobs.heartbeat_user_message(
+                        tasks, started, job["timezone"], last, window
+                    )
+                else:
+                    text = jobs.run_user_message(job, started, previous, run, window)
+                save_message(thread_id, user_id, None, "user", text, brief, started)
+                return text
+
+            if question:
+                user = prompt.user_text(question)
+            else:
+                user = await asyncio.to_thread(write_brief, window)
             state = await self.wait_model(job, run, cancel)
+            if not question and state.get("context") != window:
+                # The model that runs the job is loaded only now, and its window decides how much fits.
+                user = await asyncio.to_thread(write_brief, state.get("context"))
             served = self.turn_model(job) or state.get("model")
             await asyncio.to_thread(store.set_run_model, run["id"], served)
             system = await asyncio.to_thread(
@@ -455,7 +455,7 @@ class JobRunner:
             return {"ready": True, "vision": vision, "context": None, "model": own}
         if own:
             if not await asyncio.to_thread(_model_is_loaded, own):
-                swap = await self.claw.models.borrow(job, own, run["source"] == "schedule")
+                swap = await self.claw.models.borrow(job, own, run["source"] == "schedule", cancel)
                 self.swaps.append(swap)
             return await self.claw.models.model_state(own)
         return await self.claw.models.ensure_model(cancel, notify = False, wait_s = 15 * 60)
