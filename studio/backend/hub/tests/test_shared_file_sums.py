@@ -14,6 +14,7 @@ import pytest
 
 from hub.schemas.inventory import OrphanCompanionsResponse
 from hub.services.models import cache_inventory, companion_cleanup
+from hub.utils.gguf import gguf_variant_key
 
 GGUF_REPO, GGUF_REPO_2 = "unsloth/FLUX.2-klein-4B-GGUF", "city96/FLUX.2-klein-4B-gguf"
 BASE_REPO = "black-forest-labs/FLUX.2-klein-4B"
@@ -159,6 +160,20 @@ def test_deleting_a_model_with_the_model_that_needs_it_names_the_shared_file_onc
     assert len(impact["delete_with"]) == len(together) - 1 > 0
     said = impact["reclaimed_bytes"] + sum(row["size_bytes"] for row in impact["delete_with"])
     assert said == _freed_on_disk(tmp_path, together)
+
+
+def test_the_parts_that_a_last_quant_leaves_count_only_what_the_disk_gets_back(
+    monkeypatch, tmp_path
+):
+    from hub.tests.test_companion_assets import H3_AUDIO, H3_GGUF, H3_QUANT_GGUF, H3_QWEN
+
+    model = _on_disk(tmp_path, H3_GGUF, {H3_QUANT_GGUF[0]: 900, H3_QWEN: 5000, H3_AUDIO[0]: 70})
+    os.link(model.revisions[0].files[1].file_path, tmp_path / "used-by-another-model")
+    _install(monkeypatch, model)
+    variant = gguf_variant_key(H3_QUANT_GGUF[0])
+    impact = asyncio.run(companion_cleanup.delete_impact_response(H3_GGUF, variant))
+    assert impact["reclaimed_bytes"] == 900
+    assert [row["size_bytes"] for row in impact["freeable_companions"]] == [70]
 
 
 @pytest.fixture

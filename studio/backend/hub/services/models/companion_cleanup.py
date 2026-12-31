@@ -473,15 +473,16 @@ def _delete_impact_blocking(
         # The orphan list is table-only, so never advertise a base known only by a recorded link.
     parts = companion_assets.hosted_supporting_names(stored_id) if variant else ()
     if parts and removes_last_checkpoint:
+        holders = sorted(required_after.get(stored_id.strip().lower(), ()))
         left = sum(
-            _repo_blob_bytes(r, only = lambda name, _path: name.lower() in parts) for r in repos
+            _repo_blob_bytes(r, only = lambda name, _path: name.lower() in parts, freed = not holders)
+            for r in repos
         )
         left -= sum(
-            _variant_bytes(r, variant, preferred_path, freed = False)
+            _variant_bytes(r, variant, preferred_path, freed = not holders)
             for r in repos
             if not _repo_holds_denoiser(r)
         )
-        holders = sorted(required_after.get(stored_id.strip().lower(), ()))
         if left and (holders or not own.unread):
             entry = {"repo_id": stored_id, "size_bytes": left, "needed_by": holders}
             (retained if holders else freeable).append(entry)
