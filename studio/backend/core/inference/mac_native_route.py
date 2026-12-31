@@ -284,7 +284,7 @@ class _Host(NamedTuple):
     engine_when_short: bool
 
 
-def _host() -> Optional[_Host]:
+def _host(for_the_page: bool) -> Optional[_Host]:
     from core.inference import diffusion_memory as dm
 
     target = resolve_diffusion_device_target()
@@ -296,11 +296,14 @@ def _host() -> Optional[_Host]:
     if mac:
         working_set, _in_use = dm._metal_working_set_mib()
     else:
-        if target.backend != "rocm" or total > _LISTED_UP_TO_RAM_MIB:
+        # Above it the page has its own rule, and on Windows the RAM that is free at the moment decides.
+        up_to = _LISTED_UP_TO_RAM_MIB if for_the_page or sys.platform == "win32" else math.inf
+        if target.backend != "rocm" or total > up_to:
             return None
         best = dm.apu_memory_at_best(target)
-        if best is None or total + dm.apu_dedicated_mib() > _LISTED_UP_TO_RAM_MIB:
+        if best is None or total + dm.apu_dedicated_mib() > up_to:
             return None
+        total += dm.apu_dedicated_mib()
     switch = MAC_NATIVE_WHEN_SHORT_ENV if mac else APU_NATIVE_WHEN_SHORT_ENV
     engine = _native_engine_allowed()
     when_short = os.environ.get(switch, "").strip().lower() not in ("0", "false", "no", "off")
@@ -315,7 +318,7 @@ def largest_gguf_gib_of(
     """The largest GGUF file of this image model that a load with the default options takes here; None where unread."""
     from core.inference.diffusion_engine_router import native_gguf_only
 
-    host = host or _host()
+    host = host or _host(for_the_page = False)
     if fam is None or host is None or (host.target.backend == "mps" and _mlx_draws(fam)):
         return None
     native_only = native_gguf_only(fam, "gguf")
@@ -338,7 +341,7 @@ def largest_gguf_gib() -> dict[str, float]:
     from core.inference.diffusion_families import detect_family
     from core.inference.media_offers import offered_ggufs
 
-    host = _host()
+    host = _host(for_the_page = True)
     found = {}
     for repo in offered_ggufs(video = False) if host else ():
         fam = detect_family(repo)

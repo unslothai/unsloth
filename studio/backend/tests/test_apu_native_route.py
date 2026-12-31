@@ -341,6 +341,30 @@ def test_every_image_gguf_that_is_offered_has_a_limit(ryzen, windows):
         assert limits[base] == limits[klein] > 0
 
 
+def test_the_refusal_on_a_larger_linux_ryzen_names_the_size_that_loads(ryzen, monkeypatch):
+    from core.inference import mac_native_route as route
+    from core.inference.diffusion import DiffusionBackend
+
+    repo, limit = "unsloth/Qwen-Image-Edit-GGUF", 13.5
+    ryzen(32)
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_target_for_ordinal",
+        lambda *_a, **_k: route.resolve_diffusion_device_target(),
+    )
+    fam = detect_family(repo)
+    assert route.largest_gguf_gib() == {}
+    assert route.largest_gguf_gib_of(fam, fam.base_repo) == limit
+    for gib, native in ((13.4, True), (13.6, False)):
+        monkeypatch.setitem(route._GGUF_BYTES, (repo, "a.gguf"), int(gib * 1024) * MIB)
+        assert _outgrows((repo, "a.gguf")) is native
+    files = [("a.gguf", 14 * 1024 * MIB), ("text_encoder/model.safetensors", 8801 * MIB)]
+    message = DiffusionBackend().declared_footprint_shortfall(
+        fam, repo, fam.base_repo, kind = "gguf", declared_files = files, gguf_filename = "a.gguf"
+    )
+    assert "A quant whose own GGUF file has at most 14.4 GB loads on this device" in message
+
+
 def test_a_16_gb_windows_pc_takes_the_small_text_encoder(ryzen, monkeypatch):
     from core.inference.diffusion_families import sd_cpp_text_encoders_for
 
