@@ -27,6 +27,7 @@ export function pickReleased(run: { statusKnown: boolean; generating: boolean; q
 
 export function shownQueue(shown: ImageQueueJob[], next: ImageQueueJob[]): ImageQueueJob[] {
   if (shown.length === 0 && next.length === 0) return shown;
+  // While a job runs, each new list makes the page try again to follow it.
   if (queueBusy(next)) return next;
   return JSON.stringify(shown) === JSON.stringify(next) ? shown : next;
 }

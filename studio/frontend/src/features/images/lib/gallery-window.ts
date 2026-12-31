@@ -3,6 +3,7 @@
 
 import type { GalleryImage, GalleryPage } from "../api.ts";
 
+// The server gives no more per request.
 const MAX_PER_REQUEST = 200;
 
 /** Null if stale; a held selection adds a page. */
