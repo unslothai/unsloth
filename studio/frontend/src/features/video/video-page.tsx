@@ -305,7 +305,7 @@ import {
   recipeModelToReload,
   restoredModelLanded,
 } from "@/lib/recipe-precision";
-import { ggufQuantLabel } from "@/features/model-picker";
+import { ggufQuantLabel, h3TaskOfFile } from "@/features/model-picker";
 import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
 import { loraFuseLabel } from "@/features/images/lib/lora-fuse";
 import { reseedAction } from "@/lib/failed-load-reseed";
@@ -3365,12 +3365,13 @@ function VideoGenerator({
           const agreed = agreedOffer.current;
           agreedOffer.current = null;
           const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
+          const h3Task = opts.h3Task ?? h3TaskOfFile(opts.filename);
           const offers = opts.displayRepoId || opts.baseRepo || companionsOnly || source !== "hub"
             ? null
             : await offersOf(
                 { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
                 async (offer) => {
-                  const target = { kind: offer.loadKind, filename: offer.filename };
+                  const target = { kind: offer.loadKind, filename: offer.filename, h3Task };
                   const { precision } = offer;
                   const found = await planFor(offer.repoId, target, {
                     ...currentLoadAdvanced(offer.repoId, target, familyOverrideRequired),
@@ -3378,6 +3379,7 @@ function VideoGenerator({
                   });
                   return { plan: found, entries: diffusionStagingEntries(found.entries, offer.repoId, target) };
                 },
+                h3Task,
               );
           const choice = agreed === JSON.stringify(entries) ? { plan, entries, upgrade: false } : await requestConsent({
             model: askedModelName(repoId, opts, source),

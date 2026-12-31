@@ -99,6 +99,47 @@ test("12 GB cards get the Q4 file of the large models, not Q2 or Q3", () => {
   ]);
 });
 
+test("a PC too small for the default file gets a smaller one of the same model, never the dev model", () => {
+  const ltx23 = "unsloth/LTX-2.3-GGUF";
+  // Card and free RAM where main offered ltx-2.3-22b-dev, which needs 30 steps instead of 8.
+  const smallPcs = [[6, 10], [8, 8.5], [8, 10.1], [12, 5], [12, 6.2], [0, 16]];
+  for (const [gpuGb, ram] of smallPcs) {
+    assert.match(lead(ltx23, host(gpuGb, ram))?.quant ?? "", /^distilled\//, `${gpuGb} GB card, ${ram} GB of RAM`);
+  }
+  const model = (repo: string, quant?: string) => REPOS[repo].default.includes("/") && quant?.split("/")[0];
+  for (const repo of Object.keys(REPOS)) {
+    const smallest = Math.min(...REPOS[repo].files.filter(([q]) => model(repo, q) === model(repo, REPOS[repo].default)).map(([, , mib]) => mib));
+    for (const gpuGb of [0, ...CARDS]) {
+      for (let ram = 0; ram <= 48; ram += 0.5) {
+        const on = host(gpuGb, ram);
+        if (mediaGgufFit(smallest * MIB, on) === "oom") continue;
+        assert.equal(model(repo, lead(repo, on)?.quant), model(repo, REPOS[repo].default), `${repo}, ${gpuGb} GB, ${ram} GB`);
+      }
+    }
+  }
+});
+
+test("another model of the repository leads only when no file of the default one runs, or when it is on the disk", () => {
+  const files = [
+    ["distilled/m-distilled-Q4_K_M", 14000],
+    ["distilled/m-distilled-Q3_K_M", 13000],
+    ["m-dev-Q3_K_M", 13200],
+    ["m-dev-Q2_K", 6000],
+  ].map(([quant, mib]) => ({ quant: String(quant), filename: `${quant}.gguf`, size_bytes: Number(mib) * MIB }));
+  const start = (gpuGb: number, ram: number, onDisk: string[] = []) =>
+    leadingMediaGguf(
+      "me/m-GGUF",
+      files.map((f) => ({ ...f, downloaded: onDisk.includes(f.quant) })),
+      files[0].quant,
+      false,
+      host(gpuGb, ram),
+    )?.quant;
+  assert.equal(start(8, 10.5), "distilled/m-distilled-Q3_K_M");
+  assert.equal(start(8, 3), "m-dev-Q2_K");
+  assert.equal(start(8, 24, ["m-dev-Q2_K"]), "m-dev-Q2_K");
+  assert.equal(start(8, 24, ["m-dev-Q2_K", "distilled/m-distilled-Q3_K_M"]), "distilled/m-distilled-Q3_K_M");
+});
+
 test("the plain Q2_K of MiniMax-H3, which breaks the video, never leads while another file is there", () => {
   const h3 = "unsloth/MiniMax-H3-GGUF";
   for (const card of CARDS) {
