@@ -1391,13 +1391,13 @@ test("a model's own defaults end an earlier warmup edit", async () => {
     useTrainingConfigStore.getState().selectTrainingModel(id, "embeddings");
     await waitForModelDefaults(id);
     assert.equal(useTrainingConfigStore.getState().warmupSteps, 1);
-    assert.equal(useTrainingConfigStore.getState().warmupStepsEdited, false);
+    assert.equal(useTrainingConfigStore.getState().warmupRatio, 0.03);
     useTrainingConfigStore.getState().setWarmupSteps(0);
-    assert.equal(useTrainingConfigStore.getState().warmupStepsEdited, true);
+    assert.equal(useTrainingConfigStore.getState().warmupRatio, null);
   }
   useTrainingConfigStore.getState().resetToModelDefaults();
   await waitForModelDefaults("example/encoder-b");
-  assert.equal(useTrainingConfigStore.getState().warmupStepsEdited, false);
+  assert.equal(useTrainingConfigStore.getState().warmupRatio, 0.03);
 });
 
 test("YAML opt-outs survive a raw-text or streaming round trip", async () => {

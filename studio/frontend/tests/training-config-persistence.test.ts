@@ -475,19 +475,20 @@ test("a config saved before offload existed takes the Auto default", () => {
   assert.equal(merged.offloadLayers, "auto");
 });
 
-test("a warmup saved before edits were recorded is the user's when it is not the preset's", () => {
-  const merge = (warmupSteps: number, warmupStepsEdited?: boolean) =>
+test("warmup steps saved before the ratio was are the user's when they are not the preset's", () => {
+  const merge = (warmupSteps: number, warmupRatio?: number | null) =>
     mergeTrainingConfig(
       {
         warmupSteps,
-        ...(warmupStepsEdited === undefined ? {} : { warmupStepsEdited }),
+        ...(warmupRatio === undefined ? {} : { warmupRatio }),
         modelDefaultsAppliedFor: "unsloth/all-MiniLM-L6-v2",
         selectedModel: "unsloth/all-MiniLM-L6-v2",
         advancedSettingsBaseline: { warmupSteps: 1 },
       },
-      { trainingMethod: "qlora", warmupStepsEdited: false } as never,
-    ).warmupStepsEdited;
-  assert.equal(merge(7), true);
-  assert.equal(merge(1), false);
-  assert.equal(merge(1, true), true);
+      { trainingMethod: "qlora", warmupRatio: 0.03 } as never,
+    ).warmupRatio;
+  assert.equal(merge(7), null);
+  assert.equal(merge(1), 0.03);
+  assert.equal(merge(1, null), null);
+  assert.equal(merge(7, 0.1), 0.1);
 });

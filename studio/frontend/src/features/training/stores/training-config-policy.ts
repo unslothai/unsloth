@@ -8,6 +8,7 @@ import {
 } from "@/config/training";
 import { getLocale, translate } from "@/i18n";
 import type { DatasetFormat } from "@/types/training";
+import { EMBEDDING_WARMUP_RATIO } from "../lib/embedding-warmup";
 import { isRawTextDatasetFormat } from "../lib/training-methods";
 import type {
   BrowseDatasetSelection,
@@ -110,7 +111,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   advancedSettingsBaseline: null,
   trainOnCompletionsDefaultPendingFor: null,
   trainingToggleChoices: {},
-  warmupStepsEdited: false,
+  warmupRatio: EMBEDDING_WARMUP_RATIO,
   isCheckingDataset: false,
   isDatasetImage: null,
   datasetTotalRows: null,

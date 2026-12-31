@@ -3,24 +3,17 @@
 
 import type { TrainingConfigState } from "../types/config";
 
-const EMBEDDING_WARMUP_RATIO = 0.03;
+export const EMBEDDING_WARMUP_RATIO = 0.03;
 
 type WarmupState = Pick<
   TrainingConfigState,
-  | "isEmbeddingModel"
-  | "modelType"
-  | "maxSteps"
-  | "warmupSteps"
-  | "warmupStepsEdited"
+  "isEmbeddingModel" | "modelType" | "maxSteps" | "warmupSteps" | "warmupRatio"
 >;
 
-/** Embedding runs warm up over a share of the run until the user picks a number of steps. */
 export function embeddingWarmupRatio(state: WarmupState): number | null {
   const isEmbedding =
     state.isEmbeddingModel || state.modelType === "embeddings";
-  return isEmbedding && !state.warmupStepsEdited
-    ? EMBEDDING_WARMUP_RATIO
-    : null;
+  return isEmbedding ? state.warmupRatio : null;
 }
 
 /** The warmup steps the run will use; by epochs their number is not known yet. */
@@ -29,4 +22,14 @@ export function shownWarmupSteps(state: WarmupState): number {
   return ratio !== null && state.maxSteps > 0
     ? Math.ceil(ratio * state.maxSteps)
     : state.warmupSteps;
+}
+
+export function exportedWarmup(state: WarmupState): {
+  warmup_steps?: number;
+  warmup_ratio?: number;
+} {
+  const ratio = embeddingWarmupRatio(state);
+  return ratio !== null && state.maxSteps <= 0
+    ? { warmup_ratio: ratio }
+    : { warmup_steps: shownWarmupSteps(state) };
 }
