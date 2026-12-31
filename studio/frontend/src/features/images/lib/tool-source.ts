@@ -43,15 +43,11 @@ export interface ToolSource {
 
 const REMEMBERED = 8;
 
-/**
- * The picture each tool works on. One that a person picked comes back when the tool is opened again, and when the one picked
- * after it is archived or deleted. One that the page took from the stage does not.
- */
+/** The picture each tool works on. A picked one comes back when the tool is opened again, and when the pick after it is archived or deleted. One the page took from the stage does not. */
 export class ToolSources {
   private now: ToolSource | null = null;
   private at: WorkflowId = "create";
   private picked = false;
-  /** Newest last. */
   private readonly kept = new Map<WorkflowId, ToolSource[]>();
   /** The picture that Create made after the pick: the tool opens with it, and with the pick again once it is gone. */
   private readonly newer = new Map<WorkflowId, string>();
@@ -76,14 +72,12 @@ export class ToolSources {
     if (!this.picked) this.put(tool, this.now, true);
   }
 
-  /** The picture that was picked for this tool, if it is still there. */
   own(tool: WorkflowId): ToolSource | null {
     const newer = this.newer.get(tool);
     if (newer !== undefined && this.isThere(newer)) return null;
     return this.kept.get(tool)?.filter(({ galleryId }) => this.isThere(galleryId)).at(-1) ?? null;
   }
 
-  /** A tool was opened. Returns its own picture if there is one to put back; else a picked one that came along stays with it. */
   open(tool: WorkflowId): ToolSource | null {
     if (this.at === tool) return null;
     this.at = tool;
@@ -97,7 +91,6 @@ export class ToolSources {
     return own;
   }
 
-  /** The picture this tool works on was archived or deleted. Returns the one picked before it. */
   back(tool: WorkflowId): ToolSource | null {
     this.kept.set(tool, (this.kept.get(tool) ?? []).filter(({ galleryId }) => this.isThere(galleryId)));
     this.now = this.own(tool);
@@ -106,7 +99,6 @@ export class ToolSources {
     return this.now;
   }
 
-  /** The loaded model cannot do the open tool: its picture goes along to the next one. */
   move(tool: WorkflowId): void {
     this.kept.delete(tool);
     this.newer.delete(tool);

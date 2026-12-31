@@ -11,7 +11,6 @@ import { readSrc } from "./helpers/kit.ts";
 const upload = { image: "data:upload", galleryId: null };
 const made = (id: string) => ({ image: `data:${id}`, galleryId: id });
 
-/** The page's part: a tool without a picture of its own takes the one on the stage, unless it is the one it has. */
 const page = () => {
   const sources = new lib.ToolSources();
   let shown: { image: string; galleryId: string | null } | null = null;
@@ -85,7 +84,6 @@ test("a picture made in Create after the pick is what Edit, Transform, Inpaint a
       p.open("create");
       p.sources.finished("new", "create", "create");
       assert.equal(p.open(tool, made("new")), "data:new", tool);
-      // Its own results do not bring the older pick back, and a deleted new picture does.
       p.open("create");
       assert.equal(p.open(tool, made("result")), "data:result", tool);
       p.sources.seen([{ id: "image:new", archived: true }]);
@@ -111,7 +109,6 @@ test("the pick stays without a new picture from Create, and in Reference always"
   p.pick(made("a"));
   p.open("create");
   assert.equal(p.open("edit", made("newest")), "data:a");
-  // Made by a tool that changes pictures, or by Create while another tool was open.
   p.open("create");
   p.sources.finished("result", "edit", "create");
   assert.equal(p.open("edit", made("result")), "data:a");
@@ -152,7 +149,6 @@ test("a removed or archived picture does not come back", () => {
   p.open("create");
   const item = (archived: boolean) => [{ id: "image:a", archived }, { id: "image:b", archived: false }];
   p.sources.seen(item(true));
-  // Deleted for good: it is in no list any more.
   p.sources.seen([]);
   assert.equal(p.open("edit", made("b")), "data:b");
 
@@ -190,7 +186,6 @@ test("when a clicked result is deleted, the picture that was picked before it is
     p.open("create");
     assert.equal(p.open("edit", made("newest")), first.image);
   }
-  // Also where the page took the first one from the stage.
   const p = page();
   p.open("edit", made("a"));
   p.pick(made("result"));
@@ -227,7 +222,6 @@ test("the Images page remembers what was picked, and puts it back however the to
   const opened = src.slice(src.indexOf("sources.open(workflow)"), src.indexOf("const pickTool ="));
   assert.match(opened, /if \(own\) putBack\(own, workflow\);[\s\S]*?\}, \[workflow\]\);/);
   assert.match(src, /if \(stagePicture && !own && toolTakesStage\(/);
-  // Every upload, drop, "Use as reference" and "Edit" goes through handleInitChange; the page's own choice does not.
   assert.match(src, /const handleInitChange = useCallback\(\s*\(dataUrl: string \| null, galleryId\?: string\) => changeInit\(dataUrl, galleryId, true\)/);
   assert.match(src, /const startOnStage = [\s\S]{0,260}?changeInit\(dataUrl, picture\.id, false\);/);
   // A read that ends after the next tool was opened is not that tool's picture.

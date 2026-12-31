@@ -7763,7 +7763,6 @@ export function ImagesPage({
     pictureAwaited.current = !pickShowsOnly;
     handleInitChange(null);
   }, [watched, shelved, initSourceId, olderVersion, pickShowsOnly, handleInitChange, putBack, sources, workflow]);
-  // Also for the tools in the sidebar, which only set the workflow.
   useLayoutEffect(() => {
     const own = sources.open(workflow);
     if (own) putBack(own, workflow);
