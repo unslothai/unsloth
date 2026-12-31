@@ -175,6 +175,53 @@ def test_gemma4_fp8_experts_are_the_checkpoints(tmp_path, monkeypatch, packed):
     assert torch.isfinite(logits).all()
 
 
+@pytest.mark.parametrize(
+    "capability,experts,packed",
+    [((8, 6), 128, False), ((8, 9), 128, True), ((12, 0), 128, True), ((8, 9), 8, False)],
+)
+def test_experts_transformers_can_join_stay_packed_where_that_is_not_slower(
+    monkeypatch, capability, experts, packed
+):
+    from unsloth_zoo.temporary_patches import moe_fp8_grouped
+
+    monkeypatch.delenv(loader.PACKED_EXPERTS_ENV, raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
+    monkeypatch.setattr(moe_fp8_grouped, "fp8_fused_enabled", lambda device: True)
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    entries = {(e, "up_proj", "weight"): None for e in range(experts)}
+    plan = [{"runs_packed": True, "entries": entries}]
+    assert loader._fp8_rows_stay_packed(plan, None, {"": 0}) == packed
+    assert loader._fp8_rows_stay_packed(plan, None, None) == packed
+    for device_map in ({"": "cpu"}, {"model.layers.0": 0, "model.layers.1": "disk"}):
+        assert not loader._fp8_rows_stay_packed(plan, None, device_map)
+    assert not loader._fp8_rows_stay_packed([dict(plan[0], runs_packed = False)], None, None)
+    monkeypatch.setenv(loader.PACKED_EXPERTS_ENV, "1")
+    assert loader._fp8_rows_stay_packed(plan, None, None)
+    monkeypatch.setenv(loader.PACKED_EXPERTS_ENV, "0")
+    assert not loader._fp8_rows_stay_packed(plan, None, None)
+
+
+@pytest.mark.parametrize("stay", [True, False])
+@pytest.mark.parametrize("build", ["_qwen3", "_mixtral"])
+def test_packed_and_joined_experts_hold_the_same_values(tmp_path, monkeypatch, build, stay):
+    if not loader._transformers_scales_experts():
+        pytest.skip("this transformers cannot join them, so they are always packed")
+    monkeypatch.setattr(loader, "_fp8_rows_stay_packed", lambda *args: stay)
+    source = globals()[build]()
+    want = _write(source, str(tmp_path))
+    if build == "_mixtral":
+        _names_of_mixtral(str(tmp_path))
+    model, info = _load(type(source), str(tmp_path))
+    assert not info["missing_keys"], info["missing_keys"]
+    stacks = dict(model.named_parameters())
+    for name, values in want.items():
+        got = stacks[name]
+        assert (got.dtype == torch.uint8) == stay, name
+        got = got.dequantize(torch.bfloat16) if stay else got
+        assert torch.allclose(got.float(), values.float(), rtol = 1e-2, atol = 1e-6), name
+
+
 def test_experts_transformers_can_join_have_their_scales(tmp_path, monkeypatch):
     source = _qwen3()
     want = _write(source, str(tmp_path))

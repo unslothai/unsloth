@@ -811,6 +811,30 @@ def _transformers_release() -> tuple:
     return Version(transformers.__version__).release
 
 
+# RTX 5060 Ti, 128 experts per layer: packed FP8 trained as fast as 16 bit or up to 19% faster. Mixtral's 8 large experts: 2 to 11% slower.
+_FP8_ROWS_MIN_EXPERTS = 64
+
+
+def _fp8_rows_stay_packed(plan, model, device_map) -> bool:
+    """Transformers would load these experts in 16 bit, which takes twice the memory."""
+    places = {str(v) for v in device_map.values()} if isinstance(device_map, dict) else set()
+    if (
+        not torch.cuda.is_available()
+        or places & {"cpu", "disk", "meta"}
+        or not packed_experts_enabled()
+        or not _runs_row_scaled_fp8()
+        or not all(item["runs_packed"] for item in plan)
+    ):
+        return False
+    if os.environ.get(PACKED_EXPERTS_ENV, "").strip():
+        return True  # asked for by the user
+    experts = min(len({idx for idx, _, _ in item["entries"]}) for item in plan)
+    return (
+        experts >= _FP8_ROWS_MIN_EXPERTS
+        and _fp8_experts_keep_16bit_reason(_zoo(), model, torch.device("cuda")) is None
+    )
+
+
 def _before_loading(
     quantizer,
     model,
@@ -837,7 +861,7 @@ def _before_loading(
     stack = plan[0]["stacks"][0]
     joins = _transformers_joins_experts(model, stack)
     formats = {item["fmt"] for item in plan}
-    if joins and formats == {"fp8_row"}:
+    if joins and formats == {"fp8_row"} and not _fp8_rows_stay_packed(plan, model, device_map):
         return
     # Mixtral's NVFP4 experts load right in 16-bit there, and train 16% faster than packed (RTX 3060).
     if formats == {"nvfp4"} and _renamed(plan[0]):
