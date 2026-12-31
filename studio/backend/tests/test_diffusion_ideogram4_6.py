@@ -196,9 +196,40 @@ def test_t2i_passes_size_and_no_references(ideogram46_backend):
     assert call["negative_prompt"] == ""
 
 
-def test_one_reference_without_size_returns_the_reference_size(ideogram46_backend):
-    from core.inference.diffusion_ideogram4_6 import snapback_available
+@pytest.mark.parametrize(
+    "size, used", [((200, 200), (256, 256)), ((100, 300), (256, 768)), ((300, 256), (300, 256))]
+)
+def test_a_small_picture_is_enlarged_instead_of_refused(ideogram46_backend, size, used):
+    backend, pipe, _ = ideogram46_backend
+    backend.generate(
+        prompt = "put the logo of image 2 on the wall",
+        width = None,
+        height = None,
+        steps = 12,
+        guidance = 1.0,
+        seed = 1,
+        init_image = _png_b64(*size),
+        reference_images = [_png_b64(*size)],
+    )
+    assert [image.size for image in pipe.last_kwargs["reference_images"][0]] == [used, used]
 
+
+def test_a_picture_longer_than_6_to_1_is_still_refused_by_its_own_size(ideogram46_backend):
+    backend, _, _ = ideogram46_backend
+    with pytest.raises(ValueError, match = "Reference image 2 is 1400x200"):
+        backend.generate(
+            prompt = "a wall",
+            width = 1024,
+            height = 1024,
+            steps = 12,
+            guidance = 1.0,
+            seed = 1,
+            init_image = _png_b64(512, 512),
+            reference_images = [_png_b64(1400, 200)],
+        )
+
+
+def test_one_reference_without_size_returns_the_reference_size(ideogram46_backend):
     backend, pipe, _ = ideogram46_backend
     backend.generate(
         prompt = "make the sky green",
@@ -215,7 +246,8 @@ def test_one_reference_without_size_returns_the_reference_size(ideogram46_backen
     assert refs[0][0].size == (1000, 750)
     # With no size, the pipeline renders on its 992 x 736 grid and returns 1000 x 750.
     assert call["width"] is None and call["height"] is None
-    assert call["snapback"] is snapback_available()
+    # Studio restores unchanged areas itself, so the pipeline must not do it a second time.
+    assert call["snapback"] is False
     # An explicit size equal to the grid size is still explicit.
     backend.generate(
         prompt = "make the sky green",
@@ -971,6 +1003,37 @@ def _render(pipe, prompt, **kwargs):
     ).images
 
 
+@pytest.mark.parametrize("with_references", [False, True])
+def test_text_features_end_at_the_text_and_render_the_same_image(with_references):
+    _require_diffusers()
+    _require_qwen3_vl()
+    from PIL import Image
+
+    tmod, pmod = _vendored()
+    pipe = _tiny_pipeline(pmod, tmod)
+    pipe.set_progress_bar_config(disable = True)
+    prompts, extra = ["a red cube", "a red cube on the sky blue"], {}
+    if with_references:
+        reference = Image.new("RGB", (256, 256), "red")
+        extra = {"reference_images": [[reference], []], "snapback": False}
+    lengths = []
+
+    def pad_to_the_sequence(module, args, kwargs):
+        features, total = kwargs["encoder_hidden_states"], kwargs["hidden_states"].shape[1]
+        lengths.append((features.shape[1], total))
+        padding = features.new_zeros(
+            features.shape[0], total - features.shape[1], features.shape[2]
+        )
+        return args, {**kwargs, "encoder_hidden_states": torch.cat([features, padding], dim = 1)}
+
+    short = _render(pipe, prompts, **extra)
+    hook = pipe.transformer.register_forward_pre_hook(pad_to_the_sequence, with_kwargs = True)
+    padded = _render(pipe, prompts, **extra)
+    hook.remove()
+    assert lengths and all(text < total for text, total in lengths)
+    assert torch.allclose(short, padded, atol = 1e-5)
+
+
 def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
     _require_diffusers()
     _require_qwen3_vl()
@@ -995,7 +1058,7 @@ def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
     assert torch.equal(kept, stock)
 
     seen.clear()
-    monkeypatch.setattr(m, "_same_image_without_mask", lambda device: True)
+    monkeypatch.setattr(m, "_drops_full_mask", lambda device: True)
     dropped = _render(pipe, "a red cube")
     assert seen and all(x is None for x in seen)
     assert torch.allclose(dropped, stock, atol = 1e-5)
@@ -1015,53 +1078,19 @@ def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
         assert seen and all(x is not None and not bool(x.all()) for x in seen)
 
 
-@pytest.mark.parametrize(
-    "name, drops",
-    [
-        ("Tesla T4", True),
-        ("NVIDIA L4", False),
-        ("NVIDIA A100-SXM4-40GB", False),
-        ("NVIDIA GeForce RTX 2080 Ti", False),
-        ("NVIDIA GeForce RTX 5090", False),
-        ("AMD Radeon 8060S", False),
-    ],
-)
-def test_only_cards_with_the_same_image_drop_the_mask(monkeypatch, name, drops):
+def test_nvidia_cards_drop_the_full_mask_and_other_devices_keep_it(monkeypatch):
     from core.inference import diffusion_ideogram4_6 as m
 
-    asked = []
-    monkeypatch.setattr(torch.cuda, "get_device_name", lambda device: asked.append(device) or name)
     monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
     card = torch.device("cuda", 1)
-    assert m._same_image_without_mask(card) is drops
-    assert asked == [card]  # the card the call runs on, not the current one
-    monkeypatch.setenv(m.FULL_SEGMENT_MASK_ENV, "1")
-    assert m._same_image_without_mask(card)
-    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV)
+    monkeypatch.setattr(torch.version, "cuda", "12.8")
+    assert m._drops_full_mask(card)
     for other in ("cpu", "mps", "xpu"):
-        assert not m._same_image_without_mask(torch.device(other))
-
-
-@pytest.mark.parametrize("second, drops", [("Tesla T4", True), ("NVIDIA L4", False), (None, True)])
-def test_a_denoiser_split_over_two_cards_drops_the_mask_only_if_both_may(
-    monkeypatch, second, drops
-):
-    from core.inference import diffusion_ideogram4_6 as m
-
-    names = {0: "Tesla T4", 1: second}
-    monkeypatch.setattr(torch.cuda, "get_device_name", lambda device: names[device.index])
-    monkeypatch.delenv(m.FULL_SEGMENT_MASK_ENV, raising = False)
-    monkeypatch.setattr(m, "_single_segment", lambda *_: True)
-
-    def block(device):
-        weight = types.SimpleNamespace(device = torch.device(device))
-        return types.SimpleNamespace(parameters = lambda: iter([weight]))
-
-    # None: the other blocks wait in host memory (offload), which runs no attention.
-    module = types.SimpleNamespace(layers = [block("cuda:0"), block("cuda:1" if second else "cpu")])
-    ids = types.SimpleNamespace(device = torch.device("cuda:0"), dim = lambda: 2)
-    out = m._full_segment_pre_hook(module, (), {"segment_ids": ids})
-    assert (out == ((), {"segment_ids": None})) if drops else out is None
+        assert not m._drops_full_mask(torch.device(other))
+    monkeypatch.setattr(torch.version, "cuda", None)  # AMD's build of torch
+    assert not m._drops_full_mask(card)
+    monkeypatch.setenv(m.FULL_SEGMENT_MASK_ENV, "1")
+    assert m._drops_full_mask(card)
 
 
 def test_single_segment_memo_follows_the_tensor_and_keeps_none_alive():
