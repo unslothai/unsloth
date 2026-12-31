@@ -7,6 +7,7 @@ next run counts its layers anew."""
 from __future__ import annotations
 
 import functools
+import gc
 import os
 import re
 import sys
@@ -250,3 +251,46 @@ def test_a_closure_of_the_user_still_works():
     _release_traceback_locals(caught.value)
     with pytest.raises(KeyboardInterrupt):
         reward()
+
+
+class _Root(torch.autograd.Function):
+    """Its context lives exactly as long as the graph after it, also where only torch holds that."""
+
+    @staticmethod
+    def forward(ctx, hidden, seen):
+        ctx.mark = _Stops()
+        seen.append(weakref.ref(ctx.mark))
+        return hidden.clone()
+
+    @staticmethod
+    def backward(ctx, grad):
+        return grad, None
+
+
+def test_a_stop_while_torch_compiles_a_layer_frees_the_graph_before_it():
+    def backend(graph, inputs):
+        raise KeyboardInterrupt
+
+    layer, seen = torch.compile(lambda hidden: hidden.sin() * 2, backend = backend), []
+
+    def run():
+        layer(_Root.apply(torch.ones(4, requires_grad = True), seen))
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        run()
+    assert seen[0]() is not None
+    _release_traceback_locals(caught.value)
+    gc.collect()
+    assert seen[0]() is None
+
+
+def test_tensors_in_frames_of_the_user_keep_their_graph():
+    kept = torch.ones(4, requires_grad = True) * 2
+
+    def step(batch):
+        raise ValueError
+
+    with pytest.raises(ValueError) as caught:
+        step(dict(hidden = kept))
+    _release_traceback_locals(caught.value)
+    assert kept.grad_fn is not None

@@ -8507,12 +8507,29 @@ def _release_traceback_locals(error):
     while error is not None and id(error) not in seen:
         seen.add(id(error))
         for frame, _ in _traceback.walk_tb(error.__traceback__):
+            _cut_graph_in_torch_frame(frame)
             try:
                 frame.clear()
             except RuntimeError:
                 continue  # still running, like the frame we are in
             _release_what_clear_leaves(frame)
         error = error.__cause__ or error.__context__
+
+
+def _cut_graph_in_torch_frame(frame):
+    """A stop while torch.compile traces a layer leaves its input in many of the compiler's closures. They all share one
+    tensor object, so cutting that off frees the graph before it. Tensors in frames of the user stay as they are."""
+    if not str(frame.f_globals.get("__name__", "")).startswith("torch."):
+        return
+    for value in list(frame.f_locals.values()):
+        if isinstance(value, dict):
+            value = list(value.values())
+        for tensor in value if isinstance(value, (list, tuple)) else (value,):
+            if type(tensor) is torch.Tensor and tensor.grad_fn is not None:
+                try:
+                    tensor.detach_()
+                except RuntimeError:
+                    pass  # a view
 
 
 def _release_what_clear_leaves(frame):
