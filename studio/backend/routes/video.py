@@ -223,7 +223,7 @@ def _plan_video_files(
 
 @router.post("/video/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("video")
-@media_plan_route()
+@media_plan_route
 async def video_download_plan(
     request: VideoLoadRequest, current_subject: str = Depends(get_current_subject)
 ):

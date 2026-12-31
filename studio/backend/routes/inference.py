@@ -59678,7 +59678,7 @@ def _plan_image_files(
 
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("image")
-@media_plan_route()
+@media_plan_route
 async def diffusion_download_plan(
     request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
 ):

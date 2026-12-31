@@ -5,8 +5,9 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import wraps
 
 # asyncio.to_thread copies it to the request's own threads; a load on another thread keeps reading the card live.
 _MEDIA_PLAN: ContextVar[bool] = ContextVar("media_plan", default = False)
@@ -21,10 +22,14 @@ def media_plan_scope(on: bool = True):
         _MEDIA_PLAN.reset(token)
 
 
-@asynccontextmanager
-async def media_plan_route():
-    with media_plan_scope():
-        yield
+def media_plan_route(route):
+    # On Python 3.9 an async context manager cannot decorate a route.
+    @wraps(route)
+    async def wrapper(*args, **kwargs):
+        with media_plan_scope():
+            return await route(*args, **kwargs)
+
+    return wrapper
 
 
 def cuda_media_plan() -> bool:
