@@ -68,7 +68,6 @@ export function popupKeys(event: KeyboardEvent<HTMLElement>) {
   ];
   if (rows.length === 0) return;
   if (typing && key === "Enter") {
-    // A box with its own form adds what was typed. The others search the rows.
     if (!target.value.trim() || target.form) return;
     event.preventDefault();
     rows[0].click();
