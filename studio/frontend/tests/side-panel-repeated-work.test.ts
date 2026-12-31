@@ -74,3 +74,61 @@ test("a new line in a full canvas console draws only itself", async () => {
   assert.doesNotMatch(container.textContent, /line 0;/);
   await settle(() => root.unmount());
 });
+
+test("a hidden editor preview decodes no frames, and shows the newest one when it comes back", async () => {
+  const drawn: number[] = [];
+  let send: (frame: number) => void = () => undefined;
+  let end = () => {};
+  const { EditorPreviewPanel } = load<{ EditorPreviewPanel: react.FC<Props> }>("features/chat/editor-preview/editor-preview-panel.tsx", {
+    "@/features/auth": { authFetch: async () => ({ ok: true, body: {}, json: async () => ({ id: "s", pairing: "p" }) }) },
+    "@/components/ui/button": { Button: (props: Props) => ((start = (props.children as unknown[])?.includes?.("Start preview") ? (props.onClick as () => void) : start), null) },
+    "./frame-stream": {
+      readFrames: (_: unknown, onFrame: (frame: Uint8Array) => void) => {
+        send = (frame) => onFrame(Uint8Array.of(frame));
+        return new Promise<void>((resolve) => {
+          end = resolve;
+        });
+      },
+    },
+  });
+  let start: () => void = () => undefined;
+  Object.assign(globalThis, {
+    createImageBitmap: async (blob: Blob) => ({ width: 1, height: 1, frame: new Uint8Array(await blob.arrayBuffer())[0], close() {} }),
+  });
+  Object.assign(globalThis.window, { location: { hostname: "localhost" }, setInterval: () => 0, clearInterval() {}, setTimeout, clearTimeout });
+  Object.assign(globalThis.document, { addEventListener() {}, removeEventListener() {} });
+  const container = createContainer();
+  const make = container.ownerDocument as unknown as { createElement: (name: string) => object };
+  const { createElement } = make;
+  make.createElement = (name) =>
+    name === "canvas"
+      ? Object.assign(createElement(name), {
+          getContext() {
+            return { canvas: this, transferFromImageBitmap: (bitmap: { frame: number }) => drawn.push(bitmap.frame) };
+          },
+        })
+      : createElement(name);
+  const root = createRoot(container as never);
+  const show = (shown: boolean) => settle(() => root.render(react.createElement(EditorPreviewPanel, { shown })));
+  const frame = async (number: number) => {
+    await settle(() => send(number));
+    for (const draw of frames.splice(0)) await settle(draw);
+  };
+  await show(true);
+  await settle(start);
+  await frame(1);
+  assert.deepEqual(drawn, [1]);
+  await show(false);
+  await frame(2);
+  await frame(3);
+  assert.deepEqual(drawn, [1]);
+  await show(true);
+  for (const draw of frames.splice(0)) await settle(draw);
+  assert.deepEqual(drawn, [1, 3]);
+  await show(false);
+  await frame(4);
+  await settle(end);
+  assert.deepEqual(drawn, [1, 3, 4], "the last frame of a session that ended while hidden");
+  make.createElement = createElement;
+  await settle(() => root.unmount());
+});
