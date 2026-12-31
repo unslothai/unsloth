@@ -41,9 +41,11 @@ class LocationListing:
 
     hub_caches: dict[str, tuple[Path, ...]]
     file_dirs: dict[str, tuple[Path, ...]]
+    # A cache that names no repo, because it is empty or cannot be listed.
+    unlisted: tuple[Path, ...] = ()
 
     def caches_holding(self, repo: str) -> tuple[Path, ...]:
-        return self.hub_caches.get(f"models--{repo.replace('/', '--')}".lower(), ())
+        return self.hub_caches.get(f"models--{repo.replace('/', '--')}".lower(), self.unlisted)
 
     def dirs_holding(self, *names: str) -> list[Path]:
         first, *rest = (self.file_dirs.get(name.lower(), ()) for name in names)
@@ -161,12 +163,13 @@ def _build_custom_folder_listing(path: Path, recursive: bool) -> LocationListing
 
 def _build_cache_listing(root: Path) -> LocationListing:
     # Uncapped: a cache over the custom-folder entry cap must not lose the repo asked for.
+    entries = _list_entries(root, None)
     repos = [
         entry.name.lower()
-        for entry in _list_entries(root, None)
+        for entry in entries
         if entry.name.lower().startswith("models--") and _entry_is(entry, "dir")
     ]
-    return LocationListing({name: (root,) for name in repos}, {})
+    return LocationListing({name: (root,) for name in repos}, {}, () if entries else (root,))
 
 
 def _bounded(
@@ -288,15 +291,24 @@ def find_in_hub_caches(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opt
 def _main_snapshots(hub_cache: Path, repo: str) -> Iterator[Path]:
     exact = f"models--{repo.replace('/', '--')}"
 
-    entries = _list_entries(hub_cache, None)
-    # Security: the pickle scan knows a cached repo by this prefix, in this case only.
-    names = [
-        e.name for e in entries if e.name.startswith("models--") and e.name.lower() == exact.lower()
-    ]
-    if not entries:
+    def names() -> Iterator[str]:
+        # A disk that ignores case would answer for another spelling, so only a listing tells there.
+        ignores_case = (hub_cache / exact.swapcase()).exists()
+        if not ignores_case:
+            yield exact
+        entries = _list_entries(hub_cache, None)
+        # Security: the pickle scan knows a cached repo by this prefix, in this case only.
+        same = {
+            e.name
+            for e in entries
+            if e.name.startswith("models--") and e.name.lower() == exact.lower()
+        }
         # A shared cache can be readable without being listable.
-        names = [exact]
-    for name in sorted(names, key = lambda name: (name != exact, name)):
+        if ignores_case and (exact in same or not entries):
+            yield exact
+        yield from sorted(same - {exact})
+
+    for name in names():
         repo_dir = hub_cache / name
         try:
             rev = (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip()

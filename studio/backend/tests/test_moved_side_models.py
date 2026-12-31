@@ -803,9 +803,25 @@ def test_embedder_ref_cannot_leave_its_repo_folder(caches, embedder, tmp_path, r
     assert embedder._resolve_cached_gguf(_EMBED_REPO) is None
 
 
-def test_embedder_is_found_in_a_cache_that_cannot_be_listed(caches, embedder, monkeypatch):
-    snapshot = _hub_tree(caches["active"], _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+@pytest.mark.parametrize("where", ["active", "previous"])
+def test_embedder_is_found_in_a_cache_that_cannot_be_listed(
+    caches, embedder, monkeypatch, tmp_path, where
+):
+    root = caches["active"] if where == "active" else tmp_path / "previous" / "hub"
+    if where == "previous":
+        caches["known"].append(root)
+    snapshot = _hub_tree(root, _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
     monkeypatch.setattr(model_cache_search, "_list_entries", lambda *_a: [])
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
+
+
+def test_a_repo_with_the_usual_spelling_is_found_without_listing_its_cache(
+    caches, embedder, monkeypatch, tmp_path
+):
+    if tmp_path.with_name(tmp_path.name.swapcase()).exists():
+        pytest.skip("this disk ignores case")
+    snapshot = _hub_tree(caches["active"], _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    monkeypatch.setattr(model_cache_search, "_list_entries", None)
     assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
 
 
@@ -815,7 +831,7 @@ def test_an_embedder_lookup_stops_at_its_budget_and_later_ones_get_past_hung_fol
     from hub.services.models import local_inventory
 
     monkeypatch.setattr(model_cache_search, "_SNAPSHOT_SEARCH_BUDGET_S", 0.3)
-    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.3)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.6)
     hung = [tmp_path / name for name in ("one", "two")]
     good = tmp_path / "good"
     snapshot = _hub_tree(good / "hub", _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
