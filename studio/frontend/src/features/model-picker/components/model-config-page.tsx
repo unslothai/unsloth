@@ -4089,6 +4089,7 @@ export function ModelConfigPage({
     : [];
   const memoryEstimate = useMemoryEstimate(memoryEstimateRequest, {
     gpuDevices: target.isGguf ? estimateGpuDevices : undefined,
+    resident: pricingResident && !residentModelLoading,
   });
   const estimateAwaitingProbe =
     memoryEstimateRequest == null &&

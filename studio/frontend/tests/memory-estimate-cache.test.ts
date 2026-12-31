@@ -143,3 +143,36 @@ test("only a model's first estimate skips the debounce; edits while it runs are 
   t.mock.timers.tick(250);
   assert.equal(calls, 2, "the settled value is priced once");
 });
+
+test("loading a model with unchanged settings prices it again", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const harness = hookHarness();
+  let calls = 0;
+  const live = loadWithStubs<typeof HookModule>(
+    new URL("../src/features/model-picker/hooks/use-memory-estimate.ts", import.meta.url),
+    {
+      react: harness.fakeReact,
+      "@/hooks/use-system": { fetchSystemInfo: async () => ({ memory_refreshed: true }) },
+      "../api/memory-estimate": {
+        fetchMemoryEstimate: () => {
+          calls += 1;
+          return new Promise(() => {});
+        },
+      },
+      "../model-config/llama-extra-args": llamaExtraArgs,
+      "../model-config/estimate-context": estimateContext,
+    },
+  );
+  const request = { modelPath: "org/pinned-GGUF", nCtx: 8192, nParallel: 1, nBatch: 2048 };
+  const show = (resident: boolean) => {
+    harness.render(() => live.useMemoryEstimate(request, { resident }));
+    t.mock.timers.tick(250);
+  };
+  show(false);
+  show(false);
+  assert.equal(calls, 1);
+  show(true);
+  assert.equal(calls, 2, "the load finished");
+  show(false);
+  assert.equal(calls, 3, "the model was unloaded");
+});

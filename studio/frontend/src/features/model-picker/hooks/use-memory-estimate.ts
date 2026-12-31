@@ -130,12 +130,15 @@ export function useMemoryEstimate(
   {
     refreshMemory = false,
     gpuDevices,
-  }: { refreshMemory?: boolean; gpuDevices?: SystemGpuDevice[] } = {},
+    resident = false,
+  }: { refreshMemory?: boolean; gpuDevices?: SystemGpuDevice[]; resident?: boolean } = {},
 ): MemoryEstimateState {
   const inventory = splitInventory(request, gpuDevices);
   const refreshSplitMemory = inventory?.usesFreeMemory === true;
   const settings = estimateKey(request, inventory);
-  const key = refreshMemory && settings !== null ? `probe:${settings}` : settings;
+  // A loaded model is priced by what it runs, so loading it with the same settings asks again.
+  const prefix = refreshMemory ? "probe:" : resident ? "resident:" : "";
+  const key = settings !== null ? `${prefix}${settings}` : null;
   // Computed in render: the clearing effect runs after paint and would flash old numbers.
   const currentIdentity =
     request == null
