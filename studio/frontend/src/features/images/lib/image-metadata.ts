@@ -1333,7 +1333,6 @@ export function recipeSettings(
   };
 }
 
-/** What a file of another program leaves open: the tool for its pictures, and a prompt that could not be read. */
 export function completeImport(
   recipe: ImportedRecipe,
   settings: RestorableRecipe,
@@ -1546,7 +1545,6 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     (typeof link[0] === "string" || typeof link[0] === "number")
       ? graph[String(link[0])]
       : undefined;
-  // A switch with a readable setting stands for the input it lets through.
   const source = (link: unknown): unknown => {
     for (let hop = 0; hop < 8; hop++) {
       const n = at(link);
@@ -1574,7 +1572,7 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     }
     return undefined;
   };
-  // Only a text that arrives as it is written. A node that changes or generates it gives nothing.
+  // Only literal text counts, including StringConcatenate of it; a node that changes or generates text gives nothing.
   const textAt = (v: unknown, depth = 0): string | undefined => {
     const given = source(v);
     if (typeof given === "string") return given;
@@ -1620,7 +1618,6 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
         const [first, second] = pair.map((side) => textsOf(side, positive));
         return first && second && [...new Set([...first, ...second])];
       }
-      // Two outputs: the first is the positive side, the second the negative one.
       const output = Number(link[1] ?? 0);
       const keys = output === 0 ? COMFY_PROMPT_INPUTS : output === 1 ? ["negative_prompt"] : [];
       const written = keys.filter((key) => key in given);

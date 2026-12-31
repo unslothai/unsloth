@@ -29,7 +29,6 @@ const sampled = (positive: unknown, negative: unknown, nodes: Nodes, more = {}) 
   read({ ...TEXT, ...nodes, "3": ["KSampler", { seed: 18, steps: 20, cfg: 4, denoise: 1, positive, negative, ...more }] });
 const words = (r: ReturnType<typeof read>) => [r.prompt, r.negative_prompt];
 
-// The nodes between the texts and the sampler as the published workflows have them.
 const PUBLISHED: Record<string, () => ReturnType<typeof read>> = {
   "FLUX.2 klein edit": () =>
     read({
@@ -126,7 +125,6 @@ test("an import without a prompt keeps the text in the box and says so", () => {
   assert.equal(notAppliedNote(missed), `Not applied: ${TOLD}.`);
   const pasted = importedRecipe({ parameters: "Steps: 20, Sampler: Euler, CFG scale: 7, Seed: 5, Size: 512x512" })!;
   assert.deepEqual(complete(pasted, []).missed, [TOLD]);
-  // Studio's own pictures can be made without a prompt.
   const own = complete({ prompt: "", schema_version: 1, workflow: "upscale" }, []);
   assert.deepEqual([own.settings.prompt, own.missed], ["", []]);
 });
