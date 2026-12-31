@@ -414,6 +414,23 @@ def checkpoint(
     return path
 
 
+def moe_layer_modes():
+    """compile = False, and True where Unsloth compiles the layers of a mixture-of-experts model under pp."""
+    import torch
+    return (
+        (False, True) if tuple(map(int, torch.__version__.split(".")[:2])) >= (2, 13) else (False,)
+    )
+
+
+def ran_compiled(results, compiled):
+    """Every rank compiled its layers, and none of them went back to eager."""
+    for res in results:
+        blocks = res["compiled"].values()
+        assert any(b["compiled"] for b in blocks) == compiled, res["compiled"]
+        for b in blocks:
+            assert not b["fallback"] + b["recompile_limit"] + b["compile_error"], res["compiled"]
+
+
 def train(
     tmp,
     name,
