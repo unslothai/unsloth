@@ -440,21 +440,33 @@ cu124onlytorch240 = [
 ]
 cu118onlytorch250 = [
     "xformers==0.0.28.post2 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    # transformers 5.19 and newer need torch 2.6.
+    "transformers<5.19.0",
 ]
 cu121onlytorch250 = [
     "xformers==0.0.28.post2 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    # transformers 5.19 and newer need torch 2.6.
+    "transformers<5.19.0",
 ]
 cu124onlytorch250 = [
     "xformers==0.0.28.post2 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    # transformers 5.19 and newer need torch 2.6.
+    "transformers<5.19.0",
 ]
 cu118onlytorch251 = [
     "xformers==0.0.29.post1 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    # transformers 5.19 and newer need torch 2.6.
+    "transformers<5.19.0",
 ]
 cu121onlytorch251 = [
     "xformers==0.0.29.post1 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    # transformers 5.19 and newer need torch 2.6.
+    "transformers<5.19.0",
 ]
 cu124onlytorch251 = [
     "xformers==0.0.29.post1 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",
+    # transformers 5.19 and newer need torch 2.6.
+    "transformers<5.19.0",
 ]
 cu118onlytorch260 = [
     "xformers==0.0.29.post3 ; ('linux' in sys_platform or sys_platform == 'win32') and (platform_machine == 'AMD64' or platform_machine == 'x86_64')",

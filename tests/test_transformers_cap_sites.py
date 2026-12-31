@@ -51,6 +51,10 @@ NEWLY_ADMITTED = (
     "5.18.0",
 )
 
+# These extras install torch 2.5; transformers 5.19.0 is the first release that fails to import on it.
+TORCH_25_EXTRA = re.compile(r"cu\d+onlytorch25[01]")
+FIRST_TRANSFORMERS_NEEDING_TORCH_26 = Version("5.19.0")
+
 # Keyed on (workflow, exact requirement), never the workflow alone.
 PINNED_BY_DESIGN: dict[tuple[str, str], str] = {}
 
@@ -77,8 +81,10 @@ def _pyproject_transformers() -> list[Requirement]:
     data = _toml()
     project = data.get("project") or {}
     raws: list[str] = list(project.get("dependencies") or [])
-    for extra in (project.get("optional-dependencies") or {}).values():
-        raws.extend(extra)
+    for name, extra in (project.get("optional-dependencies") or {}).items():
+        # Their lower cap is on purpose; test_torch_25_extras_keep_a_transformers_that_runs checks it.
+        if not TORCH_25_EXTRA.fullmatch(name):
+            raws.extend(extra)
     out = []
     for raw in raws:
         try:
@@ -246,6 +252,19 @@ def test_pyproject_declares_one_transformers_window() -> None:
     )
 
 
+def test_torch_25_extras_keep_a_transformers_that_runs() -> None:
+    """5.19.0 reads torch.accelerator and 5.20.0+ turns PyTorch off, so `import unsloth` crashes."""
+    extras = _toml()["project"]["optional-dependencies"]
+    leaves = {name: reqs for name, reqs in extras.items() if TORCH_25_EXTRA.fullmatch(name)}
+    assert leaves, "no torch 2.5 extra is left; delete this test and TORCH_25_EXTRA"
+    window = _declared_window()
+    for name, reqs in leaves.items():
+        caps = [r.specifier for r in map(Requirement, reqs) if r.name == "transformers"]
+        assert caps, f"{name} installs torch 2.5 but does not cap transformers"
+        assert FIRST_TRANSFORMERS_NEEDING_TORCH_26 not in caps[0], f"{name}: {caps[0]}"
+        assert "5.18.0" in caps[0] & window, f"{name} leaves no transformers 5.x that runs"
+
+
 def test_pyproject_declares_the_floor_the_lanes_run() -> None:
     window = _declared_window()
     assert _floor(window) == TESTED_FLOOR, (
@@ -409,6 +428,17 @@ def test_the_declared_datasets_window_can_supply_the_declared_ceiling() -> None:
         f"transformers {ceiling} needs huggingface-hub>=2.4.0, which only datasets "
         f"{', '.join(DATASETS_ADMITTING_HUB_2)} allow, but pyproject's datasets window "
         f"{stranded} admits none of them, so pip silently installs an older transformers."
+    )
+
+
+def test_pyproject_declares_one_datasets_window() -> None:
+    """The base dependencies and the extras must agree, as for transformers: a merge from main
+    only moves the extras, so a second window here is the stale one users hit by default.
+    """
+    windows = _pyproject_datasets_windows()
+    assert len(windows) == 1, (
+        f"pyproject.toml declares {len(windows)} different datasets windows across its "
+        f"dependencies and extras: {sorted(windows)}."
     )
 
 
