@@ -177,7 +177,6 @@ def test_the_stop_checkpoint_holds_the_state_of_a_scheduled_one(tmp_path, saved_
         trainer.stopped_state = state
     assert worker._write_mlx_stop_checkpoint(trainer, object(), out) is True
     written = json.loads((out / "checkpoint-10" / "trainer_state.json").read_text())
-    # A state of another step, or a Zoo without it: only the step and the losses.
     minimal = {"global_step": 10, "train_loss_history": [2.0, 1.0]}
     assert written == (state if stopped_at == 10 else minimal)
 
