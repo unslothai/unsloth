@@ -282,7 +282,6 @@ def _hub_snapshot_of(path: str) -> Optional[tuple[str, Path]]:
 
 
 def _single_file_tables(path: str, variants, tables) -> dict[str, str]:
-    """{quant: precision of the table inside its one file}, read from the files on disk."""
     from core.inference.engram_tables import single_file_bundled_table
     from hub.utils.gguf_lookup_tables import local_lookup_info, shard_names
 
@@ -301,12 +300,10 @@ def _with_remembered_engram(
     response: GgufVariantsResponse,
     pinned_to: Optional[str] = None,
 ) -> GgufVariantsResponse:
-    """Answers without the Hub name no Engram tables; fill them from the last Hub answer."""
     if response.engram_tables or not response.variants:
         return response
     path = repo_id if is_local_path(repo_id) else None
     if path is not None:
-        # A model in another Hub cache is listed by its path and loads its repo's tables.
         repo_id, pinned_to = _hub_snapshot_of(path) or ("", None)
     if not _is_valid_repo_id(repo_id):
         return response
@@ -2214,7 +2211,6 @@ _extras_inflight: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
 def _repo_to_list_again(path: str, variants) -> Optional[str]:
-    """The repo of a snapshot path whose tables or split quants the last Hub answer does not name."""
     from hub.utils.gguf_lookup_tables import shard_names
 
     repo_id, snapshot = _hub_snapshot_of(path) or (None, None)
@@ -2237,7 +2233,6 @@ def _repo_to_list_again(path: str, variants) -> Optional[str]:
 async def _with_snapshot_engram(
     answer: "VariantsAnswer", path: str, hf_token: Optional[str]
 ) -> "VariantsAnswer":
-    """A download made outside the app can hold tables no listing has named yet."""
     try:
         repo_id = await _details_thread(_repo_to_list_again, path, answer.response.variants)
         if repo_id is None:
@@ -2250,7 +2245,7 @@ async def _with_snapshot_engram(
         bare = answer.response.model_copy(update = {"engram_tables": [], "variants": cleared})
         response = await _details_thread(_with_remembered_engram, path, bare)
         return answer._replace(response = response)
-    except Exception as exc:  # noqa: BLE001 -- the listing never fails on this
+    except Exception as exc:  # noqa: BLE001
         logger.debug("engram: tables of a cached snapshot skipped (%s)", type(exc).__name__)
         return answer
 

@@ -729,7 +729,6 @@ class TestListing:
                 own_then = {}
             et.remember_listing("Org/M-GGUF", tables_then, own_then)
         snapshots = tmp_path / "other" / "models--Org--M-GGUF" / "snapshots"
-        # The table came with a later revision than the quant.
         other, later = snapshots / ("f" * 40), snapshots / ("a" * 40)
         first, second, own = self.SHARDS
         table = later / "engram/M-engram-Q5_1.gguf_file"
