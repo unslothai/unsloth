@@ -21417,6 +21417,16 @@ _PROMPT_FREE_FLOORS = (
         no_drafter = True,
         min_fit_target = 736,
     ),
+    # A prompt that filled 131,072 tokens left 153 MiB on an RTX 3060, and 345 MiB with these at the same speed.
+    _PromptFreeFloor(
+        frozenset({"gpt-oss"}),
+        "gpt-oss-20b-",
+        (8 * 1024, 15 * 1024),
+        320,
+        320,
+        no_drafter = True,
+        min_fit_target = 512,
+    ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
         _QWEN4_LONG_CTX_QUANTS[0],
