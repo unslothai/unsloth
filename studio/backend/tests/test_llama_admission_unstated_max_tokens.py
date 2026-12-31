@@ -344,8 +344,6 @@ class TestAClientDefaultCapDoesNotHoldTheOtherSlots:
 
 
 class TestWhereAFullCacheEndsARequest:
-    """Two pictures with max_tokens 6200 on an 11,264 cache: charged at the share, one answer was lost."""
-
     PROMPT, CAP, SHARE = 4228, 6200, 5632
     PNG = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
 

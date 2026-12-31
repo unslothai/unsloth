@@ -28162,7 +28162,6 @@ class LlamaCppBackend:
 
     @property
     def full_cache_replay_active(self) -> bool:
-        """A full shared cache pauses a text request and replays it later; False means it ends one."""
         return self._full_cache_replay_active
 
     @property

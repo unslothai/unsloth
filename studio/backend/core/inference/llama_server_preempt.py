@@ -282,14 +282,13 @@ def full_cache_replays(
     supported: bool,
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Whether the spawned server pauses a text request when its shared cache is full, rather than ending one."""
     env = os.environ if env is None else env
     if args_kv_unified(args, env) is False:
-        return True  # Every slot has its own cells, so none can fill another's.
+        return True
     if not supported or args_kv_unified(args, env) is None:
         return False
     if extra_args_preempt_ram(args, env):
-        return True  # Parked in RAM instead.
+        return True
 
     def toggle(flag: str) -> Optional[bool]:
         value = last_toggle(args, (f"--{flag}",), (f"--no-{flag}",))

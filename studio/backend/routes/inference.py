@@ -2286,7 +2286,6 @@ _ADMISSION_REPLAY_GUARD = os.environ.get("UNSLOTH_LLAMA_ADMISSION_REPLAY_GUARD",
 
 
 def _openai_llama_admission_server_replays(llama_backend) -> bool:
-    """Whether a full shared cache pauses a text request instead of ending one."""
     if not _ADMISSION_REPLAY_GUARD:
         return True
     return getattr(llama_backend, "full_cache_replay_active", False) is True
@@ -2302,7 +2301,6 @@ def _openai_llama_admission_request_replays(payload, messages) -> bool:
         getattr(payload, name, None) for name in ("image_base64", "video_base64", "audio_base64")
     ):
         return False
-    # Pictures a tool returned travel in its text until they are promoted.
     if _messages_mention_mcp_images(messages):
         return False
     media = (
