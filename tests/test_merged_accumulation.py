@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import contextlib
+import functools
 import inspect
 import os
 import random
@@ -262,6 +264,157 @@ def test_out_of_memory_repeats_the_step_the_users_way(
     if failing_call == 1:
         assert all(torch.equal(w0[k], w1[k]) for k in w0)
     _same_logs(t0, t1)
+
+
+@pytest.fixture
+def pool(monkeypatch):
+    """The real smart checkpointing with small buffers; its card and streams are the CPU."""
+    from unsloth_zoo import gradient_checkpointing as pool
+
+    class Slots(pool._PerDeviceSlots):
+        def __getitem__(self, index):  # a CPU tensor's device has no index
+            return super().__getitem__(index or 0)
+
+        def __setitem__(self, index, value):
+            super().__setitem__(index or 0, value)
+
+    class Stream:
+        wait_stream = wait_event = record_event = lambda self, *args: None
+
+    values = dict(
+        INITIAL_CPU_BUFFER_SIZE = 16,
+        INITIAL_GPU_BUFFER_SIZE = 16,
+        INITIAL_CPU_BUFFER_COUNT = 2,
+        MINIMUM_SIZE = 0,
+        CPU_INDEX = 0,
+        CPU_BUFFERS = [torch.empty(16) for _ in range(2)],
+        GPU_BUFFERS = Slots(1, lambda index: torch.empty(16)),
+        GPU_BUFFERS_B = None,
+        USE_DOUBLE_BUFFER = False,
+        EXTRA_STREAMS = Slots(1, lambda index: Stream()),
+        NEXT_BUFFER_SLOT = Slots(1, None),
+        BACKWARD_PASS = True,
+        FIRST_PASS = True,
+        LAST_GC_INDEX = 0,
+        CURRENT_GC_INDEX = 0,
+        USE_UNSLOTH_GC = True,
+        _keeps_on_device = lambda *args: False,
+        _double_buffer_disabled = lambda: True,
+        _compute_stream = lambda index: Stream(),
+        torch_gpu_stream = lambda stream: contextlib.nullcontext(),
+        _pinned_memory_disabled = lambda: True,
+    )
+    for name, value in values.items():
+        monkeypatch.setattr(pool, name, value, raising = False)
+    pool.NEXT_BUFFER_SLOT[0] = 0
+    pool._reset_cpu_slots()
+    yield pool
+    pool._reset_cpu_slots()
+
+
+def _smart_model(pool):
+    model = _model()
+    layers = next(m for m in model.modules() if isinstance(m, torch.nn.ModuleList))
+    for module in model.modules():
+        if hasattr(module, "_gradient_checkpointing_func"):
+            module._gradient_checkpointing_func = functools.partial(
+                pool.unsloth_offloaded_gradient_checkpoint, use_reentrant = True
+            )
+    return model, layers
+
+
+def _held_bytes(pool):
+    buffers = [b for b in (*pool.CPU_BUFFERS, *pool.GPU_BUFFERS) if b is not None]
+    return sum(b.untyped_storage().nbytes() for b in buffers)
+
+
+@pytest.mark.parametrize("where", ["forward", "backward", "later step"])
+def test_a_failed_join_gives_its_checkpoint_buffers_back(room, tmp_path, monkeypatch, pool, where):
+    """They kept the joined size for the rest of the run, and the failed forward's layers stayed counted."""
+    held = []
+
+    class Looks(transformers.TrainerCallback):
+        def on_pre_optimizer_step(self, args, state, control, **kwargs):
+            assert pool.LAST_GC_INDEX == 4 and pool.CURRENT_GC_INDEX == 0
+            held.append(_held_bytes(pool))
+
+    def train(on, failing_call = None):
+        pool.reset_unsloth_gradient_checkpointing_buffers()
+        held.clear()
+        model, layers = _smart_model(pool)
+        real, calls = layers[2].self_attn.forward, [0]
+
+        def forward(*args, **kwargs):  # each batch calls it twice: the second call is the replay
+            calls[0] += 1
+            if calls[0] == failing_call:
+                raise torch.OutOfMemoryError("CUDA out of memory")
+            return real(*args, **kwargs)
+
+        layers[2].self_attn.forward = forward
+        found = _train(
+            tmp_path, on, monkeypatch, model = model, trainer_kwargs = {"callbacks": [Looks()]}
+        )
+        return *found, max(held[1:])
+
+    w0, t0, _, _, apart = train(False)
+    *_, joined = train(True)
+    failing_call = {"forward": 1, "backward": 2, "later step": 3}[where]
+    w1, t1, _, swap, again = train(True, failing_call)
+    assert swap.resets == 1
+    assert again <= apart < joined / 3
+    _close(w0, w1)
+    if where != "later step":
+        assert all(torch.equal(w0[k], w1[k]) for k in w0)
+    _same_logs(t0, t1)
+
+
+@pytest.mark.parametrize("case", ["no error", "another error", "live graph", "older zoo"])
+def test_checkpoint_buffers_are_left_alone(room, tmp_path, monkeypatch, pool, case):
+    reset, resets = pool.reset_unsloth_gradient_checkpointing_buffers, []
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _smart_model(pool)[0])
+    reset()
+    if case == "older zoo":
+        monkeypatch.delattr(pool, "reset_unsloth_gradient_checkpointing_buffers")
+    else:
+        monkeypatch.setattr(
+            pool, "reset_unsloth_gradient_checkpointing_buffers", lambda: resets.append(1)
+        )
+    x = torch.randn(4, 64, requires_grad = True)
+    if case == "live graph":
+        outer = pool.unsloth_offloaded_gradient_checkpoint(lambda t: t * t, x, use_reentrant = True)
+    model, layers = _smart_model(pool)
+    real, calls = layers[2].self_attn.forward, []
+
+    def forward(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2 and case != "no error":
+            message = "another error" if case == "another error" else "CUDA out of memory"
+            raise (ValueError if case == "another error" else torch.OutOfMemoryError)(message)
+        return real(*args, **kwargs)
+
+    layers[2].self_attn.forward = forward
+    w1, t1, _, swap = _train(tmp_path, True, monkeypatch, model = model)
+    assert not resets and swap.resets == (case != "no error")
+    _close(w0, w1)
+    _same_logs(t0, t1)
+    if case == "live graph":
+        outer.sum().backward()
+        torch.testing.assert_close(x.grad, 2 * x.detach())
+
+
+@pytest.mark.parametrize("graph", ["finished", "pending", "retained"])
+def test_checkpoint_buffers_of_a_live_graph_stay(pool, graph):
+    empty = _held_bytes(pool)
+    x = torch.randn(4, 64, requires_grad = True)
+    loss = pool.unsloth_offloaded_gradient_checkpoint(lambda t: t * t, x, use_reentrant = True).sum()
+    if graph != "pending":
+        loss.backward(retain_graph = graph == "retained")
+    merge._checkpoint_buffers_again()
+    if graph == "finished":
+        assert _held_bytes(pool) <= empty and pool.LAST_GC_INDEX == 0
+    else:
+        loss.backward()
+        torch.testing.assert_close(x.grad, (2 if graph == "pending" else 4) * x.detach())
 
 
 def test_a_short_last_step_and_epochs(room, tmp_path, monkeypatch):
