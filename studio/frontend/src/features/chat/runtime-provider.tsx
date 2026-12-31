@@ -2900,14 +2900,19 @@ function useStudioRuntimeAdapters(
           return false;
         }
       },
-      onThreadChanged: recoverCurrentThread,
+      onThreadChanged: (threadId) => {
+        if (modelType === "base" && !pairId && !detached && !backgroundedRef?.current) {
+          for (const refresh of remoteSettingsListeners) refresh(threadId);
+        }
+        return recoverCurrentThread();
+      },
     });
     return () => {
       unwatchRemote();
       unsubscribeSwitch();
       unsubscribeWake();
     };
-  }, [appliedHistory, aui]);
+  }, [appliedHistory, aui, backgroundedRef, detached, modelType, pairId]);
 
   // Mirror Data-tab deletions, or later syncs restore the attachment.
   useEffect(() => {
@@ -4106,6 +4111,9 @@ function NonceThreadResumeRestore({
   return null;
 }
 
+// Only the active settings owner subscribes. The history watcher lives in the thread runtime.
+const remoteSettingsListeners = new Set<(threadId: string) => void>();
+
 const THREAD_READ_RETRY_MS = 1_500;
 const THREAD_READ_RETRIES = 2;
 const THREAD_READ_TIMEOUT_MS = 8_000;
@@ -4158,6 +4166,7 @@ function ThreadScopedSettingsSync({
     let unpaired = false;
     let defaulted = false;
     let pairingVersion = 0;
+    let appliedSettings: string | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let retriesLeft = THREAD_READ_RETRIES;
     const reads = new Set<AbortController>();
@@ -4228,13 +4237,9 @@ function ThreadScopedSettingsSync({
           }
           paired = true;
           adoptChatMaxTokens(activeThreadId, thread.settings);
-          // Omitted fields return null; don't apply them.
-          applyThreadScopedSettings(
-            activeThreadId,
-            thread.settings
-              ? sanitizeThreadScopedSettings(thread.settings)
-              : null,
-          );
+          const settings = thread.settings ? sanitizeThreadScopedSettings(thread.settings) : null;
+          appliedSettings = JSON.stringify([getThreadSettingsEditVersion(), settings]);
+          applyThreadScopedSettings(activeThreadId, settings);
         })
         .catch(() => {
           if (!paired && version === pairingVersion) retryThreadRead();
@@ -4264,8 +4269,7 @@ function ThreadScopedSettingsSync({
     };
 
     let remoteRead: AbortController | null = null;
-    const syncRemote = (event: StorageEvent) => {
-      if (event.key !== THREAD_SETTINGS_REVISION_KEY) return;
+    const refreshSettings = () => {
       if (!paired) {
         pairingVersion += 1;
         abortReads();
@@ -4288,20 +4292,31 @@ function ThreadScopedSettingsSync({
             signal: read.signal,
           });
           if (cancelled || read.signal.aborted) return;
+          if (useChatRuntimeStore.getState().activeThreadId !== activeThreadId) return;
           if (version !== getThreadSettingsEditVersion()) continue;
           if (!thread || !cacheable) return;
           adoptChatMaxTokens(activeThreadId, thread.settings);
-          applyThreadScopedSettings(
-            activeThreadId,
-            thread.settings ? sanitizeThreadScopedSettings(thread.settings) : null,
-            { fromRemote: true },
-          );
+          const settings = thread.settings ? sanitizeThreadScopedSettings(thread.settings) : null;
+          // Message-only revisions must not invalidate queued sends. A local edit
+          // can make even a return to the last saved values a real change.
+          const snapshot = JSON.stringify([version, settings]);
+          if (snapshot === appliedSettings) return;
+          appliedSettings = snapshot;
+          applyThreadScopedSettings(activeThreadId, settings, { fromRemote: true });
           return;
         }
       })().catch(() => undefined);
     };
 
+    const syncRemote = (event: StorageEvent) => {
+      if (event.key === THREAD_SETTINGS_REVISION_KEY) refreshSettings();
+    };
+    const syncDevice = (threadId: string) => {
+      if (threadId === activeThreadId && !isThreadIncognito(threadId)) refreshSettings();
+    };
+
     sync();
+    remoteSettingsListeners.add(syncDevice);
     window.addEventListener(CHAT_HISTORY_UPDATED_EVENT, sync);
     window.addEventListener("storage", syncRemote);
     return () => {
@@ -4309,6 +4324,7 @@ function ThreadScopedSettingsSync({
       if (retryTimer !== null) clearTimeout(retryTimer);
       abortReads();
       remoteRead?.abort();
+      remoteSettingsListeners.delete(syncDevice);
       window.removeEventListener("storage", syncRemote);
       commitHeldThreadScopedEditsToTheirThread();
       window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, sync);

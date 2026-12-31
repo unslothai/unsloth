@@ -15,7 +15,7 @@ export type RemoteHistoryWatcher = {
   /** False defers the change. */
   isIdle?: () => boolean;
   /** False keeps the change pending. */
-  onThreadChanged?: () => Promise<boolean> | undefined;
+  onThreadChanged?: (threadId: string) => Promise<boolean> | undefined;
 };
 
 export type RemoteHistorySyncDeps = {
@@ -164,7 +164,7 @@ export function createRemoteHistorySync(
         reading: revision,
         synced: seen.synced,
       });
-      const applied = watcher.onThreadChanged?.();
+      const applied = watcher.onThreadChanged?.(id);
       // No await: hung reads must not stall sidebar polls.
       void applied
         ?.catch(() => false)
