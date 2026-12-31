@@ -413,6 +413,31 @@ def test_a_small_disk_never_swaps_the_hosted_file_for_the_larger_release(
     assert _settle(backend, transformer_quant = asked) == ("int8" if seeded else None)
 
 
+@pytest.mark.parametrize("cached, picked", [("fp8", "fp8"), (None, "int8")])
+def test_a_small_disk_loads_the_hosted_file_it_already_has(monkeypatch, cached, picked):
+    import core.inference.diffusion_auto_policy as policy
+    import core.inference.diffusion_transformer_quant as quant
+
+    backend = _settle_backend(monkeypatch, scheme = "int8")
+    monkeypatch.setattr(dmod, "resolve_dense_quant_candidate", policy.resolve_dense_quant_candidate)
+    monkeypatch.setattr(quant, "dense_transformer_supported", lambda _t: True)
+    monkeypatch.setattr(
+        quant, "select_transformer_quant_scheme", lambda _target, requested, **_k: requested
+    )
+    monkeypatch.setattr(quant, "auto_scheme_candidates", lambda *_a, **_k: ("int8", "fp8"))
+    monkeypatch.setattr(
+        pqmod,
+        "usable_prequant_source",
+        lambda _fam, scheme, **_k: types.SimpleNamespace(kind = "repo", scheme = scheme),
+    )
+    monkeypatch.setattr(
+        pqmod, "prequant_checkpoint_cached", lambda source, **_k: source.scheme == cached
+    )
+    monkeypatch.setattr(policy, "_hf_cache_free_mib", lambda: 8 * 1024)
+    monkeypatch.setattr(backend, "_released_transformer_on_disk", lambda *_a: False)
+    assert _settle(backend) == picked
+
+
 LORA = [("adapter", 0.8)]
 
 

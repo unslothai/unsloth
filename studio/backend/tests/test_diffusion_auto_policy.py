@@ -320,11 +320,11 @@ def test_a_hosted_file_is_given_up_on_a_small_disk_only_for_something_smaller(mo
             fam = _fam(family), target = object(), requested = "auto", **kwargs
         )
 
-    assert ask("z-image", release_on_disk = lambda: False).prequant
-    assert ask("z-image", release_on_disk = lambda: True) is None
+    assert ask("z-image", other_on_disk = lambda: False).prequant
+    assert ask("z-image", other_on_disk = lambda: True) is None
     # A GGUF pick keeps its GGUF, and Ideogram 4 is published smaller than its INT8 file.
     assert ask("z-image") is None
-    assert ask("ideogram-4", release_on_disk = lambda: False) is None
+    assert ask("ideogram-4", other_on_disk = lambda: False) is None
 
 
 def test_candidate_disk_gate_unprobeable_disk_passes(monkeypatch):

@@ -304,10 +304,10 @@ def resolve_dense_quant_candidate(
     base_repo: Optional[str] = None,
     prequant_path: Optional[str] = None,
     force_dense: bool = False,
-    release_on_disk: Optional[Callable[[], bool]] = None,
+    other_on_disk: Optional[Callable[[], bool]] = None,
     logger: Optional[logging.Logger] = None,
 ) -> Optional[DenseQuantEstimate]:
-    """``release_on_disk``: given when the released weights are what loads instead of a declined candidate."""
+    """``other_on_disk``: given when other full or hosted weights, not a GGUF, load instead of a declined candidate."""
     from .diffusion_transformer_quant import (
         dense_transformer_supported,
         normalize_transformer_quant,
@@ -370,14 +370,14 @@ def resolve_dense_quant_candidate(
         free_mib = _hf_cache_free_mib()
         # A smaller file is not given up for a larger download: that fits even less.
         smallest = (
-            release_on_disk is not None
+            other_on_disk is not None
             and estimate.prequant
             and needed_mib < estimate.download_transformer_mib
         )
         if (
             free_mib is not None
             and free_mib < needed_mib + 10 * 1024
-            and not (smallest and not release_on_disk())
+            and not (smallest and not other_on_disk())
         ):
             if logger is not None:
                 logger.info(
