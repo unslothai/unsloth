@@ -102,6 +102,9 @@ import {
   IdeasButton,
   IdeasLine,
   useModelSettings,
+  useTrainNeedsPyTorch,
+  useTrainUnchecked,
+  useVideoTrainBlocked,
   CREATE_PANEL_BODY,
   ComposerPrompt,
   ComposerSlot,
@@ -164,7 +167,7 @@ import {
   requestToSend,
   sendClip,
 } from "./clip-order";
-import { isSecondClick } from "@/lib/second-click";
+import { isSecondClick, submitsOnEnter } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
 import { JoinBeforeMenuItem } from "./join-clips-menu-item";
 import { useConnectedVideoModels } from "./use-connected-video-models";
@@ -1293,6 +1296,8 @@ export function VideoPage({
       localRefusal={refused ? refusal : null}
       cpuExperimental={hardware.videoCpuExperimental}
       nativeOnly={hardware.videoNativeOnly}
+      restyleNeedsPyTorch={hardware.videoRestyleNeedsPyTorch}
+      restyleRefusal={hardware.videoRestyleRefusal}
     />
   );
 }
@@ -1320,6 +1325,8 @@ function VideoGenerator({
   onInitialReady,
   cpuExperimental = false,
   nativeOnly = false,
+  restyleNeedsPyTorch = false,
+  restyleRefusal = null,
   connectedModels,
   localRefusal,
 }: {
@@ -1328,6 +1335,8 @@ function VideoGenerator({
   onInitialReady?: () => void;
   cpuExperimental?: boolean;
   nativeOnly?: boolean;
+  restyleNeedsPyTorch?: boolean;
+  restyleRefusal?: string | null;
   connectedModels: ConnectedVideoModel[];
   localRefusal: string | null;
 }) {
@@ -1568,6 +1577,9 @@ function VideoGenerator({
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const navigateToImages = useNavigate();
   const canTrain = !nativeOnly && localRefusal === null;
+  const trainBlocked = useVideoTrainBlocked(localRefusal);
+  const trainNeedsPyTorch = useTrainNeedsPyTorch("video");
+  const trainUnchecked = useTrainUnchecked("video");
   const tourSteps = useMemo(
     () => buildVideoTourSteps({ pageMode: pageMode === "train" ? "train" : "create", canTrain }),
     [pageMode, canTrain],
@@ -4061,14 +4073,14 @@ function VideoGenerator({
   }, [active, deployRequest, handleDeployVideoAdapter]);
 
   const [stoppingLoad, setStoppingLoad] = useState(false);
-  const handleUnload = useCallback((): Promise<boolean> => {
+  const handleUnload = useCallback((expectedLoadId?: string | null): Promise<boolean> => {
     if (pendingUnload.current) return pendingUnload.current;
     dropResidentState();
     loadTrackingRestored.current = false;
     setBusy("unloading");
     const unload = async (): Promise<boolean> => {
       try {
-        setStatusIfNewest(++statusTicket.current, await unloadVideoModel());
+        setStatusIfNewest(++statusTicket.current, await unloadVideoModel(expectedLoadId));
         setQuant(null);
         // Wait for an in-flight load start, or the older handler skips its compensating unload and
         // leaves a large load running with no cancel.
@@ -4098,7 +4110,12 @@ function VideoGenerator({
   }, [refreshStatus, dropResidentState, setStatusIfNewest]);
 
   const ejecting = useRef(false);
-  const handleEject = useCallback(() => ejectWithToast(ejecting, handleUnload), [handleUnload]);
+  // Another device may have loaded another model since. While this page loads one, eject stops that load too.
+  const shownLoadId = busy === "loading" ? null : status?.resident_load_id;
+  const handleEject = useCallback(
+    () => ejectWithToast(ejecting, () => handleUnload(shownLoadId)),
+    [handleUnload, shownLoadId],
+  );
 
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
@@ -4790,13 +4807,16 @@ function VideoGenerator({
   const hasStart = Boolean(heldStart || (supportsFirstFrame && firstFrame) || (supportsLastFrame && lastFrame));
   const tools = {
     label: "Tools",
+    page: "/video" as const,
     apart: {
       ...TRAIN_TOOL,
-      blocked: canTrain ? undefined : "Training a video model needs the full install.",
-      needsPyTorch: nativeOnly,
+      blocked: canTrain ? undefined : trainBlocked,
+      needsPyTorch: trainNeedsPyTorch,
+      unchecked: !canTrain && trainUnchecked,
       onOpen: () => setPageMode("train"),
     },
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
+    making: generating,
     onPick: (id: string) => {
       if (id === "restyle") setPageMode(id);
       else if (id === "animate" || id === "continue") setPicking(id);
@@ -4817,12 +4837,11 @@ function VideoGenerator({
         label: "Restyle",
         icon: MagicWand01Icon,
         hint: "Redraw a clip in another style",
-        needsPyTorch: nativeOnly,
-        blocked: nativeOnly
-          ? "Restyling a video needs the full install."
-          : localRefusal !== null
-            ? "Restyling a video is not available here."
-            : undefined,
+        needsPyTorch: restyleNeedsPyTorch,
+        unchecked: restyleNeedsPyTorch && trainUnchecked,
+        blocked: restyleNeedsPyTorch
+          ? "Restyling a video needs PyTorch."
+          : (restyleRefusal ?? (localRefusal === null ? undefined : "Restyling a video is not available here.")),
       },
     ],
   };
@@ -5388,8 +5407,7 @@ function VideoGenerator({
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
                       if (recallPrompt(e)) return;
-                      if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-                      e.preventDefault();
+                      if (!submitsOnEnter(e)) return;
                       const typed = e.currentTarget.value;
                       flushSync(() => setPrompt(typed));
                       setSubmitAsk((n) => n + 1);
@@ -6062,7 +6080,7 @@ function VideoGenerator({
                 {supportsNegative && (
                   <NegativePromptField
                     value={shownNegative(negativeChoice, modelNegative)}
-                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative))}
+                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative, familyNegative))}
                     open={negativeOpen}
                     onOpenChange={setNegativeOpen}
                     hint={

@@ -3314,19 +3314,20 @@ export const it = {
         descriptionCpu:
           "Installazione leggera (GGUF). Non è stata trovata una GPU supportata, quindi l'installazione completa aggiunge l'addestramento sulla CPU.",
         action: "Passa all'installazione completa",
+        enableFast: "Attiva generazione rapida",
         confirmTitle: "PyTorch deve essere installato",
         confirmDescription:
-          "Addestramento, esportazione, video e generazione rapida di immagini richiedono PyTorch, che occupa 5 GB di spazio su disco.",
+          "Generazione di video e immagini 4 volte più veloce, addestramento ed esportazione richiedono PyTorch, che occupa 5 GB di spazio su disco.",
         confirmDescriptionCpu:
           "L’addestramento sulla CPU di questo computer richiede PyTorch, che occupa 5 GB di spazio su disco. È molto più lento che su una scheda grafica.",
         runCommand: "Chiudi Unsloth, poi esegui questo comando sul computer in cui è installato:",
         modelTitle: "Questo modello richiede PyTorch",
         modelDescription:
-          "PyTorch occupa 5 GB di spazio su disco. La versione GGUF funziona senza.",
+          "Generazione di video e immagini 4 volte più veloce, addestramento ed esportazione richiedono PyTorch, che occupa 5 GB di spazio su disco. La versione GGUF funziona senza.",
         modelDescriptionNoGguf:
-          "PyTorch occupa 5 GB di spazio su disco. Questo modello non ha una versione GGUF.",
+          "Generazione di video e immagini 4 volte più veloce, addestramento ed esportazione richiedono PyTorch, che occupa 5 GB di spazio su disco. Questo modello non ha una versione GGUF.",
         useGguf: "Usa GGUF",
-        installPyTorch: "Installa PyTorch",
+        install: "Installa",
         keywords:
           "full install upgrade tipo di installazione installazione completa aggiorna solo chat chat only gguf add training addestramento addestrare train fine-tune pytorch torch esportazione video generazione di immagini safetensors",
       },
@@ -7778,6 +7779,7 @@ export const it = {
       chatFilesWaiting: "{count} verranno allegati appena sarà caricato un modello in grado di leggerli.",
       openFilesFailed: "Impossibile aprire i file",
       editImageFailed: "Impossibile aprire l'immagine per la modifica",
+      notChatModel: "{name} non è un modello di chat",
       speechModel: "{name} è un modello vocale",
       speechModelDescription: "Sceglilo dal menu dei modelli nella pagina Audio.",
       noMediaLink: "Il server non ha restituito alcun link per riprodurre questo file.",

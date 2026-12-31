@@ -3755,19 +3755,20 @@ export const pl = {
         descriptionCpu:
           "Lekka instalacja (GGUF). Nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje trenowanie na CPU.",
         action: "Uaktualnij do pełnej instalacji",
+        enableFast: "Włącz szybkie generowanie",
         confirmTitle: "Trzeba zainstalować PyTorch",
         confirmDescription:
-          "Trenowanie, eksport, wideo i szybkie generowanie obrazów wymagają PyTorch, który zajmuje 5 GB miejsca na dysku.",
+          "4x szybsze generowanie wideo i obrazów, trenowanie i eksport wymagają PyTorch, który zajmuje 5 GB miejsca na dysku.",
         confirmDescriptionCpu:
           "Trenowanie na procesorze tego komputera wymaga PyTorch, który zajmuje 5 GB miejsca na dysku. Jest znacznie wolniejsze niż na karcie graficznej.",
         runCommand: "Zamknij Unsloth, a następnie uruchom to polecenie na komputerze, na którym jest zainstalowany:",
         modelTitle: "Ten model wymaga PyTorch",
         modelDescription:
-          "PyTorch zajmuje 5 GB miejsca na dysku. Wersja GGUF działa bez niego.",
+          "4x szybsze generowanie wideo i obrazów, trenowanie i eksport wymagają PyTorch, który zajmuje 5 GB miejsca na dysku. Wersja GGUF działa bez niego.",
         modelDescriptionNoGguf:
-          "PyTorch zajmuje 5 GB miejsca na dysku. Ten model nie ma wersji GGUF.",
+          "4x szybsze generowanie wideo i obrazów, trenowanie i eksport wymagają PyTorch, który zajmuje 5 GB miejsca na dysku. Ten model nie ma wersji GGUF.",
         useGguf: "Użyj GGUF",
-        installPyTorch: "Zainstaluj PyTorch",
+        install: "Zainstaluj",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors pełna instalacja uaktualnij tylko czat trenowanie dostrajanie eksport wideo generowanie obrazów",
       },
@@ -8135,6 +8136,7 @@ export const pl = {
         "Zostaną załączone po wczytaniu modelu, który je odczytuje: {count}.",
       openFilesFailed: "Nie udało się otworzyć plików",
       editImageFailed: "Nie udało się otworzyć obrazu do edycji",
+      notChatModel: "{name} nie jest modelem czatu",
       speechModel: "{name} to model mowy",
       speechModelDescription: "Wybierz go z menu modeli na stronie Audio.",
       noMediaLink: "Serwer nie zwrócił linku do odtworzenia tego pliku.",

@@ -857,15 +857,20 @@ def test_unsloth_import_leaves_out_an_assistant_picture_that_is_not_an_image(oth
     assert characters_db.read_avatar("characters", own_id) is None
 
 
-def _add_source_documents(other, documents):
+def _add_source_documents(
+    other,
+    documents,
+    *,
+    start = 0,
+):
     from core.rag import store
     from storage import rag_db
 
     if not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"):
         pytest.skip("sqlite-vec cannot be loaded by this Python's sqlite3")
-    (uploads := other / "rag" / "uploads").mkdir(parents = True)
+    (uploads := other / "rag" / "uploads").mkdir(parents = True, exist_ok = True)
     conn = rag_db.get_connection()
-    for number, (name, text, owner) in enumerate(documents):
+    for number, (name, text, owner) in enumerate(documents, start):
         if text is not None:
             (uploads / f"{number}.txt").write_text(text, encoding = "utf-8")
         linked, status = owner.pop("linked_folder_id", None), owner.pop("status", "completed")
@@ -993,6 +998,217 @@ def test_unsloth_reimport_points_new_replies_at_the_copied_documents(
         reply = studio_db.list_chat_messages(_thread(unsloth.SOURCE, tid)["id"])[-1]
         assert reply["content"][0]["result"] == [{"documentId": document["id"]}]
     assert [d for s in scopes for d in _indexed_documents(s).values()] == copied
+
+
+def _cite_uploads(other, monkeypatch, tid, turn, *numbers):
+    from core.inference.tools import RAG_SOURCES_SENTINEL
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        sources = [{"documentId": f"old-doc-{n}"} for n in numbers]
+        result = f"Found it.{RAG_SOURCES_SENTINEL}{json.dumps(sources)}"
+        call = {"type": "tool-call", "toolCallId": f"c{turn}", "toolName": "search", "args": {}}
+        reply = _msg(tid, turn, None, "assistant", [{**call, "result": result}])
+        studio_db.sync_chat_messages(tid, [reply], prune_missing = False)
+
+
+def _cited_uploads(reply):
+    from core.inference.tool_loop_controller import _split_rag_sources
+    return [source["documentId"] for source in _split_rag_sources(reply["content"][0]["result"])[1]]
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_unsloth_sync_indexes_new_citations_without_reviving_deletions(
+    other, monkeypatch, stub_embeddings, automatic
+):
+    from core.rag import store
+    from storage import rag_db
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("lease.txt", "Old notice.", {"project_id": "p1"})])
+    sync.import_source("unsloth", home = other)
+    t1, t2 = _thread(unsloth.SOURCE, "t1"), _thread(unsloth.SOURCE, "t2")
+    project, chat = store.project_scope(t1["projectId"]), store.thread_scope(t2["id"])
+    removed = _indexed_documents(project)["lease.txt"]["id"]
+    conn = rag_db.get_connection()
+    store.delete_document(conn, removed)
+    conn.close()
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(
+            other,
+            [
+                ("lease.txt", "New notice.", {"project_id": "p1"}),
+                ("lease.txt", "Chat notice.", {"thread_id": "t2"}),
+                ("uncited.txt", "Unrelated.", {"project_id": "p1"}),
+            ],
+            start = 1,
+        )
+    _cite_uploads(other, monkeypatch, "t1", 3, 0, 1)
+    _cite_uploads(other, monkeypatch, "t2", 3, 2)
+    sync.set_auto_sync(automatic)
+
+    def update():
+        return (
+            sync.sync_all()["unsloth"] if automatic else sync.import_source("unsloth", home = other)
+        )
+
+    assert list(update().indexing_documents.values()) == ["lease.txt", "lease.txt"]
+    for row, scope, text in ((t1, project, "New notice."), (t2, chat, "Chat notice.")):
+        doc = _indexed_documents(scope)["lease.txt"]
+        assert doc["text"] == text
+        reply = studio_db.list_chat_messages(row["id"])[-1]
+        assert _cited_uploads(reply)[-1] == doc["id"]
+    assert update().messages == 0
+    _cite_uploads(other, monkeypatch, "t1", 4, 0, 1)
+    assert update().indexing_documents == {}
+    conn = rag_db.get_connection()
+    assert len(store.list_documents(conn, project)) == len(store.list_documents(conn, chat)) == 1
+    conn.close()
+
+
+def test_unsloth_sync_baselines_legacy_scopes(other, monkeypatch, stub_embeddings):
+    from core.rag import store
+    from storage import rag_db
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("old.txt", "Deleted here.", {"project_id": "p1"})])
+    sync.import_source("unsloth", home = other)
+    with studio_db.connection("BEGIN IMMEDIATE") as conn:
+        conn.execute("DELETE FROM external_import_sessions WHERE source = 'unsloth:documents'")
+    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+    conn = rag_db.get_connection()
+    store.delete_document(conn, _indexed_documents(project)["old.txt"]["id"])
+    conn.close()
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("new.txt", "New.", {"project_id": "p1"})], start = 1)
+    for turn in (3, 4):
+        _cite_uploads(other, monkeypatch, "t1", turn, 0, 1)
+        sync.import_source("unsloth", home = other)
+        assert list(_indexed_documents(project)) == ["new.txt"]
+
+
+def test_unsloth_sync_keeps_uploads_made_between_idle_syncs_after_a_legacy_import(
+    other, monkeypatch, stub_embeddings
+):
+    from core.rag import store
+
+    sync.import_source("unsloth", home = other)
+    with studio_db.connection("BEGIN IMMEDIATE") as conn:
+        conn.execute("DELETE FROM external_import_sessions WHERE source = 'unsloth:documents'")
+    state = sync.source_states()["unsloth"]
+    state.pop("documentsCutoff", None)
+    studio_db.upsert_app_setting_map_entry(sync.SOURCES_KEY, "unsloth", state)
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("new.txt", "New.", {"project_id": "p1"})])
+    for _ in range(2):
+        time.sleep(0.01)
+        assert sync.import_source("unsloth", home = other).messages == 0
+    _cite_uploads(other, monkeypatch, "t1", 3, 0)
+    sync.import_source("unsloth", home = other)
+    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert list(_indexed_documents(project)) == ["new.txt"]
+
+
+def test_unsloth_sync_retries_a_citation_after_a_failed_lookup(other, monkeypatch, stub_embeddings):
+    from core.rag import store
+
+    run_import(unsloth.SOURCE, home = other)
+    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("new.txt", "New.", {"project_id": "p1"})])
+
+    def locked(*_):
+        raise sqlite3.OperationalError("database is locked")
+
+    _cite_uploads(other, monkeypatch, "t1", 3, 0)
+    with monkeypatch.context() as m:
+        m.setattr(store, "document_by_hash", locked)
+        assert run_import(unsloth.SOURCE, home = other).missing_documents == ["new.txt"]
+    _cite_uploads(other, monkeypatch, "t1", 4, 0)
+    run_import(unsloth.SOURCE, home = other)
+    here = _indexed_documents(project)["new.txt"]["id"]
+
+    _cite_uploads(other, monkeypatch, "t1", 5, 0)
+    with monkeypatch.context() as m:
+        m.setattr(store, "get_document", locked)
+        run_import(unsloth.SOURCE, home = other)
+    rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, "t1")["id"])
+    assert [_cited_uploads(reply) for reply in rows[-3:]] == [[here]] * 3
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_unsloth_sync_repairs_a_retried_document_in_unchanged_chats(
+    other, monkeypatch, stub_embeddings, missing
+):
+    from core.rag import parsers, store
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        chat = {**studio_db.get_chat_thread("t1"), "id": "t3", "title": "Chat t3"}
+        studio_db.upsert_chat_thread(chat)
+        text = None if missing else "Retry."
+        _add_source_documents(other, [("retry.txt", text, {"project_id": "p1"})])
+    for tid in ("t1", "t3"):
+        _cite_uploads(other, monkeypatch, tid, 3, 0)
+
+    def fail(path):
+        raise OSError("Temporary read failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(parsers, "parse", fail)
+        summary = run_import(unsloth.SOURCE, home = other)
+        assert summary.missing_documents == (["retry.txt"] if missing else [])
+        project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+        assert [d["status"] for d in _indexed_documents(project).values()] == (
+            [] if missing else ["failed"]
+        )
+    (other / "rag" / "uploads" / "0.txt").write_text("Retry.", encoding = "utf-8")
+    _cite_uploads(other, monkeypatch, "t1", 4, 0)
+    run_import(unsloth.SOURCE, home = other)
+    here = _indexed_documents(project)["retry.txt"]["id"]
+    for tid in ("t1", "t3"):
+        rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, tid)["id"])
+        assert _cited_uploads(rows[-1]) == [here]
+
+
+def test_unsloth_sync_retries_missing_and_failed_citations(other, monkeypatch, stub_embeddings):
+    from core.rag import parsers, store
+
+    run_import(unsloth.SOURCE, home = other)
+    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(
+            other,
+            [
+                ("lost.txt", None, {"project_id": "p1"}),
+                ("retry.txt", "Retry.", {"project_id": "p1"}),
+            ],
+        )
+    _cite_uploads(other, monkeypatch, "t1", 3, 0, 1)
+
+    def fail(path):
+        raise OSError("Temporary read failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(parsers, "parse", fail)
+        assert run_import(unsloth.SOURCE, home = other).missing_documents == ["lost.txt"]
+        assert _indexed_documents(project)["retry.txt"]["status"] == "failed"
+
+    (other / "rag" / "uploads" / "0.txt").write_text("Found.")
+    _cite_uploads(other, monkeypatch, "t1", 4, 0, 1)
+    run_import(unsloth.SOURCE, home = other)
+    docs = _indexed_documents(project)
+    assert {d["text"] for d in docs.values()} == {"Found.", "Retry."}
+    rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, "t1")["id"])
+    for reply in rows[-2:]:
+        assert _cited_uploads(reply) == [docs[name]["id"] for name in ("lost.txt", "retry.txt")]
 
 
 def test_unsloth_import_indexes_a_few_documents_at_a_time(other, monkeypatch, stub_embeddings):

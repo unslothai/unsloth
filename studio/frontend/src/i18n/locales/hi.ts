@@ -3519,18 +3519,20 @@ export const hi = {
         descriptionCpu:
           "हल्का इंस्टॉल (GGUF)। कोई समर्थित GPU नहीं मिला, इसलिए पूरा इंस्टॉल CPU पर ट्रेनिंग जोड़ता है।",
         action: "पूरे इंस्टॉल में अपग्रेड करें",
+        enableFast: "तेज़ जनरेशन चालू करें",
         confirmTitle: "PyTorch इंस्टॉल करना ज़रूरी है",
         confirmDescription:
-          "ट्रेनिंग, एक्सपोर्ट, वीडियो और तेज़ इमेज जनरेशन के लिए PyTorch चाहिए, जिसे 5 GB डिस्क स्पेस चाहिए।",
+          "4 गुना तेज़ वीडियो और इमेज जनरेशन, ट्रेनिंग और एक्सपोर्ट के लिए PyTorch चाहिए, जिसे 5 GB डिस्क स्पेस चाहिए।",
         confirmDescriptionCpu:
           "इस कंप्यूटर के CPU पर ट्रेनिंग के लिए PyTorch चाहिए, जिसे 5 GB डिस्क स्पेस चाहिए। यह ग्राफ़िक्स कार्ड की तुलना में बहुत धीमी है।",
         runCommand: "Unsloth बंद करें, फिर जिस कंप्यूटर पर यह इंस्टॉल है उस पर यह कमांड चलाएँ:",
         modelTitle: "इस मॉडल के लिए PyTorch चाहिए",
-        modelDescription: "PyTorch 5 GB डिस्क स्पेस लेता है। GGUF संस्करण इसके बिना चलता है।",
+        modelDescription:
+          "4 गुना तेज़ वीडियो और इमेज जनरेशन, ट्रेनिंग और एक्सपोर्ट के लिए PyTorch चाहिए, जिसे 5 GB डिस्क स्पेस चाहिए। GGUF संस्करण इसके बिना चलता है।",
         modelDescriptionNoGguf:
-          "PyTorch 5 GB डिस्क स्पेस लेता है। इस मॉडल का GGUF संस्करण नहीं है।",
+          "4 गुना तेज़ वीडियो और इमेज जनरेशन, ट्रेनिंग और एक्सपोर्ट के लिए PyTorch चाहिए, जिसे 5 GB डिस्क स्पेस चाहिए। इस मॉडल का GGUF संस्करण नहीं है।",
         useGguf: "GGUF इस्तेमाल करें",
-        installPyTorch: "PyTorch इंस्टॉल करें",
+        install: "इंस्टॉल करें",
         keywords:
           "full install upgrade इंस्टॉल का प्रकार पूरा इंस्टॉल अपग्रेड केवल चैट chat only gguf add training ट्रेनिंग प्रशिक्षण train fine-tune pytorch torch एक्सपोर्ट वीडियो इमेज जनरेशन safetensors",
       },
@@ -7716,6 +7718,7 @@ export const hi = {
       chatFilesWaiting: "{count} फ़ाइलें तब अटैच होंगी जब उन्हें पढ़ सकने वाला मॉडल लोड हो जाएगा।",
       openFilesFailed: "फ़ाइलें खोली नहीं जा सकीं",
       editImageFailed: "संपादन के लिए छवि नहीं खोली जा सकी",
+      notChatModel: "{name} चैट मॉडल नहीं है",
       speechModel: "{name} एक स्पीच मॉडल है",
       speechModelDescription: "इसे ऑडियो पेज के मॉडल मेनू से चुनें।",
       noMediaLink: "सर्वर ने इस फ़ाइल को चलाने के लिए कोई लिंक नहीं लौटाया।",

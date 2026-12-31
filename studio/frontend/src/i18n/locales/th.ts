@@ -3610,18 +3610,20 @@ export const th = {
         descriptionCpu:
           "การติดตั้งแบบเบา (GGUF) ไม่พบ GPU ที่รองรับ การติดตั้งแบบเต็มจึงเพิ่มการเทรนบน CPU",
         action: "อัปเกรดเป็นการติดตั้งแบบเต็ม",
+        enableFast: "เปิดใช้การสร้างแบบเร็ว",
         confirmTitle: "ต้องติดตั้ง PyTorch",
         confirmDescription:
-          "การฝึก การส่งออก วิดีโอ และการสร้างภาพแบบเร็วต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB",
+          "การสร้างวิดีโอและภาพเร็วขึ้น 4 เท่า การฝึก และการส่งออกต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB",
         confirmDescriptionCpu:
           "การฝึกบน CPU ของคอมพิวเตอร์เครื่องนี้ต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB และช้ากว่าบนการ์ดจอมาก",
         runCommand: "ปิด Unsloth แล้วรันคำสั่งนี้บนคอมพิวเตอร์ที่ติดตั้งไว้:",
         modelTitle: "โมเดลนี้ต้องใช้ PyTorch",
         modelDescription:
-          "PyTorch ใช้พื้นที่ดิสก์ 5 GB ส่วนเวอร์ชัน GGUF ทำงานได้โดยไม่ต้องใช้",
-        modelDescriptionNoGguf: "PyTorch ใช้พื้นที่ดิสก์ 5 GB โมเดลนี้ไม่มีเวอร์ชัน GGUF",
+          "การสร้างวิดีโอและภาพเร็วขึ้น 4 เท่า การฝึก และการส่งออกต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB ส่วนเวอร์ชัน GGUF ทำงานได้โดยไม่ต้องใช้",
+        modelDescriptionNoGguf:
+          "การสร้างวิดีโอและภาพเร็วขึ้น 4 เท่า การฝึก และการส่งออกต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB โมเดลนี้ไม่มีเวอร์ชัน GGUF",
         useGguf: "ใช้ GGUF",
-        installPyTorch: "ติดตั้ง PyTorch",
+        install: "ติดตั้ง",
         keywords:
           "ติดตั้งแบบเต็ม อัปเกรด ประเภทการติดตั้ง แชทเท่านั้น เทรน ปรับแต่งโมเดล ส่งออก วิดีโอ สร้างรูปภาพ full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
@@ -7817,6 +7819,7 @@ export const th = {
       chatFilesWaiting: "{count} ไฟล์จะถูกแนบเมื่อโหลดโมเดลที่อ่านไฟล์เหล่านี้ได้",
       openFilesFailed: "ไม่สามารถเปิดไฟล์ได้",
       editImageFailed: "ไม่สามารถเปิดรูปภาพเพื่อแก้ไขได้",
+      notChatModel: "{name} ไม่ใช่โมเดลแชท",
       speechModel: "{name} เป็นโมเดลเสียงพูด",
       speechModelDescription: "เลือกโมเดลนี้จากเมนูโมเดลในหน้าเสียง",
       noMediaLink: "เซิร์ฟเวอร์ไม่ได้ส่งลิงก์สำหรับเล่นไฟล์นี้กลับมา",

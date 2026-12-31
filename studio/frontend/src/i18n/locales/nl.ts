@@ -3759,18 +3759,20 @@ export const nl = {
         descriptionCpu:
           "Lichte installatie (GGUF). Er is geen ondersteunde GPU gevonden, dus de volledige installatie voegt training op de CPU toe.",
         action: "Upgraden naar volledige installatie",
+        enableFast: "Snelle generatie inschakelen",
         confirmTitle: "PyTorch moet worden geïnstalleerd",
         confirmDescription:
-          "Training, export, video en snelle beeldgeneratie hebben PyTorch nodig, dat 5 GB schijfruimte inneemt.",
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt.",
         confirmDescriptionCpu:
           "Training op de CPU van deze computer heeft PyTorch nodig, dat 5 GB schijfruimte inneemt. Het is veel trager dan op een grafische kaart.",
         runCommand: "Sluit Unsloth af en voer dit uit op de computer waarop het is geïnstalleerd:",
         modelTitle: "Dit model heeft PyTorch nodig",
-        modelDescription: "PyTorch neemt 5 GB schijfruimte in. De GGUF-versie werkt zonder.",
+        modelDescription:
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt. De GGUF-versie werkt zonder.",
         modelDescriptionNoGguf:
-          "PyTorch neemt 5 GB schijfruimte in. Dit model heeft geen GGUF-versie.",
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt. Dit model heeft geen GGUF-versie.",
         useGguf: "GGUF gebruiken",
-        installPyTorch: "PyTorch installeren",
+        install: "Installeren",
         keywords:
           "volledige installatie upgraden installeren installatietype alleen chat gguf training trainen finetunen fine-tune pytorch torch export exporteren video afbeeldingen genereren safetensors",
       },
@@ -8134,6 +8136,7 @@ export const nl = {
         "{count} wordt toegevoegd zodra een model is geladen dat ze kan lezen.",
       openFilesFailed: "Kan de bestanden niet openen",
       editImageFailed: "Kan de afbeelding niet openen om te bewerken",
+      notChatModel: "{name} is geen chatmodel",
       speechModel: "{name} is een spraakmodel",
       speechModelDescription: "Kies het in het modelmenu op de pagina Audio.",
       noMediaLink:

@@ -3549,19 +3549,20 @@ export const fr = {
         descriptionCpu:
           "Installation légère (GGUF). Aucun GPU compatible n'a été trouvé, l'installation complète ajoute donc l'entraînement sur le CPU.",
         action: "Passer à l'installation complète",
+        enableFast: "Activer la génération rapide",
         confirmTitle: "PyTorch doit être installé",
         confirmDescription:
-          "L’entraînement, l’export, la vidéo et la génération rapide d’images nécessitent PyTorch, qui occupe 5 Go d’espace disque.",
+          "La génération de vidéos et d’images 4 fois plus rapide, l’entraînement et l’export nécessitent PyTorch, qui occupe 5 Go d’espace disque.",
         confirmDescriptionCpu:
           "L’entraînement sur le processeur de cet ordinateur nécessite PyTorch, qui occupe 5 Go d’espace disque. Il est bien plus lent que sur une carte graphique.",
         runCommand: "Quittez Unsloth, puis exécutez ceci sur l'ordinateur où il est installé :",
         modelTitle: "Ce modèle nécessite PyTorch",
         modelDescription:
-          "PyTorch occupe 5 Go d’espace disque. La version GGUF fonctionne sans lui.",
+          "La génération de vidéos et d’images 4 fois plus rapide, l’entraînement et l’export nécessitent PyTorch, qui occupe 5 Go d’espace disque. La version GGUF fonctionne sans lui.",
         modelDescriptionNoGguf:
-          "PyTorch occupe 5 Go d’espace disque. Ce modèle n’a pas de version GGUF.",
+          "La génération de vidéos et d’images 4 fois plus rapide, l’entraînement et l’export nécessitent PyTorch, qui occupe 5 Go d’espace disque. Ce modèle n’a pas de version GGUF.",
         useGguf: "Utiliser GGUF",
-        installPyTorch: "Installer PyTorch",
+        install: "Installer",
         keywords:
           "full install upgrade type d'installation installation complète mise à niveau chat uniquement chat only gguf add training entraînement entraîner train fine-tune pytorch torch export vidéo génération d'images safetensors",
       },
@@ -7799,6 +7800,7 @@ export const fr = {
       chatFilesWaiting: "{count} seront joints dès qu'un modèle capable de les lire sera chargé.",
       openFilesFailed: "Impossible d'ouvrir les fichiers",
       editImageFailed: "Impossible d'ouvrir l'image pour la modifier",
+      notChatModel: "{name} n’est pas un modèle de chat",
       speechModel: "{name} est un modèle vocal",
       speechModelDescription: "Sélectionnez-le dans le menu des modèles de la page Audio.",
       noMediaLink: "Le serveur n'a renvoyé aucun lien pour lire ce fichier.",

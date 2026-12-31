@@ -2282,6 +2282,62 @@ def _openai_llama_admission_context_window(llama_backend) -> Optional[int]:
     return _positive_int_or_none(getattr(llama_backend, "context_length", None))
 
 
+_ADMISSION_REPLAY_GUARD = os.environ.get("UNSLOTH_LLAMA_ADMISSION_REPLAY_GUARD", "1") != "0"
+
+
+def _openai_llama_admission_server_replays(llama_backend, loop_tools = None) -> bool:
+    if not _ADMISSION_REPLAY_GUARD:
+        return True
+    # A tool may bring a picture later, and a held lease can wait for room only if idle slots are cleared.
+    if (
+        loop_tools
+        and getattr(llama_backend, "is_vision", False)
+        and not getattr(llama_backend, "idle_slot_clearing_active", False)
+        and any(map(_tool_may_return_a_picture, loop_tools))
+    ):
+        return False
+    return getattr(llama_backend, "full_cache_replay_active", False) is True
+
+
+def _tool_may_return_a_picture(tool) -> bool:
+    function = tool.get("function", tool) if isinstance(tool, dict) else None
+    name = function.get("name") if isinstance(function, dict) else None
+    return isinstance(name, str) and is_image_tool(name)
+
+
+def _openai_llama_admission_request_replays(payload, messages) -> bool:
+    """llama-server replays only plain text with one completion (server_slot_sched can_preempt)."""
+    if not _ADMISSION_REPLAY_GUARD:
+        return True
+    if (_positive_int_or_none(getattr(payload, "n", None)) or 1) > 1:
+        return False
+    if any(
+        getattr(payload, name, None) for name in ("image_base64", "video_base64", "audio_base64")
+    ):
+        return False
+    if _messages_mention_mcp_images(messages):
+        return False
+    media = (
+        *_ADMISSION_IMAGE_PART_TYPES,
+        *_ADMISSION_VIDEO_PART_TYPES,
+        "input_image",
+        "input_audio",
+    )
+
+    def field(item, name):
+        return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+    for message in messages or ():
+        content = field(message, "content")
+        for part in content if isinstance(content, list) else ():
+            if field(part, "type") in media:
+                return False
+            nested = field(part, "content")
+            if isinstance(nested, list) and any(field(block, "type") in media for block in nested):
+                return False
+    return True
+
+
 def _openai_llama_admission_output_allowance(
     cap: Optional[int],
     *,
@@ -2289,11 +2345,12 @@ def _openai_llama_admission_output_allowance(
     prompt_tokens: int,
     context_window: Optional[int] = None,
     share: Optional[int] = None,
+    replayable: bool = True,
 ) -> int:
     """Cap at or above the window means unstated. A request is held near the fair share when one is known, as charging a large cap in full serialises the queue."""
     window = context_window or budget
     if cap is not None and cap < window:
-        if share is None or prompt_tokens + cap <= share:
+        if not replayable or share is None or prompt_tokens + cap <= share:
             return cap
         # A client default such as Claude Code's 32000 is a ceiling, not a forecast (#28668).
         return min(cap, max(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, share - prompt_tokens))
@@ -2574,6 +2631,7 @@ def _openai_llama_admission_tokens(
     vision: bool = True,
     messages_override = None,
     server_parks: bool = False,
+    server_replays: bool = True,
 ) -> Optional[int]:
     """None where llama-server parks: a slot only, no share of the KV budget."""
     if not budget or server_parks:
@@ -2616,6 +2674,7 @@ def _openai_llama_admission_tokens(
         prompt_tokens = prompt_tokens,
         context_window = context_window,
         share = max(1, budget // max(1, capacity)),
+        replayable = server_replays and _openai_llama_admission_request_replays(payload, messages),
     )
     # Keyed on tool_loop, not payload.tools: Unsloth's loops run without client tools.
     if tool_loop:
@@ -2648,6 +2707,9 @@ def _openai_llama_admission_estimate(
         context_window = _openai_llama_admission_context_window(llama_backend),
         vision = bool(getattr(llama_backend, "is_vision", False)),
         messages_override = messages_override,
+        server_replays = _openai_llama_admission_server_replays(
+            llama_backend, injected_tools if tool_loop else None
+        ),
         server_parks = _openai_llama_admission_server_parks(llama_backend),
     )
 
@@ -2674,6 +2736,10 @@ def _openai_llama_admission_reserve(
         tokens = _openai_llama_admission_tokens(
             payload,
             counted_prompt_tokens = counted_prompt_tokens,
+            server_replays = _openai_llama_admission_server_replays(
+                llama_backend, injected_tools if tool_loop else None
+            ),
+            messages_override = messages_override,
             budget = budget,
             capacity = capacity,
             tool_loop = tool_loop,
@@ -2870,6 +2936,7 @@ async def _reserve_counted_gguf_chat(
         tool_loop = tool_loop,
         injected_tools = injected_tools,
         counted_prompt_tokens = counted,
+        messages_override = messages,
     )
 
 
@@ -2999,6 +3066,8 @@ def _openai_llama_admission_recost(
             prompt_tokens = prompt_tokens,
             context_window = _openai_llama_admission_context_window(llama_backend),
             share = share,
+            replayable = _openai_llama_admission_server_replays(llama_backend, injected_tools)
+            and _openai_llama_admission_request_replays(payload, conversation),
         )
         want = max(1, min(budget, max(share, prompt_tokens + max(0, output_tokens))))
         lease.recost_waiting(
@@ -10208,18 +10277,21 @@ def _note_replay_launch(
     budget_only: bool = False,
 ) -> None:
     from utils.openai_auto_switch_settings import (
+        get_model_override,
         model_override_load_kwargs,
         resolve_override_for_load,
     )
 
     # Saved settings are re-read on reload, so a reset one must not come back from here.
-    _, override = resolve_override_for_load(
-        request.model_path,
-        request._override_alias_id
-        or request._advertised_id
-        or _snapshot_repo_or_self(request.model_path, require_cache = True),
-        request.gguf_variant,
-    )
+    override = get_model_override(request._settings_key) if request._settings_key else {}
+    if not override:
+        _, override = resolve_override_for_load(
+            request.model_path,
+            request._override_alias_id
+            or request._advertised_id
+            or _snapshot_repo_or_self(request.model_path, require_cache = True),
+            request.gguf_variant,
+        )
     owned = model_override_load_kwargs(override, is_gguf = True)
     fields = (request.model_fields_set & _REPLAY_LOAD_FIELDS) - owned.keys()
     if budget_only:
@@ -10231,6 +10303,7 @@ def _note_replay_launch(
         llama_backend.replay_launch = launch
     else:
         llama_backend.replay_launch = request.model_dump(include = fields)
+        llama_backend.replay_settings_key = request._settings_key
 
 
 def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
@@ -10256,6 +10329,34 @@ def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
             strip_load_mode_aliases = "load_mode" in override_kwargs,
         )
     return kwargs
+
+
+def _cached_file_quant_override(load_path: str, repo: str) -> tuple[Optional[str], dict]:
+    """The picker already chose the weights. Only infer keys for this exact snapshot."""
+    from hub.utils.gguf import gguf_shard_set, gguf_variant_key
+    from utils.models.model_config import (
+        _hf_cache_snapshot,
+        _main_gguf_rel_files,
+        split_set_is_loadable,
+    )
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+
+    snapshot = _hf_cache_snapshot(load_path)
+    if snapshot is None or not split_set_is_loadable(Path(load_path)):
+        return None, {}
+    selected = Path(load_path).relative_to(snapshot).as_posix()
+    quant = gguf_variant_key(selected)
+    try:
+        files = _main_gguf_rel_files(snapshot)
+    except OSError:
+        return None, {}
+    family = gguf_shard_set(selected)
+    if selected not in files or any(
+        gguf_variant_key(name).casefold() == quant.casefold() and gguf_shard_set(name) != family
+        for name in files
+    ):
+        return None, {}
+    return resolve_override_for_load(f"{snapshot}:{quant}", f"{repo}:{quant}")
 
 
 async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
@@ -10290,6 +10391,18 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         load_path = local[0]
         alias = local[2] or alias
     key, override = await asyncio.to_thread(resolve_override_for_load, load_path, alias, variant)
+    if (
+        not variant
+        and not request._override_alias_id
+        and not local
+        and load_path.lower().endswith(".gguf")
+        and alias != load_path
+        and (key is None or key.casefold() == alias.casefold())
+        and is_owner_context()
+    ):
+        quant_key, saved = await asyncio.to_thread(_cached_file_quant_override, load_path, alias)
+        if saved:
+            key, override = quant_key, saved
     if not override:
         return request
     is_gguf = await asyncio.to_thread(local_target_is_gguf, load_path, alias)
@@ -10344,6 +10457,8 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
     filled.__pydantic_private__ = dict(request.__pydantic_private__ or {})
     # Replay and the managed path check re-read by this alias; a repo id misses snapshot-keyed rows.
     filled._override_alias_id = key or alias
+    if request.model_path.lower().endswith(".gguf"):
+        filled._settings_key = key
     return filled
 
 
@@ -15233,13 +15348,20 @@ async def _maybe_auto_switch_model(
                         _check_switch_precondition(fastapi_request)
                         # Order: variant-qualified keys before bare ids, load path before advertised id.
                         from utils.openai_auto_switch_settings import (
+                            get_model_override,
                             resolve_override_for_load,
                             stored_gpu_index_kind,
                         )
 
-                        _override_key, override = await asyncio.to_thread(
-                            resolve_override_for_load, target_id, override_id, variant
-                        )
+                        settings_key, override = None, {}
+                        if target_id.lower().endswith(".gguf"):
+                            settings_key = (stashed_intent or {}).get("settings_key")
+                        if settings_key:
+                            override = await asyncio.to_thread(get_model_override, settings_key)
+                        if not override:
+                            _override_key, override = await asyncio.to_thread(
+                                resolve_override_for_load, target_id, override_id, variant
+                            )
                         alias = _request_alias(fastapi_request)
                         alias_settings = None
                         if alias is not None and resolved is not None and target_is_gguf:
@@ -15395,6 +15517,7 @@ async def _maybe_auto_switch_model(
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
                                 load_request._override_alias_id = override_id
+                                load_request._settings_key = settings_key
                                 await _switch_load(load_request)
                             except HTTPException as exc:
                                 # Stale gpu_ids pins must never block a request; retry without.
@@ -15416,6 +15539,7 @@ async def _maybe_auto_switch_model(
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
                                 load_request._override_alias_id = override_id
+                                load_request._settings_key = settings_key
                                 await _switch_load(load_request)
                             _switch_loaded_ok = True
                             # publish the completed load before a late cancellation is observed.
@@ -17759,6 +17883,9 @@ async def _plan_manual_auto_layers(request, *, probe: bool = True):
     gpu_ids = getattr(request, "gpu_ids", None) or getattr(request, "selected_gpu_ids", None)
     try:
         cards = await asyncio.to_thread(_gpu_card_count, gpu_ids, probe = probe)
+        if cards is None and not probe:
+            # Priced before anything listed the GPUs: the count its tensor split is priced with.
+            cards = await asyncio.to_thread(LlamaCppBackend._effective_gpu_count)
     except Exception as exc:  # noqa: BLE001 -- the load itself reports a failing probe
         logger.debug("GPU count for Manual with Auto layers failed: %s", exc)
         return request
@@ -48623,7 +48750,7 @@ async def _studio_embeddings(
             inputs,
             model_name = model_name,
             normalize = True,
-            **({"prompt_tokens": prompt_tokens} if usage_cap.enabled() else {}),
+            prompt_tokens = prompt_tokens,
         )
         return vectors, identity, prompt_tokens, limit
 
@@ -61716,11 +61843,57 @@ async def _generate_direct_image(
     headers = http_request.headers if http_request is not None else {}
     more = headers.get("x-unsloth-more-runs") == "1"
     sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
+    with _direct_run_ticket(sequence):
+        return await _run_direct_image(request, sequence, more, expect_model)
+
+
+# Direct runs whose page named them, so that its Stop ends this run and not another device's.
+_direct_run_tickets: list[tuple[tuple[Any, str], Any]] = []
+
+
+@contextmanager
+def _direct_run_ticket(sequence: tuple[Any, str]):
+    if not sequence[1]:
+        yield
+        return
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    entry = (sequence, GenerationTicket())
+    _direct_run_tickets.append(entry)
+    try:
+        with generation_ticket(entry[1]):
+            yield
+    finally:
+        _direct_run_tickets.remove(entry)
+
+
+def _stop_direct_run(sequence: tuple[Any, str]) -> bool:
+    # A run that still returns must not hold the queue for the rest of its sequence.
+    _direct_sequences.pop(sequence, None)
+    _ended_sequences.append(sequence)
+    tickets = [ticket for named, ticket in _direct_run_tickets if named == sequence]
+    for ticket in tickets:
+        ticket.stop()
+    return bool(tickets)
+
+
+async def _run_direct_image(
+    request: DiffusionGenerateRequest,
+    sequence: tuple[Any, str],
+    more: bool,
+    expect_model: Optional[str],
+):
+    from core.inference.generation_ticket import bind_generation_cancel
+
     await _take_image_turn(sequence)
     # A run admitted mid-switch gets wrong settings or is cancelled; if only a load's tail remains, wait it out.
     if await asyncio.to_thread(_image_load_in_flight):
         stops_before = _direct_stops
-        waited = await _wait_image_load_tail(lambda: _direct_stops != stops_before)
+        stopped = threading.Event()
+        bind_generation_cancel(stopped)
+        waited = await _wait_image_load_tail(
+            lambda: stopped.is_set() or _direct_stops != stops_before
+        )
         if not waited:
             _direct_sequences.pop(sequence, None)
         if waited is None:
@@ -61781,9 +61954,14 @@ async def _take_image_turn(sequence: tuple[Any, str]) -> None:
     account = sequence[0]
     if queue.direct_must_wait(account):
         from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
-        from core.inference.generation_ticket import GenerationTicket
+        from core.inference.generation_ticket import (
+            GenerationTicket,
+            TicketStopEvent,
+            bind_generation_cancel,
+        )
 
         ticket = GenerationTicket()
+        bind_generation_cancel(TicketStopEvent(ticket))
         stop = (account, ticket)
         _xy_grid_stops.append(stop)
         try:
@@ -61833,7 +62011,12 @@ async def _generate_xy_grid(
     from core.inference import diffusion_xy, image_gallery
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
     from core.inference.diffusion_segment import render_fence
-    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+    from core.inference.generation_ticket import (
+        GenerationTicket,
+        TicketStopEvent,
+        bind_generation_cancel,
+        generation_ticket,
+    )
 
     try:
         plan = diffusion_xy.expand(request)
@@ -61850,6 +62033,7 @@ async def _generate_xy_grid(
     global _diffusion_persist_active
     # Progress stays active between cells and through the grid save, so a reload doesn't settle the run early.
     ticket = GenerationTicket()
+    bind_generation_cancel(TicketStopEvent(ticket))
     stop = (current_account_id(), ticket)
     _diffusion_persist_active += 1
     try:
@@ -61968,21 +62152,69 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     )
 
 
-def _snapback_edit(
-    request: DiffusionGenerateRequest, result: dict, image: Any
-) -> tuple[Any, dict[str, bool]]:
-    if not request.snapback or result.get("workflow") != "edit" or not request.init_image:
-        return image, {}
-    from core.inference import image_snapback
+def _picture_before_marks(request: DiffusionGenerateRequest, size: tuple[int, int]) -> Any:
+    """`size`: the marked picture's, which the image viewer makes smaller than a very large original."""
+    import base64
+
+    from PIL import Image
+
+    from core.inference import image_gallery, image_snapback
     from core.inference.diffusion import decode_b64_image
     from core.inference.image_color import condition_srgb
 
+    path = (
+        image_gallery.owned_image_path(request.source_image_id) if request.source_image_id else None
+    )
+    data = base64.b64encode(path.read_bytes()).decode() if path else request.source_image
+    if not data:
+        return None
+    clean = decode_b64_image(data, mode = "RGBA", max_side = 65_535, max_pixels = 120_000_000)
+    if clean.width > size[0] and image_snapback.same_shape(clean.size, size):
+        clean = clean.resize(size, Image.LANCZOS)
+    return condition_srgb(clean, in_place = True)
+
+
+def _snapback_edit(
+    request: DiffusionGenerateRequest, result: dict, image: Any
+) -> tuple[Any, dict[str, bool]]:
+    clean = None
+    if request.init_has_marks and request.init_image:
+        from core.inference import image_snapback
+        from core.inference.diffusion import decode_b64_image
+        try:
+            marked = decode_b64_image(request.init_image, mode = "RGB")
+            clean = _picture_before_marks(request, marked.size)
+            if clean is not None:
+                image = image_snapback.without_marks(image, marked, clean)
+                clean = image_snapback.on_white(clean)
+        except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
+            logger.warning("images.marks: left as drawn (%s)", exc)
+            clean = None
+    by_default = request.snapback is None and result.get("restores_unchanged_areas")
+    if not (request.snapback or by_default):
+        return image, {}
+    if result.get("workflow") != "edit" or not request.init_image:
+        return image, {}
+    from core.inference import image_snapback
+    from core.inference.diffusion import decode_b64_image
+    from core.inference.diffusion_ideogram4_6 import enlarge_small_reference
+    from core.inference.image_color import condition_srgb
+
     try:
-        source = condition_srgb(decode_b64_image(request.init_image, mode = "RGB"), in_place = True)
+        source = clean or condition_srgb(
+            decode_b64_image(request.init_image, mode = "RGB"), in_place = True
+        )
+        if by_default and source.size != image.size:
+            source = enlarge_small_reference(source)
+            # Any other size was asked for its redrawn detail, which an enlarged source lacks.
+            if source.size != image.size:
+                return image, {}
         restored = image_snapback.apply(image, source)
     except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
         logger.warning("images.snapback: skipped (%s)", exc)
-        return image, {"snapback": False}
+        return image, {} if by_default else {"snapback": False}
+    if by_default and restored is image:
+        return image, {}
     return restored, {"snapback": restored is not image}
 
 
@@ -61996,11 +62228,13 @@ def _serial_image_ticket():
     from core.inference.generation_ticket import (
         GenerationTicket,
         TicketStopEvent,
+        bind_generation_cancel,
         generation_ticket,
     )
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
+    bind_generation_cancel(stopped)
     entry = (current_account_id(), stopped)
     _serial_image_stops.append(entry)
     try:
@@ -62097,6 +62331,8 @@ async def _generate_diffusion_image_run(
         items = []
         for index in indices:
             image, snapped = _snapback_edit(request, result, result["images"][index])
+            if captured is not None:
+                captured.append(image)
             seed = (
                 per_image_seeds[index]
                 if per_image_seeds and index < len(per_image_seeds)
@@ -62485,9 +62721,6 @@ async def _generate_diffusion_image_run(
             raise
 
     generation_seconds = time.perf_counter() - generation_started
-    # After the Detailer, so an X/Y cell matches what the gallery keeps.
-    if captured is not None:
-        captured.extend(result["images"])
     saved = {} if early is None else early.records
     left = [index for index in range(len(result["images"])) if index not in saved]
     if saved:
@@ -64227,10 +64460,13 @@ async def cancel_diffusion_generation(
     running, so the page can settle its button back to Generate rather than wait for a
     generation that already finished. ``target=connection`` stops this account's runs on a
     saved image connection instead, or with X-Unsloth-Run-Sequence only the run ordered with it;
-    ``ordered`` pictures were already asked for at the provider and are still saved."""
+    ``ordered`` pictures were already asked for at the provider and are still saved.
+    Without ``target``, X-Unsloth-Run-Sequence stops only the run sent with it, drawing or waiting."""
+    sequence = (request.headers if request is not None else {}).get("x-unsloth-run-sequence")
     if target == "connection":
-        headers = request.headers if request is not None else {}
-        return _stop_external_image_runs(headers.get("x-unsloth-run-sequence"))
+        return _stop_external_image_runs(sequence)
+    if sequence:
+        return {"cancelled": _stop_direct_run((current_account_id(), sequence))}
     grids = _stop_xy_grids()
     # Before the account checks: another account's call may be rendering this account's images.
     grids = _stop_batched_image_work() or grids
@@ -64645,6 +64881,10 @@ async def enqueue_diffusion_image(
         raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
     if expect_model is not None:
         _require_expected_image_model(status, expect_model)
+    if request.loras is None:
+        # Omitted means the load's adapters: those of now, not of the load that is there at the job's turn.
+        loras = [LoraSpec(id = i, weight = w) for i, w in _load_lora_defaults(status)]
+        request = request.model_copy(update = {"loras": loras})
     _note_image_account()
     queue = _get_image_queue()
     try:
@@ -64809,6 +65049,17 @@ def _run_detailer(
         )
         return enhancement.encoded(typed)
 
+    negative = request.negative_prompt
+    if negative is None:
+        # The picture's text; at base CFG off it has none, but Detailer CFG may use the one its workflow gets.
+        workflow = "hires" if result.get("hires") else result.get("workflow")
+        offered = workflow in (status.get("default_negative_prompt_workflows") or ())
+        negative = (
+            result.get("negative_prompt")
+            or (offered and status.get("default_negative_prompt"))
+            or ""
+        )
+
     sd_controls = SimpleNamespace(
         prompt_weighting = getattr(request, "prompt_weighting", None),
         clip_skip = getattr(request, "clip_skip", None),
@@ -64819,8 +65070,7 @@ def _run_detailer(
         result,
         settings,
         prompt_for = _prompt_for,
-        # The submitted negative prompt: the render drops it at base CFG off, but Detailer CFG may use it.
-        negative_prompt = request.negative_prompt,
+        negative_prompt = negative,
         account = account_access.tracked_generation_account(),
         steps = request.steps,
         guidance = request.guidance,
@@ -65497,7 +65747,7 @@ async def _coalesced_image_generate(
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
-    bind_generation_cancel(stopped)
+    own_stop = bind_generation_cancel(stopped)
 
     # Wait only for the generation found on arrival, so later ones cannot starve the batch.
     arrived_behind: list = []
@@ -65610,7 +65860,9 @@ async def _coalesced_image_generate(
             "repo_id": status.get("repo_id"),
             "model_kind": status.get("model_kind"),
             "gguf_filename": status.get("gguf_filename"),
-            "negative_prompt": generate_kwargs.get("negative_prompt") or None,
+            "negative_prompt": finished.get("negative_prompt")
+            or generate_kwargs.get("negative_prompt")
+            or None,
             "workflow": "txt2img",
         }
 
@@ -65726,7 +65978,7 @@ async def _coalesced_image_generate(
             on_rejoin = lambda: (arrived_behind.clear(), rejoined.append(True)),
             seed_is_random = seed_is_random,
             stopped = stopped.is_set,
-            own_stop = queue_job is not None,
+            own_stop = own_stop,
         )
         # A Stop during the batch is final: never fall back to rendering alone.
         if result is None and stopped.is_set():

@@ -3578,17 +3578,20 @@ export const he = {
         descriptionCpu:
           "התקנה קלה (GGUF). לא נמצא GPU נתמך, ולכן ההתקנה המלאה מוסיפה אימון על ה-CPU.",
         action: "שדרג להתקנה מלאה",
+        enableFast: "הפעלת יצירה מהירה",
         confirmTitle: "צריך להתקין את PyTorch",
         confirmDescription:
-          "אימון, ייצוא, וידאו ויצירת תמונות מהירה דורשים PyTorch, שדורש 5 GB של שטח דיסק.",
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק.",
         confirmDescriptionCpu:
           "אימון על המעבד של המחשב הזה דורש PyTorch, שדורש 5 GB של שטח דיסק. הוא איטי בהרבה מאשר על כרטיס מסך.",
         runCommand: "סגרו את Unsloth ולאחר מכן הריצו את הפקודה הזו במחשב שבו הוא מותקן:",
         modelTitle: "המודל הזה דורש PyTorch",
-        modelDescription: "PyTorch תופס 5 GB של שטח דיסק. גרסת ה-GGUF פועלת בלעדיו.",
-        modelDescriptionNoGguf: "PyTorch תופס 5 GB של שטח דיסק. למודל הזה אין גרסת GGUF.",
+        modelDescription:
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק. גרסת ה-GGUF פועלת בלעדיו.",
+        modelDescriptionNoGguf:
+          "יצירת וידאו ותמונות מהירה פי 4, אימון וייצוא דורשים PyTorch, שדורש 5 GB של שטח דיסק. למודל הזה אין גרסת GGUF.",
         useGguf: "שימוש ב-GGUF",
-        installPyTorch: "התקנת PyTorch",
+        install: "התקנה",
         keywords:
           "full install upgrade סוג התקנה התקנה מלאה שדרוג צ'אט בלבד chat only gguf add training אימון train fine-tune pytorch torch ייצוא וידאו יצירת תמונות safetensors",
       },
@@ -7784,6 +7787,7 @@ export const he = {
       chatFilesWaiting: "{count} יצורפו לאחר טעינת מודל שיכול לקרוא אותם.",
       openFilesFailed: "לא ניתן לפתוח את הקבצים",
       editImageFailed: "לא ניתן לפתוח את התמונה לעריכה",
+      notChatModel: "{name} אינו מודל צ׳אט",
       speechModel: "{name} הוא מודל דיבור",
       speechModelDescription: "בחר אותו מתפריט המודלים בדף האודיו.",
       noMediaLink: "השרת לא החזיר קישור להפעלת קובץ זה.",

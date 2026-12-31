@@ -3484,17 +3484,17 @@ export const ko = {
         descriptionCpu:
           "가벼운 설치(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
         action: "전체 설치로 업그레이드",
+        enableFast: "빠른 생성 켜기",
         confirmTitle: "PyTorch를 설치해야 합니다",
-        confirmDescription:
-          "학습, 내보내기, 동영상, 빠른 이미지 생성에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
+        confirmDescription: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
         confirmDescriptionCpu:
           "이 컴퓨터의 CPU로 학습하려면 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 그래픽 카드보다 훨씬 느립니다.",
         runCommand: "Unsloth를 종료한 다음 설치된 컴퓨터에서 다음 명령을 실행하세요:",
         modelTitle: "이 모델에는 PyTorch가 필요합니다",
-        modelDescription: "PyTorch는 디스크 공간 5 GB를 사용합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
-        modelDescriptionNoGguf: "PyTorch는 디스크 공간 5 GB를 사용합니다. 이 모델에는 GGUF 버전이 없습니다.",
+        modelDescription: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
+        modelDescriptionNoGguf: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 이 모델에는 GGUF 버전이 없습니다.",
         useGguf: "GGUF 사용",
-        installPyTorch: "PyTorch 설치",
+        install: "설치",
         keywords:
           "full install upgrade 설치 유형 전체 설치 업그레이드 채팅 전용 chat only gguf add training 학습 훈련 train fine-tune pytorch torch 내보내기 동영상 이미지 생성 safetensors",
       },
@@ -7665,6 +7665,7 @@ export const ko = {
       chatFilesWaiting: "{count}개는 이를 읽을 수 있는 모델이 로드되면 첨부됩니다.",
       openFilesFailed: "파일을 열지 못했습니다",
       editImageFailed: "편집할 이미지를 열 수 없습니다",
+      notChatModel: "{name}은(는) 채팅 모델이 아닙니다",
       speechModel: "{name}은(는) 음성 모델입니다",
       speechModelDescription: "오디오 페이지의 모델 메뉴에서 선택하세요.",
       noMediaLink: "서버가 이 파일을 재생할 링크를 반환하지 않았습니다.",

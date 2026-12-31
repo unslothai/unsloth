@@ -3722,18 +3722,20 @@ export const id = {
         descriptionCpu:
           "Instalasi ringan (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
         action: "Tingkatkan ke instalasi lengkap",
+        enableFast: "Aktifkan Pembuatan Cepat",
         confirmTitle: "PyTorch perlu dipasang",
         confirmDescription:
-          "Pelatihan, ekspor, video, dan pembuatan gambar cepat memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
         confirmDescriptionCpu:
           "Pelatihan di CPU komputer ini memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Jauh lebih lambat daripada di kartu grafis.",
         runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
         modelTitle: "Model ini memerlukan PyTorch",
-        modelDescription: "PyTorch memakai ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
+        modelDescription:
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
         modelDescriptionNoGguf:
-          "PyTorch memakai ruang disk 5 GB. Model ini tidak punya versi GGUF.",
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Model ini tidak punya versi GGUF.",
         useGguf: "Gunakan GGUF",
-        installPyTorch: "Pasang PyTorch",
+        install: "Pasang",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors instalasi lengkap tingkatkan pelatihan latih ekspor gambar",
       },
@@ -8081,6 +8083,7 @@ export const id = {
         "{count} akan dilampirkan setelah model yang dapat membacanya dimuat.",
       openFilesFailed: "Tidak dapat membuka file",
       editImageFailed: "Tidak dapat membuka gambar untuk diedit",
+      notChatModel: "{name} bukan model obrolan",
       speechModel: "{name} adalah model ucapan",
       speechModelDescription: "Pilih dari menu model di halaman Audio.",
       noMediaLink: "Server tidak mengembalikan tautan untuk memutar file ini.",

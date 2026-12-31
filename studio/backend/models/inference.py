@@ -171,6 +171,7 @@ class LoadRequest(BaseModel):
     _gguf_companion_roots_set: bool = PrivateAttr(default = False)
     # Auto-switch only: the owner-override alias, so the managed path-flag check reads the same row.
     _override_alias_id: Optional[str] = PrivateAttr(default = None)
+    _settings_key: Optional[str] = PrivateAttr(default = None)
     # The catalog id a load by path should keep advertising (Open WebUI /models/load).
     _advertised_id: Optional[str] = PrivateAttr(default = None)
     _submitted_model_path: Optional[str] = PrivateAttr(default = None)
@@ -6049,7 +6050,9 @@ class DiffusionGenerateRequest(BaseModel):
 
     prompt: str = Field(..., min_length = 1, description = "Text prompt")
     negative_prompt: Optional[str] = Field(
-        None, description = "What to avoid (if the model supports it)"
+        None,
+        description = "What to avoid (if the model supports it). Omitted: the model's own text "
+        "(default_negative_prompt of the status), if it has one. An empty string: none.",
     )
     width: int = Field(
         1024,
@@ -6179,6 +6182,11 @@ class DiffusionGenerateRequest(BaseModel):
         description = "The picture before notes were drawn on it or its canvas was enlarged, kept as the original "
         "when init_image is not it. Unused with source_image_id.",
     )
+    init_has_marks: bool = Field(
+        False,
+        description = "init_image is the picture in source_image_id or source_image with notes drawn on it. Marks "
+        "the model copies into its result are replaced with that picture's own pixels.",
+    )
     temporary_chat: Optional[str] = Field(
         None,
         max_length = 128,
@@ -6236,7 +6244,8 @@ class DiffusionGenerateRequest(BaseModel):
     snapback: Optional[bool] = Field(
         None,
         description = "Edit workflow: put the original pixels back where the picture barely changed. Leave it off "
-        "for edits meant to change the whole picture's color or light.",
+        "for edits meant to change the whole picture's color or light. Omitted, only models made for it "
+        "(Ideogram 4.6) do this, when the output has the source's size.",
     )
     connection_options: Optional[Dict[str, str]] = Field(
         None,
@@ -7217,6 +7226,7 @@ class RemoteImageConditioning(BaseModel):
     unified_edit: bool = False
     multi_image_edit: bool = False
     localized_edit_modes: list[Literal["annotate", "paint", "mask"]] = Field(default_factory = list)
+    restores_unchanged_areas: bool = False
     notes: list[str] = Field(default_factory = list, max_length = 10)
 
     @model_validator(mode = "before")
@@ -7245,6 +7255,8 @@ class RemoteImageModel(BaseModel):
     max_images: int = Field(1, ge = 1, le = 32)
     supports_negative_prompt: bool = False
     negative_prompt_min_guidance: Optional[float] = None
+    default_negative_prompt: Optional[str] = Field(None, max_length = 20000)
+    default_negative_prompt_workflows: list[str] = Field(default_factory = list, max_length = 32)
     supports_guidance: bool = True
     supports_inpaint_only_masked: bool = False
     prompt_hint: Optional[str] = Field(None, max_length = 1000)
@@ -7510,6 +7522,15 @@ class DiffusionStatusResponse(BaseModel):
         description = "Transformer quant engaged on the dense fast path: int8 | fp8 | "
         "nvfp4 | mxfp8 | null (null = the GGUF transformer was loaded)",
     )
+    transformer_stored_precision: Optional[str] = Field(
+        None,
+        description = "Precision a pre-quantized checkpoint is published in (bnb-4bit, fp8, ...), "
+        "or null for a dense or GGUF one. `dtype` is the compute dtype.",
+    )
+    text_encoder_stored_precision: Optional[str] = Field(
+        None,
+        description = "bnb-4bit or bnb-8bit when the loaded text encoder is a pre-quantized one, else null.",
+    )
     transformer_quant_backend: Optional[str] = Field(
         None,
         description = "Which NVFP4 kernel path the loaded DiT actually runs: flashinfer | "
@@ -7673,6 +7694,15 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "The guidance Unsloth passes a negative prompt above (1 for classifier-free guidance, 0 "
         "for Z-Image and Krea 2 on diffusers); null when guidance does not gate it. Drives the Negative prompt hint.",
+    )
+    default_negative_prompt: Optional[str] = Field(
+        None,
+        description = "The negative prompt a guided request gets when it names none, or null for no text",
+    )
+    default_negative_prompt_workflows: list[str] = Field(
+        default_factory = list,
+        description = "The workflows that get default_negative_prompt; `hires` stands for Hires fix. Every other "
+        "request that names no negative prompt runs without one.",
     )
     supports_guidance: bool = Field(
         True,
@@ -7877,7 +7907,9 @@ class ImageGenerationRequest(BaseModel):
         "each image derives its own seed from it.",
     )
     negative_prompt: Optional[str] = Field(
-        None, description = "[x-unsloth] What to avoid, on models that take a negative prompt."
+        None,
+        description = "[x-unsloth] What to avoid, on models that take a negative prompt. Omitted: the model's own "
+        "text, if it has one. An empty string: none.",
     )
     loras: Optional[list[LoraSpec]] = Field(
         None,
@@ -9829,6 +9861,15 @@ class VideoStatusResponse(BaseModel):
         description = "Dense transformer quant engaged on a pipeline load: int8 | fp8 | nvfp4 | "
         "mxfp8 | null (null = the DiT(s) run at their loaded bf16 precision). For a dual-expert "
         "MoE family both experts share the reported scheme.",
+    )
+    transformer_stored_precision: Optional[str] = Field(
+        None,
+        description = "Precision a pre-quantized checkpoint is published in (bnb-4bit, fp8, ...), "
+        "or null for a dense or GGUF one. `dtype` is the compute dtype.",
+    )
+    text_encoder_stored_precision: Optional[str] = Field(
+        None,
+        description = "bnb-4bit or bnb-8bit when the loaded text encoder is a pre-quantized one, else null.",
     )
     transformer_quant_backend: Optional[str] = Field(
         None,

@@ -4,6 +4,7 @@
 import pytest
 
 import core.inference.llama_cpp as lc
+from core.inference import load_planner
 
 
 @pytest.fixture(autouse = True)
@@ -36,7 +37,7 @@ def test_the_resident_bound_and_spill_gain():
 
 
 def _pick(reach, **kw):
-    return lc._kv_step_pick(lambda t: reach[t or "f16"], 262144, ("q8_0", "q4_0"), **kw)[0]
+    return load_planner.pick_kv_type(lambda t: reach[t or "f16"], 262144, ("q8_0", "q4_0"), **kw)[0]
 
 
 def test_f16_holding_the_old_target_is_kept():

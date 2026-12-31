@@ -3550,19 +3550,20 @@ export const en = {
         descriptionCpu:
           "Light install (GGUF). No supported GPU was found, so the full install adds training on the CPU.",
         action: "Upgrade to full install",
+        enableFast: "Enable Fast Generation",
         confirmTitle: "PyTorch needs to be installed",
         confirmDescription:
-          "Training, exporting, video and fast image generation need PyTorch, which needs 5 GB of disk space.",
+          "4x faster video and image generation, training and exporting need PyTorch, which takes 5 GB of disk space.",
         confirmDescriptionCpu:
           "Training on this computer's CPU needs PyTorch, which needs 5 GB of disk space. It is much slower than on a graphics card.",
         runCommand: "Quit Unsloth, then run this on the computer it is installed on:",
         modelTitle: "This model needs PyTorch",
         modelDescription:
-          "PyTorch takes 5 GB of disk space. The GGUF version works without it.",
+          "4x faster video and image generation, training and exporting need PyTorch, which takes 5 GB of disk space. The GGUF version works without it.",
         modelDescriptionNoGguf:
-          "PyTorch takes 5 GB of disk space. This model has no GGUF version.",
+          "4x faster video and image generation, training and exporting need PyTorch, which takes 5 GB of disk space. This model has no GGUF version.",
         useGguf: "Use GGUF",
-        installPyTorch: "Install PyTorch",
+        install: "Install",
         keywords:
           "full install upgrade install type light install chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
@@ -7761,6 +7762,7 @@ export const en = {
       chatFilesWaiting: "{count} will be attached once a model that reads them is loaded.",
       openFilesFailed: "Could not open the files",
       editImageFailed: "Could not open the image for editing",
+      notChatModel: "{name} is not a chat model",
       speechModel: "{name} is a speech model",
       speechModelDescription: "Pick it from the model menu on the Audio page.",
       noMediaLink: "The server returned no link to play this file.",

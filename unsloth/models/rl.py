@@ -549,7 +549,7 @@ def PatchRL(FastLanguageModel):
 
                         kept = eval_rows_kept(self)
                         if kept is not None:
-                            inputs = score_kept_eval_rows(inputs, *kept)
+                            inputs = score_kept_eval_rows(inputs, *kept, self)
                         try:
                             num_items_in_batch = self._get_num_items_in_batch(
                                 [eval_count_batch(self, inputs)], self.args.device
@@ -3148,10 +3148,23 @@ def _densify_packed_head_check(trainer_file, trainer_name, trainer_parameters):
 
 
 def _patch_trl_rl_trainers(trainer_file = "grpo_trainer"):
+    from .._same_trainer import several_ranks, trainer_class_of, watch_trainer_class
+    import trl.trainer
+
+    def found():
+        if not several_ranks():
+            return None
+        try:
+            return trainer_class_of(getattr(trl.trainer, trainer_file), trainer_file)
+        except Exception:
+            return None
+
+    before, error = found(), None
     try:
         return _patch_trl_rl_trainers_impl(trainer_file)
     except Exception as e:
-        PATCHED_TRAINER_BUILD_ERRORS[trainer_file] = f"{type(e).__name__}: {e}"
+        error = f"{type(e).__name__}: {e}"
+        PATCHED_TRAINER_BUILD_ERRORS[trainer_file] = error
         # Warning, not info: the run silently falls back to TRL's trainer and loses Unsloth's fixes.
         logger.warning_once(
             f"Unsloth: Could not build the patched trl.trainer.{trainer_file}, "
@@ -3159,6 +3172,10 @@ def _patch_trl_rl_trainers(trainer_file = "grpo_trainer"):
             f"{type(e).__name__}: {e}"
         )
         return
+    finally:
+        watch_trainer_class(before, trainer_file, error)
+        if error is None:
+            watch_trainer_class(found(), trainer_file)
 
 
 # Zoo's sft_prepare_dataset drops main_process_first; this restores it under DDP for file-backed splits.

@@ -3726,19 +3726,20 @@ export const vi = {
         descriptionCpu:
           "Bản cài đặt nhẹ (GGUF). Không tìm thấy GPU được hỗ trợ, nên bản cài đặt đầy đủ bổ sung huấn luyện trên CPU.",
         action: "Nâng cấp lên bản cài đặt đầy đủ",
+        enableFast: "Bật tạo nhanh",
         confirmTitle: "Cần cài đặt PyTorch",
         confirmDescription:
-          "Huấn luyện, xuất, video và tạo ảnh nhanh cần PyTorch, vốn cần 5 GB dung lượng đĩa.",
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa.",
         confirmDescriptionCpu:
           "Huấn luyện trên CPU của máy tính này cần PyTorch, vốn cần 5 GB dung lượng đĩa. Cách này chậm hơn nhiều so với card đồ họa.",
         runCommand: "Thoát Unsloth, sau đó chạy lệnh này trên máy tính đã cài đặt:",
         modelTitle: "Mô hình này cần PyTorch",
         modelDescription:
-          "PyTorch chiếm 5 GB dung lượng đĩa. Bản GGUF chạy được mà không cần PyTorch.",
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa. Bản GGUF chạy được mà không cần PyTorch.",
         modelDescriptionNoGguf:
-          "PyTorch chiếm 5 GB dung lượng đĩa. Mô hình này không có bản GGUF.",
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa. Mô hình này không có bản GGUF.",
         useGguf: "Dùng GGUF",
-        installPyTorch: "Cài đặt PyTorch",
+        install: "Cài đặt",
         keywords:
           "cài đặt đầy đủ nâng cấp loại cài đặt chỉ trò chuyện huấn luyện tinh chỉnh xuất tạo ảnh full install upgrade install type chat only gguf add training train fine-tune pytorch torch export video image generation safetensors",
       },
@@ -8076,6 +8077,7 @@ export const vi = {
         "{count} tệp sẽ được đính kèm khi một mô hình đọc được chúng được nạp.",
       openFilesFailed: "Không thể mở các tệp",
       editImageFailed: "Không thể mở hình ảnh để chỉnh sửa",
+      notChatModel: "{name} không phải là mô hình trò chuyện",
       speechModel: "{name} là mô hình giọng nói",
       speechModelDescription:
         "Hãy chọn mô hình này từ menu mô hình trên trang Âm thanh.",

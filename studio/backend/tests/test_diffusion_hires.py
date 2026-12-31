@@ -764,8 +764,16 @@ def test_tiny_sdxl_hires_sequencing(tiny_sdxl, monkeypatch):
     monkeypatch.setattr(diffusers.StableDiffusionXLImg2ImgPipeline, "__call__", spy)
     b = _backend(tiny_sdxl)
     holder, totals = [b], []
+    # Named: Hires fix never gets the model's own text, a plain picture does.
     kw = dict(
-        prompt = "a cat", width = 256, height = 256, steps = 4, guidance = 5.0, seed = 7, live_preview = False
+        prompt = "a cat",
+        width = 256,
+        height = 256,
+        steps = 4,
+        guidance = 5.0,
+        seed = 7,
+        live_preview = False,
+        negative_prompt = "",
     )
     plain = b.generate(**kw)
     again = b.generate(**kw, hires = None)
@@ -1729,8 +1737,16 @@ def test_latent_upscaler_refines_the_sampler_latents_like_comfyui(
 
     monkeypatch.setattr(diffusers.StableDiffusionXLPipeline, "__call__", base_spy)
     monkeypatch.setattr(diffusers.StableDiffusionXLImg2ImgPipeline, "__call__", refine_spy)
+    # Named: Hires fix never gets the model's own text, a plain picture does.
     kw = dict(
-        prompt = "a cat", width = 256, height = 256, steps = 2, guidance = 5.0, seed = 7, live_preview = False
+        prompt = "a cat",
+        width = 256,
+        height = 256,
+        steps = 2,
+        guidance = 5.0,
+        seed = 7,
+        live_preview = False,
+        negative_prompt = "",
     )
     plain = b.generate(**kw, batch_size = 2)
     assert vae_calls == {"encode": 0, "decode": 1}

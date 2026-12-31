@@ -11,6 +11,7 @@ import gc
 import functools
 import gzip
 import hashlib
+import itertools
 import json
 import os
 import pickle
@@ -2674,6 +2675,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if "commit_over_mib" in PROFILES[cell["profile"]]:
         L._WINDOWS_COMMIT_CLEARLY_OVER_MIB = PROFILES[cell["profile"]]["commit_over_mib"]
     NV._nvidia_smi_executable = lambda: "nvidia-smi"
+    if "link_reads_fail" in PROFILES[cell["profile"]]:
+        # Link queries, counted from 1, that nvidia-smi does not answer.
+        query, reads = NV.query_rows, itertools.count(1)
+        failing = PROFILES[cell["profile"]]["link_reads_fail"]
+        NV.query_rows = lambda fields, *x, **k: (
+            None if "pcie.link" in fields and next(reads) in failing else query(fields, *x, **k)
+        )
+    if PROFILES[cell["profile"]].get("wsl"):
+        L._is_wsl = lambda: True
     if vendor == "cuda":
         integrated = bool(PROFILES[cell["profile"]].get("integrated"))
         NV._query_cuda_device_info = lambda *x, **k: [
@@ -2689,8 +2699,6 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         NV.lone_cuda_sm_count = lambda: PROFILES[cell["profile"]].get("cuda_sm_count")
         if "cuda_free_mib" in PROFILES[cell["profile"]]:
             NV.get_mig_gpu_indices_or_none = lambda *x, **k: set()
-        if PROFILES[cell["profile"]].get("wsl"):
-            L._is_wsl = lambda: True
         if PROFILES[cell["profile"]].get("second_gpu"):
             _h2 = PROFILES[cell["profile"]]["second_gpu"].split("|")
             _r1 = NV._query_cuda_device_info()

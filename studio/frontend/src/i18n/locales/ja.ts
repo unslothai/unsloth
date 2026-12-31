@@ -3477,17 +3477,17 @@ export const ja = {
         descriptionCpu:
           "軽量インストール (GGUF)。対応 GPU が見つからないため、フルインストールでは CPU でのトレーニングが追加されます。",
         action: "フルインストールにアップグレード",
+        enableFast: "高速生成を有効にする",
         confirmTitle: "PyTorch のインストールが必要です",
-        confirmDescription:
-          "トレーニング、エクスポート、動画、高速な画像生成には PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
+        confirmDescription: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
         confirmDescriptionCpu:
           "このコンピュータの CPU でのトレーニングには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。グラフィックカードよりもかなり遅くなります。",
         runCommand: "Unsloth を終了し、インストール先のコンピューターで次のコマンドを実行してください:",
         modelTitle: "このモデルには PyTorch が必要です",
-        modelDescription: "PyTorch は 5 GB のディスク容量を使います。GGUF 版は PyTorch なしで動作します。",
-        modelDescriptionNoGguf: "PyTorch は 5 GB のディスク容量を使います。このモデルに GGUF 版はありません。",
+        modelDescription: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。GGUF 版は PyTorch なしで動作します。",
+        modelDescriptionNoGguf: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。このモデルに GGUF 版はありません。",
         useGguf: "GGUF を使う",
-        installPyTorch: "PyTorch をインストール",
+        install: "インストール",
         keywords:
           "full install upgrade インストールの種類 フルインストール アップグレード チャット専用 chat only gguf add training トレーニング 学習 train fine-tune pytorch torch エクスポート 動画 画像生成 safetensors",
       },
@@ -7628,6 +7628,7 @@ export const ja = {
       chatFilesWaiting: "{count} 個は、読み取れるモデルが読み込まれると添付されます。",
       openFilesFailed: "ファイルを開けませんでした",
       editImageFailed: "編集のために画像を開けませんでした",
+      notChatModel: "{name} はチャットモデルではありません",
       speechModel: "{name} は音声モデルです",
       speechModelDescription: "音声ページのモデルメニューから選択してください。",
       noMediaLink: "サーバーからこのファイルを再生するためのリンクが返されませんでした。",

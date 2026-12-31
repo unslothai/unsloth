@@ -3549,19 +3549,20 @@ export const de = {
         descriptionCpu:
           "Schlanke Installation (GGUF). Es wurde keine unterstützte GPU gefunden, daher ergänzt die vollständige Installation Training auf der CPU.",
         action: "Auf vollständige Installation upgraden",
+        enableFast: "Schnelle Erzeugung aktivieren",
         confirmTitle: "PyTorch muss installiert werden",
         confirmDescription:
-          "Training, Export, Video und schnelle Bilderzeugung brauchen PyTorch, das 5 GB Speicherplatz belegt.",
+          "4x schnellere Video- und Bilderzeugung, Training und Export brauchen PyTorch, das 5 GB Speicherplatz belegt.",
         confirmDescriptionCpu:
           "Training auf der CPU dieses Computers braucht PyTorch, das 5 GB Speicherplatz belegt. Es ist viel langsamer als auf einer Grafikkarte.",
         runCommand: "Beenden Sie Unsloth und führen Sie dann auf dem Computer, auf dem es installiert ist, diesen Befehl aus:",
         modelTitle: "Dieses Modell braucht PyTorch",
         modelDescription:
-          "PyTorch belegt 5 GB Speicherplatz. Die GGUF-Version läuft ohne PyTorch.",
+          "4x schnellere Video- und Bilderzeugung, Training und Export brauchen PyTorch, das 5 GB Speicherplatz belegt. Die GGUF-Version läuft ohne PyTorch.",
         modelDescriptionNoGguf:
-          "PyTorch belegt 5 GB Speicherplatz. Von diesem Modell gibt es keine GGUF-Version.",
+          "4x schnellere Video- und Bilderzeugung, Training und Export brauchen PyTorch, das 5 GB Speicherplatz belegt. Von diesem Modell gibt es keine GGUF-Version.",
         useGguf: "GGUF verwenden",
-        installPyTorch: "PyTorch installieren",
+        install: "Installieren",
         keywords:
           "full install upgrade installationstyp vollständige installation nur chat chat only gguf add training training trainieren train fine-tune pytorch torch export video bildgenerierung safetensors",
       },
@@ -7787,6 +7788,7 @@ export const de = {
       chatFilesWaiting: "{count} werden angehängt, sobald ein Modell geladen ist, das sie lesen kann.",
       openFilesFailed: "Die Dateien konnten nicht geöffnet werden",
       editImageFailed: "Das Bild konnte nicht zum Bearbeiten geöffnet werden",
+      notChatModel: "{name} ist kein Chat-Modell",
       speechModel: "{name} ist ein Sprachmodell",
       speechModelDescription: "Wählen Sie es im Modellmenü auf der Audio-Seite aus.",
       noMediaLink: "Der Server hat keinen Link zum Abspielen dieser Datei zurückgegeben.",

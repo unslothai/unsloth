@@ -178,7 +178,6 @@ def _repaired(
     return fls.shift_missed_label_smoothing(trainer, model, call, num_items)
 
 
-@pytest.mark.skipif(fls._TRAINER_PASSES_COUNT, reason = "this Trainer hands its own count over")
 @pytest.mark.parametrize("ignore", [VOCAB - 1, -1])
 def test_another_ignore_index_keeps_the_mean_of_each_micro_batch(ignore, tmp_path):
     model = LlamaForCausalLM()
@@ -203,7 +202,6 @@ def test_another_ignore_index_keeps_the_mean_of_each_micro_batch(ignore, tmp_pat
     assert _repaired(trainer, model, count, batch).item() == 0
 
 
-@pytest.mark.skipif(fls._TRAINER_PASSES_COUNT, reason = "this Trainer hands its own count over")
 @pytest.mark.parametrize("tp_size", [None, 1, 2])
 @pytest.mark.parametrize("n_gpu", [1, 2])
 def test_another_ignore_index_undoes_the_factor_of_the_trainer(n_gpu, tp_size, tmp_path):
@@ -224,6 +222,41 @@ def test_another_ignore_index_undoes_the_factor_of_the_trainer(n_gpu, tp_size, t
     torch.testing.assert_close(_repaired(trainer, model, torch.tensor(27), batch), mean)
     with torch.no_grad():
         torch.testing.assert_close(_repaired(trainer, model, torch.tensor(27), batch), mean)
+
+
+def _loss_with_its_own_index(
+    outputs,
+    labels,
+    num_items_in_batch = None,
+    ignore_index = 7,
+):
+    return None
+
+
+def _loss_without_one(
+    outputs,
+    labels,
+    num_items_in_batch = None,
+):
+    return None
+
+
+def test_added_labels_take_the_index_the_loss_skips():
+    plain, masked = torch.tensor([[1, 2]]), torch.tensor([[-100, 2]])
+
+    def index(labels = plain, **trainer):
+        return fls.ignore_index_in_force(types.SimpleNamespace(**trainer), labels)
+
+    smoother = LabelSmoother(epsilon = 0.1, ignore_index = 60)
+    assert index() == index(label_smoother = None, compute_loss_func = None) == -100
+    assert index(label_smoother = LabelSmoother(epsilon = 0.1)) == -100
+    assert index(label_smoother = smoother) == 60
+    assert index(label_smoother = smoother, compute_loss_func = "non-None value") == 60
+    assert index(label_smoother = smoother, compute_loss_func = _loss_with_its_own_index) == 7
+    assert index(compute_loss_func = _loss_without_one) is None
+    assert index(masked, compute_loss_func = _loss_without_one) == -100
+    collator = types.SimpleNamespace(label_pad_token_id = 5)
+    assert index(compute_loss_func = _loss_without_one, data_collator = collator) == 5
 
 
 def test_a_smoother_subclass_runs_on_every_transformers(tmp_path):
