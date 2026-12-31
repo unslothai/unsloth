@@ -791,6 +791,7 @@ class LinkLedger:
     "Count an inode only when all its hardlinks are removed."
 
     def __init__(self) -> None:
+        self.top_level_entries = 0
         self._single = 0
         self._multi: dict[tuple[int, int], list[int]] = {}
 
@@ -912,6 +913,7 @@ def _measure_root(
     root: Path,
     *,
     patterns: Optional[Iterable[str]] = None,
+    models_only: bool = False,
     ledger: Optional[LinkLedger] = None,
     occupancy: Optional[_OccupancyLedger] = None,
     excluded_roots: Optional[set[Path]] = None,
@@ -924,23 +926,34 @@ def _measure_root(
     except OSError:
         return 0, 0
     subdirs: list = []
+    kept_subdirs: list = []
+    kept = LinkLedger() if models_only else None
     try:
         with os.scandir(root) as scan:
             for entry in scan:
                 if not _matching(entry.name, patterns):
                     continue
                 entries += 1
+                # The Hub shares one root with datasets and metadata. Measure them
+                # for occupancy without crediting their links to the model clear.
+                if kept is not None and _hub_model_id(entry) is None:
+                    target, directories = kept, kept_subdirs
+                else:
+                    target, directories = ledger, subdirs
+                    ledger.top_level_entries += 1
                 if entry.is_symlink():
                     continue
                 if entry.is_dir(follow_symlinks = False):
                     if _descendable(entry):
-                        subdirs.append(entry.path)
+                        directories.append(entry.path)
                     continue
-                _record_entry(entry, ledger, occupancy)
+                _record_entry(entry, target, occupancy)
     except OSError as exc:
         logger.debug(f"Could not size {root}: {exc}")
     subdirs.reverse()
     _walk_into(subdirs, ledger, occupancy, excluded_roots = excluded_roots)
+    if kept is not None:
+        _walk_into(kept_subdirs, kept, occupancy, excluded_roots = excluded_roots)
     return ledger.freeable_bytes(), entries
 
 
@@ -1039,8 +1052,7 @@ def _system_disk_occupancy(occupancy: _OccupancyLedger) -> int:
     return total
 
 
-def _model_cache_action(root: Path, entry: os.DirEntry) -> dict:
-    refused = {"delete_allowed": False}
+def _hub_model_id(entry: os.DirEntry) -> Optional[str]:
     try:
         if (
             not entry.name.startswith("models--")
@@ -1048,13 +1060,23 @@ def _model_cache_action(root: Path, entry: os.DirEntry) -> dict:
             or _is_junction(entry.path)
             or not entry.is_dir(follow_symlinks = False)
         ):
-            return refused
+            return None
         from hub.utils.paths import is_valid_repo_id
-        from hub.utils.hf_cache_state import scoped_delete_root
 
         repo_id = entry.name[len("models--") :].replace("--", "/")
-        if not is_valid_repo_id(repo_id):
-            return refused
+        return repo_id if is_valid_repo_id(repo_id) else None
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+
+
+def _model_cache_action(root: Path, entry: os.DirEntry) -> dict:
+    refused = {"delete_allowed": False}
+    repo_id = _hub_model_id(entry)
+    if repo_id is None:
+        return refused
+    try:
+        from hub.utils.hf_cache_state import scoped_delete_root
+
         candidate = _safe_resolve(Path(entry.path))
         if candidate is None or candidate.parent != root or candidate.name != entry.name:
             return refused
@@ -1171,7 +1193,7 @@ def describe_cache(definition: CacheDefinition) -> dict:
     if definition.key in {"hf_hub", "hf_datasets", "hf_xet", "hf_assets"}:
         measured_paths = _measurement_roots(definition)
         entries = 0
-        clear_entries = 0
+        models_only = definition.key == "hf_hub"
         occupancy = _OccupancyLedger()
         clear_ledger = LinkLedger()
         clear_roots = {_safe_resolve(root) for root in measurable} if purgeable else set()
@@ -1181,10 +1203,13 @@ def describe_cache(definition: CacheDefinition) -> dict:
         for root in measurable if purgeable else []:
             if _safe_resolve(root) not in nested:
                 continue
-            _, count = _measure_root(
-                root, patterns = patterns, ledger = clear_ledger, occupancy = occupancy
+            _measure_root(
+                root,
+                patterns = patterns,
+                ledger = clear_ledger,
+                occupancy = occupancy,
+                models_only = models_only,
             )
-            clear_entries += count
         for root in measured_paths:
             clearable = _safe_resolve(root) in clear_roots
             _, count = _measure_root(
@@ -1192,11 +1217,11 @@ def describe_cache(definition: CacheDefinition) -> dict:
                 patterns = patterns,
                 occupancy = occupancy,
                 ledger = clear_ledger if clearable else None,
+                models_only = clearable and models_only,
                 excluded_roots = nested,
             )
             entries += count
-            if clearable:
-                clear_entries += count
+        clear_entries = clear_ledger.top_level_entries
         total = occupancy.bytes
         clear_size = clear_ledger.freeable_bytes()
         system_disk_bytes = _system_disk_occupancy(occupancy)
@@ -1442,6 +1467,7 @@ def empty_cache_root(
     root: Path,
     *,
     patterns: Optional[Iterable[str]] = None,
+    models_only: bool = False,
     protected: Optional[set[Path]] = None,
     trees: Optional[set[Path]] = None,
     keep: Optional[set[Path]] = None,
@@ -1458,6 +1484,8 @@ def empty_cache_root(
         return outcome
     for entry in entries:
         if not _matching(entry.name, patterns):
+            continue
+        if models_only and _hub_model_id(entry) is None:
             continue
         _remove_entry(entry, resolved, outcome, ledger, survivors)
     # Clamp at zero: a file that grew between walks must not make a partial purge report negative bytes.
@@ -1620,7 +1648,12 @@ def purge_cache(key: str) -> dict:
         for root in _resolve_roots(definition):
             try:
                 root_outcome = empty_cache_root(
-                    root, patterns = patterns, protected = protected, trees = trees, keep = keep
+                    root,
+                    patterns = patterns,
+                    models_only = definition.key == "hf_hub",
+                    protected = protected,
+                    trees = trees,
+                    keep = keep,
                 )
             except CachePurgeRefused as exc:
                 logger.warning(f"Refusing to purge the {key} cache at {root}: {exc}")

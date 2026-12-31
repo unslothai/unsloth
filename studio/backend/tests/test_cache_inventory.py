@@ -475,6 +475,7 @@ def test_an_active_hub_nested_in_a_remembered_hub_stays_clearable(
     active = old_hub / "new-downloads"
     old_blob = _write(old_hub / "models--test--old" / "blobs" / "weights", "o" * 256)
     active_blob = _write(active / "models--test--active" / "blobs" / "weights", "a" * 128)
+    dataset = _write(active / "datasets--test--data" / "blobs" / "train", "rows")
     if shared_blob:
         os.link(active_blob, old_blob.parent / "shared")
     paths = hf_cache_settings.HuggingFaceCachePaths(
@@ -485,12 +486,12 @@ def test_an_active_hub_nested_in_a_remembered_hub_stays_clearable(
 
     described = describe_cache(definition_for("hf_hub"))
     assert described["purgeable"] is True, described["blocked_reason"]
-    assert described["size_bytes"] == 384
+    assert described["size_bytes"] == 388
     assert described["clear_size_bytes"] == (0 if shared_blob else 128)
     assert described["clear_entry_count"] == 1
 
     rows = {row["name"]: row for row in cache_inventory.cache_breakdown("hf_hub")["entries"]}
-    assert set(rows) == {"models--test--old", "models--test--active"}
+    assert set(rows) == {"models--test--old", "models--test--active", "datasets--test--data"}
     assert rows["models--test--active"]["size_bytes"] == 128
     assert rows["models--test--active"]["cache_path"] == str(
         (active / "models--test--active").resolve()
@@ -499,6 +500,7 @@ def test_an_active_hub_nested_in_a_remembered_hub_stays_clearable(
     purge_caches(["hf_hub"])
     assert not active_blob.exists()
     assert old_blob.exists()
+    assert dataset.read_bytes() == b"rows"
 
 
 @pytest.mark.parametrize("depth", [1, 3])
@@ -1808,6 +1810,45 @@ def test_hf_history_counts_storage_without_widening_clear(tmp_path, monkeypatch,
     assert kept.exists()
 
 
+def test_model_clear_keeps_hub_datasets_and_counts_only_reclaimable_model_bytes(
+    monkeypatch, isolated_caches
+):
+    from utils import system_disk
+
+    hub = isolated_caches / "hub"
+    monkeypatch.setattr(system_disk, "system_disk_path", lambda: hub)
+    model = hub / "models--org--model"
+    _write(model / "blobs" / "weight.incomplete", "m" * 20)
+    dataset = _write(hub / "datasets--org--data" / "blobs" / "train", "data")
+    os.link(dataset, model / "blobs" / "shared")
+    metadata = _write(hub / ".locks" / "lock", "lock")
+    processed = _write(isolated_caches / "datasets" / "data" / "train.arrow", "rows")
+
+    entry = describe_cache(definition_for("hf_hub"))
+    assert entry["size_bytes"] == entry["system_disk_bytes"] == 28
+    assert entry["entry_count"] == 3
+    assert entry["clear_entry_count"] == 1
+    assert entry["clear_size_bytes"] == 20
+
+    result = purge_caches(["hf_hub"])["results"][0]
+    assert result["removed_entries"] == 1 and result["freed_bytes"] == 20
+    assert not model.exists()
+    assert dataset.read_bytes() == b"data"
+    assert metadata.read_bytes() == b"lock"
+    assert processed.read_bytes() == b"rows"
+    remaining = describe_cache(definition_for("hf_hub"))
+    assert remaining["size_bytes"] == remaining["system_disk_bytes"] == 8
+    assert remaining["entry_count"] == 2
+    assert remaining["clear_entry_count"] == remaining["clear_size_bytes"] == 0
+
+
+def test_model_clear_with_only_hub_datasets_is_a_no_op(isolated_caches):
+    snapshot = _write(isolated_caches / "hub" / "datasets--org--data" / "snapshots" / "train")
+    result = purge_caches(["hf_hub"])["results"][0]
+    assert result["removed_entries"] == result["freed_bytes"] == 0
+    assert snapshot.read_bytes() == b"x"
+
+
 def test_hf_breakdown_is_on_demand_and_includes_incomplete_blobs(
     tmp_path, monkeypatch, isolated_caches
 ):
@@ -1993,12 +2034,14 @@ def test_hf_breakdown_never_offers_model_actions_for_non_model_or_malformed_rows
     row = cache_inventory.cache_breakdown("hf_hub")["entries"][0]
     assert row["delete_allowed"] is False
     assert "repo_id" not in row and "cache_path" not in row
+    assert describe_cache(definition_for("hf_hub"))["clear_entry_count"] == 0
 
 
 def test_hf_breakdown_does_not_turn_a_model_shaped_file_into_a_delete_action(isolated_caches):
     _write(isolated_caches / "hub" / "models--Org--File", "not a repository directory")
     row = cache_inventory.cache_breakdown("hf_hub")["entries"][0]
     assert row["delete_allowed"] is False
+    assert describe_cache(definition_for("hf_hub"))["clear_entry_count"] == 0
 
 
 def test_hf_breakdown_actions_are_confined_to_hub_approved_roots(

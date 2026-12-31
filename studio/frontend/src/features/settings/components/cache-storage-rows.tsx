@@ -505,6 +505,17 @@ export function CacheStorageRows({ cache }: { cache: CacheStorage }) {
                       {t(OPT_IN_COST_KEYS[entry.key] as TranslationKey)}
                     </span>
                   ) : null}
+                  {entry.key === "hf_hub" &&
+                  entry.purgeable &&
+                  (entry.clearEntryCount ?? 0) > 0 &&
+                  entry.clearSizeBytes != null &&
+                  entry.clearSizeBytes !== entry.sizeBytes ? (
+                    <span className="text-xs text-muted-foreground">
+                      {t("settings.resources.storage.caches.confirmDescription", {
+                        size: formatCacheSize(entry.clearSizeBytes),
+                      })}
+                    </span>
+                  ) : null}
                   {entry.blockedReason ? (
                     <span className="text-xs text-muted-foreground">
                       {t("settings.resources.storage.caches.blocked", {
