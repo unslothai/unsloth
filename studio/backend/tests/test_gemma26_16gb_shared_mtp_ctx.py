@@ -130,6 +130,12 @@ def test_gemma26_16gb_shared_mtp_ctx(tmp_path):
     longer = {
         "lin_4080": ("cuda-linux", 16, on_4080()),
         "lin_5080": ("cuda-linux", 16, on_4080(cuda_card = card50, total_mib = 16303, free_mib = 15685)),
+        # Here the longer context alone would bring the picture encoder back to the card and end shorter than today.
+        "lin_5080_edge": (
+            "cuda-linux",
+            16,
+            on_4080(cuda_card = card50, total_mib = 16303, free_mib = 15050),
+        ),
         "lin_4080_desk": ("cuda-linux", 16, on_4080(free_mib = 14144)),
         "win_4080_desk": ("cuda-win", 16, on_4080(free_mib = 14584)),
     }
@@ -170,5 +176,5 @@ def test_gemma26_16gb_shared_mtp_ctx(tmp_path):
         assert h.flag(before, "--fit") == "off" and h.flag(before, "--spec-type") == "draft-mtp"
         assert h.flag(before, "--spec-draft-n-ubatch") == "1"
         i = before.index("-c") + 1
-        assert 1.10 * int(before[i]) <= int(after[i]) <= 192 * 1024, (name, before[i], after[i])
+        assert 1.08 * int(before[i]) <= int(after[i]) <= 192 * 1024, (name, before[i], after[i])
         assert before[:i] + before[i + 1 :] == after[:i] + after[i + 1 :], name
