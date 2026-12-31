@@ -2419,6 +2419,7 @@ export function AudioPage({
     if (voice.saved) return pickSavedVoice(voice.saved);
     if (!transitionWorkflow("speak")) return;
     setSpeakConnectionId(null);
+    takeScript();
     takeOpenModel.current();
     setVoiceToUse({ source: "builtin", voiceId: null, builtin: voice.option });
     focusText("speak");
