@@ -390,7 +390,8 @@ def test_cpu_export_of_a_vision_adapter_keeps_the_processor(
     ],
 )
 @pytest.mark.parametrize(
-    "audio_type", [None, "csm", "whisper", "snac", "bicodec", "dac", "audio_vlm"]
+    "audio_type",
+    [None, "csm", "whisper", "snac", "bicodec", "dac", "audio_vlm", "audio_vlm_multimodal"],
 )
 def test_the_full_load_stays_for_every_other_case(
     monkeypatch, tmp_path, audio_type, adapter_only, unused, reads_base, fails, loads, without_base
@@ -422,10 +423,16 @@ def test_the_full_load_stays_for_every_other_case(
     backend = _backend(monkeypatch, Loader)
     mod = sys.modules[type(backend).__module__]
     monkeypatch.setattr(mod, "torch", types.SimpleNamespace(float32 = "float32"))
-    monkeypatch.setattr(mod, "detect_audio_type", lambda *a, **k: audio_type)
+    multimodal = audio_type == "audio_vlm_multimodal"
+    detected = "audio_vlm" if multimodal else audio_type
+    monkeypatch.setattr(mod, "detect_audio_type", lambda *a, **k: detected)
+    monkeypatch.setattr(mod, "audio_vlm_multimodal_lm_checked", lambda *a, **k: (multimodal, True))
+    monkeypatch.setattr(mod, "_with_base_processor", lambda tokenizer, *a, **k: tokenizer)
     monkeypatch.setattr(sys.modules["unsloth"], "FastModel", Loader, raising = False)
     transformers = types.SimpleNamespace(
-        CsmForConditionalGeneration = object, WhisperForConditionalGeneration = object
+        AutoModelForMultimodalLM = object,
+        CsmForConditionalGeneration = object,
+        WhisperForConditionalGeneration = object,
     )
     monkeypatch.setitem(sys.modules, "transformers", transformers)
     spark = types.ModuleType("utils.models.spark_tts_adapter")
