@@ -580,7 +580,7 @@ export interface DiffusionDownloadPlan {
 export async function getDiffusionDownloadPlan(
   body: DiffusionLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
-  return parseJson(
+  return parseLoadJson(
     await authFetch("/api/inference/images/download-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

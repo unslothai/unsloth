@@ -313,7 +313,10 @@ import { restorableSlots } from "./lib/edit-history";
 import {
   currentMediaCatalog,
   type DownloadOffer,
+  type OfferPlan,
   offerPickMeta,
+  offersInstead,
+  refusalOf,
   promptAfterStarter,
   type ModelRef,
   type Recipe,
@@ -5062,9 +5065,56 @@ export function ImagesPage({
         );
         return { plan, entries: diffusionStagingEntries(plan.entries, offer.repoId, target) };
       };
+      const pinnedPipeline = localPipeline || (opts.kind === "pipeline" && opts.displayRepoId && !retiredSnapshot);
+      const ownFiles = Boolean(advanced.text_encoder_file?.length || advanced.vae_file);
+      // Another build would load without the LoRAs.
+      const listed = !ownFiles && !advanced.loras?.length && !pinnedPipeline && source === "hub";
+      const buildsOf = () =>
+        offersOf(
+          { repoId: opts.displayRepoId ?? repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
+          planOffer,
+        );
+      const keepEngine = (offer: DownloadOffer, engine: PickedEngine) => {
+        const key = engineModelKey(offer.repoId, offer.filename);
+        // Written now: the load of a taken offer reads it before the next render.
+        withEngineChoice(readEngineChoices(), key, engine);
+        setEngineChoices((all) => ({ ...all, [key]: engine }));
+      };
+      const take = ({ offer, engine, entries }: OfferPlan & { offer: DownloadOffer; engine?: PickedEngine }) => {
+        if (engine) keepEngine(offer, engine);
+        agreedOffer.current = planKey(entries);
+        takeOfferRef.current(offer);
+        return true;
+      };
       let planned = false;
       try {
-        let { plan, entries } = await planFor(advanced);
+        let thrown: unknown;
+        let { plan, entries } = await planFor(advanced).catch((error: unknown) => {
+          const refusal = refusalOf(error);
+          if (!refusal) throw error;
+          thrown = error;
+          return refusal;
+        });
+        // A reload keeps the message: it is about the setting that was changed, not about the build.
+        if (plan.incompatible_reason && listed && controller && !forceLoad && !superseded()) {
+          const instead = await offersInstead({ plan, entries }, await buildsOf());
+          if (instead && !superseded()) {
+            pickToast.dismiss(pickToastId);
+            const choice = await requestConsent({
+              model: askedModelName(repoId, opts, source),
+              plan: instead.known.plan,
+              entries: instead.known.entries,
+              offers: instead.offers,
+              signal: controller.signal,
+            });
+            if (!superseded()) {
+              if (choice?.offer) return take({ ...choice, offer: choice.offer });
+              setPlannedPrecisionOptions(null);
+              return false;
+            }
+          }
+        }
+        if (thrown) throw thrown;
         planned = true;
         if (controller && !superseded() && !plan.incompatible_reason) {
           if (plan.plan_failed && entries.length > 0) {
@@ -5073,7 +5123,6 @@ export function ImagesPage({
             toast.error("Some required files could not be checked. Try selecting the model again.");
             return false;
           }
-          const pinnedPipeline = localPipeline || (opts.kind === "pipeline" && opts.displayRepoId && !retiredSnapshot);
           const canUpgrade = !pinnedPipeline && canChooseImageEncoder(plan)
             && (!advanced.text_encoder_quant || advanced.text_encoder_quant === "auto")
             && !advanced.text_encoder_file?.length && advanced.engine !== "sd_cpp";
@@ -5085,15 +5134,8 @@ export function ImagesPage({
             pickToastId = undefined;
             const agreed = agreedOffer.current;
             agreedOffer.current = null;
-            const ownFiles = Boolean(advanced.text_encoder_file?.length || advanced.vae_file);
-            // Another build would load without the LoRAs.
-            const offers = canUpgrade || ownFiles || advanced.loras?.length || pinnedPipeline || source !== "hub"
-              || (needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser))
-              ? null
-              : await offersOf(
-                  { repoId: opts.displayRepoId ?? repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
-                  planOffer,
-                );
+            const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
+            const offers = canUpgrade || !listed || companionsOnly ? null : await buildsOf();
             const choice = agreed === planKey(entries) ? { plan, entries, upgrade: false } : await requestConsent({
               model: askedModelName(repoId, opts, source),
               plan,
@@ -5108,17 +5150,10 @@ export function ImagesPage({
             }
             if (choice?.offer && offers && !superseded()) {
               const { offer, engine } = choice;
+              if (offer.kind !== offers.picked) return take({ ...choice, offer });
               if (engine) {
                 advanced = { ...advanced, engine };
-                const key = engineModelKey(offer.repoId, offer.filename);
-                // Written now: the load of a taken offer reads it before the next render.
-                withEngineChoice(readEngineChoices(), key, engine);
-                setEngineChoices((all) => ({ ...all, [key]: engine }));
-              }
-              if (offer.kind !== offers.picked) {
-                agreedOffer.current = planKey(choice.entries);
-                takeOfferRef.current(offer);
-                return true;
+                keepEngine(offer, engine);
               }
             }
             if (choice) {
