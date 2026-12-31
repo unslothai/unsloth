@@ -538,6 +538,13 @@ test("touching struck runs share one pair of marks", () => {
   assert.equal(htmlNodeToMarkdown(el("p", "~~~~", el("code", "~~~~"), struck("a"))), "~~~~`~~~~`~~a~~");
 });
 
+test("joining styles keeps adjacent code spans separate", () => {
+  for (const [tag, mark] of [["s", "~~"], ["b", "**"], ["i", "*"]]) {
+    const code = (text: string) => el(tag, el("code", text));
+    assert.equal(htmlNodeToMarkdown(el("p", code("a"), code("b"), code("c`d"))), mark + "`a` `b` ``c`d``" + mark);
+  }
+});
+
 test("a decoration hint stops at the next property", () => {
   const plain = "text-decoration: underline, example: line-through";
   const data = clipboard(`<p>${plain}</p>`, plain);

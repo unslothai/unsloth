@@ -534,6 +534,7 @@ function convert(node: PasteNode, parent: Ctx): string {
 }
 
 const TOUCHING = new RegExp(`([${STRIKE}${BOLD}${ITALIC}])\\1`, "g");
+const ADJACENT_SPANS = new RegExp("([`$])" + FENCE_CLOSE + FENCE_OPEN + CODE + "\\1", "g");
 // Outside fences non-breaking spaces are layout; in code they may be data.
 const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${STRIKE}${BOLD}${ITALIC}]|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
 
@@ -547,8 +548,7 @@ export function htmlNodeToMarkdown(root: PasteNode, requireMath = false): string
   const math = requireMath ? { converted: false } : undefined;
   const result = convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false, math });
   if (math && !math.converted) return "";
-  const adjacent = `$${FENCE_CLOSE}${FENCE_OPEN}${CODE}$`;
-  return joined(clean(result)).replaceAll(adjacent, `$${FENCE_CLOSE} ${FENCE_OPEN}${CODE}$`).replace(
+  return joined(clean(result)).replace(ADJACENT_SPANS, `$1${FENCE_CLOSE} ${FENCE_OPEN}${CODE}$1`).replace(
     FINAL,
     (mark, fenced?: string) =>
       PAIRED[mark] ?? (fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : ""),
