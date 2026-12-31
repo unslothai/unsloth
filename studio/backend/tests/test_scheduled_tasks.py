@@ -2878,6 +2878,25 @@ def test_a_chosen_model_that_is_not_loaded_fails_rather_than_switching(monkeypat
     assert producer.payload.model == "unsloth/Qwen3-1.7B-GGUF"
 
 
+def test_a_chosen_model_that_idle_unload_freed_still_answers(monkeypatch):
+    from utils import openai_auto_switch_settings
+
+    model = "unsloth/Qwen3-1.7B-GGUF"
+    monkeypatch.setattr(inference_routes, "_loaded_satisfies", lambda model: False)
+    monkeypatch.setattr(inference_routes, "_loaded_identity_satisfies", lambda model: False)
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: None)
+    monkeypatch.setattr(llama_keepwarm, "_last_unloaded_model", ("/cache/snap/q", "Q4_K_M", model))
+    for name, value in (
+        ("get_openai_auto_switch_enabled", False),
+        ("idle_unload_is_configured", True),
+    ):
+        monkeypatch.setattr(openai_auto_switch_settings, name, lambda value = value: value)
+    producer = FakeProducer(completion("Dawn light."))
+    generate(monkeypatch, producer, make_task(model = model))
+    assert producer.payload.model == model
+    assert not inference_routes._model_switch_allowed_for_request(producer.request)
+
+
 def test_a_task_allowed_to_load_its_model_lets_only_its_own_request_switch(monkeypatch):
     from utils import openai_auto_switch_settings
 

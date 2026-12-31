@@ -1232,6 +1232,7 @@ async def _audio_cpp_variants_answer(
 ) -> Optional[VariantsAnswer]:
     from core.inference import audio_cpp_models
     from core.inference.audio_cpp_failures import estimate_resident_gb, gpu_estimate_applies
+    from core.inference.audio_cpp_server import runs_off_torch_gpu
 
     text = (repo_id or "").strip()
     umbrella = audio_cpp_models.is_umbrella_id(text)
@@ -1283,6 +1284,7 @@ async def _audio_cpp_variants_answer(
             for path in {f.path for f in variant.files}:
                 counts[path] = counts.get(path, 0) + 1
         gpu_placed = functools.cache(gpu_estimate_applies)
+        other_card = functools.cache(runs_off_torch_gpu)
         rows = []
         for variant in model.variants:
             row_model = model.with_variant(variant)
@@ -1334,9 +1336,11 @@ async def _audio_cpp_variants_answer(
                     size_bytes = variant.size_bytes,
                     download_size_bytes = variant.size_bytes + companion_bytes,
                     estimated_resident_gb = (
-                        estimate_resident_gb(variant.size_bytes, row_model.family)
-                        if not row_model.cpu_only and gpu_placed(row_model.audio_type)
-                        else None
+                        None
+                        if row_model.cpu_only or not gpu_placed(row_model.audio_type)
+                        else 0.0
+                        if other_card()
+                        else estimate_resident_gb(variant.size_bytes, row_model.family)
                     ),
                     audio_tools = list(row_model.tools),
                     download_remaining_bytes = remaining,
