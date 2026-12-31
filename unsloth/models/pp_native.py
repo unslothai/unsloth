@@ -4261,6 +4261,8 @@ def _sync_trainable(
     """Broadcast trainables from `src`; those in `owners` ({id: pp ranks}) only among owners: others may hold zeros."""
     import torch.distributed as dist
 
+    from .tp_native import _collective
+
     me = dist.get_rank(group) if owners is not None else None
     with torch.no_grad():
         for param in model.parameters():
@@ -4268,7 +4270,8 @@ def _sync_trainable(
                 continue
             held = owners.get(id(param)) if owners is not None else None
             if held is None:
-                dist.broadcast(param.data, src = src, group = group)
+                # Qwen4's n-gram table stays in host RAM, which NCCL cannot reach.
+                _collective(param.data, group, lambda t: dist.broadcast(t, src = src, group = group))
                 continue
             if len(held) < 2:
                 continue
@@ -4279,7 +4282,8 @@ def _sync_trainable(
                 if me in held
                 else torch.empty(param.shape, dtype = param.dtype, device = param.device)
             )
-            dist.broadcast(buf, src = dist.get_global_rank(group, root), group = group)
+            root = dist.get_global_rank(group, root)
+            _collective(buf, group, lambda t: dist.broadcast(t, src = root, group = group))
 
 
 def _stage_device(module):

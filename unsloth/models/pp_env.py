@@ -354,8 +354,21 @@ def _live_ids(stage):
     return out
 
 
+def _host_ids(stage):
+    """Ids of kept weights the load left in host RAM (Qwen4's n-gram table): a replica keeps them there too."""
+    return stage.__dict__.get("_unsloth_host_ids", frozenset())
+
+
 def offload_kept(stage):
     """Moves the kept modules to the CPU; tensors this stage still uses (tied weights) stay."""
+    if "_unsloth_host_ids" not in stage.__dict__ and stage.device.type != "cpu":
+        # Before the first move: afterwards every kept weight is in host RAM.
+        stage.__dict__["_unsloth_host_ids"] = {
+            id(t)
+            for _, _, module, _ in stage._kept or ()
+            for t in list(module.parameters()) + list(module.buffers())
+            if t.device.type == "cpu"
+        }
     live = _live_ids(stage)
     for _, _, module, _ in stage._kept or ():
         _move(module, torch.device("cpu"), live)
@@ -366,7 +379,7 @@ def _tensor_bytes(t):
 
 
 def _kept_bytes(stage):
-    seen, total = set(), 0
+    seen, total = set(_host_ids(stage)), 0
     for _, _, module, _ in stage._kept or ():
         for t in list(module.parameters()) + list(module.buffers()):
             if id(t) in seen:
@@ -470,7 +483,7 @@ def gather_replica(
     owned = _trained_names(stage)
     adapters = _adapter_state(stage.model)
     for container, key, module, _ in stage._kept:
-        _move(module, device, set())
+        _move(module, device, _host_ids(stage))
         # Detached while the caller set the mode (model.eval() before generate): follow the root's mode.
         module.train(stage.model.training)
         # PEFT adapter switches made while these modules were detached did not reach them.
@@ -531,6 +544,8 @@ def _sync_trained(stage, owned):
     dist = _dist()
     if dist is None or stage.num_stages == 1:
         return
+    from .tp_native import _collective
+
     names = [None] * stage.num_stages
     dist.all_gather_object(names, owned, group = stage.group)
     owner = {}
@@ -544,7 +559,8 @@ def _sync_trained(stage, owned):
                 continue
             data = param.data
             work = data if data.is_contiguous() else data.contiguous()
-            dist.broadcast(work, src = stage._global_ranks[src], group = stage.group)
+            root = stage._global_ranks[src]
+            _collective(work, stage.group, lambda t: dist.broadcast(t, src = root, group = stage.group))
             if work is not data:
                 data.copy_(work)
 
