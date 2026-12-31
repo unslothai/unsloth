@@ -939,26 +939,44 @@ export interface PromptSet {
 // Several per set: ngram's cache learns a repeated answer, so one prompt would measure copying.
 // Each turn replays the whole history the way chat does. See api/chat-session.ts.
 
+type SessionPolicy = { permissionMode: string; sandboxLevel: string };
+
+/** A synthetic conversation has no Full access grant. A change can tighten the snapshot, never widen it. */
+export function withSessionPermissions(
+  fields: Record<string, unknown>,
+  live: SessionPolicy,
+): Record<string, unknown> {
+  const { confirm_tool_calls: _confirm, ...rest } = fields;
+  const mode = live.permissionMode;
+  const keepMode = (mode === "auto" || mode === "off") &&
+    fields.permission_mode === mode && fields.bypass_permissions !== true &&
+    fields.confirm_tool_calls !== true;
+  return {
+    ...rest,
+    permission_mode: keepMode ? mode : "ask",
+    sandbox_level: fields.sandbox_level === "low" && live.sandboxLevel === "low" ? "low" : "high",
+    bypass_permissions: false,
+    ...(keepMode ? {} : { confirm_tool_calls: true }),
+  };
+}
+
 /** A session turn's request body from chat's builders. Drops what ties it to a chat (thread id, Max
  *  Tokens) and the history's own `rolling` flag, which rides in the extras, not the body. */
 export function sessionRequestBody(parts: {
   replay: { rolling?: boolean } & Record<string, unknown>;
   extras: Record<string, unknown>;
   reasoning: Record<string, unknown>;
-  permissionMode: string;
+  policy: SessionPolicy;
   seed: number | null | undefined;
 }): Record<string, unknown> {
   const { rolling: _rolling, ...replay } = parts.replay;
   const { thread_id: _thread, max_tokens: _max, ...tools } = parts.extras;
-  const mode = parts.permissionMode;
-  return {
+  return withSessionPermissions({
     ...replay,
     ...tools,
     ...parts.reasoning,
-    // Chat's own rule: "ask" sends true, "full" false, "auto" and "off" omit it.
-    ...(mode === "auto" || mode === "off" ? {} : { confirm_tool_calls: mode === "ask" }),
     ...(typeof parts.seed === "number" ? { seed: parts.seed } : {}),
-  };
+  }, parts.policy);
 }
 
 export const SESSION_PROMPT_ID = "session";

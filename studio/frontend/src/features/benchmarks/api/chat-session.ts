@@ -16,7 +16,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { modelReadsSamplingSeed } from "@/features/chat/types/runtime";
-import { type ChatFeatures, SESSION_THREADS, sessionRequestBody } from "../lib/bench-math";
+import { type ChatFeatures, SESSION_THREADS, sessionRequestBody, withSessionPermissions } from "../lib/bench-math";
 
 export function userMessage(id: string, text: string): ThreadMessage {
   return {
@@ -80,9 +80,7 @@ export interface ChatTurnSnapshot {
   features: ChatFeatures;
 }
 
-/** Everything chat would send besides the conversation, read once per sweep: a project opened or a
- *  setting changed while it runs must not change what later rows measure. Minus what would tie it to a
- *  chat (thread id) or to chat's own Max Tokens, which the sweep sets. */
+/** Freeze the prompt and settings for comparable rows. Recheck permissions on each turn. */
 export async function snapshotChatTurn(): Promise<ChatTurnSnapshot> {
   const chat = await import("@/features/chat/api/chat-adapter");
   const first = SESSION_THREADS[0][0];
@@ -90,10 +88,15 @@ export async function snapshotChatTurn(): Promise<ChatTurnSnapshot> {
     [userMessage("snapshot", first)] as unknown as Parameters<typeof chat.buildLocalTokenCountHistory>[0],
     undefined,
   );
+  // Full access can implicitly enable code tools. Build the list without that grant.
+  const current = useChatRuntimeStore.getState();
   const extras = await chat.buildLocalTokenCountExtras(
     undefined,
     [{ role: "user", content: first }],
     replay.rolling,
+    current.permissionMode === "full"
+      ? { ...current, permissionMode: "ask", bypassPermissions: false, confirmToolCalls: true }
+      : current,
   );
   const state = useChatRuntimeStore.getState();
   const activeModel = state.models.find((m) => m.id === state.params.checkpoint);
@@ -102,7 +105,7 @@ export async function snapshotChatTurn(): Promise<ChatTurnSnapshot> {
     replay,
     extras,
     reasoning: chat.buildLocalTokenCountReasoning(state),
-    permissionMode: state.permissionMode,
+    policy: state,
     seed,
   });
   const system = replay.messages[0]?.role === "system" ? replay.messages[0] : null;
@@ -122,12 +125,12 @@ export async function sessionTurnFields(
     undefined,
   );
   const turns = messages.filter((m) => m.role !== "system");
-  return {
+  return withSessionPermissions({
     ...snapshot.fields,
     ...replay,
     ...(snapshot.fields.enable_tools === true ? { session_id: sandboxId } : {}),
     messages: snapshot.system ? [snapshot.system, ...turns] : turns,
-  };
+  }, useChatRuntimeStore.getState());
 }
 
 export function chatFeatures(fields: Record<string, unknown>, systemPrompt: boolean): ChatFeatures {

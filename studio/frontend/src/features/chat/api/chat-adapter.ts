@@ -2710,8 +2710,9 @@ export async function buildLocalTokenCountExtras(
   threadId: string | undefined,
   messages: readonly { role?: string; content?: unknown }[] = [],
   rolling = false,
+  runtime = useChatRuntimeStore.getState(),
 ): Promise<Record<string, unknown>> {
-  const state = withChatMaxTokens(useChatRuntimeStore.getState(), threadId);
+  const state = withChatMaxTokens(runtime, threadId);
   const {
     supportsTools,
     toolsEnabled,

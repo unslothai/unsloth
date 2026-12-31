@@ -16,6 +16,8 @@ const store = {
   models: [],
   loadedEngine: null,
   permissionMode: "full",
+  sandboxLevel: "low",
+  bypassPermissions: true,
   params: { checkpoint: "m", seed: null },
 };
 const adapter = {
@@ -23,7 +25,15 @@ const adapter = {
     messages: [{ role: "system", content: system }, ...history.map((m) => ({ role: m.role }))],
     rolling: false,
   }),
-  buildLocalTokenCountExtras: async () => ({ enable_tools: true, session_id: project, thread_id: "t" }),
+  buildLocalTokenCountExtras: async (_id: unknown, _messages: unknown, _rolling: boolean, state: typeof store) => ({
+    enable_tools: true,
+    session_id: project,
+    thread_id: "t",
+    enabled_tools: state.permissionMode === "full" ? ["python", "web_search"] : ["web_search"],
+    permission_mode: state.permissionMode,
+    bypass_permissions: state.bypassPermissions,
+    sandbox_level: state.sandboxLevel,
+  }),
   buildLocalTokenCountReasoning: () => ({ enable_thinking: true }),
 };
 const { createReplyRecorder, assistantMessage, snapshotChatTurn, sessionTurnFields, userMessage } = loadWithStubs<typeof ChatSession>(
@@ -50,7 +60,7 @@ test("a session body carries chat's fields but not the history's rolling flag or
     replay,
     extras,
     reasoning: { enable_thinking: false },
-    permissionMode: "ask",
+    policy: { permissionMode: "ask", sandboxLevel: "high" },
     seed: 7,
   });
   assert.deepEqual(body, {
@@ -58,18 +68,29 @@ test("a session body carries chat's fields but not the history's rolling flag or
     enable_tools: true,
     rolling_context: true,
     enable_thinking: false,
+    permission_mode: "ask",
+    sandbox_level: "high",
+    bypass_permissions: false,
     confirm_tool_calls: true,
     seed: 7,
   });
 });
 
 test("permission and seed follow chat's rules", () => {
-  const base = { replay, extras, reasoning: {}, seed: null };
-  assert.equal(sessionRequestBody({ ...base, permissionMode: "full" }).confirm_tool_calls, false);
   for (const mode of ["auto", "off"]) {
-    assert.equal("confirm_tool_calls" in sessionRequestBody({ ...base, permissionMode: mode }), false);
+    const body = sessionRequestBody({
+      replay,
+      extras: { ...extras, permission_mode: mode, confirm_tool_calls: false, sandbox_level: "low" },
+      reasoning: {},
+      policy: { permissionMode: mode, sandboxLevel: "low" },
+      seed: null,
+    });
+    assert.equal(body.permission_mode, mode);
+    assert.equal(body.sandbox_level, "low");
+    assert.equal(body.bypass_permissions, false);
+    assert.equal("confirm_tool_calls" in body, false);
+    assert.equal("seed" in body, false);
   }
-  assert.equal("seed" in sessionRequestBody({ ...base, permissionMode: "auto" }), false);
 });
 
 test("a session reply is rebuilt by chat's own code, in the order it streamed", () => {
@@ -107,17 +128,50 @@ test("thinking sent inline in the text is replayed as thinking", () => {
   ]);
 });
 
-test("later turns keep the chat settings and system prompt the sweep started with", async () => {
+test("synthetic turns keep the prompt but never inherit Full access or its implicit tools", async () => {
   const snapshot = await snapshotChatTurn();
+  assert.equal(snapshot.features.permissionMode, "ask");
+  assert.deepEqual(snapshot.features.tools, ["web_search"]);
+  assert.equal(snapshot.fields.bypass_permissions, false);
+  assert.equal(store.permissionMode, "full");
+  assert.equal(store.bypassPermissions, true);
   system = "Another project's instructions.";
   project = "project:b";
   store.permissionMode = "ask";
+  store.bypassPermissions = false;
+  store.sandboxLevel = "high";
   const fields = await sessionTurnFields(snapshot, [userMessage("u", "hi")], "run-1");
   assert.deepEqual(fields, {
     enable_tools: true,
     enable_thinking: true,
-    confirm_tool_calls: false,
+    enabled_tools: ["web_search"],
+    permission_mode: "ask",
+    sandbox_level: "high",
+    bypass_permissions: false,
+    confirm_tool_calls: true,
     session_id: "run-1",
     messages: [{ role: "system", content: "Be brief." }, { role: "user" }],
   });
+});
+
+test("later turns respect a stricter live mode and cannot replay stale permission flags", async () => {
+  Object.assign(store, { permissionMode: "off", bypassPermissions: false, sandboxLevel: "low" });
+  const snapshot = await snapshotChatTurn();
+  const turn = () => sessionTurnFields(snapshot, [userMessage("u", "hi")], "run-2");
+  assert.equal((await turn()).permission_mode, "off");
+  Object.assign(store, { permissionMode: "ask", sandboxLevel: "high" });
+  const restricted = await turn();
+  assert.equal(restricted.permission_mode, "ask");
+  assert.equal(restricted.confirm_tool_calls, true);
+  assert.equal(restricted.sandbox_level, "high");
+  assert.equal(restricted.bypass_permissions, false);
+
+  Object.assign(snapshot.fields, { permission_mode: "full", bypass_permissions: true, confirm_tool_calls: false });
+  for (const mode of ["ask", "auto", "off", "full"]) {
+    store.permissionMode = mode;
+    const fields = await turn();
+    assert.equal(fields.permission_mode, "ask");
+    assert.equal(fields.bypass_permissions, false);
+    assert.equal(fields.confirm_tool_calls, true);
+  }
 });
