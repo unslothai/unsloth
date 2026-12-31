@@ -17,6 +17,8 @@ from .test_one_model_at_a_time_without_torch import studio  # noqa: F401
 
 MIB = 1024 * 1024
 METEOR_LAKE, ARC_B580 = 0x7D55, 0xE20B
+ARC, UHD = ("Intel(R) Arc(TM) B580 Graphics", False), ("Intel(R) UHD Graphics 770", True)
+RADEON, NVIDIA = ("AMD Radeon RX 7800 XT", False), ("NVIDIA GeForce RTX 4070", False)
 WEIGHTS = int(2048 * 1.05) + 6000
 
 
@@ -34,6 +36,7 @@ def intel(studio, monkeypatch):  # noqa: F811
         wsl = False,
         cards = 1,
         chat_sees = None,
+        vulkan = True,
     ):
         xpu = SimpleNamespace(
             is_available = lambda: True,
@@ -61,10 +64,19 @@ def intel(studio, monkeypatch):  # noqa: F811
             monkeypatch.setattr(
                 module, "sys", SimpleNamespace(platform = platform, modules = sys.modules)
             )
-        rows = chat_sees or [(0, free, 0 if device_id == METEOR_LAKE else total)]
-        monkeypatch.setattr(
-            LlamaCppBackend, "_get_gpu_memory", staticmethod(lambda *_a, **_k: rows)
-        )
+        own = ("Intel(R) Graphics", True) if device_id == METEOR_LAKE else ARC
+        rows = [
+            {"index": i, "name": name, "is_igpu": igpu, "free_mib": free, "total_mib": total}
+            for i, (name, igpu) in enumerate([own] if chat_sees is None else chat_sees)
+        ]
+        for name, answer in (
+            ("_is_vulkan_backend", vulkan),
+            ("_run_vulkan_probe", rows),
+            ("_get_gpu_memory", [(r["index"], free, 0 if r["is_igpu"] else total) for r in rows]),
+        ):
+            monkeypatch.setattr(
+                LlamaCppBackend, name, staticmethod(lambda *_a, answer = answer, **_k: answer)
+            )
         monkeypatch.setattr(diffusion_memory, "_is_wsl2", lambda: wsl)
         monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: available)
         monkeypatch.setattr(diffusion_memory, "_cgroup_available_memory_mib", lambda: None)
@@ -100,8 +112,10 @@ def test_both_stay_loaded_when_they_fit(intel, pc, mode, first, second):
         {**LAPTOP, "platform": "win32", "free": 53_400},
         {**LAPTOP, "wsl": True, "free": 53_400},
         {**CARD, "cards": 2},
-        # PyTorch sees one card, the chat engine two: which one holds the picture model is unknown.
-        {**CARD, "chat_sees": [(0, 23_000, 24_000), (1, 15_000, 16_000)]},
+        # The chat engine lists two such cards, or only another maker's.
+        {**CARD, "chat_sees": [ARC, ARC]},
+        {**CARD, "chat_sees": [NVIDIA], "vulkan": False},
+        {**LAPTOP, "chat_sees": [NVIDIA]},
     ],
 )
 def test_the_chat_model_makes_room_when_they_do_not_fit(intel, pc):
@@ -122,14 +136,23 @@ def test_shared_ram_keeps_a_reserve_for_the_pc(intel):
 
 
 @pytest.mark.parametrize("parent", [[], [0]])
-def test_the_card_has_the_chat_engine_s_number(intel, monkeypatch, parent):
-    rows = [(0, 30_000, 0), (1, 23_000, 24_000)]  # the CPU's graphics are listed first
-    studio = intel(**CARD, chat_sees = rows)
+@pytest.mark.parametrize("other", [UHD, RADEON])
+def test_the_card_has_the_chat_engine_s_number(intel, monkeypatch, other, parent):
+    studio = intel(**CARD, chat_sees = [other, ARC])
     monkeypatch.setattr(hardware, "get_parent_visible_gpu_ids", lambda: parent)
     assert studio.load("image").status_code == 200
     held, later = gpu_residency.media_held_mib(), gpu_residency.media_unallocated_mib()
     assert set(held) == set(later) == set(gpu_residency._free_mib_by_gpu()[0]) == {1}
+    rows = [(0, 23_000, 24_000), (1, 23_000, 24_000)]
     left = _net_of_other_models_vram(rows, held, later)
     assert left[0] == rows[0] and left[1][1] < 23_000
     assert studio.load("chat").status_code == 200
+    assert studio.loaded() == BOTH
+
+
+@pytest.mark.parametrize("vulkan", [True, False])
+def test_a_chat_engine_that_lists_no_card_still_keeps_both(intel, vulkan):
+    studio = intel(**CARD, chat_sees = [], vulkan = vulkan)
+    assert studio.load("chat").status_code == 200
+    assert studio.load("image").status_code == 200
     assert studio.loaded() == BOTH

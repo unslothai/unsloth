@@ -1349,7 +1349,7 @@ def _media_gpu_ids() -> list[int]:
 
 
 def _intel_pool() -> Optional[dict[int, dict]]:
-    """The one Intel GPU PyTorch sees, under the chat engine's number; None when that number is ambiguous."""
+    """The one Intel GPU PyTorch sees, under the chat engine's number; None when it is not certain."""
     from utils.hardware import DeviceType, get_device
 
     torch = sys.modules.get("torch")
@@ -1357,7 +1357,7 @@ def _intel_pool() -> Optional[dict[int, dict]]:
         return None
     from core.inference.diffusion_memory import _is_wsl2, _xpu_memory
     from core.inference.host_pinning import xpu_is_integrated
-    from core.inference.llama_cpp import LlamaCppBackend
+    from core.inference.llama_cpp import _INTEL_GPU_NAME_RE, LlamaCppBackend
     from utils.hardware.hardware import get_parent_visible_gpu_ids
 
     if torch.xpu.device_count() != 1:
@@ -1369,11 +1369,18 @@ def _intel_pool() -> Optional[dict[int, dict]]:
     free, total = _xpu_memory()
     if free is None or not total:
         return None
-    # The chat engine reports a total of 0 for integrated graphics.
-    alike = [card[0] for card in LlamaCppBackend._get_gpu_memory() if (card[2] <= 0) == integrated]
-    if len(alike) > 1:
+    if LlamaCppBackend._is_vulkan_backend():
+        seen = LlamaCppBackend._run_vulkan_probe()
+        ours = [
+            card["index"]
+            for card in seen
+            if card["is_igpu"] == integrated and _INTEL_GPU_NAME_RE.search(card["name"])
+        ]
+    else:
+        seen, ours = LlamaCppBackend._get_gpu_memory(for_llama_server = True), []
+    if len(ours) != 1 and seen:
         return None
-    gpu = int(alike[0]) if alike else next(iter(get_parent_visible_gpu_ids() or ()), 0)
+    gpu = ours[0] if ours else next(iter(get_parent_visible_gpu_ids() or ()), 0)
     row: dict[str, Any] = {"free_mib": free, "total_mib": total}
     if integrated:
         row["apu_pool"] = True
