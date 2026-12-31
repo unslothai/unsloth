@@ -5,6 +5,7 @@ import { create } from "zustand";
 
 import { type ViewerImage, isInMessage, openImageViewer, placeEdit, retainPhoto } from "@/components/image-viewer";
 import { AUTH_SESSION_CLEARED_EVENT, authFetch, getAuthSessionEpoch } from "@/features/auth";
+import { loadSavedModelSettings } from "@/features/media-catalog/saved-model-settings";
 import { translate } from "@/i18n";
 import { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
 import { notifyGalleryChanged } from "@/lib/gallery-flags";
@@ -301,6 +302,7 @@ export async function startEdit(ask: {
               throw new Stopped();
             })
           : ask.model;
+    if (model.kind === "loaded") await loadSavedModelSettings();
     goOn();
     if (key && ask.finish) rememberEdit({ key, at: Date.now(), ...ask.finish.later });
     const drawOnce = async (): Promise<GalleryImage> => {

@@ -555,7 +555,7 @@ import { collectGalleryWindow } from "./lib/gallery-window";
 import { createFinishedImageWatch, createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
-import { isSecondClick } from "@/lib/second-click";
+import { isSecondClick, submitsOnEnter } from "@/lib/second-click";
 import {
   shouldContinueGenerating,
   shouldReportGenerateError,
@@ -2321,6 +2321,7 @@ export function ImagesPage({
     wasLoading.current = busy === "loading";
   }, [busy]);
   const [genDone, setGenDone] = useState<number | null>(null);
+  const [genTotal, setGenTotal] = useState(1);
   const [stopping, setStopping] = useState(false);
   const [genProgress] = useState(() => createRunProgress<DiffusionGenerateProgress>());
   const setGenStep = genProgress.set;
@@ -3734,7 +3735,7 @@ export function ImagesPage({
       let recipe = null;
       try {
         const bytes = file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
-        recipe = importedRecipe(readEmbeddedRecipe(bytes));
+        recipe = importedRecipe(readEmbeddedRecipe(bytes), external ? null : status?.family);
       } catch {
         recipe = null;
       }
@@ -3746,7 +3747,7 @@ export function ImagesPage({
       }
       await applyImportedRecipe(recipe);
     },
-    [applyImportedRecipe],
+    [applyImportedRecipe, external, status?.family],
   );
   const importSettingsFromText = useCallback(
     async (text: string): Promise<boolean> => {
@@ -6749,6 +6750,7 @@ export function ImagesPage({
     startedAt.current = performance.now();
     setBusy("generating");
     setGenDone(0);
+    setGenTotal(runTotal);
     setGenStep(null);
     cancelRequested.current = false;
     setStopping(false);
@@ -7646,7 +7648,7 @@ export function ImagesPage({
   const runTitle =
     genDone === null
       ? undefined
-      : (compareRun?.title(genDone) ?? (count > 1 ? `Run ${Math.min(genDone + 1, count)}/${count}` : undefined));
+      : (compareRun?.title(genDone) ?? (genTotal > 1 ? `Run ${Math.min(genDone + 1, genTotal)}/${genTotal}` : undefined));
   const stageShown = workflow !== "create";
   const wallShown = !stageShown || (!initImage && !selected && busy !== "generating");
   const showWall = () => setWorkflow("create");
@@ -8834,8 +8836,7 @@ export function ImagesPage({
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
                       if (recallPrompt(e)) return;
-                      if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-                      e.preventDefault();
+                      if (!submitsOnEnter(e)) return;
                       const typed = e.currentTarget.value;
                       flushSync(() => setPrompt(typed));
                       setSubmitAsk((n) => n + 1);
@@ -8956,7 +8957,7 @@ export function ImagesPage({
                           }}
                         >
                           <RunStopRing progress={genProgress} />
-                          {stopButtonLabel({ stopping, done: genDone, count })}
+                          {stopButtonLabel({ stopping, done: genDone, count: genTotal })}
                         </Button>
                         {canQueue && compareRun === null && (
                           <RunArrow label="Queue" onClick={queueAnother} disabled={!canQueueNow} />
