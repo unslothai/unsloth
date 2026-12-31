@@ -15855,6 +15855,19 @@ def _thin_cache_takes_cpu_share(
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # A memory-mapped auto cache keeps every routed expert on the host, so short RAM pages from disk (#23584).
 _MOE_CACHE_LOWRAM_FIXED_ENV = "UNSLOTH_MOE_CACHE_LOWRAM_FIXED"
+_MOE_CACHE_SSD_ENV = "UNSLOTH_MOE_CACHE_SSD"
+_MOE_CACHE_SSD_MODELS = ("qwen4-35b-a3b-ud-q4_k_xl",)
+_MOE_CACHE_SSD_MAX_RAM_MIB = 17 * 1024
+_MOE_CACHE_SSD_MIN_FREE_RAM_MIB = 10 * 1024
+# 16 GB cards only: bigger cards keep their drafter, which the cache would drop.
+_MOE_CACHE_SSD_CARD_MIB = (14_500, 17 * 1024)
+_MOE_CACHE_SSD_MIN_FREE_CARD_MIB = 13_000
+_MOE_CACHE_SSD_CARD_SMS = (75,)
+# Not 2,048: slower (222 s) and left 64 MiB of the card free.
+_MOE_CACHE_SSD_N_UBATCH = 1024
+# 1 GiB fits the 4 GiB llama.cpp leaves beside the copied experts.
+_MOE_CACHE_SSD_CACHE_RAM_MIB = 1024
+_MOE_CACHE_MAP_FIT_ENV = "LLAMA_MOE_CACHE_MAP_FIT"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
 _MOE_CACHE_LOWRAM_STEP_MIB = 256
 _MOE_CACHE_LOWRAM_HEADROOM_MIB = 1024
@@ -15864,6 +15877,15 @@ _QWEN4_MAPPED_CACHE_RAM_MIB = {"qwen4-35b-a3b-ud-iq3_xxs": 9000}
 _QWEN4_MAPPED_CACHE_CARD_MIB = (14 * 1024, 16 * 1024)
 # CUDA keeps auto while RAM misses at most this share of routed experts.
 _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC = 0.10
+
+
+def _llama_lib_guards_mapped_experts(binary: Optional[str]) -> bool:
+    if _moe_switch("UNSLOTH_MOE_CACHE_MAP_FIT") == "off":
+        return False
+    if os.environ.get(_MOE_CACHE_MAP_FIT_ENV, "1").strip() != "1":
+        return False
+    lib_dir = _llama_lib_dir(binary) if binary else None
+    return _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, _MOE_CACHE_MAP_FIT_ENV)
 
 
 def _moe_cache_lowram_fixed_on() -> bool:
@@ -19559,6 +19581,43 @@ def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return not reserves_ram and not direct_io
 
 
+def _moe_cache_ssd_case(model_path: Optional[str]) -> bool:
+    switch = _moe_switch(_MOE_CACHE_SSD_ENV)
+    if switch != "auto":
+        return switch == "on"
+    if not os.path.basename(model_path or "").lower().startswith(_MOE_CACHE_SSD_MODELS):
+        return False
+    ram_mib = LlamaCppBackend._host_memory_capacity_mib()
+    return ram_mib is not None and ram_mib <= _MOE_CACHE_SSD_MAX_RAM_MIB
+
+
+def _moe_cache_ssd_room(
+    card_mib: Sequence[int],
+    free_mib: Sequence[int],
+    available_mib: int,
+    card_sm: Callable[[], Optional[int]],
+) -> bool:
+    if _moe_switch(_MOE_CACHE_SSD_ENV) == "on":
+        return True
+    return (
+        len(card_mib) == 1
+        and _MOE_CACHE_SSD_CARD_MIB[0] <= card_mib[0] <= _MOE_CACHE_SSD_CARD_MIB[1]
+        and free_mib[0] >= _MOE_CACHE_SSD_MIN_FREE_CARD_MIB
+        and available_mib >= _MOE_CACHE_SSD_MIN_FREE_RAM_MIB
+        and _x86_64_linux()
+        and not _is_wsl()
+        and card_sm() in _MOE_CACHE_SSD_CARD_SMS
+    )
+
+
+def _moe_cache_ssd_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _last_flag_value(cmd, frozenset({"-m", "--model"}))
+    if not _moe_cache_ssd_case(model) or not _moe_cache_on_mapped(cmd, env):
+        return False
+    values = [str(value) for flag, value in zip(cmd, cmd[1:]) if flag == "--moe-cache-mib"]
+    return bool(values) and values[-1].strip().lower() == "auto"
+
+
 def _moe_cache_no_direct_io(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     if not _moe_cache_on(cmd, env):
         return False
@@ -22797,6 +22856,13 @@ _PIN_OPT_INS = (
         _NEMOCHONK_ARCHS,
         # CUDA only: the in-graph cache ops are not built under GGML_USE_HIP.
         when = _moe_cache_on_mapped,
+    ),
+    _PinOptIn(
+        _MOE_CACHE_MAP_FIT_ENV,
+        "UNSLOTH_MOE_CACHE_MAP_FIT",
+        _LLAMA_LIB_GLOBS,
+        None,
+        when = _moe_cache_ssd_launch,
     ),
     _PinOptIn(
         "LLAMA_DEV_TOPK_NUCLEUS",
@@ -27715,6 +27781,7 @@ class LlamaCppBackend:
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
         self._moe_cache_no_copy_env: Optional[str] = None
+        self._moe_cache_ssd = False
         # -ub pair (raised, fallback), swapped when the cache that kept the raise is dropped.
         self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
         self._moe_cache_cache_ram_swap: Optional[tuple[str, str]] = None
@@ -51789,6 +51856,14 @@ class LlamaCppBackend:
             rows = tuple(
                 r for r in rows if not r.split_gpus or timed and ("rocm" in r.backends) == radeon
             )
+        if (
+            not getattr(self, "_moe_cache_ssd", False)
+            and _moe_switch(_MOE_CACHE_SSD_ENV) != "on"
+            and _moe_cache_ssd_launch(cmd, _env)
+        ):
+            rows = tuple(
+                r for r in rows if r.env != _MOE_CACHE_MAP_FIT_ENV or _moe_switch(r.switch) == "on"
+            )
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -54385,6 +54460,7 @@ class LlamaCppBackend:
                 # A path that never prices the launch must not commit the previous one's plan.
                 self._pending_plan_mib = {}
                 self._host_peak_estimate_bytes = None
+                self._moe_cache_ssd = False
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
                 self._qwen4_f16_graph_room = False
                 _gemma_pair = False
@@ -65360,6 +65436,55 @@ class LlamaCppBackend:
                                 _moe_cache_fixed_mib,
                                 _QWEN4_MAPPED_CACHE_ENV,
                             )
+                        elif (
+                            _cache_host is CacheHost.NO_RAM
+                            and _moe_cache_ssd_case(model_path)
+                            and _cache_mmap_left
+                            and _moe_expert_bytes > 0
+                            and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
+                            and _moe_map_for_cache
+                            and _moe_prompt_cache_bytes is not None
+                            and not _moe_on_rocm
+                            and not is_vulkan_backend
+                            and _llama_lib_guards_mapped_experts(
+                                binary or LlamaCppBackend._find_llama_server_binary()
+                            )
+                            # Fixed cache that fits RAM goes first: auto ran this PC out of RAM, 3 tok/s (UD-IQ3_XXS).
+                            and (_ssd_avail := self._host_ram_budget_mib()) is not None
+                            and _moe_cache_ssd_room(
+                                [total_by_idx.get(idx, 0) for idx, _free in _detected_gpus],
+                                [int(_free) for _idx, _free in _detected_gpus],
+                                int(_ssd_avail),
+                                lambda: self._single_cuda_gpu_sm(_detected_gpus[0][0]),
+                            )
+                            and _moe_expert_bytes
+                            + int(_fit_load_mode_kwargs["host_only_bytes"] or 0)
+                            - int(_ssd_avail) * 1024 * 1024
+                            > _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC * _moe_expert_bytes
+                        ):
+                            _moe_cache_ram_ok = True
+                            _moe_cache_lazy_table = _moe_table_bytes > 0
+                            _moe_cache_on_mmap = self._moe_cache_ssd = True
+                            _pin_cache_ram_cap = True
+                            if (
+                                n_batch is None
+                                and n_ubatch is None
+                                and not _user_named_batch
+                                and _moe_switch(_MOE_SPILL_UBATCH_ENV) != "off"
+                            ):
+                                n_ubatch = _MOE_CACHE_SSD_N_UBATCH
+                                _effective_ubatch = _ubatch_for_slots(n_parallel)
+                                self._moe_spill_batch_restore = (None, None)
+                            _moe_cache_refused_need = _moe_expert_bytes + int(
+                                _fit_load_mode_kwargs.get("host_only_bytes") or 0
+                            )
+                            logger.info(
+                                "MoE cache: system RAM cannot hold the %.1f GB of routed experts; adding "
+                                "--moe-cache-mib auto, the experts that do not fit are read from the drive "
+                                "with direct I/O (%s=0 turns this off).",
+                                _moe_expert_bytes / (1024**3),
+                                _MOE_CACHE_SSD_ENV,
+                            )
                         elif _cache_host is CacheHost.NO_RAM:
                             logger.info(
                                 "MoE cache: system RAM cannot hold the %.1f GB of routed "
@@ -65773,6 +65898,10 @@ class LlamaCppBackend:
                                 else:
                                     _hi = _mid - 1
                             _planned_cache_ram = _lo if _lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
+                            if self._moe_cache_ssd:
+                                _planned_cache_ram = max(
+                                    _planned_cache_ram, _MOE_CACHE_SSD_CACHE_RAM_MIB
+                                )
                         elif _pin_cache_ram_cap and _pin_for_cache_kwargs is not None:
                             _lo, _hi = (
                                 0,
