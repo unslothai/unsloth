@@ -47,11 +47,13 @@ print("RESULT " + json.dumps(dict(
 def _run(
     arch,
     hip = "7.2",
+    then = "",
     **env,
 ):
     script = _SCRIPT.format(
         backend = str(_BACKEND), root = str(_BACKEND.parents[1]), arch = arch, hip = hip
     )
+    script += then
     env = {k: v for k, v in os.environ.items() if k != "TORCH_COMPILE_CACHE_KEY_TAG"} | env
     done = subprocess.run(
         [sys.executable, "-c", script], capture_output = True, text = True, env = env, timeout = 300
@@ -79,3 +81,35 @@ def test_other_cards_keep_triton_as_it_is(arch, hip):
     out = _run(arch, hip)
     assert out["builds"] and not out["kernels"] and not out["unsloth"]
     assert out["compiled"] == "function" and out["tag"] == ""
+
+
+def test_training_later_in_the_same_process_does_not_repair_twice():
+    pytest.importorskip("unsloth_zoo.torch_config")
+    # As unsloth/_gpu_init.py does, with its own copy of the module.
+    then = f"""
+import runpy
+module = runpy.run_path({str(_BACKEND.parents[1] / "unsloth" / "_triton_dual_issue.py")!r})
+amd = backends["amd"].compiler
+kernels = amd.make_amdgcn, amd.hash
+assert module["install"]() and module["install_in_torch_compile"](["gfx1151"])
+print("RESULT " + json.dumps(dict(
+    same = kernels == (amd.make_amdgcn, amd.hash),
+    inner = type(async_compile._worker_compile_triton.task).__name__,
+    tag = config.cache_key_tag,
+)))
+"""
+    assert _run("gfx1151", then = then) == dict(
+        same = True, inner = "function", tag = "unsloth/dual-issue-1"
+    )
+
+
+def test_pytorch_for_radeon_without_triton_says_nothing():
+    then = """
+import contextlib, io
+sys.modules["triton"] = None
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    repaired = guard.repair_radeon_kernels()
+print("RESULT " + json.dumps([repaired, said.getvalue()]))
+"""
+    assert _run("gfx1151", then = then) == [False, ""]

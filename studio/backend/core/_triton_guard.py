@@ -466,6 +466,10 @@ def repair_radeon_kernels(log: logging.Logger | None = None) -> bool:
 
         if torch.version.hip is None:
             return False
+        try:
+            import triton  # noqa: F401, PLC0415
+        except ImportError:  # PyTorch for Radeon on Windows comes without it: nothing to repair
+            return False
         archs = []
         for index in range(torch.cuda.device_count()):
             with contextlib.suppress(Exception):  # an unreadable card must not hide the others
