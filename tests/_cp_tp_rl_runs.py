@@ -199,7 +199,7 @@ def check(reference, kind, arch, world, layout, cp, tp, dp, **run):
     assert max(one["seen"]) > 0 and one["cp_group"] is None and one["exchanges"] == 0
     alone, split = COMPILED.get(arch, (LAYERS, LAYERS))
     if arch in _MOE:
-        assert one["ran"]["expert_lora"], one["ran"]
+        assert one["ran"]["expert_lora"] != bool(run.get("attention_only")), one["ran"]
     if compiled and alone is not None:
         _, single = reference(kind, arch, rows, compile = True, **alone_run)
         assert single["blocks_compiled"] == alone and single["compile"]["unique_graphs"] > 0
@@ -389,9 +389,16 @@ LAYOUT_RUNS = (
     ("dp2_ep2_cp2", "qlora-eager"),
     ("ep2_cp2", "qlora-block"),
 )
+# The runs above train the experts' LoRA too.
+FROZEN_EXPERTS_RUN = ("ep2_cp2", "lora-eager-attention_only")
 PACKED_LAYOUT_RUNS = (("dp2_cp2", "qlora-block-packed"), ("dp2_ep2_cp2", "lora-eager-packed"))
 # SFT and DPO of the other runs train the router loss where the family has one.
-WITHOUT_ROUTER_LOSS = (LAYOUT_RUNS[0], LAYOUT_RUNS[-1], PACKED_LAYOUT_RUNS[-1])
+WITHOUT_ROUTER_LOSS = (
+    LAYOUT_RUNS[0],
+    LAYOUT_RUNS[-1],
+    PACKED_LAYOUT_RUNS[-1],
+    FROZEN_EXPERTS_RUN,
+)
 
 
 def layout_runs(arch, *kinds):
@@ -400,6 +407,7 @@ def layout_runs(arch, *kinds):
         (arch, kind, layout, run)
         for kind in kinds
         for layout, run in LAYOUT_RUNS
+        + ((FROZEN_EXPERTS_RUN,) if kind == "sft" else ())
         + (PACKED_LAYOUT_RUNS if kind == "sft" and arch in ("mm:gemma4_moe", "Qwen3Moe") else ())
     ]
     return pytest.mark.parametrize("arch, kind, layout, run", runs, ids = map("-".join, runs))
@@ -432,7 +440,9 @@ def check_layout_run(reference, arch, kind, layout, run):
     if router_loss and arch in _ROUTER_LOSS and (layout, run) not in WITHOUT_ROUTER_LOSS:
         args["router_aux_loss_coef"] = 0.5
     axes, world, dp = LAYOUTS[layout]
-    run = dict(four = four, compile = compiled, gc = "unsloth", save = True, args = args)
+    label, run = run, dict(four = four, compile = compiled, gc = "unsloth", save = True, args = args)
+    if "attention_only" in label:
+        run["attention_only"] = True
     if "packing" in args:
         # Enough packed rows for two steps of two replicas; 4 rows' shard would be as long as the model is wide.
         run.update(repeat = 6, batch = 3)

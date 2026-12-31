@@ -152,6 +152,10 @@ if not full:
     where = {} if own_layers else dict(target_modules = targets)
     if vlm:
         where = dict(finetune_vision_layers = False)
+    if run.get("attention_only"):
+        where = where | (
+            dict(finetune_mlp_modules = False) if own_layers else dict(target_modules = targets[:4])
+        )
     model = Loader.get_peft_model(
         model,
         r = 8,
