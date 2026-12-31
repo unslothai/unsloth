@@ -559,7 +559,6 @@ def _render_tool_text(tokenizer, turns, tools):
         try:
             form, schemas = next(forms)
         except Exception:
-            # No better form, or a row too odd to look into.
             return None
         try:
             return _render_messages(

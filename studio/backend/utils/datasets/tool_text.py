@@ -153,7 +153,7 @@ def _results_as_user_turns(turns):
 
 
 def _as_tool_turns(turns):
-    """The turns with real tool_calls and one tool turn per result, or None if one cannot be converted."""
+    """Real tool_calls and one tool turn per result, or None if a turn cannot be converted."""
     converted = []
     made = 0
     for message in _split_results(turns):
@@ -185,7 +185,6 @@ def _as_tool_turns(turns):
     calls = ()
     for answers, run in groupby(converted, key = lambda message: message["role"] == "tool"):
         run = list(run)
-        # Results pair with calls by position only when there is one per call.
         if answers and len(run) == len(calls):
             for result, call in zip(run, calls):
                 if call.get("id") and not result.get("tool_call_id"):
@@ -196,7 +195,7 @@ def _as_tool_turns(turns):
 
 
 def _probe(turns, tools):
-    """The same shape with a marker for the catalog, each call's text, name and arguments, and each result."""
+    """The same shape with a marker for each part the template must show."""
     markers = []
 
     def mark(kind):
@@ -299,10 +298,7 @@ def writes_tools_as_text(turns):
 
 
 def tool_text_forms(tokenizer, render, turns, tools):
-    """Better forms of a row that writes its tools as text, best first; none where the row is right as it is.
-
-    Templates that print the tools themselves would else repeat a catalog the system text already holds, wrap
-    tagged results in a second tag, and teach a call format next to instructions for another."""
+    """Better forms of a row that writes its tools as text, best first; none where the row is right as it is."""
     from .chat_templates import _one_call_per_message, _row_tools
 
     if not all(isinstance(message, dict) for message in turns):
