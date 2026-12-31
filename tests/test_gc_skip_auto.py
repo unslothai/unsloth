@@ -40,6 +40,10 @@ NAMES = (
     "_give_back_after_oom",
     "_graphs_after_oom",
     "_graphs_stay",
+    "_OOM_SEEN",
+    "_holds_graph_pool",
+    "_held_grad_marks",
+    "_grad_marks",
     "_GRAPHS_FIRST",
     "graph_pool_room",
     "_gguf_int8_after_oom",
@@ -1248,6 +1252,40 @@ def test_oom_gives_back_kept_layers_once_and_then_the_graph_pool(monkeypatch, wh
     # Recomputing was not enough for this batch.
     model = case(2)[0]
     assert _checkpointed(model) == [True] * 6 and graphs.held == [0]
+
+
+@pytest.mark.parametrize("where", ["forward", "backward"])
+@pytest.mark.parametrize("plan", ["kept", "nothing kept", "no planner"])
+@pytest.mark.parametrize("held", [False, True])
+def test_oom_gives_the_graph_pool_back_whatever_the_plan_and_the_held_gradients(
+    monkeypatch, where, plan, held
+):
+    ns, found = _load()
+    graphs = _graphs(monkeypatch, 5 << 30)
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(
+        ns, where, kept = 6 if plan == "kept" else 0, always = True
+    )
+    if plan == "no planner":
+        del model._unsloth_auto_skip
+    given = []
+
+    def drop():
+        given.append(trainer.steps)
+        graphs.held[0] = trainer.always = False
+        return True
+
+    graphs.drop_graphs_after_oom = drop
+    if held:
+        model(input_ids = ids, labels = ids).loss.backward()
+        # Known since an earlier failure: a backward adds to held gradients only if they are set aside.
+        trainer.__dict__[ns["_OOM_SEEN"]] = True
+    loss = step(ids)
+    assert given == [trainer.steps - 1] == [2 if plan == "kept" else 1]
+    _assert_same_step(
+        (loss, {n: p.grad for n, p in model.named_parameters()}),
+        _reference_grads(ids, 2 if held else 1),
+    )
 
 
 def test_layers_kept_beside_the_graph_pool_are_counted_without_its_memory(monkeypatch):

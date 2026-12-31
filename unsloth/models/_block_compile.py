@@ -2957,18 +2957,11 @@ def _kept_batch_stays_plain(layer, hidden_states):
 def drop_graphs_after_oom():
     """Outside the handler of the error: no backward of the aborted step comes, so nothing may hold the pool."""
     state = _CUDAGRAPH_STATE
-    if state["off"] is not None or not state["managers"]:
-        return False
-    _graphs_off(
-        "memory",
-        "Unsloth: block CUDA graphs turned off: a step ran out of GPU memory, and it runs again without them.",
-    )
     state["kept"].clear()
     for manager in state["managers"].values():
         if hasattr(manager, "running_forwards_with_pending_backwards"):
             manager.running_forwards_with_pending_backwards = False
-    _release_graph_pool()
-    return state["release"] == "done"
+    return free_graph_pool("a step ran out of GPU memory, and it runs again without them")
 
 
 # Graphs must save more than compiling plus this many times recording; 0 ignores the run's length.
