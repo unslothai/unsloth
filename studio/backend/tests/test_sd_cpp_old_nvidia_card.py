@@ -12,15 +12,18 @@ import pytest
 
 from core.inference import diffusion_engine_router as r
 from core.inference import sd_cpp_backend as bk
+from core.inference import sd_cpp_engine
 from core.inference import video, video_sd_cpp
 from core.inference.diffusion_families import detect_family
 from core.inference.sd_cpp_engine import find_sd_cpp_binary
 from models.inference import DiffusionStatusResponse, VideoStatusResponse
+from utils import llama_cpp_freshness
 
 from .test_sd_cpp_refused_build import _refused_binary, host, sdmod  # noqa: F401
 
 GTX = {"vendor": "nvidia", "index": 0, "name": "NVIDIA GeForce GTX 1080 Ti"}
 PLATFORMS = [("linux", "x86_64"), ("win32", "AMD64")]
+_cuda_gpu_for_cpu_torch = r._cuda_gpu_for_cpu_torch
 
 
 @pytest.fixture(params = PLATFORMS, ids = ["linux", "windows"])
@@ -34,12 +37,22 @@ def old_card(host, monkeypatch, request):  # noqa: F811
     monkeypatch.setattr(r, "_physical_inventory", lambda: {"devices": [GTX]})
     monkeypatch.setattr(r, "_vulkan_loader_loads", lambda: True)
     monkeypatch.setattr(r, "_hardware_vulkan_driver", lambda vendors: vendors == {"nvidia"})
+    # The `host` fixture has no card: here the real check reads the one above.
+    monkeypatch.setattr(r, "_cuda_gpu_for_cpu_torch", _cuda_gpu_for_cpu_torch)
     return host
 
 
-def _torch(host, monkeypatch, backend):  # noqa: F811
+def _torch(
+    host,
+    monkeypatch,
+    backend,
+    llama = "vulkan",
+):  # noqa: F811
     host.torch(backend)
-    monkeypatch.setattr(r, "_cuda_gpu_for_cpu_torch", lambda: backend == "cpu")
+    monkeypatch.setattr(sd_cpp_engine, "_llama_server_binary", lambda: "/opt/llama/llama-server")
+    monkeypatch.setattr(
+        llama_cpp_freshness, "read_install_marker", lambda _b: {"runtime_line": llama}
+    )
 
 
 def _installed():
@@ -196,6 +209,94 @@ def test_an_older_driver_gets_the_vulkan_build(old_driver, monkeypatch, backend)
     assert "needs NVIDIA driver 550 or newer" in reason
 
 
+def test_the_processor_build_of_before_is_replaced(old_driver, monkeypatch):
+    _torch(old_driver.host, monkeypatch, "cpu")
+    monkeypatch.setattr(r, "_cuda_gpu_for_cpu_torch", lambda: False)
+    old_driver.host.image()
+    assert _installed() == "cpu"
+    monkeypatch.setattr(r, "_cuda_gpu_for_cpu_torch", _cuda_gpu_for_cpu_torch)
+    old_driver.host.restart()
+    old_driver.host.image()
+    assert _installed() == "vulkan"
+    assert r.native_engine_on_gpu_beside_cpu_torch(settled = True)
+
+
+def test_without_vulkan_the_processor_build_of_before_is_kept(old_driver, monkeypatch):
+    monkeypatch.setattr(r, "_hardware_vulkan_driver", lambda vendors: False)
+    _torch(old_driver.host, monkeypatch, "cpu")
+    monkeypatch.setattr(r, "_cuda_gpu_for_cpu_torch", lambda: False)
+    old_driver.host.image()
+    monkeypatch.setattr(r, "_cuda_gpu_for_cpu_torch", _cuda_gpu_for_cpu_torch)
+    old_driver.host.restart()
+    old_driver.host.image()
+    assert old_driver.host.downloads == ["cpu"]
+
+
+def test_offline_the_processor_build_of_before_goes_on_and_the_page_says_why(
+    old_driver, monkeypatch
+):
+    _torch(old_driver.host, monkeypatch, "cpu")
+    monkeypatch.setattr(r, "_cuda_gpu_for_cpu_torch", lambda: False)
+    old_driver.host.image()
+    monkeypatch.setattr(r, "_cuda_gpu_for_cpu_torch", _cuda_gpu_for_cpu_torch)
+    old_driver.host.restart()
+    asked = []
+
+    def _offline(url, dest, **_k):
+        asked.append(url)
+        raise OSError("no network")
+
+    monkeypatch.setattr(sdmod, "_download", _offline)
+    assert [old_driver.host.image() for _ in range(3)] == ["sd_cpp"] * 3
+    assert _installed() == "cpu" and len(asked) == 1
+    assert not r.native_engine_on_gpu_beside_cpu_torch(settled = True)
+    notice = bk.processor_notice("cuda", find_sd_cpp_binary())
+    assert "Vulkan build of the engine is not installed" in notice
+    assert "Connect this PC to the internet" in notice
+
+
+@pytest.mark.parametrize("mask", ["", "-1", "none"])
+def test_cards_hidden_from_vulkan_keep_the_processor(old_driver, monkeypatch, mask):
+    monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", mask)
+    _torch(old_driver.host, monkeypatch, "cpu")
+    assert old_driver.host.image() == "sd_cpp"
+    assert old_driver.host.downloads == ["cpu"]
+
+
+@pytest.mark.parametrize(
+    "mask, build", [("", "cpu"), ("-1", "cpu"), ("0", "vulkan"), ("GPU-1a2b", "vulkan")]
+)
+def test_a_cuda_mask_on_a_pc_with_one_card(old_driver, monkeypatch, mask, build):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    _torch(old_driver.host, monkeypatch, "cpu")
+    old_driver.host.image()
+    assert old_driver.host.downloads == [build]
+
+
+def test_native_video_takes_the_older_driver_card(old_driver, monkeypatch):
+    _torch(old_driver.host, monkeypatch, "cpu")
+    assert video_sd_cpp._native_accelerator() == "vulkan"
+    old_driver.host.image()
+    build = video_sd_cpp.engine_build(find_sd_cpp_binary())
+    assert "needs NVIDIA driver 550 or newer" in build["reason"]
+
+
+@pytest.mark.parametrize("driver", [None, (12, 4), (13, 0)])
+@pytest.mark.parametrize("llama, build", [("vulkan", "auto"), ("cpu", "auto"), ("cuda12", "cuda")])
+def test_a_newer_driver_follows_llama_cpp_as_before(old_driver, monkeypatch, driver, llama, build):
+    old_driver.pc.driver_cuda_version = driver
+    _torch(old_driver.host, monkeypatch, "cpu", llama = llama)
+    assert r.image_install_accelerator("cpu") == build
+
+
+@pytest.mark.parametrize("devices", [[], [{"vendor": "amd", "index": 0}]])
+def test_without_an_nvidia_card_no_driver_is_read(old_driver, monkeypatch, devices):
+    _torch(old_driver.host, monkeypatch, "cpu")
+    monkeypatch.setattr(r, "_physical_inventory", lambda: {"devices": devices})
+    monkeypatch.setattr(sdmod, "_llama_installer", lambda: pytest.fail("read the driver"))
+    assert r.image_install_accelerator("cpu") == "auto"
+
+
 def test_after_the_driver_update_the_cuda_build_comes(old_driver, monkeypatch):
     old_driver.host.image()
     assert _installed() == "vulkan"
@@ -258,7 +359,7 @@ def test_the_error_of_an_unread_older_driver_is_final_until_the_driver_changes(
     old_driver, monkeypatch
 ):
     old_driver.pc.driver_cuda_version = None
-    _torch(old_driver.host, monkeypatch, "cpu")
+    _torch(old_driver.host, monkeypatch, "cpu", llama = "cuda12")
     old_driver.host.image()
     binary = find_sd_cpp_binary()
     assert _installed() == "cuda"
