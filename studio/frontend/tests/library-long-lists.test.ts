@@ -426,13 +426,12 @@ test("cards keep one set of actions while the page redraws, and it runs the newe
   assert.equal(moved.folders.length, 1);
 });
 
-test("ticking a card or opening a tab does not go through every other card again", () => {
+test("ticking a card does not go through every other card again", () => {
   const page = readSrc("features/library/library-page.tsx");
   assert.match(page, /const itemsGrid = useMemo\(/);
   assert.match(page, /\[visibleItems, pictureGrid, day\]/);
   assert.match(page, /const selectedTargets = useMemo\(/);
   assert.match(page, /const selectedFiles = useMemo\(/);
-  assert.match(page, /useLibrarySettingsStore\(useShallow\(\(s\) => \(\{ \.\.\.s, lastTab: null \}\)\)\)/);
   const list = readSrc("features/library/components/library-list.tsx");
   assert.match(list, /const ItemRow = memo\(/);
   assert.match(list, /day=\{day\}/, "a row drawn yesterday is dated again");

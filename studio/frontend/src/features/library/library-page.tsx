@@ -549,8 +549,6 @@ function LibraryView({
       }
       return true;
     });
-    const files = roots.flatMap((target) => (target.kind === "item" ? [target.item.id] : []));
-    const moved = files.length > 0 ? patchItems(files, { folderId: destination }) : [];
     const results = await Promise.allSettled(
       roots.map((target) =>
         target.kind === "item"
@@ -704,7 +702,6 @@ function LibraryView({
           : removeFolder(target.folder.id),
       ),
     );
-    const results = await Promise.allSettled(folderEdits.map((edit) => edit ?? itemEdits.shift()));
     const failed = failureOf(targets, results, epoch);
     if (failed) fail(t("library.toast.deleteFailed"))(failed);
     if (folderId && targets.some((t) => t.kind === "folder" && t.folder.id === folderId)) {
