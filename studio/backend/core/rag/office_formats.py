@@ -16,6 +16,7 @@ import posixpath
 import re
 import struct
 import zipfile
+from itertools import groupby
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
@@ -802,15 +803,33 @@ def _numbered_paragraph(p: ET.Element, lists: dict[int, tuple[str, int, int]]) -
     return f"{_auto_number(kind, n)} {text}"
 
 
+_DRAWING_RUNS = frozenset(_q("a", tag) for tag in ("r", "fld"))
+# 30000, or 30% in a Strict file; a subscript is negative.
+_RAISED_BASELINE = re.compile(r"[\d.]*[1-9]")
+
+
 def _drawing_paragraph(p: ET.Element) -> str:
-    parts = []
+    from ..inference._html_to_md import _raise_superscript
+
+    pieces, raised = [], False
     for node in p.iter():
         if node.tag == _q("a14", "m"):
-            parts.append(_docx_math_text(node))
+            pieces.append((_docx_math_text(node), False))
+        elif node.tag in _DRAWING_RUNS:
+            style = node.find(_q("a", "rPr"))
+            baseline = style.get("baseline", "") if style is not None else ""
+            raised = _RAISED_BASELINE.match(baseline) is not None
         elif node.tag == _q("a", "t"):
-            parts.append(node.text or "")
+            pieces.append((node.text or "", raised))
         elif node.tag == _q("a", "br"):
-            parts.append("\n")
+            pieces.append(("\n", False))
+    parts = []
+    for raised, group in groupby((piece for piece in pieces if piece[0]), lambda piece: piece[1]):
+        start = len(parts)
+        parts += [text for text, _ in group]
+        # A group opening with a space is no exponent.
+        if raised and not parts[start][0].isspace():
+            _raise_superscript(parts, start)
     return "".join(parts)
 
 
