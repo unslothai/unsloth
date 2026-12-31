@@ -502,6 +502,12 @@ def _save(
             "matches",
             True,
         ),
+        (
+            {"label": [0, 1, 0]},
+            {"label": ClassLabel(names = ["same", "different"])},
+            "matches",
+            True,
+        ),
         # Triplets already name their non-match.
         ({"c": ["x", "y", "z"], "score": [0.1, 0.9, 0.5]}, None, "matches", False),
     ],
@@ -554,7 +560,48 @@ def test_other_columns_of_a_scored_file_are_not_read_as_texts(run_embedding, tmp
     assert any("Not used: split, sid" in e.get("message", "") for e in events)
 
 
-@pytest.mark.parametrize("scores", [[0.1, None, 0.5], [0.1, math.nan, 0.5], ["low", "high", "low"]])
+def test_other_columns_of_the_evaluation_file_are_not_read_as_texts(run_embedding, tmp_path):
+    rows = [{"sentence1": f"q{i}", "sentence2": f"a{i}", "score": i / 9} for i in range(10)]
+    paths = [tmp_path / "train.jsonl", tmp_path / "eval.jsonl"]
+    paths[0].write_text("\n".join(json.dumps(row) for row in rows))
+    paths[1].write_text("\n".join(json.dumps({"sid": 1, **row}) for row in rows))
+    trainer, _, _ = run_embedding(
+        local_datasets = [str(paths[0])], local_eval_datasets = [str(paths[1])], eval_steps = 0.5
+    )
+
+    assert sorted(trainer["eval_dataset"].column_names) == ["score", "sentence1", "sentence2"]
+
+
+@pytest.mark.parametrize("third", ["sentence3", "negative", "hard_negative"])
+def test_a_third_text_beside_a_label_is_still_trained(run_embedding, tmp_path, third):
+    rows = [
+        {"sentence1": f"q{i}", "sentence2": f"a{i}", third: f"n{i}", "label": i % 2}
+        for i in range(4)
+    ]
+    path = tmp_path / "triplets.jsonl"
+    path.write_text("\n".join(json.dumps(row) for row in rows))
+    trainer, args, events = run_embedding(local_datasets = [str(path)])
+
+    assert trainer["loss"] == "matches" and args["batch_sampler"] == "no duplicates"
+    assert list(trainer["train_dataset"].column_names) == list(rows[0])
+    assert not any(e["type"] == "warning" for e in events)
+
+
+def test_class_numbers_keep_the_evaluation_when_its_rows_lack_a_class(run_embedding, tmp_path):
+    trainer, args, events = run_embedding(
+        local_datasets = [_save(tmp_path, "train", label = [0, 1, 2])],
+        local_eval_datasets = [_save(tmp_path, "eval", label = [0, 1, 0])],
+        eval_steps = 0.5,
+    )
+
+    assert trainer["loss"] == "matches"
+    assert trainer["eval_dataset"] is not None and "eval_strategy" in args
+    assert not any("without evaluation" in e.get("message", "") for e in events)
+
+
+@pytest.mark.parametrize(
+    "scores", [[0.1, None, 0.5], [0.1, math.nan, 0.5], [0.1, math.inf, 0.5], ["low", "high", "low"]]
+)
 def test_a_score_that_is_no_number_stops_the_run_with_the_reason(run_embedding, tmp_path, scores):
     with pytest.raises(AssertionError, match = "must hold a number in every row"):
         run_embedding(local_datasets = [_save(tmp_path, "train", score = scores)])

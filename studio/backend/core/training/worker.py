@@ -6448,7 +6448,7 @@ def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
         return None, None
     values = dataset.unique(column)
     for value in values:
-        if not isinstance(value, (bool, int, float)) or value != value:
+        if not isinstance(value, (bool, int, float)) or not math.isfinite(value):
             raise ValueError(
                 f"The '{column}' column must hold a number in every row, but one row has "
                 f"{'no value' if value is None else repr(value)}. Correct or remove such rows, "
@@ -6465,8 +6465,10 @@ def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
     if column in ("label", "labels"):
         classes = getattr(dataset.features[column], "names", None)
         if classes:
-            # Class names say more than their numbers: "not_entailment" is 1 in some datasets.
-            similar = len(classes) == 2 and not classes[1].lower().startswith("not")
+            # Class 1 can be the non-match: "not_entailment", "different", "unrelated".
+            similar = len(classes) == 2 and not classes[1].lower().startswith(
+                ("no", "un", "dis", "diff", "contra")
+            )
         else:
             similar = {-1, 0, 1}.issuperset(values) or any(value % 1 for value in values)
         if not similar:
@@ -6483,13 +6485,18 @@ def _embedding_scores(dataset, eval_dataset):
     warnings = []
     names = list(dataset.column_names)
     column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
-    if column and len(names) > 3 and {"sentence1", "sentence2"}.issubset(names):
+    keep = ["sentence1", "sentence2", column]
+    unused = [name for name in names if name not in keep]
+    third_text = any(re.match(r"sentence_?\d+$|(hard_?)?neg", name.lower()) for name in unused)
+    pair = {"sentence1", "sentence2"}
+    if column and pair.issubset(names) and not third_text:
         # The trainer would read an id or a genre as one more text.
-        keep = ["sentence1", "sentence2", column]
-        unused = ", ".join(name for name in names if name not in keep)
-        warnings.append(f"Training uses the columns {', '.join(keep)}. Not used: {unused}.")
-        dataset = dataset.select_columns(keep)
-        if eval_dataset is not None:
+        if unused:
+            warnings.append(
+                f"Training uses the columns {', '.join(keep)}. Not used: {', '.join(unused)}."
+            )
+            dataset = dataset.select_columns(keep)
+        if eval_dataset is not None and pair.issubset(eval_dataset.column_names):
             eval_dataset = eval_dataset.select_columns(
                 [name for name in eval_dataset.column_names if name in keep]
             )
@@ -6498,8 +6505,8 @@ def _embedding_scores(dataset, eval_dataset):
         warnings.append(warning)
     if eval_dataset is not None:
         eval_column, _ = _embedding_score_column(eval_dataset)
-        # An evaluation split whose scores are all equal still has a target for each pair.
-        if column not in eval_dataset.column_names if column else eval_column:
+        # Few rows can look different: all scores equal, or class numbers without the third class.
+        if column not in eval_dataset.column_names if column else eval_column and not warning:
             eval_dataset = None
             warnings.append(
                 f"Only the {'training' if column else 'evaluation'} data has scores in a "
