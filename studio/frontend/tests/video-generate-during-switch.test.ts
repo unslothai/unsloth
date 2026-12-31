@@ -36,7 +36,7 @@ function openPage(over: Scope = {}) {
   const state: Scope = {
     steps: 20, guidance: 5, quant: null, familyOverride: "auto", pickOnTrial: false, pendingLoad: null, busy: null, hosted: null,
     recoveringVideo: false, addingRuns: false, readyToGenerate: true, status: { loaded: true }, loraSelection: [],
-    quantRevert: { current: null }, stagedQuantRevert: { current: null }, pendingStagedLoad: { current: null },
+    cloudBeforePick: { current: "" }, quantRevert: { current: null }, stagedQuantRevert: { current: null }, pendingStagedLoad: { current: null },
     stagedLoadDeferred: { current: false }, pendingConsent: { current: null }, pendingStart: { current: null }, pickSeq: { current: 0 },
     pickRecipeSuperseded: { current: null }, restoredClip: { current: null }, resolutionIntentRef: { current: [832, 480] },
     modelSeeded: { current: true }, familySeeded: { current: true }, isMounted: { current: true },
