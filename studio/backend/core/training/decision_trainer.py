@@ -172,7 +172,6 @@ def _read_local_rows(
     splits: tuple[str, ...] = ("train",),
     pick: Callable[[int], Sequence[int]] = range,
 ) -> list[dict]:
-    """The rows of all files, or those `pick` names for their count; pictures of other rows stay unread."""
     from utils.datasets.cells import csv_as_text_kwargs
     from utils.datasets.saved import load_saved_dataset
 

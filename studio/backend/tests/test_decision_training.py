@@ -992,7 +992,6 @@ def test_an_unreadable_language_model_keeps_the_clef_head(tmp_path, monkeypatch)
 
 @pytest.fixture
 def picture_files(tmp_path):
-    """Six rows in a folder of two files; every picture is damaged but the ones of rows 1 and 4."""
     import io
 
     from datasets import Dataset, Image
