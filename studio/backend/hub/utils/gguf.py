@@ -348,7 +348,6 @@ def default_gguf_scope(
 
     def _is_root(item) -> bool:
         value = str(key_of(item) or "").replace("\\", "/")
-        # Rows can be file names, where a plain quant folder is no root either.
         return "/" not in value or (not is_gguf_filename(value) and is_tagged_root_build(value))
 
     root = [item for item in rows if _is_root(item)]

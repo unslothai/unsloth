@@ -142,7 +142,6 @@ class TestTableFromAnotherQuant:
             _shard("UD-Q4_K_XL", 1),
             [_shard("UD-Q4_K_XL", 2)],
         )
-        # A snapshot listed first with only a tagged build of that quant does not win.
         tagged = tmp_path / "tagged" / "UD-Q4_K_XL-X" / "m-UD-Q4_K_XL-X-00001-of-00002.gguf"
         tagged.parent.mkdir(parents = True)
         tagged.write_bytes((snap / _shard("UD-Q4_K_XL", 1)).read_bytes())

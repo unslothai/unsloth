@@ -1000,14 +1000,12 @@ PAIRED_KEY = "Q4_K_M-Paired/model-Q4_K_M-Paired"
         (PLAIN[1], "Q4_K_M"),
         (PAIRED[1], PAIRED_KEY),
         ("Q4_K_M/Q4_K_M_v2/model-Q4_K_M_v2.gguf", "Q4_K_M/Q4_K_M_v2/model-Q4_K_M_v2"),
-        # The folder's suffix is not in the file name, or is only its size: one build.
         ("Q4_K_M-GGUF/model-Q4_K_M.gguf", "Q4_K_M"),
         ("Q4_K_M-4.83bpw/model-Q4_K_M-4.83bpw.gguf", "Q4_K_M-4.83bpw"),
         ("Q4_K_M-4.83bpw-X/m-Q4_K_M-4.83bpw-X.gguf", "Q4_K_M-4.83bpw-X/m-Q4_K_M-4.83bpw-X"),
         ("Q4_K_M-Paired/model-Q4_K_M.gguf", "Q4_K_M"),
         ("model-Q4_K_M-Paired.gguf", "Q4_K_M"),
         ("RCO-IQ3_S/m-RCO-IQ3_S-00001-of-00002.gguf", "RCO-IQ3_S/m-RCO-IQ3_S"),
-        # The prefix is the model's name, or part of the quant.
         ("model-Q4_K_M/model-Q4_K_M.gguf", "Q4_K_M"),
         ("RCO-IQ3_S/model-IQ3_S.gguf", "IQ3_S"),
         ("UD-Q4_K_XL/model-UD-Q4_K_XL.gguf", "UD-Q4_K_XL"),
@@ -1031,12 +1029,10 @@ def test_a_tagged_build_lists_plans_and_loads_only_its_own_files():
         assert plans[key.lower()].main_filenames == frozenset(files)
         assert _gguf_files_for_variant(names, key) == files
     assert pick_best_gguf(names) == PLAIN[0]
-    # Q4_0 is not in the preference list.
     assert pick_best_gguf(["Q4_0-X\\m-Q4_0-X.gguf", "Q4_0/m-Q4_0.gguf"]) == "Q4_0/m-Q4_0.gguf"
     assert pick_best_gguf(["IQ2_S-X/m-IQ2_S-X.gguf", "Q4_0/m-Q4_0.gguf"]).startswith("IQ2_S-X/")
     untagged = ["alpha-Q2_0.gguf", "beta-Q2_0.gguf", "alpha-Q2_0_G128.gguf"]
     assert pick_best_gguf(untagged) == "beta-Q2_0.gguf"
-    # A tagged build stays in the default's scope, a sibling checkpoint does not.
     keys = ["BF16", PAIRED_KEY, "distilled/m-Q4_K_M"]
     assert default_gguf_scope(keys) == keys[:2]
     assert default_gguf_scope(names) == names

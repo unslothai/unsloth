@@ -184,7 +184,6 @@ def _read_state_payload(path: Path) -> Optional[dict]:
 
 
 def _names_tagged_build(payload: Optional[dict]) -> bool:
-    """Whether a record of a bare quant lists the files of a tagged build."""
     from utils.gguf_names import in_tagged_quant_folder
 
     variant, files = (payload or {}).get("variant"), (payload or {}).get("expected_files")

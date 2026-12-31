@@ -1056,7 +1056,6 @@ def test_deleting_a_bare_quant_never_takes_the_tagged_build(tmp_path):
     repo, snapshot = _cache_repo(tmp_path, [f"{paired}.gguf", "Q8_0/model-Q8_0.gguf"])
     assert _variant_keys_to_delete(repo, "Q4_K_M") == {"q4_k_m"}
 
-    # Also without a download record.
     _delete_gguf_variant_from_repos(repo.repo_id, paired, [repo], None, root = tmp_path)
     assert [entry.name for entry in snapshot.iterdir()] == ["Q8_0"]
 

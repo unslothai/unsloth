@@ -720,7 +720,6 @@ def test_a_bare_record_of_a_tagged_build_is_no_partial(
     partial = is_variant_partial("Org/Model", variant, snapshot, repo_cache_dir = repo_dir)
     assert [bool(listed), bool(indexed), partial] == [kept] * 3
 
-    # A repo with only the tagged folder is downloaded by the bare name too.
     files = [download_manifest.ExpectedFile(f["path"], 4) for f in payload["expected_files"]]
     assert download_manifest.write_manifest(*key, variant, files, hub_cache = hub_cache)
     assert read() is not None

@@ -3168,7 +3168,6 @@ def _gguf_shard_set(filename: str) -> tuple[str, int]:
     return _gguf_variant_family(filename), int(split.group(1)) if split else 0
 
 
-# Use match: a bpw must follow the quant.
 _GGUF_BPW_SUFFIX_RE = _gguf_names.BPW_SUFFIX_RE
 
 # MIRROR of hub.utils.gguf._GGUF_BPW_TRAILING_RE.
