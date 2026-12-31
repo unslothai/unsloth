@@ -137,7 +137,7 @@ def gpu_plan(
     platform = sys.platform if platform is None else platform
     if platform == "darwin":
         if working_set == "probe":
-            working_set = metal_working_set()
+            working_set = metal_working_set(allow_import = not torch_absent())
         if not working_set:
             return {
                 "weights": None,

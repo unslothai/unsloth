@@ -181,6 +181,22 @@ def test_the_restyle_answer_never_imports_mlx(monkeypatch):
     assert asked == [False]
 
 
+@pytest.mark.parametrize("absent", [True, False])
+def test_the_restyle_status_imports_mlx_only_with_pytorch(monkeypatch, absent):
+    from core.inference import video_restyle_setup as setup
+
+    asked = []
+    monkeypatch.setattr(setup, "torch_absent", lambda: absent)
+    monkeypatch.setattr(
+        setup,
+        "metal_working_set",
+        lambda *, allow_import = True: asked.append(allow_import) or 60 << 30,
+    )
+    refusal = setup.hardware_plan(platform = "darwin")["refusal"]
+    assert _is_the_common_refusal(refusal) if absent else refusal is None
+    assert asked == [not absent]
+
+
 def test_a_torch_that_is_installed_but_broken_counts_as_installed(monkeypatch):
     monkeypatch.setitem(torch_free.sys.modules, "torch", None)
     monkeypatch.setattr(torch_free, "_torch_spec", object)
