@@ -431,6 +431,7 @@ from .diffusion_hires import HiresPass, with_hires
 from .image_orientation import exif_upright
 from .mcp_images import flattened_rgb
 from .media_decode_phase import decode_phase, denoise_phase
+from .media_plan import media_plan_scope
 from .stop_pacing import StopRequested, image_stop_enabled, image_stop_scope, paced_check
 from .diffusion_speed import (
     SPEED_DEFAULT,
@@ -750,6 +751,7 @@ from .diffusion_prequant import (
     PrequantIntoError,
     PrequantSource,
     hosted_fast_accum_conflict,
+    download_follows,
     load_prequantized_transformer,
     local_prequant_path_ready,
     prequant_checkpoint_cached,
@@ -9913,16 +9915,17 @@ class DiffusionBackend:
             own = own if is_own_file(own) else None
             if own is not None and pipeline_planned != own.scheme:
                 raise RuntimeError(own_file_unusable(own))
-            dit_prequant = (
-                None
-                if local_files_only
-                else self._dit_prequant_plan_source(
-                    fam,
-                    kind,
-                    kwargs.get("hf_token"),
-                    {**kwargs, "_pipeline_prequant_planned": pipeline_planned},
+            with download_follows():
+                dit_prequant = (
+                    None
+                    if local_files_only
+                    else self._dit_prequant_plan_source(
+                        fam,
+                        kind,
+                        kwargs.get("hf_token"),
+                        {**kwargs, "_pipeline_prequant_planned": pipeline_planned},
+                    )
                 )
-            )
             skip_transformer_weights = kind == "pipeline" and (
                 dit_prequant is not None or own is not None
             )
@@ -12107,6 +12110,7 @@ class DiffusionBackend:
 
     @replans_on_apu_pool
     @vram_budget_scope("image", load = True)
+    @media_plan_scope()
     def download_plan(
         self,
         repo_id: str,
@@ -19529,7 +19533,12 @@ class DiffusionBackend:
 
         auto = transformer_quant is None or str(transformer_quant).strip().lower() in ("", "auto")
         kept_exact = auto and str(speed_mode or "").strip().lower() == SPEED_OFF
-        if not kept_exact and not _memory_request_forces_offload(memory_mode, cpu_offload):
+        # Not every hosted file takes a LoRA, nor on every card: with one, the load's own plan decides below.
+        if (
+            not kept_exact
+            and not _memory_request_forces_offload(memory_mode, cpu_offload)
+            and not _has_active_lora(loras)
+        ):
             schemes = TQ_SCHEMES if auto else (transformer_quant,)
             return not any(cached(scheme) for scheme in schemes)
         if not auto and cached(TQ_INT8):

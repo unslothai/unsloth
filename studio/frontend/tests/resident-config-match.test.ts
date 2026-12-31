@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noteGpuCards } from "../src/features/chat/lib/gpu-placement.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 const USE_CHAT_MODEL_RUNTIME = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
@@ -180,9 +181,9 @@ const FIELDS: {
   },
   {
     name: "GPU memory mode",
-    config: { gpuMemoryMode: "manual" },
-    same: { gpu_memory_mode: "manual" },
-    differs: { gpu_memory_mode: "auto" },
+    config: { gpuMemoryMode: "manual", gpuLayers: 20 },
+    same: { gpu_memory_mode: "manual", gpu_layers: 20 },
+    differs: { gpu_memory_mode: "auto", gpu_layers: 20 },
   },
   {
     name: "GPU layers",
@@ -1118,7 +1119,7 @@ test("a diffusion resident is judged on its NGL, not on the placement fields", (
   assert.equal(
     matches(
       { ...DEFAULTS, gpu_memory_mode: "auto" },
-      { ...BLANK, gpuMemoryMode: "manual", gpuLayers: -1 },
+      { ...BLANK, gpuMemoryMode: "manual", gpuLayers: 12 },
     ),
     false,
   );
@@ -1263,17 +1264,61 @@ test("a preserved Vulkan CPU fallback is not a placement disagreement", () => {
   );
 });
 
-test("an unset GPU memory mode is the standing preference, not silence", () => {
+test("an unset GPU memory mode is Default, so layers set by hand are a reload", () => {
   assert.equal(
-    matches({ ...DEFAULTS, gpu_memory_mode: "manual" }, BLANK),
+    matches({ ...DEFAULTS, gpu_memory_mode: "manual", gpu_layers: 20 }, BLANK),
     false,
   );
+  assert.equal(matches({ ...DEFAULTS, gpu_memory_mode: "auto" }, BLANK), true);
+});
+
+test("on several GPUs, going between Default and Manual with Auto layers is a reload", () => {
+  const picked = { ...BLANK, selectedGpuIds: [0, 1] };
+  const manual = { ...picked, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  const running = { ...DEFAULTS, gpu_layers: -1, requested_gpu_ids: [0, 1] };
+  assert.equal(matches({ ...running, gpu_memory_mode: "manual" }, manual), true);
+  assert.equal(matches({ ...running, gpu_memory_mode: "auto" }, picked), true);
+  assert.equal(matches({ ...running, gpu_memory_mode: "auto" }, manual), false);
+  assert.equal(matches({ ...running, gpu_memory_mode: "manual" }, picked), false);
+});
+
+test("with the server's planning switched off, Default and Manual are different loads", (t) => {
+  const card = [{ shared_memory: false }];
+  t.after(() => noteGpuCards(card));
+  noteGpuCards(card, false);
+  const manual = { ...BLANK, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  const running = (mode: "auto" | "manual") => ({ ...DEFAULTS, gpu_layers: -1, gpu_memory_mode: mode });
+  assert.equal(matches(running("manual"), manual), true);
+  assert.equal(matches(running("manual"), BLANK), false);
+  assert.equal(matches(running("auto"), manual), false);
+});
+
+test("on one GPU, offload flags typed next to Manual with Auto layers are a reload", () => {
+  const typed = {
+    ...BLANK,
+    gpuMemoryMode: "manual" as const,
+    gpuLayers: -1,
+    llamaExtraArgs: ["--n-cpu-moe", "12"],
+  };
+  const running = { ...DEFAULTS, gpu_layers: -1, gpu_memory_mode: "auto" as const };
+  assert.equal(matches({ ...running, requested_llama_extra_args: [] }, typed), false);
   assert.equal(
-    matches({ ...DEFAULTS, gpu_memory_mode: "manual" }, BLANK, {
-      ...STANDING,
-      gpuMemoryMode: "manual",
-    }),
+    matches({ ...running, requested_llama_extra_args: ["--n-cpu-moe", "12"] }, typed),
     true,
+  );
+});
+
+test("on one GPU, Manual with Auto layers is the Default load, whichever way the server reports it", () => {
+  const autoLayers = { ...BLANK, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  for (const mode of ["auto", "manual"] as const) {
+    const running = { ...DEFAULTS, gpu_memory_mode: mode, gpu_layers: -1 };
+    assert.equal(matches(running, autoLayers), true, mode);
+    assert.equal(matches(running, BLANK), true, mode);
+    assert.equal(matches(running, { ...autoLayers, gpuLayers: 20 }), false, mode);
+  }
+  assert.equal(
+    matches({ ...DEFAULTS, gpu_memory_mode: "manual", gpu_layers: 20 }, autoLayers),
+    false,
   );
 });
 

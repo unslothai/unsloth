@@ -109,7 +109,7 @@ echo "=== torchaudio never carries the extra ==="
 assert_eq "audio bare in _install_torch_default_index" "0" \
     "$(awk '/^_install_torch_default_index\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$INSTALL_SH" \
         | grep -c '_torch_spec_with_extra "\$TORCHAUDIO_CONSTRAINT"')"
-assert_eq "torch+vision rewritten on every uv line" "6" \
+assert_eq "torch+vision rewritten on every uv line" "7" \
     "$(awk '/^_install_torch_default_index\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$INSTALL_SH" \
         | grep -o '_torch_spec_with_extra' | wc -l | tr -d ' ')"
 

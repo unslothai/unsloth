@@ -5981,6 +5981,7 @@ export const es = {
         "Probabilidad de dropout para las capas de LoRA para reducir el sobreajuste.",
       visionLayers: "Capas de visión",
       languageLayers: "Capas de lenguaje",
+      audioLayers: "Capas de audio",
       attentionModules: "Módulos de atención",
       mlpModules: "Módulos MLP",
       targetModules: "Módulos objetivo",
@@ -6160,6 +6161,8 @@ export const es = {
         preferencePromptLength: "La longitud máxima del prompt debe ser menor que la longitud de contexto.",
         embeddingLearningRateRange:
           "Introduce una tasa de aprendizaje de embeddings mayor que 0 y menor que 1.",
+        audioLoraTargetRequired:
+          "No hay nada que entrenar. Activa las capas de lenguaje o de audio, y los módulos de atención o MLP.",
         imageLoraTargetRequired:
           "No hay nada que entrenar. Activa las capas de visión o de lenguaje, y los módulos de atención o MLP.",
         cptLoraTargetRequired:

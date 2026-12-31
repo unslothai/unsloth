@@ -4062,22 +4062,21 @@ class FastModel(FastBaseModel):
             or quantization_config_is_bnb_4bit(getattr(model_config, "quantization_config", None))
             or quantization_config_is_bnb_4bit(quantization_config)
         )
-        _gpt_oss_fused = False
+        _gpt_oss_fused = _gpt_oss_split = False
         if "gpt_oss" in model_types_all:
             try:
-                _gpt_oss_fused = bool(
-                    gpt_oss_checkpoint_has_fused_experts(
-                        model_config,
-                        model_name,
-                        token = token,
-                        revision = base_revision,
-                        subfolder = kwargs.get("subfolder"),
-                        cache_dir = kwargs.get("cache_dir"),
-                        local_files_only = local_files_only,
-                        variant = kwargs.get("variant"),
-                        use_safetensors = kwargs.get("use_safetensors"),
-                    )
+                _gpt_oss_fused = gpt_oss_checkpoint_has_fused_experts(
+                    model_config,
+                    model_name,
+                    token = token,
+                    revision = base_revision,
+                    subfolder = kwargs.get("subfolder"),
+                    cache_dir = kwargs.get("cache_dir"),
+                    local_files_only = local_files_only,
+                    variant = kwargs.get("variant"),
+                    use_safetensors = kwargs.get("use_safetensors"),
                 )
+                _gpt_oss_split = ALLOW_BITSANDBYTES and _gpt_oss_fused is False
             except GptOssUnknownExpertLayoutError:
                 # Only fatal where the layout decides the expert classes or the float16 refusal.
                 if (load_in_4bit and _bnb_compatible_quant) or (
@@ -4087,6 +4086,16 @@ class FastModel(FastBaseModel):
                     )
                 ):
                     raise
+        if (
+            _gpt_oss_split
+            and _gpt_oss_bnb_4bit
+            and quantization_config is None
+            and not (load_in_4bit or load_in_8bit or load_in_16bit or load_in_fp8)
+            and not (full_finetuning or fp8_lora)
+        ):
+            # Its experts are one 4-bit Linear each, which only the 4-bit classes can load.
+            print(f"Unsloth: `{model_name}` is stored in 4-bit, so it loads in 4-bit.")
+            load_in_4bit = True
         if _gpt_oss_fused and _gpt_oss_bnb_4bit:
             refuse_gpt_oss_fused_4bit_float16(dtype, SUPPORTS_BFLOAT16)
         if load_in_4bit and _bnb_compatible_quant and not _gpt_oss_fused:

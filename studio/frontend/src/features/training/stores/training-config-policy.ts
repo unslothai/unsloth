@@ -104,6 +104,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   isVisionModel: false,
   isEmbeddingModel: false,
   isAudioModel: false,
+  isAudioInputModel: false,
   audioCapabilityUnknown: false,
   isLoadingModelDefaults: false,
   modelDefaultsError: null,
