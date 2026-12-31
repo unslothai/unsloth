@@ -437,3 +437,10 @@ test("ticking a card or opening a tab does not go through every other card again
   assert.match(list, /const ItemRow = memo\(/);
   assert.match(list, /day=\{day\}/, "a row drawn yesterday is dated again");
 });
+
+test("a letter typed in a note copies the text only where a document is drawn from it", () => {
+  const preview = readSrc("features/library/components/library-preview.tsx");
+  assert.match(preview, /const documentDraft = body === "document" \? draft : null;/);
+  assert.match(preview, /new Blob\(\[documentDraft\]\)/);
+  assert.doesNotMatch(preview, /new Blob\(\[draft\]\)/);
+});
