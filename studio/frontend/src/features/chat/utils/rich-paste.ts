@@ -12,6 +12,7 @@ export interface PasteNode {
 type Ctx = {
   space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean;
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
+  inCell?: boolean;
 };
 
 const STRUCTURE =
@@ -45,24 +46,35 @@ function wikiImage(node: PasteNode): boolean {
     /(?:^|\s)mwe-math-fallback-image(?:-inline|-display|-block)?(?:\s|$)/.test(attr(node, "class"));
 }
 
-function wikiMath(node: PasteNode, tag: string): string {
+function wikiMath(node: PasteNode, tag: string, ctx: Ctx): string {
   if (tag !== "IMG" && !/(?:^|\s)mwe-math-element(?:\s|$)/.test(attr(node, "class"))) return "";
   const data = tag !== "IMG" && attr(node, "data-mw");
   let source: unknown;
+  let display = attr(node, "display") === "block" || attr(node, "class").includes("mwe-math-element-block");
   if (data) {
     try {
-      source = JSON.parse(data)?.body?.extsrc;
+      const math = JSON.parse(data);
+      source = math?.body?.extsrc;
+      display ||= math?.attrs?.display === "block";
     } catch {
       return "";
     }
   } else {
     const image = tag === "SPAN" ? elements(node).find(wikiImage) : node;
     if (!image || !wikiImage(image)) return "";
+    display ||= /mwe-math-fallback-image-(?:display|block)\b/.test(attr(image, "class"));
     source = attr(image, "alt").trim().replace(/^\{\\(?:display|text)style\b((?:[^{}]|\{[^{}]*\})*)\}$/, "$1");
   }
   if (typeof source !== "string") return "";
-  const tex = source.replace(PRIVATE, "").trim().replace(/^\\(?:display|text)style\b\s*/, "");
-  return tex && `$${tex}$`;
+  let tex = source.replace(PRIVATE, "").trim().replace(/^\\(?:display|text)style\b\s*/, "");
+  if (!tex) return "";
+  if (ctx.inCell) {
+    // Markdown's escaped pipe is a double bar in TeX.
+    tex = tex.replace(/\\?\|/g, (bar) => bar === "|" ? "\\vert " : "\\Vert ").trimEnd();
+  } else if (display) {
+    return `\n\n${FENCE_OPEN}${CODE_BLOCK}$$\n${tex}\n$$${FENCE_CLOSE}\n\n`;
+  }
+  return `${FENCE_OPEN}${CODE}$${tex}$${FENCE_CLOSE}`;
 }
 
 function elements(node: PasteNode): PasteNode[] {
@@ -159,6 +171,7 @@ function edges(inner: string): [string, string, string] {
 
 const PARAGRAPH = new RegExp(`\\n[ \\t\\u00a0${FENCE_OPEN}${FENCE_CLOSE}]*\\n`, "g");
 const CODE_RANGE = new RegExp(`${FENCE_OPEN}[${CODE}${CODE_BLOCK}][^${FENCE_CLOSE}]*${FENCE_CLOSE}`, "g");
+const MATH_OR_BRACKET = new RegExp(`${FENCE_OPEN}[${CODE}${CODE_BLOCK}]\\$[^${FENCE_CLOSE}]*${FENCE_CLOSE}|[[\\]]`, "g");
 
 function paragraphs(body: string): string[] {
   const code = [...body.matchAll(CODE_RANGE)].map((m) => [m.index, m.index + m[0].length]);
@@ -306,7 +319,8 @@ function table(node: PasteNode, ctx: Ctx): string {
     let c = 0;
     for (const cell of elements(row).filter((child) => /^T[DH]$/i.test(child.nodeName))) {
       while (rows[r][c] !== undefined) c++;
-      const text = flatten(clean(named(cell, resolve(cell, rowCtx))).replaceAll(INDENT, "")).replace(/\|/g, "\\|");
+      const cellCtx = { ...resolve(cell, rowCtx), inCell: true };
+      const text = flatten(clean(named(cell, cellCtx)).replaceAll(INDENT, "")).replace(/\|/g, "\\|");
       const cols = span(cell, "colspan", 1000);
       const down = span(cell, "rowspan", physical.length - r);
       for (let dr = 0; dr < down; dr++)
@@ -344,7 +358,7 @@ function convert(node: PasteNode, parent: Ctx): string {
   if (node.nodeType !== 1) return "";
   const tag = node.nodeName.toUpperCase();
   if (tag === "MATH" || tag === "IMG" || tag === "SPAN") {
-    const formula = wikiMath(node, tag);
+    const formula = wikiMath(node, tag, parent);
     if (formula) return formula;
   }
   if (SKIP.has(tag)) return "";
@@ -372,7 +386,10 @@ function convert(node: PasteNode, parent: Ctx): string {
       const [lead, text, trail] = edges(inner);
       const plain = text.replace(MARKS, "");
       if (!plain || plain === raw || plain === href || `mailto:${plain}` === raw) return `${lead}${href}${trail}`;
-      const linked = perParagraph(inner, (body) => `[${body.replace(/([[\]])/g, "\\$1")}](${href})`);
+      const linked = perParagraph(inner, (body) => {
+        const label = body.replace(MATH_OR_BRACKET, (part) => part.length === 1 ? `\\${part}` : part);
+        return `[${label}](${href})`;
+      });
       // Link syntax cannot hold code blocks, so the URL goes after them.
       return linked === inner ? `${inner.trimEnd()}\n\n${href}\n\n` : linked;
     }

@@ -73,6 +73,24 @@ test("pasting just a Wikipedia formula keeps one copy, including on older wikis"
   assert.equal(paste('<span class="mwe-math-element"><math>x2</math><img class="mwe-math-fallback-image-inline" alt="x^2"></span>', legacy), "$x^2$");
 });
 
+test("Markdown escaping in links and tables preserves the meaning of TeX", () => {
+  const math = (alt: string) => el("img", { class: "mwe-math-fallback-image-inline", alt });
+  const link = el("a", { href: "https://example.org" }, "[range] ", math("\\left[0,1\\right]"));
+  assert.equal(htmlNodeToMarkdown(link), "[\\[range\\] $\\left[0,1\\right]$](https://example.org)");
+  const cell = el("td", "a|b ", math("|x|"), " ", math("\\|v\\|"));
+  assert.equal(htmlNodeToMarkdown(el("table", el("tr", cell))), "| a\\|b $\\vert x\\vert$ $\\Vert v\\Vert$ |\n| --- |");
+});
+
+test("Wikipedia display equations keep their own block and line breaks", () => {
+  const tex = "\\begin{align}\n  x &= 1\n\\end{align}";
+  const math = el("math", { class: "mwe-math-element", display: "block", "data-mw": JSON.stringify({ body: { extsrc: tex } }) });
+  const image = el("img", { class: "mwe-math-fallback-image-display", alt: tex });
+  const wrapper = el("span", { class: "mwe-math-element", "data-mw": JSON.stringify({ attrs: { display: "block" }, body: { extsrc: tex } }) }, image);
+  for (const node of [math, image, wrapper]) {
+    assert.equal(htmlNodeToMarkdown(el("p", "See ", node, " next")), `See\n\n$$\n${tex}\n$$\n\nnext`);
+  }
+});
+
 test("unsafe or relative links paste as their text only", () => {
   const body = el("body", el("a", { href: "javascript:alert(1)" }, "click"), " ", el("a", { href: "/relative" }, "here"));
   assert.equal(htmlNodeToMarkdown(body), "click here");
