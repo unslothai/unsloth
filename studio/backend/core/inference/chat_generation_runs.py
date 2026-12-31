@@ -810,12 +810,12 @@ class ChatGenerationSupervisor:
             await self._try_touch_progress(run_id)
             if int(getattr(response, "status_code", 200)) >= 400:
                 raise RuntimeError(f"Local generation returned HTTP {response.status_code}")
-            live = await asyncio.to_thread(db.open_live_run, run_id, worker_token)
-            if live is None:
-                return
             iterator = getattr(response, "body_iterator", None)
             if iterator is None:
                 raise RuntimeError("Local generation did not return an event stream")
+            live = await asyncio.to_thread(db.open_live_run, run_id, worker_token)
+            if live is None:
+                return
             decoder = SSEDecoder()
             last_keepalive = time.monotonic()
             renew_interval = _renew_interval_seconds()
@@ -841,6 +841,10 @@ class ChatGenerationSupervisor:
                 waiting = set() if full else {next_raw_task}
                 if write_task is not None:
                     waiting.add(write_task)
+                if not waiting:
+                    # A burst filled the backlog between two frames; the next publish starts its write.
+                    await asyncio.sleep(timeout)
+                    continue
                 ready, _waiting = await asyncio.wait(
                     waiting, timeout = timeout, return_when = asyncio.FIRST_COMPLETED
                 )

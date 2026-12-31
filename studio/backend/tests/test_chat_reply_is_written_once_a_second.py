@@ -338,3 +338,54 @@ async def test_a_streaming_reply_writes_once_a_second_and_shows_every_frame(run,
     assert crashed["shown"] - crashed["stored"] <= 60, crashed
     assert crashed["after a pause"] == 110, crashed
     assert _texts(runs_db.list_events("run-1")) == [f"t{i}" for i in range(110)]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_arrives_in_one_burst_is_kept_whole(run, monkeypatch):
+    """A proxy may buffer a whole reply: more events than the backlog holds, between two frames."""
+    monkeypatch.setattr(generation_runs, "_MAX_PENDING_EVENTS", 50)
+    monkeypatch.setattr(generation_runs, "_EVENT_PUBLISH_SECONDS", 0.05)
+
+    async def body():
+        for start, stop in ((0, 1), (1, 121), (121, 151), (151, 181), (181, 200)):
+            yield "".join(f"data: {json.dumps(_chunk(f't{i}'))}\n\n" for i in range(start, stop))
+        yield "data: [DONE]\n\n"
+
+    async def fake(*_args, **_kwargs):
+        return SimpleNamespace(status_code = 200, body_iterator = body())
+
+    monkeypatch.setattr(inference, "produce_openai_chat_completions", fake)
+    supervisor = generation_runs.ChatGenerationSupervisor(SimpleNamespace(state = SimpleNamespace()))
+    await supervisor._produce("run-1")
+    done = runs_db.get_run("run-1")
+    assert (done["status"], done["error"]) == ("completed", None)
+    assert _texts(runs_db.list_events("run-1")) == [f"t{i}" for i in range(200)]
+
+
+def test_a_stop_while_the_stream_opens_shares_no_number_with_the_text(run, monkeypatch):
+    assert runs_db.mark_running("run-1", run) is True
+    stopping, opened, lives = threading.Event(), threading.Event(), []
+    commit = runs_db._commit
+
+    def slow_commit(conn, **kwargs):
+        stopping.set()
+        opened.wait(0.5)
+        commit(conn, **kwargs)
+
+    monkeypatch.setattr(runs_db, "_commit", slow_commit)
+
+    def open_live():
+        lives.append(runs_db.open_live_run("run-1", run))
+        opened.set()
+
+    stop = threading.Thread(target = runs_db.request_cancel, args = ("run-1",))
+    stop.start()
+    assert stopping.wait(5)
+    opener = threading.Thread(target = open_live)
+    opener.start()
+    stop.join(10)
+    opener.join(10)
+    assert lives[0].publish([("chunk", _chunk("a"))])
+    runs_db.flush_events("run-1")
+    assert [kind for _seq, kind in _stored()][-2:] == ["run.cancelling", "chunk"]
+    assert _texts(runs_db.list_events("run-1")) == ["a"]

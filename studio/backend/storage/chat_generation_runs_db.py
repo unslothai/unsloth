@@ -542,6 +542,8 @@ def _live_run(conn: sqlite3.Connection, run_id: str) -> Optional[LiveRun]:
 def open_live_run(run_id: str, worker_token: str) -> Optional[LiveRun]:
     conn = _connect()
     try:
+        # Held until registered, or a stop committing meanwhile takes the first chunk's number.
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT last_event_seq FROM chat_generation_runs WHERE id=? AND worker_token=?",
             (run_id, worker_token),
@@ -554,6 +556,7 @@ def open_live_run(run_id: str, worker_token: str) -> Optional[LiveRun]:
             _LIVE.setdefault(run_id, {})[path] = live
         return live
     finally:
+        conn.rollback()
         conn.close()
 
 
@@ -797,7 +800,7 @@ def create_run(
             ):
                 raise ChatGenerationConflictError("Run ID is already bound to another request")
             conn.commit()
-            return _run_from_row(existing), False
+            return _shown_run(conn, existing), False
         tombstone = conn.execute(
             "SELECT 1 FROM app_settings WHERE key=?",
             (f"{_RUN_TOMBSTONE_PREFIX}{run_id}",),
@@ -1149,7 +1152,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
             row = conn.execute(f"{_SELECT_RUN} WHERE id=?", (run_id,)).fetchone()
         if status in TERMINAL_STATUSES or status == "cancelling":
             conn.commit()
-            return _run_from_row(row)
+            return _shown_run(conn, row)
         updated = now_ms()
         if status == "queued":
             conn.execute(
