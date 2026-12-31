@@ -516,9 +516,7 @@ def test_a_planned_download_counts_as_downloaded_by_name(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(huggingface_hub.HfApi, "model_info", _no_hub)
     monkeypatch.setattr(diffusion, "hub_cache_dir", lambda: str(tmp_path))
-    # Studio's own download is pinned to a commit and leaves no refs/main.
     root = _write_planned_tree(Path(_snapshot_path(repo, str(tmp_path))), repo)
-    # The FP8 copies' modular index names the full repo.
     parts = {
         name: [
             *spec,

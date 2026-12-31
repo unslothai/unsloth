@@ -337,7 +337,7 @@ def _load_pipe_without_transformer(pipe_cls, cfg, device):
     try:
         pipe = pipe_cls.from_pretrained(cfg.base_model, **options)
     except OSError:
-        # Without the Hub, diffusers also asks for the parts that a Video download leaves out.
+        # Offline, diffusers also asks for parts a Video download leaves out.
         from core.inference.diffusion_offline_source import (
             loads_only_by_folder,
             offline_base_snapshot,

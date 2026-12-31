@@ -361,7 +361,7 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
                     root, name, fixed_component_folders = folders
                 )
         if name == "model_index.json" and loads_only_by_folder(root):
-            # Cosmos3's modular index also names parts that are never read and, in the FP8 copies, another repo.
+            # Cosmos3's modular index names unread parts, and FP8 copies name another repo.
             from .diffusion_families import local_pipeline_components_are_complete
             return local_pipeline_components_are_complete(root, name)
         if name == "modular_model_index.json" and _is_flux3_manifest(index):

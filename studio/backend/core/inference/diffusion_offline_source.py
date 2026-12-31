@@ -128,7 +128,6 @@ def offline_base_snapshot(
                 ]
                 whole = [rev for rev in found if complete(rev)]
                 if whole:
-                    # Several only without refs/main, which no load by name can open.
                     newest = max(whole, key = snapshot_selection_key)
                     named = (
                         root == active

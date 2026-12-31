@@ -3346,7 +3346,6 @@ def test_base_download_files_ltx23_keeps_only_shared_components():
 def test_ltx2_leaves_out_the_upsampler_and_still_loads_without_the_hub(
     tmp_path, monkeypatch, kind, network
 ):
-    """By Hub id, diffusers refuses the copy: the cached file list names the upsampler."""
     import huggingface_hub
     from core.inference import diffusion
     from core.inference.diffusion_families import prefer_ungated_mirror
