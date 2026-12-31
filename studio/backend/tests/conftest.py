@@ -948,7 +948,9 @@ def _no_token_count_outlives_its_test(monkeypatch):
     yield
     usage_cap = sys.modules.get("core.inference.usage_cap")
     if usage_cap is not None:
-        usage_cap._ledger.submit(lambda: None).result(timeout = 30)
+        # Twice: a call cancelled while it opens books its refund from this same thread.
+        for _ in range(2):
+            usage_cap._ledger.submit(lambda: None).result(timeout = 30)
 
 
 @pytest.fixture(autouse = True)
