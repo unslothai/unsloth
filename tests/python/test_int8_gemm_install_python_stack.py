@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
@@ -78,3 +79,108 @@ def test_rocm_torch_on_x86_64_installs_nothing():
     env = {"cuda_major": "", "hip_version": "6.4", "platform_tag": "linux_x86_64"}
     _, install = _run("linux_x86_64", env)
     install.assert_not_called()
+
+
+class _Install:
+    """The step on a Linux NVIDIA PC; the network answers `looks`, then `downloads`."""
+
+    def __init__(self, monkeypatch, tmp_path):
+        self.version, self.looks, self.downloads = None, [], []
+        self.looked, self.tried, self.waits = 0, 0, []
+        self.torch = {"cuda": "13.0", "hip": ""}
+        for name, value in {
+            "IS_WINDOWS": False,
+            "IS_MACOS": False,
+            "NO_TORCH": False,
+            "VERBOSE": False,
+            "_int8_gemm_install_disabled": lambda: False,
+            "int8_gemm_platform_supported": lambda: True,
+            "wheel_platform_tag": lambda: "linux_x86_64",
+            "probe_torch_wheel_env": lambda **_: {
+                "cuda_major": "13",
+                "platform_tag": "linux_x86_64",
+            },
+            "_torch_version_py_value": self.torch.get,
+            "_bootstrap_uv": lambda: False,
+            "_installed_distribution_version": lambda _name: self.version,
+            "url_exists": self._look,
+            "install_wheel": self._download,
+        }.items():
+            monkeypatch.setattr(ips, name, value)
+        monkeypatch.setattr(ips.time, "sleep", self.waits.append)
+        monkeypatch.setattr(ips.install_manifest, "venv_root", lambda: tmp_path)
+        monkeypatch.delenv("UV_OFFLINE", raising = False)
+        assert ips.install_manifest.write_manifest(
+            req_root = ips.REQ_ROOT, steps_total = 1, package_name = "pytest", no_torch = False
+        )
+
+    def _look(self, _url):
+        self.looked += 1
+        return self.looks.pop(0)
+
+    def _download(self, _url, **_kwargs):
+        self.tried += 1
+        ok = self.downloads.pop(0)
+        if ok:
+            self.version = ips.I8GEMM_VERSION
+        return [("uv", subprocess.CompletedProcess(["uv"], 0 if ok else 1, "dns error"))]
+
+
+@pytest.fixture
+def pc(monkeypatch, tmp_path):
+    return _Install(monkeypatch, tmp_path)
+
+
+@pytest.mark.parametrize("looks", [[None, True], [None, None]])
+def test_one_network_fault_does_not_leave_the_wheel_out(pc, capsys, looks):
+    pc.looks, pc.downloads = looks, [True]
+    ips._ensure_int8_gemm()
+    assert pc.version == ips.I8GEMM_VERSION
+    assert "Continuing without" not in capsys.readouterr().out
+
+
+def test_a_wheel_left_out_is_said_once_with_the_repair(pc, capsys):
+    pc.looks, pc.downloads = [None, None], [False]
+    ips._ensure_int8_gemm()
+    out = " ".join(capsys.readouterr().out.split())
+    assert (pc.tried, out.count("warning")) == (1, 1)
+    assert "slower" in out and "`unsloth studio update` tries again" in out
+
+
+@pytest.mark.parametrize("looks", [[False], [None, False]])
+def test_a_wheel_that_is_not_published_stays_quiet(pc, capsys, looks):
+    pc.looks = looks
+    ips._ensure_int8_gemm()
+    assert (pc.tried, capsys.readouterr().out) == (0, "")
+
+
+def test_a_failed_check_of_a_reachable_wheel_is_shown_and_not_repeated(pc, capsys):
+    pc.looks, pc.downloads = [True], [False]
+    ips._ensure_int8_gemm()
+    assert (pc.tried, pc.waits) == (1, [])
+    assert "dns error" in capsys.readouterr().out
+
+
+def test_an_update_adds_the_missing_wheel_and_then_asks_nothing(pc, capsys):
+    pc.looks, pc.downloads = [None, True], [True]
+    ips._add_missing_wheels()
+    assert (pc.version, pc.looked, pc.tried, pc.waits) == (None, 1, 0, [])
+    assert "Continuing without" in capsys.readouterr().out
+    ips._add_missing_wheels()
+    ips._add_missing_wheels()
+    assert (pc.version, pc.looked, pc.tried) == (ips.I8GEMM_VERSION, 2, 1)
+
+
+def test_an_update_tries_a_wheel_that_does_not_fit_once(pc, capsys):
+    pc.looks, pc.downloads = [True], [False]
+    ips._add_missing_wheels()
+    ips._add_missing_wheels()
+    assert (pc.looked, pc.tried) == (1, 1)
+    assert ips._FULL_DEPS_ENV in capsys.readouterr().out.splitlines()[-1]
+
+
+@pytest.mark.parametrize("torch", [{"cuda": ""}, {"cuda": "", "hip": "6.4"}])
+def test_an_update_without_cuda_torch_asks_nothing(pc, capsys, torch):
+    pc.torch.update(torch)
+    ips._add_missing_wheels()
+    assert (pc.looked, capsys.readouterr().out) == (0, "")
