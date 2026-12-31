@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
 from . import card_room_ahead, pin_pace
 from .host_pinning import consume_cuda_error, host_pinning_allowed
+from .media_plan import cuda_media_plan
 from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_te_embed_host import merge_tied_token_tables
 from .rocm_bf16 import is_rocm_torch
@@ -2042,9 +2043,14 @@ def settled_snapshot_device_memory(
         import torch
         from .diffusion_cuda_graph import sync_other_cards, synchronize_outside_capture
 
-        synchronize_outside_capture()
-        sync_other_cards(torch, synchronize_outside_capture)
-        torch.cuda.empty_cache()
+        # With nothing on a card there is nothing to wait for, and waiting would open a CUDA context.
+        idle_plan = cuda_media_plan() and not any(
+            torch.cuda.memory_reserved(card) for card in range(torch.cuda.device_count())
+        )
+        if not idle_plan:
+            synchronize_outside_capture()
+            sync_other_cards(torch, synchronize_outside_capture)
+            torch.cuda.empty_cache()
     except Exception:  # noqa: BLE001 - settle is best-effort; the snapshot below still runs
         pass
     best = prev = snapshot_device_memory(target)
