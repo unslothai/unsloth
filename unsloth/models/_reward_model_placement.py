@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Reward models given by name go only to the GPUs whose scores count, not to the other GPUs of the same rollout."""
-
 import inspect
 import weakref
 
@@ -21,7 +19,7 @@ _ANCHORS = (
 
 
 def add_reward_model_placement(init):
-    """TRL loads the names before Trainer.__init__ and places the models after it: note the names, then drop."""
+    """TRL loads the names before super().__init__() and places the models after it: note the names, then drop."""
     if "_unsloth_reward_names" in init or any(init.count(a) != 1 for a in _ANCHORS):
         return init
     places = [init.index(a) for a in _ANCHORS]
@@ -40,8 +38,6 @@ def add_reward_model_placement(init):
 
 
 class _ScoredOnAnotherGPU:
-    """Stands in for a reward model on a process whose scores are not read."""
-
     def __init__(self, name, trainer):
         self.name, self.trainer = name, weakref.ref(trainer)
         self.__name__ = name.rstrip("/").split("/")[-1]
@@ -56,7 +52,7 @@ class _ScoredOnAnotherGPU:
     ):
         trainer = self.trainer()
         if (
-            completions is None  # called like a model
+            completions is None
             or trainer is None
             or _stage_never_scores(trainer)
             or not _peer_scores(trainer)
@@ -65,11 +61,11 @@ class _ScoredOnAnotherGPU:
                 f"Unsloth: the reward model {self.name} is not loaded on this process, whose answers are scored by "
                 "another one. Pass the loaded model instead of its name to keep it on every GPU."
             )
-        return [0.0] * len(completions)  # replaced by the first peer's scores
+        return [0.0] * len(completions)
 
 
 def _peer_scores(trainer):
-    """True on a tensor parallel peer: all peers hold the same answers and read the first one's rewards."""
+    """True on every peer after the first: they hold the same answers and read the first one's rewards."""
     from .rl_replacements import _unsloth_pipeline_peers, _unsloth_rollout_copies
 
     peers = _unsloth_pipeline_peers(trainer)
@@ -81,21 +77,18 @@ def _peer_scores(trainer):
 
 
 def _takes_first_scores(trainer):
-    """False for a subclass that scores on its own: each peer may use the scores it computes."""
     scorer = getattr(type(trainer), "_calculate_rewards", None)
     code = getattr(inspect.unwrap(scorer), "__code__", None)
     return "_unsloth_rollout_share" in getattr(code, "co_names", ())
 
 
 def _stage_never_scores(trainer):
-    """True on a pipeline stage that serves the last one: only the last stage runs the trainer's step."""
     stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
     driver = getattr(stage, "_unsloth_pp_driver", None)
     return getattr(driver, "is_driver", True) is False
 
 
 def drop_unused_reward_models(trainer, names):
-    """`names`: {position: model name} of the rewards TRL loaded itself; models given as objects stay."""
     if not names or trainer.is_deepspeed_enabled or trainer.is_fsdp_enabled:
         return
     if _stage_never_scores(trainer) or (_peer_scores(trainer) and _takes_first_scores(trainer)):

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A reward model given by name is placed only on the processes whose scores are read."""
-
 import gc
 import re
 import weakref
@@ -90,7 +88,7 @@ def test_models_by_name_leave_the_processes_that_do_not_score(kind):
     assert [first.__name__, last.__name__] == ["a", "b"]
     del first, last
     gc.collect()
-    assert not Model.loaded  # nothing keeps the unused weights
+    assert not Model.loaded
 
 
 @pytest.mark.parametrize(
@@ -126,7 +124,7 @@ def test_the_stand_in_answers_only_while_the_first_peer_scores():
     assert peer.reward_funcs[0](prompts = ["p", "p"], completions = ["x", "y"]) == [0.0, 0.0]
     with pytest.raises(RuntimeError, match = "not loaded on this process"):
         peer.reward_funcs[0](input_ids = [[1]])
-    peer.accelerator._unsloth_tp_rollout_copies = 1  # its own answers now
+    peer.accelerator._unsloth_tp_rollout_copies = 1
     with pytest.raises(RuntimeError, match = "not loaded on this process"):
         peer.reward_funcs[0](prompts = ["p"], completions = ["x"])
     server, _ = _trainer(["a"], driver = False, rank = 1, copies = 2)
