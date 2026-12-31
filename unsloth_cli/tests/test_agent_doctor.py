@@ -133,7 +133,8 @@ def test_audio_chat_model_still_supports_tools(doctor, monkeypatch):
     assert run("pi", "--check-tools")["tool_check"] == "passed"
 
 
-def test_speech_and_chat_use_the_chat_residents_status_and_tools(doctor, monkeypatch):
+@pytest.mark.parametrize("active", ["gemma", "/models/gemma", "ref:0123456789abcdef"])
+def test_speech_and_chat_use_the_chat_residents_status_and_tools(doctor, monkeypatch, active):
     run, status, requests = doctor
     status.update(active_model = "voice", is_audio = True, context_length = 40960)
     rows = [{"id": "voice", "task": "text-to-speech"}, {"id": "gemma", "loaded": True}]
@@ -142,7 +143,11 @@ def test_speech_and_chat_use_the_chat_residents_status_and_tools(doctor, monkeyp
 
     def serve(method, url, *args, **kwargs):
         if url.endswith("/status?model=gemma"):
-            return {"active_model": "gemma", "context_length": 8192}
+            return {
+                "active_model": active,
+                "is_local_model": active != "gemma",
+                "context_length": 8192,
+            }
         return request(method, url, *args, **kwargs)
 
     monkeypatch.setattr(start, "_http_json", serve)
@@ -151,28 +156,23 @@ def test_speech_and_chat_use_the_chat_residents_status_and_tools(doctor, monkeyp
     assert report["runtime"]["context_length"] == 8192
     assert report["agents"]["pi"]["output_limit"] == 2048
     assert report["tool_check"] == "passed"
-
-    # Older servers can ignore the model parameter and still return the speech resident.
-    monkeypatch.setattr(start, "_http_json", request)
-    assert run("pi", "--check-tools", code = 1)["error"]
     assert [method for method, _ in requests].count("POST") == 1
 
 
-@pytest.mark.parametrize("active", ["/models/gemma", "ref:0123456789abcdef"])
-def test_speech_and_a_local_chat_model_use_the_chat_residents_status(doctor, monkeypatch, active):
-    run, status, _ = doctor
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_doctor_does_not_probe_on_ignored_or_failed_model_query(doctor, monkeypatch, unavailable):
+    run, status, requests = doctor
     status.update(active_model = "voice", is_audio = True)
-    rows = [{"id": "voice", "task": "text-to-speech"}, {"id": "gemma", "loaded": True}]
-    monkeypatch.setattr(start, "_loaded_models_response", lambda *_: {"data": rows})
+    monkeypatch.setattr(start, "_loaded_models_response", lambda *_: {"data": [{"id": "gemma"}]})
     request = start._http_json
 
     def serve(method, url, *args, **kwargs):
-        if url.endswith("/status?model=gemma"):
-            return {"active_model": active, "is_local_model": True, "context_length": 8192}
+        if unavailable and url.endswith("/status?model=gemma"):
+            raise urllib.error.HTTPError(url, 503, "sensitive", None, None)
         return request(method, url, *args, **kwargs)
 
     monkeypatch.setattr(start, "_http_json", serve)
-    report = run("pi", "--check-tools")
-    assert report["model"] == "gemma"
-    assert report["runtime"]["context_length"] == 8192
-    assert report["tool_check"] == "passed"
+    report = run("pi", "--check-tools", code = 1)
+    expected = "Studio returned HTTP 503." if unavailable else "Load a local chat model in Studio."
+    assert report["error"] == expected
+    assert all(method == "GET" for method, _ in requests)

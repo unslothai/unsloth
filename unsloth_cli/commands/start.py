@@ -2934,7 +2934,6 @@ def _pin_served_quant(
 
 
 def _loaded_chat_model(models: list) -> Optional[dict]:
-    # A speech or separation model is listed like any resident but carries a task: it cannot chat.
     return next(
         (m for m in models if m.get("loaded") is not False and m.get("task") is None),
         None,
@@ -3285,10 +3284,10 @@ def _resolve_model(
         )
     resident = _loaded_chat_model(models)
     if resident is None:
-        loaded = [m for m in models if m.get("loaded") is not False]
-        if loaded:
+        loaded = next((m for m in models if m.get("loaded") is not False), None)
+        if loaded is not None:
             _fail(
-                f"Unsloth is serving only {loaded[0].get('id')}, a {loaded[0].get('task')} model "
+                f"Unsloth is serving only {loaded.get('id')}, a {loaded.get('task')} model "
                 "that cannot serve chat. Load a chat model from the model dropdown in the UI, or "
                 "pass --model <hf-id-or-path> to load one from here."
             )

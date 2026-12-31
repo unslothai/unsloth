@@ -123,19 +123,16 @@ def inspect_agent(agent, as_json, check_tools):
         else:
             report["studio"] = "loopback" if start.is_loopback_url(base) else "remote"
             key, status = _status(base)
+            model = status.get("active_model")
             if key and status.get("is_audio"):
-                # Audio capability alone does not distinguish speech from multimodal chat.
                 models = start._loaded_models_response(base, key).get("data", [])
                 resident = start._loaded_chat_model(models)
-                if not resident or not resident.get("id"):
-                    status = {}
-                elif resident["id"] != status.get("active_model"):
-                    # A local model's status names its path or a reference, not the listed id.
-                    # An older server answers with the speech model.
-                    status = start._inference_status(base, key, resident["id"])
-                    named = status.get("active_model") and not status.get("is_audio")
-                    status = {**status, "active_model": resident["id"]} if named else {}
-            model = status.get("active_model")
+                model = resident and resident.get("id")
+                if model and model != status.get("active_model"):
+                    status = start._model_status(base, key, model)
+                    # Older servers ignore the query and return the speech model again.
+                    if not status.get("active_model") or status.get("is_audio"):
+                        model = None
             if not key:
                 report["error"] = "Set UNSLOTH_API_KEY for this Studio server."
             elif (
