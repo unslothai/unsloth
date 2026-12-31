@@ -855,7 +855,6 @@ function LibraryView({
   );
 
 
-  // The same elements while cards are ticked, so only the ticked ones redraw. A new day dates all again.
   const day = currentDay();
   const pictureGrid = tab === "images" && !folderId;
   const itemsGrid = useMemo(

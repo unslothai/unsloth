@@ -540,7 +540,6 @@ export function isDefaultCustomization(c: AppearanceCustomization): boolean {
   );
 }
 
-/** Every part not in `partial` stays the same object, so nothing that shows it redraws. */
 function withPatch(
   c: AppearanceCustomization,
   partial: Partial<AppearanceCustomization>,

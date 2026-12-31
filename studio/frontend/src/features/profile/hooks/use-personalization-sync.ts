@@ -648,7 +648,6 @@ export function usePersonalizationSync(enabled: boolean): void {
     if (!enabled || hydratedGeneration !== authGenerationRef.current) return;
     const replacedRevision =
       useAppearanceCustomStore.getState().replacedRevision;
-    // Imported fonts and pictures make this megabytes: not on every step of a drag.
     const id = window.setTimeout(() => {
       const current = payload(
         {

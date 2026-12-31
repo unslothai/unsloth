@@ -332,7 +332,6 @@ function FontSelect({
       value={font}
       onSelect={() => select(font)}
       data-checked={value === font}
-      // Hundreds of fonts: only the rows in view are laid out. Every row is one line high.
       className="cursor-pointer rounded-md [content-visibility:auto] [contain-intrinsic-block-size:1lh]"
     >
       <span

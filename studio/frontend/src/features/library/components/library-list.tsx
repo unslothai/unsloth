@@ -189,7 +189,7 @@ interface ItemRowProps {
 const ItemRow = memo(function ItemRow({
   order,
   ...row
-}: ItemRowProps & { order: number; /** A row drawn yesterday is dated again. */ day: string }) {
+}: ItemRowProps & { order: number; day: string }) {
   const placeholder = useRef<HTMLDivElement>(null);
   if (useBuilt(placeholder, order) === "built") return <BuiltItemRow {...row} />;
   return (
