@@ -33,7 +33,7 @@ function transpileCommonJs(path: string, source: string): string {
       target: ts.ScriptTarget.ES2022,
       module: ts.ModuleKind.CommonJS,
       jsx: ts.JsxEmit.ReactJSX,
-      // TypeScript 6 defaults this on, which would wrap the stubs in __importDefault.
+      // Else TypeScript 6 wraps stubs in __importDefault.
       esModuleInterop: false,
     },
   });
