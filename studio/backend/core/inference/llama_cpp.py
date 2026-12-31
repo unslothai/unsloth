@@ -19510,7 +19510,6 @@ def _hip_qsa_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _hip_q8_grouped_prompts_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """q8_0 K/V in one stream, with the expert cache or resident."""
     return (
         _hip_prompt_kernels_on()
         and _moe_switch(_QSA_BIT_MASK_SWITCH) != "off"
