@@ -4,6 +4,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { Component, PureComponent, createRef, memo } from "react";
+
 import ts from "./typescript.mjs";
 
 export type StubElement = {
@@ -39,6 +41,11 @@ function transpileCommonJs(path: string, source: string): string {
   return outputText;
 }
 
+// A module needs these while it loads, before a test can call anything; hooks stay the test's to stub.
+const REACT_BASES: Record<PropertyKey, unknown> = { Component, PureComponent, createRef, memo };
+const withReactBases = (stub: object) =>
+  new Proxy(stub, { get: (react, name) => Reflect.get(react, name) ?? REACT_BASES[name] });
+
 export function loadWithStubs<T>(
   moduleUrl: URL,
   stubs: Record<string, unknown>,
@@ -51,6 +58,7 @@ export function loadWithStubs<T>(
   const outputText = transpileCommonJs(path, source);
   const loaded = { exports: {} as T };
   const requireStub = (specifier: string): unknown => {
+    if (specifier === "react" && stubs.react) return withReactBases(stubs.react);
     if (specifier in stubs) return stubs[specifier];
     if (/(^|\/)i18n\/en\/surfaces(\.ts)?$/.test(specifier)) return {};
     // Opt-in, as unknown imports must throw.
