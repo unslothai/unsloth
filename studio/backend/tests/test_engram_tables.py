@@ -702,7 +702,8 @@ class TestListing:
         assert gv._all_shards_cached("Org/M-GGUF", first, str(whole)) is True
 
     @pytest.mark.parametrize(
-        "seen_online", ["never", "before the table", "before the quant", "since"]
+        "seen_online",
+        ["never", "before the table", "before a new size", "before the quant", "since"],
     )
     def test_a_model_in_another_cache_offers_the_tables_it_can_load(
         self, repo, monkeypatch, tmp_path, seen_online
@@ -718,6 +719,8 @@ class TestListing:
             tables_then, own_then = et.remembered_listing("Org/M-GGUF")
             if seen_online == "before the table":
                 tables_then = [t for t in tables_then if t.precision == "IQ4_NL"]
+            elif seen_online == "before a new size":
+                tables_then = [et.EngramTable(t.precision, t.filename, 7) for t in tables_then]
             else:
                 own_then = {}
             et.remember_listing("Org/M-GGUF", tables_then, own_then)
@@ -728,8 +731,10 @@ class TestListing:
             second: 900,
             "engram/M-engram-Q5_1.gguf_file": self.SIZES["Q5_1"],
         }.items():
-            (other / name).parent.mkdir(parents = True, exist_ok = True)
-            (other / name).write_bytes(b"\0" * size)
+            # The table came with a later revision of the repo.
+            at = other.with_name("e" * 40) if name.startswith("engram/") else other
+            (at / name).parent.mkdir(parents = True, exist_ok = True)
+            (at / name).write_bytes(b"\0" * size)
         monkeypatch.setattr(gv, "_complete_with_servable", lambda *a: {"UD-IQ1_S"})
 
         def tables(**kwargs):

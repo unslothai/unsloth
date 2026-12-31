@@ -2195,6 +2195,7 @@ _extras_inflight: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 def _snapshot_engram_repo(path: str, variants) -> Optional[tuple[str, bool]]:
     """(repo, whether the last Hub answer names every table and split quant on disk) of a path."""
+    from core.inference.engram_tables import repo_snapshots
     from hub.utils.gguf_lookup_tables import shard_names
 
     found = _hub_snapshot_of(path) if is_local_path(path) else None
@@ -2202,9 +2203,11 @@ def _snapshot_engram_repo(path: str, variants) -> Optional[tuple[str, bool]]:
     if found is None or account_access.managed_account():
         return None
     repo_id, snapshot = found
+    # A load also takes a table from the repo's other snapshots.
     on_disk = {
-        engram_table_precision(f"{ENGRAM_FOLDER}/{t.name}")
-        for t in cached_engram_tables(Path(snapshot))
+        (f"{ENGRAM_FOLDER}/{t.name}", t.stat().st_size)
+        for near in {*Path(snapshot).parent.iterdir(), *repo_snapshots(repo_id)}
+        for t in cached_engram_tables(near)
     }
     remembered = remembered_listing(repo_id)
     if not on_disk:
@@ -2213,7 +2216,9 @@ def _snapshot_engram_repo(path: str, variants) -> Optional[tuple[str, bool]]:
         return repo_id, False
     tables, own_by_quant = remembered
     split = {v.quant.lower() for v in variants if v.quant and len(shard_names(v.filename)) > 1}
-    return repo_id, on_disk <= {t.precision for t in tables} and split <= own_by_quant.keys()
+    return repo_id, on_disk <= {
+        (t.filename, t.size_bytes) for t in tables
+    } and split <= own_by_quant.keys()
 
 
 async def _with_snapshot_engram(
