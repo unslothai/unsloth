@@ -36,7 +36,7 @@ def start(tmp_path):
         **env,
     ):
         if warm is None:
-            warm = WarmScripts(tmp_path, imports, per_run)
+            warm = WarmScripts(tmp_path, imports, per_run = per_run)
             made.append(warm)
         env = dict(os.environ, MASTER_PORT = port, **env)
         run = warm.start(tmp_path / "script.py", [what], env, tmp_path, tmp_path / f"{port}.log")
