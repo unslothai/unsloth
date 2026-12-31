@@ -7548,12 +7548,16 @@ class _LaunchFacts(NamedTuple):
             short_ubatch = short_ubatch,
         )
 
+    def switches(self) -> dict[str, str]:
+        """Without the keep-alive that Windows turns off for two cards or more: Auto's one card needs no such thing."""
+        env = dict(self.launch[1:2] and self.launch[1])
+        if env.get(_CUDA_KEEPALIVE_ENV) == "0":
+            del env[_CUDA_KEEPALIVE_ENV]
+        return env
+
     def same_but_for_switches(self, own: "_LaunchFacts") -> bool:
         """The same launch with more switches on, or with less memory left free on the card."""
-        ours, theirs = (
-            dict(self.launch[1:2] and self.launch[1]),
-            dict(own.launch[1:2] and own.launch[1]),
-        )
+        ours, theirs = self.switches(), own.switches()
         return (
             bool(self.args)
             and self.args == own.args
@@ -7566,7 +7570,7 @@ class _LaunchFacts(NamedTuple):
         )
 
     def keeps_switches(self, own: "_LaunchFacts") -> bool:
-        ours, theirs = (dict(f.launch[1:2] and f.launch[1]) for f in (self, own))
+        ours, theirs = self.switches(), own.switches()
         # Room for a prompt is no gain of the user's plan: Auto's may need none.
         return (
             self.resident >= own.resident and theirs.keys() - set(_PROMPT_ROOM_ENVS) <= ours.keys()
