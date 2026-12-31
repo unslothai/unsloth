@@ -1144,7 +1144,7 @@ export function importNotApplied(
 
 // The endings with which an entry says itself why it was left out.
 const OWN_REASON =
-  / \((?:not installed|not available|add it by hand|load its model first|strength [^,()]+, (?:add|load)|named twice|ambiguous|clamped to|out of range|over the|model changed|the (?:installed|native|latent)|this engine needs|load-time)[^]*\)$|(?: is passed as plain text| are passed with their backslashes)$/;
+  / \((?:not installed|not available|add it by hand|load its model first|strength [^,()]+, (?:add|load)|named twice|ambiguous|clamped to|out of range|over the|model changed|joined from|could not be read|the text in the box|the (?:installed|native|latent)|this engine needs|load-time)[^]*\)$|(?: is passed as plain text| are passed with their backslashes)$/;
 
 /** The text of the note. The model or build is only blamed when an entry gives no reason of its own. */
 export function notAppliedNote(items: readonly string[], newer = false): string {
@@ -1461,6 +1461,8 @@ const COMFY_TEXT_INPUTS = [
   "mt5xl",
   "bert",
 ];
+const COMFY_PROMPT_INPUTS = [...COMFY_TEXT_INPUTS, "prompt"];
+const COMFY_TEXT_CARRIERS = new Set(["text", "string", "value", "prompt"]);
 const COMFY_SAMPLER_IDS: Record<string, string> = {
   euler: "euler",
   euler_ancestral: "euler_a",
@@ -1501,15 +1503,28 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
   } catch {
     return null;
   }
-  const node = (link: unknown) =>
+  const at = (link: unknown) =>
     Array.isArray(link) &&
     (typeof link[0] === "string" || typeof link[0] === "number")
       ? graph[String(link[0])]
       : undefined;
+  // A switch with a readable setting stands for the input it lets through.
+  const source = (link: unknown): unknown => {
+    for (let hop = 0; hop < 8; hop++) {
+      const n = at(link);
+      if (n?.class_type !== "ComfySwitchNode") break;
+      const setting = at(n.inputs?.switch);
+      const on = setting?.class_type === "PrimitiveBoolean" ? setting.inputs?.value : n.inputs?.switch;
+      if (typeof on !== "boolean") break;
+      link = n.inputs?.[on ? "on_true" : "on_false"];
+    }
+    return link;
+  };
+  const node = (link: unknown) => at(source(link));
   const value = (v: unknown, keys: string[], depth = 0): unknown => {
     const linked = node(v);
     if (!linked) {
-      return v;
+      return source(v);
     }
     if (depth > 4) {
       return undefined;
@@ -1521,22 +1536,66 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     }
     return undefined;
   };
+  // Only a text that arrives as it is written. A node that changes or generates it gives nothing.
+  const textAt = (v: unknown, depth = 0): string | undefined => {
+    const given = source(v);
+    if (typeof given === "string") return given;
+    const n = node(given);
+    if (!n?.inputs || depth > 6) return undefined;
+    if (n.class_type === "StringConcatenate") {
+      const [first, second, between] = [n.inputs.string_a, n.inputs.string_b, n.inputs.delimiter ?? ""].map(
+        (part) => textAt(part, depth + 1),
+      );
+      return first === undefined || second === undefined || between === undefined
+        ? undefined
+        : first + between + second;
+    }
+    const carried = Object.entries(n.inputs).filter(([, item]) => typeof item !== "boolean");
+    return carried.length === 1 && COMFY_TEXT_CARRIERS.has(carried[0][0])
+      ? textAt(carried[0][1], depth + 1)
+      : undefined;
+  };
   let fluxGuidance: unknown;
-  const textOf = (link: unknown): string | undefined => {
-    let n = node(link);
-    for (let hop = 0; n?.class_type === "FluxGuidance" && hop < 4; hop++) {
-      fluxGuidance ??= value(n.inputs?.guidance, ["guidance", "value"]);
-      n = node(n.inputs?.conditioning);
+  let control: unknown;
+  let pictures = 0;
+  let hopsLeft = 200;
+  // The texts behind a conditioning, in order; undefined when the way to them is not certain.
+  const textsOf = (start: unknown, positive: boolean): string[] | undefined => {
+    let link = source(start);
+    for (;;) {
+      const given = node(link)?.inputs;
+      if (!given || !Array.isArray(link) || --hopsLeft < 0) return undefined;
+      const kind = node(link)?.class_type;
+      if (kind === "ConditioningZeroOut") return [];
+      if (positive) {
+        if (kind === "FluxGuidance" || kind === "CLIPTextEncodeFlux")
+          fluxGuidance ??= value(given.guidance, ["guidance", "value"]);
+        if (given.control_net) control ??= value(given.control_net, ["control_net_name", "control_net"]);
+        else if (kind === "ReferenceLatent") pictures += node(given.latent) ? 1 : 0;
+        else pictures += Object.entries(given).filter(([key, item]) => /^image/.test(key) && node(item)).length;
+      }
+      const pair = [
+        [given.conditioning_1, given.conditioning_2],
+        [given.conditioning_to, given.conditioning_from],
+      ].find((two) => two.every(node));
+      if (pair) {
+        const [first, second] = pair.map((side) => textsOf(side, positive));
+        return first && second && [...new Set([...first, ...second])];
+      }
+      // Two outputs: the first is the positive side, the second the negative one.
+      const output = Number(link[1] ?? 0);
+      const keys = output === 0 ? COMFY_PROMPT_INPUTS : output === 1 ? ["negative_prompt"] : [];
+      const written = keys.filter((key) => key in given);
+      const next = given.conditioning ?? [given.positive, given.negative][output];
+      if (node(next)) {
+        if (written.length > 0) return undefined;
+        link = source(next);
+        continue;
+      }
+      const texts = written.map((key) => textAt(given[key]));
+      if (texts.length === 0 || texts.includes(undefined)) return undefined;
+      return [texts.find((text) => text?.trim()) ?? ""];
     }
-    if (n?.class_type === "CLIPTextEncodeFlux") {
-      fluxGuidance ??= value(n.inputs?.guidance, ["guidance", "value"]);
-    }
-    for (const key of COMFY_TEXT_INPUTS) {
-      const v = value(n?.inputs?.[key], [key, "text", "value", "string"]);
-      if (typeof v === "string" && v.trim()) return v;
-    }
-    const v = value(n?.inputs?.text, ["text", "value", "string"]);
-    return typeof v === "string" ? v : undefined;
   };
   const samplers = Object.values(graph).filter(
     (n) =>
@@ -1563,9 +1622,12 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
       latent_image: inputs.latent_image,
     };
   }
-  const out: ImportedRecipe = { prompt: textOf(inputs.positive) ?? "" };
-  const negative = textOf(inputs.negative);
-  if (negative !== undefined) out.negative_prompt = negative;
+  const notes: string[] = [];
+  const texts = (textsOf(inputs.positive, true) ?? []).filter((text) => text.trim());
+  const out: ImportedRecipe = { prompt: texts.join("\n") };
+  if (texts.length > 1) notes.push(`prompt (joined from ${texts.length} texts of the workflow)`);
+  const negative = textsOf(inputs.negative, false);
+  if (negative?.length) out.negative_prompt = negative.filter((text) => text.trim()).join("\n");
   const seed = value(inputs.seed ?? inputs.noise_seed, [
     "seed",
     "noise_seed",
@@ -1577,11 +1639,12 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
   const cfg = value(inputs.cfg, ["cfg", "value"]);
   if (typeof fluxGuidance === "number") out.guidance = fluxGuidance;
   else if (typeof cfg === "number") out.guidance = cfg;
+  if (!negative && node(inputs.negative) && cfg !== 1) notes.push("negative prompt (could not be read)");
   const denoise = value(inputs.denoise, ["denoise", "value"]);
   if (typeof denoise === "number" && denoise > 0 && denoise < 1) {
     out.strength = denoise;
     out.workflow = "img2img";
-  }
+  } else if (pictures > 0) out.reference_image_count = pictures - 1;
   const samplerName = value(inputs.sampler_name, ["sampler_name", "value"]);
   const scheduler = value(inputs.scheduler, ["scheduler", "value"]);
   // ComfyUI normal / simple have no exact Studio schedule, so stay automatic.
@@ -1643,12 +1706,8 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
       }
       const file = COMFY_MODEL_INPUTS.map((k) => given[k]).find((v) => typeof v === "string");
       if (typeof file === "string") model = file;
-      const on = value(given.switch, ["value"]);
-      const branch =
-        n.class_type === "ComfySwitchNode" && typeof on === "boolean"
-          ? given[on ? "on_true" : "on_false"]
-          : undefined;
-      n = node(given.model ?? branch);
+      if (n.class_type === "QwenImageDiffsynthControlnet") control ??= value(given.model_patch, ["name"]);
+      n = node(given.model);
     }
     return { model, tags, missed };
   };
@@ -1667,11 +1726,12 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     }
   }
   const why = family ? "add it by hand" : "load its model first";
-  const notes = oneWeight ? [] : tags.map((t) => `LoRA ${t.name} (strength ${t.weight}, ${why})`);
+  if (!oneWeight) notes.push(...tags.map((t) => `LoRA ${t.name} (strength ${t.weight}, ${why})`));
   for (const name of new Set(missed))
     if (!tags.some((t) => t.name === name)) notes.push(`LoRA ${name} (${why})`);
   notes.push(...twice);
   if (oneWeight && tags.length > 0) out.lora_tags = tags;
+  if (typeof control === "string") out.controlnet = control;
   if (notes.length > 0) out.parameters_not_applied = notes;
   return out;
 }

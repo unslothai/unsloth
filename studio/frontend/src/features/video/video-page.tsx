@@ -2448,6 +2448,13 @@ function VideoGenerator({
           });
           return;
         }
+        // A joined clip only carries its title and its size: a made clip has steps too.
+        if (settings.steps == null && /^Joined from \d+ clips$/.test(settings.prompt ?? "")) {
+          toast.info("A joined video has no single set of settings", {
+            description: "Load settings from one of the original clips instead.",
+          });
+          return;
+        }
         restoreSettings(settings);
       } catch (error) {
         toast.error("Could not read the video", {

@@ -3614,6 +3614,12 @@ export function ImagesPage({
           ? { ...recipe, loras: [...(Array.isArray(recipe.loras) ? recipe.loras : []), ...tagged.loras] }
           : recipe;
       const settings = recipeSettings(merged, { width, height, steps, guidance });
+      // Only files of other programs lack these: a prompt that could not be read, a tool for their pictures.
+      const pictures = recipe.workflow === undefined ? (settings.reference_image_count ?? -1) + 1 : 0;
+      const pictureTool = (["reference", "edit"] as const).find((tool) => isWorkflowEnabled(tool, supported));
+      if (pictures > 0 && pictureTool) settings.workflow = pictureTool;
+      const noPrompt = recipe.schema_version === undefined && !settings.prompt.trim();
+      if (noPrompt) settings.prompt = prompts[recipeWorkflowTab(settings.workflow)];
       const localized = settings.localized_edit;
       const restoredOk = restoreSettings(
         {
@@ -3670,6 +3676,8 @@ export function ImagesPage({
         ...hiresNotApplied(hiresFromRecipe(settings), status?.loaded ? status.hires : null),
         ...unknownRecipeKeys(recipe),
       ];
+      if (pictures > 0 && !pictureTool) notApplied.unshift(pictures > 1 ? `${pictures} reference pictures` : "reference picture");
+      if (noPrompt) notApplied.unshift("prompt (no text could be read, the text in the box is kept)");
       notApplied.unshift(...detailerNotApplied(Boolean(settings.detailer), detailerReady));
       if (tiMatch) {
         const { installed, missing } = tiMatch;
@@ -3728,7 +3736,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [restoreSettings, width, height, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
+    [restoreSettings, width, height, prompts, supported, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
   );
   const importSettingsFromFile = useCallback(
     async (file: File | Uint8Array) => {
