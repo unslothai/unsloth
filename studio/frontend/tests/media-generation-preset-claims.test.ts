@@ -196,7 +196,7 @@ const SAVE_AFTER_MS = 30;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** The form of one window, on a server that several windows share. */
-function formOn(server: { row: Row; puts: Row[]; refuse?: boolean }, kind: "image" | "video" | "training") {
+function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: boolean }, kind: "image" | "video" | "training") {
   const leaving = new Set<() => void>();
   const window = {
     setTimeout: (run: () => void) => setTimeout(run, SAVE_AFTER_MS),
@@ -215,6 +215,7 @@ function formOn(server: { row: Row; puts: Row[]; refuse?: boolean }, kind: "imag
           server.puts.push(row);
           if (server.refuse) throw new Error("no answer");
           server.row = structuredClone(row);
+          if (server.loseAnswer) throw new Error("answer lost");
           return { saved: true };
         },
       },
@@ -287,4 +288,16 @@ test("a form that could not be stored is sent again on closing", async () => {
   server.refuse = false;
   await page.close();
   assert.equal(server.row.currentParams.width, 640);
+});
+
+test("going back to the last confirmed form is sent when the save between them lost its answer", async () => {
+  const server = { row: { activePreset: "Default", currentParams: { width: 512, steps: 8 } }, puts: [] as Row[], loseAnswer: false };
+  const page = formOn(server, "image");
+  await page.settle();
+  server.loseAnswer = true;
+  await page.change({ width: 640 });
+  assert.equal(server.row.currentParams.width, 640);
+  server.loseAnswer = false;
+  await page.change({ width: 512 });
+  assert.equal(server.row.currentParams.width, 512);
 });
