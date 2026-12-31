@@ -104,6 +104,7 @@ const composerCode = compiled(`return function render(props) {
   const useInDetachedChat = () => false, useContext = () => props.search.new ?? null, NewChatNonceContext = null;
   const useChatPreferencesStore = (select) => select({shareComposerDraft: props.share});
   const justSentRef = useRef(null), draftKeyRef = useRef(null), imeSessionOpenRef = useRef(false);
+  const [removingPastes, setRemovingPastes] = useState(null);
   const setIsWritingExpanded = () => {}, setDraftFilesRestoring = () => {}, cancelHeldSend = () => {};
   ${thread.slice(composerStart, thread.indexOf("  // react-textarea-autosize re-measures", composerStart))}
   return () => { armJustSent(props.text); clearStoredDraft(); props.attachments = []; aui.composer().setText(''); };

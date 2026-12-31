@@ -174,3 +174,77 @@ for (const key of ["gated chat", null]) {
     assert.deepEqual(events.slice(-2), ["stop", false]);
   });
 }
+
+test("a remounted chat drops only the copies already sent from another shared composer", async () => {
+  (globalThis as { window?: unknown }).window = globalThis;
+  const drafts = await import("../src/features/chat/utils/composer-draft.ts");
+  const key = drafts.composerDraftKey("a", true);
+  await keepDraftFiles(key, []);
+  const report = file("report.txt");
+  type Chip = { id: string; file: File };
+  const first = [{ id: "original", file: report }];
+  const second: Chip[] = [];
+  let attachments = first;
+  let delay: Promise<void> | undefined;
+  let waiting = false;
+  const composer = {
+    getState: () => ({ isEditing: true, attachments }),
+    addAttachment: async (added: File) => { attachments.push({ id: "copy", file: added }); },
+    attachment: ({ id }: { id: string }) => ({
+      async remove() {
+        await delay;
+        const index = attachments.findIndex((chip) => chip.id === id);
+        if (index >= 0) attachments.splice(index, 1);
+      },
+    }),
+  };
+  const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
+    "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
+    react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => ({ current: value }) },
+    "../photo-edit": photos,
+    "../utils/draft-files": store,
+    "../utils/composer-draft": drafts,
+    "../utils/pasted-text": { draftPasteOf },
+  });
+  const mount = async (chips: Chip[], slot = key) => {
+    attachments = chips;
+    useDraftFiles(slot, slot + (chips === first ? ":a" : ":b"), "", (value) => { waiting = value; }, () => {});
+    await new Promise(setImmediate);
+  };
+  await mount(first);
+  await mount(second);
+  await mount(first);
+  assert.deepEqual(first.map(({ file }) => file), [report], "unsent round trip");
+  await mount(second);
+  assert.deepEqual(second.map(({ file }) => file), [report]);
+  second.length = 0;
+  await keepDraftFiles(key, []);
+  let finish = () => {};
+  delay = new Promise((resolve) => { finish = resolve; });
+  await mount(first);
+  assert.equal(waiting, true, "Send waits for the stale card to disappear");
+  assert.deepEqual(await draftFiles(key), []);
+  finish();
+  await new Promise(setImmediate);
+  assert.equal(waiting, false);
+  assert.deepEqual(first, [], "the next question has no attachment");
+  assert.deepEqual(await draftFiles(key), []);
+
+  first.push({ id: "again", file: report });
+  await mount(first);
+  assert.deepEqual(await draftFiles(key), [report], "the same File can be attached again");
+  const replacement = file("report.txt", "y");
+  await keepDraftFiles(key, []);
+  await keepDraftFiles(key, [replacement]);
+  const fresh = file("fresh.txt");
+  const restoring = mount(first);
+  first.push({ id: "fresh", file: fresh });
+  await restoring;
+  assert.equal(first.length, 2);
+  assert.equal(first[0].file, fresh);
+  assert.equal(first[1].file, replacement, "matching metadata does not prove a file is the same");
+  assert.deepEqual(await draftFiles(key), [fresh, replacement]);
+  await keepDraftFiles(key, []);
+  await mount(first, drafts.composerDraftKey("a"));
+  assert.equal(first.length, 2, "a per-chat restore never removes a shared attachment");
+});

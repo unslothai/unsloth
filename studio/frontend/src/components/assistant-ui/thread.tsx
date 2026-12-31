@@ -652,7 +652,9 @@ import {
   isQueryDraftId,
   isSentTemporaryChat,
   isTemporaryDraft,
+  rememberSharedAttachment,
   temporaryDraftId,
+  wasSharedAttachment,
 } from "@/features/chat/utils/composer-draft";
 import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
@@ -3976,6 +3978,7 @@ const Composer: FC<{
     )?.id,
   );
   const [draftFilesRestoring, setDraftFilesRestoring] = useState(false);
+  const [removingPastes, setRemovingPastes] = useState<string | null>(null);
   const browserChat = useBrowserStore((state) => state.chat);
   const projectFilesLoading = useProjectFilesLoading((state) => projectFilesOf(state, browserChat).loading > 0);
   const projectFilesFailed = useProjectFilesLoading((state) => projectFilesOf(state, browserChat).failed);
@@ -3983,7 +3986,7 @@ const Composer: FC<{
     composer.attachments.some(
       (attachment) => attachment.status.type === "running",
     ),
-  ) || projectFilesLoading || draftFilesRestoring;
+  ) || projectFilesLoading || draftFilesRestoring || removingPastes !== null;
   const hasPendingAttachments =
     hasRunningAttachments || failedImageId !== undefined || failedFile !== undefined;
   const attachmentsAreQueueableText = useAuiState(
@@ -4415,19 +4418,24 @@ const Composer: FC<{
       restoredPasteScopeRef.current = draftScope;
       return;
     }
-    // The composer can keep pastes across a switch, so restore only those not on screen.
-    const shown = composer
-      .getState()
-      .attachments.flatMap((attachment) => {
-        const text = draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId));
-        return text === undefined ? [] : [text];
-      });
-    const missing = latestPasteDraft(pasteDraftKey).filter((text) => {
-      const at = shown.indexOf(text);
-      if (at === -1) return true;
-      shown.splice(at, 1);
-      return false;
-    });
+    if (removingPastes === draftScope) return;
+    // Consume one copy per retained chip. A fresh paste made during restore
+    // belongs to the new draft even if it is absent from storage.
+    const missing = latestPasteDraft(pasteDraftKey);
+    const stale: string[] = [];
+    for (const { id, file } of composer.getState().attachments) {
+      const text = draftPasteOf(file, Boolean(draftQueryId));
+      if (text === undefined) continue;
+      const at = missing.indexOf(text);
+      if (at >= 0) missing.splice(at, 1);
+      else if (shareDraft && file && wasSharedAttachment(file, id)) stale.push(id);
+    }
+    if (stale.length) {
+      setRemovingPastes(draftScope);
+      void Promise.all(stale.map((id) => composer.attachment({ id }).remove().catch(cancelHeldSend)))
+        .then(() => setRemovingPastes((scope) => scope === draftScope ? null : scope));
+      return;
+    }
     if (missing.length === 0) {
       restoredPasteScopeRef.current = draftScope;
       return;
@@ -4453,7 +4461,7 @@ const Composer: FC<{
         }
       }
     });
-  }, [draftScope, shownDraftKey, pasteDraftKey, composerAttachmentSignature, aui]);
+  }, [draftScope, shownDraftKey, pasteDraftKey, composerAttachmentSignature, aui, shareDraft, draftQueryId, removingPastes, cancelHeldSend]);
   // Keyed on paste ids, not bodies, so typing does not rewrite large pastes to localStorage.
   useEffect(() => {
     if (
@@ -4465,12 +4473,13 @@ const Composer: FC<{
     const pastes = aui
       .composer()
       .getState()
-      .attachments.flatMap((attachment) => {
-        const text = draftPasteOf((attachment as { file?: File }).file, Boolean(draftQueryId));
+      .attachments.flatMap(({ id, file }) => {
+        const text = draftPasteOf(file, Boolean(draftQueryId));
+        if (shareDraft && file && text !== undefined) rememberSharedAttachment(file, id);
         return text === undefined ? [] : [text];
       });
     writePasteDraft(pasteDraftKey, pastes);
-  }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui]);
+  }, [composerAttachmentSignature, draftScope, pasteDraftKey, aui, shareDraft, draftQueryId, removingPastes]);
   useEffect(() => {
     if (!incognito) return;
     const composer = aui.composer();

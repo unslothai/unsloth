@@ -5,7 +5,7 @@ import { useAui } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef } from "react";
 import { catchUpPhoto } from "../photo-edit";
 import { draftFileNow, draftFiles, draftFilesRead, sameFile, unsentFiles } from "../utils/draft-files";
-import { saveDraftFiles } from "../utils/composer-draft";
+import { rememberSharedAttachment, saveDraftFiles, SHARED_DRAFT_KEY, wasSharedAttachment } from "../utils/composer-draft";
 import { draftPasteOf } from "../utils/pasted-text";
 
 const MAX_WAIT_MS = 3000;
@@ -21,13 +21,15 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
   const adding = useRef<{ scope: string; files: File[] }>({ scope, files: [] });
   const refused = useRef<File[]>([]);
   const shown = useCallback(
-    () =>
+    (savingShared = false) =>
       aui
         .composer()
         .getState()
         .attachments.flatMap((attachment) => {
           const { file } = attachment as { file?: File };
-          return file && draftPasteOf(file, queryChat) === undefined ? [file] : [];
+          if (!file || draftPasteOf(file, queryChat) !== undefined) return [];
+          if (savingShared) rememberSharedAttachment(file, attachment.id);
+          return [file];
         }),
     [aui, queryChat],
   );
@@ -38,7 +40,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     [],
   );
   const save = useCallback(
-    (key: string) => void saveDraftFiles(key, unsentFiles(key, shown(), refused.current)),
+    (key: string) => void saveDraftFiles(key, unsentFiles(key, shown(key === SHARED_DRAFT_KEY), refused.current)),
     [shown],
   );
   const waitFor = useCallback(
@@ -93,7 +95,11 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     restoring.current = run;
     restored.current = null;
     const current = () => restoring.current === run && latestScope.current === scope;
-    reading.current = !draftFilesRead(key);
+    // Only the tab's own cached draft establishes that a retained chip is
+    // obsolete. A failed initial read must never be treated as a deletion.
+    const cached = draftFilesRead(key);
+    const reconcile = key === SHARED_DRAFT_KEY && cached && here.length > 0;
+    reading.current = !cached || reconcile;
     waitFor(adding.current.files);
     const timer = window.setTimeout(() => {
       if (!current()) return;
@@ -102,9 +108,21 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
     }, MAX_WAIT_MS);
     refused.current = [];
     void draftFiles(key)
-      .then((files) => {
+      .then(async (files) => {
         window.clearTimeout(timer);
         if (!current()) return;
+        if (reconcile) {
+          // A replacement may have the same name, size and timestamp. Use
+          // identity here, following edits made while this thread was hidden.
+          const stale = composer.getState().attachments.filter(({ id, file }) =>
+            file && wasSharedAttachment(file, id) && draftPasteOf(file) === undefined &&
+            !files.includes(draftFileNow(file) ?? file),
+          );
+          if (stale.length) {
+            await Promise.all(stale.map(({ id }) => composer.attachment({ id }).remove().catch(onRefused)));
+            if (!current()) return;
+          }
+        }
         const here = shown().map((file) => draftFileNow(file) ?? file);
         reading.current = false;
         for (const photo of composer.getState().attachments) void catchUpPhoto(() => aui.composer(), photo).catch(() => undefined);
@@ -117,7 +135,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
         restored.current = scope;
         save(key);
       });
-  }, [key, scope, attachmentIds, aui, shown, save, add, waitFor]);
+  }, [key, scope, attachmentIds, aui, shown, save, add, waitFor, onRefused]);
   return useCallback(
     (files) => {
       const key = latestKey.current;

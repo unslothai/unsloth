@@ -33,6 +33,7 @@ const code = ts.transpileModule(
   const NewChatNonceContext = null;
   const useContext = () => props.nonce;
   const justSentRef = useRef(null), draftKeyRef = useRef(null), imeSessionOpenRef = useRef(false);
+  const [removingPastes, setRemovingPastes] = useState(null);
   const setIsWritingExpanded = () => {};
   ${source.slice(start, end)}
   return {send() { armJustSent(props.text); clearStoredDraft(); aui.composer().setText(''); }, input(value) { const nativeEvent = undefined; ${source.slice(inputStart, inputEnd)} }};
@@ -156,7 +157,7 @@ async function harness(
       return [
         slots[i],
         (next: unknown) => {
-          slots[i] = next;
+          slots[i] = typeof next === "function" ? next(slots[i]) : next;
           dirty = true;
         },
       ];
@@ -201,8 +202,7 @@ async function harness(
       for (const { slot } of effects) slot.cleanup?.();
       for (const { slot, setup } of effects)
         slot.cleanup = setup() || undefined;
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise(setImmediate);
       if (!dirty) return;
     }
     assert.fail("draft effects did not settle");
@@ -237,6 +237,7 @@ async function harness(
     },
     close() {
       for (const slot of slots) (slot as Effect | undefined)?.cleanup?.();
+      slots.length = 0;
     },
   };
 }
@@ -632,3 +633,42 @@ for (const share of [false, true]) {
     assert.equal(h.drafts.draftMemoryIsOff(h.drafts.composerDraftKey("saved", share)), true);
   });
 }
+
+test("returning to a retained composer does not put a sent shared paste back", async (t) => {
+  const first = { runtimeId: "a", remoteId: "a", threadId: "a" };
+  const second = { runtimeId: "b", remoteId: "b", threadId: "b" };
+  const h = await harness({ ...first, share: true });
+  t.after(h.close);
+  const paste = "Monday marks the start of the week. ".repeat(120);
+  await h.type("Summarize");
+  await h.paste(paste);
+  const retained = h.props.attachments;
+  await h.update({ ...second, attachments: [] });
+  assert.deepEqual(h.props.attachments.map(({ file }) => file.paste), [paste]);
+  await h.send();
+  h.close(); // The thread runtime survives unmounting its composer view.
+  await h.update({ ...first, attachments: retained });
+  assert.deepEqual(h.props.attachments.map(({ id }) => id), []);
+  assert.deepEqual(h.drafts.latestPasteDraft(), []);
+  assert.deepEqual(h.drafts.readPasteDraft(h.drafts.composerPasteDraftKey("a", true)), []);
+  await h.type("What is the capital of Italy?");
+  assert.deepEqual(h.props.attachments, []);
+});
+
+test("shared restores count duplicate pastes and preserve a new paste", async (t) => {
+  const h = await harness({ runtimeId: "a", remoteId: "a", share: true });
+  t.after(h.close);
+  await h.paste("same");
+  await h.paste("same");
+  const retained = h.props.attachments;
+  await h.update({ runtimeId: "b", remoteId: "b", attachments: [] });
+  assert.equal(h.props.attachments.length, 2);
+  await h.update({ attachments: h.props.attachments.slice(1) });
+  await h.paste("replacement");
+  await h.update({
+    runtimeId: "a", remoteId: "a",
+    attachments: [...retained, { id: "fresh", file: { paste: "new" } }],
+  });
+  assert.deepEqual(h.props.attachments.map(({ file }) => file.paste).sort(), ["new", "replacement", "same"]);
+  assert.deepEqual(h.drafts.latestPasteDraft().sort(), ["new", "replacement", "same"]);
+});
