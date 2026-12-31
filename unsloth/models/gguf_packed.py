@@ -1410,7 +1410,7 @@ def mark_gguf_fused_lora(model, modules = None):
 
     modules = modules or walk_modules(model)
     mode = os.environ.get("UNSLOTH_GGUF_FUSED_LORA", "auto").strip()
-    # Outside mode 1 swapped layers stay marked (the int8 forward skips them); unmarked ones recompile every graph.
+    # In auto mode, swapped layers stay marked (the int8 forward skips them); unmarked ones recompile every graph.
     swapped = _swapped_bases(model, modules) if mode == "1" else ()
     wanted = mode != "0" and _peft_forward_asks_base()
     forward = packed_gguf_lora_forward if mode == "1" else int8_gguf_lora_forward
