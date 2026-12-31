@@ -5676,11 +5676,14 @@ def _cached_gguf_snapshots(repo_id: str):
 
     seen = set()
     for snapshots in (_iter_hf_cache_snapshots(repo_id), gguf_cache_snapshots(repo_id)):
-        for snapshot in snapshots:
-            key = str(snapshot.resolve())
-            if key not in seen:
-                seen.add(key)
-                yield snapshot
+        try:
+            for snapshot in snapshots:
+                key = str(snapshot.resolve())
+                if key not in seen:
+                    seen.add(key)
+                    yield snapshot
+        except Exception as e:  # An unreadable cache folder must not hide the others.
+            logger.debug("Cached snapshots of %s not read: %s", repo_id, e)
 
 
 def _cached_colocated_split_main(
