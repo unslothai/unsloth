@@ -22928,6 +22928,11 @@ class DiffusionBackend:
                 elif mask_image is not None and init_image is not None:
                     workflow = "inpaint"
                     pipe = self._workflow_pipe(state, fam.inpaint_pipeline_class, workflow)
+                    if any(reference_images or ()):
+                        raise ValueError(
+                            "Inpaint and Extend cannot use reference_images: the model would ignore them. Leave out "
+                            "reference_images, or leave out mask_image to draw a new image from the references."
+                        )
                     init_pil = condition_srgb(
                         decode_b64_image(init_image, mode = "RGB"), in_place = True
                     )
