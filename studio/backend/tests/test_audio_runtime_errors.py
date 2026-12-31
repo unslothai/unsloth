@@ -273,7 +273,7 @@ def test_language_required_models_retry_with_an_allowed_language():
             if "language" not in request:
                 raise AudioCppRequestError(
                     400,
-                    'TinyASR does not detect the language; set language to one of: '
+                    "TinyASR does not detect the language; set language to one of: "
                     'hi, Deva, mr, Devs, ur (got "")',
                 )
             return 200, json.dumps({"text": "नमस्ते"}).encode("utf-8")
