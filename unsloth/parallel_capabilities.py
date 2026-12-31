@@ -102,7 +102,6 @@ def _rl(q):
 
 
 def _meets(query: Query, field: str, values) -> bool:
-    """A cell for "other_rl" covers KTO and ORPO too."""
     value = getattr(query, field)
     return value in values or (
         field == "trainer" and value in ("kto", "orpo") and "other_rl" in values
@@ -2450,7 +2449,6 @@ _PP_MOE_CELLS = tuple(
         ("qlora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-qlora-router_loss"),
     )
 )
-# KTO and ORPO on two stages, and two stages with replicas (dp) or expert parallel over them.
 _PP_MOE_LAYOUTS = (
     "tests/test_pp_moe_layouts_*_gloo.py::test_two_stages_with_replicas_or_expert_parallel"
 )

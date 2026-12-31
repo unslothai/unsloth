@@ -376,7 +376,6 @@ def check_unless_refused(reference, kind, arch, world, layout, dp, needs, **run)
 
 
 def check_pp_run(reference, arch, kind, axes, world, replicas, **run):
-    """Two stages with replicas (or expert parallel over them) against one process, saved adapter included."""
     run = dict(run, gc = "unsloth", save = True)
     # The router loss is a mean per replica: one process takes each replica's rows as a micro-batch.
     alone, rows = run, 4
@@ -443,7 +442,6 @@ def check_pp_layout_run(reference, arch, kind, layout, mode):
     check_pp_run(reference, arch, kind, axes, world, replicas, four = mode == "qlora", args = args)
 
 
-# cp with replicas (dp), with expert parallel over the cp ranks, and with both.
 LAYOUTS = {
     "dp2_cp2": ("dp=2,cp=2", 4, 2),
     "dp2_ep2_cp2": ("ep=2,cp=2", 4, 2),

@@ -258,9 +258,7 @@ grpo = kind in ("grpo", "server")
 
 
 def trl_classes(name):
-    """(config, trainer): TRL 1.x keeps KTO and ORPO in trl.experimental."""
     import trl
-
     if not hasattr(trl, f"{name}Trainer"):
         trl = importlib.import_module(f"trl.experimental.{name.lower()}")
     return getattr(trl, f"{name}Config"), getattr(trl, f"{name}Trainer")
