@@ -75,7 +75,7 @@ test("the pages name what waits for the full install instead of hiding it", () =
   const chat = readSrc("components/assistant-ui/composer-model-picker/composer-model-picker.tsx");
   assert.match(chat, /hint: t\("composerModelPicker\.empty\.needsFullInstall"\)/);
   const hub = readSrc("features/hub/catalog/model-inspector.tsx");
-  assert.match(hub, /needsPyTorch \? "Needs the full install" : "GGUF-only device"/);
+  assert.match(hub, /needsPyTorch \? "Needs the full install" : cpuRunsOthers \? "Needs a GPU" : "GGUF-only device"/);
   const guide = readSrc("features/onboarding/use-device-summary.ts");
   assert.match(guide, /image: !chatOnly \|\| trainLater,/);
 });
