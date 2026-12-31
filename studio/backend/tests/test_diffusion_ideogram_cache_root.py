@@ -393,6 +393,8 @@ def test_ideogram_online_reuses_only_the_complete_listed_snapshot(
     target_attr = "load_ideogram46_pipeline" if is_46 else "load_ideogram4_pipeline"
     monkeypatch.setattr(d, target_attr, assemble)
     monkeypatch.setattr(d, "ideogram4_repo_is_fp8", lambda *a, **k: False)
+    # A PC with little free RAM refuses this model before it opens any folder.
+    monkeypatch.setattr(d, "host_ram_mib", lambda: (64 * 1024, 60 * 1024))
     progress, _ = _load_backend(
         repo,
         text_encoder_quant = "off",
