@@ -298,6 +298,9 @@ jobs:
               tests/kaggle
               tests/test_cpu*.py
               tests/test_m[!u]*.py
+              tests/test_bl*[!o].py
+              tests/test_bl*[!o]o.py
+              tests/test_bnb*.py
               --deselect tests/test_model_registry.py::test_model_registration
               --deselect tests/test_model_registry.py::test_all_model_registration
               --deselect tests/kaggle/test_studio_gpu_harness.py
@@ -347,16 +350,12 @@ jobs:
               tests/test_lor*[!o].py
               tests/test_gc_skip_auto_dist_c*.py
               tests/test_pyt*.py
-          # About a fifth of each of the four above.
           - shard: rest-5
             selection: >-
               tests/test_int*.py
-              tests/test_bl*[!o].py
-              tests/test_bl*[!o]o.py
               tests/test_laz*.py
               tests/test_rl*[!o].py
               tests/test_to*.py
-              tests/test_bnb*.py
               tests/test_qat*.py
               tests/test_dp*.py
               tests/test_gra*.py
