@@ -54,6 +54,7 @@ except Exception:
 
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
+from ._fused_streams import fused_mixing, read_streams, write_streams
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
 from ...out_of_memory import out_of_memory_errors
 
@@ -518,6 +519,14 @@ def _mixing_in_one_kernel(hc, x, rounds):
     return pre, post, rounds(comb.softmax(dim = -1) + eps, hc.sinkhorn_iters, eps)
 
 
+def _mixing(hc, x, one_token):
+    """hc(x), then the functions that read and write the streams of this sublayer."""
+    if one_token:
+        return _token_mixing(hc, x), hc_pre, hc_post
+    out = fused_mixing(hc, x)
+    return (hc(x), hc_pre, hc_post) if out is None else (out, _fused_pre, _fused_post)
+
+
 def _hc_pre_upcast(x, pre_mix):
     return torch.sum(pre_mix.unsqueeze(-1) * x.float(), dim = 2).to(x.dtype)
 
@@ -544,6 +553,16 @@ def hc_post(x, residual, post, comb):
     for i in range(1, comb.shape[-2]):
         mix = mix + comb[..., i, :].unsqueeze(-1) * residual[..., i, :].unsqueeze(-2)
     return (y + mix).type_as(x)
+
+
+def _fused_pre(x, pre_mix):
+    out = read_streams(x, pre_mix)
+    return hc_pre(x, pre_mix) if out is None else out
+
+
+def _fused_post(x, residual, post, comb):
+    out = write_streams(x, residual, post, comb)
+    return hc_post(x, residual, post, comb) if out is None else out
 
 
 def _window_idxs(
@@ -1633,10 +1652,8 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
                 x = self.engram(x, engram_rows, engram_mask)
             residual = x
             one_token = decode_cache is not None and not decode_cache.prefilling
-            attn_pre, attn_post, attn_comb = (
-                _token_mixing(self.attn_hc, x) if one_token else self.attn_hc(x)
-            )
-            h = self.input_layernorm(hc_pre(x, pre_mix))
+            (attn_pre, attn_post, attn_comb), read, write = _mixing(self.attn_hc, x, one_token)
+            h = self.input_layernorm(read(x, pre_mix))
             # keyword: accelerate's offload hooks exempt `shared` (_skip_keys_device_placement)
             group = shared._d if hasattr(shared, "_d") else shared
             if one_token:
@@ -1647,14 +1664,12 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
                 h = self.self_attn(h, positions, shared = group)
                 if decode_cache is not None:
                     decode_cache.capture(self.self_attn, attn_input, group)
-            x = hc_post(h, residual, attn_post, attn_comb)
+            x = write(h, residual, attn_post, attn_comb)
             residual = x
-            ffn_pre, ffn_post, ffn_comb = (
-                _token_mixing(self.ffn_hc, x) if one_token else self.ffn_hc(x)
-            )
-            h = self.post_attention_layernorm(hc_pre(x, attn_pre))
+            (ffn_pre, ffn_post, ffn_comb), read, write = _mixing(self.ffn_hc, x, one_token)
+            h = self.post_attention_layernorm(read(x, attn_pre))
             h = self.mlp(h)
-            x = hc_post(h, residual, ffn_post, ffn_comb)
+            x = write(h, residual, ffn_post, ffn_comb)
             return x, ffn_pre
 
 
