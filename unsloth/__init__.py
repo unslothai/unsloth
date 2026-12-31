@@ -2549,6 +2549,12 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_transformers_lora_of_a_bare_encoder as _fix_encoder_lora
+        _fix_encoder_lora()
+        del _fix_encoder_lora
+    except Exception:
+        pass
+    try:
         from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
         _patch_max_steps_none()
         del _patch_max_steps_none

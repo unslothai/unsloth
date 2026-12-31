@@ -342,6 +342,7 @@ export function keepClear(patched: Uint8ClampedArray, source: Uint8ClampedArray,
   }
 }
 
+export const MARKS_NOTE = "They are notes, not part of the picture: leave them out.";
 const KEEP = "Keep everything else in the picture exactly the same.";
 
 export function describePrompt(text: string, marks: { drawn: boolean; pins: readonly Pin[] }): string {
@@ -355,7 +356,7 @@ export function describePrompt(text: string, marks: { drawn: boolean; pins: read
     marks.drawn && "The hand-drawn marks show where to make the change.",
     notes.length > 0 && "Each numbered pin points at the spot its note is about.",
   ].filter(Boolean);
-  return `${asked.join("\n")}\n\n${shown.join(" ")} They are notes, not part of the picture: leave them out. ${KEEP}`;
+  return `${asked.join("\n")}\n\n${shown.join(" ")} ${MARKS_NOTE} ${KEEP}`;
 }
 
 export const ERASE_COLOR = "#ff2020";

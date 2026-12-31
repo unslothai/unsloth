@@ -19,6 +19,7 @@ import ts from "./helpers/typescript.mjs";
 type Row = { key: string; files: { name: string; file?: File }[] };
 const rows = new Map<string, Row>();
 const written: string[] = [];
+let refuseWrite: ((row: Row) => boolean) | undefined;
 let clock = Date.now();
 Date.now = () => (clock += 1);
 let databaseBusy: Promise<void> | undefined;
@@ -38,6 +39,13 @@ Object.assign(globalThis, {
         return row && { ...row, files };
       },
       put: async (row: Row) => {
+        // Dexie wraps a full-disk error in an aborted transaction.
+        if (refuseWrite?.(row)) {
+          throw Object.assign(new Error("Transaction aborted"), {
+            name: "AbortError",
+            inner: new DOMException("Storage full", "QuotaExceededError"),
+          });
+        }
         written.push(...row.files.map(({ name }) => name));
         rows.set(row.key, row);
       },
@@ -76,6 +84,7 @@ const stored = () => [
   ...[...rows.values()].flatMap(({ files }) => files.map(({ name }) => name)),
 ];
 afterEach(() => {
+  refuseWrite = undefined;
   for (const kept of [local.items, session.items, rows]) kept.clear();
 });
 
@@ -564,6 +573,83 @@ test("turning Temporary off keeps a file another tab saved without any text", as
   await mine.press();
   mine.save();
   assert.deepEqual(stored().filter((value) => value.endsWith(".pdf")).sort(), ["other.pdf", "private.pdf"]);
+});
+
+const draftTab = (): Promise<typeof import("../src/features/chat/utils/draft-files.ts")> =>
+  import(`../src/features/chat/utils/draft-files.ts?tab=${++tabs}`);
+const sized = (name: string, size: number) =>
+  Object.defineProperty(new File([name], name), "size", { value: size });
+const MiB = 1024 * 1024;
+const draftKey = "chat-draft:__new__";
+
+test("the accepted video and the ordinary draft allowance survive in either order", async () => {
+  const writer = await draftTab();
+  for (const size of [200 * MiB - 1, 200 * MiB, 205 * MiB, 256 * MiB]) {
+    const clip = sized("clip.mp4", size);
+    const archive = sized("notes.zip", 200 * MiB);
+    for (const files of [[clip, archive], [archive, clip]]) {
+      await writer.keepDraftFiles(draftKey, files);
+      const restored = await (await draftTab()).draftFiles(draftKey);
+      assert.deepEqual(await Promise.all(restored.map((file) => file.text())), files.map((file) => file.name));
+    }
+  }
+});
+
+test("rejected files never consume space needed by a later attachment", async () => {
+  const writer = await draftTab();
+  const files = [
+    sized("too-big.mp4", 256 * MiB + 1),
+    sized("too-big.zip", 200 * MiB + 1),
+    sized("clip.webm", 256 * MiB),
+    sized("second.mp4", 201 * MiB),
+    sized("notes.txt", 164),
+  ];
+  await writer.keepDraftFiles(draftKey, files);
+  assert.deepEqual(stored(), ["clip.webm", "notes.txt"]);
+});
+
+test("quota failure retries without the video, reports it and retains the live draft", async () => {
+  const writer = await draftTab();
+  const files = [sized("clip.mp4", 205 * MiB), file("notes.txt")];
+  const warnings: string[][] = [];
+  const stop = writer.onDraftFilesNotSaved((names) => warnings.push(names));
+  let attempts = 0;
+  refuseWrite = (row) => {
+    attempts++;
+    return row.files.some(({ name }) => name === "clip.mp4");
+  };
+  writer.returnDraftFiles(draftKey, Promise.resolve(files));
+  const live = await writer.draftFiles(draftKey);
+  assert.deepEqual(live, files);
+  assert.deepEqual(stored(), ["notes.txt"]);
+  assert.deepEqual(warnings, [["clip.mp4"]]);
+  assert.equal(attempts, 2, "quota errors should not allocate a second copy of the video");
+  assert.ok(await writer.savedFilesAreOurs(draftKey));
+  assert.deepEqual((await (await draftTab()).draftFiles(draftKey)).map((file) => file.name), ["notes.txt"]);
+  stop();
+});
+
+test("quota failure never saves a partial queue or reports it as a draft", async () => {
+  const writer = await draftTab();
+  const warnings: string[][] = [];
+  const stop = writer.onDraftFilesNotSaved((names) => warnings.push(names));
+  refuseWrite = (row) => row.files.some(({ name }) => name === "clip.mp4");
+  await writer.keepDraftFiles("queued:one", [sized("clip.mp4", 205 * MiB), file("metadata")]);
+  assert.deepEqual(stored(), []);
+  assert.deepEqual(warnings, []);
+  stop();
+});
+
+test("if even the smaller draft fails, report all files and leave the last saved row intact", async () => {
+  const writer = await draftTab();
+  await writer.keepDraftFiles(draftKey, [file("saved.txt")]);
+  const warnings: string[][] = [];
+  const stop = writer.onDraftFilesNotSaved((names) => warnings.push(names));
+  refuseWrite = () => true;
+  await writer.keepDraftFiles(draftKey, [sized("clip.mp4", 256 * MiB), file("notes.txt")]);
+  assert.deepEqual(stored(), ["saved.txt"]);
+  assert.deepEqual(warnings, [["clip.mp4", "notes.txt"]]);
+  stop();
 });
 
 test("turning Temporary off restores a file shared by both tabs just once", async () => {

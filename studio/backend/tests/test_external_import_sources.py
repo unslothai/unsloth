@@ -587,6 +587,54 @@ def test_unsloth_later_import_keeps_the_source_order(other, monkeypatch):
     assert layout["rowOrder"][b] == [project, chats["new"], chats["t2"]]
 
 
+def test_unsloth_appends_pins_for_new_sidebar_rows_in_source_order(other, monkeypatch):
+    _add_source_pair_archive_and_fork(other, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.upsert_chat_thread({**studio_db.get_chat_thread("t2"), "id": "empty"})
+        studio_db.migrate_chat_pins(["t2", "empty", "pair-1", "t1"])
+    studio_db.upsert_chat_thread(
+        {"id": "local", "title": "Local", "modelType": "base", "createdAt": 1}
+    )
+    studio_db.migrate_chat_pins(["local"])
+
+    summary = run_import(unsloth.SOURCE, home = other, exclude = frozenset({"p1"}))
+    assert summary.skipped == 1
+    chat = _thread(unsloth.SOURCE, "t2")["id"]
+    pair = _thread(unsloth.SOURCE, "c1")["pairId"]
+    assert studio_db.get_chat_pins() == ["local", chat, pair]
+
+    studio_db.upsert_chat_settings_merge({"pinnedChatIds": ["local", pair]})
+    run_import(unsloth.SOURCE, home = other)
+    assert studio_db.get_chat_pins() == ["local", pair, _thread(unsloth.SOURCE, "t1")["id"]]
+
+
+def test_unsloth_imports_pins_without_valid_sections(other, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.migrate_chat_pins(["t2", "t1"])
+        studio_db.upsert_app_settings({"sidebarSections": {"sections": {"s": {"sort": "bad"}}}})
+    assert run_import(unsloth.SOURCE, home = other).new_chats == 2
+    assert studio_db.get_chat_pins() == [_thread(unsloth.SOURCE, tid)["id"] for tid in ("t2", "t1")]
+
+
+def test_unsloth_imports_sections_even_with_legacy_chat_settings(other, monkeypatch):
+    from storage.sidebar_sections import get_sidebar_layout
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        layout = {
+            "sections": {"s": {"name": "Trip", "sort": "manual"}},
+            "sectionByChatId": {"t2": "s"},
+        }
+        studio_db.upsert_app_settings({"sidebarSections": layout})
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute("ALTER TABLE chat_settings RENAME COLUMN value_json TO value")
+    assert run_import(unsloth.SOURCE, home = other).new_chats == 2
+    assert _thread(unsloth.SOURCE, "t2")["id"] in get_sidebar_layout()["sectionByChatId"]
+    assert not studio_db.get_chat_pins()
+
+
 def test_unsloth_partial_import_respects_deleted_sections(other, monkeypatch):
     from storage.sidebar_sections import get_sidebar_layout, save_sidebar_layout
 
@@ -857,15 +905,20 @@ def test_unsloth_import_leaves_out_an_assistant_picture_that_is_not_an_image(oth
     assert characters_db.read_avatar("characters", own_id) is None
 
 
-def _add_source_documents(other, documents):
+def _add_source_documents(
+    other,
+    documents,
+    *,
+    start = 0,
+):
     from core.rag import store
     from storage import rag_db
 
     if not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"):
         pytest.skip("sqlite-vec cannot be loaded by this Python's sqlite3")
-    (uploads := other / "rag" / "uploads").mkdir(parents = True)
+    (uploads := other / "rag" / "uploads").mkdir(parents = True, exist_ok = True)
     conn = rag_db.get_connection()
-    for number, (name, text, owner) in enumerate(documents):
+    for number, (name, text, owner) in enumerate(documents, start):
         if text is not None:
             (uploads / f"{number}.txt").write_text(text, encoding = "utf-8")
         linked, status = owner.pop("linked_folder_id", None), owner.pop("status", "completed")
@@ -993,6 +1046,217 @@ def test_unsloth_reimport_points_new_replies_at_the_copied_documents(
         reply = studio_db.list_chat_messages(_thread(unsloth.SOURCE, tid)["id"])[-1]
         assert reply["content"][0]["result"] == [{"documentId": document["id"]}]
     assert [d for s in scopes for d in _indexed_documents(s).values()] == copied
+
+
+def _cite_uploads(other, monkeypatch, tid, turn, *numbers):
+    from core.inference.tools import RAG_SOURCES_SENTINEL
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        sources = [{"documentId": f"old-doc-{n}"} for n in numbers]
+        result = f"Found it.{RAG_SOURCES_SENTINEL}{json.dumps(sources)}"
+        call = {"type": "tool-call", "toolCallId": f"c{turn}", "toolName": "search", "args": {}}
+        reply = _msg(tid, turn, None, "assistant", [{**call, "result": result}])
+        studio_db.sync_chat_messages(tid, [reply], prune_missing = False)
+
+
+def _cited_uploads(reply):
+    from core.inference.tool_loop_controller import _split_rag_sources
+    return [source["documentId"] for source in _split_rag_sources(reply["content"][0]["result"])[1]]
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_unsloth_sync_indexes_new_citations_without_reviving_deletions(
+    other, monkeypatch, stub_embeddings, automatic
+):
+    from core.rag import store
+    from storage import rag_db
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("lease.txt", "Old notice.", {"project_id": "p1"})])
+    sync.import_source("unsloth", home = other)
+    t1, t2 = _thread(unsloth.SOURCE, "t1"), _thread(unsloth.SOURCE, "t2")
+    project, chat = store.project_scope(t1["projectId"]), store.thread_scope(t2["id"])
+    removed = _indexed_documents(project)["lease.txt"]["id"]
+    conn = rag_db.get_connection()
+    store.delete_document(conn, removed)
+    conn.close()
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(
+            other,
+            [
+                ("lease.txt", "New notice.", {"project_id": "p1"}),
+                ("lease.txt", "Chat notice.", {"thread_id": "t2"}),
+                ("uncited.txt", "Unrelated.", {"project_id": "p1"}),
+            ],
+            start = 1,
+        )
+    _cite_uploads(other, monkeypatch, "t1", 3, 0, 1)
+    _cite_uploads(other, monkeypatch, "t2", 3, 2)
+    sync.set_auto_sync(automatic)
+
+    def update():
+        return (
+            sync.sync_all()["unsloth"] if automatic else sync.import_source("unsloth", home = other)
+        )
+
+    assert list(update().indexing_documents.values()) == ["lease.txt", "lease.txt"]
+    for row, scope, text in ((t1, project, "New notice."), (t2, chat, "Chat notice.")):
+        doc = _indexed_documents(scope)["lease.txt"]
+        assert doc["text"] == text
+        reply = studio_db.list_chat_messages(row["id"])[-1]
+        assert _cited_uploads(reply)[-1] == doc["id"]
+    assert update().messages == 0
+    _cite_uploads(other, monkeypatch, "t1", 4, 0, 1)
+    assert update().indexing_documents == {}
+    conn = rag_db.get_connection()
+    assert len(store.list_documents(conn, project)) == len(store.list_documents(conn, chat)) == 1
+    conn.close()
+
+
+def test_unsloth_sync_baselines_legacy_scopes(other, monkeypatch, stub_embeddings):
+    from core.rag import store
+    from storage import rag_db
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("old.txt", "Deleted here.", {"project_id": "p1"})])
+    sync.import_source("unsloth", home = other)
+    with studio_db.connection("BEGIN IMMEDIATE") as conn:
+        conn.execute("DELETE FROM external_import_sessions WHERE source = 'unsloth:documents'")
+    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+    conn = rag_db.get_connection()
+    store.delete_document(conn, _indexed_documents(project)["old.txt"]["id"])
+    conn.close()
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("new.txt", "New.", {"project_id": "p1"})], start = 1)
+    for turn in (3, 4):
+        _cite_uploads(other, monkeypatch, "t1", turn, 0, 1)
+        sync.import_source("unsloth", home = other)
+        assert list(_indexed_documents(project)) == ["new.txt"]
+
+
+def test_unsloth_sync_keeps_uploads_made_between_idle_syncs_after_a_legacy_import(
+    other, monkeypatch, stub_embeddings
+):
+    from core.rag import store
+
+    sync.import_source("unsloth", home = other)
+    with studio_db.connection("BEGIN IMMEDIATE") as conn:
+        conn.execute("DELETE FROM external_import_sessions WHERE source = 'unsloth:documents'")
+    state = sync.source_states()["unsloth"]
+    state.pop("documentsCutoff", None)
+    studio_db.upsert_app_setting_map_entry(sync.SOURCES_KEY, "unsloth", state)
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("new.txt", "New.", {"project_id": "p1"})])
+    for _ in range(2):
+        time.sleep(0.01)
+        assert sync.import_source("unsloth", home = other).messages == 0
+    _cite_uploads(other, monkeypatch, "t1", 3, 0)
+    sync.import_source("unsloth", home = other)
+    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert list(_indexed_documents(project)) == ["new.txt"]
+
+
+def test_unsloth_sync_retries_a_citation_after_a_failed_lookup(other, monkeypatch, stub_embeddings):
+    from core.rag import store
+
+    run_import(unsloth.SOURCE, home = other)
+    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("new.txt", "New.", {"project_id": "p1"})])
+
+    def locked(*_):
+        raise sqlite3.OperationalError("database is locked")
+
+    _cite_uploads(other, monkeypatch, "t1", 3, 0)
+    with monkeypatch.context() as m:
+        m.setattr(store, "document_by_hash", locked)
+        assert run_import(unsloth.SOURCE, home = other).missing_documents == ["new.txt"]
+    _cite_uploads(other, monkeypatch, "t1", 4, 0)
+    run_import(unsloth.SOURCE, home = other)
+    here = _indexed_documents(project)["new.txt"]["id"]
+
+    _cite_uploads(other, monkeypatch, "t1", 5, 0)
+    with monkeypatch.context() as m:
+        m.setattr(store, "get_document", locked)
+        run_import(unsloth.SOURCE, home = other)
+    rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, "t1")["id"])
+    assert [_cited_uploads(reply) for reply in rows[-3:]] == [[here]] * 3
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_unsloth_sync_repairs_a_retried_document_in_unchanged_chats(
+    other, monkeypatch, stub_embeddings, missing
+):
+    from core.rag import parsers, store
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        chat = {**studio_db.get_chat_thread("t1"), "id": "t3", "title": "Chat t3"}
+        studio_db.upsert_chat_thread(chat)
+        text = None if missing else "Retry."
+        _add_source_documents(other, [("retry.txt", text, {"project_id": "p1"})])
+    for tid in ("t1", "t3"):
+        _cite_uploads(other, monkeypatch, tid, 3, 0)
+
+    def fail(path):
+        raise OSError("Temporary read failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(parsers, "parse", fail)
+        summary = run_import(unsloth.SOURCE, home = other)
+        assert summary.missing_documents == (["retry.txt"] if missing else [])
+        project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+        assert [d["status"] for d in _indexed_documents(project).values()] == (
+            [] if missing else ["failed"]
+        )
+    (other / "rag" / "uploads" / "0.txt").write_text("Retry.", encoding = "utf-8")
+    _cite_uploads(other, monkeypatch, "t1", 4, 0)
+    run_import(unsloth.SOURCE, home = other)
+    here = _indexed_documents(project)["retry.txt"]["id"]
+    for tid in ("t1", "t3"):
+        rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, tid)["id"])
+        assert _cited_uploads(rows[-1]) == [here]
+
+
+def test_unsloth_sync_retries_missing_and_failed_citations(other, monkeypatch, stub_embeddings):
+    from core.rag import parsers, store
+
+    run_import(unsloth.SOURCE, home = other)
+    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(
+            other,
+            [
+                ("lost.txt", None, {"project_id": "p1"}),
+                ("retry.txt", "Retry.", {"project_id": "p1"}),
+            ],
+        )
+    _cite_uploads(other, monkeypatch, "t1", 3, 0, 1)
+
+    def fail(path):
+        raise OSError("Temporary read failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(parsers, "parse", fail)
+        assert run_import(unsloth.SOURCE, home = other).missing_documents == ["lost.txt"]
+        assert _indexed_documents(project)["retry.txt"]["status"] == "failed"
+
+    (other / "rag" / "uploads" / "0.txt").write_text("Found.")
+    _cite_uploads(other, monkeypatch, "t1", 4, 0, 1)
+    run_import(unsloth.SOURCE, home = other)
+    docs = _indexed_documents(project)
+    assert {d["text"] for d in docs.values()} == {"Found.", "Retry."}
+    rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, "t1")["id"])
+    for reply in rows[-2:]:
+        assert _cited_uploads(reply) == [docs[name]["id"] for name in ("lost.txt", "retry.txt")]
 
 
 def test_unsloth_import_indexes_a_few_documents_at_a_time(other, monkeypatch, stub_embeddings):
@@ -2177,3 +2441,100 @@ def test_unsloth_leaves_a_deleted_project_deleted_after_its_source_loses_its_cha
     run_import(unsloth.SOURCE, home = other)
     assert studio_db.get_chat_project(project_id_for(unsloth.SOURCE, "p2"))
     assert studio_db.get_chat_project(project) is None
+
+
+@pytest.mark.parametrize("fallback", ["", "Use yen."])
+def test_unsloth_keeps_the_managed_instructions_file_and_local_edits(other, monkeypatch, fallback):
+    from core.project_instructions import resolve_instructions
+
+    relative = "docs/rules.md"
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute(
+            "UPDATE chat_projects SET instructions=?, instructions_file=?, root_path=? WHERE id='p1'",
+            (fallback, relative, r"C:\Projects\Old-name-p1"),
+        )
+    source = other / "Projects" / "Old-name-p1" / "sandbox" / relative
+    source.parent.mkdir(parents = True)
+    source.write_bytes(b"\xef\xbb\xbfUse euros for {{$project_name}}.\r\n")
+    stale = other / "documents" / "Unsloth Studio" / source.relative_to(other)
+    stale.parent.mkdir(parents = True)
+    stale.write_bytes(b"Old Docker copy.")
+    summary = run_import(unsloth.SOURCE, home = other)
+    assert not summary.warnings
+    pid = _thread(unsloth.SOURCE, "t1")["projectId"]
+    project = studio_db.get_chat_project(pid)
+    assert (project["instructions"], project["instructionsFile"]) == (fallback, relative)
+    local = Path(project["sandboxPath"]) / relative
+    assert local.read_bytes() == source.read_bytes()
+    renamed = studio_db.update_chat_project(pid, {"name": "Budget"})
+    assert resolve_instructions(renamed) == ("Use euros for Budget.", True, None)
+    local.write_text("Edited here.", encoding = "utf-8")
+    studio_db.update_chat_project(pid, {"instructions": "New fallback."})
+    _add_source_reply(other, monkeypatch, "t1-m2", _text("again"))
+    assert run_import(unsloth.SOURCE, home = other).messages == 1
+    saved = studio_db.get_chat_project(pid)
+    assert saved["instructions"] == "New fallback."
+    assert resolve_instructions(saved) == ("Edited here.", True, None)
+
+
+@pytest.mark.parametrize("case", ["missing", "linked", "collision", "empty", "hardlink"])
+def test_unsloth_warns_when_the_instructions_file_cannot_be_imported(other, case):
+    from core.project_instructions import resolve_instructions
+
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute(
+            "UPDATE chat_projects SET instructions_file='rules.md', working_folder=? WHERE id='p1'",
+            (str(other / "linked") if case == "linked" else None,),
+        )
+    source = other / "Projects" / "Research-p1" / "sandbox" / "rules.md"
+    if case != "missing":
+        source.parent.mkdir(parents = True)
+        source.write_bytes(b" \n" if case == "empty" else b"Managed rules.")
+        if case == "hardlink":
+            (source.parent / "second.md").hardlink_to(source)
+    if case == "collision":
+        pid = project_id_for(unsloth.SOURCE, "p1")
+        root = studio_db._create_default_project_workspace({"id": pid, "name": "Research"})
+        existing = Path(root) / "sandbox" / "rules.md"
+        existing.write_bytes(b"Existing rules.")
+    summary = run_import(unsloth.SOURCE, home = other)
+    assert (summary.warnings, summary.missing_documents) == ([], ["Research: rules.md"])
+    saved = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert saved["instructionsFile"] is None
+    assert resolve_instructions(saved) == ("Be brief", False, None)
+    if case == "collision":
+        assert existing.read_bytes() == b"Existing rules."
+    else:
+        assert not (Path(saved["sandboxPath"]) / "rules.md").exists()
+
+
+def test_unsloth_keeps_the_managed_instructions_file_beyond_the_prompt_limit(other):
+    from core.project_instructions import MAX_INSTRUCTIONS_FILE_BYTES, TRUNCATED_NOTE
+    from core.project_instructions import resolve_instructions
+
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute("UPDATE chat_projects SET instructions_file='rules.md' WHERE id='p1'")
+    source = other / "Projects" / "Research-p1" / "sandbox" / "rules.md"
+    source.parent.mkdir(parents = True)
+    source.write_bytes(b"a" * MAX_INSTRUCTIONS_FILE_BYTES + b"\r\nExtra words.")
+    assert not run_import(unsloth.SOURCE, home = other).warnings
+    saved = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert (Path(saved["sandboxPath"]) / "rules.md").read_bytes() == source.read_bytes()
+    assert resolve_instructions(saved)[0].endswith(TRUNCATED_NOTE)
+
+
+def test_unsloth_keeps_the_instructions_file_of_a_docker_volume(other):
+    from core.project_instructions import resolve_instructions
+
+    root = "documents/Unsloth Studio/Projects/Research-p1"
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute(
+            "UPDATE chat_projects SET instructions_file='rules.md', root_path=? WHERE id='p1'",
+            (f"/opt/unsloth-studio/{root}",),
+        )
+    (folder := other / root / "sandbox").mkdir(parents = True)
+    (folder / "rules.md").write_bytes(b"Use euros.")
+    (other / "Projects" / "Research-p1" / "sandbox").mkdir(parents = True)
+    assert run_import(unsloth.SOURCE, home = other).missing_documents == []
+    saved = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert resolve_instructions(saved) == ("Use euros.", True, None)

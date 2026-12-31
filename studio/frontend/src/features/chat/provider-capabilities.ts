@@ -20,6 +20,7 @@ import {
 
 import { customSendsEffort, normalizeCustomReasoningConfig } from "./custom-reasoning";
 import { type ServedWindowTarget, servedWindowFor } from "./served-windows";
+import { thinkingLevelsOf } from "./thinking-levels";
 
 export { modelCatalogVersion, subscribeModelCatalog } from "./model-catalog";
 
@@ -1423,14 +1424,20 @@ export function getExternalReasoningCapabilities(
       return withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
     }
     const listed = resolveModelCatalogEntry("custom", modelId, options);
+    const own = config.effort_levels;
+    const ownLevels = own && thinkingLevelsOf(Object.keys(own));
     if (listed) {
-      const caps = projectCatalogEntry(listed, CATALOG_REASONING_WIRE.custom);
+      // The user's levels replace the listed ones; the listed default and always-on still hold.
+      // Except a default of "none", which would turn thinking off when a saved level is removed.
+      const defaultEffort = listed.defaultEffort === "none" ? null : listed.defaultEffort;
+      const entry = ownLevels ? { ...listed, efforts: ownLevels, defaultEffort } : listed;
+      const caps = projectCatalogEntry(entry, CATALOG_REASONING_WIRE.custom);
       return { ...caps, fallbackEffort: caps.defaultEffort };
     }
     return withReasoningEffortStyle({
       supportsReasoning: true,
       supportsReasoningOff: true,
-      reasoningEffortLevels: ["none", "low", "medium", "high"],
+      reasoningEffortLevels: ["none", ...(ownLevels ?? (["low", "medium", "high"] as const))],
     });
   }
   const catalogModel = modelId?.trim() ?? "";

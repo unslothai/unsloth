@@ -577,6 +577,55 @@ def test_a_page_that_shows_another_model_gets_no_clip_of_it(client, monkeypatch)
     assert client.post(url, json = {"prompt": "c"}).status_code == 200
 
 
+def test_video_generate_refuses_a_lora_another_device_applied(client, monkeypatch):
+    _shared_setup_1(client)
+    root = "/api/inference/video/"
+    real = _FakeBackend.status
+    specs: list = []
+    monkeypatch.setattr(
+        _FakeBackend, "status", lambda self: {**real(self), "baked_lora_specs": list(specs)}
+    )
+
+    def shown() -> str:
+        return client.get(root + "status").json()["model_ref"]
+
+    def generate(seen):
+        return client.post(root + "generate", json = {"prompt": "a"}, params = {"expect_model": seen})
+
+    seen = [shown()]
+    for weight in (1.0, 0.5):
+        specs[:] = [{"id": "my-style", "weight": weight}]
+        seen.append(shown())
+    assert len(set(seen)) == 3 and not any("my-style" in ref for ref in seen)
+    for old in seen[:2]:
+        refused = generate(old)
+        assert refused.status_code == 409 and "The video model changed" in refused.json()["detail"]
+    assert client.get(root + "queue").json()["jobs"] == []
+    assert generate(seen[2]).status_code == 200
+
+
+def test_ejecting_the_model_a_page_still_shows_leaves_the_one_loaded_since(client, monkeypatch):
+    root = "/api/inference/video/"
+    real = _FakeBackend.unload
+
+    def unload(self, *, only_if = None):
+        return real(self) if only_if is None or only_if() else None
+
+    monkeypatch.setattr(_FakeBackend, "unload", unload)
+    shown = []
+    for repo in ("unsloth/LTX-2.3-GGUF", "unsloth/LTX-2-GGUF"):
+        load = {"model_path": repo, "gguf_filename": "q.gguf"}
+        assert client.post(root + "load", json = load).status_code == 200
+        shown.append(client.get(root + "status").json()["resident_load_id"])
+    assert all(shown) and shown[0] != shown[1]
+    stale = client.post(root + "unload", json = {"expected_load_id": shown[0]})
+    assert stale.status_code == 200
+    assert stale.json() == {"unloaded": False, "outcome": "superseded"}
+    assert client.get(root + "status").json()["loaded"] is True
+    mine = client.post(root + "unload", json = {"expected_load_id": shown[1]}).json()
+    assert mine["unloaded"] is True and mine["loaded"] is False
+
+
 def test_a_clip_is_not_queued_for_the_model_another_window_is_loading(client):
     _shared_setup_1(client)
     url = "/api/inference/video/generate"

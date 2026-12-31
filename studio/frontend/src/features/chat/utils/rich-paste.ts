@@ -13,6 +13,7 @@ type Ctx = {
   space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean;
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
   table?: { needsPlainRows: boolean };
+  math?: { converted: boolean };
 };
 
 const STRUCTURE =
@@ -38,8 +39,6 @@ const text = (node: PasteNode) => (node.textContent ?? "").replace(PRIVATE, "");
 function attr(node: PasteNode, name: string): string {
   return node.getAttribute?.(name) ?? "";
 }
-
-const WIKI_FORMULA = /<(?:math|span|img)\s[^<>]*[\s"'=]mwe-math-(?:element|fallback-image)\b/i;
 
 function wikiImage(node: PasteNode): boolean {
   return node.nodeName.toUpperCase() === "IMG" &&
@@ -68,11 +67,12 @@ function wikiMath(node: PasteNode, tag: string, ctx: Ctx): string {
   if (typeof source !== "string") return "";
   let tex = source.replace(PRIVATE, "").trim().replace(/^\\(?:display|text)style\b\s*/, "");
   if (!tex) return "";
-  if (ctx.table && (display || (tex.includes("|") && tex.includes("\\begin")))) {
-    ctx.table.needsPlainRows = true;
-  } else if (ctx.table) {
-    tex = tex.replace(/\\?\|/g, (bar) => bar === "|" ? "\\vert " : "\\Vert ").trimEnd();
+  if (ctx.math) ctx.math.converted = true;
+  if (!display && /[\r\n]/.test(tex)) {
+    if (tex.includes("%")) display = true;
+    else tex = tex.replace(/[\r\n]+/g, " ");
   }
+  if (ctx.table && (display || tex.includes("|"))) ctx.table.needsPlainRows = true;
   if (display) return `\n\n${FENCE_OPEN}${CODE_BLOCK}$$\n${tex}\n$$${FENCE_CLOSE}\n\n`;
   let delimiter = "$";
   for (const [run] of tex.matchAll(/\$+/g)) {
@@ -354,6 +354,68 @@ function resolve(node: PasteNode, parent: Ctx): Ctx {
   return space === parent.space ? parent : { ...parent, space };
 }
 
+const LETTERS: Record<string, string> = { bold: "mathbf", "double-struck": "mathbb", script: "mathcal", fraktur: "mathfrak" };
+
+function mathText(node: PasteNode, asShown: boolean): string | null {
+  const tag = node.nodeName.toUpperCase();
+  const parts = elements(node);
+  if (tag === "MSPACE") return Number.parseFloat(attr(node, "width")) > 0 ? (asShown ? " " : "\\;") : "";
+  if (/^M(?:N|I|O|TEXT)$/.test(tag)) {
+    if (parts.length) return null;
+    const shown = text(node).replaceAll("\u2212", "-").replaceAll("\u2061", asShown ? " " : "");
+    const variant = attr(node, "mathvariant");
+    if (variant && variant !== "normal") {
+      const letters = LETTERS[variant];
+      return letters && !asShown && /^[A-Za-z0-9]+$/.test(shown) ? `\\${letters}{${shown}}` : null;
+    }
+    const operator = tag !== "MTEXT" && /^\p{L}{2}/u.test(shown);
+    if (asShown) return operator ? null : shown;
+    if (!shown.trim()) return shown;
+    if (/[\\^~]/.test(shown)) return null;
+    const tex = shown.replace(/[%#&_{}]/g, "\\$&").replaceAll("$", "\\textdollar ").replaceAll("|", tag === "MTEXT" ? "\\textbar{}" : "\\vert{}");
+    if (tag === "MTEXT") return `\\text{${tex}}`;
+    return operator ? `\\operatorname{${tex}}` : tex;
+  }
+  const inner = parts.map((part) => mathText(part, asShown));
+  if (inner.includes(null)) return null;
+  if (tag === "MROW" || tag === "MSTYLE") return inner.join("");
+  if (asShown) return null;
+  if (tag === "MSQRT") return `\\sqrt{${inner.join("")}}`;
+  const [left, right, power] = inner as string[];
+  if (!left || !right) return null;
+  if (tag === "MFRAC" && Number.parseFloat(attr(node, "linethickness")) === 0) return `{${left} \\atop ${right}}`;
+  if (tag === "MFRAC") return `\\frac{${left}}{${right}}`;
+  const base = left.length === 1 ? left : `{${left}}`;
+  if (tag === "MSUP") return `${base}^{${right}}`;
+  if (tag === "MSUB") return `${base}_{${right}}`;
+  return tag === "MSUBSUP" && power ? `${base}_{${right}}^{${power}}` : null;
+}
+
+function katex(node: PasteNode): string | null {
+  if (!/(?:^|\s)katex(?:\s|$)/.test(attr(node, "class"))) return null;
+  const [accessible, visual, extra] = elements(node);
+  if (!accessible || !visual || extra) return null;
+  if (attr(accessible, "class") !== "katex-mathml" || attr(visual, "class") !== "katex-html") return null;
+  const [math] = elements(accessible);
+  if (math?.nodeName.toUpperCase() !== "MATH") return null;
+  const [semantics] = elements(math);
+  if (semantics?.nodeName.toUpperCase() !== "SEMANTICS") return null;
+  const [expression, annotation] = elements(semantics);
+  if (!expression) return null;
+  const tex = annotation?.nodeName.toUpperCase() === "ANNOTATION" && attr(annotation, "encoding") === "application/x-tex"
+    ? text(annotation).trim()
+    : "";
+  const block = attr(math, "display") === "block";
+  if (!block) {
+    const shown = tex ? !/[\^_\\{*]/.test(tex) && tex.replaceAll("~", " ") : mathText(expression, true)?.trim();
+    if (shown) return shown;
+  }
+  // Even an escaped dollar would end the formula.
+  const value = tex ? tex.replaceAll("\\$", "\\textdollar ") : mathText(expression, false)?.trim();
+  if (!value) return null;
+  return block ? `\n\n$$\n${value}\n$$\n\n` : `$${value}$`;
+}
+
 function convert(node: PasteNode, parent: Ctx): string {
   if (node.nodeType === 3) {
     const value = text(node);
@@ -439,7 +501,9 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "TABLE":
       return `\n\n${table(node, ctx)}\n\n`;
     case "SPAN": {
-      let inner = children(node, {
+      const formula = katex(node);
+      if (ctx.math && formula !== null) ctx.math.converted = true;
+      let inner = formula ?? children(node, {
         ...ctx,
         bold: ctx.bold || /font-weight:\s*(?:bold|[6-9]00)/.test(style),
         italic: ctx.italic || /font-style:\s*italic/.test(style),
@@ -457,10 +521,12 @@ function convert(node: PasteNode, parent: Ctx): string {
 // Outside fences non-breaking spaces are layout; in code they may be data.
 const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
 
-export function htmlNodeToMarkdown(root: PasteNode): string {
-  const body = clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false }));
+export function htmlNodeToMarkdown(root: PasteNode, requireMath = false): string {
+  const math = requireMath ? { converted: false } : undefined;
+  const result = convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false, math });
+  if (math && !math.converted) return "";
   const adjacent = `$${FENCE_CLOSE}${FENCE_OPEN}${CODE}$`;
-  return body.replaceAll(adjacent, `$${FENCE_CLOSE} ${FENCE_OPEN}${CODE}$`).replace(
+  return clean(result).replaceAll(adjacent, `$${FENCE_CLOSE} ${FENCE_OPEN}${CODE}$`).replace(
     FINAL,
     (mark, fenced?: string) =>
       fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",
@@ -476,10 +542,12 @@ export function richPasteMarkdown(
   if (!data) return null;
   if (Array.from(data.types ?? []).includes("vscode-editor-data")) return null;
   const html = data.getData("text/html");
-  if (!html || (!STRUCTURE.test(html) && !WIKI_FORMULA.test(html))) return null;
+  if (!html) return null;
+  const structured = STRUCTURE.test(html);
+  if (!structured && !html.includes("katex-mathml") && !html.includes("mwe-math-")) return null;
   const root = parse(html);
   if (!root) return null;
-  const markdown = htmlNodeToMarkdown(root).trim();
+  const markdown = htmlNodeToMarkdown(root, !structured).trim();
   const plain = data.getData("text/plain");
   if (!markdown || squash(markdown) === squash(plain)) return null;
   return `${plain.slice(0, plain.length - plain.trimStart().length)}${markdown}${plain.slice(plain.trimEnd().length)}`;
