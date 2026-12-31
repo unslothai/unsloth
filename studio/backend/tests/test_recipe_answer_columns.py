@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import ast
 import importlib
 import json
 import sys
@@ -381,4 +382,36 @@ def test_eval_rows_only_get_columns_that_they_have(monkeypatch, evals, mapping):
         local_eval_datasets = held_out,
         eval_steps = 1,
     )
+    assert seen == [_OWN, mapping]
+
+
+@pytest.mark.parametrize("evals, mapping", _EVALS, ids = ["same", "alpaca", "other_names"])
+def test_a_run_on_a_mac_trains_the_same_columns(evals, mapping):
+    from test_mlx_dataset_format_failure import _format_block, _worker
+
+    train, held_out = _files(_own_recipe(), evals)
+    seen, formatted = _formatter()
+    from utils.datasets.recipe_columns import run_mapping
+
+    names = {
+        **vars(_worker),
+        "format_type": "auto",
+        "dataset": Dataset.from_parquet(str(Path(train[0]) / "*.parquet")),
+        "eval_dataset": Dataset.from_json(held_out[0]),
+        "model_name": "org/model",
+        "tokenizer": object(),
+        "hf_dataset": "",
+        "custom_format_mapping": None,
+        "prefer_native_alpaca": False,
+        "config": {"local_datasets": train, "local_eval_datasets": held_out},
+        "eval_enabled": True,
+        "_fmt_progress": None,
+        "_send": lambda *_a, **_k: None,
+        "format_and_template_dataset": formatted,
+        "run_mapping": run_mapping,
+    }
+    block = compile(
+        ast.Module(body = _format_block("format_type").body, type_ignores = []), "<mlx>", "exec"
+    )
+    exec(block, names)
     assert seen == [_OWN, mapping]
