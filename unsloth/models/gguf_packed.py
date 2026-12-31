@@ -2622,14 +2622,13 @@ def gguf_expert_param_class():
 
         def _halves(self, codes):
             """[(ggml type, that half's own blocks)] of a stack whose gate and up rows differ in type."""
+            return [(t, half.contiguous()) for t, half in self._half_views(codes)]
+
+        def _half_views(self, codes):
+            """The same where they lie, with the rows of the other half between; gguf_grouped_mm copies if it has to."""
             half = codes.shape[1] // 2
             return [
-                (
-                    t,
-                    codes[
-                        :, i * half : (i + 1) * half, : _ref.row_bytes(t, self.packed_cols)
-                    ].contiguous(),
-                )
+                (t, codes[:, i * half : (i + 1) * half, : _ref.row_bytes(t, self.packed_cols)])
                 for i, t in enumerate(_type_halves(self.ggml_type))
             ]
 
@@ -2637,7 +2636,7 @@ def gguf_expert_param_class():
             E, N, K = shape
             # Rows are [gate; up]: x @ W^T (M, N) joins the halves' outputs, x @ W (M, K) sums them.
             parts = []
-            for i, (t, half) in enumerate(self._halves(blocks)):
+            for i, (t, half) in enumerate(self._half_views(blocks)):
                 inp = x if transpose_b else x[:, i * (N // 2) : (i + 1) * (N // 2)].contiguous()
                 out = grouped(inp, half, t, (E, N // 2, K), counts, transpose_b)
                 if out is None:
