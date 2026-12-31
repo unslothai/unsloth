@@ -4537,7 +4537,8 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             and "truncate_with_protected_tokens" in replace_part
         ):
             # getattr: an unset id means nothing to protect, not AttributeError in generated code.
-            new_replacement = f"""\n{spacing}if self.max_prompt_length is not None:
+            new_replacement = f"""\n{spacing}_unsloth_clipped_ids = None
+{spacing}if self.max_prompt_length is not None:
             # If max_prompt_length is set, we trim the prompt to keep only the last `max_prompt_length` tokens.
             # Then we decode those tokens back into text. We manually remove leading pad tokens from the decoded text,
             # because we can't use `skip_special_tokens=True` (some special tokens are still needed for generation).
@@ -4547,9 +4548,21 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
                 getattr(self, "vision_end_token_id", None),
             ]
             protected = [token for token in protected if token is not None]
+            _unsloth_clipped = prompt_ids.shape[1] > self.max_prompt_length
             prompt_ids, prompt_mask = truncate_with_protected_tokens(
                 prompt_ids, prompt_mask, self.max_prompt_length, protected
             )
+            if _unsloth_clipped:
+                # The loss scores the clipped prompt, so the answers must be written for it too.
+                prompts_text = self.processing_class.batch_decode(
+                    prompt_ids, skip_special_tokens=False, clean_up_tokenization_spaces=False
+                )
+                if not has_images:
+                    # vLLM would put a BOS before a cut text, and a cut can split a character.
+                    _unsloth_clipped_ids = [
+                        {{"prompt_token_ids": [_id for _id, _keep in zip(*_row) if _keep]}}
+                        for _row in zip(prompt_ids.tolist(), prompt_mask.tolist())
+                    ]
 
             prompts_text = [re.sub(rf"^({{re.escape(self.pad_token)}})+", "", text) for text in prompts_text]
 
@@ -4558,12 +4571,27 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             # image size. Since we're detokenizing here, we may see repeated image tokens in the decoded text. We
             # collapse them back into a single token string to match the original template.
             if self.image_token is not None:
-                prompts_text = [
-                    re.sub(rf"({{re.escape(self.image_token)}})+", self.image_token, text) for text in prompts_text
-                ]
+                _unsloth_image = self.image_token
+                _unsloth_image_run = rf"({{re.escape(self.image_token)}})+"
+                if _unsloth_clipped and self.image_token not in (self.processing_class.chat_template or ""):
+                    # Gemma 3's template marks a picture by its start token alone.
+                    _unsloth_image = ""
+                    if getattr(self, "vision_end_token_id", None) is not None:
+                        _unsloth_image_run += re.escape(
+                            self.processing_class.tokenizer.decode([self.vision_end_token_id])
+                        )
+                prompts_text = [re.sub(_unsloth_image_run, lambda _: _unsloth_image, text) for text in prompts_text]
         # Generate completions using either vLLM or regular generation
         if self.use_vllm:"""
             function = function.replace(replace_part, new_replacement)
+            function = function.replace(
+                "all_gather_object(gathered_prompts, prompts_text,",
+                "all_gather_object(gathered_prompts, _unsloth_clipped_ids or prompts_text,",
+            )
+            function = function.replace(
+                "all_prompts_text = prompts_text\n",
+                "all_prompts_text = _unsloth_clipped_ids or prompts_text\n",
+            )
 
     # The LLM path moves left padding to the right, so Unsloth adjusts the vLLM sampling logprobs itself.
     string_to_find = "if self.use_vllm and self.vllm_importance_sampling_correction:"
