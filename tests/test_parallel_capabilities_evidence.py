@@ -416,7 +416,6 @@ def test_gemma4_moe_under_cp_follows_its_gloo_evidence(mode, expert_lora):
     for extra in ({}, {"memory": "gc"}, {"attention": "eager"}, {"dp": 2}, {"cp": 4}):
         query = caps.Query(**{**kw, **extra})
         status, cell = caps.cell_status(query)
-        # Two ranks alone: the runs with FastModel's defaults come first.
         ran = (
             "vision_language_and_moe_models"
             if mode == "lora"
@@ -801,7 +800,7 @@ def test_moe_full_finetuning_over_two_cards_follows_its_runs(layout, family, tra
     assert caps.cell_status(query)[0] == "supported"
     caps.check(query)
     more = dict(pp = 4) if "pp" in layout else dict(cp = 4)
-    if trainer != "sft":  # Qwen3-MoE has SFT cells of its own
+    if trainer != "sft":
         with pytest.raises(NotImplementedError, match = "does not run on this model"):
             caps.check(dataclasses.replace(query, **more))
     with pytest.raises(NotImplementedError, match = "does not run on this model"):

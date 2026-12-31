@@ -144,7 +144,7 @@ def close(
 def same_adapter(tmp, world, near_zero):
     from safetensors.torch import load_file
 
-    want, got = (  # a full finetuning run saves the whole model here
+    want, got = (
         {
             k: v
             for f in (tmp / f"adapter_{n}").glob("*.safetensors")
@@ -403,7 +403,7 @@ def check_pp_run(reference, arch, kind, axes, world, replicas, **run):
         assert res["losses"] == pytest.approx(whole["losses"], rel = 1e-6, abs = 1e-7)
         assert res["norms"][0] == pytest.approx(one["norms"][0], rel = 1e-3), res["stage"]
     assert owned[0] and owned[1] and not owned[0] & owned[1], "both stages train their own layers"
-    if run.get("full"):  # what has no gradient is compared in the saved model
+    if run.get("full"):
         one = dict(one, state = {name: one["state"][name] for name in one["grads"]})
     close(whole, one, (axes, arch, kind), near_zero = arch == "deepseek_v41")
     same_adapter(tmp, world, near_zero = arch == "deepseek_v41")
@@ -449,7 +449,6 @@ def check_pp_layout_run(reference, arch, kind, layout, mode):
     check_pp_run(reference, arch, kind, axes, world, replicas, four = mode == "qlora", args = args)
 
 
-# Every trainer, layout and compile mode; the router loss in half of them.
 FULL_RUNS = (
     ("sft", "pp2"),
     ("sft", "cp2-block-router_loss"),
@@ -478,7 +477,7 @@ def check_full_finetuning(reference, arch, kind, run):
         pytest.skip(reason = "the worker records the rollouts of a newer TRL")
     compiled, router_loss = "block" in run, run.endswith("router_loss")
     if arch == "mm:qwen3_5_moe" and transformers.__version__.startswith(("5.5.", "5.6.")):
-        compiled = False  # as in check_layout_run
+        compiled = False
     if tuple(map(int, torch.__version__.split(".")[:2])) < BLOCK_COMPILE_TORCH:
         compiled = False
     args = {}

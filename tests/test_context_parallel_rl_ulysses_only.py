@@ -105,7 +105,6 @@ def test_rl_refuses_the_minimax_m1_lightning_hybrid():
 
 
 def test_only_the_model_that_trains_must_have_its_vision_tower_frozen():
-    """DPO's reference model can come with a tower that requires gradients: it trains nothing."""
     distributed = types.SimpleNamespace(
         distributed_type = types.SimpleNamespace(name = "MULTI_GPU"),
         num_processes = 2,
