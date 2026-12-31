@@ -10,6 +10,7 @@ import {
   hostRunsDenseQuant,
   offerKindOf,
 } from "../model-picker/components/model-selector/host-artifact-policy.ts";
+import { leadingMediaGguf } from "../model-picker/components/model-selector/leading-gguf.ts";
 import { curatedPickerFit } from "../model-picker/components/model-selector/media-picker-fit.ts";
 import {
   type CatalogGroup,
@@ -18,9 +19,7 @@ import {
   classifyMediaGgufFit,
   groupForRepoId,
   inOfferOrder,
-  hostImageQuantPick,
   pickDefaultArtifact,
-  recommendedQuantForDevice,
 } from "../model-picker/components/model-selector/model-catalog.ts";
 import {
   type MergedMediaCatalog,
@@ -38,6 +37,8 @@ export interface StarterHost {
     hostPooledMemory?: boolean;
     /** Keyed by lower-case repo id. */
     mediaGgufMaxGb?: Readonly<Record<string, number>>;
+    vulkanCardGb?: number;
+    vulkanCardHasOwnMemory?: boolean;
   };
   isMac: boolean;
   mediaOffers?: MediaOffers | null;
@@ -77,13 +78,18 @@ type LicenseLimit = { scope: StarterEntry["scope"]; model: string; files: readon
 
 type Pick = Omit<StarterOption, "modelName" | "settings">;
 
-const checkpointOf = (v: StarterVariant) => v.filename.toLowerCase().replace(v.quant.toLowerCase(), "");
+/** Quant from the file name: a listing's own `quant` can be a whole path (LTX-2.5). */
+function quantOfFile(filename: string, starter: StarterVariant): string | undefined {
+  const checkpoint = starter.filename.slice(0, starter.filename.lastIndexOf(starter.quant));
+  if (!filename.toLowerCase().startsWith(checkpoint.toLowerCase())) return undefined;
+  return filename.slice(checkpoint.length).match(/^((?:UD-)?\w+)\.gguf$/i)?.[1];
+}
 
 function quantsOnDisk(file: StarterFile | undefined, downloads: StarterDownloads): StarterVariant[] {
   const wanted = file?.variants?.[0];
   if (!file || !wanted) return [];
   const onDisk = downloads.variants[file.repoId.toLowerCase()] ?? [];
-  return onDisk.filter((v) => checkpointOf(v) === checkpointOf(wanted));
+  return onDisk.filter((v) => quantOfFile(v.filename, wanted));
 }
 
 function takesFastFp8(artifact: ModelArtifact, host: StarterHost): boolean {
@@ -126,32 +132,39 @@ function ggufPick(
   const companions = torchFree ?? file?.companionBytes ?? 0;
   if (fitOf(companions) === "oom") return null;
   // One memory pool holds the model and its companions together; with a card they load in turn.
-  const pooled = host.isMac || Boolean(hostPooledMemory) || gpuGb <= 0;
+  const onVulkanCard = scope === "image" && host.budget.vulkanCardHasOwnMemory === true;
+  const pooled = host.isMac || Boolean(hostPooledMemory) || (gpuGb <= 0 && !onVulkanCard);
   const largestGb = host.budget.mediaGgufMaxGb?.[repoId.toLowerCase()] ?? Number.POSITIVE_INFINITY;
-  const sized = (variants: readonly StarterVariant[]) =>
+  const listed = file?.variants ?? [];
+  const sized = (variants: readonly StarterVariant[], downloaded: boolean) =>
     variants
       .filter((v) => v.sizeBytes / 1024 ** 3 <= largestGb)
       .map((v) => ({
-        quant: v.quant,
+        quant: quantOfFile(v.filename, listed[0]) ?? v.quant,
+        variant: v.quant,
         filename: v.filename,
         size_bytes: v.sizeBytes,
         download_size_bytes: pooled ? v.sizeBytes + companions : undefined,
+        downloaded,
       }));
   const needOf = (v: { size_bytes: number }) => v.size_bytes + (pooled ? companions : 0);
-  const local = sized(onDisk)
-    .filter((v) => fitOf(needOf(v)) !== "oom")
-    .sort((a, b) => b.size_bytes - a.size_bytes)[0];
-  const listed = sized(file?.variants ?? []);
-  const ladder =
-    scope === "image" && pooled
-      ? hostImageQuantPick(listed, fitOf, repoId)
-      : null;
-  const pick =
-    local ??
-    ladder ??
-    recommendedQuantForDevice(listed, fitOf, listed[0] ?? null);
+  // The model list asks the same function, so both offer the same file.
+  const pick = leadingMediaGguf(
+    repoId,
+    [...sized(onDisk, true), ...sized(listed.filter((v) => !onDisk.some((d) => d.filename === v.filename)), false)],
+    listed[0]?.quant ?? null,
+    scope === "image",
+    {
+      gpuGb,
+      systemRamGb,
+      hostPooledMemory: Boolean(hostPooledMemory),
+      budgetKnown: host.budgetKnown,
+      isMac: host.isMac,
+      vulkanCardGb: host.budget.vulkanCardGb,
+    },
+  );
   if (!pick || fitOf(needOf(pick)) === "oom") return null;
-  const downloaded = local !== undefined;
+  const { downloaded } = pick;
   return {
     id: repoId,
     meta: {
@@ -159,7 +172,7 @@ function ggufPick(
       isLora: false,
       isGguf: true,
       isDownloaded: downloaded,
-      ggufVariant: pick.quant,
+      ggufVariant: pick.variant,
       ggufFilename: pick.filename,
       expectedBytes: pick.size_bytes,
     },
