@@ -7218,7 +7218,6 @@ class _ProjectorInRamPlan(Exception):
         if not self.on:
             return
         if recover_drafter:
-            # For the drafter a smaller gain in context is enough, never a lighter K/V.
             if (
                 not plan.drafter
                 or plan.ctx < max(self.today.ctx, _FAST_MTP_MIN_CTX)

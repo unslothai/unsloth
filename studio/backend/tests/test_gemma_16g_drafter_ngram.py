@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gemma-4-26B on a 16 GB RTX 40 / 50: the drafter beside four chats, with the projector in RAM and n-gram drafts first."""
-
 from __future__ import annotations
 
 import os
