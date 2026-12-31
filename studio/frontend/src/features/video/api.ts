@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
+import { statusAfterUnload, unloadRequest, withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
 import { authFetch } from "@/features/auth";
 import type { DiffusionDownloadPlan, LoraSpecInput } from "@/features/images/api";
 import type { CosmosGuardrailStatus } from "./cosmos-guardrail";
 import { apiUrl } from "@/lib/api-base";
+import { requestPlan } from "@/lib/download-folder";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { parseLoadJson } from "@/lib/multi-model-refusal";
 import { withAllowOversizedLoad } from "@/lib/unified-memory-load-refusal";
@@ -197,6 +198,8 @@ export interface VideoLoadRequest {
   // Omit for family default; "none" is bf16; unrunnable schemes 409.
   text_encoder_quant?: "none" | "fp8" | "fp8_dynamic" | "int8" | "nvfp4";
   local_files_only?: boolean;
+  download_dir?: string;
+  same_folder?: boolean;
   allow_oversized_load?: boolean;
   loras?: LoraSpecInput[];
 }
@@ -398,11 +401,7 @@ export async function getVideoDownloadPlan(
   body: VideoLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
   return parseLoadJson(
-    await authFetch("/api/inference/video/download-plan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(withAllowOversizedLoad(body)),
-    }),
+    await requestPlan(authFetch, "/api/inference/video/download-plan", withAllowOversizedLoad(body)),
   );
 }
 
@@ -454,7 +453,7 @@ export async function listConnectedVideoModels(
 
 export async function readVideoSettings(
   file: File,
-): Promise<{ settings: VideoFileSettings | null; source: "unsloth" | "comfyui" | null }> {
+): Promise<{ settings: VideoFileSettings | null; source: "unsloth" | "comfyui" | null; notes?: string[] }> {
   const form = new FormData();
   form.append("file", file, file.name);
   return parseJson(
@@ -487,8 +486,10 @@ export async function fetchVideoAgain(videoId: string): Promise<void> {
   );
 }
 
-export async function unloadVideoModel(): Promise<VideoStatus> {
-  return parseJson(await authFetch("/api/inference/video/unload", { method: "POST" }));
+export async function unloadVideoModel(expectedLoadId?: string | null): Promise<VideoStatus> {
+  return statusAfterUnload<VideoStatus>(
+    await parseJson(await authFetch("/api/inference/video/unload", unloadRequest(expectedLoadId))),
+  );
 }
 
 export interface VideoGalleryPage {

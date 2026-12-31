@@ -22,6 +22,7 @@ import {
   pinnedPipelinePath,
   stagedDownloadLabel,
 } from "../src/lib/diffusion-pipeline-load-target.ts";
+import { leadingEnginePlan } from "../src/features/images/lib/engine-choice.ts";
 import { loadedSpeedControls } from "../src/features/images/lib/loaded-controls.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -69,6 +70,7 @@ function setup(
   options: {
     advanced?: Settings;
     downloadOnly?: boolean;
+    weighs?: boolean;
     planError?: boolean;
     agreed?: string;
     upgradeReady?: Promise<void>;
@@ -122,6 +124,8 @@ function setup(
     isRetiredCopySnapshot: () => false,
     sendsEngine: () => true,
     engineFor: () => "auto",
+    weighsEngines: () => options.weighs ?? false,
+    leadingEnginePlan,
     downloadRepoIdFor: () => repo,
     currentMediaCatalog: () => ({ image: [] }),
     withSettledVramBudget: (run: () => unknown) => run(),
@@ -201,7 +205,7 @@ test("selecting INT8 replans the same settings, stages only the accepted files a
   assert.deepEqual(flow.notifications, ["prepare", "dismiss", "prompt", "prepare", "downloading"]);
   assert.equal(flow.loads.length, 0);
   assert.deepEqual(flow.pendingStagedLoad.current?.advanced, {
-    ...flow.plans[1], require_cached_text_encoder: "int8", local_files_only: true,
+    ...flow.plans[1], require_cached_text_encoder: "int8", local_files_only: true, download_dir: "",
   });
 });
 
@@ -305,7 +309,7 @@ test("explicit encoder or native picks keep their settings and never offer an up
     assert.equal(flow.prompts.length, 1);
     assert.equal(flow.prompts[0].getUpgrade, undefined);
     assert.equal(flow.pendingStagedLoad.current?.advanced.require_cached_text_encoder, undefined);
-    assert.deepEqual(flow.pendingStagedLoad.current?.advanced, { ...flow.plans[0], local_files_only: true });
+    assert.deepEqual(flow.pendingStagedLoad.current?.advanced, { ...flow.plans[0], local_files_only: true, download_dir: "" });
   }
 });
 
@@ -315,6 +319,21 @@ test("Download only keeps its single step, since it was picked to download", asy
   assert.equal(flow.prompts.length, 0);
   assert.equal(flow.staged.length, 1);
   assert.equal(flow.loads.length, 0);
+});
+
+test("Download only fetches the build whose size the picker shows", async () => {
+  const native = { ...companion, repo_id: "unsloth/Qwen3-VL-8B-Instruct-GGUF", files: ["encoder.gguf"], bytes: 1 };
+  const second = async () => ({ entries: [checkpoint, native], required_bytes: 11, total_bytes: 11, engine: "sd_cpp" as const });
+  const large = { entries: [checkpoint, companion], required_bytes: 23, engine: "diffusers" as const };
+  const bytes = async (options: Parameters<typeof setup>[1], plan = large) => {
+    const flow = setup(plan, { downloadOnly: true, second, ...options });
+    await flow.run(repo, gguf);
+    assert.deepEqual([flow.prompts.length, flow.loads.length, flow.engines.length], [0, 0, 0]);
+    return flow.staged[0].map((entry) => entry.repoId);
+  };
+  assert.deepEqual(await bytes({ weighs: true }), [repo, native.repo_id]);
+  assert.deepEqual(await bytes({ weighs: false }), [repo, companion.repo_id], "an engine was chosen, or this card weighs none");
+  assert.deepEqual(await bytes({ weighs: true }, { ...large, required_bytes: 14 }), [repo, companion.repo_id]);
 });
 
 test("a model that needs no companion files still asks before it downloads", async () => {
@@ -487,7 +506,7 @@ test("a remembered model or LoRA reload preserves its precision and files throug
     assert.deepEqual(flow.plans[0], { ...advanced, engine: "auto" });
     if (accept) {
       assert.deepEqual(flow.pendingStagedLoad.current?.advanced, {
-        ...advanced, engine: "auto", local_files_only: true,
+        ...advanced, engine: "auto", local_files_only: true, download_dir: "",
       });
     } else {
       assert.equal(pending.current, null);
@@ -515,7 +534,7 @@ function reloadFlow(answer: (request: Settings) => Promise<unknown>, accept: boo
       transformer_cache: { requested: "static", value: "static", source: "explicit" },
       cpu_offload: { requested: null, value: false, source: "auto" },
     } },
-    setExternalModelId: noOp, pollTimer: { current: null }, cancelSeq: { current: 0 }, loadSeq: { current: 0 },
+    setExternalModelId: noOp, cloudBeforePick: { current: null }, pollTimer: { current: null }, cancelSeq: { current: 0 }, loadSeq: { current: 0 },
     pickSeq: { current: 0 }, pendingStart: { current: null }, dismissLoadAnyway: noOp, dismissLoadToast: noOp,
     setBusy: set("busy"), lastLoadSig: { current: null }, lastLoad, lastLoadRevert: { current: null }, lastLoadAttempt: { current: null },
     loadToast: { open: noOp, update: noOp }, pickToast: { take: noOp }, IDLE_PROGRESS: {}, SAVING_PROGRESS: {},
@@ -622,5 +641,15 @@ test("another build taken in the window loads with the precisions it was planned
     assert.deepEqual(shownFor("fast_fp8", "auto", "none"), [{ transformerQuant: "auto", textEncoderQuant: "auto" }]);
     assert.deepEqual(shownFor("full", "none", "none", "none"), []);
     assert.deepEqual(shownFor("full", "auto", "auto"), []);
+  }
+});
+
+test("the files and the load after them go to the folder the plan names", async () => {
+  for (const entries of [[{ ...companion, download_dir: "/mnt/usb" }], []]) {
+    const flow = setup({ ...cached, entries, download_dir: "/mnt/usb" });
+    await flow.run(repo, gguf);
+    const [advanced] = entries.length ? [flow.pendingStagedLoad.current?.advanced] : flow.loads;
+    assert.equal(advanced?.download_dir, "/mnt/usb");
+    assert.deepEqual(flow.staged.flat().map((entry) => entry.downloadDir), entries.map(() => "/mnt/usb"));
   }
 });

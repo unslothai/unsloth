@@ -194,6 +194,8 @@ import { SIDE_CHAT_TOOL_SCOPE, ToolPaneScopeContext, toolPaneScope } from "./too
 import { ChatProjectScopeContext } from "./chat-project-scope";
 import { type ClaudeSteps, withClaudeStep } from "./claude-steps";
 import { temporaryCharacterChatRecord } from "@/features/characters/chat-runtime";
+import { awaitsTopicTitle } from "@/features/characters/chat-title";
+import { isHiddenRoleplayTurn } from "@/features/characters/meta";
 import { useCharactersStore } from "@/features/characters/store";
 import { awaitsTemporaryCharacterChat, takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
@@ -367,7 +369,7 @@ import {
   createRunCheckpointScheduler,
 } from "./utils/run-checkpoint-scheduler";
 import { NEW_CHAT_DRAFT_ID, composerDraftKey, isQueryDraftId } from "./utils/composer-draft";
-import { draftFileNow, keepDraftFiles, replaceDraftFile } from "./utils/draft-files";
+import { draftFileNow, keepDraftFiles, onDraftFilesNotSaved, replaceDraftFile } from "./utils/draft-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
@@ -930,11 +932,11 @@ async function officeFileError(file: File, reason: string): Promise<string> {
 abstract class ReadDocumentAdapter implements AttachmentAdapter {
   abstract accept: string;
   protected abstract label(name: string, type: string): string;
-  protected abstract read(file: File): Promise<string>;
+  protected abstract read(file: File, signal?: AbortSignal): Promise<string>;
   private readonly texts: Readings = new Map();
 
   add({ file }: { file: File }): AsyncGenerator<PendingAttachment, void> {
-    return addWhileReading(file, this.texts, () => this.read(file));
+    return addWhileReading(file, this.texts, (signal) => this.read(file, signal));
   }
 
   async send(attachment: PendingAttachment): Promise<CompleteAttachment> {
@@ -945,7 +947,7 @@ abstract class ReadDocumentAdapter implements AttachmentAdapter {
   }
 
   remove(attachment: Attachment): Promise<void> {
-    this.texts.delete(attachment.id);
+    dropReading(this.texts, attachment.id);
     return Promise.resolve();
   }
 }
@@ -985,11 +987,12 @@ class OfficeAttachmentAdapter extends ReadDocumentAdapter {
     return byName ?? (type.includes("presentationml") ? "PPTX" : "XLSX");
   }
 
-  protected async read(file: File): Promise<string> {
+  protected async read(file: File, signal?: AbortSignal): Promise<string> {
     const label = this.label(file.name, file.type);
     try {
-      return await extractOfficeAttachmentText(file, label);
+      return await extractOfficeAttachmentText(file, label, signal);
     } catch (cause) {
+      if (signal?.aborted) throw cause;
       const message = (cause as Error | undefined)?.message;
       const tooLarge = `${label} file is too large: ${file.name}`;
       throw new Error(
@@ -1346,6 +1349,11 @@ async function generateTitleWithModel(payload: {
   } catch {
     return null;
   }
+}
+
+function namedAfterCast(threadId: string, title: string | undefined): boolean {
+  const { scenes, characters } = useCharactersStore.getState();
+  return awaitsTopicTitle(title, scenes[threadId], characters, useChatRuntimeStore.getState().autoTitle);
 }
 
 const inflightTitleByKey = new Set<string>();
@@ -2457,29 +2465,32 @@ function createStudioDbAdapter(
       return defaultTitle;
     }
 
+    const spoken = messages.filter((m) => !isHiddenRoleplayTurn(m));
     if (thread.title && thread.title !== "New Chat") {
-      return thread.title;
+      const isFirstExchange = spoken.filter((m) => m.role === "user").length === 1;
+      if (!isFirstExchange || !namedAfterCast(remoteId, thread.title)) return thread.title;
     }
 
-    const firstUserIndex = messages.findIndex((m) => m.role === "user");
+    const firstUserIndex = spoken.findIndex((m) => m.role === "user");
     const firstUser =
-      firstUserIndex === -1 ? undefined : messages[firstUserIndex];
+      firstUserIndex === -1 ? undefined : spoken[firstUserIndex];
     const firstAssistant =
       firstUserIndex === -1
         ? undefined
-        : messages.find(
+        : spoken.find(
             (m, i) => m.role === "assistant" && i > firstUserIndex,
           );
-    const userText = titleTextOf(firstUser) || defaultTitle;
+    const asked = titleTextOf(firstUser);
+    const userText = asked || defaultTitle;
+    const fallbackTitle = asked ? fallbackTitleFromUserText(asked) : thread.title || defaultTitle;
     const assistantText = extractTextParts(firstAssistant);
     const answeredWith = answeringCheckpoint(
       firstAssistant?.metadata?.custom,
     );
 
     if (!autoTitle) {
-      const title = fallbackTitleFromUserText(userText);
-      await persistTitle(title);
-      return title;
+      await persistTitle(fallbackTitle);
+      return fallbackTitle;
     }
 
     const key = pairId ? `pair:${pairId}` : `thread:${remoteId}`;
@@ -2517,8 +2528,10 @@ function createStudioDbAdapter(
           ),
           userText,
           assistantText,
-        })) || fallbackTitleFromUserText(userText);
+        })) || fallbackTitle;
 
+      const current = (await getStoredChatThread(remoteId).catch(() => undefined))?.title;
+      if (current && current !== thread.title) return current;
       await persistTitle(title);
       return title;
     } finally {
@@ -4931,6 +4944,10 @@ function ThreadBackendAutosave({
       const startedUntitled = claimUntitledRunTitle(threadId, state);
       const { status, remoteId, title } = state;
       if (status !== "regular" || !remoteId) return;
+      if (namedAfterCast(remoteId, title)) {
+        await item.generateTitle().catch(() => undefined);
+        return;
+      }
       if (!startedUntitled && title !== "New Chat") return;
       const record = await getStoredChatThread(remoteId).catch(() => undefined);
       if (!startedUntitled && !claimUntitledForkTitle(record)) return;
@@ -5067,6 +5084,12 @@ export function ChatRuntimeProvider({
 
   const aui = useAui({});
   useEffect(endLeftTemporaryChats, []);
+  useEffect(() => onDraftFilesNotSaved((names) => {
+    toast.warning("Could not save these attachments with your draft", {
+      id: "draft-files-not-saved",
+      description: names.join(", "),
+    });
+  }), []);
   useEffect(() => {
     if (!initialThreadId && !newThreadNonce) {
       const { incognito, draftEpoch } = useChatRuntimeStore.getState();

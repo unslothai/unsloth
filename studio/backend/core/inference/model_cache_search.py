@@ -234,12 +234,14 @@ def search_other_locations(
     active: Optional[Path] = None,
     deadline: Optional[float] = None,
 ) -> Optional[_T]:
+    """A location whose memoised listing names no candidate is skipped without touching the disk."""
     if active is None:
         from core.inference.stt_sidecar import _active_hf_hub_cache
         active = Path(_active_hf_hub_cache())
 
     scope = account_scope()
-    rows_key = (scope, str(active))
+    # Rows leave out the active cache, which a media load can replace.
+    rows_key = (scope, _norm_key(active))
     rows = _memo_get(_location_rows_memo, rows_key)
     if rows is None:
         rows = (*_known_cache_rows(active), *_custom_folder_rows())
@@ -286,6 +288,43 @@ def find_in_hub_caches(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opt
     if found is not None:
         return found
     return search_other_locations(lambda listing: listing.caches_holding(repo), lookup)
+
+
+def folder_answers(folder: Path) -> bool:
+    return bool(_bounded(str(folder), folder.is_dir))
+
+
+def known_caches_holding(repos: Iterable[str]) -> list[Path]:
+    from utils.hf_cache_settings import known_hf_hub_cache_candidates
+
+    names = list(dict.fromkeys(repos))
+    known = {_norm_key(path) for path in known_hf_hub_cache_candidates()}
+    found: dict[str, Path] = {}
+
+    def candidates(listing: LocationListing) -> Iterator[tuple[Path, Optional[str]]]:
+        for name in names:
+            for root in listing.hub_caches.get(
+                f"models--{name.replace('/', '--')}".lower(), ()
+            ):
+                yield root, None
+            for root in listing.unlisted:
+                yield root, name
+
+    def note(candidate: tuple[Path, Optional[str]]) -> None:
+        root, unverified = candidate
+        key = _norm_key(root)
+        if key not in known or key in found:
+            return
+        if unverified is not None:
+            try:
+                if not (root / f"models--{unverified.replace('/', '--')}").is_dir():
+                    return
+            except OSError:
+                return
+        found[key] = root
+
+    search_other_locations(candidates, note)
+    return list(found.values())
 
 
 def _main_snapshots(hub_cache: Path, repo: str) -> Iterator[Path]:

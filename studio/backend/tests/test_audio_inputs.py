@@ -514,6 +514,7 @@ def test_transcribe_sends_a_16k_mono_copy_and_saves_nothing(client, monkeypatch)
         device,
         *,
         context_length = 0,
+        temporary = False,
     ):
         with wave.open(io.BytesIO(raw)) as w:
             calls.append(
@@ -525,6 +526,7 @@ def test_transcribe_sends_a_16k_mono_copy_and_saves_nothing(client, monkeypatch)
                     engine,
                     device,
                     context_length,
+                    temporary,
                 )
             )
         return {"text": " Okay, I'm Cemo. ", "language": "English"}
@@ -534,7 +536,7 @@ def test_transcribe_sends_a_16k_mono_copy_and_saves_nothing(client, monkeypatch)
     url = f"{INPUTS}/{record['id']}/transcribe"
     response = client.post(url, json = {"model": model, "device": "cpu", "context_length": 4096})
     assert response.json() == {"text": "Okay, I'm Cemo.", "language": "English", "model": model}
-    assert calls == [(16000, 1, model, None, None, "cpu", 4096)]
+    assert calls == [(16000, 1, model, None, None, "cpu", 4096, False)]
     source, clip_q = f"{INPUTS}/source/transcribe", {"clip_id": _clip()["id"]}
     assert client.post(source, params = clip_q, json = {"model": "m"}).status_code == 200
     assert client.post(url, params = clip_q, json = {"model": "m"}).status_code == 400
@@ -548,18 +550,24 @@ def test_a_convert_source_is_transcribed_past_the_clone_reference_cap(client, mo
 
     seconds = []
 
-    async def fake_transcribe(raw, *args, **kwargs):
+    async def fake_transcribe(
+        raw,
+        *args,
+        temporary = False,
+        **kwargs,
+    ):
         with wave.open(io.BytesIO(raw)) as w:
-            seconds.append(round(w.getnframes() / w.getframerate()))
+            seconds.append((round(w.getnframes() / w.getframerate()), temporary))
         return {"text": "words"}
 
     monkeypatch.setattr(inference, "_transcribe_audio_result", fake_transcribe)
     record = _upload(client, encode("wav", "pcm_s16le", 16000, "mono", 40.0), "long.wav").json()
     url = f"{INPUTS}/{record['id']}/transcribe"
-    for purpose in ("reference", "convert"):
+    for purpose in ("reference", "convert", "edit"):
         response = client.post(url, json = {"model": "m", "purpose": purpose})
         assert response.status_code == 200, response.text
-    assert seconds == [30, 40]
+    assert client.post(url, json = {"model": "m", "purpose": "other"}).status_code == 422
+    assert seconds == [(30, False), (40, False), (30, True)]
 
 
 def test_the_byte_cap_counts_only_kept_inputs(client, monkeypatch):

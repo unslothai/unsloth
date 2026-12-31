@@ -815,6 +815,27 @@ def test_embedder_is_found_in_a_cache_that_cannot_be_listed(
     assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
 
 
+def test_known_caches_holding_excludes_empty_and_verifies_unlisted_caches(
+    caches, monkeypatch, tmp_path
+):
+    empty = tmp_path / "empty" / "hub"
+    empty.mkdir(parents = True)
+    holding = tmp_path / "holding" / "hub"
+    _hub_tree(holding, _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    caches["known"].extend([empty, holding])
+
+    assert model_cache_search.known_caches_holding([_EMBED_REPO]) == [holding]
+
+    _forget_custom_folder_memos(monkeypatch)
+    monkeypatch.setattr(model_cache_search, "_list_entries", lambda *_a: [])
+    assert model_cache_search.known_caches_holding(["org/missing", _EMBED_REPO]) == [
+        holding
+    ]
+    assert model_cache_search.known_caches_holding(["org/missing", _EMBED_REPO]) == [
+        holding
+    ]
+
+
 def test_a_repo_with_the_usual_spelling_is_found_without_listing_its_cache(
     caches, embedder, monkeypatch, tmp_path
 ):

@@ -131,6 +131,7 @@ import {
 } from "./presets/preset-load-config";
 import {
   type ProviderCapabilities,
+  limitSamplingTemperature,
   externalMaxTokensUnboundedAtMax,
   externalServedWindowPending,
   getExternalMaxOutputTokens,
@@ -158,6 +159,7 @@ import {
 import { effectiveMinPMode, isMinPMode } from "./lib/min-p-policy";
 import { mlxSpecFallbackMessage } from "./lib/mlx-spec-fallback";
 import { resolveQwenThinkingParams } from "./utils/qwen-sampling-table";
+import { isImeKey } from "@/lib/ime-key";
 
 // Only character chats show it, so ordinary chats do not load it.
 const CharacterChatPanel = lazy(() =>
@@ -1260,6 +1262,7 @@ export function ChatSettingsPanel({
                       onKeyDown={(e) => {
                         if (
                           e.key === "Enter" &&
+                          !isImeKey(e.nativeEvent) &&
                           settingsHydrated &&
                           presetSaveState.canSubmit
                         ) {
@@ -1512,9 +1515,9 @@ export function ChatSettingsPanel({
             {showTemperature ? (
               <ParamSlider
                 label={t("runSettings.sampling.temperature")}
-                value={params.temperature}
+                value={limitSamplingTemperature(params.temperature, providerCapabilities)}
                 min={0}
-                max={2}
+                max={providerCapabilities?.maxTemperature ?? 2}
                 step={0.01}
                 onChange={set("temperature")}
                 info={t("runSettings.sampling.temperatureInfo")}

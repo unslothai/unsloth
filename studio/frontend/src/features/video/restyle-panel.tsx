@@ -100,6 +100,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
   const loadedFor = useRef<string | null>(null);
   // Newest job named by progress; a clip chosen after it marks that job's result discarded.
   const lastJob = useRef<string | null>(null);
+  const failedBefore = useRef<string | null | undefined>(undefined);
   const previewFor = useRef(0);
   // Bumped whenever the shown clips are cleared, so an older download cannot repopulate them.
   const clipsFor = useRef(0);
@@ -120,7 +121,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
       const next = await fetchVideoRestyleProgress();
       if (next.id) lastJob.current = next.id;
       setProgress(next);
-      if (next.phase === "error") {
+      if (next.phase === "error" && next.id !== failedBefore.current) {
         setError(next.error ?? "Restyle failed.");
       }
       if (ticket !== clipsFor.current) {
@@ -260,6 +261,7 @@ export function VideoRestylePanel({ active, restore }: { active: boolean; restor
     setSubmitting(true);
     setOutcomeStale(false);
     setError(null);
+    failedBefore.current = lastJob.current ?? undefined;
     setPreviewError(null);
     clipsFor.current += 1;
     setInputClip(null);

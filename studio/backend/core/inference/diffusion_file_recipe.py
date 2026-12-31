@@ -167,6 +167,85 @@ def apply_file_recipe(
     return True
 
 
+class LoadedModel(NamedTuple):
+    """``sure``: the configs outrank a name that states only the family."""
+
+    repo: str
+    sure: bool = False
+
+
+_VERSION_WORDS = frozenset(
+    "base dev distilled fast flash full hd lightning raw schnell sft turbo".split()
+)
+
+
+def loaded_model(
+    pipe: Any,
+    fam: Any,
+    name: Optional[str],
+    is_distilled: Any = None,
+) -> Optional[LoadedModel]:
+    """``is_distilled`` from model_index.json. Absent (None) proves nothing: klein base and some distilled copies omit it."""
+    base = getattr(fam, "base_repo", None)
+    if not base:
+        return None
+    repo, sure = _described_by_configs(pipe, fam, is_distilled) or (base, False)
+    words = _name_words(PurePosixPath(model_identity(name).replace("\\", "/").rstrip("/")).name)
+    if fam.name == "flux.2-klein" and "base" in words:
+        sure = True
+    stated = words & _VERSION_WORDS
+    return LoadedModel(repo, sure and stated <= _name_words(repo.rpartition("/")[2]))
+
+
+def _described_by_configs(pipe: Any, fam: Any, is_distilled: Any) -> Optional[tuple[str, bool]]:
+    def read(part: Any, key: str) -> Any:
+        try:
+            return getattr(part, "config", None).get(key)
+        except Exception:  # noqa: BLE001
+            return None
+
+    transformer = getattr(pipe, "transformer", None)
+    scheduler = getattr(pipe, "scheduler", None)
+    kind = type(scheduler).__name__
+    static = read(scheduler, "use_dynamic_shifting") is False and not read(
+        scheduler, "use_beta_sigmas"
+    )
+    shift = read(scheduler, "shift")
+    if fam.name in ("krea-2", "flux.2-klein"):
+        raw, distilled = _PUBLISHED[fam.name]
+        flag = is_distilled if isinstance(is_distilled, bool) else read(pipe, "is_distilled")
+        if type(pipe).__name__ == "Flux2KleinKVPipeline":
+            flag = True
+        if isinstance(flag, bool):
+            return (distilled if flag else raw).repos[0], is_distilled is False
+    elif fam.name == "flux.1":
+        # OpenFLUX.1 has schnell's config and dev's steps: a name with flux.1 in it stands.
+        guided = read(transformer, "guidance_embeds")
+        if isinstance(guided, bool):
+            return f"black-forest-labs/FLUX.1-{'dev' if guided else 'schnell'}", False
+    elif fam.name == "hunyuanimage-2.1":
+        if read(transformer, "guidance_embeds") or read(transformer, "use_meanflow"):
+            return "hunyuanvideo-community/HunyuanImage-2.1-Distilled-Diffusers", True
+    elif fam.name == "hidream-i1":
+        if kind == "FlowMatchLCMScheduler" and shift in (3.0, 6.0):
+            return f"HiDream-ai/HiDream-I1-{'Fast' if shift == 3.0 else 'Dev'}", True
+    elif fam.name == "z-image":
+        if static and shift in (3.0, 6.0):
+            return f"Tongyi-MAI/Z-Image{'-Turbo' if shift == 3.0 else ''}", True
+    elif fam.name == "chroma":
+        if static and shift == 1.0:
+            return "lodestones/Chroma1-Flash", False
+    elif fam.name == "qwen-image":
+        if static and shift == 3.0:
+            return "nvidia/Qwen-Image-Flash", False
+    elif fam.name == "sdxl":
+        turbo = _PUBLISHED["sdxl"][1]
+        name, config = turbo.scheduler
+        if kind == name and all(read(scheduler, key) == value for key, value in config.items()):
+            return turbo.repos[0], True
+    return None
+
+
 # Our repos and the publisher's hold the released weights only.
 _RELEASED_OWNERS = frozenset({"unsloth"})
 _PACKAGING = re.compile(
