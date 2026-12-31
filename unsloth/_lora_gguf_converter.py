@@ -10,9 +10,9 @@ DECODER_NAME = r"language_model|text_model"
 LORA_CONVERTER_RUNNER = (
     f"JOINED, PROJECTOR, DECODER = {JOINED_TENSORS!r}, {PROJECTOR_NAME!r}, {DECODER_NAME!r}\n"
     + """
-import json, os, re, sys
+import json, math, os, re, sys
 path = sys.argv[1]
-TOWERS, left_out, empty, wrote, original = set(), set(), set(), set(), {}
+TOWERS, left_out, empty, joined, original = set(), set(), set(), set(), {}
 try:
     with open(os.environ["UNSLOTH_LORA_GGUF_TOWERS"], encoding = "utf-8") as f:
         TOWERS.update(json.load(f))
@@ -36,6 +36,7 @@ def say_what_is_left_out(trained, left):
         f"Unsloth: Warning: {len(left)} of the {len(trained)} trained layers are {what} NOT in this LoRA GGUF, because "
         f"llama.cpp applies a LoRA to the text model only. For all of your training, {way_out}", flush = True,
     )
+block = lambda name: (re.match(r".*?\\.\\d+\\.[^.]+", name) or re.match(".*", name))[0]
 def layers_in_the_adapter(adapter):
     try:
         with open(os.path.join(adapter, "adapter_model.safetensors"), "rb") as f:
@@ -61,12 +62,14 @@ def recorded(cls):
                 original[kept[0]] = name
             return kept
         def modify_tensors(self, data, name, bid):
-            layer = original.get(name, bare(name))
-            for tensor in super().modify_tensors(data, name, bid):
-                wrote.add(layer)
-                yield tensor
-            if layer not in wrote:
+            layer, size = original.get(name, bare(name)), 0
+            for item in super().modify_tensors(data, name, bid):
+                size += math.prod(item[1].shape)
+                yield item
+            if not size:
                 empty.add(layer)
+            elif size > math.prod(data.shape):
+                joined.add(block(layer))
     Recorded.__name__, Recorded.__qualname__ = cls.__name__, cls.__qualname__
     return Recorded
 def check_what_was_written():
@@ -77,10 +80,8 @@ def check_what_was_written():
         bare(re.split(r"\\.lora_(?:embedding_)?B", name)[0]) for name, tensor in globals().get("lora_model", {}).items()
         if re.search(r"\\.lora_(?:embedding_)?B", name) and bool((tensor != 0).any())
     }
-    # Experts are written together, under the name of the last one: a block that wrote something holds its other layers.
-    block = lambda name: (re.match(r".*?\\.\\d+\\.[^.]+", name) or re.match(".*", name))[0]
-    blocks = {block(name) for name in wrote}
-    say_what_is_left_out(trained, trained & (left_out | {name for name in empty if block(name) not in blocks}))
+    # Experts are written together, under the name of the last one: more comes out than went in.
+    say_what_is_left_out(trained, trained & (left_out | {name for name in empty if block(name) not in joined}))
 def lora_class(cls, hparams):
     if "impl" not in getattr(cls, "__annotations__", {}):
         return recorded(cls)

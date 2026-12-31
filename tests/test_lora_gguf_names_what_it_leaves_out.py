@@ -18,8 +18,8 @@ import json, sys
 hparams = {hparams!r}
 
 class Tensor:
-    def __init__(self, value):
-        self.value = value
+    def __init__(self, value, size = 1):
+        self.value, self.shape = value, (size, 2)
     def __ne__(self, other):
         return Tensor(self.value != other)
     def any(self):
@@ -38,7 +38,7 @@ class Plain:
         if ".experts." in name:
             self.held = (self.held or []) + [data]
             if len(self.held) == 2:
-                yield name, data
+                yield name, Tensor(1, 2)
         elif "unknown" not in name:
             yield name, data
 
@@ -61,7 +61,7 @@ with open(sys.argv[1] + "/lora.json") as f:
 model, count = LoraModel(), 0
 for name in lora_model:
     if name.endswith(".lora_A.weight"):
-        kept = LoraModel.filter_tensors((name[len("base_model.model."):].replace(".lora_A", ""), 1))
+        kept = LoraModel.filter_tensors((name[len("base_model.model."):].replace(".lora_A", ""), Tensor(1)))
         count += len(list(model.modify_tensors(kept[1], kept[0], 0))) if kept else 0
 print("TENSORS", count, file = sys.stderr)
 print("CONVERTED", LoraModel.__mro__[1].__name__, LoraModel.model_arch)
@@ -222,6 +222,13 @@ def test_untrained_layers_and_joined_experts_are_no_loss(tmp_path):
     experts = [f"model.layers.0.mlp.experts.{i}.up_proj" for i in range(2)]
     done = _run(tmp_path, [*_TEXT, *_VISION, *experts], untrained = _VISION)
     assert done.stdout.split() == ["CONVERTED", "Plain", "plain"], done.stderr
+
+
+def test_an_untrained_neighbour_does_not_stand_in_for_a_dropped_layer(tmp_path):
+    neighbour = "model.layers.0.mlp.up_proj"
+    done = _run(tmp_path, [neighbour, "model.layers.0.mlp.unknown_proj"], untrained = [neighbour])
+    assert "TENSORS 1" in done.stderr and done.returncode == 1
+    assert "trained only layers that the file cannot hold" in done.stderr.splitlines()[-1]
 
 
 def test_a_layer_the_converter_drops_is_named(tmp_path):
