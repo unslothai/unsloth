@@ -56,11 +56,9 @@ from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
 from ._fused_streams import (
     fuse_streams_now,
-    fused_mixing,
-    read_streams,
     weigh_run,
-    write_streams,
 )
+from ._fused_streams import mixing as _mixing
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
 from ...out_of_memory import out_of_memory_errors
 
@@ -525,13 +523,6 @@ def _mixing_in_one_kernel(hc, x, rounds):
     return pre, post, rounds(comb.softmax(dim = -1) + eps, hc.sinkhorn_iters, eps)
 
 
-def _mixing(hc, x, one_token, fuse):
-    if one_token:
-        return _token_mixing(hc, x), hc_pre, hc_post
-    out = fused_mixing(hc, x, fuse)
-    return (hc(x), hc_pre, hc_post) if out is None else (out, _fused_pre, _fused_post)
-
-
 def _hc_pre_upcast(x, pre_mix):
     return torch.sum(pre_mix.unsqueeze(-1) * x.float(), dim = 2).to(x.dtype)
 
@@ -558,16 +549,6 @@ def hc_post(x, residual, post, comb):
     for i in range(1, comb.shape[-2]):
         mix = mix + comb[..., i, :].unsqueeze(-1) * residual[..., i, :].unsqueeze(-2)
     return (y + mix).type_as(x)
-
-
-def _fused_pre(x, pre_mix):
-    out = read_streams(x, pre_mix)
-    return hc_pre(x, pre_mix) if out is None else out
-
-
-def _fused_post(x, residual, post, comb):
-    out = write_streams(x, residual, post, comb)
-    return hc_post(x, residual, post, comb) if out is None else out
 
 
 def _window_idxs(

@@ -175,3 +175,28 @@ def read_streams(x, pre):
 
 def write_streams(x, residual, post, comb):
     return _guarded(_run, _write, x, residual, post, comb)
+
+
+# Not in modeling.py: unsloth_zoo compiles the functions of that file as whole graphs, which cannot call hc.
+def mixing(hc, x, one_token, fuse):
+    """What hc makes of x, and the functions that read and write the streams with it."""
+    from . import modeling
+
+    if one_token:
+        return modeling._token_mixing(hc, x), modeling.hc_pre, modeling.hc_post
+    out = fused_mixing(hc, x, fuse)
+    if out is None:
+        return hc(x), modeling.hc_pre, modeling.hc_post
+    return out, _pre, _post
+
+
+def _pre(x, pre_mix):
+    from . import modeling
+    out = read_streams(x, pre_mix)
+    return modeling.hc_pre(x, pre_mix) if out is None else out
+
+
+def _post(x, residual, post, comb):
+    from . import modeling
+    out = write_streams(x, residual, post, comb)
+    return modeling.hc_post(x, residual, post, comb) if out is None else out
