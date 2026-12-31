@@ -7,7 +7,7 @@ import asyncio
 import re
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from loggers import get_logger
 
@@ -482,6 +482,7 @@ class ModelKeeper:
         model: str,
         cancel: Optional[threading.Event] = None,
         attended: bool = True,
+        may_replace: Optional[Callable[[], None]] = None,
     ) -> tuple[Optional[bool], str]:
         from fastapi import HTTPException
 
@@ -490,7 +491,11 @@ class ModelKeeper:
         from core.scheduled_tasks.scheduler import _error_text
         from hub.services.models.account_access import gpu_busy_error
         from models.inference import LoadRequest
-        from routes.inference import _with_saved_settings, load_model_gated
+        from routes.inference import (
+            _with_saved_settings,
+            load_model_gated,
+            require_for_model_switch,
+        )
 
         from core.scheduled_tasks.scheduler import _PATH_WITH_QUANT
 
@@ -502,10 +507,13 @@ class ModelKeeper:
         if variant:
             body["gguf_variant"] = variant
         self.claw.emit("status", f"Loading {model}.")
+        request = self.internal_request("/api/inference/load")
+        if may_replace is not None:
+            require_for_model_switch(request.scope, may_replace)
         try:
             await load_model_gated(
                 await _with_saved_settings(LoadRequest.model_validate(body)),
-                self.internal_request("/api/inference/load"),
+                request,
                 self.claw.owner_subject,
                 user_initiated = attended,
                 impl_kwargs = {"load_cancel_event": cancel} if cancel else None,
@@ -528,23 +536,41 @@ class ModelKeeper:
         cancel: Optional[threading.Event] = None,
     ) -> Any:
         from core.inference.llama_keepwarm import unattended_activity
-        from core.scheduled_tasks.scheduler import RunFailed, _plan_swap, _restore_after_swap
+        from core.scheduled_tasks.scheduler import (
+            RunFailed,
+            _plan_swap,
+            _require_still_away,
+            _restore_after_swap,
+        )
 
         task = {
             "ownerSubject": self.claw.owner_subject,
             "timezone": job["timezone"],
             "id": f"claw:{job['id']}",
         }
+        in_use = f"{model_label(model)} loads when nobody is using the current model."
         try:
             swap = await _plan_swap(task, model, unattended, None)
         except RunFailed:
-            raise TurnFailed(
-                WAITING, f"{model_label(model)} loads when nobody is using the current model."
-            ) from None
+            raise TurnFailed(WAITING, in_use) from None
+        refused = []
+
+        def still_away() -> None:
+            # Under the load's own gate: the owner can have come back while this load waited for it.
+            try:
+                _require_still_away(swap, run_counted = False)
+            except RunFailed:
+                refused.append(True)
+                raise
+
         with unattended_activity():
-            ok, detail = await self.load_model(model, cancel, attended = False)
+            ok, detail = await self.load_model(
+                model, cancel, attended = False, may_replace = still_away if unattended else None
+            )
         if ok:
             return swap
+        if refused:
+            raise TurnFailed(WAITING, in_use)
         # A failed load can have unloaded the model it was replacing: put that back, as scheduled tasks do.
         await _restore_after_swap(swap, self.claw.app)
         if cancel is not None and cancel.is_set():

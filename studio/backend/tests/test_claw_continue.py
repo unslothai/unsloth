@@ -421,7 +421,7 @@ async def test_stopping_a_job_stops_the_load_of_its_model(claw, monkeypatch):
     async def load(
         model,
         cancel = None,
-        attended = True,
+        **_,
     ):
         loading.set()
         until = time.monotonic() + 3
@@ -440,3 +440,41 @@ async def test_stopping_a_job_stops_the_load_of_its_model(claw, monkeypatch):
     assert await _until(lambda: not service.runner.tasks)
     assert ended == [True] and restored == [swap] and script.calls == []
     assert run()["status"] == "stopped"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unattended", [True, False])
+async def test_a_scheduled_job_leaves_a_model_the_owner_just_loaded(claw, monkeypatch, unattended):
+    from core.inference import llama_keepwarm
+    from routes import inference
+
+    service, _, _ = claw
+    loaded = []
+
+    async def planned(*_):
+        return SimpleNamespace(attended = llama_keepwarm.attended_stamp(), model = "m")
+
+    async def settings(request):
+        # The owner uses Chat while the job's load waits.
+        monkeypatch.setattr(llama_keepwarm, "attended_stamp", lambda: "the owner is back")
+        return request
+
+    async def gated(request, fastapi_request, *_, **__):
+        inference._check_switch_precondition(fastapi_request)
+        loaded.append(request.model_path)
+
+    async def restore(*_):
+        pass
+
+    monkeypatch.setattr(scheduler, "_plan_swap", planned)
+    monkeypatch.setattr(scheduler, "_restore_after_swap", restore)
+    monkeypatch.setattr(inference, "_with_saved_settings", settings)
+    monkeypatch.setattr(inference, "load_model_gated", gated)
+    borrowing = service.models.borrow({"id": "j", "timezone": "UTC"}, "org/m-GGUF:Q4", unattended)
+    if unattended:
+        with pytest.raises(TurnFailed) as raised:
+            await borrowing
+        assert raised.value.code == models.WAITING and loaded == []
+    else:
+        await borrowing
+        assert loaded == ["org/m-GGUF"]

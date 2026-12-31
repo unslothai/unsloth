@@ -983,10 +983,10 @@ async def _plan_swap(task: dict, model: str, unattended: bool, carried: Optional
     )
 
 
-def _require_still_away(swap: _Swap) -> None:
+def _require_still_away(swap: _Swap, run_counted: bool = True) -> None:
     from core.inference.llama_keepwarm import attended_stamp, other_inference_request_count
     if attended_stamp() != swap.attended or other_inference_request_count(
-        current_request_counted = True
+        current_request_counted = run_counted
     ):
         raise RunFailed("model_busy")
 
