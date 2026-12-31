@@ -408,7 +408,7 @@ export function expandQuantFavorites<
       }
     }
     if (quants.size === 0) {
-      return [row];
+      return [whole.length > 1 ? { ...row, favoriteKeys: whole } : row];
     }
     const soleQuant = whole.length > 0 ? norm(soleQuantOf(row)) : "";
     const sole = quants.get(soleQuant);

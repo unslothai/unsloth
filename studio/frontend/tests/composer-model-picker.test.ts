@@ -1874,6 +1874,7 @@ test("Favorites lists a model and quant once, and its star removes every pin beh
     [[`${id}::Q8_0`, lower, "org/X", "org/Y"], null],
     [[id, `${id}::Q8_0`, "org/X", "org/Y"], "Q8_0"],
     [[id, "org/X", `${id}::Q8_0`, "org/Y"], "Q8_0"],
+    [[id, "org/m-gguf", "org/X", "org/Y"], null],
   ] as const) {
     const [row] = list(id, [...pinned], sole);
     const keys = row.favoriteKeys ?? [];
