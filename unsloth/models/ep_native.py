@@ -2881,6 +2881,7 @@ def ep_trainer_setup(trainer):
                     trainer.optimizer, _tpn()._resume_torch_load(path)
                 )
             )
+        portable_resume.load_entropy_control(trainer, checkpoint)
         return None
 
     if getattr(trainer.args, "load_best_model_at_end", False) and getattr(

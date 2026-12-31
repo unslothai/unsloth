@@ -10,6 +10,8 @@ import importlib.metadata
 import importlib.util
 import logging
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -28,9 +30,14 @@ _STILL_WORKS = (
     "not load now"
 )
 
+# torch's inductor refuses older cards (GTX 900 / 10): GPUTooOldForTriton.
+TRITON_MIN_CAPABILITY = (7, 0)
+
 _LOCK = threading.Lock()
 _CHECKED = False
 _OFF_REASON: str | None = None
+_NOTICE: str | None = None
+_COMMAND: str | None = None
 
 # Memoised answers that may predate the check.
 _STALE_CACHE_NAMES = ("kernel", "triton", "toolchain", "torch_compile_runtime")
@@ -42,6 +49,10 @@ def triton_off_reason() -> str | None:
     if _OFF_REASON is not None or not _enabled():
         return _OFF_REASON
     return _too_old_for_smart_app_control() or _off_already()
+
+
+def slower_status() -> dict[str, str | None]:
+    return {"slower_notice": _NOTICE, "slower_command": _COMMAND}
 
 
 def _enabled() -> bool:
@@ -68,6 +79,77 @@ def note_refusal(exc: BaseException) -> bool:
         return False
     os.environ[REFUSED_ENV] = "1"
     return True
+
+
+def card_below_triton(index: int | None = None) -> str | None:
+    try:
+        import torch  # noqa: PLC0415
+
+        if getattr(torch.version, "hip", None):
+            return None
+        major, minor = torch.cuda.get_device_capability(index)[:2]
+        if (major, minor) >= TRITON_MIN_CAPABILITY:
+            return None
+        name = torch.cuda.get_device_name(index)
+    except Exception:  # noqa: BLE001
+        return None
+    lowest = ".".join(map(str, TRITON_MIN_CAPABILITY))
+    return f"{name} has compute capability {major}.{minor}, and Triton needs {lowest} or newer"
+
+
+def _off_for_the_card(
+    ordinal: int | None,
+    log: logging.Logger,
+    media: str | None = None,
+    replaces: bool = False,
+) -> bool:
+    global _CHECKED
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return False
+    count = torch.cuda.device_count()
+    too_old = card_below_triton(ordinal) if count else None
+    if too_old is None:
+        return False
+    if _CHECKED and (replaces or _another_model_uses_triton(media)):
+        return False
+    _switch_off(too_old)
+    _CHECKED = True
+    newer = any(card_below_triton(i) is None for i in range(count))
+    log.info(
+        "Triton and torch.compile stay off: %s. Pictures and videos still work, only slower.%s",
+        too_old,
+        " Restart Studio before using the newer card again." if newer else "",
+    )
+    return True
+
+
+_MEDIA_BACKENDS = {
+    "image": ("core.inference.diffusion", "_diffusion_backend"),
+    "video": ("core.inference.video", "_backend"),
+}
+
+
+def _another_model_uses_triton(media: str | None) -> bool:
+    """Without Triton a loaded model still renders, only slower, so a load beside it leaves Triton on."""
+    for kind, (home, name) in _MEDIA_BACKENDS.items():
+        backend = getattr(sys.modules.get(home), name, None)
+        if media is None or kind == media or backend is None:
+            continue
+        # Read without the backend's lock: a load may hold it for minutes.
+        for model in (backend._state, backend._loading):
+            if (
+                model is not None
+                and getattr(model, "error", None) is None
+                and getattr(model, "engine", None) != "sd_cpp"
+            ):
+                return True
+    return False
+
+
+def card_after_unload(log: logging.Logger, ordinal: int | None, media: str) -> None:
+    if _CHECKED:
+        ensure_triton_builds(log, ordinal, media)
 
 
 def _off_already() -> str | None:
@@ -195,6 +277,71 @@ def _explain(exc: BaseException) -> tuple[str, str]:
     return f"{type(exc).__name__}: {str(exc)[:200]}", "Fix that"
 
 
+def _package_specs() -> list[str]:
+    if sys.platform == "win32":
+        from ._msvc_env import _triton_windows_spec  # noqa: PLC0415
+        return [_triton_windows_spec()]
+    try:
+        for line in importlib.metadata.requires("torch") or ():
+            spec = line.split(";")[0].strip()
+            if re.match(r"(pytorch-)?triton\b", spec):
+                return [*_rocm_index(spec), spec]
+    except Exception:  # noqa: BLE001
+        logger.debug("torch's own requirement could not be read", exc_info = True)
+    return ["triton"]
+
+
+def _rocm_index(spec: str) -> list[str]:
+    """PyPI has no Triton for the ROCm builds of torch."""
+    rocm = re.search(r"\+rocm(\d+\.\d+)(\.[1-9]\d*)?", importlib.metadata.version("torch"))
+    if rocm is None:
+        return []
+    if re.search(r"\+.*rocm", spec):
+        if tuple(map(int, rocm[1].split("."))) >= (7, 13):
+            return ["--index-url", "https://repo.amd.com/rocm/whl-multi-arch/"]
+        release = rocm[1] + (rocm[2] or "")
+        return ["--find-links", f"https://repo.radeon.com/rocm/manylinux/rocm-rel-{release}/"]
+    return ["--index-url", f"https://download.pytorch.org/whl/rocm{rocm[1]}"]
+
+
+def _shell_line(parts: list[str]) -> str:
+    if sys.platform != "win32":
+        return shlex.join(parts)
+    line = " ".join(f'"{part}"' if re.search(r"[^\w.:/\\=-]", part) else part for part in parts)
+    # PowerShell runs a quoted program only after its call operator.
+    return f"& {line}" if line.startswith('"') else line
+
+
+def _uv() -> str | None:
+    try:
+        from utils.mlx_repair import _uv_executable, uv_for_a_users_shell  # noqa: PLC0415
+        return uv_for_a_users_shell(_uv_executable())
+    except Exception:  # noqa: BLE001 - a hint must never raise
+        logger.debug("uv could not be looked up", exc_info = True)
+        return None
+
+
+def _install_command(*flags: str) -> str:
+    """For Studio's own environment, which uv makes without pip."""
+    uv = _uv()
+    python = sys.executable or "python"
+    if uv is None and importlib.util.find_spec("pip") is not None:
+        head = [python, "-m", "pip", "install"]
+    else:
+        head = [uv or "uv", "pip", "install", "--python", python]
+    return _shell_line([*head, *flags, *_package_specs()])
+
+
+def _explain_import(exc: BaseException) -> tuple[str, str, str]:
+    if isinstance(exc, ModuleNotFoundError) and exc.name == "triton":
+        return "the triton package is not installed", "Install it", _install_command()
+    return (
+        f"the triton package cannot be imported ({type(exc).__name__}: {str(exc)[:200]})",
+        "Install it again",
+        _install_command("--force-reinstall"),
+    )
+
+
 def refusal_fix() -> str:
     if importlib.util.find_spec("unsloth_triton_helper") is None:
         return (
@@ -212,12 +359,25 @@ def precision_blocked_reason() -> str | None:
     return f"it needs Triton, which is off here ({reason}){fix}"
 
 
+def _hide_mslk(saved: dict) -> None:
+    """mslk imports Triton at the top, and importing torchao (so every pipeline) or xformers imports mslk."""
+    if "mslk" in sys.modules and "torchao" in sys.modules:
+        return
+    saved.update({n: m for n, m in sys.modules.items() if n == "mslk" or n.startswith("mslk.")})
+    for name in ("mslk", *(n for n in saved if n.startswith("mslk."))):
+        sys.modules[name] = None  # type: ignore[assignment]
+    from ._torchao_stub import hide_xformers_built_for_another_torch  # noqa: PLC0415
+
+    hide_xformers_built_for_another_torch()
+
+
 def _switch_off(reason: str) -> None:
     global _OFF_REASON
     _OFF_REASON = reason
     # ``import triton`` now raises ImportError, the case every Triton path already handles.
     saved = {n: m for n, m in sys.modules.items() if n == "triton" or n.startswith("triton.")}
     sys.modules.update(dict.fromkeys(("triton", *saved)))  # type: ignore[arg-type]
+    _hide_mslk(saved)
     # Back at exit, or Triton's library prints leak notices.
     atexit.register(sys.modules.update, saved)
     for name, module in list(sys.modules.items()):
@@ -272,9 +432,18 @@ def _too_old_for_smart_app_control() -> str | None:
     )
 
 
-def _give_up(exc: BaseException, log: logging.Logger) -> None:
-    reason, fix = _explain(exc)
+def _give_up(
+    exc: BaseException,
+    log: logging.Logger,
+    explain = _explain,
+) -> None:
+    global _NOTICE, _COMMAND
+    reason, fix, *command = explain(exc)
     _switch_off(reason)
+    if command:
+        _COMMAND = command[0]
+        fix = f"{fix}: {_COMMAND}"
+    _NOTICE = f"Triton cannot build GPU kernels here: {reason}. {fix}, then restart Studio."
     log.warning(
         "Triton cannot build GPU kernels on this machine: %s. %s. %s, then restart Studio.",
         reason,
@@ -284,17 +453,23 @@ def _give_up(exc: BaseException, log: logging.Logger) -> None:
     log.debug("Triton could not start", exc_info = exc)
 
 
-def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
-    """Call before a load uses the GPU; False means Triton is off until Studio restarts."""
-    global _CHECKED
+def ensure_triton_builds(
+    log: logging.Logger | None = None,
+    ordinal: int | None = None,
+    media: str | None = None,
+    replaces: bool = False,
+) -> bool:
+    global _CHECKED, _NOTICE
     log = log or logger
-    if _CHECKED:
-        return _OFF_REASON is None
+    if _OFF_REASON is not None:
+        return False
     if not _enabled():
         return True
     with _LOCK:
+        if _OFF_REASON is not None:
+            return False
         if _CHECKED:
-            return _OFF_REASON is None
+            return not _off_for_the_card(ordinal, log, media, replaces)
         try:
             import torch  # noqa: PLC0415
 
@@ -303,28 +478,34 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
             refused = _too_old_for_smart_app_control()
             if refused is not None:
                 _switch_off(refused)
+                _NOTICE = f"Triton stays off: {refused}."
                 _CHECKED = True
                 log.warning("Triton stays off: %s. %s.", refused, _STILL_WORKS)
                 return False
             off = _off_already()
             if off is not None:
                 _switch_off(off)
+                if refused_before():
+                    _NOTICE = f"Triton stays off: {off}. {refusal_fix()}, then restart Studio."
                 log.info(
                     "Triton stays off: %s. %s. Restart Studio to try again.", off, _STILL_WORKS
                 )
                 _CHECKED = True
                 return False
+            if _off_for_the_card(ordinal, log):
+                return False
             try:
                 import triton  # noqa: PLC0415
             except Exception as exc:  # noqa: BLE001
-                if not note_refusal(exc):
+                if _is_out_of_memory(exc):
                     raise
-                _give_up(exc, log)
+                # torch.compile on a GPU raises TritonMissing at the first call, not every caller catches that
+                _give_up(exc, log, _explain if note_refusal(exc) else _explain_import)
                 _CHECKED = True
                 return False
 
             usable = callable(getattr(triton, "jit", None))
-        except Exception as exc:  # noqa: BLE001 - no Triton: every path has handled that already
+        except Exception as exc:  # noqa: BLE001
             if _is_out_of_memory(exc):
                 raise
             usable = False
@@ -332,6 +513,9 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
             _CHECKED = True
             return True
         _load_triton_compiler()
+        from utils.torch_native_fallback import triton_without_compiler  # noqa: PLC0415
+
+        triton_without_compiler()  # first: it would drop a compiler that is still to be downloaded
         if sys.platform.startswith("linux"):
             from ._linux_cc import ensure_linux_c_compiler  # noqa: PLC0415
             ensure_linux_c_compiler(log, warn = False)

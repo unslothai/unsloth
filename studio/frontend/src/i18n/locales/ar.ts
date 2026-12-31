@@ -228,6 +228,7 @@ export const ar = {
     noResult: "لم يُرجع النموذج صورة. حاول مرة أخرى.",
     loadFailed: "تعذّر تحميل {model}. افتحه مرة واحدة في صفحة الصور ثم حاول مرة أخرى.",
     cannotEdit: "يمكن للنموذج {model} إنشاء صور جديدة فقط. اختر نموذجًا آخر لتعديل هذه الصورة.",
+    pickGone: "النموذج {model} غير متاح الآن. اختر نموذجًا آخر لهذا التعديل.",
     notExtended: "تعذّر توسيع الصورة",
     notExtendedHint: "ترك النموذج الحواف الجديدة فارغة. لم يتغير شيء.",
     notExtendedPaid: "ترك النموذج الحواف الجديدة فارغة. لا يزال المزوّد يحاسبك على هذا الطلب. ستظهر الصورة في معرضك خلال بضع دقائق مع العلامة «{mark}».",
@@ -1143,6 +1144,10 @@ export const ar = {
     title: "النموذج يعمل ببطء",
     description:
       "يستخدم برنامج آخر ذاكرة بطاقة الرسومات. أغلقه لاستعادة السرعة الكاملة.",
+    ownDescription:
+      "يستخدم نموذج آخر من Unsloth، مثل نموذج الصوت، ذاكرة بطاقة الرسومات. ألغِ تحميله أو شغّله على المعالج، ثم حمّل نموذج الدردشة من جديد.",
+    reloadDescription:
+      "أصبحت ذاكرة بطاقة الرسومات متاحة من جديد، لكن جزءًا من النموذج ما زال في ذاكرة النظام. حمّل النموذج من جديد لاستعادة السرعة الكاملة.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1399,6 +1404,8 @@ export const ar = {
       translate: "الترجمة",
       characters: "الشخصيات",
       monitor: "المراقبة",
+      usage: "الاستخدام",
+      usageDetails: "عرض تفاصيل الاستخدام",
       assistants: "المساعدون",
       imagesDescription: "توليد الصور",
       videoDescription: "توليد الفيديو",
@@ -3860,6 +3867,15 @@ export const ar = {
       monitorWindowOff: "إيقاف",
       monitorRefresh: "معدل التحديث",
       monitorRefreshDescription: "المعدلات الأبطأ تستهلك موارد أقل من المعالج والشبكة عبر اتصال بعيد.",
+      monitorHistoryShort: "تسجيل السجل",
+      monitorHistory: "تسجيل السجل في الخلفية",
+      monitorHistoryDescription: "يأخذ قراءة كل {seconds} ثوانٍ أثناء تشغيل Unsloth، حتى دون فتح أي شاشة مراقبة، ويحتفظ بها لمدة {days} يومًا. يستهلك قدرًا قليلًا من المعالج وقد يُبقي بعض معالجات الرسومات في الحواسيب المحمولة نشطة.",
+      monitorHistorySaved: "السجل المحفوظ",
+      monitorHistorySavedDescription: "{size} منذ {date}",
+      monitorHistoryClear: "مسح",
+      monitorHistoryClearTitle: "مسح السجل المحفوظ؟",
+      monitorHistoryClearDescription: "ستُحذف كل القراءات المسجلة. لا يمكن التراجع عن هذا.",
+      monitorHistoryError: "تعذر تحديث سجل المراقبة",
       monitorWindowUnit: "د",
       showFloatingWindow: "إظهار النافذة العائمة",
       showFloatingWindowDescription: "أبقِ استخدام المعالج والذاكرة ووحدة الرسوميات ظاهرًا فوق Unsloth.",
@@ -3922,6 +3938,8 @@ export const ar = {
         title: "أجهزة GPU",
         memory: "ذاكرة GPU",
         sharedWithSystemRam: "مشتركة مع ذاكرة النظام",
+        noGgufKernels:
+          "لا تستخدم نماذج GGUF هذه البطاقة: محرك llama.cpp المثبّت لا يحتوي على شيفرة لها.",
         estimatedAvailable: "المتاح تقديريًا: {value}",
         alsoSystemRam: "يمكنه أيضًا استعارة ما يصل إلى {value} من ذاكرة النظام",
         llamaCppBuild: "إصدار Unsloth optimized llama.cpp لـ {backend}",
@@ -5898,6 +5916,7 @@ export const ar = {
         "احتمال Dropout لطبقات LoRA لتقليل فرط التخصيص.",
       visionLayers: "طبقات الرؤية",
       languageLayers: "طبقات اللغة",
+      audioLayers: "طبقات الصوت",
       attentionModules: "وحدات الانتباه",
       mlpModules: "وحدات MLP",
       targetModules: "الوحدات المستهدفة",
@@ -6074,6 +6093,10 @@ export const ar = {
         preferencePromptLength: "يجب أن يكون الطول الأقصى للموجّه أقصر من طول السياق.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
+        audioLoraTargetRequired:
+          "لا يوجد ما يُدرَّب. فعّل طبقات اللغة أو الصوت، ووحدات الانتباه أو وحدات MLP.",
+        imageLoraTargetRequired:
+          "لا يوجد ما يُدرَّب. فعّل طبقات الرؤية أو اللغة، ووحدات الانتباه أو وحدات MLP.",
         cptLoraTargetRequired:
           "حدد وحدة إسقاط واحدة على الأقل، مثل q_proj. يتدرب embed_tokens وlm_head مع LoRA، وليس بمفردهما.",
         decisionColumnsMissing:
@@ -7347,6 +7370,7 @@ export const ar = {
     selectItem: "تحديد {name}",
     selection: {
       startChat: "بدء محادثة",
+      joinClips: "دمج المقاطع",
       move: "نقل",
       selectAll: "تحديد الكل",
       countOfTotal: "{count} من {total} محددة",
@@ -7358,6 +7382,7 @@ export const ar = {
       chatWithModel: "الدردشة مع هذا النموذج",
       editImage: "تعديل الصورة",
       makeVideo: "إنشاء فيديو",
+      joinBefore: "دمج مع المقطع السابق",
       addToFavorites: "إضافة إلى المفضلة",
       regenerateTitle: "إعادة إنشاء العنوان",
       removeFromFavorites: "إزالة من المفضلة",
@@ -9621,6 +9646,10 @@ export const ar = {
       localCounting: "جارٍ التحقق من الملفات التي تخص هذا النموذج…",
       localFiles: "الملفات التي ستُحذف: {count} ({size})",
       localKept: "ليست جزءًا من هذا النموذج وستبقى في المجلد: {names}",
+      foreign: "يحتوي هذا المجلد أيضًا على ملفات ليست من Unsloth: {names}. سيتم حذفها أيضًا.",
+      foreignMore: "{names} و{count} أخرى",
+      foreignFolder: "{name} (مجلد، عدد الملفات: {count})",
+      foreignFolderOne: "{name} (مجلد، ملف واحد)",
       namesPair: "{first} و{second}",
       namesMore: "{first} و{second} و{count} أخرى",
       blocked: "هذه أصول مشتركة لا يزال {models} يحتاج إليها، لذا لا يمكن إزالتها بعد. احذف تلك النماذج أولًا.",
@@ -9629,8 +9658,11 @@ export const ar = {
       deleteAll: "حذف الكل ({count})",
       folder: "المجلد: {path}",
       reclaimed: "يحرّر {size} من مساحة القرص.",
+      ownParts: "يشمل ذلك ملفات هذا النموذج في {assets} ({size}).",
       retained: "تبقى {size} من الأصول المشتركة على القرص: لا يزال {models} يحتاج إلى {assets}.",
       freeable: "يترك هذا أيضًا {size} من الأصول المشتركة ({assets}) لا يحتاج إليها أي شيء آخر. أزلها باستخدام «تحرير المساحة» في علامة تبويب «على الجهاز».",
+      unread: "لا يستطيع Unsloth قراءة {path} الآن. قد يحتاج نموذج موجود هناك إلى هذه الملفات.",
+      ownFiles: "يوجد {names} في أحد مجلداتك الخاصة. يتوقف Unsloth أيضًا عن احتسابه عند إزالة ذلك المجلد من مجلدات النماذج.",
     },
     transport: {
       title: "وضع نقل مختلف",

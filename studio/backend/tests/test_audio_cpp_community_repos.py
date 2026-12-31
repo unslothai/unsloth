@@ -102,7 +102,9 @@ def test_search_finds_repos_by_tag_and_by_file_and_keeps_look_alikes_out(monkeyp
     monkeypatch.setattr(
         "huggingface_hub.HfApi", lambda token: SimpleNamespace(list_models = list_models)
     )
-    monkeypatch.setattr(acm, "_hub_listing", lambda repo, *_a: [RepoFile(hub[repo][0][0], 1000)])
+    monkeypatch.setattr(
+        acm, "_public_files", lambda repo, _commit: ([RepoFile(hub[repo][0][0], 1000)], "")
+    )
     monkeypatch.setattr(acm, "read_remote_header", lambda repo, *_a, **_kw: hub[repo][0][1])
     found = audio_cpp_search.search("kokoro")
     assert [(row.id, row.tools) for row in found.models] == [
@@ -281,7 +283,9 @@ def test_a_hub_that_stalls_does_not_hold_the_search(monkeypatch):
 @pytest.mark.parametrize("header", [_header("kokoro_tts"), None])
 def test_only_a_header_marks_a_found_repo_as_audio(monkeypatch, header):
     info = SimpleNamespace(id = "ann/tagged", tags = ["audio.cpp"], gated = False, downloads = 1)
-    monkeypatch.setattr(acm, "_hub_listing", lambda *_a: [RepoFile("kokoro-q8_0.gguf", 1000)])
+    monkeypatch.setattr(
+        acm, "_public_files", lambda *_a: ([RepoFile("kokoro-q8_0.gguf", 1000)], "")
+    )
     monkeypatch.setattr(acm, "read_remote_header", lambda *_a, **_kw: header)
     row, answered = audio_cpp_search._row(info)
     assert row.id == "ann/tagged" and answered is (header is not None)
@@ -291,7 +295,7 @@ def test_only_a_header_marks_a_found_repo_as_audio(monkeypatch, header):
 def test_a_repo_whose_config_was_cut_off_is_read_again(monkeypatch):
     info = SimpleNamespace(id = "ann/cut-row", tags = ["audio.cpp"], gated = False, downloads = 1)
     cut = AudioCppHeader("audiocpp", "qwen3_tts", {"tasks": ["tts"]}, complete = False)
-    monkeypatch.setattr(acm, "_hub_listing", lambda *_a: [RepoFile("weights.gguf", 1000)])
+    monkeypatch.setattr(acm, "_public_files", lambda *_a: ([RepoFile("weights.gguf", 1000)], ""))
     monkeypatch.setattr(acm, "read_remote_header", lambda *_a, **_kw: cut)
     row, answered = audio_cpp_search._row(info)
     assert row.id == "ann/cut-row" and answered is False
@@ -417,3 +421,169 @@ def test_a_model_in_the_root_keeps_the_only_vision_file(main, vision, expected):
     assert [f.path for f in plan.expected_files if "mmproj" in f.path] == (
         [expected] if expected else []
     )
+
+
+def _found(name, sha, downloads):
+    siblings = [SimpleNamespace(rfilename = f"{name}-q8_0.gguf")]
+    return SimpleNamespace(
+        id = f"ann/{name}",
+        sha = sha * 40,
+        tags = ["audio.cpp"],
+        gguf = None,
+        siblings = siblings,
+        downloads = downloads,
+        gated = False,
+    )
+
+
+def test_first_rows_come_early_and_later_ones_only_join_at_the_end(monkeypatch):
+    import threading
+    import time
+
+    listed = [_found("a", "1", 9), _found("slow", "2", 8), _found("c", "3", 7)]
+    monkeypatch.setattr(
+        audio_cpp_search, "_list", lambda _q, lane: listed if lane == "audio.cpp" else []
+    )
+    go = threading.Event()
+
+    def row(info):
+        if info.id == "ann/slow":
+            go.wait(30)
+        name = info.id.partition("/")[2]
+        found = AudioCatalogModel(
+            id = info.id, repo_id = info.id, source = "community", display_name = name
+        )
+        return found, True
+
+    monkeypatch.setattr(audio_cpp_search, "_row", row)
+    try:
+        started = time.monotonic()
+        first = audio_cpp_search.search("voice")
+        assert time.monotonic() - started < 5
+        assert [m.id for m in first.models] == ["ann/a"] and first.pending == 1
+        monkeypatch.setattr(audio_cpp_search, "_IN_ORDER_SECONDS", 0.0)
+        assert [m.id for m in audio_cpp_search.search("voice").models] == ["ann/a", "ann/c"]
+    finally:
+        go.set()
+    last = audio_cpp_search.search("voice")
+    assert [m.id for m in last.models] == ["ann/a", "ann/slow", "ann/c"] and last.pending == 0
+
+
+def test_polls_of_a_partly_answered_search_do_not_ask_for_the_list_again(monkeypatch):
+    import threading
+    from concurrent.futures import wait
+
+    asked, go = [], threading.Event()
+
+    def lane(_query, name):
+        asked.append(name)
+        return [_found("a", "1", 9)] if name == "audio.cpp" else None
+
+    monkeypatch.setattr(audio_cpp_search, "_list", lane)
+    monkeypatch.setattr(audio_cpp_search, "_IN_ORDER_SECONDS", 0.0)
+    monkeypatch.setattr(audio_cpp_search, "_row", lambda _info: (go.wait(30) and None, True))
+    try:
+        for _poll in range(3):
+            found = audio_cpp_search.search("voice", wait_seconds = 0.01)
+            assert found.pending == 1 and found.complete is False
+        assert len(asked) == len(set(asked))
+    finally:
+        go.set()
+    wait([job for _asked, job in list(audio_cpp_search._reading.values())])
+    before = len(asked)
+    with pytest.raises(audio_cpp_search.HubUnreachable):
+        audio_cpp_search.search("voice")
+    assert len(asked) == 2 * before
+
+
+def test_after_a_restart_an_unchanged_public_repo_is_not_listed_again(tmp_path, monkeypatch):
+    public = [_found("a", "1", 9), _found("b", "2", 8)]
+    asked = []
+
+    class Api:
+        def __init__(self, token = None):
+            assert token is False
+
+        def list_models(self, *, filter, **_kwargs):
+            return public if filter == "audio.cpp" else []
+
+        def model_info(self, repo_id, *, revision, files_metadata, timeout):
+            assert files_metadata and timeout
+            asked.append((repo_id, revision))
+            name = f"{repo_id.partition('/')[2]}-q8_0.gguf"
+            files = [SimpleNamespace(rfilename = name, size = 1000, lfs = None)]
+            return SimpleNamespace(sha = revision, siblings = files)
+
+    headers = []
+
+    def header(
+        repo_id,
+        _path,
+        _token,
+        *,
+        revision = None,
+        **_kw,
+    ):
+        headers.append((repo_id, revision))
+        return _header("kokoro_tts", "tts")
+
+    monkeypatch.setattr("huggingface_hub.HfApi", Api)
+    monkeypatch.setattr(acm, "read_remote_header", header)
+
+    def after_restart():
+        asked.clear()
+        acm.forget()
+        acm._listing_cache.clear()
+        audio_cpp_search.forget_searches()
+        return [(m.id, m.size_bytes, m.tools) for m in audio_cpp_search.search("").models]
+
+    both = after_restart()
+    assert [m[0] for m in both] == ["ann/a", "ann/b"]
+    assert sorted(asked) == sorted(headers) == [("ann/a", "1" * 40), ("ann/b", "2" * 40)]
+    assert after_restart() == both and asked == []
+    public[0] = _found("a", "3", 9)
+    assert after_restart() == both and asked == [("ann/a", "3" * 40)]
+    gone = public.pop(0)
+    assert [m[0] for m in after_restart()] == ["ann/b"] and asked == []
+    public.insert(0, gone)
+    for saved in (tmp_path / "studio-cache").rglob("audio_cpp_listings/*.json"):
+        saved.write_text("{damaged")
+    assert after_restart() == both and len(asked) == 2
+
+
+def test_a_header_longer_than_the_read_is_kept_but_a_broken_read_is_not(monkeypatch):
+    from core.inference import diffusion_compat
+
+    whole = bytearray(_damaged_gguf("kokoro_tts", {"tasks": ["tts"]}, None))
+    whole[16:24] = struct.pack("<Q", 5)
+    whole += struct.pack("<Q", 13) + b"general.words" + struct.pack("<IQ", 8, 5 << 20)
+    whole += b"x" * (5 << 20)
+    cut, reads = [100_000], []
+
+    def read(
+        _repo,
+        _file,
+        _token,
+        *,
+        max_bytes,
+        revision = None,
+        **_kw,
+    ):
+        reads.append((max_bytes, revision))
+        return bytes(whole[: min(max_bytes, cut[0])])
+
+    monkeypatch.setattr(diffusion_compat, "_read_gguf_header", read)
+
+    def header():
+        reads.clear()
+        monkeypatch.setattr(acm, "_header_cache", {})
+        return acm.read_remote_header(
+            "ann/long", "w.gguf", False, size = 10**9, sha256 = "d" * 64, revision = "e" * 40
+        )
+
+    assert header().family == "kokoro_tts" and len(reads) == 2
+    cut[0] = 1 << 30
+    first = header()
+    assert reads == [(1 << 16, "e" * 40), (1 << 22, "e" * 40)] and first.complete is False
+    again = header()
+    assert reads == [] and again == first and again.spec == first.spec

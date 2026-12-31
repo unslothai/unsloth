@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import copy
 import types
 
 import pytest
@@ -78,6 +79,195 @@ def test_4bit(tensors, monkeypatch, storage):
     assert torch.equal(BNB._nf4_lora_add(layer, x)(delta.clone()), torch.addmm(delta, x, w.t()))
 
 
+def test_4bit_loaded_in_float32_under_a_bf16_autocast(tensors, monkeypatch):
+    w, x, delta, exact, dy = tensors
+    device = types.SimpleNamespace(type = "cuda", index = 0)
+    qs = types.SimpleNamespace(
+        quant_type = "nf4", shape = (N, K), dtype = torch.float32, blocksize = 64, nested = False,
+        state2 = None,
+    )  # fmt: skip
+    weight = types.SimpleNamespace(
+        dtype = torch.uint8, device = device, quant_state = qs, numel = lambda: N * K // 2
+    )
+    layer = types.SimpleNamespace(
+        weight = weight, bias = None, compute_dtype = torch.float32, compute_type_is_set = True
+    )
+    card = lambda dtype: types.SimpleNamespace(  # noqa: E731
+        device = device, dtype = dtype, shape = (M, K), numel = lambda: M * K
+    )
+    monkeypatch.setattr(BNB, "_ROCM", False)
+    monkeypatch.setattr(BNB, "_BNB_FUSED", False)
+    monkeypatch.setattr(BNB._U, "_USE_NF4_KERNELS", True)
+    assert BNB._nf4_lora_add(layer, card(BF16)) is None
+    with monkeypatch.context() as m:
+        m.setattr(torch, "is_autocast_enabled", lambda device_type: True)
+        m.setattr(torch, "get_autocast_dtype", lambda device_type: BF16)
+        assert BNB._nf4_lora_add(layer, card(BF16)) is not None
+        with monkeypatch.context() as off:
+            off.setattr(BNB, "_LINEAR", "0")
+            assert BNB._nf4_lora_add(layer, card(BF16)) is None
+        with monkeypatch.context() as rocm:
+            rocm.setattr(BNB, "_ROCM", True)
+            for adds in (False, True):
+                rocm.setattr(BNB, "_rocm_adds", lambda index: adds)
+                assert (BNB._nf4_lora_add(layer, card(BF16)) is not None) is adds
+        assert BNB._nf4_lora_add(layer, card(torch.float32)) is None
+        assert not BNB._eligible(layer, card(BF16), weight, qs)
+        m.setattr(torch, "get_autocast_dtype", lambda device_type: torch.float16)
+        assert BNB._nf4_lora_add(layer, card(BF16)) is None
+
+    packed = torch.zeros(N * K // 2, 1, dtype = torch.uint8)
+    packed.quant_state = qs
+    layer.weight = packed
+    monkeypatch.setattr(BNB, "_eligible", lambda *_: True)
+    monkeypatch.setattr(BNB._U, "fast_dequantize", lambda weight, qs, dtype: w.float())
+    _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
+
+
+@pytest.mark.parametrize("dtype", [BF16, torch.float32])
+def test_a_compiled_4bit_layer_saves_no_16bit_weight(tensors, monkeypatch, dtype):
+    _, x, delta, _, dy = tensors
+    packed = torch.arange(N * K // 2).remainder(251).to(torch.uint8).view(-1, 1)
+    packed.quant_state = types.SimpleNamespace(dtype = dtype)
+    layer = types.SimpleNamespace(weight = packed, compute_type_is_set = True)
+
+    def decode(weight, qs, dtype):
+        half = weight.view(N, K // 2).float() * 1e-4
+        return torch.cat((half, -half.flip(0)), dim = 1).to(qs.dtype)
+
+    w = decode(packed, packed.quant_state, None).to(BF16)
+    monkeypatch.setattr(BNB, "_eligible", lambda *_: True)
+    monkeypatch.setattr(BNB, "_ROCM", False)
+    monkeypatch.setattr(BNB, "_BNB_FUSED", False)
+    monkeypatch.setattr(BNB._U, "fast_dequantize", decode)
+    for name in ("_TRACE", "_CACHEABLE", "_TRACE_BF16"):
+        monkeypatch.setattr(BNB, name, True)
+    run = torch.compile(
+        lambda x, delta: BNB._nf4_lora_add(layer, x)(delta),
+        backend = "aot_eager_decomp_partition",
+        fullgraph = True,
+    )
+    x, delta = x.clone().requires_grad_(True), delta.clone().requires_grad_(True)
+    saved = []
+    with torch.autograd.graph.saved_tensors_hooks(lambda t: (saved.append(t), t)[1], lambda t: t):
+        y = run(x, delta)
+    assert torch.equal(y, torch.addmm(delta, x, w.t()))
+    assert not [t for t in saved if t.is_floating_point() and t.numel() == N * K]
+    dx, dd = torch.autograd.grad(y, (x, delta), dy)
+    assert torch.equal(dx, dy @ w) and torch.equal(dd, dy)
+
+
+class Params4bit(torch.nn.Parameter):
+    pass
+
+
+def _tp_layer(tp, outputs = N):
+    layer = torch.nn.Module()
+    layer.base_layer = torch.nn.Linear(K, outputs, bias = False)
+    layer.base_layer.compute_type_is_set, layer.base_layer.compute_dtype = True, BF16
+    layer.lora_A = torch.nn.ModuleDict({"default": torch.nn.Linear(K, 8, bias = False)})
+    layer.lora_B = torch.nn.ModuleDict({"default": torch.nn.Linear(8, outputs, bias = False)})
+    layer.lora_dropout = torch.nn.ModuleDict({"default": torch.nn.Identity()})
+    layer.active_adapters, layer.scaling = ["default"], {"default": 2.0}
+    layer.disable_adapters, layer.merged = False, False
+    layer._unsloth_tp_style = tp.COLWISE
+    return layer
+
+
+def test_every_tensor_parallel_layer_of_a_chain_keeps_the_fast_path_and_its_mode(tensors):
+    tp = pytest.importorskip("unsloth.models.tp_native")
+    chain, seen = [_tp_layer(tp, outputs = K) for _ in range(4)], []
+    for layer in chain:
+        W = torch.nn.Parameter(tensors[0][:K].clone(), requires_grad = False)
+        layer.base_layer.weight = W
+        local = torch.nn.Linear(K, K, bias = False, dtype = BF16)
+        local.weight = W
+
+        def add(
+            rows,
+            local = local,
+            W = W,
+        ):
+            seen.append(local.training)
+            return lambda delta: torch.addmm(delta, rows, W.t())
+
+        local._unsloth_lora_add = add
+        build = lambda base, shard: None  # noqa: E731
+        build.unsloth_name = "weight"
+        layer.base_layer.__dict__[tp._LOCAL_BASE] = (local, W, build)
+    for training, tokens in ((True, 64), (False, 64), (False, 1), (True, 64)):
+        x = tensors[1][:tokens].view(1, tokens, K)
+        seen.clear()
+        for layer in chain:
+            layer.train(training)
+            x = tp._tp_projection_compute(layer, x)
+        assert seen == ([] if tokens == 1 else [training] * len(chain))
+
+
+def test_tensor_parallel_keeps_pefts_order_for_qat(tensors, monkeypatch):
+    tp = pytest.importorskip("unsloth.models.tp_native")
+    layer, x = _tp_layer(tp), tensors[1].view(2, M // 2, K)
+    layer.base_layer.weight = torch.nn.Parameter(tensors[0], requires_grad = False)
+    first = tp._tp_projection_compute(layer, x)
+    layer.base_layer.weight_fake_quantizer = torch.nn.Identity()
+    qat = tp._tp_projection_compute(layer, x)
+    monkeypatch.setattr(tp, "_TP_LORA_FIRST", False)
+    assert torch.equal(qat, tp._tp_projection_compute(layer, x)) and not torch.equal(qat, first)
+
+
+@pytest.mark.parametrize("kind", ["4bit", "dense", "stand-in"])
+def test_tensor_parallel_keeps_a_small_lora(tensors, monkeypatch, kind):
+    tp = pytest.importorskip("unsloth.models.tp_native")
+    w, x, _, exact, dy = tensors
+    x = x.view(2, M // 2, K)
+    layer = _tp_layer(tp)
+    A, B = layer.lora_A["default"].weight, layer.lora_B["default"].weight
+    with torch.no_grad():
+        B.mul_(2e-4 * exact.norm() / (2 * x.view(-1, K).float() @ A.t() @ B.t()).norm())
+    if kind == "4bit":
+        packed = Params4bit(torch.zeros(N * K // 2, 1, dtype = torch.uint8), requires_grad = False)
+        packed.quant_state = types.SimpleNamespace(dtype = BF16, shape = (N, K))
+        layer.base_layer.weight = packed
+        monkeypatch.setattr(BNB, "_eligible", lambda *_: True)
+        monkeypatch.setattr(BNB, "_ROCM", False)
+        monkeypatch.setattr(BNB, "_BNB_FUSED", False)
+        for name in ("_TRACE", "_CACHEABLE", "_TRACE_BF16"):
+            monkeypatch.setattr(BNB, name, True)
+        monkeypatch.setattr(BNB._U, "fast_dequantize", lambda weight, qs, dtype: w)
+        bnb = pytest.importorskip("bitsandbytes")
+        monkeypatch.setattr(bnb, "matmul_4bit", lambda x, *args, **kwargs: x @ w.t())
+    else:
+        layer.base_layer.weight = torch.nn.Parameter(w, requires_grad = False)
+    if kind == "stand-in":
+        local = torch.nn.Linear(K, N, bias = False, dtype = BF16)
+        local.weight = layer.base_layer.weight
+        local._unsloth_lora_add = lambda rows: lambda delta: torch.addmm(delta, rows, w.t())
+        monkeypatch.setattr(tp, "_local_base", lambda base: local)
+
+    def kept(compute = tp._tp_projection_compute):
+        rows = x.clone().requires_grad_(True)
+        y = compute(layer, rows)
+        assert y.shape == (2, M // 2, N) and y.dtype is BF16
+        dx, da, db = torch.autograd.grad(y, (rows, A, B), dy.view_as(y))
+        flat, d = x.view(-1, K).float(), 2 * dy.float()
+        for got, want in (
+            (dx.view(-1, K), dy.float() @ w.float()),
+            (da, (d @ B).t() @ flat),
+            (db, d.t() @ (flat @ A.t())),
+        ):
+            assert (got.float() - want).norm() < 0.02 * want.norm()
+        term = 2 * flat @ A.t() @ B.t()
+        change = y.detach().view(-1, N).float() - exact.to(BF16).float()
+        return float(((change * term).sum() / term.square().sum()).detach())
+
+    assert 0.9 < kept() < 1.1
+    if not tp._TP_LORA_NO_COMPILED_ADDMM:
+        compiled = torch.compile(tp._tp_projection_compute, backend = "aot_eager", fullgraph = True)
+        assert 0.9 < kept(compiled) < 1.1
+    monkeypatch.setattr(BNB._U, "LORA_FUSED_PASSES", False)
+    assert kept() < 0.6
+
+
 def test_fp8_from_load_in_fp8(tensors, monkeypatch):
     pytest.importorskip("torchao")
     import torchao.float8.inference as hardware
@@ -107,6 +297,11 @@ def test_fp8_from_load_in_fp8(tensors, monkeypatch):
         m.setattr(type(row.weight), "dequantize", lambda *args: pytest.fail("decoded the weight"))
         assert torch.equal(torch.autograd.grad(y, start, dy[:, pick])[0], dy[:, pick])
     assert layers["block"]._unsloth_lora_add(x) is None
+    own = row.forward
+    row.forward = lambda x: 2 * own(x)
+    assert row._unsloth_lora_add(x) is None
+    row.forward = own
+    assert row._unsloth_lora_add(x) is not None
     float8_training._fp8_linear_to_16bit(row, BF16)
     assert not hasattr(row, "_unsloth_lora_add")
 
@@ -136,6 +331,89 @@ def test_int8(tensors, monkeypatch, fp8):
     layer = _int8_layer(w, fp8)
     _check(lambda x, delta: int8_lora._int8_nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
     assert int8_lora._int8_nf4_lora_add(_int8_layer(w, wq = False), x) is None
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize("fp8", [True, False])
+def test_int8_shard_of_tensor_parallel(tensors, monkeypatch, fp8, compiled):
+    from peft import LoraConfig, inject_adapter_in_model
+    from unsloth.models import tp_native as tp
+
+    if compiled and tp._TP_LORA_NO_COMPILED_ADDMM:
+        pytest.skip("compiled layers keep the old order on this torch")
+    w, x, _, exact, dy = tensors
+    monkeypatch.setattr(
+        int8_lora, "int8_lora_fwd", lambda x, wq, ws, delta: torch.addmm(delta, x, w.t())
+    )
+    monkeypatch.setattr(int8_lora, "int8_lora_dgrad", lambda dy, *rest: dy @ w)
+    model = torch.nn.Sequential(torch.nn.Linear(K, N, bias = False, dtype = BF16))
+    layer = inject_adapter_in_model(LoraConfig(r = 8, target_modules = ["0"]), model)[0].train()
+    base, local = layer.base_layer, torch.nn.Linear(K, N, bias = False, dtype = BF16)
+    for linear in (base, local):
+        linear.weight = torch.nn.Parameter(w.clone(), requires_grad = False)
+    local.__dict__["_unsloth_fp8_lora"] = _int8_layer(w, fp8).__dict__["_unsloth_fp8_lora"]
+    local._unsloth_lora_add = types.MethodType(int8_lora.int8_lora_add, local)
+    tp._set_local_base(base, "weight", lambda base, shard: local)
+    layer._unsloth_tp_style = tp.COLWISE
+    A, B = (lora["default"].weight for lora in (layer.lora_A, layer.lora_B))
+    with torch.no_grad():
+        for p in (A, B):
+            p.data = p.data.to(BF16)
+        B.normal_(std = 1e-4)
+    term = ((x.float() @ A.float().t()) @ B.float().t() * layer.scaling["default"]).detach()
+    run = tp._tp_projection_compute
+    if compiled:
+        run = torch.compile(run, backend = "aot_eager", fullgraph = True)
+
+    def kept(y):
+        return float(((y.float() - exact.to(BF16).float()) * term).sum() / term.square().sum())
+
+    x = x.clone().requires_grad_(True)
+    y = run(layer, x)
+    grads = torch.autograd.grad(y, (x, A, B), dy)
+    del local._unsloth_lora_add
+    old = tp._tp_projection_compute(layer, x)
+    assert 0.8 < kept(y.detach()) < 1.2 and kept(old.detach()) < 0.6
+    for a, b in zip(grads, torch.autograd.grad(old, (x, A, B), dy)):
+        assert (a.float() - b.float()).norm() < 0.02 * b.float().norm()
+
+
+def _own_forward(self, x):
+    return x
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_a_forward_replaced_after_the_load_is_seen(compiled):
+    accelerate_hooks = pytest.importorskip("accelerate.hooks")
+    from unsloth.kernels.utils import forward_replaced
+
+    def seen(layer):
+        run = lambda x: x + int(forward_replaced(layer, _own_forward))
+        if compiled:
+            torch._dynamo.reset()
+            run = torch.compile(run, backend = "eager", fullgraph = True)
+        return bool(run(torch.zeros(1)))
+
+    layer = torch.nn.Linear(4, 4)
+    assert not seen(layer)
+    layer.forward = types.MethodType(_own_forward, layer)
+    assert not seen(layer)
+    assert not seen(copy.deepcopy(layer))
+    accelerate_hooks.add_hook_to_module(layer, accelerate_hooks.AlignDevicesHook("cpu"))
+    assert not seen(layer), "accelerate runs Unsloth's forward inside its own"
+    layer._old_forward = types.MethodType(lambda self, x: x, layer)
+    assert seen(layer)
+    layer = torch.nn.Linear(4, 4)
+    layer.forward = lambda x: 2 * x
+    assert seen(layer)
+
+
+def test_a_replaced_forward_keeps_the_layers_own_order(tensors, monkeypatch):
+    w, x, *_ = tensors
+    int8 = _int8_layer(w)
+    assert int8_lora._int8_nf4_lora_add(int8, x) is not None
+    int8.forward = lambda x: x
+    assert int8_lora._int8_nf4_lora_add(int8, x) is None
 
 
 def test_detaching_the_int8_base_removes_it(tensors):

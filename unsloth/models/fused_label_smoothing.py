@@ -60,6 +60,9 @@ def _accepts_num_items(smoother):
         return False
 
 
+_TRAINER_PASSES_COUNT = bool(_LabelSmoother) and _accepts_num_items(_LabelSmoother)
+
+
 def _router_logits_requested(trainer, model, inputs):
     # With router logits the model adds the MoE aux loss to its own loss; LabelSmoother never sees it.
     if getattr(trainer, "aux_loss_enabled", False) or inputs.get("output_router_logits", False):
@@ -223,6 +226,50 @@ def _shift_missed(trainer, model):
     return getattr(root, "loss_type", None) in ("ForCausalLM", "ForConditionalGeneration")
 
 
+class _StepLabelSmoother:
+    """LabelSmoother averages one micro-batch before Transformers 5.15; this averages over the step."""
+
+    def __init__(self, original, num_items_in_batch, count):
+        self.original = original
+        self.num_items_in_batch = num_items_in_batch
+        self.count = count
+        self.epsilon = original.epsilon
+        self.ignore_index = original.ignore_index
+
+    def __call__(
+        self,
+        model_output,
+        labels,
+        shift_labels = False,
+    ):
+        loss = self.original(model_output, labels, shift_labels = shift_labels)
+        if shift_labels:
+            labels = labels[..., 1:]
+        active = (labels != self.ignore_index).sum().to(loss.device)
+        divisor = self.num_items_in_batch
+        # Before 5.14 the count of an evaluation batch includes the first column, which nothing predicts.
+        if self.count is not None and not torch.is_grad_enabled():
+            divisor = self.count([{"labels": labels, "shift_labels": labels}], loss.device)
+        if isinstance(divisor, torch.Tensor):
+            divisor = divisor.to(loss.device)
+        return (loss * (active / divisor)).masked_fill(active == 0, 0.0)
+
+
+def _over_the_step(trainer, smoother, num_items_in_batch):
+    if (
+        num_items_in_batch is None
+        or not isinstance(smoother, _LabelSmoother)
+        # Trainer passes the count by version, whatever a subclass accepts.
+        or _TRAINER_PASSES_COUNT
+        or not getattr(trainer, "model_accepts_loss_kwargs", False)
+        or os.environ.get("UNSLOTH_LABEL_SMOOTHING_STEP_COUNT", "1") == "0"
+    ):
+        return smoother
+    return _StepLabelSmoother(
+        smoother, num_items_in_batch, getattr(trainer, "_get_num_items_in_batch", None)
+    )
+
+
 class _ShiftedLabelSmoother:
     def __init__(self, original):
         self.original = original
@@ -330,17 +377,11 @@ def fused_label_smoothing_compute_loss(
     reason = _skip_reason(trainer, model, inputs, return_outputs)
     if reason is not None:
         STATS["skip_" + reason] = STATS.get("skip_" + reason, 0) + 1
-        if not force_shift:
-            return call()
-        original = trainer.label_smoother
-        trainer.label_smoother = _ShiftedLabelSmoother(original)
-        try:
-            return call()
-        finally:
-            trainer.label_smoother = original
+        return _call_with_repairs(trainer, call, num_items_in_batch, force_shift)
     original = trainer.label_smoother
+    stepped = _over_the_step(trainer, original, num_items_in_batch)
     labels = inputs["labels"]
-    if _accepts_num_items(original) and num_items_in_batch is not None:
+    if num_items_in_batch is not None and (stepped is not original or _accepts_num_items(original)):
         divisor = num_items_in_batch
     else:
         # LabelSmoother's own count: active shifted labels in this micro-batch.
@@ -370,7 +411,7 @@ def fused_label_smoothing_compute_loss(
             state.active = False
             injection.state = state
             trainer.label_smoother = _FusedLabelSmoother(
-                original, state, injection, model, force_shift
+                stepped, state, injection, model, force_shift
             )
             return call()
     finally:
@@ -378,13 +419,26 @@ def fused_label_smoothing_compute_loss(
         handle.remove()
 
 
-def shift_missed_label_smoothing(trainer, model, call):
-    """Shifts targets for causal VLMs Trainer does not shift (plain Trainer / Seq2SeqTrainer / native FSDP2)."""
-    original = trainer.label_smoother
-    if not isinstance(original, _LabelSmoother) or not _shift_missed(trainer, model):
+def _call_with_repairs(trainer, call, num_items_in_batch, shift):
+    original = getattr(trainer, "label_smoother", None)
+    smoother = _over_the_step(trainer, original, num_items_in_batch)
+    if shift:
+        smoother = _ShiftedLabelSmoother(smoother)
+    if smoother is original:
         return call()
-    trainer.label_smoother = _ShiftedLabelSmoother(original)
+    trainer.label_smoother = smoother
     try:
         return call()
     finally:
         trainer.label_smoother = original
+
+
+def shift_missed_label_smoothing(
+    trainer,
+    model,
+    call,
+    num_items_in_batch = None,
+):
+    if not isinstance(trainer.label_smoother, _LabelSmoother):
+        return call()
+    return _call_with_repairs(trainer, call, num_items_in_batch, _shift_missed(trainer, model))

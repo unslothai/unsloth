@@ -600,6 +600,88 @@ def patch_length_grouped_samplers():
         sampler = getattr(trainer_pt_utils, name, None)
         if sampler is not None and not hasattr(sampler.__init__, "_unsloth_stored_lengths"):
             sampler.__init__ = patched(sampler.__init__)
+    _repeat_length_groups_after_a_resume(getattr(trainer_pt_utils, "LengthGroupedSampler", None))
+    _keep_the_epoch_when_batches_are_skipped()
+
+
+def _repeat_length_groups_after_a_resume(sampler):
+    """Groups come from torch's global RNG, so a run resumed in a later epoch redrew the first epoch's."""
+    import functools
+
+    if sampler is None or hasattr(sampler, "set_epoch") or hasattr(sampler, "_unsloth_epoch"):
+        return
+    try:
+        from accelerate.data_loader import DataLoaderDispatcher, DataLoaderShard
+        from transformers import Trainer
+    except Exception:  # transformers may raise a RuntimeError here
+        return
+    init, order, eval_sampler = sampler.__init__, sampler.__iter__, Trainer._get_eval_sampler
+    sampler._unsloth_epoch, sampler._unsloth_seed = 0, None
+
+    @functools.wraps(init)
+    def __init__(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        self._unsloth_seed = torch.initial_seed()
+
+    @functools.wraps(order)
+    def __iter__(self):
+        if self.generator is not None or self._unsloth_seed is None or not self._unsloth_epoch:
+            return order(self)
+        self.generator = torch.Generator().manual_seed(self._unsloth_seed + self._unsloth_epoch)
+        try:
+            return order(self)
+        finally:
+            self.generator = None
+
+    @functools.wraps(eval_sampler)
+    def _get_eval_sampler(self, *args, **kwargs):
+        built = eval_sampler(self, *args, **kwargs)
+        if type(built) is sampler:
+            built._unsloth_seed = None
+        return built
+
+    def forwarding(set_epoch):
+        # No set_epoch on the sampler: accelerate would then stop telling the dataset.
+        @functools.wraps(set_epoch)
+        def wrapper(self, epoch):
+            set_epoch(self, epoch)
+            found = getattr(self, "batch_sampler", None)
+            while hasattr(found, "batch_sampler"):
+                found = found.batch_sampler
+            found = getattr(found, "sampler", None)
+            if type(found) is sampler:
+                found._unsloth_epoch = max(int(epoch), found._unsloth_epoch)
+
+        return wrapper
+
+    sampler.__init__, sampler.__iter__ = __init__, __iter__
+    Trainer._get_eval_sampler = _get_eval_sampler
+    for loader in (DataLoaderShard, DataLoaderDispatcher):
+        loader.set_epoch = forwarding(loader.set_epoch)
+
+
+def _keep_the_epoch_when_batches_are_skipped():
+    """Accelerate < 1.15 starts the shortened loader at epoch 0, so Transformers 4 redraws the first epoch's order."""
+    import functools
+
+    try:
+        from transformers import trainer
+        skip = trainer.skip_first_batches
+    except Exception:
+        return
+    if hasattr(skip, "_unsloth_keeps_epoch"):
+        return
+
+    @functools.wraps(skip)
+    def skip_first_batches(dataloader, *args, **kwargs):
+        shortened = skip(dataloader, *args, **kwargs)
+        epoch = getattr(dataloader, "iteration", 0)
+        if epoch and getattr(shortened, "iteration", None) == 0:
+            shortened.iteration = epoch
+        return shortened
+
+    skip_first_batches._unsloth_keeps_epoch = True
+    trainer.skip_first_batches = skip_first_batches
 
 
 def _dataset_lengths(dataset):

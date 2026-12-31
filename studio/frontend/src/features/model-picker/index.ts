@@ -150,9 +150,11 @@ export { pinDropAnchor } from "./components/model-selector/pinned-models";
 export { usePinnedRowDrag } from "./components/model-selector/use-pinned-row-drag";
 export { describeVariantListingError } from "./components/model-selector/variant-listing-error";
 export { pickerOrderedGgufVariants } from "./components/model-selector/variant-order";
+export { leadingMediaGguf } from "./components/model-selector/leading-gguf";
 export {
   ggufQuantChipLabel,
   ggufVariantPickerLabel,
+  h3TaskOfFile,
 } from "./components/model-selector/variant-presentation";
 export { connectedModelMarks } from "./components/model-selector/connected-model-meta";
 export { mediaPageForTask } from "./components/model-selector/pickers";

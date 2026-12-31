@@ -270,6 +270,11 @@ FORCED_16BIT_WARNING = (
     "This uses more VRAM than a 4-bit load."
 )
 
+EMBEDDING_LORA_WARNING = (
+    "QLoRA is not available for embedding models, so this run trains with LoRA. "
+    "This uses more VRAM than a 4-bit load."
+)
+
 
 def _effective_training_load_in_4bit(
     config: dict, model_load_target: str, hf_token: str | None
@@ -956,8 +961,9 @@ def _apply_diffusion_lm_overrides(trainer, config: dict) -> None:
 
 
 _NOTHING_TO_TRAIN = (
-    "Nothing to train: select at least one layer family (finetune_language_layers or "
-    "finetune_vision_layers) and at least one module type (finetune_attention_modules or "
+    "Nothing to train: select at least one layer family (finetune_language_layers, "
+    "finetune_vision_layers, or finetune_audio_layers for audio data) and at least one module type "
+    "(finetune_attention_modules or "
     "finetune_mlp_modules)."
 )
 
@@ -982,6 +988,24 @@ def _requests_all_linear(config: dict) -> bool:
     return False
 
 
+def _embedding_target_modules(config: dict, model):
+    """PEFT expands only the string "all-linear"; beside other names the names win, as for text models."""
+    from core.training.trainer import _STUDIO_DEFAULT_TARGETS
+
+    if _requests_all_linear(config):
+        return "all-linear"
+    targets = config.get("target_modules")
+    if not isinstance(targets, str):
+        targets = [module for module in targets or () if module != "all-linear"]
+    if targets and (isinstance(targets, str) or set(targets) != set(_STUDIO_DEFAULT_TARGETS)):
+        return targets
+    # Nobody picked these names, and BERT models such as bge-small call their layers differently.
+    leaves = {name.rpartition(".")[2] for name, _ in model.named_modules()}
+    if leaves.isdisjoint(_STUDIO_DEFAULT_TARGETS):
+        return "all-linear"
+    return targets or ["q_proj", "k_proj", "v_proj", "o_proj"]
+
+
 def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
     """Runs after pre_detect, which settles the branch, and before any weights load."""
     if config.get("training_type", "LoRA/QLoRA") != "LoRA/QLoRA":
@@ -991,6 +1015,10 @@ def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
     if _requests_all_linear(config):
         return  # get_peft_model turns all selectors on for this keyword.
     vision, language, attention, mlp = _finetune_selectors(config)
+    audio = config.get("finetune_audio_layers")
+    if audio is not None and getattr(trainer, "is_audio_vlm", False):
+        # Without images a vision tower gets no gradient.
+        vision = bool(audio or (vision and config.get("is_dataset_image")))
     # Mirror get_peft_regex's two guards: one layer family AND one module type.
     if not (vision or language) or not (attention or mlp):
         raise ValueError(_NOTHING_TO_TRAIN)
@@ -2637,16 +2665,30 @@ def _mlx_audio_rows(
     return rows, image_col
 
 
+def _mlx_training_size(model, processor, resize):
+    """fit(read) is the row that read() returns, with its pictures at the size MLXTrainer uses."""
+    if resize is not None or getattr(processor, "image_processor", None) is None:
+        return None
+    try:
+        from unsloth_zoo.mlx.utils import _resolve_vlm_image_size, _vlm_rows_at_training_size
+    except ImportError:  # an older unsloth-zoo
+        return None
+    return _vlm_rows_at_training_size(
+        _resolve_vlm_image_size(None, getattr(model, "_config", {}), processor)
+    )
+
+
 def _adapt_for_mlx_vlm(
     items,
     resize = None,
     image_layout = None,
     hub = None,
     turn_fields = False,
+    fit = None,
 ):
-    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried."""
-    adapted = []
-    for item in items:
+    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried. With fit, a list gives its rows away."""
+
+    def adapt(item):
         images = []
         videos = []
         messages = []
@@ -2722,8 +2764,20 @@ def _adapt_for_mlx_vlm(
                 'every {"type": "video"} part needs a clip in the same message '
                 "or a video in the row's video column."
             )
-        adapted.append(out)
-    return adapted
+        return out
+
+    if fit is None or not hasattr(items, "__getitem__"):
+        return [adapt(item) for item in items]
+
+    def taken(index):
+        item = items[index]
+        if isinstance(items, list):
+            items[index] = None  # or it keeps the original picture
+        return adapt(item)
+
+    # A broken picture's error is a cycle that holds the formatter's rows, and fit leaves held pictures.
+    gc.collect()
+    return [fit(lambda: taken(index)) for index in range(len(items))]
 
 
 def _own_mlx_video_values(value, hub = None):
@@ -3423,7 +3477,7 @@ def _run_mlx_training(
         from utils.datasets.saved import load_saved_dataset
 
         if len(file_paths) == 1:
-            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]))
+            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]), splits)
             if saved is not None:
                 return saved
         all_files = _resolve_mlx_local_dataset_files(file_paths, splits)
@@ -3759,11 +3813,17 @@ def _run_mlx_training(
                     else None
                 )
                 dataset = _adapt_for_mlx_vlm(
-                    dataset, resize = vision_image_size, image_layout = image_layout
+                    dataset,
+                    resize = vision_image_size,
+                    image_layout = image_layout,
+                    fit = _mlx_training_size(model, tokenizer, vision_image_size),
                 )
                 if eval_dataset is not None:
                     eval_dataset = _adapt_for_mlx_vlm(
-                        eval_dataset, resize = vision_image_size, image_layout = image_layout
+                        eval_dataset,
+                        resize = vision_image_size,
+                        image_layout = image_layout,
+                        fit = _mlx_training_size(model, tokenizer, vision_image_size),
                     )
         elif is_vlm:
             from utils.datasets.format_conversion import _HubClips
@@ -3788,11 +3848,12 @@ def _run_mlx_training(
                     else None
                 )
                 dataset = _adapt_for_mlx_vlm(
-                    vlm_info["dataset"],
+                    vlm_info.pop("dataset"),
                     resize = vision_image_size,
                     image_layout = vision_image_layout,
                     hub = clip_hub,
                     turn_fields = vlm_info.get("detected_format") == "sharegpt_with_images",
+                    fit = _mlx_training_size(model, tokenizer, vision_image_size),
                 )
             else:
                 errors = vlm_info.get("errors", [])
@@ -3816,11 +3877,12 @@ def _run_mlx_training(
                         else None
                     )
                     eval_dataset = _adapt_for_mlx_vlm(
-                        ev_info["dataset"],
+                        ev_info.pop("dataset"),
                         resize = vision_image_size,
                         image_layout = vision_image_layout,
                         hub = clip_hub,
                         turn_fields = ev_info.get("detected_format") == "sharegpt_with_images",
+                        fit = _mlx_training_size(model, tokenizer, vision_image_size),
                     )
                 else:
                     eval_errors = ev_info.get("errors", [])
@@ -4662,9 +4724,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     from utils.hardware import hardware as _hw
 
     _hw.detect_hardware()
-    if _hw.trains_on_cpu(_hw.CHAT_ONLY_REASON):
-        # Studio's verdict wins over the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1 and zoo's own CPU refusals.
-        os.environ["UNSLOTH_FORCE_CPU"] = "1"
+    # The CPU backend has no decision or embedding trainer; in Docker they run through UNSLOTH_ALLOW_CPU.
+    _hw.use_cpu_backend_without_a_gpu(
+        keep_allow_cpu = bool(config.get("is_decision") or config.get("is_embedding"))
+    )
     if mlx_backend_requested or should_use_mlx_training_backend(device = _hw.DEVICE):
         diffusion_error = _mlx_diffusion_lm_error(config, model_load_target)
         if diffusion_error:
@@ -5809,6 +5872,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 finetune_language_layers = config.get("finetune_language_layers", True),
                 finetune_attention_modules = config.get("finetune_attention_modules", True),
                 finetune_mlp_modules = config.get("finetune_mlp_modules", True),
+                finetune_audio_layers = config.get("finetune_audio_layers"),
                 target_modules = config.get("target_modules"),
                 auto_vision_targets = config.get("auto_vision_targets", False),
                 lora_r = config.get("lora_r", 16),
@@ -6344,7 +6408,7 @@ def _create_embedding_progress_callback(
                     "eta_seconds": eta,
                     "session_start_step": self._start_step,
                     "grad_norm": logs.get("grad_norm"),
-                    "num_tokens": getattr(state, "num_input_tokens_seen", None),
+                    "num_tokens": getattr(state, "num_input_tokens_seen", None) or None,
                     "eval_loss": logs.get("eval_loss"),
                     "status_message": "" if should_stop() else startup.log(logs) or "",
                     "ts": time.time(),
@@ -6504,6 +6568,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     loaded_model_for_provenance = model
+    from core.training.provenance import _loaded_model_is_4bit
+
+    if use_lora and config.get("load_in_4bit_forced_16bit") and not _loaded_model_is_4bit(model):
+        event_queue.put({"type": "warning", "message": EMBEDDING_LORA_WARNING, "ts": time.time()})
     if _should_stop:
         event_queue.put({"type": "complete", "output_dir": None, "ts": time.time()})
         return
@@ -6542,8 +6610,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             model = FastSentenceTransformer.get_peft_model(
                 model,
                 r = config.get("lora_r", 32),
-                target_modules = config.get("target_modules")
-                or ["q_proj", "k_proj", "v_proj", "o_proj"],
+                target_modules = _embedding_target_modules(config, model),
                 lora_alpha = config.get("lora_alpha", 64),
                 lora_dropout = config.get("lora_dropout", 0.0),
                 bias = "none",
@@ -6580,6 +6647,13 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             from utils.paths import dataset_files_in_dir
 
             csv_text_columns.clear()
+            if len(dataset_paths) == 1:
+                from utils.datasets.saved import load_saved_dataset
+                saved = load_saved_dataset(
+                    os.path.join(str(datasets_root()), dataset_paths[0]), splits
+                )
+                if saved is not None:
+                    return saved
             all_files: list[str] = []
             for dataset_file in dataset_paths:
                 file_path = (

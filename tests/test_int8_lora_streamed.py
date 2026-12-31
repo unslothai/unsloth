@@ -184,7 +184,10 @@ def test_a_weight_that_does_not_stream_from_ram_stays_16_bit(monkeypatch):
     assert not state.ready and torch.equal(layer(x), torch.nn.functional.linear(x, want))
 
 
-def test_a_full_card_runs_the_layer_in_16_bit(monkeypatch):
+@pytest.mark.parametrize(
+    "error", [torch.cuda.OutOfMemoryError("no room"), RuntimeError("CUDA error: out of memory")]
+)
+def test_a_full_card_runs_the_layer_in_16_bit(monkeypatch, error):
     layer = _linear(1000)
     want, x = layer.weight.data.clone(), torch.randn(64, 128).bfloat16()
     (state,), swapper = _streamed(layer)
@@ -193,7 +196,7 @@ def test_a_full_card_runs_the_layer_in_16_bit(monkeypatch):
     def full(*a, **k):
         calls.append(1)
         if len(calls) == 3:
-            raise torch.cuda.OutOfMemoryError("no room")
+            raise error
         return real(*a, **k)
 
     with monkeypatch.context() as patch:

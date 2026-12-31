@@ -227,6 +227,7 @@ export const zhTW = {
     noResult: "模型沒有傳回圖片。請再試一次。",
     loadFailed: "無法載入 {model}。請先在圖片頁面開啟一次，然後再試一次。",
     cannotEdit: "{model} 只能產生新圖片。請選擇其他模型來編輯這張圖片。",
+    pickGone: "{model} 目前無法使用。請為這次編輯選擇其他模型。",
     notExtended: "無法擴展圖片",
     notExtendedHint: "模型沒有填滿新的邊緣。未做任何變更。",
     notExtendedPaid: "模型沒有填滿新的邊緣。供應商仍會對此訂單收費。圖片會在幾分鐘後出現在圖庫中，並標記為「{mark}」。",
@@ -1188,6 +1189,10 @@ export const zhTW = {
     title: "模型速度變慢了",
     description:
       "另一個程式正在占用顯示卡記憶體。關閉該程式即可恢復全速。",
+    ownDescription:
+      "另一個 Unsloth 模型（例如語音模型）正在使用顯示卡記憶體。請卸載它或讓它在 CPU 上執行，然後重新載入聊天模型。",
+    reloadDescription:
+      "顯示卡記憶體已重新釋出，但模型的一部分仍在系統記憶體中。重新載入模型即可恢復全速。",
   },
   chatMenu: {
     more: "聊天選項",
@@ -1444,6 +1449,8 @@ export const zhTW = {
       translate: "翻譯",
       characters: "角色",
       monitor: "監控",
+      usage: "用量",
+      usageDetails: "查看用量詳情",
       assistants: "助理",
       imagesDescription: "生成圖片",
       videoDescription: "生成影片",
@@ -3909,6 +3916,15 @@ export const zhTW = {
       monitorWindowOff: "關閉",
       monitorRefresh: "重新整理頻率",
       monitorRefreshDescription: "頻率越低，透過遠端連線時使用的 CPU 和網路越少。",
+      monitorHistoryShort: "記錄歷史",
+      monitorHistory: "在背景記錄歷史",
+      monitorHistoryDescription: "Unsloth 執行期間，即使沒有開啟監視器，也會每 {seconds} 秒讀取一次數據，並保留 {days} 天。會使用少量 CPU，並可能讓部分筆電的 GPU 無法休眠。",
+      monitorHistorySaved: "已儲存的歷史",
+      monitorHistorySavedDescription: "自 {date} 起，共 {size}",
+      monitorHistoryClear: "清除",
+      monitorHistoryClearTitle: "清除已儲存的歷史？",
+      monitorHistoryClearDescription: "所有已記錄的數據都會刪除，且無法復原。",
+      monitorHistoryError: "無法更新監視器歷史",
       monitorWindowUnit: "分鐘",
       showFloatingWindow: "顯示浮動視窗",
       showFloatingWindowDescription:
@@ -3972,6 +3988,8 @@ export const zhTW = {
         title: "GPU 裝置",
         memory: "GPU 記憶體",
         sharedWithSystemRam: "與系統 RAM 共用",
+        noGgufKernels:
+          "GGUF 模型不使用此顯示卡：已安裝的 llama.cpp 引擎沒有適用於它的程式碼。",
         estimatedAvailable: "估計可用：{value}",
         alsoSystemRam: "還可借用最多 {value} 系統 RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",
@@ -5941,6 +5959,7 @@ export const zhTW = {
       dropoutTooltip: "LoRA 層的 dropout 機率，用來減少過度擬合。",
       visionLayers: "視覺層",
       languageLayers: "語言層",
+      audioLayers: "音訊層",
       attentionModules: "注意力模組",
       mlpModules: "MLP 模組",
       targetModules: "目標模組",
@@ -6098,6 +6117,10 @@ export const zhTW = {
         preferenceKtoBatchSize: "KTO 需要至少 2 的批次大小。",
         preferencePromptLength: "最大提示長度必須小於上下文長度。",
         embeddingLearningRateRange: "請輸入大於 0 且小於 1 的嵌入學習率。",
+        audioLoraTargetRequired:
+          "沒有可訓練的內容。請開啟語言層或音訊層，以及注意力模組或 MLP 模組。",
+        imageLoraTargetRequired:
+          "沒有可訓練的內容。請開啟視覺層或語言層，以及注意力模組或 MLP 模組。",
         cptLoraTargetRequired:
           "請至少選擇一個投影模組，例如 q_proj。embed_tokens 和 lm_head 需要與 LoRA 一起訓練，無法單獨訓練。",
         decisionColumnsMissing:
@@ -7390,6 +7413,7 @@ export const zhTW = {
     selectItem: "選取 {name}",
     selection: {
       startChat: "開始聊天",
+      joinClips: "合併片段",
       move: "移動",
       selectAll: "全選",
       countOfTotal: "已選取 {count} 個（共 {total} 個）",
@@ -7401,6 +7425,7 @@ export const zhTW = {
       chatWithModel: "與此模型聊天",
       editImage: "編輯圖片",
       makeVideo: "製作影片",
+      joinBefore: "與前一個片段合併",
       addToFavorites: "加入我的最愛",
       regenerateTitle: "重新產生標題",
       removeFromFavorites: "從我的最愛移除",
@@ -9629,6 +9654,10 @@ export const zhTW = {
       localCounting: "正在檢查哪些檔案屬於此模型…",
       localFiles: "將刪除的檔案：{count} 個（{size}）",
       localKept: "不屬於此模型，會留在資料夾中：{names}",
+      foreign: "此資料夾中還有不是由 Unsloth 建立的檔案：{names}。它們也會被刪除。",
+      foreignMore: "{names} 以及另外 {count} 項",
+      foreignFolder: "{name}（資料夾，{count} 個檔案）",
+      foreignFolderOne: "{name}（資料夾，1 個檔案）",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 及其他 {count} 個",
       blocked: "這些是 {models} 仍需要的共用資源，因此暫時無法移除。請先刪除那些模型。",
@@ -9637,8 +9666,11 @@ export const zhTW = {
       deleteAll: "刪除全部 {count} 個",
       folder: "資料夾：{path}",
       reclaimed: "將釋放 {size} 的磁碟空間。",
+      ownParts: "其中包括此模型在 {assets} 中的檔案（{size}）。",
       retained: "{size} 的共用資源會保留在磁碟上：{models} 仍需要 {assets}。",
       freeable: "這也會留下 {size} 不再被其他項目需要的共用資源（{assets}）。可在「裝置上」分頁中使用「釋放空間」將其移除。",
+      unread: "Unsloth 目前無法讀取 {path}。其中的模型可能需要這些檔案。",
+      ownFiles: "{names} 位於您自己的資料夾中。將該資料夾從模型資料夾中移除後，Unsloth 也不再計入它。",
     },
     transport: {
       title: "傳輸模式不同",

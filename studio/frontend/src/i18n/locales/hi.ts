@@ -228,6 +228,7 @@ export const hi = {
     noResult: "मॉडल ने कोई इमेज नहीं दी। फिर से कोशिश करें।",
     loadFailed: "{model} लोड नहीं हो सका। इसे एक बार इमेज पेज पर खोलें, फिर दोबारा कोशिश करें।",
     cannotEdit: "{model} केवल नई इमेज बना सकता है। इसे संपादित करने के लिए दूसरा मॉडल चुनें।",
+    pickGone: "{model} अभी उपलब्ध नहीं है। इस संपादन के लिए दूसरा मॉडल चुनें।",
     notExtended: "चित्र बढ़ाया नहीं जा सका",
     notExtendedHint: "मॉडल ने नए किनारे खाली छोड़ दिए। कुछ भी नहीं बदला गया।",
     notExtendedPaid: "मॉडल ने नए किनारे खाली छोड़ दिए। प्रदाता इस ऑर्डर का शुल्क फिर भी लेता है। इसका चित्र कुछ मिनटों में आपकी गैलरी में “{mark}” चिह्न के साथ दिखाई देगा।",
@@ -1143,6 +1144,10 @@ export const hi = {
     title: "मॉडल धीमा हो गया है",
     description:
       "कोई दूसरा प्रोग्राम ग्राफ़िक्स कार्ड की मेमोरी इस्तेमाल कर रहा है। पूरी गति वापस पाने के लिए उसे बंद करें।",
+    ownDescription:
+      "Unsloth का कोई दूसरा मॉडल, जैसे वॉइस मॉडल, ग्राफ़िक्स कार्ड की मेमोरी इस्तेमाल कर रहा है। उसे मेमोरी से हटाएँ या CPU पर चलाएँ, फिर चैट मॉडल दोबारा लोड करें।",
+    reloadDescription:
+      "ग्राफ़िक्स कार्ड की मेमोरी फिर से खाली है, लेकिन मॉडल का एक हिस्सा अब भी सिस्टम RAM में है। पूरी गति वापस पाने के लिए मॉडल दोबारा लोड करें।",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1403,6 +1408,8 @@ export const hi = {
       translate: "अनुवाद",
       characters: "किरदार",
       monitor: "मॉनिटर",
+      usage: "उपयोग",
+      usageDetails: "उपयोग का विवरण देखें",
       assistants: "सहायक",
       imagesDescription: "इमेज बनाएँ",
       videoDescription: "वीडियो बनाएँ",
@@ -3870,6 +3877,15 @@ export const hi = {
       monitorWindowOff: "बंद",
       monitorRefresh: "रिफ़्रेश दर",
       monitorRefreshDescription: "धीमी दरें रिमोट कनेक्शन पर कम CPU और नेटवर्क इस्तेमाल करती हैं।",
+      monitorHistoryShort: "इतिहास रिकॉर्ड करें",
+      monitorHistory: "बैकग्राउंड में इतिहास रिकॉर्ड करें",
+      monitorHistoryDescription: "जब तक Unsloth चल रहा है, कोई मॉनिटर खुला न होने पर भी हर {seconds} सेकंड में एक रीडिंग लेता है और उसे {days} दिन रखता है। थोड़ा CPU इस्तेमाल करता है और कुछ लैपटॉप GPU को जगाए रख सकता है।",
+      monitorHistorySaved: "सहेजा गया इतिहास",
+      monitorHistorySavedDescription: "{date} से {size}",
+      monitorHistoryClear: "साफ़ करें",
+      monitorHistoryClearTitle: "सहेजा गया इतिहास साफ़ करें?",
+      monitorHistoryClearDescription: "रिकॉर्ड की गई हर रीडिंग हटा दी जाएगी। इसे वापस नहीं लाया जा सकता।",
+      monitorHistoryError: "मॉनिटर इतिहास अपडेट नहीं हो सका",
       monitorWindowUnit: "मि.",
       showFloatingWindow: "फ्लोटिंग विंडो दिखाएँ",
       showFloatingWindowDescription: "CPU, RAM और GPU का उपयोग Unsloth के ऊपर दिखता रहे।",
@@ -3932,6 +3948,8 @@ export const hi = {
         title: "GPU डिवाइस",
         memory: "GPU मेमोरी",
         sharedWithSystemRam: "सिस्टम RAM के साथ साझा",
+        noGgufKernels:
+          "GGUF मॉडल इस कार्ड का उपयोग नहीं करते: इंस्टॉल किए गए llama.cpp इंजन में इसके लिए कोड नहीं है।",
         estimatedAvailable: "अनुमानित उपलब्ध: {value}",
         alsoSystemRam: "सिस्टम RAM से {value} तक और भी उधार ले सकता है",
         llamaCppBuild: "Unsloth optimized llama.cpp का {backend} बिल्ड",
@@ -5913,6 +5931,7 @@ export const hi = {
         "ओवरफ़िटिंग कम करने के लिए LoRA लेयर्स के लिए dropout प्रायिकता।",
       visionLayers: "विज़न लेयर्स",
       languageLayers: "लैंग्वेज लेयर्स",
+      audioLayers: "ऑडियो लेयर्स",
       attentionModules: "अटेंशन मॉड्यूल",
       mlpModules: "MLP मॉड्यूल",
       targetModules: "लक्ष्य मॉड्यूल",
@@ -6088,6 +6107,10 @@ export const hi = {
         preferencePromptLength: "अधिकतम प्रॉम्प्ट लंबाई कॉन्टेक्स्ट लंबाई से कम होनी चाहिए।",
         embeddingLearningRateRange:
           "0 से अधिक और 1 से कम एम्बेडिंग लर्निंग रेट दर्ज करें।",
+        audioLoraTargetRequired:
+          "ट्रेन करने के लिए कुछ नहीं है। लैंग्वेज या ऑडियो लेयर्स, और अटेंशन या MLP मॉड्यूल चालू करें।",
+        imageLoraTargetRequired:
+          "ट्रेन करने के लिए कुछ नहीं है। विज़न या लैंग्वेज लेयर्स, और अटेंशन या MLP मॉड्यूल चालू करें।",
         cptLoraTargetRequired:
           "कम से कम एक प्रोजेक्शन मॉड्यूल चुनें, जैसे q_proj। embed_tokens और lm_head LoRA के साथ ट्रेन होते हैं, अकेले नहीं।",
         decisionColumnsMissing:
@@ -7362,6 +7385,7 @@ export const hi = {
     selectItem: "{name} चुनें",
     selection: {
       startChat: "चैट शुरू करें",
+      joinClips: "क्लिप जोड़ें",
       move: "ले जाएँ",
       selectAll: "सभी चुनें",
       countOfTotal: "{total} में से {count} चुने गए",
@@ -7373,6 +7397,7 @@ export const hi = {
       chatWithModel: "इस मॉडल से चैट करें",
       editImage: "छवि संपादित करें",
       makeVideo: "वीडियो बनाएँ",
+      joinBefore: "पिछली क्लिप के साथ जोड़ें",
       addToFavorites: "पसंदीदा में जोड़ें",
       regenerateTitle: "शीर्षक फिर से बनाएं",
       removeFromFavorites: "पसंदीदा से हटाएँ",
@@ -9644,6 +9669,10 @@ export const hi = {
       localCounting: "जाँच हो रही है कि कौन सी फ़ाइलें इस मॉडल की हैं…",
       localFiles: "हटाई जाने वाली फ़ाइलें: {count} ({size})",
       localKept: "इस मॉडल का हिस्सा नहीं, फ़ोल्डर में रहेगा: {names}",
+      foreign: "इस फ़ोल्डर में ऐसी फ़ाइलें भी हैं जो Unsloth की नहीं हैं: {names}। वे भी हटा दी जाएँगी।",
+      foreignMore: "{names} और {count} अन्य",
+      foreignFolder: "{name} (फ़ोल्डर, {count} फ़ाइलें)",
+      foreignFolderOne: "{name} (फ़ोल्डर, 1 फ़ाइल)",
       namesPair: "{first} और {second}",
       namesMore: "{first}, {second} और {count} अन्य",
       blocked: "ये साझा एसेट हैं जिनकी {models} को अब भी ज़रूरत है, इसलिए इन्हें अभी हटाया नहीं जा सकता। पहले उन मॉडल को हटाएँ।",
@@ -9652,8 +9681,11 @@ export const hi = {
       deleteAll: "सभी {count} हटाएँ",
       folder: "फ़ोल्डर: {path}",
       reclaimed: "{size} डिस्क स्पेस खाली करता है।",
+      ownParts: "इसमें {assets} में मौजूद इस मॉडल की फ़ाइलें ({size}) भी शामिल हैं।",
       retained: "{size} साझा एसेट डिस्क पर रहते हैं: {assets} की ज़रूरत अब भी {models} को है।",
       freeable: "इससे {size} साझा एसेट ({assets}) भी बचते हैं जिनकी किसी और को ज़रूरत नहीं है। इन्हें डिवाइस पर टैब में जगह खाली करें से हटाएँ।",
+      unread: "Unsloth अभी {path} को नहीं पढ़ सकता। वहाँ मौजूद किसी मॉडल को इन फ़ाइलों की ज़रूरत हो सकती है।",
+      ownFiles: "{names} आपके अपने फ़ोल्डर में है। उस फ़ोल्डर को मॉडल फ़ोल्डरों से हटाने पर भी Unsloth इसे गिनना बंद कर देता है।",
     },
     transport: {
       title: "अलग ट्रांसपोर्ट मोड",

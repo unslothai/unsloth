@@ -229,6 +229,7 @@ export const es419 = {
     noResult: "El modelo no devolvió ninguna imagen. Inténtalo de nuevo.",
     loadFailed: "No se pudo cargar {model}. Ábrelo una vez en la página Imágenes y vuelve a intentarlo.",
     cannotEdit: "{model} solo puede crear imágenes nuevas. Elige otro modelo para editar esta.",
+    pickGone: "{model} no está disponible en este momento. Elige otro modelo para esta edición.",
     notExtended: "No se pudo ampliar la imagen",
     notExtendedHint: "El modelo dejó vacíos los bordes nuevos. No se cambió nada.",
     notExtendedPaid: "El modelo dejó vacíos los bordes nuevos. El proveedor cobra este pedido de todos modos. Su imagen aparecerá en tu galería en unos minutos, marcada como «{mark}».",
@@ -1247,6 +1248,10 @@ export const es419 = {
     title: "El modelo está más lento",
     description:
       "Otro programa está usando la memoria de la tarjeta gráfica. Ciérralo para recuperar la velocidad completa.",
+    ownDescription:
+      "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Quítalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
+    reloadDescription:
+      "La memoria de la tarjeta gráfica está libre otra vez, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
   },
   chatMenu: {
     more: "Opciones del chat",
@@ -1507,6 +1512,8 @@ export const es419 = {
       translate: "Traducir",
       characters: "Personajes",
       monitor: "Monitor",
+      usage: "Uso",
+      usageDetails: "Ver detalles de uso",
       assistants: "Asistentes",
       imagesDescription: "Generar imágenes",
       videoDescription: "Generar videos",
@@ -4103,6 +4110,15 @@ export const es419 = {
       monitorWindowOff: "Desactivado",
       monitorRefresh: "Frecuencia de actualización",
       monitorRefreshDescription: "Las frecuencias más lentas usan menos CPU y red en una conexión remota.",
+      monitorHistoryShort: "Registrar historial",
+      monitorHistory: "Registrar el historial en segundo plano",
+      monitorHistoryDescription: "Toma una lectura cada {seconds} segundos mientras Unsloth está en ejecución, aunque no haya ningún monitor abierto, y la conserva {days} días. Usa un poco de CPU y puede mantener activas algunas GPU de laptops.",
+      monitorHistorySaved: "Historial guardado",
+      monitorHistorySavedDescription: "{size} desde el {date}",
+      monitorHistoryClear: "Borrar",
+      monitorHistoryClearTitle: "¿Borrar el historial guardado?",
+      monitorHistoryClearDescription: "Se eliminarán todas las lecturas registradas. Esta acción no se puede deshacer.",
+      monitorHistoryError: "No se pudo actualizar el historial del monitor",
       monitorWindowUnit: "min",
       showFloatingWindow: "Mostrar ventana flotante",
       showFloatingWindowDescription:
@@ -4168,6 +4184,8 @@ export const es419 = {
         title: "Dispositivos GPU",
         memory: "Memoria de GPU",
         sharedWithSystemRam: "Compartida con la RAM del sistema",
+        noGgufKernels:
+          "Los modelos GGUF no usan esta tarjeta: el motor llama.cpp instalado no tiene código para ella.",
         estimatedAvailable: "Disponible estimado: {value}",
         alsoSystemRam: "Puede usar además hasta {value} de RAM del sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, compilación {backend}",
@@ -6286,6 +6304,7 @@ export const es419 = {
         "Probabilidad de dropout de las capas de LoRA para reducir el sobreajuste.",
       visionLayers: "Capas de visión",
       languageLayers: "Capas de lenguaje",
+      audioLayers: "Capas de audio",
       attentionModules: "Módulos de atención",
       mlpModules: "Módulos MLP",
       targetModules: "Módulos objetivo",
@@ -6454,6 +6473,10 @@ export const es419 = {
         preferencePromptLength: "La longitud máxima del prompt debe ser menor que la longitud de contexto.",
         embeddingLearningRateRange:
           "Ingresa una tasa de aprendizaje de embeddings mayor que 0 y menor que 1.",
+        audioLoraTargetRequired:
+          "No hay nada que entrenar. Activa las capas de lenguaje o de audio, y los módulos de atención o MLP.",
+        imageLoraTargetRequired:
+          "No hay nada que entrenar. Activa las capas de visión o de lenguaje, y los módulos de atención o MLP.",
         cptLoraTargetRequired:
           "Selecciona al menos un módulo de proyección, como q_proj. embed_tokens y lm_head se entrenan junto con LoRA, no por sí solos.",
         decisionColumnsMissing:
@@ -7803,6 +7826,7 @@ export const es419 = {
     selectItem: "Seleccionar {name}",
     selection: {
       startChat: "Iniciar chat",
+      joinClips: "Unir clips",
       move: "Mover",
       selectAll: "Seleccionar todo",
       countOfTotal: "{count} de {total} seleccionados",
@@ -7814,6 +7838,7 @@ export const es419 = {
       chatWithModel: "Chatear con este modelo",
       editImage: "Editar imagen",
       makeVideo: "Crear un video",
+      joinBefore: "Unir con el clip anterior",
       addToFavorites: "Agregar a Favoritos",
       regenerateTitle: "Regenerar título",
       removeFromFavorites: "Quitar de Favoritos",
@@ -10134,6 +10159,10 @@ export const es419 = {
       localCounting: "Comprobando qué archivos pertenecen a este modelo…",
       localFiles: "Archivos que se eliminarán: {count} ({size})",
       localKept: "No es parte de este modelo y se queda en la carpeta: {names}",
+      foreign: "Esta carpeta también contiene archivos que no son de Unsloth: {names}. También se eliminarán.",
+      foreignMore: "{names} y {count} más",
+      foreignFolder: "{name} (carpeta, {count} archivos)",
+      foreignFolderOne: "{name} (carpeta, 1 archivo)",
       namesPair: "{first} y {second}",
       namesMore: "{first}, {second} y {count} más",
       blocked: "Son recursos compartidos que {models} todavía necesita, así que aún no se pueden eliminar. Elimina primero esos modelos.",
@@ -10142,8 +10171,11 @@ export const es419 = {
       deleteAll: "Eliminar los {count}",
       folder: "Carpeta: {path}",
       reclaimed: "Libera {size} de espacio en disco.",
+      ownParts: "Esto incluye los archivos de este modelo en {assets} ({size}).",
       retained: "{size} de recursos compartidos se quedan en el disco: {models} todavía necesita {assets}.",
       freeable: "También quedan {size} de recursos compartidos ({assets}) que nada más necesita. Elimínalos con Liberar espacio en la pestaña En el dispositivo.",
+      unread: "Unsloth no puede leer {path} ahora. Un modelo que esté ahí puede necesitar estos archivos.",
+      ownFiles: "{names} está en una de tus propias carpetas. Unsloth también deja de contarlo si quitas esa carpeta de las carpetas de modelos.",
     },
     transport: {
       title: "Modo de transferencia diferente",

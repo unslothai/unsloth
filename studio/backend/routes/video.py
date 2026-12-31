@@ -39,6 +39,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import ConfigDict, Field, ValidationError, model_validator
 from starlette.datastructures import UploadFile
+from starlette.responses import StreamingResponse
 
 from auth.authentication import (
     authenticated_via_api_key,
@@ -188,6 +189,37 @@ def _loras_active(loras: Any) -> bool:
     return video_lora.has_active(loras)
 
 
+def _plan_video_files(
+    request: VideoLoadRequest,
+    backend: Any,
+    kind: str,
+    gpu_ordinal: Optional[int],
+    allow_device_probe: bool = True,
+) -> dict:
+    from core.inference.diffusion_memory import unified_oversize_scoped
+    plan = unified_oversize_scoped(request.allow_oversized_load, backend.download_plan)
+    return plan(
+        request.model_path,
+        gpu_ordinal = gpu_ordinal,
+        gguf_filename = request.gguf_filename,
+        base_repo = request.base_repo,
+        family_override = request.family_override,
+        display_repo_id = request.display_repo_id,
+        **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
+        model_kind = kind,
+        hf_token = request.hf_token,
+        text_encoder_quant = request.text_encoder_quant,
+        transformer_quant = request.transformer_quant,
+        h3_task = request.h3_task,
+        # An fp8 LTX-2.3 pick under balanced / low_vram loads bf16 and must not stage the FP8 DiT.
+        memory_mode = request.memory_mode,
+        speed_mode = request.speed_mode,
+        allow_device_probe = allow_device_probe,
+        # A LoRA load bakes into the dense denoiser, so no hosted quantized one may be staged.
+        loras = request.loras,
+    )
+
+
 @router.post("/video/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("video")
 async def video_download_plan(
@@ -306,29 +338,13 @@ async def video_download_plan(
                 request.hf_token,
                 False,
             )
-        from core.inference.diffusion_memory import unified_oversize_scoped
-
         plan = await asyncio.to_thread(
-            # "Load anyway" keeps the bf16 DiT, so the plan must know it, as the load does.
-            unified_oversize_scoped(request.allow_oversized_load, backend.download_plan),
-            request.model_path,
-            gpu_ordinal = gpu_ordinal,
-            gguf_filename = request.gguf_filename,
-            base_repo = request.base_repo,
-            family_override = request.family_override,
-            display_repo_id = request.display_repo_id,
-            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
-            model_kind = kind,
-            hf_token = request.hf_token,
-            text_encoder_quant = request.text_encoder_quant,
-            transformer_quant = request.transformer_quant,
-            h3_task = request.h3_task,
-            # An fp8 LTX-2.3 pick under balanced / low_vram loads bf16 and must not stage the FP8 DiT.
-            memory_mode = request.memory_mode,
-            speed_mode = request.speed_mode,
+            _plan_video_files,
+            request,
+            backend,
+            kind,
+            gpu_ordinal,
             allow_device_probe = not training,
-            # A LoRA load bakes into the dense denoiser, so no hosted quantized one may be staged.
-            loras = request.loras,
         )
         if fam is not None:
             from core.inference.video_minimax_h3 import is_h3_native
@@ -501,7 +517,7 @@ async def load_video_model_gated(
     from core.inference.video_minimax_h3 import is_h3_native
     from utils.native_path_leases import redact_native_paths
 
-    from core.inference import media_load_ids
+    from core.inference import files_not_here, hub_reachability, media_load_ids
 
     backend = get_video_backend()
     try:
@@ -598,6 +614,60 @@ async def load_video_model_gated(
             request.hf_token,
             not user_initiated,
         )
+        may_download = (
+            user_initiated and not request.local_files_only and not hub_reachability.offline_mode()
+        )
+        await asyncio.to_thread(
+            files_not_here.refuse_too_large,
+            lambda: backend.memory_refusal_before_unload(
+                fam,
+                request.model_path,
+                kind = kind,
+                base_repo = request.base_repo,
+                gguf_filename = request.gguf_filename,
+                transformer_quant = request.transformer_quant,
+                text_encoder_quant = request.text_encoder_quant,
+                speed_mode = request.speed_mode,
+                memory_mode = request.memory_mode,
+                loras = request.loras,
+                gpu_ordinal = gpu_ordinal,
+                hf_token = request.hf_token,
+                plan = lambda: _plan_video_files(request, backend, kind, gpu_ordinal)
+                if may_download
+                else {},
+            ),
+        )
+        from core.inference.same_media_load import load_key, same_load
+
+        def _lacks_files() -> bool:
+            if not backend.lacks_denoiser_files(
+                fam,
+                request.model_path,
+                kind = kind,
+                transformer_quant = request.transformer_quant,
+                text_encoder_quant = request.text_encoder_quant,
+                speed_mode = request.speed_mode,
+                memory_mode = request.memory_mode,
+                loras = request.loras,
+                gpu_ordinal = gpu_ordinal,
+                hf_token = request.hf_token,
+            ):
+                return False
+            key = load_key(asked, gpu_ordinal, backend, fam) if user_initiated else None
+            return key is None or not media_load_ids.keeps_loaded(
+                "video", backend, lambda then, state: same_load(then, key, state)
+            )
+
+        await asyncio.to_thread(
+            files_not_here.refuse,
+            "video",
+            request.display_repo_id or request.model_path,
+            _lacks_files,
+            lambda: _plan_video_files(request, backend, kind, gpu_ordinal),
+            ask = files_not_here.hub_question(request.model_path, request.hf_token)
+            if may_download
+            else None,
+        )
         # CPU loads take no GPU from chat; they only release stale VIDEO ownership, owner-guarded.
         device = await asyncio.to_thread(
             lambda: video_sd_cpp.host_device()
@@ -611,8 +681,6 @@ async def load_video_model_gated(
             from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
             if await asyncio.to_thread(native_engine_on_gpu_beside_cpu_torch):
                 device = "gpu"
-
-        from core.inference.same_media_load import load_key, same_load
 
         same_key = (
             await asyncio.to_thread(load_key, asked, gpu_ordinal, backend, fam)
@@ -813,6 +881,8 @@ async def load_video_model_gated(
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc)))
     except account_access.GpuBusyForAnotherAccountError as exc:
         raise account_access.gpu_busy_error() from exc
+    except files_not_here.FilesNotHereError as exc:
+        raise exc.as_http_exception() from exc
     except MultiModelAlwaysRefusal as exc:
         raise exc.as_http_exception() from exc
     except RuntimeError as exc:
@@ -1203,6 +1273,7 @@ async def _generate_with_connection(
         connect = _cloud_connect(account, request.generator),
         folder = storage_roots.workspace_root(),
         request_id = request.request_id,
+        continued_from = request.continued_from,
     )
     if request.request_id:
         from core.inference import video_gallery
@@ -1243,7 +1314,7 @@ async def generate_video(
     local render, and the same routes follow and stop it by its ``video_id``.
 
     ``expect_model`` (``model_ref`` of GET /video/status) refuses the clip when another model is loaded."""
-    from core.inference import hosted_video_jobs
+    from core.inference import hosted_video_jobs, video_gallery
 
     if request.generator:
         from auth.authentication import security
@@ -1272,7 +1343,9 @@ async def generate_video(
         pinned = None
         if expect_model is not None:
             pinned = await asyncio.to_thread(_require_expected_video_model, expect_model)
-        return await _generate_here(request, current_subject, hf_token, uuid.uuid4().hex, pinned)
+        video_id = uuid.uuid4().hex
+        video_gallery.note_continued(video_id, request.continued_from)
+        return await _generate_here(request, current_subject, hf_token, video_id, pinned)
 
     if request.request_id:
         return await _answered_once(request.request_id, start, hosted = bool(request.generator))
@@ -2124,6 +2197,85 @@ async def read_video_settings(
     finally:
         await form.close()
     return VideoFileSettings(settings = settings, source = source)
+
+
+class VideoJoinRequest(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    clip_ids: list[Annotated[str, Field(pattern = r"^[A-Za-z0-9_-]{1,128}$")]] = Field(
+        ..., min_length = 1, max_length = 200, description = "Saved clips in the order they play"
+    )
+    with_previous: bool = Field(
+        False,
+        description = "Put the clips that the first one was continued from in front of it",
+    )
+    check: bool = Field(
+        False, description = "Only say what the joined clip would be; nothing is written"
+    )
+    progress: bool = Field(
+        False,
+        description = "Answer with one JSON object per line: progress from 0 to 1, then the video or "
+        "an error. Closing the connection stops the join.",
+    )
+
+
+@router.post("/video/gallery/join")
+async def join_gallery_videos(
+    body: VideoJoinRequest, current_subject: str = Depends(get_current_subject)
+):
+    """One new clip from many, in order; the parts stay. Clips that differ are fitted to the first."""
+    try:
+        from core.inference import video_join
+        await asyncio.to_thread(__import__, "av")
+    except ImportError:
+        raise HTTPException(
+            status_code = 501, detail = "Joining clips needs the 'av' package (PyAV)."
+        ) from None
+
+    def _clips() -> list:
+        ids = body.clip_ids
+        return video_join.read_clips(
+            [*video_join.chain(ids[0]), *ids[1:]] if body.with_previous else ids
+        )
+
+    try:
+        clips = await asyncio.to_thread(_clips)
+        if body.check:
+            return await asyncio.to_thread(video_join.plan, clips)
+        if not body.progress:
+            return GalleryVideo(**await asyncio.to_thread(video_join.join, clips))
+    except video_join.JoinError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    stop, done = threading.Event(), [0.0]
+    # Started here: the answer's body runs after this request's account is gone.
+    task = asyncio.create_task(
+        asyncio.to_thread(
+            video_join.join, clips, lambda part: done.__setitem__(0, part), stop.is_set
+        )
+    )
+
+    # A stopped join ends with an error that nobody reads.
+    task.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+
+    async def _lines():
+        try:
+            while not task.done():
+                yield json.dumps({"progress": round(done[0], 3)}) + "\n"
+                await asyncio.wait({task}, timeout = 0.5)
+            record = GalleryVideo(**task.result())
+            yield json.dumps({"video": jsonable_encoder(record)}) + "\n"
+        except video_join.JoinError as exc:
+            yield json.dumps({"error": str(exc)}) + "\n"
+        except Exception as exc:  # noqa: BLE001 -- the answer has begun, so no status is left
+            logger.error("video_gallery.join_failed: %s", exc)
+            yield json.dumps({"error": "The clips could not be joined."}) + "\n"
+        finally:
+            stop.set()
+
+    return StreamingResponse(
+        _lines(), media_type = "application/x-ndjson", headers = {"X-Accel-Buffering": "no"}
+    )
 
 
 def _forget_terminal_video(video_id: Optional[str]) -> None:

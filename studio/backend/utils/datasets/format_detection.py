@@ -4,7 +4,13 @@
 import re
 from itertools import islice
 
-from .cells import typed_csv_columns, wrapped_messages
+from .cells import (
+    letter_names_option,
+    letter_needs_options,
+    reading_columns,
+    typed_csv_columns,
+    wrapped_messages,
+)
 
 
 def _keyword_in_column(keyword: str, col_name: str) -> bool:
@@ -226,6 +232,50 @@ def detect_dataset_format(dataset):
         "needs_standardization": None,
         "sample_keys": [],
     }
+
+
+_OPTION_COLUMN = re.compile(
+    r"(?i)(?:(choice|option|opt|op|alternative|candidate|ending|answer|ans|solution|sol)s?[ _-]?(\d|[a-z])|([a-z]))"
+)
+_OPTION_ANSWERS = ("label", "answer", "target", "correct", "correct_answer", "answerkey", "gold")
+
+
+def option_columns(columns) -> tuple[str, ...]:
+    groups = {}
+    for column in columns:
+        if match := _OPTION_COLUMN.fullmatch(column):
+            stem, end, letter = match.groups()
+            mark = end or letter
+            index = int(mark) if mark.isdecimal() else ord(mark.lower()) - ord("a")
+            groups.setdefault(((stem or "").lower(), mark.isdecimal()), []).append((index, column))
+    found = []
+    for (_, numbered), group in groups.items():
+        indices = sorted(index for index, _ in group)
+        start = indices[0]
+        if (
+            len(group) > 1
+            and start <= numbered
+            and indices == list(range(start, start + len(group)))
+        ):
+            found.append(tuple(column for _, column in sorted(group)))
+    return found[0] if len(found) == 1 else ()
+
+
+def _answer_names_option(row, options) -> bool:
+    for column, value in row.items():
+        if column.lower() in _OPTION_ANSWERS and column not in options:
+            name = str(value).strip().upper()
+            if name.isdecimal():
+                return int(name) <= len(options)
+            return len(name) == 1 and 0 <= ord(name) - ord("A") < len(options)
+    return False
+
+
+def hidden_option_columns(row, mapping) -> tuple[str, ...]:
+    options = option_columns(row)
+    if options and not set(options) <= set(mapping) and _answer_names_option(row, options):
+        return options
+    return ()
 
 
 def detect_custom_format_heuristic(dataset):
@@ -594,22 +644,20 @@ def detect_custom_format_heuristic(dataset):
 
     # A letter answer means nothing without its options, so they join the question's user turn.
     if mapping.get("question") == "user" and mapping.get("answer") == "assistant":
-        passages = [c for c in ("article", "passage", "context") if isinstance(sample.get(c), str)]
+        names = reading_columns(sample)
+        needs_options = letter_needs_options if "paragraph" in names else letter_names_option
+        passages = [c for c in names if isinstance(sample.get(c), str)]
         choices = [c for c in ("options", "choices") if isinstance(sample.get(c), list)]
         if len(passages) == len(choices) == 1 and system_col in (passages[0], choices[0]):
-            options, answer = sample[choices[0]], sample["answer"]
-            if (
-                isinstance(sample["question"], str)
-                and isinstance(answer, str)
-                and 2 <= len(options) <= 26
-                and all(isinstance(s, str) and s.strip() for s in options)
-                and len(answer.strip()) == 1
-                and answer.strip() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(options)]
-            ):
+            if needs_options(sample["question"], sample[choices[0]], sample["answer"]):
                 mapping[passages[0]] = "system"
                 mapping[choices[0]] = "user"
 
-    if has_user and has_assistant:
+    if (
+        has_user
+        and has_assistant
+        and not set(hidden_option_columns(sample, mapping)) & set(mapping)
+    ):
         return mapping
 
     return None

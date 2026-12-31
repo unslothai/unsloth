@@ -3,10 +3,13 @@
 
 """One training script for one process or UNSLOTH_PARALLEL ranks, whose results tests compare."""
 
+import atexit
+import functools
 import json
 import os
 import subprocess
 import sys
+import tempfile
 
 import torch
 
@@ -310,6 +313,18 @@ if torch.distributed.is_available() and torch.distributed.is_initialized():
 """
 
 
+@functools.cache
+def _warm():
+    from tests._shared.warm_script import WarmScripts
+
+    folder = tempfile.TemporaryDirectory()
+    # Four ranks and the run of one process stay: about 0.6 GB each.
+    warm = WarmScripts(folder.name, ("unsloth", "datasets", "unsloth.models.pp_driver"), most = 5)
+    atexit.register(folder.cleanup)
+    atexit.register(warm.close)  # runs first
+    return warm
+
+
 def two_cards():
     """CUDA_VISIBLE_DEVICES for two pipeline ranks; one GPU is shared only with PP_TEST_SHARE_GPU=1."""
     if not torch.cuda.is_available():
@@ -379,9 +394,9 @@ def train(
     env = None,
     timeout = 900,
     gpus = "",
+    start = None,
     **cfg,
 ):
-    """`layout` is UNSLOTH_PARALLEL (empty: one process)."""
     drop = (
         "UNSLOTH_ALLOW_CPU",
         "UNSLOTH_FORCE_CPU",
@@ -429,6 +444,8 @@ def train(
             **cfg,
         }
     )
+    if start is None and not gpus and sys.platform == "linux":
+        start = _warm().start  # importing Unsloth takes most of a tiny run
     logs, procs = [], []
     cards = gpus.split(",") if gpus else []
     share = world > len(cards) > 0  # several ranks per card: correctness only
@@ -441,6 +458,9 @@ def train(
         if share:
             ranked["CUDA_VISIBLE_DEVICES"] = cards[rank * len(cards) // world]
         logs.append(open(f"{out}.{rank}.log", "w+"))
+        if start is not None:
+            procs.append(start(script, [cfg], ranked, tmp, logs[-1].name))
+            continue
         procs.append(
             subprocess.Popen(
                 [sys.executable, script, cfg],
@@ -534,3 +554,35 @@ def same_training(
         allowed = limits[min(step, len(limits) - 1)]
         close(merged(ranks, "grads", step), want, allowed, f"gradients of step {step}")
     close(merged(ranks, "weights"), one["weights"], limits[-1], "weights")
+
+
+GRPO = dict(
+    num_generations = 4,
+    max_completion_length = 12,
+    max_prompt_length = 64,
+    temperature = 1.0,
+    learning_rate = 1e-2,
+    beta = 0.1,
+    router_aux_loss_coef = 0.0,  # Unsloth's GRPO forms none; its one-process CPU scorer would
+)
+
+
+def same_logs(
+    ranks,
+    one,
+    limit = 1e-3,
+):
+    import pytest
+    for res in ranks:
+        assert len(res["log"]) == len(one["log"])
+        for step, (got, want) in enumerate(zip(res["log"], one["log"])):
+            for key, value in want.items():
+                if step == 0 and key == "rewards/accuracies":
+                    continue  # before the first update every pair ties, up to rounding
+                # Only one-process GRPO logs entropy, through Unsloth's CPU scorer.
+                if (
+                    isinstance(value, float)
+                    and "time" not in key
+                    and (key in got or key != "entropy")
+                ):
+                    assert got[key] == pytest.approx(value, abs = limit, rel = limit), key
