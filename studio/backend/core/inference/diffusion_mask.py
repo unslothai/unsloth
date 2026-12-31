@@ -50,34 +50,60 @@ def _strip_around(mask: Any, reach: int) -> Any:
     return ImageChops.lighter(mask, wide.filter(spread))
 
 
-def _match_colours(image: Any, source: Any, weight: Any) -> Any:
-    """Takes the decoder's colour shift, read where ``weight`` is black, off the new area."""
+# Colours are compared in cells of 8 px: texture averages out, a shift stays.
+_CELL = 8
+
+
+def _resized(plane: Any, size: tuple[int, int], how: Any) -> Any:
+    import numpy as np
+    from PIL import Image
+    return np.asarray(Image.fromarray(plane.astype(np.float32)).resize(size, how))
+
+
+def _in_cells(image: Any) -> Any:
     import numpy as np
     from PIL import Image
 
-    # 8 px cells: texture averages out, a shift stays.
-    small = (-(-image.width // 8), -(-image.height // 8))
+    small = (-(-image.width // _CELL), -(-image.height // _CELL))
+    return np.asarray(image.resize(small, Image.BOX)).astype(np.float32)
 
-    def resized(plane: Any, size: tuple[int, int], how: Any) -> Any:
-        return np.asarray(Image.fromarray(plane.astype(np.float32)).resize(size, how))
 
-    def around(values: Any, reach: int = 8) -> Any:
-        for axis in (0, 1, 0, 1):
-            ends = [(0, 0)] * values.ndim
-            ends[axis] = (reach, reach)
-            padded = np.pad(values, ends, mode = "edge")
-            windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * reach + 1, axis)
-            values = windows.mean(-1)
-        return values
+def _kept_cells(weight: Any) -> Any:
+    return _in_cells(weight.point(lambda v: 0 if v else 255)) > 254
 
-    kept = resized(np.asarray(weight) == 0, small, Image.BOX) > 0.999
+
+def _around(values: Any, reach: int) -> Any:
+    import numpy as np
+    for axis in (0, 1, 0, 1):
+        ends = [(0, 0)] * values.ndim
+        ends[axis] = (reach, reach)
+        padded = np.pad(values, ends, mode = "edge")
+        values = np.lib.stride_tricks.sliding_window_view(padded, 2 * reach + 1, axis).mean(-1)
+    return values
+
+
+def _moved(image: Any, change: Any) -> Any:
+    import numpy as np
+    from PIL import Image
+
+    bands = list(image.split())
+    for i, plane in enumerate(np.moveaxis(change, -1, 0)):
+        band = np.asarray(bands[i]) + _resized(plane, image.size, Image.BILINEAR)
+        bands[i] = Image.fromarray(np.rint(band).clip(0, 255).astype(np.uint8))
+    return Image.merge(image.mode, bands)
+
+
+def _match_colours(image: Any, source: Any, weight: Any) -> Any:
+    """Takes the decoder's colour shift, read where ``weight`` is black, off the new area."""
+    import numpy as np
+
+    kept = _kept_cells(weight)
     if not kept.any():
         return image
-    cells = [np.asarray(i.resize(small, Image.BOX)).astype(np.float32) for i in (image, source)]
-    shift = cells[1] - cells[0]
+    shift = _in_cells(source) - _in_cells(image)
     close = kept & (np.abs(shift).max(-1) <= 40)
     # The cells beside the new area count most.
-    share = kept * (1 + 8 * around((~kept).astype(np.float32)))
+    share = kept * (1 + 8 * _around((~kept).astype(np.float32), 8))
     offset = np.zeros(3, np.float32)
     for _ in range(4):
         counted = share * close
@@ -89,16 +115,32 @@ def _match_colours(image: Any, source: Any, weight: Any) -> Any:
         close = kept & (rest <= max(6.0, 2.5 * float(np.median(rest[kept]))))
     rest = shift - offset
     known = kept & (np.abs(rest).max(-1) <= 32)
-    sums = around(np.dstack([rest * known[..., None], known, kept]).astype(np.float32))
+    sums = _around(np.dstack([rest * known[..., None], known, kept]).astype(np.float32), 8)
     known, all_kept = sums[..., 3:4], np.maximum(sums[..., 4:], 1e-6)
     trust = np.clip(known / all_kept * 4 - 2, 0, 1) * np.clip(all_kept * 4, 0, 1)
     near = np.clip(sums[..., :3] / np.maximum(known, 1e-6), -6, 6) * trust
-    change = np.clip(offset + near, -20, 20)
-    bands = []
-    for band, plane in zip(image.split(), np.moveaxis(change, -1, 0)):
-        moved = np.asarray(band) + resized(plane, image.size, Image.BILINEAR)
-        bands.append(Image.fromarray(np.rint(moved).clip(0, 255).astype(np.uint8)))
-    return Image.merge("RGB", bands)
+    return _moved(image, np.clip(offset + near, -20, 20))
+
+
+def _follow_tone(source: Any, image: Any, weight: Any) -> Any:
+    """The source with the tone of ``image`` at the join, fading out within 128 px. Its detail stays."""
+    import numpy as np
+
+    kept = _kept_cells(weight)
+    box = weight.point(lambda v: 0 if v else 255).getbbox()
+    # At most a quarter of a small picture.
+    reach = min(8, min(box[2] - box[0], box[3] - box[1]) // (8 * _CELL)) if box else 0
+    if reach < 1 or not kept.any():
+        return source
+    tone = _in_cells(image) - _in_cells(_opaque(source))
+    alike = kept & (np.abs(tone).max(-1) <= 32)
+    sums = _around(np.dstack([tone * alike[..., None], alike, kept]).astype(np.float32), 2)
+    alike, all_kept = sums[..., 3:4], np.maximum(sums[..., 4:], 1e-6)
+    tone = np.clip(sums[..., :3] / np.maximum(alike, 1e-6), -12, 12)
+    tone *= np.clip(alike / all_kept * 4 - 2, 0, 1)
+    slope = np.clip(2 - 2 * _around(kept.astype(np.float32), reach), 0, 1)
+    slope[slope < 1e-4] = 0
+    return _moved(source, tone * slope[..., None])
 
 
 def keep_outside_mask(
@@ -107,7 +149,10 @@ def keep_outside_mask(
     mask: Any,
     extending: bool = False,
 ) -> Any:
-    """The redraw in the mask, the source elsewhere. The join lies in Extend's own strip or just around the mask."""
+    """The redraw in the mask, the source elsewhere.
+
+    Extend fades in its own strip, and beside it only the tone of the source follows the new area.
+    Inpaint fades just outside the mask: beyond that no pixel changes."""
     from PIL import Image
 
     if not isinstance(image, Image.Image):
@@ -120,7 +165,10 @@ def keep_outside_mask(
     image = image.convert("RGB")
     if image.size != source.size:
         image = image.resize(source.size, Image.LANCZOS)
-    return overlay_with_mask(_match_colours(image, _opaque(source), weight), source, weight)
+    image = _match_colours(image, _opaque(source), weight)
+    if extending:
+        source = _follow_tone(source, image, weight)
+    return overlay_with_mask(image, source, weight)
 
 
 def mask_is_empty(mask: Any) -> bool:

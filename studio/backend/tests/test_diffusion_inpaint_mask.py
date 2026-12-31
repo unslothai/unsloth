@@ -563,6 +563,33 @@ def test_a_colour_shift_of_the_decoder_is_taken_off_the_new_area():
     assert np.abs(out[192, 192] - drawn[192, 192]).max() <= 8
 
 
+def test_beside_an_extended_side_only_the_tone_of_the_picture_follows():
+    import numpy as np
+    from PIL import Image
+
+    size = 768
+    grain = np.random.default_rng(5).integers(-9, 10, (size, size, 1))
+    source = np.clip(np.full((size, size, 3), (110, 150, 200)) + grain, 0, 255).astype(np.uint8)
+    # The decoder moves the blue near the new right side (x from 512) more than elsewhere.
+    slope = np.clip((np.arange(size) - 400) / 112, 0, 1)[None, :, None]
+    drawn = np.clip(source + slope * (0, 4, 18), 0, 255).astype(np.uint8)
+    mask = Image.new("L", (size, size), 0)
+    mask.paste(255, (512, 0, size, size))
+    out = diffusion_mask.keep_outside_mask(
+        Image.fromarray(drawn), Image.fromarray(source), mask, extending = True
+    )
+    moved = np.asarray(out).astype(int) - source
+    assert not moved[:, :374].any()
+    column = moved[:, :512].mean(0)
+    assert 2 < column[508:512, 2].mean() <= 12
+    assert np.abs(np.diff(column, axis = 0)).max() <= 1
+    # Grain and edges stay: along a column all pixels move alike.
+    assert np.ptp(moved[8:-8, :512], axis = 0).max() <= 1
+    beyond = np.asarray(out)[:, 530:560, 2].mean()
+    beside = [np.asarray(p)[:, 490:510, 2].mean() for p in (out, source)]
+    assert abs(beyond - beside[0]) < 0.5 * abs(beyond - beside[1])
+
+
 def test_another_picture_around_the_mask_is_no_colour_shift():
     import numpy as np
 
