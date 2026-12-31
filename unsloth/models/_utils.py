@@ -3456,6 +3456,28 @@ def _convert_qwen3_asr_package_config(config):
     return new, dict(_QWEN3_ASR_PACKAGE_KEY_MAPPING)
 
 
+_QWEN3_ASR_ASSISTANT_TURNS = (
+    "{%- for m in messages if m.role == 'assistant' -%}"
+    "{{- '<|im_start|>assistant\n' -}}{% generation %}"
+    "{%- if m.content is string -%}{{- m.content -}}{%- else -%}"
+    "{%- for c in m.content if c.type == 'text' and c.text is string -%}{{- c.text -}}{%- endfor -%}"
+    "{%- endif -%}"
+    "{{- '<|im_end|>\n' -}}{% endgeneration %}"
+    "{%- endfor -%}"
+)
+
+
+def _add_qwen3_asr_assistant_turns(processor):
+    user = r"{{- '<|im_start|>user\n' + ns2.audio_tokens + '<|im_end|>\n' -}}"
+    for owner in (processor, getattr(processor, "tokenizer", None)):
+        template = getattr(owner, "chat_template", None)
+        if not isinstance(template, str):
+            continue
+        before, marker, after = template.rpartition("{%- if add_generation_prompt -%}")
+        if before.rstrip().endswith(user) and "assistant" not in before:
+            owner.chat_template = before + _QWEN3_ASR_ASSISTANT_TURNS + marker + after
+
+
 def _apply_text_only_key_mapping(kwargs, parent_config, text_config):
     mapping = _get_text_only_key_mapping(parent_config, text_config)
     if not mapping:
@@ -7954,7 +7976,7 @@ def _warn_micro_mean_loss(trainer, batch_samples):
     )
 
 
-def _mask_pad_predicted_targets(batch):
+def _mask_pad_predicted_targets(batch, trainer = None):
     """Ignore targets predicted from a pad: that pad's hidden state differs between attention backends."""
     if not isinstance(batch, collections.abc.Mapping):
         return batch
@@ -7970,26 +7992,32 @@ def _mask_pad_predicted_targets(batch):
         or labels.is_floating_point()
     ):
         return batch
+    from .fused_label_smoothing import ignore_index_in_force
+
+    ignore_index = ignore_index_in_force(trainer, labels)
+    if ignore_index is None:
+        return batch
     pad_before = attention_mask[:, :-1].to(labels.device) == 0
     # Out of place: a collator may hand back labels sharing storage with input_ids.
     batch["labels"] = torch.cat(
-        (labels[:, :1], labels[:, 1:].masked_fill(pad_before, -100)),
+        (labels[:, :1], labels[:, 1:].masked_fill(pad_before, ignore_index)),
         dim = 1,
     )
     return batch
 
 
 class _PadTargetMaskingIterator:
-    __slots__ = ("_iterator",)
+    __slots__ = ("_iterator", "_trainer")
 
-    def __init__(self, iterator):
+    def __init__(self, iterator, trainer):
         self._iterator = iterator
+        self._trainer = trainer
 
     def __iter__(self):
         return self
 
     def __next__(self):
-        return _mask_pad_predicted_targets(next(self._iterator))
+        return _mask_pad_predicted_targets(next(self._iterator), self._trainer)
 
 
 def _trains_shifted_causal_labels(trainer):
@@ -8028,7 +8056,12 @@ def eval_rows_kept(trainer):
     return int((accelerator.gather_for_metrics(mine) == rank).sum()), rows
 
 
-def score_kept_eval_rows(inputs, kept, rows):
+def score_kept_eval_rows(
+    inputs,
+    kept,
+    rows,
+    trainer = None,
+):
     """Rows flattened into one (padding-free) cannot be told apart: drop their targets together or not at all."""
     inputs = dict(inputs)
     for key in ("labels", "shift_labels"):
@@ -8041,8 +8074,13 @@ def score_kept_eval_rows(inputs, kept, rows):
         ):
             continue
         if kept == 0 or targets.shape[0] == rows:
+            from .fused_label_smoothing import ignore_index_in_force
+
+            ignore_index = ignore_index_in_force(trainer, targets)
+            if ignore_index is None:
+                continue
             inputs[key] = targets.clone()
-            inputs[key][kept:] = -100
+            inputs[key][kept:] = ignore_index
     return inputs
 
 
@@ -8077,9 +8115,10 @@ def _with_pad_target_masking(trainer, args, kwargs):
     if not _trains_shifted_causal_labels(trainer):
         return args, kwargs
     if "epoch_iterator" in kwargs:
-        kwargs = dict(kwargs, epoch_iterator = _PadTargetMaskingIterator(kwargs["epoch_iterator"]))
+        iterator = _PadTargetMaskingIterator(kwargs["epoch_iterator"], trainer)
+        kwargs = dict(kwargs, epoch_iterator = iterator)
     elif len(args) > 0:
-        args = (_PadTargetMaskingIterator(args[0]),) + tuple(args[1:])
+        args = (_PadTargetMaskingIterator(args[0], trainer),) + tuple(args[1:])
     return args, kwargs
 
 
@@ -8160,8 +8199,8 @@ def patch_gradient_accumulation_fix(Trainer):
                     function = "\n".join(x[where:] for x in function)
 
                     function = re.sub(
-                        r"loss[\s]{0,}\*\=",
-                        "loss = loss *",
+                        r"loss[ \t]*\*=[ \t]*(.+)",
+                        r"loss = loss * (\1)",
                         function,
                     )
                     namespace = trainer_source_namespace(globals())

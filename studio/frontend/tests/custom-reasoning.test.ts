@@ -293,3 +293,57 @@ test("a confirmed server list clears the saved pick only when its connection is 
     globalThis.fetch = original;
   }
 });
+
+const own = { max: "ultra", low: "low", xhigh: "x-high" };
+
+test("the user's levels are offered, and the request names the level, not its API value", () => {
+  for (const style of ["reasoning_effort", "reasoning"] as const) {
+    const config = { enabled: true, style, effort_levels: own };
+    assert.deepEqual(reasoning.normalizeCustomReasoningConfig(config), config);
+    const { reasoningEffortLevels } = caps.getExternalReasoningCapabilities("custom", "same-model", {
+      reasoningConfig: config,
+    });
+    assert.deepEqual([...reasoningEffortLevels], ["none", "low", "xhigh", "max"]);
+    assert.deepEqual(reasoning.customReasoningRequestFields(config, true, "xhigh"), {
+      reasoning_effort: "xhigh",
+    });
+  }
+  for (const effort_levels of [{}, [], "high", { none: "off" }, { ultra: "x" }, { high: "" }, { high: 1 }]) {
+    const bad = { enabled: true, style: "reasoning_effort", effort_levels };
+    assert.equal(reasoning.normalizeCustomReasoningConfig(bad), undefined);
+  }
+});
+
+test("the user's levels win over the server's list, whose default still opens a chat", async () => {
+  const catalog = await vite.ssrLoadModule("/src/features/chat/model-catalog.ts");
+  const options = { id: "own-levels", baseUrl: "http://localhost:9001/v1" };
+  catalog.setProviderModelCatalog(catalog.providerLiveCatalogKey("custom", options), [
+    { id: "same-model", reasoning: { supported_efforts: ["low", "medium", "max"], mandatory: false, default_effort: "max" } },
+  ]);
+  const read = (effort_levels?: Record<string, string>) =>
+    caps.getExternalReasoningCapabilities("custom", "same-model", {
+      ...options,
+      reasoningConfig: { enabled: true, style: "reasoning_effort", ...(effort_levels ? { effort_levels } : {}) },
+    });
+  assert.deepEqual([...read().reasoningEffortLevels], ["none", "low", "medium", "max"]);
+  assert.deepEqual([...read(own).reasoningEffortLevels], ["none", "low", "xhigh", "max"]);
+  assert.equal(read(own).defaultEffort, "max");
+  assert.equal(read({ high: "high" }).defaultEffort, null);
+  catalog.setProviderModelCatalog(catalog.providerLiveCatalogKey("custom", options), [
+    { id: "same-model", reasoning: { supported_efforts: ["high"], mandatory: false, default_effort: "none" } },
+  ]);
+  assert.equal(read().defaultEffort, "none");
+  const { reasoningEffortLevels, defaultEffort } = read({ low: "low", high: "high" });
+  assert.equal(caps.clampReasoningEffortToLevels("xhigh", reasoningEffortLevels, defaultEffort), "high");
+});
+
+test("saving trims API values, refuses a blank one, and keeps levels only for a style that sends them", () => {
+  const save = reasoning.customReasoningForSave;
+  const config = { enabled: true, style: "reasoning_effort", effort_levels: { low: "low", xhigh: " x-high " } };
+  assert.equal(save(null), null);
+  assert.deepEqual(save(config), { ...config, effort_levels: { low: "low", xhigh: "x-high" } });
+  assert.deepEqual(save({ ...config, style: "thinking" }), { enabled: true, style: "thinking" });
+  const blank = { ...config, effort_levels: { low: "low", high: "  " } };
+  assert.throws(() => save(blank), /API value/);
+  assert.deepEqual(save({ ...blank, enabled: false }), { enabled: false, style: "reasoning_effort" });
+});

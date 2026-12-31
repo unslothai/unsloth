@@ -555,7 +555,7 @@ import { collectGalleryWindow } from "./lib/gallery-window";
 import { createFinishedImageWatch, createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
-import { isSecondClick } from "@/lib/second-click";
+import { isSecondClick, submitsOnEnter } from "@/lib/second-click";
 import {
   shouldContinueGenerating,
   shouldReportGenerateError,
@@ -1969,6 +1969,8 @@ export function ImagesPage({
   const setExternalModelId = useCallback((id: string | null) => setRunOn(id ?? ""), [setRunOn]);
   // A run followed after a reload has no known sequence.
   const connectionRun = useRef<{ sequence?: string } | null>(null);
+  // Unset for a run this page only follows: Stop then ends whatever is drawing.
+  const ownRun = useRef<string | null>(null);
   const leaveOrder = useRef<(() => void) | null>(null);
   const external = useMemo(
     () =>
@@ -2315,6 +2317,7 @@ export function ImagesPage({
     wasLoading.current = busy === "loading";
   }, [busy]);
   const [genDone, setGenDone] = useState<number | null>(null);
+  const [genTotal, setGenTotal] = useState(1);
   const [stopping, setStopping] = useState(false);
   const [genProgress] = useState(() => createRunProgress<DiffusionGenerateProgress>());
   const setGenStep = genProgress.set;
@@ -3726,7 +3729,7 @@ export function ImagesPage({
       let recipe = null;
       try {
         const bytes = file instanceof Uint8Array ? file : new Uint8Array(await file.arrayBuffer());
-        recipe = importedRecipe(readEmbeddedRecipe(bytes));
+        recipe = importedRecipe(readEmbeddedRecipe(bytes), external ? null : status?.family);
       } catch {
         recipe = null;
       }
@@ -3738,7 +3741,7 @@ export function ImagesPage({
       }
       await applyImportedRecipe(recipe);
     },
-    [applyImportedRecipe],
+    [applyImportedRecipe, external, status?.family],
   );
   const importSettingsFromText = useCallback(
     async (text: string): Promise<boolean> => {
@@ -5999,7 +6002,7 @@ export function ImagesPage({
     if (trainingCompletions > 0) setLoraRefreshKey((k) => k + 1);
   }, [trainingCompletions]);
 
-  const handleUnload = useCallback((): Promise<boolean> => {
+  const handleUnload = useCallback((expectedLoadId?: string | null): Promise<boolean> => {
     if (pendingUnload.current) return pendingUnload.current;
 
     pendingRecalledGeneration.current = null;
@@ -6009,7 +6012,7 @@ export function ImagesPage({
 
     async function unload(): Promise<boolean> {
       try {
-        setStatusIfNewest(++statusTicket.current, await unloadDiffusionModel());
+        setStatusIfNewest(++statusTicket.current, await unloadDiffusionModel(expectedLoadId));
         setQuant(null);
         // Wait for any in-flight load start to finish, compensating unload included, or the older load
         // keeps running with no toast or cancel control.
@@ -6039,7 +6042,12 @@ export function ImagesPage({
   }, [refreshStatus, dropResidentState, setStatusIfNewest]);
 
   const ejecting = useRef(false);
-  const handleEject = useCallback(() => ejectWithToast(ejecting, handleUnload), [handleUnload]);
+  // Another device may have loaded another model since. While this page loads one, eject stops that load too.
+  const shownLoadId = busy === "loading" ? null : status?.resident_load_id;
+  const handleEject = useCallback(
+    () => ejectWithToast(ejecting, () => handleUnload(shownLoadId)),
+    [handleUnload, shownLoadId],
+  );
 
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
@@ -6736,6 +6744,7 @@ export function ImagesPage({
     startedAt.current = performance.now();
     setBusy("generating");
     setGenDone(0);
+    setGenTotal(runTotal);
     setGenStep(null);
     cancelRequested.current = false;
     setStopping(false);
@@ -6779,6 +6788,7 @@ export function ImagesPage({
     // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
     const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     connectionRun.current = external ? { sequence: sequenceId } : null;
+    ownRun.current = external ? null : sequenceId;
     if (external) storeConnectionRun(sequenceId);
     const endSequence = !external && runTotal > 1 ? endSequenceWithPage(sequenceId) : null;
     let runsLeft = runTotal;
@@ -6935,6 +6945,7 @@ export function ImagesPage({
         modelErrorToast(msg, { action: generationFailureLogsAction(msg) });
     } finally {
       endSequence?.(runsLeft === 0);
+      if (ownRun.current === sequenceId) ownRun.current = null;
       forgetConnectionRun(sequenceId);
       if (genPollTimer.current) clearInterval(genPollTimer.current);
       genPollTimer.current = null;
@@ -6969,7 +6980,7 @@ export function ImagesPage({
         ? { cancelled: (await cancelDiffusionQueueJob(followed)).status !== "done", ordered: 0 }
         : connectionRun.current
           ? await cancelConnectionImageGeneration(abort.signal, connectionRun.current.sequence)
-          : { ...(await cancelDiffusionGeneration(abort.signal)), ordered: 0 };
+          : { ...(await cancelDiffusionGeneration(abort.signal, ownRun.current)), ordered: 0 };
       if (runToken.current !== token) return;
       cancelAcked.current = Boolean(cancelled);
       if (!cancelled) setStopping(false);
@@ -7631,7 +7642,7 @@ export function ImagesPage({
   const runTitle =
     genDone === null
       ? undefined
-      : (compareRun?.title(genDone) ?? (count > 1 ? `Run ${Math.min(genDone + 1, count)}/${count}` : undefined));
+      : (compareRun?.title(genDone) ?? (genTotal > 1 ? `Run ${Math.min(genDone + 1, genTotal)}/${genTotal}` : undefined));
   const stageShown = workflow !== "create";
   const wallShown = !stageShown || (!initImage && !selected && busy !== "generating");
   const showWall = () => setWorkflow("create");
@@ -8819,8 +8830,7 @@ export function ImagesPage({
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
                       if (recallPrompt(e)) return;
-                      if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-                      e.preventDefault();
+                      if (!submitsOnEnter(e)) return;
                       const typed = e.currentTarget.value;
                       flushSync(() => setPrompt(typed));
                       setSubmitAsk((n) => n + 1);
@@ -8941,7 +8951,7 @@ export function ImagesPage({
                           }}
                         >
                           <RunStopRing progress={genProgress} />
-                          {stopButtonLabel({ stopping, done: genDone, count })}
+                          {stopButtonLabel({ stopping, done: genDone, count: genTotal })}
                         </Button>
                         {canQueue && compareRun === null && (
                           <RunArrow label="Queue" onClick={queueAnother} disabled={!canQueueNow} />

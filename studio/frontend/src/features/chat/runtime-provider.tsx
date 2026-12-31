@@ -194,6 +194,8 @@ import { SIDE_CHAT_TOOL_SCOPE, ToolPaneScopeContext, toolPaneScope } from "./too
 import { ChatProjectScopeContext } from "./chat-project-scope";
 import { type ClaudeSteps, withClaudeStep } from "./claude-steps";
 import { temporaryCharacterChatRecord } from "@/features/characters/chat-runtime";
+import { awaitsTopicTitle } from "@/features/characters/chat-title";
+import { isHiddenRoleplayTurn } from "@/features/characters/meta";
 import { useCharactersStore } from "@/features/characters/store";
 import { awaitsTemporaryCharacterChat, takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
@@ -1348,6 +1350,11 @@ async function generateTitleWithModel(payload: {
   }
 }
 
+function namedAfterCast(threadId: string, title: string | undefined): boolean {
+  const { scenes, characters } = useCharactersStore.getState();
+  return awaitsTopicTitle(title, scenes[threadId], characters, useChatRuntimeStore.getState().autoTitle);
+}
+
 const inflightTitleByKey = new Set<string>();
 const titleByRemoteId = new Map<string, Promise<string>>();
 
@@ -2457,29 +2464,32 @@ function createStudioDbAdapter(
       return defaultTitle;
     }
 
+    const spoken = messages.filter((m) => !isHiddenRoleplayTurn(m));
     if (thread.title && thread.title !== "New Chat") {
-      return thread.title;
+      const isFirstExchange = spoken.filter((m) => m.role === "user").length === 1;
+      if (!isFirstExchange || !namedAfterCast(remoteId, thread.title)) return thread.title;
     }
 
-    const firstUserIndex = messages.findIndex((m) => m.role === "user");
+    const firstUserIndex = spoken.findIndex((m) => m.role === "user");
     const firstUser =
-      firstUserIndex === -1 ? undefined : messages[firstUserIndex];
+      firstUserIndex === -1 ? undefined : spoken[firstUserIndex];
     const firstAssistant =
       firstUserIndex === -1
         ? undefined
-        : messages.find(
+        : spoken.find(
             (m, i) => m.role === "assistant" && i > firstUserIndex,
           );
-    const userText = titleTextOf(firstUser) || defaultTitle;
+    const asked = titleTextOf(firstUser);
+    const userText = asked || defaultTitle;
+    const fallbackTitle = asked ? fallbackTitleFromUserText(asked) : thread.title || defaultTitle;
     const assistantText = extractTextParts(firstAssistant);
     const answeredWith = answeringCheckpoint(
       firstAssistant?.metadata?.custom,
     );
 
     if (!autoTitle) {
-      const title = fallbackTitleFromUserText(userText);
-      await persistTitle(title);
-      return title;
+      await persistTitle(fallbackTitle);
+      return fallbackTitle;
     }
 
     const key = pairId ? `pair:${pairId}` : `thread:${remoteId}`;
@@ -2517,8 +2527,10 @@ function createStudioDbAdapter(
           ),
           userText,
           assistantText,
-        })) || fallbackTitleFromUserText(userText);
+        })) || fallbackTitle;
 
+      const current = (await getStoredChatThread(remoteId).catch(() => undefined))?.title;
+      if (current && current !== thread.title) return current;
       await persistTitle(title);
       return title;
     } finally {
@@ -4931,6 +4943,10 @@ function ThreadBackendAutosave({
       const startedUntitled = claimUntitledRunTitle(threadId, state);
       const { status, remoteId, title } = state;
       if (status !== "regular" || !remoteId) return;
+      if (namedAfterCast(remoteId, title)) {
+        await item.generateTitle().catch(() => undefined);
+        return;
+      }
       if (!startedUntitled && title !== "New Chat") return;
       const record = await getStoredChatThread(remoteId).catch(() => undefined);
       if (!startedUntitled && !claimUntitledForkTitle(record)) return;
