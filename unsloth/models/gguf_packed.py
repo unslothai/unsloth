@@ -824,6 +824,7 @@ class UnslothGGUFLinear(nn.Linear):
         self.register_buffer("input_permutation", permutation, persistent = False)
         inverse = None if permutation is None else torch.argsort(permutation)
         self.register_buffer("input_inverse", inverse, persistent = False)
+        vars(self)["_unsloth_fixed_buffers"] = {"input_permutation", "input_inverse", "_ggml_tag"}
 
     # A str: Dynamo specializes it, but turns an int that varies across layers into a SymInt (graph breaks).
     @property

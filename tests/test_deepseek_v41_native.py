@@ -4,7 +4,10 @@
 import builtins
 import functools
 import inspect
+import json
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -498,7 +501,7 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     from safetensors import safe_open
     from transformers import PreTrainedModel
 
-    dense_save = getattr(PreTrainedModel.save_pretrained, "_unsloth_mxfp4_patched", False)
+    dense_save = dsv41.zoo_saves_mxfp4_dense()
     packed.save_pretrained(tmp_path / "saved")
     keys = set()
     for f in os.listdir(tmp_path / "saved"):
@@ -537,6 +540,197 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     fresh.load_state_dict(packed.state_dict())
     with torch.no_grad():
         assert torch.equal(fresh(input_ids = ids).logits, got)
+
+
+def _packed_model(top, text):
+    config = _tiny_config(engram_layer_ids = [])
+    for c, value in ((config, top), (config.text_config, text)):
+        if value != "absent":
+            c.unsloth_experts_format = value
+    torch.manual_seed(0)
+    model = dsv41.DeepseekV41ForCausalLM(config).to(torch.bfloat16)
+    for name, p in model.named_parameters():
+        if name.endswith("_blocks"):
+            p.data = torch.randint(0, 256, p.shape, dtype = torch.uint8)
+        elif name.endswith("_scales"):
+            p.data = torch.randint(119, 124, p.shape, dtype = torch.uint8)
+    for layer in model.model.layers:
+        layer.mlp.experts.finalize_packed()
+    return model
+
+
+def _decoded(model):
+    from unsloth_zoo.mxfp4_dequant import is_mxfp4_expert_param
+    return {
+        name: p.dequantize(torch.bfloat16) if is_mxfp4_expert_param(p) else p.data
+        for name, p in model.named_parameters()
+    }
+
+
+def _assert_reloads_the_same(
+    model,
+    folder,
+    want = None,
+):
+    again = dsv41.DeepseekV41ForCausalLM.from_pretrained(folder, dtype = torch.bfloat16)
+    want, got = want or _decoded(model), _decoded(again)
+    assert got.keys() == want.keys()
+    assert [name for name, value in want.items() if not torch.equal(got[name], value)] == []
+
+
+def _own_values(config):
+    return [dict(vars(config)), dict(vars(config.text_config))]
+
+
+_NAMED_IN = [("mxfp4", "mxfp4"), ("absent", "mxfp4"), (None, "mxfp4"), ("mxfp4", "absent")]
+
+
+@pytest.mark.parametrize("top, text", _NAMED_IN)
+def test_packed_experts_are_saved_wherever_the_config_names_their_format(tmp_path, top, text):
+    pytest.importorskip("unsloth_zoo.mxfp4_dequant")
+    model = _packed_model(top, text)
+    before = [c.get("unsloth_experts_format", "absent") for c in _own_values(model.config)]
+    assert before == [top, text]
+    for folder in ("first", "second"):
+        model.save_pretrained(tmp_path / folder)
+        after = [c.get("unsloth_experts_format", "absent") for c in _own_values(model.config)]
+        assert after == before
+        _assert_reloads_the_same(model, tmp_path / folder)
+
+
+@pytest.mark.parametrize("top, text", [("absent", "mxfp4"), (None, None), ("absent", None)])
+def test_a_failed_save_gives_every_config_its_own_format_back(tmp_path, monkeypatch, top, text):
+    pytest.importorskip("unsloth_zoo.mxfp4_dequant")
+    model = _packed_model(top, text)
+
+    def full_disk(*args, **kwargs):
+        raise OSError("disk full")
+
+    before = _own_values(model.config)
+    monkeypatch.setattr(type(model.config), "save_pretrained", full_disk)
+    with pytest.raises(OSError, match = "disk full"):
+        model.save_pretrained(tmp_path)
+    assert [c.keys() for c in _own_values(model.config)] == [c.keys() for c in before]
+    after = [c.get("unsloth_experts_format", "absent") for c in _own_values(model.config)]
+    assert after == [top, text]
+    assert dsv41._ENGRAM_FULL_SAVE[0] == 0
+
+
+@pytest.mark.parametrize("top, text", [(None, "absent"), ("absent", None), (None, None)])
+def test_a_stored_none_is_still_written_to_config_json(tmp_path, top, text):
+    model = _packed_model(top, text)
+    model.save_pretrained(tmp_path)
+    saved = json.loads((tmp_path / "config.json").read_text(encoding = "utf-8"))
+    got = [c.get("unsloth_experts_format", "absent") for c in (saved, saved["text_config"])]
+    assert got == [top, text]
+
+
+@pytest.mark.parametrize("route", ["state_dict", "positional state_dict", "merged_16bit"])
+def test_a_supplied_state_dict_saves_packed_experts_decoded(tmp_path, route):
+    pytest.importorskip("unsloth_zoo.mxfp4_dequant")
+    model = _packed_model("mxfp4", "mxfp4")
+    supplied = model.state_dict()
+    names = list(supplied)
+    if route == "state_dict":
+        model.save_pretrained(tmp_path, state_dict = supplied)
+    elif route == "positional state_dict":
+        model.save_pretrained(tmp_path, True, supplied)
+    else:
+        from unsloth.save import unsloth_generic_save
+        unsloth_generic_save(model, None, str(tmp_path), save_method = "merged_16bit")
+    assert list(supplied) == names
+    _assert_reloads_the_same(model, tmp_path)
+
+
+def test_the_models_own_state_dict_swaps_no_experts():
+    pytest.importorskip("unsloth_zoo.mxfp4_dequant")
+    from unsloth.models.deepseek_v41.packed_experts import packed_stacks_by_parameter_name
+
+    model, swapped = _packed_model("mxfp4", "mxfp4"), []
+    out = packed_stacks_by_parameter_name(model, model.state_dict(), swapped)
+    name = "model.layers.0.mlp.experts.gate_up_proj"
+    assert swapped == [] and out[name] is model.get_parameter(name)
+
+
+@pytest.mark.parametrize("top, text", _NAMED_IN + [(None, None)])
+def test_loading_16_bit_experts_leaves_the_callers_config_alone(tmp_path, monkeypatch, top, text):
+    pytest.importorskip("unsloth_zoo.mxfp4_dequant")
+    model = _tiny_model().to(torch.bfloat16).float()
+    src = _fp4_release(tmp_path, model)
+    monkeypatch.setenv("UNSLOTH_DSV41_CONVERT", "1")
+    monkeypatch.setenv("UNSLOTH_DSV41_CONVERTED_DIR", str(tmp_path / "converted"))
+    monkeypatch.setenv("UNSLOTH_DSV41_FP4_EXPERTS", "bf16")
+    config = type(model.config).from_pretrained(src)
+    for c, value in ((config, top), (config.text_config, text)):
+        vars(c).pop("unsloth_experts_format", None)
+        if value != "absent":
+            c.unsloth_experts_format = value
+    loaded = dsv41.DeepseekV41ForCausalLM.from_pretrained(src, config = config, dtype = torch.float32)
+    got = [c.get("unsloth_experts_format", "absent") for c in _own_values(config)]
+    assert got == [top, text]
+    kept = ["absent" if value == "mxfp4" else value for value in (top, text)]
+    got = [c.get("unsloth_experts_format", "absent") for c in _own_values(loaded.config)]
+    assert got == kept
+    want = model.model.layers[0].mlp.experts.gate_up_proj
+    assert torch.equal(loaded.model.layers[0].mlp.experts.gate_up_proj, want)
+
+
+def test_two_saves_at_once_do_not_see_each_others_config(tmp_path, monkeypatch):
+    pytest.importorskip("unsloth_zoo.mxfp4_dequant")
+    model = _packed_model("mxfp4", "mxfp4")
+    write, running, most = type(model.config).save_pretrained, [], []
+
+    def slow_write(self, *args, **kwargs):
+        running.append(1)
+        most.append(len(running))
+        time.sleep(0.2)
+        try:
+            return write(self, *args, **kwargs)
+        finally:
+            running.pop()
+
+    monkeypatch.setattr(type(model.config), "save_pretrained", slow_write)
+    folders = [tmp_path / "a", tmp_path / "b"]
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(model.save_pretrained, folders))
+    assert most == [1, 1]
+    assert [c["unsloth_experts_format"] for c in _own_values(model.config)] == ["mxfp4"] * 2
+    for folder in folders:
+        _assert_reloads_the_same(model, folder)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_older_state_dict_saves_its_own_experts(tmp_path, monkeypatch, fails):
+    pytest.importorskip("unsloth_zoo.mxfp4_dequant")
+    model = _packed_model("mxfp4", "mxfp4")
+    snapshot = {name: value.clone() for name, value in model.state_dict().items()}
+    want = {name: value.clone() for name, value in _decoded(model).items()}
+    with torch.no_grad():
+        for layer in model.model.layers:
+            for param in layer.mlp.experts.parameters():
+                param.data.zero_()
+    live = dict(model.named_parameters())
+    if fails:
+
+        def full_disk(*args, **kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(type(model.config), "save_pretrained", full_disk)
+        with pytest.raises(OSError, match = "disk full"):
+            model.save_pretrained(tmp_path, state_dict = snapshot)
+    else:
+        model.save_pretrained(tmp_path, state_dict = snapshot)
+        _assert_reloads_the_same(model, tmp_path, want)
+    after = dict(model.named_parameters())
+    assert after.keys() == live.keys() and all(after[name] is live[name] for name in live)
+
+
+def test_a_state_dict_without_packed_experts_is_passed_on_uncopied():
+    from unsloth.models.deepseek_v41.packed_experts import packed_stacks_by_parameter_name
+
+    model = _packed_model("absent", "absent")
+    supplied = model.state_dict()
+    assert packed_stacks_by_parameter_name(model, supplied, []) is supplied
 
 
 _RELEASE_FP8_LEAVES = (
