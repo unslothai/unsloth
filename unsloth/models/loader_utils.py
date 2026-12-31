@@ -4375,11 +4375,12 @@ class _Float8TensorLinearAdd(torch.autograd.Function):
 
 def _float8_tensor_lora_add(self, x):
     from ..kernels.fp8 import fp8_linear_onto
-    from ..kernels.utils import _fp8_add_operands
+    from ..kernels.utils import _fp8_add_operands, forward_replaced
 
     weight = self.weight
     if (
-        weight.requires_grad
+        forward_replaced(self, _float8_tensor_linear_forward)
+        or weight.requires_grad
         or x.dtype is not torch.bfloat16
         or weight.device != x.device
         or _fp8_add_operands(weight, None) is None

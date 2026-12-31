@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import copy
 import types
 
 import pytest
@@ -296,6 +297,11 @@ def test_fp8_from_load_in_fp8(tensors, monkeypatch):
         m.setattr(type(row.weight), "dequantize", lambda *args: pytest.fail("decoded the weight"))
         assert torch.equal(torch.autograd.grad(y, start, dy[:, pick])[0], dy[:, pick])
     assert layers["block"]._unsloth_lora_add(x) is None
+    own = row.forward
+    row.forward = lambda x: 2 * own(x)
+    assert row._unsloth_lora_add(x) is None
+    row.forward = own
+    assert row._unsloth_lora_add(x) is not None
     float8_training._fp8_linear_to_16bit(row, BF16)
     assert not hasattr(row, "_unsloth_lora_add")
 
@@ -325,6 +331,89 @@ def test_int8(tensors, monkeypatch, fp8):
     layer = _int8_layer(w, fp8)
     _check(lambda x, delta: int8_lora._int8_nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)
     assert int8_lora._int8_nf4_lora_add(_int8_layer(w, wq = False), x) is None
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize("fp8", [True, False])
+def test_int8_shard_of_tensor_parallel(tensors, monkeypatch, fp8, compiled):
+    from peft import LoraConfig, inject_adapter_in_model
+    from unsloth.models import tp_native as tp
+
+    if compiled and tp._TP_LORA_NO_COMPILED_ADDMM:
+        pytest.skip("compiled layers keep the old order on this torch")
+    w, x, _, exact, dy = tensors
+    monkeypatch.setattr(
+        int8_lora, "int8_lora_fwd", lambda x, wq, ws, delta: torch.addmm(delta, x, w.t())
+    )
+    monkeypatch.setattr(int8_lora, "int8_lora_dgrad", lambda dy, *rest: dy @ w)
+    model = torch.nn.Sequential(torch.nn.Linear(K, N, bias = False, dtype = BF16))
+    layer = inject_adapter_in_model(LoraConfig(r = 8, target_modules = ["0"]), model)[0].train()
+    base, local = layer.base_layer, torch.nn.Linear(K, N, bias = False, dtype = BF16)
+    for linear in (base, local):
+        linear.weight = torch.nn.Parameter(w.clone(), requires_grad = False)
+    local.__dict__["_unsloth_fp8_lora"] = _int8_layer(w, fp8).__dict__["_unsloth_fp8_lora"]
+    local._unsloth_lora_add = types.MethodType(int8_lora.int8_lora_add, local)
+    tp._set_local_base(base, "weight", lambda base, shard: local)
+    layer._unsloth_tp_style = tp.COLWISE
+    A, B = (lora["default"].weight for lora in (layer.lora_A, layer.lora_B))
+    with torch.no_grad():
+        for p in (A, B):
+            p.data = p.data.to(BF16)
+        B.normal_(std = 1e-4)
+    term = ((x.float() @ A.float().t()) @ B.float().t() * layer.scaling["default"]).detach()
+    run = tp._tp_projection_compute
+    if compiled:
+        run = torch.compile(run, backend = "aot_eager", fullgraph = True)
+
+    def kept(y):
+        return float(((y.float() - exact.to(BF16).float()) * term).sum() / term.square().sum())
+
+    x = x.clone().requires_grad_(True)
+    y = run(layer, x)
+    grads = torch.autograd.grad(y, (x, A, B), dy)
+    del local._unsloth_lora_add
+    old = tp._tp_projection_compute(layer, x)
+    assert 0.8 < kept(y.detach()) < 1.2 and kept(old.detach()) < 0.6
+    for a, b in zip(grads, torch.autograd.grad(old, (x, A, B), dy)):
+        assert (a.float() - b.float()).norm() < 0.02 * b.float().norm()
+
+
+def _own_forward(self, x):
+    return x
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_a_forward_replaced_after_the_load_is_seen(compiled):
+    accelerate_hooks = pytest.importorskip("accelerate.hooks")
+    from unsloth.kernels.utils import forward_replaced
+
+    def seen(layer):
+        run = lambda x: x + int(forward_replaced(layer, _own_forward))
+        if compiled:
+            torch._dynamo.reset()
+            run = torch.compile(run, backend = "eager", fullgraph = True)
+        return bool(run(torch.zeros(1)))
+
+    layer = torch.nn.Linear(4, 4)
+    assert not seen(layer)
+    layer.forward = types.MethodType(_own_forward, layer)
+    assert not seen(layer)
+    assert not seen(copy.deepcopy(layer))
+    accelerate_hooks.add_hook_to_module(layer, accelerate_hooks.AlignDevicesHook("cpu"))
+    assert not seen(layer), "accelerate runs Unsloth's forward inside its own"
+    layer._old_forward = types.MethodType(lambda self, x: x, layer)
+    assert seen(layer)
+    layer = torch.nn.Linear(4, 4)
+    layer.forward = lambda x: 2 * x
+    assert seen(layer)
+
+
+def test_a_replaced_forward_keeps_the_layers_own_order(tensors, monkeypatch):
+    w, x, *_ = tensors
+    int8 = _int8_layer(w)
+    assert int8_lora._int8_nf4_lora_add(int8, x) is not None
+    int8.forward = lambda x: x
+    assert int8_lora._int8_nf4_lora_add(int8, x) is None
 
 
 def test_detaching_the_int8_base_removes_it(tensors):
