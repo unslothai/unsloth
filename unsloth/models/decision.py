@@ -359,7 +359,12 @@ def _clef_items(rows, tokenizer, max_len, validate, report, skip) -> list:
                     validate(name, question)
                 clef_question = _clef_question(question)
                 keys = [key for key, _ in question_options(clef_question)]
-                target, label = _target_for(clef_question["type"], keys, _parsed(gold[name]))
+                target, label = _target_for(
+                    clef_question["type"],
+                    keys,
+                    _parsed(gold[name]),
+                    _count_unused(report, index, name),
+                )
             except (TypeError, ValueError, KeyError) as exc:
                 skip(index, str(exc) or "is not a valid question", name)
                 continue
@@ -1871,7 +1876,9 @@ class FastDecisionModel:
                     if validate is not None:
                         validate(name, question)
                     internal = _internal(question, name)
-                    target, label = _target(internal, _parsed(gold[name]))
+                    target, label = _target(
+                        internal, _parsed(gold[name]), _count_unused(report, index, name)
+                    )
                     ids, markers = common.build_sequence(
                         tokenizer, state, internal, max_len, head_max_len
                     )
@@ -1897,6 +1904,7 @@ class FastDecisionModel:
             report["reason"] = (
                 example if count == 1 else f"{example} (and {count - 1:,} more like it)"
             )
+        _tell_unused(report)
         # Over max_seq_length the end of the state is cut, never questions or options.
         report["truncated"] = sum(len(item["input_ids"]) >= max_len for item in items)
         if report["truncated"]:
