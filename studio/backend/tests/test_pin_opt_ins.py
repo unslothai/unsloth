@@ -159,6 +159,13 @@ ALL = (
     "LLAMA_RS_PENDING_FIRST",
     "GGML_CUDA_GET_ROWS_JOIN",
     "GGML_CUDA_INPUT_BATCH",
+    "GGML_HIP_MMVQ_MULTI",
+    "GGML_HIP_MMVQ_DENSE_UNROLL",
+    "GGML_HIP_STEP_FUSE",
+    "LLAMA_RS_PENDING_FIRST",
+    "GGML_CUDA_GET_ROWS_JOIN",
+    "GGML_HIP_MMVQ_WIDE",
+    "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "GGML_CUDA_MOE_REDUCE_COL_GRID",
     "GGML_HIP_PROMPT_GFX11",
     # gfx1200 with the expert cache
@@ -2410,6 +2417,50 @@ def test_hip_step_fuse_on_an_r9700_that_holds_the_whole_qwen4(tmp_path, monkeypa
     assert _run(old, whole, **r9700) == off
     assert _run(binary, whole, env = {STEP_FUSE[0]: "0"}, **r9700) == ([], {STEP_FUSE[0]: "0"})
     monkeypatch.setenv("UNSLOTH_HIP_STEP_FUSE", "off")
+    assert _run(binary, whole, **r9700) == off
+
+
+def test_nemochonk_writing_set_on_an_r9700_that_holds_it(tmp_path, monkeypatch):
+    head, rows = "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", "LLAMA_MTP_DRAFT_HEAD_EXTRA"
+    multi, wide = "GGML_HIP_MMVQ_MULTI", "GGML_HIP_MMVQ_WIDE"
+    hip = (multi, "GGML_HIP_MMVQ_DENSE_UNROLL", STEP_FUSE[0], STEP_FUSE[2], wide)
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr("platform.machine", lambda: "x86_64")
+    binary = _build(tmp_path, {"libggml-hip.so": hip, "libllama.so": (STEP_FUSE[1], head, rows)})
+    model = ["-m", "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"]
+    drafter = ["--model-draft", "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"]
+    gpu = [*model, *drafter, "-ngl", "-1", "--fit", "off", "--parallel", "4", "-c", "157440"]
+    whole = [*gpu, *MTP]
+    r9700 = {
+        "arch": "nemochonk",
+        "backend": "rocm",
+        "hip_arch": "gfx1201",
+        "gpu_free_mib": (32554,),
+    }
+    done, env = _run(binary, whole, **r9700)
+    assert done == [head, wide, multi, "GGML_HIP_MMVQ_DENSE_UNROLL", *STEP_FUSE]
+    assert env == {**dict.fromkeys(done, "1"), "GGML_HIP_MMVQ_DENSE_UNROLL": "8", rows: "512"}
+    off = ([], {})
+    three = [*gpu, "--spec-type", "draft-mtp", "--spec-draft-n-max", "3"]
+    other_file = [a.replace("UD-IQ2_XXS", "UD-IQ1_S") for a in whole]
+    for args in (three, gpu, [*gpu, *DFLASH], [*whole, "-ngl", "20"], other_file):
+        assert _run(binary, args, **r9700) == off, args
+    for other in (
+        *({"hip_arch": gfx} for gfx in ("gfx1200", "gfx1100", "gfx1151", "gfx1030", "", None)),
+        *({"backend": b} for b in ("cuda", "vulkan", "unified", "cpu", "unknown")),
+        *({"gpu_free_mib": free} for free in ((16100,), None)),
+        {"n_gpus": 2},
+    ):
+        assert _run(binary, whole, **{**r9700, **other}) == off, other
+    monkeypatch.setenv("UNSLOTH_HIP_MMVQ_MULTI", "off")
+    done, env = _run(binary, whole, **r9700)
+    assert done == [head, wide, "GGML_HIP_MMVQ_DENSE_UNROLL", *STEP_FUSE] and multi not in env
+    monkeypatch.delenv("UNSLOTH_HIP_MMVQ_MULTI")
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD", "off")
+    done, env = _run(binary, whole, **r9700)
+    assert head not in env and rows not in env and wide in env
+    monkeypatch.delenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD")
+    monkeypatch.setattr(lc.sys, "platform", "win32")
     assert _run(binary, whole, **r9700) == off
 
 
