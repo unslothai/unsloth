@@ -13359,6 +13359,11 @@ def _layer_of(name):
 def _drop_old_targets(peft_config, model, routers):
     targets = peft_config.target_modules
     if not isinstance(targets, str):
+        if len(targets or ()) > 1 and all(len(t) == 1 for t in targets):
+            raise RuntimeError(
+                f"Unsloth: load_adapter of Transformers {importlib_version('transformers')} read the target_modules "
+                "pattern of this LoRA as single letters. Open it with FastLanguageModel or PeftModel.from_pretrained."
+            )
         live = [name for name, _ in model.named_modules() if name not in routers]
         peft_config.target_modules = {
             t for t in targets or () if any(name == t or name.endswith(f".{t}") for name in live)
@@ -13539,7 +13544,7 @@ def _retarget_numbered_experts(peft_config, model, found):
         peft_config.lora_dropout = 0
 
 
-_UPGRADE_PEFT = "Run `pip install --upgrade peft` (0.19.1 or newer) and load it again, or use"
+_UPGRADE_PEFT = "Run `pip install --upgrade peft` (0.20.0 or newer) and load it again, or use"
 
 
 def _peft_loads_numbered_experts():
@@ -13553,10 +13558,17 @@ def _patch_peft_refuse_numbered_experts():
     if _peft_loads_numbered_experts() or getattr(original, "_unsloth_numbered_experts", False):
         return
 
+    # PEFT 0.19.0 drops the experts' LoRA, not the routers'.
+    holds_routers = TrueVersion(importlib_version("peft")) >= TrueVersion("0.19.0")
+
     @functools.wraps(original)
     def inject_adapter(self, model, adapter_name, *args, **kwargs):
-        blocks, routers = _numbered_expert_shapes(self.peft_config[adapter_name], model)
-        if blocks or routers:
+        config = self.peft_config[adapter_name]
+        source = getattr(config, "_unsloth_adapter_source", None)
+        blocks, routers = _numbered_expert_shapes(config, model)
+        if routers and not blocks and holds_routers:
+            config._unsloth_adapter_source = source
+        elif blocks or routers:
             raise RuntimeError(
                 "Unsloth: This LoRA was saved with Transformers 4 and trains the MoE experts or routers "
                 f"({len(blocks) or len(routers)} layers). Transformers 5 has no Linear layers for them, and PEFT "
@@ -13606,14 +13618,24 @@ def _patch_peft_expert_updates_must_fit():
                 "folder with from_pretrained instead of get_peft_model and start the training without "
                 "resume_from_checkpoint, or resume with Transformers 4.57.6."
             ) from error
-        unplaced = [k for k in getattr(result, "unexpected_keys", None) or () if ".experts." in k]
-        lost = lost_experts(model, given, unplaced) if numbered and unplaced else ()
+        unexpected = getattr(result, "unexpected_keys", None) or ()
+        unplaced = [k for k in unexpected if ".experts." in k]
+        lost = lost_experts(model, given, unplaced) if numbered and unplaced else []
+        # PEFT 0.19 does not rename modules: the router's LoRA exists, but under its new path.
+        if any(".gate.lora_B." in k for k in unexpected) and any(
+            ".gate.lora_B." in k for k in result.missing_keys
+        ):
+            lost += [
+                k for k, t in given.items() if k.endswith(".gate.lora_B.weight") and bool(t.any())
+            ]
         if lost:
-            advice = "Use" if _peft_loads_numbered_experts() else _UPGRADE_PEFT
+            old_peft = TrueVersion(importlib_version("peft")) < TrueVersion("0.20.0")
+            advice = _UPGRADE_PEFT if old_peft else "Use"
             raise RuntimeError(
-                f"Unsloth: This LoRA was saved with Transformers 4 and trained the MoE experts, but {len(lost)} of its "
-                f"expert updates have no place in this model, for example `{lost[0].removeprefix(_PEFT_PREFIX)}`: it "
-                f"would answer without them. {advice} Transformers 4.57.6 for this adapter."
+                "Unsloth: This LoRA was saved with Transformers 4 and trained the MoE experts or routers, but "
+                f"{len(lost)} of its updates have no place in this model, for example "
+                f"`{lost[0].removeprefix(_PEFT_PREFIX)}`: it would answer without them. {advice} Transformers 4.57.6 "
+                "for this adapter."
             )
         return result
 

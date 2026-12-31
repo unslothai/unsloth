@@ -251,7 +251,15 @@ def _open(model, folder, **kwargs):
 
 
 def _refused_without_conversion(load):
-    if CONVERTS or not STACKED:
+    if not STACKED:
+        return False
+    if CONVERTS:
+        try:
+            load()
+        except RuntimeError as error:
+            if Version(peft.__version__) < Version("0.20") and "0.20.0 or newer" in str(error):
+                return True
+            raise
         return False
     with pytest.raises(RuntimeError, match = "pip install --upgrade peft"):
         load()
@@ -336,6 +344,24 @@ def test_a_trained_router_is_used(tmp_path, family, trained):
     _assert_same(_live_updates(_open(_model(family), tmp_path / "new")), saved)
 
 
+@pytest.mark.skipif(not STACKED, reason = "Transformers 4 converts nothing")
+def test_load_adapter_of_transformers_is_right_or_stops(tmp_path):
+    saved = _adapter(
+        tmp_path,
+        "Olmoe",
+        r".*(q_proj|mlp\.gate)",
+        skip = lambda n: ".experts." in n,
+        router = True,
+    )
+    model = _model("Olmoe")
+    try:
+        model.load_adapter(str(tmp_path))
+    except (ImportError, RuntimeError, ValueError, TypeError, AttributeError):
+        assert Version(transformers.__version__) < Version("5.7") or not CONVERTS
+        return
+    _assert_same(_live_updates(model), saved)
+
+
 def test_a_router_that_was_never_trained_stays_out(tmp_path):
     saved = _adapter(
         tmp_path,
@@ -371,13 +397,16 @@ def test_a_router_whose_path_was_renamed_is_used(tmp_path, targets):
     config = transformers.Qwen3OmniMoeThinkerConfig(
         text_config = text, vision_config = small, audio_config = dict(audio, output_dim = 32)
     )
-    model = transformers.Qwen3OmniMoeThinkerForConditionalGeneration(config).float().eval()
+
+    def model():
+        return transformers.Qwen3OmniMoeThinkerForConditionalGeneration(config).float().eval()
+
     shapes = {f"model.layers.{i}.self_attn.q_proj": (32, 32) for i in range(2)}
     shapes.update({f"model.layers.{i}.mlp.gate": (EXPERTS, 32) for i in range(2)})
     saved = _hand_written(tmp_path, targets, shapes)
-    if _refused_without_conversion(lambda: _open(model, tmp_path)):
+    if _refused_without_conversion(lambda: _open(model(), tmp_path)):
         return
-    live = _live_updates(_open(model, tmp_path))
+    live = _live_updates(_open(model(), tmp_path))
     live = {
         name.replace(".language_model.", "."): update
         for name, update in live.items()
