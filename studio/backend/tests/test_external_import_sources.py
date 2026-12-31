@@ -587,6 +587,54 @@ def test_unsloth_later_import_keeps_the_source_order(other, monkeypatch):
     assert layout["rowOrder"][b] == [project, chats["new"], chats["t2"]]
 
 
+def test_unsloth_appends_pins_for_new_sidebar_rows_in_source_order(other, monkeypatch):
+    _add_source_pair_archive_and_fork(other, monkeypatch)
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.upsert_chat_thread({**studio_db.get_chat_thread("t2"), "id": "empty"})
+        studio_db.migrate_chat_pins(["t2", "empty", "pair-1", "t1"])
+    studio_db.upsert_chat_thread(
+        {"id": "local", "title": "Local", "modelType": "base", "createdAt": 1}
+    )
+    studio_db.migrate_chat_pins(["local"])
+
+    summary = run_import(unsloth.SOURCE, home = other, exclude = frozenset({"p1"}))
+    assert summary.skipped == 1
+    chat = _thread(unsloth.SOURCE, "t2")["id"]
+    pair = _thread(unsloth.SOURCE, "c1")["pairId"]
+    assert studio_db.get_chat_pins() == ["local", chat, pair]
+
+    studio_db.upsert_chat_settings_merge({"pinnedChatIds": ["local", pair]})
+    run_import(unsloth.SOURCE, home = other)
+    assert studio_db.get_chat_pins() == ["local", pair, _thread(unsloth.SOURCE, "t1")["id"]]
+
+
+def test_unsloth_imports_pins_without_valid_sections(other, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.migrate_chat_pins(["t2", "t1"])
+        studio_db.upsert_app_settings({"sidebarSections": {"sections": {"s": {"sort": "bad"}}}})
+    assert run_import(unsloth.SOURCE, home = other).new_chats == 2
+    assert studio_db.get_chat_pins() == [_thread(unsloth.SOURCE, tid)["id"] for tid in ("t2", "t1")]
+
+
+def test_unsloth_imports_sections_even_with_legacy_chat_settings(other, monkeypatch):
+    from storage.sidebar_sections import get_sidebar_layout
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        layout = {
+            "sections": {"s": {"name": "Trip", "sort": "manual"}},
+            "sectionByChatId": {"t2": "s"},
+        }
+        studio_db.upsert_app_settings({"sidebarSections": layout})
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute("ALTER TABLE chat_settings RENAME COLUMN value_json TO value")
+    assert run_import(unsloth.SOURCE, home = other).new_chats == 2
+    assert _thread(unsloth.SOURCE, "t2")["id"] in get_sidebar_layout()["sectionByChatId"]
+    assert not studio_db.get_chat_pins()
+
+
 def test_unsloth_partial_import_respects_deleted_sections(other, monkeypatch):
     from storage.sidebar_sections import get_sidebar_layout, save_sidebar_layout
 
