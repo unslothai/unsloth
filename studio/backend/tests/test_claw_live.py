@@ -48,7 +48,8 @@ async def test_a_cancel_of_the_live_run_stops_the_claw_turn(claw, monkeypatch):
     assert runs_db.get_run(run_id)["status"] == "cancelled"
     shown = _branch()[-1]["metadata"]
     assert (shown["generationRunId"], shown["generationStatus"]) == (run_id, "cancelled")
-    assert not service.lane.turn_active
+    # Cleared just after the message is marked done.
+    assert await _until(lambda: not service.lane.turn_active)
 
 
 @pytest.mark.asyncio
