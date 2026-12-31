@@ -2144,6 +2144,37 @@ def _add_fold_reset(trainer):
         trainer.add_callback(_UnslothPPFoldReset())
 
 
+def _compile_long_runs(trainer, stage, state):
+    """Compiles the layers paused by settle_pipeline_moe_defaults when the steps ahead pay for it, on all ranks or none."""
+    least = trainer.__dict__["_unsloth_compile_from_steps"]
+    ahead = state.max_steps - state.global_step if state.max_steps > 0 else None  # None: unknown
+    pays = torch.tensor(int(ahead is None or ahead >= least), device = _comm_device(stage))
+    _dist().all_reduce(pays, op = _dist().ReduceOp.MIN)
+    if pays:
+        from ._block_compile import pause_block_compile
+
+        pause_block_compile(stage.model, False)
+        trainer.__dict__["_unsloth_compile_from_steps"] = (
+            0  # compiled now: a later train() keeps it
+        )
+        return
+    _print_rank0(
+        f"Unsloth: pipeline parallel trains these mixture-of-experts layers without torch.compile: compiling pays "
+        f"back after about {least} steps and this run has {ahead} ahead. UNSLOTH_BLOCK_COMPILE=1 compiles them anyway."
+    )
+
+
+def _add_compile_long_runs(trainer, stage):
+    from transformers import TrainerCallback
+    class _UnslothPPCompileLongRuns(TrainerCallback):
+        def on_train_begin(self, args, state, control, **kwargs):
+            if trainer.__dict__.get("_unsloth_compile_from_steps"):
+                _compile_long_runs(trainer, stage, state)
+
+    if trainer.__dict__.get("_unsloth_compile_from_steps"):
+        trainer.add_callback(_UnslothPPCompileLongRuns())
+
+
 def _add_tied_exchange(trainer, stage):
     from transformers import TrainerCallback
     class _UnslothPPTiedExchange(TrainerCallback):
@@ -2608,6 +2639,7 @@ def pp_trainer_setup(trainer):
         trainer.__dict__[name] = types.MethodType(method, trainer)
     trainer.__dict__["_has_mixed_mesh_grads"] = lambda model: False
     _add_fold_reset(trainer)
+    _add_compile_long_runs(trainer, stage)
     from .fsdp2_native import _scaler_for_native
     from .tp_native import _SCALE_DIVISOR
 

@@ -747,6 +747,7 @@ class Cell:
     compile: Optional[str]
     note: str = ""
     min_torch: Optional[tuple] = None
+    long_runs: bool = False  # compiles only with compile_from_steps(trainer) steps ahead
 
     def covers(self, query: Query) -> bool:
         if self.min_torch is not None and tuple(query.torch) < self.min_torch:
@@ -760,6 +761,13 @@ class Cell:
 _GLOO = "tests/test_parallel_cp_compose_gloo.py::"
 # Torch 2.10 recompiles these cells more than one process does, so older versions run them eager.
 BLOCK_COMPILE_TORCH = (2, 13)
+
+
+def compile_from_steps(trainer: str) -> int:
+    """Optimizer steps that pay back compiling under a pipeline; generation leaves a step little to gain."""
+    return 500 if trainer in ("grpo", "other_rl") else 150
+
+
 _UNSLOTH_GC = "Unsloth's checkpoint (path A and path B): " + _GLOO
 _WITH_UNSLOTH_GC = ("none", "gc", "unsloth_offload")
 _CP_TP = {
@@ -1729,7 +1737,13 @@ def _eager_and_compiled(name, match, proof):
     compiled = {**match, "compile": ("block",)}
     return [
         Cell(name, match, proof, proof, "eager: no compiled region"),
-        Cell(name + ", block compile", compiled, *[proof] * 3, min_torch = BLOCK_COMPILE_TORCH),
+        Cell(
+            name + ", block compile",
+            compiled,
+            *[proof] * 3,
+            min_torch = BLOCK_COMPILE_TORCH,
+            long_runs = True,
+        ),
     ]
 
 
@@ -1826,7 +1840,7 @@ def _moe_cells():
                             else "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py"
                         )
                         on_gpus = _MOE_PP_BLOCK_COMPILE.get((family, precision, aux))
-                        # (name, match, run, run with block compile or None, note)
+                        # (name, match, run, run with block compile, note)
                         rows = [
                             (
                                 "two stages, checkpointing",
@@ -1876,16 +1890,19 @@ def _moe_cells():
                                     note = note,
                                 )
                             )
-                            if compiled:
+                            for packing in here["packing"]:
                                 cells.append(
                                     Cell(
-                                        f"{name}, {label}, block compile",
-                                        {**here, "compile": ("block",)},
+                                        f"{name}, {label}, block compile"
+                                        + (", packed rows" if packing else ""),
+                                        {**here, "compile": ("block",), "packing": (packing,)},
                                         compiled,
                                         compiled,
                                         "; ".join(filter(None, (on_gpus, compiled))),
                                         note = note,
                                         min_torch = BLOCK_COMPILE_TORCH,
+                                        long_runs = packing
+                                        or here is not two,  # padded SFT always compiled
                                     )
                                 )
                     if mode == "pp":
@@ -2461,6 +2478,7 @@ _PP_MOE_CELLS = tuple(
         engagement = f"{_PP_MOE_TRAINERS}[{case}] (each stage trains its own layers)",
         compile = "eager: no compiled region" if how == "eager" else f"{_PP_MOE_TRAINERS}[{case}]",
         min_torch = None if how == "eager" else BLOCK_COMPILE_TORCH,
+        long_runs = how == "block",
     )
     for how in ("eager", "block")
     for mode, trainers, families, aux, case in (
@@ -2504,6 +2522,7 @@ _PP_MOE_LAYOUT_CELLS = tuple(
         if how == "eager"
         else f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}]",
         min_torch = None if how == "eager" else BLOCK_COMPILE_TORCH,
+        long_runs = how == "block",
     )
     for how in ("eager", "block")
     for layout, words, dp, ep in (
@@ -2550,6 +2569,7 @@ _PP_MOE_SHARED_CELLS = tuple(
         engagement = f"{_PP_MOE_SHARED}[{case}] (each stage trains its own layers)",
         compile = "eager: no compiled region" if how == "eager" else f"{_PP_MOE_SHARED}[{case}]",
         min_torch = None if how == "eager" else BLOCK_COMPILE_TORCH,
+        long_runs = how == "block",
     )
     for how in ("eager", "block")
     for axes, layout, kinds in (
@@ -2645,6 +2665,7 @@ def settle_pipeline_moe_defaults(
     trainer_cls = None,
     model = None,
     args = None,
+    trainer = None,
 ) -> bool:
     """Never turns gradient checkpointing off: a model that needs two cards would run out of memory."""
     import os
@@ -2658,16 +2679,22 @@ def settle_pipeline_moe_defaults(
         # Must run before the split, which refuses reentrant checkpointing with the aux loss (its gradient would be lost).
         from .models.vision import ensure_router_aux_non_reentrant
         ensure_router_aux_non_reentrant(model)
-    if (
-        query.compile != "block"
-        or os.environ.get("UNSLOTH_BLOCK_COMPILE")
-        or cell_status(query)[0] == "supported"
-    ):
+    if query.compile != "block":
+        return False
+    from .models._block_compile import disable_block_compile, pause_block_compile
+
+    pause_block_compile(model, False)
+    if os.environ.get("UNSLOTH_BLOCK_COMPILE"):
+        return False
+    status, cell = cell_status(query)
+    if status == "supported":
+        if cell.long_runs and trainer is not None:
+            # Until train() knows the steps ahead (pp_env._compile_long_runs).
+            pause_block_compile(model, True)
+            trainer.__dict__["_unsloth_compile_from_steps"] = compile_from_steps(query.trainer)
         return False
     if cell_status(dataclasses.replace(query, compile = "eager"))[0] != "supported":
         return False  # something else is unsupported too: check() names it
-    from .models._block_compile import disable_block_compile
-
     layers = disable_block_compile(model)
     if int(os.environ.get("RANK", "0") or 0) == 0:
         print(

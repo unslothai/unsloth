@@ -66,6 +66,8 @@ def run_worker(
         env["UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
+        if run.get("compile") and "pp=" in layout and "cp=" not in layout:
+            env["UNSLOTH_BLOCK_COMPILE"] = "1"  # too few steps to compile by default
     args = [
         str(tmp),
         ROOT,

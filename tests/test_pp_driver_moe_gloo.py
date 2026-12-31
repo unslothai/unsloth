@@ -60,3 +60,29 @@ def test_pp4_moe_with_checkpointing_matches_one_process(family, trainer, tmp_pat
         four = train(str(tmp_path), f"four{on}", path, "pp=4", 4, compile = on, **kw)
         ran_compiled(four, on)
         same_training(four, one)
+
+
+def test_pp2_moe_dpo_compiles_every_layer_of_long_runs_only(tmp_path):
+    if True not in moe_layer_modes():
+        pytest.skip(reason = "block compile under pp needs a newer torch")
+    path = str(tmp_path / "model")
+    checkpoint("qwen3_moe", path)
+
+    def run(name, max_steps, **kw):
+        args = dict(max_steps = max_steps, save_strategy = "steps", save_steps = 2)
+        env = dict(UNSLOTH_BLOCK_COMPILE = "")  # as unset: only the steps count
+        kw = dict(trainer = "dpo", compile = True, args = args, env = env, stop = 2, **kw)
+        two = train(str(tmp_path), name, path, "pp=2", 2, **kw)
+        log = (tmp_path / f"{name}.0.log").read_text()
+        assert [len(res["layer_modes"]) for res in two] == [2, 2]
+        compiled = [0 not in res["layer_modes"] for res in two]
+        assert compiled[0] == compiled[1], "both stages decide the same"
+        ran_compiled(two, compiled[0])
+        assert log.count("without torch.compile") == (not compiled[0])
+        return compiled[0]
+
+    assert not run("short", 60)
+    assert run("long", 150)
+    saved = dict(resume = str(tmp_path / "long_run" / "checkpoint-2"))
+    assert not run("resumed", 151, **saved)
+    assert run("resumed_long", 152, **saved)

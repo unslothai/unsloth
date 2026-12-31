@@ -8430,6 +8430,23 @@ def disable_block_compile(model):
     return count
 
 
+def pause_block_compile(model, on):
+    """Runs the wrapped blocks of `model` eager while `on`; off gives each its earlier mode back."""
+    for module in model.modules():
+        if not getattr(type(module).forward, _MARK, False):
+            continue
+        state = module.__dict__
+        if on and "_unsloth_block_paused" not in state:
+            state["_unsloth_block_paused"] = state.get("_unsloth_block_mode")
+            state["_unsloth_block_mode"] = _OFF
+        elif not on and "_unsloth_block_paused" in state:
+            mode = state.pop("_unsloth_block_paused")
+            if mode is None:
+                del state["_unsloth_block_mode"]
+            else:
+                state["_unsloth_block_mode"] = mode
+
+
 def pin_compile_on_one_rank():
     """Pin False or backward guards fail; never pin True, as torch patches it to False while tracing patterns."""
     try:

@@ -225,7 +225,7 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
         extra["TEST_ARGS"] = json.dumps(args)
     for compiled in moe_layer_modes():
         if compiled:
-            extra.update(TEST_BLOCK_COMPILE = "1", TEST_OFFLOAD_HOOKS = "1")
+            extra.update(TEST_BLOCK_COMPILE = "1", TEST_OFFLOAD_HOOKS = "1", UNSLOTH_BLOCK_COMPILE = "1")
         two = _train(str(tmp_path), f"two{int(compiled)}", 2, path, case, aux, **extra)
         for rank, res in enumerate(two):
             assert f"stage {rank}" in res["stage"] and res["seen"] == one["seen"]

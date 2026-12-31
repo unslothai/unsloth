@@ -294,6 +294,11 @@ if cfg.get("cut"):  # one process whose training batches are cut as the pipeline
         dim = 1 if cuts is not None and cuts[0] == "documents" else 0
         return BaseModelOutputWithPast(last_hidden_state = torch.cat(pieces, dim = dim))
     decoder.__dict__["forward"] = in_pieces
+if cfg.get("stop"):
+    class Stop(TrainerCallback):
+        def on_step_end(self, args, state, control, **kwargs):
+            control.should_training_stop = state.global_step >= cfg["stop"]
+    trainer.add_callback(Stop())
 prof = None
 if cfg.get("compile") and not gpu and "cp=" in os.environ.get("UNSLOTH_PARALLEL", ""):
     from torch.profiler import ProfilerActivity, profile
@@ -328,6 +333,7 @@ torch.save(
     dict(
         exchanges = len(exchanges), times = times, low_bases = sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules()),
         compiled = {k: dict(v) for k, v in get_block_compile_stats().items()},
+        layer_modes = [m.__dict__.get("_unsloth_block_mode") for m in model.modules() if getattr(type(m).forward, "_unsloth_block_compiled", False)],
         layer_runs = layer_runs, cut_forwards = cut_forwards,
         loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen, evaluated = evaluated,
         weights = {n: whole(p.detach()) for n, p in named().items()},
@@ -469,6 +475,7 @@ def train(
         full.pop(key, None)
     if world > 1:
         from tests._rendezvous_port import free_port
+
         port = free_port()
         full.update(
             UNSLOTH_PARALLEL = layout,
@@ -477,6 +484,8 @@ def train(
             WORLD_SIZE = str(world),
             LOCAL_WORLD_SIZE = str(world),
         )
+        if cfg.get("compile") and "cp=" not in layout:  # too few steps to compile by default
+            full.setdefault("UNSLOTH_BLOCK_COMPILE", "1")
     script, out = os.path.join(tmp, "run.py"), os.path.join(tmp, name)
     with open(script, "w") as f:
         f.write(RUN)

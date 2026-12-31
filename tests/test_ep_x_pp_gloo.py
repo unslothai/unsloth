@@ -279,6 +279,8 @@ def _launch(out, name, world, layout, args):
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
+    if "block" in args[3]:
+        env["UNSLOTH_BLOCK_COMPILE"] = "1"  # too few steps to compile by default
     if world > 1:
         env.update(
             WORLD_SIZE = str(world),
