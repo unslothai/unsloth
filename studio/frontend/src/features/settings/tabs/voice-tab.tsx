@@ -966,7 +966,11 @@ export function VoiceTab() {
   const hfToken = useHfTokenStore((state) => state.token);
   // biome-ignore lint/correctness/useExhaustiveDependencies: sttListingNonce is the refetch trigger once a quant lands.
   useEffect(() => {
-    if (!isLocalEngine || !isAudioCppFolderId(sttModel)) return;
+    if (
+      !isLocalEngine ||
+      !(isAudioCppFolderId(sttModel) || /-gguf$/i.test(sttModel))
+    )
+      return;
     let cancelled = false;
     listGgufVariants(sttModel, hfApiToken(hfToken))
       .then((listing) => {
@@ -1704,7 +1708,7 @@ export function VoiceTab() {
                   </div>
                   {sttModelAction}
                 </div>
-                {/* A saved key names its own quant, so only package folder rows offer one. */}
+                {/* A saved key names its own quant, so package folder and external GGUF rows offer one. */}
                 {sttVariants.length > 1 ? (
                   // Bound to the pin: picking the running quant must save it, or an idle unload drops back to another one.
                   <Select

@@ -208,9 +208,17 @@ export function applySpokenPunctuation(text: string): string {
 
   result = result.replace(
     new RegExp(`[ \\t]*${TOKEN_OPEN}(\\d+)${TOKEN_CLOSE}[ \\t]*`, "g"),
-    (_match, rawIndex: string) => {
+    (_match, rawIndex: string, offset: number) => {
       const command = SPOKEN_COMMANDS[Number(rawIndex)];
       const value = command?.value ?? "";
+      // Never stack a spoken mark on punctuation the model already produced.
+      const leading = result.slice(0, offset).trimEnd();
+      if (
+        /[.!?…\u061F\u06D4\u0964\u3002\uFF01\uFF1F\uFF61]$/u.test(leading) &&
+        /^[.!?…\u061F\u06D4\u0964\u3002\uFF01\uFF1F\uFF61]/.test(value)
+      ) {
+        return "";
+      }
       if (value === "\n" || value === "\n\n") return value;
       if (command?.attach === "before") return ` ${value}`;
       if (command?.attach === "after") return `${value} `;
@@ -280,7 +288,10 @@ export function joinTranscriptParts(parts: string[]): string {
   for (const part of parts) {
     // The speech model punctuates short pauses. A period followed by a
     // lowercase continuation is one of those pauses, not a sentence end.
-    if (result.endsWith(".") && /^\s*[a-z]/.test(part)) {
+    if (
+      /[.!?…\u061F\u06D4\u0964\u3002\uFF01\uFF1F\uFF61]$/u.test(result) &&
+      /^\s*[\p{Ll}\p{Lo}]/u.test(part)
+    ) {
       result = result.slice(0, -1);
     }
     result = appendTranscriptText(result, part);

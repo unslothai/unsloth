@@ -84,3 +84,22 @@ test("preserves a closing quote or bracket", () => {
     'She asked, "How to switch Git branch?"',
   );
 });
+
+test("never doubles punctuation, including Unicode marks, bidi controls and ellipses", () => {
+  assert.equal(
+    ensureTerminalPunctuation("Hello there my friend.\u200F"),
+    "Hello there my friend.\u200F",
+  );
+  assert.equal(
+    ensureTerminalPunctuation("هل يمكنك فتح الإعدادات الآن؟"),
+    "هل يمكنك فتح الإعدادات الآن؟",
+  );
+  assert.equal(
+    ensureTerminalPunctuation("यह एक पूरा वाक्य है।"),
+    "यह एक पूरा वाक्य है।",
+  );
+  assert.equal(
+    ensureTerminalPunctuation("How to switch Git branch..."),
+    "How to switch Git branch...",
+  );
+});

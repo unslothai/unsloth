@@ -287,7 +287,11 @@ export function isSttModelLanguageCompatible(
   model: SttModel,
   language: string,
 ): boolean {
+  // TinyASR ships one model per language pack; its pinned variant names the allowed languages.
+  const variant = model.includes(":") ? model.slice(model.indexOf(":") + 1) : "";
+  const pack = /^tinyasr-([a-z]+(?:-[a-z]+)*)-(?:q4_0|q8_0|f16|f32)$/i.exec(variant)?.[1];
   const allowed =
+    (pack ? pack.split("-") : null) ??
     STT_MODEL_LANGUAGES.get(model) ??
     (getSttModelRepo(model).toLowerCase().endsWith(".en") ? ["en"] : null);
   if (!allowed) {

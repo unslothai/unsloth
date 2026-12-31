@@ -156,7 +156,9 @@ export function sttModelVariant(
   model: SttModel,
   variant: string,
 ): string | null {
-  return variant && isAudioCppFolderId(model) ? variant : null;
+  return variant && (isAudioCppFolderId(model) || /-gguf$/i.test(model))
+    ? variant
+    : null;
 }
 
 export function withSttVariant(model: SttModel, variant: string): string {

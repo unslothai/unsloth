@@ -5,13 +5,18 @@
 // stop for a question ("How to switch Git branch."). Fix the mark at the end of
 // the last sentence without rewriting the sentence itself.
 
-const TERMINAL_MARK = /([.!?…])(["'”’)\]]*)$/;
+const TERMINAL_MARK =
+  /([.!?…\u061F\u06D4\u0964\u3002\uFF01\uFF1F\uFF61])(["')\]\p{Pf}\p{Pe}\p{Cf}]*)$/u;
+const CLOSING = /["')\]\p{Pf}\p{Pe}\p{Cf}]+$/u;
+const TRAILING_FORMAT = /\p{Cf}+$/u;
+const ELLIPSIS = /(?:\.{3}|…)\p{Pf}*\p{Pe}*\p{Cf}*$/u;
 
-const LAST_SENTENCE = /[^.!?…]+[.!?…]?/g;
+const LAST_SENTENCE =
+  /[^.!?…\u061F\u06D4\u0964\u3002\uFF01\uFF1F\uFF61]+[.!?…\u061F\u06D4\u0964\u3002\uFF01\uFF1F\uFF61]?/gu;
 
 function lastSentence(text: string): string {
   // The closing quote/bracket after the final mark is not a new sentence.
-  const core = text.replace(/["'”’)\]]+$/, "").trimEnd();
+  const core = text.replace(CLOSING, "").trimEnd();
   const sentences = (core || text).match(LAST_SENTENCE);
   return (sentences?.at(-1) ?? core ?? text).trim();
 }
@@ -63,14 +68,14 @@ function isQuestionSentence(sentence: string): boolean {
  * a pause is not a sentence.
  */
 export function ensureTerminalPunctuation(text: string): string {
-  const trimmed = text.trimEnd();
+  const trimmed = text.trimEnd().replace(TRAILING_FORMAT, "");
   if (!trimmed) return text;
 
   const match = trimmed.match(TERMINAL_MARK);
   const question = isQuestionSentence(lastSentence(trimmed));
 
   if (match) {
-    if (match[1] !== "." || !question) return text;
+    if (match[1] !== "." || !question || ELLIPSIS.test(trimmed)) return text;
     const mark = match.index ?? trimmed.length;
     return `${trimmed.slice(0, mark)}?${match[2]}`;
   }
