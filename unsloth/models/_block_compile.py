@@ -2689,6 +2689,8 @@ def _auto_ratio(device):
     """Launch / GPU time ratio at or above which auto mode turns graphs on."""
     if _AUTO_RATIO is not None:
         return _AUTO_RATIO
+    if _pipeline_session():
+        return _PIPELINE_RATIO
     try:
         major = torch.cuda.get_device_capability(device)[0]
     except Exception:
@@ -4138,7 +4140,7 @@ def _auto_decide(auto, device):
     ratio = host / max(gpu, 1e-9)
     detail = f"block launch {host * 1e3 / len(auto['host']):.2f} ms vs GPU {gpu * 1e3 / len(auto['gpu']):.2f} ms"
     auto["ratio"] = ratio
-    if ratio < (_PIPELINE_RATIO if _pipeline_session() else _auto_ratio(device)):
+    if ratio < _auto_ratio(device):
         _auto_off(auto, f"GPU-bound: {detail}")
         return
     try:
