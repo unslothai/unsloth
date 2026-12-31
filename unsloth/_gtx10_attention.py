@@ -35,7 +35,6 @@ SLICE_BYTES = 64 << 20
 # The backward takes more heads at once: with few of them its kernel leaves most of the chip idle.
 BACKWARD_SLICE_BYTES = 512 << 20
 _ATTR = "_unsloth_gtx10_attention"
-# Cards of other chips that a caller has timed and found slow in float16.
 TIMED_SLOW: set = set()
 
 logger = logging.getLogger(__name__)

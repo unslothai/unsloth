@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GTX 16 cards: float32 inside and float16 outside, no change elsewhere, one answer per card for good."""
-
 import functools
 import importlib
 import inspect
@@ -35,8 +33,6 @@ def torch_as_it_was(monkeypatch):
 
 
 class _Disk(dict):
-    """What one card has stored."""
-
     def get(self, index, slot):
         return super().get((index, slot))
 
@@ -72,9 +68,9 @@ def _functions():
 @pytest.mark.parametrize(
     "capability, ratio, hip, taken, timed",
     [
-        ((7, 5), 4.7, None, True, 1),  # GTX 1660 Ti
-        ((7, 5), 0.1, None, False, 1),  # T4, RTX 20
-        ((7, 5), 1.4, None, False, 1),  # no clear lead: as before
+        ((7, 5), 4.7, None, True, 1),
+        ((7, 5), 0.1, None, False, 1),
+        ((7, 5), 1.4, None, False, 1),
         ((6, 1), 9.0, None, False, 0),
         ((7, 0), 9.0, None, False, 0),
         ((8, 6), 9.0, None, False, 0),
@@ -88,7 +84,7 @@ def test_only_a_card_timed_as_slow_gets_other_functions(card, capability, ratio,
     now = _functions()
     assert all((now[name] is STOCK[name]) is not taken for name in STOCK)
     assert maths.half_is_slow(torch.device("cuda", 0)) is taken
-    assert maths.float32_where_half_is_slow(0) is taken  # the second load neither times nor wraps
+    assert maths.float32_where_half_is_slow(0) is taken
     assert _functions() == now
     assert len(asked) == timed
 
@@ -149,7 +145,6 @@ def test_a_card_that_cannot_be_timed_is_asked_again(card, monkeypatch):
 
 @pytest.fixture
 def slow(monkeypatch):
-    """This processor as the slow card; what torch's own functions are given."""
     seen = []
     monkeypatch.setattr(maths, "half_is_slow", lambda _device: True)
     monkeypatch.setattr(nq, "half_is_slow", lambda _device: True)
@@ -170,7 +165,6 @@ def slow(monkeypatch):
 def test_a_linear_multiplies_in_float32_and_answers_in_float16(slow, monkeypatch, bias):
     torch.manual_seed(0)
     layer = torch.nn.Linear(64, 32, bias = bias).to(torch.float16)
-    # Whole numbers: the size of a part changes no bit of the sums.
     x = torch.randint(-4, 5, (2, 700, 64)).to(torch.float16)
     for p in layer.parameters():
         p.data = torch.randint(-4, 5, p.shape).to(torch.float16)
@@ -202,10 +196,10 @@ def test_a_video_convolution_runs_in_float32_too():
 
 def test_what_is_left_alone(slow):
     wide = torch.randn(40, 64)
-    F.linear(wide, torch.randn(32, 64))  # float32 already
-    F.linear(wide.half()[:4], torch.randn(32, 64).half())  # too few rows to pay for the copy
+    F.linear(wide, torch.randn(32, 64))
+    F.linear(wide.half()[:4], torch.randn(32, 64).half())
     weight = torch.randn(32, 64).half().requires_grad_()
-    assert F.linear(wide.half(), weight).requires_grad  # training
+    assert F.linear(wide.half(), weight).requires_grad
     assert [dtype for _n, dtype, _r in slow] == [torch.float32, torch.float16, torch.float16]
 
 

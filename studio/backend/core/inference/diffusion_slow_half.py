@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Float32 maths where float16 is slower: Turing cards without tensor cores (GTX 16).
-
-A GTX 1660 Ti multiplies matrices at 0.63 TFLOPS in float16 and at 2.96 in float32. RTX 20 and T4 report the same
-capability and keep float16, so the card is timed once; the answer is stored, as each side draws a seed differently.
-"""
+"""Float32 maths on GTX 16, timed since RTX 20 and T4 share its capability; stored so every start agrees."""
 
 from __future__ import annotations
 
@@ -22,13 +18,11 @@ from .diffusion_probe_cache import CardStore
 logger = logging.getLogger(__name__)
 ENV = "UNSLOTH_DIFFUSION_SLOW_HALF_FLOAT32"
 _TURING = (7, 5)
-# Float32 won 4.7 times on a GTX 1660 Ti; tensor cores make float16 several times quicker. In between: as before.
+# Float32 won 4.7x on a GTX 1660 Ti; below a 1.5x lead, float16 stays.
 _LEAD = 1.5
-# Fewer rows cost less than the float32 copy of the weight.
 _FEW_ROWS = 16
 _PART_BYTES = 64 << 20
 _ATTR = "_unsloth_slow_half"
-# card -> whether its float16 maths is slow
 _SLOW: dict = {}
 _STORE = CardStore(
     "slow_half",
@@ -44,19 +38,17 @@ def disabled() -> bool:
 
 
 def half_is_slow(device: Any) -> bool:
-    """Reads what a load has timed; safe in a compiled graph."""
     return device.type == "cuda" and _SLOW.get(device.index, False)
 
 
 def _timed(torch: Any, index: int) -> Optional[float]:
-    """float16 seconds over float32 seconds; None after a broken timing."""
     device, best = torch.device("cuda", index), {torch.float16: math.inf, torch.float32: math.inf}
     with torch.inference_mode():
         pairs = {
             dtype: [torch.ones(size, 2048, dtype = dtype, device = device) for size in (1024, 2048)]
             for dtype in best
         }
-        # In turn, as the clock rises meanwhile; the first round loads the kernels.
+        # Interleaved, so each dtype is timed under the same rising clock.
         for _ in range(5):
             for dtype, (x, w) in pairs.items():
                 torch.cuda.synchronize(device)
@@ -118,7 +110,6 @@ def _wrap_linear(torch: Any, stock: Any) -> Any:
         wide = part = None
         try:
             out = input.new_empty((rows.shape[0], weight.shape[0]))
-            # Both float32 copies stay under _PART_BYTES, however large the layer is.
             for top in _slices(weight.shape[0], weight.shape[1]):
                 wide = weight[top].float()
                 extra = None if bias is None else bias[top].float()
@@ -172,7 +163,7 @@ def _replace(F: Any, name: str, wrapped: Any) -> None:
         op = _builtins._find_builtin(getattr(F, name))
         if op is not None:
             _builtins._register_builtin(wrapped, op)
-    except Exception:  # noqa: BLE001 - a torch without torch.jit.script
+    except Exception:  # noqa: BLE001
         logger.debug("torch.jit.script does not know the new %s", name, exc_info = True)
     setattr(F, name, wrapped)
 
@@ -182,9 +173,9 @@ def _install(torch: Any, index: int) -> None:
 
     F, attention = torch.nn.functional, shared_module()
     if not getattr(F.linear, _ATTR, False):
-        try:  # files its handlers under F.linear as it is at the import, and is called with torch's own
+        try:  # torchao keys its handlers on F.linear as it is at import: import it before wrapping.
             import torchao.quantization  # noqa: F401
-        except Exception:  # noqa: BLE001 - not installed
+        except Exception:  # noqa: BLE001
             pass
     attention.TIMED_SLOW.add(index)
     if not getattr(F.scaled_dot_product_attention, attention._ATTR, False):
@@ -196,9 +187,8 @@ def _install(torch: Any, index: int) -> None:
 
 
 def float32_where_half_is_slow(ordinal: Optional[int] = None, log: Any = None) -> bool:
-    """Call before a load. On any other card torch keeps its own functions."""
     torch = sys.modules.get("torch")
-    if torch is None or disabled():  # None: a load on the native engine
+    if torch is None or disabled():
         return False
     try:
         if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
@@ -214,6 +204,6 @@ def float32_where_half_is_slow(ordinal: Optional[int] = None, log: Any = None) -
                 torch.cuda.get_device_name(index),
             )
         return True
-    except Exception:  # noqa: BLE001 - only a speed-up
+    except Exception:  # noqa: BLE001
         logger.debug("the float16 speed of this card is not known", exc_info = True)
         return False
