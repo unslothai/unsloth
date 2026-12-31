@@ -67,6 +67,7 @@ class _Venv:
         for name, value in {
             "IS_WINDOWS": True,
             "NO_TORCH": False,
+            "_int8_gemm_missing": lambda: False,
             "_bootstrap_uv": lambda: False,
             "_installed_distribution_version": self.versions.get,
             "triton_helper_wheel_url": lambda: "https://example.invalid/helper.whl",
@@ -93,7 +94,7 @@ class _Venv:
     def update(self):
         self._monkeypatch.setattr(ips, "_INSTALL_ACTIONS", 0)
         before = self.tries
-        ips._add_missing_triton_helper()
+        ips._add_missing_wheels()
         return self.tries - before
 
 
@@ -160,4 +161,4 @@ def test_a_current_install_adds_the_helper_without_the_dependency_pass(tmp_path)
         text = True,
         env = {**os.environ, "UNSLOTH_FORCE_ROCM_TORCH": ""},
     )
-    assert "--add-missing-triton-helper" in done.stdout.split(), done.stderr
+    assert "--add-missing-wheels" in done.stdout.split(), done.stderr

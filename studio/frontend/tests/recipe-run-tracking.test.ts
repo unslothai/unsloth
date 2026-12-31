@@ -35,6 +35,8 @@ const saved = new Map<string, Map<string, RecipeExecutionRecord>>();
 let streams: Listener[] = [];
 let jobStatus = "active";
 let anyJobRunning = false;
+let answer: (value?: unknown) => void = () => undefined;
+const held = () => new Promise((resolve) => (answer = resolve));
 const loadedModels: string[] = [];
 
 const save = (record: RecipeExecutionRecord) => {
@@ -85,6 +87,8 @@ const { useRecipeExecutions } = loadWithStubs<typeof HookModule>(
       confirmImportedCommands: () => Promise.resolve(true),
       createRecipeJob: () => Promise.resolve({ job_id: "job-1" }),
       isRecipeJobRunning: () => Promise.resolve(anyJobRunning),
+      cancelRecipeJob: held,
+      getRecipeJobDataset: held,
     },
     "../data/executions-db": { saveRecipeExecution: save },
     "../executions/execution-helpers": helpers,
@@ -225,6 +229,40 @@ test("a run found after a reload is tracked once and can be tracked again after 
   await settle();
   assert.equal(streams.length, 2);
   assert.equal(page.hook.executions[0].status, "cancelled");
+  await page.close();
+});
+
+test("an answer to Cancel or to a page of rows keeps what the run reported meanwhile", async () => {
+  resetJob();
+  await save(record("F", { id: "f-run", jobId: "job-f", kind: "full", status: "active" }));
+  const page = studio();
+  await page.open("F");
+  const run = () => page.hook.executions[0];
+  const reply = async (request: Promise<void>, value?: unknown) => {
+    await act(async () => {
+      answer(value);
+      await request;
+    });
+  };
+
+  const rows = page.hook.loadExecutionDatasetPage("f-run", 2);
+  await emit({ type: "log", message: "during the page" });
+  await reply(rows, { dataset: [{ a: 1 }], total: 21 });
+  assert.equal(run().datasetPage, 2);
+  assert.match(run().log_lines.join(), /during the page/);
+
+  const cancel = page.hook.cancelExecution("f-run");
+  await emit({ type: "log", message: "during the cancel" });
+  await reply(cancel);
+  assert.equal(run().status, "cancelling");
+  assert.match(run().log_lines.join(), /during the cancel/);
+
+  const late = page.hook.cancelExecution("f-run");
+  jobStatus = "cancelled";
+  await emit({ type: "job.cancelled" });
+  await reply(late);
+  assert.equal(run().status, "cancelled", "a run that ended stays ended");
+  assert.equal(listed("F")[0].status, "cancelled");
   await page.close();
 });
 
