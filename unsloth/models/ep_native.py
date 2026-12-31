@@ -2849,9 +2849,10 @@ def ep_trainer_setup(trainer):
     def ep_load_from_checkpoint(resume_from_checkpoint, model_ = None):
         refuse_other_reference(trainer, resume_from_checkpoint)
         if mode_of(resume_from_checkpoint) == "portable":
-            portable_resume.portable_load_weights(
-                model, resume_from_checkpoint, lambda saved: _float32_lora_for(model, saved)
-            )
+            with portable_resume.rescored_reference(trainer):
+                portable_resume.portable_load_weights(
+                    model, resume_from_checkpoint, lambda saved: _float32_lora_for(model, saved)
+                )
         else:
             payload = rank_payload(resume_from_checkpoint, weights = True)
             _load_rank_weights(model, resume_from_checkpoint, payload)

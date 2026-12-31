@@ -925,15 +925,37 @@ def portable_load_weights(
     return len(targets) + len(buffers)
 
 
+def _scores_against_adapter(trainer):
+    return (
+        getattr(trainer, "_unsloth_base_reference", None) is False
+        and getattr(trainer, "ref_model", None) is None
+        and "ref" in (getattr(trainer.model, "peft_config", None) or {})
+    )
+
+
+@contextlib.contextmanager
+def rescored_reference(trainer):
+    """Collective. Computes precompute_ref_log_probs again when the load inside changed the "ref" adapter."""
+    if not (
+        getattr(trainer.args, "precompute_ref_log_probs", False)
+        and _scores_against_adapter(trainer)
+    ):
+        yield
+        return
+    from .rl import _reference_digest, _rescore_base_reference
+
+    before = _reference_digest(trainer.model)
+    yield
+    after = _reference_digest(trainer.model)
+    if after != before:
+        _rescore_base_reference(trainer, "-unsloth-saved-ref-" + after)
+
+
 def restore_reference_adapter(trainer, checkpoint):
     """Collective. A rank's own state holds trainables only, and the constructor copied "ref" from the loaded policy:
     read the frozen adapter DPO / KTO score against from the checkpoint's 1-GPU files."""
     model = trainer.model
-    if (
-        getattr(trainer, "_unsloth_base_reference", None) is not False
-        or getattr(trainer, "ref_model", None) is not None
-        or "ref" not in (getattr(model, "peft_config", None) or {})
-    ):
+    if not _scores_against_adapter(trainer):
         return
     from .fsdp2_native import (
         _adapter_owner,
@@ -973,19 +995,11 @@ def restore_reference_adapter(trainer, checkpoint):
             f"Unsloth: could not load the reference adapter this run was trained against from {folder} ({error}). "
             "Start from the adapter the first run started from, then resume."
         )
-    rescore = getattr(trainer.args, "precompute_ref_log_probs", False)
-    if rescore:
-        from .rl import _reference_digest, _rescore_base_reference
-        before = _reference_digest(model)
     layouts = _layouts_of(model)
-    with torch.no_grad():
+    with rescored_reference(trainer), torch.no_grad():
         for n, p in targets:
             local = _local(p)
             local.copy_(_to_local(n, values[n], _slice_map(model, p, layouts), local))
-    if rescore:
-        after = _reference_digest(model)
-        if after != before:
-            _rescore_base_reference(trainer, "-unsloth-saved-ref-" + after)
 
 
 def _regroup(groups, sizes, keys):

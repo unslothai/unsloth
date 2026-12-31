@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+import glob
 import json
 import os
+import shutil
 import sys
 
 out, root, arch, trainer_kind = sys.argv[1:5]
@@ -158,6 +160,19 @@ def has_ref(folder, step):
     )
 
 
+def other_layout(checkpoint):
+    """A copy without the ranks' own files, which a checkpoint of another layout does not fit either."""
+    copy = os.path.join(out, "other", os.path.basename(checkpoint))
+    if rank == 0:
+        shutil.copytree(checkpoint, copy)
+        files = glob.glob(os.path.join(copy, "unsloth_*", "rank*.pt"))
+        assert len(files) == 2, files
+        for file in files:
+            os.remove(file)
+    dist.barrier()
+    return copy
+
+
 error = None
 result = {}
 try:
@@ -177,6 +192,11 @@ try:
             same = run("sft2", adapter = middle, resume = saved),
             **({} if layout else dict(new_lora = run("sft3", resume = saved))),
             loaded = run("sft4", adapter = saved, resume = saved),
+            **(
+                dict(resharded = run("sft5", adapter = saved, resume = other_layout(saved)))
+                if layout
+                else {}
+            ),
         ),
         had_ref = has_ref("sft", 2),
         kept_ref = has_ref("sft4", 4),
