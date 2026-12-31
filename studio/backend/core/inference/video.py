@@ -16621,13 +16621,17 @@ class VideoBackend:
             _prewarm_modelopt_act_quant(pipe_kwargs["transformer"], target)
         cast_writes = None
         native_writes = None
+        mapped_encoders = None
 
         @contextlib.contextmanager
         def _read_ahead(given: dict) -> Any:
             from .diffusion_fast_load import component_read_ahead
             from .safetensors_pread import folders_stay_mapped
             with (
-                folders_stay_mapped(("connectors",) if ltx25_connectors_staged else ()),
+                folders_stay_mapped(
+                    (("connectors",) if ltx25_connectors_staged else ())
+                    + tuple(mapped_encoders.storage_dtypes if mapped_encoders else ())
+                ),
                 component_read_ahead(
                     _base_local_dir or fetch_base,
                     given,
@@ -16948,6 +16952,24 @@ class VideoBackend:
                         source = engine_converted_state(source) or source
                     return transformer_cls.from_single_file(source, **kwargs)
 
+                if normalize_te_quant(text_encoder_quant) is None:
+                    from .video_small_host import mapped_encoder_decision
+                    mapped_encoders = mapped_encoder_decision(
+                        _base_local_dir or fetch_base,
+                        dtype,
+                        device = str(getattr(target, "backend", None) or target.device),
+                        cache_dir = None if _base_local_dir else hub_cache_dir(),
+                        revision = None if _base_local_dir else _base_fetch_revision,
+                        skip = tuple(pipe_kwargs),
+                        label = getattr(fam, "label", None) or "this model",
+                        logger = logger,
+                    )
+                if mapped_encoders is not None:
+                    dtypes = pipe_kwargs["torch_dtype"]
+                    pipe_kwargs["torch_dtype"] = {
+                        **(dtypes if isinstance(dtypes, dict) else {"default": dtypes}),
+                        **dict.fromkeys(mapped_encoders.storage_dtypes, torch.bfloat16),
+                    }
                 transformer = _load_expert(checkpoint_path, comfy_scan, "transformer")
                 experts: dict[str, Any] = {"transformer": transformer}
                 if partner_path is not None:
@@ -17446,6 +17468,17 @@ class VideoBackend:
                 encoders = (getattr(fam, "te_quant_auto_encoders", None) or None)
                 if text_encoder_quant_auto
                 else None,
+            )
+        if mapped_encoders is not None:
+            from .video_small_host import cast_mapped_encoders_
+            cast_mapped_encoders_(
+                pipe,
+                mapped_encoders,
+                dtype,
+                resident_device = target.torch_device
+                if plan.offload_policy == OFFLOAD_NONE
+                else None,
+                logger = logger,
             )
         text_encoder_quant_engaged = text_encoder_outcome.mode
         if (
