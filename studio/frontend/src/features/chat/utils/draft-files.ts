@@ -192,8 +192,10 @@ export async function adoptDraftFiles(from: string, to: string): Promise<readonl
     const files = kept.get(from);
     if (!files?.length || files.length !== copiedFiles.length || files.some((file, i) => file !== copiedFiles[i])) return;
     const table = drafts();
-    if ((await table.get(to))?.files.length !== saved.length) return;
     await table.db.transaction("rw", table, async () => {
+      // Another tab can have saved its own files over the copy.
+      const copy = await table.get(to);
+      if (copy?.files.length !== saved.length || revisionOf(copy) !== revisions.get(to)) return;
       const row = await table.get(from);
       if (kept.get(from) !== files || revisionOf(row) !== revisions.get(from)) return;
       await table.delete(from);

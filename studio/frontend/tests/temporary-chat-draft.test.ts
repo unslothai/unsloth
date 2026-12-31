@@ -955,6 +955,31 @@ for (const place of ["shared", "first chat"]) {
   }
 }
 
+test("the first chat keeps its file when another tab saves over the shared copy", async () => {
+  const tab = `?tab=${++tabs}`;
+  const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+  const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+  const from = drafts.composerDraftKey("saved");
+  const shared = drafts.composerDraftKey("", true);
+  await files.keepDraftFiles(shared, [file("first.pdf")]);
+  drafts.stageComposerDraft(from, "Review this");
+  await files.keepDraftFiles(from, [file("brief.pdf")]);
+  rows.set = (key, row) => {
+    Map.prototype.set.call(rows, key, row);
+    if (key === shared) {
+      Reflect.deleteProperty(rows, "set");
+      const theirs = { ...row, revision: "other tab", files: [row.files[0], { name: "other.pdf" }] };
+      rows.set(key, theirs);
+    }
+    return rows;
+  };
+  assert.equal(drafts.adoptCurrentDraft(), true);
+  await files.draftFiles(from);
+  await new Promise(setImmediate);
+  assert.deepEqual(rows.get(shared)?.files.map((f) => f.name), ["first.pdf", "other.pdf"]);
+  assert.deepEqual(rows.get(from)?.files.map((f) => f.name), ["brief.pdf"]);
+});
+
 for (const together of [false, true]) {
   test(`a private file another tab shares keeps Memory off, both sharing together=${together}`, async () => {
     const open = async () => {
