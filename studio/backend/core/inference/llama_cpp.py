@@ -56764,6 +56764,7 @@ class LlamaCppBackend:
                         # A load mode set by hand can leave no expert cache, and prompts then get parts of 1024.
                         and _normalized_load_mode(intent.load_mode) is None
                         and not extra_args_select_load_mode(intent.extra_args)
+                        and _kv_offload_from_args(intent.extra_args)
                         # The plans differ in the micro-batch, so one set by hand has nothing to compare.
                         and not intent.n_ubatch
                         and not _extra_args_set_any_flag(intent.extra_args, _UBATCH_FLAGS)

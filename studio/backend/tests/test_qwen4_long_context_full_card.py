@@ -50,6 +50,7 @@ PROFILES = {
     "5090_edge": _card(25250, *RTX_5090),
     "4090_two_typed": {**_card(17800, *RTX_4090), "n_parallel": 2},
     "4090_mapped": {**_card(17800, *RTX_4090), "load_mode": "mmap"},
+    "4090_kv_in_ram": {**_card(17900, *RTX_4090), "extra_args": ["--no-kv-offload"]},
 }
 
 
@@ -108,6 +109,10 @@ def test_two_typed_chats_lose_no_context_where_auto_starts_four(plans):
 
 def test_a_load_mode_set_by_hand_keeps_its_launch(plans):
     assert plans("4090_mapped")[:3] == plans("4090_mapped", True)[:3] == (65536, 2, "2048")
+
+
+def test_kv_in_ram_set_by_hand_keeps_its_launch(plans):
+    assert plans("4090_kv_in_ram") == plans("4090_kv_in_ram", True)
 
 
 def test_only_a_whole_model_on_the_card_stands_over_the_limit():
