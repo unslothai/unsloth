@@ -7778,7 +7778,7 @@ class DiffusionStatusResponse(BaseModel):
     )
     generation_defaults_from_header: bool = Field(
         False,
-        description = "The loaded file's header names its model, so its file name does not decide the defaults",
+        description = "The model that the load found decides the defaults, not the name of its file",
     )
 
 
