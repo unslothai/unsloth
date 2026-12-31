@@ -1901,6 +1901,10 @@ def _check_slim_runs(cli: Path, server: Path) -> None:
         raise SlimRefused(f"the small one does not start ({exc})") from exc
     for proc in (started, listed):
         why = loader_refusal(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
+        code = proc.returncode
+        # As Studio's own check, or each start would install it again: a signal, no exec, an NTSTATUS crash.
+        if not why and (code < 0 or code in (126, 127) or code >= 0xC0000000):
+            why = f"exit code {code}"
         if why:
             raise SlimRefused(f"the small one does not start ({why})")
     devices = {line.split("\t")[0].rstrip("0123456789") for line in listed.stdout.splitlines()}

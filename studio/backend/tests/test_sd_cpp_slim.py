@@ -46,7 +46,7 @@ class Host:
         self.served.mkdir()
         self.requests: list[str] = []
         self.sms = ["89"]
-        self.devices = DEVICES
+        self.devices, self.server_code = DEVICES, 0
         self.libs, self.system = LINUX_LIBS, "Linux"
         host = self
 
@@ -115,7 +115,9 @@ class Host:
         out = self.devices if arg == "--list-devices" else ""
         if text.startswith("broken"):
             out = "error while loading shared libraries: libcudart.so.13: cannot open"
-        return types.SimpleNamespace(returncode = 0, stdout = out, stderr = "")
+        starts_slim = arg == "--help" and text == "slim"
+        code = self.server_code if starts_slim else 0
+        return types.SimpleNamespace(returncode = code, stdout = out, stderr = "")
 
     def llama_cpp(
         self,
@@ -398,6 +400,16 @@ def test_a_refused_small_package_is_not_downloaded_again(
     assert host.kind == "slim"
 
 
+@pytest.mark.parametrize(
+    "code, kind", [(-11, "full"), (127, "full"), (0xC0000005, "full"), (1, "slim")]
+)
+def test_a_server_that_crashes_keeps_the_full_package(host, code, kind):
+    host.publish_slim()
+    host.server_code = code
+    host.install()
+    assert host.kind == kind
+
+
 def test_a_refusal_is_kept_when_the_full_download_fails(host):
     host.install()
     host.publish_slim(text = "broken")
@@ -646,7 +658,9 @@ def test_windows_names(host, monkeypatch):
 
 @pytest.mark.skipif(os.name != "nt", reason = "only Windows locks a loaded library")
 def test_a_library_that_a_running_llama_cpp_has_loaded(host):
-    dll = Path(os.environ["SystemRoot"]) / "System32" / "version.dll"
+    import _socket
+
+    dll = Path(_socket.__file__)
     name = LINUX_LIBS[0]
     shutil.copyfile(dll, host.llama / name)
     loaded = ctypes.WinDLL(str(host.llama / name))
