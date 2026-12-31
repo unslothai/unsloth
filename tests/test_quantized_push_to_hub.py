@@ -329,7 +329,8 @@ def test_old_weights_that_would_still_be_loaded_are_named(hub, words, capsys, ho
     )
     reloaded = transformers.AutoModelForCausalLM.from_pretrained(hub._repo(repo))
     got = reloaded(input_ids = ids).logits.float()
-    assert said == stays == torch.allclose(got, old(input_ids = ids).logits.float(), atol = 1e-4)
+    # The new config names a 16-bit dtype, so old float32 weights are rounded as they load.
+    assert said == stays == torch.allclose(got, old(input_ids = ids).logits.float(), atol = 1e-2)
 
 
 def test_old_weights_of_an_embedding_model_are_named(hub, sentence_model, capsys):
