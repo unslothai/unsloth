@@ -1406,11 +1406,10 @@ class _BucketCollator:
         if ignore_index is None:
             BUCKET_STATS["kept"] += 1
             return batch
-        model = getattr(trainer, "model", None)
         if self._graphs is None:
-            self._graphs = not _split_without_graphs(model)
+            self._graphs = not _split_without_graphs(trainer)
         return bucket_training_inputs(
-            model,
+            getattr(trainer, "model", None),
             batch,
             training = True,
             # Set by the Unsloth SFT trainer from its packing verdict; other trainers never pack.
@@ -1426,18 +1425,17 @@ class _BucketCollator:
         return getattr(self.inner, name)
 
 
-def _split_without_graphs(model):
-    """Automatic graphs never come to a model split over sequence, heads or stages: do not pad for them."""
+def _split_without_graphs(trainer):
+    """Automatic graphs never come to this split of the model: do not pad for them."""
     if _CUDAGRAPH_MODE != "auto" or _auto_world() <= 1:
         return False
     if _auto_cp_reason() is not None:
         return True
-    pipeline = sys.modules.get("unsloth.models.pp_native")
+    stage = getattr(trainer, "_unsloth_pipeline_parallel", None)
+    if stage is not None:
+        return stage.num_stages != _auto_world()  # stages beside another layout
     tensor = sys.modules.get("unsloth.models.tp_native")
-    return bool(
-        (pipeline is not None and pipeline.is_pipeline_parallel(model))
-        or (tensor is not None and tensor.is_tensor_parallel(model))
-    )
+    return tensor is not None and tensor.is_tensor_parallel(getattr(trainer, "model", None))
 
 
 def install_bucket_collator(trainer):

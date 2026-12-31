@@ -190,7 +190,7 @@ def test_collator_wraps_and_forwards(monkeypatch):
     assert trainer.data_collator([{}])["input_ids"].shape[1] == 112
 
 
-@pytest.mark.parametrize("split", ["cp", "tp", "pp", None])
+@pytest.mark.parametrize("split", ["cp", "tp", "pp", "pp beside", None])
 def test_no_padding_for_a_layout_that_never_records_graphs(monkeypatch, split):
     class Trainer:
         pass
@@ -199,6 +199,9 @@ def test_no_padding_for_a_layout_that_never_records_graphs(monkeypatch, split):
     trainer.args = None
     trainer.model = _Model().train()
     trainer.data_collator = lambda features: _batch()
+    if split in ("pp", "pp beside"):
+        stages = 2 if split == "pp" else 1
+        trainer._unsloth_pipeline_parallel = types.SimpleNamespace(num_stages = stages)
     kept = _batch()["input_ids"].shape[1]
     monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "auto")
     monkeypatch.setattr(bc, "graph_buckets_wanted", lambda: True)
@@ -206,14 +209,11 @@ def test_no_padding_for_a_layout_that_never_records_graphs(monkeypatch, split):
     monkeypatch.setattr(
         bc, "_auto_cp_reason", lambda: "context parallel" if split == "cp" else None
     )
-    for name, attr, key in (
-        ("tp_native", "is_tensor_parallel", "tp"),
-        ("pp_native", "is_pipeline_parallel", "pp"),
-    ):
-        module = types.SimpleNamespace(**{attr: lambda model, key = key: split == key})
-        monkeypatch.setitem(sys.modules, f"unsloth.models.{name}", module)
+    tensor = types.SimpleNamespace(is_tensor_parallel = lambda model: split == "tp")
+    monkeypatch.setitem(sys.modules, "unsloth.models.tp_native", tensor)
     assert bc.install_bucket_collator(trainer)
-    assert (trainer.data_collator([{}])["input_ids"].shape[1] == kept) == (split is not None)
+    padded = trainer.data_collator([{}])["input_ids"].shape[1] != kept
+    assert padded == (split in ("pp", None))
 
 
 def _own_loss(

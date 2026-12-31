@@ -1032,9 +1032,10 @@ def describe_stays_off(
     """What one GPU would use and this layout does not, each with its reason ("" if nothing)."""
     cp = cp_manager.size if cp_manager is not None else getattr(layout, "cp", 1)
     pp, tp = getattr(layout, "pp", 1), getattr(layout, "tp", 1)
+    beside = max(_dist_value("get_world_size", 1), getattr(layout, "world", None) or 1) > pp > 1
     parts = []
     try:
-        graphs = max(pp, tp, cp) > 1 and _graphs_wanted()
+        graphs = (max(tp, cp) > 1 or beside) and _graphs_wanted()
     except Exception:
         graphs = False
     if graphs:
@@ -1043,7 +1044,7 @@ def describe_stays_off(
         elif cp > 1:
             why = "with context parallel they gain about 5% speed for 30% more memory"
         else:
-            why = "pipeline stages do not record them yet"
+            why = "pipeline stages record them only without another layout beside them"
         parts.append(f"CUDA graphs ({why})")
     if max(pp, tp, cp) > 1 and _shares_prompts(trainer):
         parts.append(
