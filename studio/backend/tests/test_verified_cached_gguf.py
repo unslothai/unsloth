@@ -663,6 +663,7 @@ def test_a_damaged_file_ends_the_server_and_is_named(backend, monkeypatch, slow_
     assert slow_read.events.count("server up") == 1, "a crash is not retried with a damaged file"
     assert slow_read.events[slow_read.events.index("read ends") + 1] == "stopped"
     assert not backend.is_loaded
+    assert backend.load_progress() is None
 
 
 def test_a_load_is_cancelled_while_only_the_check_is_left(backend, monkeypatch, slow_read):
@@ -676,6 +677,36 @@ def test_a_load_is_cancelled_while_only_the_check_is_left(backend, monkeypatch, 
     assert not thread.is_alive() and not backend.is_loaded
     assert slow_read.events[-1] == "stopped" or "read cancelled" in slow_read.events
     assert not snapshot_reuse._load_digest_cache()
+
+
+@pytest.mark.parametrize("crashed, cancelled", [(True, True), (False, True), (True, False)])
+def test_a_cancel_during_the_check_ends_a_load_whose_server_failed(
+    backend, monkeypatch, slow_read, crashed, cancelled
+):
+    slow_read.healthy, cancel, results = False, threading.Event(), []
+    load, health = backend.load_model, backend._wait_for_health
+
+    def ended(**kwargs):
+        if crashed and not slow_read.healthy:
+            type(backend._process).poll = lambda _self: 1
+            backend._process.returncode = 1
+        return health(**kwargs)
+
+    def cancellable(intent):
+        results.append(load(intent, load_cancel_event = cancel))
+        return True
+
+    backend._wait_for_health, backend.load_model = ended, cancellable
+    thread, result = _load_in_thread(backend, monkeypatch)
+    assert slow_read.up.wait(20)
+    while (backend.load_progress() or {}).get("phase") != "check":
+        assert thread.is_alive()
+    slow_read.healthy = True
+    (cancel if cancelled else slow_read.read).set()
+    thread.join(20)
+    assert not thread.is_alive() and "error" not in result, result
+    assert results == [not cancelled] and backend.is_loaded is not cancelled
+    assert slow_read.events.count("server up") == (1 if cancelled else 2)
 
 
 def test_no_request_reaches_the_server_before_the_check_has_passed(backend, monkeypatch, slow_read):

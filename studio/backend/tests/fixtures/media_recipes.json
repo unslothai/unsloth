@@ -45,7 +45,7 @@
    {"match": "lumina", "steps": 50, "guidance": 4.0, "fastGuidance": 1.0},
    {"match": "hunyuanimage-2.1-distilled", "steps": 8, "guidance": 3.25},
    {"match": "hunyuanimage2.1-distilled", "steps": 8, "guidance": 3.25},
-   {"match": "hunyuanimage", "steps": 50, "guidance": 3.25, "fastGuidance": 3.25},
+   {"match": "hunyuanimage", "steps": 50, "guidance": 3.5, "fastGuidance": 3.5},
    {"match": "hidream-i1-dev", "steps": 28, "guidance": 0.0, "fastGuidance": 0.0},
    {"match": "hidream-i1-fast", "steps": 16, "guidance": 0.0},
    {"match": "hidream", "steps": 50, "guidance": 5.0, "fastGuidance": 0.0},

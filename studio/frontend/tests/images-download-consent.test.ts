@@ -145,6 +145,8 @@ function setup(
     askedModelName,
     canChooseImageEncoder,
     needsOnlyAssets,
+    refusalOf: () => null,
+    offersInstead: async () => null,
     agreedOffer,
     takeOfferRef: { current: (offer: DownloadOffer) => { taken.push(offer); } },
     offersOf: (pick: { kind?: string }, planOf: NonNullable<Consent["offers"]>["planOf"]) => ({
