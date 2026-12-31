@@ -56,7 +56,7 @@ export interface ConnectionGalleryItem {
 }
 
 export interface ConnectionGalleryGroup {
-  id: "popular" | "local" | "more" | "even-more";
+  id: "popular" | "more" | "even-more";
   label: string;
   items: ConnectionGalleryItem[];
 }
@@ -105,8 +105,12 @@ export function buildConnectionGallery(
   const decision = registry.filter((entry) =>
     isDecisionConnection({ providerType: entry.provider_type }),
   );
-  const hosted = [
-    ...chat.map(fromRegistry),
+  const afterZai =
+    chat.findIndex((entry) => entry.provider_type === "zai") + 1 || chat.length;
+  const more = [
+    ...chat.slice(0, afterZai).map(fromRegistry),
+    ...local,
+    ...chat.slice(afterZai).map(fromRegistry),
     ...presets.filter((item) => isCloudPresetProviderType(item.providerType)),
     ...decision.map(fromRegistry),
   ];
@@ -123,14 +127,13 @@ export function buildConnectionGallery(
     {
       id: "more",
       label: "More providers",
-      items: hosted.filter((item) => !folded(item) && matches(item)),
+      items: more.filter((item) => !folded(item) && matches(item)),
     },
     {
       id: "even-more",
       label: "Even more",
-      items: hosted.filter((item) => folded(item) && matches(item)),
+      items: more.filter((item) => folded(item) && matches(item)),
     },
-    { id: "local", label: "Local", items: local.filter(matches) },
   ];
   return groups.filter((group) => group.items.length > 0);
 }

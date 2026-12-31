@@ -247,15 +247,29 @@ def test_only_training_steps_of_offloaded_or_packed_models_keep(fresh_state, mon
     assert train(_Swap()) == {False}
 
 
+class _Compiled(torch.nn.Module):
+    def forward(self, x):
+        return x
+
+    forward._unsloth_block_compiled = True
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize("offloaded", [False, True])
 @pytest.mark.parametrize("faster", [True, False])
-def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster):
+def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster, offloaded, compiled):
     if not dequant_cache.GGUF_OPS_SYMBOLIC:
         pytest.skip("needs the packed product as an op")
     from unsloth.kernels import gguf_reference as ref
 
     monkeypatch.setattr(KO, "_DEVICE", _Host())
     monkeypatch.setattr(KO, "LINEAR_MIN_INPUTS", 1)
-    monkeypatch.setattr(KO, "LINEARS", [False])
+    monkeypatch.setattr(KO, "LINEARS", [offloaded])
+    if offloaded:
+        from unsloth.models import _decode_promote
+        swap = _Swap()
+        monkeypatch.setattr(_decode_promote, "_live_swap", lambda model: swap)
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": False, "others": []})
     monkeypatch.setattr(KO, "_swap_used", lambda: 0)
     monkeypatch.setattr(KO, "measured_platform", lambda: True)
     monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "auto")
@@ -299,18 +313,28 @@ def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster):
         h.sum().backward()
         return taken() - before, len(decodes)
 
+    if compiled:
+        model.block = _Compiled()
     n = len(model.layers)
     assert step() == (0, 2 * n)
     trainer = types.SimpleNamespace(model = model, args = None)
+    counted = 0
     for _ in range(40):
         dequant_cache.KEEPING[0] = _utils._kept_outputs_step(
             trainer, {"input_ids": torch.zeros(1, 8)}
         )
-        ran = step()
+        ran, phase = step(), KO._STATE.phase
+        if compiled:
+            assert dequant_cache.KEEPING == [True]
+        elif phase in ("warmup", "plain", "off"):
+            assert dequant_cache.KEEPING[0] == (phase == "warmup")
+            assert ran == ((0, 3 * n) if phase == "warmup" else (0, 2 * n))
+            counted += phase == "warmup"
         now[0] += 1.0 if not ran[0] else 0.8 if faster else 1.2
+    assert counted == (0 if compiled else 2) and len(KO._STATE.plain_s) == 3
     assert KO._STATE.phase == ("on" if faster else "off")
-    assert dequant_cache.KEEPING == [faster]
-    assert ran == ((n, 2 * n) if faster else (0, 2 * n))
+    assert dequant_cache.KEEPING == [faster or compiled]
+    assert ran == ((n, 2 * n) if faster else (0, (3 if compiled else 2) * n))
     KO.reset_kept_outputs()
 
 
@@ -324,3 +348,129 @@ def test_other_calls_keep_their_path(monkeypatch):
     assert gp._keeps_output(module, packed)
     module.training = False
     assert not gp._keeps_output(module, packed)
+
+
+@pytest.mark.parametrize("offloaded", [False, True])
+def test_a_trial_with_nothing_to_keep_leaves_the_page_locked_ram(monkeypatch, offloaded):
+    from unsloth.models import _decode_promote
+
+    freed, now, begin = [], [0.0], KO.step_begin
+    swap = _Swap() if offloaded else None
+    monkeypatch.setattr(_decode_promote, "_live_swap", lambda model: swap)
+    monkeypatch.setattr(KO, "LINEARS", [offloaded])
+    monkeypatch.setattr(KO, "_free_pool", lambda: freed.append(1))
+    monkeypatch.setattr(KO, "measured_platform", lambda: True)
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "auto")
+    monkeypatch.setattr(KO, "step_begin", lambda tokens: begin(tokens, clock = lambda: now[0]))
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": False, "others": []})
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
+    KO.reset_kept_outputs()
+    model = torch.nn.Linear(2, 2)
+    if not offloaded:
+        model.frozen = torch.nn.Parameter(torch.zeros(8), requires_grad = False)
+        model.frozen.packed_format = "gguf"
+    trainer, phases, keeps = types.SimpleNamespace(model = model, args = None), [], []
+    for i in range(12):
+        keeps.append(_utils._kept_outputs_step(trainer, {"input_ids": torch.zeros(1, 8)}))
+        phases.append(KO._STATE.phase)
+        KO._STATE.recount = i == 1
+        KO._STATE.layer = KO.collections.Counter(linear = 100 * (i < 2))
+        now[0] += 1.0
+    assert "plain" in phases and phases[-1] == "off" and "fill" not in phases and not freed
+    assert offloaded or keeps == [True] * 3 + [False] * 9
+    KO.reset_kept_outputs()
+
+
+def test_no_trial_for_a_packed_model_that_runs_in_int8(monkeypatch):
+    from unsloth.kernels import gguf_reference as ref
+
+    monkeypatch.setattr(KO, "LINEARS", [False])
+    monkeypatch.setattr(KO, "measured_platform", lambda: True)
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "auto")
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": False, "others": []})
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    elems, size = ref.GGML_BLOCK[t]
+
+    def linear(int8):
+        m = gp.UnslothGGUFLinear.from_packed(
+            torch.zeros(64, 64 // elems * size, dtype = torch.uint8),
+            t,
+            64,
+            64,
+            compute_dtype = torch.float32,
+        )
+        m.__dict__["_unsloth_gguf_int8_ok"] = int8
+        return m
+
+    def steps(model, settles = None):
+        KO.reset_kept_outputs()
+        trainer = types.SimpleNamespace(model = model, args = None)
+        for i in range(4):
+            _utils._kept_outputs_step(trainer, {"input_ids": torch.zeros(1, 8)})
+            if i == 0 and settles is not None:
+                for m in model.layers:
+                    m.__dict__["_unsloth_gguf_int8_ok"] = settles
+        return KO._STATE.steps
+
+    def model(int8):
+        m = torch.nn.Module()
+        m.layers = torch.nn.ModuleList([linear(int8) for _ in range(30)] + [linear(False)])
+        m.lm_head = linear(False)
+        return m
+
+    assert steps(model(True)) == 0
+    assert steps(model(False)) == 4
+    assert steps(model(False), settles = True) == 0
+    KO.reset_kept_outputs()
+
+
+@pytest.mark.parametrize("why", ["fits", "slow to page-lock"])
+def test_filling_ram_costs_a_packed_model_at_most_one_step(monkeypatch, why):
+    taken, freed, now, begin = [], [], [0.0], KO.step_begin
+    gib, block = 1 << 30, torch.zeros(1, dtype = torch.uint8)
+
+    class Device(_Host):
+        def take(self, t):
+            taken.append(t)
+            return block, None, 0
+
+    monkeypatch.setattr(KO, "_DEVICE", Device())
+    monkeypatch.setattr(KO, "LINEARS", [False])
+    monkeypatch.setattr(KO, "_free_pool", lambda: freed.append(1))
+    monkeypatch.setattr(KO, "_swap_used", lambda: 0)
+    monkeypatch.setattr(KO, "measured_platform", lambda: True)
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "auto")
+    monkeypatch.setattr(KO, "step_begin", lambda tokens: begin(tokens, clock = lambda: now[0]))
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": False, "others": []})
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
+    clock = [0.0]
+    locking = 0.6 if why == "slow to page-lock" else 0.001
+    slow = types.SimpleNamespace(
+        perf_counter = lambda: clock.append(clock[-1] + locking) or clock[-1]
+    )
+    monkeypatch.setattr(_utils, "time", slow)
+    KO.reset_kept_outputs()
+    model = torch.nn.Module()
+    model.frozen = torch.nn.Parameter(torch.zeros(8), requires_grad = False)
+    model.frozen.packed_format = "gguf"
+    trainer, phases, asked = types.SimpleNamespace(model = model, args = None), [], []
+    for _ in range(8):
+        on = _utils._kept_outputs_step(trainer, {"input_ids": torch.zeros(1, 8)})
+        state = KO._STATE
+        phases.append(state.phase)
+        taken.clear()
+        if on:
+            state.layer = KO.collections.Counter(linear = gib)
+            state.used = type(state.used)(linear = 4 * gib)
+            if state.phase in ("fill", "kept"):
+                state.limit = {"linear": 5 * gib}
+                for i in range(20):
+                    KO._DEVICE.take(i)
+        asked.append(len(taken))
+        now[0] += 1.0
+    if why == "fits":
+        assert asked[5] == 20 and phases[5:7] == ["fill", "kept"] and not freed
+    else:
+        assert asked[5:] == [2, 0, 0] and phases[5:] == ["fill", "off", "off"] and freed
+    KO.reset_kept_outputs()

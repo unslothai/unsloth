@@ -59,6 +59,14 @@ QUESTIONS = {
 }
 
 
+@pytest.fixture(autouse = True)
+def _no_denormal_numbers():
+    """The tiny Qwen3.5 decays its states below 1e-38, where a CPU multiplies 10 times slower."""
+    torch.set_flush_denormal(True)
+    yield
+    torch.set_flush_denormal(False)
+
+
 def _row(i):
     outage = i % 2 == 0
     return {
@@ -984,6 +992,13 @@ def test_push_to_hub_merged_uploads_a_complete_checkpoint(checkpoint, monkeypatc
         ):
             pushed["private"] = private
             return types.SimpleNamespace(repo_id = f"me/{repo_id}")
+
+        def repo_info(
+            self,
+            repo_id,
+            repo_type = None,
+        ):
+            return types.SimpleNamespace(private = pushed["private"])
 
         def upload_folder(self, folder_path, repo_id, **kwargs):
             pushed["repo_id"] = repo_id

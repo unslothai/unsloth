@@ -25,8 +25,10 @@ import {
   formatShortDate,
 } from "@/features/hub/lib/format";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
+import type { DownloadOffer } from "@/features/media-catalog";
 import { catalogPageFor } from "@/features/model-picker/components/model-selector/model-catalog";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
+import { familyLabel } from "@/features/model-picker/components/model-selector/family-override";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn, formatCompact } from "@/lib/utils";
 import {
@@ -68,6 +70,7 @@ import {
   hubSelectionRunsInChat,
   isEmbeddingOnly,
   isHubModelRunEligible,
+  ownFileProblem,
 } from "../lib/model-run-selection";
 import {
   fp8MayRunDequantized,
@@ -77,6 +80,7 @@ import {
 } from "../lib/format-filters";
 import { audioCppHubPath, isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
 import { useHubPageUrl } from "../lib/hub-page-url";
+import { shownTaskTag } from "../lib/own-media-model";
 import { routableToMediaPage } from "../lib/local-path";
 import { studioPageForTask } from "../lib/unsloth-support";
 import {
@@ -690,7 +694,8 @@ export const ModelInspector = memo(function ModelInspector({
     ) : (
       "Downloads"
     );
-  const taskLabel = formatPipelineTag(model.pipelineTag) ?? "General";
+  const taskTag = shownTaskTag(model);
+  const taskLabel = formatPipelineTag(taskTag) ?? "General";
   const licenseLabel = model.license ?? "N/A";
   const baseModelSearchTerm = model.baseModelHubId ?? model.baseModel ?? null;
   const paramsLabel = model.totalParams
@@ -744,7 +749,13 @@ export const ModelInspector = memo(function ModelInspector({
   const mediaRunPage = audioPage ? "audio" : mediaPage;
   const plannedRunAction =
     onRun && mediaRunPage && model.hubRepoId && routableToMediaPage(model.kind, model.localSource)
-      ? () => onRun({}, mediaRunPage)
+      ? (offer?: DownloadOffer) =>
+          onRun(
+            offer?.kind === "gguf"
+              ? { repoId: offer.repoId, ggufVariant: offer.quant, ggufFilename: offer.filename }
+              : {},
+            mediaRunPage,
+          )
       : undefined;
   const precisionRunAction =
     isMlx &&
@@ -809,11 +820,16 @@ export const ModelInspector = memo(function ModelInspector({
           {!isDataset && (
             <span className="inline-flex h-6 items-center gap-1.5 rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
               <HugeiconsIcon
-                icon={TASK_ICONS[model.pipelineTag ?? ""] ?? CubeIcon}
+                icon={TASK_ICONS[taskTag ?? ""] ?? CubeIcon}
                 strokeWidth={1.75}
                 className="size-3 text-muted-foreground"
               />
               {taskLabel}
+            </span>
+          )}
+          {model.mediaFamily && (
+            <span className="inline-flex h-6 items-center rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
+              {familyLabel(model.mediaFamily)}
             </span>
           )}
           {model.private && <AccessChip label="Private" />}
@@ -872,6 +888,8 @@ export const ModelInspector = memo(function ModelInspector({
               source={model.localSource ?? "custom"}
               isStrataPle={model.isStrataPle}
               path={model.path ?? model.displayId}
+              sizeBytes={model.cachedBytes}
+              problem={ownFileProblem(model)}
               isGguf={model.isGguf}
               requiresVariant={model.requiresVariant}
               modelFormat={model.modelFormat}
@@ -928,7 +946,8 @@ export const ModelInspector = memo(function ModelInspector({
               }
               cachePath={model.path}
               knownBytes={model.cachedBytes}
-              onRun={runAction}
+              knownTotalBytes={model.cachedTotalBytes}
+              onRun={runAction ?? (model.oneFileReady && plannedRunAction ? () => plannedRunAction() : undefined)}
               onConfigure={configureAction}
               configureIntent={configureAction ? configureIntent : undefined}
               onConfigurePrecision={precisionConfigureAction}

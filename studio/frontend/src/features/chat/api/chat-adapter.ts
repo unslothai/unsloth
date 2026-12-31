@@ -427,6 +427,7 @@ import {
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
   noteLoadedModelReasoningMode,
+  openChatTokens,
   chatOwnsReasoningEffort,
   reasoningEffortSaved,
   useChatRuntimeStore,
@@ -584,6 +585,7 @@ import {
   releaseLiveGenerationRun,
   requestParsesThinkTags,
   usageCacheWriteTokens,
+  usageRateDetails,
 } from "../utils/chat-generation-recovery";
 import {
   generateAudio,
@@ -3286,6 +3288,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "loadedDisableVision",
   "disableVision",
   "loadedVisionDisabledByUser",
+  "loadedVisionNeedsGpu",
   "gpuMemoryMode",
   "loadedGpuMemoryMode",
   "loadedCpuFallback",
@@ -4444,6 +4447,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       ...nonStackEngineFields(engine),
       hf_token: hfToken,
       max_seq_length: fitMaxSeqLength,
+      open_chat_tokens:
+        candidate.kind === "gguf" ? openChatTokens(useChatRuntimeStore.getState()) : undefined,
       load_in_4bit: engine === "auto" && config.loadIn4bit !== false,
       is_lora: false,
       gguf_variant: candidate.ggufVariant,
@@ -6329,6 +6334,7 @@ export function createOpenAIStreamAdapter(
         modelLoaded: imageModelLoaded,
         loadError: runtime.lastModelLoadError,
         visionDisabledByUser: runtime.loadedVisionDisabledByUser,
+        visionNeedsGpu: runtime.loadedVisionNeedsGpu,
         mmprojFallbackReason: runtime.mmprojFallbackReason,
       });
       const dropEarlierImages =
@@ -8355,7 +8361,9 @@ export function createOpenAIStreamAdapter(
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
               if (createImageGenerator) {
-                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator, useCreateImageStore.getState().askBeforePaid);
+                const { askBeforePaid, generator, generatorBuild } = useCreateImageStore.getState();
+                const build = generator === createImageGenerator ? generatorBuild : null;
+                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator, askBeforePaid, build);
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
@@ -10364,6 +10372,7 @@ export function createOpenAIStreamAdapter(
                       : {}),
                     cachedTokens,
                     cacheWriteTokens,
+                    ...usageRateDetails(meta.usage),
                     modelId: params.checkpoint,
                     ...(contextReasoningKey ? { reasoningKey: contextReasoningKey } : {}),
                     ...contextUsageMarkers([

@@ -280,11 +280,6 @@ jobs:
           runner = pathlib.Path(os.environ['RUNNER_TEMP'])
           release = json.loads((runner / 'target-release.json').read_text())
           tag = os.environ['DESKTOP_RELEASE_TAG']
-          # Checked here, not at promotion: GitHub refuses to mark a prerelease
-          # latest, and by then the bundles are already public.
-          if release.get('prerelease'):
-              sys.exit(f'Release {tag} is a prerelease; GitHub cannot mark it latest.')
-
           prefix = 'Unsloth-Desktop-'
           clashing = sorted(
               asset['name']
@@ -2158,11 +2153,6 @@ jobs:
           runner = pathlib.Path(os.environ['RUNNER_TEMP'])
           release = json.loads((runner / 'target-release-publish.json').read_text())
           tag = os.environ['DESKTOP_RELEASE_TAG']
-          # Checked here, not at promotion: GitHub refuses to mark a prerelease
-          # latest, and by then the bundles are already public.
-          if release.get('prerelease'):
-              sys.exit(f'Release {tag} is a prerelease; GitHub cannot mark it latest.')
-
           prefix = 'Unsloth-Desktop-'
           clashing = sorted(
               asset['name']
@@ -2392,23 +2382,46 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          release_json="$RUNNER_TEMP/source-release.json"
-          release_id="$(python3 - "$release_json" <<'PY'
+          # Read again: the prerelease flag may have changed during the build.
+          release_json="$RUNNER_TEMP/promote-release.json"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${DESKTOP_RELEASE_TAG}" > "$release_json"
+          release_state="$(python3 - "$release_json" <<'PY'
           import json
+          import os
           import pathlib
           import sys
 
           release = json.loads(pathlib.Path(sys.argv[1]).read_text())
           if release.get('draft'):
               sys.exit('Refusing to promote a draft release')
-          if release.get('prerelease'):
-              sys.exit('Desktop releases must be normal GitHub releases, not prereleases')
           release_id = release.get('id')
           if not isinstance(release_id, int):
               sys.exit('Published desktop release is missing its GitHub release id')
-          print(release_id)
+          expected = os.environ['DESKTOP_RELEASE_TAG']
+          names = {asset.get('name') for asset in release.get('assets', [])}
+          required = {
+              'latest.json',
+              'Unsloth-Desktop-MacOS.dmg',
+              'Unsloth-Desktop-Linux.AppImage',
+              'Unsloth-Desktop-Ubuntu.deb',
+              'Unsloth-Desktop-Ubuntu-ARM64.deb',
+              'Unsloth-Desktop-Windows.exe',
+              'Unsloth-Desktop-Windows-x64.exe',
+              'Unsloth-Desktop-Windows-ARM64.exe',
+          }
+          missing = sorted(required - names)
+          if missing:
+              sys.exit(f'Release {expected} is missing stable download assets: {missing}')
+          print(release_id, 'prerelease' if release.get('prerelease') else 'normal')
           PY
           )"
+          read -r release_id release_kind <<< "$release_state"
+
+          # GitHub cannot mark a prerelease latest, so downloads and the updater stay on the current one.
+          if [[ "$release_kind" == prerelease ]]; then
+            echo "::notice::${DESKTOP_RELEASE_TAG} is a prerelease: its assets are published and GitHub latest is unchanged."
+            exit 0
+          fi
 
           # Re-read latest after the long build; fail closed, only a 404 means no latest yet.
           latest_before="$RUNNER_TEMP/latest-before-promote.json"
@@ -2472,20 +2485,6 @@ jobs:
               sys.exit(f'GitHub latest release is {latest.get("tag_name")}, expected {expected}')
           if latest.get('draft') or latest.get('prerelease'):
               sys.exit(f'GitHub latest release {expected} is not a normal published release')
-          names = {asset.get('name') for asset in latest.get('assets', [])}
-          required = {
-              'latest.json',
-              'Unsloth-Desktop-MacOS.dmg',
-              'Unsloth-Desktop-Linux.AppImage',
-              'Unsloth-Desktop-Ubuntu.deb',
-              'Unsloth-Desktop-Ubuntu-ARM64.deb',
-              'Unsloth-Desktop-Windows.exe',
-              'Unsloth-Desktop-Windows-x64.exe',
-              'Unsloth-Desktop-Windows-ARM64.exe',
-          }
-          missing = sorted(required - names)
-          if missing:
-              sys.exit(f'GitHub latest release {expected} is missing stable download assets: {missing}')
           PY
 
 

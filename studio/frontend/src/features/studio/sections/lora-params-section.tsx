@@ -16,6 +16,8 @@ import {
 } from "@/config/training";
 import {
   isTrainingLoraVariantSupportedOnDevice,
+  showsAudioLoraSwitch,
+  showsImageLoraSwitches,
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
@@ -37,10 +39,14 @@ export function LoraParamsSection(): ReactElement | null {
   const store = useTrainingConfigStore(
     useShallow((state) => ({
       trainingMethod: state.trainingMethod,
+      modelType: state.modelType,
       isDecision: state.modelType === "decision",
+      isEmbeddingModel: state.isEmbeddingModel,
       isEmbedding: state.isEmbeddingModel || state.modelType === "embeddings",
       isVisionModel: state.isVisionModel,
       isDatasetImage: state.isDatasetImage,
+      isAudioInputModel: state.isAudioInputModel,
+      isDatasetAudio: state.isDatasetAudio,
       loraRank: state.loraRank,
       loraAlpha: state.loraAlpha,
       loraDropout: state.loraDropout,
@@ -50,6 +56,7 @@ export function LoraParamsSection(): ReactElement | null {
       finetuneLanguageLayers: state.finetuneLanguageLayers,
       finetuneAttentionModules: state.finetuneAttentionModules,
       finetuneMLPModules: state.finetuneMLPModules,
+      finetuneAudioLayers: state.finetuneAudioLayers,
       targetModules: state.targetModules,
       setLoraRank: state.setLoraRank,
       setLoraAlpha: state.setLoraAlpha,
@@ -60,13 +67,15 @@ export function LoraParamsSection(): ReactElement | null {
       setFinetuneLanguageLayers: state.setFinetuneLanguageLayers,
       setFinetuneAttentionModules: state.setFinetuneAttentionModules,
       setFinetuneMLPModules: state.setFinetuneMLPModules,
+      setFinetuneAudioLayers: state.setFinetuneAudioLayers,
       setTargetModules: state.setTargetModules,
     })),
   );
   // Only mounted in advanced mode, so start expanded.
   const [open, setOpen] = useState(true);
   const isCpt = store.trainingMethod === "cpt";
-  const showVisionLora = store.isVisionModel && store.isDatasetImage === true;
+  const showVisionLora = showsImageLoraSwitches(store);
+  const showAudioLora = showsAudioLoraSwitch(store, deviceType === "mac");
   // `isVisionModel` can go stale, so this blocks only a NEW selection.
   const doraNeedsVisionOff =
     deviceType === "mac" && showVisionLora && store.finetuneVisionLayers;
@@ -137,7 +146,7 @@ export function LoraParamsSection(): ReactElement | null {
             </ParamsRow>
           )}
 
-          {showVisionLora && (
+          {(showVisionLora || showAudioLora) && (
             <div className="flex flex-col gap-2 pt-1">
               {(
                 [
@@ -146,27 +155,40 @@ export function LoraParamsSection(): ReactElement | null {
                     t("studio.params.visionLayers"),
                     store.finetuneVisionLayers,
                     store.setFinetuneVisionLayers,
+                    showVisionLora,
                   ],
                   [
                     "finetuneLanguageLayers",
                     t("studio.params.languageLayers"),
                     store.finetuneLanguageLayers,
                     store.setFinetuneLanguageLayers,
+                    true,
+                  ],
+                  [
+                    "finetuneAudioLayers",
+                    t("studio.params.audioLayers"),
+                    store.finetuneAudioLayers,
+                    store.setFinetuneAudioLayers,
+                    showAudioLora,
                   ],
                   [
                     "finetuneAttentionModules",
                     t("studio.params.attentionModules"),
                     store.finetuneAttentionModules,
                     store.setFinetuneAttentionModules,
+                    true,
                   ],
                   [
                     "finetuneMLPModules",
                     t("studio.params.mlpModules"),
                     store.finetuneMLPModules,
                     store.setFinetuneMLPModules,
+                    true,
                   ],
                 ] as const
-              ).map(([key, label, value, setter]) => (
+              )
+                .filter(([, , , , shown]) => shown)
+                .map(([key, label, value, setter]) => (
                 <div key={key} className="flex items-center gap-2">
                   <Checkbox
                     id={key}
@@ -184,7 +206,7 @@ export function LoraParamsSection(): ReactElement | null {
             </div>
           )}
 
-          {!(showVisionLora || store.isDecision) && (
+          {!(showVisionLora || showAudioLora || store.isDecision) && (
             <div className="flex flex-col gap-2 pt-1">
               <span className="text-xs font-medium text-muted-foreground">
                 {t("studio.params.targetModules")}

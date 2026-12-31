@@ -5018,6 +5018,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     if (lora && trained && !isExportedGguf(row)) {
       return {
         title: t("composerModelPicker.dialogs.deleteFineTunedTitle"),
+        trainedPath: row.id,
         description: richText(t("composerModelPicker.dialogs.removeUndoable"), {
           model: <span className="font-medium text-foreground">{rowName(row)}</span>,
         }),

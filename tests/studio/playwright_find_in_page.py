@@ -219,7 +219,10 @@ def check_close_preserves_position(page, engine: str, mode: str, mod: str) -> No
                 field.fill("")
                 search_page.wait_for_function("() => !window.__findSmoke.counter()")
                 field.fill("unsloth")
-                search_page.wait_for_function("() => !!window.__findSmoke.counter()")
+                # "0/0" shows before the first match is counted; as the start it kept the wait below to its limit.
+                search_page.wait_for_function(
+                    "() => /^[1-9]/.test(window.__findSmoke.counter() ?? '')"
+                )
                 start = search_page.evaluate("() => window.__findSmoke.counter()")
                 for _ in range(10):
                     field.press("Enter")

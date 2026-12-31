@@ -66,6 +66,154 @@ test("leaving keeps the chat's own choices through resident model adoption", asy
   assert.equal(withChatOwnedSettings(store()).reasoningEnabled, false);
 });
 
+test("a model that the server lets go and loads again keeps the chat's Thinking", async () => {
+  const { applyActiveModelStatusToStore } = await import("../src/features/chat/lib/apply-inference-status-to-store.ts");
+  const store = () => useChatRuntimeStore.getState();
+  const thinkingAfter = (chat: string, model: string, saved: { reasoningEnabled?: boolean }) => {
+    const adopt = () => {
+      store().setCheckpoint(model, "UD-Q4_K_XL");
+      applyActiveModelStatusToStore(
+        { active_model: model, gguf_variant: "UD-Q4_K_XL", is_gguf: true, supports_reasoning: true, loaded: [model], loading: [] } as never,
+        { previousCheckpoint: "", adoptingExistingServerModel: true },
+      );
+    };
+    store().setCheckpoint("", null);
+    useChatRuntimeStore.setState({ activeThreadId: chat, reasoningEnabled: true });
+    adopt();
+    store().applyThreadScopedSettings(chat, saved);
+    store().clearCheckpoint(); // an engine update, a crash or an image model
+    adopt();
+    assert.equal(withChatOwnedSettings(store()).reasoningEnabled, store().reasoningEnabled);
+    return store().reasoningEnabled;
+  };
+  const small = "unsloth/Qwen3.5-2B-GGUF";
+  assert.equal(thinkingAfter("small-off", small, { reasoningEnabled: false }), false);
+  assert.equal(thinkingAfter("small-default", small, {}), false, "up to 9B Thinking is off by default");
+  assert.equal(thinkingAfter("small-on", small, { reasoningEnabled: true }), true);
+  assert.equal(thinkingAfter("large-off", "unsloth/Qwen3.8-27B-GGUF", { reasoningEnabled: false }), false);
+});
+
+test("a chat saved without a Thinking choice takes the loaded model's default when it is opened", async () => {
+  const { applyActiveModelStatusToStore } = await import("../src/features/chat/lib/apply-inference-status-to-store.ts");
+  const store = () => useChatRuntimeStore.getState();
+  const opened = (model: string, saved: { reasoningEnabled?: boolean }) => {
+    store().setCheckpoint(CLOUD, null);
+    useChatRuntimeStore.setState({ activeThreadId: "cloud", reasoningEnabled: true });
+    store().applyThreadScopedSettings("cloud", { reasoningEnabled: true });
+    const chat = `${model}-${saved.reasoningEnabled}`;
+    useChatRuntimeStore.setState({ activeThreadId: chat });
+    store().clearCheckpoint({ persist: false, preserveChatRuns: true });
+    store().setCheckpoint(model, "UD-Q4_K_XL");
+    applyActiveModelStatusToStore(
+      { active_model: model, gguf_variant: "UD-Q4_K_XL", is_gguf: true, supports_reasoning: true, loaded: [model], loading: [] } as never,
+      { previousCheckpoint: "", adoptingExistingServerModel: true },
+    );
+    store().applyThreadScopedSettings(chat, { toolsEnabled: true, ...saved });
+    return store().reasoningEnabled;
+  };
+  const small = "unsloth/Qwen3.5-2B-GGUF";
+  const large = "unsloth/Qwen3.8-27B-GGUF";
+  assert.deepEqual([opened(small, {}), opened(large, {})], [false, true]);
+  assert.deepEqual([opened(small, { reasoningEnabled: true }), opened(large, { reasoningEnabled: false })], [true, false]);
+});
+
+test("clearing the model never becomes the chat's saved Thinking", async () => {
+  const { applyActiveModelStatusToStore } = await import("../src/features/chat/lib/apply-inference-status-to-store.ts");
+  const { beginThreadScopedPairing, sendThreadScopedSettingsBeacon, CHAT_REASONING_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const store = () => useChatRuntimeStore.getState();
+  const model = "unsloth/Qwen3.5-2B-GGUF";
+  const adopt = (extra = {}) => {
+    store().setCheckpoint(model, "UD-Q4_K_XL");
+    applyActiveModelStatusToStore(
+      { active_model: model, gguf_variant: "UD-Q4_K_XL", is_gguf: true, supports_reasoning: true, loaded: [model], loading: [], ...extra } as never,
+      { previousCheckpoint: "", adoptingExistingServerModel: true },
+    );
+  };
+  const open = (chat: string, saved: { reasoningEnabled?: boolean }) => {
+    store().setCheckpoint("", null);
+    useChatRuntimeStore.setState({ activeThreadId: chat });
+    adopt();
+    store().applyThreadScopedSettings(chat, { toolsEnabled: false, ...saved });
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("{}", { status: 503 })) as typeof fetch;
+  // The write that a page reload or another edit causes.
+  const save = async (chat: string) => {
+    await sendThreadScopedSettingsBeacon(chat, null);
+    const { settingsPatch, settingsDefaults } = JSON.parse(storage.get("unsloth_chat_thread_settings_replay") ?? "{}")[chat];
+    return settingsPatch.reasoningEnabled ?? settingsDefaults.reasoningEnabled;
+  };
+  const check = (name: string, got: unknown, want: unknown) => {
+    if (got !== want) wrong.push(`${name}: ${got}, not ${want}`);
+  };
+  const wrong: string[] = [];
+  try {
+    open("saved-off", { reasoningEnabled: false });
+    store().clearCheckpoint();
+    check("saved off, written without a model", await save("saved-off"), false);
+    adopt();
+    check("saved off, loaded again", store().reasoningEnabled, false);
+
+    open("unsaved", {});
+    store().clearCheckpoint();
+    check("never chosen, written without a model", await save("unsaved"), undefined);
+    adopt();
+    check("never chosen, loaded again", store().reasoningEnabled, false);
+
+    open("just-off", { reasoningEnabled: true });
+    store().setReasoningEnabled(false);
+    store().clearCheckpoint();
+    check("turned off just before, written without a model", await save("just-off"), false);
+    adopt();
+    check("turned off just before, loaded again", store().reasoningEnabled, false);
+
+    open("just-on", { reasoningEnabled: false });
+    store().clearCheckpoint();
+    store().setReasoningEnabled(true);
+    adopt();
+    check("turned on without a model, loaded again", store().reasoningEnabled, true);
+    check("turned on without a model, written", await save("just-on"), true);
+
+    open("always-on", { reasoningEnabled: false });
+    store().clearCheckpoint();
+    adopt({ reasoning_always_on: true });
+    check("a model that always thinks", store().reasoningEnabled, true);
+    check("a model that always thinks, written", await save("always-on"), false);
+
+    for (const [chat, turnOffFirst] of [["held-then-cleared", true], ["held-while-cleared", false]] as const) {
+      open(`before-${chat}`, { reasoningEnabled: true });
+      useChatRuntimeStore.setState({ activeThreadId: chat });
+      beginThreadScopedPairing(chat);
+      if (turnOffFirst) store().setReasoningEnabled(false);
+      store().clearCheckpoint();
+      if (!turnOffFirst) store().setReasoningEnabled(false);
+      store().applyThreadScopedSettings(chat, { reasoningEnabled: true });
+      check(`${chat}, written`, await save(chat), false);
+      adopt();
+      check(`${chat}, loaded again`, store().reasoningEnabled, false);
+    }
+
+    for (const preference of ["true", "false"]) {
+      storage.set(CHAT_REASONING_ENABLED_KEY, preference);
+      for (const own of [true, false]) {
+        const chat = `own-${own}-preference-${preference}`;
+        open(chat, { reasoningEnabled: own });
+        store().clearCheckpoint();
+        adopt();
+        check(chat, store().reasoningEnabled, own);
+      }
+    }
+    open("preference-off", {});
+    store().clearCheckpoint();
+    adopt();
+    check("only the preference is off", store().reasoningEnabled, false);
+  } finally {
+    storage.delete(CHAT_REASONING_ENABLED_KEY);
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(wrong, []);
+});
+
 function slice(from: string, to: string): string {
   const start = page.indexOf(from);
   assert.ok(start > 0, from);

@@ -227,6 +227,7 @@ export const th = {
     noResult: "โมเดลไม่ได้ส่งรูปภาพกลับมา ลองอีกครั้ง",
     loadFailed: "ไม่สามารถโหลด {model} ได้ เปิดโมเดลหนึ่งครั้งในหน้ารูปภาพ แล้วลองอีกครั้ง",
     cannotEdit: "{model} สร้างได้เฉพาะรูปภาพใหม่ เลือกโมเดลอื่นเพื่อแก้ไขรูปภาพนี้",
+    pickGone: "{model} ยังใช้งานไม่ได้ในขณะนี้ เลือกโมเดลอื่นสำหรับการแก้ไขนี้",
     notExtended: "ขยายรูปภาพไม่สำเร็จ",
     notExtendedHint: "โมเดลปล่อยขอบใหม่ไว้ว่างเปล่า ไม่มีอะไรเปลี่ยนแปลง",
     notExtendedPaid: "โมเดลปล่อยขอบใหม่ไว้ว่างเปล่า ผู้ให้บริการยังคงคิดค่าใช้จ่ายสำหรับคำสั่งนี้ รูปภาพจะปรากฏในแกลเลอรีภายในไม่กี่นาที พร้อมเครื่องหมาย “{mark}”",
@@ -1193,6 +1194,10 @@ export const th = {
     title: "โมเดลทำงานช้าลง",
     description:
       "โปรแกรมอื่นกำลังใช้หน่วยความจำของการ์ดจอ ปิดโปรแกรมนั้นเพื่อให้กลับมาเร็วเต็มที่",
+    ownDescription:
+      "โมเดลอื่นของ Unsloth เช่น โมเดลเสียง กำลังใช้หน่วยความจำของการ์ดจอ ให้นำโมเดลนั้นออกจากหน่วยความจำหรือรันบน CPU แล้วโหลดโมเดลแชตใหม่อีกครั้ง",
+    reloadDescription:
+      "หน่วยความจำของการ์ดจอว่างแล้ว แต่บางส่วนของโมเดลยังอยู่ใน RAM ของระบบ โหลดโมเดลใหม่อีกครั้งเพื่อให้กลับมาเร็วเต็มที่",
   },
   chatMenu: {
     more: "ตัวเลือกแชท",
@@ -1448,6 +1453,8 @@ export const th = {
       translate: "แปลภาษา",
       characters: "ตัวละคร",
       monitor: "มอนิเตอร์",
+      usage: "การใช้งาน",
+      usageDetails: "ดูรายละเอียดการใช้งาน",
       assistants: "ผู้ช่วย",
       imagesDescription: "สร้างรูปภาพ",
       videoDescription: "สร้างวิดีโอ",
@@ -2378,6 +2385,10 @@ export const th = {
         searchChats: {
           label: "ค้นหาแชท",
           description: "เปิดหน้าต่างค้นหาแชท",
+        },
+        openAudioTools: {
+          label: "เครื่องมือเสียง",
+          description: "เปิดรายการเครื่องมือเสียงทั้งหมด",
         },
         openMcpServers: {
           label: "เซิร์ฟเวอร์ MCP",
@@ -3487,15 +3498,18 @@ export const th = {
         descriptionCpu:
           "การติดตั้งแบบเบา (GGUF) ไม่พบ GPU ที่รองรับ การติดตั้งแบบเต็มจึงเพิ่มการเทรนบน CPU",
         action: "อัปเกรดเป็นการติดตั้งแบบเต็ม",
-        confirmTitle: "อัปเกรดเป็นการติดตั้งแบบเต็มหรือไม่",
+        confirmTitle: "ต้องติดตั้ง PyTorch",
         confirmDescription:
-          "การติดตั้งแบบเบานี้รันโมเดล GGUF การติดตั้งแบบเต็มจะเพิ่ม PyTorch สำหรับ GPU ของเครื่องนี้ ซึ่งเปิดใช้การเทรน การส่งออก วิดีโอ โมเดล safetensors และฟีเจอร์การสร้างรูปภาพเพิ่มเติม โดยจะดาวน์โหลดหลายกิกะไบต์ (ใช้พื้นที่ดิสก์อย่างน้อย 5 GB) และรีสตาร์ทเซิร์ฟเวอร์ แชท โมเดล และการตั้งค่าจะยังคงอยู่ ขั้นตอนนี้อาจใช้เวลาหลายนาที",
-        confirmDescriptionMlx:
-          "การติดตั้งแบบเบานี้รันโมเดล GGUF/MLX การติดตั้งแบบเต็มจะเพิ่ม PyTorch สำหรับ GPU ของเครื่องนี้ ซึ่งเปิดใช้การเทรน การส่งออก วิดีโอ โมเดล safetensors และฟีเจอร์การสร้างรูปภาพเพิ่มเติม โดยจะดาวน์โหลดหลายกิกะไบต์ (ใช้พื้นที่ดิสก์อย่างน้อย 5 GB) และรีสตาร์ทเซิร์ฟเวอร์ แชท โมเดล และการตั้งค่าจะยังคงอยู่ ขั้นตอนนี้อาจใช้เวลาหลายนาที",
+          "การฝึก การส่งออก วิดีโอ และการสร้างภาพแบบเร็วต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB",
         confirmDescriptionCpu:
-          "การติดตั้งแบบเบานี้รันโมเดล GGUF ไม่พบ GPU ที่รองรับในเครื่องนี้ การติดตั้งแบบเต็มจึงเพิ่ม PyTorch สำหรับ CPU ซึ่งเปิดใช้การเทรนบน CPU การเทรนบน CPU ช้ากว่าบน GPU มาก ต้องใช้พื้นที่ดิสก์อย่างน้อย 5 GB และจะรีสตาร์ทเซิร์ฟเวอร์ แชท โมเดล และการตั้งค่าจะยังคงอยู่ อาจใช้เวลาหลายนาที",
+          "การฝึกบน CPU ของคอมพิวเตอร์เครื่องนี้ต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB และช้ากว่าบนการ์ดจอมาก",
         runCommand: "ปิด Unsloth แล้วรันคำสั่งนี้บนคอมพิวเตอร์ที่ติดตั้งไว้:",
-        confirmAction: "อัปเกรด",
+        modelTitle: "โมเดลนี้ต้องใช้ PyTorch",
+        modelDescription:
+          "PyTorch ใช้พื้นที่ดิสก์ 5 GB ส่วนเวอร์ชัน GGUF ทำงานได้โดยไม่ต้องใช้",
+        modelDescriptionNoGguf: "PyTorch ใช้พื้นที่ดิสก์ 5 GB โมเดลนี้ไม่มีเวอร์ชัน GGUF",
+        useGguf: "ใช้ GGUF",
+        installPyTorch: "ติดตั้ง PyTorch",
         keywords:
           "ติดตั้งแบบเต็ม อัปเกรด ประเภทการติดตั้ง แชทเท่านั้น เทรน ปรับแต่งโมเดล ส่งออก วิดีโอ สร้างรูปภาพ full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
@@ -3935,6 +3949,15 @@ export const th = {
       monitorWindowOff: "ปิด",
       monitorRefresh: "อัตรารีเฟรช",
       monitorRefreshDescription: "อัตราที่ช้ากว่าจะใช้ CPU และเครือข่ายน้อยลงเมื่อเชื่อมต่อจากระยะไกล",
+      monitorHistoryShort: "บันทึกประวัติ",
+      monitorHistory: "บันทึกประวัติในเบื้องหลัง",
+      monitorHistoryDescription: "อ่านค่าทุก {seconds} วินาทีขณะที่ Unsloth ทำงาน แม้ไม่ได้เปิดจอมอนิเตอร์ และเก็บไว้ {days} วัน ใช้ CPU เล็กน้อย และอาจทำให้ GPU ของแล็ปท็อปบางรุ่นไม่เข้าสู่โหมดสลีป",
+      monitorHistorySaved: "ประวัติที่บันทึกไว้",
+      monitorHistorySavedDescription: "{size} ตั้งแต่ {date}",
+      monitorHistoryClear: "ล้าง",
+      monitorHistoryClearTitle: "ล้างประวัติที่บันทึกไว้หรือไม่",
+      monitorHistoryClearDescription: "ค่าที่บันทึกไว้ทั้งหมดจะถูกลบ และไม่สามารถย้อนกลับได้",
+      monitorHistoryError: "อัปเดตประวัติมอนิเตอร์ไม่สำเร็จ",
       monitorWindowUnit: "นาที",
       showFloatingWindow: "แสดงหน้าต่างลอย",
       showFloatingWindowDescription:
@@ -3998,6 +4021,8 @@ export const th = {
         title: "อุปกรณ์ GPU",
         memory: "หน่วยความจำ GPU",
         sharedWithSystemRam: "ใช้ร่วมกับ RAM ของระบบ",
+        noGgufKernels:
+          "โมเดล GGUF ไม่ใช้การ์ดนี้ เพราะเอนจิน llama.cpp ที่ติดตั้งไว้ไม่มีโค้ดสำหรับการ์ดนี้",
         estimatedAvailable: "พร้อมใช้งานโดยประมาณ: {value}",
         alsoSystemRam: "ยืม RAM ของระบบเพิ่มได้สูงสุด {value}",
         llamaCppBuild: "Unsloth optimized llama.cpp รุ่น {backend}",
@@ -5995,6 +6020,7 @@ export const th = {
         "ความน่าจะเป็นของ dropout สำหรับเลเยอร์ LoRA เพื่อลด overfitting",
       visionLayers: "เลเยอร์วิชัน",
       languageLayers: "เลเยอร์ภาษา",
+      audioLayers: "เลเยอร์เสียง",
       attentionModules: "โมดูล attention",
       mlpModules: "โมดูล MLP",
       targetModules: "โมดูลเป้าหมาย",
@@ -6156,6 +6182,10 @@ export const th = {
         preferencePromptLength: "ความยาวพรอมต์สูงสุดต้องสั้นกว่าความยาวบริบท",
         embeddingLearningRateRange:
           "ป้อนอัตราการเรียนรู้ของ Embedding ที่มากกว่า 0 และน้อยกว่า 1",
+        audioLoraTargetRequired:
+          "ไม่มีอะไรให้ฝึก เปิดเลเยอร์ภาษาหรือเลเยอร์เสียง และโมดูล attention หรือ MLP",
+        imageLoraTargetRequired:
+          "ไม่มีอะไรให้ฝึก เปิดเลเยอร์วิชันหรือเลเยอร์ภาษา และโมดูล attention หรือ MLP",
         cptLoraTargetRequired:
           "เลือกโมดูล projection อย่างน้อยหนึ่งรายการ เช่น q_proj โดย embed_tokens และ lm_head จะฝึกร่วมกับ LoRA ไม่สามารถฝึกเพียงลำพังได้",
         decisionColumnsMissing:
@@ -7453,6 +7483,7 @@ export const th = {
     selectItem: "เลือก {name}",
     selection: {
       startChat: "เริ่มแชท",
+      joinClips: "รวมคลิป",
       move: "ย้าย",
       selectAll: "เลือกทั้งหมด",
       countOfTotal: "เลือกแล้ว {count} จาก {total}",
@@ -7464,6 +7495,7 @@ export const th = {
       chatWithModel: "แชทกับโมเดลนี้",
       editImage: "แก้ไขรูปภาพ",
       makeVideo: "สร้างวิดีโอ",
+      joinBefore: "รวมกับคลิปก่อนหน้า",
       addToFavorites: "เพิ่มในรายการโปรด",
       regenerateTitle: "สร้างชื่อใหม่",
       removeFromFavorites: "นำออกจากรายการโปรด",
@@ -9729,6 +9761,10 @@ export const th = {
       localCounting: "กำลังตรวจสอบว่าไฟล์ใดเป็นของโมเดลนี้…",
       localFiles: "ไฟล์ที่จะถูกลบ: {count} ({size})",
       localKept: "ไม่ใช่ส่วนของโมเดลนี้ จะยังอยู่ในโฟลเดอร์: {names}",
+      foreign: "โฟลเดอร์นี้ยังมีไฟล์ที่ไม่ได้มาจาก Unsloth: {names} ไฟล์เหล่านี้จะถูกลบด้วย",
+      foreignMore: "{names} และอีก {count} รายการ",
+      foreignFolder: "{name} (โฟลเดอร์, {count} ไฟล์)",
+      foreignFolderOne: "{name} (โฟลเดอร์, 1 ไฟล์)",
       namesPair: "{first} และ {second}",
       namesMore: "{first}, {second} และอีก {count} รายการ",
       blocked: "รายการเหล่านี้เป็นไฟล์ที่ใช้ร่วมกันซึ่ง {models} ยังต้องใช้ จึงยังลบไม่ได้ ให้ลบโมเดลเหล่านั้นก่อน",
@@ -9737,8 +9773,11 @@ export const th = {
       deleteAll: "ลบทั้งหมด {count} รายการ",
       folder: "โฟลเดอร์: {path}",
       reclaimed: "เพิ่มพื้นที่ดิสก์ว่าง {size}",
+      ownParts: "รวมถึงไฟล์ของโมเดลนี้ใน {assets} ({size})",
       retained: "ไฟล์ที่ใช้ร่วมกันขนาด {size} ยังคงอยู่บนดิสก์: {models} ยังต้องใช้ {assets}",
       freeable: "การดำเนินการนี้ยังเหลือไฟล์ที่ใช้ร่วมกันขนาด {size} ({assets}) ที่ไม่มีอะไรใช้แล้ว ลบได้ด้วยเพิ่มพื้นที่ว่างในแท็บในอุปกรณ์",
+      unread: "ขณะนี้ Unsloth อ่าน {path} ไม่ได้ โมเดลที่อยู่ในนั้นอาจต้องใช้ไฟล์เหล่านี้",
+      ownFiles: "{names} อยู่ในโฟลเดอร์ของคุณเอง Unsloth จะไม่นับไฟล์นี้อีกเช่นกันเมื่อคุณนำโฟลเดอร์นั้นออกจากโฟลเดอร์โมเดล",
     },
     transport: {
       title: "โหมดการรับส่งต่างกัน",

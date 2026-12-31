@@ -64,6 +64,7 @@ HOST_PATH_LIST_FIELDS = frozenset(
         "ollama_dirs",
         "hermes_dirs",
         "scanned_dirs",
+        "unread_folders",
         "output_dirs",
         "dataset_paths",
         "docker_ephemeral_projects",

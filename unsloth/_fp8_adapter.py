@@ -25,7 +25,7 @@ _MODEL_ATTR = "_unsloth_fp8_source"
 _MARK = "_unsloth_adapter_fp8_record"
 # Names from _offline_quantize_to_fp8; the hash is missing from copies older than the per-user folder.
 _COPY_NAME = re.compile(
-    r"^(?P<name>.+)-fp8-(?P<mode>row|block)(?:-(?P<hash>[0-9a-f]{12}))?(?:-rev-[^\\/]+)?(?:-text-only[a-z-]*)?$"
+    r"^(?P<name>.+)-fp8-(?P<mode>row|block)(?:-(?P<hash>[0-9a-f]{12}))?(?:-rev-[^\\/]+)?(?:-(?:text-only|renamed|checked)[a-z-]*)?$"
 )
 
 
