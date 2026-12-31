@@ -4076,7 +4076,7 @@ class FastModel(FastBaseModel):
                     variant = kwargs.get("variant"),
                     use_safetensors = kwargs.get("use_safetensors"),
                 )
-                _gpt_oss_split = _gpt_oss_fused is False
+                _gpt_oss_split = ALLOW_BITSANDBYTES and _gpt_oss_fused is False
             except GptOssUnknownExpertLayoutError:
                 # Only fatal where the layout decides the expert classes or the float16 refusal.
                 if (load_in_4bit and _bnb_compatible_quant) or (
@@ -4089,7 +4089,6 @@ class FastModel(FastBaseModel):
         if (
             _gpt_oss_split
             and _gpt_oss_bnb_4bit
-            and ALLOW_BITSANDBYTES
             and quantization_config is None
             and not (load_in_4bit or load_in_8bit or load_in_16bit or load_in_fp8)
             and not (full_finetuning or fp8_lora)
