@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import os
+import sys
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import _launch_plan_harness as H  # noqa: E402
+
+pytestmark = pytest.mark.xdist_group("cuda_cache_pin_fallback")
+
+NEMO = "nemochonk_95b_a7b_q4kxl"
+CARD = {
+    "cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"),
+    "total_mib": 32607,
+    "free_mib": 31500,
+    "ram_mib": 128 * 1024 - 900,
+}
+# Available RAM in GB: the pinned file fits in the hole, but not with every expert beside it.
+AROUND, HOLE = (46, 70), (50, 56)
+OFF = {"env": {"UNSLOTH_CUDA_CACHE_PIN_FALLBACK": "0"}}
+
+
+@pytest.fixture(scope = "module")
+def plans(tmp_path_factory):
+    arms = {}
+    for gb in (*AROUND, *HOLE):
+        arms[f"on{gb}"] = {**CARD, "avail_mib": gb * 1024 - 300}
+        arms[f"off{gb}"] = {**arms[f"on{gb}"], **OFF}
+    cells = [f"cuda-linux|{NEMO}|v32|g5|r128|{arm}" for arm in arms]
+    got = H.plan_variants(tmp_path_factory.mktemp("cuda_pin_fallback"), [(cells, {})], arms)[0]
+    return {cid.rsplit("|", 1)[1]: plan for cid, plan in got.items()}
+
+
+def _flag(plan, name):
+    return H.flag(plan[2], name)
+
+
+def test_the_expert_cache_stays_at_every_amount_of_free_ram(plans):
+    assert [
+        gb for gb in (*AROUND, *HOLE) if _flag(plans[f"on{gb}"], "--moe-cache-mib") is None
+    ] == []
+    assert [
+        gb for gb in (*AROUND, *HOLE) if _flag(plans[f"off{gb}"], "--moe-cache-mib") is None
+    ] == list(HOLE)
+
+
+@pytest.mark.parametrize("gb", AROUND)
+def test_other_amounts_of_free_ram_keep_their_launch(plans, gb):
+    on, off = plans[f"on{gb}"], plans[f"off{gb}"]
+    assert on[2] == off[2]
+
+
+@pytest.mark.parametrize("gb", HOLE)
+def test_the_launch_with_the_cache_keeps_context_chats_and_drafter(plans, gb):
+    on, off = plans[f"on{gb}"], plans[f"off{gb}"]
+    assert _flag(off, "--load-mode") == "none"
+    # From 56 GB on the pin holds the experts too, with a smaller prompt cache.
+    assert _flag(on, "--load-mode") == (None if gb == 50 else "none")
+    for name in ("-c", "--parallel", "--spec-type", "--spec-draft-n-max"):
+        assert _flag(on, name) == _flag(off, name), name
+    # RAM holds every expert here, so saved chats get no more than half of the default.
+    assert int(_flag(on, "--cache-ram")) <= 4096
