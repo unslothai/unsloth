@@ -65,6 +65,7 @@ import {
   switchVariant,
   variantLoad,
   withPin,
+  withSessionPermissions,
 } from "../lib/bench-math";
 
 export interface RunnerEvents {
@@ -310,6 +311,23 @@ async function streamOnce(
   chatFields?: Record<string, unknown>,
 ): Promise<Completion> {
   const started = performance.now();
+  const session = chatFields
+    ? withSessionPermissions(chatFields, useChatRuntimeStore.getState())
+    : undefined;
+  // Auth refresh and Desktop backoff can outlive the policy used to serialize this turn.
+  // Recheck the sent fields after each wait. Never replay a less restricted body.
+  const beforeRetry = () => {
+    if (!session) return;
+    const current = withSessionPermissions(session, useChatRuntimeStore.getState());
+    if (
+      current.permission_mode !== session.permission_mode ||
+      current.sandbox_level !== session.sandbox_level ||
+      current.bypass_permissions !== session.bypass_permissions ||
+      current.confirm_tool_calls !== session.confirm_tool_calls
+    ) {
+      throw new Error("Chat permissions changed before the benchmark could retry. Run the sweep again.");
+    }
+  };
   const res = await authFetch("/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -318,7 +336,7 @@ async function streamOnce(
       ...leaseHeaders(leaseHolder),
     },
     body: JSON.stringify({
-      ...chatFields,
+      ...session,
       model,
       ...(messages ? { messages } : {}),
       stream: true,
@@ -331,7 +349,7 @@ async function streamOnce(
       ...(chatFields ? (chatFields.seed == null ? {} : { seed: chatFields.seed }) : { seed: config.seed }),
     }),
     signal,
-  });
+  }, session ? { beforeRetry } : undefined);
   if (!res.ok || !res.body) {
     const text = await res.text().catch(() => "");
     throw new Error(
@@ -376,7 +394,7 @@ async function streamOnce(
       if (chunk.type === "tool_start") {
         if (chunk.awaiting_confirmation === true)
           throw new Error(
-            "A tool call is waiting for approval because chat's tool permission is Ask. Set it to Auto or Full access, or turn the tools off, then run again",
+            "A tool call is waiting for approval. Turn off the tool or choose a different prompt set and run again.",
           );
       }
       reply.add(chunk);
