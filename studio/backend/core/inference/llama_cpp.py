@@ -56703,19 +56703,32 @@ class LlamaCppBackend:
                         _chain_gate["phase"] = "off"
 
                     # Timed on an RTX 5080 (Linux): the drafter alone copies text at a quarter of today's speed.
+                    # And on an RTX 5090 (Qwen4): copies 2.0 to 2.5x as fast, edits up to 1.39x.
                     _ngram_before_mtp = bool(
                         _projector_plan is not None
                         and _projector_plan.on
-                        and not _projector_plan.today.drafter
                         and _spec_canon_requested == "auto"
-                        and self._architecture in _GEMMA4_ARCHS
-                        and self.n_moe_layers > 0
                         and sys.platform == "linux"
                         and not _is_wsl()
                         and self._mtp_draft_gpu_backend(binary) == "cuda"
                         and len(gpus) == 1
-                        and self._single_cuda_gpu_sm(gpus[0][0]) in (89, 120)
-                        and 15 * 1024 <= (_probed_total_by_idx.get(gpus[0][0]) or 0) <= 17 * 1024
+                        and (
+                            (
+                                not _projector_plan.today.drafter
+                                and self._architecture in _GEMMA4_ARCHS
+                                and self.n_moe_layers > 0
+                                and self._single_cuda_gpu_sm(gpus[0][0]) in (89, 120)
+                                and 15 * 1024
+                                <= (_probed_total_by_idx.get(gpus[0][0]) or 0)
+                                <= 17 * 1024
+                            )
+                            or (
+                                _projector_plan.long_ctx
+                                and _projector_plan.today.slots == 1
+                                and self._architecture == "qwen4exp"
+                                and self._single_cuda_gpu_sm(gpus[0][0]) == 120
+                            )
+                        )
                         and (self.probe_server_capabilities(binary) or {}).get("supports_ngram_mod")
                     )
 

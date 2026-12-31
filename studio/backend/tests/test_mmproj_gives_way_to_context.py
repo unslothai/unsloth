@@ -402,8 +402,32 @@ def test_a_long_context_grows_on_timed_cards(tmp_path):
             continue
         assert was >= 131072 and ctx * 0.9 > was, name
         assert "--no-mmproj-offload" in now and "--no-mmproj-offload" not in before, name
-        for flag in ("--parallel", "--spec-type", "--cache-type-k", "--ubatch-size"):
+        for flag in ("--parallel", "--cache-type-k", "--ubatch-size", "--spec-draft-n-max"):
             assert H.flag(now, flag) == H.flag(before, flag), (name, flag)
+        # Only Qwen4 was timed with n-gram drafts in front of its drafter here.
+        ngram = "" if name == "inkling" else "ngram-mod,"
+        assert H.flag(now, "--spec-type") == ngram + H.flag(before, "--spec-type"), name
+
+
+def test_qwen4_drafts_with_ngrams_only_where_timed(tmp_path):
+    H.needs_fork()
+    rtx5090 = {"cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"), "total_mib": 32_607}
+    profiles = {
+        "timed": {**rtx5090, "free_mib": 31_600},
+        "sixteen_bits_edge": {**rtx5090, "free_mib": 29_900},
+        "mtp": {**rtx5090, "free_mib": 31_600, "spec": "mtp"},
+        "kept": {**rtx5090, "free_mib": 31_600, "extra_args": ["--mmproj-offload"]},
+    }
+    cells = [f"cuda-linux|qwen4_35b_a3b_q4kxl|v32|g5|r64|{name}" for name in profiles]
+    cells.append("cuda-win|qwen4_35b_a3b_q4kxl|v32|g5|r64|timed")
+    (plans,) = H.plan_variants(tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)
+    timed, edge, *others = [plans[cell][2] for cell in cells]
+    for now in (timed, edge):
+        assert H.flag(now, "--spec-type") == "ngram-mod,draft-mtp"
+        assert H.flag(now, "--spec-ngram-mod-n-max") == "64"
+        assert "--cache-type-k" not in now
+    for now in others:
+        assert H.flag(now, "--spec-type") == "draft-mtp"
 
 
 def test_a_long_context_never_costs_kv_bits_or_saved_chats():
