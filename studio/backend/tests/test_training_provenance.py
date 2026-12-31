@@ -251,6 +251,33 @@ def test_other_4bit_requests_keep_their_load_mode(tmp_path, model, device, load_
     assert resource_provenance_allows_resume(persisted) is (load_mode is not None)
 
 
+def test_a_cpu_load_that_does_not_say_it_skipped_4bit_stays_refused(tmp_path):
+    """An embedding worker or the latest Transformers also reports 16-bit weights for a 4-bit request."""
+    path = _model_snapshot(tmp_path, "org/model", "model-commit")
+    config = {
+        "model_name": "org/model",
+        "load_in_4bit": True,
+        "device_backend": "cpu",
+        "model_snapshot_path": str(path),
+    }
+    event = build_worker_provenance_event(
+        config,
+        SimpleNamespace(),
+        model_load_target = str(path),
+        model_load_in_4bit = False,
+        dataset_loaded_from_exact_snapshot = False,
+    )
+    assert event["model"] == {
+        "status": "attested",
+        "repo_id": "org/model",
+        "snapshot_path": str(path),
+        "load_mode": "unquantized",
+    }
+    persisted = {**config, **normalize_worker_provenance_event(event, config)}
+    assert persisted["load_in_4bit"] is True
+    assert resource_provenance_allows_resume(persisted) is False
+
+
 def test_an_embedding_run_started_as_qlora_can_be_resumed(tmp_path):
     """Its worker loads no model in 4-bit, so a recorded 4-bit load contradicted what it attested."""
     from core.training.training import _build_training_worker_config

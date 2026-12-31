@@ -6167,7 +6167,13 @@ class UnslothTrainer:
             with open(config_path, "r", encoding = "utf-8") as f:
                 config = json.load(f)
 
-            trained_in_4bit = bool(self.load_in_4bit) and _bitsandbytes_allows_4bit()
+            from core.training.provenance import cpu_loaded_16bit_instead
+
+            trained_in_4bit = (
+                bool(self.load_in_4bit)
+                and _bitsandbytes_allows_4bit()
+                and not cpu_loaded_16bit_instead(self.model)
+            )
 
             if self.is_cpt:
                 method = "CPT"

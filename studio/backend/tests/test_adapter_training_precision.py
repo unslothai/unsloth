@@ -35,7 +35,11 @@ def _self_attrs(fn, ctx):
 def _trainer(is_cpt, load_in_4bit):
     """As UnslothTrainer.__init__ leaves it, for what _patch_adapter_config reads."""
     return SimpleNamespace(
-        is_cpt = is_cpt, load_in_4bit = load_in_4bit, gguf_file = None, _applied_base_precision = None
+        is_cpt = is_cpt,
+        load_in_4bit = load_in_4bit,
+        model = None,
+        gguf_file = None,
+        _applied_base_precision = None,
     )
 
 
@@ -81,6 +85,20 @@ def test_trainer_records_16bit_when_bitsandbytes_unusable(tmp_path):
     trainer = _trainer(True, True)
     _patch_adapter_config(bnb_usable = False)(trainer, str(tmp_path))
     cfg = json.loads((tmp_path / "adapter_config.json").read_text())
+    assert cfg["unsloth_load_in_4bit"] is False
+
+
+@pytest.mark.parametrize("is_cpt, method", [(False, "lora"), (True, "CPT")])
+def test_trainer_records_16bit_when_a_cpu_load_skipped_4bit(tmp_path, is_cpt, method):
+    """History shows this run as 16-bit, so its adapter must say the same to Chat and the export."""
+    (tmp_path / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}))
+    trainer = _trainer(is_cpt, True)
+    trainer.model = SimpleNamespace(
+        base_model = SimpleNamespace(model = SimpleNamespace(_unsloth_cpu_4bit_skipped = "fits_in_ram"))
+    )
+    _patch_adapter_config()(trainer, str(tmp_path))
+    cfg = json.loads((tmp_path / "adapter_config.json").read_text())
+    assert cfg["unsloth_training_method"] == method
     assert cfg["unsloth_load_in_4bit"] is False
 
 
