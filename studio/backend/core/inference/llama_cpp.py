@@ -20273,6 +20273,7 @@ def _nemochonk_draft_head_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Only the launch that was timed: what Auto picks for UD-IQ2_XXS with the Q8_0 drafter and two chats."""
     ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
     return (
         _nemochonk_iq2_with_q8_drafter(cmd)
@@ -62373,7 +62374,7 @@ class LlamaCppBackend:
                     ):
                         _spill_n_ubatch = _SPILL_MTP_CACHE_12GB_UBATCH
                     if (
-                        # Timed with one chat, which paid for 1024 with most of its context.
+                        # One chat paid for 1024 with most of its context.
                         n_parallel == 1
                         and not explicit_ctx
                         and intent.n_ubatch is None
