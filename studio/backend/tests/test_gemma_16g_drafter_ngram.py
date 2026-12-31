@@ -47,7 +47,7 @@ AS_BEFORE = {
     "rtx4090_held": {
         "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
         "total_mib": 24_564,
-        "free_mib": 14_900,
+        "free_mib": 15_200,
     },
     "a4000": {"cuda_card": ("NVIDIA RTX A4000", "8.6"), "total_mib": 16_376, "free_mib": 14_900},
     "wsl": {**RTX5080, "wsl": True},
@@ -74,7 +74,7 @@ def plans(tmp_path_factory):
     # The header of UD-Q4_K_XL with the size of UD-Q2_K_XL: only the size decides here.
     os.truncate(next(models.rglob("gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf")), UD_Q2_K_XL_BYTES)
     profiles, cells = {}, {}
-    for name, card in {**NEW, **AS_BEFORE, "windows": RTX5080}.items():
+    for name, card in {**NEW, **AS_BEFORE, "windows": {**RTX5080, "free_mib": 15_400}}.items():
         profiles[f"g16_{name}"] = card
         system = "win" if name == "windows" else "linux"
         gen = 5 if card["cuda_card"][1] == "12.0" else 4
