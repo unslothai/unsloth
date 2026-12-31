@@ -311,6 +311,8 @@ class TPPlan:
     moe_sharded: list = dataclasses.field(default_factory = list)
     expert_parallel: int = 0
     moe_expert_parallel: list = dataclasses.field(default_factory = list)
+    # MLPs whose row cut would split 4-bit blocks (Gemma 4 26B: 2112 / 2): whole on every rank, like the MoE blocks.
+    whole_mlps: list = dataclasses.field(default_factory = list)
 
     @property
     def replicated_moe(self):
@@ -667,7 +669,7 @@ def derive_tp_plan(
         ):
             raise ValueError(f"Unsloth: unknown tensor parallel style '{style}' for '{key}'.")
     text = _text_config(model)
-    regions, replicated, seen, moe = [], 0, {}, []
+    regions, whole, replicated, seen, moe = [], [], 0, {}, []
     for index, layer in enumerate(layers):
         found = 0
         for child_name, child in layer.named_children():
@@ -703,9 +705,13 @@ def derive_tp_plan(
             if kind == "attention" and _is_nemochonk_attention(child):
                 regions.append(_nemochonk_attention_region(path, child, compiled, user, tp_size))
                 continue
-            regions.append(_region(path, child, kind, compiled, text, tp_size))
+            region = _region(path, child, kind, compiled, text, tp_size)
+            split = kind == "mlp" and _cuts_4bit_blocks(region, tp_size)
+            (whole if split else regions).append(region)
         # A pipeline parallel pass-through (a layer another stage owns) is not a replicated layer.
         replicated += found == 0 and "_pp_index" not in layer.__dict__
+    if not regions:
+        regions, whole = whole, []  # nothing else to cut: apply_tensor_parallel names the blocks
     if not regions:
         raise ValueError(
             "Unsloth: tensor parallelism found no attention / MLP modules to shard in the decoder layers."
@@ -723,6 +729,7 @@ def derive_tp_plan(
         source = source,
         replicated_layers = replicated,
         moe_blocks = moe,
+        whole_mlps = whole,
     )
 
 
@@ -2618,6 +2625,20 @@ def _set_dtensor(
     if param.requires_grad and placement != "shard":
         param.register_hook(_replicate_grad)
     return param
+
+
+def _cuts_4bit_blocks(region, tp):
+    """Whether an even cut of this MLP leaves a rank part of a 4-bit block (_check_params4bit refuses it)."""
+    for proj in region.projs:
+        weight, base = _weight(proj.module)
+        # By class: the model sharded_loading plans on has no quant_state yet.
+        if not any(c.__name__ == "Linear4bit" for c in type(base).__mro__):
+            continue
+        in_features = int(base.in_features)
+        block = getattr(getattr(weight, "quant_state", None), "blocksize", None) or 64
+        if in_features % block or (proj.style == ROWWISE and (in_features // tp) % block):
+            return True
+    return False
 
 
 def _check_params4bit(path, weight, style, tp):
@@ -6329,6 +6350,7 @@ def apply_tensor_parallel(
                 else ""
             )
             + _kv_replicated_note(tp_plan)
+            + _whole_mlp_note(tp_plan)
             + _moe_note(tp_plan)
             + "."
         )
@@ -6392,6 +6414,15 @@ def _kv_replicated_note(tp_plan):
     return (
         f", key / value heads replicated in {len(regions)} attention regions (num_key_value_heads = "
         f"{'/'.join(map(str, kv))}, tp {tp_plan.tp_size})"
+    )
+
+
+def _whole_mlp_note(tp_plan):
+    if not tp_plan.whole_mlps:
+        return ""
+    return (
+        f", {len(tp_plan.whole_mlps)} MLPs whole on every rank ({tp_plan.whole_mlps[0].path}: a cut over "
+        f"{tp_plan.tp_size} ranks would split its 4-bit blocks)"
     )
 
 
