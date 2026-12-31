@@ -2454,6 +2454,8 @@ _PP_MOE_CELLS = tuple(
 _PP_MOE_LAYOUTS = (
     "tests/test_pp_moe_layouts_*_gloo.py::test_two_stages_with_replicas_or_expert_parallel"
 )
+# Apart from _PP_MOE_RL_FAMILIES: a family measured on two stages alone is not measured here.
+_PP_MOE_LAYOUT_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
 _PP_MOE_LAYOUT_CELLS = tuple(
     Cell(
         f"MoE x pp, two stages{words}, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
@@ -2488,9 +2490,9 @@ _PP_MOE_LAYOUT_CELLS = tuple(
         (("sft",), ("qwen3_5_moe", "nemochonk"), False),
         (("sft",), ("qwen3_5_moe",), True),
         (("sft",), ("deepseek_v41",), False),
-        (("dpo", "grpo"), _PP_MOE_RL_FAMILIES, False),
+        (("dpo", "grpo"), _PP_MOE_LAYOUT_FAMILIES, False),
         (("dpo",), _CP_MOE_ROUTER_LOSS, True),
-        (("kto", "orpo"), _PP_MOE_RL_FAMILIES, False),
+        (("kto", "orpo"), _PP_MOE_LAYOUT_FAMILIES, False),
         (("kto",), _CP_MOE_ROUTER_LOSS, True),
     )
     if (layout != "pp2" or "kto" in trainers) and (families != ("deepseek_v41",) or mode == "qlora")
@@ -2750,7 +2752,12 @@ def cell_status(query: Query) -> tuple:
 
 # What a user can change on a refused run, in the order it is suggested: field, the value that may run, its words.
 _CHANGES = (
-    ("router_aux_loss", False, "router_aux_loss_coef = 0.0 in the trainer config"),
+    (
+        "router_aux_loss",
+        False,
+        "router_aux_loss_coef = 0.0 in the trainer config (model.config.output_router_logits = False if it has "
+        "no such field)",
+    ),
     ("router_aux_loss", True, "router_aux_loss_coef left unset (the router loss on)"),
     ("cp_backend", "ulysses", "context_parallel_backend = 'ulysses'"),
     ("packing", False, "packing = False"),
