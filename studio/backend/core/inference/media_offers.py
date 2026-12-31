@@ -93,6 +93,16 @@ def _models() -> tuple[_Model, ...]:
     return tuple(found.values())
 
 
+def offered_ggufs(video: bool) -> tuple[str, ...]:
+    """Every GGUF repository that a model is offered with, also where the installed diffusers lacks its pipeline."""
+    from . import video_families as videos
+    from .media_catalog import _IMAGE_GGUFS
+
+    listed = [f.gguf_repo for f in videos._FAMILIES if f.gguf_repo] if video else _IMAGE_GGUFS
+    offered = [m.gguf for m in _models() if m.gguf and m.video is video]
+    return tuple(dict.fromkeys([*offered, *listed]))
+
+
 def _hosted(model: _Model, scheme: str) -> bool:
     """A file made from another base is refused by its header, so a family row counts for the family's own base."""
     base, fam = model.base.lower(), model.family
@@ -403,7 +413,13 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
     from . import diffusion_memory as memory
 
     name = getattr(model.family, "name", None)
-    if not model.gguf or getattr(target, "backend", None) != "cuda":
+    if not model.gguf:
+        return False
+    if name == "minimax-h3-image":
+        from .diffusion_minimax_h3_image import ram_refusal
+        if ram_refusal(target) is not None:
+            return True
+    if getattr(target, "backend", None) != "cuda":
         return False
     if name == "minimax-h3":
         from .video_minimax_h3 import H3_RELEASED_LOAD_HOST_GB, h3_host_total_bytes

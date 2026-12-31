@@ -541,7 +541,7 @@ export const TabView = memo(function TabView({ tab, active }: { tab: BrowserTab;
           <WebPage key={`${entryKey(entry)}:${tab.reloadKey}`} tab={tab} entry={entry} />
         )
       ) : entry.kind === "internal" ? (
-        <InternalPageView page={entry.page} tabId={tab.id} />
+        <InternalPageView page={entry.page} tabId={tab.id} active={active} />
       ) : entry.kind === "surface" ? (
         <SurfaceTabIdContext.Provider value={tab.id}>
           <SurfaceTabView entry={entry} active={active} />
