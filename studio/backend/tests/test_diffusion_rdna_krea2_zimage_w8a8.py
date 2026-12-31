@@ -134,11 +134,6 @@ def test_krea2_w8a8_quantises_on_the_card(gfx1151, monkeypatch):
     assert tq.rdna_w8a8_host_quant_device(_target(), "z-image", True) is not None
     for family in ("flux.3-klein-base", "qwen-image", None):
         assert tq.rdna_w8a8_host_quant_device(_target(), family, True) is None
-    for family in ("flux.3-klein", "flux.3-klein-base"):
-        assert tq.rdna_w8a8_host_quant_device(_target(), family, True) is None
-        assert tq.rdna_w8a8_host_quant_device(_target(), family, True, streamed = True) is not None
-        assert tq.rdna_w8a8_host_quant_device(_target(), family, False, streamed = True) is None
-    assert tq.rdna_w8a8_host_quant_device(_target(), "qwen-image", True, streamed = True) is None
     assert tq.rdna_w8a8_host_quant_device(_target("cpu"), "krea-2", True) is None
     monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1100")
     assert tq.rdna_w8a8_host_quant_device(_target(), "krea-2", True) is None

@@ -121,48 +121,47 @@ def test_whole_module_offload_that_lands_as_streaming_takes_int8(load, monkeypat
 
 
 @pytest.mark.parametrize("card", SMALL)
-@pytest.mark.parametrize(
-    "repo, bf16_mib, available",
-    [(KLEIN, 10_584, 26_000), (KLEIN_BASE, 10_584, 26_000), (ZIMAGE, 11_740, 13_300)],
-)
-def test_klein_and_z_image_take_int8_on_cards_with_8_to_12_gb(
+@pytest.mark.parametrize("available, int8", [(13_300, True), (11_000, True), (8_000, False)])
+def test_z_image_takes_int8_where_the_ram_page_locks_only_that(
     load,  # noqa: F811
     monkeypatch,
-    repo,
-    bf16_mib,
     available,
+    int8,
     card,
 ):
-    seen = _loaded_pipe(monkeypatch, bf16_mib)
-    _pc(monkeypatch, available)
-    status, build, _ = load(repo, card)
-    assert (status["transformer_quant"], len(build)) == ("int8", 1)
+    seen = _loaded_pipe(monkeypatch, 11_740)
+    _pc(monkeypatch, available, 15_800)
+    status, build, _ = load(ZIMAGE, card)
+    assert (status["transformer_quant"] == "int8", len(build)) == (int8, int(int8))
     assert status["resolved"]["transformer_quant"]["source"] == "auto"
     # Streamed text encoder, and the denoiser as far as the placement after the load finds no room for it.
-    assert status["offload_policy"] in ("streaming", "group")
+    assert not int8 or status["offload_policy"] in ("streaming", "group")
     assert all(5_000 < sizes["transformer"] < 7_000 for _p, sizes, _s in seen if sizes)
 
 
-@pytest.mark.parametrize("repo", [KLEIN, ZIMAGE])
-@pytest.mark.parametrize("available, int8", [(13_300, True), (11_000, True), (8_000, False)])
-def test_a_pc_with_16_gb_page_locks_their_int8_weights(load, monkeypatch, repo, available, int8):  # noqa: F811
+@pytest.mark.parametrize("card", [RX7700XT, RX9070GRE])
+@pytest.mark.parametrize(
+    "repo, available", [(ZIMAGE, 26_000), (KLEIN, 26_000), (KLEIN_BASE, 13_300)]
+)
+def test_int8_built_at_the_load_never_delays_a_first_picture_that_16_bits_draw_sooner(
+    load,  # noqa: F811
+    monkeypatch,
+    repo,
+    available,
+    card,
+):
+    """Z-Image with enough RAM, and klein without its ready file."""
     _loaded_pipe(monkeypatch, 11_740)
-    _pc(monkeypatch, available, 15_800)
-    assert (load(repo, RX7700XT)[0]["transformer_quant"] == "int8") is int8
-
-
-def test_z_image_keeps_16_bits_where_the_ram_page_locks_them(load, monkeypatch):  # noqa: F811
-    """From the third picture on both are about as fast, and INT8 loads longer."""
-    _loaded_pipe(monkeypatch, 11_740)
-    for repo, quant in ((ZIMAGE, None), (KLEIN, "int8")):
-        assert load(repo, RX9070GRE)[0]["transformer_quant"] == quant, repo
-    assert load(ZIMAGE, RX9070GRE, transformer_quant = "int8")[0]["transformer_quant"] == "int8"
+    _pc(monkeypatch, available)
+    status, build, _ = load(repo, card)
+    assert (status["transformer_quant"], build) == (None, [])
 
 
 @pytest.mark.parametrize("asked", [None, "int8"])
 @pytest.mark.parametrize("repo", [KLEIN, ZIMAGE])
 def test_where_rocm_page_locks_nothing_auto_keeps_16_bits(load, monkeypatch, repo, asked):  # noqa: F811
     _loaded_pipe(monkeypatch, 11_740)
+    _pc(monkeypatch, 13_300)
     monkeypatch.setattr(dm, "_pinned_memory_capped", lambda: True)
     status, build, _ = load(repo, RX9070GRE, transformer_quant = asked)
     assert status["transformer_quant"] == asked
@@ -206,14 +205,19 @@ def test_only_small_int8_models_turn_whole_module_offload_into_streaming(monkeyp
     memory = dm.DeviceMemory("rocm", "cuda", "discrete_vram", 12_202, 12_272)
     target = SimpleNamespace(device = "cuda", backend = "rocm", vendor = "amd", ordinal = 0)
     plan = dm.MemoryPlan("auto", "model", True, True, memory, {})
-    for family, policy in (
-        ("z-image", "streaming"),
-        ("flux.3-klein", "streaming"),
-        ("krea-2", "model"),
+    # Built at the load, from the ready file.
+    for family, built, read in (
+        ("z-image", "streaming", None),
+        ("flux.3-klein", "model", "streaming"),
+        ("flux.3-klein-base", "model", None),
+        ("krea-2", "model", None),
     ):
-        assert rd.rocm_discrete_int8_landing(family, target, plan).offload_policy == policy, family
+        placed = rd.rocm_hosted_int8_placement(family, target, plan)
+        assert rd.rocm_discrete_int8_landing(family, target, plan).offload_policy == built, family
+        assert (placed and placed.offload_policy) == read, family
     monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
     assert rd.rocm_discrete_int8_landing("z-image", target, plan) is plan
+    assert rd.rocm_hosted_int8_placement("flux.3-klein", target, plan) is None
 
 
 def test_the_landing_is_sized_with_the_int8_weights():
@@ -290,11 +294,10 @@ def test_precision_off_and_low_vram_are_not_touched(load):  # noqa: F811
 def test_z_image_with_a_lora_and_the_switch_keep_16_bits_on_12_gb(load, monkeypatch):  # noqa: F811
     _loaded_pipe(monkeypatch, 11_740)
     _pc(monkeypatch, 13_300)
+    assert load(ZIMAGE, RX9070GRE)[0]["transformer_quant"] == "int8"
     assert load(ZIMAGE, RX9070GRE, LORA)[1] == []
-    assert load(KLEIN, RX9070GRE, LORA)[0]["transformer_quant"] == "int8"
     monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
-    for repo in (KLEIN, ZIMAGE):
-        assert load(repo, RX9070GRE)[1] == [], repo
+    assert load(ZIMAGE, RX9070GRE)[1] == []
 
 
 def _int8_model(layers = 6, width = 1024):

@@ -228,11 +228,6 @@ def test_auto_keeps_bf16_everywhere_else(rocm, monkeypatch):
             ),
         ),
     )
-    # INT8 streams on this card: only where the RAM can page-lock it.
-    for lockable, streams in ((4_000, False), (16_000, True)):
-        monkeypatch.setattr(d.diffusion_memory, "_pin_budget_mib", lambda *a, mib = lockable: mib)
-        assert (_ask(backend, streamed) is not None) is streams, lockable
-    monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
     assert _ask(backend, streamed) is None
 
 

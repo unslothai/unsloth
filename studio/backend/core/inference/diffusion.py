@@ -16755,7 +16755,6 @@ class DiffusionBackend:
                                         target,
                                         getattr(fam, "name", None),
                                         native_kwargs.get("act_int8"),
-                                        streamed = streams_int8,
                                     )
                                     or fp16_card_w8a8_host_quant_device(
                                         target,
@@ -19485,7 +19484,7 @@ class DiffusionBackend:
         try:
             from .diffusion_rocm_discrete import (
                 ROCM_DISCRETE_LORA_KEEPS_BF16,
-                ROCM_DISCRETE_STREAMED_INT8_SHORT_RAM_FAMILIES,
+                ROCM_DISCRETE_BUILT_INT8_SHORT_RAM_FAMILIES,
                 rocm_discrete_auto_int8_reason,
                 rocm_discrete_enabled,
                 rocm_discrete_int8_family,
@@ -19534,7 +19533,7 @@ class DiffusionBackend:
                         lockable,
                     )
                     return None
-                if fam.name in ROCM_DISCRETE_STREAMED_INT8_SHORT_RAM_FAMILIES:
+                if fam.name in ROCM_DISCRETE_BUILT_INT8_SHORT_RAM_FAMILIES:
                     bf16_mib = int(family_bf16_components_gb(fam, base)[0] * 1e9 / 2**20)
                     if bf16_mib <= lockable:
                         logger.info(
