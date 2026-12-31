@@ -493,7 +493,9 @@ def use_fla_autotuner(kernels):
     try:
         from fla.ops.utils.cache import CachedAutotuner
         plain = CachedAutotuner.__base__
-        for tuner in vars(kernels).values():
+        for kernel in vars(kernels).values():
+            # @triton.heuristics wraps the autotuner of the gate's cumulative sum.
+            tuner = kernel if type(kernel) is plain else getattr(kernel, "fn", None)
             if type(tuner) is plain and hasattr(tuner, "keys"):
                 tuner.kernel_name = tuner.fn.fn.__name__
                 tuner.__class__ = CachedAutotuner

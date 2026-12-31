@@ -31,6 +31,12 @@ import triton.language as tl
 def recompute_w_u_fwd_kernel(x, K: tl.constexpr, V: tl.constexpr):
     pass
 
+@triton.heuristics({"HAS_SCALE": lambda args: args["scale"] is not None})
+@triton.autotune(configs = [triton.Config({}, num_warps = w) for w in (1, 2, 4, 8)], key = ["H"])
+@triton.jit
+def chunk_local_cumsum_scalar_kernel(x, scale, H: tl.constexpr, HAS_SCALE: tl.constexpr):
+    pass
+
 @triton.jit
 def not_tuned(x):
     pass
@@ -78,6 +84,46 @@ def test_trl_delta_rule_kernels_compile_the_measured_config(kernels, fla_cache, 
         kept = tuner.prune_configs({"K": width, "V": width})
         assert len(kept) == configs
     assert (tuner.prune_configs({"K": 128, "V": 128})[0].num_warps, len(tuner.configs)) == (4, 9)
+
+
+@pytest.mark.skipif(torch.version.hip is not None, reason = "the measured configs are NVIDIA's")
+@pytest.mark.parametrize("full", ["0", "1"])
+def test_every_layer_launches_the_measured_config_untimed(kernels, fla_cache, monkeypatch, full):
+    if not hasattr(fla_cache, "_measured_pick"):
+        pytest.skip("this unsloth_zoo has no measured configs")
+    monkeypatch.delenv("UNSLOTH_FLA_AUTOTUNE_PRUNE", raising = False)
+    monkeypatch.setenv("UNSLOTH_FLA_FULL_AUTOTUNE", full)
+    monkeypatch.setattr(fla_cache, "_operand_device", lambda *a: torch.device("cuda", 0))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 6))
+    timed, launched = [], []
+
+    def bench(self, *args, config, **kwargs):
+        timed.append(config.num_warps)
+        return [float(config.num_warps)]
+
+    monkeypatch.setattr(triton.runtime.autotuner.Autotuner, "_bench", bench)
+    monkeypatch.setattr(
+        triton.runtime.jit.JITFunction,
+        "run",
+        lambda self, *args, **kwargs: launched.append((self.__name__, kwargs["num_warps"])),
+    )
+    use_fla_autotuner(kernels)
+    x = torch.zeros(1)
+    for _layer in range(3):
+        kernels.chunk_local_cumsum_scalar_kernel[(1,)](x, scale = 1.0, H = 16)
+        kernels.recompute_w_u_fwd_kernel[(1,)](x, K = 128, V = 128)
+    if full == "1":
+        assert len(timed) == 4 + 9
+    else:
+        assert not timed
+        assert (
+            launched
+            == [
+                ("chunk_local_cumsum_scalar_kernel", 1),
+                ("recompute_w_u_fwd_kernel", 4),
+            ]
+            * 3
+        )
 
 
 def test_without_fla_trl_tunes_as_before(kernels, monkeypatch):
