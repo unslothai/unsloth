@@ -1104,7 +1104,6 @@ def _resident_model_ids(models: list[dict[str, Any]]) -> list[str]:
     for model in models:
         status = model.get("status")
         value = status.get("value") if isinstance(status, dict) else None
-        # A sleeping model still answers /props, and is not woken by it.
         if model.get("id") and (
             value in ("loaded", "sleeping") or (value is None and len(models) == 1)
         ):

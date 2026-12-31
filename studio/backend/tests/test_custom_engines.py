@@ -107,7 +107,7 @@ OLLAMA = {
     "f": ({"capabilities": ["completion"]}, None),
     "h": ({"capabilities": ["thinking"], "details": {"family": "gptoss"}}, "low medium high"),
     "i": ({"thinking": {"values": [False, True], "default": False}}, "off* on"),
-    "g": (None, None),  # No answer, which is not the same as no thinking.
+    "g": (None, None),
 }
 OLLAMA_API = {
     "/api/version": {"version": "0.40.22"},

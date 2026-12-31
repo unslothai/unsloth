@@ -100,9 +100,8 @@ CUSTOM_ENGINES = {
     )
 }
 _OWNERS = {"tabbyAPI": "tabbyapi", "organization_owner": "lmstudio"}
-# /props describes only the model in memory, whichever one the request names.
 _ONE_MODEL_PROPS = frozenset({"koboldcpp", "tabbyapi"})
-# These answer any model name with the one model they list; elsewhere another name is another model.
+# These answer any model name with the one model they list; elsewhere a name is another model.
 _ANY_NAME = _ONE_MODEL_PROPS | {"llamacpp"}
 _PROPS_ENGINES = _ONE_MODEL_PROPS | {"llamacpp", "llama-swap", "strata", "basalt"}
 
@@ -236,7 +235,6 @@ def _from_omlx(body: Any) -> dict[str, Any]:
             keeps = row.get("preserve_thinking_default") is not None,
             keeps_by_default = row.get("preserve_thinking_default"),
         )
-        # /v1/models lists the aliases, each as a model of its own.
         others = row.get("additional_aliases")
         names = [
             row.get("id"),
@@ -305,7 +303,6 @@ def with_unstated(
     stated = {record["id"] for record in records}
 
     def usual(entry: dict[str, Any]) -> dict[str, Any]:
-        # GPT-OSS always thinks, and its format drops earlier thoughts.
         names = f"{entry['id']} {entry.get('root')} {entry.get('parent')}"
         harmony = "gpt-oss" in names.lower()
         return _reasoning(_GUESSED_EFFORTS, can_turn_off = not harmony, keeps = not harmony)
@@ -327,7 +324,6 @@ class CustomEngineReader:
         params: Any = None,
         post: Any = None,
     ) -> Any:
-        """Paths under /models are below the /v1 base."""
         from core.inference import external_provider as ep
 
         join = ep._append_provider_path if path.startswith("/models/") else ep._native_server_path
@@ -429,7 +425,6 @@ class CustomEngineReader:
             if isinstance(thinking, dict):
                 found[model] = _reasoning(thinking.get("values"), thinking.get("default"))
             elif isinstance(names, list):
-                # Before Ollama listed the levels; a level sent to a model without thinking is an error.
                 harmony = "gptoss" in f"{model} {body.get('details')}".replace("-", "")
                 levels = _GUESSED_EFFORTS if harmony else [False, True]
                 known = levels if "thinking" in names else []

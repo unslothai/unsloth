@@ -44,7 +44,6 @@ class ProviderReasoningConfig(BaseModel):
     style: Literal[
         "reasoning_effort", "reasoning", "thinking", "chat_template_kwargs.enable_thinking"
     ]
-    # Level to the value sent for it; unset keeps the server's own list.
     effort_levels: Optional[dict[ReasoningLevel, ReasoningLevelValue]] = Field(None, min_length = 1)
 
     @model_serializer(mode = "wrap")
