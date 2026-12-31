@@ -359,7 +359,9 @@ def test_the_load_kicks_it_for_hosted_int8_cuda_loads_only(monkeypatch):
     monkeypatch.setattr(
         gemm,
         "start_early_probe_prewarm",
-        lambda index, rotated, producer, logger = None: seen.append((index, rotated, producer))
+        lambda index, rotated, producer, logger = None, attention = None: seen.append(
+            (index, rotated, producer)
+        )
         or True,
     )
     from core.inference.diffusion_families import detect_family
