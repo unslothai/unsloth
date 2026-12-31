@@ -354,8 +354,7 @@ def test_a_file_whose_weights_are_converted_needs_ram_for_them(tmp_path, monkeyp
     from core.inference import diffusion_memory as dm
     from core.inference.diffusion_batched import HostMemoryLoadError
 
-    free = {"room": (5, 10)}
-    monkeypatch.setattr(gm, "_CAST_RESERVE_MIB", 4)
+    free = {"room": (5, 6)}
     monkeypatch.setattr(dm, "linux_host_room_mib", lambda: free["room"])
     f16, bf16 = _sixteen_bit(tmp_path / "m-F16.gguf", T.F16), _sixteen_bit(tmp_path / "m-BF16.gguf", T.BF16)
     with pytest.raises(HostMemoryLoadError, match = "m-F16.gguf needs .* BF16 file of the same model"):
@@ -367,5 +366,5 @@ def test_a_file_whose_weights_are_converted_needs_ram_for_them(tmp_path, monkeyp
     monkeypatch.setenv(gm.GGUF_MMAP_ENV, "0")  # the whole file is read into RAM either way
     gm.refuse_cast_without_ram(f16, torch.bfloat16)
     monkeypatch.delenv(gm.GGUF_MMAP_ENV)
-    for free["room"] in ((16, 0), (6, 10), None):  # swap counts; not Linux or unreadable: as before
+    for free["room"] in ((12, 0), (6, 6), None):  # swap counts; not Linux or unreadable: as before
         gm.refuse_cast_without_ram(f16, torch.bfloat16)

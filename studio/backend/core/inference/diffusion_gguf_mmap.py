@@ -139,10 +139,6 @@ def _open_mapped(reader_cls: Any, path: Any) -> tuple[Any, Any]:
     return reader_cls(path, "r"), torch.frombuffer(view, dtype = torch.uint8)
 
 
-# Below this the kernel ends the server: with it, a load that got through before is never refused.
-_CAST_RESERVE_MIB = 1024
-
-
 def _cast_mib(path: Any, dtype: Any) -> int:
     """RAM that diffusers' conversion of unquantized tensors of another type than ``dtype`` takes."""
     import gguf
@@ -160,15 +156,16 @@ def _cast_mib(path: Any, dtype: Any) -> int:
 
 
 def refuse_cast_without_ram(path: Any, dtype: Any) -> None:
-    """The weights of an F16 file leave the file for RAM; Linux ends the whole server when they do not fit."""
+    """The weights of an F16 file leave the file for RAM; Linux ends the whole server when they do not fit.
+
+    No reserve: a load that got through before is never refused."""
     from .diffusion_memory import linux_host_room_mib
 
     try:
-        size = (os.path.getsize(path) >> 20) + _CAST_RESERVE_MIB
         room = linux_host_room_mib() if gguf_mmap_enabled() else None
-        if room is None or sum(room) >= size:
+        if room is None or sum(room) >= os.path.getsize(path) >> 20:
             return
-        need = _cast_mib(path, dtype) + _CAST_RESERVE_MIB
+        need = _cast_mib(path, dtype)
         better = "The BF16 file of the same model" if "bfloat16" in str(dtype) else "A Q8_0 file"
     except Exception:  # noqa: BLE001 - uncounted: the load goes on and reports what is wrong
         return

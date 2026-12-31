@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import types
 
 import pytest
@@ -88,6 +89,40 @@ def test_where_it_runs_nothing_is_said(pc, monkeypatch):
     assert _ask(monkeypatch, repo = FLUX2) is None  # reads its file as it is
     assert _ask(monkeypatch, transformer_prequant_path = "/my/file.safetensors") is None
     assert _ask(monkeypatch) is not None
+
+
+def test_the_card_that_is_asked_for_decides(pc, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    pc(9_800)
+    fam = _fake_card(monkeypatch, QWEN, 12_282)
+    cards = {None: 12_282, 0: 12_282, 1: 48_000}
+
+    target = DiffusionBackend()._target_for_ordinal(fam, None)
+
+    def target_for(_self, _fam, ordinal):
+        return dataclasses.replace(target, ordinal = ordinal)
+
+    def memory(target):
+        mib = cards[getattr(target, "ordinal", None)]
+        return dm.DeviceMemory("cuda", "cuda", "discrete_vram", mib - 500, mib)
+
+    monkeypatch.setattr(DiffusionBackend, "_target_for_ordinal", target_for)
+    monkeypatch.setattr(dmod, "snapshot_device_memory", memory)
+
+    def ask(ordinal):
+        return DiffusionBackend().precision_refusal_before_unload(
+            fam,
+            QWEN,
+            kind = "pipeline",
+            base_repo = None,
+            gguf_filename = None,
+            hf_token = None,
+            transformer_quant = "int8",
+            gpu_ordinal = ordinal,
+        )
+
+    assert ask(0) and ask(1) is None
 
 
 def test_the_switch_that_leaves_the_layers_in_the_file_is_not_refused(pc, monkeypatch):

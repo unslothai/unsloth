@@ -352,6 +352,11 @@ def test_short_ram_keeps_the_modulation_in_the_file_and_then_ends_the_load(monke
     assert _ram_check(model, monkeypatch, 60, swap = 40 + text) is True
     with pytest.raises(MemoryError, match = "GB of free system memory and .* GGUF"):
         _ram_check(model, monkeypatch, 60, swap = 40 + text - 1)
+    # Blocks spread over two cards take the modulation along.
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    assert _ram_check(model, monkeypatch, 5, swap = 5 + both) is False
+    assert _ram_check(model, monkeypatch, 5, swap = 95 + text) is (100 + text < 10 + both)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
     # Without the table of modulation rows these layers would be read in every step: copied as before.
     monkeypatch.setenv("UNSLOTH_DIFFUSION_ADALN_PRECOMPUTE", "0")
     assert _ram_check(model, monkeypatch, 5, swap = 5 + both) is False

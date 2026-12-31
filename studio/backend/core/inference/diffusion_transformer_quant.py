@@ -3164,7 +3164,12 @@ def modulation_stays_in_file(
     room = linux_host_room_mib() if copies or modulation else None
     if room is None or room[0] >= copies + modulation + _RUNTIME_QUANT_RESERVE_MIB:
         return False
+    import torch
+
     in_file = bool(modulation) and mode() != MODE_OFF
+    # Blocks spread over several cards hold their modulation there, and in 8 bit they need half the room.
+    if torch.cuda.device_count() > 1:
+        in_file = in_file and sum(room) < copies + modulation + _RUNTIME_QUANT_LAST_MIB
     need = copies + (
         _RUNTIME_QUANT_RESERVE_MIB if in_file else modulation + _RUNTIME_QUANT_LAST_MIB
     )
