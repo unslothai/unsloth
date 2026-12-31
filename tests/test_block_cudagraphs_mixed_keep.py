@@ -348,3 +348,39 @@ def test_out_of_memory_frees_the_pool_although_a_backward_is_missing(monkeypatch
     )
     assert bc.drop_graphs_after_oom() and seen == [False] and state["off"] == "memory"
     assert not bc.drop_graphs_after_oom()
+
+
+def test_idle_memory_leaves_out_the_pool(monkeypatch):
+    """Between two replays torch counts the pool as reserved and not as allocated, so it looked free."""
+    gib, state = 1 << 30, bc._CUDAGRAPH_STATE
+    state["managers"][0] = types.SimpleNamespace(cuda_graphs_thread_pool = (0, 7))
+    segments = [
+        dict(device = 0, segment_pool_id = (0, 7), total_size = 5 * gib),
+        dict(device = 0, segment_pool_id = (0, 0), total_size = 4 * gib),
+        dict(device = 1, segment_pool_id = (0, 7), total_size = gib),
+    ]
+    cuda = dict(
+        is_available = lambda: True,
+        current_device = lambda: 0,
+        memory_snapshot = lambda: segments,
+        mem_get_info = lambda device = None: (gib, 12 * gib),
+        memory_reserved = lambda device = None: 9 * gib,
+        memory_allocated = lambda device = None: 7 * gib // 2,
+    )
+    for name, value in cuda.items():
+        monkeypatch.setattr(torch.cuda, name, value)
+    assert [bc.graph_pool_bytes(d) for d in (None, 0, torch.device("cuda", 1))] == [
+        5 * gib,
+        5 * gib,
+        gib,
+    ]
+    # 1 GiB free and half a GiB idle; with the pool it looked like 6.5.
+    assert not bc._graph_memory_ok(torch.device("cuda", 0))
+    from unsloth._graph_pool import idle_reserved_bytes
+
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+    assert idle_reserved_bytes(0, 9 * gib, 7 * gib // 2) == gib // 2
+    segments[0]["total_size"] = 0
+    assert bc.graph_pool_bytes(0) == 5 * gib  # read again only after another recording
+    bc._GRAPH_COSTS["graphs"] += 1
+    assert bc.graph_pool_bytes(0) == 0

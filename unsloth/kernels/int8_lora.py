@@ -14,6 +14,7 @@ from typing import Optional
 
 import torch
 
+from .._graph_pool import idle_reserved_bytes
 from ..rocm_build import is_rocm_torch
 from . import fp8_lora as _fp8
 from .fp8_lora import (
@@ -1170,7 +1171,7 @@ def _free_device_bytes(device):
     """Driver free memory plus the caching allocator's unused memory, within its memory fraction."""
     free, total = torch.cuda.mem_get_info(device)
     allocated = torch.cuda.memory_allocated(device)
-    usable = free + torch.cuda.memory_reserved(device) - allocated
+    usable = free + idle_reserved_bytes(device, torch.cuda.memory_reserved(device), allocated)
     # Studio caps the allocator via set_per_process_memory_fraction; older torch may lack the getter.
     get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     try:

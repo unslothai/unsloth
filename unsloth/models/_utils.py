@@ -16047,11 +16047,10 @@ class _AutoCheckpointSkip:
         s, scale = self.sizing, self._scale(batch, seq)
         return s["step"] * scale + s["persistent"], self.layer_bytes * scale
 
-    @staticmethod
-    def _graph_pool():
+    def _graph_pool(self):
         import sys
         graphs = sys.modules.get("unsloth.models._block_compile")
-        return 0 if graphs is None else graphs.graph_pool_bytes()
+        return 0 if graphs is None else graphs.graph_pool_bytes(getattr(self, "device", None))
 
     def _beside_pool(self, batch, seq, count):
         """Bytes of the CUDA graph pool that a batch cannot use: all of it, unless all its layers are replayed."""
@@ -16623,9 +16622,11 @@ patch_gradient_checkpointing_enable_kwargs()
 
 def usable_cuda_bytes(device):
     """Free card memory plus unused blocks in torch's caching allocator, capped by the process memory fraction."""
+    from .._graph_pool import idle_reserved_bytes
+
     free, total = cuda_mem_get_info(device)
     allocated = torch.cuda.memory_allocated(device)
-    usable = free + torch.cuda.memory_reserved(device) - allocated
+    usable = free + idle_reserved_bytes(device, torch.cuda.memory_reserved(device), allocated)
     fraction = _memory_fraction(device)
     if fraction < 1.0:
         usable = min(usable, int(total * fraction) - allocated)

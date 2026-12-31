@@ -332,13 +332,20 @@ def _free_bytes(index):
     return spare_gpu_bytes(free, index), total
 
 
+def _idle_reserved(index, reserved, allocated):
+    try:
+        from .._graph_pool import idle_reserved_bytes
+    except ImportError:  # this file loaded on its own
+        return max(reserved - allocated, 0)
+    return idle_reserved_bytes(index, reserved, allocated)
+
+
 def _usable(index):
     try:
         free, total = _free_bytes(index)
         stats = torch.cuda.memory_stats(index)
         allocated = stats.get("allocated_bytes.all.current", 0)
-        unused = stats.get("reserved_bytes.all.current", 0) - allocated
-        usable = free + max(unused, 0)
+        usable = free + _idle_reserved(index, stats.get("reserved_bytes.all.current", 0), allocated)
         fraction = _fraction(index)
         if fraction < 1.0:
             # The allocator caps at this fraction of total, whatever is free.

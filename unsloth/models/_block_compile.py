@@ -986,7 +986,7 @@ def _new_cudagraph_state():
         "gc_kinds": weakref.WeakSet(),
         "shared_kv_writes": 0,
         "plan": _new_shape_plan(),
-        "pool_bytes": (None, 0),  # what the pool held after that many recordings
+        "pool_bytes": (None, {}),  # per card: what the pools held after that many recordings
     }
 
 
@@ -2800,15 +2800,19 @@ _MEMORY_NOTE = (
 
 
 def _graph_memory_ok(device, growth = 0):
-    """Free plus idle reserved memory, less the pool's growth, must cover the margin (non-CUDA passes)."""
+    """Free plus idle reserved memory outside the pool, less its growth, must cover the margin (non-CUDA passes)."""
     if getattr(device, "type", None) != "cuda":
         return True
     try:
         free, total = torch.cuda.mem_get_info(device)
-        idle = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+        reserved, allocated = (
+            torch.cuda.memory_reserved(device),
+            torch.cuda.memory_allocated(device),
+        )
+        idle = max(reserved - allocated - graph_pool_bytes(device), 0)
     except Exception:
         return True
-    return free + max(idle, 0) - growth >= _graph_memory_need(total)
+    return free + idle - growth >= _graph_memory_need(total)
 
 
 def _graph_memory_need(total):
@@ -2880,25 +2884,29 @@ _WORTH_MARGIN = 1.5
 
 
 def graph_pool_bytes(device = None):
-    """Memory that the pool of the recorded blocks holds, also while none of them runs (0: no pool)."""
+    """Memory that the pools of the recorded blocks hold on a card, also while none of them runs (0: no pool)."""
     state = _CUDAGRAPH_STATE
     if not state["managers"] or not torch.cuda.is_available():
         return 0
     recorded = (state["pool"], state["release"], _GRAPH_COSTS["graphs"])
     if state["pool_bytes"][0] != recorded:
-        held = 0
+        held = {}
         if state["release"] != "done":
             try:
                 pools = {tuple(m.cuda_graphs_thread_pool) for m in state["managers"].values()}
-                held = sum(
-                    segment["total_size"]
-                    for segment in torch.cuda.memory_snapshot()
-                    if tuple(segment.get("segment_pool_id", (0, 0))) in pools
-                )
+                for segment in torch.cuda.memory_snapshot():
+                    if tuple(segment.get("segment_pool_id", (0, 0))) in pools:
+                        card = segment.get("device", 0)
+                        held[card] = held.get(card, 0) + segment["total_size"]
             except Exception:
-                held = 0
+                held = {}
         state["pool_bytes"] = recorded, held
-    return state["pool_bytes"][1]
+    held = state["pool_bytes"][1]
+    if not held:
+        return 0
+    if not isinstance(device, int):
+        device = getattr(device, "index", None)
+    return held.get(torch.cuda.current_device() if device is None else device, 0)
 
 
 def kept_layers_replay(tokens, room = None):
