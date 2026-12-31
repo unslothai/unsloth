@@ -1664,11 +1664,20 @@ class ExportBackend:
             if refusal:
                 return False, refusal
 
-            from core.export.embedding import is_embedding_folder, trained_max_length
+            from core.export.embedding import (
+                is_embedding_folder,
+                is_embedding_repo,
+                trained_max_length,
+            )
 
-            # A causal LM fits none of an embedding run's LoRA and drops its pooling.
+            # A causal LM fits none of an embedding run's LoRA and drops the pooling.
             sentence_model = None
-            is_sentence_model = not _IS_MLX and is_embedding_folder(checkpoint_path)
+            is_sentence_model = not _IS_MLX and (
+                is_embedding_folder(checkpoint_path)
+                # An embedding model for images too keeps the load that has its vision tower.
+                or not (self.is_vision or self._audio_type or self.diffusion_lm_profile)
+                and is_embedding_repo(checkpoint_path, probe_token)
+            )
 
             base_weights = contextlib.nullcontext()
             if (
@@ -1726,7 +1735,7 @@ class ExportBackend:
                 _device_map_kw, trust_remote_code = {}, False
                 sentence_model = FastSentenceTransformer.from_pretrained(
                     model_name = checkpoint_path,
-                    max_seq_length = trained_max_length(checkpoint_path),
+                    max_seq_length = trained_max_length(checkpoint_path, probe_token),
                     token = token,
                     trust_remote_code = False,
                     local_files_only = local_files_only,

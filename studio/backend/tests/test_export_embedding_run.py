@@ -132,6 +132,44 @@ def test_the_text_length_of_the_run_is_read_from_its_folder(tmp_path, text, leng
     assert embedding.trained_max_length(tmp_path) == length
 
 
+@pytest.mark.parametrize("vision", [False, True])
+def test_a_hub_model_is_an_embedding_model_by_its_modules(monkeypatch, vision):
+    from core.export import reap
+
+    asked = []
+
+    def exists(
+        repo,
+        name,
+        token = None,
+    ):
+        asked.append((repo, name))
+        return repo == "org/encoder"
+
+    monkeypatch.setattr(reap, "hub_file_exists", exists)
+    backend = _backend(monkeypatch, None)
+    module = sys.modules["test_core_export_backend_adapter_only"]
+    monkeypatch.setitem(sys.modules, "core.export.reap", reap)
+    monkeypatch.setattr(module, "is_vision_model", lambda *a, **k: vision)
+    monkeypatch.setattr(module, "_IS_CPU_BACKEND", False)
+    monkeypatch.setattr(module, "_export_runtime_available", lambda: True)
+    loads = []
+
+    def from_pretrained(**kwargs):
+        loads.append(kwargs["model_name"])
+        raise RuntimeError("far enough")
+
+    loader = types.SimpleNamespace(from_pretrained = from_pretrained)
+    monkeypatch.setattr(sys.modules["unsloth"], "FastSentenceTransformer", loader, raising = False)
+
+    for repo in ("org/encoder", "org/chat"):
+        assert not backend.load_checkpoint(repo)[0]
+
+    # An embedding model for images too keeps its vision tower: it is not even asked about.
+    assert asked == ([] if vision else [(r, "modules.json") for r in ("org/encoder", "org/chat")])
+    assert loads == ([] if vision else ["org/encoder"])
+
+
 def test_formats_an_embedding_model_has_not_are_refused_with_the_alternative(exporter, tmp_path):
     backend, model = exporter("mpnet")
     out = str(tmp_path / "out")
