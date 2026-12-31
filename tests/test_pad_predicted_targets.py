@@ -223,3 +223,24 @@ def test_flash_attention_padded_rows_train_like_eager(padding):
     assert flash_embeds[pads].abs().max() == 0
     assert ref_embeds[pads].abs().max() == 0
     assert float((flash - ref).norm() / ref.norm()) < 0.05
+
+
+def test_loss_stays_a_tensor_with_several_gpus_in_one_process(tmp_path):
+    Trainer = transformers.Trainer
+    # A copy: patching the class itself would reach the tests after this one.
+    patched = type("Trainer", Trainer.__bases__, dict(vars(Trainer)))
+    _utils.patch_gradient_accumulation_fix(patched)
+
+    class Model(torch.nn.Linear):
+        def forward(self, x, **kwargs):
+            return {"loss": super().forward(x).sum()}
+
+    model, x = Model(2, 1), torch.ones(1, 2)
+    args = transformers.TrainingArguments(
+        str(tmp_path), use_cpu = True, report_to = [], average_tokens_across_devices = True
+    )
+    trainer = Trainer(model = model, args = args)
+    trainer.model_accepts_loss_kwargs = True
+    trainer.args._n_gpu = 2
+    loss = patched._old_compute_loss(trainer, model, {"x": x}, num_items_in_batch = torch.tensor(3))
+    torch.testing.assert_close(loss, 2 * model(x)["loss"])

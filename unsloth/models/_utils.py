@@ -8177,8 +8177,8 @@ def patch_gradient_accumulation_fix(Trainer):
                     function = "\n".join(x[where:] for x in function)
 
                     function = re.sub(
-                        r"loss[\s]{0,}\*\=",
-                        "loss = loss *",
+                        r"loss[ \t]*\*=[ \t]*(.+)",
+                        r"loss = loss * (\1)",
                         function,
                     )
                     namespace = trainer_source_namespace(globals())
