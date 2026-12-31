@@ -12182,6 +12182,7 @@ def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bo
 
 _DFLASH_MMPROJ_SIBLING_ENV = "UNSLOTH_DFLASH_MMPROJ_SIBLING"
 _DFLASH_MMPROJ_IN_RAM_FREE_MIB = (20_000, 24 * 1024)
+# Where the projector cannot wait in RAM: a small one stays on the card, and 60% to 79% of the context.
 _DFLASH_MMPROJ_SIBLING_FREE_MIB = (22_250, 23_000)
 _DFLASH_MMPROJ_SIBLING_CHAT_ROOM = 32_768
 # Of the context without the drafter, and in tokens.
