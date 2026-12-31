@@ -4466,6 +4466,12 @@ export function ImagesPage({
     [],
   );
 
+  const weighsEngines = useCallback(
+    (repoId: string, opts: ImageLoadOptions, advanced: LoadAdvanced) =>
+      opts.kind === "gguf" && mediaOffersOf(mediaOffers, repoId)?.weighEngines === true && !engineFor(repoId, opts, advanced),
+    [engineFor, mediaOffers],
+  );
+
   const residentPrecisionKey = precisionResidentKey(status);
   useEffect(() => {
     setPlannedPrecisionOptions(null);
@@ -5182,6 +5188,12 @@ export function ImagesPage({
           : diffusionStagingEntries(plan.entries, repoId, opts);
         return { plan, entries };
       };
+      const planDownload = async () => {
+        const auto = await planFor(advanced);
+        return !downloadSnapshot && weighsEngines(repoId, opts, advanced)
+          ? leadingEnginePlan(auto, (engine) => planFor({ ...advanced, engine }))
+          : auto;
+      };
       const planOffer = async (offer: DownloadOffer, engine?: PickedEngine) => {
         const target = { kind: offer.loadKind, filename: offer.filename };
         const own = currentLoadAdvanced(offer.repoId, familyOverrideRequired, false, target);
@@ -5219,7 +5231,7 @@ export function ImagesPage({
       let planned = false;
       try {
         let thrown: unknown;
-        let { plan, entries } = await planFor(advanced).catch((error: unknown) => {
+        let { plan, entries } = await (downloadOnly ? planDownload() : planFor(advanced)).catch((error: unknown) => {
           const refusal = refusalOf(error);
           if (!refusal) throw error;
           thrown = error;
@@ -5409,7 +5421,7 @@ export function ImagesPage({
       advanced = { ...advanced, local_files_only: true };
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras, dropDeploy],
+    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, weighsEngines, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras, dropDeploy],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -5449,9 +5461,7 @@ export function ImagesPage({
         );
       const ask = async (engine?: PickedEngine) => ({ plan: await planWith(engine) });
       const auto = await ask();
-      const weigh =
-        opts.kind === "gguf" && mediaOffersOf(mediaOffers, repoId)?.weighEngines && !engineFor(repoId, opts, advanced);
-      const { plan } = weigh ? await leadingEnginePlan(auto, ask) : auto;
+      const { plan } = weighsEngines(repoId, opts, advanced) ? await leadingEnginePlan(auto, ask) : auto;
       const requiredBytes = plan.required_bytes ?? 0;
       if (requiredBytes <= 0 || plan.plan_failed) return null;
       return {
@@ -5461,7 +5471,7 @@ export function ImagesPage({
           plan.checkpoint_bytes ?? meta.expectedBytes ?? 0,
       };
     },
-    [currentLoadAdvanced, downloadPlanBody, engineFor, mediaOffers, modelSelectionAction, textEncoderFiles, vaeFile],
+    [currentLoadAdvanced, downloadPlanBody, weighsEngines, modelSelectionAction, textEncoderFiles, vaeFile],
   );
 
   const beginPick = useCallback(() => {

@@ -241,6 +241,11 @@ def _unsloth_zoo_installed() -> bool:
     return True
 
 
+def pytest_make_parametrize_id(val, argname):
+    """pytest puts the test id into PYTEST_CURRENT_TEST, where Windows allows 32,767 characters."""
+    return argname if isinstance(val, (str, bytes)) and len(val) > 1000 else None
+
+
 @pytest.hookimpl(wrapper = True)
 def pytest_make_collect_report(collector):
     report = yield
