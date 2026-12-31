@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { validateHfToken } from "@/features/hf-auth";
+import { useIsCustomHfEndpoint } from "@/lib/hf-endpoint";
 import { isCompleteHfTokenShape } from "@/lib/hf-token-shape";
 import { useEffect, useRef, useState } from "react";
 import { useDebouncedValue } from "./use-debounced-value";
@@ -35,6 +36,7 @@ export function useHfTokenValidation(token: string): HfTokenValidationState {
     NO_COMPLETED_VALIDATION,
   );
   const versionRef = useRef(0);
+  const customEndpoint = useIsCustomHfEndpoint();
   const shouldValidate = isCompleteHfTokenShape(debouncedToken);
 
   useEffect(() => {
@@ -93,10 +95,10 @@ export function useHfTokenValidation(token: string): HfTokenValidationState {
     );
   }, [debouncedToken, shouldValidate]);
 
-  if (normalizedToken && !normalizedToken.startsWith("hf_")) {
+  if (normalizedToken && !normalizedToken.startsWith("hf_") && !customEndpoint) {
     return {
       isValid: false,
-      error: "Token must start with hf_.",
+      error: "Token must start with hf_, unless you set a custom Hugging Face endpoint.",
       isChecking: false,
     };
   }
