@@ -216,6 +216,8 @@ test("Markdown escaping in links and tables preserves the meaning of TeX", () =>
   const cell = el("td", "a|b ", math("|x|"), " ", math("\\|v\\|"));
   assert.equal(htmlNodeToMarkdown(el("table", el("tr", cell))), "a|b $|x|$ $\\|v\\|$");
   assert.equal(htmlNodeToMarkdown(el("table", el("tr", el("td", math("x"))))), "| $x$ |\n| --- |");
+  const code = el("tr", el("td", el("pre", "print(x)")), el("td", math("|x|")));
+  assert.equal(htmlNodeToMarkdown(el("table", code)), "```\nprint(x)\n```\n\n$|x|$");
 });
 
 test("Wikipedia display equations keep their own block and line breaks", () => {

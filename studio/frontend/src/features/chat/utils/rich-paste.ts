@@ -340,10 +340,10 @@ function table(node: PasteNode, ctx: Ctx): string {
   const [head, ...body] = rows;
   const caption = elements(node).find((child) => child.nodeName.toUpperCase() === "CAPTION");
   const captionText = caption ? clean(children(caption, resolve(caption, ctx))) : "";
-  const title = captionText.includes(`${CODE_BLOCK}$$`) ? captionText : flatten(captionText);
+  const title = captionText.includes(CODE_BLOCK) ? captionText : flatten(captionText);
   if (layout.needsPlainRows) {
     if (ctx.table) ctx.table.needsPlainRows = true;
-    const plain = rows.map((row) => row.join(row.some((cell) => cell.includes(`${CODE_BLOCK}$$`)) ? "\n\n" : "\t"));
+    const plain = rows.map((row) => row.join(row.some((cell) => cell.includes("\n")) ? "\n\n" : "\t").trim());
     return [title, ...plain].filter(Boolean).join("\n\n");
   }
   return [...(title ? [title, ""] : []), line(head), `| ${Array(width).fill("---").join(" | ")} |`, ...body.map(line)].join("\n");
