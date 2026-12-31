@@ -4065,10 +4065,21 @@ def with_current_reasoning_budget(backend, payload: dict) -> dict:
     return {"reasoning_budget_message": message, **payload, "thinking_budget_tokens": asked}
 
 
+# llama.cpp takes adapter scales per request since b4406; since b12498 its prompt cache is kept per scale.
+_REQUEST_LORA_BUILD = 4406
+_LORA_AWARE_CACHE_BUILD = 12498
+
+
 def base_model_fields(backend, use_adapter) -> dict:
     """Request fields for a reply without the adapter Studio attached; empty unless asked for."""
     if use_adapter is not False or not getattr(backend, "gguf_lora", None):
         return {}
+    build = getattr(backend, "_server_build", None)
+    if build is not None and build < _REQUEST_LORA_BUILD:
+        raise ValueError(
+            f"This llama.cpp build (b{build}) cannot answer without the trained adapter. "
+            "Run `unsloth studio update`, then load the model again."
+        )
     # An empty list would keep the launch scales; adapters that are not listed are off too.
     return {"lora": [{"id": 0, "scale": 0.0}]}
 
@@ -4078,18 +4089,15 @@ def _gave_base_replies(backend) -> bool:
     return process is not None and process is getattr(backend, "_process", None)
 
 
-def with_adapter_after_base_replies(backend, payload: dict) -> dict:
-    """Older llama.cpp builds reuse a base reply's cache for a request that names no scale, so name it."""
+def with_cache_of_its_side(backend, payload: dict) -> dict:
+    """Older llama.cpp builds mix cached prompts of both sides of a comparison, so they get no cache there."""
     if "lora" in payload:
         backend._base_reply_process = getattr(backend, "_process", None)
+    if not _gave_base_replies(backend):
         return payload
-    if not _gave_base_replies(backend) or _extra_args_set_any_flag(
-        # The caller's own adapters have scales of their own.
-        backend._extra_args,
-        ("--lora", "--lora-scaled"),
-    ):
+    if (getattr(backend, "_server_build", None) or 0) >= _LORA_AWARE_CACHE_BUILD:
         return payload
-    return {**payload, "lora": [{"id": 0, "scale": 1.0}]}
+    return {**payload, "cache_prompt": False}
 
 
 def _with_thoughts_that_fit(backend, payload: dict) -> dict:
@@ -28011,6 +28019,7 @@ class LlamaCppBackend:
         self._gguf_path: Optional[str] = None
         self._gguf_lora_path: Optional[str] = None
         self._base_reply_process: Optional[subprocess.Popen] = None
+        self._server_build: Optional[int] = None
         self._gguf_lora_identity: Optional[tuple] = None
         # A local link can be retargeted while _gguf_path stays the same.
         self._gguf_load_identity: Optional[tuple] = None
@@ -79742,9 +79751,14 @@ class LlamaCppBackend:
 
     def _query_server_n_ctx(self) -> Optional[int]:
         """/props confirms allocation, not VRAM fit, so max_context_length stays put."""
+        self._server_build = None
         props = self._query_server_props()
         if props is None:
             return None
+        # "b13729-7108cc4"; 0 and 1 come from sources without tags.
+        build = re.match(r"b(\d+)-", str(props.get("build_info") or ""))
+        if build and int(build.group(1)) > 1:
+            self._server_build = int(build.group(1))
         modalities = props.get("modalities")
         if isinstance(modalities, dict):
             self._has_video_input = bool(modalities.get("video"))
@@ -79851,7 +79865,7 @@ class LlamaCppBackend:
                 "messages": turns_the_template_takes(payload["messages"], template),
             }
             payload = with_current_reasoning_budget(self, payload)
-        payload = with_adapter_after_base_replies(self, payload)
+        payload = with_cache_of_its_side(self, payload)
         from core.rag.conversation_archive import inference_running
 
         stream_timeout = httpx.Timeout(connect = 10, read = 0.5, write = 10, pool = 10)
@@ -88351,6 +88365,7 @@ class LlamaCppBackend:
         cancel_event: Optional[threading.Event] = None,
         stats_holder: Optional[dict] = None,
         audio_options: Optional[dict] = None,
+        lora: Optional[list[dict]] = None,
     ) -> tuple:
         """Returns (wav_bytes, sample_rate); raises RuntimeError once cancelled."""
         if audio_type not in self._TTS_PROMPTS:
@@ -88380,6 +88395,9 @@ class LlamaCppBackend:
             payload["stop"] = stop
         if need_ids:
             payload["n_probs"] = 1
+        if lora:
+            payload["lora"] = lora
+        payload = with_cache_of_its_side(self, payload)
 
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("Audio generation cancelled")
