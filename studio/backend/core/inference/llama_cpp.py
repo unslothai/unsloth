@@ -19876,6 +19876,19 @@ def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The measured 24 GB launch: UD-IQ2_XXS, MTP, micro-batches of 1024, unused context lent to the expert cache."""
+    model = _last_flag_value(cmd, frozenset({"-m", "--model"}))
+    return (
+        "ud-iq2_xxs" in _model_file_name(model)
+        and _nemochonk_draft_head_plan(cmd, env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
+        and fit_is_effectively_on(cmd, env)
+        and (fit_target_margin_in(cmd, env) or 0) >= _NEMOCHONK_CARD24_FIT_TARGET_MIB
+        and _lends_kv(env)
+    )
+
+
 def _nemochonk_output_matrix_shared(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """UD-Q4_K_XL with the Q8_0 MTP file, whose output matrices are the same bytes; llama-server refuses any other pair."""
     model, draft = (
@@ -23149,6 +23162,19 @@ _PIN_OPT_INS = (
         sets = _NEMOCHONK_ONE_PASS_SETS,
         markers = (b"LLAMA_MOE_PROMPT_BY_MEMBER", b"LLAMA_BATCH_CUTS_BALANCE"),
         cuda_sms = frozenset({86}),
+    ),
+    # RTX 4090: writing 1.08 to 1.10x with the same words; 2% fewer drafts are accepted.
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _nemochonk_draft_head_24gb,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+        markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({89}),
     ),
     # Behind the lending rows: without lending and its reserve, a context-filling prompt left 134 MiB free.
     _PinOptIn(
@@ -51684,11 +51710,15 @@ class LlamaCppBackend:
         if nemochonk:
             floor = _NEMOCHONK_CARD24_GROW_FLOOR_MIB
             if margin is None and not self._typed_fit_target_stays(cmd, _env):
-                # Asked again with the target this launch gets: the larger groups need that reserve.
+                # Asked again with the target this launch gets: both were measured with that reserve.
                 _pin_opt_in_env(
                     nemochonk,
                     _env,
-                    rows = tuple(r for r in rows if r.when is _nemochonk_one_pass_prompts),
+                    rows = tuple(
+                        r
+                        for r in rows
+                        if r.when in (_nemochonk_one_pass_prompts, _nemochonk_draft_head_24gb)
+                    ),
                     architecture = _arch,
                     backend = _pin_backend,
                     n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),

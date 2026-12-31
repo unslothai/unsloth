@@ -76,6 +76,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_PROMPT_ONE_PASS_MIN",
+    "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_GRAPH_SMALL_CACHE_MOE",
     "LLAMA_KV_LEND_DRAFT",
@@ -1892,6 +1893,47 @@ def test_nemochonk_shares_the_output_matrix_only_for_the_pair_with_equal_bytes(
     assert not run(platform = "win32")
     assert not run(names = names[:2])
     assert not run(free = (24100,))
+
+
+def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch):
+    head, rows = "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK", "LLAMA_MTP_DRAFT_HEAD_EXTRA"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (head, rows)})
+    model = ["-m", "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"]
+    tail = [*MTP, *CACHE, "--load-mode", "none"]
+    plan = [*model, *tail, "--ubatch-size", "1024", "--fit-target", "1815", "--fit", "on"]
+    lent = {"LLAMA_KV_LEND": "20480", "LLAMA_SHARE_COMPUTE_BUFFERS": "0"}
+
+    def run(
+        args = plan,
+        env = lent,
+        free = (23736,),
+        sm = 89,
+        **kw,
+    ):
+        kw = {"arch": "nemochonk", "gpu_free_mib": free, "cuda_sm": sm, **kw}
+        return head in _run(binary, args, env = dict(env), **kw)[0]
+
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    assert run()
+    q4 = ["-m", model[1].replace("IQ2_XXS", "Q4_K_XL"), *plan[2:]]
+    assert not run(q4)
+    for flag, value in (
+        ("--ubatch-size", "2048"),
+        ("--fit-target", "736"),
+        ("--load-mode", "mmap"),
+    ):
+        assert not run([*plan, flag, value]), flag
+    assert not run(env = {"LLAMA_SHARE_COMPUTE_BUFFERS": "0"})
+    assert not run([*model, *CACHE, *plan[-6:]])
+    # An RTX 3090 and other amounts of memory were not timed.
+    assert not run(sm = 86) and not run(free = (15900,)) and not run(free = (23736, 23736))
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD", "0")
+    assert not run()
+    monkeypatch.delenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD")
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert not run()
 
 
 def test_nemochonk_draft_head_on_the_measured_plans_for_32gb(tmp_path, monkeypatch):
