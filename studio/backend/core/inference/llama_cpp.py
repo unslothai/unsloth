@@ -24433,7 +24433,8 @@ _PIN_OPT_INS = (
         when = _idle_chats_stay_on_the_card,
         host = _x86_64_windows,
         gpu_only = True,
-        free_mib = (28 * 1024, 33 * 1024),
+        # Timed at 27,000 and about 31,600 MiB free, not at the edges.
+        free_mib = (25 * 1024, 33 * 1024),
         cuda_sms = frozenset({120}),
     ),
     # RTX Spark: beside an idle 32K chat a step takes 0.82 of the time.

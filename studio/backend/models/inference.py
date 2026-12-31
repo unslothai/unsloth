@@ -6050,6 +6050,22 @@ class DraftSpec(BaseModel):
     steps: int = Field(..., ge = 1, le = 100)
 
 
+class ExtendCanvas(BaseModel):
+    """How Images built the padded input. A recipe, not an instruction to pad it again."""
+
+    percent: int = Field(..., ge = 10, le = 100, multiple_of = 5)
+    top: bool
+    bottom: bool
+    left: bool
+    right: bool
+
+    @model_validator(mode = "after")
+    def _at_least_one_side(self) -> "ExtendCanvas":
+        if not (self.top or self.bottom or self.left or self.right):
+            raise ValueError("Choose at least one side to extend.")
+        return self
+
+
 class DiffusionGenerateRequest(BaseModel):
     """Request to generate one image from the loaded diffusion model."""
 
@@ -6225,6 +6241,11 @@ class DiffusionGenerateRequest(BaseModel):
         "after init_image and in this order. The loaded family bounds the total including "
         "init_image (FLUX.2: 4, Qwen-Image-2.1: 10), as does a connected model; more is refused, "
         "never truncated.",
+    )
+    extend_canvas: Optional[ExtendCanvas] = Field(
+        None,
+        description = "How the padded init_image of an Extend was built. Only saved with the picture, "
+        "so that Restore can set it again.",
     )
     workflow: Optional[Literal["edit", "reference", "outpaint"]] = Field(
         None,
@@ -6733,6 +6754,9 @@ class GalleryImage(BaseModel):
     )
     embeddings: Optional[list[str]] = Field(
         None, description = "Textual-inversion embeddings the prompts used (filename stems)"
+    )
+    extend_canvas: Optional[ExtendCanvas] = Field(
+        None, description = "Sides and percentage of an Extend; null = not recorded"
     )
     mask_blur: Optional[int] = Field(
         None, description = "Inpaint mask blur radius (px) applied; null = none"
