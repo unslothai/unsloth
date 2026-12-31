@@ -5171,6 +5171,61 @@ def _unsloth_shuffle_like_peers(self):
     return own
 
 
+def _unsloth_same_tool_results(self, results, failures):
+    """Tensor parallel peers build one conversation: they all read the answers the first one got from its tools."""
+    from types import SimpleNamespace
+
+    from unsloth.context_parallel import _broadcast_from_group_root
+    from unsloth.models.tp_native import _tp_meshes
+
+    if not getattr(self, "_unsloth_tensor_parallel", False) or _unsloth_own_rollouts(self):
+        return results, failures
+    mesh = _tp_meshes(self.model)[0]
+    if mesh is None or mesh.size() == 1:
+        return results, failures
+
+    def as_text(value):  # what TRL writes into the message; content blocks (images) stay lists
+        return value if isinstance(value, list) else str(value)
+
+    if mesh.get_local_rank() == 0:
+        results = [
+            (row[0], as_text(row[1]))
+            if isinstance(row, tuple)
+            else [(name, as_text(value)) for name, value in row]
+            for row in results
+        ]
+    return _broadcast_from_group_root(
+        (results, failures), SimpleNamespace(group = mesh.get_group()), self.accelerator.device
+    )
+
+
+def grpo_trainer_tp_tool_results(function_name, function):
+    if function_name != "_tool_call_loop":
+        return function
+    share = "_unsloth_same_tool_results(self, {}, tool_failure_count)\n"
+    read = function.find("for name, result in tool_call_results[idx]:")
+    if read >= 0:  # TRL 1.16+: the answers of all rows are there before the first message
+        start = function.rfind("for idx in range(len(idxs_with_tool)):", 0, read)
+        start = function.rfind("\n", 0, start) + 1
+        pad = function[start:][: len(function[start:]) - len(function[start:].lstrip())]
+        line = f"{pad}tool_call_results, tool_failure_count = " + share.format("tool_call_results")
+        return function[:start] + line + function[start:]
+    done, found = re.subn(
+        r"^([ \t]*)(?=for name, result in tool_call_results:)",
+        r"\1tool_call_results, tool_failure_count = " + share.format("tool_call_results") + r"\1",
+        function,
+        flags = re.MULTILINE,
+    )
+    if found:  # TRL 0.28 to 1.15: row by row
+        return done
+    return re.sub(  # TRL 0.26 and 0.27: call by call
+        r"^([ \t]*)(?=tool_message = \{)",
+        r"\1((name, result),), tool_failure_count = " + share.format("[(name, result)]") + r"\1",
+        function,
+        flags = re.MULTILINE,
+    )
+
+
 def grpo_trainer_tp_rollout_statistics(function_name, function):
     if function_name == "_prepare_inputs":
         return re.sub(
@@ -5644,6 +5699,11 @@ def trainer__tool_call_loop(function_name, function):
 
 RL_FUNCTIONS["grpo_trainer"].append(trainer__tool_call_loop)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
+# After the rewrite that runs the async tools of all rows together, which must see TRL's own loop.
+RL_PRE_ITEMS["distillation_trainer"].append(inspect.getsource(_unsloth_own_rollouts))
+for _trainer in ("grpo_trainer", "distillation_trainer"):
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_same_tool_results))
+    RL_FUNCTIONS[_trainer].append(grpo_trainer_tp_tool_results)
 
 
 # TRL 0.26-1.14.0 vLLM server keeps only prompts[::num_generations], so tool regen needs num_generations=1.
