@@ -20255,6 +20255,22 @@ def _nemochonk_lends_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+# Timed on a PC with 64 GB of RAM. Not timed with less than 40 GiB available.
+_NEMOCHONK_PROMPTS_MIN_RAM_MIB = 40 * 1024
+
+
+def _nemochonk_prompts_lend_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if not (
+        _nemochonk_lends_16gb(cmd, env)
+        and _lends_kv(env)
+        and env.get(_KV_LEND_KEEP_ENV) == "2"
+        and _argv_loads_pinned(cmd, env)
+    ):
+        return False
+    avail_mib = LlamaCppBackend._available_system_memory_mib()
+    return avail_mib is not None and avail_mib > _NEMOCHONK_PROMPTS_MIN_RAM_MIB
+
+
 def _nemochonk_draft_head_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _nemochonk_iq2_with_q8_drafter(cmd)
@@ -23658,6 +23674,19 @@ _PIN_OPT_INS = (
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = tuple(x for x in _KV_LEND_KEEP_SETS if x[0] != "LLAMA_KV_LEND_STEP"),
         markers = (_KV_LEND_FREE_KEEP_MARKER, _KV_LEND_KEEP_MARKER),
+    ),
+    # Prompt groups borrow expert cache too: 16K prompts 1.17x. The floor keeps a group from asking for more than a
+    # full context leaves.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_LEND",
+        "UNSLOTH_MOE_PROMPT_LEND",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _nemochonk_prompts_lend_16gb,
+        free_mib = _FREE_MIB_16_HELD_AND_FREE,
+        sets = (("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "768"),),
+        markers = (b"LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",),
+        cuda_sms = frozenset({89, 120}),
     ),
     # unslothai/llama.cpp#779: uploads uncached experts once per 8192 tokens; -ub 1536 under -b 2048 does it twice.
     _PinOptIn(
@@ -52267,7 +52296,11 @@ class LlamaCppBackend:
             )
         if max(getattr(self, "_detected_gpu_total_mib", None) or (0,)) > _KV_LEND_FREE_MIB_16[1]:
             # A larger card with 14 to 17 GB left was not timed.
-            fast = (_qwen4_16gb_can_lend_fast, _qwen4_16gb_can_lend_fast_f16)
+            fast = (
+                _qwen4_16gb_can_lend_fast,
+                _qwen4_16gb_can_lend_fast_f16,
+                _nemochonk_prompts_lend_16gb,
+            )
             rows = tuple(r for r in rows if r.when not in fast)
         if (
             sys.platform == "win32"

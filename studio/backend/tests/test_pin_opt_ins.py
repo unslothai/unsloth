@@ -78,6 +78,7 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_MOE_PROMPT_LEND",
     "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_PROMPT_ONE_PASS_MIN",
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
@@ -1960,6 +1961,46 @@ def test_nemochonk_lends_and_drafts_with_the_short_head_on_16gb(tmp_path, monkey
         assert run(**change) == (False, False), change
     monkeypatch.setattr(lc, "_is_wsl", lambda: True)
     assert run() == (False, False)
+
+
+def test_nemochonk_prompts_use_the_lent_memory_where_that_was_timed(tmp_path, monkeypatch):
+    lend, floor = "LLAMA_MOE_PROMPT_LEND", "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB"
+    markers = ("LLAMA_KV_LEND", "KV lend: a MoE cache of ", "MoE cache kept (LLAMA_KV_LEND_KEEP)")
+    new = _build(tmp_path, {"libllama.so.1.1.1": (*markers, lend, floor)})
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", {"libllama.so.1.1.1": (*markers, lend)})
+    model = "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
+    drafter = "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+    plan = ["-m", model, "--model-draft", drafter, *MTP, *CACHE, "-c", "286720"]
+    plan += ["--fit-target", "768", "--fit", "on", "--load-mode", "none"]
+
+    def run(
+        extra = (),
+        binary = new,
+        ram = 57000,
+        **change,
+    ):
+        env = {}
+        monkeypatch.setattr(
+            lc.LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: ram)
+        )
+        card = {"gpu_free_mib": (15700,), "cuda_sm": 120}
+        _run(binary, [*plan, *extra], env = env, arch = "nemochonk", **{**card, **change})
+        assert env.get("LLAMA_KV_LEND") or change.get("gpu_free_mib")
+        assert env.get(floor) == ("768" if lend in env else None)
+        return lend in env
+
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    assert run(["--parallel", "1"]) and run(["--parallel", "2"]) and run(cuda_sm = 89)
+    assert not run(cuda_sm = 75) and not run(cuda_sm = 86)
+    assert not run(ram = 40 * 1024) and not run(ram = None)
+    assert not run(["--load-mode", "mmap"])
+    assert not run(gpu_free_mib = (23736,))
+    assert not run(binary = old)
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_LEND", "off")
+    assert not run()
 
 
 def test_nemochonk_draft_head_on_the_measured_24gb_launch(tmp_path, monkeypatch):
