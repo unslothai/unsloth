@@ -9062,7 +9062,7 @@ export const es419 = {
       mtpPartialOffload:
         "Con MTP activado, parte de este modelo tendría que ejecutarse en la CPU, donde el estado adicional de MTP cuesta más de lo que se gana con el borrador, así que Automático lo desactivó para esta carga. Deja espacio en la GPU para todas las capas para recuperarlo, o elige MTP en Configuración para forzarlo.",
       drafterNoVram:
-        "Este modelo cabe en la VRAM, pero su modelo de borrador {drafter} no, así que Automático conservó tu ventana de contexto y desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo, con un contexto menor.",
+        "En la VRAM no hay espacio para el modelo de borrador {drafter} junto a este modelo y su contexto, así que Automático conservó tu ventana de contexto y desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo, con un contexto menor.",
       drafterMoeSpill:
         "Parte de los expertos de este modelo ya se ejecutan desde la RAM del sistema, y la VRAM del modelo de borrador {drafter} movería allí aún más, lo que haría la decodificación más lenta que sin él. Automático desactivó {drafter} para esta carga. Elige {drafter} en Configuración para forzarlo.",
       runtimeError:

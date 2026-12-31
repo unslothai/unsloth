@@ -8657,7 +8657,7 @@ export const de = {
       mtpPartialOffload:
         "Mit MTP müsste ein Teil dieses Modells auf der CPU laufen, wo der zusätzliche Zustand von MTP mehr kostet, als das Drafting einbringt. Auto hat es deshalb für diesen Ladevorgang ausgeschaltet. Schaffe auf der GPU Platz für alle Schichten, um es zurückzubekommen, oder wähle MTP in den Einstellungen, um es zu erzwingen.",
       drafterNoVram:
-        "Dieses Modell passt in den VRAM, sein {drafter}-Drafter aber nicht. Auto hat deshalb dein Kontextfenster beibehalten und {drafter} für diesen Ladevorgang ausgeschaltet. Wähle {drafter} in den Einstellungen, um es mit kleinerem Kontext zu erzwingen.",
+        "Im VRAM ist neben diesem Modell und seinem Kontext kein Platz für den {drafter}-Drafter. Auto hat deshalb dein Kontextfenster beibehalten und {drafter} für diesen Ladevorgang ausgeschaltet. Wähle {drafter} in den Einstellungen, um es mit kleinerem Kontext zu erzwingen.",
       drafterMoeSpill:
         "Ein Teil der Experten dieses Modells läuft bereits im System-RAM, und der VRAM-Bedarf des {drafter}-Drafters würde noch mehr dorthin verlagern, was die Dekodierung langsamer macht als ohne ihn. Auto hat {drafter} für diesen Ladevorgang ausgeschaltet. Wähle {drafter} in den Einstellungen, um es zu erzwingen.",
       runtimeError:

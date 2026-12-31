@@ -8965,7 +8965,7 @@ export const id = {
       mtpPartialOffload:
         "Dengan MTP aktif, sebagian model ini harus berjalan di CPU, dan di sana state tambahan MTP lebih membebani daripada keuntungan yang didapat dari drafting, sehingga Otomatis menonaktifkannya untuk pemuatan ini. Sediakan ruang di GPU untuk semua lapisan agar MTP aktif kembali, atau pilih MTP di Pengaturan untuk memaksanya.",
       drafterNoVram:
-        "Model ini muat di VRAM, tetapi drafter {drafter}-nya tidak, sehingga Otomatis mempertahankan jendela konteks Anda dan menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya, dengan konteks yang lebih kecil.",
+        "VRAM tidak punya ruang untuk drafter {drafter} di samping model ini dan konteksnya, sehingga Otomatis mempertahankan jendela konteks Anda dan menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya, dengan konteks yang lebih kecil.",
       drafterMoeSpill:
         "Sebagian expert model ini sudah berjalan dari RAM sistem, dan VRAM untuk drafter {drafter} akan memindahkan lebih banyak expert ke sana, sehingga decoding menjadi lebih lambat daripada tanpa drafter. Otomatis menonaktifkan {drafter} untuk pemuatan ini. Pilih {drafter} di Pengaturan untuk memaksanya.",
       runtimeError:
