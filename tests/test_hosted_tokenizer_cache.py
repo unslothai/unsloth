@@ -23,10 +23,19 @@ HOSTS = {
 }
 
 
-@pytest.fixture(scope = "module", params = list(HOSTS))
+@pytest.fixture(
+    scope = "module",
+    params = [
+        pytest.param(host, marks = pytest.mark.xdist_group(f"hosted_tokenizer_cache_{host}"))
+        for host in HOSTS
+    ],
+)
 def loads(request, tmp_path_factory):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COLAB_", "KAGGLE_"))}
     env.pop("UNSLOTH_IS_KAGGLE", None)
+    env["UNSLOTH_DISABLE_SENTENCEPIECE"] = (
+        "0"  # the worker writes a model file with it, on Windows too
+    )
     path = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
     run = subprocess.run(
         [sys.executable, str(ROOT / "tests" / "_hosted_tokenizer_cache_worker.py")],

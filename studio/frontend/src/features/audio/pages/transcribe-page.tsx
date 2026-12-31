@@ -27,7 +27,7 @@ import {
   type AudioSourceInputHandle,
 } from "../simple/source-context";
 import type { AudioHostState } from "../hooks/audio-host-state";
-import type { AudioSourceStatus } from "../hooks/audio-source-state";
+import { type AudioSourceStatus, sourceLost } from "../hooks/audio-source-state";
 import { recordingSupported, useAudioSource } from "../hooks/use-audio-source";
 import type { Transcription } from "../hooks/use-transcription";
 import { STARTERS } from "../records/starter-models";
@@ -164,7 +164,8 @@ export function TranscribePage({
     keep: true,
     box: "transcribe",
   });
-  const { status } = upload;
+  const { status, dismissError } = upload;
+  const lost = sourceLost(status);
   const fileInput = useRef<HTMLInputElement>(null);
   const desk = useRef<HTMLElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -189,6 +190,11 @@ export function TranscribePage({
                 : source
                   ? "ready"
                   : "start";
+  // The pick survives a refused file; a run clears the refusal.
+  const refused = source && !lost && status.phase === "error" ? status.message : null;
+  useEffect(() => {
+    if (stage === "working" && refused) dismissError();
+  }, [stage, refused, dismissError]);
   const opened = Boolean(transcript) && active && stage !== "live" && stage !== "recording" && stage !== "closing";
 
   const statusChange = useRef(onSourceStatusChange);
@@ -383,7 +389,7 @@ export function TranscribePage({
   );
 
   const talking = stage === "recording" || stage === "live" || stage === "closing";
-  const waits = !talking && stage !== "uploading" && !(source && status.phase !== "expired");
+  const waits = !talking && stage !== "uploading" && !(source && !lost);
   const heard = stage === "working" ? transcriptionProgress?.text || heardLive : "";
   return (
     <section
@@ -503,10 +509,11 @@ export function TranscribePage({
             progress={status.phase === "uploading" ? status.progress : null}
             onCancel={throwAway}
           />
-        ) : source && status.phase !== "expired" ? (
+        ) : source && !lost ? (
           <>
             <Chosen
               value={source}
+              problem={refused}
               onClear={
                 locked
                   ? null

@@ -228,6 +228,7 @@ export const pl = {
     noResult: "Model nie zwrócił obrazu. Spróbuj ponownie.",
     loadFailed: "Nie udało się wczytać {model}. Otwórz go raz na stronie Obrazy i spróbuj ponownie.",
     cannotEdit: "{model} potrafi tylko tworzyć nowe obrazy. Wybierz inny model, aby edytować ten.",
+    pickGone: "{model} jest teraz niedostępny. Wybierz inny model do tej edycji.",
     notExtended: "Nie udało się rozszerzyć obrazu",
     notExtendedHint: "Model pozostawił nowe krawędzie puste. Nic nie zmieniono.",
     notExtendedPaid: "Model pozostawił nowe krawędzie puste. Dostawca i tak naliczy opłatę za to zamówienie. Obraz pojawi się w galerii za kilka minut z oznaczeniem „{mark}”.",
@@ -1248,6 +1249,10 @@ export const pl = {
     title: "Model działa wolniej",
     description:
       "Inny program używa pamięci karty graficznej. Zamknij go, aby przywrócić pełną szybkość.",
+    ownDescription:
+      "Inny model Unsloth, na przykład model głosowy, używa pamięci karty graficznej. Usuń go z pamięci lub uruchom na procesorze, a potem wczytaj model czatu ponownie.",
+    reloadDescription:
+      "Pamięć karty graficznej jest znowu wolna, ale część modelu nadal znajduje się w pamięci RAM. Wczytaj model ponownie, aby odzyskać pełną szybkość.",
   },
   chatMenu: {
     more: "Opcje czatu",
@@ -1508,6 +1513,8 @@ export const pl = {
       translate: "Tłumacz",
       characters: "Postacie",
       monitor: "Monitor",
+      usage: "Użycie",
+      usageDetails: "Zobacz szczegóły użycia",
       assistants: "Asystenci",
       imagesDescription: "Generuj obrazy",
       videoDescription: "Generuj wideo",
@@ -4096,6 +4103,15 @@ export const pl = {
       monitorWindowOff: "Wył.",
       monitorRefresh: "Częstotliwość odświeżania",
       monitorRefreshDescription: "Wolniejsze odświeżanie zużywa mniej CPU i transferu przy połączeniu zdalnym.",
+      monitorHistoryShort: "Zapisuj historię",
+      monitorHistory: "Zapisuj historię w tle",
+      monitorHistoryDescription: "Wykonuje pomiar co {seconds} sekund, gdy działa Unsloth, nawet bez otwartego monitora, i przechowuje go przez {days} dni. Zużywa trochę CPU i może utrzymywać GPU niektórych laptopów w stanie aktywności.",
+      monitorHistorySaved: "Zapisana historia",
+      monitorHistorySavedDescription: "{size} od {date}",
+      monitorHistoryClear: "Wyczyść",
+      monitorHistoryClearTitle: "Wyczyścić zapisaną historię?",
+      monitorHistoryClearDescription: "Wszystkie zapisane pomiary zostaną usunięte. Tej operacji nie można cofnąć.",
+      monitorHistoryError: "Nie udało się zaktualizować historii monitora",
       monitorWindowUnit: "min",
       showFloatingWindow: "Pokazuj okno pływające",
       showFloatingWindowDescription:
@@ -4160,6 +4176,8 @@ export const pl = {
         title: "Urządzenia GPU",
         memory: "Pamięć GPU",
         sharedWithSystemRam: "Współdzielona z systemową pamięcią RAM",
+        noGgufKernels:
+          "Modele GGUF nie używają tej karty: zainstalowany silnik llama.cpp nie ma dla niej kodu.",
         estimatedAvailable: "Szacunkowo dostępne: {value}",
         alsoSystemRam: "Może dodatkowo pożyczyć do {value} systemowej pamięci RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, kompilacja {backend}",
@@ -6428,6 +6446,8 @@ export const pl = {
         preferencePromptLength: "Maksymalna długość promptu musi być mniejsza niż długość kontekstu.",
         embeddingLearningRateRange:
           "Wpisz współczynnik uczenia osadzeń większy od 0 i mniejszy od 1.",
+        imageLoraTargetRequired:
+          "Nie ma czego trenować. Włącz warstwy wizyjne lub językowe oraz moduły uwagi lub MLP.",
         cptLoraTargetRequired:
           "Wybierz co najmniej jeden moduł projekcji, na przykład q_proj. embed_tokens i lm_head trenują razem z LoRA, a nie samodzielnie.",
         decisionColumnsMissing:
@@ -7770,6 +7790,7 @@ export const pl = {
     selectItem: "Zaznacz {name}",
     selection: {
       startChat: "Rozpocznij czat",
+      joinClips: "Połącz klipy",
       move: "Przenieś",
       selectAll: "Zaznacz wszystko",
       countOfTotal: "Zaznaczono {count} z {total}",
@@ -7781,6 +7802,7 @@ export const pl = {
       chatWithModel: "Rozmawiaj z tym modelem",
       editImage: "Edytuj obraz",
       makeVideo: "Utwórz wideo",
+      joinBefore: "Połącz z poprzednim klipem",
       addToFavorites: "Dodaj do ulubionych",
       regenerateTitle: "Wygeneruj tytuł ponownie",
       removeFromFavorites: "Usuń z ulubionych",
@@ -10090,6 +10112,10 @@ export const pl = {
       localCounting: "Sprawdzanie, które pliki należą do tego modelu…",
       localFiles: "Pliki do usunięcia: {count} ({size})",
       localKept: "Nie należy do tego modelu, zostaje w folderze: {names}",
+      foreign: "Ten folder zawiera też pliki, które nie pochodzą z Unsloth: {names}. One też zostaną usunięte.",
+      foreignMore: "{names} i jeszcze {count}",
+      foreignFolder: "{name} (folder, liczba plików: {count})",
+      foreignFolderOne: "{name} (folder, 1 plik)",
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",
       blocked: "To zasoby współdzielone, których nadal potrzebuje {models}, więc nie można ich jeszcze usunąć. Najpierw usuń te modele.",
@@ -10098,8 +10124,11 @@ export const pl = {
       deleteAll: "Usuń wszystkie ({count})",
       folder: "Folder: {path}",
       reclaimed: "Zwalnia {size} miejsca na dysku.",
+      ownParts: "Obejmuje to pliki tego modelu w {assets} ({size}).",
       retained: "{size} zasobów współdzielonych pozostaje na dysku: {assets} jest nadal potrzebne dla {models}.",
       freeable: "Pozostawia to również {size} zasobów współdzielonych ({assets}), których nic innego nie potrzebuje. Usuń je za pomocą opcji Zwolnij miejsce na karcie Na urządzeniu.",
+      unread: "Unsloth nie może teraz odczytać {path}. Model w tym miejscu może potrzebować tych plików.",
+      ownFiles: "{names} znajduje się w jednym z Twoich folderów. Unsloth przestanie go uwzględniać także wtedy, gdy usuniesz ten folder z folderów modeli.",
     },
     transport: {
       title: "Inny tryb transferu",

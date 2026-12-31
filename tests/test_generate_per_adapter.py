@@ -3,6 +3,7 @@
 
 """generate(adapter_names = [...]) answers with one call per adapter: same rows, and nothing left behind."""
 
+import copy
 import queue
 import threading
 import types
@@ -417,9 +418,10 @@ def test_only_the_adapters_of_the_call_count(folder):
     assert not covers(model, {"default", "second", "__base__"})
 
 
-@pytest.mark.parametrize("name", ["Llama", "Gemma3", "Gemma4", "Qwen3_5", "Mistral3", "GptOss"])
+@pytest.mark.parametrize("name", ["Llama", "Gemma3", "Gemma4", "Qwen3_5", "Qwen3_5Moe", "Mistral3", "GptOss"])  # fmt: skip
 def test_our_default_lora_covers_the_language_model(monkeypatch, name):
-    """Real sizes without weights; a vision or audio tower has no LoRA when loaded as text."""
+    """Real sizes without weights; a vision or audio tower has no LoRA when loaded as text. On a hybrid model
+    it reaches half of the layers, and one mixed batch is faster (Qwen3.5-4B on an RTX 3060) if PEFT takes one."""
     config = getattr(transformers, name + "Config", None)
     if config is None:
         pytest.skip(f"transformers {transformers.__version__} has no {name}")
@@ -436,6 +438,179 @@ def test_our_default_lora_covers_the_language_model(monkeypatch, name):
     model = unsloth.FastLanguageModel.get_peft_model(
         model, r = 2, use_gradient_checkpointing = False, random_state = None
     )
-    assert _mixed_adapters._covers_the_model(model, {"default"})
+    assert _mixed_adapters._covers_the_model(model, {"default"}) == (name != "Qwen3_5")
     few = get_peft_model(few, LoraConfig(r = 2, target_modules = ["q_proj", "v_proj"]))
     assert not _mixed_adapters._covers_the_model(few, {"default"})
+
+
+@pytest.mark.parametrize("name, kind", [("Qwen3_5", "mixed"), ("Qwen3_5Moe", "split")])
+def test_rows_of_a_hybrid_model(split, monkeypatch, name, kind):
+    """PEFT refuses the mixed batch on experts, so a MoE must keep one call per adapter."""
+    if not hasattr(transformers, name + "ForCausalLM"):
+        pytest.skip(f"transformers {transformers.__version__} has no {name}")
+    sizes = dict(
+        vocab_size = 96, hidden_size = 64, intermediate_size = 512, num_hidden_layers = 4, num_attention_heads = 4,
+        num_key_value_heads = 2, head_dim = 16, pad_token_id = 0, bos_token_id = 1, eos_token_id = 2,
+        linear_key_head_dim = 16, linear_value_head_dim = 16, linear_num_key_heads = 4, linear_num_value_heads = 4,
+    )  # fmt: skip
+    if name == "Qwen3_5Moe":
+        sizes |= dict(moe_intermediate_size = 256, shared_expert_intermediate_size = 64)
+        sizes |= dict(num_experts = 8, num_experts_per_tok = 2)
+    torch.manual_seed(0)
+    model = getattr(transformers, name + "ForCausalLM")(
+        getattr(transformers, name + "TextConfig")(**sizes)
+    ).float()
+    vars(model).update(_saved_temp_tokenizer = None, _unsloth_new_model_path = True, max_seq_length = 128)
+    ready = staticmethod(lambda model, *args, **kwargs: model)
+    monkeypatch.setattr(unsloth.models.vision.FastBaseModel, "post_patch_model", ready)
+    model = unsloth.FastLanguageModel.get_peft_model(
+        model, r = 4, use_gradient_checkpointing = False, random_state = None
+    )
+    model.add_adapter("second", copy.deepcopy(model.peft_config["default"]))
+    for weight_name, weight in model.named_parameters():
+        if "lora_" in weight_name:
+            torch.nn.init.normal_(weight, std = 0.35)
+    model.eval()
+    inputs, kwargs = batch(4), settings(max_new_tokens = 8)
+    for names in (["default", "second"] * 2, ["second"] * 4):
+        before = split()
+        out = model.generate(**inputs, adapter_names = names, **kwargs).tolist()
+        took = kind if len(set(names)) == 2 else "split"
+        assert split() == before | {took: before[took] + 1}
+        own = one_call_each(model, names, inputs, **kwargs)
+        assert all(tuple(row[: len(o)]) == o for row, o in zip(out, own))
+
+
+HYBRID = dict(
+    layer_types = ["linear_attention", "full_attention"], linear_num_key_heads = 2, linear_num_value_heads = 2,
+    linear_key_head_dim = 16, linear_value_head_dim = 16, shared_expert_intermediate_size = 24,
+)  # fmt: skip
+EXPERTS = {
+    "qwen3_moe": dict(num_experts = 4, decoder_sparse_step = 1),
+    "qwen2_moe": dict(num_experts = 4, decoder_sparse_step = 1, shared_expert_intermediate_size = 24),
+    "gpt_oss": dict(num_local_experts = 4),
+    "glm4_moe": dict(n_routed_experts = 4, n_shared_experts = 1, first_k_dense_replace = 0),
+    "olmoe": dict(num_experts = 4),
+    "granitemoe": dict(num_local_experts = 4),
+    "minimax_m2": dict(num_local_experts = 4),
+    "gemma4_text": dict(enable_moe_block = True, num_experts = 4, top_k_experts = 2),
+    "qwen3_5_moe_text": dict(num_experts = 4, **HYBRID),
+    "qwen4_moe_text": dict(
+        num_experts = 4, hc_count = 2, hc_lowrank = 8, ngram_vocab_size_base = 64, split_ngram_parts = 1,
+        make_ngram_vocab_size_divisible_by = 8, heads_per_ngram = 1, ple_embed_dim = 16, indexer_n_heads = 2,
+        indexer_kv_heads = 1, indexer_head_dim = 16, **HYBRID,
+    ),
+}  # fmt: skip
+
+
+def moe_with_adapters(kind, **lora):
+    from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+
+    if kind not in CONFIG_MAPPING:
+        pytest.skip(f"this transformers has no {kind}")
+    torch.manual_seed(0)
+    config = CONFIG_MAPPING[kind](
+        vocab_size = 96, hidden_size = 32, intermediate_size = 48, moe_intermediate_size = 24, num_hidden_layers = 2,
+        num_attention_heads = 2, num_key_value_heads = 2, head_dim = 16, num_experts_per_tok = 2,
+        max_position_embeddings = 64, pad_token_id = 0, bos_token_id = 1, eos_token_id = 2, **EXPERTS[kind],
+    )  # fmt: skip
+    model = transformers.AutoModelForCausalLM.from_config(config).float()
+    if not lora:
+        from unsloth.models._utils import get_moe_target_modules, get_moe_target_parameters
+        lora = dict(
+            target_modules = TARGETS + get_moe_target_modules(model, TARGETS),
+            target_parameters = get_moe_target_parameters(model, TARGETS),
+        )
+    model, names = get_peft_model(model, LoraConfig(r = 2, lora_alpha = 8, **lora)), ["default"]
+    try:
+        model.add_adapter("second", LoraConfig(r = 2, lora_alpha = 8, **lora))
+        names.append("second")
+    except ValueError:  # PEFT 0.18: one adapter with target_parameters
+        names.append("__base__")
+    for name, weight in model.named_parameters():
+        if "lora_" in name:
+            torch.nn.init.normal_(weight, std = 0.3)
+    return model.eval(), [names[0], names[1], names[1], names[0]]
+
+
+@pytest.mark.parametrize("kind", EXPERTS)
+def test_a_moe_with_lora_on_its_experts_answers_for_every_adapter(split, monkeypatch, kind):
+    monkeypatch.setattr(_mixed_adapters, "_most_adapters", lambda *args: 1)
+    model, names = moe_with_adapters(kind)
+    if not _mixed_adapters._routed_lora(model):
+        pytest.skip("our LoRA does not reach these experts on this transformers")
+    inputs, kwargs = batch(4), settings(max_new_tokens = 5, eos_token_id = 95)
+    out = model.generate(**inputs, adapter_names = names, **kwargs)
+    assert split() == {"split": 1, "mixed": 0}
+    own = one_call_each(model, names, inputs, **kwargs)
+    assert [tuple(row[: len(o)]) for row, o in zip(out.tolist(), own)] == own
+    model.set_adapter("default")
+    alike = [tuple(row) for row in model.generate(**inputs, **kwargs).tolist()]
+    assert alike != own, "the adapters must give different answers"
+    monkeypatch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
+    with pytest.raises(ValueError, match = "adapter"):
+        model.generate(**inputs, adapter_names = names, **kwargs)
+
+
+@pytest.mark.parametrize("kind, calls", [("qwen2_moe", 1), ("glm4_moe", 0)])
+def test_lora_on_a_shared_expert_only(split, monkeypatch, kind, calls):
+    """Qwen hands its shared expert the tokens of all rows in one list, GLM the rows."""
+    monkeypatch.setattr(_mixed_adapters, "_most_adapters", lambda *args: 1)
+    model, names = moe_with_adapters(kind, target_modules = r".*shared_expert.*(gate|up|down)_proj")
+    inputs, kwargs = batch(4), settings(max_new_tokens = 5, eos_token_id = 95)
+    out = model.generate(**inputs, adapter_names = names, **kwargs)
+    assert split() == {"split": calls, "mixed": 1}
+    own = one_call_each(model, names, inputs, **kwargs)
+    assert [tuple(row[: len(o)]) for row, o in zip(out.tolist(), own)] == own
+
+
+SHARED = dict(target_modules = r".*shared_expert.*(gate|up|down)_proj")
+
+
+@pytest.mark.parametrize("prompt", [PROMPT, 1])
+def test_a_refused_batch_samples_as_if_it_never_ran(split, monkeypatch, prompt):
+    monkeypatch.setattr(_mixed_adapters, "_most_adapters", lambda *args: 1)
+    model, names = moe_with_adapters("qwen2_moe", **SHARED)
+    ids = batch(4)["input_ids"][:, -prompt:].clamp(min = 12)
+    inputs = dict(input_ids = ids, attention_mask = torch.ones_like(ids))
+    kwargs = settings(max_new_tokens = 6, do_sample = True, use_cache = False, eos_token_id = 95)
+    outs, ends = [], []
+    for routed in (False, True):
+        monkeypatch.setattr(_mixed_adapters, "_routed_lora", lambda model: routed)
+        torch.manual_seed(5)
+        outs.append(model.generate(**inputs, adapter_names = names, **kwargs))
+        ends.append(torch.get_rng_state())
+    assert split() == {"split": 2, "mixed": 1}
+    assert torch.equal(*outs) and torch.equal(*ends)
+
+
+def test_a_refused_batch_leaves_no_static_cache(split, monkeypatch):
+    monkeypatch.setattr(_mixed_adapters, "_most_adapters", lambda *args: 1)
+    model, names = moe_with_adapters("qwen2_moe", **SHARED)
+    inputs, kwargs = batch(4), settings(max_new_tokens = 5, eos_token_id = 95)
+    own = one_call_each(model, names, inputs, **kwargs)
+    kwargs["cache_implementation"] = "static"
+    out = model.generate(**inputs, adapter_names = names, **kwargs)
+    assert split() == {"split": 1, "mixed": 1}
+    assert [tuple(row) for row in out.tolist()] == own
+    monkeypatch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
+    with pytest.raises(ValueError, match = "adapter_names"):
+        model.generate(**inputs, adapter_names = names, **kwargs)
+    assert len(model.generate(**inputs, **kwargs)) == 4
+
+
+@pytest.mark.parametrize("text, calls", [("boom", 1), ("Length of `adapter_names`", 2)])
+def test_an_error_is_raised_as_it_is_and_the_retry_runs_once(model, monkeypatch, text, calls):
+    monkeypatch.setattr(_mixed_adapters, "_most_adapters", lambda *args: 1)
+    error, seen, before = ValueError(text), [], state(model)
+
+    def fails(self, **kwargs):
+        seen.append("adapter_names" in kwargs)
+        raise error
+
+    with pytest.raises(ValueError) as raised:
+        _mixed_adapters._generate_per_adapter(fails)(
+            model, **batch(4), adapter_names = NAMES["2 adapters"][:4], **settings()
+        )
+    assert raised.value is error and seen == [True, False][:calls]
+    assert state(model) == before

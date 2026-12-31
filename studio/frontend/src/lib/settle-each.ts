@@ -3,20 +3,29 @@
 
 const AT_ONCE = 12;
 
-/** At most AT_ONCE requests in flight: a browser drops requests past about a thousand. */
-export async function settleEach<T>(
+/** Runs at most AT_ONCE requests at a time, in order: a browser drops requests past about a thousand. */
+export function takeTurns(atOnce = AT_ONCE): <T>(request: () => Promise<T>) => Promise<T> {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  return async (request) => {
+    if (running < atOnce) running += 1;
+    else await new Promise<void>((start) => waiting.push(start));
+    try {
+      return await request();
+    } finally {
+      // The next one takes over this place.
+      const next = waiting.shift();
+      if (next) next();
+      else running -= 1;
+    }
+  };
+}
+
+export function settleEach<T>(
   items: readonly T[],
   request: (item: T) => Promise<unknown>,
+  atOnce?: number,
 ): Promise<PromiseSettledResult<unknown>[]> {
-  const results: PromiseSettledResult<unknown>[] = new Array(items.length);
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(AT_ONCE, items.length) }, async () => {
-      while (next < items.length) {
-        const at = next++;
-        [results[at]] = await Promise.allSettled([request(items[at])]);
-      }
-    }),
-  );
-  return results;
+  const turn = takeTurns(atOnce);
+  return Promise.allSettled(items.map((item) => turn(() => request(item))));
 }

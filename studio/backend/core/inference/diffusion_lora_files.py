@@ -1731,7 +1731,9 @@ def _load_flux3(pipe: Any, path: str, name: str) -> None:
 
 def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None:
     from . import diffusion_lora_dora as dora
+    from .damaged_files import damaged_file_reason
     from .diffusion_lora import LoraSelectionError
+
     try:
         patched = dora.install()
         _load_adapter(pipe, path, name, family)
@@ -1741,6 +1743,9 @@ def load_adapter(pipe: Any, path: str, name: str, family: Optional[str]) -> None
     except LoraSelectionError:
         raise
     except Exception as exc:
+        damaged = damaged_file_reason(path)
+        if damaged:
+            raise LoraSelectionError(damaged) from exc
         # these families read LoKr and LoRA names themselves and say what is wrong
         why = None if family in NORMALIZED_FAMILIES else _unusable_kind(path, exc)
         if why is None:

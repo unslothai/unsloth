@@ -128,6 +128,8 @@ export interface TrainingConfigState {
   gradientAccumulation: number;
   weightDecay: number;
   warmupSteps: number;
+  /** Embedding runs warm up over this share of the run; null once steps are picked or imported. */
+  warmupRatio: number | null;
   maxSteps: number;
   saveSteps: number;
   saveTotalLimit: number;
@@ -193,6 +195,8 @@ export interface TrainingConfigState {
   finetuneAttentionModules: boolean;
   finetuneMLPModules: boolean;
   targetModules: string[];
+  // Picked or imported by the user, not a preset's.
+  targetModulesTyped: boolean;
   maxPositionEmbeddings: number | null;
   trainingGguf: { model: string; file: string; quant: string | null } | null;
   // Repos Unsloth loads in place of the picked one; null = the picked one.

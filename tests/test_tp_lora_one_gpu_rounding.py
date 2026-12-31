@@ -44,7 +44,7 @@ _PATCHERS = (
     "_patch_lora_input_cast",
     "_patch_lora_base_layer_input_cast",
 )
-_OPTIONAL = ("_install_lora_forward_variant",)
+_OPTIONAL = ("_install_lora_forward_variant", "_patch_lora_first")
 
 
 def _zoo_parts():
@@ -103,6 +103,8 @@ def _generated_forward(flag, peft):
     source = z["_patch_lora_update"](source)
     source = source.replace("def forward", "def unsloth_forward", 1)
     source = z["_patch_lora_input_cast"](source, force_float32 = forced)
+    if not forced and "_patch_lora_first" in z:
+        source = z["_patch_lora_first"](source)
     check = "self._check_forward_args(x, *args, **kwargs)"
     inline = "4bit" in child.lower() and check in source
     source = source.replace(
@@ -249,6 +251,8 @@ def test_tp_lora_matches_one_gpu_forward(flag, dtype, peft, scaling):
         pytest.skip("forced float32 keeps float16 (or float32) base weights")
     if flag is None and peft == "bnb":
         pytest.skip("PEFT's own forward: one case")
+    if flag is None and dtype is torch.bfloat16:
+        pytest.skip("PEFT's own forward rounds the base before the LoRA; tensor parallel does not")
     _check(flag, dtype, peft, scaling)
 
 
@@ -283,10 +287,12 @@ def test_dense_mode_follows_zoo_input_cast():
         assert tpn._one_gpu_lora_mode(proj) == "output"
 
 
-def test_single_vanilla_adapter_keeps_the_base_dtype_under_guarded_zoo():
+def test_single_vanilla_adapter_keeps_the_base_dtype_under_guarded_zoo(monkeypatch):
     if not _guarded_zoo():
         pytest.skip("this unsloth_zoo casts every dense adapter")
+    monkeypatch.setattr(tpn, "_TP_LORA_FIRST", False)
     proj = _with_forward("0", "dense")(torch.bfloat16)
+    monkeypatch.setitem(type(proj).forward.__globals__, "torch_lora_first", False)
     x, grad = _inputs(torch.bfloat16)
     ref = _run(lambda p, xx: p.forward(xx), proj, x, grad)
     proj.__dict__["_unsloth_tp_lora_mode"] = "lora"
