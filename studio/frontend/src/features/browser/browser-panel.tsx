@@ -3020,8 +3020,7 @@ export const BrowserPanel = memo(function BrowserPanel({
               (!activeEntry || activeEntry.kind !== "file") && "browser-web-toolbar flex-wrap",
               floatingFileControls
                 ? "browser-file-toolbar pointer-events-none absolute inset-x-0 top-0 z-20 py-2 *:pointer-events-auto"
-                : // 1px less at the bottom for the page's top border.
-                  "pt-1.5 pb-[calc(var(--spacing)*1.5-1px)]",
+                : "py-1.5",
             )}
           >
             {activeTab && activeEntry?.kind === "file" ? (
