@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
+from types import SimpleNamespace
+
+from core.inference.llama_admission import LlamaAdmissionConfig, LlamaAdmissionQueue
 from routes.inference import (
     _OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS,
     _openai_llama_admission_output_allowance,
+    _openai_llama_admission_recost,
     _openai_llama_admission_tokens,
 )
 
@@ -197,7 +202,7 @@ class TestTheAllowanceFitsTheAdvertisedSlots:
             == _OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS
         )
 
-    def test_a_named_cap_ignores_the_share(self):
+    def test_a_named_cap_inside_the_share_is_charged_as_asked(self):
         assert (
             _openai_llama_admission_output_allowance(
                 256, budget = 2048, prompt_tokens = 10, context_window = 2048, share = 512
@@ -250,3 +255,74 @@ class TestTheAllowanceCannotExceedOneSlot:
             )
             == 248
         )
+
+
+class TestAClientDefaultCapDoesNotHoldTheOtherSlots:
+    """Claude Code sends max_tokens 32000 on every request; charged in full, one ran at a time (#28668)."""
+
+    # The issue's cache: 2 slots under --kv-unified.
+    BUDGET = 154624
+    CAPACITY = 2
+    SHARE = BUDGET // CAPACITY
+
+    def _cost(self, max_tokens, prompt, **kwargs):
+        return _openai_llama_admission_tokens(
+            _chat(max_tokens = max_tokens),
+            budget = self.BUDGET,
+            capacity = self.CAPACITY,
+            context_window = self.BUDGET,
+            counted_prompt_tokens = prompt,
+            **kwargs,
+        )
+
+    def _reserve(self, queue, tokens):
+        return queue.reserve(
+            capacity = self.CAPACITY,
+            config = LlamaAdmissionConfig(),
+            tokens = tokens,
+            budget = self.BUDGET,
+        )
+
+    def test_the_queue_admits_the_issue_s_two_prompts_together(self):
+        async def scenario():
+            queue = LlamaAdmissionQueue("issue-28668")
+            for prompt in (60000, 38000):
+                self._reserve(queue, self._cost(32000, prompt))
+            return queue.snapshot()
+
+        snapshot = asyncio.run(scenario())
+        assert (snapshot.active, snapshot.queued) == (2, 0)
+
+    def test_only_the_part_of_a_cap_past_the_share_is_dropped(self):
+        prompt = 60000
+        room = self.SHARE - prompt
+        for cap, charged in ((room - 1, room - 1), (room, room), (room + 1, room), (32000, room)):
+            assert self._cost(cap, prompt) == prompt + charged, cap
+
+    def test_a_prompt_near_or_past_its_share_keeps_the_flat_allowance(self):
+        for prompt in (self.SHARE - 100, 100000):
+            assert (
+                self._cost(32000, prompt) == prompt + _OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS
+            )
+            assert self._cost(256, prompt) == prompt + 256
+
+    def test_a_tool_loop_opens_and_re_costs_at_the_same_charge(self):
+        payload = _chat(max_tokens = 100000)
+        backend = SimpleNamespace(
+            context_length = self.BUDGET, effective_parallel_slots = self.CAPACITY
+        )
+
+        async def scenario():
+            queue = LlamaAdmissionQueue("issue-28668")
+            opened = self._cost(100000, 100, tool_loop = True)
+            _openai_llama_admission_recost(
+                self._reserve(queue, opened),
+                payload.messages,
+                request = None,
+                llama_backend = backend,
+                payload = payload,
+                output_tokens = 100000,
+            )
+            return opened, queue.snapshot().committed
+
+        assert asyncio.run(scenario()) == (self.SHARE, self.SHARE)
