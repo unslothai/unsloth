@@ -134,7 +134,7 @@ def _run(
             **({"inlinePastes": inline_pastes, "pastedText": True} if inline_pastes else {}),
             "budgets": {
                 "maxSteps": max_steps,
-                "maxSources": 5,
+                "maxSources": max(5, max_steps),
                 "modelTimeoutSeconds": 900,
                 "toolTimeoutSeconds": 10,
             },
