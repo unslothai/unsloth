@@ -2475,7 +2475,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         positions = torch.arange(seqlen, device = device)
         engram_rows = self.engram_rows(input_ids, token_mask, left_context)
         stage = self.__dict__.get("_unsloth_stage_past")
-        if stage is not None:  # pipeline parallel: each stage caches its own layers
+        if stage is not None:
             stage.value = cache
             cache.in_generate = False  # a recording would hold one step's received hidden states
 

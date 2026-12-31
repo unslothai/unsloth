@@ -55,7 +55,7 @@ def test_two_stages_evaluate_and_generate_as_one_process(tmp_path):
     (one,) = _run(tmp_path, 1)
     stages = _run(tmp_path, 2)
     for stage in stages:
-        for key in ("losses", "eval_losses"):  # an evaluation follows every training step
+        for key in ("losses", "eval_losses"):
             assert len(one[key]) == 2
             assert stage[key] == pytest.approx(one[key], abs = 1e-5), key
         for key in ("plain", "left", "left_states"):

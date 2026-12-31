@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One process or two pipeline stages: DPO with an evaluation after every step, then generation."""
-
 import os
 import sys
 
@@ -108,7 +106,6 @@ def everywhere(call):
 
 
 def counted(call):
-    """(result, what the driver counted during the call)."""
     before = {} if driver is None else dict(driver.stats)
     result = everywhere(call)
     after = {} if driver is None else driver.stats
@@ -141,8 +138,6 @@ class Stop(Exception):
 
 
 def broken_off():
-    """An error between two tokens, after which the caller goes on."""
-
     def fail(ids, scores):
         if ids.shape[1] == prompt.shape[1] + 3:
             raise Stop
@@ -166,7 +161,7 @@ found["uncached"] = counted(generate())
 del os.environ["UNSLOTH_DSV41_KV_CACHE"]
 found["stage_past"] = "_unsloth_stage_past" in decoder.__dict__
 
-if world > 1:  # a layer fails inside a token's forward
+if world > 1:
 
     def fail(module, args, output):
         if driver.stats["decode_steps"] - start == 3:

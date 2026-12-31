@@ -804,8 +804,7 @@ class PipelineDriver:
         return mask.dim() == 2 and not bool((mask[:, 1:] < mask[:, :-1]).any() | ~mask[:, -1].all())
 
     def _run_segments(self, kwargs, want_hidden):
-        """DeepSeek-V4.1 moves packed and left-padded sequences to right-padded rows of their own: here, before the
-        batch is cut, and each group of rows is one pipelined forward. None: the rows are plain already."""
+        """Moves packed and left-padded sequences to right-padded rows of their own; None when the rows are plain."""
         import sys
 
         decoder, ids = self.parts.decoder, kwargs["input_ids"]
