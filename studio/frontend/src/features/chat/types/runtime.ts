@@ -11,7 +11,7 @@ export interface InferenceParams {
   engineKvCacheDtype?: "auto" | "fp8";
   engineSeed?: number | null;
   engineGpuMemoryUtilization?: number | null;
-  engineMtp?: "auto" | "on" | "off";
+  engineMtp?: "auto" | "on" | "dflash2" | "off";
   engineParallelRequests?: number | null;
   engine?: InferenceEngineId;
   loadIn4bit?: boolean;

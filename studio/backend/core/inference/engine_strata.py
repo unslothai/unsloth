@@ -23,7 +23,7 @@ _DOWNLOADED_GB = re.compile(r"^\s*Downloading\b.*?\b(\d+(?:\.\d+)?) of (\d+(?:\.
 _RELEASES = "https://github.com/Niko1221/Strata/releases/download"
 # Release assets are mutable: pin the installers of `Strata.version`; each checks the rest itself.
 _INSTALLER_SHA256 = {
-    "install.sh": "d67f9fb21904dad2f19909452e67b79ba7f0fc93454b9447c3a02b91fc0002e4",
+    "install.sh": "78dcd25f3263436f9af8b0cd19734859097610f586d0557b7b489f56e74a61dc",
     "install.ps1": "231b6323ecd99b42ac645056a9c5d162b2e1610ad6d4a8956b24de996c86dde9",
 }
 _FETCH = """
@@ -552,7 +552,7 @@ FULL_INSTALL_REQUIRED = (
 class Strata(ServerEngine):
     id = "strata"
     name = "Strata"
-    version = "0.2.28"
+    version = "0.2.48"
     systems = ("Linux", "Windows")
     formats = ("gguf",)
     gpu_platforms = ("cuda", "rocm")
@@ -714,6 +714,11 @@ class Strata(ServerEngine):
                     mtp = "on" if _auto_drafts(launch.gpu_ids) else mtp
         else:
             model_args = ["--model-path", launch.model_path]
+        # `--mtp` only knows auto|on|off. DFlash2 is named by `--drafting` instead, and
+        # Strata drops the MTP flags of its own accord once DFlash2 is the drafter.
+        drafting = "dflash2" if mtp == "dflash2" else None
+        if drafting:
+            mtp = None
         return Command(
             [
                 sys.executable,
@@ -745,6 +750,7 @@ class Strata(ServerEngine):
                 "--yes",
                 "--no-tui",
                 *(["--mtp", mtp] if mtp else []),
+                *(["--drafting", drafting] if drafting else []),
                 *(
                     ["--parallel", launch.options["parallel_requests"]]
                     if "parallel_requests" in launch.options

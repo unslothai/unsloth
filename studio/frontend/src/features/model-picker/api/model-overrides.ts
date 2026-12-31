@@ -31,7 +31,7 @@ export interface ApiModelOverride {
   engine_kv_cache_dtype?: "auto" | "fp8";
   engine_seed?: number | null;
   engine_gpu_memory_utilization?: number | null;
-  engine_mtp?: "auto" | "on" | "off";
+  engine_mtp?: "auto" | "on" | "dflash2" | "off";
   engine_parallel_requests?: number | null;
   llama_extra_args?: string[];
   max_seq_length?: number;

@@ -33,7 +33,7 @@ export interface PerModelConfig {
   engineKvCacheDtype?: "auto" | "fp8";
   engineSeed?: number | null;
   engineGpuMemoryUtilization?: number | null;
-  engineMtp?: "auto" | "on" | "off";
+  engineMtp?: "auto" | "on" | "dflash2" | "off";
   engineParallelRequests?: number | null;
   engine?: InferenceEngineId;
   /** Default engine only; 4-bit unless false. */
@@ -1166,7 +1166,10 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
       ? normalizeEngineGpuMemoryUtilization(partial.engineGpuMemoryUtilization)
       : null,
     engineMtp:
-      engine === "strata" && (partial.engineMtp === "on" || partial.engineMtp === "off")
+      engine === "strata" &&
+      (partial.engineMtp === "on" ||
+        partial.engineMtp === "dflash2" ||
+        partial.engineMtp === "off")
         ? partial.engineMtp
         : "auto",
     engineParallelRequests:

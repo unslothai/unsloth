@@ -146,8 +146,8 @@ class LoadRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
-    engine_mtp: Literal["auto", "on", "off"] = Field(
-        "auto", description = "Strata's draft layer (strata launch --mtp)."
+    engine_mtp: Literal["auto", "on", "dflash2", "off"] = Field(
+        "auto", description = "Strata's draft layer (strata launch --mtp, or --drafting for dflash2)."
     )
     strata_local_only: bool = Field(
         False, description = "Use only local model weights for a Strata catalog load."
@@ -845,8 +845,8 @@ class ValidateModelRequest(BaseModel):
         description = "Upper bound on the share of each selected GPU the managed engine may claim "
         "(vLLM --gpu-memory-utilization). Unset lets Unsloth size it from free memory.",
     )
-    engine_mtp: Literal["auto", "on", "off"] = Field(
-        "auto", description = "Strata's draft layer (strata launch --mtp)."
+    engine_mtp: Literal["auto", "on", "dflash2", "off"] = Field(
+        "auto", description = "Strata's draft layer (strata launch --mtp, or --drafting for dflash2)."
     )
     engine_parallel_requests: Optional[int] = Field(
         None,
@@ -1901,7 +1901,7 @@ class _InferenceRuntimeFields(BaseModel):
     engine_kv_cache_dtype: Literal["auto", "fp8"] = "auto"
     engine_seed: Optional[int] = None
     engine_gpu_memory_utilization: Optional[float] = None
-    engine_mtp: Literal["auto", "on", "off"] = "auto"
+    engine_mtp: Literal["auto", "on", "dflash2", "off"] = "auto"
     engine_parallel_requests: Optional[int] = None
     engine: EngineChoice = Field(
         "auto",

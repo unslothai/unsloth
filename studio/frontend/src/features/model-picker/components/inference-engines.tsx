@@ -480,8 +480,8 @@ export function InferenceEnginePicker({
   // Physical cards, or CUDA devices on an R570+ MIG host: the kind the listed cards carry.
   onGpuChange: (ids: number[], indexKind: GpuIndexKind | null) => void;
   isGguf?: boolean;
-  mtp?: "auto" | "on" | "off";
-  onMtpChange?: (mtp: "auto" | "on" | "off") => void;
+  mtp?: "auto" | "on" | "dflash2" | "off";
+  onMtpChange?: (mtp: "auto" | "on" | "dflash2" | "off") => void;
   parallelRequests?: number | null;
   onParallelRequestsChange?: (count: number | null) => void;
 }) {
@@ -837,6 +837,7 @@ export function InferenceEnginePicker({
                       <SelectItem value="on">
                         {t("managedEngines.strataOn")}
                       </SelectItem>
+                      <SelectItem value="dflash2">DFlash2</SelectItem>
                       <SelectItem value="off">
                         {t("managedEngines.strataOff")}
                       </SelectItem>

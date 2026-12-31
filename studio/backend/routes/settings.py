@@ -1282,7 +1282,7 @@ class ModelOverridePayload(BaseModel):
     engine_kv_cache_dtype: Optional[Literal["auto", "fp8"]] = None
     engine_seed: Optional[int] = Field(default = None, ge = 0, le = 2**31 - 1)
     engine_gpu_memory_utilization: Optional[float] = Field(default = None, ge = 0.05, le = 0.99)
-    engine_mtp: Optional[Literal["auto", "on", "off"]] = None
+    engine_mtp: Optional[Literal["auto", "on", "dflash2", "off"]] = None
     engine_parallel_requests: Optional[int] = Field(default = None, ge = 1, le = 64)
     # None leaves the stored flags alone; [] clears them.
     llama_extra_args: Optional[list[str]] = None
