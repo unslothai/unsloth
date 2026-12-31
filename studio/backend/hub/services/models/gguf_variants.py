@@ -3357,6 +3357,7 @@ async def _scanned_variants_answer(
                 repo_id,
                 [f for r in requirements_by_quant.values() if r for f in r.expected_files],
                 hf_token,
+                hub_cache,
             )
         )
 

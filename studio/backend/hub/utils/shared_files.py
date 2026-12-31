@@ -400,19 +400,24 @@ def _less_shared_files(plan: dict, root: Path, token) -> dict:
     return {**plan, "entries": fetched, "total_bytes": total}
 
 
-def _for_a_window(work: Callable[[Path, object], _T], token, otherwise: _T) -> _T:
+def _for_a_window(
+    work: Callable[[Path, object], _T],
+    token,
+    otherwise: _T,
+    root: Optional[Path] = None,
+) -> _T:
     """A slow Hub or disk must not hold up the window: it shows the full size then."""
     try:
         from utils.hf_cache_settings import active_hf_hub_cache
 
-        root = Path(active_hf_hub_cache())
+        into = root or Path(active_hf_hub_cache())
         # False is the account without a token; None would send the installation's.
         token = token if token is False else (token or None)
         answer: Future = Future()
 
         def run() -> None:
             try:
-                answer.set_result(work(root, token))
+                answer.set_result(work(into, token))
             except Exception as exc:  # noqa: BLE001
                 answer.set_exception(exc)
 
@@ -432,8 +437,9 @@ def shared_expected_files(
     repo_id: str,
     expected_files: Iterable,
     token = None,
+    root: Optional[Path] = None,
 ) -> dict[str, int]:
-    """Size per path of the planned files that are linked, not fetched."""
+    """Size per path of the planned files that are linked, not fetched, into this cache."""
     files = {
         item.path: (int(item.size or 0), item.sha256) for item in expected_files if item.sha256
     }
@@ -442,7 +448,7 @@ def shared_expected_files(
         on_disk = files_to_share(root)
         return bytes_on_this_pc(repo_id, files, on_disk, root, token) if on_disk else {}
 
-    return _for_a_window(work, token, {}) if files else {}
+    return _for_a_window(work, token, {}, root) if files else {}
 
 
 def shared_repo_bytes(repo_id: str, token = None) -> tuple[int, int]:

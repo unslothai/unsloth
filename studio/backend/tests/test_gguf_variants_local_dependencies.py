@@ -206,7 +206,7 @@ def test_a_requirement_past_its_refresh_ttl_still_counts_without_the_hub(hub_cal
 _REQUIREMENTS = gguf_variants._gguf_all_variant_requirements
 
 
-def test_a_quant_counts_a_projector_that_another_model_has(hub_calls, monkeypatch):
+def test_a_quant_counts_a_projector_that_another_model_has(hub_calls, monkeypatch, tmp_path):
     """Windows without Developer Mode: that file is linked, not downloaded."""
     from huggingface_hub import file_download
     from hub.utils import shared_files, snapshot_reuse
@@ -239,6 +239,11 @@ def test_a_quant_counts_a_projector_that_another_model_has(hub_calls, monkeypatc
         (quant,) = _answer().variants
         assert not quant.downloaded and quant.download_size_bytes == 8 * size
         assert quant.download_remaining_bytes == left
+    # The other model is not in this cache: a drive that cannot link to it.
+    other_drive = tmp_path / "other-drive" / "hub" / repo.name
+    other_drive.mkdir(parents = True)
+    (quant,) = _answer(local_path = str(other_drive)).variants
+    assert quant.download_size_bytes == 8 * size and quant.download_remaining_bytes is None
 
 
 def test_a_live_listing_still_resolves_dependencies(hub_calls, monkeypatch):
