@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { PrecisionOptions } from "../../../lib/precision-denials.ts";
+
+export type UnusedSettings = Record<string, PrecisionOptions> | null;
+
 export type EngineChoice = "auto" | "diffusers" | "sd_cpp";
+export type PickedEngine = Exclude<EngineChoice, "auto">;
 
 export const ENGINE_OPTIONS: Array<[EngineChoice, string]> = [
   ["auto", "Auto"],
@@ -24,15 +29,15 @@ export function engineModelKey(repoId: string | null | undefined, filename: stri
   return repoId && filename ? `${repoId}|${filename}` : "";
 }
 
-function isPick(value: unknown): value is Exclude<EngineChoice, "auto"> {
+function isPick(value: unknown): value is PickedEngine {
   return value === "diffusers" || value === "sd_cpp";
 }
 
-export function readEngineChoices(): Record<string, Exclude<EngineChoice, "auto">> {
+export function readEngineChoices(): Record<string, PickedEngine> {
   try {
     const value = JSON.parse(localStorage.getItem(KEY) ?? "{}");
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    const out: Record<string, Exclude<EngineChoice, "auto">> = {};
+    const out: Record<string, PickedEngine> = {};
     for (const [k, v] of Object.entries(value)) if (isPick(v)) out[k] = v;
     return out;
   } catch {
@@ -40,11 +45,15 @@ export function readEngineChoices(): Record<string, Exclude<EngineChoice, "auto"
   }
 }
 
+export function pickedEngine(repoId: string, filename: string | null | undefined): PickedEngine | undefined {
+  return readEngineChoices()[engineModelKey(repoId, filename)];
+}
+
 export function withEngineChoice(
-  choices: Record<string, Exclude<EngineChoice, "auto">>,
+  choices: Record<string, PickedEngine>,
   modelKey: string,
   choice: EngineChoice,
-): Record<string, Exclude<EngineChoice, "auto">> {
+): Record<string, PickedEngine> {
   if (!modelKey) return choices;
   const next = { ...choices };
   if (isPick(choice)) next[modelKey] = choice;
@@ -62,8 +71,56 @@ export function sendsEngine(kind: string | null | undefined, filename: string | 
   return (filename ?? "").toLowerCase().endsWith(".gguf");
 }
 
-export function engineRequestField(choice: EngineChoice | undefined): Exclude<EngineChoice, "auto"> | undefined {
+export function engineRequestField(choice: EngineChoice | undefined): PickedEngine | undefined {
   return isPick(choice) ? choice : undefined;
+}
+
+const OTHER_ENGINE = { diffusers: "sd_cpp", sd_cpp: "diffusers" } as const;
+const OTHER_ENGINE_WAIT_MS = 5_000;
+
+/** The same file planned for the other engine; null where that engine cannot run it. */
+export async function otherEnginePlan<
+  T extends { plan: { engine?: string | null; plan_failed?: boolean; incompatible_reason?: string | null } },
+>(
+  planned: string | null | undefined,
+  ask: (engine: PickedEngine) => Promise<T>,
+  waitMs = OTHER_ENGINE_WAIT_MS,
+): Promise<T | null> {
+  if (!isPick(planned)) return null;
+  const engine = OTHER_ENGINE[planned];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), waitMs);
+  });
+  const found = await Promise.race([ask(engine).catch(() => null), late]);
+  clearTimeout(timer);
+  // A server that pins the engine answers with its own.
+  if (!found || found.plan.engine !== engine) return null;
+  return found.plan.plan_failed || found.plan.incompatible_reason ? null : found;
+}
+
+interface SizedPlan {
+  engine?: string | null;
+  plan_failed?: boolean;
+  incompatible_reason?: string | null;
+  required_bytes?: number;
+}
+
+/** Files this much larger need that much more RAM, which outweighs 70 s against 84 s a picture. */
+const MUCH_LARGER = 1.5;
+
+export function nativeLeads(diffusers: SizedPlan | null | undefined, native: SizedPlan | null | undefined): boolean {
+  if (diffusers?.engine !== "diffusers" || native?.engine !== "sd_cpp") return false;
+  const [larger, smaller] = [diffusers.required_bytes ?? 0, native.required_bytes ?? 0];
+  return smaller > 0 && larger >= MUCH_LARGER * smaller;
+}
+
+export async function leadingEnginePlan<T extends { plan: SizedPlan }>(
+  auto: T,
+  ask: (engine: PickedEngine) => Promise<T>,
+): Promise<T> {
+  const native = auto.plan.engine === "diffusers" ? await otherEnginePlan(auto.plan.engine, ask, 60_000) : null;
+  return native && nativeLeads(auto.plan, native.plan) ? native : auto;
 }
 
 interface EngineStatus {
@@ -77,6 +134,25 @@ interface EngineStatus {
   supports_lora?: boolean;
   lora_unavailable_reason?: string | null;
   resolved?: Record<string, { source: string; requested?: string | boolean | null }> | null;
+}
+
+/** The values that the next load would not use: null when it may run on PyTorch. */
+export function unusedOnNativeEngine(
+  status: (EngineStatus & { native_unused_settings?: UnusedSettings }) | null | undefined,
+  choice: EngineChoice | undefined,
+  { withoutPyTorch = false, otherModel = false } = {},
+): UnusedSettings {
+  const unused = status?.native_unused_settings ?? null;
+  // With nothing loaded the server sends the list only on an install without PyTorch.
+  if (!status || !unused || withoutPyTorch || !status.loaded) return unused;
+  // Another model waits for its load, and its engine is not known yet.
+  if (otherModel) return null;
+  if (status.engine_forced) return status.engine === "sd_cpp" ? unused : null;
+  const next = hostEngineChoice(choice, status) ?? "auto";
+  if (next !== "auto") return next === "sd_cpp" ? unused : null;
+  // Back to Auto after a pick: the host chooses again, and only a host without a GPU is certain to choose native.
+  const staysNative = status.engine === "sd_cpp" && loadedEngineChoice(status) === "auto";
+  return staysNative || !diffusersEngineOffered(status) ? unused : null;
 }
 
 /** Older backends omitting the flag keep Diffusers. */
@@ -175,9 +251,9 @@ interface LoadedEngineStatus extends EngineStatus {
 
 /** Any accepted status counts: off-page loads are never polled to ready. */
 export function rememberLoadedEngine(
-  choices: Record<string, Exclude<EngineChoice, "auto">>,
+  choices: Record<string, PickedEngine>,
   status: LoadedEngineStatus | null | undefined,
-): Record<string, Exclude<EngineChoice, "auto">> {
+): Record<string, PickedEngine> {
   if (!status?.loaded || status.model_kind !== "gguf") return choices;
   const key = engineModelKey(status.repo_id, status.gguf_filename);
   const choice = loadedEngineChoice(status);

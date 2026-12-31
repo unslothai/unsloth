@@ -278,6 +278,7 @@ import {
   unpinnedLoadContext,
   replayMaxTokensCap,
 } from "./presets/preset-policy";
+import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import {
   isExternalModelId,
@@ -299,13 +300,13 @@ import {
   usePlusMenuPrefsStore,
 } from "./stores/plus-menu-prefs-store";
 import {
+  DEFAULT_GPU_PLACEMENT,
   resolveComparePlacement,
   shouldPinDiffusionPlacement,
 } from "./lib/gpu-placement";
 import {
   reconcilePersistedGpuIds,
   resolveToolsEnabledOnLoad,
-  persistGpuMemoryModeOnLoad,
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
   codeToolsOn,
@@ -912,6 +913,9 @@ export function SharedComposer({
   const loadedVisionDisabledByUser = useChatRuntimeStore(
     (s) => s.loadedVisionDisabledByUser,
   );
+  const loadedVisionNeedsGpu = useChatRuntimeStore(
+    (s) => s.loadedVisionNeedsGpu,
+  );
   const mmprojFallbackReason = useChatRuntimeStore(
     (s) => s.mmprojFallbackReason,
   );
@@ -972,6 +976,7 @@ export function SharedComposer({
     modelLoaded,
     loadError: lastModelLoadError,
     visionDisabledByUser: loadedVisionDisabledByUser,
+    visionNeedsGpu: loadedVisionNeedsGpu,
     mmprojFallbackReason,
   });
   const isCompareMode = Boolean(model1?.id || model2?.id);
@@ -1635,11 +1640,9 @@ export function SharedComposer({
         return;
       }
       // Snapshot at Send: the first load's echo rewrites the live store before model 2 loads.
+      // The store may hold the loaded model's own Manual, which is not the other pane's.
       const compareLoadKnobs = {
-        gpuMemoryMode: store.gpuMemoryMode,
-        gpuLayers: store.gpuLayers,
-        nCpuMoe: store.nCpuMoe,
-        splitRatio: store.splitRatio,
+        ...DEFAULT_GPU_PLACEMENT,
         selectedGpuIds: store.selectedGpuIds,
         selectedGpuIndexKind: store.selectedGpuIndexKind,
       };
@@ -1811,7 +1814,6 @@ export function SharedComposer({
         if (ownConfig.selectedGpuIds != null) {
           await ensureGpuDeviceCache();
         }
-        // A pane's own split is sent, but not the shared snapshot's: that is bounded by another GGUF.
         const {
           gpuMemoryMode: effectiveGpuMemoryMode,
           gpuLayers: effectiveGpuLayers,
@@ -1843,6 +1845,14 @@ export function SharedComposer({
                 compareLoadKnobs.selectedGpuIndexKind,
                 resolvedIsDiffusion === true,
                 llamaGguf,
+              );
+        const effectiveTensorSplit =
+          ownConfig.tensorSplit == null
+            ? compareLoadKnobs.splitRatio
+            : reconcileTensorSplit(
+                ownConfig.tensorSplit,
+                ownConfig.selectedGpuIds,
+                effectiveSelectedGpuIds,
               );
         // Own config only: inheriting the shared snapshot would be treated as a pin.
         const effectiveCustomContextLength = ownConfig.customContextLength;
@@ -1916,7 +1926,7 @@ export function SharedComposer({
                 gpu_memory_mode: effectiveGpuMemoryMode,
                 gpu_layers: effectiveGpuLayers,
                 n_cpu_moe: effectiveNCpuMoe,
-                tensor_split: compareLoadKnobs.splitRatio ?? undefined,
+                tensor_split: effectiveTensorSplit ?? undefined,
                 gpu_ids: effectiveSelectedGpuIds ?? undefined,
               }
             : {}),
@@ -2041,7 +2051,6 @@ export function SharedComposer({
         if (ownConfig.speculativeType == null && !targetIsMlx) {
           saveSpeculativeType(effectiveSpeculativeType);
         }
-        persistGpuMemoryModeOnLoad(resp, effectiveGpuMemoryMode);
         const compareOffload = offloadWarning(offloadCountsFrom(resp));
         if (compareOffload) {
           toast.warning(

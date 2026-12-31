@@ -231,7 +231,10 @@ def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subje
     try:
         with guard, library.overlay_write():
             fingerprint = library.fingerprint(body.id)
-            if fingerprint is None and library.path_derived(body.id):
+            move = "folderId" in body.model_fields_set
+            if (fingerprint is None and library.path_derived(body.id)) or (
+                move and not library.item_exists(body.id)
+            ):
                 raise HTTPException(status_code = 404, detail = "Item not found")
             try:
                 for item_id in library.overlay_ids(body.id):
@@ -240,7 +243,7 @@ def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subje
                         name = body.name.strip() if body.name else None,
                         favorite = body.favorite,
                         folder_id = body.folderId,
-                        move = "folderId" in body.model_fields_set,
+                        move = move,
                         fingerprint = fingerprint
                         if item_id == body.id
                         else library.fingerprint(item_id),

@@ -4705,6 +4705,15 @@ def _split_mixed_param_groups(optimizer):
     splits = _mixed_param_groups(optimizer)
     if splits:
         optimizer.param_groups[:] = split_param_groups(groups)
+    layouts = optimizer.__dict__.get("_legacy_layouts")
+    if layouts:
+        layouts[:] = [
+            [
+                (g["use_muon"], g["params"])
+                for g in split_param_groups([{"use_muon": m, "params": ps} for m, ps in layout])
+            ]
+            for layout in layouts
+        ]
     return splits
 
 
@@ -5563,17 +5572,42 @@ def native_load_optimizer(
     trainer = None,
 ):
     """Collective: every rank reads the full optimizer state (or a sharded directory) and keeps its own shards."""
-    from torch.distributed.checkpoint.state_dict import StateDictOptions, set_optimizer_state_dict
+    from .portable_resume import saved_muon_groups
 
+    root, inner = _native_root(model), _inner_optimizer(optimizer)
     state = path_or_state
     if isinstance(state, (str, os.PathLike)):
         # A sharded directory, or the complete copy a save that stopped mid-swap left beside it.
         resolved = _resolve_dcp_dir(state) if not os.path.isfile(state) else None
         _agree_on_optimizer_format(model, state, resolved is not None)
         if resolved is not None:
-            return native_load_optimizer_sharded(model, optimizer, resolved)
+            with saved_muon_groups(root, inner, _dcp_muon_routes(inner, resolved)):
+                return native_load_optimizer_sharded(model, optimizer, resolved)
     if not isinstance(state, dict):
         state = _load_full_optimizer_state(state)
+    with saved_muon_groups(root, inner, state):
+        return _native_load_full_optimizer(model, optimizer, state, trainer)
+
+
+def _dcp_muon_routes(inner, directory):
+    if not hasattr(inner, "routed_as_saved"):
+        return {}
+    routes = {}
+    for key in _read_dcp_metadata(directory):
+        name, _, kind = key.removeprefix("state.").rpartition(".")
+        if key.startswith("state.") and kind in ("momentum_buffer", "momentum_q", "exp_avg"):
+            routes[name] = kind != "exp_avg"
+    return {"param_groups": [{"params": [n], "use_muon": m} for n, m in routes.items()]}
+
+
+def _native_load_full_optimizer(
+    model,
+    optimizer,
+    state,
+    trainer = None,
+):
+    from torch.distributed.checkpoint.state_dict import StateDictOptions, set_optimizer_state_dict
+
     from .fsdp2_bnb_optim import rename_optimizer_state_for
     from .portable_resume import (
         _adamw_4bit,

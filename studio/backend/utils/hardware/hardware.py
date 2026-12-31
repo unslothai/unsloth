@@ -1984,6 +1984,32 @@ def trains_on_cpu(reason: Optional[str]) -> bool:
     return reason is not None and reason == _CPU_TRAINING_REASON
 
 
+def use_cpu_backend_without_a_gpu(*, keep_allow_cpu: bool = False) -> None:
+    """For a worker process, after detection and before `import unsloth`."""
+    if trains_on_cpu(CHAT_ONLY_REASON):
+        # Wins over the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1 and zoo's own CPU refusals.
+        os.environ["UNSLOTH_FORCE_CPU"] = "1"
+        # The Docker image exports it without a GPU; unsloth then ignores FORCE_CPU and expects CUDA.
+        if not keep_allow_cpu:
+            os.environ.pop("UNSLOTH_ALLOW_CPU", None)
+
+
+def a_gpu_is_broken_or_hidden(studio_device: Optional[str]) -> bool:
+    """A card Studio itself uses and this worker cannot, one behind an empty mask, or a silent NVIDIA driver."""
+    if studio_device not in (None, DeviceType.CPU.value):
+        return True
+    inventory = get_physical_gpu_inventory()
+    hidden = _vendors_masked_off(block_inventory = True)
+    if any(device.get("vendor") in hidden for device in inventory.get("devices") or ()):
+        return True
+    from . import nvidia
+
+    return (
+        "nvidia" in (inventory.get("unanswered") or ())
+        and not nvidia.linux_has_no_nvidia_pci_device()
+    )
+
+
 def current_chat_only_verdict() -> tuple[Optional[str], Optional[str]]:
     reason, detail = CHAT_ONLY_REASON, CHAT_ONLY_DETAIL
     frozen_but_measurable = reason == "detection_failed" and TORCH_IMPORT_ERROR is not None

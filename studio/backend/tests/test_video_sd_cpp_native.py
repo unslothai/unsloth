@@ -31,6 +31,7 @@ from core.inference.sd_cpp_args import (
     build_clip_request,
     build_sd_cpp_clip_command,
 )
+from core.inference.native_unused_settings import unused_settings, VIDEO_SPEEDS
 from core.inference.torch_free import TorchRequiredError
 from core.inference.video_families import detect_video_family
 
@@ -567,6 +568,7 @@ def test_status_after_a_native_load_is_truthful(engine):
         assert status[f"supports_{refused}"] is False
     for name in ("transformer_cache", "speed_mode"):
         assert status["resolved"][name]["status"] == "unsupported"
+    assert status["native_unused_settings"] == unused_settings(VIDEO_SPEEDS)
     with pytest.raises(RuntimeError, match = "could not be used"):
         engine.backend.begin_load(WAN5B[0], gguf_filename = WAN5B[1], transformer_quant = "int8")
     assert "needs PyTorch, which this install does not have" in status["lora_refusal"]
@@ -614,6 +616,18 @@ def test_a_fastwan_file_renders_with_its_three_trained_steps(engine, pick):
         assert "--negative-prompt" not in sent and ("--init-img" in sent) is bool(asked)
 
 
+def test_the_engine_gets_the_models_negative_prompt_unless_a_request_names_one(engine):
+    default = engine.load(WAN5B)["defaults"]["negative_prompt"]
+    assert default
+    size = dict(prompt = "x", width = 64, height = 64, num_frames = 5, steps = 2)
+    clip = engine.backend.generate(**size)
+    assert clip["negative_prompt"] == default
+    assert _opts(engine.argv()[-1], "--negative-prompt") == [default]
+    for asked in (dict(negative_prompt = ""), dict(guidance = 1.0)):
+        clip = engine.backend.generate(**size, **asked)
+        assert not clip["negative_prompt"] and "--negative-prompt" not in engine.argv()[-1]
+
+
 def test_a_renamed_fastwan_file_is_known_by_its_weights(engine, monkeypatch):
     from core.inference import video_dmd
 
@@ -644,6 +658,15 @@ def test_the_picked_gpu_renders(engine, monkeypatch):
     engine.backend.generate(prompt = "x", width = 64, height = 64, num_frames = 5, steps = 1)
     sent = engine.argv()[-1]
     assert sent[sent.index("--backend") + 1] == "diffusion=CUDA1,te=CUDA1,vae=CUDA1"
+
+
+def test_a_native_load_names_attention_settings_it_did_not_use(engine):
+    status = engine.load(WAN5B, attention_backend = "sage", int8_attention = "on")
+    for name in ("attention_backend", "int8_attention"):
+        assert status["resolved"][name]["status"] == "unsupported"
+    # The page shows the record's value first, so it must not hide the attention that runs.
+    assert status["resolved"]["attention_backend"]["value"] is None
+    assert status["attention_backend"] == "flash"
 
 
 def test_an_unsupported_input_is_refused_not_ignored(engine):

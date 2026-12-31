@@ -30,6 +30,8 @@ WITH_DRAFTER = {
     "mid": {"free_mib": 22_600},
     "high": {"free_mib": HIGH},
     "open_chat": {"open_chat_tokens": 140_000},
+    "fit_off": {"extra_args": ["--fit", "off"]},
+    "fa_auto": {"extra_args": ["-fa", "auto"]},
 }
 AS_BEFORE = {
     "below": {"free_mib": LOW - 1},
@@ -47,13 +49,19 @@ AS_BEFORE = {
     "projector_on_cpu": {"extra_args": ["--no-mmproj-offload"]},
     "model_on_cpu": {"extra_args": ["--device", "none"]},
     "dflash_off": {"env": {"UNSLOTH_AUTO_DFLASH": "0"}},
+    # The drafter leaves too little context beside these, or Auto's plan is not the one that starts.
+    "layers": {"extra_args": ["-ngl", "30"]},
+    "all_layers": {"extra_args": ["-ngl", "all"]},
+    "micro_batch": {"extra_args": ["-ub", "4096", "-b", "4096"]},
+    "micro_batch_in_env": {"env": {"LLAMA_ARG_UBATCH": "4096"}},
+    "full_window": {"extra_args": ["--swa-full"]},
+    "kv_in_ram": {"extra_args": ["--no-kv-offload"]},
+    "no_flash_attention": {"extra_args": ["-fa", "off"]},
 }
 # The finished plan with the drafter keeps less than 60% of the context or loses the drafter: today's launch starts.
 COMPARED = {
     "f16_in_env": {"env": {"LLAMA_ARG_CACHE_TYPE_K": "f16", "LLAMA_ARG_CACHE_TYPE_V": "f16"}},
-    "kv_in_ram": {"extra_args": ["--no-kv-offload"]},
     "q8_projector_only": {"free_mib": 22_500, "hide": SMALL[1:]},
-    "no_flash_attention": {"extra_args": ["-fa", "off"]},
     "open_chat_at_the_edge": {"free_mib": 22_290, "open_chat_tokens": 161_000},
 }
 AS_BEFORE.update(COMPARED)

@@ -203,6 +203,7 @@ function ToolButtons({
                 rail ? "text-foreground" : "text-muted-foreground",
               ),
           !opens &&
+            !on &&
             "opacity-40 hover:bg-transparent hover:text-muted-foreground",
           rail
             ? "h-[calc(40px*var(--ui-space-scale,1))]"
