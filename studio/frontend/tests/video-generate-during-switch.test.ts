@@ -44,7 +44,7 @@ function openPage(over: Scope = {}) {
     pickToast: { dismiss() {}, dismissAll() {}, show: () => "toast", setPhase() {} },
     dismissLoadAnyway() {}, dismissModelSettings() {}, hfApiToken() {}, getHfToken() {},
     currentLoadAdvanced: () => ({}), currentMediaCatalog: () => ({ video: [] }), downloadRepoIdFor: () => "repo",
-    videoReapplyTarget: () => ({ repoId: "org/wan", kind: "pipeline" }), videoLoraKind: () => false, looksLikeLocalPath: () => false,
+    h3TaskOfFile: () => undefined, videoReapplyTarget: () => ({ repoId: "org/wan", kind: "pipeline" }), videoLoraKind: () => false, looksLikeLocalPath: () => false,
     useCallback: (fn: unknown) => fn,
     ...over,
   };
