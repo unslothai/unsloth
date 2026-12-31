@@ -55,7 +55,8 @@ function chatSizeLimit(item: LibraryItem): number {
   return item.contentType.startsWith("text/") ? MAX_IMAGE_OR_TEXT_BYTES : MAX_DOCUMENT_BYTES;
 }
 
-function fitsInChat(item: LibraryItem): boolean {
+function fitsInChat(item: LibraryItem | LibraryExample): boolean {
+  if ("src" in item) return item.bytes <= MAX_IMAGE_OR_TEXT_BYTES;
   return item.sizeBytes === null || item.sizeBytes <= chatSizeLimit(item);
 }
 
@@ -173,7 +174,7 @@ export async function downloadLibraryItems(
 
 export async function chatAboutItems(
   navigate: Navigate,
-  items: LibraryItem[],
+  items: (LibraryItem | LibraryExample)[],
 ): Promise<void> {
   if (items.length === 0) {
     toast(translate("library.toast.nothingToChat"), {
@@ -198,7 +199,11 @@ export async function chatAboutItems(
     // Size is bounded while reading: unknown or grown files are only caught here.
     for (const item of chosen) {
       try {
-        files.push(await libraryItemFile(item, chatSizeLimit(item)));
+        files.push(
+          "src" in item
+            ? await libraryExampleFile(item, MAX_IMAGE_OR_TEXT_BYTES)
+            : await libraryItemFile(item, chatSizeLimit(item)),
+        );
       } catch (error) {
         if (!(error instanceof LibraryFileTooLarge)) throw error;
         tooLarge += 1;
@@ -325,6 +330,10 @@ export async function chatWithModel(
       description: translate("library.toast.speechModelDescription"),
     });
     void navigate({ to: "/audio" });
+    return;
+  }
+  if (scanned?.is_embedding || scanned?.is_decision) {
+    toast(translate("library.toast.notChatModel", { name: item.name }));
     return;
   }
   const requestId = createModelConfigHandoffRequestId();

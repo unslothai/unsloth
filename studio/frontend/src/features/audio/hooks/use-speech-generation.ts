@@ -72,6 +72,7 @@ export function ttsDraftKey(field: TtsDraftField, workflow: TtsWorkflow): string
 }
 
 export function useSpeechGeneration({
+  submittedScript,
   workflow,
   status,
   runGeneration,
@@ -81,6 +82,7 @@ export function useSpeechGeneration({
   setSelectedId,
   connection,
 }: {
+  submittedScript?: string;
   workflow: TtsWorkflow;
   runGeneration: RunGeneration;
   connection: SpeakConnection | null;
@@ -286,16 +288,17 @@ export function useSpeechGeneration({
     },
     [setAudioInstructions, audioOptionsModel, workflow],
   );
+  const script = submittedScript ?? prompt;
   const toolRequest = useMemo(
     () =>
       collectToolRequest(
         toolPanels,
         toolValues,
-        { text: prompt },
+        { text: script },
         toolContext,
         audioOptionSpecs,
       ),
-    [toolPanels, toolValues, prompt, toolContext, audioOptionSpecs],
+    [toolPanels, toolValues, script, toolContext, audioOptionSpecs],
   );
   const claimedOptions = useMemo(
     () => claimedOptionNames(toolPanels),
@@ -307,7 +310,7 @@ export function useSpeechGeneration({
   );
 
   const handleGenerate = useCallback(async () => {
-    const text = prompt.trim();
+    const text = script.trim();
     if (!text && !lyricsOptional) return;
     const instructions = audioInstructions.trim();
     const { two } = useSpeechTakes.getState();
@@ -457,6 +460,7 @@ export function useSpeechGeneration({
   }, [
     workflow,
     prompt,
+    script,
     audioInstructions,
     audioLanguage,
     musicGeneration,

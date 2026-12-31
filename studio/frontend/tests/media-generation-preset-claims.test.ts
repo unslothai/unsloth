@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type * as PresetApi from "../src/features/generation-presets/api.ts";
 import { readText } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const IMAGES = readText("../src/features/images/images-page.tsx");
 const VIDEO = readText("../src/features/video/video-page.tsx");
@@ -163,4 +165,24 @@ test("video defers both status seeds to a preset picked during the load", () => 
       seed.indexOf("modelSeeded.current = true;"),
     "the confirmed pick's question is answered once, in the later of the two effects",
   );
+});
+
+test("a preset copy is never resent on a network error, and a named save still is", async () => {
+  const calls: unknown[] = [];
+  const { upsertMediaGenerationPreset } = loadWithStubs<typeof PresetApi>(
+    new URL("../src/features/generation-presets/api.ts", import.meta.url),
+    {
+      "@/features/auth": {
+        authFetch: async (url: string, _init: RequestInit, options?: { retryNetworkErrors?: boolean }) => {
+          calls.push([url, options?.retryNetworkErrors ?? true]);
+          return Response.json({ saved: true });
+        },
+      },
+    },
+  );
+  const preset = { name: "Default 1", params: {} };
+  await upsertMediaGenerationPreset("image", preset, true);
+  await upsertMediaGenerationPreset("image", preset);
+  const url = "/api/settings/generation-presets/image/custom";
+  assert.deepEqual(calls, [[`${url}?copy=true`, false], [url, true]]);
 });

@@ -8023,6 +8023,7 @@ export const pl = {
         "Zostaną załączone po wczytaniu modelu, który je odczytuje: {count}.",
       openFilesFailed: "Nie udało się otworzyć plików",
       editImageFailed: "Nie udało się otworzyć obrazu do edycji",
+      notChatModel: "{name} nie jest modelem czatu",
       speechModel: "{name} to model mowy",
       speechModelDescription: "Wybierz go z menu modeli na stronie Audio.",
       noMediaLink: "Serwer nie zwrócił linku do odtworzenia tego pliku.",

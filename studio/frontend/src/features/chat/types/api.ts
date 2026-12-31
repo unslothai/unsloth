@@ -54,6 +54,7 @@ export interface BackendLoraInfo {
   size_bytes?: number | null;
   audio_type?: string | null;
   is_decision?: boolean;
+  is_embedding?: boolean;
   gguf_base?: string | null;
   gguf_adapter?: string | null;
 }

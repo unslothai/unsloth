@@ -7964,6 +7964,7 @@ export const vi = {
         "{count} tệp sẽ được đính kèm khi một mô hình đọc được chúng được nạp.",
       openFilesFailed: "Không thể mở các tệp",
       editImageFailed: "Không thể mở hình ảnh để chỉnh sửa",
+      notChatModel: "{name} không phải là mô hình trò chuyện",
       speechModel: "{name} là mô hình giọng nói",
       speechModelDescription:
         "Hãy chọn mô hình này từ menu mô hình trên trang Âm thanh.",
