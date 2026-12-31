@@ -47,6 +47,7 @@ from auth.authentication import (
     request_admitted_without_credential,
 )
 from core.inference import hub_replay
+from core.inference.media_folder import load_folder as media_load_folder, plan_in_best_folder
 from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.model_ids import model_changed_msg, public_model_id
 from hub.dependencies import get_hf_token
@@ -225,7 +226,9 @@ def _plan_video_files(
 @hub_replay.replays_plan("video")
 @media_plan_route
 async def video_download_plan(
-    request: VideoLoadRequest, current_subject: str = Depends(get_current_subject)
+    request: VideoLoadRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """The repos + files this pick needs, so the frontend stages them through the Hub
     download manager instead of the load downloading inline. Mirrors /images/download-plan."""
@@ -341,12 +344,17 @@ async def video_download_plan(
                 False,
             )
         plan = await asyncio.to_thread(
-            _plan_video_files,
+            plan_in_best_folder,
+            functools.partial(
+                _plan_video_files,
+                request,
+                backend,
+                kind,
+                gpu_ordinal,
+                allow_device_probe = not training,
+            ),
             request,
-            backend,
-            kind,
-            gpu_ordinal,
-            allow_device_probe = not training,
+            via_api_key,
         )
         if fam is not None:
             from core.inference.video_minimax_h3 import is_h3_native
@@ -433,8 +441,10 @@ async def load_video_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("video", request.load_token), hub_replay.load_request("video", request):
-            loaded = await load_video_model_gated(request, current_subject, user_initiated = True)
+        with preparing_load("video", request.load_token):
+            folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
+            with folder, hub_replay.load_request("video", request):
+                loaded = await load_video_model_gated(request, current_subject, user_initiated = True)
     except HTTPException as exc:
         # Raising loads skip the wrappers; the inner loader redacts native paths, not inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
