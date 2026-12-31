@@ -65240,7 +65240,6 @@ class LlamaCppBackend:
                     _keeps_file_mapped = _moe_cache_candidate and _mem_settings[1]
                     _mode_extras, _mode_env = _fit_extras, _fit_env
                     if _mem_settings[1]:
-                        # The launch strips typed and inherited modes that reserve RAM.
                         _, _mode_extras = apply_model_memory_policy(
                             _fit_extras, settings = _mem_settings
                         )
@@ -66022,7 +66021,6 @@ class LlamaCppBackend:
                         and _pin_refused
                         and _fit_load_mode != self._FIT_LOAD_MODE
                         and _pin_ram_probes
-                        # More free RAM would not pin it.
                         and not _keeps_file_mapped
                     ):
                         _pin_ram_notice = (
