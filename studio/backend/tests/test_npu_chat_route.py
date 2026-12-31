@@ -941,10 +941,10 @@ def test_npu_status_hides_the_owner_runtime_from_managed_accounts(tmp_path, monk
     monkeypatch.setattr(backend, "status", lambda: real)
     monkeypatch.setattr(npu_routes, "get_npu_backend", lambda: backend)
 
-    assert asyncio.run(npu_routes.npu_status("owner")) == real
+    assert asyncio.run(npu_routes.npu_status("owner")) == {**real, "tts_models": []}
     hidden = asyncio.run(arun_as(AccountContext("b" * 32, "bob"), npu_routes.npu_status("bob")))
     assert hidden["supported"] is False and hidden["loaded_model"] is None
-    assert hidden.keys() == real.keys()
+    assert hidden.keys() == real.keys() | {"tts_models"}
 
 
 def test_an_unload_naming_another_npu_model_keeps_the_resident(monkeypatch):

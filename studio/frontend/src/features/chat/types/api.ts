@@ -79,6 +79,7 @@ export interface LoadModelRequest {
 
   force_reload?: boolean;
   alongside?: boolean;
+  voice?: boolean;
   use_saved_settings?: boolean;
   force_cancel_active?: boolean;
   nativePathLease?: string | null;

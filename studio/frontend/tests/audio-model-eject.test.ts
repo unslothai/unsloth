@@ -58,7 +58,7 @@ test("a Speak load asks the same question and forces from the answer", () => {
   );
   assert.match(
     source,
-    /const keepsChat = useChatRuntimeStore\.getState\(\)\.keepModelsLoaded;/,
+    /const keepsChat = onNpu \|\| useChatRuntimeStore\.getState\(\)\.keepModelsLoaded;/,
   );
   assert.match(
     source,

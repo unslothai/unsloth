@@ -12,7 +12,7 @@ from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_m
 
 logger = get_logger(__name__)
 
-STT_ENGINES = ("transformers", "gguf", "mtmd", "audiocpp")
+STT_ENGINES = ("transformers", "gguf", "mtmd", "audiocpp", "npu")
 
 # Serialises load-then-release so two loads on different engines cannot leave both resident.
 _load_lock = threading.Lock()
@@ -30,6 +30,9 @@ def sidecar_for(engine: str) -> Any:
     if engine == "audiocpp":
         from core.inference.stt_audiocpp_sidecar import get_audio_cpp_stt_sidecar
         return get_audio_cpp_stt_sidecar()
+    if engine == "npu":
+        from core.inference.stt_npu_sidecar import get_npu_stt_sidecar
+        return get_npu_stt_sidecar()
     from core.inference.stt_sidecar import get_stt_sidecar
 
     return get_stt_sidecar()
@@ -125,6 +128,9 @@ def _model_is_downloaded(engine: str, model: str) -> bool:
             return stt_audiocpp_sidecar.is_available() and stt_audiocpp_sidecar.is_model_downloaded(
                 model
             )
+        if engine == "npu":
+            from core.inference import stt_npu_sidecar
+            return stt_npu_sidecar.is_model_downloaded(model)
         from core.inference import stt_sidecar
 
         return (

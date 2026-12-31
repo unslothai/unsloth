@@ -145,6 +145,7 @@ function loadLoader(loaded: string[], response: Record<string, unknown> = { is_a
   const loader = loadWithStubs<Loader>(new URL("../src/features/chat/voice/speech-model-loader.ts", import.meta.url), {
     "@/features/audio/audio-page-policy": { chatModelReadsAloud },
     "@/features/audio/audio-workspace-constants": { AUDIO_DEVICE_KEY: "k", TTS_MAX_TOKENS: 8192, TTS_PROMPT_CONTEXT_RESERVE: 2048 },
+    "@/features/audio/npu-speech": { npuTtsModelFor: () => null },
     "@/features/audio/audio-workspace-utils": { audioModelLabel: (id: string) => id.split("/").pop() },
     "@/features/auth": {
       authFetch: async () => ({ ok: true, json: async () => ({ data: loaded.map((id) => ({ id, task: "text-to-speech", loaded: true })) }) }),

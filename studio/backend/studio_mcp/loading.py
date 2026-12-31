@@ -979,7 +979,7 @@ def _unload_media_token(caller: Caller, kind: str, token: str) -> asyncio.Task:
 
 STT_STATUS = "/api/inference/audio/stt/status"
 # Transformers first: Studio's default; it serves unlisted custom Whisper repos.
-STT_ENGINES = ("transformers", "mtmd", "audiocpp", "gguf")
+STT_ENGINES = ("transformers", "mtmd", "audiocpp", "gguf", "npu")
 
 
 async def stt_status(caller: Caller, model: Optional[str] = None) -> dict:

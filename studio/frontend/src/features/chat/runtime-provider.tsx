@@ -3473,6 +3473,7 @@ function useStudioRuntimeAdapters(
     () =>
       new StudioDictationAdapter({
         unlinkHistory: detached,
+        voiceLoop: !detached,
         getThreadId: () => aui.threadListItem().getState().id,
       }),
     [aui, detached],

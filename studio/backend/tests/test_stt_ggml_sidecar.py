@@ -1265,7 +1265,7 @@ def test_unload_all_attempts_every_backend_even_when_one_fails(monkeypatch):
 
     assert excinfo.value.status_code == 500
     # mtmd and audiocpp are included so an engine-less Unload frees their resident servers too.
-    assert attempted == ["transformers", "gguf", "mtmd", "audiocpp"]
+    assert attempted == ["transformers", "gguf", "mtmd", "audiocpp", "npu"]
 
 
 def test_free_stt_frees_gguf_even_when_transformers_unload_raises(monkeypatch):

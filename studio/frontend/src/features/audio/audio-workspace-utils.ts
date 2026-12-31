@@ -9,10 +9,19 @@ import {
   audioCppNameForFileStem,
   isAudioCppFolderId,
 } from "./audio-cpp-catalog";
+import {
+  isNpuSttModel,
+  NPU_STT_MODEL_NAME,
+  NPU_TTS_AUDIO_TYPE,
+  npuTtsModelFor,
+} from "./npu-speech";
 import { lettersToSay } from "./text-language";
 
 export function audioModelLabel(id: string): string {
   if (isAudioCppFolderId(id)) return audioCppDisplayName(id);
+  if (isNpuSttModel(id)) return NPU_STT_MODEL_NAME;
+  const npu = npuTtsModelFor(id);
+  if (npu) return npu.name;
   if (!/^(?:[a-zA-Z]:[\\/]|[\\/]|~)/.test(id)) {
     return audioCppNameForFileStem(id) ?? (id.split("/").pop() || id);
   }
@@ -21,7 +30,12 @@ export function audioModelLabel(id: string): string {
 }
 
 export function loadedAudioKind(audioType: string | null | undefined): string {
-  if (audioType === AUDIO_CPP_TTS_AUDIO_TYPE || audioType === "audio_vlm") return "speech";
+  if (
+    audioType === AUDIO_CPP_TTS_AUDIO_TYPE ||
+    audioType === NPU_TTS_AUDIO_TYPE ||
+    audioType === "audio_vlm"
+  )
+    return "speech";
   if (audioType === AUDIO_CPP_MUSIC_AUDIO_TYPE) return "music";
   if (audioType === AUDIO_CPP_SEP_AUDIO_TYPE) return "separation";
   return audioType ?? "audio";

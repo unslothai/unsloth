@@ -205,6 +205,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
     "@/hooks/use-steady-actions": { useSteadyActions: (actions: unknown) => actions },
     "@/hooks/use-media-rail-width": withPlain({ useMediaRailWidth: () => ({ rootStyle: {} }) }),
     "@/hooks/use-llama-update-check": { useLlamaUpdateCheck: () => ({ status: null, apply: async () => ({ ok: true }) }) },
+    "@/features/npu": withPlain({ useNpuStatus: () => [null, () => {}] }),
     "@/features/tour": withPlain({ useGuidedTourController: () => ({ tourProps: {} }) }),
     "@/features/create": withPlain({ useCreateView: create(() => ({ setPanelOpen: () => {}, setViewing: () => {}, setFavorites: () => {}, viewing: null, favorites: false })), usePictures: () => [], useOnlyFavorites: () => false }),
     "@/features/create/library-examples": { useExampleElsewhere: () => () => {} },

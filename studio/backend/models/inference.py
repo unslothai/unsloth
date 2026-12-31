@@ -206,6 +206,10 @@ class LoadRequest(BaseModel):
         False,
         description = "Load alongside even when it only partly fits the free GPU memory",
     )
+    voice: bool = Field(
+        False,
+        description = "Voice mode's speaking model: kept next to the chat model even with multi-model off",
+    )
     native_path_lease: Optional[str] = Field(
         None, description = "Frontend-visible signed native path grant"
     )
@@ -766,8 +770,8 @@ class TranscribeRequest(SttContextSettings):
     )
     engine: Optional[str] = Field(
         None,
-        description = "STT engine: 'transformers', 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
-        "or 'audiocpp' (audio.cpp); without one, the engine that has the model on the disk",
+        description = "STT engine: 'transformers', 'gguf' (whisper.cpp), 'mtmd' (llama.cpp), "
+        "'audiocpp' (audio.cpp) or 'npu' (AMD NPU); without one, the engine that has the model on the disk",
     )
     device: Optional[Literal["auto", "cpu", "gpu"]] = Field(
         None,
@@ -785,8 +789,8 @@ class SttLoadRequest(SttContextSettings):
     model: Optional[str] = Field(None, description = "STT model id; defaults server-side")
     engine: Optional[str] = Field(
         None,
-        description = "STT engine: 'transformers', 'gguf' (whisper.cpp), 'mtmd' (llama.cpp) "
-        "or 'audiocpp' (audio.cpp); without one, the engine that has the model on the disk",
+        description = "STT engine: 'transformers', 'gguf' (whisper.cpp), 'mtmd' (llama.cpp), "
+        "'audiocpp' (audio.cpp) or 'npu' (AMD NPU); without one, the engine that has the model on the disk",
     )
     device: Optional[Literal["auto", "cpu", "gpu"]] = Field(
         None,

@@ -92,7 +92,13 @@ def test_load_releases_the_other_engines_after_the_target_loads(monkeypatch):
     stt_registry.load("qwen3-asr-0.6b", "mtmd")
 
     # The release follows the load, so a 409 does not cost the engine in use.
-    assert order == ["load:mtmd", "unload:transformers", "unload:gguf", "unload:audiocpp"]
+    assert order == [
+        "load:mtmd",
+        "unload:transformers",
+        "unload:gguf",
+        "unload:audiocpp",
+        "unload:npu",
+    ]
 
 
 def test_load_still_succeeds_when_another_engine_refuses_to_release(monkeypatch):

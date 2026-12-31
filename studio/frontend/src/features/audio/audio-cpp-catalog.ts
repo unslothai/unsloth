@@ -15,7 +15,7 @@ export const AUDIO_CPP_AUDIO_TYPES: ReadonlySet<string> = new Set([
   AUDIO_CPP_SEP_AUDIO_TYPE,
 ]);
 
-export type AudioCppTask = "tts" | "music" | "asr" | "sep";
+export type AudioCppTask = "tts" | "music" | "asr" | "sep" | "vad";
 
 /** Mirrors SeparationSpec.goal in audio_cpp_models.py. */
 export type SeparationGoal = "stems" | "speakers" | "voice" | "restore";
@@ -320,6 +320,7 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
     task: "asr",
     languages: VOXTRAL_LANGUAGES,
   },
+  { id: folder("PulseVAD-GGUF"), task: "vad" },
 ];
 
 /** Shared-repo folders the pickers leave out, and why; the nightly check warns on folders in neither list. */
@@ -339,7 +340,6 @@ export const AUDIO_CPP_UNOFFERED_FOLDERS: Readonly<Record<string, string>> = {
   "PersonaPlex-GGUF": "duplex speech chat has no page",
   "MMS-Forced-Aligner-GGUF": "forced alignment has no page",
   "Sortformer-Diar-4spk-v1-GGUF": "speaker diarization has no page",
-  "PulseVAD-GGUF": "voice activity detection has no page",
   "MuScriptor-Small-GGUF": "music transcription has no page",
   "Samsone-GGUF": "describes audio rather than transcribing it",
 };
@@ -452,7 +452,7 @@ export function isAudioRuntimeGguf(
   );
 }
 
-const TASK_WORKFLOW: Record<AudioCppTask, AudioCppWorkflow> = {
+const TASK_WORKFLOW: Record<Exclude<AudioCppTask, "vad">, AudioCppWorkflow> = {
   tts: "speak",
   music: "music",
   asr: "transcribe",
@@ -460,7 +460,8 @@ const TASK_WORKFLOW: Record<AudioCppTask, AudioCppWorkflow> = {
 };
 
 export function audioCppToolsFor(model: AudioCppModel): readonly AudioCppTool[] {
-  return model.workflows ?? [TASK_WORKFLOW[model.task]];
+  // Speech detection has no Audio page.
+  return model.workflows ?? (model.task === "vad" ? [] : [TASK_WORKFLOW[model.task]]);
 }
 
 export const isJob = (id: string): id is keyof typeof JOB_WORKFLOW => id in JOB_WORKFLOW;

@@ -13,6 +13,11 @@ import {
   audioCppWorkflowsFor,
   isAudioCppFolderId,
 } from "../../audio/audio-cpp-catalog.ts";
+import {
+  isNpuSttModel,
+  NPU_STT_MODEL_BYTES,
+  NPU_STT_MODEL_NAME,
+} from "../../audio/npu-speech.ts";
 import { formatBytes } from "../../hub/lib/format.ts";
 
 /** Mirrored by the backend sidecars; recommended first. */
@@ -83,6 +88,7 @@ export const STT_MODEL_REPOS: Record<DefaultSttModel, string> = {
 };
 export function sttPickerModels(
   downloadedAudioCpp: readonly string[],
+  npuModels: readonly string[] = [],
 ): readonly SttModel[] {
   const listed = new Set(
     STT_PICKER_MODELS.flatMap((model) => [
@@ -96,7 +102,7 @@ export function sttPickerModels(
     listed.add(key);
     return true;
   });
-  return [...STT_PICKER_MODELS, ...extra];
+  return [...npuModels, ...STT_PICKER_MODELS, ...extra];
 }
 
 export const DEFAULT_STT_MODEL: DefaultSttModel = "qwen3-asr-0.6b";
@@ -146,6 +152,7 @@ const STT_MODEL_BYTES: Record<DefaultSttModel, number> = {
 };
 
 export function sttModelName(model: SttModel): string {
+  if (isNpuSttModel(model)) return NPU_STT_MODEL_NAME;
   return (
     STT_MODEL_NAMES[model as DefaultSttModel] ??
     (isAudioCppFolderId(model) ? audioCppDisplayName(model) : model)
@@ -201,6 +208,7 @@ export function sttListedQuantDownloaded(
 }
 
 export function sttModelBytes(model: SttModel): number | undefined {
+  if (isNpuSttModel(model)) return NPU_STT_MODEL_BYTES;
   return STT_MODEL_BYTES[model as DefaultSttModel];
 }
 

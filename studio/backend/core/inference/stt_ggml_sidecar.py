@@ -826,6 +826,7 @@ class GgmlSttSidecar:
                     stderr = subprocess.DEVNULL,
                     stdin = subprocess.DEVNULL,
                     env = _whisper_server_child_env(binary),
+                    **windows_hidden_subprocess_kwargs(),
                     **child_popen_kwargs(),
                 )
                 with self._load_state_lock:

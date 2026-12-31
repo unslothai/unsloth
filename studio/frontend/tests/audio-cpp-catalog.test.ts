@@ -202,8 +202,9 @@ test("recommended models are plain GGUF Audio rows named as on the Hub", () => {
     const group = groupForRepoId(model.id, AUDIO_CATALOG);
     assert.equal(group?.canonicalId, model.id, model.id);
     assert.equal(group?.displayName, audioCppDisplayName(model.id));
-    assert.equal(group?.task, model.task === "asr" ? "stt" : "tts", model.id);
-    assert.equal(audioTaskFor(model.id), model.task === "asr" ? "stt" : "tts");
+    const studioTask = model.task === "asr" ? "stt" : model.task === "vad" ? "vad" : "tts";
+    assert.equal(group?.task, studioTask, model.id);
+    assert.equal(audioTaskFor(model.id), studioTask);
     assert.deepEqual(
       group?.artifacts.map((artifact) => [artifact.format, artifact.loadKind]),
       [["gguf", "gguf"]],
@@ -287,7 +288,7 @@ test("GGUF heuristics treat these rows like any llama.cpp GGUF", () => {
 
 test("speech and music load on the audio runtime without remote code", () => {
   for (const model of AUDIO_CPP_MODELS) {
-    if (model.task === "asr") {
+    if (model.task === "asr" || model.task === "vad") {
       assert.equal(usesNativeAudioRuntime(model.id), false);
       continue;
     }
@@ -559,7 +560,7 @@ test("Settings > Voice lists a downloaded audio.cpp ASR repo the curated list do
     /status\.audiocpp\?\.downloaded_models \?\? \[\]\)\.filter\(\s*\(model\) => sttEngineFor\(model\) === "audiocpp"/,
   );
   assert.match(voiceTab, /audioCppModels=\{audioCppSttModels\}/);
-  assert.match(voiceTab, /sttPickerModels\(audioCppModels\)/);
+  assert.match(voiceTab, /sttPickerModels\(audioCppModels, npuModels\)/);
 });
 
 test("an Audio-page ASR pick sends its quant; other engines and saved keys send none", () => {
@@ -914,7 +915,7 @@ test("YuE2 generates from a style description alone; other music still needs lyr
 
 test("a custom GGUF dictation repo skips the Whisper-only validator", () => {
   const tab = readSrc("features/settings/tabs/voice-tab.tsx");
-  assert.match(tab, /!isCuratedSttModel\(model\) && sttEngineFor\(model\) !== "audiocpp"/);
+  assert.match(tab, /!isCuratedSttModel\(model\) && sttEngineFor\(model\) === "transformers"/);
 });
 
 test("the picked STT quant is remembered with the repo across a restart", () => {

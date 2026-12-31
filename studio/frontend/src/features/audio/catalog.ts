@@ -12,6 +12,7 @@ import {
   AUDIO_CPP_MODELS,
   AUDIO_CPP_MUSIC_AUDIO_TYPE,
 } from "./audio-cpp-catalog";
+import { NPU_TTS_AUDIO_TYPE, npuTtsModelFor } from "./npu-speech";
 import {
   type AudioSttEngine,
   isKnownSttArtifactRepoId,
@@ -27,11 +28,11 @@ export {
   type AudioSttEngine,
 };
 
-export type AudioTask = "tts" | "stt";
+export type AudioTask = "tts" | "stt" | "vad";
 
 // GGUF-runtime speech and music need no remote code.
 const AUDIO_CPP_GENERATION_IDS = AUDIO_CPP_MODELS.filter(
-  (model) => model.task !== "asr",
+  (model) => model.task !== "asr" && model.task !== "vad",
 ).map((model) => model.id.toLowerCase());
 const AUDIO_CPP_MUSIC_IDS = AUDIO_CPP_MODELS.filter(
   (model) => model.task === "music",
@@ -63,6 +64,7 @@ const NATIVE_TTS_AUDIO_TYPES = new Set([
   "moss_tts_nano",
   "higgs_tts3",
   "minimax_music3",
+  NPU_TTS_AUDIO_TYPE,
   ...AUDIO_CPP_AUDIO_TYPES,
 ]);
 const REMOTE_CODE_TTS_AUDIO_TYPES = new Set([
@@ -80,6 +82,7 @@ export function usesNativeAudioRuntime(
 ): boolean {
   return (
     NATIVE_TTS_REPOS.has(normalizedRepoId(repoId)) ||
+    npuTtsModelFor(repoId) !== null ||
     Boolean(audioType && NATIVE_TTS_AUDIO_TYPES.has(audioType))
   );
 }
@@ -118,7 +121,13 @@ export function musicGenerationRequiresCuda(
 
 export function audioTaskFor(repoId: string): AudioTask | null {
   if (isKnownSttArtifactRepoId(repoId)) return "stt";
+  if (npuTtsModelFor(repoId)) return "tts";
   return groupForRepoId(repoId, AUDIO_CATALOG)?.task ?? null;
+}
+
+export function audioPageTaskFor(repoId: string): "tts" | "stt" | null {
+  const task = audioTaskFor(repoId);
+  return task === "vad" ? null : task;
 }
 
 export function ggufSiblingFor(repoId: string): string | null {

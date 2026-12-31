@@ -29,6 +29,7 @@ _ENGINE_ALIASES = {
     "audiocpp": "audiocpp",
     "audio_cpp": "audiocpp",
     "audio.cpp": "audiocpp",
+    "npu": "npu",
 }
 
 
@@ -47,6 +48,10 @@ def _engine_for(model: str, engine: Optional[str]) -> Optional[str]:
     # The llama.cpp Qwen3-ASR repos are not audio.cpp models, whatever engine was named.
     if model and _is_mtmd(model):
         return "mtmd"
+    from core.inference.stt_npu_sidecar import is_npu_stt_model
+
+    if is_npu_stt_model(model):
+        return "npu"
     if engine is not None and str(engine).strip():
         return _ENGINE_ALIASES.get(str(engine).strip().lower())
     if not model:
@@ -116,7 +121,7 @@ def vocabulary_prompt(header: Optional[str]) -> Optional[str]:
 
 def takes_accent_hint(engine: Optional[str]) -> bool:
     # Qwen3-ASR's context only: Whisper's prompt conditions style, and an accent there raised EdAcc WER.
-    return engine == "mtmd"
+    return engine in ("mtmd", "npu")
 
 
 def connection_takes_accent_hint(model: Optional[str]) -> bool:
@@ -165,7 +170,7 @@ def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
         result["engine"] = resolved_engine
         result["max_seconds"] = max_seconds_for(resolved_engine)
         result["accent_hint"] = takes_accent_hint(resolved_engine)
-        result["vocabulary"] = resolved_engine == "mtmd"
+        result["vocabulary"] = resolved_engine in ("mtmd", "npu")
         result["translate"] = _translates(resolved_engine, model)
         if resolved_engine != "audiocpp" or not model:
             return result
