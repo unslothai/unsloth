@@ -16287,15 +16287,10 @@ def _give_back_after_oom(trainer, planner, marks):
     return "less" if again else "kept" if kept else "cached"
 
 
-_GRAPHS_FIRST = False
-
-
 def _graphs_stay(planner):
     """Recomputing costs time for one long batch, a run without CUDA graphs for every batch: they go the second time."""
     import sys
 
-    if _GRAPHS_FIRST:
-        return False
     if planner is not None and planner.can_give_back:
         return not planner.oom_seen
     cache = sys.modules.get("unsloth.kernels.dequant_cache")

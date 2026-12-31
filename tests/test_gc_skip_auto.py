@@ -44,7 +44,6 @@ NAMES = (
     "_holds_graph_pool",
     "_held_grad_marks",
     "_grad_marks",
-    "_GRAPHS_FIRST",
     "graph_pool_room",
     "_gguf_int8_after_oom",
     "_gguf_int8_can_leave",
