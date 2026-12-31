@@ -19497,7 +19497,7 @@ def _qwen4_windows_desktop_prompts(cmd: Sequence[str], env: Mapping[str, str]) -
 
 
 def _qwen4_windows_24gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Timed on an RTX 5090 at 22,400 and 23,564 MiB free."""
+    """Timed at 22,400 and 23,564 MiB free: RTX 5090 under Windows, RTX 4090 with this launch under Linux."""
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -23508,7 +23508,7 @@ _PIN_OPT_INS = (
             when = _qwen4_windows_24gb_prompts,
             host = _x86_64_windows,
             free_mib = (21 * 1024, 24 * 1024),
-            cuda_sms = frozenset({120}),
+            cuda_sms = frozenset({89, 120}),
             min_link_gbps = _PCIE_4_X8_GBPS,
             markers = (b"LLAMA_MOE_EXPERTS_AT",),
         )
