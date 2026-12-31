@@ -163,11 +163,12 @@ def test_the_audio_list_opens_no_online_only_file(drive, monkeypatch):
     audio_cpp_models.forget()
     try:
         listed = [model.display_name for model in audio_cpp_models.downloaded_models()]
+        assert (sorted(listed), opened) == (["Kokoro-82M-GGUF", "Voices-GGUF"], [])
+        # A load right after the list reads the files itself.
+        audio_cpp_models.resolve("someone/Voices-GGUF", network = False)
+        assert set(opened) == {"one-q8_0.gguf", "two-q8_0.gguf"}
     finally:
         audio_cpp_models.forget()
-    assert (sorted(listed), opened) == (["Kokoro-82M-GGUF", "Voices-GGUF"], [])
-    audio_cpp_models.read_local_header(file)
-    assert opened == [file.name]
 
 
 def test_a_load_still_reads_an_online_only_file(drive):

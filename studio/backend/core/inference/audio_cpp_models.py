@@ -43,7 +43,7 @@ from core.inference.audio_cpp_voices import (
 from loggers import get_logger
 from utils.gguf_archs import llama_cpp_architectures
 from utils.paths.path_utils import left_unread_in_a_list
-from utils.scan_memo import in_scan_memo, memoized
+from utils.scan_memo import in_scan_memo, memoized, scan_memo_active
 from utils.utils import hf_env_offline
 
 logger = get_logger(__name__)
@@ -3439,6 +3439,8 @@ def resolve(
         _token_id(hf_token),
         tuple(tags),
         gguf_hint or "",
+        # A list leaves online-only files unread, so a load must not take its answer.
+        scan_memo_active(),
     )
     with _resolve_lock:
         hit = _resolve_cache.get(key)
