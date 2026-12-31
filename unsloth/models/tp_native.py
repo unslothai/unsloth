@@ -9408,6 +9408,11 @@ def _tp_repeated_rows(data_loader, dp_size, split_batches):
     )
 
 
+def _cp_trainer_sizes_the_rows(trainer):
+    from .pp_native import is_pipeline_parallel
+    return _env_data_layout() is not None and not is_pipeline_parallel(trainer.model)
+
+
 def _tp_own_rollouts(trainer):
     rollout = getattr(trainer, "rollout_func", None)
     if rollout is not None:
@@ -9427,7 +9432,7 @@ def _tp_refuse_split_groups(trainer, dp_size):
         or not num_generations
         or not steps
         or _tp_own_rollouts(trainer)
-        or _env_data_layout() is not None
+        or _cp_trainer_sizes_the_rows(trainer)
     ):
         return
     rows = (getattr(trainer, "_train_batch_size", None) or args.per_device_train_batch_size) * steps
@@ -9456,7 +9461,7 @@ def _tp_grpo_eval_batch(
             c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
         )
         or _tp_own_rollouts(trainer)  # also vLLM's, until _tp_share_vllm ran
-        or _env_data_layout() is not None
+        or _cp_trainer_sizes_the_rows(trainer)
     ):
         return
     generations = (

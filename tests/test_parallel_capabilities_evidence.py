@@ -860,7 +860,7 @@ def test_legacy_layout_cell_cites_real_test_ids(layout):
         {"moe": True},
         {"packing": True},
         {"compile": "block"},
-        {"cp": 2, "cp_backend": "ulysses"},
+        {"cp": 4, "cp_backend": "ulysses"},
         {"trainer": "sft"},
         {"family": "qwen3"},
         {"attention": "sdpa"},
