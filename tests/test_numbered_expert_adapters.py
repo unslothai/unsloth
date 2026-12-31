@@ -238,6 +238,10 @@ def _assert_same(live, saved):
         )
 
 
+def _open(model, folder, **kwargs):
+    return PeftModel.from_pretrained(model, folder, torch_device = "cpu", **kwargs)
+
+
 def _refused_without_conversion(load):
     """PEFT before 0.19 cannot put per-expert LoRA on stacks: that has to be an error."""
     if CONVERTS or not STACKED:
@@ -259,9 +263,9 @@ TARGETS = {
 @pytest.mark.parametrize("targets", TARGETS)
 def test_every_saved_update_is_used(tmp_path, family, targets):
     saved = _adapter(tmp_path, family, TARGETS[targets])
-    if _refused_without_conversion(lambda: PeftModel.from_pretrained(_model(family), tmp_path)):
+    if _refused_without_conversion(lambda: _open(_model(family), tmp_path)):
         return
-    model = PeftModel.from_pretrained(_model(family), tmp_path)
+    model = _open(_model(family), tmp_path)
     _assert_same(_live_updates(model), saved)
 
 
@@ -286,9 +290,9 @@ def test_every_saved_update_is_used(tmp_path, family, targets):
 )
 def test_scale_and_rank_of_the_saved_adapter(tmp_path, config):
     saved = _adapter(tmp_path, "Qwen3Moe", **config)
-    if _refused_without_conversion(lambda: PeftModel.from_pretrained(_model("Qwen3Moe"), tmp_path)):
+    if _refused_without_conversion(lambda: _open(_model("Qwen3Moe"), tmp_path)):
         return
-    _assert_same(_live_updates(PeftModel.from_pretrained(_model("Qwen3Moe"), tmp_path)), saved)
+    _assert_same(_live_updates(_open(_model("Qwen3Moe"), tmp_path)), saved)
 
 
 def test_only_the_trained_layers_get_expert_lora(tmp_path):
@@ -298,9 +302,9 @@ def test_only_the_trained_layers_get_expert_lora(tmp_path):
         r".*\.layers\.1\..*\.(q_proj|gate_proj|up_proj|down_proj)",
         skip = lambda n: ".layers.0." in n,
     )
-    if _refused_without_conversion(lambda: PeftModel.from_pretrained(_model("Olmoe"), tmp_path)):
+    if _refused_without_conversion(lambda: _open(_model("Olmoe"), tmp_path)):
         return
-    live = _live_updates(PeftModel.from_pretrained(_model("Olmoe"), tmp_path))
+    live = _live_updates(_open(_model("Olmoe"), tmp_path))
     assert not [name for name in live if ".layers.0." in name]
     _assert_same(live, saved)
 
@@ -312,17 +316,19 @@ def test_down_proj_alone(tmp_path):
         _written_by_unsloth(["q_proj", "down_proj"]),
         skip = lambda n: n.endswith(("gate_proj", "up_proj")),
     )
-    if _refused_without_conversion(lambda: PeftModel.from_pretrained(_model("Olmoe"), tmp_path)):
+    if _refused_without_conversion(lambda: _open(_model("Olmoe"), tmp_path)):
         return
-    _assert_same(_live_updates(PeftModel.from_pretrained(_model("Olmoe"), tmp_path)), saved)
+    _assert_same(_live_updates(_open(_model("Olmoe"), tmp_path)), saved)
 
 
 def test_second_adapter_and_transformers_load_adapter(tmp_path):
     saved = _adapter(tmp_path, "Qwen3Moe")
     model = get_peft_model(_model("Qwen3Moe"), LoraConfig(r = 1, target_modules = ["o_proj"]))
-    if not _refused_without_conversion(lambda: model.load_adapter(tmp_path, adapter_name = "old")):
+    if not _refused_without_conversion(
+        lambda: model.load_adapter(tmp_path, adapter_name = "old", torch_device = "cpu")
+    ):
         model = get_peft_model(_model("Qwen3Moe"), LoraConfig(r = 1, target_modules = ["o_proj"]))
-        model.load_adapter(tmp_path, adapter_name = "old")
+        model.load_adapter(tmp_path, adapter_name = "old", torch_device = "cpu")
         _assert_same(_live_updates(model, "old"), saved)
     if STACKED and (Version(transformers.__version__) < Version("5.7") or not CONVERTS):
         return  # its own load_adapter fails there for every adapter of these models
@@ -333,7 +339,9 @@ def test_second_adapter_and_transformers_load_adapter(tmp_path):
 
 
 @pytest.mark.skipif(not STACKED, reason = "Transformers 4 keeps gate_proj and up_proj apart")
-@pytest.mark.parametrize("kind", ["gate_alone", "two_scales", "dora"])
+@pytest.mark.parametrize(
+    "kind", ["gate_alone", "two_scales", "one_expert_scaled", "some_experts", "dora"]
+)
 def test_what_a_stack_cannot_hold_is_refused(tmp_path, kind):
     if kind == "gate_alone":
         _adapter(
@@ -344,10 +352,27 @@ def test_what_a_stack_cannot_hold_is_refused(tmp_path, kind):
         )
     elif kind == "dora":
         _adapter(tmp_path, "Olmoe", use_dora = True)
+    elif kind == "one_expert_scaled":
+        _adapter(
+            tmp_path, "Olmoe", TARGETS["own_regex"], alpha_pattern = {r"experts\.3\.\w+": 2 * ALPHA}
+        )
+    elif kind == "some_experts":
+        _adapter(
+            tmp_path,
+            "Olmoe",
+            r".*(q_proj|experts\.[02]\.\w+_proj)",
+            skip = lambda n: re.search(r"experts\.[13]\.", n),
+        )
     else:
         _adapter(tmp_path, "Olmoe", TARGETS["own_regex"], alpha_pattern = {"gate_proj": 1})
     with pytest.raises(RuntimeError, match = "Transformers 4"):
-        PeftModel.from_pretrained(_model("Olmoe"), tmp_path)
+        _open(_model("Olmoe"), tmp_path)
+
+
+def test_a_hub_token_does_not_stay_in_the_config(tmp_path):
+    _adapter(tmp_path, "Olmoe", ["q_proj"], skip = lambda n: ".experts." in n)
+    model = _open(_model("Olmoe"), tmp_path, token = "hf_not_a_real_token")
+    assert "hf_not_a_real_token" not in str(vars(model.peft_config["default"]))
 
 
 @pytest.mark.skipif(not STACKED, reason = "nothing is stacked")
@@ -359,7 +384,7 @@ def test_resume_into_an_adapter_of_another_shape_says_what_to_do(tmp_path):
     )
     model = get_peft_model(_model("Olmoe"), config)
     with pytest.raises(RuntimeError, match = "Transformers 4"):
-        model.load_adapter(tmp_path, adapter_name = "default", is_trainable = True)
+        model.load_adapter(tmp_path, adapter_name = "default", is_trainable = True, torch_device = "cpu")
 
 
 def _as_dict(config):
@@ -385,7 +410,7 @@ def test_adapters_of_transformers_5_and_new_regexes_stay_as_they_are(tmp_path, m
     monkeypatch.setattr(
         fixes, "_retarget_numbered_experts", None, raising = False
     )  # must not be reached
-    again = PeftModel.from_pretrained(_model("Olmoe"), tmp_path)
+    again = _open(_model("Olmoe"), tmp_path)
     after = _as_dict(again.peft_config["default"])
     assert {k: before[k] for k in before if k != "inference_mode"} == {
         k: after[k] for k in after if k != "inference_mode"
@@ -404,10 +429,8 @@ def test_adapters_of_transformers_5_and_new_regexes_stay_as_they_are(tmp_path, m
 )
 def test_saved_again_it_opens_with_the_same_updates(tmp_path, config):
     saved = _adapter(tmp_path / "old", "Qwen3Moe", **config)
-    model = PeftModel.from_pretrained(_model("Qwen3Moe"), tmp_path / "old")
+    model = _open(_model("Qwen3Moe"), tmp_path / "old")
     model.save_pretrained(tmp_path / "new")
     keys = load_file(tmp_path / "new" / "adapter_model.safetensors")
     assert not [key for key in keys if re.search(r"experts\.\d", key)]
-    _assert_same(
-        _live_updates(PeftModel.from_pretrained(_model("Qwen3Moe"), tmp_path / "new")), saved
-    )
+    _assert_same(_live_updates(_open(_model("Qwen3Moe"), tmp_path / "new")), saved)

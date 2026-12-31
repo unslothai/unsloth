@@ -13274,7 +13274,8 @@ def _expert_stacks(model):
 
 def _numbered_expert_shapes(peft_config, model):
     """{experts module: {index: {tensor: shape}}} of a saved adapter with one LoRA per expert, if the model has stacks."""
-    source = getattr(peft_config, "_unsloth_adapter_source", None)
+    # Read once and dropped: it may hold a Hub token, and the config is pickled with the model.
+    source = vars(peft_config).pop("_unsloth_adapter_source", None)
     if (
         source is None
         or getattr(peft_config, "target_parameters", None)
@@ -13308,18 +13309,30 @@ def _numbered_expert_lora(twc, peft_config, model):
         return (patterns or {}).get(get_pattern_key((patterns or {}).keys(), name), default)
 
     rslora = getattr(peft_config, "use_rslora", False)
+
+    def ranks_and_scales(saved):
+        out = {}
+        for name, (rank, *_) in saved.items():
+            if name.endswith(".lora_A.weight"):
+                module = name.removeprefix(_PEFT_PREFIX).removesuffix(".lora_A.weight")
+                alpha = lookup(peft_config.alpha_pattern, module, peft_config.lora_alpha)
+                out[module.rpartition(".")[2]] = rank, alpha / (rank**0.5 if rslora else rank)
+        return out
+
+    uneven = RuntimeError(
+        "Unsloth: This LoRA was saved with Transformers 4 and trains only some of the MoE experts of a layer, or "
+        "gives them different r or lora_alpha. Transformers 5 has one stack for all experts of a layer, which cannot "
+        "hold these updates. Use Transformers 4.57.6 for this adapter."
+    )
     found = {}
     for experts in blocks.values():
         # One expert shows where PEFT's own weight conversion puts this block, and with which rank.
         saved = experts[min(experts)]
-        scales = {}
-        for name, shape in saved.items():
-            if name.endswith(".lora_A.weight"):
-                module = name.removeprefix(_PEFT_PREFIX).removesuffix(".lora_A.weight")
-                alpha = lookup(peft_config.alpha_pattern, module, peft_config.lora_alpha)
-                scales[module] = alpha / (shape[0] ** 0.5 if rslora else shape[0])
-        from_down = {s for m, s in scales.items() if m.endswith((".down_proj", ".w2"))}
-        from_both = [s for m, s in scales.items() if not m.endswith((".down_proj", ".w2"))]
+        scales = ranks_and_scales(saved)
+        if any(ranks_and_scales(other) != scales for other in experts.values()):
+            raise uneven
+        from_down = {s for m, (_, s) in scales.items() if m in ("down_proj", "w2")}
+        from_both = [s for m, (_, s) in scales.items() if m not in ("down_proj", "w2")]
         fused = any("gate_up_proj" in weights for weights in stacks.values())
         if fused and from_both and (len(from_both) != 2 or len(set(from_both)) != 1):
             raise RuntimeError(
@@ -13339,6 +13352,9 @@ def _numbered_expert_lora(twc, peft_config, model):
             stack = "gate_up_proj" if module != owner else "down_proj"
             scale = from_both[0] if module != owner and from_both else next(iter(from_down), None)
             if is_a and scale is not None and stack in stacks.get(owner, ()):
+                shape = stacks[owner][stack]
+                if len(shape) == 3 and shape[0] != len(experts):
+                    raise uneven
                 rank = tensor.shape[0]
                 alpha = round(scale * (rank**0.5 if rslora else rank), 9)
                 found[owner, stack] = rank, int(alpha) if alpha == int(alpha) else alpha
@@ -13510,22 +13526,15 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
 
     @functools.wraps(original_convert)
     def convert_peft_config_for_transformers(peft_config, model, *args, **kwargs):
+        numbered = _numbered_expert_lora(twc, peft_config, model)
         # Resolved target_parameters already name the fused stacks; converting again widens them.
         if preserve_parameter_targets and getattr(peft_config, "target_parameters", None):
             return
-        numbered = _numbered_expert_lora(twc, peft_config, model)
         if numbered:
             targets = peft_config.target_modules or ()
             if not any("." in t for t in ([targets] if isinstance(targets, str) else targets)):
                 # PEFT converts plain names itself, a router included; only its scale is wrong for rsLoRA.
-                source, peft_config._unsloth_adapter_source = (
-                    peft_config._unsloth_adapter_source,
-                    None,
-                )
-                try:
-                    convert_peft_config_for_transformers(peft_config, model, *args, **kwargs)
-                finally:
-                    peft_config._unsloth_adapter_source = source
+                convert_peft_config_for_transformers(peft_config, model, *args, **kwargs)
             return _retarget_numbered_experts(peft_config, model, numbered)
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
