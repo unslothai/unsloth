@@ -498,6 +498,17 @@ def test_a_finished_run_leaves_little_to_read_in_a_large_window(chat, monkeypatc
     assert 0 < report["prompt_tokens_after"] - 18000 // 3 - turn_record._RUN_TOKENS < 4096
 
 
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_run_too_large_to_keep_is_not_brought_back(chat, saved):
+    chat = chat(saved = saved)
+    chat.output = lambda command: f"{command} line\n" * 480
+    chat.say("Read all files.", calls = 2)
+    sent, report = chat.say("Make a commit. " + "x " * 3000)
+    assert report["dropped_messages"] and not turn_record._SENT
+    before = _own(sent[-1])
+    assert _own(chat.say("Thanks.")[0][0])[: len(before)] == before
+
+
 def test_a_run_whose_calls_share_one_id_is_dropped_once(chat):
     chat = chat(ids = "call_0")
     chat.say("Read all files.", calls = 23)

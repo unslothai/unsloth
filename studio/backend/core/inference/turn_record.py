@@ -1636,6 +1636,8 @@ class TurnRecord:
         whole = next((i for i, m in enumerate(rows or ()) if m is source_of(messages[asked])), None)
         if whole is None:
             # Without a record of it, each later message would be cut and read anew.
+            if sent:
+                self._store()
             return None
         bare = any(isinstance(m, WithoutThought) for m in messages[at + 1 : asked])
         self._sent = sent._replace(settled = whole, bare = bare)
