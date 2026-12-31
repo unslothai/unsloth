@@ -1825,7 +1825,6 @@ function VideoGenerator({
   }, [forgetEndFrame, forgetClip, forgetReferences]);
   const chosen = useRef({ heldStart, firstFrame, lastFrame, continuationClip });
   chosen.current = { heldStart, firstFrame, lastFrame, continuationClip };
-  /** Create works from text alone. Returns what brings the frames or the clip back, unless others were added since. */
   const openCreate = useCallback(() => {
     const before = chosen.current;
     const start = continued.current?.dataUrl === before.firstFrame ? continued.current : null;
