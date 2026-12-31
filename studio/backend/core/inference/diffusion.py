@@ -66,7 +66,11 @@ from .diffusion_gguf_pipeline import load_whole_pipeline_gguf, whole_pipeline_gg
 from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
-from .diffusion_rocm_discrete import rocm_discrete_streams_int8
+from .diffusion_rocm_discrete import (
+    ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES,
+    rocm_discrete_streams_int8,
+    rocm_hosted_int8_placement,
+)
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
 from . import (
@@ -8506,6 +8510,18 @@ class DiffusionBackend:
     def _pipeline_int8_ram_refusal(self, fam: Any, kwargs: dict) -> Optional[str]:
         """The refusal of a pipeline load, asked before the unload and the download."""
         try:
+            if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
+                from .diffusion_minimax_h3_image import ram_refusal
+                ordinal = kwargs.get("gpu_ordinal")
+                with media_plan_scope(), diffusion_device_scope(ordinal):
+                    return ram_refusal(
+                        self._target_for_ordinal(fam, ordinal),
+                        transformer_quant = kwargs.get("transformer_quant"),
+                        text_encoder_quant = kwargs.get("text_encoder_quant"),
+                        local_encoder = (
+                            Path(kwargs["repo_id"]).expanduser() / "text_encoder" / "config.json"
+                        ).is_file(),
+                    )
             if (
                 kwargs.get("transformer_prequant_path")
                 or (refusal := self._int8_ram_refusal(fam)) is None
@@ -11619,7 +11635,6 @@ class DiffusionBackend:
         local_files_only: bool,
         text_encoder_quant: Optional[str],
     ) -> Optional[str]:
-        """int8 when an explicit int8 pick on ROCm RDNA can seed from the hosted ConvRot file; resident plans only."""
         try:
             if (
                 _rocm_hosted_int8_route_reason(
@@ -11686,7 +11701,7 @@ class DiffusionBackend:
                 device_memory_override = replace(memory, free_mib = memory.total_mib),
                 text_encoder_quant = text_encoder_quant,
             )
-            if planned is None or not plan_keeps_transformer_resident(planned):
+            if rocm_hosted_int8_placement(fam, target, planned) is None:
                 return None
 
             def on_disk() -> bool:
@@ -11714,7 +11729,7 @@ class DiffusionBackend:
                     device_memory_override = free_now,
                     text_encoder_quant = text_encoder_quant,
                 )
-                if live is not None and not plan_keeps_transformer_resident(live):
+                if live is not None and rocm_hosted_int8_placement(fam, target, live) is None:
                     logger.info(
                         "diffusion.denoiser_prequant: the hosted int8 file is not downloaded: other programs use the "
                         "card (%s of %s MiB free) and the load would decline it",
@@ -12534,7 +12549,13 @@ class DiffusionBackend:
                     "text_encoder_quant": text_encoder_quant,
                 },
             )
-        if kind == "pipeline" and fam is not None and allow_device_probe:
+        # A plan for training asks no verdict: that load is another one.
+        if (
+            kind == "pipeline"
+            and fam is not None
+            and allow_device_probe
+            and (memory_verdict or not h3_image)
+        ):
             incompatible = incompatible or self._pipeline_int8_ram_refusal(
                 fam,
                 {
@@ -14103,12 +14124,11 @@ class DiffusionBackend:
                     seeded_placement = self._seeded_offload_placement(
                         seeded_plan, pipeline_seed_scheme, fam, speed_mode
                     )
-                    if (
-                        seeded_placement is not None
-                        and not dense_transformer_supported(target)
-                        and (
-                            not plan_keeps_transformer_resident(seeded_placement)
-                            or _rocm_hosted_int8_route_reason(
+                    if not dense_transformer_supported(target):
+                        # Re-checked: a compile probe after planning can turn the tier off.
+                        seeded_placement = (
+                            None
+                            if _rocm_hosted_int8_route_reason(
                                 fam,
                                 target,
                                 transformer_quant,
@@ -14118,10 +14138,8 @@ class DiffusionBackend:
                                 cpu_offload = cpu_offload,
                             )
                             is None
+                            else rocm_hosted_int8_placement(fam, target, seeded_plan)
                         )
-                    ):
-                        # ROCm hosted int8 is resident only; re-check, as a compile probe after planning can turn its tier off.
-                        seeded_placement = None
                     if seeded_placement is None:
                         # Live free memory can undercut the CAPACITY the plan settled this against.
                         logger.info(
@@ -17017,8 +17035,18 @@ class DiffusionBackend:
                         split_expected = _cut_expected(
                             pipe, plan, fam, target, split_refine, split_speed
                         )
+                    # Compile waits for the third picture: compiled at the first, this streamed INT8 came later than 16 bits.
+                    int8_compiles_later = (
+                        speed_mode is None
+                        and pipeline_seed_scheme == TQ_INT8
+                        and getattr(fam, "name", None) in ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES
+                        and transformer_quant_engaged is not None
+                        and not dense_transformer_supported(target)
+                        and not plan_keeps_transformer_resident(plan)
+                    )
                     quant_forces_compile = (
-                        transformer_quant_engaged is not None or comfy_compile
+                        (transformer_quant_engaged is not None or comfy_compile)
+                        and not int8_compiles_later
                     ) and (
                         native_scheme is None
                         or _native_quant_needs_compile(
@@ -17038,6 +17066,7 @@ class DiffusionBackend:
                     if (
                         (rdna_auto_w8a8 is not None or rdna_explicit_int8 is not None)
                         and transformer_quant_engaged is not None
+                        and not int8_compiles_later
                         and speed_mode is None
                         and effective_speed == SPEED_OFF
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
@@ -17082,7 +17111,7 @@ class DiffusionBackend:
                     speed_deferred = (
                         speed_mode is None
                         and effective_speed == SPEED_OFF
-                        and transformer_quant_engaged is None
+                        and (transformer_quant_engaged is None or int8_compiles_later)
                         and not comfy_compile
                         # Non-probing: _engage_deferred_profile runs the ROCm probe if the 3rd image arrives.
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
@@ -17531,6 +17560,7 @@ class DiffusionBackend:
                         transformer_quant_engaged is not None
                         and native_scheme is None
                         and not speed_applied.get("compiled")
+                        and not speed_deferred
                     ):
                         # int8 costs about the 16-bit step then; the other schemes were never measured uncompiled.
                         note = (
@@ -20381,9 +20411,12 @@ class DiffusionBackend:
             )
             plan = replace(plan, device_memory = replace(capacity, free_mib = None))
             if kind == "gguf":
-                from .mac_native_route import largest_gguf_gib
-                largest = largest_gguf_gib().get(repo_id.lower(), 0)
-                if largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3:
+                from .mac_native_route import largest_gguf_gib_of
+                largest = largest_gguf_gib_of(fam, base)
+                if (
+                    largest is not None
+                    and largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3
+                ):
                     plan.estimates["largest_gguf_gib"] = largest
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None
@@ -22898,6 +22931,11 @@ class DiffusionBackend:
                 elif mask_image is not None and init_image is not None:
                     workflow = "inpaint"
                     pipe = self._workflow_pipe(state, fam.inpaint_pipeline_class, workflow)
+                    if any(reference_images or ()):
+                        raise ValueError(
+                            "Inpaint and Extend cannot use reference_images: the model would ignore them. Leave out "
+                            "reference_images, or leave out mask_image to draw a new image from the references."
+                        )
                     init_pil = condition_srgb(
                         decode_b64_image(init_image, mode = "RGB"), in_place = True
                     )

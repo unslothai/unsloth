@@ -1823,6 +1823,25 @@ function VideoGenerator({
     forgetClip();
     forgetReferences();
   }, [forgetEndFrame, forgetClip, forgetReferences]);
+  const chosen = useRef({ heldStart, firstFrame, lastFrame, continuationClip });
+  chosen.current = { heldStart, firstFrame, lastFrame, continuationClip };
+  const openCreate = useCallback(() => {
+    const before = chosen.current;
+    const start = continued.current?.dataUrl === before.firstFrame ? continued.current : null;
+    setPicking(null);
+    forgetAside();
+    setHeldStart(null);
+    setFirstFrame(null);
+    setLastFrame(null);
+    setContinuationClip(null);
+    if (!Object.values(before).some(Boolean)) return null;
+    return () => {
+      if (Object.values(chosen.current).some(Boolean)) return;
+      setHeldStart(before.heldStart ?? start ?? (before.firstFrame ? { dataUrl: before.firstFrame } : null));
+      setLastFrame(before.lastFrame);
+      setContinuationClip(before.continuationClip);
+    };
+  }, [forgetAside, setFirstFrame, setLastFrame]);
   const canvasClip = canvasKeyframe ? null : supportsContinuation ? (continuationClip?.dataUrl ?? null) : null;
   const canvasSource = canvasKeyframe ?? canvasClip;
   useEffect(() => {
@@ -2504,7 +2523,7 @@ function VideoGenerator({
   const importSettings = useCallback(
     async (file: File) => {
       try {
-        const { settings } = await readVideoSettings(file);
+        const { settings, notes = [] } = await readVideoSettings(file);
         if (!settings) {
           toast.error("No settings found in this video", {
             description: "Clips made in Unsloth or ComfyUI keep theirs, unless another app has saved them again.",
@@ -2512,6 +2531,9 @@ function VideoGenerator({
           return;
         }
         restoreSettings(settings);
+        if (notes.length > 0) {
+          toast.warning("Some settings in this clip were not applied", { description: `Not applied: ${notes.join(", ")}.` });
+        }
       } catch (error) {
         toast.error("Could not read the video", {
           description: error instanceof Error ? error.message : undefined,
@@ -4099,13 +4121,19 @@ function VideoGenerator({
       }
       setPageMode("create");
       const trigger = args.trigger.trim();
-      if (trigger) {
-        setPrompt(trigger);
-        if (prompt.trim() && prompt !== trigger)
-          toast("Your text was replaced", {
-            action: { label: "Undo", onClick: () => setPrompt((now) => (now === trigger ? prompt : now)) },
-          });
-      }
+      const textReplaced = Boolean(trigger && prompt.trim() && prompt !== trigger);
+      if (trigger) setPrompt(trigger);
+      const bringBack = openCreate();
+      if (textReplaced || bringBack)
+        toast(bringBack ? "Create opened without your picture or clip" : "Your text was replaced", {
+          action: {
+            label: "Undo",
+            onClick: () => {
+              if (textReplaced) setPrompt((now) => (now === trigger ? prompt : now));
+              bringBack?.();
+            },
+          },
+        });
       beginPick();
       const token = pickGuard.claim();
       setFamilyOverride("auto");
@@ -4139,6 +4167,7 @@ function VideoGenerator({
       guidance,
       leaveCloud,
       loadOrStage,
+      openCreate,
       pickGuard,
       prompt,
       quant,
@@ -4905,14 +4934,7 @@ function VideoGenerator({
     onPick: (id: string) => {
       if (id === "restyle") setPageMode(id);
       else if (id === "animate" || id === "continue") setPicking(id);
-      else {
-        setPicking(null);
-        forgetAside();
-        setHeldStart(null);
-        setFirstFrame(null);
-        setLastFrame(null);
-        setContinuationClip(null);
-      }
+      else openCreate();
     },
     tools: [
       { id: "create", label: "Create", icon: FlimSlateIcon, hint: "Generate videos from prompts" },

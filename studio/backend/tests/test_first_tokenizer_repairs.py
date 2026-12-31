@@ -77,6 +77,7 @@ def _preview_text(monkeypatch, source, row):
 
 @pytest.mark.parametrize("row", [_ALPACA, _CHAT], ids = ["alpaca", "chat"])
 def test_training_rows_and_preview_use_the_repaired_template(tmp_path, monkeypatch, row):
+    pytest.importorskip("unsloth_zoo.dataset_utils")
     pytest.importorskip("unsloth.tokenizer_utils")
     import core.training.trainer as trainer_mod
 

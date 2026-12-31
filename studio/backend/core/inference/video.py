@@ -13996,11 +13996,11 @@ class VideoBackend:
         siblings = list(info.siblings or [])
         ltx25_pack = is_ltx25_pack(s.rfilename for s in siblings)
         # LTX-2.5 and Cosmos3 also ship a modular_model_index.json; neither is H3's layout.
-        from .video_cosmos3 import NONE_COMPONENTS as COSMOS3_NONE_COMPONENTS, is_cosmos3_listing
+        from .diffusion_families import COSMOS3_UNUSED_COMPONENTS
+        from .video_cosmos3 import is_cosmos3_listing
 
         cosmos3 = is_cosmos3_listing(s.rfilename for s in siblings)
-        # Only None-passed components: diffusers' hub-id load demands every other listed weight.
-        cosmos3_unused = tuple(f"{c}/" for c in COSMOS3_NONE_COMPONENTS) if cosmos3 else ()
+        cosmos3_unused = tuple(f"{c}/" for c in COSMOS3_UNUSED_COMPONENTS) if cosmos3 else ()
         is_h3_modular = (
             not ltx25_pack
             and not cosmos3
@@ -15135,6 +15135,11 @@ class VideoBackend:
                 plan = dataclasses.replace(
                     plan, device_memory = dataclasses.replace(capacity, free_mib = None)
                 )
+                if kind == "gguf":
+                    from .mac_native_route import largest_video_gguf_gib_of
+                    largest = largest_video_gguf_gib_of(fam)
+                    if largest is not None and largest < checkpoint_bytes / 1024**3:
+                        plan.estimates["largest_gguf_gib"] = largest
                 companions = plan.estimates.get("companion_dense_mib")
                 if sys.platform.startswith("linux") and companions is not None:
                     # Also with no model listed: idle helpers and a stopped load are freed too.
@@ -15450,11 +15455,11 @@ class VideoBackend:
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         asked_base, listed = base, False
         own_denoiser = kind != "pipeline" or skip_transformer_weights
-        if local_files_only or hub_reachability.hub_unreachable():
+
+        def _offline_copy() -> Optional[str]:
             from .diffusion_families import mirror_repo
             from .diffusion_offline_source import offline_base_snapshot
-
-            cached = offline_base_snapshot(
+            return offline_base_snapshot(
                 # A pinned commit belongs to one repo.
                 (fetch_repo,)
                 if revision and fetch_repo
@@ -15467,6 +15472,9 @@ class VideoBackend:
                 ),
                 revision = revision,
             )
+
+        if local_files_only or hub_reachability.hub_unreachable():
+            cached = _offline_copy()
             if cached or local_files_only:
                 return cached
         try:
@@ -15622,7 +15630,10 @@ class VideoBackend:
                 if whole is False or (listed and not whole):
                     raise
             logger.warning("video.predownload_fallback: %s", exc)
-            return None
+            from .diffusion_offline_source import loads_only_by_folder
+
+            cached = _offline_copy()
+            return cached if cached and loads_only_by_folder(cached) else None
 
     def _cache_bytes(self, repo_id: Optional[str]) -> int:
         """Walks the cache directory because scan_cache_dir skips in-flight *.incomplete blobs."""

@@ -15,6 +15,7 @@ import {
   MemoryEstimateRefusalError,
 } from "./lib/memory-refusal";
 import { isLoraReloadRefusal, LoraReloadRefusalError } from "./lib/lora-reload";
+import type { ExtendCanvas } from "./lib/inpaint-options";
 import type { DetailerRecord, DetailerRequest } from "./lib/detailer";
 import type { PromptEnhancement } from "./lib/prompt-enhance";
 import type { HiresCapability, HiresRequest } from "./lib/hires-choice";
@@ -271,6 +272,7 @@ export interface DiffusionGenerateRequest {
   allow_oversized?: boolean;
   reference_images?: string[];
   workflow?: "edit" | "reference" | "outpaint";
+  extend_canvas?: ExtendCanvas;
   reference_resolution?: number;
   localized_edit?: { mode: LocalizedEditMode; image: string };
   loras?: LoraSpecInput[];
@@ -387,6 +389,7 @@ export interface GalleryImage {
   loras?: string[];
   controlnet?: string | null;
   workflow?: string | null;
+  extend_canvas?: ExtendCanvas | null;
   strength?: number | null;
   upscale?: number | null;
   controlnet_guidance?: string | null;
@@ -1126,10 +1129,12 @@ export async function uploadDiffusionDataset(
   name: string,
   files: File[],
   createOnly = false,
+  replaceCaptions = false,
 ): Promise<DiffusionDatasetUploadResult> {
   const form = new FormData();
   form.append("name", name);
   form.append("create_only", createOnly ? "true" : "false");
+  form.append("replace_captions", replaceCaptions ? "true" : "false");
   for (const f of files) form.append("files", f);
   return parseJson(
     await authFetch("/api/train/diffusion/dataset", { method: "POST", body: form }),
@@ -1157,6 +1162,8 @@ export interface DiffusionDatasetImages {
   name: string;
   path: string;
   images: DiffusionDatasetImageRecord[];
+  caption_files?: string[];
+  metadata_names?: string[];
 }
 
 export async function listDiffusionDatasetImages(
