@@ -445,6 +445,10 @@ def test_joined_batches_are_what_the_collator_builds(padding_free, per):
         ids = torch.randint(3, 256, (n,), generator = g).tolist()
         rows.append({"input_ids": ids, "labels": [-100] * 2 + ids[2:]})
     parts = [collator(rows[i : i + per]) for i in range(0, len(rows), per)]
+    if padding_free and "cu_seq_lens_q" not in parts[0]:
+        with pytest.raises(merge.NotMergeable):
+            merge.merge_micro_batches(parts)
+        return
     joined, whole = merge.merge_micro_batches(parts), collator(rows)
     assert joined.keys() == whole.keys()
     for key, value in whole.items():

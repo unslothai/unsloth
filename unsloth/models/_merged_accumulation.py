@@ -79,6 +79,9 @@ def _check(samples):
             raise NotMergeable("packed rows without document lengths")
         if any(s["input_ids"].shape[0] != 1 for s in samples):
             raise NotMergeable("packed batches of several rows")
+    elif "attention_mask" not in keys and "position_ids" in keys:
+        # Older TRL flattens rows this way: their lengths are only in position_ids, which counts for a batch of one row.
+        raise NotMergeable("packed rows without document lengths")
     elif "attention_mask" not in keys and len({s["input_ids"].shape[1] for s in samples}) > 1:
         raise NotMergeable("rows of different lengths without an attention_mask")
     return flat
