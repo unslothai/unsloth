@@ -85,6 +85,7 @@ if rank == 0:
         optim = type(getattr(trainer.optimizer, "optimizer", trainer.optimizer)).__name__.lower(),
     )))
 if dist.is_initialized():
+    dist.barrier()  # rank 0 hosts the store the other ranks still read after a save
     dist.destroy_process_group()
 sys.stdout.flush()
 sys.stderr.flush()
