@@ -600,6 +600,18 @@ test("a slot emptied while its picture is read forgets the press, one that got i
 
 const IMAGES = "features/images/images-page.tsx";
 
+test("opening a restored edit in a fresh viewer starts with the clean picture", () => {
+  const loaded: string[] = [];
+  handler<() => void>(IMAGES, "openStagePicture", {
+    stageUpload: "marked",
+    input: { image: "original", viewerEdit: { marked: "marked" } },
+    onExample: false,
+    openImageViewer: ([item]: { load: () => string }[]) => loaded.push(item.load()),
+    urlToBlob: (url: string) => url,
+  })();
+  assert.deepEqual(loaded, ["original"]);
+});
+
 function imagesPress(toQueue: boolean) {
   const runs: unknown[] = [];
   const page: Record<string, unknown> = {

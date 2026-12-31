@@ -8136,7 +8136,7 @@ export function ImagesPage({
         key: `images-stage:${paintRound}`,
         title: "",
         fileName: (type) => `picture.${type.split("/")[1] ?? "png"}`,
-        load: () => urlToBlob(stageUpload),
+        load: () => urlToBlob(input?.image ?? stageUpload),
       },
     ]);
   };
