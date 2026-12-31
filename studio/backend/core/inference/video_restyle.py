@@ -772,6 +772,8 @@ class RestyleRunner:
                     "build with Cosmos3 support."
                 )
             server = SdCppServer(binary)
+            # A refusal has no second try without the limit here.
+            server.limit_to_room = False
             from core.inference.sd_cpp_backend import register_tree_holder
             from core.inference.sd_cpp_engine import is_managed_binary
 
