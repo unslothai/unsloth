@@ -3976,41 +3976,62 @@ def _launched(call):
 
 
 @pytest.mark.parametrize("named_since", [False, True])
-@pytest.mark.parametrize("folder", ["", "checkpoint/"])
-def test_idle_reload_keeps_the_saved_quant_settings_of_a_picked_file(
-    tmp_path, monkeypatch, folder, named_since
+@pytest.mark.parametrize(
+    "folder, variant, rows, picked_row",
+    [
+        ("", None, ["{repo}:Q4_K_M"], 0),
+        ("checkpoint/", None, ["{repo}:checkpoint/model-Q4_K_M"], 0),
+        ("checkpoint/", None, ["{repo}:Q4_K_M", "{repo}:checkpoint/model-Q4_K_M"], 1),
+        ("", "Q4_K_M", ["{file}", "{file}:Q4_K_M"], 1),
+        ("", None, ["{file}:Q4_K_M", "{file}"], 1),
+        ("", "Q4_K_M", ["{file}", "{repo}:Q4_K_M"], 1),
+        ("", None, ["{repo}"], 0),
+    ],
+)
+def test_idle_reload_uses_the_settings_row_a_picked_file_was_launched_with(
+    tmp_path, monkeypatch, folder, variant, rows, picked_row, named_since
 ):
     snapshot = _cached_revisions(tmp_path, monkeypatch, only = ()) / "only"
     picked = snapshot / f"{folder}model-Q4_K_M.gguf"
     picked.parent.mkdir(exist_ok = True)
     picked.write_bytes(b"GGUF weights")
     repo = "org/Vision-GGUF"
+    keys = [row.format(repo = repo, file = picked) for row in rows]
     saved = {
-        f"{repo}:{folder + 'model-' if folder else ''}Q4_K_M": {
-            "custom_context_length": 8192,
-            "kv_cache_dtype": "q8_0",
-        }
+        key: {"custom_context_length": 4096 * (index + 1), "kv_cache_dtype": "q8_0"}
+        for index, key in enumerate(keys)
     }
+    context = 4096 * (picked_row + 1)
     monkeypatch.setattr(settings, "get_model_overrides", lambda: saved)
     monkeypatch.setattr(resolver, "resolve_trusted_cached_local_gguf", lambda *a, **k: None)
     monkeypatch.setattr(resolver, "resolve_local_gguf", lambda *a, **k: None)
-    request = LoadRequest(model_path = str(picked), n_parallel = 2, use_saved_settings = True)
+    monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: True)
+    request = LoadRequest(
+        model_path = str(picked), gguf_variant = variant, n_parallel = 2, use_saved_settings = True
+    )
     launch = asyncio.run(inference_route._with_saved_settings(request))
-    assert (launch.max_seq_length, launch.cache_type_kv) == (8192, "q8_0")
+    assert (launch.max_seq_length, launch.cache_type_kv) == (context, "q8_0")
 
     backend = _FakeBackend(str(picked), "Q4_K_M", repo if named_since else None)
     inference_route._note_replay_launch(backend, launch)
     recorder = _LaunchRecorder(backend)
     monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
     monkeypatch.setattr(inference_route, "_load_model_impl", recorder)
-    kw.stash_for_reload(kw.loaded_identity(), kw.launch_to_replay())
-    backend.is_loaded = False
-    monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: True)
-    _reload_unnamed()
-    (reload,) = recorder.calls
-    assert reload.model_path == str(picked)
-    assert (reload.max_seq_length, reload.cache_type_kv, reload.n_parallel) == (8192, "q8_0", 2)
-    assert backend.replay_launch == {"n_parallel": 2}
+
+    def reload():
+        kw.stash_for_reload(kw.loaded_identity(), kw.launch_to_replay())
+        backend.is_loaded = False
+        _reload_unnamed()
+        call = recorder.calls[-1]
+        assert call.model_path == str(picked) and call.n_parallel == 2
+        return call.max_seq_length, call.cache_type_kv
+
+    assert reload() == (context, "q8_0")
+    assert reload() == (context, "q8_0")
+    saved[keys[picked_row]]["custom_context_length"] = 1024
+    assert reload() == (1024, "q8_0")
+    saved.clear()
+    assert reload() == (0, None)
 
 
 @pytest.mark.parametrize("arrival", ["mmproj-vision-model-F16", "vision-model-UD-Q4_K_XL"])
