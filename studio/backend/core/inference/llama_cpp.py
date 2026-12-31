@@ -19068,6 +19068,7 @@ class _PromptFreeFloor(NamedTuple):
     small_ubatch: bool = False
     sets: tuple = ()
     low_rest: bool = False
+    min_fit_target: int = 0
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -19169,6 +19170,8 @@ def _prompt_free_floor_launch(
     if row.kv and _effective_main_cache_types(cmd, env) != (row.kv, row.kv):
         return False
     if row.small_ubatch and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in (None, "512"):
+        return False
+    if row.min_fit_target and (_single_device_fit_margin(cmd, env) or 0) < row.min_fit_target:
         return False
     if row.low_rest and not _prompt_rest_too_low(cmd, env, row.floor_mib, row.graph_reserve_mib):
         return False
@@ -21498,7 +21501,7 @@ _PROMPT_FREE_FLOORS = (
             (_KV_LEND_FREE_MIB_16, 320),
         )
     ),
-    # 24 GB: a prompt near the end of the context left 151 MiB. The plan keeps 736 MiB: no fit_target.
+    # 24 GB: a prompt near the end of the context left 151 MiB. With --fit-target 256 this halved the writing speed.
     _PromptFreeFloor(
         frozenset({_QWEN35_MOE_ARCH}),
         "qwen3.6-35b-a3b-ud-q4_k_xl",
@@ -21506,6 +21509,7 @@ _PROMPT_FREE_FLOORS = (
         320,
         320,
         no_drafter = True,
+        min_fit_target = 736,
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
