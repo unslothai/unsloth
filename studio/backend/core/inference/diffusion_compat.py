@@ -34,6 +34,7 @@ from core.inference.diffusion_families import (
     gguf_flux2_inner_dim_from_header,
     resolve_local_gguf_child,
 )
+from utils.paths.path_utils import left_unread_in_a_list
 from utils.utils import hf_env_offline
 
 _GGUF_HEADER_BYTES = 256 * 1024
@@ -356,7 +357,7 @@ def flux2_inner_dim_for_pick(
     with _CACHE_LOCK:
         if key in _INNER_DIM_CACHE:
             return _INNER_DIM_CACHE[key]
-    if local is None and not allow_network:
+    if (local is None and not allow_network) or (local and left_unread_in_a_list(local)):
         return None
     if gguf_filename.lower().endswith(".safetensors"):
         inner_dim = _safetensors_flux2_inner_dim(repo_id, gguf_filename, token, local)
@@ -504,7 +505,7 @@ def _speech_probe_architecture(
             if expires_at is None or time.monotonic() < expires_at:
                 return arch
             del _SPEECH_ARCH_CACHE[key]
-    if local is None and not allow_network:
+    if (local is None and not allow_network) or (local and left_unread_in_a_list(local)):
         return None
     prefix = (
         _read_local_header(local)

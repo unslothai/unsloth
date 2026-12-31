@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 import core.inference.gpu_arbiter as gpu_arbiter
 import core.inference.video as video_module
+import core.inference.video_cpu_host as video_cpu_host
 import core.inference.video_gallery as gallery_module
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.video_families import (
@@ -264,15 +265,19 @@ def _pin_video_fetch_to_the_named_repo(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
-def _ample_cpu_host_ram(monkeypatch):
-    """CPU-only runners would otherwise check their own host RAM."""
-    import core.inference.video_cpu_host as video_cpu_host
-    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *a, **k: 1 << 30)
+def _healthy_diffusers(healthy_diffusers):
+    """Fakes diffusers: the H3 download plan imports it, and backend CI installs none."""
+
+
+def host_with_enough_ram(monkeypatch):
+    """_FakeBackend's family is the real LTX-2: its CPU check must not read this machine's RAM."""
+    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *_a, **_k: 1 << 20)
 
 
 @pytest.fixture(autouse = True)
-def _healthy_diffusers(healthy_diffusers):
-    """Fakes diffusers: the H3 download plan imports it, and backend CI installs none."""
+def _ample_cpu_host_ram(monkeypatch):
+    """Other test files import this fixture: importing it switches it on for the whole file."""
+    host_with_enough_ram(monkeypatch)
 
 
 @pytest.fixture

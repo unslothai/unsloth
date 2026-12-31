@@ -3892,6 +3892,10 @@ def _run_mlx_training(
 
         elif format_type:
             _send("status", status_message = f"Formatting dataset ({format_type})...")
+            # The MLX loader leaves the template of the Hub file as it is.
+            from utils.datasets.chat_templates import with_loader_repairs
+
+            tokenizer = with_loader_repairs(tokenizer)
             info = format_and_template_dataset(
                 dataset,
                 model_name = model_name,
@@ -5475,6 +5479,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 eval_split = config.get("eval_split"),
                 dataset_streaming = config.get("dataset_streaming", False),
                 eval_steps = eval_steps,
+                audio_holdout = config.get("audio_holdout", True),
                 dataset_slice_start = config.get("dataset_slice_start"),
                 dataset_slice_end = config.get("dataset_slice_end"),
                 is_cpt = is_cpt_for_dataset,

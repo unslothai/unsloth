@@ -80,6 +80,22 @@ test("the switch of a connection starts at what its server said about the templa
   assert.equal(page.match(/connectionPreserveThinking\(\w+, selec/g)?.length, 3);
 });
 
+test("a custom connection offers the switch only where its engine can keep thoughts", () => {
+  const connection = {id: "c9", baseUrl: "http://localhost:8080/v1"};
+  setProviderModelCatalog(providerLiveCatalogKey("custom", connection), [
+    {id: "keeps", reasoning: {supports_preserve_thinking: true, preserve_thinking_default: true}},
+    {id: "drops", reasoning: {supports_preserve_thinking: false}},
+  ]);
+  const reasoningConfig = {enabled: true, style: "chat_template_kwargs.enable_thinking"};
+  const sent = (modelId: string, fields: object) => evaluate(providerSupportsPreserveThinking, {...connection, providerType: "custom", ...fields} as never, {preserveThinking: true}, true, modelId);
+  assert.deepEqual(sent("keeps", {reasoningConfig}), {replay: true, fields: {preserve_thinking: true}});
+  const not = {replay: false, fields: {}};
+  assert.deepEqual([sent("drops", {reasoningConfig}), sent("unknown", {reasoningConfig})], [not, not]);
+  for (const fields of [{}, {reasoningConfig: {...reasoningConfig, enabled: false}}, {reasoningConfig, apiType: "responses"}]) {
+    assert.deepEqual(sent("keeps", fields), not);
+  }
+});
+
 test("switching providers never leaks a retained enabled preference", () => {
   for (const providerType of ["custom", "openai", "ollama", "anthropic"]) {
     assert.deepEqual(evaluate(providerSupportsPreserveThinking, {providerType}, {preserveThinking: true}, true),

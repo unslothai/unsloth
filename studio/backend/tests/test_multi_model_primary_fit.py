@@ -291,6 +291,7 @@ def _placement(
         requested_gpu_ids = None,
         resolved_gpu_ids = resolved,
         gpu_ids_are_vulkan_ordinals = vulkan,
+        off_torch_gpu = False,
         native_required_gb = native_gb,
     )
 
