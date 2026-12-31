@@ -31,6 +31,10 @@ import {
   trainsOnGguf,
   useTrainingConfigStore,
 } from "@/features/training";
+import {
+  evalStepsForField,
+  evalStepsFromField,
+} from "@/features/training/lib/eval-steps-field";
 import { useSystemInfo } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -405,9 +409,11 @@ export function TrainingHyperparametersSection({
                 step="0.01"
                 min="0.0"
                 max="1.0"
-                value={store.evalSteps}
+                value={evalStepsForField(store.evalSteps)}
                 onChange={(event) =>
-                  store.setEvalSteps(Number(event.target.value))
+                  store.setEvalSteps(
+                    evalStepsFromField(Number(event.target.value)),
+                  )
                 }
                 className="w-28 font-mono"
               />
