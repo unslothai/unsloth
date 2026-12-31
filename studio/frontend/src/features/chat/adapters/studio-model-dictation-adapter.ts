@@ -26,6 +26,7 @@ import {
   isModelDictationLanguage,
   recordRecentDictation,
   resolveModelDictationLanguage,
+  resolveTinyasrPackLanguage,
   sttContextBody,
   sttListedQuantDownloaded,
   sttModelVariant,
@@ -195,7 +196,11 @@ export async function transcribeAudioBlob(
     return data.text.trim();
   }
 
-  const language = resolveModelDictationLanguage(model, languageSetting);
+  const language = resolveModelDictationLanguage(
+    model,
+    languageSetting,
+    options.ggufVariant,
+  );
   const engine = options.engine ?? sttEngineFor(model);
   // Cold sidecars resolve bare rows to the default quant, so send `row:variant`.
   const variant =
@@ -620,19 +625,18 @@ export class StudioModelDictationAdapter implements DictationAdapter {
     external: boolean,
     setting: string,
   ): string {
-    // "" lets the model detect the language.
-    if (this.detectLanguage) {
-      return "";
-    }
     if (external) {
       return this.language ?? setting;
     }
-    return resolveModelDictationLanguage(
-      model,
+    const requested =
       this.language && isModelDictationLanguage(model, this.language)
         ? this.language
-        : setting,
-    );
+        : setting;
+    // TinyASR cannot detect the language even when Auto / detect is requested.
+    const forced = resolveTinyasrPackLanguage(model, requested);
+    if (forced) return forced;
+    // "" lets the model detect the language.
+    return this.detectLanguage ? "" : requested;
   }
 
   static isSupported(): boolean {

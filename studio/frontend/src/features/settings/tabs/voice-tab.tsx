@@ -125,6 +125,7 @@ import {
   sttModelVariant,
   sttPickerModels,
   sttShownVariant,
+  tinyasrPackLanguage,
   type SttDevice,
   useVoiceSettingsStore,
 } from "../stores/voice-settings-store";
@@ -1726,19 +1727,8 @@ export function VoiceTab() {
                       setSttGgufVariant(next);
                       // TinyASR packs require a language from the pack; Auto sends none.
                       const pack = /^tinyasr-([a-z]+(?:-[a-z]+)*)-/i.exec(next)?.[1]?.split("-");
-                      if (!pack?.length) return;
-                      const current = dictationLanguage.split("-", 1)[0].toLowerCase();
-                      if (!pack.includes(current)) {
-                        const locales: Record<string, string> = {
-                          hi: "hi-IN", mr: "mr-IN", ur: "ur-PK", en: "en-US",
-                          ru: "ru-RU", uk: "uk-UA", es: "es-ES", fr: "fr-FR",
-                          de: "de-DE", it: "it-IT", pt: "pt-BR", fa: "fa-IR",
-                          ar: "ar-SA", pl: "pl-PL", cs: "cs-CZ", sk: "sk-SK",
-                          tr: "tr-TR", az: "az-AZ", id: "id-ID", ms: "ms-MY",
-                          km: "km-KH", uz: "uz-UZ",
-                        };
-                        const first = pack[0];
-                        setDictationLanguage(locales[first] ?? `${first}-${first.toUpperCase()}`);
+                      if (pack?.length) {
+                        setDictationLanguage(tinyasrPackLanguage(pack, dictationLanguage));
                       }
                     }}
                   >

@@ -17,6 +17,7 @@ import {
   STT_MODEL_REPOS,
   type SttModel,
   migrateVoiceSettings,
+  tinyasrPackLanguage,
   tinyasrPackLanguages,
 } from "./stt-model-catalog";
 import { DEFAULT_DICTATION_DICTIONARY_WORDS } from "./default-dictation-dictionary";
@@ -1264,32 +1265,31 @@ export function isModelDictationLanguage(
   );
 }
 
-export function resolveModelDictationLanguage(
-  model: SttModel,
+// TinyASR's pinned quant lives in the store separately from the model id.
+export function resolveTinyasrPackLanguage(
+  model: string,
   requested: string,
-): string {
-  // The model should detect the spoken language; the dictation adapter
-  // transliterates the result into Latin letters.
-  if (requested === "romanized") return "auto";
-  // TinyASR cannot detect language and requires one from the selected pack.
-  // The pinned quant lives in the store separately from the model id.
-  const pinned = useVoiceSettingsStore?.getState?.()?.sttGgufVariant;
+  variant?: string | null,
+): string | null {
+  const pinned =
+    variant ?? useVoiceSettingsStore?.getState?.()?.sttGgufVariant ?? "";
   const pack = tinyasrPackLanguages(
     !model.includes(":") && pinned ? `${model}:${pinned}` : model,
   );
-  if (pack?.length) {
-    const current = requested === "auto" ? "" : requested.split("-", 1)[0].toLowerCase();
-    if (pack.includes(current)) return requested;
-    const locales: Record<string, string> = {
-      hi: "hi-IN", mr: "mr-IN", ur: "ur-PK", en: "en-US", ru: "ru-RU",
-      uk: "uk-UA", es: "es-ES", fr: "fr-FR", de: "de-DE", it: "it-IT",
-      pt: "pt-BR", fa: "fa-IR", ar: "ar-SA", pl: "pl-PL", cs: "cs-CZ",
-      sk: "sk-SK", tr: "tr-TR", az: "az-AZ", id: "id-ID", ms: "ms-MY",
-      km: "km-KH", uz: "uz-UZ",
-    };
-    const first = pack[0];
-    return locales[first] ?? `${first}-${first.toUpperCase()}`;
-  }
+  return pack?.length ? tinyasrPackLanguage(pack, requested) : null;
+}
+
+export function resolveModelDictationLanguage(
+  model: SttModel,
+  requested: string,
+  variant?: string | null,
+): string {
+  // TinyASR cannot detect language and requires one from the selected pack.
+  const forced = resolveTinyasrPackLanguage(model, requested, variant);
+  if (forced) return forced;
+  // The model should detect the spoken language; the dictation adapter
+  // transliterates the result into Latin letters.
+  if (requested === "romanized") return "auto";
   if (requested !== "auto") return requested;
   const resolved = resolveDictationLanguage(requested);
   const primary = resolved

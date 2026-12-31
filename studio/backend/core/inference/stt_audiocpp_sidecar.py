@@ -6,6 +6,7 @@ from __future__ import annotations
 import functools
 import json
 import math
+import re
 import subprocess
 import tempfile
 import threading
@@ -187,6 +188,13 @@ def _runtime_language(family: str, language: Optional[str]) -> Optional[str]:
     if family == "cohere_asr2" and code not in _COHERE_ASR2_LANGUAGES:
         return None
     return code
+
+
+# Models like TinyASR cannot detect language and name the codes they accept.
+_LANGUAGE_REQUIRED = re.compile(
+    r"does not detect the language.*?set language to one of:\s*([^(\n]+)",
+    re.IGNORECASE,
+)
 
 
 class SttEngineUnavailableError(SttUnavailableError):
@@ -1085,16 +1093,37 @@ class AudioCppSttSidecar:
             try:
                 data = post(body)
             except AudioCppRequestError as exc:
-                if "language" not in body or not 400 <= exc.status < 500:
+                if not 400 <= exc.status < 500:
                     raise
-                # A dictation language is a hint: transcribe without it rather than fail.
-                logger.info(
-                    "audio.cpp: %s rejected language %r (%s); retrying without it",
-                    server.model.family,
-                    body["language"],
-                    exc.detail,
-                )
-                data = post({k: v for k, v in body.items() if k != "language"})
+                required = _LANGUAGE_REQUIRED.search(exc.detail or "")
+                if required:
+                    choices = [
+                        c.strip() for c in required.group(1).split(",") if c.strip()
+                    ]
+                    wanted = (lang or "").split("-", 1)[0].lower()
+                    pick = next(
+                        (c for c in choices if c.lower() == wanted),
+                        choices[0] if choices else None,
+                    )
+                    if pick:
+                        logger.info(
+                            "audio.cpp: %s requires an explicit language; retrying with %r",
+                            server.model.family,
+                            pick,
+                        )
+                        body["language"] = pick
+                        data = post(body)
+                elif "language" in body:
+                    # A dictation language is a hint: transcribe without it rather than fail.
+                    logger.info(
+                        "audio.cpp: %s rejected language %r (%s); retrying without it",
+                        server.model.family,
+                        body["language"],
+                        exc.detail,
+                    )
+                    data = post({k: v for k, v in body.items() if k != "language"})
+                else:
+                    raise
             payload = json.loads(data.decode("utf-8"))
         except AudioCppRequestCancelledError as exc:
             # The server keeps decoding an abandoned clip, so stop it; the caller holds self._lock.
