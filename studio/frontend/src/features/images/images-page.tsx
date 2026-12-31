@@ -4836,13 +4836,15 @@ export function ImagesPage({
           setStageView("paint");
           // Do not replace words typed while the gallery record was loading.
           if (forUpscale && latestPrompts.current.upscale === before) {
-            replacePrompt("upscale", image.prompt);
+            const untouched = before.trim() === usedPrompts.current.upscale.trim();
+            (untouched ? setPromptFor : replacePrompt)("upscale", image.prompt);
+            usedPrompts.current = { ...usedPrompts.current, upscale: image.prompt };
           }
         },
         () => undefined,
       );
     },
-    [pickVersion, replacePrompt],
+    [pickVersion, replacePrompt, setPromptFor],
   );
   const applyEditSource = useCallback(
     (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction = "", references?: string[]) => {

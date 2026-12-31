@@ -255,12 +255,12 @@ test("a file name that cannot be found gives the connected model back", async ()
   }
 });
 
-test("Upscale can restore an unfinished prompt when the viewer supplies the picture's words", async () => {
-  const draft = "Keep the weave, add fine threads";
-  const words = { upscale: draft };
+function upscaleFromViewer(written: string) {
+  const words = { upscale: written };
   const undo: (() => void)[] = [];
   const scope = {
     latestPrompts: { current: words },
+    usedPrompts: { current: { upscale: "" } },
     latestReferences: { current: [] },
     setPromptFor(id: string, value: string | ((now: string) => string)) {
       assert.equal(id, "upscale");
@@ -271,17 +271,23 @@ test("Upscale can restore an unfinished prompt when the viewer supplies the pict
       undo.push(action.onClick);
     },
     isWorkflowEnabled: () => true,
-    imageRecord: async (id: string) => ({ id, prompt: "Peach silk" }),
+    imageRecord: async (id: string) => ({ id, prompt: id === "silk" ? "Peach silk" : "Blue linen" }),
     editRequest: { current: 1 },
   };
   Object.assign(scope, { replacePrompt: handler(PAGE, "replacePrompt", scope) });
   Object.assign(scope, { showSource: handler(PAGE, "showSource", scope) });
   const apply = handler<(src: string, id: string, tool: string) => boolean>(PAGE, "applyEditSource", scope);
-  const open = async (typing?: string) => {
-    assert.ok(apply("data:,peach", "silk", "upscale"));
+  const open = async (typing?: string, id = "silk") => {
+    assert.ok(apply("data:,peach", id, "upscale"));
     if (typing) words.upscale = typing;
     await Promise.resolve();
   };
+  return { words, undo, open };
+}
+
+test("Upscale can restore an unfinished prompt when the viewer supplies the picture's words", async () => {
+  const draft = "Keep the weave, add fine threads";
+  const { words, undo, open } = upscaleFromViewer(draft);
   await open();
   assert.equal(words.upscale, "Peach silk");
   assert.equal(undo.length, 1);
@@ -298,4 +304,20 @@ test("Upscale can restore an unfinished prompt when the viewer supplies the pict
   await open("Typed during the lookup");
   assert.equal(words.upscale, "Typed during the lookup");
   assert.equal(undo.length, 0);
+});
+
+test("Upscaling another picture reports replaced text only when something was typed", async () => {
+  const { words, undo, open } = upscaleFromViewer("");
+  await open();
+  await open(undefined, "linen");
+  assert.equal(words.upscale, "Blue linen");
+  assert.equal(undo.length, 0);
+  words.upscale = "Coarser threads";
+  await open();
+  assert.equal(words.upscale, "Peach silk");
+  assert.equal(undo.length, 1);
+  undo.pop()!();
+  assert.equal(words.upscale, "Coarser threads");
+  await open(undefined, "linen");
+  assert.equal(undo.length, 1);
 });
