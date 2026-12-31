@@ -12,18 +12,19 @@ interface ImageEditSource {
   galleryId?: string;
   tool?: ImageEditTool;
   prompt?: string;
+  references?: string[];
 }
 
 interface ImageEditHandoffState {
   pending: ImageEditSource | null;
-  offer: (dataUrl: string, galleryId?: string, tool?: ImageEditTool, prompt?: string) => void;
+  offer: (dataUrl: string, galleryId?: string, tool?: ImageEditTool, prompt?: string, references?: string[]) => void;
   take: () => ImageEditSource | null;
 }
 
 export const useImageEditHandoffStore = create<ImageEditHandoffState>(
   (set, get) => ({
     pending: null,
-    offer: (dataUrl, galleryId, tool, prompt) => set({ pending: { dataUrl, galleryId, tool, prompt } }),
+    offer: (dataUrl, galleryId, tool, prompt, references) => set({ pending: { dataUrl, galleryId, tool, prompt, references } }),
     take: () => {
       const pending = get().pending;
       if (pending) set({ pending: null });

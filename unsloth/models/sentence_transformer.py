@@ -972,6 +972,15 @@ def _save_pretrained_gguf(
     inner_model = self[0].auto_model
     if hasattr(inner_model, "_orig_mod"):
         inner_model = inner_model._orig_mod
+    architectures = getattr(getattr(inner_model, "config", None), "architectures", None) or ()
+    if (
+        getattr(self, "_unsloth_fast_encoder", False)
+        and hasattr(inner_model, "merge_and_unload")
+        and any(name.endswith("ForMaskedLM") for name in architectures)
+    ):
+        # The saver's merge copies the base's config: llama.cpp converts RobertaModel, not RobertaForMaskedLM.
+        dtype = self._dtype if isinstance(self._dtype, torch.dtype) else torch.float16
+        inner_model = _copy_sentence_encoder_for_merge(inner_model, dtype)
     # The GGUF saver reads the load's remote-code consent off the model it converts.
     if getattr(self, "_unsloth_trust_remote_code", False) is True:
         try:

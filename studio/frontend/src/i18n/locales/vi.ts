@@ -7102,6 +7102,7 @@ export const vi = {
       descriptionPlaceholder: "{{char}} là một người gác hải đăng đã nghỉ hưu, người...",
       greetings: "Lời chào",
       greetingsHint: "Cách một cuộc trò chuyện mới mở đầu.",
+      greetingsOpenWith: "Cuộc trò chuyện mới mở đầu bằng “{greeting}”. Dùng các mũi tên bên dưới để chuyển sang lời chào khác.",
       mainGreeting: "Chính",
       alternateGreeting: "Phụ {number}",
       addGreeting: "Thêm lời chào",
@@ -7964,6 +7965,7 @@ export const vi = {
         "{count} tệp sẽ được đính kèm khi một mô hình đọc được chúng được nạp.",
       openFilesFailed: "Không thể mở các tệp",
       editImageFailed: "Không thể mở hình ảnh để chỉnh sửa",
+      notChatModel: "{name} không phải là mô hình trò chuyện",
       speechModel: "{name} là mô hình giọng nói",
       speechModelDescription:
         "Hãy chọn mô hình này từ menu mô hình trên trang Âm thanh.",

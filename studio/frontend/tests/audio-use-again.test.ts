@@ -79,6 +79,10 @@ test("an edited recording comes back with the recording, what it said and what i
   assert.equal(edit().mode, "delivery");
   assert.deepEqual(edit().delivery, { speed: 1.2, pitchSteps: 2 });
   assert.equal(edit().transcriptFor, null);
+  for (const [cut, said, of] of [[undefined, "I love old dogs", "before"], [true, "", null]] as const) {
+    useAudioEditStore.setState(editRecipe({ ...clip, settings: { ...clip.settings, process: { effect: "warm" }, cut } }));
+    assert.deepEqual([edit().transcript, edit().transcriptFor], [said, of]);
+  }
   useAudioEditStore.setState(editRecipe({ prompt: "Hello", settings: {} }));
   assert.equal(edit().source?.id, "before");
   assert.equal(edit().edited, "Hello");
@@ -119,4 +123,89 @@ test("an older speech clip keeps the ready-made voice that it was made with", ()
     clipRecipe({ voice_id: "mine", settings: { options: { voice_id: "dave" } } }, "voice")?.voice,
     { source: "saved", voiceId: "mine", builtin: null },
   );
+});
+
+test("history replacements offer one Undo for unsaved words, including equal words on another recording", async () => {
+  const { audioPage } = await import("./helpers/audio-page.ts");
+  const page = await audioPage();
+  const edit = page.edits.getState;
+  const step = (id: string, clip: object) =>
+    page.act(() => page.find("SimplePage")[0].props.page.steps({}, clip)
+      .find((one: { id: string }) => one.id === id).run());
+  const first = { id: "a", prompt: "Monday", model: "m", workflow: "speak", duration_s: 4 };
+  const second = { ...first, id: "b", prompt: "Tuesday" };
+  const saved = {
+    ...first, id: "c", workflow: "edit", source_clip_id: "b",
+    settings: { original_text: "Tuesday" }, prompt: "Wednesday",
+  };
+  const draft = () => [edit().source?.id, edit().transcript, edit().transcriptFor, edit().edited];
+  const undo = async () => {
+    const action = page.world.actions.pop();
+    assert.equal(action?.label, "Undo");
+    await page.act(() => action?.onClick());
+  };
+  await step("word", first);
+  edit().setEdited("Tuesday");
+  await step("word", first);
+  assert.deepEqual(draft(), ["a", "Monday", "a", "Tuesday"]);
+  assert.equal(page.world.actions.length, 0);
+  await step("word", second);
+  assert.deepEqual(draft(), ["b", "Tuesday", "b", "Tuesday"]);
+  await undo();
+  assert.deepEqual(draft(), ["a", "Monday", "a", "Tuesday"]);
+  await step("again", saved);
+  assert.deepEqual(draft(), ["b", "Tuesday", "b", "Wednesday"]);
+  await undo();
+  assert.deepEqual(draft(), ["a", "Monday", "a", "Tuesday"]);
+  await step("again", saved);
+  const old = page.world.actions.pop();
+  await step("word", first);
+  assert.equal(page.world.actions.length, 0);
+  await page.act(() => old?.onClick());
+  assert.deepEqual(draft(), ["a", "Monday", "a", "Monday"]);
+});
+
+test("sending a transcript to Edit replaces an unfinished correction and lets Undo restore it", async () => {
+  const { audioPage } = await import("./helpers/audio-page.ts");
+  const page = await audioPage();
+  const edit = page.edits.getState;
+  edit().setSource({ kind: "clip", id: "a", name: "First", durationS: 4 });
+  edit().setTranscript("Monday", "a");
+  edit().setEdited("Tuesday");
+  await page.tool("transcribe");
+  const send = page.find("TranscribePage")[0].props.sendHandlersFor({
+    text: " Wednesday ",
+    source: { kind: "input", id: "b", name: "Second" },
+    duration: 4,
+  });
+  await page.act(send.edit);
+  const draft = () => [edit().source.id, edit().transcript, edit().transcriptFor, edit().edited];
+  assert.deepEqual(draft(), ["b", "Wednesday", "b", "Wednesday"]);
+  await page.act(() => page.world.actions.pop()?.onClick());
+  assert.deepEqual(draft(), ["a", "Monday", "a", "Tuesday"]);
+});
+
+test("sending the same recording to Edit again keeps the Undo of the correction it replaced", async () => {
+  const { audioPage } = await import("./helpers/audio-page.ts");
+  const page = await audioPage();
+  const edit = page.edits.getState;
+  const step = (id: string, clip: object) =>
+    page.act(() => page.find("SimplePage")[0].props.page.steps({}, clip)
+      .find((one: { id: string }) => one.id === id).run());
+  const first = { id: "a", prompt: "Monday", model: "m", workflow: "speak", duration_s: 4 };
+  const second = { ...first, id: "b", prompt: "Friday" };
+  const saved = {
+    ...first, id: "c", workflow: "edit", source_clip_id: "b",
+    settings: { original_text: "Friday" }, prompt: "Sunday",
+  };
+  for (const [id, clip] of [["word", second], ["again", saved]] as const) {
+    await step("word", first);
+    edit().setEdited("Tuesday");
+    page.world.actions.length = 0;
+    await step(id, clip);
+    await step(id, clip);
+    assert.equal(page.world.actions.length, 1, id);
+    await page.act(() => page.world.actions.pop()?.onClick());
+    assert.deepEqual([edit().source?.id, edit().edited], ["a", "Tuesday"], id);
+  }
 });

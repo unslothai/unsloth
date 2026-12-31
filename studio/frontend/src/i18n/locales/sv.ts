@@ -6982,6 +6982,7 @@ export const sv = {
       descriptionPlaceholder: "{{char}} är en pensionerad fyrvaktare som …",
       greetings: "Hälsningar",
       greetingsHint: "Hur en ny chatt börjar.",
+      greetingsOpenWith: "Nya chattar börjar med ”{greeting}”. Pilarna under den växlar till de andra.",
       mainGreeting: "Huvud",
       alternateGreeting: "Alt {number}",
       addGreeting: "Lägg till en hälsning",
@@ -7828,6 +7829,7 @@ export const sv = {
         "{count} bifogas när en modell som kan läsa dem har lästs in.",
       openFilesFailed: "Det gick inte att öppna filerna",
       editImageFailed: "Det gick inte att öppna bilden för redigering",
+      notChatModel: "{name} är inte en chattmodell",
       speechModel: "{name} är en talmodell",
       speechModelDescription: "Välj den i modellmenyn på sidan Ljud.",
       noMediaLink:

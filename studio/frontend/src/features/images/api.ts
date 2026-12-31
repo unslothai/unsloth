@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
+import { statusAfterUnload, unloadRequest, withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { dropVramBudgetRetry, loadVramBudgetSettings, settleVramBudgetSave, setVramBudgetLocked } from "@/features/settings/api/vram-budget";
 import { authFetch } from "@/features/auth";
@@ -426,6 +426,7 @@ export interface GalleryImage {
     init?: ImageSourceRef;
     mask?: ImageSourceRef;
     marks?: ImageSourceRef;
+    viewer_marked?: boolean;
     references?: ImageSourceRef[];
   } | null;
   parent_id?: string | null;
@@ -685,14 +686,16 @@ export async function generateDiffusionImage(
   return parseJson(response);
 }
 
+/** With `sequence` only the run sent with that id stops; without it whatever is drawing does. */
 export async function cancelDiffusionGeneration(
   signal?: AbortSignal,
+  sequence?: string | null,
 ): Promise<{ cancelled: boolean }> {
   return parseJson(
     // No retry: a newer run could be cancelled.
     await authFetch(
       "/api/inference/images/generate/cancel",
-      { method: "POST", signal },
+      { method: "POST", signal, ...(sequence && { headers: { "X-Unsloth-Run-Sequence": sequence } }) },
       { retryNetworkErrors: false },
     ),
   );
@@ -769,8 +772,10 @@ export async function clearDiffusionQueue(): Promise<ImageQueueJob[]> {
   return queueJobs(await parseJson(res));
 }
 
-export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
-  return parseJson(await authFetch("/api/inference/images/unload", { method: "POST" }));
+export async function unloadDiffusionModel(expectedLoadId?: string | null): Promise<DiffusionStatus> {
+  return statusAfterUnload<DiffusionStatus>(
+    await parseJson(await authFetch("/api/inference/images/unload", unloadRequest(expectedLoadId))),
+  );
 }
 
 export async function listDiffusionLoras(family?: string, h3Task?: string | null): Promise<DiffusionLoraInfo[]> {

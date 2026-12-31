@@ -14,6 +14,7 @@ def openapi():
     "path, method, phrase",
     [
         ("/api/auth/desktop-login", "post", "Exchange a local desktop secret"),
+        ("/api/auth/desktop-path-key", "post", "desktop secret and a direct"),
         ("/v1/images/generations", "post", "OpenAI-compatible text-to-image"),
         ("/api/inference/images/generations", "post", "OpenAI-compatible text-to-image"),
         ("/api/health", "get", "Liveness plus launcher capability bits"),
