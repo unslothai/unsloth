@@ -65165,6 +65165,14 @@ class LlamaCppBackend:
                     _spill_inputs["lazy_read_bytes"] = _fit_lazy_bytes
                     # "Don't reserve system RAM": the expert cache reads from the mapped file.
                     _keeps_file_mapped = _moe_cache_candidate and _mem_settings[1]
+                    _mode_extras, _mode_env = _fit_extras, _fit_env
+                    if _mem_settings[1]:
+                        # The launch strips typed and inherited modes that reserve RAM.
+                        _, _mode_extras = apply_model_memory_policy(
+                            _fit_extras, settings = _mem_settings
+                        )
+                        _mode_env = dict(_fit_env)
+                        scrub_memory_env(_mode_env, _mem_settings)
                     # The load mode is announced only once the growth check below keeps it.
                     _fit_load_mode = self._fit_derived_load_mode(
                         **_fit_load_mode_kwargs, announce = None
@@ -65199,7 +65207,7 @@ class LlamaCppBackend:
                                 },
                                 _plain_pin_growth,
                             )
-                            # The launch would drop the load mode, and with it a cache planned for pinned experts.
+                            # The launch drops the load mode, and a cache planned for it.
                             or _keeps_file_mapped
                         ):
                             _fit_load_mode = None
@@ -65221,7 +65229,7 @@ class LlamaCppBackend:
                             _moe_cache_switch == "auto"
                             and self._moe_cache_all_moe(model_path)
                             and not _moe_cache_dropped_by_mmap(
-                                _fit_load_mode, load_mode, _fit_extras, _fit_env
+                                _fit_load_mode, load_mode, _mode_extras, _mode_env
                             )
                         ):
                             if _moe_cache_share_admits(_moe_share, drafter = _mtp_will_engage):
@@ -65561,7 +65569,7 @@ class LlamaCppBackend:
                             _fit_load_mode = None
                             _pin_refused = True
                         _cache_mmap_left = _moe_cache_dropped_by_mmap(
-                            _fit_load_mode, load_mode, _fit_extras, _fit_env
+                            _fit_load_mode, load_mode, _mode_extras, _mode_env
                         )
                         _pin_sized_cache = bool(
                             not _moe_cache_ram_ok

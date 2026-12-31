@@ -272,11 +272,14 @@ def test_dont_reserve_ram_keeps_the_expert_cache_on_the_mapped_file(tmp_path, gr
         "mapped": {**_CARD, "ram_mib": 65000, "avail_mib": 52000, "no_ram_reserve": True},
         "mapped_less": {**_CARD, "avail_mib": 19000, "no_ram_reserve": True},
     }
+    for flags in (["--load-mode", "none"], ["--no-mmap"]):
+        profiles["typed" + flags[0]] = {**profiles["mapped"], "extra_args": flags}
     cells = [f"{group}|qwen4_35b_a3b_iq3xxs|v8|g4|r32|{name}" for name in profiles]
     [plans] = H.plan_variants(tmp_path, [(cells, {})], profiles = profiles)
-    auto, mapped, less = (plans[cell][2] for cell in cells)
+    auto, mapped, *others = (plans[cell][2] for cell in cells)
     assert H.flag(auto, "--load-mode") == "none"
-    for argv in (mapped, less):
+    for argv in (mapped, *others):
+        assert "--no-mmap" not in argv
         assert H.flag(argv, "--load-mode") is None
         assert H.flag(argv, "--moe-cache-mib") == "auto"
     assert H.flag(mapped, "-c") == H.flag(auto, "-c")
