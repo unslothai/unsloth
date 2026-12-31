@@ -664,18 +664,18 @@ def job_state_bytes(slug: str) -> bytes:
         return b""
 
 
-def show_job_state(slug: str, state: Optional[bytes]) -> str:
-    """Copies the state into the job's working folder and returns its path there; None removes the copy."""
+def show_job_file(slug: str, name: str, data: Optional[bytes]) -> str:
+    """Copies the text into the job's working folder and returns its path there; None removes the copy."""
     from core.inference import file_history
 
-    root, path = workspace_dir(), f"jobs/{slug}/STATE.md"
+    root, path = workspace_dir(), f"jobs/{slug}/{name}"
     if not root:
         return ""
     try:
-        if state is None:
+        if data is None:
             file_history._safe_unlink(os.path.realpath(root), path)
             return ""
-        file_history._safe_write(os.path.realpath(root), path, state, None)
+        file_history._safe_write(os.path.realpath(root), path, data, None)
     except OSError:
         return ""
     return path

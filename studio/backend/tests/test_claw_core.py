@@ -631,3 +631,36 @@ def test_a_new_time_zone_moves_what_is_read_off_the_clock(monkeypatch, schedule,
     assert due() == before
     jobs.move_time_zone("America/New_York")
     assert due() == after and store.get_job("news")["timezone"] == "America/New_York"
+
+
+def test_two_jobs_made_at_once_under_one_name_leave_the_first_whole(monkeypatch):
+    both = threading.Barrier(2)
+
+    def schedule(text, tz):
+        # Both requests are past reading their arguments before either goes on.
+        both.wait(5)
+        return parse(text, tz)
+
+    parse = jobs._schedule
+    monkeypatch.setattr(jobs, "_schedule", schedule)
+
+    def make(goal):
+        try:
+            return jobs.create("news", "daily 09:00", goal, "always", "UTC")["title"]
+        except jobs.JobError as exc:
+            return str(exc)
+
+    with ThreadPoolExecutor(2) as pool:
+        said = list(pool.map(make, ("Goal one.", "Goal two.")))
+    title = store.get_job("news")["title"]
+    assert workspace.read_job_goal("news")[0] == title and title in said
+    assert sum("already exists" in text for text in said) == 1
+
+
+def test_an_update_that_is_refused_leaves_the_goal():
+    jobs.manage({"action": "add", "name": "news", "schedule": "daily 09:00", "goal": "Old."}, "UTC")
+    change = {"action": "update", "name": "news", "goal": "New."}
+    assert "Error" in jobs.manage({**change, "model": "no/such"}, "UTC", find_model = lambda _: None)
+    assert workspace.read_job_goal("news")[0] == "Old." == store.get_job("news")["title"]
+    jobs.manage(change, "UTC")
+    assert workspace.read_job_goal("news")[0] == "New." == store.get_job("news")["title"]

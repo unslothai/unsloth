@@ -1169,6 +1169,8 @@ async def test_a_run_can_read_the_state_that_was_cut_in_its_brief(claw, window, 
     job = _add_job("disks")
     state = "\n".join(f"- machine {n} was fine" for n in range(lines))
     workspace.write_job_state("disks", state)
+    goal = "\n".join(f"- look at disk {n}" for n in range(min(lines, 400)))
+    workspace.write_job_goal("disks", goal)
     copy = Path(workspace.workspace_dir()) / "jobs" / "disks" / "STATE.md"
     copy.parent.mkdir(parents = True, exist_ok = True)
     copy.write_text("from an earlier run")
@@ -1178,3 +1180,7 @@ async def test_a_run_can_read_the_state_that_was_cut_in_its_brief(claw, window, 
     else:
         assert state not in shown and "Read jobs/disks/STATE.md for the rest." in shown
         assert copy.read_text().strip() == state
+    # 400 lines are what a goal may be long: only the small window cuts it.
+    cut = window == 4096
+    assert (goal in shown) != cut and ("Read jobs/disks/GOAL.md for the rest." in shown) == cut
+    assert not cut or copy.with_name("GOAL.md").read_text().strip() == goal

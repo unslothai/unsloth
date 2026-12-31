@@ -323,15 +323,18 @@ def create(
     if slug == HEARTBEAT_SLUG:
         raise JobError("'heartbeat' is reserved. Pick another name.")
     goal_text = _goal(goal)
-    if store.get_job(slug) is not None:
-        raise JobError(f"A job named '{slug}' already exists. Use action update to change it.")
-    if len([j for j in store.list_jobs() if j["kind"] == "job" and not is_finished(j)]) >= MAX_JOBS:
-        raise JobError(f"There are already {MAX_JOBS} jobs. Delete one first.")
     schedule = _schedule(schedule_text, tz)
     next_run = _first_run(schedule, tz, schedule_text)
     title = goal_text.splitlines()[0][:80]
     deliver, limit = normalize_deliver(deliver), _bounded(int(timeout_s))
     with _folders:
+        if store.get_job(slug) is not None:
+            raise JobError(f"A job named '{slug}' already exists. Use action update to change it.")
+        if (
+            len([j for j in store.list_jobs() if j["kind"] == "job" and not is_finished(j)])
+            >= MAX_JOBS
+        ):
+            raise JobError(f"There are already {MAX_JOBS} jobs. Delete one first.")
         workspace.write_job_goal(slug, goal_text, focus)
         return store.create_job(
             slug,
@@ -432,13 +435,7 @@ def manage(
                 fields["anchorAt"] = fields["nextRunAt"]
             focus = _pick(args, "focus")
             if goal is not None:
-                _, old_focus = workspace.read_job_goal(job["slug"])
-                workspace.write_job_goal(
-                    job["slug"], goal, str(focus) if focus is not None else old_focus
-                )
                 fields["title"] = goal.splitlines()[0][:80]
-            elif focus is not None:
-                workspace.set_job_focus(job["slug"], str(focus))
             deliver = _pick(args, "deliver")
             if deliver is not None:
                 fields["deliver"] = normalize_deliver(deliver)
@@ -456,7 +453,19 @@ def manage(
                     "Error: nothing to update. Give schedule, goal, focus, deliver, enabled, "
                     "max_minutes or model."
                 )
-            job = store.update_job(job["id"], **fields) if fields else store.get_job(job["slug"])
+            # Last, so that a value refused above leaves the job as it was.
+            with _folders:
+                if store.get_job_by_id(job["id"]) is None:
+                    raise JobError(f"Job '{job['slug']}' was deleted meanwhile.")
+                if goal is not None:
+                    _, old_focus = workspace.read_job_goal(job["slug"])
+                    workspace.write_job_goal(
+                        job["slug"], goal, str(focus) if focus is not None else old_focus
+                    )
+                elif focus is not None:
+                    workspace.set_job_focus(job["slug"], str(focus))
+                if fields:
+                    job = store.update_job(job["id"], **fields)
             if wake:
                 wake()
             return confirmation(job, "updated") + (" Focus changed." if focus is not None else "")
@@ -621,8 +630,8 @@ def run_user_message(
     window: Optional[int] = None,
 ) -> str:
     goal, focus = workspace.read_job_goal(job["slug"])
-    goal = workspace._capped(
-        "The goal", goal.encode("utf-8"), fit.job_bytes(window, workspace.JOB_GOAL_CAP)
+    goal = _shown(
+        job["slug"], "The goal", "GOAL.md", goal.encode("utf-8"), window, workspace.JOB_GOAL_CAP
     )
     state = _state_shown(job["slug"], window)
     if previous:
@@ -651,11 +660,15 @@ def run_user_message(
 def _state_shown(slug: str, window: Optional[int]) -> str:
     """A state written with a larger window must not leave a smaller one without room for the run."""
     state = workspace.job_state_bytes(slug)
-    cap = fit.job_bytes(window, workspace.JOB_STATE_CAP)
-    # The state itself is outside the folder that a run can read.
-    path = workspace.show_job_state(slug, state if len(state) > cap else None)
+    return _shown(slug, "The state", "STATE.md", state, window, workspace.JOB_STATE_CAP)
+
+
+def _shown(slug: str, what: str, file: str, text: bytes, window: Optional[int], most: int) -> str:
+    cap = fit.job_bytes(window, most)
+    # The text itself is kept outside the folder that a run can read.
+    path = workspace.show_job_file(slug, file, text if len(text) > cap else None)
     where = f" Read {path} for the rest." if path else ""
-    return workspace._capped("The state", state, cap, where)
+    return workspace._capped(what, text, cap, where)
 
 
 def heartbeat_user_message(
