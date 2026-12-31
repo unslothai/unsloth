@@ -241,7 +241,6 @@ export function applyOutlierCap(values: number[], mode: OutlierMode): number[] {
   return values.map((value) => Math.min(value, cap));
 }
 
-/** compressSeries(ema(data, alpha), maxPoints), with new objects only for the points kept. */
 export function compressedEma(
   data: LossHistoryItem[],
   alpha: number,

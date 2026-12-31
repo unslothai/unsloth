@@ -191,7 +191,6 @@ export function HistoricalTrainingView({
     return offUpdated;
   }, [runId]);
 
-  // The page draws again for another run's messages: the charts keep their points.
   const view = useMemo(
     () =>
       detail && {

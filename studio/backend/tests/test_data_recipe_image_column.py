@@ -413,14 +413,12 @@ def test_a_running_job_decodes_each_generated_picture_once(tmp_path, monkeypatch
     first = render_image_columns(rows, ["photo"], dataset_dir = tmp_path)
     assert [row["photo"]["width"] for row in first] == [384] * 3
     assert len(decoded) == 3
-    # A caller may change its answer without changing the next one.
     first[0]["photo"]["count"] = 9
     again = render_image_columns(rows, ["photo"], dataset_dir = tmp_path)
     assert len(decoded) == 3
     assert "count" not in again[0]["photo"]
     assert again[1:] == first[1:]
 
-    # Another picture under the same name, and a file that is gone, are seen at once.
     (images / "1.png").write_bytes(base64.b64decode(_png(color = (9, 9, 9), size = (500, 600))))
     (images / "2.png").unlink()
     last = render_image_columns(rows, ["photo"], dataset_dir = tmp_path)

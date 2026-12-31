@@ -9,7 +9,6 @@ export interface LogGroup<T> {
   entries: T[];
 }
 
-/** Fixed absolute blocks: a trim touches only the first, an append only the last. */
 export function groupLogLines<T>(
   lines: readonly T[],
   base: number,
@@ -30,7 +29,6 @@ export function groupLogLines<T>(
   return groups;
 }
 
-/** Number of the first line of a capped log: a line keeps its number when older ones are cut. */
 export function createLogBase(): (lines: readonly string[]) => number {
   let seen: readonly string[] = [];
   let base = 0;

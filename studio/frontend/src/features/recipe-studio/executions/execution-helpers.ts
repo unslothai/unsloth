@@ -149,7 +149,6 @@ export function hasCompleteLocalDataset(execution: RecipeExecutionRecord): boole
   );
 }
 
-/** A clean list keeps its reference, so the open terminal knows that nothing changed. */
 function onlyStrings(lines: string[]): string[] {
   return lines.every((line) => typeof line === "string")
     ? lines

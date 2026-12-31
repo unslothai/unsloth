@@ -96,7 +96,6 @@ function useSweep(count: number): number {
     if (count <= 0) return;
     const step = SWEEP_MS / count;
     const start = performance.now();
-    // One timer per position, not one per frame: nothing moves in between.
     let timer = window.setTimeout(() => tick(), step);
     const tick = () => {
       window.clearTimeout(timer);

@@ -209,7 +209,6 @@ def _thumbnail_payload(raw_bytes: bytes) -> dict[str, Any]:
 
 @lru_cache(maxsize = 128)
 def _file_thumbnail(path: str, mtime_ns: int, size: int) -> dict[str, Any]:
-    """A running job is asked for its first page every few seconds: decode each file once."""
     return _thumbnail_payload(Path(path).read_bytes())
 
 

@@ -12,7 +12,6 @@ import {
 } from "../src/features/studio/sections/charts/utils.ts";
 import type { LossHistoryItem } from "../src/features/studio/sections/charts/types.ts";
 
-/** The smoothing as it was: a new object for every step. */
 function everyPoint(data: LossHistoryItem[], alpha: number) {
   const isConstant = data.every((point) => point.loss === data[0].loss);
   let last = 0;

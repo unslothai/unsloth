@@ -78,7 +78,6 @@ export async function listTrainingRuns(
 
 const MAX_REQUEST_LIMIT = 200;
 
-/** The newest `wanted` runs, in as many requests as the server's page limit needs. */
 export async function listNewestTrainingRuns(
   wanted: number,
   signal?: AbortSignal,

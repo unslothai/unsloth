@@ -10,7 +10,6 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 const anyModule = new Proxy({}, { get: (_target, name) => String(name) });
 const t = (key: string) => key;
 
-/** Draws one component again and again with real state; children are not drawn. */
 async function drawing(path: string, name: string, stubs: Record<string, unknown>, props: object) {
   const { open } = await import("./helpers/component-view.ts");
   const loaded = loadWithStubs<Record<string, (props: object) => unknown>>(
@@ -98,7 +97,6 @@ test("a history page with more than 200 cards still follows the run that is goin
       "@/features/training": {
         listNewestTrainingRuns: newest,
         listTrainingRuns: async (limit: number) => {
-          // The server's own limit.
           if (limit > 200) throw new Error("422");
           return newest(limit);
         },

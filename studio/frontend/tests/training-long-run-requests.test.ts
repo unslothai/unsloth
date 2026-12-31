@@ -87,7 +87,6 @@ test("a list that moved between two requests is read again from the top, three t
   assert.deepEqual(offsets(urls), [0, 200, 0, 200, 0, 200]);
   assert.equal(new Set(runs.map((run) => run.id)).size, runs.length, "no run twice");
 
-  // One run started and one deleted: the count is the same, a run comes twice.
   const { api: swapped, urls: asked } = historyApi((url) => {
     const at = Number(url.searchParams.get("offset"));
     const from = asked.length === 2 ? at - 1 : at;

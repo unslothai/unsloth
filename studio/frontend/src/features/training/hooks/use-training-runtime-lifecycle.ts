@@ -369,7 +369,6 @@ export function useTrainingRuntimeLifecycle(): void {
 
     let lastMetricsPollAt = 0;
     const pollMetricsIfActive = () => {
-      // A finished run gets no new points; what is left of it comes with /status.
       if (shouldUseLiveSync(runtimeStore.getState())) {
         lastMetricsPollAt = Date.now();
         void pollMetrics();

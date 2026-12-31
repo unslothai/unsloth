@@ -141,7 +141,6 @@ export function applyExecutionStatusSnapshot(
     error: status.error ?? null,
     finishedAt: terminalFinishedAt(execution, status, mappedStatus),
   };
-  // The same answer keeps the record, or the whole page draws again at every poll.
   const unchanged = Object.entries(snapshot).every(
     ([key, value]) =>
       JSON.stringify(value) ===
