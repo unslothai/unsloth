@@ -291,6 +291,16 @@ def _fitting_size(trainer, model, layers, n):
     return 0, short
 
 
+def _packed(model, layers):
+    """Quantized weights are unpacked again for every micro-batch. For 16-bit ones one round of copies is all there is to
+    save, and layer-major windows save it bit for bit and with less memory."""
+    if getattr(model, "_unsloth_gguf_packed", False):
+        return True
+    return any(
+        t.dtype in (torch.uint8, torch.int8) for t in (*layers.parameters(), *layers.buffers())
+    )
+
+
 def _held(device):
     return torch.cuda.memory_allocated(device) if device.type == "cuda" else 0
 
@@ -310,7 +320,7 @@ def _start(trainer, samples, items):
     if n < 2 or not enabled() or model is None:
         return state
     layers, swapper = ga._block_swap_layers(model)
-    if swapper is None or not getattr(swapper, "indices", None):
+    if swapper is None or not getattr(swapper, "indices", None) or not _packed(model, layers):
         return state
     why = _blocker(trainer, model, samples, items)
     if why is None:

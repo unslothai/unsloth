@@ -118,6 +118,7 @@ def _train(
     resume = None,
     data = None,
     collate = None,
+    packed = True,
     **extra,
 ):
     monkeypatch.setenv(merge._ENV, "1" if on else "0")
@@ -125,6 +126,8 @@ def _train(
     swap = swap or _Swap()
     layers = next(m for m in model.modules() if isinstance(m, torch.nn.ModuleList))
     layers._unsloth_block_swap = swap
+    if packed:
+        layers[0].register_buffer("codes", torch.zeros(1, dtype = torch.uint8), persistent = False)
     calls = []
     model.get_input_embeddings().register_forward_hook(
         lambda m, a, o: calls.append(tuple(a[0].shape)) if model.training else None
@@ -324,6 +327,11 @@ def test_only_with_layers_in_ram(room, tmp_path, monkeypatch, capsys):
     swap = _Swap()
     swap.indices = []
     _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, swap = swap)
+    assert [c[0] for c in calls] == [1] * 4 and "offload_layers" not in capsys.readouterr().out
+
+
+def test_16_bit_layers_are_left_to_the_windows(room, tmp_path, monkeypatch, capsys):
+    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, packed = False)
     assert [c[0] for c in calls] == [1] * 4 and "offload_layers" not in capsys.readouterr().out
 
 
