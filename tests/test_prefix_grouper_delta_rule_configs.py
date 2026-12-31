@@ -126,6 +126,14 @@ def test_every_layer_launches_the_measured_config_untimed(kernels, fla_cache, mo
         )
 
 
+def test_amd_cards_tune_as_before(kernels, fla_cache, monkeypatch):
+    monkeypatch.setattr("unsloth.import_fixes._is_rocm_torch", lambda torch: True)
+    kind = type(kernels.recompute_w_u_fwd_kernel)
+    assert kind is not fla_cache.CachedAutotuner
+    assert use_fla_autotuner(kernels) is kernels
+    assert type(kernels.recompute_w_u_fwd_kernel) is kind
+
+
 def test_without_fla_trl_tunes_as_before(kernels, monkeypatch):
     monkeypatch.setitem(sys.modules, "fla", None)
     kind = type(kernels.recompute_w_u_fwd_kernel)

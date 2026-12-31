@@ -491,7 +491,12 @@ def torch_tree_chunk_gated_delta_rule(
 def use_fla_autotuner(kernels):
     """TRL's gated delta kernels are fla's: under fla's autotuner they take its measured configs, not compile all."""
     try:
+        from ..import_fixes import _is_rocm_torch
+
+        if _is_rocm_torch(torch):
+            return kernels  # not measured on AMD cards
         from fla.ops.utils.cache import CachedAutotuner
+
         plain = CachedAutotuner.__base__
         for kernel in vars(kernels).values():
             # @triton.heuristics wraps the autotuner of the gate's cumulative sum.
