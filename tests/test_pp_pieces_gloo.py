@@ -300,7 +300,6 @@ def test_launches_count_in_the_plans_of_packed_and_accumulated_batches():
     "rows, pieces", [(4, (1, 4, 1000, None)), (4, (2, 2, 1000, None)), (4, None), (2, None)]
 )
 def test_batches_of_a_run_all_take_one_form(rows, pieces, monkeypatch):
-    """A change between packed and padded rows compiles every layer again."""
     from unsloth.models import pp_env
 
     monkeypatch.setattr(pp_env, "_packs_documents", lambda stage: True)

@@ -1697,7 +1697,7 @@ def _window_rows(
         # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
         best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
         cost = _fold_cost(plan, plan_lengths, per_mb, p, launch)
-        # A tie packs where all of a run's batches then pack: a change of form compiles the layers again.
+        # On a tie, pack: a run's batches must keep one form, or the layers recompile.
         tie = one_step or launch > 0
         if best is not None and (over or best[0] < cost or (tie and best[0] == cost)):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
@@ -2216,7 +2216,6 @@ def _pp_training_step(
             loss = sum(_pp_batch_step(self, model, stage, *entry, scaler) for entry in window)
         return loss.detach().to(self.args.device)
     if ga <= 1 and documents is None and _packs_alone(self, stage, input_ids, side, n):
-        # one_step: rows that are not packed run as one padded step.
         plan = _window_rows(stage, [(input_ids, labels, side)], one_step = True)
         if plan[3] is not None:
             return (
