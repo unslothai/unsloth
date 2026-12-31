@@ -61752,6 +61752,7 @@ async def _remote_unsloth_image_generation(
             "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
             "created_at": records[0]["created_at"] if records else time.time(),
             **_unfinished_mark(body),
+            **_extend_recipe(body),
             **snapped,
             **({"sources": kept_sources} if kept_sources else {}),
         }
@@ -62162,6 +62163,12 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
+def _extend_recipe(request: DiffusionGenerateRequest) -> dict:
+    if request.workflow == "outpaint" and request.extend_canvas is not None:
+        return {"extend_canvas": request.extend_canvas.model_dump()}
+    return {}
+
+
 def _unfinished_mark(request: DiffusionGenerateRequest) -> dict[str, str]:
     return {"unfinished": request.unfinished} if request.unfinished else {}
 
@@ -62463,6 +62470,7 @@ async def _generate_diffusion_image_run(
                         "localized_edit": result.get("localized_edit"),
                         **snapped,
                         **_unfinished_mark(request),
+                        **_extend_recipe(request),
                         **({"sources": kept_sources} if kept_sources else {}),
                         "sampler": result.get("sampler"),
                         "schedule_type": result.get("schedule_type"),

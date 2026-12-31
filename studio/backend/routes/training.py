@@ -1996,6 +1996,8 @@ def _prepare_resume_resource_provenance(
     overrides: dict[str, Any] = {}
     if stored.get("auto_vision_targets") is True:
         overrides["auto_vision_targets"] = True
+    if stored.get("audio_holdout") is True:
+        overrides["audio_holdout"] = True
     stream_revision = streamed_dataset_revision(stored)
     if stream_revision is not None:
         # Replay the streamed commit, not the moving branch, even if the run never attested.

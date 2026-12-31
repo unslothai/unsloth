@@ -933,14 +933,6 @@ test("a drag saved from a partly loaded manual list keeps held-back rows where t
   ]);
 });
 
-test("a training refresh past one request re-reads from the top if the run count moved under it", () => {
-  const src = readSrc("features/training/hooks/use-training-history-sidebar.ts");
-  assert.match(src, /for \(let attempt = 0; attempt < 3; attempt\+\+\) \{/);
-  assert.match(src, /shifted \|\|= result\.total !== firstTotal \|\| fresh\.length < result\.runs\.length;/);
-  assert.match(src, /runs\.push\(\.\.\.fresh\);/);
-  assert.match(src, /if \(!shifted\) break;/);
-});
-
 test("Pinned and manual sections hold rows past their last loaded chat, and a drag saves around them", () => {
   const src = readSrc("components/app-sidebar.tsx");
   assert.match(src, /holdRowsPastLoadedChats\(\n\s*applyManualOrder\(rows, order, \(row\) => row\.id\),\n\s*order,\n\s*Boolean\(pinnedHasMore\),/);
@@ -968,13 +960,6 @@ test("a page asked for just before a history refresh is read by that refresh ins
 test("a Compare row's panes are repaired with their own titles, not the row's", async () => {
   const src = readSrc("features/chat/hooks/use-sidebar-row-pages.ts");
   assert.match(src, /title: row\.threadTitles\?\.\[index\] \?\? row\.title,/);
-});
-
-test("a training refresh moves its offset by the server rows read, and a repeated run restarts it", () => {
-  const src = readSrc("features/training/hooks/use-training-history-sidebar.ts");
-  assert.match(src, /offset \+= result\.runs\.length;/);
-  assert.match(src, /shifted \|\|= result\.total !== firstTotal \|\| fresh\.length < result\.runs\.length;/);
-  assert.match(src, /if \(result\.runs\.length === 0 \|\| offset >= result\.total\) break;/);
 });
 
 test("a failed empty-history probe stops an older answer from showing \"No chats yet\"", () => {

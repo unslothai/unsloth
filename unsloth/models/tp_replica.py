@@ -820,7 +820,7 @@ def _on_rank0(
             _publish(key, payload)
     status, value = _wait(key)[:2]
     if status != "ok":
-        raise RuntimeError(f"Unsloth: tensor parallel `{what}` failed on rank 0: {value}")
+        raise RuntimeError(f"Unsloth: `{what}` failed on rank 0: {value}")
     return value
 
 

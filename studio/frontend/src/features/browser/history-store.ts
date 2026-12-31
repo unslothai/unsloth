@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
-import { type StateStorage, createJSONStorage, persist } from "zustand/middleware";
+import { type PersistStorage, type StorageValue, persist } from "zustand/middleware";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { accountDatabaseName } from "@/lib/account-transition";
 import { syncAcrossWindows } from "@/lib/sync-across-windows";
@@ -52,15 +52,15 @@ function retentionCutoff(): number {
   return days > 0 ? Date.now() - days * DAY_MS : 0;
 }
 
-function deferredLocalStorage(): StateStorage & { flush: () => void } {
-  const pending = new Map<string, string>();
+function deferredLocalStorage<S>(): PersistStorage<S> & { flush: () => void } {
+  const pending = new Map<string, StorageValue<S>>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   const flush = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
     for (const [name, value] of pending) {
       try {
-        localStorage.setItem(name, value);
+        localStorage.setItem(name, JSON.stringify(value));
       } catch {
         // Quota or private mode: stays in memory.
       }
@@ -75,7 +75,7 @@ function deferredLocalStorage(): StateStorage & { flush: () => void } {
   }
   return {
     flush,
-    getItem: (name) => pending.get(name) ?? localStorage.getItem(name),
+    getItem: (name) => pending.get(name) ?? JSON.parse(localStorage.getItem(name) ?? "null"),
     setItem: (name, value) => {
       pending.set(name, value);
       timer ??= setTimeout(flush, PERSIST_DELAY_MS);
@@ -88,7 +88,7 @@ function deferredLocalStorage(): StateStorage & { flush: () => void } {
 }
 
 // Flush removals now, or another window's older deferred write may undo them.
-const historyStorage = deferredLocalStorage();
+const historyStorage = deferredLocalStorage<BrowserHistoryState>();
 
 let nextId = 0;
 const newId = () => `${Date.now().toString(36)}-${(nextId++).toString(36)}`;
@@ -238,7 +238,7 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
       // Per account: deferred writes land under the writing account.
       name: accountDatabaseName("unsloth_browser_history"),
       version: 1,
-      storage: createJSONStorage(() => historyStorage),
+      storage: historyStorage,
     },
   ),
 );
