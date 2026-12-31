@@ -1069,6 +1069,31 @@ def _hub_model_id(entry: os.DirEntry) -> Optional[str]:
         return None
 
 
+def _shared_model_blobs(root: Path) -> list[Path]:
+    # huggingface_hub 1.32+ keeps downloads once in <hub>/blobs and links the repos to them.
+    try:
+        from huggingface_hub.utils._shared_blobs import (
+            expected_shared_blob_freed_size,
+            is_shared_blobs_dir,
+            shared_blob_target,
+            unreferenced_shared_blobs,
+        )
+
+        if not is_shared_blobs_dir(root / "blobs"):
+            return []
+        with os.scandir(root) as scan:
+            repos = [Path(entry.path) for entry in scan if _hub_model_id(entry)]
+        links = {blob for repo in repos for blob in (repo / "blobs").glob("*")}
+        targets = {shared_blob_target(blob, root) for blob in links} - {None}
+        return [
+            target
+            for target in targets
+            if expected_shared_blob_freed_size(target, blob_paths_to_delete = links, cache_dir = root)
+        ] + list(unreferenced_shared_blobs(root))
+    except (ImportError, OSError, TypeError):
+        return []
+
+
 def _model_cache_action(root: Path, entry: os.DirEntry) -> dict:
     refused = {"delete_allowed": False}
     repo_id = _hub_model_id(entry)
@@ -1222,6 +1247,14 @@ def describe_cache(definition: CacheDefinition) -> dict:
             )
             entries += count
         clear_entries = clear_ledger.top_level_entries
+        if models_only:
+            shared = [blob for root in clear_roots if root for blob in _shared_model_blobs(root)]
+            clear_entries = clear_entries or len(shared)
+            for blob in shared:
+                try:
+                    clear_ledger.add(blob.lstat())
+                except OSError:
+                    continue
         total = occupancy.bytes
         clear_size = clear_ledger.freeable_bytes()
         system_disk_bytes = _system_disk_occupancy(occupancy)
@@ -1463,6 +1496,22 @@ def _remove_entry(
     outcome.removed_entries += 1
 
 
+def _sweep_shared_blobs(
+    blobs: list[Path], root: Path, outcome: PurgeOutcome, ledger: LinkLedger, survivors: LinkLedger
+) -> None:
+    from huggingface_hub.utils._shared_blobs import sweep_shared_blob
+    for blob in blobs:
+        try:
+            found = blob.lstat()
+        except OSError:
+            continue
+        ledger.add(found)
+        sweep_shared_blob(blob, cache_dir = root)
+        if os.path.lexists(blob):
+            survivors.add(found)
+            outcome.errors.append(f"Could not remove {blob}")
+
+
 def empty_cache_root(
     root: Path,
     *,
@@ -1482,12 +1531,15 @@ def empty_cache_root(
     except OSError as exc:
         outcome.errors.append(f"Could not read {resolved}: {exc}")
         return outcome
+    shared = _shared_model_blobs(resolved) if models_only else []
     for entry in entries:
         if not _matching(entry.name, patterns):
             continue
         if models_only and _hub_model_id(entry) is None:
             continue
         _remove_entry(entry, resolved, outcome, ledger, survivors)
+    if shared:
+        _sweep_shared_blobs(shared, resolved, outcome, ledger, survivors)
     # Clamp at zero: a file that grew between walks must not make a partial purge report negative bytes.
     outcome.freed_bytes += max(0, ledger.freeable_bytes() - survivors.freeable_bytes())
     return outcome

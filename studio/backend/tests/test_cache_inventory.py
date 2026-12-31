@@ -1849,6 +1849,74 @@ def test_model_clear_with_only_hub_datasets_is_a_no_op(isolated_caches):
     assert snapshot.read_bytes() == b"x"
 
 
+def _share_blob(hub: Path, xet_hash: str, repos: list[str], data: str) -> Path:
+    store = pytest.importorskip("huggingface_hub.utils._shared_blobs")
+    for position, repo in enumerate(repos):
+        blob = hub / repo / "blobs" / f"etag-{xet_hash[:2]}"
+        blob.parent.mkdir(parents = True, exist_ok = True)
+        shared = {"blob_path": str(blob), "xet_hash": xet_hash, "cache_dir": hub}
+        if position == 0:
+            _write(blob, data)
+            if not store.publish_blob_to_shared_store(**shared, expected_size = len(data)):
+                pytest.skip("this system has no shared Hub files")
+        else:
+            assert store.try_link_from_shared_store(**shared, expected_size = len(data))
+    return store.shared_blob_path(hub, xet_hash)
+
+
+def test_model_clear_frees_shared_files_that_no_dataset_uses(isolated_caches):
+    hub = isolated_caches / "hub"
+    one = _share_blob(hub, "a1" + "0" * 62, ["models--org--one"], "m" * 100)
+    both = _share_blob(hub, "b2" + "0" * 62, ["models--org--one", "models--org--two"], "n" * 50)
+    mixed = _share_blob(hub, "c3" + "0" * 62, ["models--org--two", "datasets--org--data"], "d" * 30)
+    dataset = _share_blob(hub, "d4" + "0" * 62, ["datasets--org--data"], "e" * 20)
+
+    entry = describe_cache(definition_for("hf_hub"))
+    assert (entry["clear_entry_count"], entry["clear_size_bytes"]) == (2, 150)
+    result = purge_caches(["hf_hub"])["results"][0]
+    assert (result["freed_bytes"], result["errors"]) == (150, [])
+    assert not one.exists() and not both.exists()
+    assert mixed.read_text() == "d" * 30 and dataset.read_text() == "e" * 20
+    links = sorted((hub / "datasets--org--data" / "blobs").iterdir())
+    assert [link.read_text() for link in links] == ["d" * 30, "e" * 20]
+    after = describe_cache(definition_for("hf_hub"))
+    assert after["clear_entry_count"] == after["clear_size_bytes"] == 0
+
+
+def test_model_clear_counts_a_shared_file_that_stays_and_offers_it_again(
+    monkeypatch, isolated_caches
+):
+    hub = isolated_caches / "hub"
+    gone = _share_blob(hub, "a1" + "0" * 62, ["models--org--one"], "m" * 100)
+    stuck = _share_blob(hub, "b2" + "0" * 62, ["models--org--one"], "n" * 50)
+    unlink = Path.unlink
+
+    def refuse(path, *args, **kwargs):
+        if path == stuck:
+            raise PermissionError("in use")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", refuse)
+        result = purge_caches(["hf_hub"])["results"][0]
+    assert result["freed_bytes"] == 100 and not gone.exists() and stuck.exists()
+    assert len(result["errors"]) == 1 and str(stuck) in result["errors"][0]
+
+    left = describe_cache(definition_for("hf_hub"))
+    assert (left["clear_entry_count"], left["clear_size_bytes"]) == (1, 50)
+    assert purge_caches(["hf_hub"])["results"][0]["freed_bytes"] == 50
+    assert not stuck.exists()
+
+
+def test_model_clear_leaves_a_blobs_folder_that_the_hub_did_not_make(isolated_caches):
+    hub = isolated_caches / "hub"
+    _write(hub / "models--org--old" / "blobs" / "weights", "m" * 20)
+    foreign = _write(hub / "blobs" / "a1" / ("a1" + "0" * 62), "mine")
+    assert describe_cache(definition_for("hf_hub"))["clear_size_bytes"] == 20
+    assert purge_caches(["hf_hub"])["results"][0]["freed_bytes"] == 20
+    assert foreign.read_text() == "mine"
+
+
 def test_hf_breakdown_is_on_demand_and_includes_incomplete_blobs(
     tmp_path, monkeypatch, isolated_caches
 ):
