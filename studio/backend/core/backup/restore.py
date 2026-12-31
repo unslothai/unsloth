@@ -49,6 +49,7 @@ KEPT_SETTINGS = (
     "hugging_face_cache_home",
     "hugging_face_cache_history",
     "hugging_face_download_homes",
+    "media_model_folders",
     "custom_llama_cpp_path",
     "trusted_tool_folders",
     "network_settings",

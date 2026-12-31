@@ -5426,6 +5426,18 @@ class MediaUnloadOutcome(BaseModel):
 class DiffusionLoadRequest(BaseModel):
     """Request to load a local diffusion (text-to-image) checkpoint."""
 
+    download_dir: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
+        "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
+    )
+
     load_token: Optional[str] = Field(
         None,
         max_length = 128,
@@ -6476,6 +6488,19 @@ class DiffusionGenerateRequest(BaseModel):
             )
         return self
 
+    @model_validator(mode = "before")
+    @classmethod
+    def _the_picture_sets_the_size(cls, data: Any) -> Any:
+        # Inpaint, Extend and Upscale ignore the size sent, so a saved picture's own can be sent back.
+        if not isinstance(data, dict) or data.get("provider_id") or not data.get("init_image"):
+            return data
+        factor = data.get("upscale")
+        if not (data.get("mask_image") or (isinstance(factor, (int, float)) and factor > 1)):
+            return data
+        sizes = {k: data[k] for k in ("width", "height") if type(data.get(k)) is int}
+        fits = {k: min(max(round(v / 16) * 16, 256), MAX_REQUEST_SIDE) for k, v in sizes.items()}
+        return {**data, **fits}
+
     @field_validator("width", "height")
     @classmethod
     def _multiple_of_16(cls, value: int) -> int:
@@ -7159,6 +7184,9 @@ class DiffusionDownloadPlanEntry(BaseModel):
         description = "This checkpoint entry holds a hosted denoiser replacing the pipeline's "
         "dense weights, which a pinned snapshot of that pipeline does not contain.",
     )
+    download_dir: Optional[str] = Field(
+        None, description = "Folder to download these files to; null for the Models folder."
+    )
 
 
 class DiffusionDownloadPlanResponse(BaseModel):
@@ -7205,6 +7233,13 @@ class DiffusionDownloadPlanResponse(BaseModel):
     )
     engine: Optional[Literal["diffusers", "sd_cpp", "mlx"]] = Field(
         None, description = "Engine the files are planned for; null when no family was resolved."
+    )
+    download_dir: Optional[str] = Field(
+        None,
+        description = "Folder a load of this plan has to name, where the entries go too; null for the Models folder.",
+    )
+    folder_notice: Optional[str] = Field(
+        None, description = "Where the model was, when that folder cannot be read now."
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
@@ -8900,6 +8935,18 @@ class VideoJobDeleteResponse(BaseModel):
 
 class VideoLoadRequest(BaseModel):
     """Request to load a local text-to-video checkpoint."""
+
+    download_dir: Optional[str] = Field(
+        None,
+        max_length = 4096,
+        description = "Folder the files are in when that is not the Models folder. A download plan takes the folder "
+        "downloads go to here and answers with the one to use; a load takes that answer. Empty: the Models folder. "
+        "Omitted: only the Models folder is read, as for a folder Unsloth does not know. Owner only.",
+    )
+    same_folder: bool = Field(
+        False,
+        description = "Load only, without download_dir: read the folder this model was last loaded from.",
+    )
 
     local_files_only: bool = Field(
         False,
