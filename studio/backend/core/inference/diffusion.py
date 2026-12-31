@@ -12657,7 +12657,7 @@ class DiffusionBackend:
                     "text_encoder_quant": text_encoder_quant,
                 },
             )
-        incompatible_code: Optional[str] = None
+        other_refusal = incompatible
         # A plan for training asks no verdict: that load is another one.
         if (
             kind == "pipeline"
@@ -12665,7 +12665,7 @@ class DiffusionBackend:
             and allow_device_probe
             and (memory_verdict or not h3_image)
         ):
-            short_of_ram = incompatible is None and self._pipeline_int8_ram_refusal(
+            incompatible = incompatible or self._pipeline_int8_ram_refusal(
                 fam,
                 {
                     **load_kwargs,
@@ -12677,8 +12677,6 @@ class DiffusionBackend:
                     "memory_verdict": memory_verdict,
                 },
             )
-            if short_of_ram:
-                incompatible, incompatible_code = short_of_ram, HOST_RAM_REFUSAL_CODE
         skip_transformer_weights = kind == "pipeline" and (
             dit_prequant is not None or own is not None
         )
@@ -12953,6 +12951,8 @@ class DiffusionBackend:
                 weights = {name: _hub_file_size(repo, name, hf_token) for name in names}
                 required_total += sum(weights.values())
                 add_missing_entry(repo, names, weights)
+        ram_refused = incompatible is not None and other_refusal is None
+        incompatible_code = HOST_RAM_REFUSAL_CODE if ram_refused else None
         if incompatible is None and allow_device_probe and memory_verdict:
             incompatible = self.declared_footprint_shortfall(
                 fam,
