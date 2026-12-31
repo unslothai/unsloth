@@ -8533,7 +8533,6 @@ _CUDA_FIT_COUNTS_OTHERS_ENV = "UNSLOTH_CUDA_FIT_COUNTS_OTHERS"
 _CUDA_FIT_OTHERS_MIN_GAP_MIB = 512
 # Reserve a new CUDA context (431 MiB) that nvidia-smi misses, or the model loaded first runs at half speed.
 _CUDA_FIT_OWN_CONTEXT_MIB = 512
-# The context grows with the chip (2026-12-30): 432 MiB on an RTX 5090 (170 SMs), 136 on an RTX Spark (48).
 _CUDA_CONTEXT_MIB = 32
 _CUDA_CONTEXT_MIB_PER_SM = 2.8
 _CUDA_CONTEXT_SPARE_MIB = 128

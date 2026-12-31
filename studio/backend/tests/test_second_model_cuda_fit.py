@@ -81,14 +81,14 @@ def test_other_launches_stay_as_they_are(cmd, own):
     "sms, own",
     [
         (14, 200),
-        (20, 216),  # RTX 4050 Laptop
-        (24, 228),  # RTX 4060
-        (36, 261),  # RTX 5060 Ti
+        (20, 216),
+        (24, 228),
+        (36, 261),
         (48, 295),
         (70, 356),
         (125, 510),
         (128, OWN),
-        (170, OWN),  # RTX 5090
+        (170, OWN),
         (192, OWN),
         (0, OWN),
         (None, OWN),
