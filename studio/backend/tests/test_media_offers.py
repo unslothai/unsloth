@@ -5,6 +5,7 @@
 
 import ast
 import dataclasses
+import platform
 import re
 import types
 from pathlib import Path
@@ -69,7 +70,7 @@ def h3_plans(monkeypatch):
 
     def answer(image, clip):
         monkeypatch.setattr(diffusion_minimax_h3_image, "planned_dit_scheme", lambda *_a: image)
-        monkeypatch.setattr(video, "_h3_load_schemes", lambda *_a: ("int8", clip))
+        monkeypatch.setattr(video, "_h3_load_schemes", lambda *_a, **_k: ("int8", clip))
 
     answer("int8", "int8")
     return answer
@@ -145,9 +146,25 @@ def test_wan_5b_follows_what_the_size_of_the_card_makes_auto_fetch(card, gib, or
 
 
 @pytest.fixture
-def pc(monkeypatch, card):
-    """The offers of an RTX card of so many GB in a PC with so much RAM."""
+def system(monkeypatch):
+    """The system that both MiniMax-H3 rules read, without changing it for the rest of the test run."""
+    from utils.paths import path_utils
+
+    def of(name):
+        shown = types.SimpleNamespace(**vars(platform))
+        shown.system = lambda: "Linux" if name == "WSL2" else name
+        monkeypatch.setattr(video, "platform", shown)
+        monkeypatch.setattr(video_minimax_h3, "platform", shown)
+        monkeypatch.setattr(path_utils, "_is_wsl", lambda: name == "WSL2")
+
+    return of
+
+
+@pytest.fixture
+def pc(monkeypatch, card, system):
+    """The offers of an RTX card of so many GB in a PC with so much RAM, on Linux if the test names no system."""
     monkeypatch.setattr(diffusion, "sdpa_subquadratic_confirmed", lambda *_a: True)
+    system("Linux")
 
     def of(
         gib,
@@ -212,9 +229,84 @@ def test_converted_weights_that_stay_on_the_card_need_no_ram_to_stream_from(pc):
     assert model in _in_8_bits(_target("cuda"))
 
 
-def test_h3_leads_with_the_gguf_where_its_int8_load_refuses_the_ram(pc):
-    assert pc(12, 24)["minimaxai/minimax-h3"][0] == GGUF
-    assert pc(12, 32)["minimaxai/minimax-h3"][0] == FAST
+H3 = "minimaxai/minimax-h3"
+
+
+def _h3_load_refuses(monkeypatch, target):
+    """The load's own answer on a PC where nothing else runs."""
+    total = video_minimax_h3.h3_host_total_bytes()
+    monkeypatch.setattr(video_minimax_h3, "h3_host_capacity_bytes", lambda *_a: total)
+    monkeypatch.setattr(video, "resolve_diffusion_device_target", lambda *_a, **_k: target)
+    try:
+        video._h3_refuse_host_short_load(
+            video_families.detect_video_family(H3), None, model_kind = "pipeline"
+        )
+    except RuntimeError as exc:
+        assert "of system RAM" in str(exc)
+        return True
+    return False
+
+
+@pytest.mark.parametrize(
+    "name, cards_that_load_with_32_gb",
+    [("Linux", {8, 12, 16, 24, 32}), ("WSL2", {24, 32}), ("Windows", set())],
+)
+def test_h3_leads_with_the_gguf_where_its_int8_load_refuses_the_ram(
+    pc, monkeypatch, system, name, cards_that_load_with_32_gb
+):
+    system(name)
+    for ram_gib in (16, 24, 32, 48, 64):
+        for gib in (6, 8, 12, 16, 24, 32):
+            order = pc(gib, ram_gib)[H3]
+            loads = ram_gib > 32 or (ram_gib == 32 and gib in cards_that_load_with_32_gb)
+            assert order == ([FAST, GGUF, FULL] if loads else [GGUF, FAST, FULL]), (gib, ram_gib)
+            assert _h3_load_refuses(monkeypatch, _target("cuda")) is not loads, (gib, ram_gib)
+
+
+@pytest.mark.parametrize(
+    "name, arch, gib, ram_gib, loads",
+    [
+        ("Linux", "gfx1102", 8, 16, False),
+        ("Linux", "gfx1200", 8, 32, False),
+        ("Linux", "gfx1200", 16, 24, False),
+        ("Linux", "gfx1200", 16, 32, True),
+        ("Linux", "gfx1100", 24, 32, False),
+        ("Linux", "gfx1100", 24, 48, True),
+        ("Windows", "gfx1201", 16, 32, False),
+        ("Windows", "gfx1201", 16, 48, True),
+        # A chip that shares the RAM and holds the whole model there.
+        ("Linux", "gfx1151", 48, 64, True),
+    ],
+)
+def test_h3_on_a_radeon_leads_with_what_its_load_accepts(
+    pc, monkeypatch, system, name, arch, gib, ram_gib, loads
+):
+    system(name)
+    pc(gib, ram_gib)
+    kind = "unified_memory" if arch == "gfx1151" else "discrete_vram"
+    memory = diffusion_memory.DeviceMemory("rocm", "cuda", kind, 1024, gib * 1024)
+    props = types.SimpleNamespace(total_memory = gib << 30, gcnArchName = f"{arch}:xnack-")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *_a: props)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda *_a: True)
+    monkeypatch.setattr(diffusion_memory, "snapshot_device_memory", lambda _t: memory)
+    target = _target("rocm")
+    first = _offers(target)[H3][0][0]
+    assert first == (FAST if loads else GGUF)
+    assert _h3_load_refuses(monkeypatch, target) is not loads
+
+
+def test_the_h3_order_does_not_follow_what_other_programs_hold(pc, monkeypatch):
+    def unread(*_a, **_k):
+        raise AssertionError(
+            "an offer shows no advice, so it must not read the cards and the engine"
+        )
+
+    monkeypatch.setattr(video_minimax_h3, "h3_gguf_host_advice", unread)
+    monkeypatch.setattr(video_minimax_h3, "h3_host_capacity_bytes", lambda *_a: 4 << 30)
+    monkeypatch.setattr(diffusion_memory, "staying_programs_mib", lambda: 14 * 1024)
+    assert pc(16, 32)[H3][0] == FAST
+    assert pc(16, 24)[H3][0] == GGUF
 
 
 @pytest.mark.parametrize("locks_part", [True, False])
@@ -314,6 +406,7 @@ def test_a_radeon_follows_what_auto_runs_on_it(monkeypatch, h3_plans):
         tq, "rdna_auto_w8a8_reason", lambda _t, fam: "row" if fam in measured else None
     )
     h3_plans("int8", None)
+    monkeypatch.setattr(video_minimax_h3, "h3_host_total_bytes", lambda: 64 << 30)
     offers = _offers(_target("rocm"))
     assert offers["qwen/qwen-image-2.1"] == ([FAST, GGUF, FULL], False)
     assert offers["qwen/qwen-image"] == ([FULL, GGUF], False)
@@ -364,6 +457,18 @@ def test_h3_without_bf16_leads_with_what_fits_the_ram(card, h3_plans, monkeypatc
     h3_plans("int8", None)
     monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: host_gib * 1024)
     assert card((7, 5), torch.float16)["minimaxai/minimax-h3"] == (order, False)
+
+
+@pytest.mark.parametrize("ram_gib", [16, 32, 48, 64, 256])
+def test_ltx_25_without_bf16_leads_with_what_its_load_accepts(pc, card, ram_gib):
+    pc(12, ram_gib)
+    target = _target("cuda", torch.float16)
+    offers = card((7, 5), torch.float16, 12)
+    for model in ("lightricks/ltx-2.5", "lightricks/ltx-2.5-diffusers"):
+        fam = video_families.detect_video_family(model)
+        refused = video.ltx25_fp16_host_shortfall(fam, target, model_kind = "pipeline", base = model)
+        assert offers[model][0][0] == (GGUF if refused else FULL), model
+        assert (refused is None) is (ram_gib == 256), model
 
 
 @pytest.mark.parametrize(

@@ -956,20 +956,36 @@ def _h3_refuse_host_short_load(
         if shortfall is not None:
             logger.error("video.h3_card: refusing load: %s", shortfall)
             raise RuntimeError(shortfall)
-        shortfall = _h3_preload_host_shortfall(target)
-        if shortfall is None:
-            shortfall = _h3_large_pc_shortfall(fam, target, **request)
-        else:
-            if _h3_unified_pool_holds_whole_set(fam, target, **request):
-                shortfall = _h3_preload_host_shortfall(target, whole_set_resident = True)
-            elif (released_gb := _h3_load_released_gb(fam, target, **request)) is not None:
-                from .gpu_residency import outgoing_server_host_bytes
-                shortfall = _h3_preload_host_shortfall(
-                    target, released_gb = released_gb, outgoing_bytes = outgoing_server_host_bytes()
-                )
+        shortfall = _h3_host_shortfall(fam, target, **request)
     if shortfall is not None:
         logger.error("video.h3_host_ram: refusing load: %s", shortfall)
         raise RuntimeError(shortfall)
+
+
+def _h3_host_shortfall(
+    fam: Any,
+    target: Any,
+    *,
+    whole_pc: bool = False,
+    **request: Any,
+) -> Optional[str]:
+    """``whole_pc``: with all the RAM and the whole card free, as the offers ask. The load counts what is free now."""
+    shortfall = _h3_preload_host_shortfall(target, whole_pc = whole_pc)
+    if shortfall is None:
+        return None if whole_pc else _h3_large_pc_shortfall(fam, target, **request)
+    if _h3_unified_pool_holds_whole_set(fam, target, **request):
+        return _h3_preload_host_shortfall(target, whole_set_resident = True, whole_pc = whole_pc)
+    released_gb = _h3_load_released_gb(fam, target, whole_pc = whole_pc, **request)
+    if released_gb is None:
+        return shortfall
+    from .gpu_residency import outgoing_server_host_bytes
+
+    return _h3_preload_host_shortfall(
+        target,
+        released_gb = released_gb,
+        outgoing_bytes = 0 if whole_pc else outgoing_server_host_bytes(),
+        whole_pc = whole_pc,
+    )
 
 
 def assert_video_precision_available(
@@ -2074,7 +2090,13 @@ def _h3_default_clip_release_gb(
     return released(fam.ui_default_resolution) / 1e9
 
 
-def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> Optional[float]:
+def _h3_load_released_gb(
+    fam: Any,
+    target: Any,
+    *,
+    whole_pc: bool = False,
+    **request: Any,
+) -> Optional[float]:
     """Released GB sized on the card's total: the model loaded now is evicted first."""
     try:
         if not _h3_released_floor_applies(target.torch_device):
@@ -2085,6 +2107,8 @@ def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> Optional[floa
         card_gb = _h3_streamed_load_card_gb(fam, target, **request)
         if card_gb is None:
             return None
+        if whole_pc:
+            return _h3_kept_at_load_gb(card_gb)
         # Other programs stay on the card; a desktop's share is taken off later.
         staying_gb = (staying_programs_mib() << 20) / 1e9 - H3_RELEASED_CARD_OTHER_GB
         if staying_gb <= 0:

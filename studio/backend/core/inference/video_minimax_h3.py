@@ -724,9 +724,11 @@ def h3_diffusers_preload_host_shortfall(
     adapter_gb: float = 0.0,
     outgoing_bytes: int = 0,
     large_pc_small_plan: Optional[bool] = None,
+    whole_pc: bool = False,
 ) -> Optional[str]:
     """With released_gb only free RAM counts: so small a host is killed if others hold the rest.
-    ``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough."""
+    ``large_pc_small_plan``: the plan by which a PC of 40 GB or more is judged; None: its total is enough.
+    ``whole_pc``: with all of its RAM free."""
     environ = os.environ if env is None else env
     if str(environ.get(H3_PRELOAD_HOST_RAM_ENV, "1")).strip().lower() in (
         "0",
@@ -739,7 +741,7 @@ def h3_diffusers_preload_host_shortfall(
         resident_floor = h3_whole_set_host_ram_gb() if whole_set_resident else None
         floor_gb = h3_diffusers_min_host_ram_gb() if resident_floor is None else resident_floor
         total_gb = h3_host_total_bytes() / 1_000_000_000
-        capacity_gb = h3_host_capacity_bytes() / 1_000_000_000
+        capacity_gb = total_gb if whole_pc else h3_host_capacity_bytes() / 1_000_000_000
     except Exception:  # noqa: BLE001 - a probe must never refuse a load it cannot size
         return None
     large = max(total_gb, capacity_gb) + 0.5 >= floor_gb
@@ -777,10 +779,11 @@ def h3_diffusers_preload_host_shortfall(
         if resident_floor is None
         else "the load builds its video decoder there before moving it to the GPU"
     )
+    # The advice reads the cards and the engine, and a question about the whole PC shows no text.
+    advice = "" if whole_pc else h3_gguf_host_advice(h3_gguf_host_room_bytes())
     return (
         f"MiniMax-H3 needs about {floor_gb:.0f} GB of system RAM to render at any resolution ({why}); this "
-        f"machine has {total_gb:.1f} GB in total, so it was not downloaded or loaded."
-        + h3_gguf_host_advice(h3_gguf_host_room_bytes())
+        f"machine has {total_gb:.1f} GB in total, so it was not downloaded or loaded.{advice}"
     )
 
 

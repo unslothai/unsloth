@@ -258,8 +258,13 @@ def _full_is_refused(model: _Model, target: Any) -> bool:
 def _full_cannot_load(model: _Model, target: Any) -> bool:
     if not model.video:
         return False
-    from .video import h3_fp16_host_shortfall
-    return h3_fp16_host_shortfall(model.family, target, model_kind = "pipeline") is not None
+    from .video import h3_fp16_host_shortfall, ltx25_fp16_host_shortfall
+
+    fam, kind = model.family, "pipeline"
+    return (
+        h3_fp16_host_shortfall(fam, target, model_kind = kind) is not None
+        or ltx25_fp16_host_shortfall(fam, target, model_kind = kind, base = model.base) is not None
+    )
 
 
 def _on_a_vulkan_card(model: _Model) -> bool:
@@ -423,11 +428,11 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
         from .diffusion_minimax_h3_image import ram_refusal
         if ram_refusal(target) is not None:
             return True
+    if name == "minimax-h3":
+        from .video import _h3_host_shortfall
+        return _h3_host_shortfall(model.family, target, whole_pc = True) is not None
     if getattr(target, "backend", None) != "cuda":
         return False
-    if name == "minimax-h3":
-        from .video_minimax_h3 import H3_RELEASED_LOAD_HOST_GB, h3_host_total_bytes
-        return h3_host_total_bytes() / 1e9 + 0.5 < H3_RELEASED_LOAD_HOST_GB
     if not memory._host_ram_capacity_mib() or _empty_card(target).is_unified:
         return False
     first = _first_denoiser_mib(model, target, auto)
