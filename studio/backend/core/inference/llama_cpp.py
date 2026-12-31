@@ -387,6 +387,7 @@ def _fit_context(messages, **kwargs):
     as_sent = kwargs.pop("as_sent", True) and not kwargs.get("force_reset")
     if as_sent and kwargs.get("turn_record") is not None:
         from core.inference.turn_record import fit_as_sent
+
         try:
             fitted = fit_as_sent(
                 messages,
@@ -398,6 +399,9 @@ def _fit_context(messages, **kwargs):
             fitted = None
         if fitted is not None:
             return fitted
+        if kwargs["turn_record"].outgrown:
+            for name in ("sticky_dropped", "sticky_exchanges", "sticky_notes"):
+                kwargs.pop(name, None)
     # Without its thoughts a run sent again as it was would be read again from its start.
     thoughts_first = thoughts_first and not any(isinstance(m, SentAgain) for m in messages)
     if thoughts_first and not kwargs.get("recovering_thought"):
@@ -2274,7 +2278,9 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
     )
     if any(isinstance(message, SentAgain) for message in conversation):
         # As after the run itself: only what left before its request.
-        request = source_of(next((m for m in conversation if not isinstance(m, SentAgain)), {}))
+        last = max(i for i, m in enumerate(conversation) if isinstance(m, SentAgain))
+        found = (*reversed(conversation[:last]), *conversation)
+        request = source_of(next((m for m in found if not isinstance(m, SentAgain)), {}))
         cutoff = next((at for at, m in enumerate(messages) if m is request), cutoff)
     is_live = _live_test(conversation, messages)
     messages = messages[:cutoff]
@@ -3391,15 +3397,21 @@ def _earlier_record(
     return TurnRecord(
         branch,
         _record_key(backend, thread_id, messages),
-        lambda thought, then: _next_message_extends(
-            _server_chat_template(backend), thought, then, settings
+        lambda thought, then, past = False: _next_message_extends(
+            _server_chat_template(backend), thought, then, settings, past
         ),
         settings,
     )
 
 
 @functools.lru_cache(maxsize = 32)
-def _next_message_extends(template: Optional[str], thought: bool, then: str, now: str) -> bool:
+def _next_message_extends(
+    template: Optional[str],
+    thought: bool,
+    then: str,
+    now: str,
+    past: bool = False,
+) -> bool:
     """Whether the prompt of a run, sent with ``then``, begins that of the next message; if not, the server reads all of it."""
     from core.inference.chat_template_helpers import render_template_probe
 
@@ -3416,6 +3428,8 @@ def _next_message_extends(template: Optional[str], thought: bool, then: str, now
         {"role": "tool", "tool_call_id": "probe0001", "name": "probe", "content": "r"},
     ]
     after = [{"role": "assistant", "content": "a"}, {"role": "user", "content": "q2"}]
+    if past:
+        run += after
 
     def render(messages: list[dict], settings: str) -> str:
         day, asked = json.loads(settings)
@@ -19893,6 +19907,35 @@ def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+# Auto's context for two chats starts at 235,264 tokens on this card.
+_NEMOCHONK_DRAFT_HEAD_24GB_MIN_CTX = 235_000
+
+
+def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Only the launch that was timed: what Auto picks for UD-IQ2_XXS with the Q8_0 drafter and two chats."""
+    model, draft = (
+        _model_file_name(_last_flag_value(cmd, flags))
+        for flags in (frozenset({"-m", "--model"}), _LOCAL_DRAFT_FLAGS)
+    )
+    ctx = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
+    return (
+        "ud-iq2_xxs" in model
+        and "q8_0" in draft
+        and _nemochonk_draft_head_plan(cmd, env)
+        and _accumulated_spec_types(cmd, env) == {"draft-mtp"}
+        and _extra_args_n_parallel(cmd, env) == 2
+        and _extra_args_spec_draft_n_max(cmd) == 2
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1024"
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) in (None, "2048")
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and ctx.isdigit()
+        and int(ctx) >= _NEMOCHONK_DRAFT_HEAD_24GB_MIN_CTX
+        and fit_is_effectively_on(cmd, env)
+        and fit_target_margin_in(cmd, env) == _NEMOCHONK_CARD24_FIT_TARGET_MIB
+        and _lends_kv(env)
+    )
+
+
 def _nemochonk_output_matrix_shared(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """UD-Q4_K_XL with the Q8_0 MTP file, whose output matrices are the same bytes; llama-server refuses any other pair."""
     model, draft = (
@@ -23166,6 +23209,21 @@ _PIN_OPT_INS = (
         sets = _NEMOCHONK_ONE_PASS_SETS,
         markers = (b"LLAMA_MOE_PROMPT_BY_MEMBER", b"LLAMA_BATCH_CUTS_BALANCE"),
         cuda_sms = frozenset({86}),
+    ),
+    # Timed on an RTX 4090 only: writing 1.08 to 1.10x with the same words.
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _nemochonk_draft_head_24gb,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+        markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
+        free_mib = _KV_LEND_FREE_MIB_24,
+        cuda_sms = frozenset({89}),
+        cuda_name = "NVIDIA GeForce RTX 4090",
+        measured_card_only = True,
     ),
     # Behind the lending rows: without lending and its reserve, a context-filling prompt left 134 MiB free.
     _PinOptIn(
@@ -51720,16 +51778,21 @@ class LlamaCppBackend:
         if nemochonk:
             floor = _NEMOCHONK_CARD24_GROW_FLOOR_MIB
             if margin is None and not self._typed_fit_target_stays(cmd, _env):
-                # Asked again with the target this launch gets: the larger groups need that reserve.
+                # Asked again with the target this launch gets: both were measured with that reserve.
                 _pin_opt_in_env(
                     nemochonk,
                     _env,
-                    rows = tuple(r for r in rows if r.when is _nemochonk_one_pass_prompts),
+                    rows = tuple(
+                        r
+                        for r in rows
+                        if r.when in (_nemochonk_one_pass_prompts, _nemochonk_draft_head_24gb)
+                    ),
                     architecture = _arch,
                     backend = _pin_backend,
                     n_gpus = None if child_gpu_physical_ids is None else len(child_gpu_physical_ids),
                     gpu_free_mib = self._card_class_free_mib(),
                     cuda_sm = _pin_cuda_sm,
+                    cuda_name = _pin_cuda_name,
                 )
         small_card = not floor and _qwen4_small_card_room(
             cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None)
@@ -82662,7 +82725,7 @@ class LlamaCppBackend:
                                         self._effective_context_length, _iteration_max_tokens
                                     )
                                 )
-                                if _recall_released
+                                if _recall_released or _turn_record.kept_run
                                 else float("inf"),
                             ),
                             count_tokens = lambda fitted: _fit_count_tokens(

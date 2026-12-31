@@ -13,12 +13,15 @@ type Drawn = { picture: unknown; redrawn: boolean };
 type Tools = {
   toPng: (canvas: unknown) => Promise<string>;
   toDataUrl: (canvas: unknown) => Promise<string>;
+  flattened: (picture: unknown) => unknown;
+  onWhite: (picture: unknown) => unknown;
   erasedFrom: (picture: unknown, edited: unknown, strokes: object[]) => Promise<Drawn>;
   extendedFrom: (picture: unknown, edited: unknown, box: object) => Promise<Drawn | null>;
   cutKeyBackground: (picture: unknown, edited: unknown, key: object) => Promise<Drawn | null>;
 };
 
-const page = (written: string[] = ["image/png", "image/webp", "image/jpeg"], pngSize = 9) => {
+const page = (written: string[] = ["image/png", "image/webp", "image/jpeg"], pngSize = 9, pixel = [255, 255, 255, 255]) => {
+  const filled: unknown[] = [];
   const canvas = (width = 24, height = 24) => ({
     width,
     height,
@@ -26,8 +29,14 @@ const page = (written: string[] = ["image/png", "image/webp", "image/jpeg"], png
       new Proxy({} as Record<string, unknown>, {
         get: (own, name: string) =>
           name === "getImageData"
-            ? (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4).fill(255), width: w, height: h })
-            : (own[name] ?? (() => undefined)),
+            ? (_x: number, _y: number, w: number, h: number) => ({
+                data: Uint8ClampedArray.from({ length: w * h * 4 }, (_, i) => pixel[i % 4]),
+                width: w,
+                height: h,
+              })
+            : name === "fillRect"
+              ? () => filled.push(own.fillStyle)
+              : (own[name] ?? (() => undefined)),
       }),
     toDataURL: () => {
       throw new Error("this stops the page");
@@ -44,7 +53,7 @@ const page = (written: string[] = ["image/png", "image/webp", "image/jpeg"], png
     "@/lib/image-fit": { ...imageFit, blobToDataUrl },
     "./edit-geometry": geometry,
   });
-  return { tools, canvas };
+  return { tools, canvas, filled };
 };
 
 test("a picture is encoded beside the page, with the same formats and qualities as before", async () => {
@@ -77,4 +86,24 @@ test("the page can answer during the last step of an edit", async () => {
   const [key] = geometry.KEY_COLORS;
   const backdrop = { ...key, strength: () => 100 };
   assert.ok((await turnsOf(() => tools.cutKeyBackground(canvas(), canvas(12, 12), backdrop))) >= 1);
+});
+
+test("a light logo without a background goes on black, a dark one and marks stay on white", async () => {
+  const stroke = { color: "#000", width: 0.1, points: [{ x: 0.5, y: 0.5 }] };
+  for (const [pixel, backdrop] of [
+    [[255, 255, 255, 60], "#000"],
+    [[20, 20, 20, 60], "#fff"],
+    [[255, 255, 255, 0], "#fff"],
+  ] as const) {
+    const { tools, canvas, filled } = page(undefined, undefined, [...pixel]);
+    const first = async (step: () => unknown) => {
+      filled.length = 0;
+      await step();
+      return filled[0];
+    };
+    assert.equal(await first(() => tools.erasedFrom(canvas(), canvas(12, 12), [stroke])), backdrop);
+    assert.equal(await first(() => tools.extendedFrom(canvas(), canvas(12, 12), geometry.grownBox(24, 24, 2))), backdrop);
+    assert.equal(await first(() => tools.flattened(canvas())), backdrop);
+    assert.equal(await first(() => tools.onWhite(canvas())), "#fff");
+  }
 });
