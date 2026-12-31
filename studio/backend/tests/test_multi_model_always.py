@@ -279,8 +279,16 @@ def test_the_image_load_under_off_reports_every_chat_model_it_unloaded(image_cli
     assert status["evicted"] == [] and status["evicted_slots"] == []
 
 
-def test_the_video_load_under_always_refuses_with_the_header(video_client, monkeypatch):
+def _video_setup(monkeypatch):
+    """No card and little RAM (a CI runner): the check for RAM would refuse the model before the setting is asked."""
+    from core.inference import video
+
     _shared_setup_3(monkeypatch)
+    monkeypatch.setattr(video, "refuse_video_cpu_host_ram", lambda *_args, **_kwargs: None)
+
+
+def test_the_video_load_under_always_refuses_with_the_header(video_client, monkeypatch):
+    _video_setup(monkeypatch)
     _mode(monkeypatch, "always")
     monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
     evicted = _reporting(monkeypatch, gpu_arbiter.CHAT, _CHAT_SLOTS)
@@ -291,7 +299,7 @@ def test_the_video_load_under_always_refuses_with_the_header(video_client, monke
 
 
 def test_the_video_load_under_off_reports_every_chat_model_it_unloaded(video_client, monkeypatch):
-    _shared_setup_3(monkeypatch)
+    _video_setup(monkeypatch)
     _mode(monkeypatch, "off")
     monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
     evicted = _reporting(monkeypatch, gpu_arbiter.CHAT, _CHAT_SLOTS)
@@ -500,7 +508,7 @@ def test_the_image_load_under_always_refuses_to_replace_another_image_model(
 def test_the_video_load_under_always_refuses_to_replace_another_video_model(
     video_client, monkeypatch
 ):
-    _shared_setup_3(monkeypatch)
+    _video_setup(monkeypatch)
     _mode(monkeypatch, "always")
     monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.VIDEO)
     evicted = _loaded_media(monkeypatch, gpu_arbiter.VIDEO, "video", "org/Wan")
