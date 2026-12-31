@@ -20145,7 +20145,10 @@ def _inkling2_step_skip(
     if (
         env.get("LLAMA_INKLING_DENSE_NMAX") != "8"
         or not _inkling2_small_steps(cmd, env)
-        or not _is_measured_file(last_flag_text(cmd, ("-m", "--model")), _INKLING_HIP_W1_MODEL)
+        # The attention and its K/V are the same in every quant. Measured with UD-Q3_K_XL and UD-Q4_K_XL.
+        or not _model_file_name(last_flag_text(cmd, ("-m", "--model"))).startswith(
+            "inkling-2-mini-ud-"
+        )
         or slots not in (2, 4)
         or not _kv_unified_from_args(cmd, env = env)
         or _extra_args_n_ubatch(cmd, env) not in ubatches
@@ -20160,10 +20163,8 @@ def _inkling2_step_skip(
 
 
 def _inkling2_step_skip_strix(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return (
-        _extra_args_n_parallel(cmd, env) == 4
-        and _args_run_a_draft_context(cmd, env)
-        and _inkling2_step_skip(cmd, env, (None, 512, 1024))
+    return _extra_args_n_parallel(cmd, env) == 4 and _inkling2_step_skip(
+        cmd, env, (None, 512, 1024)
     )
 
 
