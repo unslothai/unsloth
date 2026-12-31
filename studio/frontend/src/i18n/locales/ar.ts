@@ -6768,6 +6768,7 @@ export const ar = {
       descriptionPlaceholder: "{{char}} حارس منارة متقاعد...",
       greetings: "التحيات",
       greetingsHint: "كيف تبدأ المحادثة الجديدة.",
+      greetingsOpenWith: "تبدأ المحادثات الجديدة بـ«{greeting}». تتيح الأسهم أسفلها التبديل إلى التحيات الأخرى.",
       mainGreeting: "الرئيسية",
       alternateGreeting: "بديلة {number}",
       addGreeting: "إضافة تحية",

@@ -7193,6 +7193,7 @@ export const es419 = {
       descriptionPlaceholder: "{{char}} es un farero jubilado que...",
       greetings: "Saludos",
       greetingsHint: "Cómo empieza un chat nuevo.",
+      greetingsOpenWith: "Los chats nuevos empiezan con “{greeting}”. Las flechas de abajo cambian a los demás.",
       mainGreeting: "Principal",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Agregar un saludo",

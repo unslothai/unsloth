@@ -7144,6 +7144,7 @@ export const uk = {
       descriptionPlaceholder: "{{char}} багато років доглядав маяк, а тепер...",
       greetings: "Привітання",
       greetingsHint: "Як починається новий чат.",
+      greetingsOpenWith: "Нові чати починаються з «{greeting}». Стрілки під ним перемикають на інші.",
       mainGreeting: "Основне",
       alternateGreeting: "Альт. {number}",
       addGreeting: "Додати привітання",

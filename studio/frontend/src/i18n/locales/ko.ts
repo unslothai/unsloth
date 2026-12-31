@@ -6732,6 +6732,7 @@ export const ko = {
       descriptionPlaceholder: "{{char}}은(는) 은퇴한 등대지기로...",
       greetings: "인사말",
       greetingsHint: "새 채팅이 시작되는 방식입니다.",
+      greetingsOpenWith: "새 채팅은 ‘{greeting}’ 인사말로 시작됩니다. 아래 화살표로 다른 인사말로 바꿀 수 있습니다.",
       mainGreeting: "기본",
       alternateGreeting: "대안 {number}",
       addGreeting: "인사말 추가",

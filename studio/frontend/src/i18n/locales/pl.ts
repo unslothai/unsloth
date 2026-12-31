@@ -7156,6 +7156,7 @@ export const pl = {
       descriptionPlaceholder: "{{char}} to emerytowany latarnik, który...",
       greetings: "Powitania",
       greetingsHint: "Jak zaczyna się nowy czat.",
+      greetingsOpenWith: "Nowe czaty zaczynają się od „{greeting}”. Strzałki pod spodem przełączają na pozostałe.",
       mainGreeting: "Główne",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Dodaj powitanie",

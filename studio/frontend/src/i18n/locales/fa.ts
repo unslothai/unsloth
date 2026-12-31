@@ -7080,6 +7080,7 @@ export const fa = {
       descriptionPlaceholder: "{{char}} نگهبان بازنشستهٔ یک فانوس دریایی است که...",
       greetings: "خوشامدها",
       greetingsHint: "اینکه گفتگوی جدید چطور شروع شود.",
+      greetingsOpenWith: "گفتگوهای جدید با «{greeting}» شروع می‌شوند. با پیکان‌های زیر آن می‌توانید به بقیه بروید.",
       mainGreeting: "اصلی",
       alternateGreeting: "جایگزین {number}",
       addGreeting: "افزودن خوشامد",

@@ -7152,6 +7152,7 @@ export const nl = {
       descriptionPlaceholder: "{{char}} is een gepensioneerde vuurtorenwachter die...",
       greetings: "Begroetingen",
       greetingsHint: "Hoe een nieuwe chat begint.",
+      greetingsOpenWith: "Nieuwe chats beginnen met ‘{greeting}’. Met de pijlen eronder wissel je naar de andere.",
       mainGreeting: "Hoofd",
       alternateGreeting: "Alt {number}",
       addGreeting: "Begroeting toevoegen",

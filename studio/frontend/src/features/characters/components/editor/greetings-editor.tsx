@@ -29,8 +29,7 @@ export function GreetingsEditor({
   const label = assistant ? t("characters.assistants.opening") : t("characters.editor.greetings");
   const [current, setCurrent] = useState(0);
   const greetings = [firstMes, ...alternates];
-  const hint = assistant ? t("characters.assistants.openingHint") : t("characters.editor.greetingsHint");
-  const opening = assistant && alternates.length > 0 ? greetings.findIndex((text) => text.trim()) : -1;
+  const opening = greetings.findIndex((text) => text.trim());
   const greetingName = (index: number) =>
     index === 0 ? t("characters.editor.mainGreeting") : t("characters.editor.alternateGreeting", { number: index });
 
@@ -44,7 +43,9 @@ export function GreetingsEditor({
       <div className="flex flex-col gap-1">
         <h2 className="text-ui-15 font-semibold text-foreground">{label}</h2>
         <p className="text-ui-13 text-muted-foreground">
-          {opening >= 0 ? `${greetingName(opening)} · ${hint}` : hint}
+          {alternates.some((text) => text.trim())
+            ? t("characters.editor.greetingsOpenWith", { greeting: greetingName(opening) })
+            : assistant ? t("characters.assistants.openingHint") : t("characters.editor.greetingsHint")}
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label={label}>

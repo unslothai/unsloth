@@ -6639,6 +6639,7 @@ export const zhCN = {
       descriptionPlaceholder: "{{char}} 是一位退休的灯塔看守人，他...",
       greetings: "开场白",
       greetingsHint: "新聊天的开场方式。",
+      greetingsOpenWith: "新聊天以“{greeting}”开场。使用其下方的箭头可切换到其他开场白。",
       mainGreeting: "主要",
       alternateGreeting: "备选 {number}",
       addGreeting: "添加开场白",

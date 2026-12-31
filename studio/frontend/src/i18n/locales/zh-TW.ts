@@ -6803,6 +6803,7 @@ export const zhTW = {
       descriptionPlaceholder: "{{char}} 是一位退休的燈塔看守人，他...",
       greetings: "開場白",
       greetingsHint: "新聊天的開場方式。",
+      greetingsOpenWith: "新聊天會以「{greeting}」開場。使用其下方的箭頭可切換到其他開場白。",
       mainGreeting: "主要",
       alternateGreeting: "替代 {number}",
       addGreeting: "新增開場白",

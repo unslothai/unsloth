@@ -6801,6 +6801,7 @@ export const ru = {
       descriptionPlaceholder: "{{char}} много лет служил смотрителем маяка, а теперь...",
       greetings: "Приветствия",
       greetingsHint: "С чего начинается новый чат.",
+      greetingsOpenWith: "Новые чаты начинаются с «{greeting}». Стрелки под ним переключают на остальные.",
       mainGreeting: "Основное",
       alternateGreeting: "Альт. {number}",
       addGreeting: "Добавить приветствие",
