@@ -2748,9 +2748,10 @@ class ExternalProviderClient:
         if stream and prompt_progress and await self._streams_prompt_progress(model):
             body["return_progress"] = True
         if max_tokens is not None:
-            # Newer OpenAI models reject max_tokens; MiniMax counts thinking against it.
+            # Self-hosted OpenAI servers may only read max_tokens. Gateways that
+            # explicitly reject it get max_completion_tokens on retry.
             if (
-                self.provider_type in ("openai", "minimax")
+                self.provider_type == "minimax"
                 or provider_info.get("max_tokens_field") == "max_completion_tokens"
             ):
                 body["max_completion_tokens"] = max_tokens

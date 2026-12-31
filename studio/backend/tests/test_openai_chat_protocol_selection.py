@@ -273,8 +273,10 @@ def test_explicit_responses_on_self_hosted_openai_hits_responses_endpoint():
 
 
 def test_self_hosted_openai_default_hits_chat_completions_endpoint():
-    captured = _exchange("openai", "http://127.0.0.1:8090/v1")
+    captured = _exchange("openai", "http://127.0.0.1:8090/v1", max_tokens = 64)
     assert captured["path"] == "/v1/chat/completions"
+    assert captured["body"]["max_tokens"] == 64
+    assert "max_completion_tokens" not in captured["body"]
 
 
 def _assistant_with_reasoning_part() -> ChatMessage:
@@ -328,6 +330,22 @@ def test_chat_completions_drops_native_responses_parts_and_documents():
         api_type = "chat_completions",
     )
     assert [part["type"] for part in document[0]["content"]] == ["text"]
+
+
+@pytest.mark.parametrize("supports_vision", [False, True])
+def test_chat_completions_keeps_tool_pair_when_reasoning_is_the_only_part(supports_vision):
+    assistant = _assistant_with_reasoning_part()
+    assistant.content = assistant.content[1:]
+    built = _build_external_messages(
+        [assistant, ChatMessage(role = "tool", tool_call_id = "call_1", content = "42")],
+        supports_vision = supports_vision,
+        provider_type = "openai",
+        base_url = "http://127.0.0.1:8090/v1",
+    )
+    assert [msg["role"] for msg in built] == ["assistant", "tool"]
+    assert not built[0]["content"]
+    assert built[0]["tool_calls"][0]["id"] == built[1]["tool_call_id"] == "call_1"
+    assert built[1]["content"] == "42"
 
 
 def test_the_wire_body_follows_the_resolved_protocol():

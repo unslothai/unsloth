@@ -34812,6 +34812,7 @@ def _build_external_messages(
                 if (
                     msg.role == "assistant"
                     and not preserved
+                    and not msg.tool_calls
                     and not replay
                     and not has_message_extra_content
                 ):
