@@ -39,6 +39,7 @@ export const offersStagePicture = ({
 export interface ToolSource {
   image: string;
   galleryId: string | null;
+  viewerEdit?: { marked: string; instruction: string; title: string };
 }
 
 const REMEMBERED = 8;

@@ -95,6 +95,7 @@ import { useAudioWorkspaceStore } from "../stores/audio-workspace-store";
 import { listingForTool } from "../audio-cpp-catalog";
 import { toolForLoaded, toolsOf } from "../model-tools";
 import { isJob, type SimpleTool, workflowOfTool } from "../simple/jobs";
+import { labelOf } from "../simple/tools";
 import { pauseTheStory } from "../story/story-run";
 import { type AudioWorkflowId, slotForWorkflow } from "../workflows";
 import type { AudioHostState } from "./audio-host-state";
@@ -548,8 +549,12 @@ export function useAudioModelSlot({
           });
           if (modeRef.current === "speak" && toolRef.current === tool) {
             workspace.commitWorkflow(loadedWorkflow);
-            if (landed !== tool)
+            if (landed !== tool) {
               useSimpleMode.getState().setJob(isJob(landed) ? landed : null);
+              toast.info(`Opened ${labelOf(landed)}`, {
+                description: `This model has no ${labelOf(tool)}.`,
+              });
+            }
           }
           if (res.audio_device_fallback === "cpu" && !wantsCpu) {
             toast.warning(
