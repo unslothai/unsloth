@@ -13,6 +13,8 @@ import sys
 import pytest
 import torch
 
+from tests.pp_gloo_train import moe_layer_modes
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_tp_rl_worker.py")
 # Up to 3 training runs per test may top CI's 330 s.
@@ -64,6 +66,8 @@ def run_worker(
         env["UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
+        if run.get("compile") and "pp=" in layout and "cp=" not in layout:
+            env["UNSLOTH_BLOCK_COMPILE"] = "1"  # too few steps to compile by default
     args = [
         str(tmp),
         ROOT,
@@ -384,12 +388,21 @@ def check_pp_run(reference, arch, kind, axes, world, replicas, **run):
     elif replicas > 1:
         alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = replicas))
     tmp, one = reference(kind, arch, rows, **alone)
-    ranks = run_worker(tmp, kind, 4, arch, world, axes, **run)
+    for compiled in moe_layer_modes(arch):
+        ranks = run_worker(tmp, kind, 4, arch, world, axes, compile = compiled, **run)
+        _check_pp_ranks(ranks, one, (axes, arch, kind), compiled)
+        same_adapter(tmp, world, near_zero = arch == "deepseek_v41")
+
+
+def _check_pp_ranks(ranks, one, what, compiled):
+    axes, arch, _ = what
     whole, owned = dict(ranks[-1], grads = {}, state = {}), {0: set(), 1: set()}
     for res in ranks:
         stage = int("stage 1" in res["stage"])
         assert f"stage {stage}" in res["stage"] and res["is_ep"] == ("ep=" in axes), res["stage"]
-        assert res["ran"] == one["ran"] and res["ran"]["expert_lora"], (res["ran"], one["ran"])
+        assert (res["blocks_compiled"] > 0) == compiled, res["blocks_compiled"]
+        ran = dict(one["ran"], compile = "block" if compiled else "eager")
+        assert res["ran"] == ran and res["ran"]["expert_lora"], (res["ran"], one["ran"])
         owned[stage] |= set(res["grads"])
         for name, grad in res["grads"].items():
             if name in whole["grads"]:
@@ -398,8 +411,7 @@ def check_pp_run(reference, arch, kind, axes, world, replicas, **run):
         assert res["losses"] == pytest.approx(whole["losses"], rel = 1e-6, abs = 1e-7)
         assert res["norms"][0] == pytest.approx(one["norms"][0], rel = 1e-3), res["stage"]
     assert owned[0] and owned[1] and not owned[0] & owned[1], "both stages train their own layers"
-    close(whole, one, (axes, arch, kind), near_zero = arch == "deepseek_v41")
-    same_adapter(tmp, world, near_zero = arch == "deepseek_v41")
+    close(whole, one, what, near_zero = arch == "deepseek_v41")
 
 
 PP_LAYOUTS = {
