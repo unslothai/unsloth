@@ -7621,6 +7621,7 @@ class _AsAutoTry(NamedTuple):
     all_auto: bool = False
     only_load: bool = False
     studio_slots: bool = False
+    fewer_chats: bool = False
     keep_batch: int = 0
     keep_depth: int = 0
     keep_kv_type: str = ""
@@ -7629,7 +7630,6 @@ class _AsAutoTry(NamedTuple):
     floor_ctx: int = 0
     # The share of the experts on the card that Auto's launch has.
     floor_experts: float = 0.0
-    fewer_chats: bool = False
 
 
 class _AsAutoPlan(Exception):
