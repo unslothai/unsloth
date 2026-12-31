@@ -37,7 +37,11 @@ class _Installer:
     def installed_lemond(self, root):
         return Path(flm_host.__file__)
 
-    def install(self, root, cancel = None):
+    def install(
+        self,
+        root,
+        cancel = None,
+    ):
         return Path(flm_host.__file__)
 
 
@@ -258,7 +262,12 @@ def test_memory_is_checked_before_the_chat_model_is_restarted(npu, monkeypatch):
 
 
 def test_auto_context_leaves_room_for_dictation(tmp_path, monkeypatch):
-    config = {"num_hidden_layers": 28, "num_attention_heads": 16, "num_key_value_heads": 8, "head_dim": 128}
+    config = {
+        "num_hidden_layers": 28,
+        "num_attention_heads": 16,
+        "num_key_value_heads": 8,
+        "head_dim": 128,
+    }
     (tmp_path / "config.json").write_text(json.dumps(config))
     monkeypatch.setattr(npu_context, "_available_mib", lambda: 14 * 1024)
     monkeypatch.setattr(npu_context, "_npu_window_gb", lambda: None)

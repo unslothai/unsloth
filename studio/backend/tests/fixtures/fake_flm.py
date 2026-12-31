@@ -67,12 +67,16 @@ def serve(args: list[str]) -> None:
         def do_POST(self) -> None:
             raw = self.rfile.read(int(self.headers["Content-Length"]))
             if self.path == "/v1/audio/transcriptions":
-                fields = {k: field(raw, k) for k in ("model", "language", "prompt", "response_format")}
+                fields = {
+                    k: field(raw, k) for k in ("model", "language", "prompt", "response_format")
+                }
                 record(transcription = fields, wav = b"RIFF" in raw)
                 if (STATE / "hold_asr").exists() and not self.hold():
                     record(cancelled = self.path)
                     return
-                self.reply(200, {"text": " Hello from the NPU. ", "language": "english", "duration": 1.0})
+                self.reply(
+                    200, {"text": " Hello from the NPU. ", "language": "english", "duration": 1.0}
+                )
                 return
             payload = json.loads(raw)
             record(chat = payload.get("model"))

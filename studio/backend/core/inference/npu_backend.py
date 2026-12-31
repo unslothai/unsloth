@@ -1767,7 +1767,11 @@ class LemonadeNpuBackend:
                 self._asr = None
             return loaded.model.model_path
 
-    def _serve_speech(self, asr: Optional[NpuModel], keep_chat: bool = True) -> None:
+    def _serve_speech(
+        self,
+        asr: Optional[NpuModel],
+        keep_chat: bool = True,
+    ) -> None:
         """flm serve takes its speech model only at start, so the host restarts it around the chat model."""
         server = self._server
         if server is None:

@@ -44,7 +44,8 @@ logger = get_logger(__name__)
 NPU_STT_MODEL = "FastFlowLM/Qwen3-ASR-1.7B-NPU2"
 NPU_STT_MODELS = (NPU_STT_MODEL,)
 _ALIASES = {
-    name.lower() for name in (NPU_STT_MODEL, NPU_ASR_CHECKPOINT, speech_model_id(NPU_ASR_CHECKPOINT))
+    name.lower()
+    for name in (NPU_STT_MODEL, NPU_ASR_CHECKPOINT, speech_model_id(NPU_ASR_CHECKPOINT))
 }
 _TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 _UNLOAD_WAIT_SECONDS = 30.0
@@ -100,7 +101,11 @@ class _NpuDownloadState(_SttDownloadState):
         status["bytes_done"] = self._bytes_done if status["downloading"] else None
         return status
 
-    def cancel(self, model_id: Optional[str] = None, download_id: Optional[str] = None) -> bool:
+    def cancel(
+        self,
+        model_id: Optional[str] = None,
+        download_id: Optional[str] = None,
+    ) -> bool:
         cancelled = super().cancel(model_id, download_id)
         if cancelled:
             self._cancel_event.set()
@@ -202,7 +207,9 @@ class NpuSttSidecar:
             if problem is not None:
                 raise SttNpuError(problem)
             if not npu.asr_downloaded():
-                raise SttModelNotDownloadedError(f"STT model '{NPU_STT_MODEL}' is not downloaded yet.")
+                raise SttModelNotDownloadedError(
+                    f"STT model '{NPU_STT_MODEL}' is not downloaded yet."
+                )
             self._loading = True
             try:
                 npu.load_asr()
@@ -213,7 +220,11 @@ class NpuSttSidecar:
             finally:
                 self._loading = False
 
-    def unload(self, wait: bool = True, expected_model: Optional[str] = None) -> None:
+    def unload(
+        self,
+        wait: bool = True,
+        expected_model: Optional[str] = None,
+    ) -> None:
         if expected_model is not None and not is_npu_stt_model(expected_model):
             return
         npu = peek_npu_backend()
