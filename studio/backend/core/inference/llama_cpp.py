@@ -20388,6 +20388,36 @@ def _qwen4_12gb_wide_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -
     )
 
 
+_PROMPT_CHAIN_MAPPED_ENV = "LLAMA_MOE_PROMPT_CHAIN_MAPPED"
+
+
+def _mapped_experts_locked_for_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _moe_cache_on_mapped(cmd, env)
+        and _argv_moe_cache_auto(cmd)
+        and not resolve_effective_load_state(list(cmd), env)[0]
+        and env.get(_MOE_CACHE_DEVICE_ENV) != "0"
+        and env.get(_PROMPT_CHAIN_MAPPED_ENV, "1") == "1"
+    )
+
+
+def _qwen4_q4_k_xl_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    try:
+        room = tuple(int(env.get(name) or 0) for name in _PROMPT_ROOM_ENVS)
+    except ValueError:
+        return False
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _mapped_experts_locked_for_card(cmd, env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1536"
+        and _lends_kv(env)
+        and _extra_args_requests_mtp(cmd, env)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and min(room) >= 384
+    )
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -22954,6 +22984,44 @@ _PIN_OPT_INS = (
             min_link_gbps = _PCIE_4_X8_GBPS,
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
+    ),
+    # Model file left mapped (about 32 GB of RAM), 2026-12-30, 32K prompts: RTX 5070 1.41x, RTX 3060 1.25x.
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            value = value,
+            requires = requires,
+            when = _qwen4_q4_k_xl_mapped_prompts,
+            host = lambda: _x86_64_linux() and not _is_wsl(),
+            free_mib = _KV_LEND_FREE_MIB,
+            sets = sets,
+            markers = (_PROMPT_CHAIN_MAPPED_ENV.encode(),),
+            cuda_sms = frozenset({86, 120}),
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for name, value, requires, sets in (
+            ("LLAMA_MOE_PROMPT_CHAIN", "1", (), ((_PROMPT_CHAIN_MAPPED_ENV, "1"),)),
+            ("LLAMA_MOE_EXPERTS_AT", "1", ("LLAMA_MOE_PROMPT_CHAIN",), ()),
+            (
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                "1",
+                ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+                (),
+            ),
+            (
+                "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+                "0.10",
+                (
+                    "LLAMA_MOE_PROMPT_CHAIN",
+                    "LLAMA_MOE_EXPERTS_AT",
+                    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                ),
+                (),
+            ),
+        )
     ),
     # RTX 3060 at PCIe 4.0 x16, 2026-12-30: 8K / 32K / 60K prompts 1.04x / 1.07x / 1.07x, writing 1.00x.
     _PinOptIn(
