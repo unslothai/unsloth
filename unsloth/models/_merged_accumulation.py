@@ -26,6 +26,8 @@ _FIT_MARGIN = 1024**3
 _FIT_MARGIN_SHARE = 16
 # A measured step that leaves less than this makes the batches smaller.
 _LEAST_ROOM = 640 * 1024**2
+# Card memory the allocator has not taken; below it the next larger row makes it start over.
+_LEAST_SPARE = 256 * 1024**2
 # Padding is worth less than another round of copies up to this many tokens per micro-batch saved.
 _PAD_TOKENS = 1024
 _TIMED = 2
@@ -519,6 +521,7 @@ def _layers_back_for_apart(trainer, state):
     """The room of the larger batch is free again: it takes the layers that the user's own setting would have on the
     card. The measured need of the larger batch less what the estimate says it was larger."""
     plan, size = state.pop("planned", (None, 1))
+    _empty_cache()
     if plan is None:
         return
     plan["tokens"] //= size  # also for the measurement after an evaluation
@@ -624,8 +627,7 @@ def _apart_again(trainer, state, model):
             kept.reset_kept_outputs()
     except Exception:
         pass
-    if torch.cuda.is_available() and torch.cuda.is_initialized():
-        torch.cuda.empty_cache()
+    _empty_cache()
     trainer.__dict__.update(state["step"]["counters"])
 
 
@@ -728,27 +730,40 @@ def _cards(state):
     return devices
 
 
+def _retries(device):
+    """How often the allocator had to free its cache and ask the driver again: near a full card every step does, and
+    such steps take several times as long."""
+    return torch.cuda.memory_stats(device).get("num_alloc_retries", 0)
+
+
 def _peaks(state):
-    return {d: torch.cuda.max_memory_allocated(d) for d in _cards(state)}
+    return {d: (torch.cuda.max_memory_allocated(d), _retries(d)) for d in _cards(state)}
+
+
+def _empty_cache():
+    if torch.cuda.is_available() and torch.cuda.is_initialized():
+        torch.cuda.empty_cache()
 
 
 def _look_at_room(state, before):
     """The first batches of a new size tell what the estimate missed; only a peak this batch raised counts."""
     from ._utils import usable_cuda_bytes
 
-    room = None
-    for device, old in before.items():
+    room, full = None, False
+    for device, (old, retries) in before.items():
+        held, usable = torch.cuda.memory_allocated(device), usable_cuda_bytes(device)
         peak = torch.cuda.max_memory_allocated(device)
         if peak > old:
-            left = torch.cuda.memory_allocated(device) + usable_cuda_bytes(device) - peak
+            left = held + usable - peak
             room = left if room is None else min(room, left)
-    if room is None or room >= _LEAST_ROOM:
+        spare = held + usable - torch.cuda.memory_reserved(device)
+        full = full or _retries(device) > retries or spare < _LEAST_SPARE
+    if not full and (room is None or room >= _LEAST_ROOM):
         return
     smaller = [s for s in _sizes(state["n"]) if s < state["size"]]
     state["next"] = smaller[0] if smaller else 0
     _say(
-        f"offload_layers leaves only {max(room, 0) / 2**20:.0f} MiB of GPU memory with {state['size']} micro-batches as "
-        "one batch: "
+        f"offload_layers nearly fills the GPU memory with {state['size']} micro-batches as one batch: "
         + (
             f"{state['next']} from the next step on."
             if smaller
@@ -815,6 +830,7 @@ def _time_begin(state, step):
 def _time_end(trainer, state, step):
     if "next" in state:
         state["size"] = state.pop("next")
+        _empty_cache()  # blocks cut for the larger batch would keep the card full
         state["timing"].update(merged = [], apart = [], copies = [], controls = 0)
         return
     timing = state["timing"]

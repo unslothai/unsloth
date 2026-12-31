@@ -657,6 +657,30 @@ def test_unsloth_document_lengths_are_joined():
         merge.merge_micro_batches(parts)
 
 
+@pytest.mark.parametrize(
+    "peak,reserved,retries,size",
+    [
+        (9.0, 9.5, 0, 4),
+        (9.6, 9.7, 0, 2),  # less than 640 MiB beside the peak
+        (9.0, 9.9, 0, 2),  # less than 256 MiB the allocator has not taken
+        (9.0, 9.5, 3, 2),  # the allocator freed its cache to go on
+    ],
+)
+def test_a_nearly_full_card_takes_fewer_micro_batches(monkeypatch, peak, reserved, retries, size):
+    from unsloth.models import _utils
+
+    card = torch.device("cuda:0")
+    monkeypatch.setattr(_utils, "usable_cuda_bytes", lambda device: 8 * GIB)
+    for name, value in dict(
+        memory_allocated = 2.0, max_memory_allocated = peak, memory_reserved = reserved
+    ).items():
+        monkeypatch.setattr(torch.cuda, name, lambda device, value = value: int(value * GIB))
+    monkeypatch.setattr(torch.cuda, "memory_stats", lambda device: {"num_alloc_retries": retries})
+    state = {"n": 4, "size": 4, "devices": [card], "timing": {}}
+    merge._look_at_room(state, {card: (0, 0)})
+    assert state.get("next", 4) == size
+
+
 def test_going_back_gives_the_room_to_the_layers_again(monkeypatch):
     card, got = torch.device("cuda:0"), []
     swapper = type("S", (), {"promote_host_to_vram": lambda self, b: got.append(b) or (0, 0)})()
