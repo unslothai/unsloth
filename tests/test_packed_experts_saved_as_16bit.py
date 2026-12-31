@@ -154,17 +154,44 @@ def test_a_given_state_dict_is_saved_or_refused(tmp_path, fmt):
     want = _experts(tmp_path / "plain")
     copied = copy.deepcopy(model.state_dict())
     codes = {k: v.clone() for k, v in model.state_dict().items()}
+    named = {k: v.to("meta") if "experts" in k else v for k, v in model.state_dict().items()}
+    cut = {k: v[:1] if "experts" in k else v for k, v in codes.items()}
     model.save_pretrained(tmp_path / "codes", state_dict = codes)
+    model.save_pretrained(tmp_path / "named", state_dict = named)
     with torch.no_grad():
         for name, param in model.named_parameters():
             if "experts" in name:
                 param.data.zero_()
     model.save_pretrained(tmp_path / "copied", state_dict = copied)
-    for name in ("codes", "copied"):
+    for name in ("codes", "named", "copied"):
         got = _experts(tmp_path / name)
         assert got.keys() == want.keys() and all(torch.equal(got[k], want[k]) for k in want), name
-    with pytest.raises(ValueError, match = "deepcopy"):
-        model.save_pretrained(tmp_path / "old_codes", state_dict = codes)
+
+    def refused(given):
+        with pytest.raises(ValueError, match = "deepcopy"):
+            model.save_pretrained(tmp_path / "refused", state_dict = given)
+        assert not (tmp_path / "refused").exists()
+
+    refused(codes)
+    refused(cut)
+    for layer in model.model.layers:  # as after a merge
+        params = layer.mlp.experts._parameters
+        for name in ("gate_up_proj", "down_proj"):
+            params[name] = torch.nn.Parameter(params[name].dequantize(), requires_grad = False)
+    refused(codes)
+
+
+def test_a_clone_of_two_modules_with_one_packed_stack(tmp_path):
+    packed._write_checkpoint(str(tmp_path), "nvfp4")
+    model = _merged(str(tmp_path), [])
+    first, second = (layer.mlp.experts._parameters for layer in model.model.layers)
+    second.update({name: first[name] for name in ("gate_up_proj", "down_proj")})
+    model.save_pretrained(tmp_path / "plain")
+    want = _experts(tmp_path / "plain")
+    codes = {k: v.clone() for k, v in model.state_dict().items()}
+    model.save_pretrained(tmp_path / "codes", state_dict = codes)
+    got = _experts(tmp_path / "codes")
+    assert got.keys() == want.keys() and all(torch.equal(got[k], want[k]) for k in want)
 
 
 def test_two_saves_of_one_model_wait_for_each_other(tmp_path, monkeypatch):

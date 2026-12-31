@@ -392,13 +392,24 @@ def _with_readable_experts(model, state_dict):
     from unsloth_zoo.packed_experts import is_packed_expert_param
 
     readable = {}
-    for name, live in model.named_parameters():
-        given = state_dict.get(name) if is_packed_expert_param(live) else None
-        if not isinstance(given, torch.Tensor) or is_packed_expert_param(given):
+    for name, live in model.named_parameters(remove_duplicate = False):
+        given, packed = state_dict.get(name), is_packed_expert_param(live)
+        if not isinstance(given, torch.Tensor) or not (packed or name.endswith(_EXPERT_STACKS)):
             continue
-        if given.dtype != live.dtype or given.shape != live.shape:
+        if given.is_meta:  # as in Transformers, it only names the weight
+            if packed:
+                readable[name] = live
             continue
-        if not torch.equal(given, live.data.to(given.device)):
+        if is_packed_expert_param(given) or given.is_floating_point():
+            continue
+        if not packed and not live.is_floating_point():
+            continue
+        if (
+            not packed
+            or live.is_meta
+            or (given.dtype, given.shape) != (live.dtype, live.shape)
+            or not torch.equal(given, live.data.to(given.device))
+        ):
             raise ValueError(
                 f"Unsloth: `{name}` in the given state dict holds packed values without what is needed to read them, "
                 "and they are not those of the model, so they cannot be saved. Copy a state dict with "
