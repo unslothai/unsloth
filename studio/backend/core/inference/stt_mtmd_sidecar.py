@@ -1166,7 +1166,11 @@ class MtmdSttSidecar:
                 model_id,
                 request_cancel_event = cancel_event,
                 **({"context_length": context_length} if context_length is not None else {}),
-                **({"auto_start_context": start_context} if start_context > _AUTO_CONTEXT_MIN else {}),
+                **(
+                    {"auto_start_context": start_context}
+                    if start_context > _AUTO_CONTEXT_MIN
+                    else {}
+                ),
             )
         parts: list[dict] = []
         for wav_bytes, audio_seconds in windows:
