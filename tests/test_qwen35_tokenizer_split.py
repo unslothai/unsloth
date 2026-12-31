@@ -103,6 +103,20 @@ def test_a_corrected_tokenizer_is_left_alone(repo):
     assert not fixes._use_qwen35_split(backend)
 
 
+def test_only_the_regex_changes(repo):
+    state = json.loads(Path(repo[0], "tokenizer.json").read_text(encoding = "utf-8"))
+    split, byte_level = state["pre_tokenizer"]["pretokenizers"]
+    byte_level.update(add_prefix_space = True, trim_offsets = False)
+    backend = Tokenizer.from_str(json.dumps(state))
+    assert fixes._use_qwen35_split(backend)
+    split["pattern"]["Regex"] = fixes._QWEN35_SPLIT
+    assert json.loads(backend.to_str()) == state
+
+
+def test_an_unknown_backend_is_left_alone():
+    assert not fixes._use_qwen35_split(object())
+
+
 def test_the_switch_keeps_the_file(repo, monkeypatch):
     path, _ = repo
     monkeypatch.setenv("UNSLOTH_DISABLE_TOKENIZER_JSON_REPAIR", "1")

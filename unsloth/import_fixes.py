@@ -2777,23 +2777,28 @@ _QWEN35_SPLIT = (
 def _use_qwen35_split(backend):
     """Give a Qwen3.5+ `tokenizers.Tokenizer` its own split if it has Qwen2's, which cuts off combining marks
     (Thai, Hindi). True if it was changed."""
-    if backend.pre_tokenizer is None:
-        return False
-    steps = json.loads(backend.pre_tokenizer.__getstate__()).get("pretokenizers") or []
-    if (
-        [step.get("type") for step in steps] != ["Split", "ByteLevel"]
-        or steps[0]["pattern"].get("Regex") != _QWEN2_SPLIT
-        or backend.get_vocab_size(with_added_tokens = False) != _QWEN35_VOCAB_SIZE
-    ):
-        return False
-    from tokenizers import Regex, pre_tokenizers
+    try:
+        if backend.pre_tokenizer is None:
+            return False
+        steps = json.loads(backend.pre_tokenizer.__getstate__()).get("pretokenizers") or []
+        if (
+            [step.get("type") for step in steps] != ["Split", "ByteLevel"]
+            or steps[0]["pattern"].get("Regex") != _QWEN2_SPLIT
+            or backend.get_vocab_size(with_added_tokens = False) != _QWEN35_VOCAB_SIZE
+        ):
+            return False
+        from tokenizers import Regex, pre_tokenizers
 
-    backend.pre_tokenizer = pre_tokenizers.Sequence(
-        [
-            pre_tokenizers.Split(Regex(_QWEN35_SPLIT), "isolated"),
-            pre_tokenizers.ByteLevel(add_prefix_space = False, use_regex = False),
-        ]
-    )
+        byte_level = {key: value for key, value in steps[1].items() if key != "type"}
+        backend.pre_tokenizer = pre_tokenizers.Sequence(
+            [
+                pre_tokenizers.Split(Regex(_QWEN35_SPLIT), "isolated"),
+                pre_tokenizers.ByteLevel(**byte_level),
+            ]
+        )
+    except Exception as e:
+        logger.info(f"Unsloth: Failed checking the tokenizer split ({e})")
+        return False
     return True
 
 
@@ -2818,12 +2823,7 @@ def fix_transformers_qwen35_split():
         backend = getattr(tokenizer, "_tokenizer", None)
         if backend is None or os.environ.get("UNSLOTH_DISABLE_TOKENIZER_JSON_REPAIR", "0") == "1":
             return tokenizer
-        try:
-            changed = _use_qwen35_split(backend)
-        except Exception as e:
-            logger.info(f"Unsloth: Failed checking the tokenizer split ({e})")
-            return tokenizer
-        if changed:
+        if _use_qwen35_split(backend):
             logger.info(
                 f"Unsloth: {getattr(tokenizer, 'name_or_path', '')} ships Qwen2's tokenizer split, "
                 "using Qwen3.5's."
