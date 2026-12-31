@@ -45,6 +45,7 @@ def _scenario(
     lengths = None,
     micro_batches = 1,
     why = None,
+    reference = False,
 ):
     bc._CUDAGRAPH_STATE = bc._new_cudagraph_state()
     calls = []
@@ -60,7 +61,12 @@ def _scenario(
 
     torch.compile = fake_compile
     bc._release_graph_pool = lambda: bc._CUDAGRAPH_STATE.update(release = "done")
-    bc._auto_time = lambda call, device: (call(), host, gpu)
+    # A pass that only reads launches less than one that trains.
+    bc._auto_time = lambda call, device: (
+        call(),
+        host if torch.is_grad_enabled() else gpu / 2,
+        gpu,
+    )
     torch.cuda.mem_get_info = lambda device = None: (40 * 2**30, 80 * 2**30)
     bc._pipeline_local_reason = lambda layers, device: why
 
@@ -90,6 +96,9 @@ def _scenario(
         bc.pipeline_step_begins(stage)
         length = bc.pipeline_row_length(lengths[i] if lengths else 100)
         rows.append(length)
+        if reference:
+            with torch.no_grad(), bc.pipeline_schedule_step(stage, 1):
+                stage.model(torch.randn(1, length, 8))
         with bc.pipeline_schedule_step(stage, micro_batches):
             hidden = [torch.randn(1, length, 8, requires_grad = True) for _ in range(micro_batches)]
             for out in [stage.model(h) for h in hidden]:
@@ -103,6 +112,7 @@ def _worker(rank, port, out):
     os.environ.update(MASTER_ADDR = "127.0.0.1", MASTER_PORT = str(port))
     dist.init_process_group("gloo", rank = rank, world_size = 2)
     bc, res = _stub(_load("_ublock_compile_cg_auto_pp")), {}
+    bc._sft_rows = lambda: True
     res["agree"] = _scenario(bc, "agree")
     res["lengths"] = _scenario(
         bc, "lengths", steps = 14, lengths = [100, 110, 120, 125, 127, 101, 128] * 2
@@ -110,6 +120,12 @@ def _worker(rank, port, out):
     res["one_gpu_bound"] = _scenario(bc, "one_gpu_bound", host = 6e-3 if rank else 3e-3, gpu = 2e-3)
     res["micro_batches"] = _scenario(bc, "micro_batches", micro_batches = 4)
     res["one_reason"] = _scenario(bc, "one_reason", why = "torch < 2.7" if rank else None)
+    # DPO: a reference pass comes before each one that trains, and a lower ratio pays.
+    res["sft_low"] = _scenario(bc, "sft_low", host = 2.2e-3)
+    bc._sft_rows = lambda: False
+    res["pairs"] = _scenario(bc, "pairs", host = 2.2e-3, reference = True)
+    res["pairs_low"] = _scenario(bc, "pairs_low", host = 1.4e-3, reference = True)
+    bc._sft_rows = lambda: True
     # One stage gives its graphs up late: the other one goes on padding with it until both have voted.
     room, recheck = bc._graph_memory_ok, bc._AUTO_DDP_RECHECK
     bc._AUTO_DDP_RECHECK = 4
@@ -146,6 +162,15 @@ def test_one_stage_that_must_not_keeps_graphs_off_everywhere(ranks, name):
         assert res[name]["phase"] == "off" and res[name]["steps"] == [["plain"]] * 12, res[name]
         assert res[name]["rows"][-1] == 100
     assert ranks[0][name]["rows"] == ranks[1][name]["rows"]
+
+
+def test_pairs_replay_graphs_by_the_pass_that_trains(ranks):
+    for res in ranks:
+        assert res["pairs"]["phase"] == "on" and res["pairs"]["steps"][-1] == ["graphs"], res
+        for name in ("pairs_low", "sft_low"):
+            assert res[name]["phase"] == "off", res[name]
+            assert all(tags == ["plain"] for tags in res[name]["steps"]), res[name]
+    assert ranks[0]["pairs"]["steps"] == ranks[1]["pairs"]["steps"]
 
 
 def test_several_micro_batches_run_without_graphs(ranks):
