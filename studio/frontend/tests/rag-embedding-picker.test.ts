@@ -192,6 +192,12 @@ test("Eject sits on the picker and in the RAG menu, only while a model is reside
   assert.match(MENU_PICKER, /settings\.general\.rag\.ejectModel/);
 });
 
+test("the model in use keeps its On device tick, though the local list leaves it out", () => {
+  assert.match(SECTION, /cachedModels=\{onDeviceModels\}/);
+  assert.match(SECTION, /savedModel && onDevice \? new Set\(\[\.\.\.cachedRepos, savedModel\]\) : cachedRepos/);
+  assert.match(SECTION, /\[refreshCachedRepos, savedModel\]/);
+});
+
 test("On device explains itself and says when the model is not loaded", () => {
   assert.match(SECTION, /settings\.general\.rag\.onDeviceHint/);
   assert.match(SECTION, /const notLoaded = onDevice && !embeddingModel\?\.loaded && !downloading;/);

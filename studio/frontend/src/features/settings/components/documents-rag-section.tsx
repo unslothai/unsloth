@@ -31,7 +31,14 @@ import {
 } from "@/features/hub/download-manager";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   EmbeddingModelBlockedError,
   type EmbeddingDevice,
@@ -139,11 +146,12 @@ export function DocumentsRagSection(): ReactElement {
     }
   }, [hfToken]);
 
+  const savedModel = embeddingModel?.embeddingModel;
+  // The local list leaves out the model in use, so read it again when that changes.
   useEffect(() => {
     void refreshCachedRepos();
-  }, [refreshCachedRepos]);
+  }, [refreshCachedRepos, savedModel]);
 
-  const savedModel = embeddingModel?.embeddingModel;
   useEffect(() => {
     setResolution(null);
     setForceCandidate(null);
@@ -345,6 +353,11 @@ export function DocumentsRagSection(): ReactElement {
     resolution && !resolution.cached && resolution.downloadRepo,
   );
   const onDevice = Boolean(resolution?.cached);
+  const onDeviceModels = useMemo(
+    () =>
+      savedModel && onDevice ? new Set([...cachedRepos, savedModel]) : cachedRepos,
+    [cachedRepos, savedModel, onDevice],
+  );
   const statusTone: "pending" | "ready" | "error" | null = !embeddingModel
     ? "pending"
     : embeddingModelError
@@ -480,7 +493,7 @@ export function DocumentsRagSection(): ReactElement {
               value={embeddingModel?.embeddingModel ?? ""}
               onSelect={(model) => void applyEmbeddingModel(model, false)}
               defaultModel={embeddingModel?.defaultEmbeddingModel}
-              cachedModels={cachedRepos}
+              cachedModels={onDeviceModels}
               pinnedModels={pinnedModels}
               onTogglePin={togglePin}
               accessToken={hfToken || undefined}
