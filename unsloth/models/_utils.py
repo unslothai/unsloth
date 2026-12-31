@@ -14505,6 +14505,7 @@ class _AutoCheckpointSkip:
         self.model = model
         self.quiet = quiet
         self.sizing = None
+        self.shared = False  # the ranks of a split layout size each batch by the same numbers
         self.applied = None
         self.forwards = 0
         self.dynamic = True
@@ -15137,7 +15138,7 @@ class _AutoCheckpointSkip:
         usable = spare_gpu_bytes(usable_cuda_bytes(device), device, cached = True)
         margin = self._card_margin(device)
         headroom = usable - activation_peak - optimizer
-        # _fit_to_peak re-plans only in one process: a per-forward re-plan would need a collective each time.
+        # Where the ranks hold different batches and recompute together (FSDP2, EP) one count stays for all batches.
         cap = _gc_keep_max_bytes(device)
         per_layer = self.layer_bytes * scale * in_flight
         self._order_layers(single)
@@ -15177,7 +15178,9 @@ class _AutoCheckpointSkip:
             # Rows each kept layer was sized for; a step holding more keeps proportionally fewer layers.
             self.pp_rows = in_flight * batch
             self.handles.append(self.model.register_forward_pre_hook(self._pp_step_pre_hook))
-        if single and self.dynamic:
+        # A DDP rank recomputes without a collective, so it may size each batch by itself.
+        self.shared = layout in ("tp", "cp")
+        if self.dynamic and (single or self.shared or (layout == "ddp" and not vote_only)):
             self.sizing = dict(
                 usable = usable,
                 step = step_bytes - grad_bytes,
@@ -15194,6 +15197,9 @@ class _AutoCheckpointSkip:
                 full_shape = None,
                 corrected = full is None,
             )
+        if self.shared and not self._share_sizing(device, vote_only):
+            self.sizing = None
+        if self.sizing is not None:
             self.peak_seen = self._reserved_peak(device)
             # Record the planning forward too, or a count that kept every eligible layer would survive its own peak.
             shape = getattr(self, "plan_shape", None)
@@ -15325,6 +15331,30 @@ class _AutoCheckpointSkip:
             count = max(count, min(int(capped(usual) // (max(1, self.usual) * scale)), fits))
         return count if full is None else max(count, self._fit(capped(full), scale))
 
+    def _share_sizing(self, device, vote_only):
+        """Collective: ranks that hold the same rows size each batch by the same numbers, so they keep the same layers."""
+        dist, s = torch.distributed, self.sizing
+        if not (dist.is_available() and dist.is_initialized()):
+            return False
+        least = [int(s is not None and not vote_only), 0, 2**62, self.extra]
+        most = [0] * 4
+        if s is not None:
+            least[1:3] = s["usable"], 2**62 if s["cap"] is None else s["cap"]
+            most = [s[k] for k in ("step", "persistent", "optimizer", "margin")]
+        most += [self.usual, self.layer_bytes, *self.held]
+        on = device if "nccl" in str(dist.get_backend()) else torch.device("cpu")
+        values = [int(v) for v in least] + [-int(v) for v in most]
+        agreed = torch.tensor(values, dtype = torch.int64, device = on)
+        dist.all_reduce(agreed, op = dist.ReduceOp.MIN)
+        ok, usable, cap, extra, *most = agreed.tolist()
+        if not ok:
+            return False
+        step, persistent, optimizer, margin, usual, layer_bytes, *held = (-v for v in most)
+        s.update(usable = usable, cap = None if cap == 2**62 else cap, margin = margin)
+        s.update(step = step, persistent = persistent, optimizer = optimizer)
+        self.extra, self.usual, self.layer_bytes, self.held = extra, usual, layer_bytes, held
+        return True
+
     def _use_peak(self, room, new):
         """`room`: bytes the real peak left above the margin. False: the peak is not this plan's doing."""
         s, last = self.sizing, getattr(self, "last_forward", None)
@@ -15404,6 +15434,8 @@ class _AutoCheckpointSkip:
                 return
             planner.forwards_seen = planner.forwards
             planner.sizing["stepped"] = True
+            if planner.shared:
+                return  # what one rank measures alone must not change its count
             margin = max(planner.MARGIN, planner.sizing["usable"] // 20)
             grown = _foreign_cuda_bytes(device) - planner.foreign
             if grown > margin and getattr(planner, "shared_host", False):
@@ -15460,7 +15492,7 @@ class _AutoCheckpointSkip:
         s = self.sizing
         device = getattr(self, "device", None)
         seen = getattr(self, "peak_seen", None)
-        if s is None or device is None or seen is None:
+        if s is None or device is None or seen is None or self.shared:
             return
         peak = self._reserved_peak(device)
         if peak is None or (peak <= seen and s.get("corrected", True)):

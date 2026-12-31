@@ -110,7 +110,7 @@ def _fake_scenario(rank, scenario, usable):
     default = scenario.endswith("_default")
     kind = scenario[: -len("_default")] if default else scenario
     T, ns = _load(
-        tensor_parallel = kind == "tp",
+        tensor_parallel = kind in ("tp", "tp_long"),
         pipeline_parallel = "tp" if kind == "pp_tp" else kind == "pp",
         context_parallel = 2 if kind.startswith("cp") else 1,
     )
@@ -124,11 +124,14 @@ def _fake_scenario(rank, scenario, usable):
     planner = model._unsloth_auto_skip
     if kind == "cp_long":
         model.max_seq_length = 64  # 32 tokens on each rank, twice the first batch
+    elif kind == "tp_long":
+        model.max_seq_length = 32
     elif kind == "cp_packed":
         planner.target_batch = 4  # 4 rows of 8 tokens, 4 on each rank: the 16 measured
         model.max_seq_length = 8
     if scenario == "rank0_pretrain_forward" and rank == 0:
         model(torch.zeros(1, 16, 4))
+    planner._stop_resizing = lambda count: None  # the model below has no backward pass to see
     T._fake_step(model, rows = 16)
     waited = None
     if kind in ("pp", "pp_tp"):
@@ -147,7 +150,12 @@ def _fake_scenario(rank, scenario, usable):
     model(torch.zeros(1, 16, 4))
     T._fake_step(model, rows = 16)
     model(torch.zeros(1, 16, 4))
-    return {"kept": list(planner.kept), "all_reduce": calls["all_reduce"], "waited": waited}
+    return {
+        "kept": list(planner.kept),
+        "all_reduce": calls["all_reduce"],
+        "waited": waited,
+        "sized": planner.sizing and [planner.count_for(1, n) for n in (16, 32)],
+    }
 
 
 def _ddp_scenario(rank, scenario, usable):
@@ -188,13 +196,14 @@ def _ddp_scenario(rank, scenario, usable):
         ddp = DDP(model, static_graph = static_graph, find_unused_parameters = find_unused)
     optimizer = torch.optim.SGD(model.parameters(), lr = 0.1)
     generator = torch.Generator().manual_seed(100 + rank)
-    losses = []
+    losses, counts = [], []
     for step in range(4):
         for micro in range(accumulation):
             ids = torch.randint(0, 128, (2, 32), generator = generator)
             context = ddp.no_sync() if micro < accumulation - 1 else _null()
             with context:
                 loss = ddp(input_ids = ids, labels = ids).loss / accumulation
+                counts.append(getattr(planner, "forward_count", None))
                 loss.backward()
             losses.append(float(loss.detach()))
         optimizer.step()
@@ -209,6 +218,7 @@ def _ddp_scenario(rank, scenario, usable):
         "kept": None if planner is None else (None if planner.kept is None else list(planner.kept)),
         "checkpointed": [bool(layer.gradient_checkpointing) for layer in model.model.layers],
         "losses": losses,
+        "counts": counts,
         "digest": digest,
         "all_reduce": calls["all_reduce"],
     }
@@ -376,17 +386,25 @@ def test_rank_local_forwards_do_not_desync_the_collective(scenario):
     assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
 
 
-def test_tensor_parallel_ranks_keep_the_smallest_count_with_one_agreement():
+def test_tensor_parallel_ranks_keep_the_smallest_count_together():
     results = _launch("fake", "tp", [4 * GIB, 2 * GIB])
     assert results[0]["kept"] == results[1]["kept"] == [3, 7]
-    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 2
+
+
+@pytest.mark.parametrize("scenario", ["tp_long", "cp_long"])
+def test_ranks_of_a_split_model_keep_more_of_a_short_batch_together(scenario):
+    """They hold the same rows and recompute together, so they size each batch by the numbers of the fullest GPU."""
+    results = _launch("fake", scenario, [4 * GIB, 3 * GIB])
+    short, long = results[0]["sized"]
+    assert results[0]["sized"] == results[1]["sized"] and 0 < long < short, results
 
 
 @pytest.mark.parametrize("scenario", ["cp", "cp_default"])
-def test_context_parallel_ranks_keep_the_smallest_count_with_one_agreement(scenario):
+def test_context_parallel_ranks_keep_the_smallest_count_together(scenario):
     results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
     assert results[0]["kept"] == results[1]["kept"] == [3, 7]
-    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 2
 
 
 @pytest.mark.parametrize("scenario, kept", [("cp_long", 4), ("cp_packed", 8)])
@@ -409,7 +427,7 @@ def test_unset_default_plans_tensor_and_pipeline_parallel(scenario):
     results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
     if scenario == "tp_default":
         assert results[0]["kept"] == results[1]["kept"] == [3, 7]
-        assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+        assert results[0]["all_reduce"] == results[1]["all_reduce"] == 2
     else:
         # Stage 0 (2 in flight) has 1.625 GiB for all 8; stage 1 has 0.125 GiB for 2.
         assert len(results[0]["kept"]) == 8 and results[1]["kept"] == [3, 7]
@@ -487,9 +505,10 @@ def test_ddp_training_unchanged_and_ranks_agree(static_graph, find_unused, accum
     usable = [8 * GIB, 2 * GIB + GIB // 4]
     auto = _launch("ddp", (static_graph, find_unused, accumulation, True), usable)
     reference = _launch("ddp", (static_graph, find_unused, accumulation, False), usable)
-    assert auto[0]["kept"] == auto[1]["kept"]
-    assert 0 < len(auto[1]["kept"]) < 4
-    assert auto[0]["checkpointed"] == auto[1]["checkpointed"]
+    # Planned together for the longest batch, then each rank sizes its own shorter ones without a collective.
+    assert auto[0]["kept"] == auto[1]["kept"] and 0 < len(auto[1]["kept"]) < 4
+    assert auto[0]["counts"][-1] == auto[1]["counts"][-1] == 4, auto
+    assert auto[0]["all_reduce"] == auto[1]["all_reduce"]
     for rank in (0, 1):
         assert reference[rank]["checkpointed"] == [True] * 4
         _assert_same_training(auto[rank], reference[rank])
