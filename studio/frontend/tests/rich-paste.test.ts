@@ -6,6 +6,7 @@ import test from "node:test";
 import { pasteLongTextAsFile, pastedTextOf } from "../src/features/chat/utils/pasted-text.ts";
 import {
   htmlNodeToMarkdown,
+  insertAtCaret,
   type PasteNode,
   richPasteMarkdown,
 } from "../src/features/chat/utils/rich-paste.ts";
@@ -181,6 +182,92 @@ test("links keep their target, and bare URLs stay bare", () => {
 test("spaces inside a link's tag still separate it from its neighbours", () => {
   const body = el("body", el("p", "Read", el("a", { href: "https://unsloth.ai/docs" }, " the docs "), "now"));
   assert.equal(htmlNodeToMarkdown(body), "Read [the docs](https://unsloth.ai/docs) now");
+});
+
+test("a Wikipedia formula keeps its TeX, and other pictures stay out", () => {
+  const shown = el("msup", el("mi", "x"), el("mn", "2"));
+  const math = (data: string) => el("math", { class: "mwe-math-element mwe-math-element-inline", "data-mw": data }, shown);
+  const tex = (extsrc: string) => math(JSON.stringify({ name: "math", attrs: {}, body: { extsrc } }));
+  const picture = (alt: string) => el("img", { class: "mwe-math-fallback-image-inline mw-invert", alt });
+  const says = (...kids: Child[]) => htmlNodeToMarkdown(el("body", el("p", "So ", ...kids, ".")));
+  assert.equal(says(tex("\\textstyle ax^2 + bx + c = 0"), " and ", tex("x^2")), "So $ax^2 + bx + c = 0$ and $x^2$.");
+  assert.equal(says(picture("{\\displaystyle \\pi r^{2}}"), " and ", picture("x")), "So $\\pi r^{2}$ and $x$.");
+  assert.equal(says(tex("{\\displaystyle x}+{y}")), "So ${\\displaystyle x}+{y}$.");
+  assert.equal(says(math("bad"), " or ", math("{}"), " or ", el("math", shown)), "So x2 or x2 or x2.");
+  assert.equal(says("round", el("img", { class: "not-mwe-math", alt: "A circle" })), "So round.");
+});
+
+test("pasting just a Wikipedia formula keeps one copy, including on older wikis", () => {
+  const attrs = { class: "mwe-math-element" };
+  const data = JSON.stringify({ body: { extsrc: "\\frac{40}{8}" } });
+  const math = el("math", { ...attrs, "data-mw": data }, "408");
+  const image = el("img", { class: "mwe-math-fallback-image-inline", alt: "x^2" });
+  const legacy = el("span", attrs, el("span", el("math", "x2")), image);
+  const paste = (html: string, node: PasteNode) => richPasteMarkdown(clipboard(html, "plain"), () => el("body", node));
+  assert.equal(paste(`<math class="mwe-math-element" data-mw='${data}'>408</math>`, math), "$\\frac{40}{8}$");
+  assert.equal(paste('<img class="mwe-math-fallback-image-inline" alt="x^2">', image), "$x^2$");
+  assert.equal(paste('<span class="mwe-math-element"><math>x2</math><img class="mwe-math-fallback-image-inline" alt="x^2"></span>', legacy), "$x^2$");
+});
+
+test("Markdown escaping in links and tables preserves the meaning of TeX", () => {
+  const math = (alt: string) => el("img", { class: "mwe-math-fallback-image-inline", alt });
+  const link = el("a", { href: "https://example.org" }, "[range] ", math("\\left[0,1\\right]"));
+  assert.equal(htmlNodeToMarkdown(link), "[\\[range\\] $\\left[0,1\\right]$](https://example.org)");
+  const cell = el("td", "a|b ", math("|x|"), " ", math("\\|v\\|"));
+  assert.equal(htmlNodeToMarkdown(el("table", el("tr", cell))), "a|b $|x|$ $\\|v\\|$");
+  assert.equal(htmlNodeToMarkdown(el("table", el("tr", el("td", math("x"))))), "| $x$ |\n| --- |");
+  const code = el("tr", el("td", el("pre", "print(x)")), el("td", math("|x|")));
+  assert.equal(htmlNodeToMarkdown(el("table", code)), "```\nprint(x)\n```\n\n$|x|$");
+});
+
+test("Wikipedia display equations keep their own block and line breaks", () => {
+  const tex = "\\begin{align}\n  x &= 1\n\\end{align}";
+  const math = el("math", { class: "mwe-math-element", display: "block", "data-mw": JSON.stringify({ body: { extsrc: tex } }) });
+  const image = el("img", { class: "mwe-math-fallback-image-display", alt: tex });
+  const wrapper = el("span", { class: "mwe-math-element", "data-mw": JSON.stringify({ attrs: { display: "block" }, body: { extsrc: tex } }) }, image);
+  for (const node of [math, image, wrapper]) {
+    assert.equal(htmlNodeToMarkdown(el("p", "See ", node, " next")), `See\n\n$$\n${tex}\n$$\n\nnext`);
+  }
+  const row = el("tr", el("td", "A"), el("td", math), el("td", "B"));
+  const table = el("table", row);
+  const nested = el("table", el("tr", el("td", table)));
+  for (const node of [table, nested]) {
+    assert.equal(htmlNodeToMarkdown(node), `A\n\n$$\n${tex}\n$$\n\nB`);
+  }
+  const captioned = el("table", el("caption", math), el("tr", el("td", "A")));
+  assert.equal(htmlNodeToMarkdown(captioned), `$$\n${tex}\n$$\n\n| A |\n| --- |`);
+});
+
+test("display fences stay on separate lines when replacing a selection", () => {
+  const input = { value: "Explain OLD please", selectionStart: 8, selectionEnd: 11, focus() {} } as HTMLTextAreaElement;
+  const globals = globalThis as Record<string, unknown>;
+  const saved = globals.document;
+  let next = "";
+  try {
+    globals.document = {};
+    insertAtCaret(input, "$$\nx=1\n$$", (text) => { next = text; });
+  } finally {
+    if (saved === undefined) delete globals.document;
+    else globals.document = saved;
+  }
+  assert.equal(next, "Explain \n\n$$\nx=1\n$$\n\n please");
+});
+
+test("tables preserve TeX separators and literal text bars", () => {
+  for (const alt of ["\\begin{array}{c|c}a&b\\end{array}", "\\begin{matrix}a\\\\|b|\\end{matrix}", "\\text{a|b}"]) {
+    const array = el("img", { class: "mwe-math-fallback-image-inline", alt });
+    const row = el("tr", el("td", "A"), el("td", array));
+    assert.equal(htmlNodeToMarkdown(el("table", row)), `A\t$${alt}$`);
+  }
+});
+
+test("adjacent formulas and literal dollars have unambiguous delimiters", () => {
+  const math = (alt: string) => el("img", { class: "mwe-math-fallback-image-inline", alt });
+  assert.equal(htmlNodeToMarkdown(math("x +\n- y")), "$x + - y$");
+  assert.equal(htmlNodeToMarkdown(math("x + % note\n- y")).trim(), "$$\nx + % note\n- y\n$$");
+  assert.equal(htmlNodeToMarkdown(el("p", math("x"), el("span", math("y")))), "$x$ $y$");
+  assert.equal(htmlNodeToMarkdown(math("\\text{cost}=\\$5")), "$$\\text{cost}=\\$5$$");
+  assert.equal(htmlNodeToMarkdown(math("5\\$")), "$$ 5\\$ $$");
 });
 
 test("unsafe or relative links paste as their text only", () => {

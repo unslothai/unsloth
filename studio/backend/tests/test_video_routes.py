@@ -35,9 +35,18 @@ def _shared_setup_1(client):
 
 def _nvfp4_not_rerouted(monkeypatch):
     """Blackwell host: explicit nvfp4 still reaches the precision gates."""
+    import types
+
     from core.inference import diffusion_nvfp4_route as nvfp4_route
+
     monkeypatch.setattr(
         nvfp4_route, "device_profile", lambda **kw: nvfp4_route.DeviceProfile("nvidia", ((10, 0),))
+    )
+    # A Mac refuses these picks for another reason first.
+    monkeypatch.setattr(
+        video_module,
+        "resolve_diffusion_device_target",
+        lambda **kw: types.SimpleNamespace(device = "cuda"),
     )
 
 

@@ -1519,6 +1519,163 @@ def test_a_tool_at_work_in_a_chat_does_not_stop_the_backup(root, monkeypatch):
     assert archive.inspect(made)
 
 
+def _tracked_creation(
+    root,
+    folder,
+    name = "trip.txt",
+    turn = "question",
+):
+    from core.inference.file_history import FileHistory
+    history = FileHistory(str(root / "file_history"))
+    with closing(history._db):
+        folder.mkdir(parents = True, exist_ok = True)
+        before, _ = tools._history_walk(str(folder))
+        token = history.begin("chat", str(folder), turn, before)
+        info = _write(folder / name, b"saved").stat()
+        history.end(token, {**before, name: (info.st_mtime_ns, info.st_size)})
+
+
+@pytest.mark.parametrize("destination", ["same", "moved", "edited", "same stats"])
+def test_rewind_uses_the_restored_chat_folder(root, tmp_path, monkeypatch, destination):
+    from core.inference.file_history import FileHistory
+
+    original = _chat_makes("chat", {})
+    _tracked_creation(root, original)
+    _tracked_creation(root, original, "later.txt", turn = "later")
+    made = _back_up(root)
+    home = root if destination == "same" else _other_computer(tmp_path, monkeypatch)
+    restored = home / "sandbox" / "chat" / "trip.txt"
+    if destination == "edited":
+        _write(restored, b"my own edits")
+    elif destination == "same stats":
+        info = (original / "trip.txt").stat()
+        os.utime(_write(restored, b"mine!"), ns = (info.st_atime_ns, info.st_mtime_ns))
+    mine = restored.read_bytes() if restored.exists() else None
+    restore.stage(made)
+    assert _restart()["ok"]
+    history = FileHistory(str(home / "file_history"))
+    with closing(history._db):
+        args = ("chat", ["question"], tools._history_walk)
+        preview = history.rewind(*args, dry_run = True)
+        if destination in ("edited", "same stats"):
+            assert preview.conflicts == ["trip.txt"]
+            assert not history.rewind(*args).deleted
+            assert restored.read_bytes() == mine
+            return
+        assert preview.deleted == ["trip.txt"]
+        assert restored.read_bytes() == b"saved"
+        report = history.rewind(*args)
+        assert not restored.exists()
+        if destination == "moved":
+            assert (original / "trip.txt").read_bytes() == b"saved"
+        undo = history.rewind("chat", [report.undo_turn_id], tools._history_walk)
+        assert undo.recreated == ["trip.txt"] and restored.read_bytes() == b"saved"
+
+
+def test_rechecking_restored_files_does_not_spend_the_capture_budget(root, tmp_path, monkeypatch):
+    from core.inference import file_history
+
+    original = _chat_makes("chat", {})
+    _tracked_creation(root, original)
+    _tracked_creation(root, original, "later.txt", turn = "later")
+    made = _back_up(root)
+    home = _other_computer(tmp_path, monkeypatch)
+    restore.stage(made)
+    assert _restart()["ok"]
+    monkeypatch.setattr(file_history, "CALL_BUDGET_BYTES", len(b"saved"))
+    history = file_history.FileHistory(str(home / "file_history"))
+    with closing(history._db):
+        args = ("chat", ["question", "later"], tools._history_walk)
+        assert sorted(history.rewind(*args, dry_run = True).deleted) == ["later.txt", "trip.txt"]
+        assert sorted(history.rewind(*args).deleted) == ["later.txt", "trip.txt"]
+
+
+@pytest.mark.parametrize("case", ["custom", "legacy", "collision"])
+def test_restore_never_guesses_or_merges_chat_history(root, tmp_path, monkeypatch, case):
+    original = _chat_makes("chat", {})
+    _tracked_creation(root, original)
+    custom = tmp_path / "custom" / "chat"
+    _tracked_creation(root, custom, turn = "custom")
+    target = tmp_path / "other" / "sandbox" / "chat"
+    if case == "collision":
+        _tracked_creation(root, target, turn = "earlier")
+    made = _back_up(root)
+    home = _other_computer(tmp_path, monkeypatch)
+    restore.stage(made)
+    if case == "legacy":
+        index = next((home / ".restore").glob("*/file_history/index.sqlite"))
+        with closing(sqlite3.connect(index)) as conn:
+            conn.execute("DROP TABLE backup_chat_workdirs")
+    assert _restart()["ok"]
+    with closing(sqlite3.connect(home / "file_history" / "index.sqlite")) as conn:
+        paths = dict(conn.execute("SELECT turn_id, workdir FROM checkpoints WHERE kind='tool'"))
+    assert paths["custom"] == str(custom)
+    assert paths["question"] == str(target if case == "custom" else original)
+    if case == "collision":
+        assert paths["earlier"] == str(target)
+
+
+def test_failed_history_move_rolls_back_and_the_restore_goes_on(root, tmp_path, monkeypatch):
+    folder = _chat_makes("chat", {})
+    _tracked_creation(root, folder)
+    _setting("saved")
+    made = _back_up(root)
+    home = _other_computer(tmp_path, monkeypatch)
+    _setting("keep")
+    restore.stage(made)
+    index = next((home / ".restore").glob("*/file_history/index.sqlite"))
+    with closing(sqlite3.connect(index)) as conn:
+        conn.execute(
+            "CREATE TRIGGER stop_move BEFORE UPDATE OF workdir ON chat_workdirs "
+            "BEGIN SELECT RAISE(FAIL, 'interrupted'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        restore._point_history_here(index.parents[1], None)
+    with closing(sqlite3.connect(index)) as conn:
+        assert conn.execute("SELECT workdir FROM checkpoints").fetchall() == [(str(folder),)]
+    assert _restart()["ok"] and _setting() == "saved"
+    with closing(sqlite3.connect(home / "file_history" / "index.sqlite")) as conn:
+        assert conn.execute("SELECT workdir FROM checkpoints").fetchall() == [(str(folder),)]
+
+
+def test_restored_history_is_per_account_even_for_the_same_chat_id(root, tmp_path, monkeypatch):
+    alice = _account("alice")
+    _tracked_creation(root, _chat_makes("chat", {}))
+    account = contents.account_prefix(alice.account_id)
+    _tracked_creation(root / account, run_as(alice, _chat_makes, "chat", {}))
+    made = _back_up(root)
+    home = _other_computer(tmp_path, monkeypatch)
+    monkeypatch.setattr(contents, "managed_account_ids", lambda: [alice.account_id])
+    restore.stage(made)
+    assert _restart()["ok"]
+    for folder in (home, home / account):
+        target = folder / "sandbox" / "chat"
+        assert (target / "trip.txt").read_bytes() == b"saved"
+        with closing(sqlite3.connect(folder / "file_history" / "index.sqlite")) as conn:
+            assert conn.execute("SELECT workdir FROM checkpoints").fetchall() == [(str(target),)]
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Creating a symlink needs extra rights on Windows")
+def test_an_account_folder_linked_elsewhere_does_not_stop_the_restore(root, tmp_path, monkeypatch):
+    alice = _account("alice")
+    account = contents.account_prefix(alice.account_id)
+    _tracked_creation(root / account, run_as(alice, _chat_makes, "chat", {}))
+    _setting("saved")
+    made = _back_up(root)
+    home = _other_computer(tmp_path, monkeypatch)
+    monkeypatch.setattr(contents, "managed_account_ids", lambda: [alice.account_id])
+    _setting("before")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (home / account).mkdir(parents = True, exist_ok = True)
+    (home / account / "sandbox").symlink_to(outside)
+    restore.stage(made)
+    result = _restart()
+    assert result["ok"] and "Some chat files" in result["warning"]
+    assert _setting() == "saved"
+    assert not list(outside.iterdir())
+
+
 def test_a_restore_only_adds_files_to_a_chats_folder(root):
     folder = _chat_makes("chat", {"app/page.html": b"old", "gone.txt": b"gone", "out/x": b"x"})
     outside = root.parent / "outside"

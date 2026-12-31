@@ -12,6 +12,7 @@ export interface PasteNode {
 type Ctx = {
   space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean;
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
+  table?: { needsPlainRows: boolean };
   math?: { converted: boolean };
 };
 
@@ -37,6 +38,48 @@ const text = (node: PasteNode) => (node.textContent ?? "").replace(PRIVATE, "");
 
 function attr(node: PasteNode, name: string): string {
   return node.getAttribute?.(name) ?? "";
+}
+
+function wikiImage(node: PasteNode): boolean {
+  return node.nodeName.toUpperCase() === "IMG" &&
+    /(?:^|\s)mwe-math-fallback-image(?:-inline|-display|-block)?(?:\s|$)/.test(attr(node, "class"));
+}
+
+function wikiMath(node: PasteNode, tag: string, ctx: Ctx): string {
+  if (tag !== "IMG" && !/(?:^|\s)mwe-math-element(?:\s|$)/.test(attr(node, "class"))) return "";
+  const data = tag !== "IMG" && attr(node, "data-mw");
+  let source: unknown;
+  let display = attr(node, "display") === "block" || attr(node, "class").includes("mwe-math-element-block");
+  if (data) {
+    try {
+      const math = JSON.parse(data);
+      source = math?.body?.extsrc;
+      display ||= math?.attrs?.display === "block";
+    } catch {
+      return "";
+    }
+  } else {
+    const image = tag === "SPAN" ? elements(node).find(wikiImage) : node;
+    if (!image || !wikiImage(image)) return "";
+    display ||= /mwe-math-fallback-image-(?:display|block)\b/.test(attr(image, "class"));
+    source = attr(image, "alt").trim().replace(/^\{\\(?:display|text)style\b((?:[^{}]|\{[^{}]*\})*)\}$/, "$1");
+  }
+  if (typeof source !== "string") return "";
+  let tex = source.replace(PRIVATE, "").trim().replace(/^\\(?:display|text)style\b\s*/, "");
+  if (!tex) return "";
+  if (ctx.math) ctx.math.converted = true;
+  if (!display && /[\r\n]/.test(tex)) {
+    if (tex.includes("%")) display = true;
+    else tex = tex.replace(/[\r\n]+/g, " ");
+  }
+  if (ctx.table && (display || tex.includes("|"))) ctx.table.needsPlainRows = true;
+  if (display) return `\n\n${FENCE_OPEN}${CODE_BLOCK}$$\n${tex}\n$$${FENCE_CLOSE}\n\n`;
+  let delimiter = "$";
+  for (const [run] of tex.matchAll(/\$+/g)) {
+    if (run.length >= delimiter.length) delimiter = `${run}$`;
+  }
+  const pad = tex.startsWith("$") || tex.endsWith("$") ? " " : "";
+  return `${FENCE_OPEN}${CODE}${delimiter}${pad}${tex}${pad}${delimiter}${FENCE_CLOSE}`;
 }
 
 function elements(node: PasteNode): PasteNode[] {
@@ -133,6 +176,7 @@ function edges(inner: string): [string, string, string] {
 
 const PARAGRAPH = new RegExp(`\\n[ \\t\\u00a0${FENCE_OPEN}${FENCE_CLOSE}]*\\n`, "g");
 const CODE_RANGE = new RegExp(`${FENCE_OPEN}[${CODE}${CODE_BLOCK}][^${FENCE_CLOSE}]*${FENCE_CLOSE}`, "g");
+const MATH_OR_BRACKET = new RegExp(`${FENCE_OPEN}[${CODE}${CODE_BLOCK}]\\$[^${FENCE_CLOSE}]*${FENCE_CLOSE}|[[\\]]`, "g");
 
 function paragraphs(body: string): string[] {
   const code = [...body.matchAll(CODE_RANGE)].map((m) => [m.index, m.index + m[0].length]);
@@ -274,13 +318,14 @@ function span(cell: PasteNode, name: string, max: number): number {
 }
 
 function table(node: PasteNode, ctx: Ctx): string {
-  const physical = tableRows(node, ctx);
+  const layout = { needsPlainRows: false };
+  const physical = tableRows(node, { ...ctx, table: layout });
   const rows: string[][] = physical.map(() => []);
   physical.forEach(([row, rowCtx], r) => {
     let c = 0;
     for (const cell of elements(row).filter((child) => /^T[DH]$/i.test(child.nodeName))) {
       while (rows[r][c] !== undefined) c++;
-      const text = flatten(clean(named(cell, resolve(cell, rowCtx))).replaceAll(INDENT, "")).replace(/\|/g, "\\|");
+      const text = clean(named(cell, resolve(cell, rowCtx))).replaceAll(INDENT, "");
       const cols = span(cell, "colspan", 1000);
       const down = span(cell, "rowspan", physical.length - r);
       for (let dr = 0; dr < down; dr++)
@@ -291,10 +336,16 @@ function table(node: PasteNode, ctx: Ctx): string {
   const width = Math.max(0, ...rows.map((row) => row.length));
   if (rows.length === 0 || width === 0) return children(node, ctx);
   const line = (cells: string[]) =>
-    `| ${Array.from({ length: width }, (_, i) => cells[i] ?? "").join(" | ")} |`;
+    `| ${Array.from({ length: width }, (_, i) => flatten(cells[i] ?? "").replace(/\|/g, "\\|")).join(" | ")} |`;
   const [head, ...body] = rows;
   const caption = elements(node).find((child) => child.nodeName.toUpperCase() === "CAPTION");
-  const title = caption ? flatten(clean(children(caption, resolve(caption, ctx)))) : "";
+  const captionText = caption ? clean(children(caption, resolve(caption, ctx))) : "";
+  const title = captionText.includes(CODE_BLOCK) ? captionText : flatten(captionText);
+  if (layout.needsPlainRows) {
+    if (ctx.table) ctx.table.needsPlainRows = true;
+    const plain = rows.map((row) => row.join(row.some((cell) => cell.includes("\n")) ? "\n\n" : "\t").trim());
+    return [title, ...plain].filter(Boolean).join("\n\n");
+  }
   return [...(title ? [title, ""] : []), line(head), `| ${Array(width).fill("---").join(" | ")} |`, ...body.map(line)].join("\n");
 }
 
@@ -379,6 +430,10 @@ function convert(node: PasteNode, parent: Ctx): string {
   }
   if (node.nodeType !== 1) return "";
   const tag = node.nodeName.toUpperCase();
+  if (tag === "MATH" || tag === "IMG" || tag === "SPAN") {
+    const formula = wikiMath(node, tag, parent);
+    if (formula) return formula;
+  }
   if (SKIP.has(tag)) return "";
   const style = attr(node, "style").toLowerCase();
   const ctx = resolve(node, parent);
@@ -404,7 +459,10 @@ function convert(node: PasteNode, parent: Ctx): string {
       const [lead, text, trail] = edges(inner);
       const plain = text.replace(MARKS, "");
       if (!plain || plain === raw || plain === href || `mailto:${plain}` === raw) return `${lead}${href}${trail}`;
-      const linked = perParagraph(inner, (body) => `[${body.replace(/([[\]])/g, "\\$1")}](${href})`);
+      const linked = perParagraph(inner, (body) => {
+        const label = body.replace(MATH_OR_BRACKET, (part) => part.length === 1 ? `\\${part}` : part);
+        return `[${label}](${href})`;
+      });
       // Link syntax cannot hold code blocks, so the URL goes after them.
       return linked === inner ? `${inner.trimEnd()}\n\n${href}\n\n` : linked;
     }
@@ -469,7 +527,8 @@ export function htmlNodeToMarkdown(root: PasteNode, requireMath = false): string
   const math = requireMath ? { converted: false } : undefined;
   const result = convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false, math });
   if (math && !math.converted) return "";
-  return clean(result).replace(
+  const adjacent = `$${FENCE_CLOSE}${FENCE_OPEN}${CODE}$`;
+  return clean(result).replaceAll(adjacent, `$${FENCE_CLOSE} ${FENCE_OPEN}${CODE}$`).replace(
     FINAL,
     (mark, fenced?: string) =>
       fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",
@@ -487,7 +546,7 @@ export function richPasteMarkdown(
   const html = data.getData("text/html");
   if (!html) return null;
   const structured = STRUCTURE.test(html);
-  if (!structured && !html.includes("katex-mathml")) return null;
+  if (!structured && !html.includes("katex-mathml") && !html.includes("mwe-math-")) return null;
   const root = parse(html);
   if (!root) return null;
   const markdown = htmlNodeToMarkdown(root, !structured).trim();
@@ -507,9 +566,17 @@ export function insertAtCaret(
   fallback: (next: string, caret: number) => void,
 ): void {
   input.focus();
+  const { selectionStart, selectionEnd, value } = input;
+  if (value && text.includes("$$\n")) {
+    if (selectionStart && value[selectionStart - 1] !== "\n" && /^[ \t]*\$\$\n/.test(text)) {
+      text = "\n\n" + text.trimStart();
+    }
+    if (selectionEnd < value.length && value[selectionEnd] !== "\n" && /\n\$\$[ \t]*$/.test(text)) {
+      text = text.trimEnd() + "\n\n";
+    }
+  }
   // execCommand is the only insertion that joins the native undo stack.
   if (document.execCommand?.("insertText", false, text)) return;
-  const { selectionStart, selectionEnd, value } = input;
   fallback(value.slice(0, selectionStart) + text + value.slice(selectionEnd), selectionStart + text.length);
 }
 
