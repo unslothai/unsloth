@@ -975,7 +975,7 @@ def _cpu_requested_float32(args, kwargs):
 
 
 def _cpu_model_config(name, adapter_base, where):
-    """config.json of the model, or of its adapter's base, as a dict (empty when it cannot be read), and its name."""
+    """config.json of the model, or of its adapter's base, as a dict (empty when it cannot be read), its name and hub options."""
     from transformers import PretrainedConfig
 
     where = {k: v for k, v in where.items() if v is not None}
@@ -991,21 +991,17 @@ def _cpu_model_config(name, adapter_base, where):
             where.pop("subfolder", None)
             where["revision"] = adapter_base[1]
             if _is_network_share(str(name)):
-                return {}, name
-        return PretrainedConfig.get_config_dict(name, **where)[0], name
+                return {}, name, where
+        return PretrainedConfig.get_config_dict(name, **where)[0], name, where
     except Exception:
-        return {}, name  # the load itself reports it
+        return {}, name, where  # the load itself reports it
 
 
-def _refuse_cpu_nemochonk_full_finetuning(config, name, adapter_base, where):
+def _refuse_cpu_nemochonk_full_finetuning(config, name, where):
     """As the GPU loaders: a converted or merged copy may have any name."""
     configuration = _import_without_triton("models.nemochonk.configuration").NemoChonkConfig
-    names = ("token", "cache_dir", "local_files_only", "revision", "subfolder")
-    hub = {k: where.get(k) for k in names}
-    if adapter_base is not None:
-        hub.update(revision = adapter_base[1], subfolder = None)
     _import_without_triton("models.nemochonk.convert").refuse_full_finetuning(
-        name, configuration.from_dict(config), **{k: v for k, v in hub.items() if v is not None}
+        name, configuration.from_dict(config), **where
     )
 
 
@@ -1103,11 +1099,11 @@ def _cpu_from_pretrained(
     config = {}
     checks = _load_by_file("_cpu_missing_weights", "models", "_missing_weights.py")
     if not kwargs.get("gguf_file"):
-        config, config_name = _cpu_model_config(
+        config, config_name, config_where = _cpu_model_config(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
         if kwargs.get("full_finetuning") and config.get("model_type") == "nemochonk":
-            _refuse_cpu_nemochonk_full_finetuning(config, config_name, adapter_base, where)
+            _refuse_cpu_nemochonk_full_finetuning(config, config_name, config_where)
         _register_cpu_text_only_class(config)
         checks.stop_for_mlx_checkpoint(
             config.get("quantization_config"), config_name, where["token"]
