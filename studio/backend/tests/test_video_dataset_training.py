@@ -116,6 +116,7 @@ def test_text_columns_named_like_video_stay_text():
 def _mlx_adapter():
     # worker.py pulls the whole CUDA/MLX import chain; the adapter itself is self-contained.
     import ast
+    import gc
     from pathlib import Path
 
     source = (Path(__file__).parents[1] / "core" / "training" / "worker.py").read_text(
@@ -128,6 +129,7 @@ def _mlx_adapter():
         and n.name in ("_adapt_for_mlx_vlm", "_own_mlx_video_values")
     ]
     namespace = {
+        "gc": gc,
         "_resize_mlx_vlm_image": lambda image, *a, **k: image,
         "_resize_mlx_vlm_images": lambda images, *a, **k: images,
     }
