@@ -5109,7 +5109,6 @@ export function ImagesPage({
           : diffusionStagingEntries(plan.entries, repoId, opts);
         return { plan, entries };
       };
-      // As the size in the picker: the later load leads with this engine too.
       const planDownload = async () => {
         const auto = await planFor(advanced);
         return !downloadSnapshot && weighsEngines(repoId, opts, advanced)

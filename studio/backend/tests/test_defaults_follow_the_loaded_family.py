@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Steps and guidance come from the model that the load found, not from a second reading of its name."""
-
 from __future__ import annotations
 
 import json
@@ -77,7 +75,7 @@ def test_the_published_a14b_files_start_at_guidance_3_5(repo, name):
 
 def test_every_video_family_has_the_same_recipe_under_its_own_name():
     for fam in vf._FAMILIES:
-        if fam.name == "ltx-2.5":  # dev or distilled, by name
+        if fam.name == "ltx-2.5":
             continue
         want = (fam.default_steps, fam.default_guidance)
         assert vf.default_video_generation_params(fam.name, fallback = want, family = fam.name) == want
@@ -124,7 +122,6 @@ def test_an_image_file_starts_with_the_recipe_of_its_header(tmp_path, header, na
             ("flux.1-kontext", 20, 2.5),
         ),
         ("someone/FLUX.1-gguf", "flux-krea-dev-Q4_K_M.gguf", "flux.1", ("flux.1", 20, 3.5)),
-        # Nothing read the header of this Hub file: its own name is the better hint than its repo's.
         (
             "DeepBeepMeep/Ideogram4",
             "Ideogram4_6_bf16.safetensors",
@@ -194,7 +191,6 @@ def _folder(
     pipeline = None,
     grid = None,
 ):
-    """The state of a loaded pipeline folder. ``is_distilled``: as model_index.json has it."""
     fam = df.detect_family(family)
     config = {"sample_sigmas": grid} if grid else {}
     if family in ("flux.2-klein", "krea-2") and pipeline is None:
@@ -285,14 +281,12 @@ def test_the_configs_of_a_folder_tell_the_version(family, configs, want):
 @pytest.mark.parametrize(
     "name, family, configs, want",
     [
-        # The name states the family only, or a version that no row knows.
         ("FLUX.2-klein-4B-Base", "flux.2-klein", {}, (20, 5.0, True)),
         ("flux.2-klein-anime", "flux.2-klein", {"is_distilled": False}, (20, 5.0, True)),
         ("krea-2-anime", "krea-2", {"is_distilled": False}, (52, 3.5, True)),
         ("z-image-anime", "z-image", {"scheduler": _euler(3.0)}, (8, 0.0, True)),
         ("hidreami1fast", "hidream-i1", {"scheduler": _part(_LCM, shift = 3.0)}, (16, 0.0, True)),
         ("krea_look_xl", "sdxl", {}, (25, 7.0, True)),
-        # The name states the version, or the configs leave it open: as before.
         ("FLUX.2-klein-base-4B", "flux.2-klein", {}, (20, 5.0, False)),
         ("Flux.2-Klein-9B-sdnq", "flux.2-klein", {}, (4, 1.0, False)),
         ("Krea-2-Turbo-Diffusers", "krea-2", {}, (8, 0.0, False)),
@@ -300,7 +294,6 @@ def test_the_configs_of_a_folder_tell_the_version(family, configs, want):
         ("Z-Image-Base", "z-image", {"scheduler": _euler(3.0)}, (25, 3.0, False)),
         ("OpenFLUX.1", "flux.1", {"transformer": {"guidance_embeds": False}}, (20, 3.5, False)),
         ("sdxl-turbo", "sdxl", {}, (1, 0.0, False)),
-        # A fast name keeps its steps, with the guidance of the model.
         ("krea-2-raw-6-step", "krea-2", {"is_distilled": False}, (6, 0.0, False)),
         ("juggernaut-lightning-4step", "sdxl", {}, (4, 0.0, False)),
         ("my-8step-klein-mix", "flux.2-klein", {"is_distilled": False}, (8, 1.0, True)),

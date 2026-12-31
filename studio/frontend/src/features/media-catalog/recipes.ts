@@ -331,7 +331,6 @@ function matchVideo(
   const own = ids
     .map((id) => videoRow(id, family))
     .find((row) => row !== undefined);
-  // As the backend: a known family decides over a name, except where the name says a fast build.
   const row =
     own && own.fastGuidance === undefined
       ? own

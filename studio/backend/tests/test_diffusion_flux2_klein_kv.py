@@ -97,7 +97,6 @@ def test_a_saved_kv_folder_keeps_its_pipeline_under_any_name(tmp_path):
     fam = df.detect_family_for_pick(str(folder))
     assert (fam.name, fam.pipeline_class) == ("flux.2-klein", "Flux2KleinKVPipeline")
     assert fam.inpaint_pipeline_class is None
-    # Another file in that folder has a denoiser of its own.
     other = df.detect_family_for_pick(str(folder), "flux-2-klein-4b.safetensors")
     assert other.pipeline_class == "Flux2KleinPipeline"
 

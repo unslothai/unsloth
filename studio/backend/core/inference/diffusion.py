@@ -2716,7 +2716,6 @@ class _LoadState:
     local_files: tuple[str, ...] = ()
     # "single_file" for a picked file of our own: repo_id and gguf_filename name the pick, kind is what runs.
     picked_kind: Optional[str] = None
-    # The published model that a pipeline folder's own configs describe.
     loaded_model: Any = None
     # GPU ordinal (None = auto pick), committed with the pipeline so a load in flight never moves the resident card.
     gpu_ordinal: Optional[int] = None
@@ -3082,7 +3081,7 @@ def _shipped_model_index(base: str, base_local_dir: Optional[str]) -> dict:
             local_files_only = True,
             cache_dir = hub_cache_dir(),
         )
-    except Exception:  # noqa: BLE001 - an uncached or unreadable index states nothing
+    except Exception:  # noqa: BLE001
         return {}
     return index if isinstance(index, dict) else {}
 
@@ -3127,8 +3126,7 @@ def recipe_family(
     filename: Optional[str] = None,
     repo_id: Optional[str] = None,
 ) -> Optional[str]:
-    """The loaded family, which then outranks a name of another one in the recipe lookup. None for a Hub file that names
-    another family than its repo: nothing read its header, so the name stays the better hint."""
+    """The loaded family, outranking the name. None for a Hub file naming another family: nothing read its header."""
     name = getattr(family, "name", None)
     if name and filename and not _is_local_path(repo_id or ""):
         named = detect_family(filename.replace("\\", "/").rsplit("/", 1)[-1])
@@ -3143,7 +3141,6 @@ def _header_names_model(state: Any) -> bool:
 
 
 def file_generation_defaults(state: Any) -> dict[str, Any]:
-    """The status fields for the engines that load one file."""
     repo_id, filename = state.repo_id, state.gguf_filename
     family = recipe_family(state.family, filename, repo_id)
     return {
@@ -3168,7 +3165,6 @@ def _state_generation_defaults(state: Any, *, by_name: bool = False) -> Optional
 
 
 def _defaults_correct_the_name(state: Any) -> bool:
-    """The page keeps the recipe of a name it knows until the status says that the loaded model has another one."""
     return (
         _header_names_model(state)
         or file_generation_defaults(state)["generation_defaults_from_header"]
@@ -16929,7 +16925,7 @@ class DiffusionBackend:
                     from . import diffusion_autoopt as autoopt
 
                     load_audit = autoopt.new_audit(backend = "image", family = fam)
-                    # Before the schedule is changed below. A picked file of ours has its base for that.
+                    # Read before the schedule below is changed.
                     loaded = (
                         loaded_model(
                             pipe,

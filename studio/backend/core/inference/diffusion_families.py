@@ -1656,7 +1656,6 @@ def detect_family_by_pipeline_index(path: Optional[str]) -> Optional[DiffusionFa
 
 
 def _family_of_pipeline_variant(name: Optional[str]) -> Optional[DiffusionFamily]:
-    """A saved FLUX.2 klein 9B KV pipeline needs its own class, whatever its folder is called."""
     for fam in _FAMILIES:
         if name and name in (row[1] for row in fam.pipeline_class_variants):
             return replace(fam, pipeline_class = name, inpaint_pipeline_class = None)
@@ -2307,7 +2306,6 @@ def transformer_variant_differs_from_base(
 def _row_families() -> dict[str, str]:
     named = {key: detect_family(key) for key, _steps, _guidance in _GENERATION_DEFAULTS}
     found = {key: fam.name for key, fam in named.items() if fam is not None}
-    # Not names a model is found by.
     found.update({"flux-krea": "flux.1", "qwenimage21turbo": "qwen-image-2.1"})
     for fam in _FAMILIES:
         row = _generation_defaults_row(fam.name)
@@ -2320,7 +2318,6 @@ def _row_families() -> dict[str, str]:
 def _generation_defaults_row(
     *identifiers: Optional[str], family: Optional[str] = None
 ) -> Optional[tuple[str, int, float]]:
-    """``family``: the one the load found. A name of another one ("krea_style_xl" on an SDXL file) does not count."""
     for identifier in identifiers:
         needle = model_identity(identifier).lower()
         for row in _GENERATION_DEFAULTS:
@@ -2413,12 +2410,10 @@ def recipe_of_loaded_model(
     *identifiers: Optional[str],
     family: Optional[str] = None,
 ) -> Optional[tuple[str, int, float]]:
-    """The row of the folder's own model, unless a name gives a recipe that stands. None without such a model."""
     own = _generation_defaults_row(loaded.repo) if loaded is not None else None
     named = _generation_defaults_row(*identifiers, family = family) if own is not None else None
     if named is None:
         return own
-    # "FLUX.2-klein-4B-Base" and "z-image-mix" give the family's plain row: the configs know which version it is.
     plain = _generation_defaults_row(family)
     return own if loaded.sure and plain is not None and named[1:] == plain[1:] else None
 
@@ -2429,7 +2424,6 @@ def generation_params_with_grid(
     family: Optional[str] = None,
     loaded: Any = None,
 ) -> tuple[int, float]:
-    """``loaded``: the LoadedModel of a pipeline folder."""
     own = recipe_of_loaded_model(loaded, *identifiers, family = family)
     named = named_generation_params(*identifiers, family = family) if own is None else None
     if named is not None:

@@ -1775,7 +1775,6 @@ def default_video_generation_params(
             (row[1:] for row in _VIDEO_GENERATION_DEFAULTS if row[0] == variant), fallback
         )
         if variant is not None and recipe[0] >= FULL_LENGTH_STEPS:
-            # The family that the load found, not a name: "my_wan_high_noise" is an A14B, not the 5B of the "wan" row.
             recipe = _family_recipe(family) or recipe
     if variant is not None and recipe[0] < FULL_LENGTH_STEPS:
         return recipe

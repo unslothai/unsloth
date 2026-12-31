@@ -724,7 +724,6 @@ def ltx23_variant_identifier(checkpoint_path: Path | str | None) -> Optional[str
 
 
 def ltx23_pipeline_identifier(pipe: Any, *names: Optional[str]) -> Optional[str]:
-    """The same for a folder in the diffusers layout whose name states neither a version nor distilled."""
     from .video_families import ltx_named_version
 
     if ltx_named_version(*names) is not None or ltx2_distilled_ids(*names):

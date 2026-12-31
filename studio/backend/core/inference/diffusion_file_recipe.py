@@ -168,8 +168,7 @@ def apply_file_recipe(
 
 
 class LoadedModel(NamedTuple):
-    """The published model that a loaded folder's configs describe. ``sure``: they outrank a name that states only the
-    family."""
+    """The published model a folder's configs describe. ``sure``: they outrank a name that states only the family."""
 
     repo: str
     sure: bool = False
@@ -186,8 +185,7 @@ def loaded_model(
     name: Optional[str],
     is_distilled: Any = None,
 ) -> Optional[LoadedModel]:
-    """``is_distilled`` is what the folder's model_index.json states: its pipeline reads a missing flag as False, which the
-    published klein base and a few copies of the distilled models have in common."""
+    """``is_distilled``: model_index.json's flag. Missing reads as False, yet klein base and some distilled copies lack it."""
     base = getattr(fam, "base_repo", None)
     if not base:
         return None
@@ -203,7 +201,7 @@ def _described_by_configs(pipe: Any, fam: Any, is_distilled: Any) -> Optional[tu
     def read(part: Any, key: str) -> Any:
         try:
             return getattr(part, "config", None).get(key)
-        except Exception:  # noqa: BLE001 - no readable config says nothing
+        except Exception:  # noqa: BLE001
             return None
 
     transformer = getattr(pipe, "transformer", None)
@@ -235,7 +233,6 @@ def _described_by_configs(pipe: Any, fam: Any, is_distilled: Any) -> Optional[tu
         if static and shift in (3.0, 6.0):
             return f"Tongyi-MAI/Z-Image{'-Turbo' if shift == 3.0 else ''}", True
     elif fam.name == "chroma":
-        # Also what a new FlowMatchEulerDiscreteScheduler() has.
         if static and shift == 1.0:
             return "lodestones/Chroma1-Flash", False
     elif fam.name == "qwen-image":
