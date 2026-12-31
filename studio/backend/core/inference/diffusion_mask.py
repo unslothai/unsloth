@@ -125,6 +125,7 @@ def _match_colours(image: Any, source: Any, weight: Any) -> Any:
 def _follow_tone(source: Any, image: Any, weight: Any) -> Any:
     """The source with the tone of ``image`` at the join, fading out within 128 px. Its detail stays."""
     import numpy as np
+    from PIL import ImageChops
 
     kept = _kept_cells(weight)
     box = weight.point(lambda v: 0 if v else 255).getbbox()
@@ -132,12 +133,21 @@ def _follow_tone(source: Any, image: Any, weight: Any) -> Any:
     reach = min(8, min(box[2] - box[0], box[3] - box[1]) // (8 * _CELL)) if box else 0
     if reach < 1 or not kept.any():
         return source
-    tone = _in_cells(image) - _in_cells(_opaque(source))
-    alike = kept & (np.abs(tone).max(-1) <= 32)
-    sums = _around(np.dstack([tone * alike[..., None], alike, kept]).astype(np.float32), 2)
-    alike, all_kept = sums[..., 3:4], np.maximum(sums[..., 4:], 1e-6)
-    tone = np.clip(sums[..., :3] / np.maximum(alike, 1e-6), -12, 12)
-    tone *= np.clip(alike / all_kept * 4 - 2, 0, 1)
+    # The strip that fades still holds the picture, and there the new tone is already the full one.
+    held = weight.point(lambda v: 255 if v < 250 else 0)
+    share = _in_cells(held)[..., None] / 255
+    tone = np.dstack(
+        [
+            _in_cells(ImageChops.multiply(band, held)) - _in_cells(ImageChops.multiply(was, held))
+            for band, was in zip(image.split(), _opaque(source).split())
+        ]
+    ) / np.maximum(share, 1e-3)
+    share = np.where(share > 0.3, share, 0)
+    most = np.where(kept, 12, 64)[..., None]
+    alike = share * (np.abs(tone).max(-1, keepdims = True) <= most + 20)
+    sums = _around(np.dstack([tone * alike, alike, share]).astype(np.float32), 1)
+    alike, all_held = np.maximum(sums[..., 3:4], 1e-6), np.maximum(sums[..., 4:], 1e-6)
+    tone = np.clip(sums[..., :3] / alike, -most, most) * np.clip(alike / all_held * 4 - 2, 0, 1)
     slope = np.clip(2 - 2 * _around(kept.astype(np.float32), reach), 0, 1)
     slope[slope < 1e-4] = 0
     return _moved(source, tone * slope[..., None])
