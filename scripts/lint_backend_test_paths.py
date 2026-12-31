@@ -25,7 +25,6 @@ TEST = re.compile(r"studio/backend/(?:tests|hub/tests)/.+\.py")
 BASES = ("", "studio/", "studio/backend/", "studio/frontend/", "studio/frontend/src/")
 PATH = re.compile(r"[\w@.-]+(?:/[\w@.-]+)+")
 QUOTED = re.compile(r"""["'](?:[\w@.-]+/)*([\w@.-]+)["']""")
-# Reads that can take several files of a folder.
 MANY = re.compile(r"""\.glob\(|/ f["']""")
 
 
@@ -48,7 +47,6 @@ def _resolve(name: str, files: set[str]) -> list[str]:
 
 
 def _written(node: ast.AST, assigned: dict[str, ast.AST]) -> str:
-    """The path in "a/b.ts", or at the end of ROOT / "a" / "b.ts"; * for what only a run knows."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
@@ -77,7 +75,6 @@ def _written(node: ast.AST, assigned: dict[str, ast.AST]) -> str:
 
 
 def _assigned(tree: ast.Module) -> dict[str, ast.AST]:
-    """The variables of the module that are set once."""
     values: dict[str, list[ast.AST]] = {}
     for node in tree.body:
         if isinstance(node, ast.Assign):
