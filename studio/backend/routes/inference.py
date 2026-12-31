@@ -10230,7 +10230,6 @@ def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
 
 
 def _cached_file_quant_override(load_path: str, repo: str) -> tuple[Optional[str], dict]:
-    """The picker already chose the weights. Only infer keys for this exact snapshot."""
     from hub.utils.gguf import gguf_shard_set, gguf_variant_key
     from utils.models.model_config import (
         _hf_cache_snapshot,
@@ -10290,8 +10289,7 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         load_path = local[0]
         alias = local[2] or alias
     key, override = await asyncio.to_thread(resolve_override_for_load, load_path, alias, variant)
-    # Keep direct file and file:quant rows ahead of the snapshot and repo quant.
-    # Only the original cache file is definitive, never a resolver's bare-repo pick.
+    # A resolver's bare-repo pick may not be the file that loads.
     if (
         not variant
         and not request._override_alias_id
@@ -10299,7 +10297,7 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         and load_path.lower().endswith(".gguf")
         and alias != load_path
         and (key is None or key.casefold() == alias.casefold())
-        and is_owner_context()  # As with folder_quant_fallback_key, this reads the directory.
+        and is_owner_context()
     ):
         quant_key, saved = await asyncio.to_thread(_cached_file_quant_override, load_path, alias)
         if saved:
@@ -15245,7 +15243,6 @@ async def _maybe_auto_switch_model(
                             stored_gpu_index_kind,
                         )
 
-                        # A picked file keeps the row it was launched with, if this account owns it.
                         settings_key, override = None, {}
                         if target_id.lower().endswith(".gguf"):
                             settings_key = (stashed_intent or {}).get("settings_key")
