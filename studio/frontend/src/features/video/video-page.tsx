@@ -6062,7 +6062,7 @@ function VideoGenerator({
                 {supportsNegative && (
                   <NegativePromptField
                     value={shownNegative(negativeChoice, modelNegative)}
-                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative))}
+                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative, familyNegative))}
                     open={negativeOpen}
                     onOpenChange={setNegativeOpen}
                     hint={

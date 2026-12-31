@@ -2605,6 +2605,13 @@ def test_wan_runs_its_recommended_negative_prompt_unless_a_request_names_one(fak
     assert run(guidance = 1.0) == (None, None)
 
 
+def test_wan_a14b_keeps_the_text_while_one_stage_is_guided(fake_runtime):
+    backend = VideoBackend()
+    backend.load_pipeline("Wan-AI/Wan2.2-T2V-A14B-Diffusers", model_kind = "pipeline")
+    clip = backend.generate(prompt = "a sloth", guidance = 1.0, guidance_2 = 3.0)
+    assert clip["negative_prompt"] == backend.status()["defaults"]["negative_prompt"]
+
+
 def test_a_family_without_a_recommended_text_sends_none(fake_runtime):
     backend = VideoBackend()
     backend.load_pipeline(
