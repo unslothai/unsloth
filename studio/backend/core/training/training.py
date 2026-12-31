@@ -474,6 +474,11 @@ def _build_training_worker_config(values: dict[str, Any]) -> dict[str, Any]:
         "s3_config": values.get("s3_config"),
         "disable_xet": values.get("disable_xet", False),
     }
+    if config["is_dataset_image"] and config["use_lora"]:
+        # Unmarked checkpoints used literal text targets; changing them breaks optimizer restore.
+        config["auto_vision_targets"] = (
+            not config["resume_from_checkpoint"] or values.get("auto_vision_targets") is True
+        )
     for key in ("output_dir", "allow_external_output_dir"):
         if key in values:
             config[key] = values.get(key)
@@ -2020,6 +2025,9 @@ class TrainingBackend:
                 gpu_selection_kwargs["required_override_gb"] = gguf_gb
                 gpu_selection_kwargs["required_override_source"] = "gguf_file"
 
+        vllm_grpo = config.get("rl_method") == "grpo" and bool(
+            (config.get("grpo") or {}).get("use_vllm")
+        )
         defer_auto_selection = False
         if should_use_mlx_training_backend(device = _hw.DEVICE):
             config["resolved_gpu_ids"] = None
@@ -2075,9 +2083,18 @@ class TrainingBackend:
                     logger.warning("before_spawn hook failed; continuing", exc_info = True)
 
             if defer_auto_selection:
+                if vllm_grpo:
+                    gpu_selection_kwargs["max_gpus"] = 1
                 resolved_gpu_ids, gpu_selection = prepare_gpu_selection(
                     None, **gpu_selection_kwargs
                 )
+                if vllm_grpo and len(resolved_gpu_ids or []) > 1:
+                    # vLLM loads the whole model on the first GPU: hand it the freest one alone.
+                    freest, _ = prepare_gpu_selection(
+                        None, **{**gpu_selection_kwargs, "required_override_gb": 0.0}
+                    )
+                    resolved_gpu_ids = (freest or resolved_gpu_ids)[:1]
+                    gpu_selection = {**gpu_selection, "selected_gpu_ids": resolved_gpu_ids}
                 config["resolved_gpu_ids"] = resolved_gpu_ids
                 config["gpu_selection"] = gpu_selection
 

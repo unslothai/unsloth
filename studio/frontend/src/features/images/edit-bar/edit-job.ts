@@ -3,9 +3,10 @@
 
 import { create } from "zustand";
 
-import { type ViewerImage, openImageViewer } from "@/components/image-viewer";
+import { type ViewerImage, isInMessage, openImageViewer, placeEdit, retainPhoto } from "@/components/image-viewer";
 import { AUTH_SESSION_CLEARED_EVENT, authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { translate } from "@/i18n";
+import { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
 import { notifyGalleryChanged } from "@/lib/gallery-flags";
 import { toast } from "@/lib/toast";
 import {
@@ -19,6 +20,7 @@ import {
   enqueueDiffusionImage,
   fetchGalleryBlob,
   generateDiffusionImage,
+  getDiffusionDownloadPlan,
   getDiffusionLoadProgress,
   getDiffusionStatus,
   getGenerateProgress,
@@ -28,7 +30,7 @@ import {
 } from "../api";
 import { cancelConnectionImageGeneration } from "../connection-cancel";
 import { ORDERED_NOTICE, followOrder, stillOrderedNotice } from "../connection-run";
-import { type EditModelOffer, patchEditDownload, useEditDownload } from "./edit-download";
+import { type EditModelOffer, patchEditDownload, plannedBody, useEditDownload } from "./edit-download";
 import type { Box } from "./edit-geometry";
 import { type UnfinishedEdit, forgetEdit, rememberEdit, unfinishedKey } from "./edit-unfinished";
 import { type EditModel, type LoadedEditModel, type ReadyEditModel, type EditSource, arrivingModel, editWorkflow, sourceFields } from "./edit-models";
@@ -74,6 +76,7 @@ export function galleryViewerImage(image: GalleryImage): ViewerImage {
     load: () => fetchGalleryBlob(image.url),
     libraryId: `image:${image.id}`,
     galleryId: image.id,
+    unsent: isInMessage(`image:${image.id}`),
     before: originalOf(image),
     remove: { run: () => deleteGalleryImage(image.id) },
   };
@@ -118,26 +121,42 @@ async function load(
   return { kind: "loaded", id: source.id, label: source.label, detail: source.detail, status };
 }
 
-const loadDownloaded = (model: Extract<EditModel, { kind: "downloaded" }>, stopped: () => boolean) => {
-  const { model_path, model_kind, gguf_filename } = model.source;
-  return load({ ...model, body: { model_path, model_kind, gguf_filename: gguf_filename ?? undefined } }, stopped);
-};
+async function loadDownloaded(
+  { id, label, detail, source }: Extract<EditModel, { kind: "downloaded" }>,
+  stopped: () => boolean,
+): Promise<LoadedEditModel> {
+  const { model_path, model_kind } = source;
+  const gguf_filename = source.gguf_filename ?? undefined;
+  const body = { model_path, model_kind, gguf_filename };
+  const plan = await getDiffusionDownloadPlan(body).catch(() => null);
+  if (stopped()) throw new Stopped();
+  const entries = plan && !plan.plan_failed && !plan.incompatible_reason
+    ? diffusionStagingEntries(plan.entries, model_path, { filename: gguf_filename })
+    : [];
+  if (!plan || entries.length === 0 || useEditDownload.getState().now) return load({ id, label, detail, body }, stopped);
+  const arriving = fetchEditModel({ id, label, detail, body: plannedBody(body, plan), entries });
+  return arriving.ready.catch(() => {
+    throw new Stopped();
+  });
+}
 
-export function fetchEditModel(offer: EditModelOffer): EditModel {
+export function fetchEditModel(offer: EditModelOffer): Extract<EditModel, { kind: "arriving" }> {
   let stopped = false;
   let onDisk = () => {};
   let stop = () => {};
+  let failed = () => {};
   const ready = new Promise<void>((resolve, reject) => {
     onDisk = resolve;
     stop = () => {
       stopped = true;
       reject(new Stopped());
     };
+    failed = () => reject(new Error(translate("settings.general.rag.rerank.unfinished")));
   }).then(() => {
     patchEditDownload({ phase: "loading" });
     return load({ ...offer, body: { ...offer.body, local_files_only: true } }, () => stopped);
   });
-  const now = { offer, phase: "downloading", progress: null, onDisk, stop, ready } as const;
+  const now = { offer, phase: "downloading", progress: null, onDisk, stop, failed, ready } as const;
   useEditDownload.setState({ now });
   if (offer.entries.length === 0) onDisk();
   void ready
@@ -249,6 +268,7 @@ export async function startEdit(ask: {
   again?: () => void;
 }): Promise<boolean> {
   if (useEditJob.getState().job) return false;
+  const release = retainPhoto(ask.key);
   const epoch = getAuthSessionEpoch();
   const stop = { asked: false };
   const stillOurs = () => {
@@ -309,6 +329,9 @@ export async function startEdit(ask: {
       return drawOnce();
     });
     stillOurs();
+    const name = await placeEdit(ask.key, { picture: () => fetchGalleryBlob(kept.url), cutout: kept.workflow === "cutout" });
+    stillOurs();
+    name?.(`image:${kept.id}`);
     deliver(ask.key, kept);
     return true;
   } catch (error) {
@@ -330,6 +353,7 @@ export async function startEdit(ask: {
     }
     return false;
   } finally {
+    release?.();
     if (key) forgetEdit(key);
     stopRequest = null;
     useEditJob.setState({ job: null });
@@ -353,11 +377,16 @@ export async function saveCopy(
   );
 }
 
-export async function keepCopy(key: string, copy: Parameters<typeof saveCopy>[0]): Promise<boolean> {
+export async function keepCopy(
+  key: string,
+  copy: Parameters<typeof saveCopy>[0],
+  name?: Awaited<ReturnType<typeof placeEdit>>,
+): Promise<boolean> {
   const epoch = getAuthSessionEpoch();
   try {
     const image = await saveCopy(copy);
     if (getAuthSessionEpoch() !== epoch) return false;
+    name?.(`image:${image.id}`);
     deliver(key, image);
     return true;
   } catch (error) {

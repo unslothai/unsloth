@@ -776,6 +776,23 @@ def mark_step_end(pipe: Any) -> None:
         skip.step_end()
 
 
+def pause_auto_static_skip(pipe: Any) -> bool:
+    skip = _find(pipe)
+    if skip is None or not skip.auto or not skip.armed:
+        return False
+    skip.armed = False
+    skip.reset(None)
+    return True
+
+
+def resume_auto_static_skip(pipe: Any) -> bool:
+    skip = _find(pipe)
+    if skip is None:
+        return False
+    skip.armed = True
+    return True
+
+
 def static_skip_is_auto(pipe: Any) -> bool:
     skip = _find(pipe)
     return bool(skip is not None and skip.auto)

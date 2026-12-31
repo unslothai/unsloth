@@ -6,11 +6,13 @@
 interface Tombstone {
   id: string;
   deletedAt: number;
+  pending?: boolean;
 }
 
 const TOMBSTONES_KEY = "unsloth_chat_deleted_thread_ids";
 const TOMBSTONE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
 const TOMBSTONE_MAX_COUNT = 5000;
+const DELETE_REQUEST_MAX_MS = 2 * 60 * 1000;
 
 const deletedThreads = new Map<string, Tombstone>();
 
@@ -83,7 +85,7 @@ gc();
 const deletedListeners = new Set<(threadIds: string[], pairIds: string[]) => void>();
 
 export function markChatThreadDeleted(threadId: string): void {
-  deletedThreads.set(threadId, { id: threadId, deletedAt: nowMs() });
+  deletedThreads.set(threadId, { id: threadId, deletedAt: nowMs(), pending: true });
   gc();
   persist();
   for (const listener of deletedListeners) listener([threadId], []);
@@ -99,7 +101,7 @@ export function markChatThreadsDeleted(threadIds: Iterable<string>, { quiet = fa
   const now = nowMs();
   const ids = [...threadIds];
   for (const id of ids) {
-    deletedThreads.set(id, { id, deletedAt: now });
+    deletedThreads.set(id, { id, deletedAt: now, pending: quiet || undefined });
   }
   gc();
   persist();
@@ -110,8 +112,15 @@ export function notifyChatThreadsDeleted(threadIds: string[], pairIds: string[])
   for (const listener of deletedListeners) listener(threadIds, pairIds);
 }
 
-export function isChatThreadDeleted(threadId: string): boolean {
-  return deletedThreads.has(threadId);
+export function isChatThreadDeleted(threadId: string, askedAt = 0): boolean {
+  const tombstone = deletedThreads.get(threadId);
+  if (!tombstone) return false;
+  return tombstone.deletedAt + (tombstone.pending ? DELETE_REQUEST_MAX_MS : 0) >= askedAt;
+}
+
+// Servers never list deleted chats.
+export function noteThreadsListed(threadIds: string[], askedAt: number): void {
+  removeChatThreadTombstones(threadIds.filter((id) => !isChatThreadDeleted(id, askedAt)));
 }
 
 export function removeChatThreadTombstones(threadIds: Iterable<string>): void {

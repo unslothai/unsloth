@@ -326,7 +326,7 @@ test("the workspace chords land where the guard lets them", async () => {
   );
   assert.match(
     SRC__ROOT,
-    /const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen;/,
+    /const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen && !usageDialogOpen;/,
   );
   assert.match(
     SRC__ROOT,
@@ -1174,7 +1174,8 @@ test("every sidebar chat rename opens the dialog", () => {
     /onDoubleClick=\{\(event\) => \{[\s\S]*?openRenameChat\(item\);/,
   );
   assert.match(APP_SIDEBAR, /function openRenameChat\(item: SidebarItem\) \{/);
-  assert.match(APP_SIDEBAR, /open=\{renamingTarget !== null\}/);
+  assert.match(APP_SIDEBAR, /<RenameDialog\n\s*target=\{renamingTarget\}/);
+  assert.match(APP_SIDEBAR, /open=\{target !== null\}/);
   assert.doesNotMatch(APP_SIDEBAR, /isRenamingThis|handleInlineRename|renamingTarget\.inline/);
   assert.ok(APP_SIDEBAR.includes('t("shell.dialog.renameChat.title")'));
   assert.match(
@@ -1454,6 +1455,7 @@ test("every action has a useShortcut call site", async () => {
     "../src/features/browser/browser-panel.tsx",
     "../src/features/browser/browser-toggle.tsx",
     "../src/features/chat/workspace-surfaces.tsx",
+    "../src/features/audio/simple/tool-jump.tsx",
   ];
   const sources = await Promise.all(
     files.map((file) => readFile(new URL(file, import.meta.url), "utf8")),

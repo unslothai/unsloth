@@ -40,6 +40,18 @@ def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
     return out if mode == "RGB" else out.convert(mode)
 
 
+def _with_lost_strokes(mask: Any, small: Any) -> Any:
+    """Adds back the thin strokes NEAREST stepped over; binarized at half, as the pipeline does."""
+    from PIL import Image, ImageChops, ImageFilter
+
+    if small.mode != "L":
+        return small
+    hard = [255 if v >= 128 else 0 for v in range(256)]
+    covered = mask.point(hard).resize(small.size, Image.BOX).point(lambda v: 255 if v else 0)
+    near = small.point(hard).filter(ImageFilter.MaxFilter(3))
+    return ImageChops.lighter(small, ImageChops.subtract(covered, near))
+
+
 def klein_crop_inputs(image: Any, mask: Any, *, blurred: bool) -> tuple[Any, Any]:
     import math
     import os
@@ -54,6 +66,8 @@ def klein_crop_inputs(image: Any, mask: Any, *, blurred: bool) -> tuple[Any, Any
     scale = math.sqrt(area / (w * h))
     size = (int(w * scale), int(h * scale))
     aligned = mask.resize(size, Image.BILINEAR if blurred else Image.NEAREST)
+    if not blurred:
+        aligned = _with_lost_strokes(mask, aligned)
     if mask_is_empty(aligned):
         aligned = mask.resize(size, Image.BOX)
         if mask_is_empty(aligned):

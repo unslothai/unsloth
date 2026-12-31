@@ -16,6 +16,11 @@ from core.inference import diffusion_multigpu as mg
 
 from .test_diffusion_backend import _FakePipe, _FakePipeline, _unmeasured_torchao, fake_runtime  # noqa: F401
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 
 class _Holder:
     def __init__(self):
@@ -145,7 +150,7 @@ def test_image_replacement_load_frees_the_old_pipe_before_the_new_load(
     for name in ("a", "b"):
         d = tmp_path / name
         d.mkdir()
-        (d / "model.gguf").write_bytes(b"weights")
+        write_whole(d / "model.gguf")
         dirs.append(str(d))
     backend = DiffusionBackend()
     kw = dict(gguf_filename = "model.gguf", base_repo = "base/repo", family_override = "z-image")

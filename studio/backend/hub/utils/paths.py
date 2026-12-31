@@ -239,11 +239,14 @@ def resolve_dataset_path(path_value: str) -> Path:
     path = Path(normalized).expanduser()
     if ".." in path.parts:
         raise ValueError(f"dataset path may not contain '..' segments: {raw!r}")
-    if path.is_absolute():
+    if _path_utils.names_own_place(path):
+        # "D:name" depends on the working directory, so no root applies.
         for root in (datasets_root(), dataset_uploads_root(), recipe_datasets_root()):
+            if not path.root:
+                break
             try:
-                _assert_contained(path, root)
-                return path
+                _assert_contained(root / path, root)
+                return root / path
             except ValueError:
                 continue
         raise ValueError(f"dataset path must be relative or under a dataset root: {raw!r}")

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# PRs opened with GITHUB_TOKEN start no CI: close and reopen.
 
 name: Node pin update
 
@@ -16,6 +15,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   update-pins:
     name: pin the newest Node release of the pinned LTS line
@@ -24,13 +27,13 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      pull-requests: write
+      issues: write
     env:
       BRANCH: ci/node-pins
       PINS: studio/node_prebuilt_pins.json
     steps:
       - name: Harden runner (egress block)
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: block
           disable-sudo: true
@@ -42,65 +45,29 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # A manual run from another branch must not base the update PR on it.
+          # A manual run from another branch must not base the update on it.
           ref: ${{ github.event.repository.default_branch || 'main' }}
           persist-credentials: false
 
       - name: Move the pin to the newest release of its LTS line
-        id: update
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           # An unset shell is `bash -e` without pipefail: tee would hide the updater's exit code.
           set -euo pipefail
           python3 scripts/update_node_pins.py --write | tee "$RUNNER_TEMP/changes.txt"
-          if git diff --quiet -- "$PINS"; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
 
-      - name: Open or refresh the pin update pull request
-        if: steps.update.outputs.changed == 'true'
+      - name: Push the update and open or refresh its issue
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BASE: ${{ github.event.repository.default_branch || 'main' }}
+          CHANGES: ${{ runner.temp }}/changes.txt
         run: |
-          set -euo pipefail
-          remote="https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git"
-          push=true
-          if git fetch --quiet --depth 1 "$remote" "refs/heads/${BRANCH}" 2>/dev/null \
-            && git diff --quiet FETCH_HEAD -- "$PINS"; then
-            echo "${BRANCH} already pins these releases."
-            push=false
-          fi
-          number="$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
-          # Re-open the PR when an earlier run pushed but failed to create it.
-          if [ "$push" = false ] && [ -n "$number" ]; then
-            exit 0
-          fi
-          title="Studio: update managed Node ($(paste -sd ';' "$RUNNER_TEMP/changes.txt" | sed 's/;/, /g'))"
           {
-            echo "The scheduled pin check found a newer release of the pinned Node LTS line:"
-            echo
-            sed 's/^/- /' "$RUNNER_TEMP/changes.txt"
-            echo
             echo "SHASUMS256.txt was verified against the Node release keys, and all six archives were"
             echo "downloaded and hashed against it. Managed Node installs move to it on their next Studio update."
             echo
-            echo "Before merging: read the release notes, then close and reopen this PR to run CI"
-            echo "(the Node installer, Node selection and setup rerun tests)."
-          } > "$RUNNER_TEMP/body.md"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ "$push" = true ]; then
-            git checkout -B "$BRANCH"
-            git commit --quiet -m "$title" -- "$PINS"
-            git push --force "$remote" "HEAD:refs/heads/${BRANCH}"
-          fi
-          if [ -n "$number" ]; then
-            gh pr edit "$number" --repo "$REPO" --title "$title" --body-file "$RUNNER_TEMP/body.md"
-          else
-            gh pr create --repo "$REPO" --base "$BASE" --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"
-          fi
+            echo "Before merging: read the release notes."
+          } > "$RUNNER_TEMP/notes.md"
+          .github/scripts/publish-pin-update.sh "Studio: update managed Node" "$RUNNER_TEMP/notes.md"

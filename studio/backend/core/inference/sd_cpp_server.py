@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
-from core.inference.port_owner import has_ancestor
+from core.inference.port_owner import listener_is_ours
 from core.inference.sd_cpp_args import SdCppModelFiles, build_sd_cpp_server_command
 from core.inference.sd_cpp_engine import (
     NATIVE_GENERATION_TIMEOUT_S,
@@ -159,6 +159,7 @@ class SdCppServer:
         self._planned_free_vram_mib: dict[str, int] = {}
         self._weights_on_device: Optional[bool] = None
         self.model_dropped = False
+        self._rendered = False
         self._tail: deque[str] = deque(maxlen = 200)
         self._engine_log = EngineLog("sd-server")
         self._lines_seen = 0
@@ -306,6 +307,7 @@ class SdCppServer:
             self._planned_free_vram_mib = {}
             self._weights_on_device = None
             self.model_dropped = False
+            self._rendered = False
             self._spawn_error: Optional[Exception] = None
             spawned = threading.Event()
 
@@ -412,83 +414,13 @@ class SdCppServer:
         return False
 
     def _port_is_ours(self) -> bool:
-        """Fails only when the listener is definitely another pid; unknown passes."""
-        proc = self._process
-        if proc is None or proc.pid is None:
-            return True
-        poll = getattr(proc, "poll", None)
-        if callable(poll) and poll() is not None:
-            return False
-        try:
-            import psutil
-        except Exception:  # noqa: BLE001 -- optional dependency
-            return True
-        windows = _socket_owner_is_always_named()
-
-        def _listens(conn) -> bool:
-            laddr = getattr(conn, "laddr", None)
-            if not laddr or getattr(laddr, "port", None) != self.port:
-                return False
-            if conn.status == psutil.CONN_LISTEN:
-                return True
-            # psutil maps a TCP state it cannot decode to NONE, seen on live Windows listeners (#15022).
-            return (
-                windows
-                and conn.status == getattr(psutil, "CONN_NONE", "NONE")
-                and not getattr(conn, "raddr", None)
-                and getattr(conn, "type", socket.SOCK_STREAM) == socket.SOCK_STREAM
-            )
-
-        # Another user's socket shows no pid on Linux/macOS: our readable tree not listening = foreign.
-        tree_says_foreign = False
-        try:
-            if not isinstance(proc, subprocess.Popen):
-                raise TypeError("not a child we spawned")
-            root = psutil.Process(proc.pid)
-            tree = [root, *root.children(recursive = True)]
-            readable = True
-            for member in tree:
-                try:
-                    read = getattr(member, "net_connections", None) or member.connections
-                    if any(_listens(conn) for conn in read(kind = "inet")):
-                        return True
-                except psutil.NoSuchProcess:
-                    continue
-                except Exception:  # noqa: BLE001 -- access denied / platform quirk
-                    readable = False
-            tree_says_foreign = readable and not windows
-        except Exception as exc:  # noqa: BLE001 -- platform quirk: fall back below
-            if isinstance(exc, getattr(psutil, "NoSuchProcess", ())):
-                return False
-        try:
-            for conn in psutil.net_connections(kind = "inet"):
-                if not _listens(conn):
-                    continue
-                owner = conn.pid
-                # pid 0 is the System Idle Process on Windows: psutil's other "unknown owner".
-                if owner is None or (windows and owner == 0):
-                    continue
-                if owner == proc.pid or has_ancestor(owner, proc.pid):
-                    return True
-                logger.error(
-                    "sd-server readiness port %s is held by pid %s, not our child %s; "
-                    "refusing to use it",
-                    self.port,
-                    owner,
-                    proc.pid,
-                )
-                return False
-        except Exception as exc:  # noqa: BLE001 -- permissions / platform quirks
-            logger.debug("sd-server port ownership check unavailable: %s", exc)
-        if tree_says_foreign:
-            logger.error(
-                "sd-server readiness port %s answered but our child %s is not listening on it; "
-                "refusing to use it",
-                self.port,
-                proc.pid,
-            )
-            return False
-        return True
+        """Fails only when the listener is definitely another process; unknown passes."""
+        ours, why = listener_is_ours(
+            self._process, self.port, self.host, windows = _socket_owner_is_always_named()
+        )
+        if why:
+            logger.error("sd-server readiness: %s; refusing to use it", why)
+        return ours
 
     def _drain_stdout(self, proc: subprocess.Popen) -> None:
         try:
@@ -535,6 +467,11 @@ class SdCppServer:
     @property
     def planned_free_vram_mib(self) -> dict[str, int]:
         return dict(self._planned_free_vram_mib)
+
+    @property
+    def weights_read(self) -> bool:
+        """The engine reads its weights with the first render, not at start (RTX 5090: 1 GB until then)."""
+        return self._rendered and not self.model_dropped
 
     @property
     def weights_on_device(self) -> Optional[bool]:
@@ -790,6 +727,7 @@ class SdCppServer:
                 if status in (_TERMINAL_OK, _TERMINAL_FAIL, _TERMINAL_CANCELLED):
                     gpu_stop.end_work(pid)
                 if status == _TERMINAL_OK:
+                    self._rendered = True
                     return decode(jd)
                 if status == _TERMINAL_FAIL:
                     err = jd.get("error") or {}

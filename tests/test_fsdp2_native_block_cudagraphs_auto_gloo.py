@@ -9,8 +9,10 @@ if multiprocessing.parent_process() is not None or getattr(
 ):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
+import gc  # noqa: E402
 import sys  # noqa: E402
 import types  # noqa: E402
+import weakref  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -35,6 +37,7 @@ def _stub_block_compile(auto_fsdp2):
         keep = None,
         device = None,
     ):
+        keep = weakref.WeakMethod(keep) if keep is not None else lambda: None
         calls.append({"root": root, "group": group, "why": why, "keep": keep})
 
     sys.modules["unsloth.models._block_compile"] = types.SimpleNamespace(
@@ -73,7 +76,8 @@ def _run(
         native.shard_model(model, cfg)
         model.train()
         opt = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr = 0.5)
-        keep = calls[0]["keep"] if calls else None
+        gc.collect()
+        keep = calls[0]["keep"]() if calls else None
         losses, gathered = [], []
         for step in range(3 * PHASE):
             if keep is not None and step == PHASE:
@@ -97,7 +101,7 @@ def _run(
                     "is_root": c["root"] is model,
                     "group_size": None if c["group"] is None else c["group"].size(),
                     "why": c["why"],
-                    "keep": callable(c["keep"]),
+                    "keep": callable(c["keep"]()),
                 }
                 for c in calls
             ],

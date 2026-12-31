@@ -94,6 +94,25 @@ def test_zonos3_package_resolves_from_its_spec_alone(hub, monkeypatch):
     assert model.is_package is False
 
 
+def test_zonos_downloaded_tools_only_count_voices_on_disk(hub, monkeypatch):
+    from core.inference.audio_cpp_files import downloaded_tools, with_voices_here
+
+    options = {"request": [{"name": "speaker_embedding_file", "type": "string"}]}
+    spec = {**SPECS["zonos3"], "schema_version": 1, "options": options}
+    _use_specs(monkeypatch, {"zonos3": spec})
+    voice = "gguf/voices/reader.embedding.npy"
+    _listing(monkeypatch, ZONOS_REPO, dict.fromkeys((*ZONOS_PTQ, voice), 1))
+    snap = _snapshot(hub, ZONOS_REPO)
+    for path in ZONOS_PTQ:
+        _put(snap, path)
+    model = acm.resolve(ZONOS_REPO, network = False)
+    assert set(model.tools) == {"speak", "clone"}
+    assert set(with_voices_here(model).tools) == {"clone"}
+    assert set(downloaded_tools(model)) == {"clone"}
+    _put(snap, voice)
+    assert set(downloaded_tools(model)) == {"speak", "clone"}
+
+
 def test_lfm2_audio_lists_three_precisions_recommended_first(hub, monkeypatch):
     _use_specs(monkeypatch)
     _listing(monkeypatch, LFM_REPO, LFM_SIZES)

@@ -14,6 +14,7 @@ import torch
 import unsloth  # noqa: F401  (must precede transformers)
 
 from real_accelerator import has_real_cuda
+from tests._card_errors import driver_error, full_card_errors
 import unsloth.models._decode_graphs as G
 import unsloth.models._generic_decode_graphs as GG
 from unsloth.models import vision
@@ -564,8 +565,12 @@ def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatc
     assert _both(llama, ids, mask)["captures"] == 1
 
 
-def test_out_of_memory_capture_stops_the_call_not_the_key(host, llama):
-    host.fail = torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
+OOMS = pytest.mark.parametrize("oom", full_card_errors().values(), ids = full_card_errors())
+
+
+@OOMS
+def test_out_of_memory_capture_stops_the_call_not_the_key(host, llama, oom):
+    host.fail = oom
     ids, mask = _ids(llama)
     s = _both(llama, ids, mask)
     assert s["captures"] == 0 and s["refused_keys"] == 0, s
@@ -592,8 +597,9 @@ def test_failed_capture_clears_the_rng_capture_flag(host, llama, monkeypatch, fa
     assert resets[0].type == "cuda", resets
 
 
+@OOMS
 def test_out_of_memory_capture_resets_the_rng_after_freeing_the_calls_graphs(
-    host, llama, monkeypatch
+    host, llama, monkeypatch, oom
 ):
     # The RNG reset allocates, so it must run after graphs are freed or it may OOM.
     seen = []
@@ -605,7 +611,7 @@ def test_out_of_memory_capture_resets_the_rng_after_freeing_the_calls_graphs(
         )
 
     monkeypatch.setattr(G, "_reset_rng_capture_flag", reset)
-    host.fail = torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
+    host.fail = oom
     s = _both(llama, *_ids(llama))
     assert s["refusals"] == {"capture failed: out of memory": 9}, s
     assert seen == [(0, True, None, True)], seen
@@ -620,13 +626,14 @@ def test_capture_setup_failure_runs_eagerly(host, llama, monkeypatch):
     assert s["replays"] == 0 and any("capture setup failed" in r for r in s["refusals"]), s
 
 
-def test_out_of_memory_capture_setup_stops_the_call_not_the_key(host, llama, monkeypatch):
+@OOMS
+def test_out_of_memory_capture_setup_stops_the_call_not_the_key(host, llama, monkeypatch, oom):
     real = GG._buffer_like
     fail = [True]
 
     def buffer_like(leaf):
         if fail[0]:
-            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 MiB")
+            raise oom
         return real(leaf)
 
     monkeypatch.setattr(GG, "_buffer_like", buffer_like)
@@ -638,6 +645,63 @@ def test_out_of_memory_capture_setup_stops_the_call_not_the_key(host, llama, mon
     assert torch.equal(_generate(llama, ids, mask, False), _generate(llama, ids, mask, True))
     s = GG.stats(llama)
     assert s["captures"] == 1 and s["replays"] == 8, s
+
+
+@OOMS
+@pytest.mark.parametrize("release", [False, True], ids = ["kept", "released"])
+def test_a_card_that_stays_full_is_asked_in_few_calls(host, llama, monkeypatch, oom, release):
+    tries, call = [], [0]
+    record = host.record
+
+    def full(*args):
+        tries.append(call[0])
+        raise oom
+
+    monkeypatch.setattr(host, "record", full)
+    ids, mask = _ids(llama)
+    _fresh(llama)
+    eager = [_generate(llama, ids, mask, False, new) for new in (10, 11, 12)]
+    for call[0] in range(20):
+        # A longer answer is another key; the card is as full for it.
+        n = call[0] % 3
+        assert torch.equal(eager[n], _generate(llama, ids, mask, True, 10 + n))
+        if release:
+            G.release(llama)
+    assert tries == (list(range(20)) if release else [0, 1, 3, 7, 15]), tries
+    # Room again: the next call that asks records, and the one after it has nothing to wait for.
+    monkeypatch.setattr(host, "record", record)
+    for _ in range(0 if release else 11):
+        assert torch.equal(eager[0], _generate(llama, ids, mask, True))
+    captures = GG.stats(llama)["captures"]
+    for n in (1, 2):
+        assert torch.equal(eager[0], _generate(llama, ids, mask, True))
+        assert GG.stats(llama)["captures"] == captures + n, GG.stats(llama)
+
+
+def test_a_call_that_records_nothing_does_not_end_the_wait(host, llama, monkeypatch):
+    tries, call = [], [0]
+    record = host.record
+
+    def full(*args):
+        tries.append(call[0])
+        raise driver_error("out of memory")
+
+    monkeypatch.setattr(host, "record", full)
+    ids, mask = _ids(llama)
+    _fresh(llama)
+    eager = _generate(llama, ids, mask, False)
+    for call[0] in range(20):
+        # Every second call writes one token: it has no step to record.
+        out = _generate(llama, ids, mask, True, 1 if call[0] % 2 else 10)
+        assert torch.equal(eager[:, : out.shape[1]], out)
+    assert tries == [0, 2, 4, 8, 16], tries
+    monkeypatch.setattr(host, "record", record)
+    for _ in range(13):
+        assert torch.equal(eager, _generate(llama, ids, mask, True))
+    s = GG.stats(llama)
+    assert s["captures"] == 1 and s["replays"] == 8, s
+    assert torch.equal(eager, _generate(llama, ids, mask, True))
+    assert GG.stats(llama)["replays"] == 16 and not GG._state(llama).no_memory
 
 
 def test_other_capture_setup_failures_still_refuse_the_key(host, llama, monkeypatch):

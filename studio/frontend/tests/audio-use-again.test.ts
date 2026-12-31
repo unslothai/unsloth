@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { songRecipe } from "../src/features/audio/records/record-name.ts";
-import { convertRecipe, editRecipe } from "../src/features/audio/reuse-clip.ts";
+import { clipRecipe, convertRecipe, editRecipe } from "../src/features/audio/reuse-clip.ts";
 import {
   installLocalStorageFake,
   registerBundlerResolver,
@@ -103,4 +103,20 @@ test("a changed voice comes back as high and in the way it was made", () => {
     pitch: 0,
     pitchAuto: true,
   });
+});
+
+test("an older speech clip keeps the ready-made voice that it was made with", () => {
+  const builtin = (settings: Record<string, unknown>, option: string | null = "voice") =>
+    clipRecipe({ settings: { seed: 7, ...settings } }, option)?.voice;
+  const dave = { source: "builtin", voiceId: null, builtin: "dave" };
+  assert.deepEqual(builtin({ options: { voice_id: "dave", emotion: "happy" } }), dave);
+  assert.deepEqual(builtin({ options: { speaker: "dave" } }), dave);
+  assert.deepEqual(builtin({ voice: "dave", options: { voice: "dave" } }), dave);
+  assert.equal(builtin({ options: { voice: "emily", voice_id: "dave" } })?.builtin, "emily");
+  assert.equal(builtin({ options: { voice_id: "dave" } }, null)?.builtin, null);
+  assert.equal(builtin({ options: { emotion: "happy" } })?.builtin, null);
+  assert.deepEqual(
+    clipRecipe({ voice_id: "mine", settings: { options: { voice_id: "dave" } } }, "voice")?.voice,
+    { source: "saved", voiceId: "mine", builtin: null },
+  );
 });

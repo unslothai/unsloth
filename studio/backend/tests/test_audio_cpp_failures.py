@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 import pytest
@@ -79,6 +80,11 @@ def _model(sizes = (8, 4, 3, 2, 1), current = 0) -> AudioCppModel:
             "cuda",
             "out_of_memory",
         ),
+        ("failed to allocate VibeVoice decoder prefill graph", "cuda", "out_of_memory"),
+        ("failed to allocate VibeVoice decoder KV cache", "vulkan", "out_of_memory"),
+        ("failed to allocate Kokoro PL-BERT tensors", "cuda", "out_of_memory"),
+        ("failed to allocate IndexTTS2 GPT decode state buffer", "cuda", "out_of_memory"),
+        ("failed to allocate GGUF tensor metadata context", "cuda", None),
         (
             "cannot load model 'm': estimated 9 GiB + 512 MiB headroom exceeds available CUDA memory",
             None,
@@ -190,9 +196,9 @@ MEASURED_PEAKS = [
     ("stable_audio", 2358473088, 2.8, 2.54),
     ("stable_audio", 3582601408, 5.27, 5.34),
     ("stable_audio", 5834365856, 7.3, 9.48),
-    ("vibevoice", 3224706114, 7.58, 7.8),
-    ("vibevoice", 5420026434, 9.64, 9.76),
-    ("vibevoice", 10581659618, 20.1, 20.39),
+    ("vibevoice", 3224706114, 5.7, 5.67),
+    ("vibevoice", 5420026434, 7.75, 7.72),
+    ("vibevoice", 10581659618, 15.3, 15.76),
     ("voxcpm2", int(2.752 * GIB), 8.62, 8.94),
     ("voxcpm2", int(4.445 * GIB), 11.09, 11.15),
     ("voxcpm2", int(4.620 * GIB), 11.09, 13.11),
@@ -248,8 +254,100 @@ def test_the_fallback_follows_the_runtime_backend(monkeypatch, backend, at_3, at
     gb = 1024**3
     assert af.estimate_resident_gb(3 * gb, "neutts") == at_3
     assert af.estimate_resident_gb(int(9.5 * gb), "neutts") == at_9_5
-    assert af.estimate_resident_gb(10581659618, "vibevoice") == 21.33
+    assert af.estimate_resident_gb(10581659618, "vibevoice") == 16.67
     assert af.estimate_resident_gb(12 * gb, "vibevoice") == 31.5
+
+
+LONG_SCRIPT_PEAKS = [(3224706114, 7.8), (5420026434, 9.76), (10581659618, 20.39)]
+
+
+def _vibevoice(size_bytes):
+    base = _model(sizes = (3,))
+    variant = replace(base.variant, files = (replace(base.variant.files[0], size = size_bytes),))
+    return replace(base, family = "vibevoice", variant = variant, variants = (variant,))
+
+
+@pytest.mark.parametrize("size_bytes, peak", LONG_SCRIPT_PEAKS)
+def test_vibevoice_warns_until_600_words_fit_with_and_without_cloning(size_bytes, peak):
+    model = _vibevoice(size_bytes)
+    peak -= size_bytes / GIB
+    warning = af.long_script_warning(model, peak + 0.8)
+    assert "Model M" in warning and "about 550 words" in warning
+    cloning_only = af.long_script_warning(model, peak + 1.2)
+    assert "for voice cloning" in cloning_only and "words when cloning" in cloning_only
+    clip = 3.6 if size_bytes > 6 * GIB else 1.9
+    assert "about 550 words when cloning" in af.long_script_warning(model, peak + clip + 0.8)
+    assert af.long_script_warning(model, peak + clip + 1.2) is None
+    assert af.long_script_warning(model, None) is None
+    assert af.long_script_warning(replace(model, family = "neutts"), 1.0) is None
+
+
+@pytest.mark.parametrize(
+    "size_bytes, words, cloning, peak",
+    [
+        (3224706114, 100, False, 4.34),
+        (3224706114, 300, False, 5.7),
+        (3224706114, 100, True, 5.98),
+        (3224706114, 200, True, 6.66),
+        (3224706114, 300, True, 7.34),
+        (5420026434, 300, True, 9.2),
+        (10581659618, 100, False, 12.06),
+        (10581659618, 100, True, 15.56),
+        (10581659618, 300, True, 18.53),
+    ],
+)
+def test_vibevoice_only_suggests_script_lengths_that_fit(size_bytes, words, cloning, peak):
+    def suggested(total_gb):
+        warning = af.long_script_warning(_vibevoice(size_bytes), total_gb - size_bytes / GIB)
+        speak = re.search(r"enough for about (\d+) words", warning)
+        clone = re.search(r"about (\d+) (?:words )?when cloning", warning)
+        found = clone if cloning else speak
+        return int(found[1]) if found else 0
+
+    assert suggested(peak) < words
+    assert suggested(peak + 1.5) >= words - 50
+
+
+def test_vibevoice_suggests_no_length_when_nothing_fits():
+    model = _vibevoice(3224706114)
+    warning = af.long_script_warning(model, 1.0)
+    assert "may not be enough for a short one" in warning and "words" not in warning
+    warning = af.long_script_warning(model, 3.0)
+    assert "about 200 words" in warning and "may not be enough to clone" in warning
+
+
+def test_vibevoice_out_of_memory_suggests_a_shorter_script():
+    text = "failed to allocate VibeVoice decoder prefill graph"
+    model = _vibevoice(3224706114)
+    failure = af.classify_audio_cpp_failure(text, backend = "cuda", model = model, runtime_status = 500)
+    assert (failure.code, failure.status) == ("out_of_memory", 503)
+    assert "try shorter ones" in failure.message and "CPU" in failure.message
+    on_cpu = af.classify_audio_cpp_failure(text, backend = "cpu", model = model, runtime_status = 500)
+    assert on_cpu.extras == {"device": "cpu"}
+    assert "try shorter ones" in on_cpu.message and "GPU" not in on_cpu.message
+    loading = af.classify_audio_cpp_failure(text, backend = "cuda", model = model)
+    assert "shorter" not in loading.message
+    other = af.classify_audio_cpp_failure(text, backend = "cuda", model = _model(), runtime_status = 500)
+    assert "shorter" not in other.message
+
+
+def test_a_runtime_that_dies_on_a_long_script_suggests_a_shorter_one(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import audio_cpp_server as srv
+
+    def refuse(*_args, **_kwargs):
+        raise ConnectionResetError
+
+    monkeypatch.setattr(srv.http.client.HTTPConnection, "request", refuse)
+    server = object.__new__(srv.AudioCppServer)
+    server.process = SimpleNamespace(pid = None, poll = lambda: 1)
+    server.port, server.backend, server.model = 9, "cuda", _vibevoice(3224706114)
+    server.log_tail = lambda: "failed to allocate VibeVoice decoder prefill graph"
+    with pytest.raises(srv.AudioCppUnavailableError) as raised:
+        server._request_once("POST", "/v1/audio/speech")
+    failure = af.failure_of(raised.value)
+    assert failure.code == "out_of_memory" and "try shorter ones" in failure.message
 
 
 @pytest.mark.parametrize(

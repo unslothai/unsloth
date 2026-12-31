@@ -41,6 +41,8 @@ class ImportSummary:
     warnings: list[str] = field(default_factory = list)
     missing_documents: list[str] = field(default_factory = list)
     indexing_documents: dict[str, str] = field(default_factory = dict)  # {job id: name}
+    new_chat_rows: dict[str, str] = field(default_factory = dict)
+    new_project_rows: dict[str, str] = field(default_factory = dict)
 
 
 @dataclass
@@ -54,6 +56,7 @@ class SourceProject:
     # {session: slug an earlier build filed it under}; its chat moves here unless the user moved it.
     moved_from: dict[Path, str] = field(default_factory = dict)
     legacy_name: str = ""
+    studio_db: Optional[Path] = None
 
 
 @dataclass
@@ -83,6 +86,9 @@ class Transcript:
     # {message id: what an older reader stored}; a row still holding it is upgraded.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
     on_new: Optional[Callable[[], None]] = None
+    on_messages: Optional[Callable[[list[dict], list[dict], ImportSummary], None]] = None
+    forward_parents: dict[str, str] = field(default_factory = dict)
+    sidebar_id: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -107,6 +113,7 @@ class Source:
     copy_documents: Optional[
         Callable[[SourceProject, bool, dict[Path, bool], ImportSummary, threading.Semaphore], None]
     ] = None
+    copy_sections: Optional[Callable[[Path, ImportSummary], None]] = None
 
     def session_id(self, path: Path) -> str:
         return self.session_key(path) if self.session_key else session_id_of(path)
@@ -593,6 +600,8 @@ def _pending_messages(
         pending = transcript.messages[transcript.inherited :]
     # Hang new turns off the nearest existing ancestor (frontend refuses a missing parent).
     present = {message["id"] for message in stored}
+    if transcript.forward_parents:
+        present.update(message["id"] for message in pending)
     by_id = {message["id"]: message for message in transcript.messages}
     reseated = []
     for message in pending:
@@ -733,6 +742,18 @@ def _import_session(
             for m in _late_tool_results(transcript, stored)
             if not (transcript.cursors and m["id"] in replayed)
         ]
+        if transcript.forward_parents:
+            updates = {m["id"]: m for m in late}
+            available = replayed.union(m["id"] for m in stored)
+            for row in stored:
+                parent = transcript.forward_parents.get(row["id"])
+                if (
+                    parent in available
+                    and row["id"] not in replayed
+                    and (row.get("parentId") is None or parent in replayed)
+                ):
+                    updates[row["id"]] = {**updates.get(row["id"], row), "parentId": parent}
+            late = list(updates.values())
         pending = upgraded + late + pending
     mark = studio_db.ExternalImportMark(
         source = source.key,
@@ -745,6 +766,8 @@ def _import_session(
         revision = transcript.revision,
     )
     if pending:
+        if transcript.on_messages:
+            transcript.on_messages(pending, stored, summary)
         studio_db.sync_chat_messages(
             thread_id,
             pending,
@@ -754,6 +777,15 @@ def _import_session(
         )
     elif not _mark_write_is_noop(stored_mark, mark):
         studio_db.record_external_import_mark(*mark)
+    if not existing and (row := transcript.sidebar_id):
+        pair_id = thread.get("pairId")
+        # The other pane may have been imported, and unfiled, on an earlier run.
+        if (
+            not pair_id
+            or row in summary.new_chat_rows
+            or len(studio_db.list_chat_threads(pair_id = pair_id)) == 1
+        ):
+            summary.new_chat_rows[row] = pair_id or thread_id
     summary.new_chats += 0 if existing else 1
     summary.messages += len(pending)
     return True
@@ -814,13 +846,32 @@ def _import_project(
     now_ms: int,
     indexing: threading.Semaphore,
     settled: Optional[_Settled] = None,
+    revive: bool = False,
 ) -> None:
     if project.slug is None:
         project_id, existing = None, {}
     else:
         project_id = project_id_for(source, project.slug)
         existing = studio_db.get_chat_project(project_id) or {}
-    if project_id and (existing or not _all_filed(source, project)):
+    standalone = project.studio_db is not None and not project.sessions
+    mark = f"project:{project.slug}"
+    marked = (
+        project.studio_db is not None
+        and studio_db.get_external_import_mark(source.key, mark) is not None
+    )
+    if marked and not existing and not revive:
+        retained = [
+            path
+            for path in project.sessions
+            if studio_db.get_chat_thread(thread_id_for(source, source.session_id(path)))
+        ]
+        if not retained:
+            return
+        project = SourceProject(None, "", retained, studio_db = project.studio_db)
+        project_id = None
+    if project_id and not existing and not standalone and _all_filed(source, project):
+        project_id = None
+    if project_id and not (existing and project.studio_db is not None):
         prefix = f"{source.label} · " if source.prefix_projects else ""
         name = existing.get("name")
         if not name or (project.legacy_name and name == f"{prefix}{project.legacy_name}"):
@@ -829,15 +880,13 @@ def _import_project(
             {
                 "id": project_id,
                 "name": name,
-                "instructions": existing.get("instructions") or project.instructions,
+                "instructions": existing["instructions"] if existing else project.instructions,
                 "archived": bool(existing.get("archived")) if existing else project.archived,
                 "memoryMode": project.memory_mode,
                 "createdAt": existing.get("createdAt") or now_ms,
                 "updatedAt": existing.get("updatedAt") or now_ms,
             }
         )
-    else:
-        project_id = None
     before = (summary.new_chats, summary.messages)
     imported = 0
     changed = {}
@@ -859,17 +908,21 @@ def _import_project(
             summary.warnings.append(f"{path.name}: could not be imported ({exc}).")
         if (summary.new_chats, summary.messages) != (new_chats, messages):
             changed[path] = summary.new_chats > new_chats
-    if changed and source.copy_documents:
-        new_project = bool(project_id) and not existing
+    new_project = bool(project_id) and not existing
+    if source.copy_documents and (changed or (standalone and new_project)):
         source.copy_documents(project, new_project, changed, summary, indexing)
     if project_id is None:
         summary.chats += imported
-    elif studio_db.list_chat_threads(project_id = project_id):
+    elif standalone or studio_db.list_chat_threads(project_id = project_id):
         # updatedAt only moves when something landed, so a no-op click does not re-sort the sidebar.
         if (summary.new_chats, summary.messages) != before:
             studio_db.update_chat_project(project_id, {"updatedAt": now_ms})
+        if project.studio_db is not None and not marked:
+            studio_db.record_external_import_mark(source.key, mark, 0)
         summary.projects += 1
         summary.chats += imported
+        if source.copy_sections and not existing:
+            summary.new_project_rows[project.slug] = project_id
     elif not existing:
         studio_db.delete_chat_project(project_id)
 
@@ -914,7 +967,8 @@ def run_import(
     now_ms = int(time.time() * 1000)
     projects = [p for p in source.projects(home) if project_key(p) not in exclude]
     # Empty Studio lifts only this source's tombstones; others still stop stale-tab revival.
-    if lift_tombstones and not studio_db.list_chat_threads():
+    revive = lift_tombstones and not studio_db.list_chat_threads()
+    if revive:
         studio_db.lift_chat_thread_tombstones(
             thread_id_for(source, source.session_id(p))
             for project in projects
@@ -927,7 +981,7 @@ def run_import(
     indexing = threading.Semaphore(0)
     try:
         for project in projects:
-            _import_project(source, project, summary, now_ms, indexing, settled)
+            _import_project(source, project, summary, now_ms, indexing, settled, revive)
     finally:
         indexing.release(2)
     if settled is not None:
@@ -940,6 +994,8 @@ def run_import(
         }
         - {project_id_for(source, project.slug) for project in projects if project.slug is not None}
     )
+    if source.copy_sections and (summary.new_chat_rows or summary.new_project_rows):
+        source.copy_sections(source.home(home), summary)
     logger.info(
         "external_import_finished",
         source = source.key,

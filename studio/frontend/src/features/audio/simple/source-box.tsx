@@ -33,7 +33,10 @@ import { cn } from "@/lib/utils";
 import type { AudioGalleryClip } from "../api";
 import { type AudioSourceSelection, clipReference } from "../audio-run-request";
 import { formatSeconds } from "../components/waveform-peaks";
-import type { AudioSourceStatus } from "../hooks/audio-source-state";
+import {
+  type AudioSourceStatus,
+  sourceCardEmpty,
+} from "../hooks/audio-source-state";
 import { recordingSupported, useAudioSource } from "../hooks/use-audio-source";
 import { nameOfSource } from "../records/record-name";
 import { useElapsed } from "../records/clock";
@@ -43,6 +46,7 @@ import { useSourceSound } from "../transcript/use-source-sound";
 import { clipWorkflow } from "../workflows";
 import { ClipArt } from "./clip-list";
 import {
+  ANY_WAY,
   CHOICE,
   FindField,
   LIFTED,
@@ -144,7 +148,7 @@ export function SourceBox({
     multiple: false,
     disabled: !active || status.phase === "recording",
   });
-  const gone = status.phase === "error" || status.phase === "expired";
+  const gone = sourceCardEmpty(status);
   const ways = [
     <button
       key="file"
@@ -622,8 +626,8 @@ export function PickSound({
 function Names({ title, line }: { title: string; line: string }) {
   return (
     <span className="grid min-w-0 flex-1">
-      <span className="truncate text-ui-14 font-medium">{title}</span>
-      <span className="truncate text-ui-13 text-muted-foreground">{line}</span>
+      <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-14 font-medium")}>{title}</span>
+      <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-13 text-muted-foreground")}>{line}</span>
     </span>
   );
 }

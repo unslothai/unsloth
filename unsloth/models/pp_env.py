@@ -26,6 +26,8 @@ __all__ = [
     "pp_for_inference",
     "pp_for_training",
     "pp_collective",
+    "pp_copy_saved_adapter",
+    "pp_push_adapter",
     "pp_save_adapter",
     "pp_trainer_refusals",
     "pp_trainer_setup",
@@ -632,6 +634,34 @@ def pp_save_adapter(
     return None
 
 
+def pp_push_adapter(model, push, options):
+    """Collective: every rank calls it; agreeing the folder keeps a rank without room from hanging the gather."""
+    import tempfile
+
+    from . import tp_replica
+    from .tp_native import _agree_write
+
+    stage = _stage_of(model)
+    with _agree_write(tempfile.TemporaryDirectory) as directory:
+        pp_save_adapter(model, (directory,), options)
+        stage._saved_adapter = directory
+        try:
+            key = tp_replica._key("pp_save")
+            return tp_replica._on_rank0(key, "push_to_hub", push, model)
+        finally:
+            stage._saved_adapter = None
+
+
+def pp_copy_saved_adapter(model, directory):
+    saved = getattr(_stage_of(model), "_saved_adapter", None)
+    if saved is None:
+        return False
+    import shutil
+
+    shutil.copytree(saved, directory, dirs_exist_ok = True)
+    return True
+
+
 def pp_saves_whole(model):
     stage = _stage_of(model)
     return stage is not None and stage.dp_mesh is None and stage.full_finetuning
@@ -896,6 +926,7 @@ def pp_trainer_refusals(
             trainer_cls, args, layout, model, train_dataset, eval_dataset
         )
     _refuse_uncarried_router_aux_at_init(trainer_cls, args, model)
+    _refuse_reentrant_router_aux_at_init(trainer_cls, args, model)
     _refuse_unmatched_lr_groups(args, model, layout)
 
 
@@ -1048,6 +1079,21 @@ def _refuse_split_router_aux_at_init(
         )
         if m > 1 and train and not whole:
             raise NotImplementedError(_split_router_aux_message(layout.env_vars, m))
+
+
+def _refuse_reentrant_router_aux_at_init(trainer_cls, args, model):
+    """The Trainer turns checkpointing on in train(), after the split's own check."""
+    options = getattr(args, "gradient_checkpointing_kwargs", None) or {}
+    if (
+        not getattr(args, "gradient_checkpointing", False)
+        or options.get("use_reentrant") is not True
+        or getattr(args, "_unsloth_pinned_reentrant", False)  # undone after init (models/rl.py)
+        or not _router_aux_coef_at_init(trainer_cls, args, model)
+    ):
+        return
+    from .pp_native import _REENTRANT_ROUTER_AUX
+
+    raise ValueError(_REENTRANT_ROUTER_AUX)
 
 
 def _dp_info(stage):
@@ -1343,22 +1389,25 @@ def _set_router_aux_request(stage, value):
 
 
 def _apply_trainer_aux_coef(trainer, stage):
-    """TRL >= 1.18 does not write the coef into the config; undo with _restore_trainer_aux_coef after the step."""
-    config = getattr(getattr(getattr(stage, "ctx", None), "moe", None), "config", None)
+    """TRL >= 1.18 does not write the coef into the model; Qwen3's CausalLM has its own copy. Undo after the step."""
+    moe = getattr(getattr(stage, "ctx", None), "moe", None)
     coef = getattr(trainer, "router_aux_loss_coef", None)
-    if coef is None or config is None or not hasattr(config, "router_aux_loss_coef"):
+    if coef is None or moe is None:
         return None
-    old = config.router_aux_loss_coef
-    if old == coef:
-        return None
-    config.router_aux_loss_coef = coef
-    return (config, old)
+    places = (getattr(moe, "config", None), getattr(moe, "owner", None))
+    old = [
+        (place, place.router_aux_loss_coef)
+        for place in places
+        if hasattr(place, "router_aux_loss_coef") and place.router_aux_loss_coef != coef
+    ]
+    for place, _ in old:
+        place.router_aux_loss_coef = coef
+    return old
 
 
 def _restore_trainer_aux_coef(applied):
-    if applied is not None:
-        config, old = applied
-        config.router_aux_loss_coef = old
+    for place, old in applied or ():
+        place.router_aux_loss_coef = old
 
 
 _FOLD = "_unsloth_pp_fold"

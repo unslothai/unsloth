@@ -170,7 +170,7 @@ export const he = {
     sizeUnknown: "לא ניתן לבדוק את ההורדה. בדקו את החיבור ופתחו שוב.",
     downloaded: "כבר הורד",
     fits: "מתאים למחשב הזה",
-    fitsWithMemory: "פועל כאן, תוך שימוש גם בזיכרון המערכת",
+    fitsWithMemory: "מתאים, אבל קצת איטי יותר",
     download: "הורדה",
     load: "טעינה",
     downloading: "מוריד את {model}",
@@ -178,6 +178,7 @@ export const he = {
     modelReady: "{model} מוכן לעריכה",
     failedModel: "לא ניתן להכין את {model}",
     moreModels: "עריכה עם כל המודלים וההגדרות",
+    getAnother: "הורדת מודל נוסף",
     thisComputer: "המחשב הזה",
     connected: "מחובר",
     addReference: "הוספת תמונת ייחוס",
@@ -228,6 +229,7 @@ export const he = {
     noResult: "המודל לא החזיר תמונה. נסו שוב.",
     loadFailed: "לא ניתן לטעון את {model}. פתחו אותו פעם אחת בדף התמונות ונסו שוב.",
     cannotEdit: "{model} יכול רק ליצור תמונות חדשות. בחרו מודל אחר כדי לערוך את התמונה הזו.",
+    pickGone: "{model} אינו זמין כרגע. בחרו מודל אחר לעריכה הזו.",
     notExtended: "לא ניתן היה להרחיב את התמונה",
     notExtendedHint: "המודל השאיר את הקצוות החדשים ריקים. דבר לא השתנה.",
     notExtendedPaid: "המודל השאיר את הקצוות החדשים ריקים. הספק עדיין מחייב על ההזמנה הזו. התמונה תופיע בגלריה בעוד כמה דקות עם הסימון „{mark}”.",
@@ -845,6 +847,7 @@ export const he = {
     ask: "{tool} רוצה להתחבר אל {host}.",
     upload: "{tool} שלח {size} אל {host} ורוצה לשלוח עוד.",
     page: "המודל רוצה לפתוח את {host}.",
+    pickSites: "אישור להודעה הזאת:",
     allow: "אישור בצ'אט הזה",
     always: "אישור תמידי",
     deny: "דחייה",
@@ -1178,6 +1181,10 @@ export const he = {
     title: "המודל הואט",
     description:
       "תוכנה אחרת משתמשת בזיכרון של כרטיס המסך. סגירתה תחזיר את המהירות המלאה.",
+    ownDescription:
+      "מודל אחר של Unsloth, למשל מודל הקול, משתמש בזיכרון של כרטיס המסך. הסירו אותו מהזיכרון או הריצו אותו על המעבד, ואז טענו מחדש את מודל הצ'אט.",
+    reloadDescription:
+      "הזיכרון של כרטיס המסך פנוי שוב, אבל חלק מהמודל עדיין נמצא בזיכרון המערכת. טענו את המודל מחדש כדי לחזור למהירות המלאה.",
   },
   chatMenu: {
     more: "אפשרויות צ'אט",
@@ -1336,6 +1343,7 @@ export const he = {
     cancel: "ביטול",
     close: "סגירה",
     delete: "מחיקה",
+    discard: "ביטול שינויים",
     done: "סיום",
     error: "שגיאה",
     export: "ייצוא",
@@ -1431,6 +1439,8 @@ export const he = {
       translate: "תרגום",
       characters: "דמויות",
       monitor: "ניטור",
+      usage: "שימוש",
+      usageDetails: "הצגת פרטי השימוש",
       assistants: "עוזרים",
       imagesDescription: "יצירת תמונות",
       videoDescription: "יצירת סרטונים",
@@ -2357,6 +2367,10 @@ export const he = {
           label: "חיפוש צ'אטים",
           description: "פתח את חלון חיפוש הצ'אטים",
         },
+        openAudioTools: {
+          label: "כלי שמע",
+          description: "פתיחת הרשימה של כל כלי השמע",
+        },
         openMcpServers: {
           label: "שרתי MCP",
           description: "הגדר שרתי MCP עבור צ'אט זה",
@@ -2837,8 +2851,16 @@ export const he = {
           "מגבלות קטנות יותר צורכות פחות זיכרון. להקלטות שחורגות מהמגבלה יש לבחור מגבלה גבוהה יותר או מצב אוטומטי. חל על Qwen3-ASR ב״קול״ וב״תמלול״.",
         sttContextTokens: "{count} טוקנים",
         sttDeviceAuto: "GPU כאשר זמין",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "זיכרון RAM של ה-CPU",
-        sttDeviceAutoDescription: "השתמש ב-GPU כאשר קיים, וב-CPU במקרים אחרים.",
+        sttDeviceAutoDescription:
+          "השתמש ב-GPU כשיש בו מקום לצד מודל הצ'אט, וב-CPU במקרים אחרים.",
+        sttDeviceGpuDescription:
+          "השתמש תמיד ב-GPU. אם מודל הצ'אט כבר ממלא אותו, הצ'אט יהיה איטי בהרבה.",
+        sttDeviceBesideChat:
+          "פועל כרגע על ה-CPU, כי מודל הצ'אט משתמש בזיכרון ה-GPU. בחר GPU כדי לשנות זאת.",
+        sttDeviceSlowOnCpu:
+          "המודל הזה איטי על CPU ועשוי לקחת פי כמה מאורך ההקלטה. מודל קטן יותר מהיר בהרבה.",
         sttDeviceCpuDescription:
           "שמור את המודל ב-RAM של המערכת. התמלול איטי יותר, אך אינו תופס זיכרון GPU.",
         sttModelSearchPlaceholder: "חפש כל מודל ב-HF",
@@ -3056,6 +3078,7 @@ export const he = {
         datasetsDescription: "הכן את Datasets ואת התלויות שלה לתצוגות מקדימות ולעיבוד.",
         mediaLabel: "מודלי תמונה ווידאו",
         mediaDescription: "הכן את Diffusers ואת התלויות המשותפות של המודלים.",
+        mediaAutomatic: "פועל אוטומטית כי נטען מודל תמונה או וידאו ב-14 הימים האחרונים.",
         advanced: "מתקדם",
         quantizationLabel: "בדיקות מקדימות לקוונטיזציה של תמונות",
         quantizationDescription: "בדוק את התמיכה לפני הטעינה הראשונה של מודל תמונה שעבר קוונטיזציה. הדבר עשוי להגדיל לזמן קצר את השימוש ב-RAM.",
@@ -3122,7 +3145,7 @@ export const he = {
         idleUnsaved: "עדיין לא נשמר.",
         keepKv: "שמור הקשר צ'אט על פני פריקות",
         keepKvDescription:
-          "שמור את מטמון ה-KV לפני פריקה בחוסר פעילות, או לפני שמודל תמונה או וידאו תופס את ה-GPU, כדי שצ'אטים שיחודשו ידלגו על קריאה מחדש של ההיסטוריה. עד 10 GB בדיסק.",
+          "שמור את מטמון ה-KV לפני פריקה בחוסר פעילות, או לפני שמודל תמונה או וידאו תופס את ה-GPU, כדי שצ'אטים שיחודשו ידלגו על קריאה מחדש של ההיסטוריה. עד 32 GB בדיסק.",
         keepKvKeywords:
           "kv cache context swap resume image video מטמון הקשר החלפה המשך תמונה וידאו",
         apiOnly: "פרוק רק מודלים שנטענו על ידי ה-API",
@@ -3437,20 +3460,23 @@ export const he = {
       fullInstall: {
         label: "סוג התקנה",
         description:
-          "צ'אט בלבד (GGUF). ההתקנה המלאה מוסיפה אימון, ייצוא, וידאו, מודלים של safetensors ותכונות נוספות ליצירת תמונות.",
+          "התקנה קלה (GGUF). ההתקנה המלאה מוסיפה אימון, ייצוא, וידאו, מודלים של safetensors ותכונות נוספות ליצירת תמונות.",
         descriptionMlx:
-          "צ'אט בלבד (GGUF/MLX). ההתקנה המלאה מוסיפה אימון, ייצוא, וידאו, מודלים של safetensors ותכונות נוספות ליצירת תמונות.",
+          "התקנה קלה (GGUF/MLX). ההתקנה המלאה מוסיפה אימון, ייצוא, וידאו, מודלים של safetensors ותכונות נוספות ליצירת תמונות.",
         descriptionCpu:
-          "צ'אט בלבד (GGUF). לא נמצא GPU נתמך, ולכן ההתקנה המלאה מוסיפה אימון על ה-CPU.",
+          "התקנה קלה (GGUF). לא נמצא GPU נתמך, ולכן ההתקנה המלאה מוסיפה אימון על ה-CPU.",
         action: "שדרג להתקנה מלאה",
-        confirmTitle: "לשדרג להתקנה המלאה?",
+        confirmTitle: "צריך להתקין את PyTorch",
         confirmDescription:
-          "התקנה זו של צ'אט בלבד מריצה מודלים של GGUF. ההתקנה המלאה מוסיפה את PyTorch עבור ה-GPU של מכונה זו, ומאפשרת אימון, ייצוא, וידאו, מודלים של safetensors ותכונות נוספות ליצירת תמונות. היא מורידה כמה ג'יגה-בייט (לפחות 5 GB של שטח דיסק) ומפעילה מחדש את השרת. הצ'אטים, המודלים וההגדרות יישמרו. התהליך עשוי להימשך מספר דקות.",
-        confirmDescriptionMlx:
-          "התקנה זו של צ'אט בלבד מריצה מודלים של GGUF/MLX. ההתקנה המלאה מוסיפה את PyTorch עבור ה-GPU של מכונה זו, ומאפשרת אימון, ייצוא, וידאו, מודלים של safetensors ותכונות נוספות ליצירת תמונות. היא מורידה כמה ג'יגה-בייט (לפחות 5 GB של שטח דיסק) ומפעילה מחדש את השרת. הצ'אטים, המודלים וההגדרות יישמרו. התהליך עשוי להימשך מספר דקות.",
+          "אימון, ייצוא, וידאו ויצירת תמונות מהירה דורשים PyTorch, שדורש 5 GB של שטח דיסק.",
         confirmDescriptionCpu:
-          "התקנה זו של צ'אט בלבד מריצה מודלים של GGUF. לא נמצא GPU נתמך במכונה זו, ולכן ההתקנה המלאה מוסיפה את PyTorch עבור ה-CPU, ומאפשרת אימון על ה-CPU. אימון על CPU איטי בהרבה מאימון על GPU. היא דורשת לפחות 5 GB של שטח דיסק ומפעילה מחדש את השרת. הצ'אטים, המודלים וההגדרות יישמרו. התהליך עשוי להימשך מספר דקות.",
-        confirmAction: "שדרג",
+          "אימון על המעבד של המחשב הזה דורש PyTorch, שדורש 5 GB של שטח דיסק. הוא איטי בהרבה מאשר על כרטיס מסך.",
+        runCommand: "סגרו את Unsloth ולאחר מכן הריצו את הפקודה הזו במחשב שבו הוא מותקן:",
+        modelTitle: "המודל הזה דורש PyTorch",
+        modelDescription: "PyTorch תופס 5 GB של שטח דיסק. גרסת ה-GGUF פועלת בלעדיו.",
+        modelDescriptionNoGguf: "PyTorch תופס 5 GB של שטח דיסק. למודל הזה אין גרסת GGUF.",
+        useGguf: "שימוש ב-GGUF",
+        installPyTorch: "התקנת PyTorch",
         keywords:
           "full install upgrade סוג התקנה התקנה מלאה שדרוג צ'אט בלבד chat only gguf add training אימון train fine-tune pytorch torch ייצוא וידאו יצירת תמונות safetensors",
       },
@@ -3462,8 +3488,6 @@ export const he = {
         confirmTitle: "לתקן התקנה זו?",
         confirmDescription:
           "עוצר את השרת ומריץ מחדש את תוכנית ההתקנה, אשר מתקינה מחדש את PyTorch עבור ה-GPU של מכונה זו בגרסה הנתמכת החדשה ביותר. הצ'אטים וההגדרות יישמרו. התהליך עשוי להימשך מספר דקות.",
-        confirmDescriptionChatOnly:
-          "עוצר את השרת ומריץ מחדש את תוכנית ההתקנה. זוהי התקנה של צ'אט בלבד, ולכן תוכנית ההתקנה גם משדרגת אותה להתקנה המלאה עם PyTorch, כמה ג'יגה-בייט בסך הכול. הצ'אטים וההגדרות יישמרו. התהליך עשוי להימשך מספר דקות.",
         confirmAction: "תקן כעת",
         recommendedTorch:
           "מומלץ לתקן: בהתקנה זו PyTorch {torch}, ישן יותר מהגרסה המנוהלת {managedTorch} שבה נתמכים מעבדי RTX מסדרה 50.",
@@ -3890,6 +3914,15 @@ export const he = {
       monitorWindowOff: "כבוי",
       monitorRefresh: "קצב רענון",
       monitorRefreshDescription: "קצבים איטיים יותר צורכים פחות מעבד ורשת בחיבור מרוחק.",
+      monitorHistoryShort: "הקלטת היסטוריה",
+      monitorHistory: "הקלטת היסטוריה ברקע",
+      monitorHistoryDescription: "מבצע מדידה כל {seconds} שניות כל עוד Unsloth פועל, גם כשאין מוניטור פתוח, ושומר אותה {days} ימים. משתמש במעט מעבד ועלול למנוע ממעבדים גרפיים בחלק מהמחשבים הניידים לעבור לשינה.",
+      monitorHistorySaved: "היסטוריה שמורה",
+      monitorHistorySavedDescription: "{size} מאז {date}",
+      monitorHistoryClear: "ניקוי",
+      monitorHistoryClearTitle: "לנקות את ההיסטוריה השמורה?",
+      monitorHistoryClearDescription: "כל המדידות שהוקלטו יימחקו. לא ניתן לבטל פעולה זו.",
+      monitorHistoryError: "לא ניתן היה לעדכן את היסטוריית המוניטור",
       monitorWindowUnit: "דק'",
       showFloatingWindow: "הצג חלון צף",
       showFloatingWindowDescription: "השאר את השימוש ב-CPU, ב-RAM וב-GPU גלוי מעל Unsloth.",
@@ -3952,6 +3985,8 @@ export const he = {
         title: "התקני GPU",
         memory: "זיכרון GPU",
         sharedWithSystemRam: "משותף עם RAM המערכת",
+        noGgufKernels:
+          "מודלי GGUF אינם משתמשים בכרטיס הזה: במנוע llama.cpp המותקן אין קוד עבורו.",
         estimatedAvailable: "זמין משוער: {value}",
         alsoSystemRam: "יכול לשאול גם עד {value} מ-RAM המערכת",
         llamaCppBuild: "Unsloth optimized llama.cpp, גרסת {backend}",
@@ -4887,7 +4922,7 @@ export const he = {
         sectionTitle: "גיבוי ושחזור",
         make: "גיבוי עכשיו",
         makeDescription: "שמירת צ'אטים, קבצים שהועלו, חיפוש במסמכים, הספרייה שלך וההגדרות בקובץ אחד.",
-        makeHint: "מודלים, תוצרי אימון, תיקיות פרויקטים, סיסמאות והתחברויות אינם כלולים.",
+        makeHint: "מודלים, תוצרי אימון, תיקיות פרויקטים, מיומנויות שהן קישורים, חבילות מותקנות, סיסמאות והתחברויות אינם כלולים.",
         makeAction: "גיבוי",
         running: "מגבה… {percent}%",
         checking: "בודק… {percent}%",
@@ -4909,7 +4944,7 @@ export const he = {
         automatic: "אוטומטי",
         restore: "שחזור",
         restoreTitle: "לשחזר את הגיבוי הזה?",
-        restoreDescription: "הגיבוי יחליף את הצ'אטים, הקבצים וההגדרות בהפעלה הבאה של Unsloth. הקבצים ישוחזרו לתיקיות ברירת המחדל. קבצים בתיקיות אחסון מותאמות אישית יישארו במקומם.",
+        restoreDescription: "הגיבוי יחליף את הצ'אטים, הקבצים וההגדרות בהפעלה הבאה של Unsloth. הקבצים ישוחזרו לתיקיות ברירת המחדל. קבצים בתיקיות אחסון מותאמות אישית יישארו במקומם. הגבלות מחמירות יותר במחשב הזה, כמו אישורים וגישה לאתרים, יישארו.",
         pending: "יש להפעיל מחדש את Unsloth כדי לשחזר את {name}.",
         cancelRestore: "ביטול השחזור",
         restored: "{name} שוחזר. הנתונים הקודמים שלך נמצאים ב-{folder}. קבצים בתיקיות אחסון מותאמות אישית נשארו במקומם.",
@@ -5044,6 +5079,11 @@ export const he = {
         label: "לעולם לא להפעיל כלים במחשב הזה",
         description:
           "אם ה-Unsloth המרוחק לא יכול להפעיל כלי, ההודעה שלך לא תישלח.",
+      },
+      holdMcpTools: {
+        label: "השארת רשימת כלי ה-MCP קבועה",
+        description:
+          "מוסיף כלי MCP חדשים שנמצאו אחרי ההודעה שלך, כדי שהשרת לא יקרא מחדש את כל הצ'אט. כדאי לכבות אם המודל מפספס כלים או קורא לכלי הלא נכון.",
       },
       firstTokenWait: {
         useSettings: "מגבלת ההגדרות",
@@ -6660,6 +6700,11 @@ export const he = {
       knowledgeBaseHint: "מסמכים שצ'אטים חדשים מחפשים בהם לפני שהם עונים.",
       noKnowledgeBase: "ללא",
       missingKnowledgeBase: "מאגר ידע שכבר לא קיים",
+      folder: "תיקייה",
+      folderHint: "צ'אטים חדשים חולקים את הקבצים, המקורות ותיקיית העבודה של הפרויקט הזה.",
+      noFolder: "ללא",
+      newFolder: "תיקייה חדשה",
+      missingFolder: "תיקייה שכבר לא קיימת",
       replyLanguage: "שפת התשובה",
       replyLanguageHint: "השאר ריק כדי לענות בשפה של כל הודעה.",
       replyLanguagePlaceholder: "לדוגמה: ספרדית",
@@ -7396,6 +7441,7 @@ export const he = {
     selectItem: "בחר את {name}",
     selection: {
       startChat: "התחל צ'אט",
+      joinClips: "חיבור קליפים",
       move: "העברה",
       selectAll: "בחר הכל",
       countOfTotal: "{count} מתוך {total} נבחרו",
@@ -7407,6 +7453,7 @@ export const he = {
       chatWithModel: "שוחח עם מודל זה",
       editImage: "עריכת תמונה",
       makeVideo: "יצירת סרטון",
+      joinBefore: "חיבור עם הקליפ שלפניו",
       addToFavorites: "הוסף למועדפים",
       regenerateTitle: "יצירת כותרת מחדש",
       removeFromFavorites: "הסר מהמועדפים",
@@ -7925,6 +7972,11 @@ export const he = {
     notOnModelScopeBody: "{model} אינו זמין ב-ModelScope, ולכן לא ניתן היה להריץ את בדיקות האבטחה ולא ניתן לטעון אותו משם. כדי להשתמש בו, החליפו את מקור המודלים ל-Hugging Face בהגדרות.",
     checksFailedTitle: "לא ניתן היה להריץ את בדיקות האבטחה",
     checksFailedBody: "לא ניתן היה לקרוא את {model} מ-{source}, ולכן לא ניתן היה להשלים את בדיקות האבטחה ולא ניתן לטעון אותו. בדקו את החיבור ואת האסימון ונסו שוב. {note}",
+    ggufTitle: "קובץ המודל הזה סומן כחשוד",
+    ggufBlockedTitle: "קובץ המודל נחסם",
+    ggufBody: "{model} מכיל משהו שאין בקובץ מודל רגיל. {note}",
+    ggufBlockedNote: "הוא עלול לגרום למודל לתת לך פקודות שמורידות או מפעילות תוכנות מזיקות, ולכן אי אפשר לטעון אותו. כדי להשתמש במודל הזה, הגדירו לו תבנית צ'אט משלכם.",
+    loadAnyway: "לטעון בכל זאת",
     enableAndContinue: "הפעל והמשך",
   },
   tour: {
@@ -7965,7 +8017,7 @@ export const he = {
     checking: "בודק...",
     installPrompt: "כדי להתקין את Unsloth, לחץ על \"התחל\".",
     getStarted: "התחל",
-    chatOnly: "צ'אט בלבד: התקנה קטנה יותר, ללא אימון",
+    includeTraining: "התקנת אימון גם כן (כ-5 GB). אפשר להוסיף אותו מאוחר יותר.",
     installLocation: "מיקום ההתקנה:",
     changeLocation: "שנה",
     useDefaultLocation: "השתמש בברירת המחדל",
@@ -8005,6 +8057,7 @@ export const he = {
         "מוריד את PyTorch והספריות שלו עבור ה-GPU של המחשב הזה. זה עשוי להימשך מספר דקות.",
       wontTakeLong: "זה לא ייקח הרבה זמן.",
       upgradeFailed: "לא ניתן לשדרג להתקנה המלאה",
+      keepCurrent: "להמשיך להשתמש ב-Unsloth בלי זה",
       updateFailed: "העדכון נכשל",
     },
     closing: "סוגר את Unsloth Desktop...",
@@ -8262,6 +8315,7 @@ export const he = {
       ram: "{size} GB RAM",
       chat: "צ׳אט",
       train: "אימון",
+      trainLater: "אימון (אפשר להוסיף אחר כך)",
       image: "יצירת תמונות",
       video: "יצירת וידאו",
     },
@@ -8396,6 +8450,7 @@ export const he = {
         "בזמן שתשובה נוצרת או שתור ההנחיות פעיל, אפשר להוסיף לתור רק הנחיות טקסט וקבצים מצורפים מוכנים.",
       modelLoading: "מודל נטען כעת",
       modelLoadingDescription: "המתן לסיום הטעינה או בטל אותה תחילה.",
+      changesKept: "השינויים שלך עבור {model} נשמרו ויחזרו כשהוא ייטען.",
       finishDictatingBeforeList: "סיים את ההכתבה לפני הרצת רשימה",
       waitForTranscriptionBeforeList: "המתן לסיום התמלול לפני הרצת רשימה",
       removeAttachmentBeforeList: "הסר את הקובץ המצורף הממתין לפני הרצת רשימה",
@@ -8411,6 +8466,8 @@ export const he = {
       queueStoppedDescription: "שלב השוואה נכשל; ההנחיות הנותרות לא נשלחו.",
       queueProgress: "הנחיה {current} / {total}",
       queuePausedDescription: "לא ניתן היה לשלוח את ההנחיה הבאה. המשיכו את התור כדי לנסות שוב.",
+      messageNotSent: "ההודעה לא נשלחה",
+      documentFailedDescription: "לא ניתן היה לעבד את {name}. עדיין אפשר לשלוח בלעדיו.",
       messageNotQueued: "ההודעה לא נוספה לתור",
       messageNotQueuedDescription: "הצ'אט או ההגדרות השתנו. שלחו אותה שוב.",
       queueStartFailed: "לא ניתן להפעיל את תור ההנחיות",
@@ -8444,6 +8501,9 @@ export const he = {
       retrySend: "נסה לשלוח שוב.",
       waitingForResponse: "ממתין לסיום התשובה הנוכחית",
       waitingForImages: "ממתין לתמונות שנגררו",
+      waitingForPhoto: "התמונה שלך בהכנה…",
+      editedPhotoNotKept:
+        "הדפדפן הזה לא יכול לשמור את התמונה הערוכה. יש לשלוח את ההודעה לפני רענון הדף, או לצרף את התמונה שוב מאוחר יותר.",
       waitingForAudio: "ממתין לאודיו שנגרר",
       waitingForVideo: "ממתין לסרטון שנגרר",
       waitingForSettings: "טוען את הגדרות הצ'אט הזה",
@@ -9509,6 +9569,7 @@ export const he = {
       noModels: "אין מודלים",
       ggufMlxOnly: "המכשיר הזה מריץ מודלי GGUF ו-MLX בלבד.",
       ggufOnly: "המכשיר הזה מריץ מודלי GGUF בלבד.",
+      needsFullInstall: "התקנה זו מריצה מודלי GGUF. מודלי Safetensors דורשים את ההתקנה המלאה.",
     },
     connections: {
       fallbackName: "ספק",
@@ -9619,7 +9680,7 @@ export const he = {
     },
     announcement: {
       title: "הכירו את חלונית הצד החדשה",
-      createTitle: "תמונות, אודיו ווידאו, בעיצוב מחודש",
+      createTitle: "הכירו את Unsloth Creative Studio",
       learnMore: "מידע נוסף",
       description: "גלשו באינטרנט, פתחו קבצים ועקבו אחר כל שלב, ממש לצד הצ'אט.",
       editsTitle: "בדיקה, commit ו-push",
@@ -9656,6 +9717,13 @@ export const he = {
       updating: "מעדכן…",
     },
     deleteImpact: {
+      localCounting: "בודק אילו קבצים שייכים למודל הזה…",
+      localFiles: "קבצים שיימחקו: {count} ({size})",
+      localKept: "לא חלק מהמודל הזה, נשאר בתיקייה: {names}",
+      foreign: "בתיקייה הזו יש גם קבצים שלא הגיעו מ-Unsloth: {names}. גם הם יימחקו.",
+      foreignMore: "{names} ועוד {count}",
+      foreignFolder: "{name} (תיקייה, {count} קבצים)",
+      foreignFolderOne: "{name} (תיקייה, קובץ אחד)",
       namesPair: "{first} ו-{second}",
       namesMore: "{first}, {second} ועוד {count}",
       blocked: "אלה נכסים משותפים ש-{models} עדיין צריך, ולכן אי אפשר להסיר אותם עדיין. מחק קודם את המודלים האלה.",
@@ -9664,8 +9732,11 @@ export const he = {
       deleteAll: "מחיקת כל ה-{count}",
       folder: "תיקייה: {path}",
       reclaimed: "משחרר {size} של שטח דיסק.",
+      ownParts: "זה כולל את הקבצים של המודל הזה ב-{assets} ({size}).",
       retained: "{size} של נכסים משותפים נשארים בדיסק: {models} עדיין צריך את {assets}.",
       freeable: "פעולה זו גם משאירה {size} של נכסים משותפים ({assets}) ששום דבר אחר לא צריך. הסר אותם באמצעות פינוי מקום בלשונית במכשיר.",
+      unread: "Unsloth לא יכול לקרוא כרגע את {path}. ייתכן שמודל שנמצא שם צריך את הקבצים האלה.",
+      ownFiles: "{names} נמצא באחת מהתיקיות שלך. Unsloth יפסיק להתחשב בו גם אם התיקייה תוסר מתיקיות המודלים.",
     },
     transport: {
       title: "מצב העברה שונה",
@@ -9732,6 +9803,7 @@ export const he = {
   chatExtras: {
     edits: {
       note: "מקריאות העריכה של הצ'אט, לא נקרא מהדיסק",
+      scopeNote: "קבצים שהצ'אט הזה ערך. קבצים שהשתנו רק על ידי פקודות אינם מופיעים.",
       filesOne: "קובץ אחד",
       files: "{count} קבצים",
       added: "נוצר על ידי הצ'אט הזה",
@@ -9757,6 +9829,7 @@ export const he = {
       filter: "סינון קבצים",
       noMatch: "אין קבצים תואמים",
       binary: "קובץ בינארי, אין טקסט להשוואה",
+      noLines: "אי אפשר להציג את השינוי הזה שורה אחר שורה",
       loadFailed: "לא ניתן לטעון את השינוי הזה",
       firstFiles: "מוצגים {count} הקבצים הראשונים",
       onlyRenamed: "השם שונה, ללא שינויים אחרים",
@@ -10020,6 +10093,7 @@ export const he = {
         saved: "נשמר עבור המודל הזה",
         unsaved: "שינויים שלא נשמרו",
         willForget: "ההגדרות השמורות יישכחו",
+        afterLoad: "יישמר כשהמודל ייטען",
       },
     },
     browserUse: {
@@ -10285,6 +10359,8 @@ export const he = {
       memoryOffHint: "ההפעלה חלה על כל הצ׳אטים שלכם.",
       apps: "אפליקציות ושרתי MCP",
       appsHint: "בחרו במה הצ׳אטים בפרויקט הזה יכולים להשתמש.",
+      appsOwn: "שימוש באפליקציות משלו לפרויקט הזה",
+      appsOwnHint: "צ׳אטים חדשים כאן מתחילים עם האפליקציות שנבחרו למטה. צ׳אטים אחרים לא מושפעים.",
       appsNone: "אין עדיין אפליקציות או שרתי MCP פעילים.",
       useMemory: "שימוש בזיכרון",
       useMemoryHint: "הצ׳אטים כאן זוכרים פרטים שימושיים לפעם הבאה.",

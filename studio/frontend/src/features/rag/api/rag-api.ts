@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { folderFilePath } from "@/lib/dropped-folders";
 import { authFetch } from "@/features/auth";
 import { apiUrl } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
@@ -69,8 +70,11 @@ async function ragUpload(
   caption?: boolean,
 ): Promise<DocumentUploadResult> {
   const form = new FormData();
-  if (source instanceof File) form.append("file", source);
-  else form.append("nativePathLease", source.nativePathLease);
+  if (source instanceof File) {
+    form.append("file", source);
+    const path = folderFilePath(source);
+    if (path) form.append("relativePath", path);
+  } else form.append("nativePathLease", source.nativePathLease);
   if (ocr !== undefined) form.append("ocr", String(ocr));
   if (caption !== undefined) form.append("caption", String(caption));
   // No Content-Type: the browser sets the multipart boundary.
@@ -841,6 +845,35 @@ export async function deleteDocument(
   );
   if (projectId) announceProjectSourcesUpdated(projectId);
   return result;
+}
+
+export interface RefusedDelete {
+  id: string;
+  status: number;
+  detail: string;
+}
+
+export async function deleteDocuments(
+  documentIds: string[],
+  projectId?: string | null,
+): Promise<RefusedDelete[]> {
+  try {
+    const { failed } = await ragRequest<{ failed: RefusedDelete[] }>(
+      "/documents/delete",
+      {
+        method: "POST",
+        body: { ids: documentIds, project_id: projectId },
+      },
+    );
+    if (projectId) announceProjectSourcesUpdated(projectId);
+    return failed;
+  } catch (error) {
+    const { status } = error as { status?: number };
+    if (status !== 404 && status !== 405) throw error;
+    // An older backend has only the route for one file.
+    for (const id of documentIds) await deleteDocument(id, projectId);
+    return [];
+  }
 }
 
 export function getReembedStatus(): Promise<ReembedStatus> {

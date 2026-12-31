@@ -91,10 +91,6 @@ _PP_MOE_NO_AUX_FAMILIES = (
     "NemoChonkForCausalLM",
 )
 _ADAPTER_COMPOSED = "Unsloth: pipeline parallelism over {} runs on a pp-only mesh; pp x dp / pp x tp is not supported yet."
-_PP_MOE_COMPOSED = (
-    "Unsloth: pipeline parallelism carries the mixture-of-experts router auxiliary loss on a pp-only mesh; "
-    "pp x dp / pp x tp over a mixture-of-experts model is not supported yet."
-)
 # Layers reading another layer's state, or extra per-layer inputs: a stage boundary would cut them.
 _CROSS_LAYER_CONFIG_KEYS = (
     "num_kv_shared_layers",
@@ -528,8 +524,6 @@ def check_pp_dp_composition(model, dp_mesh):
         )
     if stage.stages_per_rank > 1:
         raise ValueError(_MULTI_STAGE_DP)
-    if stage.ctx.moe is not None:
-        raise ValueError(_PP_MOE_COMPOSED)
     if stage.ctx.stage_forward is not None:
         # pipeline_stage_forward bypasses the FSDP root's hooks: root embeddings / norm / lm_head would stay sharded.
         raise ValueError(
@@ -649,6 +643,20 @@ class _PPTableStub(nn.Module):
 
     def extra_repr(self):
         return f"layer {self._pp_index}, owned by another pipeline stage"
+
+
+def _read_from_files(table):
+    store = getattr(table, "frozen_table_store", None)
+    if getattr(store, "planes", None):
+        planes = {name: plane.locations for name, plane in store.planes.items()}
+        try:
+            table.frozen_table_store = type(store)(
+                planes, decode = store.decode, mode = "disk", reader = store.reader, name = store.name
+            )
+        except OSError:
+            pass  # files moved after load: the open mapping still reads them
+        table._memo = []
+    return table
 
 
 def _model_adapter(decoder):
@@ -1269,6 +1277,8 @@ def _scaler_called_by(fn, depth = 1):
             scaler = scope.get("unsloth_ga_scale_aux_loss")
             if callable(scaler):
                 return scaler
+        elif "unsloth_ga_scale_aux_loss" in getattr(code, "co_freevars", ()):
+            return fn.__closure__[code.co_freevars.index("unsloth_ga_scale_aux_loss")].cell_contents
         elif depth > 0:
             for name in names:
                 if name.endswith("_forward") and callable(scope.get(name)):
@@ -1385,12 +1395,6 @@ def _refuse_uncarried_router_aux(ctx, kwargs):
         requested = getattr(ctx, "output_router_logits", None)
     if not _router_aux_off(inner, text, requested):
         what = f"output_router_logits is on with router_aux_loss_coef = {_router_aux_coef_of(inner, text)}"
-        if getattr(ctx, "uncarried_composed", False):
-            raise ValueError(
-                f"Unsloth: pipeline parallelism split {type(inner).__name__} (mixture-of-experts) for pp x dp / pp x "
-                f"tp with its router auxiliary loss off, but {what}: the loss is carried between stages on a "
-                "pp-only mesh only. Turn it off (router_aux_loss_coef = 0.0 in SFTConfig) or run pp alone."
-            )
         schedule = getattr(ctx, "uncarried_schedule", None)
         if schedule is not None:
             raise ValueError(
@@ -2074,9 +2078,6 @@ class _StageContext:
         self.uncarried_schedule = (
             None  # an aux-off split on a schedule that does not carry the aux loss
         )
-        self.uncarried_composed = (
-            False  # an aux-off split for pp x dp / pp x tp (carried on a pp-only mesh only)
-        )
         self.ple = None
         self.ple_input = None
         self.ple_output = None
@@ -2682,6 +2683,15 @@ def _check_torch_pipelining():
             )
 
 
+_REENTRANT_ROUTER_AUX = (
+    "Unsloth: pipeline parallelism carries the router auxiliary loss only without gradient checkpointing or "
+    "with torch's non-reentrant one: reentrant checkpointing would drop its gradient. Leave use_reentrant = True "
+    "out of gradient_checkpointing_kwargs. If it still stops (Transformers 4 or TRL below 1), load the model and add "
+    "LoRA with use_gradient_checkpointing = False. Or train without the auxiliary loss (router_aux_loss_coef = 0.0 "
+    "in SFTConfig, or config.output_router_logits = False)."
+)
+
+
 def _refuse_aux_with_reentrant_checkpointing(
     model,
     config,
@@ -2691,13 +2701,7 @@ def _refuse_aux_with_reentrant_checkpointing(
     if not (getattr(config, "output_router_logits", False) if on is None else on):
         return
     if non_reentrant_checkpointing_only(model) is False:
-        raise ValueError(
-            "Unsloth: pipeline parallelism carries the router auxiliary loss only with gradient checkpointing "
-            "off or torch's non-reentrant checkpointing (gradient_checkpointing_kwargs = {'use_reentrant': "
-            "False}); reentrant checkpointing would drop its gradient. Or train without the auxiliary loss "
-            "(router_aux_loss_coef = 0.0 in SFTConfig, or config.output_router_logits = False with a plain "
-            "Trainer)."
-        )
+        raise ValueError(_REENTRANT_ROUTER_AUX)
 
 
 def _check_schedule(model, spec, props):
@@ -2795,6 +2799,30 @@ def _restore_grads(kept):
         p.grad = grad if p.grad is None else p.grad + grad
 
 
+_GATHER_BYTES = 32 * 2**20
+
+
+class _LoraNotSaved(RuntimeError):
+    """Raised by every stage of a pp group at once, with no collective left open."""
+
+
+def _gloo_opens():
+    """Voted on before new_group: one stage without gloo would leave the others waiting in it."""
+    import torch.distributed as dist
+
+    if os.environ.get("UNSLOTH_PP_SAVE_THROUGH_RAM", "1").strip() == "0":
+        return False
+    try:
+        for name in os.environ.get("GLOO_SOCKET_IFNAME", "").split(","):
+            if name:
+                dist.ProcessGroupGloo.create_device(interface = name)
+            else:
+                dist.ProcessGroupGloo.create_default_device()
+        return True
+    except Exception:
+        return False
+
+
 class PipelineParallel:
     """This rank's pipeline stage of a model split by apply_pipeline_parallel."""
 
@@ -2888,6 +2916,7 @@ class PipelineParallel:
             p.requires_grad for p in model.parameters()
         )
         self._unsplit = []
+        self._file_tables = []
         self._tied_keys = ()
         self._tied_differ = False
         self._tied_grad_sent = False
@@ -3153,12 +3182,6 @@ class PipelineParallel:
         _note_trained(self)
         self._check_composed()
         _refuse_media_inputs(kwargs, "step")
-        if self.ctx.moe is not None and (
-            (self.composed and self.ddp_mesh is None)
-            or self.dp_mesh is not None
-            or self.tp_mesh is not None
-        ):
-            raise ValueError(_PP_MOE_COMPOSED)
         if self.parts.adapter is not None and (
             self.composed
             or self.dp_mesh is not None
@@ -3221,7 +3244,7 @@ class PipelineParallel:
         if self._needs_stage_ids():
             step_kwargs[_STAGE_IDS] = input_ids.to(device)
         self.ctx.num_items_in_batch = num_items_in_batch
-        self.ctx.aux_replicas = self.ddp_mesh.size() if self.ddp_mesh is not None else 1
+        self.ctx.aux_replicas = dp_mesh.size() if dp_mesh is not None else 1
         if scaler is not None and scaler.is_enabled():
             scaler.scale(
                 torch.zeros((), device = device)
@@ -3729,12 +3752,103 @@ class PipelineParallel:
             raise ValueError("Unsloth: PipelineParallel.save_adapter needs a PEFT model.")
         return list(adapters)
 
+    def _ram_group(self):
+        import torch.distributed as dist
+
+        from ..nccl_env import GLOO_BESIDE_NCCL, gloo_group_timeout
+
+        if "gloo" in str(dist.get_backend(self.group)):
+            return self.group
+        if "_unsloth_ram_group" not in self.__dict__:
+            group = None
+            if self._every_stage(_gloo_opens()):
+                try:
+                    group = dist.new_group(
+                        list(self._global_ranks),
+                        backend = "gloo",
+                        timeout = gloo_group_timeout(self.group),
+                        use_local_synchronization = True,
+                        group_desc = GLOO_BESIDE_NCCL,
+                    )
+                except Exception:
+                    pass
+                if not self._every_stage(group is not None):
+                    group = None
+            self.__dict__["_unsloth_ram_group"] = group
+        return self.__dict__["_unsloth_ram_group"]
+
+    def _every_stage(self, ok):
+        import torch.distributed as dist
+
+        from .tp_native import _flag_device
+
+        flag = torch.tensor([int(ok)], dtype = torch.int32, device = _flag_device(self.group))
+        dist.all_reduce(flag, op = dist.ReduceOp.MIN, group = self.group)
+        return bool(flag.item())
+
+    def _gather_adapters(
+        self,
+        local,
+        first,
+        failed = None,
+    ):
+        import torch.distributed as dist
+
+        parts, size, most = [[]], 0, 0
+        for adapter, state in (local or {}).items():
+            for key, value in state.items():
+                n = value.numel() * value.element_size()
+                if parts[-1] and size + n > _GATHER_BYTES:
+                    parts.append([])
+                    size = 0
+                parts[-1].append((adapter, key, value))
+                size += n
+                most = max(most, size)
+        plans = [None] * self.num_stages
+        dist.all_gather_object(plans, (len(parts), most, failed), group = self.group)
+        failed = [f"stage {k}: {why}" for k, (_, _, why) in enumerate(plans) if why is not None]
+        if failed:
+            raise _LoraNotSaved(
+                f"Unsloth: the LoRA was not saved ({'; '.join(failed)}). The trained model is unchanged: "
+                "save it again once this is solved."
+            )
+        group = self._ram_group()
+        if group is None:
+            group, room = self.group, True
+            held = self.num_stages + 1 if first else 2
+            from ..out_of_memory import out_of_memory_errors
+
+            need = held * (max(most for _, most, _ in plans) + (1 << 20))
+            try:
+                torch.empty(need, dtype = torch.uint8, device = self.device)
+            except out_of_memory_errors():
+                room = False
+            if not self._every_stage(room):
+                raise _LoraNotSaved(
+                    f"Unsloth: the LoRA was not saved: a card has less than {need / 2**20:.0f} MiB free to collect "
+                    "it. The trained model is unchanged: free some memory (del trainer; gc.collect(); "
+                    "torch.cuda.empty_cache()) and save it again."
+                )
+        gathered = [{adapter: {} for adapter in local} for _ in plans] if first else None
+        for turn in range(max(count for count, _, _ in plans)):
+            got = [None] * self.num_stages if first else None
+            dist.gather_object(
+                parts[turn] if turn < len(parts) else [],
+                got,
+                dst = self._global_ranks[0],
+                group = group,
+            )
+            for stage, part in enumerate(got or ()):
+                for adapter, key, value in part:
+                    gathered[stage].setdefault(adapter, {})[key] = value
+        return gathered
+
     def adapter_state_dict(self, **kwargs):
         """Every stage's PEFT adapter state, merged on pp rank 0 (collective); None on the other ranks."""
         import torch.distributed as dist
         from peft import get_peft_model_state_dict
 
-        local = {}
+        local, failed = {}, None
         raw = gather = None
         back = {}
         experts = contextlib.nullcontext()
@@ -3747,7 +3861,7 @@ class PipelineParallel:
                 from .ep_expert_lists import remote_experts_for_save
                 from .ep_native import ep_full_adapter_state_dict
 
-                full.update(ep_full_adapter_state_dict(self.model, adapter = True))
+                full.update(ep_full_adapter_state_dict(self.model, adapter = True, to_cpu = True))
                 # PEFT >= 0.22 selects by module: it would drop the experts of the other ranks.
                 experts = remote_experts_for_save(self.model)
             # PEFT >= 0.22 gathers DTensors and drops the tp layout; map each selection back.
@@ -3759,27 +3873,44 @@ class PipelineParallel:
                 v = back.get(id(v), v)
                 return _full(v, v, layouts.get(id(v)))
 
-        with torch.no_grad(), experts:
-            for adapter in self._adapters(kwargs):
-                selected = get_peft_model_state_dict(
-                    self.model,
-                    state_dict = raw,
-                    adapter_name = adapter,
-                    save_embedding_layers = kwargs.get("save_embedding_layers", "auto"),
-                )
-                local[adapter] = {
-                    k: (gather(v) if gather is not None else v).detach().to("cpu", copy = True)
-                    for k, v in selected.items()
-                    if not k.startswith(self._foreign_prefixes)
-                }
+        def select():
+            with torch.no_grad(), experts:
+                for adapter in self._adapters(kwargs):
+                    selected = get_peft_model_state_dict(
+                        self.model,
+                        state_dict = raw,
+                        adapter_name = adapter,
+                        save_embedding_layers = kwargs.get("save_embedding_layers", "auto"),
+                    )
+                    local[adapter] = {
+                        k: v if gather is not None else v.detach().to("cpu", copy = True)
+                        for k, v in selected.items()
+                        if not k.startswith(self._foreign_prefixes)
+                    }
+
+        if gather is not None:
+            from .tp_native import _agree_write
+
+            # The gathers below also run over tp / dp: a failing rank must stop those peers too.
+            _agree_write(select, None if self.composed else self.group)
+            with torch.no_grad():
+                for state in local.values():
+                    for k in state:
+                        state[k] = gather(state[k]).detach().to("cpu", copy = True)
+        else:
+            try:
+                select()
+            except Exception as error:
+                if self.num_stages == 1:
+                    raise
+                failed = f"{type(error).__name__}: {error}"
         if self.num_stages == 1:
             if self.composed and dist.get_rank() != 0:
                 return None
             self._merge_tower_adapter(local)
             return local
         first = self.stage_index == 0
-        gathered = [None] * self.num_stages if first else None
-        dist.gather_object(local, gathered, dst = self._global_ranks[0], group = self.group)
+        gathered = self._gather_adapters(local, first, failed)
         if not first or (self.composed and dist.get_rank() != 0):
             return None  # one pp group (the one holding global rank 0) writes
         merged = {adapter: {} for adapter in local}
@@ -3879,9 +4010,16 @@ class PipelineParallel:
                         "Unsloth: the first and the last pipeline stage hold different values of the tied input / "
                         "output embedding, so the model was not saved. Please report this to Unsloth."
                     )
-                type(self.parts.inner).save_pretrained(
-                    self.parts.inner, save_directory, state_dict = whole, **kwargs
-                )
+                stubs = [tables[key] for tables, key, _ in self._file_tables]
+                try:
+                    for tables, key, table in self._file_tables:
+                        tables[key] = table
+                    type(self.parts.inner).save_pretrained(
+                        self.parts.inner, save_directory, state_dict = whole, **kwargs
+                    )
+                finally:
+                    for (tables, key, _), stub in zip(self._file_tables, stubs):
+                        tables[key] = stub
 
         _agree_write(write, None if self.composed else self.group)
 
@@ -3907,10 +4045,16 @@ class PipelineParallel:
             dist.all_gather_object(parts, (tables, fast), group = self.group)
             tables = provenance.merge_provenance([part[0] for part in parts])
             fast = set().union(*(part[1] for part in parts))
-        merged = self.adapter_state_dict(**kwargs)
+        merged = failed = None
+        try:
+            merged = self.adapter_state_dict(**kwargs)
+        except _LoraNotSaved as error:
+            failed = error
 
         def write():
             nonlocal merged
+            if failed is not None:
+                raise failed
             if merged is not None and cast_lora:
                 dtype = self.model.get_input_embeddings().weight.dtype
                 merged = {
@@ -4111,11 +4255,9 @@ def apply_pipeline_parallel(
     parts = _find_parts(model)
     moe = _refuse_unsupported(model, parts, text_only = config.text_only, sync_tied = config.sync_tied)
     aux_off_route = False
-    # The aux loss is carried on a pp-only mesh only.
-    composed = dist.is_initialized() and pp != dist.get_world_size() and not config.replicas
     if (
         moe is not None
-        and (schedule not in _PP_MOE_AUX_SCHEDULES or stages_per_rank != 1 or composed)
+        and (schedule not in _PP_MOE_AUX_SCHEDULES or stages_per_rank != 1)
         and _router_aux_off(parts.inner, _text_config(model))
     ):
         # Aux off: nothing to carry; the stage forward refuses if it is turned on after the split.
@@ -4242,7 +4384,6 @@ def apply_pipeline_parallel(
             parts.inner if aux_off_route else _uncarried_moe_owner(model, parts)
         )
         pp_stage.ctx.uncarried_schedule = schedule if aux_off_route else None
-        pp_stage.ctx.uncarried_composed = bool(aux_off_route and composed)
     if moe is not None:
         pp_stage.ctx.moe = moe
         from ._block_compile import ROUTER_COLLECTORS
@@ -4262,6 +4403,10 @@ def apply_pipeline_parallel(
         for key in list(tables.keys()):
             if int(key) not in owned:
                 stub = _PPTableStub(int(key))
+                if rank == 0 and pp_stage.full_finetuning and not _has_params(tables[key]):
+                    # In no stage's state dict, so save_model puts it back.
+                    table = tables[key] if kept is not None else _read_from_files(tables[key])
+                    pp_stage._file_tables.append((tables, key, table))
                 if kept is not None:
                     kept.append((tables, key, tables[key], stub))
                 tables[key] = stub
@@ -4341,6 +4486,8 @@ def apply_pipeline_parallel(
         from .pp_env import offload_kept
         pp_stage._kept = kept
         offload_kept(pp_stage)
+    for level in _model_chain(model):
+        level.__dict__.pop("_unsloth_checkpointing_holders", None)
     import gc
 
     gc.collect()  # The dropped layers sit in reference cycles: free their weights now.

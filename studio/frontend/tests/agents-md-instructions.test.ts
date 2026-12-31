@@ -153,7 +153,7 @@ test("the global system prompt reaches the model and the recount, not copies or 
   assert.match(recount, /withProjectInstructions\(threadId, safeSystemPrompt, undefined, \{ agentsMd: true, clock \}\)/);
   const section = readSrc("features/settings/components/global-system-prompt-section.tsx");
   const save = section.slice(section.indexOf("const save ="), section.indexOf("return ("));
-  assert.match(save, /setGlobalSystemPrompt\(value\);/);
+  assert.match(save, /await saveGlobalPrompt\(changes, original\)/);
   assert.match(save, /void refreshContextUsage\(\{ invalidate: true \}\);/);
   assert.match(section, /onClick=\{\(\) => save\(\{ systemPrompt: text, systemVariables \}\)\}/);
   assert.match(section, /onSave=\{save\}/);

@@ -644,7 +644,8 @@ def test_download_plan_refuses_a_pick_native_cannot_serve():
         )
 
 
-def test_asset_specs_flux2_klein_selects_encoder_by_variant():
+def test_asset_specs_flux2_klein_selects_encoder_by_variant(monkeypatch):
+    monkeypatch.setattr("core.inference.sd_cpp_args.apple_silicon_machine", lambda: False)
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     fam = detect_family("flux.2-klein")
 
@@ -2676,6 +2677,28 @@ def _start(shift, share):
     return shift * share / (1 + (shift - 1) * share)
 
 
+def test_the_prompt_enhancer_makes_room_for_the_size_that_is_drawn(monkeypatch):
+    from core.inference import diffusion_hires, flux3_prompt_upsampler as pup
+
+    asked = []
+    monkeypatch.setattr(pup, "make_room_for_render", lambda pixels, _cancel: asked.append(pixels))
+    b, server = _redraw_backend("flux.3-klein")
+    b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, upscale = 2.0)
+    sent = server.payloads[-1]
+    assert asked == [sent["width"] * sent["height"]]
+    # Hires fix draws the target, not the requested base.
+    plan = types.SimpleNamespace(target = (1536, 1536), refine_steps = 4)
+    monkeypatch.setattr(diffusion_hires, "plan_sd_cpp", lambda *_a, **_k: plan)
+
+    def _drawn(*_a, **_k):
+        raise RuntimeError("drawn")
+
+    monkeypatch.setattr(b, "_generate_server", _drawn)
+    with pytest.raises(RuntimeError, match = "drawn"):
+        b.generate(prompt = "x", steps = 4, seed = 1, width = 1024, height = 1024, hires = object())
+    assert asked[1:] == [1536 * 1536]
+
+
 @pytest.mark.parametrize("steps", [1, 4, 8, 16, 28, 50])
 def test_native_upscale_with_flux3_klein_starts_where_z_image_starts(steps):
     b, server = _redraw_backend("flux.3-klein")
@@ -3622,13 +3645,23 @@ def test_a_lost_vulkan_device_moves_the_prompt_and_the_decode_off_the_card(monke
     assert b._cpu_backend_forced is False and not persisted
 
 
-@pytest.mark.parametrize("step, moves", [(0, True), (2, False), (4, True)])
-def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatch, step, moves):
+@pytest.mark.parametrize(
+    "gen, moves",
+    [
+        (dict(total_steps = 4, step = 0), True),
+        (dict(total_steps = 4, step = 2), False),
+        (dict(total_steps = 4, step = 4), True),
+        (dict(total_steps = 8, step = 4, passes = (4, 4)), True),
+        (dict(total_steps = 8, step = 6, passes = (4, 4), pass_index = 1, pass_offset = 4), False),
+        (dict(total_steps = 8, step = 8, passes = (4, 4), pass_index = 1, pass_offset = 4), True),
+    ],
+)
+def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatch, gen, moves):
     b, events, _persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
     monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
     flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
     object.__setattr__(b._state, "offload_flags", flags)
-    b._gen = bk._SdGen(total_steps = 4, step = step)
+    b._gen = bk._SdGen(**gen)
     forgotten = []
     monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())

@@ -131,7 +131,7 @@ const CAMERA: PartGroup = {
   ],
 };
 export const CHANGES: PartGroup = {
-  label: "Changes",
+  label: "Edit",
   many: true,
   parts: [
     { label: "No background", words: "Remove the background", tile: [0, 3] },

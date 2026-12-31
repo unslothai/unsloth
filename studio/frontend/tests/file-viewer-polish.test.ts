@@ -25,7 +25,7 @@ test("audio and making speech both read as the bars-only icon", () => {
     "features/hub/catalog/model-inspector.tsx",
     "features/characters/components/editor/voice-editor.tsx",
   ]) {
-    assert.match(read(file), /import \{ AiSpeechIcon \} from "@\/lib\/hugeicons-derived";/, file);
+    assert.match(read(file), /import \{ AiSpeechIcon\b[^}]*\} from "@\/lib\/hugeicons-derived";/, file);
   }
   for (const file of ["components/app-sidebar.tsx", "components/command-palette.tsx", "features/library/file-kind.ts"]) {
     assert.doesNotMatch(read(file), /AudioWave01Icon/, file);

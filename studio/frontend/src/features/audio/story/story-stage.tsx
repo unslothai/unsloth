@@ -9,7 +9,7 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { type Track, toggleTrack, usePlayback } from "@/features/library/audio-playback";
@@ -25,7 +25,7 @@ import type { VoiceCard } from "../records/voice-cards";
 import { languageOf } from "../text-language";
 import { useAudioVoicesStore } from "../stores/audio-voices-store";
 import type { GettingReady } from "../records/getting-ready";
-import { RunArrow } from "@/features/create";
+import { RunArrow, useCreateView } from "@/features/create";
 import { Getting } from "../simple/box";
 import {
   LIFTED,
@@ -152,6 +152,9 @@ const savedCard = (voice: AudioVoice): VoiceCard => ({
 });
 
 const PREVIEW_LETTERS = 160;
+/** Up to here a text is read at every letter, a longer one at a pause in the typing. */
+const LONG_TEXT = 20_000;
+const PAUSE_MS = 300;
 
 function firstLines(story: Story): Map<string, string> {
   const lines = new Map<string, string>();
@@ -169,6 +172,7 @@ export function StoryStage({
   host,
   way,
   text,
+  intent,
   onText,
   onClose,
   onMade,
@@ -176,11 +180,13 @@ export function StoryStage({
   host: StoryHost;
   way: StoryWay;
   text: string;
+  intent?: ReactNode;
   onText: (text: string) => void;
   onClose: () => void;
   onMade: (clipId: string) => void;
 }) {
   const says = WAYS[way];
+  const readButton = useRef<HTMLButtonElement>(null);
   const run = useStoryRun();
   const choices = useStoryDesk((state) => state.choices);
   const picks = useStoryDesk((state) => state.picks);
@@ -189,20 +195,33 @@ export function StoryStage({
   const kept = useStoryDesk((state) => state.voices);
   const running = run.phase === "making" || run.phase === "joining";
   const page = running && run.job ? run.job.text : text;
-  const read = useDeferredValue(page);
+  const empty = page.trim() === "";
+  const [editing, setEditing] = useState(false);
+  const writing = !running && (editing || empty);
+  const [before, setBefore] = useState<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: every letter starts the pause again
+  useEffect(() => {
+    if (before === null) return;
+    const timer = setTimeout(() => setBefore(null), PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [before, text]);
+  const read = useDeferredValue(writing && before !== null ? before : page);
   useEffect(() => deskFor(read), [read]);
   const story = useMemo(() => readStory(read, choices, added), [read, choices, added]);
   const sense = useMemo(() => wordSense(read), [read]);
-  const empty = page.trim() === "";
-  const [editing, setEditing] = useState(false);
   const [atEnd, setAtEnd] = useState(0);
   const [word, setWord] = useState<PickedWord | null>(null);
   const [sayings, setSayings] = useState<readonly Pronunciation[]>([]);
   const [opening, setOpening] = useState<string | null>(null);
   const [pane, setPane] = useState<HTMLElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!pane) return;
+    if (returnFocusRef.current === null) {
+      const active = document.activeElement as HTMLElement | null;
+      if (!pane.contains(active)) returnFocusRef.current = active;
+    }
     const measure = () => setSize({ width: pane.clientWidth, height: pane.clientHeight });
     measure();
     const observer = new ResizeObserver(measure);
@@ -211,8 +230,8 @@ export function StoryStage({
   }, [pane]);
   useEffect(() => {
     if (!pane) return;
-    const from = document.activeElement as HTMLElement | null;
-    pane.focus({ preventScroll: true });
+    const from = returnFocusRef.current;
+    if (!pane.contains(document.activeElement)) pane.focus({ preventScroll: true });
     return () => {
       requestAnimationFrame(() => document.activeElement === document.body && from?.focus({ preventScroll: true }));
     };
@@ -242,7 +261,7 @@ export function StoryStage({
   );
   const colours = useMemo(() => castColours(everyone), [everyone]);
   const lines = useMemo(() => firstLines(story), [story]);
-  const title = story.title ?? (clipTitle(read) || says.name);
+  const title = useMemo(() => story.title ?? (clipTitle(read) || says.name), [story, read, says]);
   const many = story.chapters.length > 1;
   const out = useMemo(
     () => new Set(many ? chapterKeys(story).flatMap((key, i) => (skipped.includes(key) ? [i] : [])) : []),
@@ -258,6 +277,12 @@ export function StoryStage({
     }),
     [read, host.model, host.voiceOption, sayings, story, reading, title, out],
   );
+  const asked = useRef(false);
+  useEffect(() => {
+    if (!asked.current || read !== page) return;
+    asked.current = false;
+    readTheStory(job);
+  }, [read, page, job]);
 
   const hear = useHear(host.model, host.voiceOption, sayings, host.onGetVoices);
   const list: VoiceList = {
@@ -344,7 +369,6 @@ export function StoryStage({
   const onSide = size.height < 480 && size.width >= 600;
   const narrow = size.width < 720 && !onSide;
   const tight = size.width < 1100;
-  const writing = !running && (editing || empty);
   useEffect(() => {
     if (read !== page || useStoryDesk.getState().voices !== kept || host.model === null || !voicesKnown) return;
     if (!writing) keepVoices(cast.voices);
@@ -436,16 +460,21 @@ export function StoryStage({
         </ul>
       )}
       {note && (
-        <div className="grid justify-items-start gap-3 rounded-[20px] bg-wash-4 p-4">
-          <p className="text-pretty text-ui-14 leading-snug text-[var(--quiet)]">
+        <div className="grid grid-cols-1 justify-items-start gap-3 rounded-[20px] bg-wash-4 p-4">
+          <p className="text-pretty text-ui-14 leading-snug text-[var(--quiet)] [overflow-wrap:anywhere]">
             {list.voices.length === 1
               ? "This model has one voice, so it reads every part."
               : `There are only ${inWords(list.voices.length)} voices to choose from, so ${listed(cast.sharing.slice(0, 4).map(({ name }) => name))}${cast.sharing.length > 4 ? " and others" : ""} ${cast.sharing.length === 1 ? "shares" : "share"} one with somebody else.`}
           </p>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex max-w-full flex-wrap gap-1.5">
             {list.onAdd && wants && (
-              <button type="button" onClick={() => list.onAdd?.(wants)} className={cn(SOFT_BUTTON, LIFTED)}>
-                Add a voice for {wants.name}
+              <button
+                type="button"
+                title={`Add a voice for ${wants.name}`}
+                onClick={() => list.onAdd?.(wants)}
+                className={cn(SOFT_BUTTON, LIFTED, "max-w-full")}
+              >
+                <span className="truncate">Add a voice for {wants.name}</span>
               </button>
             )}
             <button type="button" onClick={host.onGetVoices} className={cn(SOFT_BUTTON, LIFTED)}>
@@ -535,27 +564,35 @@ export function StoryStage({
         />
         {size.width > 0 && (
           <>
-            <div
-              className={cn(
-                "flex shrink-0 items-center justify-between",
-                narrow ? "sticky top-0 z-10 bg-[var(--ground)] py-2.5 pl-5 pr-3" : "py-3 pl-8 pr-6 low:py-1 low:pl-6",
-              )}
-            >
-              <p className="font-heading text-ui-21 font-medium">{says.name}</p>
-              <SmallButton icon={Cancel01Icon} label="Close" onClick={onClose} className="size-10 [&_svg]:size-5" />
-            </div>
+            {(narrow || !intent) && (
+              <div
+                className={cn(
+                  "flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2",
+                  narrow ? "sticky top-0 z-10 bg-[var(--ground)] py-2.5 ps-5 pe-3" : "py-3 ps-8 pe-6 low:py-1 low:ps-6",
+                )}
+              >
+                <p className="font-heading text-ui-21 font-medium">{says.name}</p>
+                <SmallButton icon={Cancel01Icon} label="Close" onClick={onClose} className="size-10 [&_svg]:size-5" />
+                {intent && narrow && (
+                  <div className="@container/list w-full min-w-0 pe-2">{intent}</div>
+                )}
+              </div>
+            )}
             <div
               className={cn(
                 narrow
                   ? "flex flex-auto flex-col"
-                  : "mx-auto grid min-h-0 w-full max-w-[calc(76rem*var(--ui-space-scale,1))] flex-1 grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)] low:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)] low:px-6 low:pb-4 low:pt-0 grid-rows-[minmax(0,1fr)] gap-[clamp(1.5rem,3.5vw,3.5rem)] px-8 pb-8 pt-[clamp(0.25rem,3vh,2rem)]",
+                  : cn(
+                      "mx-auto grid min-h-0 w-full max-w-[calc(76rem*var(--ui-space-scale,1))] flex-1 grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)] low:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)] low:px-6 low:pb-4 low:pt-0 grid-rows-[minmax(0,1fr)] gap-[clamp(1.5rem,3.5vw,3.5rem)] px-8 pb-8",
+                      intent ? "pt-[clamp(1.25rem,5vh,3.25rem)]" : "pt-[clamp(0.25rem,3vh,2rem)]",
+                    ),
               )}
             >
             <section aria-label="Who speaks" className="min-h-0 shrink-0">
               <Paper
                 content={story}
                 className={cn(
-                  "grid content-start gap-5",
+                  "grid grid-cols-1 content-start gap-5",
                   narrow ? "px-5 pb-6 pt-2" : "hover-scrollbar -mx-3 max-h-full overflow-y-auto px-3 pb-4 pt-1",
                 )}
               >
@@ -564,7 +601,10 @@ export function StoryStage({
             </section>
             <section
               aria-label={title}
-              className={cn("relative flex min-h-0 flex-col", narrow && "flex-auto")}
+              className={cn(
+                "relative flex min-h-0 flex-col",
+                narrow ? "flex-auto" : "gap-3.5",
+              )}
             >
               <div className={cn("relative flex min-h-0 flex-col", narrow ? "flex-auto" : "flex-[0_1_auto]")}>
             <div
@@ -582,6 +622,9 @@ export function StoryStage({
               >
                 {writing ? (
                   <Writing
+                    onRead={() => {
+                      if (!useCreateView.getState().dictating) readButton.current?.click();
+                    }}
                     text={text}
                     label={`The ${way}`}
                     hint={says.hint}
@@ -589,6 +632,7 @@ export function StoryStage({
                     atEnd={atEnd}
                     onText={(next, pasted) => {
                       if (empty && !pasted) setEditing(true);
+                      setBefore((had) => (pasted || next.length <= LONG_TEXT ? null : (had ?? page)));
                       onText(next);
                       if (empty && pasted) toTop();
                     }}
@@ -621,7 +665,7 @@ export function StoryStage({
               </Paper>
               <footer
                 className={cn(
-                  "grid gap-3 p-3.5",
+                  "grid grid-cols-1 gap-3 p-3.5",
                   narrow &&
                     "sticky bottom-0 bg-[var(--sheet)] before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-7 before:bg-linear-to-t before:from-[var(--sheet)] before:to-transparent pb-[max(0.875rem,env(safe-area-inset-bottom))]",
                 )}
@@ -638,8 +682,11 @@ export function StoryStage({
                   />
                 )}
                 {unfinished !== null && (
-                  <div className="bg-wash-5 flex items-center gap-3 rounded-2xl py-1.5 pl-4 pr-1.5">
-                    <p className="min-w-0 flex-1 truncate text-ui-14">{`${unfinished} is not finished.`}</p>
+                  <div className="bg-wash-5 flex flex-wrap items-center gap-x-3 rounded-2xl py-1.5 pl-4 pr-1.5">
+                    <p title={unfinished} className="flex min-w-0 flex-1 basis-56 py-1.5 pr-2.5 text-ui-14">
+                      <span dir="auto" className="truncate">{unfinished}</span>
+                      <span className="shrink-0 whitespace-pre"> is not finished.</span>
+                    </p>
                     <button
                       type="button"
                       onClick={() => {
@@ -647,13 +694,14 @@ export function StoryStage({
                         const next = backToStory();
                         if (next !== null) change(next, unfinished, desk);
                       }}
-                      className={cn(SMALL, "shrink-0")}
+                      className={cn(SMALL, "ms-auto shrink-0")}
                     >
                       Go back to it
                     </button>
                   </div>
                 )}
                 <Progress
+                  readButton={readButton}
                   job={job}
                   ours={ours}
                   empty={empty}
@@ -666,12 +714,16 @@ export function StoryStage({
                   onRead={() => {
                     setEditing(false);
                     setWord(null);
-                    readTheStory(job);
+                    if (read === page) readTheStory(job);
+                    else asked.current = true;
                   }}
                 />
               </footer>
             </div>
             </div>
+            {intent && !narrow && (
+              <div className="@container/list shrink-0">{intent}</div>
+            )}
             </section>
             </div>
           </>
@@ -703,6 +755,7 @@ function Paper({
 }
 
 function Writing({
+  onRead,
   text,
   label,
   hint,
@@ -714,6 +767,7 @@ function Writing({
   label: string;
   hint: string;
   autoFocus: boolean;
+  onRead: () => void;
   atEnd: number;
   onText: (text: string, pasted: boolean) => void;
 }) {
@@ -734,7 +788,13 @@ function Writing({
       ref={box}
       value={text}
       onKeyDown={(event) => {
-        if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+        if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+        if (event.metaKey || event.ctrlKey) {
+          event.preventDefault();
+          onRead();
+          return;
+        }
+        if (event.shiftKey) return;
         const { value, selectionStart, selectionEnd } = event.currentTarget;
         const answer = selectionStart === selectionEnd ? answerTo(value, selectionStart) : null;
         if (answer && document.execCommand("insertText", false, answer)) event.preventDefault();
@@ -826,6 +886,7 @@ const aboutLong = (seconds: number) => {
 };
 
 function Progress({
+  readButton,
   job,
   ours,
   empty,
@@ -837,6 +898,7 @@ function Progress({
   onGetVoices,
   onRead,
 }: {
+  readButton: RefObject<HTMLButtonElement | null>;
   job: StoryJob;
   ours: boolean;
   empty: boolean;
@@ -880,16 +942,16 @@ function Progress({
     const next = noModel && run.job ? run.job : job;
     const bad = (run.job?.parts ?? []).flatMap(({ lines }) => lines.filter(({ id }) => run.failed[id]));
     return (
-      <div className="grid gap-3.5">
+      <div className="grid grid-cols-1 gap-3.5">
         <p role="alert" className="px-1.5 text-ui-15 font-medium">
           {bad.length === 1 ? "One line could not be read." : `${bad.length} lines could not be read.`} The rest is ready.
         </p>
-        <ul className="story-scroll grid max-h-40 gap-2 overflow-y-auto">
+        <ul className="story-scroll grid max-h-40 grid-cols-1 gap-2 overflow-y-auto">
           {bad.map((line) => (
-            <li key={line.id} className="bg-wash-5 flex items-center gap-3 rounded-2xl py-1.5 pl-4 pr-1.5">
+            <li key={line.id} className="bg-wash-5 flex items-center gap-3 rounded-lg py-1.5 pl-4 pr-1.5">
               <p className="min-w-0 flex-1 text-ui-14">
                 <span className="block truncate font-medium">{line.text}</span>
-                <span className="line-clamp-2 text-ui-13 text-[var(--quiet)]">{run.failed[line.id]}</span>
+                <span className="line-clamp-2 text-ui-13 text-[var(--quiet)] [overflow-wrap:anywhere]">{run.failed[line.id]}</span>
               </p>
               <button type="button" onClick={() => tryAgain(next, line.id)} className={cn(SMALL, "shrink-0")}>
                 Try again
@@ -934,9 +996,9 @@ function Progress({
               ? "Something else is being made. This can start after it."
               : null;
   return (
-    <div className="grid gap-2.5">
+    <div className="grid grid-cols-1 gap-2.5">
       {stopped && run.error && (
-        <p role="alert" className="px-1.5 text-pretty text-ui-14 text-destructive">
+        <p role="alert" className="px-1.5 text-pretty text-ui-14 text-destructive [overflow-wrap:anywhere]">
           It stopped: {run.error}
         </p>
       )}
@@ -968,11 +1030,12 @@ function Progress({
               </button>
             )}
             {done ? (
-              <button type="button" disabled={busy || nothing} onClick={onRead} className={PILL}>
+              <button ref={readButton} type="button" disabled={busy || nothing} onClick={onRead} className={PILL}>
                 Read it again
               </button>
             ) : (
               <RunArrow
+                ref={readButton}
                 label={
                   stopped
                     ? run.ready > 0
@@ -1098,6 +1161,7 @@ function Chapters({ story, out }: { story: Story; out: ReadonlySet<number> }) {
                 type="button"
                 role="checkbox"
                 aria-checked={checked}
+                title={title}
                 {...PICK}
                 className={row}
                 onClick={() =>

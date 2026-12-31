@@ -3,10 +3,34 @@
 
 import { createContext } from "react";
 import { create } from "zustand";
+import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { useBrowserStore } from "@/features/browser/store";
 import { useSelectionQuotes } from "./quotes/selection-quotes-store";
 
 export const SideChatOriginContext = createContext<() => string>(() => "");
+
+// Until its first message a new chat's key is not the id its files are stored under.
+const useNewChatThreads = create<{ byChat: Record<string, string> }>(() => ({ byChat: {} }));
+
+let newItem: string | null = null;
+
+export function followMainThread(chat: string, itemId: string, threadId: string | null): void {
+  if (!threadId) newItem = itemId;
+  const keyIsThread = !threadId || threadOfChatKey(chat) === threadId;
+  // The key and the thread do not change together when another chat is opened.
+  if (!keyIsThread && newItem !== itemId) return;
+  if (threadId) newItem = null;
+  const { [chat]: _known, ...byChat } = useNewChatThreads.getState().byChat;
+  useNewChatThreads.setState({ byChat: keyIsThread ? byChat : { ...byChat, [chat]: threadId } });
+}
+
+export function threadOfChat(chat: string, { byChat } = useNewChatThreads.getState()): string | null {
+  return byChat[chat] ?? threadOfChatKey(chat);
+}
+
+export function useThreadOfChat(chat: string): string | null {
+  return useNewChatThreads((state) => threadOfChat(chat, state));
+}
 
 type MainChat = { chat: () => string; composerKey: () => string };
 

@@ -20,7 +20,7 @@ import {
 import { EMBEDDING_TAGS, estimateSizeFromDtypes } from "../lib/hf-model-meta";
 import { mergeTaskIterators } from "../lib/merge-task-iterators";
 import { detectBaseModel } from "../lib/model-capabilities";
-import { isGgufLike } from "../lib/model-identifiers";
+import { hubRepoIsGguf, isGgufLike } from "../lib/model-identifiers";
 import { ggufRepoParams } from "@/lib/model-size";
 import { type FreshRankable, rankFresh } from "../lib/fresh-ranking";
 import { type ProviderLogo, resolveOwnerProviderLogo } from "../lib/provider-logos";
@@ -113,6 +113,7 @@ export interface HfModelResult {
   id: string;
   downloads: number;
   likes: number;
+  statsUnknown?: boolean;
   private?: boolean;
   gated?: false | "auto" | "manual";
   totalParams?: number;
@@ -238,15 +239,7 @@ function makeMapModel(
       return null;
     }
     const isEmbedding = m.tags?.some((t) => EMBEDDING_TAGS.has(t));
-    // A "gguf"-tagged diffusers pipeline ships no .gguf files.
-    const isDiffusersPipeline =
-      m.library_name?.toLowerCase() === "diffusers" ||
-      Boolean(m.tags?.some((tag) => tag.toLowerCase().startsWith("diffusers:")));
-    const isGguf =
-      isGgufLike(m.name) ||
-      Boolean(m.gguf) ||
-      (Boolean(m.tags?.some((tag) => tag.toLowerCase() === "gguf")) &&
-        !isDiffusersPipeline);
+    const isGguf = hubRepoIsGguf(m);
     if (excludeGguf && isGguf) {
       return null;
     }

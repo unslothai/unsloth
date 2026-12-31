@@ -274,7 +274,7 @@ def test_scaled_layer_weight_keeps_its_packed_source_charged(tmp_path, monkeypat
 
 
 def test_reader_types_restore_after_the_last_overlapping_reader():
-    import transformers.integrations.gguf.dequant as dequant_module
+    dequant_module = pytest.importorskip("transformers.integrations.gguf.dequant")
 
     before = dict(dequant_module.GGML_BLOCK)
     outer = gp._gguf_reader_types()

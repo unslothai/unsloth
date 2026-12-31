@@ -280,12 +280,14 @@ def _gguf_dequant_compilable(
     family_allows_compile: bool,
     target: Any = None,
 ) -> bool:
+    from .._triton_guard import card_below_triton  # noqa: PLC0415
     return (
         is_gguf
         and on_cuda
         and family_allows_compile
         and not rocm_compile_switched_off(target)
         and torch_compile_runtime_available()
+        and card_below_triton(getattr(target, "ordinal", None)) is None
     )
 
 
@@ -491,15 +493,17 @@ def family_compiles_regionally(family: Any) -> bool:
     if source == "" or re.search(r"^    _repeated_blocks = \[\s*[\"']", body, re.M):
         return True
     # `import diffusers` imports torch._dynamo, so wait for the torch warm-up first.
+    window: Any = nullcontext()
     try:
         from loggers import get_logger
-        from utils.torch_warmup import close_dynamo_import_window
-        close_dynamo_import_window(get_logger(__name__))
+        from utils.torch_warmup import diffusers_import_window
+        window = diffusers_import_window(get_logger(__name__))
     except Exception:  # noqa: BLE001, S110 - optimisation only
         pass
     try:
-        import diffusers
-        cls = getattr(diffusers, name, None)
+        with window:
+            import diffusers
+            cls = getattr(diffusers, name, None)
     except Exception:  # noqa: BLE001 - an unanswerable probe keeps today's behaviour
         return True
     if cls is None or not hasattr(cls, "_repeated_blocks"):
@@ -994,6 +998,16 @@ def arm_graphs_after_placement(
                     "diffusion.cuda_graph: off for this load (both guidance branches share each streamed "
                     "block's upload instead)"
                 )
+            return applied
+        from .diffusion_multigpu import paged_replica_planned  # noqa: PLC0415 - import cycle
+
+        if paged_replica_planned(pipe):
+            # the router takes the slot a whole-module graph replays from
+            cuda_graph.uninstall_all(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+            pipe._unsloth_cuda_graphs = ()
+            pipe._unsloth_cuda_graph_after_placement = False
+            pipe._unsloth_cuda_graph_reason = "a second card runs the other guidance branch"
+            applied["cuda_graph"] = False
             return applied
         from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
 
@@ -1898,6 +1912,14 @@ def is_compile_failure(exc: BaseException) -> bool:
     except Exception:  # noqa: BLE001
         pass
     try:
+        from torch._inductor import exc as inductor_exc
+        for name in ("GPUTooOldForTriton", "TritonMissing"):
+            kind = getattr(inductor_exc, name, None)
+            if isinstance(kind, type):
+                kinds.append(kind)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         # Dynamo passes this AssertionError on unwrapped.
         from torch._dynamo.symbolic_convert import SpeculationLogDivergence
         kinds.append(SpeculationLogDivergence)
@@ -2600,6 +2622,24 @@ def _fuse_qkv(pipe: Any, logger: Any) -> bool:
             except Exception as exc:  # noqa: BLE001 - optimisation only
                 _warn(logger, "fuse_qkv_projections", exc)
     return engaged
+
+
+def unfuse_qkv(pipe: Any) -> None:
+    unet = _denoiser_unet(pipe)
+    vae = getattr(pipe, "vae", None)
+    for module in (*(_denoiser_dits(pipe) if unet is None else [unet]), vae):
+        if not callable(getattr(module, "unfuse_qkv_projections", None)):
+            continue
+        parts = [m for m in module.modules() if m.__dict__.get("fused_projections") is True]
+        if not parts:
+            continue
+        restore_unfused_projections(module)
+        module.unfuse_qkv_projections()
+        for part in parts:
+            for name in ("to_qkv", "to_kv", "to_added_qkv"):
+                if hasattr(part, name):
+                    delattr(part, name)
+            part.fused_projections = False
 
 
 DROP_UNFUSED_QKV_ENV = "UNSLOTH_DIFFUSION_DROP_UNFUSED_QKV"

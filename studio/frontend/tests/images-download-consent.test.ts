@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
 import ts from "./helpers/typescript.mjs";
 import type { DiffusionDownloadPlan, DiffusionLoadRequest } from "../src/features/images/api.ts";
@@ -11,13 +12,21 @@ import type {
 } from "../src/components/image-download-consent-dialog.tsx";
 import type { useImageDownloadConsent } from "../src/features/images/image-download-consent.tsx";
 import { pickReleasedWhileNewest } from "../src/features/images/lib/generate-gate.ts";
+import type { DownloadOffer } from "../src/features/media-catalog/download-offers.ts";
 import { createPickGuard } from "../src/lib/diffusion-gguf-pick.ts";
 import {
+  askedModelName,
   canChooseImageEncoder,
   diffusionStagingEntries,
+  needsOnlyAssets,
+  pinnedPipelinePath,
   stagedDownloadLabel,
 } from "../src/lib/diffusion-pipeline-load-target.ts";
+import { loadedSpeedControls } from "../src/features/images/lib/loaded-controls.ts";
 import { readSrc } from "./helpers/kit.ts";
+
+register("./helpers/settings-api-resolver.mjs", import.meta.url);
+const { isFilesNotHereRefusal, isLoadCancelled, loadRequestError } = await import("../src/lib/multi-model-refusal.ts");
 
 type Consent = Parameters<ReturnType<typeof useImageDownloadConsent>["requestConsent"]>[0];
 type Settings = Partial<DiffusionLoadRequest>;
@@ -27,6 +36,11 @@ const checkpoint = { repo_id: repo, gguf_filename: gguf.filename, files: [gguf.f
 const companion = { repo_id: "unsloth/Qwen-Image-2.1-FP8", gguf_filename: null, files: ["vae/model.safetensors"], bytes: 2, checkpoint: false };
 const encoder = { ...companion, files: ["Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors"], bytes: 9_300_000_000 };
 const cached = { reused_text_encoder: "fp8" } as const;
+
+const offer = (kind: "fast_fp8" | "gguf", repoId: string, more = {}) =>
+  ({ kind, repoId, loadKind: kind === "gguf" ? "gguf" : "pipeline", title: "", note: "", best: false, needsCard: false, ...more }) as DownloadOffer;
+const FAST = offer("fast_fp8", "unsloth/Qwen-Image-2.1");
+const GGUF = offer("gguf", repo, { filename: gguf.filename, quant: "Q4" });
 
 // Execute the page callback with a fake backend, staged-download manager and dialog.
 const source = readSrc("features/images/images-page.tsx");
@@ -56,7 +70,9 @@ function setup(
     advanced?: Settings;
     downloadOnly?: boolean;
     planError?: boolean;
+    agreed?: string;
     upgradeReady?: Promise<void>;
+    second?: () => Promise<Partial<DiffusionDownloadPlan>>;
     choose?: (request: Consent) => Promise<ImageDownloadChoice | null>;
   } = {},
 ) {
@@ -68,6 +84,9 @@ function setup(
   const errors: string[] = [];
   const notifications: string[] = [];
   const refusals: unknown[] = [];
+  const engines: object[] = [];
+  const taken: DownloadOffer[] = [];
+  const agreedOffer = { current: options.agreed ?? null };
   const pendingStagedLoad = { current: null as { advanced: Settings } | null };
   const pickGuard = createPickGuard();
   const noOp = () => {};
@@ -77,6 +96,7 @@ function setup(
     pendingConsent: { current: null },
     pickSeq: { current: 0 },
     pendingStagedLoad,
+    dropDeploy: noOp,
     pendingLoadEntries: { current: null },
     stagedLoadDeferred: { current: false },
     stagedQuantRevert: { current: null },
@@ -110,6 +130,7 @@ function setup(
       plans.push(advanced);
       if (options.planError) throw new Error("Hub unavailable");
       if (_repo === "other/repo") return { entries: [checkpoint], total_bytes: checkpoint.bytes };
+      if (plans.length === 2 && options.second) return options.second();
       if (plans.length === 2) {
         await options.upgradeReady;
         return { entries: [encoder], total_bytes: encoder.bytes };
@@ -121,8 +142,22 @@ function setup(
       prompts.push(request);
       return options.choose ? options.choose(request) : { ...request, upgrade: false };
     },
+    askedModelName,
     canChooseImageEncoder,
+    needsOnlyAssets,
+    agreedOffer,
+    takeOfferRef: { current: (offer: DownloadOffer) => { taken.push(offer); } },
+    offersOf: (pick: { kind?: string }, planOf: NonNullable<Consent["offers"]>["planOf"]) => ({
+      offers: [FAST, GGUF],
+      picked: pick.kind === "gguf" ? "gguf" : "fast_fp8",
+      planOf,
+    }),
+    engineModelKey: (id: string, file: string) => `${id}|${file}`,
+    setEngineChoices: (update: (all: object) => object) => { engines.push(update({})); },
+    readEngineChoices: () => ({}),
+    withEngineChoice: (_all: object, key: string, engine: string) => ({ [key]: engine }),
     diffusionStagingEntries,
+    pinnedPipelinePath,
     stagedDownloadLabel,
     setPlannedPrecisionOptions: noOp,
     gpuSelectionKey: noOp,
@@ -135,7 +170,7 @@ function setup(
     } },
   };
   const run = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
-  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
+  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, engines, taken, agreedOffer, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
 }
 
 test("a fully cached Images pick still offers the verified encoder choice before loading", async () => {
@@ -166,6 +201,64 @@ test("selecting INT8 replans the same settings, stages only the accepted files a
   assert.deepEqual(flow.pendingStagedLoad.current?.advanced, {
     ...flow.plans[1], require_cached_text_encoder: "int8", local_files_only: true,
   });
+});
+
+test("the engine taken in the window is the one that loads, and it is kept for the file", async () => {
+  const native = { ...companion, repo_id: repo, files: ["vae.safetensors"], bytes: 1 };
+  const flow = setup({ entries: [checkpoint, companion], engine: "diffusers" }, {
+    second: async () => ({ entries: [checkpoint, native], total_bytes: 11, engine: "sd_cpp" }),
+    choose: async ({ offers }) => {
+      assert.ok(offers);
+      assert.equal(offers.picked, "gguf");
+      return { ...await offers.planOf(GGUF, "sd_cpp"), upgrade: false, offer: GGUF, engine: "sd_cpp" };
+    },
+  });
+  await flow.run(repo, gguf);
+  assert.equal(flow.plans[1].engine, "sd_cpp");
+  assert.deepEqual(flow.staged, [diffusionStagingEntries([checkpoint, native], repo, gguf)]);
+  assert.equal(flow.pendingStagedLoad.current?.advanced.engine, "sd_cpp");
+  assert.deepEqual(flow.engines, [{ [`${repo}|Q4.gguf`]: "sd_cpp" }]);
+  const kept = setup({ entries: [checkpoint, companion], engine: "diffusers" });
+  await kept.run(repo, gguf);
+  assert.equal(kept.pendingStagedLoad.current?.advanced.engine, "auto");
+  assert.deepEqual(kept.engines, []);
+});
+
+test("another build taken in the window is picked instead, and its own files are not asked for again", async () => {
+  const dense = { ...checkpoint, repo_id: FAST.repoId, gguf_filename: null, files: ["transformer/model.safetensors"] };
+  const flow = setup({ entries: [checkpoint, companion] }, {
+    second: async () => ({ entries: [dense], total_bytes: 10 }),
+    choose: async ({ offers }) => ({ ...await offers!.planOf(FAST), upgrade: false, offer: FAST }),
+  });
+  assert.equal(await flow.run(repo, gguf), true);
+  assert.deepEqual(flow.taken, [FAST]);
+  assert.deepEqual([flow.staged.length, flow.loads.length, flow.pendingStagedLoad.current], [0, 0, null]);
+  const agreed = flow.agreedOffer.current;
+  assert.ok(agreed);
+  const next = setup({ entries: [dense] }, { agreed });
+  await next.run(FAST.repoId, { kind: "pipeline" });
+  assert.deepEqual([next.prompts.length, next.staged.length, next.agreedOffer.current], [0, 1, null]);
+  // Other files than those agreed to are asked for.
+  const other = setup({ entries: [dense, companion] }, { agreed });
+  await other.run(FAST.repoId, { kind: "pipeline" });
+  assert.equal(other.prompts.length, 1);
+});
+
+test("a load that bakes LoRAs in offers no other build, which would load without them", async () => {
+  const loras = [{ id: "trained", weight: 1 }];
+  const flow = setup({ entries: [checkpoint, companion] });
+  await flow.run(repo, { kind: "pipeline" }, "hub", undefined, false, undefined, true, { loras });
+  assert.equal(flow.prompts[0].offers, null);
+  assert.deepEqual(flow.pendingStagedLoad.current?.advanced.loras, loras);
+  const plain = setup({ entries: [checkpoint, companion] });
+  await plain.run(repo, { kind: "pipeline" });
+  assert.ok(plain.prompts[0].offers);
+});
+
+test("a model that is here and lacks only its helpers has no other build to choose", async () => {
+  const flow = setup({ entries: [companion] });
+  await flow.run(repo, gguf);
+  assert.equal(flow.prompts[0].offers, null);
 });
 
 test("cancelling a cached or new model's companion download starts neither a job nor a load", async () => {
@@ -400,6 +493,94 @@ test("a remembered model or LoRA reload preserves its precision and files throug
   }
 });
 
+function reloadFlow(answer: (request: Settings) => Promise<unknown>, accept: boolean) {
+  const flow = setup({ entries: [{ ...checkpoint, gguf_filename: null, files: ["transformer/model.safetensors"] }] }, {
+    choose: async (request) => accept ? { ...request, upgrade: false } : null,
+  });
+  const requests: Settings[] = [];
+  const failures: unknown[] = [];
+  const controls: Record<string, unknown> = {};
+  const set = (name: string) => (value: unknown) => { controls[name] = value; };
+  const noOp = () => {};
+  const last = { repoId: "org/model" };
+  const lastLoad = { current: last };
+  const scope = {
+    pendingRecalledGeneration: { current: null },
+    replanReloadRef: { current: (id: string, opts: unknown, snapshot: Settings) =>
+      flow.run(id, opts, "hub", undefined, true, undefined, true, snapshot) },
+    status: { loaded: true, resolved: {
+      speed_mode: { requested: null, value: "deferred", source: "auto" },
+      transformer_cache: { requested: "static", value: "static", source: "explicit" },
+      cpu_offload: { requested: null, value: false, source: "auto" },
+    } },
+    setExternalModelId: noOp, pollTimer: { current: null }, cancelSeq: { current: 0 }, loadSeq: { current: 0 },
+    pickSeq: { current: 0 }, pendingStart: { current: null }, dismissLoadAnyway: noOp, dismissLoadToast: noOp,
+    setBusy: set("busy"), lastLoadSig: { current: null }, lastLoad, lastLoadRevert: { current: null }, lastLoadAttempt: { current: null },
+    loadToast: { open: noOp, update: noOp }, pickToast: { take: noOp }, IDLE_PROGRESS: {}, SAVING_PROGRESS: {},
+    currentLoadAdvanced: () => assert.fail("a reload keeps its own settings"), nativeLoadAdvanced: (picked: Settings) => picked,
+    engineFor: () => undefined, engineSelection: { current: {} }, sendsEngine: () => false, sendsTransformerQuant: () => true,
+    bakedLorasOnLoad: { current: false }, componentFileFields: () => ({}), rememberPendingImageLoad: noOp, clearPendingImageLoad: noOp,
+    setCanReapply: noOp, readAllowOversizedLoad: () => false, retryWhileCurrent: noOp, watchSavingPhase: () => ({ stop: noOp }),
+    getDiffusionLoadProgress: noOp, hfApiToken: noOp, getHfToken: noOp, pendingEvicted: { current: [] }, evictedSlotsFrom: () => [], resyncEvicted: noOp,
+    loadDiffusionModel: (request: Settings) => (requests.push(request), answer(request)),
+    pollLoadProgress: noOp, setEngineSeed: noOp, dropRefusedLoras: noOp, offerLoadAnywayFor: () => false,
+    reportLoadFailure: (error: unknown) => failures.push(error), refreshStatus: async () => {}, setFailedLoadReseed: () => { controls.reseeded = true; },
+    setSpeedMode: set("speed"), setTransformerCache: set("cache"), setCpuOffload: set("offload"),
+    isFilesNotHereRefusal, isLoadCancelled, loadedSpeedControls,
+  };
+  const load = new Function(...Object.keys(scope), callbackBody("handleLoad"))(...Object.values(scope));
+  return { flow, load, requests, failures, controls, kept: () => lastLoad.current === last };
+}
+
+const filesNotHere = async () => {
+  throw await loadRequestError(new Response(JSON.stringify({ detail: "org/model needs 7.8 GB of files" }), {
+    status: 409, headers: { "x-unsloth-refusal": "files-not-here" },
+  }));
+};
+
+test("a reload whose files are not here asks for them, and Cancel shows the loaded model's settings again", async () => {
+  const cancelled = reloadFlow(filesNotHere, false);
+  assert.equal(await cancelled.load("org/model", { kind: "pipeline" }, { speed_mode: "off", cpu_offload: true }, undefined, true), false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cancelled.requests.length, 1);
+  assert.equal(cancelled.requests[0].local_files_only, true);
+  assert.equal(cancelled.flow.prompts.length, 1);
+  assert.equal(cancelled.flow.staged.length, 0);
+  assert.equal(cancelled.flow.loads.length, 0);
+  assert.deepEqual(cancelled.failures, []);
+  assert.equal(cancelled.kept(), true);
+  assert.deepEqual(cancelled.controls, { busy: null, speed: "auto", cache: "static", offload: false, reseeded: true });
+
+  const accepted = reloadFlow(filesNotHere, true);
+  assert.equal(await accepted.load("org/model", { kind: "pipeline" }, { speed_mode: "off" }, undefined, true), true);
+  assert.equal(accepted.requests.length, 1);
+  assert.equal(accepted.flow.staged.length, 1);
+  assert.equal(accepted.flow.plans[0].speed_mode, "off");
+  assert.equal(accepted.flow.plans[0].local_files_only, undefined);
+  assert.equal(accepted.flow.pendingStagedLoad.current?.advanced.speed_mode, "off");
+  assert.deepEqual(accepted.controls, { busy: null });
+});
+
+test("only a reload refused for its files asks: other loads and other refusals show their error", async () => {
+  const first = reloadFlow(filesNotHere, true);
+  assert.equal(await first.load("org/model", { kind: "pipeline" }, { speed_mode: "off", local_files_only: true }), false);
+  const other = reloadFlow(async () => { throw new Error("no"); }, true);
+  assert.equal(await other.load("org/model", { kind: "pipeline" }, { speed_mode: "off" }, undefined, true), false);
+  for (const flow of [first, other]) {
+    assert.equal(flow.flow.prompts.length, 0);
+    assert.equal(flow.failures.length, 1);
+    assert.equal("speed" in flow.controls, false);
+  }
+});
+
+test("a load that did not start is no pending change once the loaded model's settings are back", () => {
+  assert.match(source, /build: `[^`]*\$\{resolvedKey\}\|\$\{failedLoadReseed\}`/);
+});
+
+test("Load anyway after a refused reload is still a reload, so it asks for missing files too", () => {
+  assert.match(source, /retryLoadRef\.current\?\.\(repoId, opts, \{ \.\.\.picked, allow_oversized_load: true \}, undefined, reload\)/);
+});
+
 test("Auto carries a planned BF16 encoder through both staged and already cached loads", async () => {
   const dense = { ...companion, files: ["text_encoder/model.safetensors"] };
   for (const entries of [[], [dense], [{ ...dense, checkpoint: true }]]) {
@@ -409,5 +590,26 @@ test("Auto carries a planned BF16 encoder through both staged and already cached
     assert.equal(settings.local_files_only, true);
     assert.equal(settings.planned_te_bf16_auto, true);
     assert.equal(settings.text_encoder_quant, undefined);
+  }
+});
+
+test("another build taken in the window loads with the precisions it was planned with", () => {
+  for (const file of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
+    const body = readSrc(file).match(/takeOfferRef\.current = \(offer\) => \{([\s\S]*?)\n    \};/)![1];
+    const shownFor = (kind: string, transformerQuant: string, textEncoderQuant: string, precision?: string) => {
+      const shown: object[] = [];
+      new Function("offer", "precisionFor", "showPrecisionOf", "handleModelSelect", "offerPickMeta", body)(
+        { kind, repoId: "org/m", loadKind: "pipeline", precision },
+        () => ({ transformerQuant, textEncoderQuant }),
+        (_of: object, now: object) => shown.push(now),
+        () => undefined,
+        () => undefined,
+      );
+      return shown;
+    };
+    assert.deepEqual(shownFor("full", "none", "int8", "none"), [{ transformerQuant: "none", textEncoderQuant: "none" }]);
+    assert.deepEqual(shownFor("fast_fp8", "auto", "none"), [{ transformerQuant: "auto", textEncoderQuant: "auto" }]);
+    assert.deepEqual(shownFor("full", "none", "none", "none"), []);
+    assert.deepEqual(shownFor("full", "auto", "auto"), []);
   }
 });

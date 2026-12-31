@@ -784,7 +784,8 @@ def _router_aux_scale(trainer, size: int) -> float:
 
     inner = _router_loss_owner(getattr(trainer, "model", None))
     if inner is not None and any(
-        "unsloth_ga_scale_aux_loss" in fn.__code__.co_names for fn in _forward_functions(inner)
+        "unsloth_ga_scale_aux_loss" in fn.__code__.co_names + fn.__code__.co_freevars
+        for fn in _forward_functions(inner)
     ):
         return 1.0
     compute_loss = getattr(type(trainer), "compute_loss", None)
@@ -1136,6 +1137,9 @@ class ContextParallelManager:
             self.mesh = layout.cp_mesh
             return
         self.layout = None
+        from .nccl_env import share_default_group_timeout
+
+        share_default_group_timeout()
         world_size = dist.get_world_size()
         # FSDP2 shards over dp_shard x cp; CP peers see other tokens, so grads reduce like DP.
         self.device_mesh = DeviceMesh(

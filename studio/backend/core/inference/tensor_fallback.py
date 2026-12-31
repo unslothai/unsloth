@@ -17,6 +17,10 @@ logger = logging.getLogger(__name__)
 TENSOR_SPLIT_FALLBACK_ENV = "UNSLOTH_TENSOR_SPLIT_FALLBACK"
 
 
+class DamagedModelFile(RuntimeError):
+    """No other split loads a damaged file."""
+
+
 class TensorSplitRefused(RuntimeError):
     """Tensor split could not run; layer-split fallback is off."""
 
@@ -48,7 +52,11 @@ async def load_with_tensor_fallback(
     try:
         success = await attempt_load(requested_tensor, extra_args)
     except Exception as exc:
-        if not tensor_requested or not fallback or isinstance(exc, TensorSplitRefused):
+        if (
+            not tensor_requested
+            or not fallback
+            or isinstance(exc, (TensorSplitRefused, DamagedModelFile))
+        ):
             raise
         logger.warning("Tensor-parallel load raised for '%s': %s", label, exc)
         success = False

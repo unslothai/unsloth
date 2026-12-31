@@ -53,6 +53,11 @@ test("sending waits for a running rewrite", () => {
   assert.match(THREAD, /isComposing \|\|\n\s+enhanceRunning;/);
 });
 
+test("a rewrite in Side chat keeps the chat's pick, whichever assistant is open next to it", () => {
+  assert.match(MENU, /const inSideChat = useInDetachedChat\(\);/);
+  assert.match(MENU, /keepPastes,\n\s+inSideChat \? null : undefined,\n\s+\);/);
+});
+
 test("dictation waits for a running rewrite", () => {
   const start = THREAD.slice(
     THREAD.indexOf("const startDictation = useCallback("),
@@ -442,4 +447,13 @@ test("the composer notes what a paste really inserts, and the built-in options h
   assert.ok(note > paste.indexOf("if (attachedPastedText) return;"));
   assert.ok(note < paste.indexOf("insertAtCaret(input, markdown,"));
   assert.match(MENU, /run\(o\.instruction, t\(look\?\.verb \?\? "chatExtras\.promptEnhance\.enhancing"\), true\)/);
+});
+
+test("hovering another submenu keeps a new or edited Enhance prompt option", () => {
+  const sub = MENU.slice(
+    MENU.indexOf("<DropdownMenuSub\n"),
+    MENU.indexOf("<PlusSubContent"),
+  );
+  assert.match(sub, /setExpanded\(false\)/);
+  assert.doesNotMatch(sub, /setDraft\(/);
 });

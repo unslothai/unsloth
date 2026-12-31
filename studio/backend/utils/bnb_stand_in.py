@@ -37,7 +37,8 @@ def low_bit_support() -> LowBitSupport:
 
 
 def install_bnb_stand_in() -> bool:
-    if sys.platform != "win32" or "unsloth" in sys.modules:
+    # On a Mac image models run without 4-bit.
+    if sys.platform == "darwin" or "unsloth" in sys.modules:
         return False
     try:
         import importlib.util
@@ -54,7 +55,7 @@ def install_bnb_stand_in() -> bool:
             spec = importlib.util.spec_from_file_location(_MODULE, path)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            if not getattr(module, "_windows_default", lambda: False)():
+            if not (module._windows_default() or module.replaces_missing()):
                 return False
             sys.modules[_MODULE] = module
         os.environ.setdefault("UNSLOTH_BNB_SHIM_LIGHT", "1")

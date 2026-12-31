@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import unsloth  # noqa: E402,F401
 import _nemochonk_reference as reference  # noqa: E402
+from real_accelerator import has_real_cuda  # noqa: E402
 
 from unsloth.models.nemochonk import register_nemochonk  # noqa: E402
 from unsloth.models.nemochonk.convert import convert_checkpoint, is_released_dir  # noqa: E402
@@ -37,10 +38,16 @@ def checkpoint(tmp_path_factory):
     return released, converted, ids, reference.run(released, ids[0].tolist())
 
 
-def load(path, dtype = torch.float64):
+def load(
+    path,
+    dtype = torch.float64,
+    **kwargs,
+):
     from transformers import AutoModelForCausalLM
 
-    model, info = AutoModelForCausalLM.from_pretrained(path, dtype = dtype, output_loading_info = True)
+    model, info = AutoModelForCausalLM.from_pretrained(
+        path, dtype = dtype, output_loading_info = True, **kwargs
+    )
     assert not info["missing_keys"] and not info["unexpected_keys"]
     return model.eval()
 
@@ -93,6 +100,34 @@ def test_mixed_padding_in_one_batch(checkpoint):
     assert (out[1, :31] - alone).abs().max() < 1e-12
     want = torch.cat([alone, expected, alone])
     assert (rows - want).abs().max() < 1e-12
+
+
+@pytest.mark.skipif(not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two GPUs")
+@pytest.mark.parametrize("lengths", [[31, 30, 29], [31] + [2] * 20], ids = ["padded", "compact"])
+def test_packed_rows_train_with_the_layers_split_over_two_gpus(checkpoint, lengths):
+    """The last hidden state is on another GPU than the embeddings, whose index picks the real tokens."""
+    positions = torch.cat([torch.arange(n) for n in lengths])[None]
+    ids = (positions * 7 + 5) % 100 + 4
+    with open(os.path.join(checkpoint[1], "config.json")) as f:
+        layers = json.load(f)["num_hidden_layers"]
+    places = {"model.embed_tokens": 0, "model.streams_read": 1, "model.norm": 1, "lm_head": 1}
+    places |= {f"model.layers.{i}": int(i >= layers // 2) for i in range(layers)}
+
+    def run(split):
+        # Loaded in place: moving a loaded model would drop the scales of the packed experts.
+        model = load(checkpoint[1], torch.float32, device_map = places if split else {"": 0}).train()
+        assert {p.device.index for p in model.parameters()} == ({0, 1} if split else {0})
+        out = model(
+            ids.cuda(), position_ids = positions.cuda(), use_cache = False, output_hidden_states = True
+        )
+        out.logits.square().mean().backward()
+        grads = [p.grad.cpu() for p in model.parameters() if p.grad is not None]
+        return [out.logits.detach().cpu(), *(h.detach().cpu() for h in out.hidden_states), *grads]
+
+    one, two = run(False), run(True)
+    assert len(one) == len(two)
+    for a, b in zip(one, two):
+        assert (a - b).norm() <= 1e-4 * a.norm() + 1e-6
 
 
 def test_packed_rows_report_the_tokens_their_layers_get(checkpoint):
@@ -699,6 +734,24 @@ def test_generate_from_embeddings_and_from_an_earlier_cache(checkpoint):
     assert torch.equal(model.generate(ids, past_key_values = cache, **kwargs), want)
 
 
+def test_generate_on_a_mac_can_return_the_cache(checkpoint, monkeypatch):
+    from transformers.generation import utils
+
+    if not hasattr(utils, "DeferredStopCheck"):
+        pytest.skip("this transformers never defers the stop check")
+    supported, answers = utils.DeferredStopCheck.is_supported, []
+
+    def on_mps(device, *args, **kwargs):
+        answers.append(supported(torch.device("mps"), *args, **kwargs))
+        return answers[-1]
+
+    monkeypatch.setattr(utils.DeferredStopCheck, "is_supported", staticmethod(on_mps))
+    model, ids = load(checkpoint[1]), checkpoint[2][:, :20]
+    kwargs = dict(max_new_tokens = 3, do_sample = False, eos_token_id = None, pad_token_id = 0)
+    out = model.generate(ids, return_dict_in_generate = True, **kwargs)
+    assert out.sequences.shape[1] == 23 and answers == [False]
+
+
 def test_checkpointing_ignores_use_cache(checkpoint):
     _, converted, ids, _ = checkpoint
     model = _lora_model(converted, checkpointing = True)
@@ -757,6 +810,80 @@ def test_the_release_name_loads_its_tokenizer(checkpoint, tmp_path, monkeypatch)
     chat = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "he"}]
     text = tokenizer.apply_chat_template(chat, tokenize = False)
     assert text.startswith("<s>") and text.endswith("[INST]hello[/INST]he</s>")
+
+
+def test_full_finetuning_is_refused_before_the_weights_are_read(checkpoint, monkeypatch):
+    from unsloth.models import vision
+    from unsloth.models.loader import FastLanguageModel, FastModel
+    from unsloth.models.nemochonk import convert, modeling
+
+    monkeypatch.setattr(convert, "convert_checkpoint", lambda *a, **k: pytest.fail("converted"))
+    released, converted = checkpoint[:2]
+    refused = pytest.raises(NotImplementedError, match = "NemoChonk cannot be fully finetuned")
+    with monkeypatch.context() as patch:
+        patch.setattr(modeling.NemoChonkModel, "__init__", lambda *a: pytest.fail("built"))
+        patch.setattr(vision, "get_device_stats", lambda *a, **k: ("GPU", "GPU", 24.0))
+        for loader in (FastLanguageModel, FastModel):
+            for path in (released, converted):
+                with refused:
+                    loader.from_pretrained(
+                        path,
+                        load_in_4bit = False,
+                        full_finetuning = True,
+                        use_gradient_checkpointing = False,
+                    )
+    # An earlier full finetuning load of another model leaves this set.
+    monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "1")
+    load(converted)
+
+
+def test_the_cpu_loader_refuses_full_finetuning_before_converting(checkpoint, tmp_path):
+    code = """
+import sys, unsloth
+try:
+    unsloth.FastLanguageModel.from_pretrained(sys.argv[1], full_finetuning = True)
+except NotImplementedError as error:
+    assert "NemoChonk cannot be fully finetuned" in str(error)
+else:
+    raise SystemExit("loaded")
+"""
+    cache = tmp_path / "cache"
+    env = dict(
+        os.environ,
+        CUDA_VISIBLE_DEVICES = "",
+        UNSLOTH_FORCE_CPU = "1",
+        UNSLOTH_NEMOCHONK_CACHE = str(cache),
+    )
+    for name in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK"):
+        env.pop(name, None)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(unsloth.__file__)))
+    env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
+    command = [sys.executable, "-c", code, checkpoint[0]]
+    run = subprocess.run(command, env = env, capture_output = True, text = True)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert not cache.exists()
+
+
+def test_full_finetuning_takes_a_copy_without_packed_experts(checkpoint, monkeypatch):
+    from transformers import AutoConfig
+
+    from unsloth.models.nemochonk import convert
+
+    config = AutoConfig.from_pretrained(checkpoint[1])
+    stacks = [
+        f"model.layers.{i}.mlp.experts.{name}_proj"
+        for i, block in enumerate(config.blocks)
+        if block.endswith("E")
+        for name in ("gate_up", "down")
+    ]
+    dense = list(stacks)
+    monkeypatch.setattr(convert, "dense_expert_stacks", lambda name, **hub: dense)
+    convert.refuse_full_finetuning("merged", config)
+    dense.pop()
+    with pytest.raises(NotImplementedError, match = "cannot be fully finetuned"):
+        convert.refuse_full_finetuning("merged", config)
+    del config.unsloth_experts_format
+    convert.refuse_full_finetuning("merged", config)
 
 
 def test_the_download_options_reach_the_hub(monkeypatch):
@@ -1287,6 +1414,7 @@ def test_lora_gguf_outtypes_keep_the_scale_of_each_rank(checkpoint, tmp_path, ou
 
 @pytest.mark.parametrize("name", ["use_dora", "modules_to_save", "fan_in_fan_out"])
 def test_lora_gguf_still_refuses_what_it_cannot_hold(checkpoint, tmp_path, name):
+    pytest.importorskip("gguf")
     model = _one_rank_model(checkpoint[1], rank_pattern = {"q_proj": 2})
     model.save_pretrained(str(tmp_path))
     from unsloth.models.nemochonk.gguf_adapter import adapter_to_gguf

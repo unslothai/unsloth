@@ -170,7 +170,7 @@ export const es419 = {
     sizeUnknown: "No se pudo comprobar la descarga. Revisa tu conexión y vuelve a abrir esto.",
     downloaded: "Ya descargado",
     fits: "Cabe en esta computadora",
-    fitsWithMemory: "Funciona aquí, usando también la memoria del sistema",
+    fitsWithMemory: "Cabe, pero es algo más lento",
     download: "Descargar",
     load: "Cargar",
     downloading: "Descargando {model}",
@@ -178,6 +178,7 @@ export const es419 = {
     modelReady: "{model} está listo para editar",
     failedModel: "No se pudo preparar {model}",
     moreModels: "Editar con todos los modelos y ajustes",
+    getAnother: "Descargar otro modelo",
     thisComputer: "Esta computadora",
     connected: "Conectado",
     addReference: "Agregar una imagen de referencia",
@@ -228,6 +229,7 @@ export const es419 = {
     noResult: "El modelo no devolvió ninguna imagen. Inténtalo de nuevo.",
     loadFailed: "No se pudo cargar {model}. Ábrelo una vez en la página Imágenes y vuelve a intentarlo.",
     cannotEdit: "{model} solo puede crear imágenes nuevas. Elige otro modelo para editar esta.",
+    pickGone: "{model} no está disponible en este momento. Elige otro modelo para esta edición.",
     notExtended: "No se pudo ampliar la imagen",
     notExtendedHint: "El modelo dejó vacíos los bordes nuevos. No se cambió nada.",
     notExtendedPaid: "El modelo dejó vacíos los bordes nuevos. El proveedor cobra este pedido de todos modos. Su imagen aparecerá en tu galería en unos minutos, marcada como «{mark}».",
@@ -891,6 +893,7 @@ export const es419 = {
     ask: "{tool} quiere conectarse a {host}.",
     upload: "{tool} ha enviado {size} a {host} y quiere enviar más.",
     page: "El modelo quiere abrir {host}.",
+    pickSites: "Permitir para este mensaje:",
     allow: "Permitir en este chat",
     always: "Permitir siempre",
     deny: "Denegar",
@@ -1245,6 +1248,10 @@ export const es419 = {
     title: "El modelo está más lento",
     description:
       "Otro programa está usando la memoria de la tarjeta gráfica. Ciérralo para recuperar la velocidad completa.",
+    ownDescription:
+      "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Quítalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
+    reloadDescription:
+      "La memoria de la tarjeta gráfica está libre otra vez, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
   },
   chatMenu: {
     more: "Opciones del chat",
@@ -1409,6 +1416,7 @@ export const es419 = {
     cancel: "Cancelar",
     close: "Cerrar",
     delete: "Eliminar",
+    discard: "Descartar",
     done: "Listo",
     error: "Error",
     export: "Exportar",
@@ -1504,6 +1512,8 @@ export const es419 = {
       translate: "Traducir",
       characters: "Personajes",
       monitor: "Monitor",
+      usage: "Uso",
+      usageDetails: "Ver detalles de uso",
       assistants: "Asistentes",
       imagesDescription: "Generar imágenes",
       videoDescription: "Generar videos",
@@ -2461,6 +2471,10 @@ export const es419 = {
           label: "Buscar chats",
           description: "Abrir el cuadro de diálogo de búsqueda de chats",
         },
+        openAudioTools: {
+          label: "Herramientas de audio",
+          description: "Abrir la lista de todas las herramientas de audio",
+        },
         openMcpServers: {
           label: "Servidores MCP",
           description: "Configurar los servidores MCP de este chat",
@@ -2965,9 +2979,16 @@ export const es419 = {
           "Los límites más pequeños usan menos memoria. Las grabaciones que no caben necesitan un límite mayor o Automático. Se aplica a Qwen3-ASR en Voz y Transcribir.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU cuando esté disponible",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM de la CPU",
         sttDeviceAutoDescription:
-          "Usar la GPU cuando haya una y, si no, la CPU.",
+          "Usar la GPU cuando haya espacio junto al modelo de chat y, si no, la CPU.",
+        sttDeviceGpuDescription:
+          "Usar siempre la GPU. Si el modelo de chat ya la llena, el chat será mucho más lento.",
+        sttDeviceBesideChat:
+          "Por ahora se ejecuta en la CPU, porque el modelo de chat ocupa la memoria de la GPU. Elige GPU para cambiarlo.",
+        sttDeviceSlowOnCpu:
+          "Este modelo es lento en una CPU y puede tardar varias veces lo que dura la grabación. Uno más pequeño es mucho más rápido.",
         sttDeviceCpuDescription:
           "Mantener el modelo en la RAM del sistema. La transcripción es más lenta, pero no se usa memoria de GPU.",
         sttModelSearchPlaceholder: "Buscar cualquier modelo en HF",
@@ -3199,6 +3220,7 @@ export const es419 = {
         datasetsDescription: "Preparar Datasets y sus dependencias para las vistas previas y el procesamiento.",
         mediaLabel: "Modelos de imagen y video",
         mediaDescription: "Preparar Diffusers y las dependencias compartidas de los modelos.",
+        mediaAutomatic: "Se activó automáticamente porque se cargó un modelo de imagen o video en los últimos 14 días.",
         advanced: "Avanzado",
         quantizationLabel: "Verificaciones previas de cuantización de imagen",
         quantizationDescription: "Verificar la compatibilidad antes de cargar por primera vez un modelo de imagen cuantizado. Puede aumentar brevemente el uso de RAM.",
@@ -3283,7 +3305,7 @@ export const es419 = {
         idleUnsaved: "Aún no se guardó.",
         keepKv: "Conservar el contexto del chat entre descargas de memoria",
         keepKvDescription:
-          "Guarda la caché KV antes de liberar el modelo por inactividad, o antes de que un modelo de imagen o video ocupe la GPU, para que los chats reanudados no tengan que volver a leer el historial. Hasta 10 GB en disco.",
+          "Guarda la caché KV antes de liberar el modelo por inactividad, o antes de que un modelo de imagen o video ocupe la GPU, para que los chats reanudados no tengan que volver a leer el historial. Hasta 32 GB en disco.",
         keepKvKeywords:
           "kv cache caché contexto cambio swap reanudar imagen video",
         apiOnly: "Liberar solo los modelos cargados por la API",
@@ -3618,20 +3640,25 @@ export const es419 = {
       fullInstall: {
         label: "Tipo de instalación",
         description:
-          "Solo chat (GGUF). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
+          "Instalación ligera (GGUF). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
         descriptionMlx:
-          "Solo chat (GGUF/MLX). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
+          "Instalación ligera (GGUF/MLX). La instalación completa agrega entrenamiento, exportación, video, modelos safetensors y más funciones de generación de imágenes.",
         descriptionCpu:
-          "Solo chat (GGUF). No se encontró una GPU compatible, así que la instalación completa agrega entrenamiento en la CPU.",
+          "Instalación ligera (GGUF). No se encontró una GPU compatible, así que la instalación completa agrega entrenamiento en la CPU.",
         action: "Actualizar a la instalación completa",
-        confirmTitle: "¿Actualizar a la instalación completa?",
+        confirmTitle: "Hay que instalar PyTorch",
         confirmDescription:
-          "Esta instalación de solo chat ejecuta modelos GGUF. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
-        confirmDescriptionMlx:
-          "Esta instalación de solo chat ejecuta modelos GGUF/MLX. La instalación completa agrega PyTorch para la GPU de esta computadora, lo que habilita el entrenamiento, la exportación, el video, los modelos safetensors y más funciones de generación de imágenes. Descarga varios gigabytes (al menos 5 GB de espacio en disco) y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
+          "El entrenamiento, la exportación, el video y la generación rápida de imágenes necesitan PyTorch, que ocupa 5 GB de espacio en disco.",
         confirmDescriptionCpu:
-          "Esta instalación de solo chat ejecuta modelos GGUF. No se encontró una GPU compatible en esta computadora, así que la instalación completa agrega PyTorch para la CPU, lo que habilita el entrenamiento en la CPU. Entrenar en la CPU es mucho más lento que en una GPU. Necesita al menos 5 GB de espacio en disco y reinicia el servidor. Se conservan los chats, los modelos y la configuración. Puede tardar varios minutos.",
-        confirmAction: "Actualizar",
+          "El entrenamiento en la CPU de esta computadora necesita PyTorch, que ocupa 5 GB de espacio en disco. Es mucho más lento que en una tarjeta gráfica.",
+        runCommand: "Cierra Unsloth y luego ejecuta esto en la computadora donde está instalado:",
+        modelTitle: "Este modelo necesita PyTorch",
+        modelDescription:
+          "PyTorch ocupa 5 GB de espacio en disco. La versión GGUF funciona sin él.",
+        modelDescriptionNoGguf:
+          "PyTorch ocupa 5 GB de espacio en disco. Este modelo no tiene versión GGUF.",
+        useGguf: "Usar GGUF",
+        installPyTorch: "Instalar PyTorch",
         keywords:
           "full install upgrade tipo de instalación instalación completa actualizar solo chat chat only gguf entrenamiento entrenar train training fine-tune ajuste fino pytorch torch exportar export video generación de imágenes safetensors",
       },
@@ -3643,8 +3670,6 @@ export const es419 = {
         confirmTitle: "¿Reparar esta instalación?",
         confirmDescription:
           "Detiene el servidor y vuelve a ejecutar el instalador, que reinstala PyTorch para la GPU de esta computadora en la versión compatible más reciente. Se conservan los chats y la configuración. Puede tardar varios minutos.",
-        confirmDescriptionChatOnly:
-          "Detiene el servidor y vuelve a ejecutar el instalador. Esta es una instalación de solo chat, así que el instalador también la actualiza a la instalación completa con PyTorch, varios gigabytes en total. Se conservan los chats y la configuración. Puede tardar varios minutos.",
         confirmAction: "Reparar ahora",
         recommendedTorch:
           "Se recomienda reparar: esta instalación tiene PyTorch {torch}, anterior al {managedTorch} administrado con el que se admiten las GPU de la serie RTX 50.",
@@ -4085,6 +4110,15 @@ export const es419 = {
       monitorWindowOff: "Desactivado",
       monitorRefresh: "Frecuencia de actualización",
       monitorRefreshDescription: "Las frecuencias más lentas usan menos CPU y red en una conexión remota.",
+      monitorHistoryShort: "Registrar historial",
+      monitorHistory: "Registrar el historial en segundo plano",
+      monitorHistoryDescription: "Toma una lectura cada {seconds} segundos mientras Unsloth está en ejecución, aunque no haya ningún monitor abierto, y la conserva {days} días. Usa un poco de CPU y puede mantener activas algunas GPU de laptops.",
+      monitorHistorySaved: "Historial guardado",
+      monitorHistorySavedDescription: "{size} desde el {date}",
+      monitorHistoryClear: "Borrar",
+      monitorHistoryClearTitle: "¿Borrar el historial guardado?",
+      monitorHistoryClearDescription: "Se eliminarán todas las lecturas registradas. Esta acción no se puede deshacer.",
+      monitorHistoryError: "No se pudo actualizar el historial del monitor",
       monitorWindowUnit: "min",
       showFloatingWindow: "Mostrar ventana flotante",
       showFloatingWindowDescription:
@@ -4150,6 +4184,8 @@ export const es419 = {
         title: "Dispositivos GPU",
         memory: "Memoria de GPU",
         sharedWithSystemRam: "Compartida con la RAM del sistema",
+        noGgufKernels:
+          "Los modelos GGUF no usan esta tarjeta: el motor llama.cpp instalado no tiene código para ella.",
         estimatedAvailable: "Disponible estimado: {value}",
         alsoSystemRam: "Puede usar además hasta {value} de RAM del sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, compilación {backend}",
@@ -5145,7 +5181,7 @@ export const es419 = {
         sectionTitle: "Copia de seguridad y restauración",
         make: "Crear copia ahora",
         makeDescription: "Guarda en un solo archivo los chats, los archivos subidos, la búsqueda en documentos, tu biblioteca y los ajustes.",
-        makeHint: "No se incluyen los modelos, los resultados de entrenamiento, las carpetas de proyectos, las contraseñas ni los inicios de sesión.",
+        makeHint: "No se incluyen los modelos, los resultados de entrenamiento, las carpetas de proyectos, las skills enlazadas, los paquetes instalados, las contraseñas ni los inicios de sesión.",
         makeAction: "Crear copia",
         running: "Creando copia… {percent} %",
         checking: "Comprobando… {percent} %",
@@ -5167,7 +5203,7 @@ export const es419 = {
         automatic: "Automática",
         restore: "Restaurar",
         restoreTitle: "¿Restaurar esta copia?",
-        restoreDescription: "Sustituye tus chats, archivos y ajustes la próxima vez que se inicie Unsloth. Los archivos se restauran en las carpetas predeterminadas. Los archivos de las carpetas personalizadas se quedan donde están.",
+        restoreDescription: "Sustituye tus chats, archivos y ajustes la próxima vez que se inicie Unsloth. Los archivos se restauran en las carpetas predeterminadas. Los archivos de las carpetas personalizadas se quedan donde están. Los límites más estrictos de esta computadora, como las aprobaciones y el acceso a sitios web, se mantienen.",
         pending: "Reinicia Unsloth para restaurar {name}.",
         cancelRestore: "Cancelar restauración",
         restored: "Se restauró {name}. Tus datos anteriores están en {folder}. Los archivos de las carpetas personalizadas siguen allí.",
@@ -5217,6 +5253,11 @@ export const es419 = {
         label: "Nunca ejecutar herramientas en esta computadora",
         description:
           "Si el Unsloth remoto no puede ejecutar una herramienta, tu mensaje no se envía.",
+      },
+      holdMcpTools: {
+        label: "Mantener fija la lista de herramientas MCP",
+        description:
+          "Agrega las nuevas herramientas MCP encontradas después de tu mensaje, para que el servidor no vuelva a leer todo el chat. Desactívalo si el modelo pasa por alto herramientas o usa la equivocada.",
       },
       firstTokenWait: {
         useSettings: "Límite de Configuración",
@@ -7017,6 +7058,11 @@ export const es419 = {
       knowledgeBaseHint: "Documentos que los chats nuevos consultan antes de responder.",
       noKnowledgeBase: "Ninguna",
       missingKnowledgeBase: "Una base de conocimiento que ya no existe",
+      folder: "Carpeta",
+      folderHint: "Los chats nuevos comparten los archivos, las fuentes y la carpeta de trabajo de este proyecto.",
+      noFolder: "Ninguna",
+      newFolder: "Carpeta nueva",
+      missingFolder: "Una carpeta que ya no existe",
       replyLanguage: "Idioma de respuesta",
       replyLanguageHint: "Déjalo vacío para responder en el idioma de cada mensaje.",
       replyLanguagePlaceholder: "Por ejemplo: español",
@@ -7775,6 +7821,7 @@ export const es419 = {
     selectItem: "Seleccionar {name}",
     selection: {
       startChat: "Iniciar chat",
+      joinClips: "Unir clips",
       move: "Mover",
       selectAll: "Seleccionar todo",
       countOfTotal: "{count} de {total} seleccionados",
@@ -7786,6 +7833,7 @@ export const es419 = {
       chatWithModel: "Chatear con este modelo",
       editImage: "Editar imagen",
       makeVideo: "Crear un video",
+      joinBefore: "Unir con el clip anterior",
       addToFavorites: "Agregar a Favoritos",
       regenerateTitle: "Regenerar título",
       removeFromFavorites: "Quitar de Favoritos",
@@ -8330,6 +8378,11 @@ export const es419 = {
     notOnModelScopeBody: "{model} no está disponible en ModelScope, por lo que no se pudieron ejecutar sus comprobaciones de seguridad y no se puede cargar desde allí. Cambia la fuente de modelos a Hugging Face en Configuración para usarlo.",
     checksFailedTitle: "No se pudieron ejecutar las comprobaciones de seguridad",
     checksFailedBody: "No se pudo leer {model} desde {source}, así que sus comprobaciones de seguridad no pudieron terminar y no se puede cargar. Revisa tu conexión y tu token e inténtalo de nuevo. {note}",
+    ggufTitle: "Se marcó este archivo de modelo",
+    ggufBlockedTitle: "Archivo de modelo bloqueado",
+    ggufBody: "{model} contiene algo que un archivo de modelo normal no tiene. {note}",
+    ggufBlockedNote: "Puede hacer que el modelo te dé comandos que descargan o inician programas dañinos, por lo que no se puede cargar. Para usar este modelo, define tu propia plantilla de chat.",
+    loadAnyway: "Cargar de todos modos",
     enableAndContinue: "Activar y continuar",
   },
   tour: {
@@ -8372,7 +8425,7 @@ export const es419 = {
     checking: "Verificando...",
     installPrompt: "Para instalar Unsloth, haz clic en Empezar.",
     getStarted: "Empezar",
-    chatOnly: "Solo chat: instalación más ligera, sin entrenamiento",
+    includeTraining: "Instalar también el entrenamiento (unos 5 GB). Puedes agregarlo después.",
     installLocation: "Ubicación de instalación:",
     changeLocation: "Cambiar",
     useDefaultLocation: "Usar predeterminada",
@@ -8412,6 +8465,7 @@ export const es419 = {
         "Descargando PyTorch y sus bibliotecas para la GPU de esta computadora. Esto puede tardar varios minutos.",
       wontTakeLong: "No tardará mucho.",
       upgradeFailed: "No se pudo pasar a la instalación completa",
+      keepCurrent: "Seguir usando Unsloth sin esto",
       updateFailed: "Error en la actualización",
     },
     closing: "Cerrando Unsloth Desktop...",
@@ -8674,6 +8728,7 @@ export const es419 = {
       ram: "{size} GB de RAM",
       chat: "Chat",
       train: "Entrenamiento",
+      trainLater: "Entrenamiento (se agrega después)",
       image: "Imágenes",
       video: "Video",
     },
@@ -8809,6 +8864,7 @@ export const es419 = {
         "Mientras se genera una respuesta o la cola de mensajes está activa, solo se pueden poner en cola mensajes de texto y adjuntos ya listos.",
       modelLoading: "Se está cargando un modelo",
       modelLoadingDescription: "Espera a que termine o cancela antes la carga.",
+      changesKept: "Tus cambios para {model} se conservan y volverán cuando lo cargues.",
       finishDictatingBeforeList: "Termina de dictar antes de ejecutar una lista",
       waitForTranscriptionBeforeList:
         "Espera a que termine la transcripción antes de ejecutar una lista",
@@ -8828,6 +8884,8 @@ export const es419 = {
         "Falló un paso de la comparación; los mensajes restantes no se enviaron.",
       queueProgress: "Mensaje {current} / {total}",
       queuePausedDescription: "No se pudo enviar el siguiente mensaje. Reanuda la cola para volver a intentarlo.",
+      messageNotSent: "Mensaje no enviado",
+      documentFailedDescription: "No se pudo procesar {name}. Aún puedes enviar el mensaje sin ese archivo.",
       messageNotQueued: "El mensaje no se agregó a la cola",
       messageNotQueuedDescription: "El chat o la configuración cambiaron. Envíalo de nuevo.",
       queueStartFailed: "No se pudo iniciar la cola de mensajes",
@@ -8864,6 +8922,9 @@ export const es419 = {
       retrySend: "Vuelve a enviarlo.",
       waitingForResponse: "Esperando a que termine la respuesta actual",
       waitingForImages: "Esperando las imágenes soltadas",
+      waitingForPhoto: "Preparando tu foto…",
+      editedPhotoNotKept:
+        "Este navegador no puede conservar tu foto editada. Envía el mensaje antes de volver a cargar la página o adjunta la foto de nuevo más tarde.",
       waitingForAudio: "Esperando el audio soltado",
       waitingForVideo: "Esperando el video soltado",
       waitingForSettings: "Cargando la configuración de este chat",
@@ -9942,6 +10003,7 @@ export const es419 = {
       noModels: "No hay modelos",
       ggufMlxOnly: "Este dispositivo solo ejecuta modelos GGUF y MLX.",
       ggufOnly: "Este dispositivo solo ejecuta modelos GGUF.",
+      needsFullInstall: "Esta instalación ejecuta modelos GGUF. Los modelos Safetensors necesitan la instalación completa.",
     },
     connections: {
       fallbackName: "Proveedor",
@@ -10052,7 +10114,7 @@ export const es419 = {
     },
     announcement: {
       title: "Conoce el nuevo panel lateral",
-      createTitle: "Imágenes, audio y video, reinventados",
+      createTitle: "Conoce Unsloth Creative Studio",
       learnMore: "Más información",
       description: "Navega por la web, abre archivos y sigue cada paso, justo al lado de tu chat.",
       editsTitle: "Revisa, haz commit y push",
@@ -10089,6 +10151,13 @@ export const es419 = {
       updating: "Actualizando…",
     },
     deleteImpact: {
+      localCounting: "Comprobando qué archivos pertenecen a este modelo…",
+      localFiles: "Archivos que se eliminarán: {count} ({size})",
+      localKept: "No es parte de este modelo y se queda en la carpeta: {names}",
+      foreign: "Esta carpeta también contiene archivos que no son de Unsloth: {names}. También se eliminarán.",
+      foreignMore: "{names} y {count} más",
+      foreignFolder: "{name} (carpeta, {count} archivos)",
+      foreignFolderOne: "{name} (carpeta, 1 archivo)",
       namesPair: "{first} y {second}",
       namesMore: "{first}, {second} y {count} más",
       blocked: "Son recursos compartidos que {models} todavía necesita, así que aún no se pueden eliminar. Elimina primero esos modelos.",
@@ -10097,8 +10166,11 @@ export const es419 = {
       deleteAll: "Eliminar los {count}",
       folder: "Carpeta: {path}",
       reclaimed: "Libera {size} de espacio en disco.",
+      ownParts: "Esto incluye los archivos de este modelo en {assets} ({size}).",
       retained: "{size} de recursos compartidos se quedan en el disco: {models} todavía necesita {assets}.",
       freeable: "También quedan {size} de recursos compartidos ({assets}) que nada más necesita. Elimínalos con Liberar espacio en la pestaña En el dispositivo.",
+      unread: "Unsloth no puede leer {path} ahora. Un modelo que esté ahí puede necesitar estos archivos.",
+      ownFiles: "{names} está en una de tus propias carpetas. Unsloth también deja de contarlo si quitas esa carpeta de las carpetas de modelos.",
     },
     transport: {
       title: "Modo de transferencia diferente",
@@ -10165,6 +10237,7 @@ export const es419 = {
   chatExtras: {
     edits: {
       note: "De las llamadas de edición del chat, no leído del disco",
+      scopeNote: "Archivos que este chat editó. Los archivos modificados solo por comandos no aparecen.",
       filesOne: "1 archivo",
       files: "{count} archivos",
       added: "Creado por este chat",
@@ -10190,6 +10263,7 @@ export const es419 = {
       filter: "Filtrar archivos",
       noMatch: "Ningún archivo coincide",
       binary: "Archivo binario, no hay texto para comparar",
+      noLines: "Este cambio no se puede mostrar línea por línea",
       loadFailed: "No se pudo cargar este cambio",
       firstFiles: "Se muestran los primeros {count} archivos",
       onlyRenamed: "Renombrado, sin más cambios",
@@ -10453,6 +10527,7 @@ export const es419 = {
         saved: "Guardado para este modelo",
         unsaved: "Cambios sin guardar",
         willForget: "Se olvidará la configuración guardada",
+        afterLoad: "Se guardará cuando el modelo esté cargado",
       },
     },
     browserUse: {
@@ -10718,6 +10793,8 @@ export const es419 = {
       memoryOffHint: "Al activarla se aplica a todos tus chats.",
       apps: "Apps y servidores MCP",
       appsHint: "Elige lo que pueden usar los chats de este proyecto.",
+      appsOwn: "Usar apps propias de este proyecto",
+      appsOwnHint: "Los chats nuevos aquí empiezan con las apps elegidas abajo. Los demás chats no cambian.",
       appsNone: "Aún no hay apps ni servidores MCP activados.",
       useMemory: "Usar memoria",
       useMemoryHint: "Los chats aquí recuerdan detalles útiles para la próxima vez.",

@@ -5,10 +5,11 @@
 
 from pathlib import Path, PureWindowsPath
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 from typing import Annotated, List, Optional, Literal, Dict, Any, Union
 
 from models.inference import resolve_inventory_handle
+from utils.lazy_model import BaseModel
 
 
 def _validate_save_directory(value: str) -> str:

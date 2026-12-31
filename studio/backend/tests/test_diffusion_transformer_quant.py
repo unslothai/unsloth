@@ -387,6 +387,10 @@ def test_a_cached_scheme_does_not_spawn_a_child(monkeypatch):
 
 
 def test_the_child_entry_posts_one_table_covering_every_scheme(monkeypatch):
+    from core.inference import diffusion_fp8_unit_scale
+
+    # the entry marks its process as a probe child; monkeypatch restores it, or later FP8 tests take another path
+    monkeypatch.setattr(diffusion_fp8_unit_scale, "_PROBE_CHILD", False)
     posted = []
     monkeypatch.setattr(
         tq,

@@ -27,8 +27,10 @@ export type SpeakerModelRun = {
   runtime: ChatRuntime;
   meta?: Pick<CharacterReplyMeta, "model" | "modelFallback">;
   chatModel?: { checkpoint: string; variant: string | null };
+  matchedAssignment?: boolean;
   /** Slot name the status check confirmed; the store's may be stale. */
   served?: string;
+  status?: InferenceStatusResponse;
 };
 
 /** Read fresh: the store's copy only updates while a chat page polls. */
@@ -60,6 +62,7 @@ export function withSpeakerStatus(runtime: ChatRuntime, checkpoint: string, stat
     loadedIsMlx: context.loadedIsMlx,
     loadedIsMultimodal: isMultimodalResponse(status),
     loadedVisionDisabledByUser: status.vision_disabled_by_user ?? false,
+    loadedVisionNeedsGpu: status.vision_needs_gpu ?? false,
     mmprojFallbackReason: status.mmproj_fallback_reason ?? null,
     models: mergeQueuedModelCapabilities(runtime.models, checkpoint, {
       isVision: status.is_vision ?? false,
@@ -158,6 +161,7 @@ export async function speakerModelRun(
   runtime: ChatRuntime,
   signal: AbortSignal,
   chatThinking = runtime.reasoningEnabled,
+  announceFallback = true,
 ): Promise<SpeakerModelRun> {
   const restoreChat = () =>
     restoreDisplacedChatModel(
@@ -203,7 +207,7 @@ export async function speakerModelRun(
   const chatModel = { checkpoint: chatCheckpoint, variant: runtime.activeGgufVariant ?? null };
   if (route.kind === "chat") {
     await restoreChat();
-    return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
+    return quiet ? { runtime } : { runtime, meta: { model: chatLabel }, matchedAssignment: chosen?.preferred === false };
   }
   if (route.kind === "external") {
     return {
@@ -223,12 +227,13 @@ export async function speakerModelRun(
         meta: { model: speakerModelLabel(own, names) },
         chatModel,
         served,
+        status,
       };
     }
   }
   await restoreChat();
   if (quiet || chosen?.preferred) return quiet ? { runtime } : { runtime, meta: { model: chatLabel } };
   markSpeakerModelFailed(own, true);
-  noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
+  if (announceFallback) noticeFallback(turn, speaker?.name ?? "", speakerModelLabel(own, names));
   return { runtime, meta: { model: chatLabel, modelFallback: true } };
 }

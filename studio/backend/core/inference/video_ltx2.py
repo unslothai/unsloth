@@ -11,7 +11,7 @@ import functools
 import os
 import threading
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from loggers import get_logger
 
@@ -331,6 +331,7 @@ def _to_plain_dtype(state: dict[str, Any], torch_dtype: Any) -> dict[str, Any]:
 
     out: dict[str, Any] = {}
     for key, value in state.items():
+        raise_if_load_stopped()
         if dequantize_gguf_tensor is not None and isinstance(value, GGUFParameter):
             value = dequantize_gguf_tensor(value)
         out[key] = value.to(torch_dtype) if isinstance(value, torch.Tensor) else value
@@ -498,6 +499,7 @@ def _copy_file_chunks(
     if torch.device(device).type != "cuda":
         with open(path, "rb", buffering = 0) as handle:
             for offset, size, flat, at in jobs:
+                raise_if_load_stopped()
                 read_exactly(handle, offset, memoryview(flat.numpy())[at : at + size])
         return
     buffers = max(1, min(buffers, len(jobs)))
@@ -537,6 +539,7 @@ def _copy_file_chunks(
                 pending[index] = pool.submit(_read, index % buffers, offset, size)
             with torch.cuda.stream(stream):
                 for index, (offset, size, flat, at) in enumerate(jobs):
+                    raise_if_load_stopped()
                     slot = index % buffers
                     pending.pop(index).result()
                     flat[at : at + size].copy_(staging[slot][:size], non_blocking = True)
@@ -576,6 +579,7 @@ def _load_checkpoint_without_dit_to_device(
             checkpoint_path, device, keep = lambda key: _checkpoint_group(key)[0] != "dit"
         )
     except Exception as exc:  # noqa: BLE001 - a failed direct read degrades to the host load
+        raise_if_load_stopped()
         logger.warning("video.ltx23_direct_load: falling back to the host load (%s)", exc)
         _release_device_cache()
         return None
@@ -595,6 +599,7 @@ def load_checkpoint_to_device(checkpoint_path: Path | str, device: Any) -> Optio
     try:
         return read_safetensors_to_device(checkpoint_path, device)
     except Exception as exc:  # noqa: BLE001 - a failed direct read degrades to the host load
+        raise_if_load_stopped()
         logger.warning("video.ltx23_direct_load: falling back to the host load (%s)", exc)
         _release_device_cache()
         return None
@@ -726,12 +731,30 @@ def checkpoint_variant(checkpoint_path: Path | str) -> str:
     return "dev" if "dev" in Path(checkpoint_path).name.lower() else "distilled"
 
 
-def ltx23_extras_files(checkpoint_path: Path | str) -> tuple[str, ...]:
+def ltx23_extras_files(
+    checkpoint_path: Path | str, tensor_names: Optional[Iterable[str]] = None
+) -> tuple[str, ...]:
+    """The companions the load opens: a full checkpoint brings its own. ``tensor_names``: for a file not on this disk."""
     variant = checkpoint_variant(checkpoint_path)
-    return tuple(
-        template.format(variant = variant)
-        for template in (_EXTRAS_TEXT_PROJ, _EXTRAS_VIDEO_VAE, _EXTRAS_AUDIO_VAE)
+    if tensor_names is None:
+        from .diffusion_component_sizes import read_safetensors_header, tensor_entries
+
+        header = None
+        if str(checkpoint_path).lower().endswith(".safetensors"):
+            header = read_safetensors_header(checkpoint_path)
+        tensor_names = [name for name, _meta in tensor_entries(header)]
+    held = {
+        "text_embedding_projection"
+        if group == "connectors" and name.startswith("text_embedding_projection")
+        else group
+        for group, name in map(_checkpoint_group, tensor_names)
+    }
+    needs = (
+        (_EXTRAS_TEXT_PROJ, {"text_embedding_projection"}),
+        (_EXTRAS_VIDEO_VAE, {"vae"}),
+        (_EXTRAS_AUDIO_VAE, {"audio_vae", "vocoder"}),
     )
+    return tuple(template.format(variant = variant) for template, parts in needs if not parts <= held)
 
 
 # Upstream ltx_core DISTILLED_SIGMA_VALUES: pass verbatim, the distilled DiT expects this curve.

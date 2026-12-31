@@ -18,13 +18,14 @@ import {
   generateAudio,
   runAudio,
 } from "../api";
-import { genderOf } from "./voice-gender";
+import { GENDERS, genderOf } from "./voice-gender";
 
 export interface VoiceCard {
   id: string;
   name: string;
   line: string;
   tags: readonly string[];
+  language?: string | null;
   saved: AudioVoice | null;
   option: string | null;
 }
@@ -40,6 +41,7 @@ export function readyMade(id: string, label: string): VoiceCard {
     name: match?.[1] ?? label,
     line: tags.join(", ") || "Ready-made",
     tags,
+    language: tags.find((tag) => !GENDERS.some((gender) => gender === tag)) ?? null,
     saved: null,
     option: id,
   };
@@ -53,6 +55,7 @@ export const savedCard = (voice: AudioVoice): VoiceCard => ({
     [genderOf(voice.tags), voice.language].filter(Boolean).join(", ") ||
     "Your voice",
   tags: [...(voice.tags ?? []), ...(voice.language ? [voice.language] : [])],
+  language: voice.language,
   saved: voice,
   option: null,
 });

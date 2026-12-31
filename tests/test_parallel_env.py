@@ -784,6 +784,7 @@ def test_declarations_accept_what_composes():
 
 
 def test_every_cell_carries_three_kinds_of_evidence_that_exist():
+    import glob
     import os
     import re
 
@@ -800,11 +801,14 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
             if ref.startswith("eager:"):
                 assert cell.match["compile"] == ("eager",), cell.name
                 continue
-            tests = re.findall(r"(tests/[\w.]+\.py)::(\w+)", ref)
+            tests = re.findall(r"(tests/[\w.*]+\.py)::(\w+)", ref)
             assert tests and ref.startswith("tests/"), ref
             for path, name in tests:
-                with open(os.path.join(os.path.dirname(here), path), encoding = "utf-8") as f:
-                    assert f"def {name}(" in f.read(), ref
+                sources = []
+                for file in glob.glob(os.path.join(os.path.dirname(here), path)):
+                    with open(file, encoding = "utf-8") as f:
+                        sources.append(f.read())
+                assert any(f"def {name}(" in source for source in sources), ref
     assert caps.markdown_table("cells").count("\n") == len(caps.CELLS) + 1
 
 
@@ -1182,7 +1186,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
             if family.startswith("qwen4") and mode == "lora":
                 continue
             gc = dataclasses.replace(q, memory = "unsloth_offload")
-            if mode == "lora" and family in caps._MOE_CP2_FAMILIES:
+            if mode == "lora" and (family in caps._MOE_CP2_FAMILIES or family == "qwen3_5_moe"):
                 assert caps.cell_status(gc)[0] == "supported", (family, caps.cell_status(gc))
                 gc = dataclasses.replace(gc, cp = 4)
             # The rest ran without checkpointing: Unsloth's checkpoint stays unadvertised there.

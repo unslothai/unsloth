@@ -15,6 +15,14 @@ import torch.nn.functional as F
 from torch.autograd.graph import saved_tensors_hooks
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from ..kernels import dequant_cache as _dequant_cache
 except ImportError:
     _dequant_cache = types.SimpleNamespace(KEEPING = [False])
@@ -229,7 +237,7 @@ def conv_self_check(device, dtype):
                 saved_tensors_hooks(lambda t: t.detach(), lambda t: t),
             ):
                 _CONV_OK[key] = bool(_conv_self_check(device, dtype))
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             _CONV_OK.pop(key, None)
             raise
         except Exception:
@@ -314,7 +322,7 @@ def _fla_ops(make_inputs, packed = False):
                     _FLA = fns if _DENSE[0] else False
                     # Packed (padding-free) batches: B = 1 plus cu_seqlens.
                     _VARLEN[0] = bool(_FLA) and _self_check_varlen(*inputs)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             # Transient: check again on the next call instead of keeping the slow path.
             _FLA, _VARLEN[0], _DENSE[0] = None, False, None
             raise
@@ -339,7 +347,7 @@ def dense_ok(make_inputs = None) -> bool:
             inputs = _check_inputs(make_inputs)
             with torch.inference_mode(False), torch.enable_grad(), _check_context():
                 _DENSE[0] = bool(_self_check(*inputs))
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             _DENSE[0] = None
             raise
         except Exception:

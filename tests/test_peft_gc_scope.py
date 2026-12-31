@@ -13,9 +13,12 @@ import unsloth
 
 ROOT = Path(__file__).resolve().parents[1]
 CLASSES = ("FastLanguageModel", "FastModel", "FastVisionModel")
-pytestmark = pytest.mark.skipif(
-    getattr(unsloth, "_IS_MLX", False), reason = "MLX adds its adapters without these classes"
-)
+pytestmark = [
+    pytest.mark.xdist_group("test_peft_gc_scope"),
+    pytest.mark.skipif(
+        getattr(unsloth, "_IS_MLX", False), reason = "MLX adds its adapters without these classes"
+    ),
+]
 
 
 @pytest.fixture(scope = "module")

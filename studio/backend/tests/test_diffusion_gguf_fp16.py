@@ -10,6 +10,7 @@ import torch
 
 gguf = pytest.importorskip("gguf")
 pytest.importorskip("diffusers")  # Backend CI has no diffusers
+from ._whole_model_files import write_whole
 from .test_video_backend import _FakeTransformer, VideoBackend, fake_runtime  # noqa: F401
 from diffusers.models.transformers.transformer_ltx2 import LTX2VideoTransformer3DModel
 from diffusers.quantizers.gguf import utils as gguf_utils
@@ -304,7 +305,7 @@ def ltx25_load(fake_runtime, monkeypatch, tmp_path):
     )
     monkeypatch.setattr(video_ltx25, "load_ltx25_transformer", lambda *a, **k: _FakeTransformer())
     monkeypatch.setattr(video_ltx25, "load_latent_upsampler", lambda *a, **k: None)
-    (tmp_path / "ltx-2.5-22b-distilled-Q4_K_M.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "ltx-2.5-22b-distilled-Q4_K_M.gguf")
     backend = VideoBackend()
 
     def load(speed_mode):
@@ -335,7 +336,7 @@ def test_the_gguf_load_installs_it_before_placement(ltx25_load, speed_mode, inst
 def test_an_ltx2_gguf_load_installs_it_too(ltx25_load, tmp_path, speed_mode, installs):
     """LTX-2.3 has LTX-2.5's DiT class, so its GGUF load needs the install too."""
     backend, order, _load = ltx25_load
-    (tmp_path / "model.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "model.gguf")
     status = backend.load_pipeline(
         str(tmp_path),
         gguf_filename = "model.gguf",

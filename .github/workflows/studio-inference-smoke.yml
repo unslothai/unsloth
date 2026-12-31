@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Three phases share one `install.sh --local --no-torch`; each gates on it, not on the previous phase.
+# Four phases share one `install.sh --local --no-torch`; each gates on it, not on the previous phase.
 
-name: Unsloth GGUF CI
+name: Unsloth API + GGUF CI
 
 on:
   pull_request:
@@ -27,6 +27,8 @@ on:
       - '.github/scripts/wait-for-health.sh'
       - '.github/scripts/hf-download-with-retry.sh'
       - '.github/scripts/studio_smoke/multi_turn_chat.py'
+      - '.github/scripts/studio-home-as-installed.sh'
+      - 'tests/studio/studio_api_smoke.py'
       # The install step in this workflow is `uses:` on that composite action.
       - '.github/actions/install-unsloth-local/action.yml'
       - '.github/actions/frontend-dist-restore/action.yml'
@@ -54,6 +56,8 @@ on:
       - '.github/scripts/wait-for-health.sh'
       - '.github/scripts/hf-download-with-retry.sh'
       - '.github/scripts/studio_smoke/multi_turn_chat.py'
+      - '.github/scripts/studio-home-as-installed.sh'
+      - 'tests/studio/studio_api_smoke.py'
       - '.github/actions/install-unsloth-local/action.yml'
       - '.github/actions/frontend-dist-restore/action.yml'
       - '.github/actions/frontend-dist-save/action.yml'
@@ -68,9 +72,13 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   inference-smoke:
-    name: GGUF inference smoke (API, tools, vision)
+    name: GGUF inference (API, tools, vision) + API & Auth Tests
     runs-on: ubuntu-latest
     # hf-download-with-retry.sh retries forever, so every blocking step has its own timeout.
     timeout-minutes: 60
@@ -114,7 +122,11 @@ jobs:
           # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
           hf-token: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
 
-      # Phases 1 and 3 only; phase 2 uses curl.
+      - name: List what the installer left in the Studio home
+        id: home
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: bash .github/scripts/studio-home-as-installed.sh save
+
       - name: Install OpenAI + Anthropic Python SDKs
         id: sdks
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -123,7 +135,7 @@ jobs:
 
       # Phase 1 setup sits after the shared preamble so its failure stays phase-local.
       - name: Phase 1 environment (OpenAI, Anthropic API)
-        if: ${{ !cancelled() && steps.sdks.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           echo "GGUF_REPO=unsloth/gemma-3-270m-it-GGUF" >> "$GITHUB_ENV"
           echo "GGUF_VARIANT=UD-Q4_K_XL" >> "$GITHUB_ENV"
@@ -133,7 +145,7 @@ jobs:
           echo "HF_HOME=${{ github.workspace }}/hf-cache" >> "$GITHUB_ENV"
 
       - name: Restore HF_HOME for ${{ env.GGUF_REPO }}
-        if: ${{ !cancelled() && steps.sdks.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         id: cache-hf
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         continue-on-error: true
@@ -145,7 +157,7 @@ jobs:
       - name: Prime HF_HOME with the GGUF
         id: prime-hf
         timeout-minutes: 15
-        if: ${{ !cancelled() && steps.sdks.outcome == 'success' && (steps.cache-hf.outputs.cache-hit != 'true' || steps.cache-hf.outcome != 'success') }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && (steps.cache-hf.outputs.cache-hit != 'true' || steps.cache-hf.outcome != 'success') }}
         env:
           # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
           HF_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
@@ -1108,4 +1120,83 @@ jobs:
           path: |
             logs/studio_vision.log
             logs/install.log
+          retention-days: 7
+
+      - name: Phase 4 environment (API + auth)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          echo "GGUF_REPO=unsloth/gemma-3-270m-it-GGUF" >> "$GITHUB_ENV"
+          echo "GGUF_VARIANT=UD-Q4_K_XL" >> "$GITHUB_ENV"
+          echo "GGUF_FILE=gemma-3-270m-it-UD-Q4_K_XL.gguf" >> "$GITHUB_ENV"
+          echo "STUDIO_PORT=18893" >> "$GITHUB_ENV"
+          echo "STUDIO_LOG=logs/studio_api.log" >> "$GITHUB_ENV"
+          # The model of phase 1, from the same cache entry.
+          echo "HF_HOME=${{ github.workspace }}/hf-cache" >> "$GITHUB_ENV"
+
+      - name: Put the Studio home back as installed
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 2
+        run: bash .github/scripts/studio-home-as-installed.sh restore
+
+      - name: Install pyjwt for the JWT-expiry forge test
+        id: pyjwt
+        timeout-minutes: 5
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.prime-hf.outcome != 'failure' }}
+        run: pip install 'pyjwt>=2.6'
+
+      - name: Reset auth + boot Unsloth (API-only)
+        id: boot-auth
+        timeout-minutes: 5
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.pyjwt.outcome == 'success' }}
+        run: |
+          # Wipe (not reset-password): the boot below must re-seed a fresh .bootstrap_password.
+          bash .github/scripts/boot-studio-api-only.sh --port "$STUDIO_PORT" --log "$STUDIO_LOG"
+
+      - name: Wait for /api/health
+        id: ready-auth
+        timeout-minutes: 10
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.boot-auth.outcome == 'success' }}
+        run: |
+          bash .github/scripts/wait-for-health.sh --port "$STUDIO_PORT" --log "$STUDIO_LOG"
+
+      - name: Pass bootstrap password + rotated targets to the test
+        id: pw-auth
+        timeout-minutes: 2
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.ready-auth.outcome == 'success' }}
+        run: |
+          OLD=$(cat ~/.unsloth/studio/auth/.bootstrap_password)
+          NEW="ApiSmoke-$(python -c 'import secrets; print(secrets.token_urlsafe(16))')"
+          NEW2="ApiSmoke-$(python -c 'import secrets; print(secrets.token_urlsafe(16))')"
+          echo "::add-mask::$OLD"
+          echo "::add-mask::$NEW"
+          echo "::add-mask::$NEW2"
+          echo "STUDIO_OLD_PW=$OLD"  >> "$GITHUB_ENV"
+          echo "STUDIO_NEW_PW=$NEW"  >> "$GITHUB_ENV"
+          echo "STUDIO_NEW2_PW=$NEW2" >> "$GITHUB_ENV"
+
+      - name: Run Unsloth API & Auth tests
+        id: test-auth
+        timeout-minutes: 10
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.pw-auth.outcome == 'success' }}
+        # Not named test_*: Backend CI's pytest walk would collect it without BASE_URL.
+        env:
+          BASE_URL: http://127.0.0.1:18893
+          STUDIO_AUTH_DIR: /home/runner/.unsloth/studio/auth
+        run: python tests/studio/studio_api_smoke.py
+
+      - name: Stop Unsloth
+        if: always()
+        run: |
+          kill "${STUDIO_PID}" 2>/dev/null || true
+          for _ in $(seq 1 100); do kill -0 "${STUDIO_PID}" 2>/dev/null || break; sleep 0.1; done
+          kill -9 "${STUDIO_PID}" 2>/dev/null || true
+
+      - name: Upload API smoke logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: studio-api-smoke-log
+          path: |
+            logs/install.log
+            logs/studio_api.log
           retention-days: 7
