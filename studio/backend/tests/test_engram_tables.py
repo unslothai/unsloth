@@ -701,6 +701,40 @@ class TestListing:
         assert gv._all_shards_cached("Org/M-GGUF", first, str(swapped)) is False
         assert gv._all_shards_cached("Org/M-GGUF", first, str(whole)) is True
 
+    @pytest.mark.parametrize("seen_online", [True, False])
+    def test_a_model_in_another_cache_offers_the_tables_it_can_load(
+        self, repo, monkeypatch, tmp_path, seen_online
+    ):
+        import asyncio
+
+        from hub.services.models import gguf_variants as gv
+
+        if seen_online:
+            self._row()
+        other = tmp_path / "other" / "models--Org--M-GGUF" / "snapshots" / ("f" * 40)
+        first, second, own = self.SHARDS
+        for name, size in {
+            first: 64,
+            second: 900,
+            "engram/M-engram-Q5_1.gguf_file": self.SIZES["Q5_1"],
+        }.items():
+            (other / name).parent.mkdir(parents = True, exist_ok = True)
+            (other / name).write_bytes(b"\0" * size)
+        monkeypatch.setattr(gv, "_complete_with_servable", lambda *a: {"UD-IQ1_S"})
+
+        def tables(**kwargs):
+            response = asyncio.run(gv.get_gguf_variants_response(str(other), **kwargs))
+            row = response.variants[0]
+            return row, [(t.precision, t.downloaded, t.deletable) for t in response.engram_tables]
+
+        if not seen_online:
+            assert tables(prefer_local_cache = True)[1] == []
+        row, listed = tables()
+        assert (row.engram_precision, row.engram_ready) == ("IQ4_NL", ["Q5_1"])
+        assert listed == [("Q5_1", True, False), ("IQ4_NL", False, False)]
+        (other / own).write_bytes(b"\0" * 300)
+        assert tables()[0].engram_ready == ["IQ4_NL", "Q5_1"]
+
     def test_a_cache_only_listing_never_seen_online_names_no_tables(
         self, repo, monkeypatch, real_repo_snapshots
     ):

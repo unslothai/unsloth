@@ -29,6 +29,7 @@ from fastapi import HTTPException
 from loggers import get_logger
 
 from core.inference.engram_tables import (
+    ENGRAM_FOLDER,
     cached_engram_tables,
     cached_table_path,
     engram_table_precision,
@@ -266,19 +267,40 @@ def _all_shards_cached(repo_id: str, filename: Optional[str], pinned_to: Optiona
     )
 
 
+def _hub_snapshot_of(path: str) -> Optional[tuple[str, str]]:
+    """(repo, snapshot folder) of a path inside a Hub cache."""
+    from core.inference.llama_cpp import _snapshot_dir_of
+    from core.inference.model_ids import hf_cache_repo_id
+
+    local = _loader_normalize_path(path)
+    repo_id, snapshot = hf_cache_repo_id(local), _snapshot_dir_of(os.path.join(local, "_"))
+    return (repo_id, str(snapshot)) if repo_id and snapshot is not None else None
+
+
 def _with_remembered_engram(
     repo_id: str,
     response: GgufVariantsResponse,
     pinned_to: Optional[str] = None,
 ) -> GgufVariantsResponse:
-    """Offline or Hub unreachable answers name no Engram tables; fill them from the last Hub answer."""
-    if response.engram_tables or not response.variants or not _is_valid_repo_id(repo_id):
+    """Answers without the Hub name no Engram tables; fill them from the last Hub answer."""
+    if response.engram_tables or not response.variants:
+        return response
+    by_path = is_local_path(repo_id)
+    if by_path:
+        # A model in another Hub cache is listed by its path and loads its repo's tables.
+        repo_id, pinned_to = _hub_snapshot_of(repo_id) or ("", None)
+    if not _is_valid_repo_id(repo_id):
         return response
     remembered = remembered_listing(repo_id)
     if remembered is None:
         return response
     tables, own_by_quant = remembered
-    cached = {t.precision: cached_table_path(repo_id, t) is not None for t in tables}
+    if by_path:
+        from core.inference.llama_cpp import _cached_engram_table
+        near = str(Path(pinned_to) / ENGRAM_FOLDER)
+        cached = {t.precision: _cached_engram_table(repo_id, t, near) is not None for t in tables}
+    else:
+        cached = {t.precision: cached_table_path(repo_id, t) is not None for t in tables}
     # Without the Hub only a cached table or a quant's own one can load.
     on_disk = {(v.quant or "").lower() for v in response.variants if v.downloaded or v.partial}
     owns = {own_by_quant.get(q) for q in on_disk}
@@ -302,7 +324,7 @@ def _with_remembered_engram(
                     filename = t.filename,
                     size_bytes = t.size_bytes,
                     downloaded = cached[t.precision],
-                    deletable = standalone_table_cached(repo_id, t.precision),
+                    deletable = not by_path and standalone_table_cached(repo_id, t.precision),
                 )
                 for t in tables
             ],
@@ -2170,6 +2192,28 @@ _EXTRAS_KEEP_S = 60.0
 _extras_inflight: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
+async def _with_snapshot_engram(
+    answer: "VariantsAnswer", repo_id: str, hf_token: Optional[str]
+) -> "VariantsAnswer":
+    """A repo downloaded outside the app was never listed, so its tables are not remembered."""
+    if answer.response.engram_tables or not is_local_path(repo_id):
+        return answer
+    try:
+        found = await _details_thread(_hub_snapshot_of, repo_id)
+        if (
+            found is None
+            or not await _details_thread(cached_engram_tables, Path(found[1]))
+            or remembered_listing(found[0]) is not None
+        ):
+            return answer
+        await get_gguf_variants_answer(found[0], hf_token = hf_token)
+        response = await _details_thread(_with_remembered_engram, repo_id, answer.response)
+        return answer._replace(response = response)
+    except Exception as exc:  # noqa: BLE001 -- the listing never fails on this
+        logger.debug("engram: tables of a cached snapshot skipped (%s)", type(exc).__name__)
+        return answer
+
+
 async def _with_engram_support(answer: "VariantsAnswer") -> "VariantsAnswer":
     if not answer.response.engram_tables:
         return answer
@@ -3693,8 +3737,9 @@ async def _scanned_variants_answer(
                 return mlx_answer
 
         async def _extras() -> VariantsAnswer:
+            local_only = offline or prefer_local_cache
             priced = await _with_lookup_tables(
-                answer,
+                answer if local_only else await _with_snapshot_engram(answer, repo_id, hf_token),
                 repo_id,
                 hf_token = hf_token,
                 offline = bool(offline),
