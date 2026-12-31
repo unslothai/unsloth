@@ -8,14 +8,19 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { defaultRemarkPlugins, Streamdown } from "streamdown";
 
+import { preprocessLaTeX } from "../src/lib/latex.ts";
 import { REPLY_REMARK_PLUGINS } from "../src/lib/remark-line-breaks.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const math = createMathPlugin({ singleDollarTextMath: true });
-const render = (markdown: string, remarkPlugins = REPLY_REMARK_PLUGINS) =>
+const render = (
+  markdown: string,
+  remarkPlugins = REPLY_REMARK_PLUGINS,
+  mode: "static" | "streaming" = "static",
+) =>
   renderToStaticMarkup(
     React.createElement(Streamdown, {
-      mode: "static",
+      mode,
       controls: false,
       plugins: { math },
       allowedTags: { "search-image": ["token"] },
@@ -25,6 +30,37 @@ const render = (markdown: string, remarkPlugins = REPLY_REMARK_PLUGINS) =>
   );
 const breaks = (markdown: string) =>
   render(markdown).match(/<br\/?>/g)?.length ?? 0;
+
+test("estimated prices in a reply keep both approximation marks", () => {
+  const prices = [
+    "~$15–~$25",
+    "~£6-~£9",
+    "~$100 per night (~$200 for two nights)",
+    "~$85/day (~$255 for 3 days)",
+  ];
+  const markdown = prices.map((price) => `- Cost: ${price}`).join("\n");
+  for (const mode of ["static", "streaming"] as const) {
+    const source = preprocessLaTeX(markdown, mode === "streaming");
+    const html = render(source, REPLY_REMARK_PLUGINS, mode);
+    assert.doesNotMatch(html, /<del/);
+    for (const price of prices) assert.ok(html.includes(price), html);
+  }
+});
+
+test("price corrections, code and math keep their normal formatting", () => {
+  for (const reply of [
+    "~Friday~ ~~$45~~ ~$55~. ~$45~$30 and ~$8 each.",
+    "~~$15–~$25~~ and ~~$18–$26~~",
+    "`~$15–~$25` and $x+y$",
+    "5~10 and 10~20",
+  ]) {
+    const markdown = preprocessLaTeX(reply);
+    assert.equal(
+      render(markdown),
+      render(markdown, Object.values(defaultRemarkPlugins)),
+    );
+  }
+});
 
 test("each line of a reply starts a new line", () => {
   assert.match(
