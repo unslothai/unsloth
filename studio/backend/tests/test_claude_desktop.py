@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from contextlib import nullcontext
+from itertools import count
 from types import SimpleNamespace
 
 import psutil
@@ -102,10 +103,16 @@ def test_windows_packaged_launch_passes_context_and_checks_result(tmp_path, monk
         desktop.open_app(8192)
 
 
-@pytest.mark.parametrize("returncode", [0, 1])
-def test_windows_packaged_launch_goes_through_the_app_alias(tmp_path, monkeypatch, returncode):
-    monkeypatch.setattr(desktop, "pids", lambda timeout: [42])
-    monkeypatch.setattr(desktop, "time", SimpleNamespace(monotonic = lambda: 0, sleep = lambda _: None))
+@pytest.mark.parametrize(
+    "returncode, running, error", [(0, [42], None), (0, [], "confirm"), (1, [], "couldn't start")]
+)
+def test_windows_packaged_launch_goes_through_the_app_alias(
+    tmp_path, monkeypatch, returncode, running, error
+):
+    monkeypatch.setattr(desktop, "pids", lambda timeout = 15: running)
+    monkeypatch.setattr(
+        desktop, "time", SimpleNamespace(monotonic = count().__next__, sleep = lambda _: None)
+    )
     tmp_path = tmp_path / "A&B"
     alias = tmp_path / "Microsoft/WindowsApps/Claude_pzs8sxrjxfjjc/claude-desktop.exe"
     alias.parent.mkdir(parents = True)
@@ -126,7 +133,7 @@ def test_windows_packaged_launch_goes_through_the_app_alias(tmp_path, monkeypatc
         return SimpleNamespace(returncode = returncode)
 
     monkeypatch.setattr(desktop.subprocess, "run", run)
-    with pytest.raises(OSError, match = "couldn't start") if returncode else nullcontext():
+    with pytest.raises(OSError, match = error) if error else nullcontext():
         desktop.open_app(8192)
 
     (env,) = launches
