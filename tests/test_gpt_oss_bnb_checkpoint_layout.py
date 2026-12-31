@@ -707,3 +707,38 @@ def test_online_probe_ignores_a_stale_cached_single_file(monkeypatch, tmp_path):
         )
         is False
     )
+
+
+@pytest.mark.parametrize(
+    "names, asked, loads_in_4bit",
+    [
+        (SPLIT, {}, True),
+        (SPLIT, {"load_in_16bit": True}, False),
+        (FUSED_QS, {"dtype": torch.bfloat16}, False),
+    ],
+)
+def test_one_4bit_linear_per_expert_loads_in_4bit_without_the_flag(
+    tmp_path, monkeypatch, capsys, names, asked, loads_in_4bit
+):
+    """Only Unsloth's 4-bit expert classes can read these tensors."""
+    from transformers import AutoConfig
+
+    from unsloth import FastLanguageModel
+    from unsloth.models import loader
+
+    class Loading(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Loading(kwargs["load_in_4bit"])
+
+    path = _single(tmp_path, names)
+    config = AutoConfig.from_pretrained("trl-internal-testing/tiny-GptOssForCausalLM")
+    config.quantization_config = dict(BNB_QC, bnb_4bit_compute_dtype = "bfloat16")
+    config.save_pretrained(path)
+    monkeypatch.setattr(loader, "is_bfloat16_supported", lambda *args, **kwargs: True)
+    monkeypatch.setattr(loader.FastBaseModel, "from_pretrained", stop)
+    with pytest.raises(Loading) as loading:
+        FastLanguageModel.from_pretrained(path, max_seq_length = 64, load_in_4bit = False, **asked)
+    assert loading.value.args == (loads_in_4bit,)
+    assert ("is stored in 4-bit, so it loads in 4-bit" in capsys.readouterr().out) is loads_in_4bit

@@ -4062,7 +4062,7 @@ class FastModel(FastBaseModel):
             or quantization_config_is_bnb_4bit(getattr(model_config, "quantization_config", None))
             or quantization_config_is_bnb_4bit(quantization_config)
         )
-        _gpt_oss_fused = False
+        _gpt_oss_fused, _gpt_oss_layout_known = False, True
         if "gpt_oss" in model_types_all:
             try:
                 _gpt_oss_fused = bool(
@@ -4087,6 +4087,18 @@ class FastModel(FastBaseModel):
                     )
                 ):
                     raise
+                _gpt_oss_layout_known = False
+        if (
+            "gpt_oss" in model_types_all
+            and _gpt_oss_bnb_4bit
+            and _gpt_oss_layout_known
+            and not _gpt_oss_fused
+            and not (load_in_4bit or load_in_8bit or load_in_16bit or full_finetuning)
+            and quantization_config is None
+        ):
+            # Its experts are one 4-bit Linear each, which only the 4-bit classes can load.
+            print(f"Unsloth: `{model_name}` is stored in 4-bit, so it loads in 4-bit.")
+            load_in_4bit = True
         if _gpt_oss_fused and _gpt_oss_bnb_4bit:
             refuse_gpt_oss_fused_4bit_float16(dtype, SUPPORTS_BFLOAT16)
         if load_in_4bit and _bnb_compatible_quant and not _gpt_oss_fused:
