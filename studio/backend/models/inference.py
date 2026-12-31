@@ -8666,7 +8666,9 @@ class VideoJobCreateRequest(BaseModel):
         "it on the job.",
     )
     negative_prompt: Optional[str] = Field(
-        None, description = "What the video should avoid, on models that take a negative prompt."
+        None,
+        description = "What the video should avoid, on models that take a negative prompt. Omitted: the text the "
+        "model's makers recommend, if there is one. An empty string: none.",
     )
     steps: Optional[int] = Field(
         None, ge = 1, le = 100, description = "Number of denoising steps (default per model)."
@@ -9071,7 +9073,9 @@ class VideoGenerateRequest(BaseModel):
 
     prompt: str = Field(..., min_length = 1, description = "Text prompt")
     negative_prompt: Optional[str] = Field(
-        None, description = "What to avoid (if the model supports it)"
+        None,
+        description = "What to avoid (if the model supports it). Omitted: the model's own text "
+        "(defaults.negative_prompt of GET /video/status), if it has one. An empty string: none.",
     )
     generator: Optional[str] = Field(
         None,
@@ -9590,6 +9594,10 @@ class VideoGenerationDefaults(BaseModel):
 
     steps: int = Field(..., description = "Default denoising steps")
     guidance: float = Field(..., description = "Default guidance scale")
+    negative_prompt: Optional[str] = Field(
+        None,
+        description = "The negative prompt a guided request gets when it names none, or null for no text",
+    )
     fixed_recipe: bool = Field(
         False,
         description = "Whether every clip runs at these steps and guidance, whatever a request asks",

@@ -20653,6 +20653,17 @@ _qwen4_12gb_mapped_prompts = functools.partial(
 )
 
 
+def _qwen4_16gb_radeon_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """16 GB cards in PCs with about 32 GB of RAM."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == "544"
+        and env.get(_CUDA_GRAPH_RESERVE_ENV) == "384"
+        and _mapped_experts_locked_for_card(cmd, env)
+    )
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -23026,12 +23037,21 @@ _PIN_OPT_INS = (
             _QWEN4_ARCHS,
             backends = frozenset({"rocm"}),
             requires = requires,
-            when = _qwen4_16gb_radeon_prompts,
+            when = when,
             host = _x86_64_linux,
             free_mib = _KV_LEND_FREE_MIB_16,
-            sets = sets,
-            markers = (b"LLAMA_MOE_PROMPT_IDS_ONCE", b"LLAMA_MOE_PROMPT_CHAIN_LAYER"),
+            sets = (*sets, *mapped) if sets else (),
+            markers = (
+                b"LLAMA_MOE_PROMPT_IDS_ONCE",
+                b"LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                *(env.encode() for env, _value in mapped),
+            ),
             hip_archs = frozenset({"gfx1201"}),
+        )
+        # Model file left mapped: R9700 held to 15,940 MiB free, 2026-12-30: 32K prompts 1.09x, writing 1.00x.
+        for when, mapped in (
+            (_qwen4_16gb_radeon_prompts, ()),
+            (_qwen4_16gb_radeon_mapped_prompts, ((_PROMPT_CHAIN_MAPPED_ENV, "1"),)),
         )
         for name, requires, sets in (
             ("LLAMA_MOE_PROMPT_CHAIN", (), (("LLAMA_MOE_PROMPT_IDS_ONCE", "1"),)),
