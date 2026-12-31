@@ -918,6 +918,9 @@ def _rocm_without_torch(monkeypatch, signal):
     import utils.llama_cpp_freshness as freshness
     import utils.llama_cpp_path_settings as path_settings
 
+    # Import before the patch below: a first import under it would bind the fake for later tests.
+    import utils.llama_cpp_update  # noqa: F401
+
     monkeypatch.setitem(sys.modules, "torch", None)
     backends = {"hip_lib": {"cpu", "hip"}, "cuda_lib": {"cpu", "cuda"}}.get(signal, set())
     monkeypatch.setattr(
