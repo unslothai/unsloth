@@ -2964,6 +2964,8 @@ def _forwards_left():
         merged = sys.modules.get("unsloth.models._merged_accumulation")
         per_step = merged._calls_per_step(trainer) if merged is not None else None
         per_step = per_step or int(trainer.args.gradient_accumulation_steps)
+        if _pipeline_session() and _sft_rows():
+            per_step = 1  # the stages run accumulated batches as one
         return steps * max(1, per_step) if steps > 0 else None
     except Exception:
         return None

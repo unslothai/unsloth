@@ -6,6 +6,8 @@
 import multiprocessing
 import os
 import sys
+import types
+import weakref
 
 import pytest
 
@@ -146,6 +148,17 @@ def test_one_stage_that_must_not_keeps_graphs_off_everywhere(ranks, name):
         assert res[name]["phase"] == "off" and res[name]["steps"] == [["plain"]] * 12, res[name]
         assert res[name]["rows"][-1] == 100
     assert ranks[0][name]["rows"] == ranks[1][name]["rows"]
+
+
+def test_a_resumed_run_counts_the_steps_that_are_left():
+    bc = _load("_ublock_compile_cg_pp_left")
+    trainer = type("SFTTrainer", (), {})()
+    trainer.state = types.SimpleNamespace(max_steps = 100, global_step = 40)
+    trainer.args = types.SimpleNamespace(gradient_accumulation_steps = 4)
+    bc._TRAINER[0] = weakref.ref(trainer)
+    assert bc._forwards_left() == 240
+    bc._CUDAGRAPH_STATE["auto"]["ddp"] = {"kind": "PP"}
+    assert bc._forwards_left() == 60
 
 
 def test_several_micro_batches_run_without_graphs(ranks):
