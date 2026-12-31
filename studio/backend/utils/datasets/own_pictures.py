@@ -5,6 +5,7 @@
 
 The rows keep these names, so no folder of this computer gets into the training text or an export."""
 
+import errno
 import os
 import stat
 from pathlib import Path
@@ -16,6 +17,7 @@ class OwnPictures:
     def __init__(self, folder: Path, is_run: bool):
         from utils.account_context import current_account
         self.root, self.is_run, self.account = os.path.realpath(folder), is_run, current_account()
+        self.inside = Path(self.root, _FOLDER)
 
     def open(self, name):
         """The opened picture, or None for a name that is opened as in any other dataset."""
@@ -24,7 +26,7 @@ class OwnPictures:
             return None
         target = os.path.realpath(os.path.join(self.root, os.sep.join(parts)))
         try:
-            if ".." in parts or not Path(target).is_relative_to(Path(self.root, _FOLDER)):
+            if ".." in parts or not Path(target).is_relative_to(self.inside):
                 raise PermissionError(f"The picture '{name}' is outside the folder of its dataset.")
             return self._open_inside(target, name)
         except OSError:
@@ -43,8 +45,7 @@ class OwnPictures:
         except OSError as exc:
             # Without the full path: this text can reach the browser and the logs.
             raise type(exc)(exc.errno, os.strerror(exc.errno or 0), name) from None
-        now, there = os.fstat(file.fileno()), os.path.realpath(target)
-        if there != target or not stat.S_ISREG(now.st_mode):
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
             file.close()
             raise PermissionError(
                 f"The picture '{name}' is not a file in the folder of its dataset."
@@ -56,7 +57,11 @@ def _open_unlinked(root: str, target: str) -> int:
     """No step may be a link: ``target`` is resolved, so one that is there now was put there since."""
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     if os.open not in os.supports_dir_fd:
-        return os.open(target, flags)
+        opened = os.open(target, flags)
+        if os.path.realpath(target) != target:  # Windows: an open file cannot be moved away
+            os.close(opened)
+            raise PermissionError(errno.EACCES, "", target)
+        return opened
     folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         *folders, file = os.path.relpath(target, root).split(os.sep)
