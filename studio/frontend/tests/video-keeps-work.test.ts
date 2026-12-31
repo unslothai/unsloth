@@ -16,6 +16,7 @@ function hubPick(over: Record<string, unknown>) {
     active: true,
     busy: null,
     clipHere: false,
+    recoveringVideo: false,
     videoPresets: { hydrated: true },
     routeSearch: { model: "org/new" },
     handledRouteModel: { current: null },
@@ -35,6 +36,7 @@ function hubPick(over: Record<string, unknown>) {
 test("a model run from the Hub waits for the clip being made, and takes the page from a cloud model", () => {
   assert.deepEqual(hubPick({ clipHere: true }), ["told"]);
   assert.deepEqual(hubPick({ busy: "loading" }), []);
+  assert.deepEqual(hubPick({ recoveringVideo: true }), []);
   assert.deepEqual(hubPick({}), ["left the cloud", "load"]);
 });
 

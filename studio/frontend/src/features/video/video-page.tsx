@@ -3614,7 +3614,8 @@ function VideoGenerator({
   const handledRouteModel = useRef<string | null>(null);
   useEffect(() => {
     if (!active) return;
-    if (!videoPresets.hydrated) return;
+    // The Hub may open this page during a clip it has not found yet.
+    if (!videoPresets.hydrated || recoveringVideo) return;
     const wanted = routeSearch?.model;
     // Reset once query is gone, else re-picking that model does nothing.
     if (!wanted) {
@@ -3690,6 +3691,7 @@ function VideoGenerator({
     busy,
     clipHere,
     leaveCloud,
+    recoveringVideo,
     routeSearch?.model,
     routeSearch?.quant,
     routeSearch?.ggufQuant,
