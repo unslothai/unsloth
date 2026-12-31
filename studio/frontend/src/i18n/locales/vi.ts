@@ -7102,6 +7102,7 @@ export const vi = {
       descriptionPlaceholder: "{{char}} là một người gác hải đăng đã nghỉ hưu, người...",
       greetings: "Lời chào",
       greetingsHint: "Cách một cuộc trò chuyện mới mở đầu.",
+      greetingsOpenWith: "Cuộc trò chuyện mới mở đầu bằng “{greeting}”. Dùng các mũi tên bên dưới để chuyển sang lời chào khác.",
       mainGreeting: "Chính",
       alternateGreeting: "Phụ {number}",
       addGreeting: "Thêm lời chào",

@@ -10,7 +10,7 @@ import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
-const { getProviderCapabilities } = await import(
+const { getProviderCapabilities, limitSamplingTemperature } = await import(
   "../src/features/chat/provider-capabilities.ts"
 );
 const { minPSamplingPayload } = await import(
@@ -76,12 +76,14 @@ const buildSamplingFields = new Function(
   "params",
   "externalProvider",
   "minPSamplingPayload",
+  "limitSamplingTemperature",
   `return Object.assign({}, ${gatedSpreads.join(", ")});`,
 ) as (
   capabilities: unknown,
   params: typeof PARAMS,
   externalProvider: { providerType: string },
   payload: typeof minPSamplingPayload,
+  limit: typeof limitSamplingTemperature,
 ) => Record<string, number>;
 
 function bodyFor(
@@ -96,6 +98,7 @@ function bodyFor(
     params,
     { providerType },
     minPSamplingPayload,
+    limitSamplingTemperature,
   );
 }
 
@@ -311,4 +314,11 @@ test("the cache controls show for OpenRouter only on Claude models", () => {
 
 test("the live stream reads cache writes through the shared usage rule", () => {
   assert.match(source, /const cacheWriteTokens = usageCacheWriteTokens\(meta\?\.usage\);/);
+});
+
+test("NVIDIA caps the temperature it is sent and leaves the saved one alone", () => {
+  const params = { ...PARAMS, temperature: 1.55 };
+  assert.equal(bodyFor("nvidia", params).temperature, 1);
+  assert.equal(bodyFor("vllm", params).temperature, 1.55);
+  assert.equal(params.temperature, 1.55);
 });

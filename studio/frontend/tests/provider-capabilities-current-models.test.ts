@@ -17,6 +17,7 @@ const {
   getExternalMaxOutputTokens,
   getExternalReasoningCapabilities,
   getProviderCapabilities,
+  limitSamplingTemperature,
   kimiSearchExcludesThinking,
   providerHostsCodeExecution,
   providerModelReplaysReasoning,
@@ -705,4 +706,24 @@ test("a fresh load starts at the model's own effort default when it is offered",
   assert.equal(reasoningEffortOnLoad("low", qwen4, "high", false), "low");
   assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "high");
   assert.equal(reasoningEffortOnLoad("medium", ["low", "medium", "xhigh"], "high", true), "medium");
+});
+
+test("Run settings omit the sampling parameters removed by the connection", () => {
+  for (const type of ["azure", "nvidia", "xai", "perplexity"]) {
+    const caps = getProviderCapabilities(type);
+    assert.equal(caps?.presencePenalty, false, type);
+    assert.equal(caps?.temperature, type !== "azure", type);
+    assert.equal(caps?.topP, type !== "azure", type);
+  }
+  assert.equal(getProviderCapabilities("vllm")?.presencePenalty, true);
+});
+
+test("NIM limits preset temperatures without changing them on other connections", () => {
+  const nim = getProviderCapabilities("nvidia");
+  assert.equal(nim?.maxTemperature, 1);
+  assert.equal(limitSamplingTemperature(1.55, nim), 1);
+  assert.equal(limitSamplingTemperature(0.7, nim), 0.7);
+  for (const type of ["xai", "perplexity", "vllm", null]) {
+    assert.equal(limitSamplingTemperature(1.55, getProviderCapabilities(type)), 1.55);
+  }
 });

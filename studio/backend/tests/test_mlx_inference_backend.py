@@ -2494,6 +2494,33 @@ def test_vlm_iterator_restores_each_callers_stream_and_closes_on_generation_stre
     assert closed == [generation]
 
 
+@pytest.mark.parametrize("ending", ["length", "stop", "close"])
+def test_vlm_iterator_pauses_between_the_last_response_and_cleanup(monkeypatch, ending):
+    from core.inference import mlx_inference
+
+    events = []
+
+    def responses():
+        try:
+            yield SimpleNamespace(text = "first", finish_reason = None)
+            yield SimpleNamespace(
+                text = "last", finish_reason = "stop" if ending == "close" else ending
+            )
+        finally:
+            events.append("cleanup")
+
+    monkeypatch.setattr(
+        mlx_inference, "time", SimpleNamespace(sleep = lambda s: events.append(f"pause {s}"))
+    )
+    with contextlib.closing(mlx_inference._iter_vlm_responses(responses())) as iterator:
+        for response in iterator:
+            events.append(response.text)
+            if ending == "close" and response.finish_reason:
+                break
+    pause = [] if ending == "close" else ["pause 0.001"]
+    assert events == ["first", "last", *pause, "cleanup"]
+
+
 @pytest.mark.parametrize("feature", FUSIONS)
 def test_mlx_vlm_reemits_think_prefill_inside_adapter_context(
     monkeypatch, mlx_moe, mlx_decode, feature
