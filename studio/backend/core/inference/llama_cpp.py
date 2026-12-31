@@ -20255,7 +20255,7 @@ def _nemochonk_lends_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
-# Timed on a PC with 64 GB of RAM. Not timed with less than 40 GiB available.
+# Timed with one and two chats on a PC with 64 GB of RAM: 264 MiB of the card stay free at a full context.
 _NEMOCHONK_PROMPTS_MIN_RAM_MIB = 40 * 1024
 
 
@@ -20264,6 +20264,7 @@ def _nemochonk_prompts_lend_16gb(cmd: Sequence[str], env: Mapping[str, str]) -> 
         _nemochonk_lends_16gb(cmd, env)
         and _lends_kv(env)
         and env.get(_KV_LEND_KEEP_ENV) == "2"
+        and _extra_args_n_parallel(cmd, env) in (1, 2)
         and _argv_loads_pinned(cmd, env)
     ):
         return False

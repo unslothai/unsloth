@@ -1972,7 +1972,7 @@ def test_nemochonk_prompts_use_the_lent_memory_where_that_was_timed(tmp_path, mo
     model = "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
     drafter = "/m/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
     plan = ["-m", model, "--model-draft", drafter, *MTP, *CACHE, "-c", "286720"]
-    plan += ["--fit-target", "768", "--fit", "on", "--load-mode", "none"]
+    plan += ["--fit-target", "768", "--fit", "on", "--load-mode", "none", "--parallel", "2"]
 
     def run(
         extra = (),
@@ -1993,7 +1993,8 @@ def test_nemochonk_prompts_use_the_lent_memory_where_that_was_timed(tmp_path, mo
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr(lc.platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(lc, "_is_wsl", lambda: False)
-    assert run(["--parallel", "1"]) and run(["--parallel", "2"]) and run(cuda_sm = 89)
+    assert run() and run(["--parallel", "1"]) and run(cuda_sm = 89)
+    assert not run(["--parallel", "3"]) and not run(["--parallel", "4"])
     assert not run(cuda_sm = 75) and not run(cuda_sm = 86)
     assert not run(ram = 40 * 1024) and not run(ram = None)
     assert not run(["--load-mode", "mmap"])
