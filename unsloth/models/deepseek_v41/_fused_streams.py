@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Fuses the FP32 steps on DeepSeek-V4.1's residual streams for training: same formulas, no FP32 copies in between."""
-
 import functools
 import os
 import types
@@ -16,7 +14,7 @@ from ...out_of_memory import out_of_memory_errors
 from .._gc_train_scope import active_trainer
 
 _STATE = {"failed": False, "calls": 0, "pays": False, "step": None, "gains": []}
-# The first step with the fused functions takes 2 to 5 s longer, about 20 s on a machine that never compiled them.
+# First step with the fused functions: about 20 s on a machine that never compiled them.
 _COMPILE_SECONDS = 20.0
 
 
@@ -41,7 +39,6 @@ def _seconds_saved(layers, tokens):
 
 
 def weigh_run(model, layers, x):
-    """Before the layers run: turns the fused functions on once the rest of the training run wins back their compile time."""
     if _STATE["pays"] or not model.training or torch.compiler.is_compiling():
         return
     trainer = active_trainer()
@@ -110,7 +107,7 @@ def _product(x, weight):
 
 
 class _NormalizedProduct(Function):
-    """(x @ fn.T) * rsqrt(mean(x^2) + eps) with a frozen fn. Both paths of x's gradient add up in FP32, before one rounding."""
+    """Frozen fn. x's gradient adds both paths up in FP32, before one rounding."""
 
     @staticmethod
     def forward(ctx, x, fn, eps):

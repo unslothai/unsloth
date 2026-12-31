@@ -526,7 +526,6 @@ def _mixing_in_one_kernel(hc, x, rounds):
 
 
 def _mixing(hc, x, one_token, fuse):
-    """hc(x), then the functions that read and write the streams of this sublayer."""
     if one_token:
         return _token_mixing(hc, x), hc_pre, hc_post
     out = fused_mixing(hc, x, fuse)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""The fused steps on the residual streams against the module's own code and a float64 reference."""
-
 import functools
 import os
 import sys
@@ -25,7 +23,6 @@ HIDDEN, STREAMS = 96, 4
 
 @pytest.fixture
 def on(monkeypatch):
-    """Fused on this device too, with a clean state."""
     monkeypatch.setitem(fused._STATE, "failed", False)
     monkeypatch.setitem(fused._STATE, "calls", 0)
     monkeypatch.setattr(fused, "_fits", lambda hc, x: True)
@@ -58,7 +55,6 @@ def _inputs(
 
 
 def _step(hc, x, h, pre, grads):
-    """One sublayer's stream steps: (read, write, gradients of x, h and pre)."""
     x, h, pre = (t.detach().clone().requires_grad_() for t in (x, h, pre))
     (_, post, comb), read, write = modeling._mixing(hc, x, False, not fused._STATE["failed"])
     out = [read(x, pre), write(h, x, post, comb)]
@@ -135,7 +131,6 @@ def test_a_failure_leaves_the_steps_to_the_module(on, monkeypatch, capsys):
 
 @pytest.mark.parametrize("last", ["read", "write"])
 def test_gradient_checkpointing(on, last):
-    """The recomputation ends inside a compiled function, by an exception that is no failure."""
     hc, (x, h, pre, grads) = _connection(), _inputs(8, 1.0)
 
     def sublayer(x, h, pre):
@@ -175,7 +170,6 @@ def _train_step(model):
 
 @pytest.fixture
 def quick(on, monkeypatch):
-    """Compiled without Inductor."""
     monkeypatch.setenv("UNSLOTH_DSV41_FUSED_STREAMS", "1")
     monkeypatch.delenv("TORCHDYNAMO_DISABLE", raising = False)
 
