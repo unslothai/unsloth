@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from core.claw.schedule_text import (
     ScheduleTextError,
     describe_schedule,
+    first_run_ms,
     next_run_ms,
     parse_schedule_text,
     validate_schedule,
@@ -55,7 +57,8 @@ def _at(kind: str, time: str, **fields) -> dict:
         ("today 23:50", {"kind": "once", "at": "2026-12-11T23:50"}),
         ("0 9 * * *", _at("daily", "09:00")),
         ("*/30 * * * *", {"kind": "interval", "minutes": 30}),
-        ("0 */2 * * *", {"kind": "hourly", "hours": 2}),
+        ("0 * * * *", {"kind": "hourly", "hours": 1, "between": ["00:00", "23:59"]}),
+        ("0 */2 * * *", {"kind": "hourly", "hours": 2, "between": ["00:00", "23:59"]}),
         ("30 8 * * 1-5", _at("weekly", "08:30", days = [1, 2, 3, 4, 5])),
         ("0 10 * * 0,6", _at("weekly", "10:00", days = [6, 7])),
         ("every 2 hours on mon-fri between 09:00 and 17:00", WINDOW),
@@ -133,3 +136,24 @@ def test_intervals_are_anchored_elapsed_time_across_dst(anchor_iso):
 def test_next_run(text, zone, after, expected):
     schedule = parse_schedule_text(text, zone, NOW) if isinstance(text, str) else text
     assert next_run_ms(schedule, zone, ms(after)) == (expected and ms(expected))
+
+
+@pytest.mark.parametrize(
+    "text,zone,clocks",
+    [
+        ("*/30 * * * *", "UTC", ["12:30", "13:00", "13:30"]),
+        ("*/20 * * * *", KOLKATA, ["17:40", "18:00", "18:20"]),
+        ("0 * * * *", KOLKATA, ["18:00", "19:00", "20:00"]),
+        ("0 */3 * * *", "UTC", ["15:00", "18:00", "21:00"]),
+        ("every 30m", "UTC", ["12:37", "13:07", "13:37"]),
+        ("every 2h", "UTC", ["14:07", "16:07", "18:07"]),
+    ],
+)
+def test_cron_runs_on_the_clock_and_an_interval_from_when_it_was_made(text, zone, clocks):
+    now = ms("2026-12-11T12:07:00+00:00")
+    schedule = parse_schedule_text(text, zone, now)
+    runs = [first_run_ms(text, schedule, zone, now)]
+    while len(runs) < len(clocks):
+        runs.append(next_run_ms(schedule, zone, runs[-1], anchor_ms = runs[0]))
+    local = [datetime.fromtimestamp(run / 1000, tz = ZoneInfo(zone)) for run in runs]
+    assert [f"{at:%H:%M}" for at in local] == clocks

@@ -213,10 +213,12 @@ def _parse_cron(fields: list[str]) -> dict:
             return _cadence(every)
     hour_step = re.fullmatch(r"\*/(\d+)", hour)
     if minute == "0" and dom == "*" and dow == "*":
+        # Cron hours are hours of the day, so the window: a plain interval counts from the first run.
+        day = {"between": ["00:00", "23:59"]}
         if hour == "*":
-            return {"kind": "hourly", "hours": 1}
+            return {"kind": "hourly", "hours": 1, **day}
         if hour_step and 1 <= int(hour_step.group(1)) <= 24 and 24 % int(hour_step.group(1)) == 0:
-            return {"kind": "hourly", "hours": int(hour_step.group(1))}
+            return {"kind": "hourly", "hours": int(hour_step.group(1)), **day}
     m, h = number(minute, 0, 59), number(hour, 0, 23)
     if m is not None and h is not None:
         clock = f"{h:02d}:{m:02d}"
@@ -240,6 +242,12 @@ def _parse_cron(fields: list[str]) -> dict:
         if day is not None and dow == "*":
             return {"kind": "monthly", "time": clock, "day": day}
     raise ScheduleTextError(f"Cron '{' '.join(fields)}' has no matching schedule")
+
+
+def _cron_fields(text: str) -> Optional[list[str]]:
+    fields = text.split(" ")
+    cron = len(fields) == 5 and all(_CRON_FIELD.match(f) for f in fields)
+    return fields if cron and any("*" in f for f in fields) else None
 
 
 def _normalize(text: str) -> str:
@@ -331,12 +339,8 @@ def parse_schedule_text(
     if extended is not None:
         return extended
 
-    fields = s.split(" ")
-    if (
-        len(fields) == 5
-        and all(_CRON_FIELD.match(f) for f in fields)
-        and any("*" in f for f in fields)
-    ):
+    fields = _cron_fields(s)
+    if fields:
         return _parse_cron(fields)
 
     relative = re.fullmatch(r"(?:once )?in (.+)", s)
@@ -506,3 +510,13 @@ def next_run_ms(
         return next_run_after(parse_schedule(schedule), tz, after_ms, anchor_ms = anchor_ms)
     except InvalidSchedule as exc:
         raise ScheduleTextError(str(exc)) from None
+
+
+def first_run_ms(text: Any, schedule: dict, tz: str, now_ms: int) -> Optional[int]:
+    """A new job's first run, which its interval then counts from: a cron one starts on its own minutes."""
+    if schedule["kind"] == "interval" and isinstance(text, str) and _cron_fields(_normalize(text)):
+        now = datetime.fromtimestamp(now_ms / 1000, tz = timezone.utc).astimezone(_zone(tz))
+        wait = schedule["minutes"] - now.minute % schedule["minutes"]
+        first = now.replace(second = 0, microsecond = 0).astimezone(timezone.utc)
+        return int((first + timedelta(minutes = wait)).timestamp() * 1000)
+    return next_run_ms(schedule, tz, now_ms)

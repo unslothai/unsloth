@@ -976,7 +976,7 @@ async def claw_schedule_preview(
     tz = await asyncio.to_thread(_time_zone, _service(request))
     try:
         schedule = parse_schedule_text(payload.schedule, tz)
-        first = jobs._first_run(schedule, tz)
+        first = jobs._first_run(schedule, tz, payload.schedule)
     except ScheduleTextError as exc:
         return {"schedule": None, "next_run_at": None, "error": exc.reason}
     except jobs.JobError as exc:

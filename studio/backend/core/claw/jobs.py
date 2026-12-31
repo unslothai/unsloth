@@ -254,8 +254,10 @@ def _next_run(
     return next_run_ms(schedule, tz, store.now_ms(), anchor)
 
 
-def _first_run(schedule: dict, tz: str) -> int:
-    first = _next_run(schedule, tz)
+def _first_run(schedule: dict, tz: str, text: Any) -> int:
+    from core.claw.schedule_text import first_run_ms
+
+    first = first_run_ms(text, schedule, tz, store.now_ms())
     if first is None:
         raise JobError("That schedule has no run in the future. Pick a later time.")
     return first
@@ -297,7 +299,7 @@ def create(
     if len([j for j in store.list_jobs() if j["kind"] == "job" and not is_finished(j)]) >= MAX_JOBS:
         raise JobError(f"There are already {MAX_JOBS} jobs. Delete one first.")
     schedule = _schedule(schedule_text, tz)
-    next_run = _first_run(schedule, tz)
+    next_run = _first_run(schedule, tz, schedule_text)
     workspace.write_job_goal(slug, goal_text, focus)
     title = goal_text.splitlines()[0][:80]
     return store.create_job(
@@ -395,7 +397,7 @@ def manage(
             schedule = _pick(args, "schedule")
             if schedule is not None:
                 fields["schedule"] = _schedule(schedule, job["timezone"])
-                fields["nextRunAt"] = _first_run(fields["schedule"], job["timezone"])
+                fields["nextRunAt"] = _first_run(fields["schedule"], job["timezone"], schedule)
                 fields["anchorAt"] = fields["nextRunAt"]
             focus = _pick(args, "focus")
             if goal is not None:
