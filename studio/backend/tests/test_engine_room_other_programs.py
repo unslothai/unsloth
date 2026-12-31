@@ -2,10 +2,14 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 """Windows: sd.cpp reads the free memory of an NVIDIA card without what other programs hold on it."""
 
+import base64
 import ctypes
 import dataclasses
+import functools
+import io
 import sys
 import threading
+import types
 
 import pytest
 
@@ -166,26 +170,192 @@ def test_each_card_gets_its_own_number(card, server, monkeypatch):
     assert _start(server, env = {"CUDA_VISIBLE_DEVICES": "0"})[-1] == ["--max-vram", "8.28"]
 
 
-def test_a_program_between_two_orders(card, server):
-    card.free[0] = EMPTY
+KLEIN = [
+    "[V] model manager prepared params backend buffers (5939.93 MB, 298 tensors, 6 blocks, VRAM) on CUDA0 --- model_manager.cpp:520",
+    "[V] qwen3 compute buffer size: 73.50 MB(VRAM) on CUDA0 (peak across 1 segment) --- execution_engine.cpp:859",
+    "  |============>                                     | 1/4 -   1.35it/s",
+    "[V] vae compute buffer size: 2816.00 MB(VRAM) on CUDA0 (peak across 1 segment) --- execution_engine.cpp:859",
+]
+CUT = [
+    "[V] qwen3 using 9 segments --- execution_engine.cpp:680",
+    "[V] qwen3 compute buffer size: 73.50 MB(VRAM) on CUDA0 (peak across 9 segments) --- execution_engine.cpp:859",
+]
+SQUARE = (("create",), 1024 * 1024, 0)
+
+
+def _draw(
+    card,
+    server,
+    monkeypatch,
+    *,
+    takes,
+    keeps = 0,
+    lines = KLEIN,
+    order = SQUARE,
+    fails = False,
+):
+    """One order: the check before it, sd.cpp's lines at its peak, what it keeps. True = a new start is wanted."""
+    server.order = order
+    changed = server.room_changed()
+    if changed:
+        card.free[0], card.held = card.free[0] + card.held, 0  # the old engine is gone first
+        server.start(SdCppModelFiles(diffusion_model = "m.gguf"))
+    others = card.free[0] + card.held
+
+    def run(*_a, **_k):
+        for line in lines:
+            card.free[0] = others - takes
+            server._drain_stdout(types.SimpleNamespace(stdout = io.StringIO(line + "\n")))
+        card.free[0], card.held = others - keeps, keeps
+        if fails:
+            raise RuntimeError("stopped")
+        return [b"png"]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "_run_job", run)
+        try:
+            server.img_gen({})
+        except RuntimeError:
+            assert fails
+    return changed
+
+
+@pytest.fixture
+def drawn(card, server, monkeypatch):
+    """Two pictures on an empty card; the engine takes 12,000 MiB and keeps 12,000."""
+    card.held = 0
     _start(server)
-    assert not server.room_changed()
-    card.free[0] = 20_000  # the engine's own weights after its first picture
-    server.note_idle()
+    draw = functools.partial(_draw, card, server, monkeypatch)
+    for _ in range(2):
+        assert not draw(takes = 12_000, keeps = 12_000)
+    return draw
+
+
+def test_chat_model_that_comes_and_goes_beside_a_model_that_fits(card, server, drawn):
+    for _ in range(3):
+        card.free[0] -= 15_000
+        assert not drawn(takes = 12_000, keeps = 12_000)
+        card.free[0] += 15_000
+        assert not drawn(takes = 12_000, keeps = 12_000)
+    assert server.launches == [[]]
+
+
+def test_chat_model_beside_a_model_that_does_not_fit_any_more(card, server, drawn):
+    card.free[0] -= 19_000  # 12,261 MiB are left for an engine that takes 12,000 and needs 512 more
+    assert drawn(takes = 11_500, keeps = 11_500)
+    assert server.room_cap == "11.47"
+
+
+def test_a_limit_that_held_the_engine_back_goes_with_the_program(card, server, monkeypatch):
+    card.free[0], card.held = 6_000, 0
+    _start(server)
+    draw = functools.partial(_draw, card, server, monkeypatch, takes = 4_000, lines = CUT)
+    assert server.room_cap == "5.35" and not draw()
+    card.free[0] += 20_000
+    assert draw()
+    assert server.room_cap == "24.89"
+
+
+@pytest.mark.parametrize("why, back", [("peak", True), ("weights in RAM", True), ("free", False)])
+def test_what_counts_as_held_back(card, server, monkeypatch, why, back):
+    card.free[0], card.held = 9_000, 0
+    _start(server)
+    server._weights_on_device = why != "weights in RAM"
+    draw = functools.partial(
+        _draw, card, server, monkeypatch, takes = 8_000 if why == "peak" else 6_000
+    )
+    assert not draw()
+    card.free[0] += 21_000
+    assert draw() is back
+
+
+@pytest.mark.parametrize(
+    "order, new",
+    [
+        (SQUARE, False),
+        ((("create",), 512 * 512, 0), False),
+        ((("create",), 2048 * 2048, 0), True),
+        ((("create",), 1024 * 1024, 1), True),
+        ((("lora",), 1024 * 1024, 0), True),
+        (None, True),
+    ],
+)
+def test_a_larger_or_other_order_beside_a_new_program(card, server, drawn, order, new):
+    card.free[0] -= 15_000
+    assert drawn(takes = 12_000, keeps = 12_000, order = order) is new
+
+
+def test_before_the_first_picture_every_change_counts(card, server, monkeypatch):
+    card.held = 0
+    _start(server)
     card.free[0] = 19_000
-    assert not server.room_changed()
-    card.free[0] = 9_000  # a game took 10 GB more
-    assert server.room_changed()
+    draw = functools.partial(_draw, card, server, monkeypatch, takes = 6_000)
+    assert draw(fails = True)
+    card.free[0] = EMPTY  # the picture before was stopped: nobody knows what the model needs
+    assert draw()
+    assert server.launches[-1] == []
 
 
-def test_a_program_that_closed(card, server):
-    card.free[0] = 9_000
+def test_a_program_that_came_during_an_order_counts_for_the_next(card, server, drawn):
+    # The engine itself keeps the same 12,000 MiB; the rest is a game that started meanwhile.
+    assert not drawn(takes = 12_000 + 19_000, keeps = 12_000 + 19_000)
+    card.held = 12_000
+    assert drawn(takes = 11_000)
+    assert server.room_cap == "11.47"
+
+
+def test_small_changes_add_up(card, server, drawn):
+    for _ in range(9):
+        card.free[0] -= 1_900
+        assert not drawn(takes = 12_000, keeps = 12_000)
+    card.free[0] -= 1_900
+    assert drawn(takes = 11_000)
+
+
+def test_linux_reads_no_card_during_an_order(card, server, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(path_utils, "_is_wsl", lambda: False)
+    card.held = 0
     _start(server)
-    card.free[0] = 2_000
-    server.note_idle()
-    assert not server.room_changed()
-    card.free[0] = 20_000
-    assert server.room_changed()
+    assert not _draw(card, server, monkeypatch, takes = 1_000)
+    assert card.reads == 0 and not server.watches_room
+
+
+def test_the_size_of_an_order():
+    from PIL import Image
+
+    def url(side):
+        buffer = io.BytesIO()
+        Image.new("RGB", (side, side)).save(buffer, "PNG")
+        return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+    def size(
+        width = 64,
+        height = 64,
+        batch = 1,
+        redraw = None,
+        references = (),
+        scale = 1.0,
+        loras = None,
+    ):
+        return bk._order_size(
+            width,
+            height,
+            batch,
+            kind = ("create",),
+            redraw = redraw,
+            references = references,
+            scale = scale,
+            loras = loras,
+        )
+
+    plain = size()
+    assert plain[1:] == (4096, 0)
+    assert size(batch = 3)[1] == 3 * 4096 and size(scale = 2.0)[1] == 4 * 4096
+    assert size(references = [url(8), url(16)]) == (plain[0], 4096, 320)
+    assert size(None, None, redraw = url(32))[1] == 1024
+    assert size(loras = [("a", 0.5)])[0] == size(loras = [("a", 1.0)])[0] != plain[0]
+    assert size(references = ["no image"]) is None
 
 
 def _state(server):
@@ -217,9 +387,10 @@ def test_every_later_start_of_the_load_keeps_the_choice(monkeypatch):
 
     class _Server:
         limit_to_room = True
+        order = None
 
         def start(self, *_a, **_k):
-            seen.append(self.limit_to_room)
+            seen.append((self.limit_to_room, self.order))
 
         def stop(self):
             pass
@@ -228,5 +399,21 @@ def test_every_later_start_of_the_load_keeps_the_choice(monkeypatch):
     monkeypatch.setattr(bk, "_server_previews", lambda *_a, **_k: False)
     for choice in (True, False):
         state = dataclasses.replace(_state(_Server()), limit_to_room = choice)
+        state.server.order = SQUARE
         backend._start_replacement(state, _Server(), threading.Event())
-    assert seen == [True, False]
+    assert seen == [(True, SQUARE), (False, SQUARE)]
+
+
+def test_generate_names_its_order_to_the_engine_and_to_the_new_one(monkeypatch):
+    from test_sd_cpp_backend import _run_server_load
+
+    backend, servers, asked = bk.SdCppDiffusionBackend(), [], []
+    _run_server_load(monkeypatch, backend, servers)
+    servers[0].watches_room = True
+    servers[0].room_changed = lambda: asked.append(servers[0].order) or len(asked) == 2
+    backend.generate(prompt = "x", width = 256, height = 512, steps = 2, seed = 1)
+    assert len(servers) == 1 and asked[0][1:] == (256 * 512, 0)
+    backend.generate(prompt = "x", width = 512, height = 512, steps = 2, seed = 1, batch_size = 2)
+    assert len(servers) == 2 and servers[0].stopped
+    assert servers[1].order == asked[1] and asked[1][1:] == (2 * 512 * 512, 0)
+    assert len(servers[1].payloads) == 1

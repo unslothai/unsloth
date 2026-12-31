@@ -88,6 +88,12 @@ _BACKEND_RE = re.compile(r"\bInitializing backend: (CUDA\d+)\b")
 # Between two orders, a smaller change of the free memory is not worth reading the weights again.
 _ROOM_CHANGED_MIB = 2048
 _ROOM_SETTLE_S = 0.25
+# Lines that sd.cpp prints while a part of the model and its buffers are on the card.
+_ON_CARD_RE = re.compile(
+    r"\bcompute buffer size: .*\(VRAM\)|\bprepared params backend buffers \(.*, VRAM\)|\|\s*\d+/\d+ - "
+)
+# "[V] qwen3vl using 51 segments": the limit is too small for this part in one piece.
+_GRAPH_CUT_RE = re.compile(r"\busing (?:[2-9]|\d{2,}) segments\b")
 
 # Auto-fit line per module: "... -> compute MTL0, params MTL0" (or cpu, disk).
 _AUTO_FIT_MODULE_RE = re.compile(r"-> compute (\S+), params (\S+)")
@@ -184,6 +190,9 @@ class SdCppServer:
         self._budgets_in_use: Optional[dict[str, int]] = None
         self._room_mib: dict[str, int] = {}
         self._idle_free_mib: dict[str, int] = {}
+        # (kind, pixels, pixels of its input images) of the order that runs next; None = unknown.
+        self.order: Optional[tuple[Any, int, int]] = None
+        self._forget_orders()
         self._card_mask: Optional[str] = None
         self._weights_on_device: Optional[bool] = None
         self.model_dropped = False
@@ -307,6 +316,7 @@ class SdCppServer:
         with self._lifecycle_lock:
             self.room_cap, self._budgets_in_use = None, None
             self._room_mib, self._idle_free_mib, self._engine_reads_mib = {}, {}, {}
+            self._forget_orders()
             self._card_mask = (env or {}).get("CUDA_VISIBLE_DEVICES")
             launch(extra_args = extra_args)
             cap = self._cap_for_other_programs([*(offload or []), *(extra_args or [])])
@@ -376,17 +386,72 @@ class SdCppServer:
         )
         return cap
 
-    def note_idle(self) -> None:
-        """Between two orders sd.cpp's own memory stays the same: a later change is another program's."""
-        if self._room_mib:
-            try:
-                self._idle_free_mib = self._read_free_mib() or self._idle_free_mib
-            except Exception:  # noqa: BLE001 - the next order goes by the older reading
-                pass
+    def _forget_orders(self) -> None:
+        self._orders_done: list[tuple[Any, int, int]] = []
+        # The most that an order took of each card, and the lowest free reading of the running one.
+        self._peak_mib: dict[str, int] = {}
+        self._low_free_mib: dict[str, int] = {}
+        self._graph_was_cut = False
+
+    @property
+    def watches_room(self) -> bool:
+        return bool(self._room_mib) and self.limit_to_room
+
+    def _watch_card(self, line: str) -> None:
+        if _GRAPH_CUT_RE.search(line) is not None:
+            self._graph_was_cut = True
+        if _ON_CARD_RE.search(line) is not None:
+            for name, free in self._read_free_mib().items():
+                self._low_free_mib[name] = min(free, self._low_free_mib.get(name, free))
+
+    def _order_is_known(self) -> bool:
+        """Whether an order of this kind and at least this size has run on this engine."""
+        if self.order is None:
+            return False
+        kind, *size = self.order
+        return any(
+            done[0] == kind and all(a >= b for a, b in zip(done[1:], size))
+            for done in self._orders_done
+        )
+
+    def _note_order(self, finished: bool) -> None:
+        """After an order: what it took, and the free memory from which the next change is counted."""
+        if not self._room_mib:
+            return
+        try:
+            idle = self._read_free_mib()
+        except Exception:  # noqa: BLE001 - the next order goes by the older reading
+            idle = {}
+        low, self._low_free_mib = self._low_free_mib, {}
+        if idle.keys() != self._room_mib.keys():
+            return
+        moved = {name: free - self._idle_free_mib[name] for name, free in idle.items()}
+        self._idle_free_mib = idle
+        if not finished:
+            return
+        known = self._order_is_known()
+        if (
+            known
+            and not self._graph_was_cut
+            and any(abs(mib) >= _ROOM_CHANGED_MIB for mib in moved.values())
+        ):
+            # An engine that did this before keeps as much as before: another program came or went meanwhile.
+            self._room_mib = {name: mib + moved[name] for name, mib in self._room_mib.items()}
+            return
+        for name, free in low.items():
+            self._peak_mib[name] = max(self._room_mib[name] - free, self._peak_mib.get(name, 0))
+        if self.order is not None and not known:
+            self._orders_done.append(self.order)
+        logger.debug(
+            "sd_cpp.other_programs: most used so far %s of %s MiB, cut into parts: %s",
+            self._peak_mib,
+            self._room_mib,
+            self._graph_was_cut,
+        )
 
     def room_changed(self) -> bool:
-        """Whether other programs took or gave back so much since the last order that a new start pays."""
-        if not self._room_mib or not self.limit_to_room:
+        """Whether a new start pays, as other programs took or gave back card memory since the last order."""
+        if not self.watches_room:
             return False
         try:
             now = self._read_free_mib()
@@ -401,7 +466,28 @@ class SdCppServer:
         self._room_mib, self._idle_free_mib = room, now
         alone = {name: self._engine_reads_mib[name] - _ENGINE_KEEPS_MIB for name in room}
         budgets, used = self._room_budgets(room) or alone, self._budgets_in_use or alone
-        return any(abs(budgets[name] - used[name]) >= _ROOM_CHANGED_MIB for name in budgets)
+        known = self._order_is_known()
+        for name, budget in budgets.items():
+            if abs(budget - used[name]) < _ROOM_CHANGED_MIB:
+                continue
+            peak = self._peak_mib.get(name)
+            if peak is None:
+                return True
+            if budget > used[name]:
+                if self._limit_held_back(name, peak):
+                    return True
+            elif not known or peak + _ENGINE_KEEPS_MIB > room[name]:
+                return True
+        return False
+
+    def _limit_held_back(self, name: str, peak: int) -> bool:
+        if self._budgets_in_use is None:
+            return False
+        return (
+            self._graph_was_cut
+            or self._weights_on_device is False
+            or peak >= self._budgets_in_use[name] - _ENGINE_KEEPS_MIB
+        )
 
     def _launch_locked(
         self,
@@ -598,6 +684,8 @@ class SdCppServer:
                     self._weights_on_device = same and self._weights_on_device is not False
                 if _MODEL_DROPPED_RE.search(line) is not None:
                     self.model_dropped = True
+                if self._room_mib:
+                    self._watch_card(line)
                 self._engine_log.feed(line)
                 cb = self._step_listener
                 if cb is not None:
@@ -700,8 +788,9 @@ class SdCppServer:
         submit_timeout: float = 60.0,
         total_timeout: float = NATIVE_GENERATION_TIMEOUT_S,
     ) -> list[bytes]:
+        finished = False
         try:
-            return self._run_job(
+            images = self._run_job(
                 "img_gen",
                 _IMG_GEN_PATH,
                 payload,
@@ -713,8 +802,10 @@ class SdCppServer:
                 submit_timeout = submit_timeout,
                 total_timeout = total_timeout,
             )
+            finished = True
+            return images
         finally:
-            self.note_idle()
+            self._note_order(finished)
 
     def img_gen_latents(
         self,

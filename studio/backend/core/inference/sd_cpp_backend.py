@@ -3913,6 +3913,36 @@ def _shared_gpu_vram_cap(binary: Optional[str], flags: Sequence[str]) -> Optiona
     return cap
 
 
+def _order_size(
+    width: Optional[int],
+    height: Optional[int],
+    batch_size: int,
+    *,
+    kind: tuple,
+    redraw: Optional[str],
+    references: Sequence[str],
+    scale: float,
+    loras: Any,
+) -> Optional[tuple[tuple, int, int]]:
+    """(kind, pixels, pixels of the reference images) of an order, for what it takes of the card; None = unknown."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    def pixels(data: str) -> int:
+        raw = data.partition(",")[2] if data.startswith("data:") else data
+        with Image.open(io.BytesIO(base64.b64decode(raw))) as head:
+            return head.width * head.height
+
+    try:
+        size = max((width or 0) * (height or 0), pixels(redraw) if redraw else 0)
+        kind = (*kind, redraw is not None, tuple(sorted(name for name, _weight in loras or ())))
+        return kind, int(size * scale * scale) * max(1, batch_size), sum(map(pixels, references))
+    except Exception:  # noqa: BLE001 - an unreadable image is refused further on
+        return None
+
+
 def _without_shared_gpu_cap(state: Any, error_text: str) -> Any:
     room_cap = getattr(state.server, "room_cap", None)
     if room_cap and not state.vram_budget and sd_cpp_args_mod.is_vram_refusal_text(error_text):
@@ -6938,6 +6968,20 @@ class SdCppDiffusionBackend:
                 self._gen = _batch_gen((int(steps),), batch_size)
             try:
                 redraw: Optional[_NativeRedraw] = None
+                if getattr(state.server, "watches_room", False) is True:
+                    state.server.order = _order_size(
+                        width,
+                        height,
+                        batch_size,
+                        kind = (workflow, mask_image is not None, extending, live_preview),
+                        redraw = init_image if redrawing else None,
+                        references = [
+                            *([init_image] if conditioned else []),
+                            *(reference_images or []),
+                        ],
+                        scale = max(1.0, float(upscale or 1)) * (hires.scale if hires else 1.0),
+                        loras = loras,
+                    )
                 if server_gone:
                     state = self._restart_after_stop(state, cancel)
                 elif self._other_programs_changed(state):
@@ -7673,6 +7717,7 @@ class SdCppDiffusionBackend:
         watcher.start()
         failed = False
         server.limit_to_room = state.limit_to_room
+        server.order = getattr(state.server, "order", None)
         try:
             server.start(state.files, **start_kwargs, **_family_start_kwargs(state.family))
             _server_previews(server)
@@ -7819,7 +7864,7 @@ class SdCppDiffusionBackend:
                 logger.info("sd-server was ended to stop a render; starting it again")
             else:
                 logger.info(
-                    "Other programs use the graphics card differently now; starting sd-server again"
+                    "Other programs left too little or more room on the graphics card; starting sd-server again"
                 )
                 old_server.stop()
             server = SdCppServer(old_server.binary)
