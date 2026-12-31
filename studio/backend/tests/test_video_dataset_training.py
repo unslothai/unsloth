@@ -695,6 +695,33 @@ def test_mlx_adapter_checks_inline_clips_the_formatter_never_saw():
         _mlx_adapter()([row])
 
 
+def test_mlx_adapter_refuses_a_clip_of_another_account_in_any_row(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from utils.account_context import AccountContext, run_as
+    from utils.paths import workspace_root
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    account = AccountContext("alice-video-account", "alice")
+    own = Path(run_as(account, workspace_root)) / "own.mp4"
+    foreign = tmp_path / "foreign.mp4"
+    for clip in (own, foreign):
+        clip.parent.mkdir(parents = True, exist_ok = True)
+        clip.write_bytes(b"clip")
+
+    def row(clip):
+        return {
+            "messages": [{"role": "user", "content": [{"type": "video", "video": str(clip)}]}],
+        }
+
+    def adapt(*clips):
+        return run_as(account, _mlx_adapter(), [row(clip) for clip in clips])
+
+    assert [out["videos"] for out in adapt(own, own)] == [str(own)] * 2
+    with pytest.raises(Exception, match = "foreign.mp4|workspace"):
+        adapt(own, own, foreign)
+
+
 def test_mlx_old_zoo_refuses_clips_in_any_forwarded_split():
     _, require = _mlx_video_guards(zoo_has_video = False)
     images_only = [{"messages": [], "images": "img.png"}]
