@@ -10,7 +10,7 @@ import triton
 import triton.language as tl
 from torch.nn import functional as F
 import math
-from typing import List
+from typing import List, Optional
 from unsloth_zoo.utils import Version
 
 from .indexing import long_indexing
@@ -534,6 +534,7 @@ def _w8a8_block_fp8_matmul(
     BLOCK_SIZE_K: tl.constexpr,  # block size along K (in features)
     GROUP_SIZE_M: tl.constexpr,  # M tiles per swizzle group
     LONG_INDEXING: tl.constexpr = False,  # int64 offsets past 2**31
+    ONTO = None,  # a tensor laid out as C, added before the one rounding
 ):
     pid = tl.program_id(axis = 0)
     num_pid_m = tl.cdiv(M, BLOCK_SIZE_M)
@@ -572,21 +573,23 @@ def _w8a8_block_fp8_matmul(
         a_ptrs += BLOCK_SIZE_K * stride_ak
         b_ptrs += BLOCK_SIZE_K * stride_bk
 
+    offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+    offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
+    if LONG_INDEXING:
+        offs_cm = offs_cm.to(tl.int64)
+        offs_cn = offs_cn.to(tl.int64)
+    offs_c = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
+    c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
+    if ONTO is not None:
+        accumulator += tl.load(ONTO + offs_c, mask = c_mask, other = 0.0).to(tl.float32)
+
     if C.dtype.element_ty == tl.bfloat16:
         c = accumulator.to(tl.bfloat16)
     elif C.dtype.element_ty == tl.float16:
         c = accumulator.to(tl.float16)
     else:
         c = accumulator.to(tl.float32)
-
-    offs_cm = pid_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
-    offs_cn = pid_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-    if LONG_INDEXING:
-        offs_cm = offs_cm.to(tl.int64)
-        offs_cn = offs_cn.to(tl.int64)
-    c_ptrs = C + stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-    c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
-    tl.store(c_ptrs, c, mask = c_mask)
+    tl.store(C + offs_c, c, mask = c_mask)
 
 
 try:
@@ -623,6 +626,7 @@ def _w8a8_block_fp8_matmul_tma(
     GROUP_SIZE_M: tl.constexpr,  # M tiles per swizzle group
     NUM_STAGES: tl.constexpr,  # pipeline stages
     OUT_DTYPE: tl.constexpr,  # output dtype
+    onto_desc = None,  # as c_desc: added before the one rounding
 ):
     # _w8a8_block_fp8_matmul with A, B and C moved by TMA descriptors (out-of-range rows and K tail
     # are zero filled on load, clipped on store) and a pipelined K loop; same per-tile math and order,
@@ -648,6 +652,8 @@ def _w8a8_block_fp8_matmul_tma(
         a_s = tl.load(As_ptrs + k * stride_As_k)
         b_s = tl.load(Bs_ptrs + k * stride_Bs_k)
         accumulator += tl.dot(a, b.T) * a_s[:, None] * b_s
+    if onto_desc is not None:
+        accumulator += onto_desc.load([pid_m * BLOCK_SIZE_M, pid_n * BLOCK_SIZE_N]).to(tl.float32)
     c_desc.store([pid_m * BLOCK_SIZE_M, pid_n * BLOCK_SIZE_N], accumulator.to(OUT_DTYPE))
 
 
@@ -731,11 +737,29 @@ def _fp8_tma_descriptor(tensor, rows, cols, block_shape):
     return desc
 
 
-def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
+def _launch_fp8_tma_gemm(
+    A,
+    B,
+    C,
+    As,
+    Bs,
+    M,
+    N,
+    K,
+    block_n,
+    block_k,
+    onto = None,
+):
     BLOCK_SIZE_M, stages = _fp8_tma_tile(A.device)
     a_desc = _fp8_tma_descriptor(A, M, K, (BLOCK_SIZE_M, block_k))
     b_desc = _fp8_tma_descriptor(B, N, K, (block_n, block_k))
     c_desc = _fp8_tma_descriptor(C, M, N, (BLOCK_SIZE_M, block_n))
+    # Only passed when set: without it the kernel stays the one it was.
+    extra = (
+        {}
+        if onto is None
+        else {"onto_desc": _fp8_tma_descriptor(onto, M, N, (BLOCK_SIZE_M, block_n))}
+    )
     grid = (triton.cdiv(M, BLOCK_SIZE_M) * triton.cdiv(N, block_n),)
     _w8a8_block_fp8_matmul_tma[grid](
         a_desc,
@@ -758,6 +782,7 @@ def _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k):
         OUT_DTYPE = _TL_OUT_DTYPES[C.dtype],
         num_warps = 8,
         enable_fp_fusion = True,
+        **extra,
     )
 
 
@@ -977,7 +1002,7 @@ def _fp8_block_tile(device, M, N, K, block_n, block_k):
 
 @_opaque_under_compile(
     "fp8_block_matmul_triton",
-    lambda A, B, As, Bs, block_size, output_dtype = torch.float32: A.new_empty(
+    lambda A, B, As, Bs, block_size, output_dtype = torch.float32, onto = None: A.new_empty(
         A.shape[:-1] + (B.shape[0],), dtype = output_dtype
     ),
 )
@@ -988,10 +1013,16 @@ def w8a8_block_fp8_matmul_triton(
     Bs: torch.Tensor,
     block_size: List[int],
     output_dtype: torch.dtype = torch.float32,
+    onto: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    C = _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype)
-    if C is not None:
-        return C
+    """A @ B.t(); with `onto` (the shape and dtype of the output) onto + A @ B.t(), rounded once."""
+    if onto is None:
+        C = _fp8_cublas_blockwise_matmul(A, B, As, Bs, block_size, output_dtype)
+        if C is not None:
+            return C
+    else:
+        assert onto.shape == A.shape[:-1] + (B.shape[0],) and onto.dtype == output_dtype
+        assert onto.is_contiguous()
     if block_size is None:
         block_n, block_k = 128, 128
     else:
@@ -1022,7 +1053,7 @@ def w8a8_block_fp8_matmul_triton(
     with _fp8_triton_device_context(A):
         if _fp8_tma_gemm_ok(A, B, C, 128 if M > 64 else 64, block_n, block_k, LONG_INDEXING):
             try:
-                _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k)
+                _launch_fp8_tma_gemm(A, B, C, As, Bs, M, N, K, block_n, block_k, onto)
                 return C
             except Exception as error:
                 if _fp8_gemm_must_raise(error):
@@ -1054,6 +1085,7 @@ def w8a8_block_fp8_matmul_triton(
             BLOCK_SIZE_K = BLOCK_SIZE_K,
             GROUP_SIZE_M = 8,
             LONG_INDEXING = LONG_INDEXING,
+            ONTO = onto,
             enable_fp_fusion = True,
             **launch_options,
         )
@@ -1228,7 +1260,7 @@ def fp8_block_small_m_linear(X, weight, weight_scale):
 
 @_opaque_under_compile(
     "fp8_block_matmul_torchao",
-    lambda A, B, As, Bs, block_size, output_dtype = torch.bfloat16: A.new_empty(
+    lambda A, B, As, Bs, block_size, output_dtype = torch.bfloat16, onto = None: A.new_empty(
         A.shape[:-1] + (B.shape[0],), dtype = output_dtype
     ),
 )
@@ -1239,7 +1271,12 @@ def torchao_block_matmul(
     weight_scale: torch.Tensor,
     block_size: List[int],
     output_dtype: torch.dtype = torch.bfloat16,
+    onto: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
+    if onto is not None:
+        return w8a8_block_fp8_matmul_triton(
+            act_q, weight_q, act_scale, weight_scale, block_size, output_dtype, onto
+        )
     # torchao indexes in int32, writes bf16 only, uses block_size[1] along N and takes log2(M), so M > 0.
     out = _fp8_cublas_blockwise_matmul(
         act_q, weight_q, act_scale, weight_scale, block_size, output_dtype
@@ -2135,7 +2172,10 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         weight,
         weight_scale,
         block_size = None,
+        delta = None,
     ):
+        """With `delta` (rows x out_features, contiguous): delta + X @ weight.t(), rounded once; X has two dimensions."""
+        ctx.adds = delta is not None
         m, n = weight.shape
 
         if weight_scale.dtype not in (torch.float32, torch.float16, torch.bfloat16):
@@ -2187,10 +2227,12 @@ class FP8BlockQuantLinear(torch.autograd.Function):
             ctx.weight = weight
             ctx.weight_scale = original_weight_scale
             ctx.block_size = block_size
+            if delta is not None:
+                return torch.addmm(delta, X, W_deq.T)
             output = torch_matmul(X, W_deq.T)
             return output if output.dtype == X.dtype else output.to(X.dtype)
 
-        if can_use_fp8_block_small_m(X, weight, weight_scale, block_size):
+        if delta is None and can_use_fp8_block_small_m(X, weight, weight_scale, block_size):
             output = fp8_block_small_m_linear(X, weight, weight_scale)
         else:
             qinput, scale = act_quant(X, block_size[1])
@@ -2201,6 +2243,7 @@ class FP8BlockQuantLinear(torch.autograd.Function):
                 weight_scale,
                 block_size,
                 output_dtype = X.dtype,
+                **({} if delta is None else {"onto": delta}),
             )
         ctx.weight = weight
         ctx.weight_scale = original_weight_scale
@@ -2215,7 +2258,8 @@ class FP8BlockQuantLinear(torch.autograd.Function):
         )
         grad_X = torch_matmul(grad_output, W_deq)
         del W_deq
-        return (grad_X,) + (None,) * (len(ctx.needs_input_grad) - 1)
+        rest = (None,) * (len(ctx.needs_input_grad) - 1)
+        return (grad_X, *rest[:-1], grad_output) if ctx.adds else (grad_X, *rest)
 
 
 # Not torch.compiled: after a second weight shape, dynamic shapes recompile the Triton kernel far slower.
@@ -3250,7 +3294,7 @@ def resolve_fp8_block_quant_linear():
         fp8_fbgemm_block_linear if has_fbgemm else fp8_torch_block_quant_forward
     )
     if FP8Linear is not None and getattr(FP8Linear.forward, "_unsloth_fp8_unresolved", False):
-        FP8Linear.forward = module_forward_patch(
+        FP8Linear.forward = FP8Linear._unsloth_own_forward = module_forward_patch(
             fp8_block_quant_linear, "weight_scale_inv", _fp8_per_row_linear
         )
     return fp8_block_quant_linear
@@ -3450,8 +3494,39 @@ def module_forward_patch(
 
 if FbgemmFp8Linear is not None:
     FbgemmFp8Linear.forward = module_forward_patch(fbgemm_fp8_linear, "weight_scale")
+
+
+_FP8_BLOCK_ADD_MIN_ROWS = 768
+
+
+def _fp8_block_lora_add(self, x):
+    """Returns add(delta) = delta + this layer's output without bias, rounded once; None: the base output comes first."""
+    weight, scale = self.weight, self.weight_scale_inv
+    if (
+        # Replaced on the class after the load: it must run. PEFT's LoRA forward sees one set on the layer.
+        type(self).forward is not type(self)._unsloth_own_forward
+        or weight.dtype is not torch.float8_e4m3fn
+        or weight.requires_grad
+        or weight.device != x.device
+        or x.dtype is not torch.bfloat16
+        or x.dim() != 2
+        or _is_per_row_scale(weight, scale)
+        # RTX 5060 Ti: Qwen3-0.6B took 1% more time per step, layers of 2048 and wider none.
+        or weight.shape[-1] < _FP8_ADD_MIN_WIDTH
+        # RTX 5060 Ti: 1 x 512 took 1% longer without compile. No guard on the rows in compiled layers.
+        or (not torch.compiler.is_compiling() and x.shape[0] < _FP8_BLOCK_ADD_MIN_ROWS)
+        # Hopper multiplies blocks with cuBLASLt or FBGEMM, which cannot add onto a tensor.
+        or (x.is_cuda and not _is_rocm_torch(torch) and _fp8_cublas_blockwise_device(x) is not None)
+    ):
+        return None
+    block_size = getattr(self, "block_size", None)
+    block_size = None if block_size is None else list(block_size)
+    return lambda delta: FP8BlockQuantLinear.apply(x, weight, scale, block_size, delta)
+
+
 if FP8Linear is not None:
-    FP8Linear.forward = module_forward_patch(
+    FP8Linear._unsloth_lora_add = _fp8_block_lora_add
+    FP8Linear.forward = FP8Linear._unsloth_own_forward = module_forward_patch(
         fp8_block_quant_linear, "weight_scale_inv", _fp8_per_row_linear
     )
     if fp8_block_quant_linear is _fp8_block_quant_linear_unresolved:

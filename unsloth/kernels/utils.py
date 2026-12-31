@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import triton
+import types
 import ctypes
 
 MAX_FUSED_SIZE: int = 65536
@@ -365,9 +366,10 @@ if importlib.util.find_spec("torchao") is not None:
         from torchao.utils import TorchAOBaseTensor
     except Exception:
         TorchAOBaseTensor = ()
-    from .torchao_int8 import fix_torchao_int8_float16
+    from .torchao_int8 import fix_torchao_int8_float16, fix_torchao_int8_gradient
 
     fix_torchao_int8_float16()
+    fix_torchao_int8_gradient()
 else:
     Float8Tensor = type(None)
     TorchAOBaseTensor = ()
@@ -440,6 +442,18 @@ def float8_row_linear(
         return None
     fast = getattr(W.mm_config, "use_fast_accum", False)
     return fp8_rowwise_eager_linear(X, *operands, bias, fast, getattr(act, "hp_value_lb", None))
+
+
+def forward_replaced(module, own):
+    """True if something put another forward on the layer after Unsloth's `own`: that one has to run."""
+    slots = module.__dict__
+    if "forward" not in slots:
+        return False
+    forward = module.forward
+    hooked = getattr(getattr(forward, "func", None), "__module__", None) == "accelerate.hooks"
+    if hooked and "_old_forward" in slots:
+        forward = module._old_forward
+    return not (isinstance(forward, types.MethodType) and forward.__func__ is own)
 
 
 def _fp8_add_operands(W, W_quant):

@@ -816,7 +816,9 @@ function GpuMemorySettings({
   moeLayersInputRef?: Ref<NumericValueInputHandle>;
 }) {
   const t = useT();
-  const mode = config.gpuMemoryMode ?? "auto";
+  // Show the mode the load uses: an absent one follows the standing preference.
+  const [standingMode] = useState(readPersistedGpuMemoryMode);
+  const mode = config.gpuMemoryMode ?? (isDiffusion ? "auto" : standingMode);
   const isManual = mode === "manual";
   const gpuLayers = config.gpuLayers ?? GPU_LAYERS_AUTO;
   // At Auto, llama.cpp --fit owns the layout, so MoE-offload does not apply.

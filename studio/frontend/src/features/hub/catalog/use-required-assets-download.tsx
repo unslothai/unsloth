@@ -39,21 +39,48 @@ interface CardPlan {
   offer?: DownloadOffer;
 }
 
+/** A plan that says why this PC cannot run the model is an answer: the window shows it on its row. */
+function assertRunsHere(plan: DiffusionDownloadPlan): void {
+  if (plan.incompatible_reason)
+    throw plan.incompatible_code === "no-engine-package"
+      ? new NoEnginePackageError(plan.incompatible_reason)
+      : new Error(plan.incompatible_reason);
+}
+
 const DENSE = { transformer_quant: "none", text_encoder_quant: "none" } as const;
 // What the two plan routes answer for a family Studio has no pipeline for (ERNIE-Image, Wan 2.2 I2V A14B).
 const UNKNOWN_FAMILY = /is not a supported (?:diffusion image|text-to-video) model/;
 const NOTHING_PLANNED: CardPlan = { plan: { entries: [], total_bytes: 0, required_bytes: 0 }, offers: null };
+/** The plan of the best build that is not refused. */
+async function firstPlan(offers: DownloadOffersRequest): Promise<CardPlan> {
+  let refusal: unknown;
+  for (const next of offers.offers) {
+    try {
+      const { plan, offer } = await offers.planOf(next);
+      assertRunsHere(plan);
+      return { plan, offers: { ...offers, picked: next.kind }, offer };
+    } catch (e) {
+      if (e instanceof IncompletePlanError) throw e;
+      refusal ??= e;
+    }
+  }
+  throw refusal;
+}
 const isUnknownFamily = (e: unknown): boolean =>
   e instanceof Error && UNKNOWN_FAMILY.test(e.message);
 
 export function useRequiredAssetsDownload({
   repoId,
   filename,
+  loadedFile,
   runtime,
   modelLabel,
 }: {
   repoId: string;
+  /** The file that was picked. */
   filename?: string;
+  /** The one file of the repository that Studio loads. Nobody picked it, so the builds for this PC come first. */
+  loadedFile?: string;
   runtime?: AssetRuntime;
   modelLabel?: string;
 }) {
@@ -92,15 +119,12 @@ export function useRequiredAssetsDownload({
       throw new IncompletePlanError(
         "Required file information is incomplete. Please try again.",
       );
-    if (plan.incompatible_reason)
-      throw plan.incompatible_code === "no-engine-package"
-        ? new NoEnginePackageError(plan.incompatible_reason)
-        : new Error(plan.incompatible_reason);
     return plan;
   }, [repoId, token, runtime]);
   const mediaRuntime = runtime === "images" || runtime === "video";
   const offersFor = useDownloadOffers(runtime === "video" ? "video" : "image");
   const fetchPlan = useCallback(async (inventory: number, dense = false): Promise<CardPlan> => {
+    const own = { repoId, filename: filename ?? loadedFile, dense };
     const offers = mediaRuntime
       ? await offersFor(
           { repoId, filename, kind: filename ? diffusionFileKind(filename) : undefined },
@@ -108,7 +132,7 @@ export function useRequiredAssetsDownload({
             const plan = await readPlan(inventory, {
               ...offer,
               kind: offer.loadKind,
-              dense: offer.kind === "full",
+              dense: offer.precision === "none",
               engine,
             });
             return { plan, entries: diffusionStagingEntries(plan.entries, offer.repoId, offer) };
@@ -122,20 +146,20 @@ export function useRequiredAssetsDownload({
           : o,
       );
     if (offers && !filename && !dense) {
-      let refusal: unknown;
-      for (const next of offers.offers) {
-        try {
-          const { plan, offer } = await offers.planOf(next);
-          return { plan, offers: { ...offers, picked: next.kind }, offer };
-        } catch (e) {
-          if (e instanceof IncompletePlanError) throw e;
-          refusal ??= e;
-        }
-      }
-      throw refusal;
+      const best = firstPlan(offers);
+      if (offers.offers[0].kind !== "gguf") return best;
+      // A GGUF is no better build for who has the model of this page here with all it needs.
+      best.catch(() => undefined);
+      const plan = await readPlan(inventory, own).catch(() => null);
+      return plan?.required_bytes && !plan.total_bytes && !plan.incompatible_reason ? { plan, offers: null } : best;
     }
-    return { plan: await readPlan(inventory, { repoId, filename, dense }), offers };
-  }, [repoId, filename, runtime, mediaRuntime, offersFor, readPlan]);
+    const weighed = offers?.picked === "gguf" && offers.offers.find((o) => o.weighEngines);
+    const plan = offers && weighed
+      ? (await offers.planOf(weighed)).plan
+      : await readPlan(inventory, own);
+    assertRunsHere(plan);
+    return { plan, offers };
+  }, [repoId, filename, loadedFile, runtime, mediaRuntime, offersFor, readPlan]);
   const cached = useRef<{
     fetch: typeof fetchPlan;
     inventory: number;
@@ -224,7 +248,7 @@ export function useRequiredAssetsDownload({
       if (!dense) setKnown({ asked: resolvePlan, plan: found });
       const { plan, offers, offer } = found;
       const entries = diffusionStagingEntries(plan.entries, offer?.repoId ?? repoId, {
-        filename: offer?.filename ?? filename,
+        filename: offer?.filename ?? filename ?? loadedFile,
       });
       if ((offers && !filename && !dense && entries.length) || additionalAssetDownloads(entries).length)
         setPending({ entries, plan, offers: dense ? null : offers, offer });

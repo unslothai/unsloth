@@ -6,7 +6,10 @@ import {
   type DownloadOffer,
   type OfferPlan,
   type PickedEngine,
+  bestOffer,
+  modelFiles,
   noteForSize,
+  offerRows,
   offerTitle,
   planSize,
   refused,
@@ -91,10 +94,22 @@ export function DownloadOffers({
   const bytesOf = (answer?: OfferPlan | null) =>
     answer ? answer.entries.reduce((sum, entry) => sum + entry.bytes, 0) : 0;
   const otherBuilds = offers.flatMap(({ kind }) => (kind === "gguf" ? [] : bytesOf(answers[kind]) || []));
+  const rows = offerRows(
+    offers,
+    ({ kind }) => {
+      const answer = answers[kind];
+      return answer?.entries.length ? modelFiles(answer.plan.entries) : null;
+    },
+    kind,
+  );
+  const best = bestOffer(offers, ({ kind }) => {
+    const answer = answers[kind];
+    return answer === null || (answer !== undefined && refused(answer));
+  });
   return (
     <fieldset className="grid min-w-0 gap-2.5">
       <legend className="sr-only">Files to download</legend>
-      {offers.map((offer) => {
+      {rows.map((offer) => {
         const auto = answers[offer.kind];
         const other = offer.kind === "gguf" ? answers.other_engine : null;
         const shown = other && otherEngine ? other : auto;
@@ -110,8 +125,8 @@ export function DownloadOffers({
             name={radioName}
             checked={kind === offer.kind}
             onSelect={() => setKind(offer.kind)}
-            title={eightBit ? FAST_FP8 : offerTitle(shown?.offer ?? offer)}
-            badge={offer.best && !reason ? "Best for this PC" : null}
+            title={eightBit ? FAST_FP8 : offerTitle({ title: offer.title, quant: (shown?.offer ?? offer).quant })}
+            badge={offer.kind === best?.kind ? "Best for this PC" : null}
             disabled={shown === null || (shown !== undefined && refused(shown))}
             detail={
               shown === undefined
