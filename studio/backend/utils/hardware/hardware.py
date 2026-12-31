@@ -25,7 +25,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Collection, Dict, Optional
 
 from . import gpu_sensors
-from .torch_facts import torch_facts, unloaded_torch
+from .torch_facts import torch_agrees_in_a_helper, torch_facts, unloaded_torch
 
 logger = get_logger(__name__)
 
@@ -98,6 +98,10 @@ _VERDICT_FROM_TORCH_FILES = False
 # detect_hardware(), a forced pass, always asks torch itself.
 _TORCH_FILES_MAY_ANSWER = False
 _confirm_thread: Optional[threading.Thread] = None
+_confirm_thread_loads = False
+_HELPER_LOCK = threading.Lock()
+# The detection whose verdict torch confirmed from a helper process.
+_HELPER_CONFIRMED_GENERATION: Optional[int] = None
 
 
 def _torch_answers() -> bool:
@@ -1906,9 +1910,22 @@ def torch_was_asked() -> bool:
     return DETECTION_COMPLETE.is_set() and not _VERDICT_FROM_TORCH_FILES
 
 
-def confirm_torch() -> None:
+def _torch_confirms_in_a_helper() -> bool:
+    global _HELPER_CONFIRMED_GENERATION
+    with _HELPER_LOCK:
+        generation = DETECTION_GENERATION
+        if _HELPER_CONFIRMED_GENERATION != generation:
+            facts = unloaded_torch()
+            if facts is None or not torch_agrees_in_a_helper(facts):
+                return False
+            _HELPER_CONFIRMED_GENERATION = generation
+        return True
+
+
+def confirm_torch(load: bool = False) -> None:
+    """Training and export run in processes of their own, so only Video needs torch loaded here."""
     ensure_hardware_detected()
-    if _VERDICT_FROM_TORCH_FILES:
+    if _VERDICT_FROM_TORCH_FILES and (load or not _torch_confirms_in_a_helper()):
         _has_torch()
         ensure_hardware_detected()
 
@@ -1918,11 +1935,17 @@ def confirming_torch() -> bool:
     return _confirm_thread is not None and _confirm_thread.is_alive()
 
 
-def confirm_torch_in_background() -> None:
-    global _confirm_thread
-    if (DEVICE is None or _VERDICT_FROM_TORCH_FILES) and not confirming_torch():
-        _confirm_thread = threading.Thread(target = confirm_torch, name = "confirm-torch", daemon = True)
-        _confirm_thread.start()
+def confirm_torch_in_background(load: bool = False) -> None:
+    global _confirm_thread, _confirm_thread_loads
+    if torch_was_asked() or (confirming_torch() and (_confirm_thread_loads or not load)):
+        return
+    if not load and DEVICE is not None and _HELPER_CONFIRMED_GENERATION == DETECTION_GENERATION:
+        return
+    _confirm_thread_loads = load
+    _confirm_thread = threading.Thread(
+        target = confirm_torch, args = (load,), name = "confirm-torch", daemon = True
+    )
+    _confirm_thread.start()
 
 
 def _torch_reports_a_usable_accelerator() -> bool:

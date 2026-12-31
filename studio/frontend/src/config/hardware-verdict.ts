@@ -65,6 +65,11 @@ export function routeNeedsHardware(pathname: string): boolean {
   );
 }
 
+/** Video renders inside the server; training and export start processes of their own. */
+export function routeLoadsTorch(pathname: string): boolean {
+  return pathname === "/video" || pathname.startsWith("/video/");
+}
+
 const HARDWARE_PAGE_KEY = "unsloth_hardware_page_opened_at";
 const LATELY_MS = 3 * 24 * 60 * 60 * 1000;
 
