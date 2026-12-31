@@ -17,9 +17,9 @@ import logging
 import operator
 import os
 import random
-import string
 import threading
 import warnings
+import weakref
 
 import numpy as np
 import torch
@@ -36,12 +36,15 @@ _FEWEST_ROWS_SAVED = 2_000
 _FIRST_ROWS = 128
 # Rows from the start that can be read without preparing all of them.
 _ROWS_TO_LOOK_AT = 1024
-_LETTERS = string.ascii_letters.encode()
 # For the tokens around the text, and for the first of the answer.
 _TOKENS_TO_SPARE = 8
+# Of the text before and after the start of an answer: whole special tokens, and what they are joined to.
+_LETTERS_AROUND = 48
+# These make no text of ASCII letters longer.
+_NORMALIZERS = ("NFC()", "NFKC()", 'Replace(pattern=String(" "), content="\u2581")')
 # Naming a map for the disk cache hashes the whole tokenizer, which takes longer than preparing this many rows.
 _ROWS_IN_MEMORY = 2_000
-# What a subclass can change to read other rows, or to read them in another way.
+# What can be replaced to read other rows, or to read them in another way.
 _DATA_METHODS = (
     "_prepare_dataset",
     "get_train_dataloader",
@@ -50,6 +53,19 @@ _DATA_METHODS = (
     "_remove_unused_columns",
     "get_batch_samples",
 )
+_OUR_MODULES = ("transformers", "trl", "unsloth", "unsloth_zoo", "UnslothSFTTrainer")
+# Of a Dataset in datasets 3.4 to 5.2. One with others is not taken apart.
+_DATASET_FIELDS = {
+    "_data",
+    "_indices",
+    "_info",
+    "_split",
+    "_format_type",
+    "_format_kwargs",
+    "_format_columns",
+    "_output_all_columns",
+    "_fingerprint",
+}
 
 
 def _switched_off():
@@ -87,10 +103,8 @@ def _rows_of_run(
     steps = getattr(args, "max_steps", None) or 0
     if steps <= 0:
         return None
-    workers = getattr(args, "dataloader_num_workers", 0) or 0
-    # The loader stays one batch ahead, and each worker a few.
-    ahead = 2 + workers * (getattr(args, "dataloader_prefetch_factor", None) or 2)
-    batches = steps * max(getattr(args, "gradient_accumulation_steps", 1) or 1, 1) + ahead
+    # The loader stays one batch ahead.
+    batches = steps * max(getattr(args, "gradient_accumulation_steps", 1) or 1, 1) + 2
     rows = batches * (batch_size or args.train_batch_size)
     if rows * _LARGEST_SHARE > n_rows or rows > _MOST_ROWS or n_rows - rows < _FEWEST_ROWS_SAVED:
         return None
@@ -103,6 +117,7 @@ def _plain_text(dataset, args):
     columns = dataset.column_names
     if (
         type(dataset) is not Dataset
+        or set(vars(dataset)) - {"_indexes"} != _DATASET_FIELDS
         or dataset._format_type is not None
         or dataset._format_columns is not None
     ):
@@ -118,21 +133,23 @@ def _plain_text(dataset, args):
     return not dataset.data.column(field).null_count
 
 
-def _reads_plain_rows(trainer):
-    """No packing, no order by length, and no class of the user's between the rows and the model."""
-    args = trainer.args
+def _reads_plain_rows(trainer, args):
+    """No packing, no order by length, no worker processes, and nothing of the user's between the rows and the model."""
     if getattr(args, "packing", False) or getattr(args, "assistant_only_loss", False):
         return False
-    if getattr(args, "group_by_length", False):
+    # A spawned worker cannot prepare rows.
+    if getattr(args, "group_by_length", False) or getattr(args, "dataloader_num_workers", 0):
         return False
     if getattr(args, "train_sampling_strategy", "random") not in (None, "random", "sequential"):
         return False
+    if type(trainer).__name__ not in ("UnslothSFTTrainer", "_UnslothSFTTrainer"):
+        return False
     for name in _DATA_METHODS:
-        if name != "_prepare_dataset" and name in vars(trainer):
+        # Unsloth's own wrappers of the first two are on the trainer.
+        if name in vars(trainer) and name not in ("_prepare_dataset", "get_train_dataloader"):
             return False
-        owner = next((c for c in type(trainer).__mro__ if name in vars(c)), None)
-        home = owner.__module__.split(".")[0] if owner else "transformers"
-        if home not in ("transformers", "trl") and not owner.__name__.startswith("_Unsloth"):
+        method = getattr(type(trainer), name, None)
+        if method and (method.__module__ or "").split(".")[0] not in _OUR_MODULES:
             return False
     return True
 
@@ -161,24 +178,57 @@ def _own_tokenizer(tokenizer):
     own = copy.copy(tokenizer)
     if isinstance(getattr(own, "_special_tokens_map", None), dict):
         own._special_tokens_map = dict(own._special_tokens_map)
-    inner = vars(own).get("tokenizer") if hasattr(own, "__dict__") else None
+    inner = vars(own).get("tokenizer")
     if inner is not None:
         own.tokenizer = _own_tokenizer(inner)
+    else:
+        own._tokenizer = _own_backend(tokenizer._tokenizer)
     return own
 
 
-def _as_it_is_now(trainer):
+def _own_backend(backend):
+    from tokenizers import Tokenizer
+
+    # The vocabulary is shared: copying it takes seconds.
+    own = Tokenizer(backend.model)
+    for name in ("normalizer", "pre_tokenizer", "post_processor", "decoder"):
+        if getattr(backend, name) is not None:
+            setattr(own, name, getattr(backend, name))
+    own.encode_special_tokens = backend.encode_special_tokens
+    added = backend.get_added_tokens_decoder()
+    own.add_tokens([added[i] for i in sorted(added)])
+    if repr(own.get_added_tokens_decoder()) != repr(added):
+        return copy.deepcopy(backend)
+    return own
+
+
+def _outline(model):
+    """The classes and settings of a model without its weights: forward's arguments and the stop tokens are read."""
+    if not isinstance(model, torch.nn.Module):
+        return None
+    own = object.__new__(type(model))
+    torch.nn.Module.__init__(own)
+    for name in ("config", "generation_config", "peft_config", "_peft_config", "active_adapter"):
+        if name in vars(model):
+            own.__dict__[name] = vars(model)[name]
+    for name in ("model", "base_model", "_orig_mod"):
+        if model._modules.get(name) is not None:
+            own._modules[name] = _outline(model._modules[name])
+    return own
+
+
+def _without_the_model(trainer):
+    """What preparing rows reads of a trainer. The user may keep the dataset, and that must not keep the model."""
     own = object.__new__(type(trainer))
-    own.__dict__.update(vars(trainer))
-    if "args" in own.__dict__:
-        own.args = copy.copy(own.args)
+    for name in ("args", "data_collator", "label_names", "max_seq_length", "max_seq"):
+        if name in vars(trainer):
+            own.__dict__[name] = copy.copy(vars(trainer)[name])
+    if getattr(vars(own).get("data_collator"), "model", None) is not None:
+        own.data_collator.model = None
+    for name in ("model", "_unsloth_model_ref"):
+        if name in vars(trainer):
+            own.__dict__[name] = _outline(vars(trainer)[name])
     return own
-
-
-def _most_tokens(text):
-    """More tokens than real text of these bytes has: a space joins a word, and a token of letters has two or more."""
-    others = len(text.translate(None, _LETTERS))
-    return others - text.count(b" ") + (len(text) - others) // 2
 
 
 class _OnlyNow(Dataset):
@@ -205,22 +255,26 @@ class _Preparation:
 
     def __init__(self, prepare, trainer, dataset, tokenizer, args):
         self.prepare = prepare
-        self.trainer = _as_it_is_now(trainer)
+        self.trainer = _without_the_model(trainer)
         self.args = copy.copy(args)
         self.source = copy.copy(dataset)
         self.tokenizer = _own_tokenizer(tokenizer)
-        self.masker = self.mask_all = self.columns = self.answer = self.run = self.kept = None
+        self.masker = self.mask_all = self.columns = self.answer = self.short = None
+        self.run = self.kept = None
         self.lock = threading.RLock()
 
     def masked(
         self,
         masker,
         mask_all,
+        question,
         answer,
         columns = None,
     ):
         own = copy.copy(self)
         own.masker, own.mask_all, own.answer, own.columns = masker, mask_all, answer, columns
+        # One letter could also be the start of the next question.
+        own.short = not question[:1].isalnum()
         own.run = own.kept = None
         return own
 
@@ -229,7 +283,7 @@ class _Preparation:
         for name, value in changes.items():
             setattr(args, name, value)
         return self.prepare(
-            _as_it_is_now(self.trainer), dataset, self.tokenizer, args, False, None, "train"
+            copy.copy(self.trainer), dataset, self.tokenizer, args, False, None, "train"
         )
 
     def some(self, indices):
@@ -257,7 +311,7 @@ class _Preparation:
             kept = np.ones(self.source.num_rows, bool)
             if self.masker is not None:
                 doubtful = self._without_a_sure_answer()
-                if len(doubtful) * _LARGEST_SHARE > len(kept):
+                if doubtful is None:
                     return None
                 if len(doubtful):
                     kept[doubtful[self.some(doubtful)[1]]] = False
@@ -265,39 +319,54 @@ class _Preparation:
         return self.kept
 
     def _without_a_sure_answer(self):
-        """The rows whose text does not show that an answer starts before max_length cuts the row."""
-        import pyarrow.compute as pc
-
-        field = getattr(self.args, "dataset_text_field", None) or "text"
-        texts = self.source.data.column(field)
-        starts = pc.find_substring(texts, self.answer).to_numpy()
-        places = np.arange(len(starts))
-        if self.source._indices is not None:
-            places = self.source._indices.column(0).to_numpy()
-            starts = starts[places]
+        """The rows in which masking may find no answer before max_length cuts them, or None if it cannot be told."""
         limit = getattr(self.args, "max_length", None) or getattr(self.args, "max_seq_length", None)
-        if not limit:
-            return np.flatnonzero(starts < 0)
-        ends = starts + len(self.answer.encode())
-        limit -= _TOKENS_TO_SPARE
-        # No text has more tokens than bytes.
-        unsure = []
-        for row in np.flatnonzero((starts >= 0) & (ends > limit)).tolist():
-            text = texts[places[row]].as_py().encode()[: ends[row]]
-            if _most_tokens(text) > limit:
-                unsure.append((row, text.decode(errors = "ignore")))
-        if len(unsure) * _LARGEST_SHARE > len(ends):
-            return np.arange(len(ends))
-        cut = [np.flatnonzero(starts < 0)]
         tokenizer = getattr(self.tokenizer, "tokenizer", self.tokenizer)
-        for i in range(0, len(unsure), 1000):
-            rows, some = zip(*unsure[i : i + 1000])
-            with _quiet():
-                sizes = [
-                    len(ids) for ids in tokenizer(list(some), add_special_tokens = False)["input_ids"]
-                ]
-            cut.append(np.array(rows)[np.array(sizes) > limit])
-        return np.sort(np.concatenate(cut))
+        if not limit:
+            return None
+        limit -= _TOKENS_TO_SPARE + tokenizer.num_special_tokens_to_add()
+        field = getattr(self.args, "dataset_text_field", None) or "text"
+        normalizer = tokenizer._tokenizer.normalizer
+        known = repr(normalizer) in _NORMALIZERS
+        doubtful, answered, row = [], {}, 0
+        for batch in self.source.select_columns([field]).iter(1000):
+            parts = [self._around_the_answer(t, limit, normalizer, known) for t in batch[field]]
+            new = [part for part in dict.fromkeys(parts) if part and part not in answered]
+            if new:
+                with _quiet():
+                    ids = tokenizer(new, add_special_tokens = False)["input_ids"]
+                    labels = self.masker({"input_ids": [of_part[:limit] for of_part in ids]})[
+                        "labels"
+                    ]
+                answered.update(zip(new, (set(of_part) > {-100} for of_part in labels)))
+            doubtful += [i for i, part in enumerate(parts, row) if not (part and answered[part])]
+            row += len(parts)
+            if len(doubtful) * _LARGEST_SHARE > self.source.num_rows:
+                return None
+        return np.array(doubtful, np.int64)
+
+    def _around_the_answer(self, text, limit, normalizer, known):
+        """As much of the text as shows whether masking finds its first answer, or None if it has none."""
+        start = text.find(self.answer)
+        if start < 0:
+            return None
+        end = start + len(self.answer)
+        after = text[end : end + _LETTERS_AROUND]
+        head = text[:end]
+        # No text has more tokens than bytes, once it is normalized.
+        if normalizer is not None and not (known and head.isascii()):
+            head = normalizer.normalize_str(head).replace("\u2581", " ")
+        first = max(start - _LETTERS_AROUND, 0)
+        before = text[first:start]
+        if len(head.encode()) > limit or before.isspace():
+            return text[:end] + after
+        # The word before and the first letter after are enough, and many rows have the same.
+        word = before.rstrip()
+        before = before[max(word.rfind(" "), word.rfind("\n")) + 1 :]
+        answer = after.lstrip()
+        if self.short and answer[:1].isalnum():
+            after = after[: len(after) - len(answer) + 1]
+        return before + self.answer + after
 
 
 class _Unprepared(Dataset):
@@ -460,7 +529,14 @@ class _Run:
             with self.preparation.lock:
                 # More steps than planned: twice as many rows each time, so that this stays rare.
                 while self.asked < len(self.order) and (self.where[rows] < 0).any():
-                    self.prepare(min(2 * self.asked, len(self.order)))
+                    try:
+                        self.prepare(min(2 * self.asked, len(self.order)))
+                    except Exception as error:
+                        raise RuntimeError(
+                            "Unsloth: the run reads more rows than max_steps asked for when it started, and preparing "
+                            "more of them failed. Set UNSLOTH_PREPARE_ALL_ROWS=1 before you build the trainer to "
+                            "prepare all of them first."
+                        ) from error
                 places = self.where[rows]
         return places.tolist()
 
@@ -509,33 +585,6 @@ class _RowsOfRun(_Unprepared):
     def __iter__(self):
         for i in range(len(self)):
             yield self[i]
-
-    def __reduce_ex__(self, protocol):
-        # A spawned dataloader worker gets the prepared rows, without the model.
-        run = self._preparation.run
-        if run is None or run.rows is None:
-            return super().__reduce_ex__(protocol)
-        return _RowsInWorker, (run.rows.select_columns(self._columns), run.where)
-
-
-class _RowsInWorker(torch.utils.data.Dataset):
-    def __init__(self, rows, where):
-        self.rows, self.where = rows, where
-
-    def __len__(self):
-        return len(self.where)
-
-    def __getitems__(self, keys):
-        places = self.where[np.asarray(keys)]
-        if (places < 0).any():
-            raise IndexError(
-                "Unsloth: the run reads more rows than max_steps asked for when it started. "
-                "Set UNSLOTH_PREPARE_ALL_ROWS=1 to prepare all of them."
-            )
-        return self.rows.__getitems__(places.tolist())
-
-    def __getitem__(self, key):
-        return self.__getitems__([key])[0]
 
 
 def _order_of(loader):
@@ -611,20 +660,26 @@ def _loader_of_run(trainer, original, preparation, *args, **kwargs):
 
 
 def _read_the_rows_of_the_run(trainer):
-    original = trainer.get_train_dataloader
+    original = type(trainer).get_train_dataloader
+    # A strong reference would be a cycle.
+    trainer = weakref.ref(trainer)
 
     @functools.wraps(original)
     def get_train_dataloader(*args, **kwargs):
-        dataset = trainer.train_dataset
+        own = trainer()
+        read, dataset = original.__get__(own), own.train_dataset
         if type(dataset) is not RowsOnRequest:
-            return original(*args, **kwargs)
+            return read(*args, **kwargs)
         preparation = dataset._preparation
-        if _reads_plain_rows(_without_own_loader(trainer)) and _rows_of_run(
-            trainer.args, preparation.source.num_rows
+        if (
+            not _switched_off()
+            and _one_process()
+            and _reads_plain_rows(own, own.args)
+            and _rows_of_run(own.args, preparation.source.num_rows)
         ):
             state = _random_state()
             try:
-                loader = _loader_of_run(trainer, original, preparation, *args, **kwargs)
+                loader = _loader_of_run(own, read, preparation, *args, **kwargs)
             except Exception:
                 # Raised again below if it is not about preparing some of the rows.
                 loader = None
@@ -632,27 +687,14 @@ def _read_the_rows_of_the_run(trainer):
                 return loader
             _set_random_state(state)
         dataset._become_plain()
-        return original(*args, **kwargs)
+        return read(*args, **kwargs)
 
-    trainer.get_train_dataloader = get_train_dataloader
-
-
-def _without_own_loader(trainer):
-    own = object.__new__(type(trainer))
-    own.__dict__.update(
-        (k, v)
-        for k, v in vars(trainer).items()
-        if k not in ("get_train_dataloader", "_prepare_dataset")
-    )
-    return own
+    trainer().get_train_dataloader = get_train_dataloader
 
 
 def prepare_rows_on_request(trainer, prepare):
-    """Wraps SFTTrainer._prepare_dataset, which prepares every row."""
-    whole = getattr(inspect.unwrap(prepare), "__func__", None)
-    calls = itertools.count()
+    """SFTTrainer._prepare_dataset, which prepares every row, for the train dataset."""
 
-    @functools.wraps(prepare)
     def prepare_dataset(dataset, *given, **named):
         def every_row(rows = dataset):
             return prepare(rows, *given, **named)
@@ -660,10 +702,7 @@ def prepare_rows_on_request(trainer, prepare):
         try:
             processing_class, args, packing, formatting_func, dataset_name = given
             fits = (
-                # Any later call prepares an eval dataset, which can have this name too.
-                next(calls) == 0
-                and dataset_name == "train"
-                and whole is not None
+                dataset_name == "train"
                 and not named
                 and not packing
                 and formatting_func is None
@@ -672,14 +711,14 @@ def prepare_rows_on_request(trainer, prepare):
                 and _one_process()
                 and _rows_of_run(args, len(dataset)) is not None
                 and _plain_text(dataset, args)
-                and _reads_plain_rows(_holding(trainer, args))
+                and _reads_plain_rows(trainer, args)
             )
-            preparation = (
-                _Preparation(whole, trainer, dataset, processing_class, args) if fits else None
-            )
+            if fits:
+                whole = inspect.unwrap(prepare).__func__
+                preparation = _Preparation(whole, trainer, dataset, processing_class, args)
         except Exception:
-            preparation = None
-        if preparation is None:
+            fits = False
+        if not fits:
             return every_row()
         import datasets
 
@@ -694,6 +733,7 @@ def prepare_rows_on_request(trainer, prepare):
             type(first) is not Dataset
             or len(first) != _FIRST_ROWS
             or "labels" in first.column_names
+            or not _same_rows(preparation, first)
         ):
             return every_row()
         _read_the_rows_of_the_run(trainer)
@@ -702,10 +742,12 @@ def prepare_rows_on_request(trainer, prepare):
     return prepare_dataset
 
 
-def _holding(trainer, args):
-    own = _without_own_loader(trainer)
-    own.args = args
-    return own
+def _same_rows(preparation, first):
+    try:
+        rows = preparation.some(range(_FIRST_ROWS))[0]
+        return rows.features == first.features and rows[:] == first[:]
+    except Exception:
+        return False
 
 
 def _no_reasoning_to_leave_out(masker, preparation):
@@ -721,14 +763,18 @@ def _no_reasoning_to_leave_out(masker, preparation):
     return not pc.any(pc.match_substring(preparation.source.data.column(field), opener)).as_py()
 
 
-def _answer_part(arguments):
+def _parts(arguments):
+    """What starts a question and an answer."""
     from unsloth_zoo.dataset_utils import get_chat_template_parts
 
-    given = arguments.get("response_part")
     tokenizer = arguments["tokenizer"]
+    given = [arguments.get("instruction_part"), arguments.get("response_part")]
     for owner in (tokenizer, getattr(tokenizer, "tokenizer", None)):
-        given = given or getattr(owner, "_unsloth_output_part", None)
-    return given or get_chat_template_parts(tokenizer)[1]
+        for i, name in enumerate(("_unsloth_input_part", "_unsloth_output_part")):
+            given[i] = given[i] or getattr(owner, name, None)
+    if not all(given):
+        given = get_chat_template_parts(tokenizer)
+    return given[0].strip(), given[1].strip()
 
 
 def mask_rows_on_request(mask, trainer, arguments):
@@ -741,28 +787,27 @@ def mask_rows_on_request(mask, trainer, arguments):
         return False
     if arguments.get("last_response_only") or arguments.get("mask_out_tokens"):
         return False
-    if getattr(trainer.args, "truncation_mode", None) == "keep_end":
+    if getattr(preparation.args, "truncation_mode", None) == "keep_end":
         return False
     before = {name: getattr(trainer, name, None) for name in ("data_collator", "eval_dataset")}
     tokenizer = arguments.get("tokenizer")
     tokenizer = trainer.processing_class if tokenizer is None else tokenizer
-    later = {**arguments, "tokenizer": _own_tokenizer(tokenizer)}
-    own = _as_it_is_now(trainer)
-    own.eval_dataset = None
 
     def mask_all(rows):
-        once = _as_it_is_now(own)
+        once = copy.copy(own)
         once.train_dataset = rows
         mask(once, **later)
         return once.train_dataset
 
     try:
+        later = {**arguments, "tokenizer": _own_tokenizer(tokenizer)}
+        own = _without_the_model(trainer)
         with _quiet():
             masker = mask(own, **{**later, "return_function": True})
-            answer = _answer_part(later).strip()
-        if not answer or not _no_reasoning_to_leave_out(masker, preparation):
+            parts = _parts(later)
+        if not all(parts) or not _no_reasoning_to_leave_out(masker, preparation):
             return False
-        rows, empty = preparation.masked(masker, mask_all, answer).some(range(_FIRST_ROWS))
+        rows, empty = preparation.masked(masker, mask_all, *parts).some(range(_FIRST_ROWS))
         if empty.any():
             return False
         # Masks the first rows and eval_dataset, and changes the collator.
@@ -778,7 +823,7 @@ def mask_rows_on_request(mask, trainer, arguments):
             **first.features,
         }:
             trainer.train_dataset = RowsOnRequest(
-                preparation.masked(masker, mask_all, answer, first.column_names), first
+                preparation.masked(masker, mask_all, *parts, first.column_names), first
             )
             return True
     except Exception as error:

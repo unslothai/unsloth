@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import inspect
 import pathlib
 import re
 import types
@@ -47,13 +46,15 @@ def test_generated_init_still_parses_and_wraps_prepare_dataset():
     wrap = rewritten.index(
         "self._prepare_dataset = _unsloth_rank_zero_first_prepare(self._prepare_dataset)"
     )
-    assert wrap < rewritten.index("train_dataset = self._prepare_dataset(")
+    assert wrap < rewritten.index(
+        "train_dataset = _unsloth_prepare_rows_on_request(self, self._prepare_dataset)("
+    )
 
 
 def _run_injected_block(dataset_utils):
     _, replacement = _constants()
     block = re.sub(r"\\1", "", replacement).replace("\\n", "\n")
-    block = block[: block.index("train_dataset = self._prepare_dataset(")]
+    block = block[: block.index("from unsloth.models._rows_a_run_reads import")]
     calls = []
 
     class Trainer:
@@ -66,19 +67,9 @@ def _run_injected_block(dataset_utils):
 
     saved = sys.modules.get("unsloth_zoo.dataset_utils")
     sys.modules["unsloth_zoo.dataset_utils"] = dataset_utils
-    # By its file: importing it by name needs a GPU build of unsloth.
-    name = "unsloth.models._rows_a_run_reads"
-    spec = importlib.util.spec_from_file_location(name, RL_PATH.with_name("_rows_a_run_reads.py"))
-    ours, rows = sys.modules.get(name), importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(rows)
-    sys.modules[name] = rows
     try:
         exec(block, {}, {"self": trainer, "model": object()})
     finally:
-        if ours is None:
-            sys.modules.pop(name)
-        else:
-            sys.modules[name] = ours
         if saved is None:
             sys.modules.pop("unsloth_zoo.dataset_utils", None)
         else:
@@ -105,5 +96,5 @@ def test_injected_block_installs_the_zoo_wrapper():
 
 def test_injected_block_keeps_the_method_on_an_older_zoo():
     trainer, calls = _run_injected_block(types.ModuleType("unsloth_zoo.dataset_utils"))
-    assert inspect.unwrap(trainer._prepare_dataset).__func__ is type(trainer)._prepare_dataset
+    assert "_prepare_dataset" not in vars(trainer)
     assert trainer._prepare_dataset("train_split") == "train_split"

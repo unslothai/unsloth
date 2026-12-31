@@ -4,11 +4,14 @@
 """Builds each SFTTrainer twice, with every row prepared and with those of the run, and compares what they give."""
 
 import copy
-import multiprocessing
+import gc
 import pickle
+import random
 import sys
+import weakref
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
@@ -97,7 +100,10 @@ def _trainer(
         args = SFTConfig(**options),
         **trainer,
     )
-    return train_on_responses_only(made, **PARTS) if mask else made
+    made = train_on_responses_only(made, **PARTS) if mask else made
+    # Read again when training starts.
+    monkeypatch.setenv("UNSLOTH_PREPARE_ALL_ROWS", "0")
+    return made
 
 
 def _both(monkeypatch, tmp_path, **options):
@@ -132,14 +138,8 @@ def _losses(trainer):
 
 
 @pytest.mark.parametrize("mask", [True, False])
-@pytest.mark.parametrize(
-    "options", [{}, {"dataloader_num_workers": 2}, {"max_length": 40}], ids = str
-)
+@pytest.mark.parametrize("options", [{}, {"max_length": 40}], ids = str)
 def test_same_rows_and_losses(monkeypatch, tmp_path, capsys, mask, options):
-    if "dataloader_num_workers" in options and multiprocessing.get_start_method() != "fork":
-        pytest.skip(
-            "the padding-free collator cannot be sent to a spawned worker, with or without this"
-        )
     ours, theirs = _both(monkeypatch, tmp_path, mask = mask, **options)
     assert (_kind(ours), _kind(theirs)) == ("RowsOnRequest", "Dataset")
     assert ours.train_dataset[5] == theirs.train_dataset[5]
@@ -191,6 +191,13 @@ def test_the_rest_of_a_dataset(monkeypatch, tmp_path):
         assert use(ours.train_dataset) == use(whole)
     ours.train_dataset.set_format("torch")
     assert ours.train_dataset[2]["labels"].tolist() == whole[2]["labels"]
+
+
+def test_the_switch_can_be_set_after_construction(monkeypatch, tmp_path):
+    ours, theirs = _both(monkeypatch, tmp_path)
+    monkeypatch.setenv("UNSLOTH_PREPARE_ALL_ROWS", "1")
+    assert _same(_batches(ours), _batches(theirs))
+    assert _kind(ours) == "Dataset"
 
 
 def test_iterating_reads_the_first_rows_only(monkeypatch, tmp_path):
@@ -293,20 +300,73 @@ def test_reading_past_the_run(monkeypatch, tmp_path):
     assert _kind(ours) == "RowsOnRequest"
 
 
-def test_a_spawned_worker_gets_the_rows_only(monkeypatch, tmp_path):
+def test_an_error_past_the_run_tells_the_way_out(monkeypatch, tmp_path):
+    ours = _trainer(monkeypatch, tmp_path, False)
+    batches = iter(ours.get_train_dataloader())
+    next(batches)
+
+    def fail(*_):
+        raise ValueError("a row that cannot be read")
+
+    monkeypatch.setattr(type(ours.train_dataset._preparation), "some", fail)
+    with pytest.raises(RuntimeError, match = "UNSLOTH_PREPARE_ALL_ROWS=1") as told:
+        list(batches)
+    assert isinstance(told.value.__cause__, ValueError)
+
+
+def test_max_steps_raised_by_a_callback(monkeypatch, tmp_path):
+    from transformers import TrainerCallback
+
+    class Longer(TrainerCallback):
+        def on_step_end(self, args, state, control, **_):
+            state.max_steps = 20
+
     ours, theirs = _both(monkeypatch, tmp_path)
-    rows = ours.get_train_dataloader().dataset
-    order = ours.train_dataset._preparation.run.order[:8].tolist()
-    sent = pickle.loads(pickle.dumps(rows))
-    assert len(sent) == len(rows) == ROWS
-    assert (
-        sent.__getitems__(order)
-        == rows.__getitems__(order)
-        == [theirs.train_dataset[i] for i in order]
-    )
-    assert type(ours.train_dataset).__name__ == "RowsOnRequest"
-    with pytest.raises(IndexError, match = "UNSLOTH_PREPARE_ALL_ROWS"):
-        sent[int(ours.train_dataset._preparation.run.order[-1])]
+    for trainer in (ours, theirs):
+        trainer.add_callback(Longer())
+        trainer.train()
+    assert _losses(ours) == _losses(theirs) and len(_losses(ours)) == 20
+
+
+@pytest.mark.parametrize("mask", [True, False])
+def test_the_dataset_does_not_keep_the_model(monkeypatch, tmp_path, mask):
+    trainer = _trainer(monkeypatch, tmp_path, False, mask = mask)
+    trainer.train()
+    rows, model, gone = trainer.train_dataset, weakref.ref(trainer.model), weakref.ref(trainer)
+    del trainer
+    gc.collect()
+    assert type(rows).__name__ == "RowsOnRequest"
+    assert model() is None and gone() is None
+    theirs = _trainer(monkeypatch, tmp_path, True, mask = mask)
+    assert rows[:] == theirs.train_dataset[:] and len(rows) == ROWS
+
+
+def test_no_new_reference_cycle(monkeypatch, tmp_path):
+    trainer = _trainer(monkeypatch, tmp_path, False)
+    held = [cell.cell_contents for cell in vars(trainer)["get_train_dataloader"].__closure__]
+    assert not any(x is trainer or getattr(x, "__self__", None) is trainer for x in held)
+    assert not any(x is trainer for x in gc.get_referrers(trainer.train_dataset._preparation))
+
+
+def test_random_numbers_are_as_before(monkeypatch, tmp_path):
+    def state():
+        return torch.get_rng_state().tolist(), random.getstate(), str(np.random.get_state())
+
+    seen = []
+    for every_row in (False, True):
+        random.seed(5)
+        np.random.seed(5)
+        torch.manual_seed(5)
+        trainer = _trainer(monkeypatch, tmp_path / str(every_row), every_row)
+        states, loss = [state()], trainer.compute_loss
+        trainer.compute_loss = lambda *a, loss = loss, states = states, **k: (
+            states.append(state()),
+            loss(*a, **k),
+        )[1]
+        trainer.train()
+        seen.append([*states, state()])
+    assert len(seen[0]) == STEPS * ACCUMULATION + 2
+    assert seen[0] == seen[1]
 
 
 def test_resume_reads_the_same_rows(monkeypatch, tmp_path):
@@ -343,16 +403,82 @@ def test_resume_reads_the_same_rows(monkeypatch, tmp_path):
     assert seen[1][0][:4] == seen[0][0][4:8]
 
 
-def test_the_tokenizer_can_change_before_training(monkeypatch, tmp_path):
-    ours, theirs = _both(monkeypatch, tmp_path, mask = False)
-    tokenizer = _loaded["tokenizer"]
-    template, eos = tokenizer.chat_template, tokenizer.eos_token
-    try:
+def _change(tokenizer, what):
+    from tokenizers import normalizers, processors
+    if what == "template":
         tokenizer.chat_template, tokenizer.eos_token = "{{ bos_token }}", "a"
-        assert _same(_batches(ours), _batches(theirs))
-        assert ours.train_dataset[:] == theirs.train_dataset[:]
+    elif what == "bos":
+        tokenizer.add_bos_token = False
+    elif what == "added token":
+        tokenizer.add_tokens(["plus"])
+    elif what == "normalizer":
+        tokenizer.backend_tokenizer.normalizer = normalizers.Lowercase()
+    else:
+        tokenizer.backend_tokenizer.post_processor = processors.ByteLevel()
+
+
+@pytest.mark.parametrize("mask", [True, False])
+@pytest.mark.parametrize("what", ["template", "bos", "added token", "normalizer", "post processor"])
+def test_the_tokenizer_can_change_before_training(monkeypatch, tmp_path, what, mask):
+    got = []
+    try:
+        for every_row in (False, True):
+            _loaded.clear()
+            trainer = _trainer(monkeypatch, tmp_path / str(every_row), every_row, mask = mask)
+            _change(_loaded["tokenizer"], what)
+            got.append((_batches(trainer), trainer.train_dataset[:]))
+        assert _same(got[0][0], got[1][0]) and got[0][1] == got[1][1]
     finally:
-        tokenizer.chat_template, tokenizer.eos_token = template, eos
+        _loaded.clear()
+
+
+def _odd_text(kind, i):
+    question, answer = PARTS["instruction_part"], PARTS["response_part"]
+    if kind == "quoted":
+        return f"{question}why x{answer}\n\n\n is there" + " word" * 90 + f"{answer}it is {i}"
+    if kind == "no text":
+        return ""
+    if kind == "empty answer":
+        return f"{question}what is {i}?{answer}{question}" + "word " * 90
+    letters = {
+        "letters": "QXZJKVWqxzjkvw",
+        "digits": "0123456789",
+        "emoji": "\U0001f600\U0001f680\U0001f9ea",
+        "thai": "\u0e01\u0e02\u0e04\u0e07",
+    }[kind]
+    draw = random.Random(i)
+    long = "".join(draw.choice(letters) for _ in range(draw.randrange(5, 120)))
+    return f"{question}{long}{answer}it is {i}"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["quoted", "no text", "empty answer", "letters", "digits", "emoji", "thai", "normalizer"],
+)
+def test_rows_that_only_masking_can_judge(monkeypatch, tmp_path, kind):
+    from datasets import Dataset
+    from tokenizers import normalizers
+
+    texts = [_text(i) for i in range(ROWS)]
+    # Seldom enough that the run itself reads few or none of them.
+    for i in range(200, ROWS, 40):
+        texts[i] = _odd_text("letters" if kind == "normalizer" else kind, i)
+    try:
+        _loaded.clear()
+        backend = _model()[1].backend_tokenizer
+        if kind == "normalizer":
+            parts = [normalizers.Replace("q", "zqzqzqzq")]
+            parts += [backend.normalizer] if backend.normalizer else []
+            backend.normalizer = normalizers.Sequence(parts)
+        ours, theirs = _both(
+            monkeypatch, tmp_path, dataset = Dataset.from_dict({"text": texts}), max_length = 64
+        )
+        assert _kind(ours) == "RowsOnRequest"
+        kept = ours.train_dataset._preparation.rows_to_train_on()
+        assert len(kept) == len(theirs.train_dataset)
+        assert _same(_batches(ours, 40), _batches(theirs, 40))
+    finally:
+        _loaded.clear()
 
 
 @pytest.mark.parametrize(
@@ -429,6 +555,10 @@ class _OwnLoader:
         "by length",
         "sampler",
         "own loader",
+        "own loss",
+        "workers",
+        "unknown field",
+        "slow tokenizer",
     ],
 )
 def test_every_row_is_prepared_as_before(monkeypatch, tmp_path, case):
@@ -483,6 +613,18 @@ def test_every_row_is_prepared_as_before(monkeypatch, tmp_path, case):
         monkeypatch.setattr(SFTTrainer, "_get_train_sampler", lambda self, *_: None, raising = False)
     elif case == "own loader":
         monkeypatch.setattr("trl.SFTTrainer", type("Mine", (_OwnLoader, SFTTrainer), {}))
+    elif case == "own loss":
+        monkeypatch.setattr("trl.SFTTrainer", type("Mine", (SFTTrainer,), {}))
+    elif case == "workers":
+        options["dataloader_num_workers"] = 2
+    elif case == "unknown field":
+        rows._field_of_a_later_datasets = None
+    elif case == "slow tokenizer":
+        from unsloth.models import _rows_a_run_reads
+        def no_backend(backend):
+            raise AttributeError("a slow tokenizer has none")
+
+        monkeypatch.setattr(_rows_a_run_reads, "_own_backend", no_backend)
     trainer = _trainer(monkeypatch, tmp_path, False, dataset = rows, **options)
     assert _kind(trainer) == "Dataset"
 
