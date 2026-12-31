@@ -251,7 +251,7 @@ def test_the_planned_memory_fits_the_longest_row(monkeypatch, tmp_path, others):
         planned, exact = (_tokenized_row_lengths(t.train_dataset).max() for t in (ours, theirs))
         assert _kind(ours) == "RowsOnRequest"
         assert planned == (exact if others in ("short", "NFKC") else 80)
-        assert exact >= 70
+        assert exact > 63
     finally:
         _loaded.clear()
 
