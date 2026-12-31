@@ -552,9 +552,7 @@ def test_every_lend_row_keeps_the_shared_conditions():
     fast, fast_held = rows.pop(6), rows.pop(6)
     assert fast.when is lc._qwen4_16gb_can_lend_fast and fast.cuda_sms == {120}
     assert fast_held.when is lc._qwen4_16gb_can_lend_fast_f16
-    assert fast_held == dataclasses.replace(
-        fast, when = fast_held.when, free_mib = fast_held.free_mib
-    )
+    assert fast_held == dataclasses.replace(fast, when = fast_held.when, free_mib = fast_held.free_mib)
     assert fast.sets == (*lc._QWEN4_16GB_LEND_FAST_SETS, *room)
     assert fast.min_link_gbps > q4_rtx50.max_link_gbps == held.max_link_gbps
     assert (fast.drops, fast.value) == (q4_rtx50.drops, q4_rtx50.value)
