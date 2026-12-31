@@ -3100,7 +3100,8 @@ def test_a_stopped_step_does_not_count_the_room_it_never_reached(monkeypatch, st
     before = _next_forward(model, planner, rows = 48)
     peak[0] = 19 * gib // 2 if stopped else 16 * gib
     if stopped:
-        ns["_forget_forward_without_backward"](model)
+        for _ in range(2):  # both train() wrappers call it
+            ns["_forget_forward_without_backward"](model)
         model(torch.zeros(1, 48, 4))
         assert planner.sizing is not None and len(planner.kept) == before
     peak[0] = 16 * gib

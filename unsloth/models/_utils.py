@@ -822,7 +822,8 @@ def _forget_forward_without_backward(model):
     if not isinstance(planner, _AutoCheckpointSkip) or _inside_training_step():
         return
     if planner.sizing is not None:  # before that, a real chunked loss must still be noticed
-        planner.cut_short = not planner.backward_seen
+        # One train() can come here more than once: the later calls find backward_seen already set.
+        planner.cut_short = planner.cut_short or not planner.backward_seen
         planner.backward_seen = True
 
 
