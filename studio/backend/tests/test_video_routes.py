@@ -20,6 +20,7 @@ from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.video_families import (
     VIDEO_CANCELLED_MSG,
     VIDEO_NOT_LOADED_MSG,
+    detect_video_family,
 )
 import routes.video as video_routes
 from routes.video import router as video_router
@@ -34,9 +35,18 @@ def _shared_setup_1(client):
 
 def _nvfp4_not_rerouted(monkeypatch):
     """Blackwell host: explicit nvfp4 still reaches the precision gates."""
+    import types
+
     from core.inference import diffusion_nvfp4_route as nvfp4_route
+
     monkeypatch.setattr(
         nvfp4_route, "device_profile", lambda **kw: nvfp4_route.DeviceProfile("nvidia", ((10, 0),))
+    )
+    # A Mac refuses these picks for another reason first.
+    monkeypatch.setattr(
+        video_module,
+        "resolve_diffusion_device_target",
+        lambda **kw: types.SimpleNamespace(device = "cuda"),
     )
 
 
@@ -175,7 +185,7 @@ class _FakeBackend(video_module.VideoBackend):
             raise ValueError(
                 f"'{model_path}' is not a supported text-to-video model. Supported families: ltx-2."
             )
-        return object()
+        return detect_video_family("Lightricks/LTX-2")
 
     def begin_load(self, model_path, **kwargs):
         self.loaded = True
@@ -575,6 +585,55 @@ def test_a_page_that_shows_another_model_gets_no_clip_of_it(client, monkeypatch)
         assert refused.status_code == 409 and "The video model changed" in refused.json()["detail"]
         assert status()["model_ref"] != shown
     assert client.post(url, json = {"prompt": "c"}).status_code == 200
+
+
+def test_video_generate_refuses_a_lora_another_device_applied(client, monkeypatch):
+    _shared_setup_1(client)
+    root = "/api/inference/video/"
+    real = _FakeBackend.status
+    specs: list = []
+    monkeypatch.setattr(
+        _FakeBackend, "status", lambda self: {**real(self), "baked_lora_specs": list(specs)}
+    )
+
+    def shown() -> str:
+        return client.get(root + "status").json()["model_ref"]
+
+    def generate(seen):
+        return client.post(root + "generate", json = {"prompt": "a"}, params = {"expect_model": seen})
+
+    seen = [shown()]
+    for weight in (1.0, 0.5):
+        specs[:] = [{"id": "my-style", "weight": weight}]
+        seen.append(shown())
+    assert len(set(seen)) == 3 and not any("my-style" in ref for ref in seen)
+    for old in seen[:2]:
+        refused = generate(old)
+        assert refused.status_code == 409 and "The video model changed" in refused.json()["detail"]
+    assert client.get(root + "queue").json()["jobs"] == []
+    assert generate(seen[2]).status_code == 200
+
+
+def test_ejecting_the_model_a_page_still_shows_leaves_the_one_loaded_since(client, monkeypatch):
+    root = "/api/inference/video/"
+    real = _FakeBackend.unload
+
+    def unload(self, *, only_if = None):
+        return real(self) if only_if is None or only_if() else None
+
+    monkeypatch.setattr(_FakeBackend, "unload", unload)
+    shown = []
+    for repo in ("unsloth/LTX-2.3-GGUF", "unsloth/LTX-2-GGUF"):
+        load = {"model_path": repo, "gguf_filename": "q.gguf"}
+        assert client.post(root + "load", json = load).status_code == 200
+        shown.append(client.get(root + "status").json()["resident_load_id"])
+    assert all(shown) and shown[0] != shown[1]
+    stale = client.post(root + "unload", json = {"expected_load_id": shown[0]})
+    assert stale.status_code == 200
+    assert stale.json() == {"unloaded": False, "outcome": "superseded"}
+    assert client.get(root + "status").json()["loaded"] is True
+    mine = client.post(root + "unload", json = {"expected_load_id": shown[1]}).json()
+    assert mine["unloaded"] is True and mine["loaded"] is False
 
 
 def test_a_clip_is_not_queued_for_the_model_another_window_is_loading(client):
@@ -1283,6 +1342,15 @@ def test_video_download_plan_forwards_the_encoder_policy(client, monkeypatch):
     assert resp.status_code == 200
     assert seen["text_encoder_quant"] == "fp8"
     assert seen["hf_token"] == "hf_secret"
+    limits = resp.json()["video_limits"]  # before the load, and the files are not even here
+    assert [768, 512] in limits["resolution_presets"] and [512, 320] not in limits[
+        "resolution_presets"
+    ]
+    assert (limits["frame_step"], limits["frame_offset"], limits["resolution_multiple"]) == (
+        8,
+        1,
+        32,
+    )
 
 
 def test_video_download_plan_of_a_gated_repo_uses_a_managed_accounts_token(client, monkeypatch):

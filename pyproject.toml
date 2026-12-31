@@ -293,7 +293,7 @@ huggingface = [
 # studio/backend/requirements/no-torch-runtime.txt, not plain pip resolution.
 # Kept byte-identical to main so the two branches can be diffed for drift.
 huggingfacenotorch = [
-    "unsloth_zoo>=2026.12.15",
+    "unsloth_zoo>=2026.12.16",
     "wheel>=0.42.0",
     "packaging",
     "numpy",
@@ -351,9 +351,7 @@ audio-torch280 = [
     "soundfile>=0.12.1 ; python_version >= '3.9' and python_version < '3.14' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
     "av>=12.3.0 ; python_version >= '3.9' and python_version < '3.14' and (((sys_platform == 'linux' or sys_platform == 'win32') and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64'))",
 ]
-# Packages with native files that the extras above bring to Windows, not newer than Smart App Control was seen to accept.
-# It refuses files it does not know yet, and then the feature stops. Studio's exact versions, and how to raise them:
-# studio/backend/requirements/single-env/constraints.txt.
+# Windows caps so Smart App Control accepts native files; see studio's constraints.txt.
 windows-limits = [
     "charset-normalizer<=3.5.3 ; sys_platform == 'win32'",
     "markupsafe<=3.0.4 ; sys_platform == 'win32'",
@@ -1006,7 +1004,7 @@ colab-ampere-torch220 = [
     "unsloth[flashattention]",
 ]
 colab-new = [
-    "unsloth_zoo>=2026.12.15",
+    "unsloth_zoo>=2026.12.16",
     "packaging",
     "transformers>=4.52.4,!=4.53.0,!=4.54.0,!=4.55.0,!=4.55.1,!=4.57.0,!=4.57.4,!=4.57.5,!=5.0.0,!=5.1.0,<=5.27.1",
     "datasets>=3.4.1,!=4.0.*,!=4.1.0,!=4.4.*,!=4.5.0,<=5.2.0",

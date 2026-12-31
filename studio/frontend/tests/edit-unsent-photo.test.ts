@@ -115,6 +115,7 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCu
   }>(new URL("../src/features/images/edit-bar/edit-job.ts", import.meta.url), {
     zustand,
     "@/components/image-viewer": viewer,
+    "@/features/media-catalog/saved-model-settings": { loadSavedModelSettings: async () => {} },
     "@/features/auth": {
       getAuthSessionEpoch: () => 1,
       authFetch: async (_: string, { body }: { body: string }) => keep(JSON.parse(body).image, JSON.parse(body).workflow),
@@ -131,6 +132,7 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCu
     "../connection-cancel": {},
     "../connection-run": { followOrder: (result: unknown) => ({ result }) },
     "./edit-download": {},
+    "@/lib/diffusion-pipeline-load-target": {},
     "./edit-unfinished": {},
     "./edit-models": { sourceFields: () => ({}) },
   });

@@ -262,6 +262,7 @@ import {
   CLAUDE_AGENT_PROVIDER_TYPE,
   type ExternalProviderConfig,
   externalModelTakesVideo,
+  savedConnectionFields,
   isExternalModelId,
   isPromptCacheTtl,
   loadExternalProviders,
@@ -372,6 +373,7 @@ import {
   providerModelReplaysReasoning,
   providerSupportsPreserveThinking,
   getProviderCapabilities,
+  limitSamplingTemperature,
   providerHostsCodeExecution,
   providerSupportsBuiltinCodeExecution,
   providerSupportsBuiltinImageGeneration,
@@ -410,7 +412,6 @@ import {
   GPU_LAYERS_AUTO,
   reconcilePersistedGpuIds,
   resolveSpeculativeSettingsForLoad,
-  persistGpuMemoryModeOnLoad,
   localPreserveThinkingField,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
@@ -427,6 +428,7 @@ import {
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
   noteLoadedModelReasoningMode,
+  openChatTokens,
   chatOwnsReasoningEffort,
   reasoningEffortSaved,
   useChatRuntimeStore,
@@ -619,7 +621,7 @@ import {
   createOpenAIContainer,
   listOpenAIContainers,
 } from "./openai-containers";
-import { isProviderKeyRotationError } from "./providers-api";
+import { isProviderKeyRotationError, listProviderConfigs } from "./providers-api";
 import { watchSandboxCheck } from "./sandbox-capability";
 import {
   beginExternalResearchFollow,
@@ -772,6 +774,7 @@ interface ServerUsage {
   total_tokens: number;
   // context_tokens: Studio tool loops' context after the turn; total_tokens re-counts earlier completions.
   context_tokens?: number;
+  prior_tool_prompts?: { input: number; cached: number };
   prompt_tokens_details?: {
     cached_tokens?: number;
     cache_write_tokens?: number;
@@ -2449,10 +2452,23 @@ export function findLatestUserVideoBase64(
   return undefined;
 }
 
-function previousVideoTurn(messages: RunMessages) {
-  if (findLatestUserVideoBase64(messages)) return undefined;
-  const earlier = messages.filter((message) => message.role === "user").slice(0, -1);
-  for (const message of earlier.reverse()) {
+function previousVideoTurn(
+  messages: RunMessages,
+  external?: { checkpoint: string; provider: ExternalProviderConfig },
+) {
+  if (external) {
+    const { provider } = external;
+    const type = provider.backendProviderType ?? provider.providerType;
+    if (
+      !["custom", "vllm", "llama_cpp", "ollama"].includes(type) ||
+      provider.apiType === "responses" ||
+      provider.decisionsOnly
+    ) return undefined;
+  }
+  let latest = true;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message?.role !== "user") continue;
     const visible = modelVisibleMessage(message);
     const parts = [
       ...(visible.content ?? []),
@@ -2463,18 +2479,55 @@ function previousVideoTurn(messages: RunMessages) {
     for (const part of parts) {
       const base64 = extractVideoPartBase64(part);
       if (base64) {
+        if (latest) return undefined;
+        if (external) {
+          // A mismatched reply stamp must end the search, not fall back to an older clip.
+          const reply = messages[i + 1];
+          const stamp = reply?.role === "assistant"
+            ? reply.metadata?.custom?.modelStamp as ModelStamp | undefined
+            : undefined;
+          const { id, baseUrl, apiType } = external.provider;
+          if (
+            stamp?.modelId !== external.checkpoint ||
+            !stamp.videoConnectionKey ||
+            stamp.videoConnectionKey !== providerCompactionConnectionKey(id, baseUrl, apiType)
+          ) return undefined;
+        }
         const { mimeType } = part as unknown as { mimeType: string };
         return { id: message.id, url: `data:${mimeType};base64,${base64}` };
       }
     }
+    latest = false;
   }
   return undefined;
+}
+
+// The backend sends to the saved address, which may have changed since this page loaded.
+async function unlessConnectionMoved<T>(
+  replay: T | undefined,
+  provider: ExternalProviderConfig,
+): Promise<T | undefined> {
+  if (!replay) return undefined;
+  const saved = (await listProviderConfigs().catch(() => [])).find((row) => row.id === provider.id);
+  if (!saved) return undefined;
+  const { baseUrl, apiType } = savedConnectionFields(saved);
+  return providerCompactionConnectionKey(saved.id, baseUrl, apiType) ===
+    providerCompactionConnectionKey(provider.id, provider.baseUrl, provider.apiType)
+    ? replay
+    : undefined;
 }
 
 export function hasUncountableChatVideo(messages: RunMessages): boolean {
   if (findLatestUserVideoBase64(messages)) return true;
   const state = useChatRuntimeStore.getState();
   const checkpoint = state.params.checkpoint;
+  if (isExternalModelId(checkpoint)) {
+    const routing = resolveExternalRouting(checkpoint);
+    return routing.kind === "external" && previousVideoTurn(
+      pruneOutboundHistory(messages, true),
+      { checkpoint, provider: routing.provider },
+    ) !== undefined;
+  }
   if (
     !isServedByLlamaCpp({
       loadedIsGguf: state.loadedIsGguf,
@@ -3287,6 +3340,7 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "loadedDisableVision",
   "disableVision",
   "loadedVisionDisabledByUser",
+  "loadedVisionNeedsGpu",
   "gpuMemoryMode",
   "loadedGpuMemoryMode",
   "loadedCpuFallback",
@@ -4291,7 +4345,6 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     ) {
       return false;
     }
-    const currentStore = useChatRuntimeStore.getState();
     const modelPath = candidate.loadId ?? candidate.id;
     const failureLabel = failureLabelFor(candidate);
     const readLocal = () =>
@@ -4321,8 +4374,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       pinnedMaxSeqLength: config.maxSeqLength,
       defaultMaxSeqLength: candidate.maxSeqLength,
     });
-    const effectiveGpuMemoryMode =
-      config.gpuMemoryMode ?? currentStore.gpuMemoryMode;
+    const effectiveGpuMemoryMode = config.gpuMemoryMode ?? "auto";
     const effectiveGpuLayers = config.gpuLayers ?? GPU_LAYERS_AUTO;
     const effectiveNCpuMoe = config.nCpuMoe ?? 0;
     if (config.selectedGpuIds != null) {
@@ -4445,6 +4497,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       ...nonStackEngineFields(engine),
       hf_token: hfToken,
       max_seq_length: fitMaxSeqLength,
+      open_chat_tokens:
+        candidate.kind === "gguf" ? openChatTokens(useChatRuntimeStore.getState()) : undefined,
       load_in_4bit: engine === "auto" && config.loadIn4bit !== false,
       is_lora: false,
       gguf_variant: candidate.ggufVariant,
@@ -4523,7 +4577,6 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       if (config.speculativeType == null && !candidateIsMlx) {
         saveSpeculativeType(effectiveSpeculativeType);
       }
-      persistGpuMemoryModeOnLoad(loadResp, effectiveGpuMemoryMode);
       const loadedModelId = loadResp.model || requestPath;
       const reasoningEnabled = autoLoadReasoningEnabled(
         loadResp,
@@ -4905,7 +4958,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         spec_draft_n_max: specSettings.specDraftNMax,
         reasoning_budget: -1,
         reasoning_budget_message: "",
-        gpu_memory_mode: rt.gpuMemoryMode,
+        gpu_memory_mode: "auto",
         gpu_layers: GPU_LAYERS_AUTO,
         n_cpu_moe: 0,
         gpu_ids: defaultGpuIds ?? undefined,
@@ -4948,7 +5001,6 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       options?.abortSignal?.throwIfAborted();
       applyAutoLoadRuntimeState(options, () => {
         saveSpeculativeType(specSettings.speculativeType);
-        persistGpuMemoryModeOnLoad(loadResp, rt.gpuMemoryMode);
         const reasoningEnabled = autoLoadReasoningEnabled(loadResp, DEFAULT_CHAT_MODEL_REPO);
         noteLoadedModelReasoningMode(DEFAULT_CHAT_MODEL_REPO, reasoningEnabled, true);
         useChatRuntimeStore
@@ -6330,6 +6382,7 @@ export function createOpenAIStreamAdapter(
         modelLoaded: imageModelLoaded,
         loadError: runtime.lastModelLoadError,
         visionDisabledByUser: runtime.loadedVisionDisabledByUser,
+        visionNeedsGpu: runtime.loadedVisionNeedsGpu,
         mmprojFallbackReason: runtime.mmprojFallbackReason,
       });
       const dropEarlierImages =
@@ -6396,8 +6449,12 @@ export function createOpenAIStreamAdapter(
         (isGgufForCompaction || servedByMlx) && activeModel?.hasAudioInput
           ? previousAudioTurn(survivingMessages, !queuedRunSettings && !continuation)
           : undefined;
-      const replayVideo =
-        isGgufForCompaction && activeModel?.hasVideoInput
+      const replayVideo = externalProvider
+        ? await unlessConnectionMoved(
+            previousVideoTurn(survivingMessages, { checkpoint: params.checkpoint, provider: externalProvider }),
+            externalProvider,
+          )
+        : isGgufForCompaction && activeModel?.hasVideoInput
           ? previousVideoTurn(survivingMessages)
           : undefined;
       const lonePicture = sideContext.some(({ pictures }) => pictures)
@@ -6661,10 +6718,15 @@ export function createOpenAIStreamAdapter(
           !imageGenerationEnabledForThisTurn
         ) {
           disabledToolGuard =
-            `You do not have ${webLabel}, code execution, or image generation tools in this conversation. ` +
-            "Answer from your own knowledge. " +
-            "If a request genuinely requires tool use, live data fetch, running code, or image generation, " +
-            "inform the user that you do not have access to these capabilities. " +
+            (deepResearchArmed
+              ? "If deep_research is available, call it for factual questions and research requests " +
+                "as described, even for a single current fact. It can fetch live data for you. " +
+                "If it is unavailable, explain any relevant limitations. " +
+                `Direct ${webLabel}, code execution, and image generation are disabled. `
+              : `You do not have ${webLabel}, code execution, or image generation tools in this conversation. ` +
+                "Answer from your own knowledge. " +
+                "If a request genuinely requires tool use, live data fetch, running code, or image generation, " +
+                "inform the user that you do not have access to these capabilities. ") +
             "Do not return tool-call syntax inside your response.";
         } else if (!anyWebEnabledForThisTurn && !codeExecEnabledForThisTurn) {
           disabledToolGuard =
@@ -6909,6 +6971,9 @@ export function createOpenAIStreamAdapter(
       });
       const modelStamp: ModelStamp = {
         modelId: params.checkpoint,
+        ...(videoBase64 && externalProvider
+          ? { videoConnectionKey: providerCompactionTargetConnectionKey }
+          : {}),
         ...(!isExternalRequest && runtime.activeGgufVariant ? { ggufVariant: runtime.activeGgufVariant } : {}),
         ...((externalSelection?.modelId ?? selectedModelSummary?.name)
           ? { label: externalSelection?.modelId ?? selectedModelSummary?.name }
@@ -8009,7 +8074,7 @@ export function createOpenAIStreamAdapter(
               video_base64: findLatestUserVideoBase64(currentTurnMessages),
               ...(resumesText ? { continue_final_message: true } : {}),
               ...(externalCapabilities?.temperature !== false
-                ? { temperature: params.temperature }
+                ? { temperature: limitSamplingTemperature(params.temperature, externalCapabilities) }
                 : {}),
               ...(externalCapabilities?.topP !== false && params.topP < 1
                 ? { top_p: params.topP }
@@ -8351,7 +8416,9 @@ export function createOpenAIStreamAdapter(
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
               if (createImageGenerator) {
-                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator, useCreateImageStore.getState().askBeforePaid);
+                const { askBeforePaid, generator, generatorBuild } = useCreateImageStore.getState();
+                const build = generator === createImageGenerator ? generatorBuild : null;
+                requestPayload = withLocalCreateImage(requestPayload, createImageGenerator, askBeforePaid, build);
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }

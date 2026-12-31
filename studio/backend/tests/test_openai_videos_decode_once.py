@@ -8,6 +8,7 @@ import base64
 import gc
 import io
 import sys
+import time
 import weakref
 from pathlib import Path
 
@@ -263,6 +264,11 @@ def test_a_queued_job_keeps_no_decoded_pixels(client, backend, monkeypatch):
     def display(*args, **kwargs):
         gc.collect()
         assert len(images) == 1
+        # The worker thread that decoded it lets go a moment after the route has it.
+        for _ in range(1000):
+            if images[0]() is None:
+                break
+            time.sleep(0.01)
         assert images[0]() is None
         return original_display(*args, **kwargs)
 

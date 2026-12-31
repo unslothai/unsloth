@@ -189,6 +189,68 @@ def test_collator_wraps_and_forwards(monkeypatch):
     assert trainer.data_collator([{}])["input_ids"].shape[1] == 112
 
 
+def _own_loss(
+    outputs,
+    labels,
+    num_items_in_batch = None,
+):
+    return None
+
+
+def _own_loss_60(
+    outputs,
+    labels,
+    num_items_in_batch = None,
+    ignore_index = 60,
+):
+    return None
+
+
+@pytest.mark.parametrize(
+    "smoother, loss, masked, fill",
+    [
+        (None, None, False, -100),
+        (-100, None, False, -100),
+        (60, None, False, 60),
+        (None, _own_loss, True, -100),
+        (None, _own_loss, False, None),
+        (None, _own_loss_60, False, None),
+    ],
+)
+def test_added_labels_are_the_ones_the_loss_skips(smoother, loss, masked, fill):
+    batch = _batch()
+    batch["labels"] = torch.ones_like(batch["input_ids"])
+    if masked:
+        batch["labels"][:, 0] = -100
+    length = batch["labels"].shape[1]
+
+    class Trainer:
+        data_collator = staticmethod(lambda features: dict(batch))
+        args = type("Args", (), {"dataloader_num_workers": 0})()
+        label_smoother = smoother and type("LabelSmoother", (), {"ignore_index": smoother})()
+        compute_loss_func = staticmethod(loss) if loss else None
+
+    trainer = Trainer()
+    trainer.model = _Model().train()
+    assert bc.install_bucket_collator(trainer)
+    out = trainer.data_collator([{}])
+    assert torch.equal(out["labels"][:, :length], batch["labels"])
+    assert out["labels"].shape == out["input_ids"].shape == out["attention_mask"].shape
+    if fill is None:
+        assert out["labels"].shape[1] == length
+    else:
+        assert out["labels"].shape[1] == 112 and out["labels"][:, length:].eq(fill).all()
+        assert out["attention_mask"][:, length:].eq(0).all()
+
+
+def test_document_starts_take_the_index_too():
+    ids = torch.arange(10, 22).view(2, 6)
+    mask = torch.tensor([[1, 1, 1, 1, 0, 0], [1, 1, 1, 1, 1, 1]])
+    for index in (-100, 60):
+        out = bc._padded_to_packed({"input_ids": ids, "labels": ids.clone()}, ids, mask, index)
+        assert out["labels"].tolist() == [[index, 11, 12, 13, index, 17, 18, 19, 20, 21]]
+
+
 def _dataloader_hook():
     import ast
 

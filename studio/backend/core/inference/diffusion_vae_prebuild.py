@@ -345,6 +345,20 @@ def yield_to_render(owner: str, logger: Any = None) -> int:
     return stopped
 
 
+def _untrained(cls: Any, config: dict, device: str, dtype: Any) -> Any:
+    """Built on the card in its own dtype: a float32 build in RAM took 2.5 GB beside the first prompt encode (LTX-2.5)."""
+    import torch
+
+    default = torch.get_default_dtype()
+    torch.set_default_dtype(dtype)
+    try:
+        with torch.device(device):
+            vae = cls.from_config(config)
+    finally:
+        torch.set_default_dtype(default)
+    return vae.to(device = device, dtype = dtype).eval()
+
+
 def _child_entry(job: dict) -> None:
     import diffusers
     import torch
@@ -357,7 +371,7 @@ def _child_entry(job: dict) -> None:
         return
     torch.cuda.set_device(job["device"])
     dtype = getattr(torch, job["dtype"])
-    vae = cls.from_config(job["config"]).to(device = f"cuda:{job['device']}", dtype = dtype).eval()
+    vae = _untrained(cls, job["config"], f"cuda:{job['device']}", dtype)
     if not diffusion_vae_fused.install(vae, None):
         return
     with torch.inference_mode():

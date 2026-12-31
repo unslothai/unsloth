@@ -7,14 +7,18 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import gc
+import functools
 import gzip
 import hashlib
-import io
+import itertools
 import json
 import os
 import pickle
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -583,6 +587,7 @@ PROFILES["i24171_off"] = {
     **PROFILES["i24171"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT": "off"},
 }
+PROFILES.update({f"vk_kv_{k.split('_')[0]}": {"kv": k} for k in ("f16", "q8_0", "q4_0")})
 PROFILES["gfx1151_vk"] = {
     "igpu": True,
     "card": "AMD Radeon(TM) 8060S Graphics",
@@ -617,6 +622,23 @@ PROFILES["gfx1151_torch_pk_off"] = {
     **PROFILES["gfx1151_torch_pk"],
     "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
 }
+PROFILES["gfx1151_release"] = {k: v for k, v in PROFILES["gfx1151_torch"].items() if k != "hc_lib"}
+# Built-in graphics that nobody measured, with ROCm PyTorch and as --list-devices alone names them.
+_SHARED_RAM = {"ram_mib": 64000, "avail_mib": 56000, "total_mib": 16384, "free_mib": 16000}
+PROFILES["radeon890m_torch"] = {
+    **_SHARED_RAM,
+    "card": "AMD Radeon(TM) 890M Graphics",
+    "rocm_torch": "gfx1150",
+    "apu_pool_mib": (16000, 16384),
+}
+PROFILES["radeon890m_hip"] = {**_SHARED_RAM, "card": "AMD Radeon(TM) 890M Graphics"}
+PROFILES["radeon780m_torch"] = {
+    **_SHARED_RAM,
+    "card": "AMD Radeon 780M Graphics",
+    "rocm_torch": "gfx1103",  # older ROCm takes it for a card
+}
+PROFILES["radeon780m_hip"] = {**_SHARED_RAM, "card": "AMD Radeon 780M Graphics"}
+PROFILES["radeon780m_hip_bare_name"] = {**_SHARED_RAM, "card": "AMD Radeon(TM) Graphics"}
 PROFILES["gfx1151_torch_span"] = {**PROFILES["gfx1151_torch"], "ckpt_span_lib": True}
 PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
@@ -697,6 +719,8 @@ _RTX3090 = {
     "total_mib": 24576,
 }
 PROFILES["muse_3090"] = _RTX3090
+PROFILES["rtx3090"] = {**_RTX3090, "free_mib": 24092}
+PROFILES["rtx3090_np1"] = {**PROFILES["rtx3090"], "n_parallel": 1}
 PROFILES["muse_3090_text"] = {**_RTX3090, "extra_args": ("--no-mmproj-auto",)}
 PROFILES["muse_3090_off"] = {**_RTX3090, "env": {"UNSLOTH_MUSE_DFLASH_TREE": "off"}}
 
@@ -742,6 +766,14 @@ for _vram, _first, _second in TWO_CARDS:
         "total_mib": _total,
         **({"second_gpu": _IDLE_CARDS[_second]} if _second else {}),
     }
+PROFILES["rtx3080ti_few_cores"] = {**PROFILES["rtx3080ti"], "cpus": 8, "phys": 4}
+PROFILES["rtx3070_few_cores"] = {
+    "cuda_card": ("NVIDIA GeForce RTX 3070", "8.6"),
+    "free_mib": 7700,
+    "total_mib": 8192,
+    "cpus": 8,
+    "phys": 4,
+}
 
 HELP_EXTRA = {
     "kv_resident": (
@@ -887,6 +919,7 @@ def cells(full = None):
     for group, ram in (("cuda-win", 64), ("cuda-win", 128), ("cuda-linux", 64)):
         add(group, "nemochonk_95b_a7b_q4kxl", 32, 4, ram, "nemo_shared")
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 32, 4, 128)
+    add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, "rtx3090")
     for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
@@ -1072,7 +1105,11 @@ def cells(full = None):
         for vram in (8, 12, 16):
             add(group, "muse_glimmer_q4kxl", vram, 4, 64, "fit_draft")
     add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "fit_draft_off")
+    add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "rtx3080ti_few_cores")
+    add("cuda-linux", "muse_glimmer_q4kxl", 8, 4, 64, "rtx3070_few_cores")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
+    for gen, profile in ((4, "rtx3090"), (4, "rtx3090_np1"), (3, "rtx3090")):
+        add("cuda-linux", "qwen4_35b_a3b_q4kxl_v35", 24, gen, 64, profile)
     for vram in (12, 16, 24, 32, 48):
         for profile in ("px_lib", "px_lib_off", "px_lib_user", "px_lib_txt"):
             add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
@@ -1093,6 +1130,16 @@ def cells(full = None):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
     for profile in ("i24171", "i24171_off"):
         add("vulkan-linux", "inkling2_mini_q4kxl", 32, 4, 64, profile)
+    for model, vram in (
+        ("qwen4_35b_a3b_q4kxl", 8),
+        ("qwen4_35b_a3b_q4kxl", 24),
+        ("inkling2_mini_q4kxl", 24),
+        ("inkling2_mini_q4kxl", 32),
+        ("gemma4_26b_a4b_q4kxl", 12),
+        ("qwen36_35b_a3b_q4kxl", 8),
+    ):
+        for profile in ("vk_kv_f16", "vk_kv_q8", "vk_kv_q4"):
+            add("vulkan-linux", model, vram, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen4_35b_a3b_q4kxl", vram, 4, 24)
@@ -1223,6 +1270,15 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen36_35b_a3b_mtp_q4kxl", vram, 4, 32)
+    for group in ("cuda-linux", "cuda-win", "rocm-linux", "vulkan-linux"):
+        for vram in (6, 8, 12):
+            add(group, "qwen35_2b_mtp_q4kxl", vram, 4, 32)
+    add("vulkan-linux", "qwen35_2b_mtp_q4kxl", 32, 4, 32, "vk_nvidia")
+    add("cpu-linux", "qwen35_2b_mtp_q4kxl", 0, 0, 32)
+    add("rocm-linux", "qwen35_2b_mtp_q4kxl", 100, 4, 128, "gfx1151_release")
+    for profile in ("radeon890m_torch", "radeon890m_hip", "radeon780m_torch", "radeon780m_hip"):
+        add("rocm-linux", "qwen35_2b_mtp_q4kxl", 16, 4, 64, profile)
+    add("rocm-linux", "qwen35_2b_mtp_q4kxl", 16, 4, 64, "radeon780m_hip_bare_name")
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
@@ -1236,22 +1292,46 @@ def load_manifest():
         return json.load(f)
 
 
-def materialize(dest):
+def _root(rel):
+    return rel.split("/")[0]
+
+
+def roots_of(cells):
+    models = load_manifest()["models"]
+    return {_root(models[cell["model"]]["weights"][0]) for cell in cells}
+
+
+def materialize(dest, cells = None):
     manifest = load_manifest()
     sys.path.insert(0, TESTS)
     from _sparse_file import extend_sparse  # noqa: E402
 
-    with gzip.open(os.path.join(FIXTURES, "headers.tar.gz")) as gz:
-        data = gz.read()
-    with tarfile.open(fileobj = io.BytesIO(data)) as tar:
-        for member in tar.getmembers():
-            rel = member.name
-            path = os.path.join(dest, rel)
-            os.makedirs(os.path.dirname(path), exist_ok = True)
-            with open(path, "wb") as f:
-                f.write(tar.extractfile(member).read())
-                extend_sparse(f, manifest["files"][rel]["size"])
+    roots = {_root(rel) for rel in manifest["files"]}
+    if cells is not None:
+        roots = {r for r in roots_of(cells) if not os.path.exists(os.path.join(dest, r))}
+        if not roots:
+            return manifest
+    tar = _headers()
+    for member in tar.getmembers():
+        rel = member.name
+        if _root(rel) not in roots:
+            continue
+        path = os.path.join(dest, rel)
+        os.makedirs(os.path.dirname(path), exist_ok = True)
+        with open(path, "wb") as f:
+            f.write(tar.extractfile(member).read())
+            extend_sparse(f, manifest["files"][rel]["size"])
     return manifest
+
+
+@functools.cache
+def _headers():
+    """Unnamed temp file: 195 MB is too much to hold in memory."""
+    data = tempfile.TemporaryFile()
+    with gzip.open(os.path.join(FIXTURES, "headers.tar.gz")) as gz:
+        shutil.copyfileobj(gz, data, 1 << 20)
+    data.seek(0)
+    return tarfile.open(fileobj = data)
 
 
 def _parse_header(path):
@@ -1310,79 +1390,100 @@ def model_facts(models_dir, key):
 
 _FAKE_SERVER = r"""#!{python} -IS
 import os, sys
-a = sys.argv[1:]
 D = os.path.dirname(os.path.abspath(__file__))
-if any(x in ("-h", "--help", "--usage") for x in a):
-    sys.stdout.write(open(os.path.join(D, "help.txt")).read() + os.environ.get("FAKE_HELP_EXTRA", "")); sys.exit(0)
-if "--version" in a:
-    sys.stderr.write("version: {build} (00000000)\nbuilt with a fake toolchain\n"); sys.exit(0)
-if "--list-devices" in a:
-    print("Available devices:")
-    g = os.environ.get("FAKE_GPU", "")
-    if g and "{kind}":
-        n, t, f = g.split("|")[:3]
-        print("  {kind}0: %s (%s MiB, %s MiB free)" % (n, t, f))
-        g2 = os.environ.get("FAKE_GPU2", "")
-        if g2:
-            print("  {kind}1: %s (%s MiB, %s MiB free)" % tuple(g2.split("|")[:3]))
-    sys.exit(0)
-sys.stderr.write("fake llama-server: plan-only, refusing to run\n"); sys.exit(1)
+
+
+def answer(a, env, say, complain):
+    if any(x in ("-h", "--help", "--usage") for x in a):
+        with open(os.path.join(D, "help.txt"), encoding = "utf-8") as f:
+            say(f.read() + env.get("FAKE_HELP_EXTRA", ""))
+        return 0
+    if "--version" in a:
+        complain("version: {build} (00000000)\nbuilt with a fake toolchain\n")
+        return 0
+    if "--list-devices" in a:
+        say("Available devices:\n")
+        g = env.get("FAKE_GPU", "")
+        if g and "{kind}":
+            n, t, f = g.split("|")[:3]
+            say("  {kind}0: %s (%s MiB, %s MiB free)\n" % (n, t, f))
+            g2 = env.get("FAKE_GPU2", "")
+            if g2:
+                say("  {kind}1: %s (%s MiB, %s MiB free)\n" % tuple(g2.split("|")[:3]))
+        return 0
+    complain("fake llama-server: plan-only, refusing to run\n")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(answer(sys.argv[1:], os.environ, sys.stdout.write, sys.stderr.write))
 """
 
 _FAKE_SMI = r'''#!{python} -IS
 """Fake nvidia-smi: FAKE_GPU = name|total|free|cc|driver|cuda|gen|width_max|width_cur."""
 import os, sys
-g = os.environ.get("FAKE_GPU", "")
-if not g or os.environ.get("FAKE_VENDOR") != "cuda":
-    sys.stderr.write("NVIDIA-SMI has failed\n"); sys.exit(9)
-name, total, free, cc, drv, cuda, gen, wmax, wcur = g.split("|")
-total, free = int(total), int(free)
-args = sys.argv[1:]
-fmt = next((x.split("=", 1)[1] for x in args if x.startswith("--format=")), None)
-if fmt is None and "--format" in args:
-    fmt = args[args.index("--format") + 1]
-fmt = (fmt or "csv").split(",")
-nounits, noheader = "nounits" in fmt, "noheader" in fmt
-V = {{"index": "0", "name": name, "memory.total": total, "memory.free": free, "memory.used": total - free,
-     "memory.reserved": 0, "compute_cap": cc, "driver_version": drv,
-     "uuid": "GPU-f4ce0000-0000-0000-0000-000000000000", "pci.bus_id": "00000000:01:00.0",
-     "utilization.gpu": 0, "utilization.memory": 0, "temperature.gpu": 32, "clocks.max.sm": 2500,
-     "clocks.sm": 210, "mig.mode.current": "[N/A]", "power.draw": 20.0, "power.limit": 300, "count": 1,
-     "persistence_mode": "Enabled", "pstate": "P8", "display_active": "Disabled", "gpu_name": name,
-     "pcie.link.gen.max": gen, "pcie.link.width.max": wmax, "pcie.link.gen.current": "1",
-     "pcie.link.width.current": wcur, "pcie.link.gen.gpumax": gen, "pcie.link.gen.hostmax": gen,
-     "addressing_mode": "[N/A]"}}
-UNIT = {{"memory.total": " MiB", "memory.free": " MiB", "memory.used": " MiB", "memory.reserved": " MiB",
-        "utilization.gpu": " %", "utilization.memory": " %", "clocks.max.sm": " MHz", "clocks.sm": " MHz",
-        "power.draw": " W", "power.limit": " W"}}
-# FAKE_GPU2 = name|total|free: a second CUDA card, otherwise like the first.
-ROWS2 = []
-if os.environ.get("FAKE_GPU2"):
-    n2, t2, f2 = os.environ["FAKE_GPU2"].split("|")[:3]
-    cc2 = (os.environ["FAKE_GPU2"].split("|") + [cc] * 4)[3] or cc
-    V["count"] = 2
-    ROWS2.append({{**V, "index": "1", "name": n2, "gpu_name": n2, "memory.total": int(t2), "memory.free": int(f2),
-                  "memory.used": int(t2) - int(f2), "compute_cap": cc2, "uuid": "GPU-f4ce0000-0000-0000-0000-000000000001",
-                  "pci.bus_id": "00000000:02:00.0"}})
-q = next((x for x in args if x.startswith("--query-gpu=")), None)
-if q:
-    fields = q.split("=", 1)[1].split(",")
-    if not noheader:
-        print(", ".join(fields))
-    print(", ".join(str(V.get(f.strip(), "[N/A]")) + ("" if nounits else UNIT.get(f.strip(), "")) for f in fields))
-    for i, row in enumerate(ROWS2, 1):
-        print(", ".join(str(row.get(f.strip(), "[N/A]")) + ("" if nounits else UNIT.get(f.strip(), "")) for f in fields))
-elif any(x.startswith(("--query-compute-apps", "--query-accounted-apps")) for x in args):
-    if not noheader:
-        print(next(x for x in args if x.startswith("--query-")).split("=", 1)[1])
-elif "-L" in args or "--list-gpus" in args:
-    print("GPU 0: %s (UUID: %s)" % (name, V["uuid"]))
-    for row in ROWS2:
-        print("GPU 1: %s (UUID: %s)" % (row["name"], row["uuid"]))
-elif args and args[0] not in ("-q", "--query"):
-    sys.exit(0)
-else:
-    print("| NVIDIA-SMI %s    Driver Version: %s    CUDA Version: %s     |" % (drv, drv, cuda))
+
+
+def answer(args, env, say, complain):
+    def print(line):
+        say(line + "\n")
+
+    g = env.get("FAKE_GPU", "")
+    if not g or env.get("FAKE_VENDOR") != "cuda":
+        complain("NVIDIA-SMI has failed\n")
+        return 9
+    name, total, free, cc, drv, cuda, gen, wmax, wcur = g.split("|")
+    total, free = int(total), int(free)
+    fmt = next((x.split("=", 1)[1] for x in args if x.startswith("--format=")), None)
+    if fmt is None and "--format" in args:
+        fmt = args[args.index("--format") + 1]
+    fmt = (fmt or "csv").split(",")
+    nounits, noheader = "nounits" in fmt, "noheader" in fmt
+    V = {{"index": "0", "name": name, "memory.total": total, "memory.free": free, "memory.used": total - free,
+         "memory.reserved": 0, "compute_cap": cc, "driver_version": drv,
+         "uuid": "GPU-f4ce0000-0000-0000-0000-000000000000", "pci.bus_id": "00000000:01:00.0",
+         "utilization.gpu": 0, "utilization.memory": 0, "temperature.gpu": 32, "clocks.max.sm": 2500,
+         "clocks.sm": 210, "mig.mode.current": "[N/A]", "power.draw": 20.0, "power.limit": 300, "count": 1,
+         "persistence_mode": "Enabled", "pstate": "P8", "display_active": "Disabled", "gpu_name": name,
+         "pcie.link.gen.max": gen, "pcie.link.width.max": wmax, "pcie.link.gen.current": "1",
+         "pcie.link.width.current": wcur, "pcie.link.gen.gpumax": gen, "pcie.link.gen.hostmax": gen,
+         "addressing_mode": "[N/A]"}}
+    UNIT = {{"memory.total": " MiB", "memory.free": " MiB", "memory.used": " MiB", "memory.reserved": " MiB",
+            "utilization.gpu": " %", "utilization.memory": " %", "clocks.max.sm": " MHz", "clocks.sm": " MHz",
+            "power.draw": " W", "power.limit": " W"}}
+    # FAKE_GPU2 = name|total|free: a second CUDA card, otherwise like the first.
+    ROWS2 = []
+    if env.get("FAKE_GPU2"):
+        n2, t2, f2 = env["FAKE_GPU2"].split("|")[:3]
+        cc2 = (env["FAKE_GPU2"].split("|") + [cc] * 4)[3] or cc
+        V["count"] = 2
+        ROWS2.append({{**V, "index": "1", "name": n2, "gpu_name": n2, "memory.total": int(t2), "memory.free": int(f2),
+                      "memory.used": int(t2) - int(f2), "compute_cap": cc2, "uuid": "GPU-f4ce0000-0000-0000-0000-000000000001",
+                      "pci.bus_id": "00000000:02:00.0"}})
+    q = next((x for x in args if x.startswith("--query-gpu=")), None)
+    if q:
+        fields = q.split("=", 1)[1].split(",")
+        if not noheader:
+            print(", ".join(fields))
+        print(", ".join(str(V.get(f.strip(), "[N/A]")) + ("" if nounits else UNIT.get(f.strip(), "")) for f in fields))
+        for i, row in enumerate(ROWS2, 1):
+            print(", ".join(str(row.get(f.strip(), "[N/A]")) + ("" if nounits else UNIT.get(f.strip(), "")) for f in fields))
+    elif any(x.startswith(("--query-compute-apps", "--query-accounted-apps")) for x in args):
+        if not noheader:
+            print(next(x for x in args if x.startswith("--query-")).split("=", 1)[1])
+    elif "-L" in args or "--list-gpus" in args:
+        print("GPU 0: %s (UUID: %s)" % (name, V["uuid"]))
+        for row in ROWS2:
+            print("GPU 1: %s (UUID: %s)" % (row["name"], row["uuid"]))
+    elif args and args[0] not in ("-q", "--query"):
+        return 0
+    else:
+        print("| NVIDIA-SMI %s    Driver Version: %s    CUDA Version: %s     |" % (drv, drv, cuda))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(answer(sys.argv[1:], os.environ, sys.stdout.write, sys.stderr.write))
 '''
 
 _MISSING = "#!/bin/sh\necho 'not found' >&2\nexit 127\n"
@@ -1678,7 +1779,7 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
     _set_tools(group, workdir)
     studio = _import_studio(os.path.join(workdir, "home", "hf"))
     _log_to(workdir)
-    _prime_headers(studio, models_dir, load_manifest()["files"] if group_cells else ())
+    _prime_headers(studio, models_dir, _files_of(group_cells))
     _pretend_system(group)
     _warm(group_cells, models_dir, workdir, studio)
     return _run_cells(group_cells, models_dir, workdir, jobs, studio)
@@ -1747,13 +1848,23 @@ def _import_studio(hf_home):
     )
 
 
+def _files_of(cells):
+    roots = roots_of(cells)
+    return [rel for rel in load_manifest()["files"] if _root(rel) in roots]
+
+
 def _prime_headers(studio, models_dir, files):
     L, B = studio[3], studio[-1]
     # Parse fixture headers here: the audio.cpp probe memoises per file and forks inherit it.
     from core.inference import audio_cpp_models
 
     from utils.models import gguf_metadata
+    from utils.native_parts import gguf_constants
 
+    gguf_constants()
+    studio[7](model_path = "model")
+    # Fixtures are never rewritten, so freshly unpacked ones can be remembered.
+    gguf_metadata._WALK_MEMO_SETTLE_NS = -(1 << 62)
     for rel in files:
         audio_cpp_models.read_local_header(os.path.join(models_dir, rel))
         gguf_metadata.read_gguf_general_metadata(os.path.join(models_dir, rel))
@@ -1763,6 +1874,7 @@ def _prime_headers(studio, models_dir, files):
         if rel.endswith(".gguf"):
             try:
                 probe._read_gguf_metadata(os.path.join(models_dir, rel))
+                probe._effective_chat_template(None)
             except Exception:  # noqa: BLE001
                 pass
     L._GGUF_METADATA_LOGGED.clear()
@@ -1840,21 +1952,28 @@ def _fork_cell(cell, models_dir, out, studio):
 
 
 def _hand_over_patterns(out):
+    from utils.binary_scan import _plans
+
     new = [key[1:] for key in getattr(re, "_cache", ()) if key not in _KNOWN_PATTERNS]
-    if new:
+    plans = [key for key in _plans if key not in _KNOWN_PATTERNS]
+    if new or plans:
         with open(out + ".re", "wb") as f:
-            pickle.dump(new, f)
+            pickle.dump((new, plans), f)
 
 
 def _take_patterns(out):
     try:
         with open(out + ".re", "rb") as f:
-            new = pickle.load(f)
+            new, plans = pickle.load(f)
     except OSError:
         return
+    from utils import binary_scan
+
     for pattern, flags in new:
         re.compile(pattern, flags)
-    _KNOWN_PATTERNS.update(getattr(re, "_cache", ()))
+    for kind, pattern, flags in plans:
+        binary_scan._plan(kind, re.compile(pattern, flags))
+    _KNOWN_PATTERNS.update(getattr(re, "_cache", ()), binary_scan._plans)
 
 
 _KNOWN_PATTERNS = set()
@@ -1868,10 +1987,13 @@ def _cell_row(
     workdir,
     cell,
     status = None,
+    models = ("", ""),
 ):
+    """models: the folder in the row, and the one to name instead."""
     try:
         with open(_cell_out(workdir, cell)) as f:
-            return json.load(f)
+            text = f.read()
+        return json.loads(text.replace(json.dumps(models[0])[1:-1], json.dumps(models[1])[1:-1]))
     except Exception as e:  # noqa: BLE001
         return {"id": cell["id"], "error": f"child died: {e!r} status={status}"}
 
@@ -1920,11 +2042,11 @@ class _EnvReads:
         self.cls.__getitem__ = self.real
 
 
-def _paths_under(home):
+def _paths_under(home, modules):
     import pathlib
 
     out = []
-    for module in list(sys.modules.values()):
+    for module in modules:
         names = getattr(module, "__dict__", None)
         for name, value in list(names.items()) if isinstance(names, dict) else ():
             if isinstance(value, (str, pathlib.PurePath)):
@@ -1957,16 +2079,38 @@ def _reap(pids, what):
         raise RuntimeError(f"{len(bad)} of {len(pids)} {what} failed")
 
 
+# Module globals that are paths under the home. Finding them writes to every page of Studio, so once.
+_HELD, _LOOKED_AT = [], set()
+
+
+def _hold_paths(home):
+    fresh = [(name, m) for name, m in list(sys.modules.items()) if name not in _LOOKED_AT]
+    _LOOKED_AT.update(name for name, _ in fresh)
+    _HELD.extend((names, name) for names, name, _ in _paths_under(home, [m for _, m in fresh]))
+
+
+def _move_paths(old, new):
+    _hold_paths(old)
+    for names, name in _HELD:
+        value = names.get(name)
+        if str(value) == old or str(value).startswith(old + os.sep):
+            names[name] = type(value)(new + str(value)[len(old) :])
+
+
 def _move_home(old, new):
-    for names, name, value in _paths_under(old):
-        names[name] = type(value)(new + str(value)[len(old) :])
+    _move_paths(old, new)
     _set_home(new)
 
 
 def _lane(run, lane, models_dir, tokens, queue, studio):
     _move_home(os.path.join(run["workdir"], "home"), os.path.join(run["workdir"], f"home{lane}"))
+    from storage import studio_db
+    from utils import binary_scan
+
+    studio_db.get_connection().close()
     re._MAXCACHE = 1 << 14  # so no inherited pattern is evicted
     _KNOWN_PATTERNS.update(getattr(re, "_cache", ()))
+    _KNOWN_PATTERNS.update(binary_scan._plans)
     while True:
         token = os.read(tokens[0], 1)
         try:
@@ -2015,38 +2159,57 @@ def _serve_run(run, base_home, models_dir, jobs, tokens, studio):
     _reap(pids, "lanes")
 
 
-def serve(spec):
-    """Returns the runs left out: their environment must be set at import."""
-    first, models_dir, jobs = spec["runs"][0], spec["models"], spec["jobs"]
-    PROFILES.update(spec["profiles"])
+def _import_for(env, root):
     _scrub_env()
     environ = dict(os.environ)
-    os.environ.update(first["env"])
-    base_home = os.path.join(spec["workdir"], "home")
-    _set_home(base_home)
+    os.environ.update(env)
+    _set_home(os.path.join(root, "home"))
     with _EnvReads() as at_import:
-        studio = _import_studio(os.path.join(spec["workdir"], "hf"))
-    for name in first["env"]:
+        studio = _import_studio(os.path.join(root, "hf"))
+    for name in env:
         os.environ.pop(name)
         if name in environ:
             os.environ[name] = environ[name]
+    _hold_paths(root)
+    return studio, at_import
+
+
+_PRIMED = set()
+
+
+def _own_models(spec, root, studio):
+    """Models of the server itself: unpacked and read by the first plan that needs them."""
+    models_dir = os.path.join(root, "models")
+    cells = [cell for run in spec["runs"] for cell in run["cells"]]
+    materialize(models_dir, cells)
+    files = [rel for rel in _files_of(cells) if rel not in _PRIMED]
+    if files:
+        _prime_headers(studio, models_dir, files)
+        _PRIMED.update(files)
+        _hold_paths(root)
+        # Collections in the forks then skip all of this and copy no page of it.
+        gc.collect()
+        gc.freeze()
+
+
+def _plan(spec, root, env, at_import, studio):
+    """Plan in a fork of the server, and note the runs left out: their environment must be set at import."""
+    workdir, jobs = spec["workdir"], spec["jobs"]
+    models_dir = spec["models"] or os.path.join(root, "models")
+    PROFILES.update(spec["profiles"])
+    base_home = os.path.join(workdir, "home")
+    _move_paths(root, workdir)
+    _set_home(base_home)
+    os.environ["HF_HOME"] = os.path.join(workdir, "hf")
     runs = [
         run
         for run in spec["runs"]
-        if all(
-            run["env"].get(name) == first["env"].get(name)
-            for name in at_import & {*run["env"], *first["env"]}
-        )
+        if all(run["env"].get(name) == env.get(name) for name in at_import & {*run["env"], *env})
     ]
-    manifest = load_manifest()
-    roots = {
-        manifest["models"][cell["model"]]["weights"][0].split("/")[0]
-        for run in runs
-        for cell in run["cells"]
-    }
-    _prime_headers(
-        studio, models_dir, [rel for rel in manifest["files"] if rel.split("/")[0] in roots]
-    )
+    if runs and spec["models"]:
+        _prime_headers(
+            studio, models_dir, _files_of([cell for run in runs for cell in run["cells"]])
+        )
     tokens = os.pipe()
     os.write(tokens[1], b"." * jobs)
     _reap(
@@ -2056,7 +2219,201 @@ def serve(spec):
         ],
         "launch plan runs",
     )
-    return [run["name"] for run in spec["runs"] if run not in runs]
+    with open(spec["left"], "w") as f:
+        json.dump([run["name"] for run in spec["runs"] if run not in runs], f)
+
+
+_IDLE_S = float(os.environ.get("LAUNCH_PLAN_IDLE_S") or 120)
+
+
+def _readable(file, seconds):
+    """poll(), as select() refuses file numbers from 1024."""
+    poll = select.poll()
+    poll.register(file, select.POLLIN)
+    return bool(poll.poll(seconds * 1000))
+
+
+def _logged_plan(log, *args):
+    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    os.dup2(fd, 1)
+    os.dup2(fd, 2)
+    os.close(fd)
+    _plan(*args)
+
+
+def serve(root):
+    """Import Studio once, then plan each spec named on stdin in a fork of its own."""
+    # Not a child of the test process: tests look at those. Ends with its stdin.
+    if os.fork():
+        os._exit(0)
+    asked, answers = os.dup(0), os.dup(1)
+    log = os.open(os.path.join(root, "log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+    os.dup2(log, 1)
+    os.dup2(log, 2)
+    state = None
+    with open(asked, encoding = "utf-8") as requests:
+        while _readable(requests, _IDLE_S):
+            line = requests.readline()
+            if not line:
+                break
+            with open(json.loads(line), encoding = "utf-8") as f:
+                spec = json.load(f)
+            if state is None:
+                env = spec["runs"][0]["env"]
+                studio, at_import = _import_for(env, root)
+                state = root, env, at_import, studio
+            if not spec["models"]:
+                _own_models(spec, root, studio)
+            pid = _fork(_logged_plan, spec["log"], spec, *state)
+            os.write(answers, b"failed\n" if os.waitpid(pid, 0)[1] else b"done\n")
+        else:
+            os.write(answers, b"idle\n")
+    # After an error the asking process reads the log, then removes the folder.
+    shutil.rmtree(root, ignore_errors = True)
+
+
+class _Server:
+    """One imported Studio for all plans of this process whose environment is the same."""
+
+    current = None
+
+    def __init__(self, key):
+        self.key = key
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix = "launch_plan_server_"))
+        self.process = subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--serve", self.root],
+            stdin = subprocess.PIPE,
+            stdout = subprocess.PIPE,
+            stderr = subprocess.DEVNULL,
+            env = key[1],
+            start_new_session = True,
+        )
+        self.process.wait()
+
+    @staticmethod
+    def environment():
+        # Each run carries these itself.
+        own = {"PYTEST_CURRENT_TEST", "LAUNCH_PLAN_ENV", "LAUNCH_PLAN_FILTER", *_HARNESS_ENV}
+        return os.getcwd(), {k: v for k, v in os.environ.items() if k not in own}
+
+    @classmethod
+    def get(cls):
+        key = cls.environment()
+        if cls.current is not None and cls.current.key != key:
+            cls.current.close()
+        if cls.current is None:
+            cls.current = cls(key)
+        return cls.current
+
+    def close(self, kill = False):
+        if _Server.current is self:
+            _Server.current = None
+        if kill:
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            shutil.rmtree(self.root, ignore_errors = True)
+        for pipe in (self.process.stdin, self.process.stdout):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    def ask(self, spec, timeout):
+        """The answer, or "idle" where the server had ended before it read the question."""
+        try:
+            self.process.stdin.write(json.dumps(spec).encode() + b"\n")
+            self.process.stdin.flush()
+        except BrokenPipeError:
+            return "idle"
+        if not _readable(self.process.stdout, timeout):
+            raise subprocess.TimeoutExpired(self.process.args, timeout)
+        return self.process.stdout.readline().decode().strip()
+
+    @property
+    def models(self):
+        return os.path.join(self.root, "models")
+
+
+def _tail(path):
+    try:
+        with open(path, encoding = "utf-8", errors = "replace") as f:
+            return f.read()[-6000:]
+    except OSError:
+        return ""
+
+
+def _ask_server(spec, log, timeout):
+    server = None
+    try:
+        while True:
+            server = _Server.get()
+            answer = server.ask(spec, timeout)
+            if answer != "idle":
+                break
+            server.close()
+        if answer != "done":
+            raise RuntimeError(
+                "launch plans failed:\n" + _tail(os.path.join(server.root, "log")) + _tail(log)
+            )
+        return server
+    except BaseException:
+        # Its state is unknown now, and a fork of it may still plan.
+        if server is not None:
+            server.close(kill = True)
+        raise
+
+
+def _library_load_key(args, pa, kw):
+    if pa or not isinstance(args, (list, tuple)) or str(args[0]) != sys.executable:
+        return None
+    if not any("ctypes.CDLL(sys.argv[1], os.RTLD_NOW)" in str(a) for a in args):
+        return None
+    library = str(args[-1])
+    if not library.startswith(_TOOL_ROOT + os.sep) or kw.get("env") is None:
+        return None
+    st = os.stat(library)
+    file = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    loader = sorted((k, v) for k, v in kw["env"].items() if k.startswith(("LD_", "GLIBC_")))
+    rest = sorted((k, v) for k, v in kw.items() if k != "env")
+    return repr(([str(a) for a in args], file, loader, rest))
+
+
+@functools.lru_cache(maxsize = None)
+def _fake_tool(exe):
+    """answer() of a Python fake, which spares each plan several interpreter starts; None for a shell one."""
+    path = exe + ".py" if os.path.exists(exe + ".py") else exe
+    with open(path, "rb") as f:
+        source = f.read()
+    if not source.startswith(b"#!" + sys.executable.encode()):
+        return None
+    scope = {"__name__": "fake_tool", "__file__": path}
+    exec(compile(source, path, "exec"), scope)
+    return scope["answer"]
+
+
+def _answer_here(exe, args, env, kw):
+    import subprocess as sp
+
+    caught = kw.get("capture_output") or (
+        kw.get("stdout") == sp.PIPE and kw.get("stderr") == sp.PIPE
+    )
+    known = {"capture_output", "stdout", "stderr", "text", "encoding", "errors", "timeout", "check"}
+    if not caught or not known.issuperset(kw):
+        return None
+    answer = _fake_tool(exe)
+    if answer is None:
+        return None
+    out, err = [], []
+    code = answer([str(a) for a in args[1:]], env, out.append, err.append)
+    out, err = "".join(out), "".join(err)
+    if not (kw.get("text") or kw.get("encoding") or kw.get("errors")):
+        out, err = out.encode(), err.encode()
+    if code and kw.get("check"):
+        raise sp.CalledProcessError(code, args, out, err)
+    return sp.CompletedProcess(args, code, out, err)
 
 
 def _fake_tool_run(real_run, args, pa, kw):
@@ -2065,8 +2422,8 @@ def _fake_tool_run(real_run, args, pa, kw):
 
     env = kw.get("env")
     env = os.environ if env is None else env
-    key = None
-    if isinstance(args, (list, tuple)) and args and not pa:
+    key = _library_load_key(args, pa, kw)
+    if key is None and isinstance(args, (list, tuple)) and args and not pa:
         exe = str(args[0])
         if os.sep not in exe:
             # Manual PATH lookup: shutil.which follows the spoofed sys.platform.
@@ -2079,6 +2436,9 @@ def _fake_tool_run(real_run, args, pa, kw):
         if exe.startswith(_TOOL_ROOT + os.sep) and all(
             v is None or isinstance(v, (str, bytes, int, float, bool)) for v in rest.values()
         ):
+            done = _answer_here(exe, args, env, rest)
+            if done is not None:
+                return done
             key = repr((exe, [str(a) for a in args], sorted(rest.items()), fakes))
     if key is None:
         return real_run(args, *pa, **kw)
@@ -2308,9 +2668,22 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # (available, limit) MiB of Windows commit.
         HM.windows_commit_mib = lambda *x, **k: tuple(commit)
         L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
+        if PROFILES[cell["profile"]].get("commit_unread_in_cut"):
+            L._windows_host_commit_headroom_mib = lambda *x, **k: (
+                None if getattr(L._commit_cut(), "mib", 0) else commit[0]
+            )
     if "commit_over_mib" in PROFILES[cell["profile"]]:
         L._WINDOWS_COMMIT_CLEARLY_OVER_MIB = PROFILES[cell["profile"]]["commit_over_mib"]
     NV._nvidia_smi_executable = lambda: "nvidia-smi"
+    if "link_reads_fail" in PROFILES[cell["profile"]]:
+        # Link queries, counted from 1, that nvidia-smi does not answer.
+        query, reads = NV.query_rows, itertools.count(1)
+        failing = PROFILES[cell["profile"]]["link_reads_fail"]
+        NV.query_rows = lambda fields, *x, **k: (
+            None if "pcie.link" in fields and next(reads) in failing else query(fields, *x, **k)
+        )
+    if PROFILES[cell["profile"]].get("wsl"):
+        L._is_wsl = lambda: True
     if vendor == "cuda":
         integrated = bool(PROFILES[cell["profile"]].get("integrated"))
         NV._query_cuda_device_info = lambda *x, **k: [
@@ -2323,10 +2696,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         ]
         _cuda_free = PROFILES[cell["profile"]].get("cuda_free_mib", free)
         NV.get_cuda_free_mib = lambda *x, **k: [_cuda_free]
+        NV.lone_cuda_sm_count = lambda: PROFILES[cell["profile"]].get("cuda_sm_count")
         if "cuda_free_mib" in PROFILES[cell["profile"]]:
             NV.get_mig_gpu_indices_or_none = lambda *x, **k: set()
-        if PROFILES[cell["profile"]].get("wsl"):
-            L._is_wsl = lambda: True
         if PROFILES[cell["profile"]].get("second_gpu"):
             _h2 = PROFILES[cell["profile"]]["second_gpu"].split("|")
             _r1 = NV._query_cuda_device_info()
@@ -2380,9 +2752,21 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     growth = PROFILES[cell["profile"]].get("pagefile_growth")
     if growth is not None:
+        held = PROFILES[cell["profile"]].get("pagefile_held", 0)
+        below = PROFILES[cell["profile"]].get("pagefile_below", 0)
         L._windows_pagefile_state = lambda: L._WindowsPagefile(
-            "system" if growth else "none", growth
+            "system" if growth else "none",
+            growth,
+            False,
+            held,
+            "C:",
+            below,
+            PROFILES[cell["profile"]].get("pagefile_lock_held", 0),
+            PROFILES[cell["profile"]].get("pagefile_lock_below", 0),
         )
+    build = PROFILES[cell["profile"]].get("windows_build")
+    if build is not None:
+        L._windows_build = lambda: build
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
         import utils.hardware.hardware as hw
@@ -2664,6 +3048,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
         L._cpu_has_avx512_vnni = lambda: True
+    if prof.get("keep_resident"):
+        import utils.model_memory_settings as _memory
+        _memory.get_keep_resident = lambda: True
     if prof.get("hybrid_keep_lib") and hasattr(L, "_HYBRID_KEEP_ENV"):
         _hk_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
@@ -2790,6 +3177,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 "GGML_HIP_PROMPT_GFX11",
                 "GGML_HIP_HC_UPMIX",
                 L._HIP_FA_256_GROUP_ENV,
+                *(("GGML_HIP_FA_256_Q8",) if prof.get("q8_group_lib") else ()),
                 "GGML_HIP_FA_512_GROUP",
                 "LLAMA_SWA_KV_MAX",
                 L._QSA_BIT_MASK_ENV,
@@ -2850,13 +3238,16 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("lm_reserve_auto_lib"):
         L._llama_lib_sizes_lm_reserve = lambda *a, **k: True
     _find = B._find_llama_server_binary
-    _found = {}
+    _found = []
 
     def _find_memo(*, include_denied = False):
-        key = (include_denied, sys.platform, frozenset(os.environ._data.items()))
-        if key not in _found:
-            _found[key] = _find(include_denied = include_denied)
-        return _found[key]
+        asked = (include_denied, sys.platform, os.environ._data)
+        for key, answer in _found:
+            if key == asked:
+                return answer
+        key = (include_denied, sys.platform, dict(os.environ._data))
+        _found.insert(0, (key, _find(include_denied = include_denied)))
+        return _found[0][1]
 
     B._find_llama_server_binary = staticmethod(_find_memo)
     req_kw = dict(model_path = model_path, max_seq_length = prof.get("ctx", 0))
@@ -2878,6 +3269,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         req_kw["speculative_type"] = prof["spec"]
     if "depth" in prof:
         req_kw["spec_draft_n_max"] = prof["depth"]
+    if "open_chat_tokens" in prof:
+        req_kw["open_chat_tokens"] = prof["open_chat_tokens"]
     request = LoadRequest(**req_kw)
     cfg_kw = dict(model_id = model_path, hf_token = None, owner_session = True, require_llama_server = True)
     csig = inspect.signature(ModelConfig.from_identifier).parameters
@@ -2922,10 +3315,12 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if "last_stop_s" in prof:
         backend._last_kill_monotonic = time.monotonic() - prof["last_stop_s"]
         _wait, _begin, _passes = B._wait_for_vram_settle, B._begin_load_warnings, []
+        # A busy machine may need longer than Studio's few seconds between two passes or readings.
+        L._VRAM_SETTLED_FOR_S = B._VRAM_SETTLE_WINDOW_S = 600.0
 
         def _waited(**kw):
             waits.append(len(_passes))
-            return _wait(**kw)
+            return _wait(**{"max_wait": 600.0, **kw})
 
         def _next_pass(self):
             _passes.append(1)
@@ -3118,7 +3513,14 @@ def run_plans(
     profiles = None,
     timeout = 1800,
 ):
+    """Without a models_dir on disk the server plans its own models; the rows name models_dir either way."""
     needs_fork()
+    every = {**PROFILES, **(profiles or {})}
+    hides = {c["id"] for cs, *_ in runs for c in cs if every[c["profile"]].get("hide")}
+    # Hiding files links the others, which outdates what a process remembers of their headers.
+    if hides and not os.path.isdir(models_dir):
+        materialize(models_dir, [cell for cs, *_ in runs for cell in cs])
+    private = os.path.isdir(models_dir)
     todo, parts = [], []
     for i, (run_cells, env, harness_env) in enumerate(runs):
         by_group = {}
@@ -3138,36 +3540,40 @@ def run_plans(
             shutil.rmtree(os.path.join(run["workdir"], "cells"), ignore_errors = True)
             os.makedirs(run["workdir"], exist_ok = True)
             for cell in cs:
-                if {**PROFILES, **(profiles or {})}[cell["profile"]].get("hide"):
+                if cell["id"] in hides:
                     _hide_sidecars(cell, models_dir, _cell_out(run["workdir"], cell), profiles)
             parts[-1].append(run)
             todo.append(run)
+    served = {}
     while todo:
         spec = os.path.join(workdir, "runs.json")
         with open(spec, "w") as f:
             json.dump(
                 dict(
                     runs = todo,
-                    models = models_dir,
+                    models = models_dir if private else None,
                     workdir = workdir,
                     jobs = jobs,
                     profiles = profiles or {},
+                    left = spec + ".left",
+                    log = spec + ".log",
                 ),
                 f,
             )
-        r = subprocess.run(
-            [sys.executable, os.path.abspath(__file__), "--serve", spec],
-            capture_output = True,
-            text = True,
-            timeout = timeout,
-        )
-        if r.returncode != 0:
-            raise RuntimeError("launch plans failed:\n" + r.stdout[-3000:] + r.stderr[-3000:])
+        server = _ask_server(spec, spec + ".log", timeout)
         with open(spec + ".left") as f:
             left = json.load(f)
+        served.update({run["name"]: server.models for run in todo if run["name"] not in left})
+        if len(left) == len(todo):
+            # Studio was imported for another run's environment.
+            server.close()
         todo = [run for run in todo if run["name"] in left]
     return [
-        {cell["id"]: _cell_row(run["workdir"], cell) for run in part for cell in run["cells"]}
+        {
+            cell["id"]: _cell_row(run["workdir"], cell, models = (served[run["name"]], models_dir))
+            for run in part
+            for cell in run["cells"]
+        }
         for part in parts
     ]
 
@@ -3200,8 +3606,6 @@ def plan_variants(
 ):
     workdir = str(workdir)
     models_dir = os.path.join(workdir, "models")
-    if not os.path.exists(models_dir):
-        materialize(models_dir)
     runs = [
         ([cell_from_id(c) if isinstance(c, str) else c for c in cids], env, dict(*harness_env))
         for cids, env, *harness_env in variants
@@ -3228,7 +3632,6 @@ def run_matrix(
     workdir = workdir or tempfile.mkdtemp(prefix = "launch_plan_")
     try:
         models_dir = os.path.join(workdir, "models")
-        materialize(models_dir)
         todo = [c for c in cells() if not only or only in c["id"]]
         env = json.loads(os.environ.get("LAUNCH_PLAN_ENV") or "{}")
         results = run_plans([(todo, env, os.environ)], models_dir, workdir, jobs)[0] if todo else {}
@@ -3238,7 +3641,33 @@ def run_matrix(
             shutil.rmtree(workdir, ignore_errors = True)
 
 
-def main():
+def run(args, env = None):
+    """main() for a test: the same files and rows, planned by the Studio this process has imported."""
+    kept = dict(os.environ)
+    try:
+        if env is not None:
+            _set_environ(env)
+        if "--group" not in args:
+            return main(args)
+        a = _parser().parse_args(args)
+        with open(a.cells) as f:
+            cs = json.load(f)
+        extra_env = json.loads(os.environ.get("LAUNCH_PLAN_ENV") or "{}")
+        rows = run_plans([(cs, extra_env, os.environ)], a.models, a.workdir, a.j or 1)[0]
+        with open(os.path.join(a.workdir, "results.json"), "w") as f:
+            json.dump(rows, f)
+        return 0
+    finally:
+        _set_environ(kept)
+
+
+def _set_environ(env):
+    for name in os.environ.keys() - env.keys():
+        del os.environ[name]
+    os.environ.update(env)
+
+
+def _parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out")
     ap.add_argument("--regen", action = "store_true")
@@ -3250,7 +3679,7 @@ def main():
     ap.add_argument("-j", type = int, default = None)
     ap.add_argument("--only")
     ap.add_argument("--group")
-    ap.add_argument("--serve", help = "plan the runs in this file (run_plans writes it)")
+    ap.add_argument("--serve", help = "answer run_plans from this folder until stdin closes")
     ap.add_argument("--cells")
     ap.add_argument("--models")
     ap.add_argument("--workdir")
@@ -3258,12 +3687,13 @@ def main():
         "--root",
         help = "keep the unpacked fixtures and per-cell files here (default: a temp dir, removed)",
     )
-    a = ap.parse_args()
+    return ap
+
+
+def main(args = None):
+    a = _parser().parse_args(args)
     if a.serve:
-        with open(a.serve) as f:
-            left = serve(json.load(f))
-        with open(a.serve + ".left", "w") as f:
-            json.dump(left, f)
+        serve(a.serve)
         return 0
     if a.group:
         with open(a.cells) as f:

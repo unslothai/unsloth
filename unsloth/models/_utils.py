@@ -763,6 +763,7 @@ def _unsloth_reset_stray_compile_cache(self):
             "reset the torch.compile graph cache it poisoned so training starts clean. "
             "To avoid this, run any pre-train probe under `with torch.no_grad():`."
         )
+    _restart_unfinished_checkpoint_count()
     for _m in markers:
         hook = _m.pop("hook", None)
         if hook is not None:
@@ -771,6 +772,32 @@ def _unsloth_reset_stray_compile_cache(self):
             except Exception:
                 pass
         _m["seen"] = False
+
+
+def _inside_training_step():
+    """An outer run's step is on the stack: its backward may still read the checkpoint buffers."""
+    import sys
+
+    frame = sys._getframe(1)
+    while frame is not None:
+        # Unsloth's own copy is called _unsloth_training_step.
+        if "training_step" in frame.f_code.co_name:
+            return True
+        frame = frame.f_back
+    return False
+
+
+def _restart_unfinished_checkpoint_count():
+    """A partial layer count, left by a forward without backward, keeps the wrong layer on the GPU."""
+    import sys
+
+    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    if not getattr(zoo_gc, "CURRENT_GC_INDEX", 0) or _inside_training_step():
+        return
+    try:
+        zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
+    except Exception:
+        pass
 
 
 def _smart_gradient_checkpointing_patched():
@@ -3327,7 +3354,6 @@ def _get_text_only_key_mapping(parent_config, text_config):
 
 
 _TEXT_ONLY_PARENT_MODEL_TYPES = {}
-# Per-thread, set only during one text-only `get_model_conversion_mapping` call.
 _TEXT_ONLY_LOOKUP_OVERRIDES = threading.local()
 _TEXT_ONLY_PREFIX_RENAME = r"^language_model\.model\."
 
@@ -3350,6 +3376,23 @@ def _parent_conversions_for_text_only(parent_model_type):
     return kept
 
 
+def _install_conversion_lookup_overrides(conversion_mapping):
+    # Installed once, never swapped per call: concurrent loads would race on the module global.
+    lookup = conversion_mapping.get_checkpoint_conversion_mapping
+    if getattr(lookup, "_unsloth_text_only_carry", False):
+        return
+
+    @functools.wraps(lookup)
+    def get_checkpoint_conversion_mapping(model_type, *args, **kwargs):
+        overrides = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
+        if overrides and model_type in overrides:
+            return copy.deepcopy(overrides[model_type])
+        return lookup(model_type, *args, **kwargs)
+
+    get_checkpoint_conversion_mapping._unsloth_text_only_carry = True
+    conversion_mapping.get_checkpoint_conversion_mapping = get_checkpoint_conversion_mapping
+
+
 def _install_text_only_conversion_carry():
     """Give text-only VLM loads (Unsloth key_mapping, no own conversions) the VLM's conversions."""
     try:
@@ -3362,18 +3405,7 @@ def _install_text_only_conversion_carry():
     if original is None or getattr(original, "_unsloth_text_only_carry", False):
         return
 
-    # Installed once, never swapped per call: concurrent loads would race on the module global.
-    if not getattr(lookup, "_unsloth_text_only_carry", False):
-
-        @functools.wraps(lookup)
-        def get_checkpoint_conversion_mapping(model_type, *args, **kwargs):
-            overrides = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
-            if overrides and model_type in overrides:
-                return copy.deepcopy(overrides[model_type])
-            return lookup(model_type, *args, **kwargs)
-
-        get_checkpoint_conversion_mapping._unsloth_text_only_carry = True
-        conversion_mapping.get_checkpoint_conversion_mapping = get_checkpoint_conversion_mapping
+    _install_conversion_lookup_overrides(conversion_mapping)
 
     @functools.wraps(original)
     def get_model_conversion_mapping(
@@ -3449,6 +3481,28 @@ def _convert_qwen3_asr_package_config(config):
         if hasattr(config, k):
             setattr(new, k, getattr(config, k))
     return new, dict(_QWEN3_ASR_PACKAGE_KEY_MAPPING)
+
+
+_QWEN3_ASR_ASSISTANT_TURNS = (
+    "{%- for m in messages if m.role == 'assistant' -%}"
+    "{{- '<|im_start|>assistant\n' -}}{% generation %}"
+    "{%- if m.content is string -%}{{- m.content -}}{%- else -%}"
+    "{%- for c in m.content if c.type == 'text' and c.text is string -%}{{- c.text -}}{%- endfor -%}"
+    "{%- endif -%}"
+    "{{- '<|im_end|>\n' -}}{% endgeneration %}"
+    "{%- endfor -%}"
+)
+
+
+def _add_qwen3_asr_assistant_turns(processor):
+    user = r"{{- '<|im_start|>user\n' + ns2.audio_tokens + '<|im_end|>\n' -}}"
+    for owner in (processor, getattr(processor, "tokenizer", None)):
+        template = getattr(owner, "chat_template", None)
+        if not isinstance(template, str):
+            continue
+        before, marker, after = template.rpartition("{%- if add_generation_prompt -%}")
+        if before.rstrip().endswith(user) and "assistant" not in before:
+            owner.chat_template = before + _QWEN3_ASR_ASSISTANT_TURNS + marker + after
 
 
 def _apply_text_only_key_mapping(kwargs, parent_config, text_config):
@@ -3914,6 +3968,76 @@ def _trusted_remote_code_commit(
     return resolved or ""
 
 
+# Transformers 5.4.0 to 5.5.4 nested Qwen3.5 / 3.6 parts under language_model; unrenamed, the vision tower is random.
+_NESTED_QWEN3_5_KEY_MAPPING = {
+    r"^model\.(?:language_model\.)+visual\.": "model.visual.",
+    r"^model\.language_model\.(?:language_model\.)+": "model.language_model.",
+}
+
+
+def _nested_qwen3_5_key_mapping(
+    config,
+    model_name,
+    key_mapping = None,
+    **where,
+):
+    if getattr(config, "model_type", None) not in ("qwen3_5", "qwen3_5_moe"):
+        return None
+    # Older Unsloth merges kept the names under a newer version, so a local folder is always read.
+    version = str(getattr(config, "transformers_version", None) or "")
+    if not os.path.isdir(str(model_name)) and not version.startswith(("5.4.", "5.5.")):
+        return None
+    names = _checkpoint_weight_names(model_name, **where) or ()
+    nested = [n for n in names if any(re.match(p, n) for p in _NESTED_QWEN3_5_KEY_MAPPING)]
+    # Renames run in turn: after ours, a caller's own fix would strip one level too many.
+    if not nested or any(re.search(p, n) for p in key_mapping or () for n in nested):
+        return None
+    return dict(_NESTED_QWEN3_5_KEY_MAPPING)
+
+
+def _has_split_qwen3_5_experts(config, model_name, **where):
+    """Whether the decoder has one tensor per expert (stacked checkpoints split only `mtp.`); None when unreadable."""
+    if getattr(config, "model_type", None) not in ("qwen3_5_moe", "qwen3_5_moe_text"):
+        return False
+    names = _checkpoint_weight_names(model_name, **where)
+    if names is None:
+        names = _checkpoint_weight_names(model_name, **{**where, "local_files_only": True})
+    if names is None:
+        return None
+    return any(".mlp.experts.0.gate_proj.weight" in n and "mtp." not in n for n in names)
+
+
+@contextlib.contextmanager
+def _qwen3_5_split_experts(config, model_name, **where):
+    """Lend Transformers 5.5.2-5.6.0 the per-expert Qwen3.5 MoE rule on this thread while loading: it also reverses saves."""
+    key, rules = "qwen3_5_moe_text", None
+    try:
+        if getattr(config, "model_type", None) in ("qwen3_5_moe", key):
+            from transformers import conversion_mapping as cm
+
+            known = cm.get_checkpoint_conversion_mapping
+            rule = known("qwen2_moe")
+            if rule and not any(
+                type(c).__name__ == "WeightConverter"
+                for name in ("qwen3_5_moe", key)
+                for c in known(name) or []
+            ):
+                if _has_split_qwen3_5_experts(config, model_name, **where):
+                    _install_conversion_lookup_overrides(cm)
+                    rules = (known(key) or []) + rule
+    except Exception as error:
+        logger.info(f"Unsloth: Could not lend Transformers the Qwen3.5 MoE expert rule ({error})")
+    if rules is None:
+        yield
+        return
+    previous = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
+    _TEXT_ONLY_LOOKUP_OVERRIDES.value = {**(previous or {}), key: rules}
+    try:
+        yield
+    finally:
+        _TEXT_ONLY_LOOKUP_OVERRIDES.value = previous
+
+
 def _merge_key_mapping(kwargs, mapping):
     user_mapping = kwargs.get("key_mapping", None)
     kwargs["key_mapping"] = {**mapping, **user_mapping} if user_mapping else mapping
@@ -4189,14 +4313,21 @@ def resolve_encoder_attention_implementation(
 TEMPORARY_PATCH_OUTCOMES = {}
 
 
-def _run_temporary_patches(phase):
+def _run_temporary_patches(phase, patches = None):
     import inspect
 
     # Nothing here may raise: this loop runs inside import unsloth.
-    completed = []
-    raised = []
-    TEMPORARY_PATCH_OUTCOMES[phase] = {"completed": completed, "raised": raised}
-    for temporary_patch in TEMPORARY_PATCHES:
+    if patches is None:
+        TEMPORARY_PATCH_OUTCOMES[phase] = {"completed": [], "raised": []}
+        try:
+            from unsloth_zoo.model_patches_on_import import is_waiting, run_with
+            run_with(lambda patch: _run_temporary_patches("model import", [patch]))
+            patches = [patch for patch in TEMPORARY_PATCHES if not is_waiting(patch)]
+        except ImportError:
+            patches = TEMPORARY_PATCHES
+    outcome = TEMPORARY_PATCH_OUTCOMES.setdefault(phase, {"completed": [], "raised": []})
+    completed, raised = outcome["completed"], outcome["raised"]
+    for temporary_patch in patches:
         # Only the signature probe is guarded; a raising patch is logged, never re-run or fatal.
         try:
             accepts_phase = "phase" in inspect.signature(temporary_patch).parameters
@@ -5036,7 +5167,7 @@ except:
     pass
 
 try:
-    from transformers.models.gemma4.modeling_gemma4 import logger as gemma4_logger
+    gemma4_logger = logging.getLogger("transformers.models.gemma4.modeling_gemma4")
     gemma4_logger.addFilter(HideLoggingMessage("strongly recommended"))
     del gemma4_logger
 except:
@@ -5152,14 +5283,16 @@ def _all_missing_keys_are_position_ids(record_str):
 
 
 class _RaiseUninitialized(logging.Handler):
-    def __init__(self):
+    def __init__(self, unused = True):
         super().__init__()
+        self.unused = unused
 
     def emit(self, record):
         record_str = str(record)
         record_lower = record_str.lower()
         if (
             ("some weights of" in record_lower)
+            and (self.unused or "were not used when" not in record_lower)
             and ("score.weight" not in record_lower)
             and ("classifier.weight" not in record_lower)
             and ("cls.predictions" not in record_lower)
@@ -5176,12 +5309,13 @@ class _RaiseUninitialized(logging.Handler):
 
 
 class RaiseUninitialized:
-    def __init__(self):
+    def __init__(self, unused = True):
+        """`unused = False`: on Transformers 4, tensors that the model does not use are no reason to stop."""
         import sys
 
         from ._missing_weights import missing_weight_check
 
-        self.error_handler = _RaiseUninitialized()
+        self.error_handler = _RaiseUninitialized(unused)
         transformers_logger.addHandler(self.error_handler)
         # transformers 5 no longer logs that text: its loading report is read instead.
         self.report_check = missing_weight_check().start(sys._getframe(1))
@@ -5789,7 +5923,9 @@ try:
         xformers._set_use_fa3(False)
     del _xformers_build
 
-    xformers_attention = xformers.memory_efficient_attention
+    from .._gtx10_attention import xformers_for_these_cards
+
+    xformers_attention = xformers_for_these_cards(xformers.memory_efficient_attention)
 except ModuleNotFoundError:
     xformers = None
     xformers_attention = None
@@ -6356,6 +6492,19 @@ def _as_torch_device(value):
     return device
 
 
+def _default_layer_device(module, default):
+    """(device, may be memoised) for a layer with no usable published card."""
+    device = _as_torch_device(default)
+    if default != 0 or device is None or device.type != "cuda" or torch.cuda.device_count() < 2:
+        return device, True
+    for parameter in module.parameters():
+        if parameter.device.type == "cuda":
+            return parameter.device, False
+    if torch.cuda.is_initialized():
+        device = torch.device("cuda", torch.cuda.current_device())
+    return device, False
+
+
 @functools.lru_cache(maxsize = None)
 def _resolved_published_index(index, default):
     """None means "needs the module": the caller falls through to the unmemoised routes."""
@@ -6459,16 +6608,17 @@ def per_layer_device(module, default = 0):
     from_default = False
     if device is None:
         # `torch.device(default)` may not be constructible, and a device is still owed.
-        device = _as_torch_device(default)
+        device, from_default = _default_layer_device(module, default)
         if device is None:
             device = _non_meta_device_of_parameters(module) or torch.device("cpu")
-        else:
-            from_default = True
+            from_default = False
 
     buffer_index = device.index
     if buffer_index is None and device.type == "meta":
         device = (
-            _accelerate_execution_device(module) or _as_torch_device(default) or torch.device("cpu")
+            _accelerate_execution_device(module)
+            or _default_layer_device(module, default)[0]
+            or torch.device("cpu")
         )
         # Module-derived however it was spelled, so it must not be memoised.
         from_default = False
@@ -7166,7 +7316,10 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
         # Trainer shifts only MODEL_FOR_CAUSAL_LM_MAPPING_NAMES: causal VLMs would score tokens against themselves.
         from .fused_label_smoothing import shift_missed_label_smoothing
         return shift_missed_label_smoothing(
-            self, model, lambda: self._old_compute_loss(model, inputs, *args, **kwargs)
+            self,
+            model,
+            lambda: self._old_compute_loss(model, inputs, *args, **kwargs),
+            args[1] if len(args) > 1 else num_items_in_batch,
         )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
@@ -7850,7 +8003,7 @@ def _warn_micro_mean_loss(trainer, batch_samples):
     )
 
 
-def _mask_pad_predicted_targets(batch):
+def _mask_pad_predicted_targets(batch, trainer = None):
     """Ignore targets predicted from a pad: that pad's hidden state differs between attention backends."""
     if not isinstance(batch, collections.abc.Mapping):
         return batch
@@ -7866,26 +8019,32 @@ def _mask_pad_predicted_targets(batch):
         or labels.is_floating_point()
     ):
         return batch
+    from .fused_label_smoothing import ignore_index_in_force
+
+    ignore_index = ignore_index_in_force(trainer, labels)
+    if ignore_index is None:
+        return batch
     pad_before = attention_mask[:, :-1].to(labels.device) == 0
     # Out of place: a collator may hand back labels sharing storage with input_ids.
     batch["labels"] = torch.cat(
-        (labels[:, :1], labels[:, 1:].masked_fill(pad_before, -100)),
+        (labels[:, :1], labels[:, 1:].masked_fill(pad_before, ignore_index)),
         dim = 1,
     )
     return batch
 
 
 class _PadTargetMaskingIterator:
-    __slots__ = ("_iterator",)
+    __slots__ = ("_iterator", "_trainer")
 
-    def __init__(self, iterator):
+    def __init__(self, iterator, trainer):
         self._iterator = iterator
+        self._trainer = trainer
 
     def __iter__(self):
         return self
 
     def __next__(self):
-        return _mask_pad_predicted_targets(next(self._iterator))
+        return _mask_pad_predicted_targets(next(self._iterator), self._trainer)
 
 
 def _trains_shifted_causal_labels(trainer):
@@ -7924,7 +8083,12 @@ def eval_rows_kept(trainer):
     return int((accelerator.gather_for_metrics(mine) == rank).sum()), rows
 
 
-def score_kept_eval_rows(inputs, kept, rows):
+def score_kept_eval_rows(
+    inputs,
+    kept,
+    rows,
+    trainer = None,
+):
     """Rows flattened into one (padding-free) cannot be told apart: drop their targets together or not at all."""
     inputs = dict(inputs)
     for key in ("labels", "shift_labels"):
@@ -7937,8 +8101,13 @@ def score_kept_eval_rows(inputs, kept, rows):
         ):
             continue
         if kept == 0 or targets.shape[0] == rows:
+            from .fused_label_smoothing import ignore_index_in_force
+
+            ignore_index = ignore_index_in_force(trainer, targets)
+            if ignore_index is None:
+                continue
             inputs[key] = targets.clone()
-            inputs[key][kept:] = -100
+            inputs[key][kept:] = ignore_index
     return inputs
 
 
@@ -7973,9 +8142,10 @@ def _with_pad_target_masking(trainer, args, kwargs):
     if not _trains_shifted_causal_labels(trainer):
         return args, kwargs
     if "epoch_iterator" in kwargs:
-        kwargs = dict(kwargs, epoch_iterator = _PadTargetMaskingIterator(kwargs["epoch_iterator"]))
+        iterator = _PadTargetMaskingIterator(kwargs["epoch_iterator"], trainer)
+        kwargs = dict(kwargs, epoch_iterator = iterator)
     elif len(args) > 0:
-        args = (_PadTargetMaskingIterator(args[0]),) + tuple(args[1:])
+        args = (_PadTargetMaskingIterator(args[0], trainer),) + tuple(args[1:])
     return args, kwargs
 
 
@@ -8056,8 +8226,8 @@ def patch_gradient_accumulation_fix(Trainer):
                     function = "\n".join(x[where:] for x in function)
 
                     function = re.sub(
-                        r"loss[\s]{0,}\*\=",
-                        "loss = loss *",
+                        r"loss[ \t]*\*=[ \t]*(.+)",
+                        r"loss = loss * (\1)",
                         function,
                     )
                     namespace = trainer_source_namespace(globals())
@@ -8626,14 +8796,18 @@ def _kept_outputs_tokens(trainer, inputs):
 
 def _kept_outputs_step(trainer, inputs):
     kept = _dequant_cache._KEPT
+    _dequant_cache.WINDOWS_MAY_KEEP[0] = False
     if kept is None:
         return False
+    vars(kept._DEVICE).pop("take", None)
     try:
         from ._decode_promote import _live_swap
 
         swap = _live_swap(getattr(trainer, "model", None))
         swap = swap if getattr(swap, "blocks", None) else None
-        packed = swap is None and _trains_packed_gguf(trainer.model)
+        gguf = _trains_packed_gguf(getattr(trainer, "model", None))
+        decodes, compiled = _packed_facts(trainer) if gguf else (False, False)
+        packed = swap is None and decodes
         if packed:
             # With every layer on the card the copies of a packed model's outputs have the link for themselves.
             swap = trainer.model
@@ -8650,7 +8824,7 @@ def _kept_outputs_step(trainer, inputs):
                 int(getattr(args, "gradient_accumulation_steps", 1) or 1), 1
             )
         state = kept._STATE
-        steps = state.steps
+        steps, phase = state.steps, state.phase
         kept.step_begin(_kept_outputs_tokens(trainer, inputs))
         _KEPT_OUTPUTS_BEFORE[0] = (
             state,
@@ -8661,12 +8835,80 @@ def _kept_outputs_step(trainer, inputs):
                 "sized_for": state.sized_for,
             },
         )
+        on = kept._setting() != "off" and (packed or kept.LINEARS[0])
+        _dequant_cache.WINDOWS_MAY_KEEP[0] = on
+        # Compiled layers read the switch while traced: changing it would compile them all again.
+        eager = on and gguf and not compiled and not _KEPT_OUTPUTS_KIND["windows"]
+        if eager:
+            on = _packed_step_keeps(kept, state, phase)
+        if (
+            phase == "plain"
+            and state.phase == "fill"
+            and not (any(state.layer.values()) or any(state.used.values()))
+        ):
+            # Nothing to keep: over, before the trial frees the page-locked RAM that others use.
+            state.phase = "off"
         if packed:
-            # Once the trial has rejected it, replays reuse their decoded weights for the backward again.
-            return state.phase != "off" and kept._setting() != "off"
-        return kept.LINEARS[0]
+            _bound_the_fill(kept, state, phase)
+        if eager and state.phase == "off":
+            on = False
+        return on
     except Exception:
         return False
+
+
+_KEPT_OUTPUTS_COUNTS = ("used", "layer", "unread", "recount")
+
+
+def _packed_step_keeps(kept, state, before):
+    """Whether this step of a packed model may keep outputs. With the switch on a replay decodes a linear's weight
+    again for the backward instead of reusing it, so the steps the trial times without kept outputs run with it off,
+    and so do all that follow a rejection. Such steps count no outputs: the untimed ones before them do."""
+    own = state.__dict__
+    if state.phase == "plain":
+        state.sized_for = max(state.sized_for, state.tokens)
+        if before == "plain" and "_unsloth_counts" in own:
+            return False
+        if own.get("recount"):
+            return True
+        own["_unsloth_counts"] = {
+            k: copy.copy(own[k]) if k in ("layer", "unread") else own[k]
+            for k in _KEPT_OUTPUTS_COUNTS
+            if k in own
+        }
+        return False
+    if before == "plain":
+        own.update(own.pop("_unsloth_counts", {}))
+    return state.phase != "off" or kept._setting() == "on"
+
+
+def _bound_the_fill(kept, state, before):
+    """Page-locking the first outputs may take as long as one training step. Past that the trial ends, as a gain of
+    some percent would need too many steps to pay for it."""
+    device, own = kept._DEVICE, state.__dict__
+    filled = before in ("fill", "kept") and state.phase != "off"
+    if filled and own.get("_unsloth_locking", 0.0) > own.get("_unsloth_fill_budget", float("inf")):
+        state.phase = "off"
+        kept._free_pool()
+    if before == "plain" and state.phase == "fill":
+        steps = max(state.steps - own.get("_unsloth_plain_from", 0), 1)
+        own["_unsloth_fill_budget"] = (
+            state.plain_wall / steps * getattr(kept, "MICRO_BATCHES", [1])[0]
+        )
+    elif before != "plain" and state.phase == "plain":
+        own["_unsloth_plain_from"] = state.steps
+    if state.phase in ("fill", "kept"):
+        take, budget = device.take, own.get("_unsloth_fill_budget", float("inf"))
+
+        def bounded(t):
+            if own.get("_unsloth_locking", 0.0) > budget:
+                return None
+            start = time.perf_counter()
+            block = take(t)
+            own["_unsloth_locking"] = own.get("_unsloth_locking", 0.0) + time.perf_counter() - start
+            return block
+
+        device.take = bounded
 
 
 def _trains_packed_gguf(model):
@@ -8681,6 +8923,36 @@ def _trains_packed_gguf(model):
             for m in model.modules()
         )
     return known
+
+
+def _packed_facts(trainer):
+    """(whether training decodes enough packed weights for kept outputs to save time, whether layers are compiled).
+    Linears that run in int8 decode none, and the one or two left out of int8 for accuracy are too few."""
+    seen, facts = trainer.__dict__.get("_unsloth_packed_facts", (0, None))
+    if seen < 2:  # the first step may still switch the base to int8 or back
+        from .gguf_packed import UnslothGGUFLinear
+
+        decoded, whole, compiled = 0, 0, False
+        for name, m in trainer.model.named_modules():
+            forward = getattr(m, "forward", None)
+            compiled = (
+                compiled
+                or getattr(forward, "_unsloth_block_compiled", False)
+                or hasattr(forward, "_torchdynamo_orig_callable")
+                or getattr(m, "_compiled_call_impl", None) is not None
+            )
+            if isinstance(m, UnslothGGUFLinear):
+                if re.search(r"\.\d+\.", f"{name}."):
+                    n = m.out_features * m.in_features
+                    whole += n
+                    decoded += n * (m.__dict__.get("_unsloth_gguf_int8_ok") is not True)
+                continue
+            for p in m._parameters.values():
+                if getattr(p, "packed_format", None) == "gguf":
+                    whole, decoded = whole + p.numel(), decoded + p.numel()
+        facts = decoded > 0.05 * whole, compiled
+        trainer.__dict__["_unsloth_packed_facts"] = (seen + 1, facts)
+    return facts
 
 
 def _unsloth_model_parallel_marker(model, flag):
@@ -8977,7 +9249,12 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     from ..parallel_capabilities import check_layout, settle_pipeline_moe_defaults
 
     cp = env_cp_size()
-    if cp > 1 and not getattr(type(trainer), "__unsloth_context_parallel__", False):
+    # Over pipeline stages the stages cut the rows (pp_env._attach_context_parallel), whatever the trainer.
+    if (
+        cp > 1
+        and not pp_env_set
+        and not getattr(type(trainer), "__unsloth_context_parallel__", False)
+    ):
         raise NotImplementedError(_cp_trainer_refusal(type(trainer), cp))
     from .tp_env import env_layout
 
@@ -13576,12 +13853,18 @@ def _new_block_swap(layers, n, *args, placement, **kwargs):
 
     save_swapped_int4_in_checkpoint_order(layers)
     try:
-        return BlockSwap(layers, n, *args, placement = placement, **kwargs)
+        swapper = BlockSwap(layers, n, *args, placement = placement, **kwargs)
     except TypeError as e:
         if "placement" not in str(e):
             raise
         # unsloth_zoo before placement support always swaps the last n.
-        return BlockSwap(layers, n, *args, **kwargs)
+        swapper = BlockSwap(layers, n, *args, **kwargs)
+    # Layers built or held in host RAM publish no card, or "cpu"; they run on their block's card.
+    for i, block in zip(getattr(swapper, "indices", ()), getattr(swapper, "blocks", ())):
+        home = getattr(block, "home", None)
+        if isinstance(home, torch.device) and home.type == "cuda" and home.index is not None:
+            layers[i]._per_layer_device, layers[i]._per_layer_device_index = home, home.index
+    return swapper
 
 
 def legacy_offload_layers(kwargs, offload_layers = None):
@@ -18187,8 +18470,26 @@ def replan_auto_offload_for_trainer(trainer):
     fits_itself = getattr(args, "unsloth_grpo_mini_batch", 0) is None and any(
         c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__
     )
+    # DDP holds the gradients from the first step to the last. The load's plan has them only in the backward pass,
+    # which a small LoRA can bear (the same limit as _LARGE_LORA_GRAD_BYTES of _ddp_defaults).
+    # Its adapters stay float32, and the experts' grouped products keep a bf16 copy of theirs until the backward pass.
+    buckets = copies = 0
+    if ddp:
+        for name, p in model.named_parameters():
+            if p.requires_grad:
+                buckets += p.nbytes
+                copies += p.nbytes // 2 if ".experts." in name and p.element_size() == 4 else 0
+    large = False
+    if buckets >= 2**30 and not fits_itself:
+        from ._ddp_defaults import _cut_by_a_layout
+        large = not _cut_by_a_layout(
+            model
+        )  # layout_offload.py marks its "auto" plans like DDP ones
+    if not large:
+        copies = 0
     if optim_only and not (
         (grows and not fits_itself and _outgrows_load_plan(model, rows, seq_len))
+        or (grows and large)
         or head_decoded
         or _optimizer_outgrows_load_plan(model, optim, args, options)
         or _load_plan_left_out_expert_lora(model)
@@ -18196,9 +18497,12 @@ def replan_auto_offload_for_trainer(trainer):
         return swapper
     priced = dict(optim = optim, args = args, options = options)
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
-    # DDP's buckets hold a second copy of the gradients.
-    buckets = sum(p.nbytes for p in model.parameters() if p.requires_grad) if ddp else 0
-    reserve += buckets
+
+    def held():
+        # Short rows peak in the optimizer step, after the copies are gone.
+        return buckets + int(copies * min(1, max(rows * seq_len, 512) / 2048))
+
+    reserve += held()
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
     picks = home = step = None
@@ -18215,7 +18519,7 @@ def replan_auto_offload_for_trainer(trainer):
         if longest < seq_len:
             seq_len = longest
             shorter, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
-            reserve = min(reserve, shorter + buckets)
+            reserve = min(reserve, shorter + held())
         # A dataset shorter than the batch is one smaller batch.
         count = getattr(getattr(trainer, "train_dataset", None), "num_rows", None) or batch_size
         train_rows = min(train_rows, count * (train_rows // batch_size))
@@ -18489,6 +18793,27 @@ def record_checkpoint_files(saved, model_name):
     return files, undo
 
 
+def _holds_a_module(value):
+    """A callable tied to one module through its arguments, closure or __self__: on another layer it runs that module."""
+    todo, seen = [value], set()
+    while todo:
+        value = todo.pop()
+        if isinstance(value, torch.nn.Module):
+            return True
+        if id(value) in seen or not callable(value):
+            continue
+        seen.add(id(value))
+        if isinstance(value, functools.partial):
+            todo += (value.func, *value.args, *value.keywords.values())
+        for cell in getattr(value, "__closure__", None) or ():
+            try:
+                todo.append(cell.cell_contents)
+            except ValueError:  # a cell not filled yet
+                pass
+        todo += (getattr(value, "__self__", None), getattr(value, "__wrapped__", None))
+    return False
+
+
 def attach_offload_layers(
     model,
     saved,
@@ -18514,7 +18839,9 @@ def attach_offload_layers(
     weight = getattr(head, "weight", None)
     device = weight.device if weight is not None else next(layers[first - 1].parameters()).device
     if device.type != "cuda":
-        device = torch.device("cuda", torch.cuda.current_device())
+        device = next(
+            (p.device for p in layers[first - 1].parameters() if p.device.type == "cuda"), None
+        ) or torch.device("cuda", torch.cuda.current_device())
     tensors, handles = _checkpoint_tensors(model_name, **hub_kwargs)
     try:
         new = build_host_layers(
@@ -18542,6 +18869,11 @@ def attach_offload_layers(
             for key, value in vars(ref).items():
                 if key.startswith("_") or key in vars(module):
                     continue
+                if not isinstance(value, types.MethodType) and _holds_a_module(value):
+                    # accelerate's hooks wrap forward around layers[0]'s module: carry over only what they wrapped.
+                    value = vars(ref).get("_old_forward") if key == "forward" else None
+                    if getattr(value, "__func__", None) in (None, type(ref).forward):
+                        continue
                 if isinstance(value, types.MethodType):
                     # A forward bound to layers[0]'s module runs its weights: rebind it, or skip it if the classes differ.
                     if value.__self__ is not ref or type(module) is not type(ref):
@@ -18553,6 +18885,14 @@ def attach_offload_layers(
     swapper = _new_block_swap(layers, count, prefetch_depth, device = device, placement = "tail")
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
+    if len({p.device for p in model.parameters() if p.device.type == "cuda"}) > 1:
+        # On a split model the RoPE tables and the mask arrive from another card, which dispatch hooks move.
+        from accelerate.hooks import AlignDevicesHook, add_hook_to_module
+        skip_keys = getattr(model, "_skip_keys_device_placement", None)
+        for layer in new:
+            add_hook_to_module(
+                layer, AlignDevicesHook(execution_device = device, skip_keys = skip_keys)
+            )
     if auto and swapper is not None:
         model._unsloth_offload_layers_load_auto = prefetch_depth
     return swapper
@@ -19035,7 +19375,8 @@ def get_moe_target_modules(model, target_modules = None) -> List[str]:
     want_up = bool(target_set & {"up_proj", "gate_up_proj"})
     want_down = "down_proj" in target_set
 
-    targets = set()
+    others = tuple(tag for tag in ("ffn", "feed_forward") if tag in target_modules)
+    targets, every, asked = set(), [], []
     for name, module in model.named_modules():
         if not isinstance(module, torch.nn.ModuleList) or len(module) == 0:
             continue
@@ -19066,7 +19407,18 @@ def get_moe_target_modules(model, target_modules = None) -> List[str]:
         # One entry per expert index; leaf.<i> matches expert i in every layer.
         for expert_index in range(len(module)):
             targets.add(f"{leaf}.{expert_index}")
+        every.append(name)
+        if isinstance(target_modules, str):
+            leaves = _moe_regex_reachable_mlp_leaves(target_modules, (parent + ".",), others) or ()
+            meant = {"down_proj"} if is_down else {"gate_up_proj"}
+            meant |= {"gate_proj"} if is_gate else set()
+            meant |= {"up_proj"} if is_up else set()
+            if meant & target_set & set(leaves):
+                asked += [f"{name}.{expert_index}" for expert_index in range(len(module))]
 
+    # A regex for some layers needs full expert paths; a short name reaches every layer.
+    if asked and len({path.rpartition(".")[0] for path in asked}) < len(every):
+        return sorted(asked)
     return sorted(targets)
 
 
@@ -19079,7 +19431,8 @@ def add_moe_target_modules(target_modules, moe_module_targets):
         if target_modules == "all-linear":
             return target_modules
         leaves = sorted({t.rsplit(".", 1)[0] for t in moe_module_targets})
-        expert_alt = r".*\.experts\.(?:" + "|".join(re.escape(leaf) for leaf in leaves) + r")\.\d+"
+        prefix = "" if "." in leaves[0] else r".*\.experts\."
+        expert_alt = prefix + "(?:" + "|".join(re.escape(leaf) for leaf in leaves) + r")\.\d+"
         return f"(?:{target_modules})|(?:{expert_alt})"
     target_modules = list(target_modules)
     return target_modules + [t for t in moe_module_targets if t not in target_modules]

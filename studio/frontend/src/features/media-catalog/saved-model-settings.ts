@@ -23,14 +23,14 @@ let loading: Promise<void> | null = null;
 // One request at a time, or an older answer could land last and win.
 let queue: Promise<unknown> = Promise.resolve();
 
-function request(init?: RequestInit): Promise<void> {
+function request(init?: () => RequestInit): Promise<void> {
   const asked = session;
   const check = () => {
     if (asked !== session) throw new Error("Signed out");
   };
   const run = queue.then(async () => {
     check();
-    const response = await authFetch(ENDPOINT, init, {
+    const response = await authFetch(ENDPOINT, init?.(), {
       beforeRetry: check,
     });
     if (!response.ok) throw new Error(`Request failed (${response.status})`);
@@ -61,15 +61,15 @@ if (typeof window !== "undefined") {
 async function write(
   kind: MediaScope,
   model: string,
-  settings: SavedModelSettings | null,
+  settings: (() => SavedModelSettings) | null,
 ): Promise<boolean> {
   const asked = session;
   try {
-    await request({
+    await request(() => ({
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind, model, settings }),
-    });
+      body: JSON.stringify({ kind, model, settings: settings?.() ?? null }),
+    }));
     return true;
   } catch {
     if (asked !== session) return false;
@@ -88,11 +88,16 @@ export function saveModelSettings(
   filename: string | null | undefined,
   { steps, guidance, width, height }: SavedModelSettings,
 ): Promise<boolean> {
-  return write(kind, savedModelId(repoId, filename), {
-    steps,
-    guidance,
-    width,
-    height,
+  return write(kind, savedModelId(repoId, filename), () => {
+    // Match source omits the video's size. A PUT replaces the whole row, so
+    // keep the size saved once earlier requests have finished.
+    if (kind === "video" && width === undefined && height === undefined) {
+      const saved = savedSettingsFor(kind, repoId, filename);
+      if (saved?.width && saved.height) {
+        return { steps, guidance, width: saved.width, height: saved.height };
+      }
+    }
+    return { steps, guidance, width, height };
   });
 }
 

@@ -47,12 +47,19 @@ _CPU_FSDP2 = pytest.mark.skipif(
 @_CPU_FSDP2
 @pytest.mark.parametrize("scores", ["live", "precomputed"])
 @pytest.mark.parametrize(
-    "trainer, sharded",
-    [("dpo", True), ("kto", True), ("dpo", False)],
-    ids = ["dpo", "kto", "dpo-ddp"],
+    "trainer, layout",
+    [
+        ("dpo", "fsdp2"),
+        ("kto", "fsdp2"),
+        ("dpo", ""),
+        ("dpo", "pp=2"),
+        ("kto", "pp=2"),
+        ("dpo", "ep=2"),
+    ],
+    ids = ["dpo", "kto", "dpo-ddp", "dpo-pp", "kto-pp", "dpo-ep"],
 )
 def test_a_resumed_run_keeps_the_reference_it_was_trained_against(
-    tmp_path, trainer, sharded, scores
+    tmp_path, trainer, layout, scores
 ):
     for name in ("trl", "datasets", "torch"):
         pytest.importorskip(name, reason = f"the generated RL trainers need {name}")
@@ -81,8 +88,10 @@ def test_a_resumed_run_keeps_the_reference_it_was_trained_against(
         "MASTER_PORT",
     ):
         env.pop(key, None)
-    if sharded:
+    if layout == "fsdp2":
         env["UNSLOTH_FSDP2"] = "1"
+    elif layout:
+        env["UNSLOTH_PARALLEL"] = layout
     proc = subprocess.run(
         [
             sys.executable,
@@ -95,7 +104,7 @@ def test_a_resumed_run_keeps_the_reference_it_was_trained_against(
             WORKER,
             str(tmp_path),
             ROOT,
-            "Qwen3",
+            "Qwen3Moe" if layout == "ep=2" else "Qwen3",
             trainer,
             scores,
         ],

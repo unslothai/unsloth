@@ -1097,7 +1097,12 @@ _BUCKET_PACKED_KEYS = (
 )
 
 
-def _padded_to_packed(inputs, ids, mask):
+def _padded_to_packed(
+    inputs,
+    ids,
+    mask,
+    ignore_index = -100,
+):
     if ids.shape[0] < 2 or inputs.get("shift_labels") is not None or mask.is_floating_point():
         return None
     batch, length = ids.shape
@@ -1130,7 +1135,9 @@ def _padded_to_packed(inputs, ids, mask):
             from unsloth.utils.packing import mask_packed_boundary_labels
         except Exception:
             return None
-        out["labels"] = mask_packed_boundary_labels(labels, out["packed_seq_lengths"])
+        out["labels"] = mask_packed_boundary_labels(
+            labels, out["packed_seq_lengths"], ignore_index = ignore_index
+        )
     return out
 
 
@@ -1197,6 +1204,7 @@ def bucket_training_inputs(
     inputs,
     training = None,
     pack_padded = False,
+    ignore_index = -100,
 ):
     """Pass pack_padded only if the trainer allows packing; training=True for train batches fetched in eval mode."""
     try:
@@ -1221,7 +1229,7 @@ def bucket_training_inputs(
             and tuple(mask.shape) == tuple(ids.shape)
             and not any(inputs.get(k) is not None for k in _BUCKET_PACKED_KEYS)
         ):
-            converted = _padded_to_packed(inputs, ids, mask)
+            converted = _padded_to_packed(inputs, ids, mask, ignore_index)
             if converted is not None:
                 BUCKET_STATS["converted"] += 1
                 inputs = converted
@@ -1297,7 +1305,7 @@ def bucket_training_inputs(
                 BUCKET_STATS["skipped"] += 1
                 return inputs
             if key in ("labels", "shift_labels"):
-                fill = -100
+                fill = ignore_index
             elif key == "input_ids":
                 pad = getattr(getattr(model, "config", None), "pad_token_id", None)
                 fill = pad if isinstance(pad, int) and pad >= 0 else 0
@@ -1355,6 +1363,17 @@ def bucket_training_inputs(
         return inputs
 
 
+def _added_label(trainer, batch):
+    from unsloth.models.fused_label_smoothing import ignore_index_in_force
+
+    labels = batch.get("labels") if isinstance(batch, Mapping) else None
+    index = ignore_index_in_force(trainer, labels)
+    # Trainer counts labels != -100 and hands that count to a custom loss: more of another label would change it.
+    if index != -100 and callable(getattr(trainer, "compute_loss_func", None)):
+        return None
+    return index
+
+
 class _BucketCollator:
     """Pads nothing in DataLoader workers, which hold a stale copy of the graph state."""
 
@@ -1377,6 +1396,10 @@ class _BucketCollator:
             return batch
         auto = _CUDAGRAPH_STATE["auto"]
         auto["collated"] = auto["decision"] == "on"
+        ignore_index = _added_label(trainer, batch)
+        if ignore_index is None:
+            BUCKET_STATS["kept"] += 1
+            return batch
         return bucket_training_inputs(
             getattr(trainer, "model", None),
             batch,
@@ -1384,6 +1407,7 @@ class _BucketCollator:
             # Set by the Unsloth SFT trainer from its packing verdict; other trainers never pack.
             pack_padded = getattr(getattr(trainer, "args", None), "_unsloth_pack_padded_ok", False)
             is True,
+            ignore_index = ignore_index,
         )
 
     def __getattr__(self, name):
@@ -4756,6 +4780,31 @@ def _rocm_fp32_fault_devices():
         return frozenset()
 
 
+_GDN_AUTOCAST = [os.environ.get("UNSLOTH_GDN_AUTOCAST", "1") != "0"]
+# ROCm gfx10 device indices (RX 5000 / 6000), where bf16 kernels end the process (#7922).
+_GDN_NO_BF16 = [frozenset()]
+
+
+def _rocm_cards_without_bf16():
+    if not is_rocm_torch(torch):
+        return frozenset()
+    try:
+        # Both must agree: the self-check compares the compiled op with zoo's kernel.
+        from unsloth_zoo.temporary_patches.fla_vendor import _rocm_cards_without_bf16 as cards
+        return cards()
+    except Exception:
+        pass  # an older unsloth_zoo
+    from ..device_type import arch_lacks_bf16
+
+    def lacks_bf16(index):
+        try:
+            return arch_lacks_bf16(torch.cuda.get_device_properties(index).gcnArchName)
+        except Exception:
+            return True  # unreadable: float32 is slow, but cannot end the process
+
+    return frozenset(index for index in range(torch.cuda.device_count()) if lacks_bf16(index))
+
+
 def _gdn_fp32_faults(q):
     return (
         q.dtype == torch.float32
@@ -4845,6 +4894,18 @@ def _gdn_fp32_fn_id(original):
         return None
 
 
+def _gdn_autocast_bf16(dtype, device):
+    """Under bf16 autocast, fla's float32 kernels run about 100 times slower, so float32 is lowered."""
+    return (
+        dtype == torch.float32
+        and device.type == "cuda"
+        and torch.is_autocast_enabled("cuda")
+        and torch.get_autocast_dtype("cuda") == torch.bfloat16
+        and _GDN_AUTOCAST[0]
+        and device.index not in _GDN_NO_BF16[0]
+    )
+
+
 def _gdn_chunk_adapter(original):
     forwarded = _hub_forwarded_params(original)
     fp32_id = _gdn_fp32_fn_id(original)
@@ -4862,13 +4923,15 @@ def _gdn_chunk_adapter(original):
         cu_seqlens = (
             kwargs.get("cu_seqlens") if forwarded is None or "cu_seqlens" in forwarded else None
         )
+        # The dtype test here keeps bf16 / fp16 blocks free of a guard on the helper.
+        lowered = q.dtype == torch.float32 and _gdn_autocast_bf16(q.dtype, q.device)
         if (
             _GDN_OP[0]
             and torch.compiler.is_compiling()
             # A prefix-trie row (TRL AsyncGRPO) scans along each sample's path, not the packed order.
             and "tree_segment_parents" not in kwargs
             and kwargs.get("use_qk_l2norm_in_kernel") is True
-            and not _gdn_fp32_faults(q)
+            and (lowered or not _gdn_fp32_faults(q))
             and (_GDN_DENSE[0] if cu_seqlens is None else (_GDN_VARLEN[0] and q.shape[0] == 1))
             and all(
                 value is None or value is False
@@ -4877,6 +4940,9 @@ def _gdn_chunk_adapter(original):
                 and (forwarded is None or key in forwarded)
             )
         ):
+            if lowered:
+                # The gate g stays float32, as in a bf16 model.
+                q, k, v, beta = (t.to(torch.bfloat16) for t in (q, k, v, beta))
             # Inductor pins a custom op's input strides; a sliced input fails at the next length.
             q, k, v, g, beta = (t.contiguous() for t in (q, k, v, g, beta))
             scale = q.shape[-1] ** -0.5
@@ -4887,7 +4953,7 @@ def _gdn_chunk_adapter(original):
                 out = torch.ops.unsloth.qwen3_5_gdn_chunk_v2(
                     q, k, v, g, beta, scale, cu_seqlens.contiguous()
                 )
-            return out[0], None
+            return (out[0].to(torch.float32) if lowered else out[0]), None
         if _GDN_OP[0] and torch.compiler.is_compiling():
             if (
                 fp32_id is not None
@@ -5341,6 +5407,9 @@ def _gdn_check_inputs(
     # fla's float32 kernels fault on gfx11, where a float32 check would leave the op off.
     if dt == torch.float32 and dev.type == "cuda" and dev.index in _GDN_FP32_FAULTS[0]:
         dt = torch.bfloat16
+    # unsloth_zoo runs fla's own kernel in bf16 here too, so check bf16: float32 would not compare equal.
+    elif _gdn_autocast_bf16(dt, dev):
+        dt = torch.bfloat16
 
     def make_inputs():
         gen = torch.Generator(device = dev).manual_seed(0)
@@ -5433,6 +5502,7 @@ def _prepare_gdn(
         return
     _GDN_OP[0] = False
     _GDN_FP32_FAULTS[0] = _rocm_fp32_fault_devices()
+    _GDN_NO_BF16[0] = _rocm_cards_without_bf16()
     try:
         _route_sm_count()
     except Exception:
@@ -5557,6 +5627,9 @@ def _module_sliding_window(module):
     # Cohere 2 sets None on its full layers; Mistral and Phi-3 keep the window on the config only.
     if window is None and (slides or not hasattr(module, "sliding_window")):
         types = _config_get(config, "layer_types")
+        # Keep before the layer_idx read: it guards per layer, so no two layers would share a graph.
+        if isinstance(types, (list, tuple)) and not any("sliding" in str(t) for t in types):
+            return None
         index = getattr(module, "layer_idx", None)
         if _config_get(config, "use_sliding_window") is False or (
             isinstance(types, (list, tuple))
@@ -6348,6 +6421,63 @@ def _tag_efficient_backward_cache():
     set_torch_config(config, "cache_key_tag", value)
     sync_compile_cache_tag_to_workers()
     return True
+
+
+def _attention_switches():
+    """Graph guards and torch's stored-graph key ignore attention switches: math runs were served flash graphs."""
+    return _sdpa_state()[2:]
+
+
+_ATTENTION_CACHE_TAG = "unsloth/attention-"
+_TAGGED_SWITCHES = [None]
+
+
+def _tag_attention_switches(switches):
+    _TAGGED_SWITCHES[0] = switches
+    config = getattr(torch.compiler, "config", None)
+    if config is None or not isinstance(getattr(config, "cache_key_tag", None), str):
+        return
+    old = [t for t in config.cache_key_tag.split(",") if t]
+    tags = [t for t in old if not t.startswith(_ATTENTION_CACHE_TAG)]
+    *enabled, order = switches
+    default = getattr(sys.modules.get(_DISPATCH_MODULE), "_DEFAULT_SDP_ORDER", None)
+    if not all(enabled) or (default is not None and order != tuple(default)):
+        text = "".join(str(int(on)) for on in enabled) + "-" + "".join(str(int(b)) for b in order)
+        tags.append(_ATTENTION_CACHE_TAG + text)
+    if tags == old:
+        return
+    value = ",".join(tags)
+    # The compile workers read it from there.
+    os.environ["TORCH_COMPILE_CACHE_KEY_TAG"] = value
+    try:
+        from ..kernels.triton_launch import set_torch_config
+    except Exception:
+        config.cache_key_tag = value
+        return
+    # Every thread: a reentrant checkpoint compiles on autograd's device thread.
+    set_torch_config(config, "cache_key_tag", value)
+
+
+@contextlib.contextmanager
+def _attention_switched_to(switches):
+    """A checkpoint recompute runs after the caller's sdpa_kernel scope: it gets the switches of its forward."""
+    before = _attention_switches()
+    _set_attention_switches(switches)
+    try:
+        yield
+    finally:
+        _set_attention_switches(before)
+
+
+def _set_attention_switches(switches):
+    cuda = torch.backends.cuda
+    flash, cudnn, efficient, math_, order = switches
+    cuda.enable_flash_sdp(flash)
+    cuda.enable_cudnn_sdp(cudnn)
+    cuda.enable_mem_efficient_sdp(efficient)
+    cuda.enable_math_sdp(math_)
+    if order and hasattr(torch._C, "_set_sdp_priority_order"):
+        torch._C._set_sdp_priority_order(list(order))
 
 
 def _sdpa_alignment_without_guard():
@@ -7155,6 +7285,20 @@ def _wrap(
     limit_seen = [0]
     kv_unread = [False]  # the running call's K/V are thrown away: no copy out of the graph pool
     keep_order = [False]
+    compiled_for = [None]
+    switched = {}
+
+    def region_for(switches):
+        """A graph does not notice other switches: they get their own region, or run eager before torch 2.13."""
+        if switches not in switched:
+            switched[switches] = isolate and torch.compile(
+                original,
+                fullgraph = False,
+                dynamic = None,
+                options = {**compile_options, "triton.cudagraphs": False},
+                **isolate,
+            )
+        return switched[switches]
 
     def count_shapes_for_this_run():
         """The cap binds one run; shapes of earlier runs stay known while their pool lives."""
@@ -7182,6 +7326,11 @@ def _wrap(
             keep_order[0] = True
         elif keep_order[0] and torch._C._current_graph_task_id() != -1:
             keep_order[0] = False
+        switches = now = _attention_switches()
+        if torch._C._current_graph_task_id() == -1:
+            self.__dict__["_unsloth_attention_switches"] = now
+        else:
+            switches = self.__dict__.get("_unsloth_attention_switches", now)
         held = _kept_backward_manager(hidden_states)
         if held is not None:
             held.running_forwards_with_pending_backwards = True
@@ -7193,8 +7342,11 @@ def _wrap(
                 _call_recompile_limit(cls, kinds, may_split, limit_seen),
                 _oldest_graph_first() if keep_order[0] else contextlib.nullcontext(),
                 _stance_at_limit() if cls.__name__ in _FULL_BLOCKS else contextlib.nullcontext(),
+                _attention_switched_to(switches) if switches != now else contextlib.nullcontext(),
             ):
-                out = _run(self, hidden_states, args, kwargs, mode)
+                if switches != _TAGGED_SWITCHES[0]:
+                    _tag_attention_switches(switches)
+                out = _run(self, hidden_states, args, kwargs, mode, switches)
         finally:
             if flag is not None:
                 flag[0].store_full_length_kv, kv_unread[0] = not flag[1], False
@@ -7207,7 +7359,7 @@ def _wrap(
             shared[0].update(shared[1])
         return out
 
-    def _run(self, hidden_states, args, kwargs, mode):
+    def _run(self, hidden_states, args, kwargs, mode, switches):
         previous = inline_flag[0]
         inline_flag[0] = True
         _IN_BLOCK[0] = mode
@@ -7240,6 +7392,15 @@ def _wrap(
                     return original(self, hidden_states, *args, **kwargs)
                 if _set_lru_cache is None and _second_forward_runs_stock(self):
                     # Its small compiled functions have the same fault: run them eager too.
+                    ran_stock[0] = True
+                    with torch.compiler.set_stance("force_eager"):
+                        return original(self, hidden_states, *args, **kwargs)
+                if compiled_for[0] is None:
+                    compiled_for[0] = switches
+                if switches != compiled_for[0]:
+                    region = region_for(switches)
+                    if region:
+                        return region(self, hidden_states, *args, **kwargs)
                     ran_stock[0] = True
                     with torch.compiler.set_stance("force_eager"):
                         return original(self, hidden_states, *args, **kwargs)

@@ -21,3 +21,13 @@ export function guidanceNote(defaultGuidance: number | null | undefined, guidanc
     ? "This model is made for guidance 1. Higher values can take twice as long and overdrive the colors."
     : null;
 }
+
+export function fixedRecipeNote(
+  defaults: { steps: number; guidance: number; fixed_recipe?: boolean } | null | undefined,
+  steps: number,
+  guidance: number,
+): string | null {
+  return defaults?.fixed_recipe && (steps !== defaults.steps || guidance !== defaults.guidance)
+    ? `This model always runs ${defaults.steps} steps at guidance ${defaults.guidance}. Other values are set back.`
+    : null;
+}

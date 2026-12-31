@@ -323,3 +323,10 @@ test("the free memory is read again after a load, a switch and a picture without
   assert.match(panel, /usePromptUpsamplerStatus\(true, family, `\$\{modelKey\}\|\$\{enabled\}\|\$\{unenhancedRuns\}`\)/);
   assert.match(panel, /\[active, tick, family, readKey\]/);
 });
+
+test("viewer pins need the complete instruction even with prompt enhancement off", () => {
+  const image = { prompt: "blue, red", enhanced_prompt: "At pin 1: blue\nAt pin 2: red", prompt_enhancement: "off" };
+  const viewer = { ...image, sources: { viewer_marked: true } };
+  assert.deepEqual(enhanceRestoreFor(viewer), { prompt: image.enhanced_prompt, enhance: false });
+  assert.deepEqual(enhanceRestoreFor(image), { prompt: image.prompt, enhance: false });
+});

@@ -49,6 +49,7 @@ from core.inference.stt_sidecar import (
     SttAudioDecodeError,
     SttLanguageError,
     SttLoadCancelledError,
+    SttModelBusyError,
     SttModelIdError,
     SttModelNotDownloadedError,
     SttUnavailableError,
@@ -103,6 +104,10 @@ DEFAULT_GGML_STT_MODEL = "small"
 
 _SERVER_START_TIMEOUT_SECONDS = 120.0
 _TRANSCRIBE_TIMEOUT_SECONDS = 600.0
+
+
+def _transcribe_timeout(duration: Optional[float]) -> float:
+    return max(_TRANSCRIBE_TIMEOUT_SECONDS, 6.0 * (duration or 0))
 
 
 class SttEngineUnavailableError(SttUnavailableError):
@@ -345,6 +350,7 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
         for path in bundle_dir.glob(pattern)
     )
     vendored_cuda_dirs: list[str] = []
+    cuda_sms: list[int] = []
     if has_cuda_module:
         try:
             from utils.prebuilt.runtime_libs import python_runtime_dirs
@@ -364,6 +370,9 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
                 else None
             )
             vendored_cuda_dirs = vendored_cuda_runtime_dirs(paired_marker or marker)
+            cuda_sms = [
+                int(sm) for sm in (paired_marker or marker or {}).get("supported_sms") or []
+            ]
         except Exception:
             vendored_cuda_dirs = []
     if sys.platform == "win32":
@@ -378,8 +387,10 @@ def _whisper_server_child_env(binary: str) -> dict[str, str]:
             env.setdefault("HSA_ENABLE_DXG_DETECTION", "1")
     existing = [p for p in env.get(var, "").split(os.pathsep) if p]
     env[var] = os.pathsep.join(_dedupe_existing_dirs([*lead, *existing, *vendored_cuda_dirs]))
-    from core.inference.llama_cpp import keep_vulkan_kernels
+    from core.inference.llama_cpp import LlamaCppBackend, keep_vulkan_kernels
 
+    if cuda_sms:
+        LlamaCppBackend._leave_out_old_cuda_cards(env, sms = cuda_sms)
     return keep_vulkan_kernels(env, binary)
 
 
@@ -910,6 +921,7 @@ class GgmlSttSidecar:
         *,
         timestamps: bool = False,
         task: str = "transcribe",
+        preloaded: bool = False,
     ) -> dict:
         self._raise_if_update_in_progress()
         ensure_engine_available()
@@ -931,7 +943,12 @@ class GgmlSttSidecar:
         wav_bytes = _pcm_to_wav_bytes(decoded_audio)
         with self._lock:
             try:
-                if cancel_event is None:
+                if preloaded:
+                    if self.loaded_model != model_id:
+                        raise SttModelBusyError(
+                            "The voice model changed. Try this recording again."
+                        )
+                elif cancel_event is None:
                     self.load(model_id)
                 else:
                     self.load(model_id, request_cancel_event = cancel_event)
@@ -941,6 +958,7 @@ class GgmlSttSidecar:
                     fast,
                     cancel_event,
                     timestamps,
+                    duration = len(decoded_audio) / _TARGET_SAMPLE_RATE,
                     **({"translate": True} if task == "translate" else {}),
                 )
                 if cancel_event is not None and cancel_event.is_set():
@@ -977,6 +995,7 @@ class GgmlSttSidecar:
         cancel_event: Optional[threading.Event] = None,
         timestamps: bool = False,
         translate: bool = False,
+        duration: Optional[float] = None,
     ) -> dict:
         boundary = uuid.uuid4().hex
         fields = {
@@ -1012,7 +1031,7 @@ class GgmlSttSidecar:
         body = b"".join(parts)
         # http.client, not urllib: a cancel needs the socket.
         connection = http.client.HTTPConnection(
-            "127.0.0.1", self._port, timeout = _TRANSCRIBE_TIMEOUT_SECONDS
+            "127.0.0.1", self._port, timeout = _transcribe_timeout(duration)
         )
         pid = getattr(self._process, "pid", None)
         gpu_stop.begin_work(pid)

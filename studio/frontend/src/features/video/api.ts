@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
+import { statusAfterUnload, unloadRequest, withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
 import { authFetch } from "@/features/auth";
 import type { DiffusionDownloadPlan, LoraSpecInput } from "@/features/images/api";
 import type { CosmosGuardrailStatus } from "./cosmos-guardrail";
@@ -26,6 +26,10 @@ export interface VideoResolvedControl {
 export interface VideoGenerationDefaults {
   steps: number;
   guidance: number;
+  /** What a guided clip gets when its request names no negative prompt. */
+  negative_prompt?: string | null;
+  /** Every clip runs at steps and guidance above, whatever is asked. */
+  fixed_recipe?: boolean;
   from_lora?: boolean;
   num_frames: number;
   fps: number;
@@ -61,6 +65,7 @@ export interface VideoStatus {
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
   text_encoder_options?: Record<string, string | null> | null;
+  native_unused_settings?: Record<string, Record<string, string>> | null;
   precision_options_card?: number | null;
   repo_id: string | null;
   display_repo_id?: string | null;
@@ -89,6 +94,8 @@ export interface VideoStatus {
     stats?: { calls?: number; computed?: number; skipped?: number };
   } | null;
   transformer_quant?: string | null;
+  transformer_stored_precision?: string | null;
+  text_encoder_stored_precision?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
   text_encoder_quant?: string | null;
@@ -105,7 +112,10 @@ export interface VideoStatus {
   prompt_hint?: string | null;
   resolved?: Record<string, VideoResolvedControl> | null;
   load_notice?: string | null;
+  slower_notice?: string | null;
+  slower_command?: string | null;
   processor_notice?: string | null;
+  engine_build?: { name: string; reason: string } | null;
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
   baked_lora_files?: Record<string, string>;
@@ -228,6 +238,7 @@ export interface VideoGenerateRequest {
   audio_flow_shift?: number;
   continuation_video?: string;
   continuation_keep?: VideoContinuationKeep;
+  continued_from?: string;
 }
 
 export type VideoContinuationKeep = "last" | "first";
@@ -262,6 +273,7 @@ export interface GalleryVideo {
   memory_mode?: string | null;
   offload_policy?: string | null;
   baked_loras?: string[];
+  joined_from?: string[] | null;
   created_at: string;
   archived?: boolean;
   order_at?: number | null;
@@ -475,8 +487,10 @@ export async function fetchVideoAgain(videoId: string): Promise<void> {
   );
 }
 
-export async function unloadVideoModel(): Promise<VideoStatus> {
-  return parseJson(await authFetch("/api/inference/video/unload", { method: "POST" }));
+export async function unloadVideoModel(expectedLoadId?: string | null): Promise<VideoStatus> {
+  return statusAfterUnload<VideoStatus>(
+    await parseJson(await authFetch("/api/inference/video/unload", unloadRequest(expectedLoadId))),
+  );
 }
 
 export interface VideoGalleryPage {
@@ -552,7 +566,8 @@ export async function fetchGalleryVideoExport(
   format: "webm" | "gif",
 ): Promise<Blob> {
   const res = await authFetch(
-    `/api/inference/video/gallery/${id}/export?format=${format}`,
+    // The browser keeps an export for a year: raise v when exports of the same clip change.
+    `/api/inference/video/gallery/${id}/export?format=${format}&v=2`,
   );
   if (!res.ok) throw new Error(await readFastApiError(res));
   return res.blob();

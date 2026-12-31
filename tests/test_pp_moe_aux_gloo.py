@@ -53,6 +53,21 @@ VOCAB = 128
 DEEPSEEK_V3 = "trl-internal-testing/tiny-DeepseekV3ForCausalLM"
 
 
+def _record_granitemoe_router_logits():
+    """transformers 5.0 to 5.5 records none, so its own forward crashes with the router loss on. unsloth_zoo adds
+    the recorder on a GPU import; the spawned ranks import neither package."""
+    from transformers.models.granitemoe import modeling_granitemoe as modeling
+
+    recorded = getattr(modeling.GraniteMoePreTrainedModel, "_can_record_outputs", None)
+    router = getattr(modeling, "GraniteMoeTopKGating", None)
+    if isinstance(recorded, dict) and "router_logits" not in recorded and router is not None:
+        from transformers.utils.output_capturing import OutputRecorder
+        modeling.GraniteMoePreTrainedModel._can_record_outputs = {
+            **recorded,
+            "router_logits": OutputRecorder(router, index = 4),
+        }
+
+
 def build(
     aux = True,
     coef = 0.01,
@@ -130,6 +145,7 @@ def build(
             **common,
         )
     elif family == "granitemoe":
+        _record_granitemoe_router_logits()
         config = transformers.GraniteMoeConfig(num_local_experts = 8, num_experts_per_tok = 2, **common)
     elif family == "jamba":
         config = transformers.JambaConfig(num_experts = 8, num_experts_per_tok = 2, **common)
@@ -381,9 +397,11 @@ def _case_refusals(rank, world, tmp):
         catch("formula", lambda: ppn.apply_pipeline_parallel(build(), mesh))
     finally:
         module.load_balancing_loss_func = original
+    both = init_device_mesh("cpu", (world, 1), mesh_dim_names = ("pp", "dp"))
     pp = ppn.apply_pipeline_parallel(build(), mesh)
-    dp = init_device_mesh("cpu", (world, 1), mesh_dim_names = ("pp", "dp"))["dp"]
-    catch("pp_dp", lambda: ppn.check_pp_dp_composition(pp.model, dp))
+    catch("pp_dp_other_mesh", lambda: ppn.check_pp_dp_composition(pp.model, both["dp"]))
+    pp = ppn.apply_pipeline_parallel(build(), both["pp"])
+    catch("pp_dp", lambda: ppn.check_pp_dp_composition(pp.model, both["dp"]))
     return out
 
 
@@ -619,7 +637,8 @@ def test_pp2_moe_refusals_for_unproven_cases():
         assert "Qwen3MoeForCausalLM" in out[key], (key, out[key])
     for key in ("interleaved1f1b", "loopedbfs", "zbvzerobubble"):
         assert "'gpipe' / '1f1b'" in (out[key] or ""), (key, out[key])
-    assert "pp x dp" in (out["pp_dp"] or ""), out["pp_dp"]
+    assert "one init_device_mesh" in (out["pp_dp_other_mesh"] or ""), out["pp_dp_other_mesh"]
+    assert out["pp_dp"] is None, out["pp_dp"]
 
 
 def test_router_statistics_sum_over_stages_to_transformers_loss():

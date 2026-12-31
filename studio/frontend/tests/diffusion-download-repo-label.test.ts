@@ -11,7 +11,7 @@ register("./helpers/toast-resolver.mjs", import.meta.url);
 
 const { calls } = await import("./helpers/toast-stub.mjs");
 const { createPickToast } = await import("../src/lib/diffusion-pick-toast.ts");
-const { stagedDownloadLabel, stagedDownloadRepoId } = await import("../src/lib/diffusion-pipeline-load-target.ts");
+const { askedModelName, stagedDownloadLabel, stagedDownloadRepoId } = await import("../src/lib/diffusion-pipeline-load-target.ts");
 const { IMAGE_CATALOG, VIDEO_CATALOG, downloadRepoIdFor } = await import(
   "../src/features/model-picker/components/model-selector/model-catalog.ts"
 );
@@ -134,9 +134,17 @@ test("both pages name the pick toast for the downloaded repo, not the picked id"
     ["features/video/video-page.tsx", "video"],
   ]) {
     const src = readSrc(page);
-    assert.match(src, new RegExp(`pickToast\\.show\\(downloadRepoIdFor\\(opts\\.displayRepoId \\?\\? repoId, currentMediaCatalog\\(\\)\\.${catalog}\\)\\)`), page);
+    assert.match(src, new RegExp(`pickToast\\.show\\(downloadRepoIdFor\\(askedModelName\\(repoId, opts, source\\), currentMediaCatalog\\(\\)\\.${catalog}\\)\\)`), page);
     assert.doesNotMatch(src, /pickToast\.show\(opts\.displayRepoId \?\? repoId\)/, page);
     const label = page.includes("images/") ? "stagedDownloadLabel" : "stagedDownloadRepoId";
     assert.ok(src.includes(`${label}(entries, opts.displayRepoId ?? repoId)`), page);
   }
+});
+
+test("a download question names a file of one's own by its name, not by its folder's path", () => {
+  const file = { filename: "wan2.1-t2v-1.3b-Q8_0.gguf" };
+  assert.equal(askedModelName("/home/me/models", file, "local"), "wan2.1-t2v-1.3b-Q8_0.gguf");
+  assert.equal(askedModelName("C:\\models\\my-klein\\", {}, "local"), "my-klein");
+  assert.equal(askedModelName("unsloth/Wan2.2-GGUF", file, "hub"), "unsloth/Wan2.2-GGUF");
+  assert.equal(askedModelName("/cache/snapshots/a", { displayRepoId: "org/model" }, "local"), "org/model");
 });

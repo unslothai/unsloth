@@ -11,6 +11,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { JoinBeforeMenuItem } from "@/features/video/join-clips-menu-item";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
@@ -128,6 +129,7 @@ export const LibraryActionsMenu = memo(function LibraryActionsMenu({
             </DropdownMenuItem>
           </>
         )}
+        {item && <JoinBeforeMenuItem item={item} label={t("library.menu.joinBefore")} />}
         {origin && (
           <DropdownMenuItem onSelect={origin.open}>
             <HugeiconsIcon icon={ArrowTurnBackwardIcon} strokeWidth={1.75} className={ICON} />
