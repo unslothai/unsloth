@@ -741,7 +741,6 @@ def te_base_equivalent(
     base: str,
     component: Optional[str] = None,
 ) -> bool:
-    """With `component`, a local folder that holds an encoder of its own is another base."""
     if _same_base_model(ckpt_base, base):
         if component is None:
             return True

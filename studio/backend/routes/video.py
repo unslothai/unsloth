@@ -385,7 +385,6 @@ async def video_download_plan(
             plan = {
                 **plan,
                 "video_limits": video_family_limits(fam),
-                # A local folder's weights may be read here, which takes seconds on a slow drive.
                 "precision_options": await asyncio.to_thread(
                     plan_precision_options,
                     getattr(fam, "name", None),

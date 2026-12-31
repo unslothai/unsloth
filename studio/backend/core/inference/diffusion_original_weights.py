@@ -1,8 +1,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""weights_digest (first 32 characters) of each published model's denoisers and text encoders, per folder.
-A model that gets hosted files needs its rows here, else a plain copy of it counts as a fine-tune."""
+"""weights_digest[:32] per folder. A hosted model without rows here has its plain copies counted as fine-tunes."""
 
 ORIGINAL_WEIGHTS: dict[str, dict[str, str]] = {
     "alpha-vllm/lumina-image-2.0": {

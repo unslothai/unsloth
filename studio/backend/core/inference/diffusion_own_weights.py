@@ -1,8 +1,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 # SPDX-License-Identifier: AGPL-3.0-only
 
-"""Tells a plain copy of a published model from a fine-tune that kept its folder name."""
-
 import hashlib
 import json
 import logging
@@ -54,8 +52,7 @@ def _header(fh: Any) -> dict:
 
 
 def weights_digest(files: Iterable[Any], open_file: Callable[[Any], Any] = None) -> str:
-    """One hash over a piece from the middle of EVERY tensor, so a fine-tune that froze most blocks still shows.
-    Sharding, tensor order and float precision do not count."""
+    """Hashes a piece from the middle of EVERY tensor, so a fine-tune that froze most blocks still shows."""
     open_file = open_file or (lambda path: open(path, "rb"))
     tensors: dict[str, bytes] = {}
     for path in files:
@@ -82,7 +79,6 @@ def weights_digest(files: Iterable[Any], open_file: Callable[[Any], Any] = None)
 
 
 def _weight_files(folder: Path) -> list[Path]:
-    """The safetensors set the loaders read. Raises when the folder holds weights that cannot be compared."""
     for stem in _STEMS:
         index = folder / f"{stem}.safetensors.index.json"
         if index.is_file():
@@ -114,7 +110,6 @@ def _identity(files: list[Path]) -> tuple:
 
 
 def _remembered_digest(files: list[Path]) -> Optional[str]:
-    """Read once per set of files (path, size, time stamps), also across restarts. None means not comparable."""
     identity = _identity(files)
     with _LOCK:
         if identity in _DIGESTS:
@@ -127,12 +122,12 @@ def _remembered_digest(files: list[Path]) -> Optional[str]:
                 / "own_weights"
                 / f"{hashlib.sha256(key.encode('utf-8')).hexdigest()[:32]}.json"
             )
-        except Exception:  # noqa: BLE001 -- no cache folder: read again after a restart
+        except Exception:  # noqa: BLE001
             store = None
         digest = None
         try:
             digest = json.loads(store.read_text(encoding = "utf-8"))["digest"]
-        except Exception:  # noqa: BLE001 -- nothing stored yet
+        except Exception:  # noqa: BLE001
             pass
         if not isinstance(digest, str):
             try:
@@ -167,8 +162,6 @@ def keeps_own_weights(
     original: Optional[str],
     part: str = "transformer",
 ) -> bool:
-    """Whether a local folder named like `original` holds weights of its own, which hosted files must not replace.
-    False for a plain copy and for a folder without weights; True when that cannot be told."""
     if not base or not original:
         return False
     from .diffusion_families import _is_local_path, canonical_base, retired_full_copy_base
@@ -195,7 +188,7 @@ def keeps_own_weights(
             if not files:
                 continue
             digest = _remembered_digest(files)
-        except Exception as exc:  # noqa: BLE001 -- not comparable: the user's files win
+        except Exception as exc:  # noqa: BLE001
             logger.debug("diffusion.own_weights: %s not compared: %s", root / folder, exc)
             digest = None
         known = (

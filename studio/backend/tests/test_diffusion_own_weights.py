@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A folder named like a published model: a copy gets the hosted files, a fine-tune keeps its own weights."""
-
 import io
 import json
 import os
@@ -164,7 +162,6 @@ def test_only_a_copy_gets_the_hosted_file(tmp_path, monkeypatch, select, fam, ba
     for kinds, expected in ((COPIES, hosted), (FINE_TUNES, None)):
         for kind, write in kinds.items():
             root = tmp_path / kind / base.split("/")[-1]
-            # The last denoiser differs, so a pair of them is checked to the end.
             for folder in folders[:-1]:
                 COPIES["copy"](root / folder)
             write(root / folders[-1])
@@ -182,7 +179,7 @@ def test_a_folder_is_read_once(tmp_path, monkeypatch):
     digest = own.weights_digest
     monkeypatch.setattr(own, "weights_digest", lambda files: reads.append(files) or digest(files))
     assert not own.keeps_own_weights(str(root), base)
-    own._DIGESTS.clear()  # a restart
+    own._DIGESTS.clear()
     assert not own.keeps_own_weights(str(root), base)
     assert not reads
 
