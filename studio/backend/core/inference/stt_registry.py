@@ -83,21 +83,20 @@ def load(
         token = object()
         users.add(token)
 
-    def drop() -> None:
-        with _load_lock:
+    def release(wait: bool = False) -> None:
+        if not _load_lock.acquire(blocking = wait):
+            # A finished transcript must not wait for another model to start.
+            threading.Thread(target = release, args = (True,), daemon = True).start()
+            return
+        try:
             if _temporary_users.get(engine) is not users or token not in users:
                 return
             users.remove(token)
             if not users:
                 del _temporary_users[engine]
                 unload([engine], wait = False, expected_model = loaded)
-
-    def release() -> None:
-        if _load_lock.locked():
-            # A finished transcript must not wait for another model to start.
-            threading.Thread(target = drop, name = "stt-release", daemon = True).start()
-        else:
-            drop()
+        finally:
+            _load_lock.release()
 
     return release
 
