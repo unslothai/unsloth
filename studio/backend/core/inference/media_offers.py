@@ -256,6 +256,12 @@ def _order(model: _Model, target: Any, auto: Optional[str]) -> list[str]:
 
 def media_offers(target: Any, *, native_gpu: bool = False) -> list[dict]:
     """Models with the same offers share a row. ``target`` is None without PyTorch, where ``native_gpu`` tells whether the native engine has a card."""
+    from .media_plan import media_plan_scope
+    with media_plan_scope():
+        return _offer_rows(target, native_gpu)
+
+
+def _offer_rows(target: Any, native_gpu: bool) -> list[dict]:
     no_card = not native_gpu if target is None else getattr(target, "backend", None) == "cpu"
     rows: dict[tuple, dict] = {}
     for model in _models():

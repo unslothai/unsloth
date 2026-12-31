@@ -2671,30 +2671,3 @@ def test_the_loader_decline_asks_explain_unusable_scheme():
     src = inspect.getsource(diffusion.DiffusionBackend)
     assert 'is not usable for family "\n' not in src
     assert "transformer_quant_decline = explain_unusable_scheme(" in src
-
-
-@pytest.mark.parametrize("current", [0, 1])
-def test_precision_is_judged_on_the_selected_card_not_the_current_one(monkeypatch, current):
-    # A download preview never makes the selected card current.
-    torch = _stub_torch(monkeypatch)
-    torch.cuda.current_device = lambda: current
-    torch.cuda.get_device_capability = lambda card = None: [(8, 9), (8, 6)][
-        current if card is None else card
-    ]
-    probed = {
-        (TQ_FP8, "cuda:0"): True,
-        (TQ_FP8, "cuda:1"): False,
-        (TQ_INT8, "cuda:0"): False,
-        (TQ_INT8, "cuda:1"): True,
-        (TQ_MXFP8, "cuda:0"): False,
-        (TQ_MXFP8, "cuda:1"): False,
-    }
-    monkeypatch.setattr(tq, "_SMOKE_CACHE", probed)
-    ada, ampere = _target(), _target()
-    ada.ordinal, ampere.ordinal = 0, 1
-    assert select_transformer_quant_scheme(ada, "fp8") == TQ_FP8
-    assert select_transformer_quant_scheme(ampere, "fp8") is None
-    assert select_transformer_quant_scheme(ampere, "auto") == TQ_INT8
-    assert tq.auto_scheme_candidates(ada) == (TQ_FP8,)
-    assert tq.explicit_scheme_cached_ok(ampere, "fp8") is False
-    assert tq.explicit_scheme_cached_ok(ada, "fp8") is True

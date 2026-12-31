@@ -12,7 +12,9 @@ import types
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from .media_plan import cuda_media_plan
 
 
 @dataclass(frozen = True)
@@ -691,12 +693,7 @@ def _rank_by_free_vram(ordinals: list[int]) -> list[int]:
         try:
             import torch
 
-            if cuda_image_plan():
-                free, total = preview_memory(ordinal)
-                if free is None:
-                    return -(1 << 62)
-            else:
-                free, total = torch.cuda.mem_get_info(ordinal)
+            free, total = planned_mem_get_info(torch.cuda.mem_get_info, ordinal)
             free = min(free + outgoing.get(physical_gpu_id_for_ordinal(ordinal), 0), total)
             from .diffusion_memory import _user_budget_reserve_mib
 
@@ -1088,44 +1085,66 @@ def auto_cuda_ordinal_for_load(**rule: Any) -> Optional[int]:
     return resolve_auto_cuda_ordinal(**rule)
 
 
-# asyncio.to_thread copies the request context. Loads on other workers must
-# still select a device and read live allocator counters.
-_IMAGE_PLAN: ContextVar[bool] = ContextVar("image_download_plan", default = False)
-
-
-@contextmanager
-def image_plan_scope():
-    token = _IMAGE_PLAN.set(True)
-    try:
-        yield
-    finally:
-        _IMAGE_PLAN.reset(token)
-
-
-def cuda_image_plan() -> bool:
-    if not _IMAGE_PLAN.get():
-        return False
-    from core._torchao_stub import torch_is_rocm
-    return not torch_is_rocm()
-
-
 def preview_memory(ordinal: int) -> tuple[Optional[int], int]:
     import torch
     from utils.hardware.hardware import _context_free_cuda_memory_info
+    from utils.hardware.nvidia import nvml_free_bytes
 
-    total = int(torch.cuda.get_device_properties(ordinal).total_memory)
-    return _context_free_cuda_memory_info(ordinal, total), total
+    props = torch.cuda.get_device_properties(ordinal)
+    total = int(props.total_memory)
+    # By UUID, so no visibility mask or card order can name another card.
+    free = nvml_free_bytes(getattr(props, "uuid", None), total)
+    if free is None:
+        free = _context_free_cuda_memory_info(ordinal, total)
+    return free, total
+
+
+def planned_mem_get_info(
+    live: Callable[..., tuple[int, int]], device: Any = None
+) -> tuple[int, int]:
+    """``live(device)``; a plan asks the driver's telemetry first, and ``live`` only if that has no answer."""
+    if cuda_media_plan():
+        import torch
+
+        ordinal = device
+        if device is not None and not isinstance(device, int):
+            ordinal = torch.device(device).index
+        free, total = preview_memory(torch.cuda.current_device() if ordinal is None else ordinal)
+        if free is not None:
+            return free, total
+    return live() if device is None else live(device)
+
+
+def _select_lazily(ordinal: int) -> None:
+    import torch
+    torch.cuda._maybe_exchange_device(ordinal)
+    if torch.cuda.current_device() != ordinal:
+        # The thread is on this card, but PyTorch still remembers another one to change to: this only drops that.
+        torch.cuda.set_device(ordinal)
+
+
+@contextmanager
+def _lazy_cuda_device(ordinal: int):
+    """``torch.cuda.device`` without the CUDA context that one opens on the card."""
+    import torch
+
+    before = torch.cuda.current_device()
+    _select_lazily(ordinal)
+    try:
+        yield
+    finally:
+        _select_lazily(before)
 
 
 @contextmanager
 def diffusion_device_scope(ordinal: Optional[int]):
-    if ordinal is None or cuda_image_plan():
+    if ordinal is None:
         yield
         return
     # Only entry may fail: body exceptions must propagate untouched.
     try:
         import torch
-        scope = torch.cuda.device(ordinal)
+        scope = _lazy_cuda_device(ordinal) if cuda_media_plan() else torch.cuda.device(ordinal)
         scope.__enter__()
     except Exception:  # noqa: BLE001 -- an unreadable index still runs the probe, unpinned
         yield

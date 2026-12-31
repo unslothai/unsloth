@@ -10,6 +10,7 @@ from typing import Optional
 import pytest
 
 from core.inference import diffusion_device as dd
+from core.inference.media_plan import media_plan_scope
 
 
 class _FakeDtype:
@@ -1250,13 +1251,22 @@ def test_h3_causal_conv_keeps_its_stock_forward_off_metal():
     assert conv.forward is hooked
 
 
-def test_preview_ranks_cards_without_entering_cuda(monkeypatch):
+def _telemetry(
+    monkeypatch,
+    free_gib,
+    live_gib = None,
+):
     import torch
-    from utils.hardware import hardware
     from core.inference import diffusion_memory as memory
+    from utils.hardware import hardware
+
+    def live(device = None):
+        if live_gib is None:
+            pytest.fail("live VRAM probe")
+        return live_gib << 30, 16 << 30
 
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a: pytest.fail("live VRAM probe"))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", live)
     monkeypatch.setattr(
         torch.cuda, "get_device_properties", lambda i: types.SimpleNamespace(total_memory = 16 << 30)
     )
@@ -1264,11 +1274,91 @@ def test_preview_ranks_cards_without_entering_cuda(monkeypatch):
     monkeypatch.setattr(dd, "physical_gpu_id_for_ordinal", lambda i: i)
     monkeypatch.setattr(memory, "_user_budget_reserve_mib", lambda _: 0)
     monkeypatch.setattr(
-        hardware, "_context_free_cuda_memory_info", lambda i, total: [2 << 30, 9 << 30, None][i]
+        hardware,
+        "_context_free_cuda_memory_info",
+        lambda i, total: None if free_gib[i] is None else free_gib[i] << 30,
     )
-    target = types.SimpleNamespace(device = "cuda", backend = "cuda", ordinal = 2)
-    with dd.image_plan_scope():
-        assert dd._rank_by_free_vram([2, 0, 1]) == [1, 0, 2]
-        snapshot = memory.snapshot_device_memory(target)
-        assert snapshot.free_mib is None
-        assert snapshot.total_mib == 16 * 1024
+
+
+def test_preview_ranks_cards_without_entering_cuda(monkeypatch):
+    _telemetry(monkeypatch, [2, 9, 5])
+    with media_plan_scope():
+        assert dd._rank_by_free_vram([2, 0, 1]) == [1, 2, 0]
+
+
+def test_preview_reads_the_card_live_only_without_telemetry(monkeypatch):
+    # A guess could download other files than the load opens.
+    import torch
+
+    _telemetry(monkeypatch, [2, None], live_gib = 7)
+    with media_plan_scope():
+        assert dd.planned_mem_get_info(torch.cuda.mem_get_info, 0) == (2 << 30, 16 << 30)
+        assert dd.planned_mem_get_info(torch.cuda.mem_get_info, "cuda:1") == (7 << 30, 16 << 30)
+    assert dd.planned_mem_get_info(torch.cuda.mem_get_info, 0) == (7 << 30, 16 << 30)
+
+
+def test_preview_asks_nvml_for_the_card_by_uuid(monkeypatch):
+    import torch
+    from utils.hardware import nvidia
+
+    _telemetry(monkeypatch, [None])
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda i: types.SimpleNamespace(total_memory = 16 << 30, uuid = f"card-{i}"),
+    )
+    monkeypatch.setattr(
+        nvidia, "nvml_free_bytes", lambda uuid, total: {"card-1": 3 << 30}.get(uuid)
+    )
+    assert dd.preview_memory(1) == (3 << 30, 16 << 30)
+
+
+def test_a_radeon_plan_reads_the_card_as_before(monkeypatch):
+    import torch
+
+    _telemetry(monkeypatch, [2], live_gib = 7)
+    monkeypatch.setattr("core._torchao_stub.torch_is_rocm", lambda: True)
+    with media_plan_scope():
+        assert dd.planned_mem_get_info(torch.cuda.mem_get_info, 0) == (7 << 30, 16 << 30)
+
+
+@pytest.mark.parametrize("opened", [set(), {0}, {1}, {0, 1}])
+def test_a_plan_selects_a_card_without_opening_it(monkeypatch, opened):
+    """PyTorch's bookkeeping (c10/cuda/CUDAFunctions.cpp): ``card`` is CUDA's, ``target`` the card it changes to later."""
+    import torch
+
+    state = types.SimpleNamespace(card = 0, target = -1)
+    contexts = set(opened)
+
+    def cuda_set(ordinal):
+        contexts.add(ordinal)
+        state.card = ordinal
+
+    def exchange(ordinal):
+        if ordinal == state.card:
+            return
+        if ordinal in contexts:
+            cuda_set(ordinal)
+        else:
+            state.target = ordinal
+
+    def set_device(ordinal):
+        state.target = -1
+        if ordinal != state.card:
+            cuda_set(ordinal)
+
+    current = lambda: state.target if state.target >= 0 else state.card
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(torch.cuda, "current_device", current)
+    monkeypatch.setattr(torch.cuda, "_maybe_exchange_device", exchange)
+    monkeypatch.setattr(torch.cuda, "set_device", set_device)
+    with media_plan_scope():
+        with dd.diffusion_device_scope(1):
+            assert current() == 1
+            with dd.diffusion_device_scope(0):
+                assert current() == 0
+            with pytest.raises(ValueError), dd.diffusion_device_scope(1):
+                raise ValueError
+            assert current() == 1
+        assert current() == 0
+    assert contexts == opened

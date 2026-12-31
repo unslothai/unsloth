@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import types
 
@@ -818,97 +817,37 @@ def test_any_subquadratic_kernel_means_not_math_only(kernels, monkeypatch):
     assert att.sdpa_math_only(_target()) is False
 
 
-class _Kernels:
-    def __init__(self):
-        self.saved = {}
-
-    def get(self, index, slot):
-        return self.saved.get((index, slot))
-
-    def put(self, index, slot, value):
-        self.saved[(index, slot)] = value
-
-
-@pytest.fixture
-def sdpa_child(monkeypatch):
-    """A preview on an NVIDIA card: what the probe child prints, and whether this process touched the card."""
+@pytest.mark.parametrize(
+    "capability, kernels",
+    [
+        ((5, 2), ("mem_efficient", "math")),
+        ((6, 1), ("mem_efficient", "math")),
+        ((8, 9), ("flash", "mem_efficient", "math")),
+        ((13, 0), ()),
+    ],
+)
+def test_a_plan_names_the_attention_kernels_without_running_one(monkeypatch, capability, kernels):
     torch = pytest.importorskip("torch")
-    from core.inference import diffusion_device as dd
+    from core.inference.media_plan import media_plan_scope
 
-    seen = types.SimpleNamespace(reply = None, children = 0, in_process = 0, store = _Kernels(), reserved = 0)
+    ran = []
 
-    def run(argv, **kwargs):
-        seen.children += 1
-        seen.argv = argv
-        return types.SimpleNamespace(returncode = 0, stdout = f"noise\n{seen.reply}\n")
-
-    def zeros(*a, **k):
-        seen.in_process += 1
+    def zeros(*_a, **_k):
+        ran.append(True)
         raise RuntimeError("no card in this test")
 
-    monkeypatch.setattr("subprocess.run", run)
     monkeypatch.setattr(torch, "zeros", zeros)
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
-    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: seen.reserved)
-    monkeypatch.setattr(att, "_CUDA_SDPA_STORE", seen.store)
-    monkeypatch.setattr(att, "_CUDA_SDPA_CHILD_FULL", {})
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: capability)
+    monkeypatch.setattr(torch.backends.cuda, "is_flash_attention_available", lambda: True)
     monkeypatch.setattr(att, "_enabled_sdpa_kernels", lambda found: found)
-    seen.target = types.SimpleNamespace(device = "cuda", ordinal = 1, dtype = torch.bfloat16)
-    seen.scope = dd.image_plan_scope
-    return seen
-
-
-def test_a_preview_asks_for_the_attention_kernels_in_a_child(sdpa_child):
-    sdpa_child.reply = 'UNSLOTH_SDPA_PROBE [["flash", "math"], true]'
-    with sdpa_child.scope():
-        assert att.available_sdpa_kernels(sdpa_child.target) == ("flash", "math")
-        att._SDPA_PROBE_CACHE.clear()
-        assert att.available_sdpa_kernels(sdpa_child.target) == ("flash", "math")
-    assert sdpa_child.argv[-2:] == ["cuda:1", "bfloat16"]
-    assert (sdpa_child.children, sdpa_child.in_process) == (1, 0)
-
-
-@pytest.mark.parametrize("kernels", [(), ("math",)])
-def test_a_full_card_during_a_preview_decides_nothing_for_a_load(sdpa_child, monkeypatch, kernels):
-    sdpa_child.reply = f"UNSLOTH_SDPA_PROBE [{json.dumps(kernels)}, false]"
-    with sdpa_child.scope():
-        for _ in range(2):
-            assert att.available_sdpa_kernels(sdpa_child.target) == kernels
-    assert (sdpa_child.children, sdpa_child.in_process) == (1, 0)
-    assert sdpa_child.store.saved == {} and att._SDPA_PROBE_CACHE == {}
-    monkeypatch.setattr(att, "_probe_sdpa_kernels", lambda *a: ("flash", "math"))
-    assert att.sdpa_math_only(sdpa_child.target) is False
-
-
-def test_the_attention_probe_stays_in_process_when_a_child_saves_nothing(sdpa_child):
-    sdpa_child.reply = 'UNSLOTH_SDPA_PROBE [["math"], true]'
-    att.available_sdpa_kernels(sdpa_child.target)  # a real load
-    with sdpa_child.scope():
-        sdpa_child.reserved = 1 << 20
-        att.available_sdpa_kernels(sdpa_child.target)
-        assert (sdpa_child.children, sdpa_child.in_process) == (0, 2)
-        sdpa_child.reserved, sdpa_child.reply = 0, "crashed"
-        att.available_sdpa_kernels(sdpa_child.target)
-    assert (sdpa_child.children, sdpa_child.in_process) == (1, 3)
-
-
-def test_the_probe_child_reports_a_full_card(monkeypatch, capsys):
-    torch = pytest.importorskip("torch")
-
-    def pinned(kind, q, k, v):
-        if kind == "cudnn":
-            raise torch.OutOfMemoryError("CUDA out of memory")
-        return q
-
-    monkeypatch.setattr("core.inference.diffusion_sdpa_pin.pinned_sdpa", pinned)
-    monkeypatch.setattr(sys, "argv", ["-c", "cpu", "float32"])
-    exec(att._CUDA_SDPA_CHILD, {})
-    monkeypatch.setattr(torch, "zeros", lambda *a, **k: pinned("cudnn", None, None, None))
-    exec(att._CUDA_SDPA_CHILD, {})
-    assert capsys.readouterr().out.splitlines() == [
-        'UNSLOTH_SDPA_PROBE [["flash", "mem_efficient", "math"], false]',
-        "UNSLOTH_SDPA_PROBE [[], false]",
-    ]
+    target = types.SimpleNamespace(device = "cuda", ordinal = 1, dtype = torch.bfloat16)
+    with media_plan_scope():
+        assert att.available_sdpa_kernels(target) == kernels
+        assert bool(ran) is (not kernels)  # a card newer than PyTorch knows is asked
+    ran.clear()
+    att.available_sdpa_kernels(target)
+    assert ran and att._SDPA_PROBE_CACHE == {}
 
 
 def test_a_fused_launch_that_fails_late_is_not_reported_available(monkeypatch):

@@ -1109,13 +1109,6 @@ def _smoke_cache_device_key(device: str, ordinal: Optional[int] = None) -> str:
         return device
 
 
-def target_card(target: Any) -> str:
-    """Indexed when a card is selected: a download plan never makes that card current."""
-    device = str(getattr(target, "device", "cuda"))
-    ordinal = getattr(target, "ordinal", None)
-    return device if ordinal is None else _smoke_cache_device_key(device, ordinal)
-
-
 # Data-center GPU tokens, matched as whole tokens so "A4000" is not "A40".
 _DATACENTER_GPU_TOKENS = frozenset(
     {
@@ -2010,7 +2003,7 @@ def select_transformer_quant_scheme(
     requested = normalize_transformer_quant(requested)
     if requested is None or not dense_transformer_supported(target):
         return None
-    device = target_card(target)
+    device = str(getattr(target, "device", "cuda"))
     if requested != TQ_AUTO:
         if _family_denied(family, requested, base_repo):
             return None
@@ -2039,7 +2032,7 @@ def explicit_scheme_cached_ok(
         return False
     if nvfp4_blocked(requested) or _family_denied(family, requested, None):
         return False
-    card = _smoke_cache_device_key(target_card(target))
+    card = _smoke_cache_device_key(str(getattr(target, "device", "cuda")))
     return _SMOKE_CACHE.get((requested, card), True)
 
 
@@ -2093,7 +2086,7 @@ def auto_scheme_candidates(
 ) -> tuple[str, ...]:
     if not dense_transformer_supported(target):
         return ()
-    device = target_card(target)
+    device = str(getattr(target, "device", "cuda"))
     cap = _target_capability(target)
     if cap is None:
         return ()

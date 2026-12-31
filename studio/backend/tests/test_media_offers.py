@@ -328,3 +328,14 @@ def test_the_h3_image_offer_is_worked_out_on_the_card_it_is_for(monkeypatch, car
         target = dataclasses.replace(_target("cuda"), ordinal = ordinal)
         assert (_offers(target)["minimaxai/minimax-h3-image"][0][0] == FAST) is (ordinal == 1)
     assert sized and all(mine == current for mine, current in sized)
+
+
+def test_offers_are_measured_as_a_plan(monkeypatch):
+    from core.inference import media_plan
+
+    seen = []
+    monkeypatch.setattr(
+        media_offers, "_order", lambda *_a: seen.append(media_plan._MEDIA_PLAN.get()) or []
+    )
+    media_offers.media_offers(_target("cpu"))
+    assert seen and all(seen) and not media_plan._MEDIA_PLAN.get()

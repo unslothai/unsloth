@@ -290,18 +290,11 @@ def te_quant_supported(
             return hasattr(torch, "float8_e4m3fn")
         if not probe and _torchao_missing(torchao_quantize_importable, probe):
             return False
-        if mode in (TE_QUANT_FP8_DYNAMIC, TE_QUANT_INT8):
-            from .diffusion_device import cuda_image_plan
-
-            ordinal = getattr(target, "ordinal", None) if cuda_image_plan() else None
-            cap = (
-                torch.cuda.get_device_capability()
-                if ordinal is None
-                else torch.cuda.get_device_capability(ordinal)
-            )
-            if mode == TE_QUANT_FP8_DYNAMIC:
-                return hasattr(torch, "float8_e4m3fn") and cap >= (8, 9)
-            return cap[0] >= 8  # int8 cores: Ampere sm_80+
+        if mode == TE_QUANT_FP8_DYNAMIC:
+            # fp8 GEMM needs Ada sm_89+.
+            return hasattr(torch, "float8_e4m3fn") and torch.cuda.get_device_capability() >= (8, 9)
+        if mode == TE_QUANT_INT8:
+            return torch.cuda.get_device_capability()[0] >= 8  # int8 cores: Ampere sm_80+
         if mode == TE_QUANT_NVFP4:
             # Weight-only: dequantised to bf16 for a plain gemm, so no FP4 cores are needed.
             return hasattr(torch, "float8_e4m3fn") and not _torchao_missing(

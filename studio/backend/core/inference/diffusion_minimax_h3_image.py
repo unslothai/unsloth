@@ -5191,18 +5191,10 @@ def _planning_budgets(
     """(VRAM GB, host GB): whole card, since the load evicts the resident model."""
     import torch
 
-    from .diffusion_device import cuda_image_plan
-
-    if cuda_image_plan() and dev.type == "cuda" and torch.cuda.is_available():
-        # The load evicts resident weights. Asking for free bytes here would
-        # create a CUDA context just to throw the answer away.
-        vram, host = device_budgets("cpu")
-        if vram is None:
-            vram = torch.cuda.get_device_properties(dev).total_memory / 1e9
-    else:
-        vram, host = device_budgets(dev)
-        if not os.environ.get(VRAM_BUDGET_ENV) and dev.type == "cuda" and torch.cuda.is_available():
-            vram = torch.cuda.mem_get_info(dev)[1] / 1e9
+    vram, host = device_budgets(dev)
+    if not os.environ.get(VRAM_BUDGET_ENV) and dev.type == "cuda" and torch.cuda.is_available():
+        from .diffusion_device import planned_mem_get_info
+        vram = planned_mem_get_info(torch.cuda.mem_get_info, dev)[1] / 1e9
     if host is not None and not os.environ.get(HOST_BUDGET_ENV):
         host += max(0.0, float(reclaimable_host_gb))
     return vram, host
