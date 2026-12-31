@@ -14,7 +14,6 @@ const PAUSE_S = 0.18;
 const SILENT = 0.001;
 const BLOCK_MS = 8;
 
-/** Millions of samples: `rest` lets the page draw between two blocks and says whether to go on. */
 export async function soundFromSamples(
   channels: readonly Float32Array[],
   sampleRate: number,
@@ -60,7 +59,6 @@ export async function soundFromSamples(
   };
 }
 
-/** The first sample of each bar, where `i / length * bars` reaches it, and the end. */
 function barStarts(length: number, bars: number): Uint32Array {
   const starts = new Uint32Array(bars + 1);
   for (let bar = 1; bar < bars; bar += 1) {

@@ -89,7 +89,6 @@ export function useAudioGallery({ active }: Pick<AudioHostState, "active">) {
   useEffect(() => {
     if (!active) return;
     let last = Number.NEGATIVE_INFINITY;
-    // Coming back to the tab sends both events.
     const refreshWhenVisible = () => {
       if (document.hidden || performance.now() - last < ONE_RETURN_MS) return;
       last = performance.now();

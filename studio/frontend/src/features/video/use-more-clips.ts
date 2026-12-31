@@ -107,7 +107,6 @@ export function useMoreClips({
           if (stopped || !held.current.some((c) => c.videoId === clip.videoId)) continue;
           if (reading.kind === "keep") {
             const now = held.current.find((c) => c.videoId === clip.videoId);
-            // Most rounds say what is known: a new list would draw the whole page.
             if (now && sameClip(now, reading.clip)) continue;
             put(held.current.map((c) => (c.videoId === clip.videoId ? reading.clip : c)));
             if (reading.clip.late && !clip.late) handlers.current.onLate(held.current.filter((c) => c.late).length);

@@ -49,7 +49,6 @@ export function Wave({
   className?: string;
 }) {
   const [box, { width }] = useBoxSize<HTMLDivElement>();
-  // A page kept behind another one has no width.
   const seen = width > 0;
   const count = Math.max(1, Math.floor((width + STEP - BAR) / STEP));
   const path = useMemo(() => {

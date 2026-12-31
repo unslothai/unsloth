@@ -28,7 +28,6 @@ const known = new Map<string, RecordSound>();
 
 interface Load {
   sound: Promise<RecordSound | null>;
-  /** The last one to leave stops the work. */
   leave: () => void;
 }
 const loading = new Map<string, { sound: Load["sound"]; users: number; stop: AbortController }>();

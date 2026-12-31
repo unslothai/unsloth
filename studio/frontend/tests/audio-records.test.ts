@@ -93,7 +93,6 @@ test("a clip's shape finds its silences and survives silence itself", async () =
   assert.equal(soundFromPeaks([], null).fine.length, 0);
 });
 
-/** Sample by sample, as the wave was always read. */
 function plainShape(channels: Float32Array[], rate: number) {
   const length = Math.max(0, ...channels.map((one) => one.length));
   const step = Math.max(1, Math.round(rate * 0.02));
