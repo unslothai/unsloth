@@ -121,22 +121,28 @@ def client():
 
 
 def test_a_clip_that_starts_silent_is_saved_as_aac(tmp_path):
-    source, done = tmp_path / "in.wav", []
+    source, saved = tmp_path / "in.wav", []
+    tone = np.sin(np.arange(24000) / 24000 * 2 * np.pi * 440) * 4000
 
     def save():
         for extra in range(0, 1024, 128):
-            tone = np.sin(np.arange(24000) / 24000 * 2 * np.pi * 440) * 4000
             samples = np.concatenate([np.zeros(24000 + extra), tone]).astype("<i2")
             with wave.open(str(source), "wb") as out:
                 out.setparams((1, 2, 24000, 0, "NONE", None))
                 out.writeframes(samples.tobytes())
-            audio_inputs.encode_file(str(source), io.BytesIO(), "aac", to_keep = True)
-            done.append(extra)
+            data = io.BytesIO()
+            audio_inputs.encode_file(str(source), data, "aac", to_keep = True)
+            saved.append(data.getvalue())
 
     saving = threading.Thread(target = save, daemon = True)
     saving.start()
     saving.join(60)
-    assert len(done) == 8
+    assert len(saved) == 8
+    for data in saved:
+        with av.open(io.BytesIO(data), format = "aac") as clip:
+            decoded = np.concatenate([f.to_ndarray() for f in clip.decode(audio = 0)], 1)[0]
+        assert not decoded[6000:18000].any()
+        assert abs(decoded[30000:42000]).max() > 0.1
 
 
 def test_a_kept_mp3_is_not_the_encoders_32_kbit_default(tmp_path):

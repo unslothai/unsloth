@@ -10,14 +10,15 @@ import gc
 from typing import Any
 
 
-def not_quite_silent(av: Any, frame: Any) -> Any:
-    # FFmpeg 9's AAC encoder can loop forever on a track that starts with only zeros.
+def first_aac_frame(av: Any, frame: Any) -> Any:
+    # FFmpeg 9 can stall when sound follows an all-zero first AAC frame.
+    if av.library_versions["libavcodec"][0] < 63:
+        return frame
     samples = frame.to_ndarray()
     if samples.any():
         return frame
-    quiet = av.AudioFrame.from_ndarray(
-        samples + samples.dtype.type(1e-6), format = frame.format.name, layout = frame.layout.name
-    )
+    samples.fill(1e-6)
+    quiet = av.AudioFrame.from_ndarray(samples, format = frame.format.name, layout = frame.layout.name)
     quiet.sample_rate, quiet.pts, quiet.time_base = frame.sample_rate, frame.pts, frame.time_base
     return quiet
 

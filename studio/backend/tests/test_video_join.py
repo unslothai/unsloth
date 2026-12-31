@@ -205,9 +205,14 @@ def test_other_encoder_settings_at_the_same_size_are_encoded_again(tmp_path):
 
 
 def test_a_silent_clip_can_come_before_one_with_sound(tmp_path):
+    from core.inference import video_join
+
     ids = [_cloud(tmp_path, "a"), _cloud(tmp_path, "b", tone = True)]
+    clips = run_as(ALICE, video_join.read_clips, ids)
     done = []
-    joining = threading.Thread(target = lambda: done.append(_join(ids).json()), daemon = True)
+    joining = threading.Thread(
+        target = lambda: done.append(run_as(ALICE, video_join.join, clips)), daemon = True
+    )
     joining.start()
     joining.join(60)
     assert done and done[0]["has_audio"] is True
