@@ -236,9 +236,8 @@ else:
 
     _patch_peft_moe_keep_linear_targets(_twc, preserve_parameter_targets = True)
     if hasattr(_twc, "build_peft_weight_mapping"):
-        _patch_peft_weight_converter_init(
-            _twc
-        )  # PEFT 0.19 passes arguments that newer Transformers dropped
+        # PEFT 0.19 passes arguments that newer Transformers dropped
+        _patch_peft_weight_converter_init(_twc)
     del _patch_peft_moe_keep_linear_targets, _patch_peft_weight_converter_init, _twc
 
 print(
