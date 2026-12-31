@@ -4109,6 +4109,8 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         return "plain"
     if auto["decision"] != "on":
         _note_shape_use(layer, shape)
+    if not torch.is_grad_enabled() and _pipeline_session():
+        return "plain"  # the reference pass of DPO launches less: only what trains decides
     if auto["first"]() is layer:  # a new forward pass
         if auto["decision"] == "on":
             if session:
