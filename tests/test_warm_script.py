@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import json
 import os
 import signal
 import subprocess
@@ -99,3 +100,14 @@ def test_a_failed_import_ends_the_run_with_its_traceback(start):
     assert run.wait(60) != 0
     assert "No module named 'no_such_module_here'" in _log(run)
     run.kill()
+
+
+def test_at_most_that_many_processes_stay(start, tmp_path):
+    warm, first = start("0", warm = None)
+    warm.most = 2
+    assert first.wait(60) == 0
+    for rank in ("1", "2", "1", "3"):
+        assert start("0", warm = warm, port = rank, RANK = rank)[1].wait(60) == 0
+    assert len(warm.servers) == 2 and first.server.process.poll() == 0
+    ranks = [dict(json.loads(key))["RANK"] for key in warm.servers]
+    assert ranks == ["1", "3"]  # 2 was used longest ago

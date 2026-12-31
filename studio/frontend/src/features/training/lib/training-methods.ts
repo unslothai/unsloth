@@ -8,7 +8,7 @@ import type {
 } from "@/types/training";
 import type { PreferenceMethod } from "@/config/training";
 import type { DecisionLayout } from "../api/models-api";
-import type { LoraVariant } from "../types/config";
+import type { LoraVariant, TrainingConfigState } from "../types/config";
 
 const BACKEND_TRAINING_TYPE: Record<TrainingMethod, string> = {
   qlora: "LoRA/QLoRA",
@@ -119,6 +119,101 @@ export function isTextDataset(config: {
   isDatasetAudio: boolean;
 }): boolean {
   return config.isDatasetImage !== true && !config.isDatasetAudio;
+}
+
+type ImageLoraRun = Pick<
+  TrainingConfigState,
+  | "trainingMethod"
+  | "modelType"
+  | "isEmbeddingModel"
+  | "isVisionModel"
+  | "isDatasetImage"
+>;
+
+type AudioLoraRun = ImageLoraRun &
+  Pick<TrainingConfigState, "isAudioInputModel" | "isDatasetAudio">;
+
+type LoraSwitches = AudioLoraRun & Pick<
+  TrainingConfigState,
+  | "finetuneAudioLayers"
+  | "finetuneVisionLayers"
+  | "finetuneLanguageLayers"
+  | "finetuneAttentionModules"
+  | "finetuneMLPModules"
+  | "targetModules"
+  | "targetModulesTyped"
+>;
+
+function trainsLoraLayers(config: ImageLoraRun): boolean {
+  return (
+    (config.trainingMethod === "lora" || config.trainingMethod === "qlora") &&
+    config.modelType !== "decision" &&
+    config.modelType !== "embeddings" &&
+    !config.isEmbeddingModel
+  );
+}
+
+/** Image LoRA shows switches in place of the target module list. */
+export function showsImageLoraSwitches(config: ImageLoraRun): boolean {
+  return (
+    trainsLoraLayers(config) &&
+    config.isVisionModel &&
+    config.isDatasetImage === true
+  );
+}
+
+/** So does LoRA on audio data, with one more for the audio tower. MLX puts no LoRA on that tower. */
+export function showsAudioLoraSwitch(
+  config: AudioLoraRun,
+  onMac: boolean,
+): boolean {
+  return (
+    !onMac &&
+    trainsLoraLayers(config) &&
+    config.isAudioInputModel &&
+    config.isDatasetAudio
+  );
+}
+
+function isAllLinear(targetModules: readonly string[]): boolean {
+  return targetModules.length === 1 && targetModules[0] === "all-linear";
+}
+
+export function loraSwitchesTrainNothing(config: LoraSwitches): boolean {
+  const image = showsImageLoraSwitches(config);
+  const audio = showsAudioLoraSwitch(config, false);
+  return (
+    (image || audio) &&
+    !(config.targetModulesTyped && isAllLinear(config.targetModules)) &&
+    ((!(image && config.finetuneVisionLayers) &&
+      !(audio && config.finetuneAudioLayers) &&
+      !config.finetuneLanguageLayers) ||
+      (!config.finetuneAttentionModules && !config.finetuneMLPModules))
+  );
+}
+
+/** "all-linear" trains every layer whatever the switches say, and many vision presets set it. With a switch off no
+ * list is sent, so the trainer picks the layers by the switches. MLX applies them to "all-linear" itself. */
+export function loraTargetModules(
+  config: LoraSwitches & Pick<TrainingConfigState, "modelFormat">,
+  onMac: boolean,
+): string[] {
+  const image = showsImageLoraSwitches(config);
+  const audio = showsAudioLoraSwitch(config, onMac);
+  const allOn =
+    (!image || config.finetuneVisionLayers) &&
+    (!audio || config.finetuneAudioLayers) &&
+    config.finetuneLanguageLayers &&
+    config.finetuneAttentionModules &&
+    config.finetuneMLPModules;
+  return (audio || (image && !config.isDatasetAudio)) &&
+    !allOn &&
+    isAllLinear(config.targetModules) &&
+    !config.targetModulesTyped &&
+    config.modelFormat !== "adapter" &&
+    !onMac
+    ? []
+    : config.targetModules;
 }
 
 export function isPreferenceMethod(value: unknown): value is PreferenceMethod {

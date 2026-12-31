@@ -7,6 +7,7 @@ import {
   LOAD_FAILURE_TOAST_DURATION,
   trackLoadFailureToast,
 } from "@/lib/load-failure-toasts";
+import { offersOf as mediaOffersOf } from "@/lib/media-offers";
 import { cardForRow } from "@/lib/media-load-cards";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
@@ -395,6 +396,7 @@ import {
   type Int8AttentionChoice,
 } from "@/lib/int8-attention";
 import {
+  askedModelName,
   diffusionPipelineLoadTarget,
   canChooseImageEncoder,
   needsOnlyAssets,
@@ -692,6 +694,7 @@ import {
   engineRequestField,
   engineSelectVisible,
   loadedEngineChoice,
+  leadingEnginePlan,
   loraUnavailableNote,
   nativeLoadAdvanced,
   nativeReloadTarget,
@@ -2378,7 +2381,9 @@ export function ImagesPage({
   });
   const mediaCard = cardForRow(mediaCards.answer);
   const hostClass = useHostClass(mediaCard);
-  const imageModels = useImageModels(useMediaHost(mediaCard, selectorOpen));
+  const mediaHost = useMediaHost(mediaCard, selectorOpen);
+  const { mediaOffers } = mediaHost;
+  const imageModels = useImageModels(mediaHost);
   const offersOf = useDownloadOffers("image", mediaCard);
   const [images, setImages] = useState<GalleryImage[]>(() => galleryCache.images);
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
@@ -2465,9 +2470,14 @@ export function ImagesPage({
   const takeOfferRef = useRef<(offer: DownloadOffer) => void>(() => {});
   const pendingConsent = useRef<AbortController | null>(null);
   const lastLoadRevert = useRef<{ prev: typeof lastLoad.current } | null>(null);
-  const pendingDeploy = useRef<{ loraId: string; family: string; families: string[] } | null>(
+  const pendingDeploy = useRef<{ loraId: string; family: string; families: string[]; loras: LoraSpecInput[]; before: LoraSpecInput[] } | null>(
     null,
   );
+  const dropDeploy = useCallback(() => {
+    const deploy = pendingDeploy.current;
+    pendingDeploy.current = null;
+    if (deploy) setLoras((now) => (now === deploy.loras ? deploy.before : now));
+  }, []);
   const [pickGuard] = useState(createPickGuard);
 
   const imagePresetParams = useMemo<ImageGenerationPresetParams>(
@@ -4772,8 +4782,10 @@ export function ImagesPage({
         return;
       }
       const owned = stagedQuantRevert.current;
+      const deploy = pendingDeploy.current;
       void handleLoadRef.current(pending.repoId, pending.opts, pending.advanced, pending.toastId).then((started) => {
         if (started) return;
+        if (pendingDeploy.current === deploy) dropDeploy();
         if (quantRevert.current && quantRevert.current === owned) {
           revertPick(quantRevert.current);
           quantRevert.current = null;
@@ -4782,7 +4794,7 @@ export function ImagesPage({
         if (stagedQuantRevert.current === owned) stagedQuantRevert.current = null;
       });
     },
-    [pickGuard, revertPick, pickToast],
+    [pickGuard, revertPick, pickToast, dropDeploy],
   );
   const downloadOnlyPlans = useRef<StagedDownloadEntry[][]>([]);
   const pendingLoadEntries = useRef<StagedDownloadEntry[] | null>(null);
@@ -4824,6 +4836,7 @@ export function ImagesPage({
       if (pendingRecalledGeneration.current?.load === "next") pendingRecalledGeneration.current = null;
       pickToast.dismiss(pendingStagedLoad.current?.toastId);
       pendingStagedLoad.current = null;
+      dropDeploy();
       stagedLoadDeferred.current = false;
       setPlannedPrecisionOptions(null);
       // Staging starts no load, so revert the optimistic label, only for this job's pick.
@@ -4970,6 +4983,7 @@ export function ImagesPage({
       // A download-only pick must not retire a staged load, or that model never loads.
       if (!downloadSnapshot && !downloadOnly) {
         pendingStagedLoad.current = null;
+        dropDeploy();
         pendingLoadEntries.current = null;
         stagedLoadDeferred.current = false;
         stagedQuantRevert.current = null;
@@ -5004,7 +5018,7 @@ export function ImagesPage({
           return handleLoadRef.current(repoId, opts, reloadSnapshot ? { ...advanced, local_files_only: true } : advanced);
         }
       }
-      const showPickToast = () => pickToast.show(downloadRepoIdFor(opts.displayRepoId ?? repoId, currentMediaCatalog().image));
+      const showPickToast = () => pickToast.show(downloadRepoIdFor(askedModelName(repoId, opts, source), currentMediaCatalog().image));
       let pickToastId = downloadOnly ? undefined : showPickToast();
       // Read before the await: a later pick replaces quantRevert.
       const ownRevert = downloadSnapshot || downloadOnly ? null : quantRevert.current;
@@ -5034,7 +5048,7 @@ export function ImagesPage({
       const planOffer = async (offer: DownloadOffer, engine?: PickedEngine) => {
         const target = { kind: offer.loadKind, filename: offer.filename };
         const own = currentLoadAdvanced(offer.repoId, familyOverrideRequired, false, target);
-        const precision = offer.kind === "full" ? "none" : undefined;
+        const { precision } = offer;
         const plan = await withSettledVramBudget(() =>
           requestDownloadPlan(offer.repoId, target, {
             ...own,
@@ -5068,8 +5082,8 @@ export function ImagesPage({
             const agreed = agreedOffer.current;
             agreedOffer.current = null;
             const ownFiles = Boolean(advanced.text_encoder_file?.length || advanced.vae_file);
-            // Only missing companions, or files of one's own: nothing to choose between.
-            const offers = canUpgrade || ownFiles || pinnedPipeline || source !== "hub"
+            // Another build would load without the LoRAs.
+            const offers = canUpgrade || ownFiles || advanced.loras?.length || pinnedPipeline || source !== "hub"
               || (needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser))
               ? null
               : await offersOf(
@@ -5077,7 +5091,7 @@ export function ImagesPage({
                   planOffer,
                 );
             const choice = agreed === planKey(entries) ? { plan, entries, upgrade: false } : await requestConsent({
-              model: opts.displayRepoId ?? repoId,
+              model: askedModelName(repoId, opts, source),
               plan,
               entries,
               offers,
@@ -5215,7 +5229,7 @@ export function ImagesPage({
             }
           }));
         } else {
-          toast.error(incompatible);
+          reportLoadFailure(new Error(incompatible), incompatible);
         }
         return downloadOnly;
       }
@@ -5226,7 +5240,7 @@ export function ImagesPage({
       advanced = { ...advanced, local_files_only: true };
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras],
+    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras, dropDeploy],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -5245,21 +5259,30 @@ export function ImagesPage({
         componentFieldsOwner.current,
         { repoId, ...opts },
       );
-      const plan = await keptMediaDownloadPlan(
-        "images",
-        downloadPlanBody(
-          repoId,
-          opts,
-          modelSelectionAction === "download"
-            ? advanced
-            : {
-                ...advanced,
-                text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
-                vae_file: files.vaeFile || undefined,
-              },
-        ),
-        getInventoryVersion(),
-      );
+      const planWith = (engine?: PickedEngine) =>
+        keptMediaDownloadPlan(
+          "images",
+          {
+            ...downloadPlanBody(
+              repoId,
+              opts,
+              modelSelectionAction === "download"
+                ? advanced
+                : {
+                    ...advanced,
+                    text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
+                    vae_file: files.vaeFile || undefined,
+                  },
+            ),
+            ...(engine && { engine }),
+          },
+          getInventoryVersion(),
+        );
+      const ask = async (engine?: PickedEngine) => ({ plan: await planWith(engine) });
+      const auto = await ask();
+      const weigh =
+        opts.kind === "gguf" && mediaOffersOf(mediaOffers, repoId)?.weighEngines && !engineFor(repoId, opts, advanced);
+      const { plan } = weigh ? await leadingEnginePlan(auto, ask) : auto;
       const requiredBytes = plan.required_bytes ?? 0;
       if (requiredBytes <= 0 || plan.plan_failed) return null;
       return {
@@ -5269,19 +5292,20 @@ export function ImagesPage({
           plan.checkpoint_bytes ?? meta.expectedBytes ?? 0,
       };
     },
-    [currentLoadAdvanced, downloadPlanBody, modelSelectionAction, textEncoderFiles, vaeFile],
+    [currentLoadAdvanced, downloadPlanBody, engineFor, mediaOffers, modelSelectionAction, textEncoderFiles, vaeFile],
   );
 
   const beginPick = useCallback(() => {
     pendingRecalledGeneration.current = null;
     pickSeq.current += 1;
+    dropDeploy();
     pendingStagedLoad.current = null;
     pendingLoadEntries.current = null;
     stagedLoadDeferred.current = false;
     stagedQuantRevert.current = null;
     pickToast.dismissAll();
     dismissLoadAnyway();
-  }, [pickToast, dismissLoadAnyway]);
+  }, [pickToast, dismissLoadAnyway, dropDeploy]);
 
   const loadGgufRepoPick = useCallback(
     async (
@@ -5767,7 +5791,7 @@ export function ImagesPage({
   useEffect(() => {
     takeOfferRef.current = (offer) => {
       if (offer.kind !== "gguf") {
-        const precision = offer.kind === "full" ? "none" : "auto";
+        const precision = offer.precision ?? "auto";
         const set = precisionFor(offer.repoId);
         if (set.transformerQuant !== precision || set.textEncoderQuant !== precision) {
           showPrecisionOf(
@@ -5817,11 +5841,6 @@ export function ImagesPage({
       pickGuard.cancel();
       pickToast.dismissAll();
       setExternalModelId(null);
-      pendingDeploy.current = {
-        loraId: stem,
-        family: args.family,
-        families: args.families?.length ? args.families : [args.family],
-      };
       if (args.trigger.trim()) setPrompt(args.trigger.trim());
       setPageMode("create");
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
@@ -5832,15 +5851,25 @@ export function ImagesPage({
       applyImageModelDefaults(args.baseRepo, "auto", true);
       // int8 / fp8 builds take adapters only at load time.
       const deployLoras: LoraSpecInput[] = [{ id: stem, weight: 1 }];
-      const prevLoras = loras;
+      const replaced = pendingDeploy.current;
+      const before = replaced?.loras === loras ? replaced.before : loras;
       setLoras(deployLoras);
-      void handleLoad(args.baseRepo, { kind: "pipeline" }, {
+      const deploy = {
+        loraId: stem,
+        family: args.family,
+        families: args.families?.length ? args.families : [args.family],
+        loras: deployLoras,
+        before,
+      };
+      const loading = loadOrStage(args.baseRepo, { kind: "pipeline" }, "hub", undefined, false, undefined, true, {
         ...currentLoadAdvanced(args.baseRepo),
         loras: deployLoras,
-      }).then((started) => {
+      });
+      // After the call, which drops the deploy it replaces.
+      pendingDeploy.current = deploy;
+      void loading.then((started) => {
         if (!started) {
-          pendingDeploy.current = null;
-          setLoras(prevLoras);
+          if (pendingDeploy.current === deploy) dropDeploy();
           if (quantRevert.current === revert) {
             revertPick(revert);
             quantRevert.current = null;
@@ -5853,7 +5882,8 @@ export function ImagesPage({
       applyImageModelDefaults,
       busy,
       currentLoadAdvanced,
-      handleLoad,
+      dropDeploy,
+      loadOrStage,
       loras,
       pickGuard,
       pickToast,
@@ -7201,7 +7231,7 @@ export function ImagesPage({
           && !isNativeEngineStatus(status)) ? (
         <PanelSelect
           label="Precision"
-          hint="How the model computes. Auto picks per model and GPU: usually Fast FP8 (INT8, or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps BF16 for models where quantising was measured as no faster or visibly different, so Auto is not always the fastest choice. The loaded build reports what Auto picked. A GGUF pick reaches it by loading the FULL base model instead of the GGUF, and falls back to the GGUF as-is when the device, VRAM or disk can't take it; an official pipeline is already dense and is quantised in place, falling back to plain BF16. Off runs the checkpoint as-is."
+          hint="How the model computes. Auto picks per model and GPU: usually Fast FP8 (INT8, or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps BF16 for models where quantising was measured as no faster or visibly different, so Auto is not always the fastest choice. The loaded build reports what Auto picked. A GGUF pick reaches it by loading the FULL base model instead of the GGUF: Auto does that only with files that are already here and otherwise runs the GGUF as-is. An official pipeline is already dense and is quantised in place, or stays in plain BF16 on Auto. A precision you choose yourself is not swapped for another one: when the device or VRAM can't take it, Studio says so before the download, and Auto or Off runs the model. Off runs the checkpoint as-is."
           badge={<ResolvedBadge status={status} controlKey="transformer_quant" />}
           value={transformerQuant}
           onChange={(v) => setTransformerQuant(v as typeof transformerQuant)}

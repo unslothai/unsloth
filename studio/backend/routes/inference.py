@@ -16517,8 +16517,11 @@ def _gguf_runtime_bytes(
     try:
         from core.inference.llama_cpp import (
             _ASSUMED_MAX_VOCAB,
+            _CACHE_TYPE_K_FLAGS,
+            _CACHE_TYPE_V_FLAGS,
             _batch_ubatch_for_mmproj,
             _embedding_batch_ubatch,
+            _extra_args_set_any_flag,
             _pooled_auto_ctx_cap,
         )
         from core.inference.llama_cpp import effective_ctx_checkpoints_for_caps
@@ -16529,6 +16532,9 @@ def _gguf_runtime_bytes(
 
         probe = _probe_backend()
         probe._model_identifier = model_identifier
+        probe._kv_type_picked = bool((cache_type_kv or "").strip()) or _extra_args_set_any_flag(
+            llama_extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
+        )
         probe._read_gguf_metadata(gguf_path)
         # getattr because stand-ins may lack the build probe.
         try:
@@ -25301,7 +25307,7 @@ def _gguf_review_for_validate(
 
 
 @router.post("/validate", response_model = ValidateModelResponse)
-@hub_replay.replays_chat_load
+@hub_replay.replays_chat_check
 async def validate_model(
     request: ValidateModelRequest,
     fastapi_request: Request = None,
@@ -60317,6 +60323,28 @@ async def load_diffusion_model_gated(
             await asyncio.to_thread(_preflight, preflighted)
 
         if pending_name == ENGINE_DIFFUSERS:
+            await asyncio.to_thread(
+                files_not_here.refuse_too_large,
+                lambda: backend.precision_refusal_before_unload(
+                    fam,
+                    request.model_path,
+                    kind = kind,
+                    base_repo = request.base_repo,
+                    gguf_filename = request.gguf_filename,
+                    hf_token = request.hf_token,
+                    display_repo_id = request.display_repo_id,
+                    transformer_quant = request.transformer_quant,
+                    transformer_prequant_path = request.transformer_prequant_path,
+                    text_encoder_quant = request.text_encoder_quant,
+                    text_encoder_files = request.supplied_text_encoder_files(),
+                    speed_mode = request.speed_mode,
+                    memory_mode = request.memory_mode,
+                    cpu_offload = bool(request.cpu_offload),
+                    loras = request.loras,
+                    gpu_ordinal = gpu_ordinal,
+                    local_files_only = not allow_network,
+                ),
+            )
 
             def _lacks_files() -> bool:
                 from core.inference.same_media_load import load_key, same_load
@@ -60334,6 +60362,8 @@ async def load_diffusion_model_gated(
                     fast_accum = request.transformer_quant_fast_accum,
                     gpu_ordinal = gpu_ordinal,
                     hf_token = request.hf_token,
+                    base_repo = request.base_repo,
+                    gguf_filename = request.gguf_filename,
                 ):
                     return False
                 key = load_key(asked, gpu_ordinal, backend) if user_initiated else None

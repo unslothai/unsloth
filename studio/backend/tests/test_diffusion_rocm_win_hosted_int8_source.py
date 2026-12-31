@@ -219,6 +219,65 @@ def test_download_plan_stays_empty_without_the_convrot_file(win_rocm, monkeypatc
     assert _plan_entry(monkeypatch, GPU_BF16, ("Qwen-Image-2.1-INT8.safetensors",)) is None
 
 
+@pytest.fixture
+def qwen21_int8_on_disk(win_rocm, monkeypatch, tmp_path):
+    from core.inference import diffusion_device, diffusion_rocm_compile, diffusion_speed
+
+    monkeypatch.delenv(RH.ROCM_IMAGE_HOSTED_INT8_AUTO_ENV, raising = False)
+    target = types.SimpleNamespace(
+        **vars(GPU_BF16), backend = "rocm", supports_default_torch_compile = True
+    )
+    repo = tmp_path / "models--unsloth--Qwen-Image-2.1-FP8"
+    commit = "a" * 40
+    path = repo / "snapshots" / commit / "Qwen-Image-2.1-INT8-ConvRot.safetensors"
+    path.parent.mkdir(parents = True)
+    path.write_bytes(b"x")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text(commit)
+    monkeypatch.setattr(pq, "_twin_cache_roots", lambda _dir: [str(tmp_path)])
+    monkeypatch.setattr(diffusion_device, "resolve_diffusion_device_target", lambda *a: target)
+    monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: True)
+    monkeypatch.setattr(diffusion_rocm_compile, "rocm_block_compile_known", lambda *a: None)
+    return path
+
+
+def test_the_model_list_reads_hosted_int8_as_the_load_does(qwen21_int8_on_disk):
+    assert pq.cached_prequant_stands_in(QWEN21[0])
+    assert not pq._NATIVE_CONVROT_READ.get()
+    qwen21_int8_on_disk.unlink()
+    assert not pq.cached_prequant_stands_in(QWEN21[0])
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "compile fails",
+        "no compiler",
+        "other card",
+        "nvidia",
+        "switched off",
+        "switched off for Automatic",
+    ],
+)
+def test_the_model_list_leaves_out_hosted_int8_the_load_would_not_read(
+    qwen21_int8_on_disk, monkeypatch, case
+):
+    from core.inference import diffusion_rocm_compile, diffusion_speed
+    if case == "compile fails":
+        monkeypatch.setattr(diffusion_rocm_compile, "rocm_block_compile_known", lambda *a: False)
+    elif case == "no compiler":
+        monkeypatch.setattr(diffusion_speed, "torch_compile_runtime_available", lambda: False)
+    elif case == "other card":
+        monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1030")
+    elif case == "nvidia":
+        monkeypatch.setattr(tq, "torch_is_rocm", lambda: False)
+    elif case == "switched off":
+        monkeypatch.setenv(RH.ROCM_IMAGE_HOSTED_INT8_ENV, "0")
+    else:
+        monkeypatch.setenv(RH.ROCM_IMAGE_HOSTED_INT8_AUTO_ENV, "0")
+    assert not pq.cached_prequant_stands_in(QWEN21[0])
+
+
 def test_reader_resolves_its_file_inside_the_scope(win_rocm, monkeypatch, tmp_path):
     seen = []
     path = tmp_path / CONVROT
