@@ -506,6 +506,73 @@ def test_a_request_stops_the_decode_between_two_blocks():
     assert all(not m._forward_pre_hooks for m in vae.decoder)
 
 
+def test_the_picture_after_a_stopped_decode_is_the_same_and_its_memory_is_free(
+    install, monkeypatch
+):
+    import gc
+    import weakref
+
+    import core.inference.diffusion as d
+
+    diffusers = pytest.importorskip("diffusers")
+    torch.manual_seed(0)
+    vae = diffusers.AutoencoderKL(
+        down_block_types = ("DownEncoderBlock2D",) * 2,
+        up_block_types = ("UpDecoderBlock2D",) * 2,
+        block_out_channels = (8, 16),
+        norm_num_groups = 4,
+        latent_channels = 4,
+        layers_per_block = 1,
+    ).eval()
+    latents = torch.randn(1, 4, 8, 8)
+    with torch.no_grad():
+        expected = vae.decode(latents).sample
+    monkeypatch.setattr(d, "_first_decode_builds", lambda state: True)
+    b, state = install.b, install.state
+    state.pipe.vae = vae
+    draw, made, stop_after = b.generate, [], 3
+
+    def generate(**kw):
+        cancel = threading.Event()
+        idle.track(cancel)
+        monkeypatch.setattr(idle, "picture_decoded", decode)
+        try:
+            with d._decode_stops(vae, cancel):
+                draw(**kw)
+        finally:
+            idle.untrack(cancel)
+
+    def decode():
+        with torch.no_grad():
+            vae.decode(latents)
+        raise AssertionError("the request did not stop the decode")
+
+    def seen(_module, _args, out):
+        made.append(weakref.ref(out))
+        if len(made) == stop_after:
+            request = threading.Thread(target = idle.activity)
+            request.start()
+            request.join()
+
+    blocks = [m for m in vae.decoder.modules() if type(m).__name__ == "ResnetBlock2D"]
+    assert len(blocks) > stop_after
+    handles = [m.register_forward_hook(seen) for m in blocks]
+    monkeypatch.setattr(b, "generate", generate)
+    gc.collect()
+    gc.disable()  # the frames of the stop must not keep the decoder's tensors until a collection
+    try:
+        assert b.after_load_pass(state) is False
+        assert len(made) == stop_after and all(ref() is None for ref in made)
+    finally:
+        gc.enable()
+        for handle in handles:
+            handle.remove()
+    assert install.released == [1]  # the card's cache is handed back
+    assert all(not m._forward_pre_hooks for m in vae.modules())
+    with torch.no_grad():
+        assert torch.equal(vae.decode(latents).sample, expected)
+
+
 def test_a_request_stops_the_pass_between_two_blocks(engine):
     b, state = engine.b, engine.state
 
