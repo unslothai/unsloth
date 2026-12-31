@@ -276,6 +276,22 @@ function preBlock(node: PasteNode): string {
   return `\n\n${FENCE_OPEN}${CODE_BLOCK}${fence}${lang}\n${body}\n${fence}${FENCE_CLOSE}\n\n`;
 }
 
+// Markdown renderers include disabled boxes in the copied HTML. An interactive
+// checkbox's checked attribute can describe its initial state, not the current one.
+function taskMarker(item: PasteNode): string {
+  const leading = (parent: PasteNode) => Array.from(parent.childNodes).find(
+    (part) => part.nodeType === 1 || (part.nodeType === 3 && text(part).trim()),
+  );
+  const hidden = (node: PasteNode) =>
+    node.getAttribute?.("hidden") != null || /(?:display:\s*none|visibility:\s*hidden)/i.test(attr(node, "style"));
+  const first = leading(item);
+  if (!first || hidden(first)) return "";
+  const box = /^(SPAN|P)$/i.test(first.nodeName) ? leading(first) : first;
+  if (!box || box.nodeName.toUpperCase() !== "INPUT" || attr(box, "type").toLowerCase() !== "checkbox"
+    || box.getAttribute?.("disabled") == null || hidden(box)) return "";
+  return box.getAttribute?.("checked") != null ? "[x] " : "[ ] ";
+}
+
 function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
   const start = Number.parseInt(attr(node, "start"), 10);
   let index = Number.isNaN(start) ? 1 : start;
@@ -299,7 +315,7 @@ function list(node: PasteNode, ctx: Ctx, ordered: boolean): string {
         return keep;
       });
     const [first = "", ...rest] = body;
-    lines.push(`${marker} ${first}`);
+    lines.push(`${marker} ${tag === "LI" ? taskMarker(item) : ""}${first}`);
     for (const line of rest) lines.push(line ? `${INDENT.repeat(marker.length + 1)}${line}` : "");
   }
   return lines.join("\n");

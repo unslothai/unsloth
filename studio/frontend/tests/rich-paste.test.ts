@@ -437,6 +437,30 @@ test("lists, nesting, headings, quotes and emphasis", () => {
   );
 });
 
+test("pasting a rendered checklist keeps the state of each task, including Studio's wrapped boxes", () => {
+  const box = { type: "checkbox", disabled: "" };
+  const parse = () => el("body", el("ul",
+    el("li", "  ", el("input", { ...box, checked: "" }), " Pack shirts"),
+    el("li", el("span", el("input", box)), " Pack socks"),
+    el("li", el("p", el("input", { ...box, checked: "checked" }), " Book hotel")),
+  ));
+  const data = clipboard("<ul>...</ul>", "Pack shirts\nPack socks\nBook hotel");
+  assert.equal(richPasteMarkdown(data, parse), "- [x] Pack shirts\n- [ ] Pack socks\n- [x] Book hotel");
+});
+
+test("form controls and hidden or trailing inputs are not task markers", () => {
+  const box = { type: "checkbox", disabled: "", checked: "" };
+  const body = el("body", el("ol",
+    el("li", el("input", { type: "checkbox", checked: "" }), "Editable"),
+    el("li", el("input", { type: "text", disabled: "", value: "skip" }), "Field"),
+    el("li", el("span", { hidden: "" }, el("input", box)), "Hidden"),
+    el("li", el("input", { ...box, style: "display: none" }), "Invisible"),
+    el("li", "After", el("input", box)),
+    el("li", "Tasks", el("ul", el("li", el("input", box), "Done"))),
+  ));
+  assert.equal(htmlNodeToMarkdown(body), "1. Editable\n2. Field\n3. Hidden\n4. Invisible\n5. After\n6. Tasks\n   - [x] Done");
+});
+
 test("code blocks keep their indentation and language", () => {
   const body = el("body", el("pre", el("code", { class: "language-python" }, "def f():\n    return 1\n")));
   assert.equal(htmlNodeToMarkdown(body), "```python\ndef f():\n    return 1\n```");
