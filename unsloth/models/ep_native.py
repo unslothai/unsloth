@@ -1446,7 +1446,8 @@ def _apply_expert_parallel(model, mesh, preflight):
             frozen = not p.requires_grad
             if frozen:
                 p.requires_grad_(True)
-            p.register_hook(lambda g, scale = scale: g / scale)
+            # None: from a compiled layer whose forward did not use this weight.
+            p.register_hook(lambda g, scale = scale: None if g is None else g / scale)
             if frozen:
                 p.requires_grad_(False)
     tpn._drop_remote_device_map(model, ep, rank)

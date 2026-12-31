@@ -488,30 +488,15 @@ def _only_towers_train(model):
 _DDP_PLACEHOLDER = "_unsloth_ddp_placeholder"
 
 
-def _host_weights(model):
-    """Trainable weights and buffers in host RAM beside a GPU model (Qwen4's n-gram table): DDP refuses the mix."""
-    if {p.device.type for p in model.parameters()} - {"meta"} in (set(), {"cpu"}):
-        return [], []
-    named = [(n, p) for n, p in model.named_parameters() if p.device.type == "cpu"]
-    named = [(n, p) for n, p in named if p.requires_grad]
-    buffers = [n for n, b in model.named_buffers() if b.device.type == "cpu"]
-    return named, buffers
-
-
-def _exclude_towers_from_ddp(model, towers = True):
+def _exclude_towers_from_ddp(model):
     """Reentrant checkpointing rules out unused-parameter search, so skipped towers and indexers stay out of DDP."""
-    names, params, n_towers = [], [], 0
-    if towers and os.environ.get("UNSLOTH_DDP_TOWER_SYNC", "1") != "0":
-        names, params = _tower_params(model)
-        selector_names, selector_params = _token_selector_params(model)
-        n_towers = len(params)
-        names, params = names + selector_names, params + selector_params
-    host, host_buffers = _host_weights(model)
-    known = set(names)
-    host = [(n, p) for n, p in host if n not in known]
-    names = names + [n for n, _ in host] + host_buffers
-    params = params + [p for _, p in host]
-    if not names:
+    if os.environ.get("UNSLOTH_DDP_TOWER_SYNC", "1") == "0":
+        return False
+    names, params = _tower_params(model)
+    selector_names, selector_params = _token_selector_params(model)
+    n_towers = len(params)
+    names, params = names + selector_names, params + selector_params
+    if not params:
         return False
     from torch.nn.parallel import DistributedDataParallel
 
@@ -520,8 +505,6 @@ def _exclude_towers_from_ddp(model, towers = True):
     added = [n for n in names if n not in seen]
     DistributedDataParallel._set_params_and_buffers_to_ignore_for_model(model, ignored + added)
     vars(model).setdefault("_unsloth_ddp_excluded_names", set()).update(added)
-    if not params:
-        return True
     model._unsloth_ddp_tower_params = params
     seen.update(added)
     if not any(p.requires_grad and n not in seen for n, p in model.named_parameters()):
@@ -730,17 +713,6 @@ def install_layer_skip_scaler_guard(trainer):
     return True
 
 
-def _over_ranks(tensor, group, op):
-    """NCCL carries no CPU tensors: a weight in host RAM, or its gradient, goes over the GPU in slices."""
-    import torch.distributed as dist
-    if tensor.device.type == "cpu" and "gloo" != str(dist.get_backend(group)).lower():
-        # Absolute: _cpu_init.py loads this file by its path (its processes talk over gloo).
-        from unsloth.models.tp_native import _collective
-        _collective(tensor, group, op)
-    else:
-        op(tensor)
-
-
 def _all_reduce_tower_grads(params, group = None):
     """Average like DDP: a weight no rank used keeps grad = None; ranks that did not use it contribute zeros."""
     import torch
@@ -750,15 +722,14 @@ def _all_reduce_tower_grads(params, group = None):
     used = torch.tensor(
         [p.grad is not None for p in params], dtype = torch.int32, device = params[0].device
     )
-    _over_ranks(used, group, lambda t: dist.all_reduce(t, group = group))
+    dist.all_reduce(used, group = group)
     buckets, size = [[]], 0
     for p, u in zip(params, used.tolist()):
         if not u:
             continue
         if p.grad is None:
             p.grad = torch.zeros_like(p)
-        last = buckets[-1][-1] if buckets[-1] else p.grad
-        if size > (1 << 26) or last.dtype != p.grad.dtype or last.device != p.grad.device:
+        if size > (1 << 26) or (buckets[-1] and buckets[-1][-1].dtype != p.grad.dtype):
             buckets.append([])
             size = 0
         buckets[-1].append(p.grad)
@@ -768,7 +739,7 @@ def _all_reduce_tower_grads(params, group = None):
             continue
         flat = torch._utils._flatten_dense_tensors(grads)
         flat.div_(world)  # before the sum, like DDP: fp16 tower grads would overflow summed first
-        _over_ranks(flat, group, lambda t: dist.all_reduce(t, group = group))
+        dist.all_reduce(flat, group = group)
         for g, s in zip(grads, torch._utils._unflatten_dense_tensors(flat, grads)):
             g.copy_(s)
     _TOWER_SYNC_COUNT[0] += 1
@@ -783,7 +754,7 @@ def _broadcast_tower_params(params, group = None):
 
     src = dist.get_global_rank(group, 0) if group is not None else 0
     for p in params:
-        _over_ranks(p.data, group, lambda t: dist.broadcast(t, src = src, group = group))
+        dist.broadcast(p.data, src = src, group = group)
 
 
 def _install_tower_grad_sync(accelerator, ddp_model):
@@ -922,9 +893,8 @@ def _prepare_ddp_handler(
     if not isinstance(handler, DistributedDataParallelKwargs):
         return
     _restore_trainable_ddp_params(model)
-    _exclude_towers_from_ddp(
-        model, towers = not handler.find_unused_parameters or _only_towers_train(model)
-    )
+    if not handler.find_unused_parameters or _only_towers_train(model):
+        _exclude_towers_from_ddp(model)
     _exclude_frozen_from_ddp(model)
     _no_dynamo_ddp_graph_split()
     changed = False

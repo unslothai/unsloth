@@ -2724,6 +2724,11 @@ def _all_reduce(tensor, group):
     return wait() if callable(wait) else out
 
 
+def _sum_over_tp(group):
+    """Gradient hook. A compiled layer hands None to a weight its forward did not use, on every rank alike."""
+    return lambda g: None if g is None else _all_reduce(g, group)
+
+
 class _CopyToTP(torch.autograd.Function):
     """Identity forward, all-reduce backward: the region input every rank reads in full."""
 
@@ -6239,7 +6244,7 @@ def apply_tensor_parallel(
             if p.requires_grad and id(p) not in hooked_norms:
                 hooked_norms.add(id(p))
                 # Each rank normalizes its own heads with the shared weight: the grad is a partial sum.
-                p.register_hook(lambda g, group = group: _all_reduce(g, group))
+                p.register_hook(_sum_over_tp(group))
         for norm, features, weight_first in region.wide_norms:
             norm.__dict__["_unsloth_tp_wide_norm"] = {
                 "group": group,

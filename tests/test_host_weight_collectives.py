@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Weights the loader keeps in host RAM (Qwen4's n-gram table) train under every layout: NCCL carries no CPU tensors,
-so whatever sends such a weight or its gradient stages it on the GPU. gloo hides a miss, hence the stand-in."""
+"""Weights the loader keeps in host RAM (Qwen4's n-gram table) train under the layouts that cut the model. NCCL carries
+no CPU tensors, so whatever sends such a weight or its gradient stages it on the GPU. gloo hides a miss, hence the
+stand-in."""
 
 import types
 
@@ -11,8 +12,7 @@ import torch
 from real_accelerator import has_real_cuda
 
 from tests._rendezvous_port import free_port
-from unsloth.models import _ddp_defaults, ep_native, fsdp2_save, pp_env, pp_native, rl
-from unsloth.models import tp_native, tp_replica
+from unsloth.models import ep_native, fsdp2_save, pp_env, pp_native, tp_native, tp_replica
 
 
 @pytest.fixture
@@ -142,14 +142,6 @@ def _expert(run):
     return go
 
 
-def _ddp(rig, model):
-    import torch.distributed as dist
-
-    ddp = types.SimpleNamespace(process_group = rig.group, module = model)
-    assert dist.get_world_size(ddp.process_group) == 2
-    rl._unsloth_average_gradients(ddp)
-
-
 @pytest.mark.parametrize(
     "exchange",
     [
@@ -183,15 +175,6 @@ def _ddp(rig, model):
             ),
             id = "fsdp2 whole weights",
         ),
-        pytest.param(_ddp, id = "ddp of rl"),
-        pytest.param(
-            lambda rig, model: _ddp_defaults._broadcast_tower_params([model.weight], rig.group),
-            id = "ddp start",
-        ),
-        pytest.param(
-            lambda rig, model: _ddp_defaults._all_reduce_tower_grads([model.weight], rig.group),
-            id = "ddp grads",
-        ),
     ],
 )
 def test_no_exchange_hands_nccl_a_host_tensor(nccl_like, exchange):
@@ -202,26 +185,6 @@ def test_no_exchange_hands_nccl_a_host_tensor(nccl_like, exchange):
 def test_the_stand_in_refuses_what_nccl_refuses(nccl_like):
     with pytest.raises(RuntimeError, match = "device type cpu"):
         torch.distributed.broadcast(torch.ones(2), 0)
-
-
-def test_ddp_leaves_trained_host_weights_to_unsloth(monkeypatch):
-    model = torch.nn.ModuleDict({"table": torch.nn.Embedding(8, 4), "proj": torch.nn.Linear(4, 4)})
-    model["table"].register_buffer("scale", torch.ones(1))
-    assert _ddp_defaults._host_weights(model) == ([], [])  # all of it on the CPU: nothing to do
-    assert _ddp_defaults._exclude_towers_from_ddp(model) is False
-    card = [("proj.weight", types.SimpleNamespace(device = torch.device("cuda", 0)))]
-    real = list(model.named_parameters())
-    fake = types.SimpleNamespace(
-        parameters = lambda: [p for _, p in card + real],
-        named_parameters = lambda: card + real[:1],
-        named_buffers = model.named_buffers,
-    )
-    host = _ddp_defaults._host_weights(fake)
-    assert [n for n, _ in host[0]] == ["table.weight"] and host[1] == ["table.scale"]
-    monkeypatch.setattr(_ddp_defaults, "_host_weights", lambda model: host)
-    assert _ddp_defaults._exclude_towers_from_ddp(model, towers = False)
-    assert {"table.weight", "table.scale"} <= set(model._ddp_params_and_buffers_to_ignore)
-    assert [p is model["table"].weight for p in model._unsloth_ddp_tower_params] == [True]
 
 
 def test_a_replica_leaves_host_weights_in_host_ram():

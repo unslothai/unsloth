@@ -2314,7 +2314,7 @@ def _pool_grad_hook(param):
         if _CUDAGRAPH_STATE["release"] == "done":
             return None
         p = ref()
-        if p is None or p.grad is not None:
+        if grad is None or p is None or p.grad is not None:
             return None
         return grad.clone()
 
