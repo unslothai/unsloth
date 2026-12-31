@@ -751,6 +751,9 @@ class TestListing:
         assert listed == [("Q5_1", True, False), ("IQ4_NL", False, False)]
         (other / own).write_bytes(b"\0" * 300)
         assert tables()[0].engram_ready == ["IQ4_NL", "Q5_1"]
+        for opened in ((other / own).parent, other / first):
+            row = asyncio.run(gv.get_gguf_variants_response(str(opened))).variants[0]
+            assert (row.engram_precision, row.engram_ready) == ("IQ4_NL", ["IQ4_NL", "Q5_1"])
         # This revision bundled another table than the one listed last.
         (other / own).write_bytes(b"\0" * self.SIZES["Q5_1"])
         assert tables()[0].engram_precision == "Q5_1"

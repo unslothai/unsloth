@@ -281,14 +281,14 @@ def _hub_snapshot_of(path: str) -> Optional[tuple[str, Path]]:
     return repo_id, snapshot
 
 
-def _bundled_precisions(snapshot: Path, variants: list, tables: list) -> dict[str, str]:
-    """Quant -> precision of the table this revision holds; another revision may bundle another."""
+def _bundled_precisions(folder: Path, variants: list, tables: list) -> dict[str, str]:
+    """Quant -> precision of the table held in this folder; another revision may bundle another."""
     from core.inference.engram_tables import bundled_table, single_file_bundled_table
     from hub.utils.gguf_lookup_tables import local_lookup_info, shard_names
 
     found = {}
     for v in variants:
-        paths = [snapshot.joinpath(*name.split("/")) for name in shard_names(v.filename or "")]
+        paths = [folder.joinpath(*name.split("/")) for name in shard_names(v.filename or "")]
         held = [(str(p), p.stat().st_size) for p in paths if p.is_file()]
         if len(paths) > 1:
             table = (bundled_table(held, tables) or (None, None))[1]
@@ -319,8 +319,11 @@ def _with_remembered_engram(
     if path is not None:
         from core.inference.llama_cpp import _cached_engram_table
 
-        own_by_quant = own_by_quant | _bundled_precisions(pinned_to, response.variants, tables)
         near = str(pinned_to / ENGRAM_FOLDER)
+        # File names are relative to the opened folder, which may be one quant's.
+        opened = Path(_loader_normalize_path(path)).expanduser()
+        pinned_to = opened.parent if opened.is_file() else opened
+        own_by_quant = own_by_quant | _bundled_precisions(pinned_to, response.variants, tables)
         cached = {t.precision: _cached_engram_table(repo_id, t, near) is not None for t in tables}
     else:
         cached = {t.precision: cached_table_path(repo_id, t) is not None for t in tables}
