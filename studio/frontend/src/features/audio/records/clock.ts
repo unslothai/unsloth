@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 
 import {
   dismissEnded,
@@ -9,17 +9,20 @@ import {
   usePlayback,
 } from "@/features/library/audio-playback";
 
-export function useClock(playing: boolean): number {
-  const [now, setNow] = useState(playbackSeconds);
+/** As `formatSeconds` rounds: a card that shows only these is drawn once a second. */
+export const wholeSeconds = () => Math.round(playbackSeconds());
+
+export function useClock(playing: boolean, seconds: () => number = playbackSeconds): number {
+  const [now, setNow] = useState(seconds);
   const playback = usePlayback();
   // biome-ignore lint/correctness/useExhaustiveDependencies: read again on every change
-  useEffect(() => {
-    const read = () => setNow(playbackSeconds());
+  useLayoutEffect(() => {
+    const read = () => setNow(seconds());
     read();
     if (!playing) return;
     const timer = setInterval(read, 200);
     return () => clearInterval(timer);
-  }, [playing, playback]);
+  }, [playing, playback, seconds]);
   return now;
 }
 
