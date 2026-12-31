@@ -158,7 +158,6 @@ ALL = (
     "LLAMA_RS_PENDING_FIRST",
     "GGML_CUDA_GET_ROWS_JOIN",
     "GGML_CUDA_INPUT_BATCH",
-    # NemoChonk on gfx1201
     "GGML_HIP_MMVQ_MULTI",
     "GGML_HIP_MMVQ_DENSE_UNROLL",
     "GGML_HIP_STEP_FUSE",
@@ -2452,7 +2451,6 @@ def test_nemochonk_writing_set_on_an_r9700_that_holds_it(tmp_path, monkeypatch):
         {"n_gpus": 2},
     ):
         assert _run(binary, whole, **{**r9700, **other}) == off, other
-    # Each switch still turns its own part off.
     monkeypatch.setenv("UNSLOTH_HIP_MMVQ_MULTI", "off")
     done, env = _run(binary, whole, **r9700)
     assert done == [head, wide, "GGML_HIP_MMVQ_DENSE_UNROLL", *STEP_FUSE] and multi not in env

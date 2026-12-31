@@ -19944,7 +19944,6 @@ def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
 
 
 def _nemochonk_r9700(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """UD-IQ2_XXS with the Q8_0 drafter, all on the card, 2 drafts: the launch that was timed."""
     model, draft = (
         _model_file_name(_last_flag_value(cmd, flags))
         for flags in (frozenset({"-m", "--model"}), _LOCAL_DRAFT_FLAGS)
@@ -23999,7 +23998,7 @@ _PIN_OPT_INS = (
             (_CUDA_INPUT_BATCH_ENV, _HIP_INPUT_BATCH_SWITCH, _GGML_GPU_LIB_GLOBS["hip"]),
         )
     ),
-    # NemoChonk UD-IQ2_XXS on one R9700, timed as a set: writing 1.17x. MMVQ_WIDE changes words, not their accuracy.
+    # Timed as a set on the launch _nemochonk_r9700 matches; MMVQ_WIDE changes output words, not accuracy.
     *(
         _PinOptIn(
             name,
