@@ -2003,7 +2003,7 @@ def staying_programs_mib() -> int:
         return 0
 
 
-def _only_other_programs_hold(memory: DeviceMemory) -> bool:
+def _only_other_programs_hold(memory: DeviceMemory, idle_plan: bool = False) -> bool:
     if memory.free_mib is None or memory.total_mib is None:
         return False
     try:
@@ -2011,6 +2011,8 @@ def _only_other_programs_hold(memory: DeviceMemory) -> bool:
         staying = linux_staying_bytes(_loaded_chat_servers)
     except Exception:  # noqa: BLE001
         return False
+    if staying is None and idle_plan:
+        return True  # Studio holds nothing here, and asking CUDA would open the card
     others = other_programs_mib() if staying is None else staying // (1024 * 1024)
     return others > 0 and memory.free_mib + others >= _settle_idle_mib(memory.total_mib)
 
@@ -2039,6 +2041,7 @@ def settled_snapshot_device_memory(
         return snapshot_device_memory(target)
     if device != "cuda":
         return snapshot_device_memory(target)
+    idle_plan = False
     try:
         import torch
         from .diffusion_cuda_graph import sync_other_cards, synchronize_outside_capture
@@ -2062,7 +2065,7 @@ def settled_snapshot_device_memory(
         if attempt == 0 and can_stop is not None and can_stop(best):
             break
         # Another program may stay for ever: one short read shows whether it is leaving.
-        others = attempt == 0 and _only_other_programs_hold(best)
+        others = attempt == 0 and _only_other_programs_hold(best, idle_plan)
         try:
             import time
             time.sleep(min(delay_s, _SETTLE_OTHERS_DELAY_S) if others else delay_s)
