@@ -5974,8 +5974,13 @@ def _write_dcp_inventory(temp):
     os.replace(tmp, path)
 
 
-def _commit_dcp_dir(temp, directory):
-    """One complete copy exists at every point; a missing `temp` means a writer on this filesystem swapped it."""
+def _commit_dcp_dir(
+    temp,
+    directory,
+    replaces = None,
+):
+    """One complete copy exists at every point; a missing `temp` means a writer on this filesystem swapped it.
+    A resume prefers `replaces` (optimizer.pt) to any directory, so it goes when only `temp` is left to find."""
     if not os.path.isdir(temp):
         return
     _write_dcp_inventory(temp)
@@ -5984,6 +5989,8 @@ def _commit_dcp_dir(temp, directory):
         if os.path.lexists(old):
             _remove_tree(old)
         os.rename(directory, old)
+    if replaces is not None:
+        _remove_tree(replaces)
     os.rename(temp, directory)
     _fsync_parent(directory)
     _, temps = _dcp_siblings(directory)
@@ -6044,7 +6051,7 @@ def native_save_optimizer_sharded(
     replaces = None,
 ):
     """Collective: writes only this rank's shards; every rank must see the same directory (shared storage).
-    `replaces` (the full optimizer.pt) goes just before the swap: beside a committed directory it is always newer."""
+    `replaces`: the full optimizer.pt, removed in the swap."""
     import torch.distributed as dist
     import torch.distributed.checkpoint as dcp
     from torch.distributed.checkpoint.state_dict import StateDictOptions, get_optimizer_state_dict
@@ -6069,15 +6076,10 @@ def native_save_optimizer_sharded(
         step = _DCP_SAVE_COUNTER[directory]
     temp = f"{directory}.tmp-{int(step)}"
 
-    def commit():
-        if replaces is not None:
-            _remove_tree(replaces)
-        _commit_dcp_dir(temp, directory)
-
     if not distributed:
         _clear_dcp_temp(temp, directory)
         dcp.save(state, checkpoint_id = temp, process_group = group)
-        commit()
+        _commit_dcp_dir(temp, directory, replaces)
         return state
     from .fsdp2_save import WriterFailed, _writers_in_turn
     from .tp_native import _flag_device
@@ -6138,7 +6140,7 @@ def native_save_optimizer_sharded(
     _writers_in_turn(
         dist,
         leaders,
-        commit,
+        lambda: _commit_dcp_dir(temp, directory, replaces),
         group = group,
         name = "unsloth_fsdp2_dcp_commit",
     )
@@ -7467,7 +7469,7 @@ def _install_trainer_hooks():
                 f"in {checkpoint} (node-local storage?); every rank must read the same checkpoint."
             )
         if sharded and full:
-            # A sharded save removes optimizer.pt before its swap, so a later save wrote this one.
+            # A sharded save removes optimizer.pt in its swap, so a later save wrote this one.
             from .tp_native import _print_rank0
             _print_rank0(
                 f"Unsloth: {checkpoint}/{_OPTIMIZER_DCP_DIR} was left by an older run; resuming from the "

@@ -606,3 +606,23 @@ def test_resolve_dcp_dir_prefers_the_complete_copy(tmp_path):
     assert native._resolve_dcp_dir(d) is None
     make(d)
     assert native._resolve_dcp_dir(d) == d
+
+
+def test_a_failed_swap_keeps_the_full_optimizer(tmp_path, monkeypatch):
+    native = _load_native()
+    d, full = str(tmp_path / "optimizer_dcp"), tmp_path / "optimizer.pt"
+    for path in (d, d + ".tmp-2"):
+        os.makedirs(path)
+        open(os.path.join(path, ".metadata"), "wb").close()
+    full.write_bytes(b"x")
+
+    def broken(temp):
+        raise OSError(28, "No space left on device (injected)")
+
+    with monkeypatch.context() as m:
+        m.setattr(native, "_write_dcp_inventory", broken)
+        with pytest.raises(OSError):
+            native._commit_dcp_dir(d + ".tmp-2", d, str(full))
+    assert full.exists()
+    native._commit_dcp_dir(d + ".tmp-2", d, str(full))
+    assert os.listdir(tmp_path) == ["optimizer_dcp"]
