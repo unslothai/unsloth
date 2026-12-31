@@ -10996,7 +10996,7 @@ def _specs_that_hold_torch(*wanted: str) -> "list[str]":
         constraints, temps = _effective_constraints()
         limits = ["-c", _uv_safe_path(constraints)] if CONSTRAINTS.is_file() else []
         cmd, env = _pinned_cmd_and_env(
-            _build_uv_cmd((*upgrade, *wanted, *specs, "--dry-run")) + limits
+            _build_uv_cmd((*upgrade, *wanted, *specs, "--dry-run", "--color", "never")) + limits
         )
         try:
             done = subprocess.run(
