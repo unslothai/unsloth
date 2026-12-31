@@ -8,6 +8,7 @@ import {
   DEFAULT_RESOLUTION,
   defaultSizeFor,
   resolutionFor,
+  sameSize,
   startSizeAfterPick,
 } from "../src/features/images/image-generation-defaults.ts";
 import { handler } from "./helpers/page-code.ts";

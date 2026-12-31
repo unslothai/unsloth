@@ -112,6 +112,7 @@ function images() {
     sortedLorasRef: { current: [] },
     quantRevert: { current: null },
     pageSize: { current: null },
+    setPageSize: (size: unknown) => (form.pageSize.current = size),
     modelSelectionAction: "load",
     familyOverride: "auto",
     claimImageRecipe: claims.claim,
