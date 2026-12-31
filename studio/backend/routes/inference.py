@@ -48682,7 +48682,7 @@ async def _studio_embeddings(
             inputs,
             model_name = model_name,
             normalize = True,
-            **({"prompt_tokens": prompt_tokens} if usage_cap.enabled() else {}),
+            prompt_tokens = prompt_tokens,
         )
         return vectors, identity, prompt_tokens, limit
 
