@@ -80,6 +80,8 @@ def test_training_rows_and_preview_use_the_repaired_template(tmp_path, monkeypat
     pytest.importorskip("unsloth.tokenizer_utils")
     import core.training.trainer as trainer_mod
 
+    if not hasattr(trainer_mod.UnslothTrainer, "pre_detect_and_load_tokenizer"):
+        pytest.skip("A Mac loads the tokenizer with the model")
     source = _saved_tokenizer(tmp_path / "Qwen3-4B-Instruct-2507")
     monkeypatch.setattr(trainer_mod, "detect_audio_type_checked", lambda *a, **kw: (None, True))
     monkeypatch.setattr(trainer_mod, "is_vision_model", lambda *a, **kw: False)
