@@ -36,6 +36,9 @@ _stub_if_missing("unsloth.chat_templates", ("get_chat_template",))
 _stub_if_missing("trl", ("SFTTrainer", "SFTConfig"))
 
 from core.training import trainer as tmod  # noqa: E402
+from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
+
+install_peft_torchao_dispatch_guard()
 
 for _name in reversed(_STUBBED):
     sys.modules.pop(_name, None)
@@ -292,6 +295,9 @@ def _tiny(name):
             depth = 1, hidden_size = 16, intermediate_size = 24, num_heads = 2, out_hidden_size = 32
         )
     config = getattr(transformers, f"{name}Config")(text_config = text, vision_config = vision)
+    config.text_config.use_cache = (
+        False  # Transformers 5.5 asks the cache for a linear attention layer
+    )
     full = getattr(transformers, f"{name}ForConditionalGeneration")(config).float().eval()
     decoder = getattr(transformers, f"{name}ForCausalLM")(config.text_config).float().eval()
     if name == "Llama4":

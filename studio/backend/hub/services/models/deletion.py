@@ -1082,6 +1082,30 @@ def _inference_backend_blocks_delete(repo_id: str) -> bool:
     return False
 
 
+def _reads_file_under(files, target: str) -> bool:
+    return any(
+        Path(f).is_absolute() and _loaded_id_matches_repo(str(f), target) for f in files if f
+    )
+
+
+def _media_files(engine, status: dict) -> list[str]:
+    """Local files a loaded Images or Video model reads. status() names a loose file as its folder plus gguf_filename."""
+    files = [str(f) for f in getattr(engine, "loaded_files", tuple)()]
+    folder, name = status.get("repo_id"), status.get("gguf_filename")
+    if folder and name and Path(str(folder)).is_absolute():
+        from core.inference.video_moe_pair import moe_partner_filename
+        files += [str(Path(folder) / n) for n in (name, moe_partner_filename(name)) if n]
+    return files
+
+
+def _loads_from_folder_of(repo_ids, target: str) -> bool:
+    """A load in flight names only its folder, so every file in that folder waits for it."""
+    parent = Path(target).parent
+    return Path(target).is_absolute() and any(
+        Path(str(r)).is_absolute() and _resolved(r) == _resolved(parent) for r in repo_ids if r
+    )
+
+
 def _diffusion_blocks_delete(repo_id: str) -> Optional[str]:
     try:
         from core.inference.gpu_arbiter import DIFFUSION
@@ -1096,6 +1120,8 @@ def _diffusion_blocks_delete(repo_id: str) -> Optional[str]:
     if status.get("loaded") and status.get("repo_id"):
         if _loaded_id_matches_repo(str(status["repo_id"]), repo_id):
             return "Unload the model before deleting"
+        if _reads_file_under(_media_files(engine, status), repo_id):
+            return "Unload the model before deleting"
     # sd.cpp re-reads companion VAE and text-encoder files every generation.
     for lid in getattr(engine, "loaded_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
@@ -1103,6 +1129,10 @@ def _diffusion_blocks_delete(repo_id: str) -> Optional[str]:
     for lid in getattr(engine, "loading_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "An Images model load is using this repo; wait for it to finish"
+    if _loads_from_folder_of(
+        getattr(engine, "loading_repo_ids", tuple)(), repo_id
+    ) or _reads_file_under(getattr(engine, "loading_files", tuple)(), repo_id):
+        return "An Images model load is using this folder; wait for it to finish"
     for lid in getattr(engine, "draining_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "An Images model load is still releasing this repo; wait for it to finish"
@@ -1200,12 +1230,16 @@ def _video_blocks_delete(repo_id: str) -> Optional[str]:
             held = status.get(key)
             if held and _loaded_id_matches_repo(str(held), repo_id):
                 return "Unload the model before deleting"
+        if _reads_file_under(_media_files(backend, status), repo_id):
+            return "Unload the model before deleting"
     for lid in getattr(backend, "loaded_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "Unload the model before deleting"
     for lid in getattr(backend, "loading_repo_ids", tuple)():
         if _loaded_id_matches_repo(str(lid), repo_id):
             return "A Video model load is using this repo; wait for it to finish"
+    if _loads_from_folder_of(getattr(backend, "loading_repo_ids", tuple)(), repo_id):
+        return "A Video model load is using this folder; wait for it to finish"
     return None
 
 
@@ -1218,14 +1252,18 @@ def _is_companion_base_repo(repo_id: str) -> bool:
         return False
 
 
-def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
+def _variant_is_a_required_companion_asset(
+    repo_id: str,
+    variant: str,
+    own_files = (),
+) -> bool:
     from hub.services.models import cache_inventory
     from hub.utils import companion_assets
     from hub.utils.gguf import extract_quant_label
 
     try:
         wanted = companion_assets.required_companion_asset_files(
-            cache_inventory.all_hf_cache_scans()
+            cache_inventory.all_hf_cache_scans(), own_files
         ).get((repo_id or "").strip().lower(), set())
         target = (variant or "").strip().lower()
         return any(extract_quant_label(name).lower() == target for name in wanted)
@@ -1235,12 +1273,14 @@ def _variant_is_a_required_companion_asset(repo_id: str, variant: str) -> bool:
 
 
 def _companion_share_blocks_delete(
-    repo_id: str, also_deleting: Sequence[str] = ()
+    repo_id: str,
+    also_deleting: Sequence[str] = (),
+    own_files = None,
 ) -> Optional[str]:
     from hub.services.models import companion_cleanup
 
     holders = companion_cleanup.companion_dependents(
-        repo_id, ignore_repo_ids = [repo_id, *also_deleting]
+        repo_id, ignore_repo_ids = [repo_id, *also_deleting], own_files = own_files
     )
     if not holders:
         return None
@@ -1251,6 +1291,12 @@ def _companion_share_blocks_delete(
     return (
         f"{repo_id} holds the text encoder, VAE and tokenizer that {shown} still "
         "needs. Delete those models first, then remove these shared assets."
+        + (
+            " A file in one of your own folders also stops counting once you remove that folder "
+            "from the model folders."
+            if {file.name for file in own_files or ()} & set(holders)
+            else ""
+        )
     )
 
 
@@ -1309,6 +1355,50 @@ def _refuse_undeletable_copies(
                 status_code = 409,
                 detail = f"Studio cannot remove {path.name}; check its folder permissions. Nothing was deleted.",
             )
+
+
+async def delete_model_and_its_parts_response(
+    repo_id: str,
+    variant: Optional[str] = None,
+    hf_token: Optional[str] = None,
+    cache_path: Optional[str] = None,
+    only_if_orphan: bool = False,
+    delete_with: Sequence[tuple[str, Optional[str]]] = (),
+):
+    account_access.require_installation_owner()
+    parts: list[dict] = []
+    if not only_if_orphan:
+        from hub.services.models import companion_cleanup
+        try:
+            impact = await companion_cleanup.delete_impact_response(
+                repo_id, variant, cache_path, hf_token
+            )
+            parts = impact.get("own_parts") or []
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not list the part repositories of %s: %s", repo_id, exc)
+    result = await delete_cached_model_response(
+        repo_id,
+        variant,
+        hf_token,
+        cache_path,
+        only_if_orphan = only_if_orphan,
+        delete_with = delete_with,
+    )
+    gone = []
+    for part in parts:
+        try:
+            await delete_cached_model_response(
+                part["repo_id"], None, hf_token, part["cache_path"], only_if_orphan = True
+            )
+            gone.append(part["repo_id"])
+        except HTTPException as exc:
+            logger.warning(
+                "Kept %s after deleting %s: %s",
+                part["repo_id"],
+                repo_id,
+                download_registry.scrub_secrets(str(exc.detail), hf_token = hf_token),
+            )
+    return {**result, "also_deleted": gone} if gone else result
 
 
 async def delete_cached_model_response(
@@ -1619,10 +1709,16 @@ def _delete_cached_model_blocking(
             )
 
     # A companion base delete, even of one required GGUF variant, can leave installed models unloadable.
-    guard_this_delete = variant is None or _variant_is_a_required_companion_asset(repo_id, variant)
-    if guard_this_delete and _is_companion_base_repo(repo_id):
+    if _is_companion_base_repo(repo_id):
+        from hub.services.models.own_model_files import own_model_files
+
+        shared_detail = None
         try:
-            shared_detail = _companion_share_blocks_delete(repo_id, also_deleting)
+            own = own_model_files(cache_inventory.all_hf_cache_scans(), fresh = True)
+            if variant is None or _variant_is_a_required_companion_asset(
+                repo_id, variant, own.files
+            ):
+                shared_detail = _companion_share_blocks_delete(repo_id, also_deleting, own.files)
         except Exception as e:
             logger.warning(f"Companion dependency check failed for {repo_id}; refusing delete: {e}")
             raise HTTPException(
@@ -1634,6 +1730,14 @@ def _delete_cached_model_blocking(
             )
         if shared_detail:
             raise HTTPException(status_code = 400, detail = shared_detail)
+        if only_if_orphan and own.unread:
+            raise HTTPException(
+                status_code = 409,
+                detail = (
+                    "Unsloth cannot read one of your model folders now, and a model there may need "
+                    f"{repo_id}. Connect the drive or remove that folder from the model folders first."
+                ),
+            )
 
     try:
         sibling_active = bool(

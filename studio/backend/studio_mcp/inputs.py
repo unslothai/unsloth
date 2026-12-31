@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import re
@@ -12,12 +13,13 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Optional, Union
 
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BeforeValidator, ConfigDict, Field, model_validator
 
 from studio_mcp.caller import Caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
 from studio_mcp.media import image_gallery_path, video_frame_path, video_gallery_path
+from utils.lazy_model import BaseModel
 
 PATH_REMOTE = (
     "File paths work only when the agent runs on the Unsloth Studio computer. "
@@ -67,8 +69,11 @@ class ImageInput(BaseModel):
         return self
 
 
-# These have no blank value, so filled in without a source they mean nothing.
 _DETAILS = {"frame", "start_s", "end_s"}
+
+
+def _default_detail(value: Any) -> bool:
+    return value in ("first", 0, "0") or _blank_to_none(value) is None
 
 
 def _skip_blank_media(model: type[BaseModel]) -> BeforeValidator:
@@ -76,7 +81,8 @@ def _skip_blank_media(model: type[BaseModel]) -> BeforeValidator:
         if isinstance(value, dict):
             # An unknown key is a misspelled source, which must fail.
             return value.keys() <= model.model_fields.keys() and all(
-                key in _DETAILS or _blank_to_none(item) is None for key, item in value.items()
+                _default_detail(item) if key in _DETAILS else _blank_to_none(item) is None
+                for key, item in value.items()
             )
         return _blank_to_none(value) is None
 
@@ -137,7 +143,7 @@ async def resolve_image(
     mimes: tuple[str, ...] = IMAGE_MIMES,
 ) -> tuple[bytes, str]:
     if image.path is not None:
-        data = read_local(caller, image.path, max_bytes)
+        data = await asyncio.to_thread(read_local, caller, image.path, max_bytes)
     elif image.data_url is not None:
         match = _DATA_URL.match(image.data_url)
         if match is None:
@@ -261,7 +267,7 @@ async def upload_audio(caller: Caller, data: bytes, name: str) -> str:
 
 async def audio_ref(caller: Caller, audio: AudioInput) -> dict[str, str]:
     if audio.is_upload:
-        data, name = audio_bytes(caller, audio)
+        data, name = await asyncio.to_thread(audio_bytes, caller, audio)
         return {"input_id": await upload_audio(caller, data, name)}
     if audio.video_id is not None:
         trim = {"start_s": audio.start_s, "end_s": audio.end_s}

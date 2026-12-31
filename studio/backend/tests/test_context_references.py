@@ -861,3 +861,13 @@ def test_a_turn_returns_although_the_block_then_holds_only_the_notes():
         out, later = fit(messages, sticky_dropped = info["dropped_messages"], sticky_notes = size)
         assert not later["checkpoint_started"] and answer in out
         assert later["prompt_tokens_after"] <= prompt_budget(4000, 300) + 75
+
+
+def test_a_python_path_note_preserves_the_excerpt_of_the_matching_paste_only():
+    note = (
+        "[ORDER.txt: its text is below, so answer from it. For calculations, the python tool "
+        'has the file at path = ".unsloth_attachments/123456789abc/ORDER.txt"]\n'
+    )
+    assert _fit(_history(note + ORDER))[0][0] == _fit(_history(ORDER))[0][0]
+    for prefix in ("Review this.\n" + note, note.replace("ORDER", "OTHER")):
+        assert "TAMARIND" not in _fit(_history(prefix + ORDER))[0][0]["content"]

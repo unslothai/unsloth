@@ -207,6 +207,53 @@ def test_a_downloaded_model_is_loaded_again_without_a_request(hub):
     assert _pick(hub) == (files, 0)
 
 
+def _plan_again(hub):
+    backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._cancel_event = threading.Event()
+    intent = GgufLoadIntent(model_identifier = REPO, hf_repo = REPO, hf_variant = QUANT, is_vision = True)
+    files = []
+
+    @llama_cpp._with_gguf_load_marker
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        for _ in range(2):
+            hub.asked.clear()
+            _fetch_files.__wrapped__(self, intent)
+            files.append([Path(path).name for path in self.files if path])
+        return True
+
+    load(backend, intent)
+    assert files[0] == files[1]
+    return files[1], list(hub.asked)
+
+
+def test_a_load_that_plans_again_asks_for_no_listing_twice(hub):
+    assert _plan_again(hub) == ([MAIN, VISION], [])
+
+
+def test_a_refused_listing_is_asked_for_again_in_the_same_load(hub):
+    hub.down = 503
+    session = hub_replay._ChatSession(REPO, hub_replay._Session("k", None, None), None, None)
+    token = hub_replay._mine.set(session)
+    try:
+        hub_replay._install()
+        hub_replay.keep_answers()
+        ask = lambda: huggingface_hub.HfApi().model_info(REPO, token = False)  # noqa: E731
+        with pytest.raises(Exception, match = "503"):
+            ask()
+        hub.down, sent = None, len(hub.asked)
+        assert ask().sha == ask().sha == OLD
+        assert len(hub.asked) == sent + 1
+        with hub_replay.always_live():
+            ask()
+        assert len(hub.asked) == sent + 2
+    finally:
+        hub_replay._mine.reset(token)
+
+
 def test_a_first_load_waits_for_one_unanswered_question(hub, monkeypatch):
     monkeypatch.setattr(hub_replay, "_HASTY_WAIT_SECONDS", 0.5)
     hub.down = "silent"

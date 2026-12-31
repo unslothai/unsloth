@@ -17,6 +17,7 @@ import {
   type ReactNode,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -40,7 +41,7 @@ import { recordKind, recordTitle } from "@/features/audio/records/use-record";
 import { ClipArt, members } from "@/features/audio/simple/clip-list";
 import { useSeenSound } from "@/features/audio/simple/item-wave";
 import { Wave } from "@/features/audio/simple/wave";
-import { usePlayback } from "@/features/library/audio-playback";
+import { usePlaybackOf } from "@/features/library/audio-playback";
 import {
   downloadLibraryItems,
   editLibraryImage,
@@ -57,6 +58,7 @@ import { LibraryRecordPlay } from "@/features/library/components/library-record"
 import { useLibraryThumbnail } from "@/features/library/hooks";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
+import { canJoin, joinItems } from "@/features/video/join-clips";
 import { useT } from "@/i18n";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
 import { GALLERY_ITEM_DRAG_TYPE } from "@/hooks/use-strip-reorder";
@@ -82,6 +84,7 @@ import {
   ExampleEntries,
   type ExampleUse,
   ExampleViewer,
+  type ToolStart,
   type WallExample,
   downloadExample,
   exampleKey,
@@ -94,7 +97,8 @@ import {
   removeExamples,
   useLoadedExampleMarks,
 } from "./example-marks";
-import { useWallStacks } from "./use-wall-stacks";
+import { useRests, useWallStacks } from "./use-wall-stacks";
+import { ViewerPlace } from "./viewer-place";
 import {
   archiveFromWall,
   deleteFromWall,
@@ -102,6 +106,7 @@ import {
   finishDeletes,
   moveOnWall,
 } from "./wall-actions";
+import { WallDownload } from "./wall-download";
 import {
   type WallMedia,
   clockText,
@@ -116,7 +121,7 @@ import {
   wallName,
   wallRatio,
 } from "./wall-items";
-import { RunViewer, previewBlur } from "./run-viewer";
+import { RunViewer, previewBlur, runText } from "./run-viewer";
 import {
   SingleMedia,
   SingleStage,
@@ -142,7 +147,9 @@ export interface WallPending {
   ratio: number;
   label: string;
   progress: number | null;
+  run?: string;
   steps?: readonly [done: number, total: number];
+  left?: string;
   preview?: string;
 }
 
@@ -154,9 +161,9 @@ const TILE_NOTE =
 const TILE_BUTTON =
   "grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-white shadow-none outline-none drop-shadow-[0_1px_2px_rgb(0_0_0/0.6)] backdrop-blur-none transition-transform hover:scale-115 hover:bg-transparent hover:text-white focus-visible:bg-transparent focus-visible:ring-2 focus-visible:ring-white aria-expanded:bg-transparent aria-expanded:text-white motion-reduce:transition-none motion-reduce:hover:scale-100 dark:hover:bg-transparent dark:focus-visible:bg-transparent";
 const TILE_SHADE =
-  "pointer-events-none absolute inset-0 rounded-[14px] bg-linear-to-b from-black/45 via-black/10 to-black/40 pointer-coarse:hidden";
+  "pointer-events-none absolute inset-0 rounded-[var(--tile-corner,14px)] bg-linear-to-b from-black/45 via-black/10 to-black/40 pointer-coarse:hidden";
 const TOP_SHADE =
-  "pointer-events-none absolute inset-x-0 top-0 h-24 rounded-t-[14px] bg-linear-to-b from-black/40 to-transparent pointer-coarse:hidden";
+  "pointer-events-none absolute inset-x-0 top-0 h-24 rounded-t-[var(--tile-corner,14px)] bg-linear-to-b from-black/40 to-transparent pointer-coarse:hidden";
 const ON_HOVER =
   "opacity-0 transition-opacity group-data-[keyboard]/tile:opacity-100 group-hover/tile:opacity-100";
 const DOT_ON_HOVER = cn(ON_HOVER, "pointer-coarse:opacity-100");
@@ -169,18 +176,19 @@ const FILES: Record<WallMedia, string> = {
 };
 const GALLERY_KINDS: GalleryKind[] = ["images", "videos", "audio"];
 
-function PendingTile({
+export function PendingTile({
   tile,
   onOpen,
 }: { tile: WallPending; onOpen?: () => void }) {
-  const { progress, steps, preview, label } = tile;
+  const { progress, run, steps, left, preview, label } = tile;
   const count =
     steps?.[0] ??
     (progress !== null && progress < 1 ? Math.round(progress * 100) : null);
   return (
     <div
       data-testid="wall-pending"
-      className="create-pop create-develop @container/tile absolute inset-0 overflow-hidden rounded-[14px]"
+      data-covered={preview ? "" : undefined}
+      className="create-pop create-develop @container/tile absolute inset-0 overflow-hidden rounded-[var(--tile-corner,14px)]"
     >
       {preview && (
         <img
@@ -191,14 +199,20 @@ function PendingTile({
         />
       )}
       <div
+        data-testid="run-status"
         data-over={preview ? "" : undefined}
-        className="create-count absolute inset-0 flex items-end justify-end px-4 py-3"
+        className="create-count absolute inset-0 flex flex-col items-end justify-end px-4 py-3 text-right *:max-w-full"
       >
-        <span className="sr-only">{label}</span>
+        <span className="sr-only">{runText(tile)}</span>
+        {run && (
+          <span aria-hidden={true} className="truncate text-ui-12 font-medium">
+            {run}
+          </span>
+        )}
         <span
           aria-hidden={true}
           className={cn(
-            "shimmer shimmer-spread-70 min-w-0 truncate motion-reduce:animate-none",
+            "shimmer shimmer-spread-70 truncate motion-reduce:animate-none",
             count !== null ? "font-heading" : "text-ui-14 font-medium",
           )}
         >
@@ -210,9 +224,14 @@ function PendingTile({
               <small>{steps ? `/${steps[1]}` : "%"}</small>
             </span>
           ) : (
-            label.split(" • ")[0]
+            label.split(" \u2022 ")[0]
           )}
         </span>
+        {left && (
+          <span aria-hidden={true} className="truncate text-ui-13 font-medium tabular-nums">
+            {left}
+          </span>
+        )}
       </div>
       {onOpen && (
         <button
@@ -221,7 +240,7 @@ function PendingTile({
           aria-label="Watch it being made"
           title={label}
           onClick={onOpen}
-          className="absolute inset-0 cursor-zoom-in rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="absolute inset-0 cursor-zoom-in rounded-[var(--tile-corner,14px)] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         />
       )}
     </div>
@@ -392,7 +411,7 @@ const WallTile = memo(function WallTile({
       aria-pressed={picking ? ticked : undefined}
       onClick={(event) => onPress(item, event)}
       className={cn(
-        "absolute inset-0 rounded-[14px] outline-none",
+        "absolute inset-0 rounded-[var(--tile-corner,14px)] outline-none",
         keyboard &&
           "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         ticked && "ring-3 ring-foreground",
@@ -445,7 +464,7 @@ const WallTile = memo(function WallTile({
       onBlur={() => setKeyboard(false)}
       onContextMenu={(event) => picking || openOnRightClick(event, setMenuOpen)}
     >
-      <div className="absolute inset-0 overflow-hidden rounded-[14px] bg-muted">
+      <div className="absolute inset-0 overflow-hidden rounded-[var(--tile-corner,14px)] bg-muted">
         {large && <SingleMedia item={item} />}
         {sound && !large && <SoundTile item={item} />}
         {url && (
@@ -568,9 +587,8 @@ const WallTile = memo(function WallTile({
 function SoundTile({ item }: { item: LibraryItem }) {
   const items = useLibraryStore((s) => s.items);
   const all = useMemo(() => members(item, items), [item, items]);
-  const { track, playing, ended } = usePlayback();
+  const playback = usePlaybackOf(item.id);
   const [box, sound] = useSeenSound(item);
-  const loaded = track?.id === item.id && !ended;
   const length = item.audio?.durationS ?? item.media?.durationS ?? sound?.seconds ?? null;
   return (
     <span ref={box} className="absolute inset-0 block text-white">
@@ -579,8 +597,8 @@ function SoundTile({ item }: { item: LibraryItem }) {
       <Wave
         sound={sound}
         length={length}
-        loaded={loaded}
-        playing={loaded && playing}
+        loaded={playback !== "off"}
+        playing={playback === "playing"}
         height={64}
         name={recordTitle(item)}
         className="absolute! inset-x-4 top-[38%] -translate-y-1/2 [&>div:first-child]:opacity-55!"
@@ -605,7 +623,7 @@ function WaitingTiles({ width, count }: { width: number; count: number }) {
           // biome-ignore lint/suspicious/noArrayIndexKey: fixed tiles
           key={index}
           style={{ ...spot }}
-          className="absolute rounded-[14px] bg-muted"
+          className="absolute rounded-[var(--tile-corner,14px)] bg-muted"
         />
       ))}
     </div>
@@ -665,27 +683,20 @@ export function ExampleTile({
         alt=""
         draggable={false}
         decoding="async"
-        className="size-full rounded-[14px] bg-muted object-cover"
+        className="size-full rounded-[var(--tile-corner,14px)] bg-muted object-cover"
       />
       <button
         type="button"
         tabIndex={tabIndex}
         data-open=""
-        aria-label={
-          picking
-            ? `Select: ${example.name}`
-            : toolStart
-              ? `${toolStart.label}: ${example.name}`
-              : example.name
-        }
+        aria-label={picking ? `Select: ${example.name}` : example.name}
         aria-pressed={picking ? pick.ticked : undefined}
         onClick={(event) => {
           if (pick?.press(event)) return;
-          if (toolStart) act();
-          else setViewing(exampleKey(example));
+          setViewing(exampleKey(example));
         }}
         className={cn(
-          "absolute inset-0 cursor-pointer rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+          "absolute inset-0 cursor-pointer rounded-[var(--tile-corner,14px)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
           large && "cursor-zoom-in",
           picking && "z-20",
           picking && pick.ticked && "ring-3 ring-foreground",
@@ -769,11 +780,42 @@ export function ExampleTile({
   );
 }
 
-export interface ToolStart {
-  label: string;
-  icon: IconSvgElement;
-  onPick: (example: WallExample) => void;
-}
+type PressTile = (
+  id: string,
+  event: MouseEvent<HTMLElement>,
+  onDot?: boolean,
+) => boolean;
+
+const WallExampleTile = memo(function WallExampleTile({
+  example,
+  picking,
+  ticked,
+  onPress,
+  ...tile
+}: {
+  example: WallExample;
+  active: boolean;
+  stop: boolean;
+  picking: boolean;
+  ticked: boolean;
+  onPress: PressTile;
+  onUse: (example: WallExample, use: ExampleUse) => void;
+  toolStart?: ToolStart;
+}) {
+  const id = exampleKey(example);
+  return (
+    <ExampleTile
+      {...tile}
+      example={example}
+      pick={{
+        on: picking,
+        ticked,
+        press: (event) => onPress(id, event),
+        onPick: (event) => void onPress(id, event, true),
+      }}
+    />
+  );
+});
 
 export function MediaWall({
   active,
@@ -798,6 +840,7 @@ export function MediaWall({
   toolStart?: ToolStart;
   empty: ReactNode;
 }) {
+  const download = useContext(WallDownload);
   const all = useLibraryStore((s) => s.items);
   const status = useLibraryStore((s) => s.status);
   const refresh = useLibraryStore((s) => s.refresh);
@@ -811,12 +854,15 @@ export function MediaWall({
   const starred = useCreateView((s) => s.starred) || tab;
   const showNew = useCreateView((s) => s.showNew);
   const tileHeight = useCreateView((s) => s.tileHeight);
+  const rounded = useCreateView((s) => s.rounded);
   const picked = useCreateView((s) => s.picked);
   const setPicked = useCreateView((s) => s.setPicked);
   const setViewing = useCreateView((s) => s.setViewing);
   const one: SingleKind = kind === "audio" ? "image" : kind;
   const mixed = useOnlyFavorites();
-  const single = useCreateView((s) => kind !== "audio" && s.single[kind]) && !(toolStart || mixed);
+  const single =
+    useCreateView((s) => kind !== "audio" && s.single[kind]) &&
+    !(toolStart || mixed);
   const asked = useCreateView((s) => s.subject[one]);
   const setSubject = useCreateView((s) => s.setSubject);
   const viewing = useCreateView((s) => s.viewing);
@@ -982,7 +1028,8 @@ export function MediaWall({
   const removed = (examples ?? [])
     .map(({ id }) => id)
     .filter((id) => marks[id] === "removed");
-  const none = items.length === 0;
+  const rests = useRests(active, items.length > 0);
+  const none = items.length === 0 && !rests;
   const forTool = Boolean(toolStart);
   const offered = useMemo(() => {
     if (!examples || !marked || status !== "ready") return;
@@ -1044,8 +1091,9 @@ export function MediaWall({
     [active, setPicked],
   );
   const navigate = useNavigate();
-  const page = useRef({ action, onEnhance, menuItems });
-  page.current = { action, onEnhance, menuItems };
+  const handed = { action, onEnhance, menuItems, onExample, toolStart, places };
+  const page = useRef(handed);
+  page.current = handed;
   // Stable, or every tile redraws on each progress tick.
   const tileMenu = useCallback(
     (item: LibraryItem) => page.current.menuItems?.(item),
@@ -1066,18 +1114,46 @@ export function MediaWall({
     },
     [navigate],
   );
-  const pick = useCallback(
-    (id: string, event: MouseEvent<HTMLElement>, onDot = false) => {
+  const takeExample = useCallback(
+    (example: WallExample, use: ExampleUse) =>
+      page.current.onExample?.(example, use),
+    [],
+  );
+  const pickOne = useCallback(
+    (id: string) => setSubject(one, id),
+    [setSubject, one],
+  );
+  const leaveOne = useCallback(
+    () => useCreateView.getState().setSingle(one, false),
+    [one],
+  );
+  const toolLabel = toolStart?.label;
+  const toolIcon = toolStart?.icon;
+  const tileTool = useMemo(
+    () =>
+      toolLabel !== undefined && toolIcon
+        ? {
+            label: toolLabel,
+            icon: toolIcon,
+            onPick: (example: WallExample) =>
+              page.current.toolStart?.onPick(example),
+          }
+        : undefined,
+    [toolLabel, toolIcon],
+  );
+  const pick = useCallback<PressTile>(
+    (id, event, onDot = false) => {
       const { picked: now } = useCreateView.getState();
       // Safari does not focus a clicked button.
       event.currentTarget.focus();
-      if (event.shiftKey) setPicked(extended(now, id, places, null));
+      if (event.shiftKey)
+        setPicked(extended(now, id, page.current.places, null));
       else if (onDot || now.on || event.metaKey || event.ctrlKey)
         setPicked(toggled(now, id));
       else return false;
       return true;
     },
-    [places, setPicked],
+    [setPicked],
   );
   const press = useCallback(
     (item: LibraryItem, event: MouseEvent<HTMLElement>) => {
@@ -1172,6 +1248,15 @@ export function MediaWall({
     () => inOwnOrder && new Set(order.map(wallMedia)).size === 1,
     [order, inOwnOrder],
   );
+  const moving = useRef(false);
+  const move = useCallback((id: string, afterId: string | null) => {
+    const stack = stacks.find(({ item }) => item.id === id);
+    if (!stack || moving.current) return;
+    moving.current = true;
+    void moveOnWall(tileMoves(stack, afterId, all)).finally(() => {
+      moving.current = false;
+    });
+  }, [stacks, all]);
   const dragProps = (id: string) => ({
     draggable: true,
     onDragStart: (event: DragEvent<HTMLElement>) => {
@@ -1207,9 +1292,7 @@ export function MediaWall({
       const rest = order.filter((other) => other !== from);
       const at = rest.indexOf(cue.id) + (cue.after ? 1 : 0);
       if (cue.id === from || order[at] === from) return;
-      const stack = stacks.find(({ item }) => item.id === from);
-      if (!stack) return;
-      void moveOnWall(tileMoves(stack, rest[at - 1] ?? null, all));
+      move(from, rest[at - 1] ?? null);
     },
   });
 
@@ -1265,7 +1348,7 @@ export function MediaWall({
       places.indexOf(used ?? "") + shown.length,
     ),
   );
-  const nothing = items.length === 0 && shown.length === 0 && !offered;
+  const nothing = none && shown.length === 0 && !offered;
   const waiting =
     nothing &&
     status !== "error" &&
@@ -1299,9 +1382,10 @@ export function MediaWall({
           (item && wallMedia(item.id) === "image" ? item.media?.width : undefined) ??
           undefined
         }
-        onPick={(id) => setSubject(one, id)}
-        onExample={onExample}
-        onLeave={() => useCreateView.getState().setSingle(one, false)}
+        onPick={pickOne}
+        onExample={onExample && takeExample}
+        onLeave={leaveOne}
+        onMove={sortable ? move : null}
         onRemove={() => {
           if (example) void removeExample(example.id);
           else if (item) void deleteFromWall(tileMembers(item, all));
@@ -1340,7 +1424,13 @@ export function MediaWall({
   };
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col" data-gallery-pane="">
+    <div
+      className={cn(
+        "relative flex min-h-0 flex-1 flex-col",
+        kind === "image" && (single || !rounded) && "[--tile-corner:0px]",
+      )}
+      data-gallery-pane=""
+    >
       <output className="sr-only">{news}</output>
       {single && !nothing ? drawOne() : single && waiting ? <SingleWaiting /> : (
       <div
@@ -1437,19 +1527,15 @@ export function MediaWall({
                       style={style}
                       data-wall-id={exampleKey(example)}
                     >
-                      <ExampleTile
+                      <WallExampleTile
                         example={example}
                         active={active}
                         stop={index === stopAt}
-                        onUse={onExample as NonNullable<typeof onExample>}
-                        toolStart={toolStart}
-                        pick={{
-                          on: picked.on,
-                          ticked: picked.ids.has(exampleKey(example)),
-                          press: (event) => pick(exampleKey(example), event),
-                          onPick: (event) =>
-                            void pick(exampleKey(example), event, true),
-                        }}
+                        picking={picked.on}
+                        ticked={picked.ids.has(exampleKey(example))}
+                        onPress={pick}
+                        onUse={takeExample}
+                        toolStart={tileTool}
                       />
                     </li>
                   );
@@ -1499,15 +1585,23 @@ export function MediaWall({
       </div>
       )}
       {watchedTile && active && (
-        <RunViewer
-          tile={watchedTile}
-          noun={one}
-          keepRailRoom={items.length > 0}
-          onClose={() => setWatched(null)}
-        />
+        <ViewerPlace>
+          <RunViewer
+            tile={watchedTile}
+            noun={one}
+            keepRailRoom={items.length > 0}
+            onClose={() => setWatched(null)}
+          />
+        </ViewerPlace>
       )}
       {offered && onExample && active && (
-        <ExampleViewer examples={offered} onUse={onExample} />
+        <ViewerPlace>
+          <ExampleViewer
+            examples={offered}
+            onUse={onExample}
+            toolStart={toolStart}
+          />
+        </ViewerPlace>
       )}
       {picked.on && (
         <div className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--create-dock-height,180px)-4.75rem)]">
@@ -1539,10 +1633,15 @@ export function MediaWall({
                   ),
                 );
             }}
-            onDownload={() => {
-              if (pickedItems.length > 0) void downloadLibraryItems(pickedItems);
-              pickedExamples.forEach(downloadExample);
-            }}
+            onDownload={() => void (download ?? downloadLibraryItems)(pickedItems, pickedExamples)}
+            onJoin={
+              pickedExamples.length === 0 && canJoin(pickedItems)
+                ? () => {
+                    joinItems(pickedItems);
+                    setPicked(NO_SELECTION);
+                  }
+                : undefined
+            }
             onArchive={
               pickedItems.length > 0
                 ? () =>

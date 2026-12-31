@@ -16,6 +16,7 @@ from hub.services.models.common import (
     _local_path_can_chat,
     _read_local_json_object,
 )
+from utils.scan_memo import memoized
 from utils import gguf_archs as _gguf_archs
 from utils.gguf_archs import (
     SPEECH_GGUF_ARCHS,
@@ -96,14 +97,14 @@ def _gguf_architecture(path: str) -> Optional[str]:
     if not file_contents_available_locally(path):
         return None
     from utils.models.gguf_metadata import read_gguf_architecture
-    return read_gguf_architecture(path)
+    return memoized(("gguf_architecture", str(path)), lambda: read_gguf_architecture(path))
 
 
 def _family_buildable_for_listing(family, *, model_kind: str) -> bool:
     from core.inference.diffusion_engine_router import family_buildable_here
     from utils.hardware import hardware as hw
 
-    if hw.DETECTION_COMPLETE.is_set():
+    if hw.torch_was_asked():
         return family_buildable_here(family, model_kind = model_kind)
     # Listing must not run hardware detection; the load re-checks the provisional answer.
     return family_buildable_here(family, model_kind = model_kind, provisional = True)
@@ -565,7 +566,13 @@ def _local_family_needles(model) -> tuple[str, ...]:
         path = Path(model.path)
         if path.suffix.lower() == ".safetensors" and path.is_file():
             from core.inference.diffusion_content import inspect_checkpoint
+
             needles.append(inspect_checkpoint(str(path)).family)
+            from core.inference.diffusion_own_files import own_prequant_file
+
+            own = own_prequant_file(str(path.parent), path.name)
+            if own is not None:
+                needles.append(own.base)
     except Exception:
         pass
     return tuple(needle for needle in needles if needle)
@@ -588,6 +595,10 @@ def _local_model_task(model) -> Optional[str]:
             return "text-to-speech"
     except Exception:
         pass
+    if getattr(model, "artifact_kind", None) == "single_file_checkpoint":
+        from hub.utils.comfy_models import is_unsupported_checkpoint
+        if is_unsupported_checkpoint(Path(path)):
+            return _UNSUPPORTED_DIFFUSION_TASK
     if not _local_is_diffusers(model):
         return None
     try:
@@ -706,6 +717,71 @@ def local_audio_tools(model, task: Optional[str]) -> Optional[list[str]]:
 
 def _local_model_classification(model) -> tuple[Optional[str], Optional[str]]:
     return _local_model_classification_for_task(model, _local_model_task(model))
+
+
+def _unsupported_media_reason(file: Optional[Path], family: Optional[str]) -> str:
+    if family:
+        return "Unsloth knows this model, but cannot run this kind of file of it here."
+    if file is not None:
+        from core.inference import diffusion_content
+        info = diffusion_content.inspect_checkpoint(str(file))
+        if info.role == diffusion_content.ROLE_DIT and not info.family:
+            what = info.what.replace(" (not supported)", "")
+            return f"The file is {what}, which Unsloth cannot run."
+    return "Unsloth does not know this kind of picture or video model, so it cannot run it."
+
+
+def local_pick_family(folder: Path, name: Optional[str], *, video: bool):
+    from core.inference.diffusion_families import detect_family_for_pick
+    from core.inference.video import _resolve_load_family
+
+    family = None if video else detect_family_for_pick(str(folder), name)
+    if family is not None:
+        return "image", family
+    family = _resolve_load_family(str(folder), name, None)
+    return None if family is None else ("video", family)
+
+
+def local_media_facts(model, task: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    if model.source == "hf_cache":
+        return None, None
+    if task is None and _is_diffusers_pipeline_dir(Path(model.path)):
+        if not str(model.artifact_kind).startswith("diffusers_"):
+            return None, "Some files of this model are missing. Download or copy its folder again."
+        return None, (
+            "Unsloth cannot tell which model family this folder holds. Choose it under Family on the Images or "
+            "Video page, then pick the folder there."
+        )
+    if task not in (
+        *_LOADABLE_MEDIA_GGUF_TASKS,
+        _UNSUPPORTED_DIFFUSION_TASK,
+    ):
+        return None, None
+    from core.inference.damaged_files import damaged_file_reason
+    from core.inference.diffusion_local_files import resolve_local_single_file
+
+    path = Path(model.path)
+    folder, name = (path.parent, path.name) if path.is_file() else (path, None)
+    if name is None:
+        if model.model_format == "gguf":
+            name = next((relative_name(file, folder) for file in _iter_gguf_paths(folder)), None)
+        else:
+            single = resolve_local_single_file(str(folder))
+            damaged = damaged_file_reason(str(folder / single)) if single else None
+            if damaged:
+                return None, damaged
+    file = folder / name if name else None
+    if name and model.model_format != "gguf" and task == _UNSUPPORTED_DIFFUSION_TASK:
+        return None, damaged_file_reason(str(file)) or _unsupported_media_reason(file, None)
+    family = local_pick_family(folder, name, video = task == _VIDEO_GEN_TASK)
+    family = getattr(family[1], "name", None) if family else None
+    if path.is_file():
+        damaged = damaged_file_reason(str(path))
+        if damaged:
+            return family, damaged
+    if task == _UNSUPPORTED_DIFFUSION_TASK:
+        return family, _unsupported_media_reason(file, family)
+    return family, None
 
 
 def _local_is_diffusers(model) -> bool:

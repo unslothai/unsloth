@@ -43,6 +43,7 @@ on:
       - 'studio/frontend/src/features/chat/types/api.ts'
       - 'studio/frontend/src/features/chat/types/runtime.ts'
       - 'studio/frontend/src/features/chat/utils/studio-backup-import.ts'
+      - 'studio/frontend/src/features/data-recipes/learning-recipes/books-and-documents.json'
       - 'studio/frontend/src/features/export/constants.ts'
       - 'studio/frontend/src/features/export/stores/export-runtime-store.ts'
       - 'studio/frontend/src/features/hub/lib/dataset-size.ts'
@@ -71,6 +72,7 @@ on:
       - 'studio/frontend/src/features/video/video-page.tsx'
       - 'studio/frontend/src/hooks/use-hardware-info.ts'
       - 'studio/frontend/src/hooks/use-tauri-update.ts'
+      - 'studio/frontend/src/lib/source-marks.ts'
       - 'studio/frontend/src/lib/translation-models.ts'
       - 'studio/frontend/tests/fixtures/audio-edit-requests.json'
       - 'studio/frontend/tests/fixtures/character-prompts.json'
@@ -113,6 +115,7 @@ on:
       - '!unsloth_cli/tests/**'
       - 'scripts/ci_lock_untriggered_paths.py'
       - '.github/scripts/backend_ci_plan.py'
+      - '.github/scripts/distributed_ci_plan.py'
       - '.github/scripts/retry-with-apt-lock.sh'
       - '.github/actions/**'
       - '.github/workflows/studio-backend-ci.yml'
@@ -160,10 +163,40 @@ env:
   PYTHON_FLOOR: '3.10'
 
 jobs:
+  backend-plan:
+    name: What this pull request can affect
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      all: ${{ steps.plan.outputs.all }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Newest record of a full run
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: backend-ran.json.gz
+          key: backend-ran-none
+          restore-keys: backend-ran-
+
+      - name: Test files and jobs (on a pull request; else the jobs that record all of them)
+        id: plan
+        run: python3 .github/scripts/backend_ci_plan.py plan "$GITHUB_EVENT_NAME" backend-ran.json.gz >> "$GITHUB_OUTPUT"
+
   pytest:
     name: (Python ${{ matrix.python }}, ${{ matrix.shard }})
+    needs: backend-plan
+    # Also if the plan was skipped (a push) or failed.
+    if: ${{ !cancelled() && needs.backend-plan.outputs.all != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env: &shard_env
+      PYTEST_ADDOPTS: ${{ startsWith(matrix.shard, 'record-') && '-p ran_record' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -180,13 +213,13 @@ jobs:
               --ignore-glob=tests/test_diffusion*.py
           - python: '3.13'
             scope: full
-            shard: diffusion+e+f
+            shard: diffusion+f
             # fnmatch cannot negate words: go letter by letter, so test_diffusers* stays in b-d.
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!d-f]*.py
+              --ignore-glob=tests/test_[!df]*.py
               --ignore-glob=tests/test_d[!i]*.py
               --ignore-glob=tests/test_di[!f]*.py
               --ignore-glob=tests/test_dif[!f]*.py
@@ -205,12 +238,12 @@ jobs:
               --ignore-glob=tests/test_[!aghr]*.py
           - python: '3.13'
             scope: full
-            shard: i-l+p
+            shard: j-l+p
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!i-lp]*.py
+              --ignore-glob=tests/test_[!j-lp]*.py
           - python: '3.13'
             scope: full
             shard: m+o+q
@@ -232,25 +265,16 @@ jobs:
             shard: rest
             selection: >-
               tests/
-              --ignore-glob=tests/test_[a-rt-z]*.py
+              --ignore-glob=tests/test_[a-df-hj-rt-z]*.py
           - python: '3.11'
             scope: floor-spot-check
             shard: floor
-    steps:
+    steps: &shard_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
 
-      - name: What this pull request can change
-        id: plan
-        env:
-          EVENT: ${{ github.event_name }}
-          SHARD: ${{ matrix.shard }}
-        run: python3 .github/scripts/backend_ci_plan.py "$EVENT" "$SHARD" | tee -a "$GITHUB_OUTPUT"
-
-      - if: steps.plan.outputs.skip != 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '${{ matrix.python }}'
 
@@ -262,10 +286,7 @@ jobs:
         env:
           RETRY_ATTEMPTS: '2'
           RETRY_ATTEMPT_TIMEOUT: '300'
-          SKIP: ${{ steps.plan.outputs.skip }}
         run: |
-          # No `if:`: GitHub rejects it on the waiting step.
-          if [ "$SKIP" = true ]; then exit 0; fi
           bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
             'apt-get install -y --no-install-recommends bubblewrap || { apt-get update && apt-get install -y --no-install-recommends bubblewrap; }'
           # Ubuntu 24.04 restricts user namespaces; load bwrap AppArmor profile instead.
@@ -283,7 +304,6 @@ jobs:
           fi
 
       - name: Install backend test dependencies (CPU only)
-        if: steps.plan.outputs.skip != 'true'
         env:
           # unsafe-best-match picks across both indexes like pip --extra-index-url.
           UV_INDEX_STRATEGY: unsafe-best-match
@@ -321,12 +341,12 @@ jobs:
         wait: bubblewrap
 
       - name: Take read permission from every file whose change does not start this workflow
-        if: github.event_name == 'pull_request' && steps.plan.outputs.skip != 'true'
+        if: github.event_name == 'pull_request'
         # Permission denied in a test below: list the file above, or the test in studio-cross-tests-ci.yml.
         run: python scripts/ci_lock_untriggered_paths.py .github/workflows/studio-backend-ci.yml
 
       - name: Backend tests
-        if: matrix.scope == 'full' && !steps.plan.outputs.skip && !steps.plan.outputs.narrow
+        if: matrix.scope == 'full'
         env:
           UNSLOTH_BACKEND_READS: ${{ github.event_name == 'schedule' && '1' || '' }}
         working-directory: studio/backend
@@ -391,23 +411,25 @@ jobs:
             --ignore=tests/test_training_optimizer_options.py \
             -k 'not llama_cpp_load_progress_live'
 
-      - name: Backend tests that read what this pull request changes
+      - name: Backend tests that this pull request can affect
         # Must match "Backend tests" (test_backend_ci_plan.py).
-        if: matrix.scope == 'full' && steps.plan.outputs.narrow
+        if: matrix.scope == 'affected'
         working-directory: studio/backend
         env:
-          TESTS: ${{ steps.plan.outputs.tests }}
-          SERIAL: ${{ steps.plan.outputs.serial }}
+          TESTS: ${{ matrix.tests }}
+          SERIAL: ${{ matrix.serial }}
         run: |
-          timeout --signal=INT --kill-after=60 1800 \
-          python -m pytest $TESTS -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
-            -k 'not llama_cpp_load_progress_live'
+          if [ -n "$TESTS" ]; then
+            timeout --signal=INT --kill-after=60 1800 \
+            python -m pytest $TESTS -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+              -k 'not llama_cpp_load_progress_live'
+          fi
           if [ -n "$SERIAL" ]; then
             python -m pytest -q --tb=short --timeout=330 $SERIAL
           fi
 
       - name: Backend tests that cannot share a worker
-        if: matrix.scope == 'full' && matrix.shard == 'b-d' && !steps.plan.outputs.narrow
+        if: matrix.scope == 'full' && matrix.shard == 'b-d'
         working-directory: studio/backend
         # Relative timing tests run serially in one process.
         run: |
@@ -432,13 +454,13 @@ jobs:
 
       - name: Studio Hub tests
         # Own process: hub conftest may install stubs.
-        if: matrix.scope == 'full' && matrix.shard == 'rest' && !steps.plan.outputs.skip
+        if: matrix.shard == 'rest' || matrix.hub
         working-directory: studio/backend
         run: |
           python -m pytest hub/tests -q -rs --tb=short --timeout=330
 
       - name: Pre-3.12 branches, on the newest interpreter that takes them
-        if: matrix.scope == 'floor-spot-check' && !steps.plan.outputs.skip
+        if: matrix.scope == 'floor-spot-check'
         working-directory: studio/backend
         run: |
           python -m pytest -q --tb=short --timeout=330 \
@@ -446,6 +468,89 @@ jobs:
             tests/test_recommended_folders_permission.py \
             tests/test_hf_cache_settings.py
 
+      - name: Record what each test file runs
+        if: startsWith(matrix.shard, 'record-')
+        run: |
+          site="$(python -c 'import site; print(site.getsitepackages()[0])')"
+          cp tests/_shared/ran_record.py "$site/"
+          echo "import ran_record; ran_record.start('/tmp/unsloth_ran', '$GITHUB_WORKSPACE', ('studio/backend/',))" > "$site/zz_ran_record.pth"
+
+      # A shared process shows what runs once per process only for the first file.
+      - name: Backend tests, each file in a process of its own
+        if: startsWith(matrix.shard, 'record-')
+        working-directory: studio/backend
+        env:
+          CONFTEST: ${{ matrix.conftest }}
+        run: |
+          timeout --signal=INT --kill-after=60 3000 \
+          python ../../tests/_shared/file_processes.py --conftest "$CONFTEST" --import torch,numpy,fastapi.testclient,httpx,sqlalchemy ${{ matrix.tests }} -- -q -rs --tb=short --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            -k 'not llama_cpp_load_progress_live'
+
+      - name: Pack the record
+        if: ${{ !cancelled() && startsWith(matrix.shard, 'record-') }}
+        run: |
+          mkdir -p /tmp/unsloth_ran /tmp/unsloth_ran_packed
+          python -S tests/_shared/ran_record.py pack /tmp/unsloth_ran main "" "/tmp/unsloth_ran_packed/${{ matrix.shard }}.json.gz"
+
+      - name: Hand the record to the job that joins them
+        if: ${{ !cancelled() && startsWith(matrix.shard, 'record-') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ran-${{ matrix.shard }}
+          path: /tmp/unsloth_ran_packed
+          retention-days: 1
+
       - name: Why a failure here might already be fixed on the base branch
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age
+
+  affected-pytest:
+    name: (Python ${{ matrix.python }}, ${{ matrix.shard }})
+    needs: backend-plan
+    if: ${{ needs.backend-plan.outputs.all == 'false' && needs.backend-plan.outputs.jobs != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: *shard_env
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.backend-plan.outputs.jobs || '[]') }}
+    steps: *shard_steps
+
+  record-pytest:
+    name: (Python ${{ matrix.python }}, ${{ matrix.shard }})
+    needs: backend-plan
+    if: ${{ github.event_name != 'pull_request' && needs.backend-plan.outputs.jobs != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: *shard_env
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.backend-plan.outputs.jobs || '[]') }}
+    steps: *shard_steps
+
+  backend-record:
+    name: Record what each test runs
+    needs: record-pytest
+    if: ${{ !cancelled() && needs.record-pytest.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: ran-*
+          path: ran
+
+      - name: Join the shards' records
+        run: python3 .github/scripts/backend_ci_plan.py merge ran backend-ran.json.gz
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: backend-ran.json.gz
+          key: backend-ran-${{ github.run_id }}-${{ github.run_attempt }}

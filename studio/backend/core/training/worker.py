@@ -982,6 +982,16 @@ def _requests_all_linear(config: dict) -> bool:
     return False
 
 
+def _embedding_target_modules(config: dict):
+    """PEFT expands only the string "all-linear"; beside other names the names win, as for text models."""
+    if _requests_all_linear(config):
+        return "all-linear"
+    targets = config.get("target_modules")
+    if not isinstance(targets, str):
+        targets = [module for module in targets or () if module != "all-linear"]
+    return targets or ["q_proj", "k_proj", "v_proj", "o_proj"]
+
+
 def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
     """Runs after pre_detect, which settles the branch, and before any weights load."""
     if config.get("training_type", "LoRA/QLoRA") != "LoRA/QLoRA":
@@ -3423,7 +3433,7 @@ def _run_mlx_training(
         from utils.datasets.saved import load_saved_dataset
 
         if len(file_paths) == 1:
-            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]))
+            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]), splits)
             if saved is not None:
                 return saved
         all_files = _resolve_mlx_local_dataset_files(file_paths, splits)
@@ -4662,9 +4672,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     from utils.hardware import hardware as _hw
 
     _hw.detect_hardware()
-    if _hw.trains_on_cpu(_hw.CHAT_ONLY_REASON):
-        # Studio's verdict wins over the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1 and zoo's own CPU refusals.
-        os.environ["UNSLOTH_FORCE_CPU"] = "1"
+    # The CPU backend has no decision or embedding trainer; in Docker they run through UNSLOTH_ALLOW_CPU.
+    _hw.use_cpu_backend_without_a_gpu(
+        keep_allow_cpu = bool(config.get("is_decision") or config.get("is_embedding"))
+    )
     if mlx_backend_requested or should_use_mlx_training_backend(device = _hw.DEVICE):
         diffusion_error = _mlx_diffusion_lm_error(config, model_load_target)
         if diffusion_error:
@@ -5789,6 +5800,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             success = trainer.prepare_model_for_training(
                 use_lora = True,
                 target_modules = cpt_target_modules,
+                auto_vision_targets = config.get("auto_vision_targets", False),
                 modules_to_save = _wants or None,
                 lora_r = config.get("lora_r", 128),
                 lora_alpha = config.get("lora_alpha", 32),
@@ -5809,6 +5821,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 finetune_attention_modules = config.get("finetune_attention_modules", True),
                 finetune_mlp_modules = config.get("finetune_mlp_modules", True),
                 target_modules = config.get("target_modules"),
+                auto_vision_targets = config.get("auto_vision_targets", False),
                 lora_r = config.get("lora_r", 16),
                 lora_alpha = config.get("lora_alpha", 16),
                 lora_dropout = config.get("lora_dropout", 0.0),
@@ -6342,7 +6355,7 @@ def _create_embedding_progress_callback(
                     "eta_seconds": eta,
                     "session_start_step": self._start_step,
                     "grad_norm": logs.get("grad_norm"),
-                    "num_tokens": getattr(state, "num_input_tokens_seen", None),
+                    "num_tokens": getattr(state, "num_input_tokens_seen", None) or None,
                     "eval_loss": logs.get("eval_loss"),
                     "status_message": "" if should_stop() else startup.log(logs) or "",
                     "ts": time.time(),
@@ -6540,8 +6553,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             model = FastSentenceTransformer.get_peft_model(
                 model,
                 r = config.get("lora_r", 32),
-                target_modules = config.get("target_modules")
-                or ["q_proj", "k_proj", "v_proj", "o_proj"],
+                target_modules = _embedding_target_modules(config),
                 lora_alpha = config.get("lora_alpha", 64),
                 lora_dropout = config.get("lora_dropout", 0.0),
                 bias = "none",
@@ -6578,6 +6590,13 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             from utils.paths import dataset_files_in_dir
 
             csv_text_columns.clear()
+            if len(dataset_paths) == 1:
+                from utils.datasets.saved import load_saved_dataset
+                saved = load_saved_dataset(
+                    os.path.join(str(datasets_root()), dataset_paths[0]), splits
+                )
+                if saved is not None:
+                    return saved
             all_files: list[str] = []
             for dataset_file in dataset_paths:
                 file_path = (

@@ -96,6 +96,25 @@ def test_one_read_reports_the_value_and_whether_a_row_is_there(isolated_database
     assert credential_secrets.hf_token_row_exists() is True
 
 
+def test_the_page_hears_that_the_saved_token_cannot_be_read_now(monkeypatch):
+    from routes import settings
+    from utils.encryption_support import EncryptionUnavailable
+
+    ask = lambda: settings.get_hugging_face_token("unsloth", False)  # noqa: E731
+    assert ask().has_token is False
+    credential_secrets.save_hf_token("hf_saved")
+
+    def refused():
+        raise EncryptionUnavailable("held back by Windows")
+
+    with monkeypatch.context() as m:
+        m.setattr(credential_secrets, "_cipher", refused)
+        with pytest.raises(EncryptionUnavailable):
+            ask()
+        assert credential_secrets.get_hf_token() is None
+    assert ask().token == "hf_saved"
+
+
 def test_tampering_and_key_loss_fail_closed(isolated_databases):
     credential_secrets.save_hf_token("hf_private")
     conn = sqlite3.connect(isolated_databases)

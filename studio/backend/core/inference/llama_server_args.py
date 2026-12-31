@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
@@ -286,6 +287,7 @@ def max_extra_args_bytes() -> int:
     return MAX_EXTRA_ARGS_BYTES_WINDOWS if sys.platform == "win32" else MAX_EXTRA_ARGS_BYTES
 
 
+@functools.lru_cache(maxsize = 1024)
 def _flag_name(token: str) -> Optional[str]:
     token = token.strip()
     if not token.startswith("-") or token in {"-", "--"}:
@@ -388,6 +390,10 @@ _NEUTRAL_VALUE_FLAGS: frozenset[str] = frozenset(
         "--poll-draft",
         "--spec-draft-poll-batch",
         "--poll-batch-draft",
+        "--prio",
+        "--prio-batch",
+        "--poll",
+        "--poll-batch",
         # The planner prices its value, as it does for the setting.
         *_CACHE_RAM_FLAGS,
     }
@@ -487,6 +493,8 @@ _SAME_VALUE_FLAGS: tuple[frozenset[str], ...] = tuple(
         {"-tb", "--threads-batch"},
         {"-ctxcp", "--ctx-checkpoints", "--swa-checkpoints"},
         {"--spec-draft-n-ubatch"},
+        {"-np", "--parallel"},
+        {"--spec-draft-n-max", "--draft-max"},
         {"-lm", "--load-mode"},
         {"-cram", "--cache-ram"},
         {"-lzm", "--lazy-mode"},
@@ -509,6 +517,11 @@ _SERVER_DEFAULTS: dict[Any, tuple[str, str]] = {
     for flag, env_name, value in (
         ("-ngl", "LLAMA_ARG_N_GPU_LAYERS", "auto"),
         ("-ngld", "LLAMA_ARG_N_GPU_LAYERS_DRAFT", "auto"),
+        ("-fa", "LLAMA_ARG_FLASH_ATTN", "auto"),
+        ("-b", "LLAMA_ARG_BATCH", "2048"),
+        ("-ub", "LLAMA_ARG_UBATCH", "512"),
+        ("-ctk", "LLAMA_ARG_CACHE_TYPE_K", "f16"),
+        ("-ctv", "LLAMA_ARG_CACHE_TYPE_V", "f16"),
         ("-ctkd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "f16"),
         ("-ctvd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", "f16"),
         # 0 means the main micro-batch.
@@ -520,7 +533,15 @@ _THREAD_COUNTS, _DRAFT_THREAD_COUNTS = (
     for flags in (("-t", "-tb"), ("-td", "-tbd"))
 )
 _LOAD_MODES = next(g for g in _SAME_VALUE_FLAGS if "-lm" in g)
-_ADDING_FLAGS: tuple[frozenset[str], ...] = _SAME_VALUE_FLAGS[-2:]
+_FLASH_ATTN = next(g for g in _SAME_VALUE_FLAGS if "-fa" in g)
+_LOAD_MODE_SWITCHES: dict[str, str] = {
+    "--no-mmap": "none",
+    "-no-mmap": "none",
+    "--mmap": "mmap",
+    "--direct-io": "dio",
+    "-dio": "dio",
+}
+_ADDING_FLAGS: tuple[Any, ...] = (*_SAME_VALUE_FLAGS[-2:], "--spec-type")
 
 
 def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:
@@ -543,6 +564,8 @@ def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:
         for on, off in _SAME_SWITCHES:
             if flag in on or flag in off:
                 key, value = on, [*value, str(flag in on)]
+        if flag in _LOAD_MODE_SWITCHES and not value:
+            key, value = _LOAD_MODES, [_LOAD_MODE_SWITCHES[flag]]
         if value == ["-1"] and _SERVER_DEFAULTS.get(key, ("", ""))[1] == "auto":
             value = ["auto"]
         values.setdefault(key, []).append(" ".join(v.strip() for v in value))
@@ -561,6 +584,17 @@ def _same_value(a: str, b: str) -> bool:
         return float(a) == float(b)
     except ValueError:
         return a == b
+
+
+def only_thread_counts(args: list[str], threads: Optional[int]) -> bool:
+    flags = frozenset().union(*_THREAD_COUNTS, *_DRAFT_THREAD_COUNTS)
+    return (
+        bool(threads and args)
+        and len(args) % 2 == 0
+        and all(
+            flag in flags and value == str(threads) for flag, value in zip(args[::2], args[1::2])
+        )
+    )
 
 
 def args_are_server_defaults(
@@ -584,6 +618,7 @@ def args_repeat(
     args: Optional[Iterable[str]],
     command: Iterable[str],
     threads: Optional[int] = None,
+    flash_attn_auto_is_on: bool = False,
 ) -> bool:
     has = _argument_values(command)
     for key, (name, value) in _SERVER_DEFAULTS.items():
@@ -591,10 +626,10 @@ def args_repeat(
         inherited = (os.environ.get(name) or "").strip()
         if inherited in ("", value) or (inherited, value) == ("-1", "auto"):
             has.setdefault(key, [value])
-    # -tb follows -t: with no -t typed, the count fills the missing ones.
-    if threads and _THREAD_COUNTS[0] not in has:
-        for key in _THREAD_COUNTS:
-            has.setdefault(key, [str(threads)])
+    if threads:
+        has.setdefault(_THREAD_COUNTS[0], [str(threads)])
+    if _THREAD_COUNTS[0] in has:
+        has.setdefault(_THREAD_COUNTS[1], has[_THREAD_COUNTS[0]])
     # MTP drafters take the main counts; DFlash defaults to one thread.
     if has.get("--spec-type", [""])[-1] == "draft-mtp":
         main = has.get(_THREAD_COUNTS[0])
@@ -606,12 +641,51 @@ def args_repeat(
         there = has.get(key)
         if not there:
             return False
+        if key is _FLASH_ATTN and flash_attn_auto_is_on:
+            typed, there = (
+                ["on" if v == "auto" else v for v in values] for values in (typed, there)
+            )
         if key in _ADDING_FLAGS:
             if not all(any(_same_value(t, h) for h in there) for t in typed):
                 return False
         elif not _same_value(typed[-1], there[-1]):
             return False
     return True
+
+
+_BATCH, _DRAFT_DEPTH, _KV_K, _KV_V = (
+    next(g for g in _SAME_VALUE_FLAGS if flag in g)
+    for flag in ("-b", "--spec-draft-n-max", "-ctk", "-ctv")
+)
+_DRAFT_DEPTH_NO_MEMORY = 3
+
+
+def args_beside_autos_memory(
+    args: Optional[Iterable[str]], command: Iterable[str]
+) -> dict[str, str]:
+    typed, has = _argument_values(args_set_by_hand(args)), last_arguments(command)
+    kept: dict[str, str] = {}
+    if typed.get(_BATCH, [""])[-1] == "2048" and _int(has.get(_BATCH)) > 2048:
+        kept["batch"] = "2048"
+    depth = typed.get(_DRAFT_DEPTH, [""])[-1]
+    if (
+        has.get("--spec-type") == "draft-mtp"
+        and 0 < _int(depth) <= _DRAFT_DEPTH_NO_MEMORY
+        and _int(depth) != _int(has.get(_DRAFT_DEPTH))
+    ):
+        kept["depth"] = depth
+    if {typed.get(k, [""])[-1] for k in (_KV_K, _KV_V)} == {"q8_0"} and {
+        has.get(k, "f16") for k in (_KV_K, _KV_V)
+    } == {"f16"}:
+        kept["kv"] = "q8_0"
+    return kept
+
+
+def _int(text: Optional[str]) -> int:
+    try:
+        return int(text or 0)
+    except ValueError:
+        return 0
 
 
 def args_set_by_hand(args: Optional[Iterable[str]]) -> list[str]:
@@ -2079,6 +2153,62 @@ _LEGACY_LOAD_MODE_FLAGS: dict[str, list[str]] = {
 }
 _LOAD_MODE_MLOCK_VALUES = frozenset({"mlock", "mmap+mlock"})
 _LOAD_MODE_RESERVING_VALUES = frozenset({"none", "mlock"})
+
+
+_OLD_LOAD_MODE_FLAGS: frozenset[str] = _MLOCK_FLAGS | _LOAD_MODE_ALIAS_FLAGS
+_OLD_LOAD_MODE_ENV: dict[str, str] = {
+    "LLAMA_ARG_MLOCK": "--mlock",
+    "LLAMA_ARG_MMAP": "--mmap",
+    "LLAMA_ARG_NO_MMAP": "--no-mmap",
+    "LLAMA_ARG_DIO": "--direct-io",
+    "LLAMA_ARG_NO_DIO": "--no-direct-io",
+}
+
+
+def _load_mode_of(state: tuple[bool, bool, bool, bool]) -> Optional[str]:
+    mlock, reserves_ram, direct_io, auto = state
+    if auto:
+        return None
+    if direct_io:
+        return "dio"
+    if mlock:
+        # Old --mlock kept mmap, so only a --no-mmap before it means a full copy.
+        return "mlock" if reserves_ram else "mmap+mlock"
+    return "none" if reserves_ram else "mmap"
+
+
+def old_load_mode_as_load_mode(
+    argv: Iterable[str], env: Mapping[str, str], known_flags: Optional[Iterable[str]]
+) -> Optional[tuple[list[str], dict[str, str]]]:
+    known = frozenset(known_flags or ())
+    if "--load-mode" not in known:
+        return None
+    tokens = [str(a) for a in argv]
+    new_env = dict(env)
+    old_vars = [n for n, flag in _OLD_LOAD_MODE_ENV.items() if n in env and flag not in known]
+    if old_vars:
+        mode = _load_mode_of(_resolve_load_state((), env))
+        for name in old_vars:
+            new_env.pop(name)
+        if mode is not None:
+            new_env["LLAMA_ARG_LOAD_MODE"] = mode
+    if not any(_flag_name(t) in _OLD_LOAD_MODE_FLAGS - known for t in tokens):
+        return (tokens, new_env) if old_vars else None
+    out: list[str] = []
+    last, i = 0, 0
+    while i < len(tokens):
+        flag = _flag_name(tokens[i])
+        step = 1
+        if flag in _LOAD_MODE_FLAGS:
+            step = 1 if "=" in tokens[i] or i + 1 >= len(tokens) else 2
+        elif flag not in _OLD_LOAD_MODE_FLAGS:
+            out.append(tokens[i])
+            i += 1
+            continue
+        last = len(out)
+        i += step
+    mode = _load_mode_of(_resolve_load_state(tokens, env)) or "auto"
+    return [*out[:last], "--load-mode", mode, *out[last:]], new_env
 
 
 def resolve_effective_memory_state(

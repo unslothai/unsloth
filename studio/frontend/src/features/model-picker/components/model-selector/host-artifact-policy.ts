@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { normalizeDenseQuantSchemes } from "../../../../lib/dense-quant-schemes.ts";
+import { type MediaOffers, type OfferKind, offersOf } from "../../../../lib/media-offers.ts";
 import type { SlowMediaRows } from "../../../../lib/slow-media-rows.ts";
 
 export type HostClass =
@@ -63,17 +64,35 @@ const UNPLACEABLE_WITHOUT_ACCELERATOR = new Set([H3_PIPELINE_ID, "minimaxai/mini
 
 export interface OfferableGroup {
   scope: string;
-  artifacts: ReadonlyArray<{ repoId: string; format: string }>;
+  canonicalId?: string;
+  artifacts: ReadonlyArray<{ repoId: string; format: string; loadKind?: string }>;
   nativeGgufRoute?: boolean;
   torchFreeOnly?: boolean;
+}
+
+/** Which of a model's offers a listed repository is; null for a build outside them, like bnb-4bit. */
+export function offerKindOf(
+  artifact: { format: string; loadKind?: string },
+  offers: readonly OfferKind[],
+): OfferKind | null {
+  if (artifact.format === "gguf") return "gguf";
+  if (artifact.format !== "bf16") return null;
+  // A single file runs as it is stored.
+  return offers.includes("fast_fp8") && artifact.loadKind === "pipeline" ? "fast_fp8" : "full";
 }
 
 export function curatedArtifactIsOfferable(
   repoId: string,
   host: HostClass,
   group?: OfferableGroup | null,
+  mediaOffers?: MediaOffers | null,
 ): boolean {
   if (group?.torchFreeOnly && host !== "torch-free") return false;
+  const listed = group?.artifacts.find((a) => a.repoId.toLowerCase() === repoId.trim().toLowerCase());
+  const model = listed && offersOf(mediaOffers, repoId, listed.format === "gguf" ? null : group?.canonicalId);
+  const kind = model && offerKindOf(listed, model.offers);
+  // No builds: PyTorch may be missing before the page knows it, so the host decides.
+  if (kind && model.offers.length > 0) return model.offers.includes(kind);
   if (!hostIsGgufOnly(host)) return true;
   if (UNPLACEABLE_WITHOUT_ACCELERATOR.has(repoId.trim().toLowerCase())) return false;
   if (host === "gguf-only" || !group || (group.scope !== "image" && group.scope !== "video")) return true;
@@ -84,7 +103,34 @@ export function curatedArtifactIsOfferable(
   return !(group.nativeGgufRoute || group.artifacts.some((a) => a.format === "gguf"));
 }
 
+/** Runs on this computer once PyTorch is added: a light install lists it and asks when it is picked. */
+export function curatedArtifactNeedsPyTorch(
+  repoId: string,
+  host: HostClass,
+  group?: OfferableGroup | null,
+): boolean {
+  if (host !== "torch-free" || !group || (group.scope !== "image" && group.scope !== "video")) return false;
+  const id = repoId.trim().toLowerCase();
+  return group.artifacts.some((a) => a.repoId.trim().toLowerCase() === id && a.format !== "gguf");
+}
+
+/** The GGUF version of a curated model that this host can run; it may be listed in a group of its own. */
+export function curatedGgufFor<G extends OfferableGroup & { displayName: string }>(
+  group: G,
+  catalog: readonly G[],
+  host: HostClass,
+  mediaOffers?: MediaOffers | null,
+): G["artifacts"][number] | undefined {
+  return catalog
+    .filter((other) => other.scope === group.scope && other.displayName === group.displayName)
+    .flatMap((other) => other.artifacts.filter((a) => a.format === "gguf" && curatedArtifactIsOfferable(a.repoId, host, other, mediaOffers)))
+    .at(0);
+}
+
 const H3_GGUF_ID = "unsloth/minimax-h3-gguf";
+
+/** The one name of a model that runs in INT8 or FP8. */
+export const FAST_FP8 = "Fast FP8";
 
 const DENSE_EIGHT_BIT = new Set(["int8", "fp8", "mxfp8"]);
 
@@ -93,7 +139,7 @@ export function densePerfSuffix(
 ): string {
   const scheme = normalizeDenseQuantSchemes(denseQuantSchemes)[0];
   if (!scheme) return "Fast";
-  return DENSE_EIGHT_BIT.has(scheme) ? "Fast FP8" : `Fast ${scheme.toUpperCase()}`;
+  return DENSE_EIGHT_BIT.has(scheme) ? FAST_FP8 : `Fast ${scheme.toUpperCase()}`;
 }
 
 export function slowRowSuffix(

@@ -6,6 +6,7 @@ import {
   Cancel01Icon,
   CheckListIcon,
   Download01Icon,
+  FilmRoll01Icon,
   FilterMailIcon,
   Tick02Icon,
   ViewIcon,
@@ -253,6 +254,7 @@ export function StripSelectionBar({
   onSelectNone,
   onFavorite,
   onDownload,
+  onJoin,
   onArchive,
   onDelete,
   onClose,
@@ -267,6 +269,7 @@ export function StripSelectionBar({
   onSelectNone: () => void;
   onFavorite: (() => void) | null;
   onDownload: () => void;
+  onJoin?: () => void;
   onArchive: (() => void) | null;
   onDelete: () => void;
   onClose: () => void;
@@ -297,6 +300,7 @@ export function StripSelectionBar({
         onClick={() => onFavorite?.()}
       />
       <BarButton icon={Download01Icon} label="Download" disabled={off} onClick={onDownload} />
+      {onJoin && <BarButton icon={FilmRoll01Icon} label="Join clips" disabled={off} onClick={onJoin} />}
       <BarButton icon={ArchiveIcon} label="Archive" disabled={off || !onArchive} onClick={() => onArchive?.()} />
       <BarButton icon={TrashIcon} label="Delete" disabled={off} onClick={onDelete} destructive={true} />
       <Button

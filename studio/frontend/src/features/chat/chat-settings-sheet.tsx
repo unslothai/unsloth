@@ -49,6 +49,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import {
+  EnginesInViewContext,
   NumericValueInput,
   fetchTemplateReasoningSupport,
   isServedByLlamaCpp,
@@ -329,6 +330,7 @@ function specFallbackMessage({
       return translate("runSettings.specFallback.drafterNoVram", { drafter });
     case "drafter_moe_spill":
       return translate("runSettings.specFallback.drafterMoeSpill", { drafter });
+    case "mtp_head_no_room":
     case "runtime_error":
       return translate("runSettings.specFallback.runtimeError", { drafter });
     case "drafter_unloadable":
@@ -1758,6 +1760,7 @@ export function ChatSettingsPanel({
   }
 
   const aside = (
+    <EnginesInViewContext.Provider value={open}>
     <aside
       ref={asideRef}
       data-tour="chat-settings"
@@ -1765,7 +1768,9 @@ export function ChatSettingsPanel({
       data-chat-settings-layout={dockSlot ? "popover" : "docked"}
       inert={!open}
       className={cn(
-        "relative z-50 shrink-0 font-heading",
+        // Below the titlebar line (z-45).
+        dockSlot ? "z-50" : "z-[44]",
+        "relative shrink-0 font-heading",
         open ? "w-(--chat-settings-width)" : "w-0 overflow-hidden",
         dockSlot
           ? open && "unsloth-plus-menu pointer-events-auto max-w-full bg-popover text-popover-foreground !p-0"
@@ -1843,6 +1848,7 @@ export function ChatSettingsPanel({
         {settingsContent}
       </div>
     </aside>
+    </EnginesInViewContext.Provider>
   );
   return dockSlot ? createPortal(aside, dockSlot) : aside;
 }

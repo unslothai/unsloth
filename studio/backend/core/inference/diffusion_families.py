@@ -1040,7 +1040,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         max_output_side = 2752,
         max_output_pixels = 2400 * 1792,
         reference_resolutions = (512, 1024, 2048),
-        # 1024-area edits are over-sharpened and miss the instruction, even on upstream bf16.
+        # 1024-area edits were over-sharpened on upstream bf16 (earlier look); native Q4_K_M followed at 512 and 1024. PyTorch not re-measured.
         edit_output_resolution = 2048,
         condition_pixel_weight = 0.32,
         aliases = ("qwen_image_21", "qwenimage21", "qwen-image-21"),
@@ -1683,9 +1683,10 @@ def _family_from_content(
 ) -> Optional[DiffusionFamily]:
     from .diffusion_content import local_pick_file, resolve_family_with_content
     from .diffusion_own_files import own_prequant_file
+    from utils.models.gguf_metadata import is_tokenized_llama_gguf
 
     path = local_pick_file(repo_id, gguf_filename)
-    if not path:
+    if not path or (fam is None and is_tokenized_llama_gguf(path)):
         return fam
     needles = [repo_id] + ([f"{repo_id}/{gguf_filename}"] if gguf_filename else [])
     vetoed = fam is None and any(
@@ -1934,6 +1935,14 @@ def canonical_base(repo_id: Optional[str]) -> str:
     return _MIRROR_UPSTREAM.get(base.lower(), base)
 
 
+def pinned_copy_of(path: Optional[str], repo_id: Optional[str]) -> Optional[str]:
+    from .model_ids import hf_cache_repo_id
+
+    held = hf_cache_repo_id(path)
+    same = held and canonical_base(held).lower() == canonical_base(repo_id).lower()
+    return path if same else None
+
+
 _WEIGHT_SUFFIXES = frozenset({".safetensors", ".bin", ".pt", ".ckpt", ".gguf"})
 
 
@@ -2126,6 +2135,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("mossimage", 25, 2.5),
     ("kromoss", 25, 2.5),
     ("sdxl-turbo", 1, 0.0),
+    ("sd_xl_turbo", 1, 0.0),
     ("stable-diffusion-xl", 25, 7.0),
     ("sdxl", 25, 7.0),
     # Must precede the base repo key.
@@ -2141,6 +2151,7 @@ _GENERATION_DEFAULT_FALLBACK = (9, 0.0)
 _NATIVE_SIZES: tuple[tuple[str, int, int], ...] = (
     ("minimax-h3-image", 2048, 2048),
     ("sdxl-turbo", 512, 512),
+    ("sd_xl_turbo", 512, 512),
 )
 # These embed guidance rather than run CFG, so a fast build keeps the row's value.
 _EMBEDDED_GUIDANCE_KEYS = ("flux.1", "flux1", "kontext", "flux.2-dev", "hunyuanimage")
@@ -2219,6 +2230,10 @@ def transformer_variant_differs_from_base(
     fam: Any, base: Optional[str], *identifiers: Optional[str]
 ) -> bool:
     """A checkpoint with its own pipeline class must never be replaced by the base's DiT."""
+    from .diffusion_file_recipe import sibling_companions
+
+    if sibling_companions(fam, base, *identifiers) is not None:
+        return True
     if getattr(fam, "pipeline_class_variants", ()) and family_pipeline_class(
         fam, *identifiers
     ) != family_pipeline_class(fam, base):
@@ -3130,6 +3145,31 @@ def _picked_text_encoder_quant() -> Optional[str]:
     return _SD_CPP_TEXT_ENCODER_QUANTS.get(raw)
 
 
+# 9B's 16-bit encoder (15.3 GiB) never stays in these Macs' GPU memory; 4B keeps BF16 (Q8_0 changes its pictures more).
+_SMALL_MAC_MIB = 34 * 1024
+
+
+def _small_mac_text_encoder_quant(encoders: tuple[tuple[str, str, str], ...]) -> Optional[str]:
+    if encoders is not _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS:
+        return None
+    from .sd_cpp_args import apple_silicon_machine
+
+    if not apple_silicon_machine():
+        return None
+    from .diffusion_memory import _system_memory_mib
+
+    total, _free = _system_memory_mib()
+    if total is None or total > _SMALL_MAC_MIB:
+        return None
+    # A Mac that already has only the complete 16-bit file keeps it: no download, same pictures for the same seed.
+    from .diffusion import DiffusionBackend
+
+    repo, large, _kind = encoders[0]
+    small = _with_text_encoder_quant(encoders, "Q8_0")[0][1]
+    on_disk = DiffusionBackend._hub_file_is_loadable
+    return None if on_disk(repo, large) and not on_disk(repo, small) else "Q8_0"
+
+
 def _with_text_encoder_quant(
     encoders: tuple[tuple[str, str, str], ...], tag: Optional[str]
 ) -> tuple[tuple[str, str, str], ...]:
@@ -3155,11 +3195,15 @@ def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str)
     match = _SD_CPP_LLM_GGUF_QUANT_RE.search(filename)
     if match is None:
         return ()
+    order = _SD_CPP_TEXT_ENCODER_CACHED_ORDER
+    if sd_cpp_text_encoder_quant() is not None:
+        # BF16 does not fit a small Windows PC; without PyTorch it loaded there from the disk, so it stays the last.
+        from .diffusion_memory import vulkan_radeon_chip_dedicated_mib
+        order = order[1:] + (order[:1] if vulkan_radeon_chip_dedicated_mib() is not None else ())
     return tuple(
         _SD_CPP_LLM_GGUF_QUANT_RE.sub(f"-{tag}.gguf", filename)
-        for tag in _SD_CPP_TEXT_ENCODER_CACHED_ORDER
-        # A small Windows PC picked Q4_K_M because BF16 does not fit there.
-        if tag != match.group(1) and not (tag == "BF16" and sd_cpp_text_encoder_quant() is not None)
+        for tag in order
+        if tag != match.group(1)
     )
 
 
@@ -3271,6 +3315,20 @@ def prequant_repo_role(
     return tuple(dict.fromkeys(bases)), tuple(sorted(set(schemes))), tuple(te)
 
 
+def fp8_repo_model(repo_id: Optional[str]) -> Optional[str]:
+    key = (repo_id or "").strip()
+    if not key.lower().endswith("-fp8") or key.lower() not in prequant_only_repo_ids():
+        return None
+    fam = None if _is_local_path(key) else detect_family(key)
+    if fam is None:
+        return None
+    bases = prequant_repo_role(fam, key)[0]
+    if len(bases) != 1:
+        return None
+    # The family rows are lower case; a second spelling would be a second folder in the Hub cache.
+    return next((u for u, _m in _MIRROR_PAIRS if u.lower() == bases[0].lower()), bases[0])
+
+
 def sd_cpp_text_encoder_candidates(fam: DiffusionFamily) -> tuple[tuple[str, str, str], ...]:
     sets = [fam.sd_cpp_text_encoders]
     if fam.name == "flux.2-klein":
@@ -3289,17 +3347,19 @@ def sd_cpp_text_encoders_for(
     gguf_filename: Optional[str] = None,
     inner_dim: Optional[int] = None,
 ) -> tuple[tuple[str, str, str], ...]:
-    if fam.name == "flux.2-klein":
-        tag = sd_cpp_text_encoder_quant()
-        if inner_dim == _FLUX2_KLEIN_9B_INNER_DIM:
-            return _with_text_encoder_quant(_FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, tag)
-        if inner_dim == _FLUX2_KLEIN_4B_INNER_DIM:
-            return _with_text_encoder_quant(fam.sd_cpp_text_encoders, tag)
+    encoders = fam.sd_cpp_text_encoders
+    if fam.name == "flux.2-klein" and inner_dim != _FLUX2_KLEIN_4B_INNER_DIM:
         identity = f"{model_identity(repo_id)}/{gguf_filename or ''}".lower()
         # Match the size token alone: klein-BASE-9B is 9B too.
-        if _token_in_needle("9b", identity) or "klein9b" in identity:
-            return _with_text_encoder_quant(_FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, tag)
-    return _with_text_encoder_quant(fam.sd_cpp_text_encoders, sd_cpp_text_encoder_quant())
+        if (
+            inner_dim == _FLUX2_KLEIN_9B_INNER_DIM
+            or _token_in_needle("9b", identity)
+            or "klein9b" in identity
+        ):
+            encoders = _FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS
+    return _with_text_encoder_quant(
+        encoders, sd_cpp_text_encoder_quant() or _small_mac_text_encoder_quant(encoders)
+    )
 
 
 _FLUX2_PROBE_TENSOR = "double_stream_modulation_img.lin.weight"

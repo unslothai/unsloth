@@ -210,8 +210,15 @@ def refuse_packed_merge(
     """unsloth_zoo's refusal to merge into a GPTQ, AWQ or otherwise packed checkpoint, before a Hub repository exists."""
     from peft import PeftModel
     from unsloth_zoo import saving_utils
-    from ..save import _is_adapter_save_method, _merge_base_resolver
+    from ..save import _is_adapter_save_method, _merge_base_resolver, _subfolder_merge_base
 
+    subfolder = None
+    if (
+        isinstance(model, PeftModel)
+        and not _is_adapter_save_method(save_method)
+        and "merged_4bit" not in save_method
+    ):
+        subfolder = _subfolder_merge_base(model, token)
     refuse = getattr(saving_utils, "_refuse_packed_quant_base", None)
     quant = _quantization_config(model)
     if refuse is None or quant is None or not isinstance(model, PeftModel):
@@ -228,13 +235,14 @@ def refuse_packed_merge(
     except RuntimeError:
         pass
     # The merge reads this checkpoint, which is not packed when the model was quantized while loading.
-    name = _merge_base_resolver(False)(name, load_in_4bit = False)
+    name = (subfolder or _merge_base_resolver(False))(name, load_in_4bit = False)
     name = saving_utils._merge_source_name(name, save_method)
     source = saving_utils._source_config_dict(name, token)
     refuse(saving_utils._find_quantization_config(source), name, save_method)
 
 
 def _unchanged_checkpoint_folder(model, token = None):
+    from unsloth._loaded_weights import names_other_weights
     from ..save import _attached_mtp_head, _vocab_resized_since_load
 
     if getattr(model, "_unsloth_full_finetuning", False) or getattr(
@@ -243,9 +251,7 @@ def _unchanged_checkpoint_folder(model, token = None):
         return None
     if getattr(model, "_unsloth_reap_report", None) or _attached_mtp_head(model) is not None:
         return None
-    if getattr(model, "_unsloth_hub_subfolder", None) or getattr(
-        model, "_unsloth_hub_variant", None
-    ):
+    if getattr(model, "_unsloth_hub_subfolder", None) or names_other_weights(model):
         return None
     name = getattr(model.config, "_name_or_path", None)
     if not name:

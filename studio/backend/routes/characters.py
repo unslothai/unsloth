@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from auth.authentication import get_current_subject
 from core.characters import assistants, cards, chats, starters
@@ -22,6 +22,7 @@ from storage import characters_db as db
 from storage import studio_db
 from utils.content_disposition import attachment_disposition
 from utils.image_files import read_limited_body, sniff_image_type
+from utils.lazy_model import BaseModel
 
 router = APIRouter(dependencies = [Depends(get_current_subject)])
 personas_router = APIRouter(dependencies = [Depends(get_current_subject)])

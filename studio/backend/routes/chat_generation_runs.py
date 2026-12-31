@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError
 
 from auth.authentication import get_current_subject
 from auth import policy
@@ -23,6 +23,7 @@ from state import active_generations, run_subscribers, unattended_runs
 from utils.account_context import current_account, current_account_id, run_as
 from core.inference.chat_generation_runs import detach_embedded_media
 from core.inference.llama_keepwarm import inference_lifecycle_gate
+from core.inference.message_content import verified_inline_pastes
 from models.inference import ChatCompletionRequest
 from core.inference.providers import answers_decisions_only
 from hub.services.models import account_access
@@ -35,6 +36,7 @@ from utils.current_date_prompt_settings import (
     CURRENT_DATE_TIMEZONE_HEADER,
     CURRENT_DATE_TIMEZONE_OFFSET_HEADER,
 )
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 
@@ -117,6 +119,7 @@ class CreateChatGenerationRun(BaseModel):
     stopWhenUnattended: bool = False
     # Stored on the reply at run creation, so it survives stops and reloads.
     assistantRoleplay: Optional[AssistantRoleplay] = None
+    assistantClaudeParent: Optional[str] = Field(default = None, pattern = r"^[0-9a-f]{64}$")
 
 
 def _normalized_key(key: object) -> str:
@@ -346,7 +349,8 @@ def _sanitize_request(
     sanitized["cancel_id"] = payload.runId
     sanitized["generation_run_id"] = payload.runId
     if payload.researchSettings is not None:
-        settings = payload.researchSettings
+        settings = payload.researchSettings.copy()
+        pastes = settings.pop("inlinePastes", [])
         allowed = {
             "inferenceRequest",
             "instructions",
@@ -360,10 +364,16 @@ def _sanitize_request(
         if (
             not request.deep_research_armed
             or set(settings) - allowed
+            or not isinstance(pastes, list)
+            or len(pastes) > 100
+            or not all(isinstance(text, str) for text in pastes)
             or not isinstance(settings.get("instructions"), (str, type(None)))
             or _contains_sensitive_key({k: v for k, v in settings.items() if k != "instructions"})
         ):
             raise HTTPException(status_code = 400, detail = "Invalid research handoff settings")
+        if pastes and not external and request.messages:
+            if verified := verified_inline_pastes(sanitized["messages"][latest_user], pastes):
+                settings["inlinePastes"] = verified
         sanitized["research_handoff"] = settings
     return sanitized
 
@@ -510,6 +520,7 @@ async def create_chat_generation_run(
                     if payload.assistantRoleplay
                     else None
                 ),
+                claude_parent = payload.assistantClaudeParent,
             )
         except db.ChatGenerationConflictError as exc:
             raise HTTPException(status_code = 409, detail = str(exc)) from exc

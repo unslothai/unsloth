@@ -7,6 +7,7 @@ from __future__ import annotations
 import functools
 import os
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -28,11 +29,14 @@ ALL = (
     "LLAMA_GRAMMAR_TILES",
     "GGML_CUDA_FA_SERIAL_KV",
     "GGML_CPU_MMID_LOCAL_WIDE",
+    "HSA_USERPTR_FOR_PAGED_MEM",
     "GGML_CPU_FP4_ROWS4",
     "GGML_CUDA_MMQ_FEW_MULTI",
     "LLAMA_SPEC_TREE_N",
+    "LLAMA_SPEC_TREE_N",
     "LLAMA_MOE_CACHE_INGRAPH_MAPPED",
     "LLAMA_DEV_TOPK_NUCLEUS",
+    "GGML_ALLOC_PLANS_COPIES",
     "GGML_ALLOC_PLANS_COPIES",
     "LLAMA_LOGITS_BSUM",
     "LLAMA_LM_HOST_FAST",
@@ -43,7 +47,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 37,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 38,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -55,6 +59,7 @@ ALL = (
     "GGML_ALLOC_PLANS",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
+    "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
@@ -82,6 +87,9 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -112,6 +120,7 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+    "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_MOE_PROMPT_CHAIN",
@@ -182,6 +191,7 @@ ALL = (
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
     "GGML_VK_SITU",
+    "GGML_VK_MOE_SUM",
     # Inkling 2: gfx1201 and gfx1151 on Linux, gfx1151 on Windows
     "GGML_HIP_FA_128_BANDED",
     "GGML_HIP_MOE_FFN_SITU",
@@ -208,6 +218,7 @@ ALL = (
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
     "LLAMA_SERVER_PROMPT_SHARE",
+    *("LLAMA_SERVER_WRITE_SHARE",) * 3,
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "GGML_CUDA_HC_STEP_FUSE",
@@ -220,13 +231,16 @@ ALL = (
         "LLAMA_RS_PENDING_FIRST",
         "GGML_CUDA_GET_ROWS_JOIN",
     )
-    * 3,
+    * 4,
     "GGML_CUDA_MOE_STEP_TAIL",
     "GGML_CUDA_MOE_MISS_STREAM",
     "GGML_CUDA_HC_PRE_FINE",
-    "GGML_CUDA_QSA_INDEX_STEP",
-    "GGML_CUDA_QSA_STEP_SELECT",
-    "GGML_CUDA_MIXER_STREAM_PAD",
+    *(
+        "GGML_CUDA_QSA_INDEX_STEP",
+        "GGML_CUDA_QSA_STEP_SELECT",
+        "GGML_CUDA_MIXER_STREAM_PAD",
+    )
+    * 2,
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
     "GGML_CUDA_MOE_STEP_TAIL",
@@ -241,12 +255,21 @@ ALL = (
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
+    "LLAMA_MMPROJ_VISIT_FREE_MIB",
+    "GGML_SCHED_PREFETCH_HEADROOM_MIB",
+    "LLAMA_ROWS_AHEAD",
     "LLAMA_ROWS_AHEAD",
     "LLAMA_QSA_PROMPT_RANGE",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     *("LLAMA_DFLASH2_P_CUM",) * 4,
+    "LLAMA_MOE_PROMPT_IDS_ONCE",
+    "GGML_METAL_FA_SPARSE_TENSOR",
+    "GGML_METAL_CONV_ROWS",
+    "GGML_METAL_GDN_BLOCKS",
+    "GGML_METAL_MM_ID_SUB",
+    "GGML_METAL_MM_ID_MAP_CHUNKS",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -724,13 +747,23 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, mo
     binary = _build(tmp_path, dict([model, common, cuda]))
     off = ([], {})
     assert _run(binary, args, **card) == ([tree], {tree: "32", compact: "1"})
+    rtx40 = {**card, "cuda_sm": 89}
+    assert _run(binary, args, **rtx40) == off  # this build's trees read rows that were not drafted
+    (tmp_path / "repaired").mkdir()
+    repaired = (common[0], (*common[1], "LLAMA_MTP_P_CUM"))
+    repaired = _build(tmp_path / "repaired", dict([model, repaired, cuda]))
+    for sm in (86, 89):
+        on = _run(repaired, args, **{**card, "cuda_sm": sm})
+        assert on == ([tree], {tree: "32", compact: "1"}), sm
+    for sm in (75, 120):
+        assert _run(repaired, args, **{**card, "cuda_sm": sm}) == off
     for value in ("auto", "-1"):
         assert _run(binary, [*args, "--spec-draft-ngl", value], **card)[0] == [tree]
     assert _run(binary, [*args, "--spec-draft-ngl", "0"], **card) == off
     solo = [arg.removeprefix("ngram-mod,") for arg in args]  # the launch with pictures on 24 GB
     assert "draft-dflash" in solo
     assert _run(binary, solo, **card) == ([tree], {tree: "32", compact: "1"})
-    assert _run(binary, solo, **{**card, "cuda_sm": 89}) == off
+    assert _run(binary, solo, **{**card, "cuda_sm": 120}) == off
     for slots in (1, 2, 3):
         few = args.copy()
         few[few.index("--parallel") + 1] = str(slots)
@@ -742,9 +775,10 @@ def test_muse_tree_needs_both_libraries_and_the_measured_draft(tmp_path, x86, mo
         assert _run(binary, [*few, "--spec-draft-n-ubatch", "68"], **card) == off
         toggle = "--kv-unified" if slots == 1 else "--no-kv-unified"
         assert _run(binary, [*few, toggle], **card) == off
-        assert _run(binary, few, **{**card, "cuda_sm": 89}) == off
+        assert _run(binary, few, **{**card, "cuda_sm": 120}) == off
     for change in (
-        dict(cuda_sm = 89),
+        dict(cuda_sm = 75),
+        dict(cuda_sm = 120),
         dict(gpu_free_mib = [22000]),
         dict(n_gpus = 2),
         dict(backend = "rocm"),
@@ -901,6 +935,7 @@ Q8_ALONE = (*Q8, "--spec-type", "none")
 Q4_8 = ("Q4_K_XL", 7300, "32768", "1024", "512", (*Q8_ALONE, *LOCKED))
 IQ3_8 = ("IQ3_XXS", 6900, *Q4_8[2:])
 PARTIAL = {"LLAMA_MOE_LAYER_MAJOR_RESERVE_MIB": "224"}
+LOW_REST = ("288", "224")
 
 
 def _qwen4(quant, _free, ctx, ubatch, target, more):
@@ -943,6 +978,9 @@ def _but(launch, **changed):
         (_but(Q4_16, quant = "Q5_K_XL"), ("192", None), None),
         (_but(Q4_16, target = "768"), ("192", None), None),
         (_but(Q4_16, free = 24100), (None, None), None),
+        (_but(Q4_16, free = 14500), LOW_REST, "608"),
+        (_but(Q4_16, free = 13312), (None, None), None),
+        (_but(Q4_16, free = 14500, target = "768"), (None, None), None),
         (_but(IQ3_16, more = tuple(DFLASH)), ("192", None), None),
         (_but(IQ3_16, ctx = "131328"), ("192", None), None),
         (_but(IQ3_16, ctx = "32768"), ("192", None), None),
@@ -954,6 +992,7 @@ def test_qwen4_keeps_256_mib_beside_its_long_prompts(tmp_path, monkeypatch, laun
     (tmp_path / "old").mkdir()
     old = _build(tmp_path / "old", FLOOR_LIBS)
     args, free = _qwen4(*launch), launch[1]
+    low = want == LOW_REST and free < 15360
 
     def env_of(
         binary = binary,
@@ -961,7 +1000,8 @@ def test_qwen4_keeps_256_mib_beside_its_long_prompts(tmp_path, monkeypatch, laun
         args = args,
         **kw,
     ):
-        kw = {"arch": "qwen4exp", "gpu_free_mib": [free], **kw}
+        card = {"cuda_sm": 89} if low else {}
+        kw = {"arch": "qwen4exp", "gpu_free_mib": [free], **card, **kw}
         return _run(binary, args, env = {**PARTIAL, **(env or {})}, **kw)[1]
 
     def values(*a, **kw):
@@ -987,6 +1027,9 @@ def test_qwen4_keeps_256_mib_beside_its_long_prompts(tmp_path, monkeypatch, laun
         monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
         assert values() == generic
         monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    if low:
+        assert values(cuda_sm = 86) == generic
+        assert values(env = {GRAPHS: "100"}) == (generic[0], "100")
     assert values(env = {FLOOR: "300"}) == ("300", None)
     assert values(backend = "rocm") == (None, None)
     assert values(gpu_free_mib = [free, free], n_gpus = 2) == (None, None)
@@ -1305,7 +1348,7 @@ def test_qwen4_keeps_its_memory_plans_when_split_over_two_cards(tmp_path, monkey
     assert _run(binary, whole + ["--split-mode", "layer"], **two) == on
     for change in (
         {"n_gpus": 1}, {"n_gpus": None}, {"n_gpus": 3}, {"arch": "qwen35"},
-        {"backend": "rocm"}, {"backend": "vulkan"}, {"backend": "cpu"},
+        {"backend": "vulkan"}, {"backend": "cpu"},
     ):  # fmt: skip
         assert _run(binary, whole, **{**two, **change}) == off, change
     for extra in (
@@ -1374,6 +1417,92 @@ def test_only_timed_pairs_keep_their_memory_plans(tmp_path, monkeypatch, linux, 
     assert value((0, 2)) is None
     monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "on")
     assert value() == "1"
+
+
+def test_qwen4_keeps_its_memory_plans_on_two_or_three_radeon_cards(tmp_path, monkeypatch, linux):
+    key = "GGML_ALLOC_PLANS_COPIES"
+    binary = _build(tmp_path, {"libggml-base.so": (key,)})
+    whole = ["-m", "Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf", "-ngl", "-1", "--fit", "off"]
+    two = {"arch": "qwen4exp", "backend": "rocm", "n_gpus": 2}
+    on, off = ([key], {key: "1"}), ([], {})
+    for change in ({}, {"n_gpus": 3}):
+        assert _run(binary, whole, **{**two, **change}) == on, change
+        assert _run(binary, whole + MTP, **{**two, **change}) == on, change
+    for change in (
+        {"n_gpus": 1}, {"n_gpus": None}, {"n_gpus": 4}, {"arch": "qwen35"},
+        {"backend": "cuda"}, {"backend": "vulkan"}, {"backend": "cpu"},
+    ):  # fmt: skip
+        assert _run(binary, whole, **{**two, **change}) == off, change
+    for extra in (
+        ["--split-mode", "tensor"], ["--split-mode", "none"], ["--fit", "on"], ["-ngl", "20"],
+        ["-ot", "exps=CPU"], ["--no-kv-offload"], CACHE, ["-m", "Qwen3.8-Flash-Next-UD-IQ3_S.gguf"],
+    ):  # fmt: skip
+        assert _run(binary, whole + extra, **two) == off, extra
+    for value in ("0", "1"):
+        assert _run(binary, whole, env = {key: value}, **two) == ([], {key: value})
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _run(_build(old, {"libggml-base.so": ("GGML_ALLOC_PLANS",)}), whole, **two) == off
+    with monkeypatch.context() as m:
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert _run(binary, whole, **two) == off
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        assert _run(binary, whole, **two) == off
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "off")
+    assert _run(binary, whole, **two) == off
+
+
+@pytest.mark.parametrize("torch_sees_them", [True, False])
+@pytest.mark.parametrize(
+    "archs, ids, on",
+    [
+        (["gfx1100", "gfx1100"], (0, 1), True),
+        (["gfx1100", "gfx1101"], (0, 1), True),
+        (["gfx1100"] * 3, (0, 1, 2), True),
+        (["gfx1100", "gfx1100", "gfx1036"], (0, 1), True),
+        (["gfx1036", "gfx1100", "gfx1100"], (1, 2), True),
+        (["gfx1100", "gfx1036"], (0, 1), False),
+        (["gfx1100"] * 4, (0, 1, 2, 3), False),
+        (["gfx1100"] * 2, (0,), False),
+        (["gfx1100"] * 2, None, False),
+        (["gfx1100"] * 2, (0, 2), False),
+        (["gfx1201", "gfx1201"], (0, 1), False),
+        (["gfx1100", "gfx1201"], (0, 1), False),
+        (["gfx1030", "gfx1030"], (0, 1), False),
+        ([], (0, 1), False),
+    ],
+)
+def test_only_rx_7000_cards_keep_their_memory_plans(
+    tmp_path, monkeypatch, linux, archs, ids, on, torch_sees_them
+):
+    from utils.hardware import amd
+
+    key = "GGML_ALLOC_PLANS_COPIES"
+    b = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    b._architecture = "qwen4exp"
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda _binary: "rocm", raising = False)
+    monkeypatch.setattr(
+        lc.LlamaCppBackend,
+        "_rocm_arch_by_physical_id",
+        staticmethod(lambda: dict(enumerate(archs)) if torch_sees_them else {}),
+    )
+    monkeypatch.setattr(
+        amd, "amd_kfd_gpu_gfx_targets", lambda *a: [] if torch_sees_them else list(archs)
+    )
+    cmd = [
+        _build(tmp_path, {"libggml-base.so": (key,)}),
+        *("-m", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "-ngl", "-1", "--fit", "off", *MTP),
+    ]
+
+    def value(env = {}):
+        return (b._pin_opt_in_spawn_env(cmd, env, ids, no_gpu = False) or {}).get(key)
+
+    assert value() == ("1" if on else None)
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "0")
+    assert value() is None
+    monkeypatch.setenv("UNSLOTH_MULTI_GPU_PLANS", "on")
+    assert value() == ("1" if len(ids or ()) > 1 else None)
 
 
 def test_nucleus_gates(tmp_path, monkeypatch):
@@ -2320,7 +2449,7 @@ def test_hip_fa_512_whole_gemma4_moe_on_one_gfx1201_card(tmp_path, monkeypatch):
 GROW = "LLAMA_MOE_LAYER_MAJOR_GROW_MIB"
 
 
-def test_gemma_prompt_groups_grow_little_on_12gb_radeon_cards(tmp_path, monkeypatch):
+def test_gemma_prompt_groups_grow_little_on_radeon_cards(tmp_path, monkeypatch):
     import platform
 
     monkeypatch.setattr(sys, "platform", "linux")
@@ -2329,13 +2458,11 @@ def test_gemma_prompt_groups_grow_little_on_12gb_radeon_cards(tmp_path, monkeypa
     launch = ["--fit", "on", "--fit-target", "768", *MTP, *CACHE]
     rocm = {"backend": "rocm", "hip_arch": "gfx1201", "gpu_free_mib": [11891]}
     on, off = ([GROW], {GROW: "32"}), ([], {})
-    assert _run(binary, launch, **rocm) == on
+    for free in ([8000], [11891], [14300], [15900], None):
+        assert _run(binary, launch, **{**rocm, "gpu_free_mib": free}) == on, free
     for args in (["--fit", "on", *MTP], ["--fit", "on", *CACHE], [*launch, "--fit", "off"]):
         assert _run(binary, args, **rocm) == off
     for change in (
-        {"gpu_free_mib": [15900]},
-        {"gpu_free_mib": [8000]},
-        {"gpu_free_mib": None},
         {"arch": "qwen4exp"},
         {"backend": "cuda"},
         {"backend": "vulkan"},
@@ -3631,6 +3758,7 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
         kw["env"] = {**PARTIAL, **kw.get("env", {})}
         return _run(binary, _qwen4(*launch), **kw)[1]
 
+    low = lc._prompt_rest_too_low(_qwen4(*launch), PARTIAL, int(room[POOL]), int(room[GRAPHS]))
     want = {**room, CHAIN: "1", EXPERTS_AT: "1"}
     on_rtx_50 = launch[1:3] == (11700, "131072")
     assert {k: v for k, v in env_of(launch).items() if k in want} == want
@@ -3645,7 +3773,8 @@ def test_launches_get_the_room_for_the_prompt_switches_on_rtx_40(
         env_of(launch, backend = "rocm"),
         env_of(launch, old),
     ):
-        assert got.get(POOL) != room[POOL] and not {CHAIN, EXPERTS_AT} & set(got), got
+        assert low or got.get(POOL) != room[POOL], got
+        assert not {CHAIN, EXPERTS_AT} & set(got), got
     limits = lambda env: (env.get(POOL), env.get(GRAPHS))
     off = env_of(launch, env = {CHAIN: "0"})
     assert limits(off) == limits(env_of(launch, old)) and EXPERTS_AT not in off
@@ -3965,7 +4094,14 @@ def test_a_16_gb_card_with_a_desktop_keeps_the_room_too(tmp_path, linux):
     binary = _build(
         tmp_path, {"libllama.so.1.1.1": (FLOOR, CHAIN), "libggml-cuda.so.1.2.0": (GRAPHS,)}
     )
-    for free, on in ((14848, False), (14849, True), (15360, True), (15361, True)):
+    for free, on in (
+        (13312, False),
+        (13313, True),
+        (14848, True),
+        (14849, True),
+        (15360, True),
+        (15361, True),
+    ):
         args = _qwen4(*_but(launch, free = free))
         kw = {"arch": "qwen4exp", "gpu_free_mib": [free], "cuda_sm": 89, "env": dict(PARTIAL)}
         env = _run(binary, args, **kw)[1]
@@ -4427,6 +4563,157 @@ def test_a_12_gb_rtx_50_keeps_the_lookahead_after_the_chat_memory_grew(
     assert _run(_build(tmp_path, libs), args, env = env, **kw)[1][WHOLE_MAX] == "0.3"
 
 
+JOIN = "LLAMA_MOE_PROMPT_JOIN"
+WIDE_GROUPS = {
+    JOIN: "2",
+    "LLAMA_MOE_LAYER_MAJOR_BATCH": "6144",
+    "LLAMA_MOE_PROMPT_LEND": "1",
+    "LLAMA_BATCH_CUTS_BALANCE": "0",
+    "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB": "480",
+}
+ONE_LONG_CHAT = [
+    *_from_ram("1536"),
+    *("--batch-size", "3072", "-c", "131072", "--parallel", "1"),
+    *("--cache-type-k", "q8_0", "--cache-type-v", "q8_0", *MTP),
+]
+
+
+def _wide_groups(
+    tmp_path,
+    args = ONE_LONG_CHAT,
+    *,
+    lacks = "",
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {
+        "arch": "qwen4exp",
+        "cuda_sm": 86,
+        "gpu_free_mib": (11905,),
+        "link_gbps": 31.5,
+        "table_in_ram": True,
+        **kw,
+    }
+    reads = (CHAIN, EXPERTS_AT, LAYER, *WIDE_GROUPS)
+    libs = {"libllama.so.1.1.1": tuple(x for x in reads if x != lacks)}
+    env = _run(_build(at, libs), args, **{**kw, "env": {**LENDS, **kw.get("env", {})}})[1]
+    return {k: v for k, v in env.items() if k in WIDE_GROUPS}
+
+
+def test_a_12_gb_rtx_30_reads_prompts_in_groups_of_6144_tokens(tmp_path, linux, monkeypatch):
+    assert _wide_groups(tmp_path) == WIDE_GROUPS
+    monkeypatch.setenv("UNSLOTH_MOE_GROUPS", "off")
+    assert _wide_groups(tmp_path) == {}
+    monkeypatch.delenv("UNSLOTH_MOE_GROUPS")
+    for off in ("0", "off"):
+        monkeypatch.setenv("UNSLOTH_MOE_PROMPT_JOIN", off)
+        assert _wide_groups(tmp_path) == {}
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_JOIN")
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _wide_groups(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"lacks": JOIN},
+        {"lacks": "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB"},
+        {"lacks": LAYER},
+        {"cuda_sm": 89},
+        {"cuda_sm": 120},
+        {"cuda_sm": None},
+        {"link_gbps": 15.76},
+        {"link_gbps": None},
+        {"gpu_free_mib": (15000,)},
+        {"table_in_ram": False},
+        {"args": [*ONE_LONG_CHAT, "--parallel", "2"]},
+        {"args": [*ONE_LONG_CHAT, "--batch-size", "1536"]},
+        {"args": [*ONE_LONG_CHAT, "--cache-type-k", "f16", "--cache-type-v", "f16"]},
+        {"args": [*ONE_LONG_CHAT, "-c", "32768"]},
+    ],
+)
+def test_no_groups_of_6144_tokens_where_untimed(tmp_path, linux, case):
+    assert _wide_groups(tmp_path, **case) == {}
+
+
+@pytest.mark.parametrize("name", [*WIDE_GROUPS][1:])
+def test_a_user_value_keeps_today_s_groups(tmp_path, linux, name):
+    assert _wide_groups(tmp_path, env = {name: "7"}) == {name: "7"}
+
+
+TWO_LONG_CHATS = [
+    *_from_ram("2048"),
+    *("--fit-target", "1344", "--kv-unified", "-c", "157696", "--parallel", "2", *DFLASH),
+]
+ALL_THREE = {EXPERTS_AT: "1", LAYER: "1", JOIN: "2"}
+
+
+def _two_chats(
+    tmp_path,
+    args = TWO_LONG_CHATS,
+    *,
+    lacks = (),
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {
+        "arch": "qwen4exp",
+        "cuda_sm": 86,
+        "gpu_free_mib": (24092,),
+        "link_gbps": 31.5,
+        **kw,
+        "env": {
+            CHAIN: "1",
+            "LLAMA_KV_LEND": "8192",
+            "LLAMA_KV_LEND_KEEP": "2",
+            **kw.get("env", {}),
+        },
+    }
+    libs = {"libllama.so.1.1.1": tuple(x for x in ALL_THREE if x not in lacks)}
+    env = _run(_build(at, libs), args, **kw)[1]
+    return {k: v for k, v in env.items() if k in ALL_THREE}
+
+
+def test_a_24_gb_rtx_30_reads_the_prompts_of_two_chats_with_all_three_switches(
+    tmp_path, linux, monkeypatch
+):
+    assert _two_chats(tmp_path) == ALL_THREE
+    assert _two_chats(tmp_path, [*TWO_LONG_CHATS, "--parallel", "1", "-c", "204544"]) == ALL_THREE
+    for name, left in ((JOIN, [EXPERTS_AT, LAYER]), (LAYER, [EXPERTS_AT]), (EXPERTS_AT, [])):
+        with monkeypatch.context() as m:
+            m.setenv(name.replace("LLAMA_", "UNSLOTH_", 1), "0")
+            assert [*_two_chats(tmp_path)] == left
+    assert _two_chats(tmp_path, lacks = (JOIN,)) == {EXPERTS_AT: "1", LAYER: "1"}
+    assert _two_chats(tmp_path, lacks = (LAYER,)) == {}
+    assert _two_chats(tmp_path, env = {JOIN: "0"}) == {**ALL_THREE, JOIN: "0"}
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _two_chats(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"cuda_sm": 120},
+        {"cuda_sm": None},
+        {"link_gbps": 15.76},
+        {"link_gbps": None},
+        {"gpu_free_mib": (22000,)},
+        {"gpu_free_mib": (15900,)},
+        {"env": {CHAIN: "0"}},
+        {"env": {"LLAMA_KV_LEND": "0"}},
+        {"args": [*TWO_LONG_CHATS, "--parallel", "4"]},
+        {"args": [*TWO_LONG_CHATS, "--ubatch-size", "1024"]},
+        {"args": [*TWO_LONG_CHATS, "-c", "65536"]},
+        {"args": [*TWO_LONG_CHATS, "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]},
+        {"args": [*TWO_LONG_CHATS, "-m", "Qwen4-35B-A3B-UD-IQ3_XXS.gguf"]},
+        {"args": [*TWO_LONG_CHATS[: -len(DFLASH)], *MTP]},
+        {"arch": "qwen3moe"},
+    ],
+)
+def test_no_new_prompt_switches_on_24_gb_where_untimed(tmp_path, linux, case):
+    assert _two_chats(tmp_path, **case) == {}
+
+
 KEEP = "LLAMA_KV_LEND_KEEP"
 GIVES_BACK = {
     KEEP: "2",
@@ -4771,6 +5058,46 @@ def test_qwen4_block_selection_on_one_24gb_rtx40(tmp_path, x86, monkeypatch):
         assert _step(binary, dflash, env = {name: "0"}) == both - {name}
 
 
+def test_qwen4_step_kernels_on_a_24gb_rtx30_that_lends_its_kv_cache(tmp_path, linux, monkeypatch):
+    llama = (*EXPERT_LIBS["libllama.so.1.1.1"], LEND, "LLAMA_KV_LEND_REPLY_ROOM", CHAIN, *KEPT_LOGS)
+    cuda = (*EXPERT_LIBS["libggml-cuda.so"], *QSA)
+    binary = _build(tmp_path, {"libllama.so.1.1.1": llama, "libggml-cuda.so": cuda})
+    new = {*STEP, *EXPERTS, *QSA}
+
+    def step(launch = Q4_24, **kw):
+        return _step(binary, _qwen4(*launch), **{"sm": 86, "free": (launch[1],), **kw}) & new
+
+    for free, on in ((22528, False), (22529, True), (24126, True), (24576, True), (24577, False)):
+        assert step(_but(Q4_24, free = free)) == (new if on else set()), free
+    for launch in (
+        _but(Q4_24, quant = "Q4_K_M"),
+        _but(Q4_24, quant = "IQ3_XXS"),
+        _but(Q4_24, ubatch = "1024"),
+        _but(Q4_24, ctx = "65536"),
+        _but(Q4_24, more = (*Q8, *Q4_24[-1])),
+        _but(Q4_24, more = (*MTP, *LOCKED)),
+        *(
+            _but(Q4_24, more = ("--cache-type-k", k, "--cache-type-v", v, *Q4_24[-1]))
+            for k, v in (("f32", "f32"), ("bf16", "bf16"), ("q8_0", "f16"), ("f16", "q8_0"))
+        ),
+    ):
+        assert step(launch) == set(), launch
+    typed = _qwen4(*_but(Q4_24, more = ("-ctk", "f16", "-ctv", "f16", *Q4_24[-1])))
+    assert _step(binary, typed, sm = 86, free = (24126,)) & new == new
+    # A half-used 48 GB card starts without a fit target, so nothing keeps the memory of these kernels free.
+    bare = _qwen4(*Q4_24)
+    del bare[(at := bare.index("--fit-target")) : at + 2]
+    assert _step(binary, bare, sm = 86, free = (24126,)) & new == set()
+    assert step(sm = 75) == step(n_gpus = 2) == step(env = {LEND: "0"}) == set()
+    assert step(env = {"GGML_CUDA_QSA_STEP_SELECT": "0"}) == new - {"GGML_CUDA_QSA_STEP_SELECT"}
+    for switch in (STEP_SWITCH, "UNSLOTH_KV_LEND"):
+        with monkeypatch.context() as m:
+            m.setenv(switch, "off")
+            assert step() == set(), switch
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert step() == set()
+
+
 RTX50 = {
     "GGML_CUDA_Q8_1_ONCE",
     "GGML_CUDA_HC_PRE_FINE",
@@ -4859,6 +5186,7 @@ STEP_FILES = (
     (STEP, {89}, lc._QWEN4_4090_FREE_MIB, {QWEN4_Q4}),
     (STEP, {89}, (11136, 22528), {QWEN4_Q4, QWEN4_IQ3}),
     (STEP, {86}, lc._KV_LEND_FREE_MIB, QWEN4_FILES - {QWEN4_IQ3}),
+    ({*STEP, *QSA}, {86}, lc._KV_LEND_FREE_MIB_24, {QWEN4_Q4}),
     ({*lc._QWEN4_STEP_EXPERT_KERNELS}, {86, 89}, None, QWEN4_FILES),
     (RTX50, {120}, lc._QWEN4_STEP_RTX50_FREE_MIB, {QWEN4_Q4, QWEN4_IQ3}),
 )
@@ -4868,9 +5196,11 @@ def test_each_row_of_the_qwen4_step_kernels_names_its_files(tmp_path, x86):
     cuda = (*STEP_CUDA, *EXPERTS_CUDA, *QSA)
     binary = _build(tmp_path, {**EXPERT_LIBS, "libggml-cuda.so": cuda})
     env = {**dict.fromkeys(lc._PROMPT_ROOM_ENVS, "1024"), "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1"}
+    env[LEND] = "8192"
     launches = [["--fit", "off", "-c", "261888", *spec] for spec in (MTP, DFLASH)]
     for ubatch in ("1024", "1536", "2048"):
         launches.append([*CACHED, "--ubatch-size", ubatch, "--load-mode", "none"])
+    launches.append([*launches[-1], "-c", "157184", "--fit-target", "1344"])
     kernels, found = set().union(*(row[0] for row in STEP_FILES)), []
     for row in lc._PIN_OPT_INS:
         if row.env in kernels and row.cuda_sms:
@@ -5188,6 +5518,21 @@ def test_the_lookup_table_is_in_ram_when_llama_cpp_keeps_it_there(
     assert (out.get(ONE_PASS) == "auto") is on
 
 
+@pytest.mark.parametrize("lazy", [None, "off"])
+def test_more_ram_for_larger_prompt_groups_is_counted_with_the_lookup_table(monkeypatch, lazy):
+    cls, mib = lc.LlamaCppBackend, 1024 * 1024
+    named = {"per_layer_token_embd.weight": 10986 * mib}
+    monkeypatch.setattr(cls, "_gguf_tensor_scan", lambda self, p: ("qwen4exp", named, 20928 * mib))
+    need = 20928 + 10986 + lc._LAZY_READ_ONCE_SPARE_MIB + lc._HOST_RAM_HEADROOM_MIB
+    backend = cls.__new__(cls)
+    cmd = ["llama-server", "-m", Q4_GGUF, *(("--lazy-mode", lazy) if lazy else ())]
+    env = {"LLAMA_LAZY_READ_ONCE": "1"}
+    for free, extra, fits in ((need, 0, True), (need + 299, 300, False), (need + 300, 300, True)):
+        monkeypatch.setattr(cls, "_host_ram_budget_mib", lambda self: free)
+        assert backend._lookup_table_in_ram(cmd, env, extra) is fits
+    assert {row.table_ram_extra_mib for row in lc._PIN_OPT_INS if row.table_ram_extra_mib} == {300}
+
+
 INKLING_16_GB = [
     *("-m", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--parallel", "2"),
     *("--moe-cache-mib", "auto", "--load-mode", "none", "--ubatch-size", "2048"),
@@ -5254,6 +5599,155 @@ def test_inkling2_reads_long_prompts_in_groups_on_a_16_gb_rtx_50(tmp_path, linux
 )
 def test_inkling2_prompt_groups_stay_off_where_untimed(tmp_path, linux, case):
     assert _inkling_groups(tmp_path, **case) == {}
+
+
+WRITE_SHARE = "LLAMA_SERVER_WRITE_SHARE"
+
+
+def _write_share(
+    tmp_path,
+    *,
+    server = (WRITE_SHARE,),
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {"arch": "inkling2", "gpu_free_mib": (15754,), "link_gbps": 15.752, "cuda_sm": 120, **kw}
+    env = {"LLAMA_KV_LEND": "20480", **kw.pop("env", {})}
+    libs = {"libllama.so.1.1.1": (ONE_PASS, REPAIRED), "libllama-server-impl.so": server}
+    args = [*INKLING_16_GB, *kw.pop("args", ())]
+    return _run(_build(at, libs), args, env = env, **kw)[1].get(WRITE_SHARE)
+
+
+def test_a_chat_keeps_writing_beside_inkling2_prompt_groups(tmp_path, linux, monkeypatch):
+    assert _write_share(tmp_path) == "5"
+    assert _write_share(tmp_path, env = {WRITE_SHARE: "0"}) == "0"
+    for case in (
+        {"server": ()},
+        {"args": ["--parallel", "1"]},
+        {"args": ["-m", "Inkling-2-Mini-UD-IQ3_XXS.gguf"]},
+        {"env": {"LLAMA_MOE_LAYER_MAJOR_LOOP": "0"}},
+        {"cuda_sm": 89},
+        {"link_gbps": 7.88},
+        {"gpu_free_mib": (15360,)},
+        {"arch": "qwen4exp"},
+        {"backend": "rocm"},
+    ):
+        assert _write_share(tmp_path, **case) is None, case
+    for name in ("UNSLOTH_SERVER_WRITE_SHARE", "UNSLOTH_MOE_GROUPS"):
+        with monkeypatch.context() as m:
+            m.setenv(name, "off")
+            assert _write_share(tmp_path) is None, name
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "on")
+    assert _write_share(tmp_path) == "5"
+    for link in (7.88, 31.5, None):
+        assert _write_share(tmp_path, link_gbps = link) is None, link
+
+
+@pytest.mark.parametrize(
+    "arch, model, other",
+    [
+        ("gemma4", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", "gemma-4-26B-A4B-it-UD-IQ2_XXS.gguf"),
+        (
+            "qwen4exp",
+            "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+            "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        ),
+    ],
+)
+def test_a_chat_keeps_writing_beside_long_prompts(tmp_path, linux, monkeypatch, arch, model, other):
+    binary = _build(tmp_path, {"libllama-server-impl.so": (WRITE_SHARE,)})
+    args = ["-m", model, "--parallel", "2", "--fit", "on", *MTP, *CACHE]
+    card = {"arch": arch, "gpu_free_mib": (15849,), "link_gbps": 15.752, "cuda_sm": 120}
+
+    def share(extra = (), **kw):
+        return _run(binary, [*args, *extra], **{**card, **kw})[1].get(WRITE_SHARE)
+
+    assert share() == "5"
+    assert share(env = {WRITE_SHARE: "0"}) == "0"
+    for extra in (
+        ["--parallel", "1"],
+        ["--parallel", "4"],
+        ["-m", other],
+        ["--moe-cache-mib", "0"],
+        ["--spec-type", "none"],
+        ["--spec-draft-n-max", "3"],
+    ):
+        assert share(extra) is None, extra
+    for case in (
+        {"arch": "qwen35moe"},
+        {"backend": "rocm"},
+        {"cuda_sm": 89},
+        {"cuda_sm": None},
+        {"gpu_free_mib": (11900,)},
+    ):
+        assert share(**case) is None, case
+    # However the launch got its prompt groups: only the switch of the share itself lifts the link limits.
+    for switch in ("UNSLOTH_MOE_PROMPT_ONE_PASS", "UNSLOTH_MOE_GROUPS", None):
+        with monkeypatch.context() as m:
+            if switch:
+                m.setenv(switch, "on")
+            for link in (7.88, 31.5, None):
+                assert share(link_gbps = link) is None, (switch, link)
+    monkeypatch.setenv("UNSLOTH_SERVER_WRITE_SHARE", "off")
+    assert share() is None
+
+
+@pytest.mark.parametrize(
+    "arch, model, other, ram_gb",
+    [
+        ("gemma4", "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf", "gemma-4-26B-A4B-it-UD-IQ2_XXS.gguf", 32),
+        (
+            "qwen4exp",
+            "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+            "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+            48,
+        ),
+    ],
+)
+def test_a_chat_keeps_writing_beside_long_prompts_on_a_t4(
+    tmp_path, linux, monkeypatch, arch, model, other, ram_gb
+):
+    binary = _build(tmp_path, {"libllama-server-impl.so": (WRITE_SHARE,)})
+    args = ["-m", model, "--parallel", "2", "--fit", "on", *MTP, *CACHE]
+    card = {"arch": arch, "gpu_free_mib": (14913,), "link_gbps": 15.754, "cuda_sm": 75}
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: ram[0])
+    )
+    ram = [52214]
+
+    def share(extra = (), **kw):
+        return _run(binary, [*args, *extra], **{**card, **kw})[1].get(WRITE_SHARE)
+
+    assert share() == "5"
+    assert share(env = {WRITE_SHARE: "0"}) == "0"
+    for extra in (
+        ["--parallel", "1"],
+        ["--parallel", "4"],
+        ["-m", other],
+        ["--moe-cache-mib", "0"],
+        ["--spec-type", "none"],
+    ):
+        assert share(extra) is None, extra
+    for case in (
+        {"backend": "rocm"},
+        {"cuda_sm": 86},
+        {"cuda_sm": None},
+        {"gpu_free_mib": (14000,)},
+        {"gpu_free_mib": (15900,)},
+        {"link_gbps": 7.88},
+        {"link_gbps": 31.5},
+        {"link_gbps": None},
+    ):
+        assert share(**case) is None, case
+    for ram[0] in ((ram_gb - 16) * 1024, None):
+        assert share() is None, ram
+    ram[0] = ram_gb * 1024 - 700
+    assert share() == "5"
+    with monkeypatch.context() as m:
+        m.setattr(lc, "_is_wsl", lambda: True)
+        assert share() is None
+    monkeypatch.setenv("UNSLOTH_SERVER_WRITE_SHARE", "off")
+    assert share() is None
 
 
 def test_inkling2_prompt_groups_have_a_switch(tmp_path, linux, monkeypatch):
@@ -5738,6 +6232,69 @@ def test_a_projector_in_ram_encodes_on_the_gpu(tmp_path, monkeypatch):
     assert _run(_build(tmp_path / "win", {"mtmd.dll": (env,)}), [*PICTURES, cpu]) == on
 
 
+def test_a_picture_of_muse_glimmer_may_leave_320_mib_free(tmp_path, linux, monkeypatch):
+    visit, keep = "LLAMA_MMPROJ_VISIT", "LLAMA_MMPROJ_VISIT_FREE_MIB"
+    binary = _build(tmp_path, {"libmtmd.so.0": (visit, keep)})
+    args = [*PICTURES, "--no-mmproj-offload"]
+    card = dict(arch = "muse-glimmer", cuda_sm = 86)
+    assert _run(binary, args, **card) == ([visit, keep], {visit: "1", keep: "320"})
+    assert _run(binary, args, env = {keep: "700"}, **card) == ([visit], {visit: "1", keep: "700"})
+    assert _run(binary, args, env = {visit: "0"}, **card) == ([], {visit: "0"})
+    assert _run(binary, PICTURES, **card) == ([], {})
+    alone = ([visit], {visit: "1"})
+    for other in (
+        dict(arch = "qwen35"),
+        dict(arch = "gemma4"),
+        dict(cuda_sm = 75),
+        dict(cuda_sm = 89),
+        dict(cuda_sm = 120),
+        dict(cuda_sm = None),
+        dict(backend = "rocm", hip_arch = "gfx1201", cuda_sm = None),
+    ):
+        assert _run(binary, args, **{**card, **other}) == alone, other
+    monkeypatch.setenv("UNSLOTH_MMPROJ_VISIT_FREE_MIB", "off")
+    assert _run(binary, args, **card) == alone
+    monkeypatch.delenv("UNSLOTH_MMPROJ_VISIT_FREE_MIB")
+    with monkeypatch.context() as wsl:
+        wsl.setattr(lc, "_is_wsl", lambda: True)
+        assert _run(binary, args, **card) == alone
+    monkeypatch.setattr(sys, "platform", "win32")
+    (tmp_path / "win").mkdir()
+    windows = _build(tmp_path / "win", {"mtmd.dll": (visit, keep)})
+    assert _run(windows, args, **card) == alone
+
+
+def test_early_uploads_stay_on_beside_the_pictures_of_muse_glimmer(tmp_path, linux, monkeypatch):
+    binary = _build(tmp_path, HEADROOM_LIBS)
+    tight = [*PICTURES, "--no-mmproj-offload", "--fit", "on", "--fit-target", "512"]
+    card = dict(arch = "muse-glimmer", cuda_sm = 86)
+
+    def value(
+        args = tight,
+        env = None,
+        **kw,
+    ):
+        return _run(binary, args, env = env, **{**card, **kw})[1].get(HEADROOM)
+
+    assert value() == "384"
+    assert value([*tight, "--spec-type", "ngram-mod"]) == "384"
+    assert value([*tight, "--spec-type", "ngram-mod,draft-dflash"]) is None
+    assert value([*tight, "--spec-type", "draft-dflash", "--spec-type", "ngram-mod"]) is None
+    assert value([*PICTURES, "--no-mmproj-offload", "--fit", "on", "--fit-target", "1024"]) is None
+    assert value([*PICTURES, "--fit", "on", "--fit-target", "512"]) is None
+    assert value(env = {HEADROOM: "300"}) == "300"
+    for other in (
+        dict(arch = "gemma4"),
+        dict(cuda_sm = 75),
+        dict(cuda_sm = 89),
+        dict(cuda_sm = None),
+        dict(backend = "rocm", hip_arch = "gfx1201", cuda_sm = None),
+    ):
+        assert value(**other) is None, other
+    monkeypatch.setenv("UNSLOTH_QWEN38_PREFETCH_HEADROOM", "off")
+    assert value() is None
+
+
 @pytest.mark.parametrize("gpu_backend", ["cuda", "rocm"])
 def test_two_cards_on_auto_leave_the_projector_to_the_processor(
     tmp_path, linux, monkeypatch, gpu_backend
@@ -5822,6 +6379,85 @@ def test_a_micro_batch_too_small_for_seven_drafts_keeps_three(tmp_path, linux, f
     )
 
 
+PROMPT_CHAIN = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT", "LLAMA_MOE_PROMPT_IDS_ONCE")
+Q4_K_M_24 = [*DFLASH3, "-m", "Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf", "--parallel", "2"]
+Q4_K_M_24 += ["--ubatch-size", "2048", "-c", "147456"]
+
+
+def test_q4_k_m_reads_prompts_with_the_chain_on_an_rtx4090(tmp_path, linux, monkeypatch):
+    n = iter(range(99))
+
+    def chain(
+        extra = (),
+        env = None,
+        without = None,
+        **change,
+    ):
+        placed = lc._MOE_CACHE_PLACED_MARKER.decode()
+        (at := tmp_path / str(next(n))).mkdir()
+        libs = {
+            "libllama.so.1.1.1": [x for x in (*PROMPT_CHAIN, placed) if x != without],
+            "libllama-common.so.1.2.0": [x for x in (COPY_DRAFTS,) if x != without],
+            "libggml-cuda.so": [x for x in ("GGML_CUDA_HC_STEP_FUSE",) if x != without],
+        }
+        card = {"arch": "qwen4exp", "gpu_free_mib": [23200], "cuda_sm": 89, "link_gbps": 31.504}
+        card["cuda_name"] = "NVIDIA GeForce RTX 4090"
+        _, env = _run(
+            _build(at, libs),
+            [*Q4_K_M_24, *extra],
+            env = env,
+            **{**card, "table_in_ram": True, **change},
+        )
+        return tuple(env.get(name) for name in PROMPT_CHAIN)
+
+    on, no = ("1", "1", "1"), (None, None, None)
+    assert chain() == chain(["-c", "190208"]) == on
+    for extra in (
+        ["-m", "Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf"],
+        ["-m", "Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf"],
+        ["--parallel", "1"],
+        ["--parallel", "4"],
+        ["--ubatch-size", "1536"],
+        ["-c", "65536"],
+        ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"],
+        ["--moe-cache-mib", "0"],
+        ["--load-mode", "mmap"],
+    ):
+        assert chain(extra) == no, extra
+    for change in (
+        {"cuda_sm": 86},
+        {"gpu_free_mib": [21800]},
+        {"n_gpus": 2},
+        {"link_gbps": 15.752},
+        {"link_gbps": None},
+        {"table_in_ram": False},
+        {"cuda_name": "NVIDIA GeForce RTX 4090 D"},
+        {"cuda_name": "NVIDIA RTX 4500 Ada Generation"},
+        {"cuda_name": None},
+    ):
+        assert chain(**change) == no, change
+    asked = []
+
+    def name():
+        asked.append(1)
+        return "NVIDIA GeForce RTX 4090"
+
+    assert chain(cuda_name = name) == on and asked == [1]
+    assert chain(["--parallel", "4"], cuda_name = name) == no and asked == [1]
+    for name in (COPY_DRAFTS, "GGML_CUDA_HC_STEP_FUSE", *PROMPT_CHAIN):
+        assert chain(without = name) == no, name
+    assert chain(env = {"LLAMA_MOE_PROMPT_CHAIN": "0"}) == ("0", None, None)
+    for name in (*PROMPT_CHAIN, COPY_DRAFTS):
+        with monkeypatch.context() as m:
+            switch = name.replace("LLAMA_", "UNSLOTH_", 1)
+            if name == COPY_DRAFTS:
+                switch = "UNSLOTH_DFLASH_COPY_DRAFTS"
+            m.setenv(switch, "off")
+            assert chain() == no, switch
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert chain() == no
+
+
 def test_windows_keeps_three_drafts(tmp_path, linux, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     assert _run(_copy_drafts_build(tmp_path), DFLASH3, **RTX3090) == ([], {})
@@ -5884,3 +6520,209 @@ def test_a_rule_of_the_user_keeps_the_draft_count(monkeypatch):
     assert "7" in lc._dflash_copy_drafts_argv(cmd, env)
     monkeypatch.setenv(COPY_DRAFTS, lc._DFLASH_COPY_DRAFTS)
     assert lc._dflash_copy_drafts_argv(cmd, env) == cmd
+
+
+IQ4_XS = 23
+
+
+def test_experts_partly_iq4_xs_get_the_prompt_chain_on_a_16_gb_rtx_50(tmp_path, linux, monkeypatch):
+    b = object.__new__(lc.LlamaCppBackend)
+    b._architecture = "qwen4exp"
+    b._model_identifier = "unsloth/Qwen4-35B-A3B-GGUF"
+    b._gguf_general_name = "Qwen4-35B-A3B"
+    b._mtp_draft_gpu_backend = lambda binary: "cuda"
+    b._GPU_IDS_ARE_PCI_INDICES = True
+    libs = {
+        "libllama.so.1.1.1": (POOL, CHAIN, EXPERTS_AT, lc._MOE_CACHE_PLACED_MARKER.decode()),
+        "libggml-cuda.so.1.2.0": (GRAPHS,),
+    }
+    binary = _build(tmp_path, libs)
+    # A build with only the longer name must not count as one with the chain.
+    (tmp_path / "part").mkdir()
+    part = {**libs, "libllama.so.1.1.1": (POOL, CHAIN + "_LAYER", *libs["libllama.so.1.1.1"][2:])}
+    without = _build(tmp_path / "part", part)
+    args = _qwen4(*_but(Q4_16, quant = "Q4_K_M"))
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+
+    def check(on, **case):
+        gib, types = case.get("gib", 19.28), case.get("types", {IQ4_XS, Q4_K, Q5_K, Q6_K})
+        b._detected_gpu_free_mib = (case.get("free", 15000),)
+        b._detected_gpu_total_mib = (case.get("total", 16311),)
+        b._detected_gpu_count = case.get("cards", 1)
+        b._single_cuda_gpu_sm = lambda gpu: case.get("sm", 120)
+        b._nvidia_host_links = lambda: {0: case.get("link", 15.752)}
+        b._lookup_table_in_ram = lambda cmd, env, extra_mib = 0: case.get("table", True)
+        b._gguf_tensor_scan = lambda model: (None, {}, int(gib * (1 << 30)))
+        b._as_auto_fit_target = case.get("typed")
+        monkeypatch.setattr(lc, "_gguf_weight_types", lambda model: (frozenset(types), frozenset()))
+        user = case.get("user", ())
+        cmd = [binary, *args, "--kv-unified", "--parallel", case.get("slots", "2")]
+        cmd = [case.get("binary", binary), *cmd[1:], *case.get("more", ())]
+        base = dict(PARTIAL, **case.get("env", {}))
+        env = b._pin_opt_in_spawn_env(cmd, base, (0,), user_args = user) or base
+        out = b._cache_fit_target_spawn_argv(cmd, env, (0,), user)
+        room = not {"typed", "user", "off"} & set(case)
+        want = {**(ROOM_16 if room else {}), **({CHAIN: "1", EXPERTS_AT: "1"} if on else {})}
+        assert {k: v for k, v in env.items() if k not in base} == want, case
+        assert out[out.index("--fit-target") + 1] == ("608" if room else "512"), case
+
+    check(True)
+    check(True, free = 14849)
+    check(True, free = 15360)
+    check(True, gib = 18.52)
+    for case in (
+        {"free": 14848},
+        {"gib": 17.52},
+        {"gib": 21.2},
+        {"types": {Q4_K, Q5_K, Q6_K}},
+        {"types": {IQ4_XS, Q4_K, 21}},
+        {"total": 12288},
+        {"cards": 2},
+        {"sm": 89},
+        {"link": 7.876},
+        {"link": 31.5},
+        {"table": False},
+        {"slots": "1"},
+        {"slots": "4"},
+        {"typed": 512},
+        {"user": ("--fit-target", "512")},
+        {"env": {EXPERTS_AT: "0"}},
+        {"more": ("--no-kv-unified",)},
+        {"more": ("-no-kvu",)},
+        {"more": ("--no-kv-offload",)},
+        {"more": ("-nkvo",)},
+        {"binary": without},
+    ):
+        check(False, **case)
+    for switch in (
+        lc._QWEN4_SPILL_CHAIN_SWITCH,
+        lc._PROMPT_FREE_FLOOR_SWITCH,
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_EXPERTS_AT",
+    ):
+        with monkeypatch.context() as m:
+            m.setenv(switch, "off")
+            check(False, **({"off": 1} if switch == lc._PROMPT_FREE_FLOOR_SWITCH else {}))
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    check(False, off = 1)
+
+
+SPARSE = "GGML_METAL_FA_SPARSE_TENSOR"
+METAL = [
+    SPARSE,
+    "GGML_METAL_CONV_ROWS",
+    "GGML_METAL_GDN_BLOCKS",
+    "GGML_METAL_MM_ID_SUB",
+    "GGML_METAL_MM_ID_MAP_CHUNKS",
+]
+METAL_SWITCHES = [row.switch for row in lc._PIN_OPT_INS if row.env in METAL]
+METAL_LIB = {"libggml-metal.0.dylib": tuple(METAL)}
+METAL_ON = (METAL, dict.fromkeys(METAL, "1"))
+
+
+def _mac(
+    monkeypatch,
+    chip = "Apple M5 Max",
+    macos = "26.2",
+):
+    values = {"machdep.cpu.brand_string": chip, "kern.osproductversion": macos}
+    monkeypatch.setattr(lc.sys, "platform", "darwin")
+    monkeypatch.setattr(lc, "_apple_sysctl", lambda name, as_str = False: values.get(name))
+
+
+@pytest.mark.parametrize(
+    "chip, macos, on",
+    [
+        ("Apple M5", "26.2", True),
+        ("Apple M5 Pro", "26.2.1", True),
+        ("Apple M5 Max", "26.10", True),
+        ("Apple M5 Max", "27", True),
+        ("Apple M5 Max", "26.1", False),
+        ("Apple M5 Max", "26", False),
+        ("Apple M5 Max", "15.7.2", False),
+        ("Apple M5 Max", None, False),
+        ("Apple M4 Max", "26.2", False),
+        ("Apple M50", "26.2", False),
+        (None, "26.2", False),
+    ],
+)
+def test_metal_prompt_kernels_need_an_m5_and_macos_26_2(tmp_path, monkeypatch, chip, macos, on):
+    _mac(monkeypatch, chip, macos)
+    server = _build(tmp_path, METAL_LIB)
+    want = METAL_ON if on else ([], {})
+    assert _run(server, MTP, arch = "qwen4exp", backend = "metal", n_gpus = None) == want
+    for switch in METAL_SWITCHES:
+        monkeypatch.setenv(switch, "on")
+    assert _run(server, MTP, arch = "qwen4exp", backend = "metal", n_gpus = None) == want
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason = "reads the real Mac")
+def test_the_real_mac_reports_its_own_chip_and_macos_version():
+    def shown(*cmd):
+        return subprocess.run(cmd, capture_output = True, text = True, check = True).stdout.strip()
+
+    assert lc._apple_sysctl("kern.osproductversion", as_str = True) == shown(
+        "/usr/bin/sw_vers", "-productVersion"
+    )
+    chip = shown("/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string")
+    assert lc._apple_sysctl("machdep.cpu.brand_string", as_str = True) == chip
+
+
+def test_metal_prompt_kernels_are_only_set_for_a_build_that_reads_them(tmp_path, monkeypatch):
+    _mac(monkeypatch)
+
+    def run(name, libs, **kw):
+        (at := tmp_path / name).mkdir(exist_ok = True)
+        kw = {"arch": "qwen4exp", "backend": "metal", "n_gpus": None, **kw}
+        return _run(_build(at, libs), MTP, **kw)
+
+    assert run("new", METAL_LIB) == METAL_ON
+    assert run("attention", {"libggml-metal.0.dylib": (SPARSE,)}) == ([SPARSE], {SPARSE: "1"})
+    assert run("old", {"libggml-metal.0.dylib": (f"({SPARSE})\n",)}) == ([], {})
+    assert run("none", {}) == ([], {})
+    for value in ("0", "1", "-1"):
+        env = dict.fromkeys(METAL, value)
+        assert run("new", METAL_LIB, env = dict(env)) == ([], env)
+    for arch in ("qwen35", "gemma4", "inkling2", "nemochonk"):
+        assert run("new", METAL_LIB, arch = arch) == ([], {}), arch
+    for backend in ("cpu", "unknown"):
+        assert run("new", METAL_LIB, backend = backend) == ([], {}), backend
+    with monkeypatch.context() as m:
+        m.setattr(lc.sys, "platform", "linux")
+        assert run("new", METAL_LIB) == ([], {})
+    for i, switch in enumerate(METAL_SWITCHES, 1):
+        monkeypatch.setenv(switch, "off")
+        assert run("new", METAL_LIB) == (METAL[i:], dict.fromkeys(METAL[i:], "1"))
+
+
+@pytest.mark.parametrize(
+    "model, qwen4",
+    [
+        ("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", True),
+        ("Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf", False),
+    ],
+)
+def test_metal_prompt_kernels_of_a_mac_launch_leave_out_flash_next(
+    tmp_path, monkeypatch, model, qwen4
+):
+    _mac(monkeypatch)
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: True)
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "qwen4exp"
+    backend._detected_gpu_count = 0  # Apple GPUs are not counted
+    cmd = [_build(tmp_path, METAL_LIB), "-m", model, *MTP]
+
+    def value(env = {}, ids = None):
+        got = backend._pin_opt_in_spawn_env(cmd, env, ids) or env
+        (one,) = {got.get(kernel) for kernel in METAL}
+        return one
+
+    assert value() == ("1" if qwen4 else None)
+    assert value(ids = ()) is None
+    assert value(dict.fromkeys(METAL, "0")) == "0"
+    for switch in METAL_SWITCHES:
+        monkeypatch.setenv(switch, "on")
+    assert value() == "1"
+    for switch in METAL_SWITCHES:
+        monkeypatch.setenv(switch, "off")
+    assert value() is None

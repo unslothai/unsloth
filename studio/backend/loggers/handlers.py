@@ -92,6 +92,7 @@ _QUIET_SUCCESS_PATHS = {
     "/api/settings/cors-origins",
     "/api/inference/load-progress",
     "/api/inference/images/load-progress",
+    "/api/inference/images/computers/load",
     "/api/inference/video/load-progress",
     "/api/inference/images/generate-progress",
     "/api/inference/video/generate-progress",
@@ -115,6 +116,7 @@ _QUIET_SUCCESS_PATHS = {
     "/api/models/loras",
     # Dedup is GET-only, so a profile-changing PUT still logs.
     "/api/settings/personalization",
+    "/api/settings/pinned-models",
     "/api/chat/revision",
     "/api/chat/sidebar-sections",
 }

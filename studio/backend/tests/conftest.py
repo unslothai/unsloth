@@ -136,6 +136,23 @@ def _skills_home_root(tmp_path_factory):
 _skills_home_counter = itertools.count()
 
 
+@pytest.fixture(params = [True])
+def readable_pagemap(request):
+    """tools.py clears PR_SET_DUMPABLE process-wide, which makes /proc/self/pagemap unreadable."""
+    if not sys.platform.startswith("linux"):
+        yield request.param
+        return
+    import ctypes
+
+    prctl = ctypes.CDLL(None, use_errno = True).prctl
+    before = prctl(3, 0, 0, 0, 0)  # PR_GET_DUMPABLE
+    prctl(4, int(request.param), 0, 0, 0)  # PR_SET_DUMPABLE
+    try:
+        yield request.param
+    finally:
+        prctl(4, before, 0, 0, 0)
+
+
 @pytest.fixture
 def one_plan_per_load(monkeypatch):
     """Hand-set values are not compared with Auto's."""
@@ -242,12 +259,33 @@ def _muon_stand_in_without_unsloth():
         yield
 
 
-if "torch" not in sys.modules and _ilu.find_spec("torch") is None:
+_TORCH_MISSING = "torch" not in sys.modules and _ilu.find_spec("torch") is None
+
+if _TORCH_MISSING:
 
     @pytest.fixture(autouse = True)
     def _torch_counts_as_installed(monkeypatch):
         from core.inference import torch_free
         monkeypatch.setattr(torch_free, "_torch_spec", object)
+
+
+@pytest.fixture
+def torch_stand_in_where_missing(monkeypatch):
+    """The embedding model loader stops without torch (#28091); its tests replace what would use it."""
+    if _TORCH_MISSING:
+        monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
+
+
+@pytest.fixture(autouse = True)
+def _a_worker_run_in_a_test_keeps_its_backend_choice_there():
+    # Studio's workers choose the CPU backend for their whole process; a test that runs one shares its own.
+    before = {name: os.environ.get(name) for name in ("UNSLOTH_FORCE_CPU", "UNSLOTH_ALLOW_CPU")}
+    yield
+    for name, value in before.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
 
 
 @pytest.fixture(autouse = True)
@@ -273,6 +311,13 @@ def _no_real_data_recipes_install(monkeypatch):
     except ImportError:
         return
     monkeypatch.setattr(packages, "_ready", True)
+
+
+@pytest.fixture(autouse = True)
+def _no_model_list_left_by_another_test():
+    module = sys.modules.get("routes.inference")
+    if module is not None and hasattr(module, "_CATALOG_CACHE"):
+        module._CATALOG_CACHE.pop("listed", None)
 
 
 @pytest.fixture(autouse = True)
@@ -826,6 +871,10 @@ def _reset_gpu_query_cache():
         if amd is not None and hasattr(amd, "_hip_id_map_lock"):
             with amd._hip_id_map_lock:
                 amd._hip_id_map_cache = None
+        # An /api/system call on a host without a GPU leaves "no GPU" here; memory estimates read it.
+        main = sys.modules.get("main")
+        if getattr(main, "_system_gpu_cache", None) is not None:
+            main._system_gpu_cache = None
         llama = sys.modules.get("core.inference.llama_cpp")
         backend = getattr(llama, "LlamaCppBackend", None)
         if backend is not None and "_NVML_ROWS" in vars(backend):
@@ -847,6 +896,15 @@ def _restore_fp32_matmul_precision():
     after = _get()
     if after is not None and after != before:
         sys.modules["torch"].set_float32_matmul_precision(before)
+
+
+@pytest.fixture(autouse = True)
+def _one_torch_thread_count():
+    yield
+    # A CPU render's count reaches later threads but not this one, and AMD CPUs then round differently.
+    torch = sys.modules.get("torch")
+    if hasattr(torch, "get_num_threads") and hasattr(torch, "set_num_threads"):
+        torch.set_num_threads(torch.get_num_threads())
 
 
 @pytest.fixture(autouse = True)
@@ -1546,6 +1604,16 @@ def linkable_temp_base():
 @pytest.fixture
 def linkable_tmp_path(linkable_temp_base):
     return Path(tempfile.mkdtemp(prefix = "workspace-", dir = linkable_temp_base))
+
+
+@pytest.fixture
+def folder_studio_allows(tmp_path, request):
+    """tmp_path, unless Studio refuses it as a model folder: on macOS it is under /private/var."""
+    from storage import studio_db
+
+    if studio_db.is_denied_system_path(os.path.realpath(tmp_path)):
+        return request.getfixturevalue("linkable_tmp_path")
+    return tmp_path
 
 
 @pytest.fixture

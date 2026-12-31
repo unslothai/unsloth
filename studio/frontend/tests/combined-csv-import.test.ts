@@ -15,6 +15,7 @@ import {
 } from "../src/features/chat/utils/csv-export.ts";
 import { canMergeConversationExport } from "../src/features/chat/utils/ndjson.ts";
 import { planChatItemSources } from "../src/features/chat/utils/project-source-plan.ts";
+import { runWithConcurrency } from "../src/features/chat/utils/run-with-concurrency.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 import { createSsrServer } from "./helpers/vite-ssr.ts";
@@ -150,6 +151,9 @@ function exportMerged(
     exportFormatIncludesSiblings: () => false,
     getStoredChatThread: async (id: string) => ({ id, title: chats[id].title }),
     planChatItemSources,
+    runWithConcurrency,
+    CHATS_READ_AHEAD: 5,
+    readAhead: () => async () => undefined,
     loadConversationMessages: async (id: string) =>
       chats[id].messages.map(([role, content]) => ({ role, content })),
     messageToText: (message: { content: string }) => message.content,

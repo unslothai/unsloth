@@ -3,6 +3,7 @@
 
 import { PlusSignIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import type { HTMLAttributes } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -27,6 +28,7 @@ export function ExtendPreview({
   sides,
   percent,
   onToggle,
+  open,
 }: {
   src: string;
   width: number;
@@ -34,6 +36,7 @@ export function ExtendPreview({
   sides: ExtendSides;
   percent: number;
   onToggle: (side: keyof ExtendSides) => void;
+  open: HTMLAttributes<HTMLElement>;
 }) {
   const by = percent / 100;
   const grown = (on: boolean) => (on ? by : 0);
@@ -60,10 +63,11 @@ export function ExtendPreview({
           }}
         >
           <img
+            {...open}
             src={src}
             alt=""
             draggable={false}
-            className="size-full object-cover"
+            className="size-full cursor-zoom-in object-cover"
           />
         </div>
         {SIDES.map(([side, place]) => (

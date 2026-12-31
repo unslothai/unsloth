@@ -23,14 +23,16 @@ import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import { MAX_AUDIO_SIZE } from "@/lib/audio-utils";
 import { isTauri } from "@/lib/api-base";
 import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
-import { downloadFile, downloadUrlStreaming, downloadUrlInDirectory, pickNativeDownloadDirectory, releaseNativeDownloadDirectory, isDownloadCancelled } from "@/lib/native-files";
+import { downloadFile, downloadUrl, downloadUrlStreaming, downloadUrlInDirectory, pickNativeDownloadDirectory, releaseNativeDownloadDirectory, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { MAX_VIDEO_SIZE } from "@/lib/video-utils";
 import {
   LibraryFileTooLarge,
+  type LibraryExample,
   type LibraryItem,
   errorMessage,
   libraryDownloadUrl,
+  libraryExampleFile,
   libraryItemFile,
 } from "./api";
 import { fileKind } from "./file-kind";
@@ -57,21 +59,30 @@ function fitsInChat(item: LibraryItem): boolean {
   return item.sizeBytes === null || item.sizeBytes <= chatSizeLimit(item);
 }
 
+// Reads a changed copy, e.g. a stamped picture; undefined keeps the normal download.
+type ReaderFor = (item: LibraryItem) => typeof libraryItemFile | undefined;
+
 export async function downloadLibraryItem(
-  item: LibraryItem,
+  item: LibraryItem | LibraryExample,
   epoch = getAuthSessionEpoch(),
   directory?: { token: string; fileName: string },
+  readerFor?: ReaderFor,
 ): Promise<boolean> {
   if (getAuthSessionEpoch() !== epoch) return false;
   try {
-    if (isTauri && !item.textOnly && hasOwnFile(item.id)) {
+    if ("src" in item) {
+      await downloadUrl(item.src, `${item.id}.webp`);
+      return true;
+    }
+    const read = readerFor?.(item);
+    if (!read && isTauri && !item.textOnly && hasOwnFile(item.id)) {
       const url = await libraryDownloadUrl(item);
       if (getAuthSessionEpoch() !== epoch) return false;
       if (directory) await downloadUrlInDirectory(directory.token, url, directory.fileName);
       else await downloadUrlStreaming(url, libraryFileName(item));
       return true;
     }
-    const file = await libraryItemFile(item);
+    const file = await (read ?? libraryItemFile)(item);
     if (getAuthSessionEpoch() !== epoch) return false;
     await downloadFile(file, file.name, file.type);
     return true;
@@ -86,16 +97,26 @@ export async function downloadLibraryItem(
 
 const MAX_ZIP_BYTES = 256 * 1024 * 1024;
 
-export async function downloadLibraryItems(items: LibraryItem[]): Promise<void> {
+export async function downloadLibraryItems(
+  items: LibraryItem[],
+  examples: readonly LibraryExample[] = [],
+  readerFor?: ReaderFor,
+): Promise<void> {
   const epoch = getAuthSessionEpoch();
-  if (isTauri && items.length > 1 && items.every((item) => !item.textOnly && hasOwnFile(item.id))) {
+  const changed = items.some((item) => readerFor?.(item));
+  const direct = async (files: readonly (LibraryItem | LibraryExample)[]) => {
+    for (const file of files) {
+      if (!(await downloadLibraryItem(file, epoch, undefined, readerFor))) return;
+    }
+  };
+  if (!changed && isTauri && items.length > 1 && items.every((item) => !item.textOnly && hasOwnFile(item.id))) {
     try {
       const token = await pickNativeDownloadDirectory();
       try {
         const width = String(items.length).length;
         for (const [index, item] of items.entries()) {
           const fileName = `${String(index + 1).padStart(width, "0")}-${libraryFileName(item)}`;
-          if (!(await downloadLibraryItem(item, epoch, { token, fileName }))) break;
+          if (!(await downloadLibraryItem(item, epoch, { token, fileName }))) return;
         }
       } finally {
         await releaseNativeDownloadDirectory(token);
@@ -104,61 +125,50 @@ export async function downloadLibraryItems(items: LibraryItem[]): Promise<void> 
       if (isDownloadCancelled(error)) return;
       toast.error(translate("library.toast.downloadManyFailed"), { description: errorMessage(error) });
     }
-    return;
+    return direct(examples);
   }
-  if (items.length <= 1 || isTauri) {
-    for (const item of items) {
-      if (!(await downloadLibraryItem(item, epoch))) break;
-    }
-    return;
-  }
-  // Unknown size counts as Infinity so it never goes into an in-memory zip.
+  const selection = examples.length ? [...items, ...examples] : items;
+  if (selection.length <= 1 || (isTauri && !changed)) return direct(selection);
   const bytes = items.reduce((sum, item) => sum + (item.sizeBytes ?? Infinity), 0);
-  if (bytes > MAX_ZIP_BYTES) {
-    toast(translate("library.toast.downloadingMany", { count: items.length }), {
+  const total = examples.reduce((sum, example) => sum + example.bytes, bytes);
+  const bundle = total <= MAX_ZIP_BYTES ? selection : items;
+  if (bundle.length < 2 || bytes > MAX_ZIP_BYTES) {
+    toast(translate("library.toast.downloadingMany", { count: selection.length }), {
       description: translate("library.toast.downloadingManyDescription"),
     });
-    for (const item of items) {
-      if (!(await downloadLibraryItem(item, epoch))) break;
-    }
-    return;
+    return direct(selection);
   }
-  const progress = toast.loading(translate("library.toast.preparingMany", { count: items.length }));
+  const progress = toast.loading(translate("library.toast.preparingMany", { count: bundle.length }));
   try {
-    const files: File[] = [];
+    const files: { name: string; data: Uint8Array }[] = [];
     let budget = MAX_ZIP_BYTES;
-    for (const item of items) {
-      let file: File;
-      try {
-        file = await libraryItemFile(item, budget);
-      } catch (error) {
-        if (!(error instanceof LibraryFileTooLarge)) throw error;
-        toast.dismiss(progress);
-        for (const each of items) {
-          if (!(await downloadLibraryItem(each, epoch))) break;
-        }
-        return;
-      }
+    for (const item of bundle) {
+      const file = "src" in item
+        ? await libraryExampleFile(item, budget)
+        : await (readerFor?.(item) ?? libraryItemFile)(item, budget);
+      if (getAuthSessionEpoch() !== epoch) return;
       budget -= file.size;
-      files.push(file);
+      files.push({ name: file.name, data: new Uint8Array(await file.arrayBuffer()) });
       if (getAuthSessionEpoch() !== epoch) return;
     }
     const names = uniqueFileNames(["__proto__", ...files.map((file) => file.name)]).slice(1);
     const entries: Record<string, Uint8Array> = {};
     for (const [index, file] of files.entries()) {
-      entries[names[index]!] = new Uint8Array(await file.arrayBuffer());
+      entries[names[index]!] = file.data;
     }
     const archive = zipSync(entries, { level: 0 });
-    if (getAuthSessionEpoch() !== epoch) return;
     await downloadFile(
       new Blob([archive], { type: "application/zip" }),
       `${translate("library.toast.zipFileName")}.zip`,
     );
   } catch (error) {
+    if (error instanceof LibraryFileTooLarge) return direct(selection);
+    if (isDownloadCancelled(error)) return;
     toast.error(translate("library.toast.downloadManyFailed"), { description: errorMessage(error) });
   } finally {
     toast.dismiss(progress);
   }
+  if (total > MAX_ZIP_BYTES) await direct(examples);
 }
 
 export async function chatAboutItems(
@@ -228,25 +238,36 @@ export const MAX_EDIT_SOURCE_BYTES = 64 * 1024 * 1024;
 
 let editRequest = 0;
 
-async function openImage(read: () => Promise<Blob>, use: (dataUrl: string) => void): Promise<void> {
-  const epoch = getAuthSessionEpoch();
+function newestEdit(): () => boolean {
   const claimed = ++editRequest;
+  return () => claimed === editRequest;
+}
+
+async function openImage(
+  read: () => Promise<Blob>,
+  use: (dataUrl: string) => void,
+  current = newestEdit(),
+): Promise<void> {
+  const epoch = getAuthSessionEpoch();
   try {
     const dataUrl = await fitImageDataUrl(await blobToDataUrl(await read()), MAX_UPLOAD_IMAGE_SIDE);
-    if (getAuthSessionEpoch() !== epoch || claimed !== editRequest) return;
+    if (getAuthSessionEpoch() !== epoch || !current()) return;
     use(dataUrl);
   } catch (error) {
-    if (claimed !== editRequest) return;
+    if (!current()) return;
     toast.error(translate("library.toast.editImageFailed"), { description: errorMessage(error) });
   }
 }
 
-export const openLibraryImage = (item: LibraryItem, use: (dataUrl: string) => void) =>
-  openImage(() => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES), use);
+export const openLibraryImage = (
+  item: LibraryItem,
+  use: (dataUrl: string) => void,
+  current?: () => boolean,
+) => openImage(() => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES), use, current);
 
-export function editImage(navigate: Navigate, read: () => Promise<Blob>): Promise<void> {
+export function editImage(navigate: Navigate, read: () => Promise<Blob>, prompt?: string): Promise<void> {
   return openImage(read, (dataUrl) => {
-    useImageEditHandoffStore.getState().offer(dataUrl);
+    useImageEditHandoffStore.getState().offer(dataUrl, undefined, undefined, prompt);
     void navigate({ to: "/images" });
   });
 }
@@ -254,9 +275,9 @@ export function editImage(navigate: Navigate, read: () => Promise<Blob>): Promis
 export const galleryIdOf = (item: LibraryItem): string | undefined =>
   item.id?.startsWith("image:") ? item.id.slice("image:".length) : undefined;
 
-export function editLibraryImage(navigate: Navigate, item: LibraryItem, tool?: ImageEditTool): Promise<void> {
+export function editLibraryImage(navigate: Navigate, item: LibraryItem, tool?: ImageEditTool, prompt?: string): Promise<void> {
   return openLibraryImage(item, (dataUrl) => {
-    useImageEditHandoffStore.getState().offer(dataUrl, galleryIdOf(item), tool);
+    useImageEditHandoffStore.getState().offer(dataUrl, galleryIdOf(item), tool, prompt);
     void navigate({ to: "/images" });
   });
 }

@@ -38,12 +38,12 @@ test("turning off file instructions before the first save returns queues a clear
   assert.deepEqual(changes, ["rules.md", null]);
 });
 
-test("turning a server off pins the project's set, and all on again follows Settings", () => {
+test("switching a server gives the project its own set, also with all of them on", () => {
   const on = ["a", "b"];
   assert.deepEqual(withProjectServer(null, on, "a", false), ["b"]);
   assert.deepEqual(withProjectServer(["b"], on, "b", false), []);
   assert.deepEqual(withProjectServer([], on, "a", true), ["a"]);
-  assert.equal(withProjectServer(["b"], on, "a", true), null);
+  assert.deepEqual(withProjectServer(["b"], on, "a", true), ["b", "a"]);
   assert.deepEqual(withProjectServer(["off", "b"], on, "b", false), ["off"]);
 });
 

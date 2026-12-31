@@ -720,3 +720,374 @@ def test_only_a_raster_preview_and_bounded_progress_come_through(preview, kept):
     clean = remote_unsloth_images._clean_progress(raw)
     assert clean["step"] == 10_000 and not {"phase", "message"} & clean.keys()
     assert (clean.get("preview") == preview) is kept
+
+
+PEER_MODELS = "/api/inference/images/computers/models"
+PEER_LOAD = "/api/inference/images/computers/load"
+QWEN = "unsloth/Qwen-Image-2.1-GGUF"
+FOLDER = "/home/ann/secret/my-model"
+OFFERED = {"model": f"{QWEN}:qwen-image-Q4_K_M.gguf", "provider_id": "p1"}
+
+
+@pytest.fixture
+def loadable(studios, monkeypatch):
+    """The other computer has two more models on disk; ``started`` holds the loads it was asked for."""
+    from core.inference import chat_image_models, gpu_arbiter, media_auto_switch, media_locality
+    from core.inference.chat_image_models import ChatImageModel
+    from core.inference.media_model_index import MediaModelPick
+
+    qwen = MediaModelPick(QWEN, "/hub/models--q/snapshots/1", "qwen-image-Q4_K_M.gguf", "gguf")
+    disk = [
+        ChatImageModel(QWEN, qwen, QWEN),
+        ChatImageModel("my-model", MediaModelPick(FOLDER, FOLDER, None, "pipeline")),
+    ]
+    slot = {"load_id": None, "resident": "old", "progress": {"phase": "ready"}}
+    started: list[dict] = []
+    unloaded: list[dict] = []
+    engine = studios.engine
+
+    async def start(
+        owner,
+        pick,
+        subject,
+        picked = None,
+        **build,
+    ):
+        picked["refuse_if_busy"]()
+        started.append({"path": pick.model_path, **build})
+        slot.update(load_id = picked["load_token"], progress = {"phase": "finalizing"})
+        return None
+
+    def finish():
+        engine.model = {**LOADED, "repo_id": QWEN, "gguf_filename": "qwen-image-Q4_K_M.gguf"}
+        slot.update(resident = slot["load_id"], progress = {"phase": "ready"})
+
+    async def status(request: Request):
+        ids = {"load_id": slot["load_id"], "resident_load_id": slot["resident"]}
+        return {"loaded": engine.model.get("loaded"), **ids}
+
+    async def unload(request: Request):
+        unloaded.append(await request.json())
+        return {"unloaded": True}
+
+    net = studios
+    behind = net.off
+
+    async def peer(request):
+        path = request.url.path
+        if path.endswith("/images/status"):
+            return httpx.Response(200, json = await status(None))
+        if path.endswith("/load-progress"):
+            return httpx.Response(200, json = slot["progress"])
+        if path.endswith("/unload"):
+            unloaded.append(json.loads(request.content))
+            return httpx.Response(200, json = {"unloaded": True})
+        net.off = behind
+        try:
+            return await http._transport.handle_async_request(request)
+        finally:
+            net.off = net.block or peer
+
+    http = ri._external_http_client()
+    net.block = None
+    net.off = peer
+    monkeypatch.setattr(chat_image_models, "chat_image_models", lambda workflows: list(disk))
+    monkeypatch.setattr(media_auto_switch, "_start_load", start)
+    monkeypatch.setattr(media_locality, "cached_build", lambda owner, pick: (0, {}))
+    monkeypatch.setattr(remote_unsloth_images, "_loads", {})
+    monkeypatch.setattr(remote_unsloth_images, "_LOAD_POLL_S", 0.02)
+    monkeypatch.setattr(gpu_arbiter, "resident_slots", lambda owner: [])
+    for name in ("disk", "slot", "started", "unloaded", "finish", "peer"):
+        setattr(net, name, locals()[name])
+    net.load = lambda **body: net.client.post(PEER_LOAD, json = {**OFFERED, **body})
+    net.cancel = lambda load_id = None: net.client.delete(
+        PEER_LOAD, params = {"provider_id": "p1", "load_id": load_id or net.state()["load_id"]}
+    )
+    net.state = lambda: net.client.get(PEER_LOAD, params = {"provider_id": "p1"}).json()
+    net.ended = lambda: _wait(lambda: (s := net.state())["phase"] != "loading" and s)
+    yield net
+    for load in remote_unsloth_images._loads.values():
+        load.stop()
+
+
+def test_downloaded_models_are_listed_by_name_only(loadable):
+    (computer,) = loadable.client.get(PEER_MODELS).json()["computers"]
+    assert computer["provider_name"] == "Office PC"
+    assert computer["models"] == [
+        {"id": OFFERED["model"], "label": "Qwen-Image-2.1 Q4_K_M"},
+        {"id": "my-model", "label": "my-model"},
+    ]
+    assert "secret" not in json.dumps(computer) and "snapshots" not in json.dumps(computer)
+
+
+def test_two_models_of_one_name_are_not_offered(loadable):
+    loadable.disk.append(loadable.disk[1])
+    (computer,) = loadable.client.get(PEER_MODELS).json()["computers"]
+    assert [m["id"] for m in computer["models"]] == [OFFERED["model"]]
+
+
+def test_files_of_a_folder_are_told_apart_and_named_alike_once_loaded(loadable, tmp_path):
+    from core.inference.chat_image_models import ChatImageModel
+    from core.inference.media_model_index import MediaModelPick
+
+    models = [
+        ("cyber", "cyber.gguf"),
+        ("mixed", "flux1-merge-Q4_K_M.gguf"),
+        ("mixed", "flux1-merge-Q8_0.gguf"),
+        ("my-zimage", "z-image-Q4_K_M.gguf"),
+        ("one/z", "z-image-Q4_K_M.gguf"),
+        ("two/z", "z-image-Q4_K_M.gguf"),
+        ("best-Q4_K_M", "best-Q4_K_M.gguf"),
+    ]
+    loadable.disk.clear()
+    for name, filename in models:
+        folder = tmp_path / "own" / name
+        folder.mkdir(parents = True, exist_ok = True)
+        (folder / filename).touch()
+        pick = MediaModelPick(str(folder), str(folder), filename, "gguf")
+        loadable.disk.append(ChatImageModel(name, pick))
+    (computer,) = loadable.client.get(PEER_MODELS).json()["computers"]
+    assert [m["id"] for m in computer["models"]] == [f"{name}:{file}" for name, file in models]
+    assert [m["label"] for m in computer["models"]] == [
+        "cyber",
+        "flux1-merge-Q4_K_M",
+        "flux1-merge-Q8_0",
+        "my-zimage Q4_K_M",
+        "z Q4_K_M (one/z)",
+        "z Q4_K_M (two/z)",
+        "best-Q4_K_M",
+    ]
+    status = {
+        "repo_id": str(tmp_path / "own/mixed"),
+        "display_repo_id": "mixed",
+        "gguf_filename": "flux1-merge-Q4_K_M.gguf",
+        "dtype": "gguf",
+    }
+    model = remote_unsloth_images.describe_model(status, 4, 1.0)
+    assert (model["id"], model["label"]) == ("mixed:flux1-merge-Q4_K_M.gguf", "flux1-merge-Q4_K_M")
+
+
+@pytest.mark.parametrize(
+    "parts,said",
+    [
+        (["text_encoder"], "it is missing its text encoder."),
+        (["text_encoder", "vae", "../../x"], "it is missing its text encoder and VAE."),
+        ([], "it is missing files it needs."),
+    ],
+)
+def test_missing_files_are_said_with_the_computer_that_lacks_them(
+    loadable, monkeypatch, parts, said
+):
+    from core.inference import media_locality
+
+    monkeypatch.setattr(media_locality, "cached_build", lambda owner, pick: (2_500_000_000, {}))
+    monkeypatch.setattr(media_locality, "missing_parts", lambda owner, pick: parts)
+    loadable.load()
+    error = loadable.ended()["error"]
+    assert error == f"On Office PC, open Images and load this model once: {said}"
+    assert loadable.started == []
+
+
+def test_a_picked_model_is_loaded_there_and_nothing_is_loaded_here(loadable):
+    assert loadable.load().json()["phase"] == "loading"
+    _wait(lambda: loadable.started)
+    assert loadable.started == [{"path": "/hub/models--q/snapshots/1"}]
+    order = next(r for r in loadable.sent if r.url.path.endswith("/peer-models/load"))
+    assert set(json.loads(order.content)) == {"model", "load_token"}
+    assert "x-unsloth-hf-token" not in order.headers
+    assert loadable.state()["phase"] == "loading"
+    loadable.finish()
+    assert loadable.ended()["phase"] == "ready"
+    listed = _wait(lambda: loadable.client.get(MODELS).json()["models"])
+    assert listed[0]["id"] == OFFERED["model"]
+    assert loadable.here.calls == [] and not loadable.here.model["loaded"]
+
+
+def test_a_second_pick_waits_for_the_first(loadable):
+    loadable.load()
+    _wait(lambda: loadable.started)
+    refused = loadable.load(model = "my-model")
+    assert refused.status_code == 409 and "still loading Qwen-Image-2.1" in refused.json()["detail"]
+    assert len(loadable.started) == 1
+
+
+def test_cancel_stops_only_this_load(loadable):
+    loadable.load()
+    _wait(lambda: loadable.started)
+    assert loadable.cancel("an-older-one").status_code == 204
+    time.sleep(0.2)
+    assert loadable.state()["phase"] == "loading" and loadable.unloaded == []
+    assert loadable.cancel().status_code == 204
+    assert loadable.ended()["phase"] == "cancelled"
+    _wait(lambda: loadable.unloaded)
+    assert loadable.unloaded == [{"expected_load_id": loadable.slot["load_id"]}]
+
+
+@pytest.mark.parametrize("unheard", [_refuse, lambda request: httpx.Response(502)])
+def test_a_cancel_nobody_heard_is_sent_again(loadable, monkeypatch, unheard):
+    loadable.load()
+    _wait(lambda: loadable.started)
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(remote_unsloth_images.asyncio, "sleep", lambda s: real_sleep(0.02))
+    loadable.block = loadable.off = unheard
+    loadable.cancel()
+    assert loadable.ended()["phase"] == "cancelled"
+    loadable.block, loadable.off = None, loadable.peer
+    assert _wait(lambda: loadable.unloaded) == [{"expected_load_id": loadable.slot["load_id"]}]
+
+
+@pytest.mark.parametrize(
+    "change,said",
+    [
+        ({"load_id": "someone-else"}, "Another model was loaded there instead."),
+        ({"load_id": None}, "It stopped before the model was ready."),
+        (
+            {"load_id": None, "progress": {"phase": "error", "error": "<b>Out of\nmemory</b>"}},
+            "<b>Out of memory</b>",
+        ),
+    ],
+)
+def test_a_load_that_ends_there_without_the_model_says_why(loadable, change, said):
+    loadable.load()
+    _wait(lambda: loadable.started)
+    loadable.slot.update(change)
+    ended = loadable.ended()
+    assert (ended["phase"], ended["error"]) == ("error", said)
+
+
+def test_a_key_taken_away_during_the_load_ends_it(loadable):
+    loadable.load()
+    _wait(lambda: loadable.started)
+    loadable.block = loadable.off = lambda request: httpx.Response(401, json = {})
+    ended = loadable.ended()
+    assert ended["phase"] == "error" and "refused this connection" in ended["error"]
+
+
+def test_a_computer_closed_during_the_load_ends_it(loadable, monkeypatch):
+    monkeypatch.setattr(remote_unsloth_images, "_LOST_AFTER_S", 0.3)
+    loadable.load()
+    _wait(lambda: loadable.started)
+    loadable.block = loadable.off = _refuse
+    assert "Waiting for Office PC" in _wait(lambda: loadable.state()["message"])
+    ended = loadable.ended()
+    assert ended["phase"] == "error" and "could not be reached" in ended["error"]
+
+
+@pytest.mark.parametrize("answer", [403, 500])
+def test_a_key_that_may_not_load_offers_nothing(loadable, answer):
+    loadable.block = loadable.off = lambda request: httpx.Response(answer, json = {})
+    assert loadable.client.get(PEER_MODELS).json() == {"computers": []}
+    assert loadable.load().status_code == 409
+    assert loadable.started == []
+
+
+def test_an_address_that_shares_no_images_keeps_its_own_reason(loadable):
+    loadable.block = loadable.off = lambda request: httpx.Response(404, json = {})
+    assert loadable.client.get(PEER_MODELS).json() == {"computers": []}
+
+
+def test_an_older_unsloth_there_is_named_as_the_reason(loadable):
+    def older(request):
+        missing = "/images/peer-models" in request.url.path
+        return httpx.Response(404, json = {}) if missing else loadable.peer(request)
+
+    loadable.block = loadable.off = older
+    (computer,) = loadable.client.get(PEER_MODELS).json()["computers"]
+    assert computer["models"] == [] and "Update it" in computer["problem"]
+    assert loadable.load().status_code == 409
+    assert loadable.started == []
+
+
+def test_with_several_accounts_there_nothing_is_offered(loadable, monkeypatch):
+    monkeypatch.setattr(ri.account_access, "account_scope", lambda: "owner")
+    (computer,) = loadable.client.get(PEER_MODELS).json()["computers"]
+    assert computer["models"] == [] and "Several accounts use Unsloth there" in computer["problem"]
+    own = {"host": f"{PEER}:8888", "authorization": f"Bearer {KEY}"}
+    order = {"model": OFFERED["model"], "load_token": "a-token-of-mine"}
+    url = f"http://{PEER}:8888/api/inference/images/peer-models/load"
+    assert loadable.client.post(url, json = order, headers = own).status_code == 403
+    assert loadable.started == []
+
+
+def test_only_the_owner_on_the_page_loads_there(loadable, monkeypatch):
+    app = loadable.client.app
+    kept = app.dependency_overrides[ri.authenticated_via_api_key]
+    calls = (
+        lambda: loadable.client.get(PEER_MODELS),
+        loadable.load,
+        lambda: loadable.client.get(PEER_LOAD, params = {"provider_id": "p1"}),
+        lambda: loadable.cancel("any"),
+    )
+    app.dependency_overrides[ri.authenticated_via_api_key] = lambda: True
+    assert [call().status_code for call in calls] == [403] * 4
+    app.dependency_overrides[ri.authenticated_via_api_key] = kept
+    monkeypatch.setattr(ri.account_access, "managed_account", lambda: True)
+    assert [call().status_code for call in calls] == [403] * 4
+    monkeypatch.undo()
+    assert loadable.sent == []
+
+
+def test_a_connection_shared_by_the_owner_loads_nothing(loadable):
+    ri.providers_db.list_providers()[0]["shared_by_owner"] = True
+    assert loadable.client.get(PEER_MODELS).json() == {"computers": []}
+    assert loadable.load().status_code == 404
+
+
+@pytest.mark.parametrize(
+    "going", ["drawing", "queued", "loading", "their load", "chat", "chat load", "video"]
+)
+def test_a_load_from_another_computer_never_stops_work_here(loadable, monkeypatch, going):
+    from core.inference import chat_swap_kv, llama_cpp, peer_image_models
+    from core.inference.gpu_arbiter import VIDEO
+    from state import active_generations
+
+    monkeypatch.setattr(llama_cpp, "chat_load_active", lambda: False)
+    said = peer_image_models.LOADING
+    undo = []
+    if going == "drawing":
+        loadable.engine.rendering, said = True, peer_image_models.MAKING_IMAGE
+    elif going == "queued":
+        queue = SimpleNamespace(holds = lambda *statuses: "queued" in statuses)
+        monkeypatch.setattr(ri, "_image_queue", queue)
+        said = peer_image_models.MAKING_IMAGE
+    elif going == "loading":
+        loadable.engine.loading_repo_ids = lambda: ("org/other",)
+    elif going == "their load":
+        theirs = chat_swap_kv.preparing_load("video", "theirs")
+        theirs.__enter__()
+        undo.append(lambda: theirs.__exit__(None, None, None))
+    elif going == "chat load":
+        from core.inference import orchestrator
+        loader = SimpleNamespace(loading_models = {"org/safetensors-chat"})
+        monkeypatch.setattr(orchestrator, "peek_inference_backend", lambda: loader)
+    elif going == "video":
+        film = SimpleNamespace(loading_repo_ids = tuple, generate_progress = lambda: {"active": True})
+        monkeypatch.setitem(media_keepwarm._ENGINES, VIDEO, lambda: film)
+        said = peer_image_models.MAKING_VIDEO
+    else:
+        monkeypatch.setattr(active_generations, "count", lambda *a, **k: 1)
+        said = peer_image_models.ANSWERING
+    try:
+        loadable.load()
+        ended = loadable.ended()
+    finally:
+        for step in undo:
+            step()
+    assert (ended["phase"], ended["error"]) == ("error", said)
+    assert loadable.started == []
+
+
+@pytest.mark.parametrize("mode,named", [("off", ["Z-Image-Turbo", "orpheus"]), ("always", [])])
+def test_the_list_says_what_a_load_there_can_unload(loadable, monkeypatch, mode, named):
+    from core.inference import gpu_arbiter
+    from utils import multi_model_settings
+
+    slots = {
+        gpu_arbiter.DIFFUSION: [{"kind": "image", "model": "Z-Image-Turbo", "account": None}],
+        gpu_arbiter.CHAT: [{"kind": "audio", "model": "/home/ann/orpheus", "account": None}],
+    }
+    monkeypatch.setattr(gpu_arbiter, "resident_slots", lambda owner: list(slots.get(owner, [])))
+    monkeypatch.setattr(gpu_arbiter, "holds", lambda owner: owner == gpu_arbiter.CHAT)
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: mode)
+    (computer,) = loadable.client.get(PEER_MODELS).json()["computers"]
+    assert [slot["model"] for slot in computer["may_unload"]] == named

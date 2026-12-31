@@ -6,9 +6,12 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 import httpx
@@ -23,6 +26,8 @@ logger = get_logger(__name__)
 NO_IMAGE_MODEL = "no_image_model"
 OTHER_ACCOUNT = "other_account"
 NOT_SHARED = "not_shared"
+SEVERAL_ACCOUNTS = "several_accounts"
+OUTDATED = "outdated"
 
 _PROBLEM_TEXT = {
     remote_unsloth.PEER_UNREACHABLE: remote_unsloth._PROBLEM_TEXT[remote_unsloth.PEER_UNREACHABLE],
@@ -32,6 +37,9 @@ _PROBLEM_TEXT = {
     NO_IMAGE_MODEL: "No image model is loaded there. Load one on its Images page, then it can be used here.",
     OTHER_ACCOUNT: "Another account there is using the image model.",
     NOT_SHARED: "It has a model loaded that the owner of this connection does not share.",
+    SEVERAL_ACCOUNTS: "Several accounts use Unsloth there, so its downloaded models are not listed here. Load one "
+    "on its Images page, then it can be used here.",
+    OUTDATED: "Its Unsloth is older. Update it to load its models from here, or load one on its Images page.",
 }
 
 _IMAGES = "/api/inference/images"
@@ -77,19 +85,48 @@ def _model_label(name: Optional[str]) -> str:
     return re.sub(r"-GGUF$", "", name or "Image model", flags = re.IGNORECASE)
 
 
+def _stem(filename: str) -> str:
+    stem = filename.replace("\\", "/").rpartition("/")[2].rpartition(".")[0]
+    return re.sub(r"-\d{5}-of-\d{5}$", "", stem)
+
+
+def _several_models(folder: str) -> bool:
+    try:
+        names = [p.name for p in Path(folder).iterdir()]
+    except OSError:
+        return False
+    checkpoints = (n for n in names if n.lower().endswith((".gguf", ".safetensors")))
+    return len({_stem(n) for n in checkpoints}) > 1
+
+
+def model_label(
+    name: str, filename: Optional[str], quant: Optional[str], folder: Optional[str]
+) -> str:
+    """In a folder of one's own with several models the file names it; the name of the folder would fit them all."""
+    from core.inference.model_ids import display_model_name
+
+    if filename and folder and _several_models(folder):
+        return _stem(filename)
+    label = _model_label(display_model_name(name))
+    return f"{label} {quant}" if quant and quant.lower() not in label.lower() else label
+
+
 def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> dict[str, Any]:
     from core.inference.diffusion_conditioning import default_txt2img_size
-    from core.inference.model_ids import display_model_name
+    from core.inference.media_model_index import resident_is_gguf
     from hub.utils.gguf import extract_quant_token
 
     name = status.get("display_repo_id") or status.get("repo_id") or ""
-    label = _model_label(display_model_name(name))
-    filename = status.get("gguf_filename") if status.get("model_kind") == "gguf" else None
-    quant = status.get("gguf_variant") or (extract_quant_token(filename) if filename else None)
+    filename, gguf = status.get("gguf_filename"), resident_is_gguf(dict(status))
+    quant = status.get("gguf_variant") or (
+        extract_quant_token(filename) if filename and gguf else None
+    )
+    path = str(status.get("repo_id") or "")
+    folder = path if os.path.isabs(path) else None
     width, height = default_txt2img_size(status) or (1024, 1024)
     return {
         "id": model_id(status),
-        "label": f"{label} {quant}" if quant else label,
+        "label": model_label(name, filename, quant, folder),
         "family": status.get("family"),
         "workflows": list(status.get("workflows") or ["txt2img"]),
         "defaults": {"steps": steps, "guidance": guidance, "width": width, "height": height},
@@ -262,6 +299,7 @@ _RECIPE_FIELDS = (
     "hires_base_height",
     "reference_image_count",
     "reference_resolution",
+    "edit_match_source",
     "localized_edit",
     "sampler",
     "schedule_type",
@@ -321,6 +359,10 @@ def _read_picture(data: bytes) -> Optional[tuple[Any, dict[str, Any]]]:
     return (image, recipe) if recipe is not None else None
 
 
+def _one_line(text: Any) -> str:
+    return " ".join(text.split())[:500] if isinstance(text, str) else ""
+
+
 def _error_reason(response: httpx.Response) -> str:
     try:
         body = response.json()
@@ -336,9 +378,30 @@ def _error_reason(response: httpx.Response) -> str:
         detail = "; ".join(
             str(item["msg"]) for item in detail if isinstance(item, dict) and item.get("msg")
         )
-    if isinstance(detail, str) and detail.strip():
-        return " ".join(detail.split())[:500]
-    return f"It answered with an error (HTTP {response.status_code})."
+    return _one_line(detail) or f"It answered with an error (HTTP {response.status_code})."
+
+
+_PART_WORDS = {
+    "model": "model file",
+    "text_encoder": "text encoder",
+    "vae": "VAE",
+    "tokenizer": "tokenizer",
+}
+
+
+def _files_missing(response: httpx.Response, name: str) -> Optional[str]:
+    from core.inference.peer_image_models import FILES_MISSING
+
+    try:
+        detail = response.json().get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, dict) or detail.get("code") != FILES_MISSING:
+        return None
+    parts = detail.get("missing")
+    words = [_PART_WORDS[p] for p in parts if p in _PART_WORDS] if isinstance(parts, list) else []
+    what = f"its {' and '.join(words)}" if words else "files it needs"
+    return f"On {name}, open Images and load this model once: it is missing {what}."
 
 
 def _number(value: Any, low: float, high: float) -> Optional[float]:
@@ -593,9 +656,7 @@ class RemoteImageRun:
             return RemoteImageError(409, DIFFUSION_CANCELLED_MSG)
         if job["status"] == "cancelled":
             return self._error(409, "This image was stopped there.")
-        reason = job.get("error")
-        reason = " ".join(reason.split())[:500] if isinstance(reason, str) else ""
-        return self._error(502, reason or "Image generation failed there.")
+        return self._error(502, _one_line(job.get("error")) or "Image generation failed there.")
 
     async def _picture(self, image_id: str) -> Picture:
         data = None
@@ -655,3 +716,233 @@ class RemoteImageRun:
             await self._delete(self._ids(job.get("image_ids")))
         except (RemoteImageError, httpx.HTTPError, httpx.InvalidURL) as exc:
             logger.info("remote_images.abandon_failed: %s", type(exc).__name__)
+
+
+_PEER_MODELS = f"{_IMAGES}/peer-models"
+_LOAD_POLL_S = 1.0
+_LOAD_LIST_TIMEOUT = httpx.Timeout(30.0, connect = 2.5)
+_LOAD_START_TIMEOUT = httpx.Timeout(180.0, connect = 5.0)
+_LOAD_CANCELLED = "Loading was cancelled."
+_LOAD_LOST = " The model may still be loading there."
+
+
+async def read_peer_models(http: httpx.AsyncClient, base_url: str, headers: dict) -> Any:
+    """Its downloaded image models or why it lists none; None: a refused key, nothing to answer."""
+    from models.inference import PeerImageModelsResponse
+    try:
+        response = await remote_unsloth._peer_request(
+            http,
+            "GET",
+            _native_server_path(base_url, _PEER_MODELS),
+            headers = headers,
+            timeout = _LOAD_LIST_TIMEOUT,
+        )
+        if response.status_code == 404:
+            # An address that shares no images at all has its own, truer reason.
+            problem = (await read_peer(http, base_url, headers)).problem
+            outdated = problem in (None, NO_IMAGE_MODEL)
+            return PeerImageModelsResponse(problem = OUTDATED) if outdated else None
+        if response.status_code != 200:
+            return None
+        return PeerImageModelsResponse.model_validate(response.json())
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return None
+
+
+def forget_reading(provider_id: str) -> None:
+    for key in [k for k in _readings if k[1] == provider_id]:
+        _readings.pop(key, None)
+
+
+class RemoteImageLoad:
+    """One model load on another computer. It is named by its own token, so nothing else there is stopped."""
+
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        base_url: str,
+        headers: dict,
+        *,
+        provider_id: str,
+        name: str,
+        model: str,
+        label: str,
+    ):
+        self.provider_id, self.name, self.model, self.label = provider_id, name, model, label
+        self.phase = "loading"
+        self.fraction: Optional[float] = None
+        self.message: Optional[str] = None
+        self.error: Optional[str] = None
+        self.load_id = uuid.uuid4().hex
+        self._http, self._base_url, self._headers = http, base_url, headers
+        self._stop = asyncio.Event()
+
+    def start(self) -> None:
+        _detach(self.run())
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def answer(self) -> dict[str, Any]:
+        return {
+            key: getattr(self, key)
+            for key in (
+                "load_id",
+                "provider_id",
+                "model",
+                "label",
+                "phase",
+                "fraction",
+                "message",
+                "error",
+            )
+        }
+
+    async def run(self) -> None:
+        phase, error = "error", problem_text(remote_unsloth.PEER_UNREACHABLE)
+        try:
+            await self._ask()
+            await self._until_ready()
+            phase, error = "ready", None
+        except _Stopped:
+            phase, error = "cancelled", _LOAD_CANCELLED
+            await self._stop_there()
+        except RemoteImageError as exc:
+            error = str(exc)
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            logger.warning("remote_images.load_transport_failed: %s", type(exc).__name__)
+            error += _LOAD_LOST
+        except Exception as exc:  # noqa: BLE001 -- a load that never ends would keep the page waiting
+            logger.warning("remote_images.load_failed: %s", type(exc).__name__)
+            error = problem_text(remote_unsloth.PEER_UNSUPPORTED)
+        finally:
+            forget_reading(self.provider_id)
+            self.message, self.error, self.phase = None, error, phase
+
+    async def _call(
+        self,
+        method: str,
+        path: str,
+        timeout: Any = _CALL_TIMEOUT,
+        **kwargs: Any,
+    ):
+        response = await remote_unsloth._peer_request(
+            self._http,
+            method,
+            _native_server_path(self._base_url, _IMAGES + path),
+            headers = self._headers,
+            timeout = timeout,
+            **kwargs,
+        )
+        if response.status_code in (401, 403):
+            raise RemoteImageError(502, problem_text(remote_unsloth.PEER_REFUSED_KEY))
+        return response
+
+    async def _unless_stopped(self, coro) -> Any:
+        work, stop = asyncio.ensure_future(coro), asyncio.ensure_future(self._stop.wait())
+        try:
+            await asyncio.wait({work, stop}, return_when = asyncio.FIRST_COMPLETED)
+            if self._stop.is_set():
+                raise _Stopped
+            return work.result()
+        finally:
+            for task in (work, stop):
+                task.cancel()
+            if work.done() and not work.cancelled():
+                work.exception()
+
+    async def _ask(self) -> None:
+        response = await self._unless_stopped(
+            self._call(
+                "POST",
+                "/peer-models/load",
+                _LOAD_START_TIMEOUT,
+                json_body = {"model": self.model, "load_token": self.load_id},
+            )
+        )
+        if response.status_code != 200:
+            missing = _files_missing(response, self.name)
+            raise RemoteImageError(409, missing or _error_reason(response))
+
+    async def _until_ready(self) -> None:
+        seen_at = time.monotonic()
+        while True:
+            try:
+                if await self._unless_stopped(self._ready()):
+                    return
+                seen_at = time.monotonic()
+                self.message = None
+            except httpx.HTTPError:
+                if time.monotonic() - seen_at > _LOST_AFTER_S:
+                    raise
+                self.message = f"Waiting for {self.name} to answer…"
+            await self._unless_stopped(asyncio.sleep(_LOAD_POLL_S))
+
+    async def _json(self, path: str) -> dict:
+        response = await self._call("GET", path)
+        response.raise_for_status()
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise httpx.DecodingError("unreadable answer") from exc
+        return body if isinstance(body, dict) else {}
+
+    async def _ready(self) -> bool:
+        progress = await self._json("/load-progress")
+        # Second: a load that ends in between is then seen as ended, never as gone.
+        status = await self._json("/status")
+        if status.get("resident_load_id") == self.load_id and status.get("loaded"):
+            return True
+        if status.get("load_id") == self.load_id:
+            if progress.get("phase") != "error":
+                fraction = _number(progress.get("fraction"), 0.0, 1.0)
+                self.fraction = fraction if fraction and fraction < 1.0 else None
+                return False
+        elif status.get("load_id"):
+            raise RemoteImageError(409, "Another model was loaded there instead.")
+        else:
+            progress = await self._json("/load-progress")
+        reason = progress.get("error") if progress.get("phase") == "error" else None
+        raise RemoteImageError(502, _one_line(reason) or "It stopped before the model was ready.")
+
+    async def _stop_there(self) -> None:
+        if not await self._heard_stop():
+            _detach(self._stop_later())
+
+    async def _heard_stop(self) -> bool:
+        try:
+            body = {"expected_load_id": self.load_id}
+            if (await self._call("POST", "/unload", json_body = body)).status_code >= 500:
+                return False
+        except httpx.HTTPError:
+            return False
+        except RemoteImageError:
+            pass
+        return True
+
+    async def _stop_later(self) -> None:
+        until = time.monotonic() + _STOP_LATER_S
+        while not await self._heard_stop() and time.monotonic() < until:
+            await asyncio.sleep(2.0)
+
+
+class _Stopped(Exception):
+    pass
+
+
+_loads: dict[tuple[str, str], RemoteImageLoad] = {}
+
+
+def current_load(account_id: str, provider_id: str) -> Optional[RemoteImageLoad]:
+    return _loads.get((account_id, provider_id))
+
+
+def begin_load(account_id: str, load: RemoteImageLoad) -> None:
+    """One at a time per computer: a second pick never replaces the first by surprise."""
+    going = current_load(account_id, load.provider_id)
+    if going is not None and going.phase == "loading":
+        raise RemoteImageError(
+            409, f"{load.name} is still loading {going.label}. Cancel that first, or wait for it."
+        )
+    _loads[(account_id, load.provider_id)] = load
+    load.start()

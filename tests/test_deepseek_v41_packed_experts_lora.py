@@ -10,6 +10,27 @@ pytest.importorskip("peft")
 packed_experts = pytest.importorskip("unsloth_zoo.packed_experts")
 cpu_mod = pytest.importorskip("unsloth_zoo.cpu")
 
+from dsv41_native import native_experts_forward  # noqa: E402
+
+
+@pytest.fixture(autouse = True)
+def own_forward():
+    """A model loaded by an earlier test puts zoo's MoE backend and its marks on the class for the whole process."""
+    from unsloth.models.deepseek_v41 import modeling
+
+    experts = modeling._DeepseekV41Experts
+    before = dict(vars(experts))
+    experts.forward = native_experts_forward(modeling)
+    for name in before:
+        if name.startswith(("_unsloth_", "_original_")):
+            delattr(experts, name)
+    yield
+    for name in set(vars(experts)) - set(before):
+        delattr(experts, name)
+    for name, value in before.items():
+        if vars(experts).get(name) is not value:
+            setattr(experts, name, value)
+
 
 def _tiny_config(mxfp4 = False):
     from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
@@ -106,12 +127,17 @@ def _routed_expert_lora_params(peft_model):
     ]
 
 
-@pytest.mark.parametrize("grouped", ["1", "0"])
+@pytest.mark.parametrize("grouped", ["1", "0", "zoo"])
 @pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8", "fp8_block"])
 def test_deepseek_v41_packed_experts_lora_forward_and_grads_match_dense(fmt, grouped, monkeypatch):
     from unsloth.models.deepseek_v41 import modeling as dsv41
 
-    monkeypatch.setenv("UNSLOTH_DSV41_PACKED_GROUPED", grouped)
+    if grouped == "zoo":
+        from unsloth_zoo.temporary_patches.deepseek_v41 import patch_deepseek_v41_moe
+        patch_deepseek_v41_moe()
+        assert dsv41.DeepseekV41Experts.forward.__module__.startswith("unsloth_zoo.")
+    else:
+        monkeypatch.setenv("UNSLOTH_DSV41_PACKED_GROUPED", grouped)
     model = _build_dense_model()
     if fmt == "mxfp8":
         for _, exp in packed_experts.iter_dense_expert_stacks(model):

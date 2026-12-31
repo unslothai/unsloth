@@ -81,7 +81,12 @@ def _reader_threads():
 def test_same_weights_as_the_stock_reader_on_several_threads(path, reads):
     stock = mlu.load_gguf_checkpoint(path)
     assert gm.install_gguf_mmap() is True
-    got = sfu.load_state_dict(path)
+    if hasattr(stock, "metadata"):
+        header = mlu.load_gguf_checkpoint(path, return_tensors = False)
+        assert not header and header.metadata == stock.metadata and not reads
+    got = sfu.load_single_file_checkpoint(path)
+    if hasattr(stock, "metadata"):
+        assert got.metadata == stock.metadata
     assert list(got) == list(stock)
     for name, want in stock.items():
         have = got[name]

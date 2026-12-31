@@ -531,9 +531,11 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._INKLING2_ARCHS, frozenset({"cuda"}), (6656, 8192)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
+        (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
     ]
-    q4_k_m = rows.pop(12)
+    windows, q4_k_m = rows.pop(12), rows.pop(12)
+    assert windows == dataclasses.replace(rows[11], when = lc._kv_lend_windows_q4_k_m_launch)
     assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}
     assert q4_k_m == dataclasses.replace(rows[11], when = q4_k_m.when, hip_archs = q4_k_m.hip_archs)
     q4_rtx50 = rows.pop(6)
@@ -543,7 +545,8 @@ def test_every_lend_row_keeps_the_shared_conditions():
     held = rows.pop(6)
     room = (("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "288"), ("GGML_CUDA_GRAPH_RESERVE_MIB", "224"))
     assert held.sets == (*q4_rtx50.sets, *room) and held.cuda_sms == {120}
-    assert (held.when, held.drops, held.value) == (q4_rtx50.when, q4_rtx50.drops, q4_rtx50.value)
+    assert held.when is lc._qwen4_16gb_can_lend_f16
+    assert (held.drops, held.value) == (q4_rtx50.drops, q4_rtx50.value)
     rtx30 = rows.pop(6)
     assert rtx30.switch == SWITCH and rtx30.cuda_sms == {86} and rtx30.value == "8192"
     assert rtx30.single_gpu and rtx30.drops == ((SHARE, "1"),)

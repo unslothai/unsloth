@@ -11,7 +11,8 @@ const selector = readSrc("features/model-picker/components/model-selector.tsx");
 test("the suffix shrinks first, then the description, and the name last", () => {
   assert.match(selector, /"min-w-0 shrink-\[1000000\] truncate whitespace-nowrap text-xs leading-tight text-muted-foreground"/);
   assert.match(selector, /"min-w-0 shrink-\[1000\] truncate text-xs leading-tight text-muted-foreground"/);
-  assert.match(selector, /"flex max-w-full shrink-0 items-baseline whitespace-nowrap font-heading/);
+  assert.match(selector, /"flex max-w-full items-baseline whitespace-nowrap font-heading/);
+  assert.match(selector, /quant \? "min-w-0" : "shrink-0"/);
 });
 
 test("no truncating span pairs truncate with leading-none, which clips descenders", () => {
