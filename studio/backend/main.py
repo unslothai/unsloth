@@ -1360,9 +1360,9 @@ async def lifespan(app: FastAPI):
         _claw_autostart_task.cancel()
     from core.claw.service import _service as _claw_service
 
-    if _claw_service is not None and _claw_service.running:
+    if _claw_service is not None:
         try:
-            await _claw_service.stop(reason = "stopped (Studio is shutting down)")
+            await _claw_service.shut_down()
         except Exception:
             logger.exception("claw.stop_failed")
 

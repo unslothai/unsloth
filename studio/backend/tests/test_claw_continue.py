@@ -7,6 +7,7 @@ import asyncio
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
@@ -360,3 +361,27 @@ async def test_a_job_model_that_fails_to_load_puts_the_earlier_model_back(claw, 
     with pytest.raises(TurnFailed) as raised:
         await service.models.borrow(job, "org/other-GGUF:Q4_K_M", True)
     assert raised.value.code == "model_failed" and restored == [swap]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closing", [False, True])
+async def test_a_borrowed_model_is_given_back_when_the_agent_stops(claw, monkeypatch, closing):
+    service, _, _ = claw
+    swap, given = SimpleNamespace(task_id = "claw:j"), []
+
+    async def give_back(borrowed):
+        given.append(borrowed)
+        return len(given) > 1
+
+    monkeypatch.setattr(service.models, "give_back", give_back)
+    monkeypatch.setattr(runner, "JOB_POLL_S", 0.01)
+    # The job is still going, so the loop leaves its model alone until the stop.
+    job = service.runner.tasks["j"] = asyncio.create_task(asyncio.sleep(60))
+    service.runner.swaps.append(swap)
+    await (service.shut_down() if closing else service.stop())
+    assert job.cancelled()
+    if closing:
+        await asyncio.sleep(0.1)
+        assert given == [] and service.runner.swaps == [swap]
+    else:
+        assert await _until(lambda: not service.runner.swaps) and given == [swap, swap]

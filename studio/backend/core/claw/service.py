@@ -156,6 +156,7 @@ class ClawService:
         self._telegram_tasks: list[asyncio.Task] = []
         self._background: set[asyncio.Task] = set()
         self._stopper: Optional[asyncio.Task] = None
+        self._giving_back: Optional[asyncio.Task] = None
         self._given_up = 0
         self._lock = asyncio.Lock()
         # Held from writing a choice to claw.json until it is in use: no other writer gets in between.
@@ -455,6 +456,7 @@ class ClawService:
         reason: str = "stopped",
         *,
         disable: bool = False,
+        give_back: bool = True,
     ) -> dict:
         async with self._lock:
             if disable:
@@ -492,7 +494,19 @@ class ClawService:
                 self._home_lock.release()
                 self._home_lock = None
             self.emit("status", f"{workspace.identity_name() or 'Slothy'} {reason}.", running = False)
+            if give_back and self.runner.swaps:
+                self._giving_back = asyncio.create_task(
+                    self.runner.give_back_after_stop(), name = "claw-give-back"
+                )
             return self.status()
+
+    async def shut_down(self) -> None:
+        """Studio is closing: stop, and load no model."""
+        if self.running:
+            await self.stop(reason = "stopped (Studio is shutting down)", give_back = False)
+        if self._giving_back is not None and not self._giving_back.done():
+            self._giving_back.cancel()
+            await asyncio.wait({self._giving_back}, timeout = 15)
 
     async def _end_work(self) -> None:
         self.lane.request_stop()

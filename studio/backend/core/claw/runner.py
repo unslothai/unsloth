@@ -42,6 +42,7 @@ class JobRunner:
         self.cancels: dict[str, threading.Event] = {}
         self.stopping: set[str] = set()
         self.swaps: list[Any] = []
+        self._giving_back = asyncio.Lock()
 
     def reset(self) -> None:
         self.wake = asyncio.Event()
@@ -56,11 +57,20 @@ class JobRunner:
         return bool(self.swaps) and not is_connection(model)
 
     async def give_back_models(self) -> None:
-        for swap in list(self.swaps):
-            if self.tasks.get(str(swap.task_id).removeprefix("claw:")) is not None:
-                continue
-            if await self.claw.models.give_back(swap):
-                self.swaps.remove(swap)
+        # A restart can come while the stopped agent is still giving a model back.
+        async with self._giving_back:
+            for swap in list(self.swaps):
+                if self.tasks.get(str(swap.task_id).removeprefix("claw:")) is not None:
+                    continue
+                if await self.claw.models.give_back(swap):
+                    self.swaps.remove(swap)
+
+    async def give_back_after_stop(self) -> None:
+        """The job loop gives models back, and it ended with the agent."""
+        while self.swaps and not self.claw.running:
+            await self.give_back_models()
+            if self.swaps:
+                await asyncio.sleep(JOB_POLL_S)
 
     async def loop(self) -> None:
         claw = self.claw
