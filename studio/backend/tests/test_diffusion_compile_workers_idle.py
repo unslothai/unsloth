@@ -131,6 +131,17 @@ def test_the_next_timer_or_a_closed_pool_takes_over(monkeypatch, field, value):
     assert not ended
 
 
+def test_an_older_look_ends_when_a_later_job_has_its_own(monkeypatch):
+    pool, ended = _stand_in(monkeypatch, short = False, torch_idle = 0.6)
+    older = threading.Thread(target = _run, args = (pool,))
+    older.start()
+    time.sleep(0.3)
+    start = time.monotonic()
+    _run(pool)
+    older.join(5)
+    assert len(ended) == 1 and ended[0] - start >= 0.5
+
+
 def test_studios_warm_up_makes_the_small_workers(monkeypatch):
     from torch._inductor import async_compile
 
@@ -212,6 +223,29 @@ def test_real_workers_share_what_they_import(monkeypatch):
         finally:
             pool.shutdown()
     assert own["1"] < own["0"] / 2
+
+
+@pytest.mark.parametrize("preload", ["1", "0"])
+@pytest.mark.parametrize(
+    "covered, fix, want", [(1, "force", True), (1, "0", False), (0, "force", False)]
+)
+def test_real_workers_keep_the_triton_prefetch_fix(monkeypatch, preload, covered, fix, want):
+    pytest.importorskip("triton")
+    from core.inference import diffusion_triton_prefetch as prefetch
+
+    init = workers.SubprocPool.__init__
+    if getattr(init, prefetch._TRITON_PREFETCH_SENTINEL, False):
+        init = init.__wrapped__
+    monkeypatch.setattr(workers.SubprocPool, "__init__", init)
+    monkeypatch.setenv(prefetch._TRITON_PREFETCH_ENV, fix)
+    monkeypatch.setenv(workers.PRELOAD_ENV, preload)
+    if covered:
+        assert prefetch._cover_inductor_workers(workers)
+    pool = _pool(1)
+    try:
+        assert pool.submit(prefetch.triton_prefetch_fix_installed).result(120) is want
+    finally:
+        pool.shutdown()
 
 
 @pytest.mark.parametrize("error", ["ImportError", "RuntimeError", "SystemExit"])

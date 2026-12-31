@@ -47,6 +47,22 @@ class PreloadedPickler(SubprocPickler):
             gc.freeze()
 
 
+class PreloadedPrefetchFixPickler(PreloadedPickler):
+    """Ours replaces the pickler that brings diffusion_triton_prefetch's fix to the workers."""
+
+    def __init__(self) -> None:
+        with contextlib.suppress(BaseException):
+            from .diffusion_triton_prefetch import fix_triton_sm8x_8bit_prefetch
+            fix_triton_sm8x_8bit_prefetch()
+        super().__init__()
+
+
+def _pickler_class() -> type:
+    from .diffusion_triton_prefetch import _TRITON_PREFETCH_SENTINEL
+    covered = getattr(SubprocPool.__init__, _TRITON_PREFETCH_SENTINEL, False)
+    return PreloadedPrefetchFixPickler if covered else PreloadedPickler
+
+
 def _preload_enabled() -> bool:
     raw = (os.environ.get(PRELOAD_ENV) or "").strip().lower()
     return raw not in ("0", "false", "no", "off")
@@ -101,8 +117,11 @@ class WorkerPool(SubprocPool):
         **kwargs: Any,
     ) -> None:
         if pickler is None and _preload_enabled() and _helper_finds_this_file():
-            pickler = PreloadedPickler.__new__(PreloadedPickler)
-        super().__init__(nprocs, pickler, *args, **kwargs)
+            cls = _pickler_class()
+            pickler = cls.__new__(cls)
+        if pickler is not None or args:
+            args = (pickler, *args)
+        super().__init__(nprocs, *args, **kwargs)
         # Not through quiesce_async_compile_time: Inductor's cache key has it, every stored kernel would be lost.
         timer, idle = getattr(self, "timer", None), _idle_seconds()
         self._torch_idle_s = getattr(timer, "duration", 0)
@@ -112,10 +131,11 @@ class WorkerPool(SubprocPool):
     def _end_when_short(self) -> None:
         """On the timer's thread; a finished job sets last_called and starts the next timer thread."""
         timer = self.timer
+        look = self._look = object()
         step = timer.duration
         left = self._torch_idle_s - step
         # A look costs about 10 ms: at 3, 6, 12, 24 and 48 s.
-        while timer.last_called is None and not timer.exit:
+        while self._look is look and timer.last_called is None and not timer.exit:
             busy = getattr(self, "pending_jobs", None) or getattr(self, "pending_futures", None)
             if not busy and (left <= 0 or ram_is_short()):
                 with contextlib.suppress(RuntimeError, OSError):  # closed meanwhile
