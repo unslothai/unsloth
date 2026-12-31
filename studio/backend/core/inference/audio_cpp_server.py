@@ -387,7 +387,7 @@ def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
     return rows
 
 
-def vulkan_amd_device(binary: str) -> Optional[int]:
+def vulkan_amd_device(binary: str, warn: bool = True) -> Optional[int]:
     """Keeps a Vulkan build off the NVIDIA card on a mixed NVIDIA + AMD host; None means device 0."""
     if (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
         return None
@@ -407,12 +407,50 @@ def vulkan_amd_device(binary: str) -> Optional[int]:
     amd = [i for i, name, kind in rows if kind == "GPU" and _AMD_DEVICE_NAME.search(name)]
     nvidia = [i for i, name, kind in rows if _NVIDIA_DEVICE_NAME.search(name)]
     if not amd or not nvidia:
-        if vendors is not None and nvidia:
+        if warn and vendors is not None and nvidia:
             logger.warning(
                 "audio.cpp Vulkan lists no discrete AMD GPU on this NVIDIA + AMD host; using device 0"
             )
         return None
     return amd[0]
+
+
+_INTEL_DEVICE_NAME = re.compile(r"\b(?:intel|arc)\b", re.IGNORECASE)
+_BACKEND_VENDORS = {"cuda": "nvidia", "hip": "amd", "rocm": "amd", "sycl": "intel"}
+
+
+def _vulkan_vendor(binary: str) -> Optional[str]:
+    if vulkan_amd_device(binary, warn = False) is not None:
+        return "amd"
+    rows = _vulkan_device_rows(binary)
+    name = rows[0][1] if rows else ""
+    for vendor, pattern in (
+        ("amd", _AMD_DEVICE_NAME),
+        ("nvidia", _NVIDIA_DEVICE_NAME),
+        ("intel", _INTEL_DEVICE_NAME),
+    ):
+        if pattern.search(name):
+            return vendor
+    return None
+
+
+def runs_off_torch_gpu() -> bool:
+    """True when the server uses another vendor's card than torch, whose free memory then says nothing (#28972)."""
+    import utils.hardware as hardware
+
+    device = hardware.get_device()
+    if device == hardware.DeviceType.CUDA:
+        torch_vendor = "amd" if hardware.IS_ROCM else "nvidia"
+    elif device == hardware.DeviceType.XPU:
+        torch_vendor = "intel"
+    else:
+        return False
+    binary = find_audio_cpp_server_binary()
+    if not binary:
+        return False
+    backend = select_backend(binary, False)
+    vendor = _vulkan_vendor(binary) if backend == "vulkan" else _BACKEND_VENDORS.get(backend)
+    return vendor is not None and vendor != torch_vendor
 
 
 def runtime_runs_on_cpu() -> bool:

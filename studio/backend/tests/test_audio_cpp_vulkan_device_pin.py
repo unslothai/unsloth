@@ -133,3 +133,62 @@ def test_unknown_vendors_never_pin_an_amd_and_intel_host(host):
         'Vulkan:1 "AMD Radeon AI PRO R9700" [GPU]\n'
     )
     assert "device" not in _launch(host)
+
+
+def _torch(
+    monkeypatch,
+    device,
+    rocm = False,
+):
+    import utils.hardware as hardware
+    monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType[device])
+    monkeypatch.setattr(hardware, "IS_ROCM", rocm)
+
+
+NVIDIA_ONLY = 'Vulkan:0 "NVIDIA GeForce RTX 3050" [GPU]\n'
+AMD_ONLY = 'Vulkan:0 "AMD Radeon RX 7900 XTX (RADV NAVI31)" [GPU]\n'
+IGPU_FIRST = 'Vulkan:0 "AMD Radeon(TM) Graphics" [IGPU]\nVulkan:1 "NVIDIA GeForce RTX 4070" [GPU]\n'
+INTEL_FIRST = 'Vulkan:0 "Intel(R) Arc(TM) B580 Graphics" [GPU]\n'
+
+
+@pytest.mark.parametrize(
+    "device, rocm, backend, vendors, rows, off",
+    [
+        ("CUDA", False, "vulkan", {"nvidia", "amd"}, NVIDIA_FIRST, True),
+        ("CUDA", False, "vulkan", {"nvidia", "amd"}, IGPU_FIRST, True),
+        ("CUDA", False, "vulkan", {"nvidia", "intel"}, INTEL_FIRST, True),
+        ("CUDA", False, "hip", {"nvidia", "amd"}, "", True),
+        ("CUDA", True, "cuda", {"nvidia", "amd"}, "", True),
+        ("XPU", False, "vulkan", {"intel", "amd"}, AMD_ONLY, True),
+        # Same card as torch: the free-memory check still holds.
+        ("CUDA", False, "vulkan", {"nvidia"}, NVIDIA_ONLY, False),
+        ("CUDA", True, "vulkan", {"amd"}, AMD_ONLY, False),
+        ("CUDA", True, "vulkan", {"nvidia", "amd"}, NVIDIA_FIRST, False),
+        ("CUDA", False, "cuda", {"nvidia", "amd"}, "", False),
+        ("CUDA", True, "hip", {"amd"}, "", False),
+        ("XPU", False, "vulkan", {"intel"}, INTEL_FIRST, False),
+        # Unknown card, CPU, or no torch GPU: as before.
+        ("CUDA", False, "vulkan", {"nvidia", "amd"}, "", False),
+        ("CUDA", False, "cpu", {"nvidia", "amd"}, "", False),
+        ("CPU", False, "vulkan", {"amd"}, AMD_ONLY, False),
+    ],
+)
+def test_runs_off_torch_gpu(host, monkeypatch, device, rocm, backend, vendors, rows, off):
+    _torch(monkeypatch, device, rocm)
+    monkeypatch.setattr(srv, "find_audio_cpp_server_binary", lambda: host.binary)
+    host.backend, host.vendors, host.rows = backend, vendors, rows
+    assert srv.runs_off_torch_gpu() is off
+
+
+def test_a_vulkan_mask_decides_the_card(host, monkeypatch):
+    _torch(monkeypatch, "CUDA")
+    monkeypatch.setattr(srv, "find_audio_cpp_server_binary", lambda: host.binary)
+    monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "0")
+    host.rows = NVIDIA_ONLY
+    assert srv.runs_off_torch_gpu() is False
+
+
+def test_no_runtime_is_not_off_the_torch_gpu(monkeypatch):
+    _torch(monkeypatch, "CUDA")
+    monkeypatch.setattr(srv, "find_audio_cpp_server_binary", lambda: None)
+    assert srv.runs_off_torch_gpu() is False
