@@ -14770,8 +14770,7 @@ def _apply_streaming_offload(
         late_video_dits = (
             late_shares
             and not pin_dits
-            and not _env_off(VIDEO_LATE_DENOISER_PIN_ENV)
-            and all(_late_denoiser_pin_enabled(m, use_stream, onload) for m in dits)
+            and _denoiser_pins_first(dits, onload, VIDEO_LATE_DENOISER_PIN_ENV)
         )
         if late_video_dits:
             pin_encoders = False  # what the denoiser leaves goes to the encoder's prefix
