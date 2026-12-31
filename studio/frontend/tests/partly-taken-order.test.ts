@@ -12,7 +12,6 @@ import { handler } from "./helpers/page-code.ts";
 const VIDEO = "features/video/video-page.tsx";
 const IMAGES = "features/images/images-page.tsx";
 
-/** One form, pressed as often as a test likes; the server takes `room` orders and refuses the next. */
 function orders(start: Record<string, unknown>) {
   const form: Record<string, unknown> = { ...start };
   const taken: Record<string, unknown>[] = [];
