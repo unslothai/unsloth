@@ -267,14 +267,33 @@ def _all_shards_cached(repo_id: str, filename: Optional[str], pinned_to: Optiona
     )
 
 
-def _hub_snapshot_of(path: str) -> Optional[tuple[str, str]]:
-    """(repo, snapshot folder) of a path inside a Hub cache."""
+def _hub_snapshot_of(path: str) -> Optional[tuple[str, Path]]:
+    """(repo, snapshot folder) of a path inside a Hub cache; managed accounts may lack access to the repo."""
     from core.inference.llama_cpp import _snapshot_dir_of
     from core.inference.model_ids import hf_cache_repo_id
 
+    if account_access.managed_account() or not is_local_path(path):
+        return None
     local = _loader_normalize_path(path)
     repo_id, snapshot = hf_cache_repo_id(local), _snapshot_dir_of(os.path.join(local, "_"))
-    return (repo_id, str(snapshot)) if repo_id and snapshot is not None else None
+    if snapshot is None or not repo_id or not _is_valid_repo_id(repo_id):
+        return None
+    return repo_id, snapshot
+
+
+def _single_file_tables(path: str, variants, tables) -> dict[str, str]:
+    """{quant: precision of the table inside its one file}, read from the files on disk."""
+    from core.inference.engram_tables import single_file_bundled_table
+    from hub.utils.gguf_lookup_tables import local_lookup_info, shard_names
+
+    folder = Path(path).parent if os.path.isfile(path) else Path(path)
+    found = {}
+    for v in variants:
+        if v.downloaded and v.quant and v.filename and len(shard_names(v.filename)) == 1:
+            table_bytes = local_lookup_info(str(folder / v.filename))[1]
+            if table := single_file_bundled_table(table_bytes, tables):
+                found[v.quant.lower()] = table.precision
+    return found
 
 
 def _with_remembered_engram(
@@ -285,20 +304,21 @@ def _with_remembered_engram(
     """Answers without the Hub name no Engram tables; fill them from the last Hub answer."""
     if response.engram_tables or not response.variants:
         return response
-    by_path = is_local_path(repo_id)
-    if by_path:
+    path = repo_id if is_local_path(repo_id) else None
+    if path is not None:
         # A model in another Hub cache is listed by its path and loads its repo's tables.
-        found = None if account_access.managed_account() else _hub_snapshot_of(repo_id)
-        repo_id, pinned_to = found or ("", None)
+        repo_id, pinned_to = _hub_snapshot_of(path) or ("", None)
     if not _is_valid_repo_id(repo_id):
         return response
     remembered = remembered_listing(repo_id)
     if remembered is None:
         return response
     tables, own_by_quant = remembered
-    if by_path:
+    if path is not None:
         from core.inference.llama_cpp import _cached_engram_table
-        near = str(Path(pinned_to) / ENGRAM_FOLDER)
+
+        own_by_quant = {**own_by_quant, **_single_file_tables(path, response.variants, tables)}
+        near = str(pinned_to / ENGRAM_FOLDER)
         cached = {t.precision: _cached_engram_table(repo_id, t, near) is not None for t in tables}
     else:
         cached = {t.precision: cached_table_path(repo_id, t) is not None for t in tables}
@@ -325,7 +345,7 @@ def _with_remembered_engram(
                     filename = t.filename,
                     size_bytes = t.size_bytes,
                     downloaded = cached[t.precision],
-                    deletable = not by_path and standalone_table_cached(repo_id, t.precision),
+                    deletable = path is None and standalone_table_cached(repo_id, t.precision),
                 )
                 for t in tables
             ],
@@ -2193,50 +2213,42 @@ _EXTRAS_KEEP_S = 60.0
 _extras_inflight: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
-def _snapshot_engram_repo(path: str, variants) -> Optional[tuple[str, bool]]:
-    """(repo, whether the last Hub answer names every table and split quant on disk) of a path."""
+def _repo_to_list_again(path: str, variants) -> Optional[str]:
+    """The repo of a snapshot path whose tables or split quants the last Hub answer does not name."""
     from hub.utils.gguf_lookup_tables import shard_names
 
-    found = _hub_snapshot_of(path) if is_local_path(path) else None
-    # The remembered answer is the installation's; the account may not have access to the repo.
-    if found is None or account_access.managed_account():
+    repo_id, snapshot = _hub_snapshot_of(path) or (None, None)
+    if repo_id is None:
         return None
-    repo_id, snapshot = found
+    # A load also takes a table from another revision of the same cache.
     on_disk = {
-        engram_table_precision(f"{ENGRAM_FOLDER}/{t.name}")
-        for t in cached_engram_tables(Path(snapshot))
+        (f"{ENGRAM_FOLDER}/{table.name}", table.stat().st_size)
+        for revision in snapshot.parent.iterdir()
+        for table in cached_engram_tables(revision)
     }
-    remembered = remembered_listing(repo_id)
     if not on_disk:
         return None
-    if remembered is None:
-        return repo_id, False
-    tables, own_by_quant = remembered
+    tables, own_by_quant = remembered_listing(repo_id) or ((), {})
     split = {v.quant.lower() for v in variants if v.quant and len(shard_names(v.filename)) > 1}
-    return repo_id, on_disk <= {t.precision for t in tables} and split <= own_by_quant.keys()
+    known = on_disk <= {(t.filename, t.size_bytes) for t in tables} and split <= own_by_quant.keys()
+    return None if known else repo_id
 
 
 async def _with_snapshot_engram(
-    answer: "VariantsAnswer", repo_id: str, hf_token: Optional[str]
+    answer: "VariantsAnswer", path: str, hf_token: Optional[str]
 ) -> "VariantsAnswer":
     """A download made outside the app can hold tables no listing has named yet."""
     try:
-        found = await _details_thread(_snapshot_engram_repo, repo_id, answer.response.variants)
-        if found is None:
+        repo_id = await _details_thread(_repo_to_list_again, path, answer.response.variants)
+        if repo_id is None:
             return answer
-        hub_repo, listed = found
-        if not listed:
-            await get_gguf_variants_answer(hub_repo, hf_token = hf_token)
-        bare = answer.response.model_copy(
-            update = {
-                "engram_tables": [],
-                "variants": [
-                    v.model_copy(update = {"engram_precision": None, "engram_ready": []})
-                    for v in answer.response.variants
-                ],
-            }
-        )
-        response = await _details_thread(_with_remembered_engram, repo_id, bare)
+        await get_gguf_variants_answer(repo_id, hf_token = hf_token)
+        cleared = [
+            v.model_copy(update = {"engram_precision": None, "engram_ready": []})
+            for v in answer.response.variants
+        ]
+        bare = answer.response.model_copy(update = {"engram_tables": [], "variants": cleared})
+        response = await _details_thread(_with_remembered_engram, path, bare)
         return answer._replace(response = response)
     except Exception as exc:  # noqa: BLE001 -- the listing never fails on this
         logger.debug("engram: tables of a cached snapshot skipped (%s)", type(exc).__name__)
