@@ -745,7 +745,7 @@ def _sync_assistant_status_locked(
             metadata.pop("incomplete", None)
     conn.execute(
         "UPDATE chat_messages SET metadata_json=? WHERE id=?",
-        (json_text(metadata), row["assistant_message_id"]),
+        (json.dumps(metadata, ensure_ascii = False), row["assistant_message_id"]),
     )
 
 
@@ -831,7 +831,7 @@ def create_run(
                 thread_id,
                 user_message_id,
                 "[]",
-                json_text(metadata),
+                json.dumps(metadata, ensure_ascii = False),
                 created,
             )
         else:
@@ -869,7 +869,7 @@ def create_run(
             merged_metadata.update(metadata)
             conn.execute(
                 "UPDATE chat_messages SET metadata_json=? WHERE id=?",
-                (json_text(merged_metadata), assistant_message_id),
+                (json.dumps(merged_metadata, ensure_ascii = False), assistant_message_id),
             )
 
         try:
@@ -1192,9 +1192,6 @@ def finish_run(
 ) -> dict[str, Any] | None:
     if status not in TERMINAL_STATUSES:
         raise ValueError(f"Invalid terminal status: {status}")
-    if error:
-        # SQLite refuses half an emoji, and the run would stay "running".
-        error = error.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
     conn = _connect()
     sync = None
     try:

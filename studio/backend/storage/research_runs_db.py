@@ -20,7 +20,11 @@ from core.inference.web_access_policy import (
     selected_sites,
 )
 from storage.chat_generation_runs_db import API_MONITOR_ORIGIN_FIELD
-from storage.studio_db import get_connection as _studio_connection, insert_server_chat_message
+from storage.studio_db import (
+    get_connection as _studio_connection,
+    insert_server_chat_message,
+    json_text,
+)
 
 ACTIVE_STATUSES = frozenset(
     {"planning", "awaiting_approval", "queued", "running", "paused", "cancelling"}
@@ -45,7 +49,7 @@ def now_ms() -> int:
 
 
 def canonical_plan(plan: dict[str, Any]) -> tuple[str, str]:
-    raw = json.dumps(plan, sort_keys = True, separators = (",", ":"), ensure_ascii = False)
+    raw = json_text(plan, sort_keys = True, separators = (",", ":"))
     return raw, hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 

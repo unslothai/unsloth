@@ -27,7 +27,7 @@ import time
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -53,6 +53,7 @@ from utils.paths.project_folder_identity import (
 from utils.paths.scan_folder_health import is_readable_dir
 from utils.paths.sensitive import contains_sensitive_path_component
 from utils.training_runs import extract_project_name
+from utils.valid_unicode import valid_unicode
 
 
 def _extract_project_name_from_config_json(config_json: Optional[str]) -> Optional[str]:
@@ -163,7 +164,7 @@ _schema_lock = threading.Lock()
 _schema_ready: set[Path] = set()
 
 # Opens and closes serialized process-wide against the SQLite 3.51.0-3.51.1 deadlock (#10022).
-connect_studio_db = sqlite_gate.connect
+connect_studio_db = partial(sqlite_gate.connect, factory = sqlite_gate.TextConnection)
 
 
 _SQLITE_IN_CHUNK_SIZE = 900
@@ -1824,7 +1825,7 @@ def _prompt_list_from_row(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
         "name": row["name"],
-        "items": json.loads(row["items_json"]),
+        "items": load_json(row["items_json"]),
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -2782,11 +2783,25 @@ def json_text(value, **kwargs) -> str:
     return text
 
 
+# One literal start: searching a long chat stays cheaper than reading it.
+_HALF_EMOJI = re.compile(
+    r"\\ud(?:[89ab][0-9a-f]{2}(?!\\ud[c-f])|(?<!\\ud[89ab][0-9a-f]{2}\\ud)[c-f])"
+)
+
+
+def load_json(text: str):
+    """Without half emojis: one would fail every answer that holds it, the export of all chats too."""
+    data = json.loads(text)
+    if _HALF_EMOJI.search(text) is None:
+        return data
+    return json.loads(valid_unicode(json.dumps(data, ensure_ascii = False)))
+
+
 def _json_loads(value: str | None, fallback):
     if value is None:
         return fallback
     try:
-        return json.loads(value)
+        return load_json(value)
     except (json.JSONDecodeError, TypeError):
         return fallback
 
@@ -2887,21 +2902,6 @@ def _with_folder(folders: list[dict], folder: dict) -> tuple[list[dict], int]:
     return [*folders, folder], len(folders)
 
 
-# One literal start: searching a long chat stays cheaper than reading it.
-_HALF_EMOJI = re.compile(
-    r"\\ud(?:[89ab][0-9a-f]{2}(?!\\ud[c-f])|(?<!\\ud[89ab][0-9a-f]{2}\\ud)[c-f])"
-)
-
-
-def _message_json_loads(value: str | None, fallback):
-    """Half an emoji in one message would fail every answer that holds it, the whole export too."""
-    data = _json_loads(value, fallback)
-    if value is None or _HALF_EMOJI.search(value) is None:
-        return data
-    text = json.dumps(data, ensure_ascii = False).encode("utf-16", "surrogatepass")
-    return json.loads(text.decode("utf-16", "replace"))
-
-
 def _chat_message_from_row(row: sqlite3.Row) -> dict:
     data = dict(row)
     message = {
@@ -2909,11 +2909,11 @@ def _chat_message_from_row(row: sqlite3.Row) -> dict:
         "threadId": data["thread_id"],
         "parentId": data.get("parent_id"),
         "role": data["role"],
-        "content": _message_json_loads(data.get("content_json"), []),
+        "content": _json_loads(data.get("content_json"), []),
         "createdAt": data["created_at"],
     }
-    attachments = _message_json_loads(data.get("attachments_json"), None)
-    metadata = _message_json_loads(data.get("metadata_json"), None)
+    attachments = _json_loads(data.get("attachments_json"), None)
+    metadata = _json_loads(data.get("metadata_json"), None)
     if attachments is not None:
         message["attachments"] = attachments
     if metadata is not None:
@@ -4793,7 +4793,7 @@ class CorruptSettingsError(RuntimeError):
 
 def _parse_chat_setting_json(key: str, value_json: str) -> tuple[bool, Any]:
     try:
-        return True, json.loads(value_json)
+        return True, load_json(value_json)
     except (json.JSONDecodeError, TypeError) as exc:
         logger.warning(
             "Corrupt chat_settings JSON; quarantining key=%s error=%s",
@@ -5805,6 +5805,11 @@ def upsert_chat_message(
             if reconciled.get("attachments") is not None
             else None
         )
+        metadata_json = (
+            json.dumps(reconciled.get("metadata"))
+            if reconciled.get("metadata") is not None
+            else None
+        )
         conn.execute(
             """
             INSERT INTO chat_messages
@@ -5826,9 +5831,7 @@ def upsert_chat_message(
                 reconciled["role"],
                 content_json,
                 attachments_json,
-                json.dumps(reconciled.get("metadata"))
-                if reconciled.get("metadata") is not None
-                else None,
+                metadata_json,
                 int(reconciled["createdAt"]),
             ),
         )
@@ -5846,6 +5849,13 @@ def upsert_chat_message(
         _mark_chat_attachment_inventory_clean(conn)
         _probe_chat_revisions(conn, message["threadId"], end = True)
         conn.commit()
+        for key, text in (
+            ("content", content_json),
+            ("attachments", attachments_json),
+            ("metadata", metadata_json),
+        ):
+            if text is not None and _HALF_EMOJI.search(text) is not None:
+                reconciled = {**reconciled, key: load_json(text)}
         return reconciled
     except Exception:
         conn.rollback()
@@ -6310,8 +6320,8 @@ def _detach_research_message_json(
                 key: value for key, value in custom.items() if key not in _SERVER_MANAGED_LINK_KEYS
             }
     return (
-        json_text(content),
-        json_text(metadata) if metadata is not None else None,
+        json.dumps(content, ensure_ascii = False),
+        json.dumps(metadata, ensure_ascii = False) if metadata is not None else None,
     )
 
 
@@ -8262,7 +8272,7 @@ _EDIT_PRESETS_KEY = "editCustomPresets"
 
 
 def _merge_settings_updates(current: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
-    updates = dict(updates)
+    updates = valid_unicode(dict(updates))
     edits = updates.pop(_EDIT_PRESETS_KEY, None) or {}
     if edits:
         saved = [preset for preset in edits.values() if preset is not None]

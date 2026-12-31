@@ -214,9 +214,16 @@ def test_publish_does_not_wait_for_a_stop_that_is_being_written(live):
 async def test_half_an_emoji_does_not_lose_the_reply(run, monkeypatch, parts):
     """Some providers split an emoji over two chunks; the page joins the halves."""
 
+    extras = (
+        {"choices": [{"delta": {"reasoning_content": "cut \ud83d"}}]},
+        {"_toolEvent": {"type": "tool_end", "tool_name": "x", "result": "cut \ud83d"}},
+    )
+
     async def body():
         for part in parts:
             yield f"data: {json.dumps(_chunk(part))}\n\n"
+        for extra in extras:
+            yield f"data: {json.dumps(extra)}\n\n"
         yield "data: [DONE]\n\n"
 
     async def fake(*_args, **_kwargs):
@@ -227,11 +234,11 @@ async def test_half_an_emoji_does_not_lose_the_reply(run, monkeypatch, parts):
     await supervisor._produce("run-1")
     done = runs_db.get_run("run-1")
     assert (done["status"], done["error"]) == ("completed", None)
-    assert _texts(runs_db.list_events("run-1")) == parts
-    raw = [e["payloadJson"] for e in runs_db.list_events("run-1", raw = True) if e["type"] == "chunk"]
-    assert (
-        _texts([{"type": "chunk", "payload": json.loads(text.encode())} for text in raw]) == parts
-    )
+    for raw in (False, True):
+        events = [e for e in runs_db.list_events("run-1", raw = raw) if e["type"] == "chunk"]
+        # The page gets the stored text as UTF-8.
+        payloads = [json.loads(e["payloadJson"].encode()) if raw else e["payload"] for e in events]
+        assert payloads == [*map(_chunk, parts), *extras]
 
 
 def test_half_an_emoji_in_an_error_or_a_chat_is_stored(live, run):
