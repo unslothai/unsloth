@@ -71094,7 +71094,8 @@ class LlamaCppBackend:
                         intent.extra_args, None, intent.n_batch, intent.n_ubatch
                     )
                     _may_lend_one_chat = (
-                        not _long_ctx
+                        self._is_qwen4_model(model_path)
+                        and not _long_ctx
                         and not args_that_plan(extra_args)
                         and not _b_named
                         and (not _ub_named or _ub_asked == _QWEN4_SEVERAL_CHATS_UBATCH)
