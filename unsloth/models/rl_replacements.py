@@ -12180,37 +12180,41 @@ def gkd_trainer_prepare_teacher(function_name, function):
 RL_FUNCTIONS["gkd_trainer"].append(gkd_trainer_prepare_teacher)
 
 
-def _unsloth_teacher_head_beside_student(teacher_head, student_head):
-    """The frozen teacher's output head, copied once to the student head's device if it lives elsewhere."""
+def _unsloth_teacher_head_beside_student(trainer, teacher_head, student_head):
+    """The frozen teacher's output head, copied once per trainer to the student head's device if it lives elsewhere."""
     device = student_head.weight.device
-    if teacher_head.weight.device == device:
+    weight = teacher_head.weight
+    # Offloaded weights are on meta: TRL's own error names that better than a failed copy.
+    if weight.device == device or weight.is_meta or student_head.weight.is_meta:
         return teacher_head
-    copy = getattr(teacher_head, "_unsloth_head_copy", None)
-    if copy is None or copy.weight.device != device:
+    copies = trainer.__dict__.setdefault("_unsloth_teacher_head_copies", {})
+    if teacher_head not in copies:
         from types import SimpleNamespace
 
         bias = getattr(teacher_head, "bias", None)
-        weight = teacher_head.weight.detach().to(device)
         print(
-            f"Unsloth: the teacher ends on {teacher_head.weight.device}, so its output head "
+            f"Unsloth: the teacher ends on {weight.device}, so its output head "
             f"({weight.nbytes / 2**30:.2f} GiB) is copied to the student's {device}."
         )
-        copy = SimpleNamespace(
-            weight = weight, bias = None if bias is None else bias.detach().to(device)
+        copies[teacher_head] = SimpleNamespace(
+            weight = weight.detach().to(device),
+            bias = None if bias is None else bias.detach().to(device),
         )
-        teacher_head._unsloth_head_copy = copy
-    return copy
+    return copies[teacher_head]
 
 
 def distillation_trainer_teacher_on_other_card(function_name, function):
     # device_map = "auto" (TRL's default for a teacher given by name) spreads the teacher over all visible cards.
-    head = "teacher_lm_head = unwrapped_teacher.get_output_embeddings()"
-    if function.count(head) != 1 or "student_lm_head = " not in function:
+    head = r"\n([ \t]*)teacher_lm_head = unwrapped_teacher\.get_output_embeddings\(\)[^\n]*\n"
+    heads = list(re.finditer(head, function))
+    if len(heads) != 1 or "student_lm_head = " not in function[: heads[0].start(1)]:
         return function
-    aligned = re.search(r"\n([ \t]*)with align_module_device\(teacher_lm_head\):[^\n]*\n", function)
-    found = aligned or re.search(rf"\n([ \t]*){re.escape(head)}[^\n]*\n", function)
+    aligned = re.compile(r"\n([ \t]*)with align_module_device\(teacher_lm_head\):[^\n]*\n").search(
+        function, heads[0].end() - 1
+    )
+    found = aligned or heads[0]
     indent = found.group(1) + ("    " if aligned else "")
-    lines = f"{indent}teacher_lm_head = _unsloth_teacher_head_beside_student(teacher_lm_head, student_lm_head)\n"
+    lines = f"{indent}teacher_lm_head = _unsloth_teacher_head_beside_student(self, teacher_lm_head, student_lm_head)\n"
     if "teacher_hidden_states.to(teacher_lm_head.weight.device)" not in function:
         lines += f"{indent}teacher_hidden_states = teacher_hidden_states.to(teacher_lm_head.weight.device)\n"
     return function[: found.end()] + lines + function[found.end() :]

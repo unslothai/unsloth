@@ -17,20 +17,54 @@ import torch
 
 
 def _device(name):
-    return types.SimpleNamespace(device = name, detach = lambda: _device(name), to = _device, nbytes = 0)
+    return types.SimpleNamespace(
+        device = name,
+        detach = lambda: _device(name),
+        to = _device,
+        nbytes = 0,
+        is_meta = name == "meta",
+    )
+
+
+def _head(name, bias = False):
+    head = torch.nn.Module()
+    head.weight, head.bias = _device(name), _device(name) if bias else None
+    return head
 
 
 def test_the_teacher_head_is_copied_once_and_only_from_another_device(capsys):
     from unsloth.models.rl_replacements import _unsloth_teacher_head_beside_student as beside
 
-    student = types.SimpleNamespace(weight = _device("cuda:0"))
-    same = types.SimpleNamespace(weight = _device("cuda:0"), bias = None)
-    assert beside(same, student) is same
-    other = types.SimpleNamespace(weight = _device("cuda:1"), bias = _device("cuda:1"))
-    copy = beside(other, student)
+    trainer, student = types.SimpleNamespace(), _head("cuda:0")
+    for unchanged in (_head("cuda:0"), _head("meta")):
+        assert beside(trainer, unchanged, student) is unchanged
+    assert vars(trainer) == {}
+    other, second = _head("cuda:1", bias = True), _head("cuda:1")
+    copy = beside(trainer, other, student)
     assert (copy.weight.device, copy.bias.device) == ("cuda:0", "cuda:0")
-    assert other.weight.device == "cuda:1" and beside(other, student) is copy
-    assert capsys.readouterr().out.count("copied to the student's cuda:0") == 1
+    assert other.weight.device == "cuda:1" and beside(trainer, other, student) is copy
+    assert beside(trainer, second, student) is not copy
+    assert capsys.readouterr().out.count("copied to the student's cuda:0") == 2
+    # A teacher trained further between two runs must not be scored with the old head.
+    assert beside(types.SimpleNamespace(), other, student) is not copy
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def _compute_loss(self):\n    pass\n",
+        # The student's head is read after the teacher's.
+        "def _compute_loss(self):\n"
+        "    teacher_lm_head = unwrapped_teacher.get_output_embeddings()\n"
+        "    student_lm_head = unwrapped_student.get_output_embeddings()\n",
+        "def _compute_loss(self):\n"
+        "    student_lm_head = unwrapped_student.get_output_embeddings()\n"
+        "    self.teacher_lm_head = unwrapped_teacher.get_output_embeddings()\n",
+    ],
+)
+def test_other_source_is_left_alone(source):
+    from unsloth.models import rl_replacements as rl
+    assert rl.distillation_trainer_teacher_on_other_card("_compute_loss", source) == source
 
 
 def test_the_installed_trl_uses_the_copy():
