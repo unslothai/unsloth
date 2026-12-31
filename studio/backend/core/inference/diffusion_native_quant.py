@@ -353,8 +353,7 @@ def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
 
     @functools.wraps(forward)
     def run(self: Any, x: Any) -> Any:
-        few = x.numel() < _INT_MM_MIN_ROWS * self.in_features
-        if few or _thread_compiling():
+        if _thread_compiling() or x.numel() < _INT_MM_MIN_ROWS * self.in_features:
             return forward(self, x)
         if x.device not in _INT_MM_IN_32S:
             try:
@@ -379,6 +378,9 @@ def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
             got = forward(self, part)
             if got is None:
                 return None
+            if rows == x2.shape[0]:
+                out = got[:rows]
+                break
             if out is None:
                 out = got.new_empty((x2.shape[0], self.out_features))
             out[start : start + rows] = got[:rows]

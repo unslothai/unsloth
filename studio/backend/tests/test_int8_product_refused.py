@@ -178,3 +178,52 @@ def test_a_card_that_takes_the_product_is_asked_once(monkeypatch):
     monkeypatch.setattr(torch, "_int_mm", lambda a, b: (asked.append(a.shape[0]), INT_MM(a, b))[1])
     _int8_layer()._forward_int_mm(torch.randn(1, 200, 32))
     assert asked == [200] and not nq._INT_MM_IN_32S
+
+
+def test_another_card_that_refused_changes_nothing_here(monkeypatch):
+    asked = []
+    monkeypatch.setattr(torch, "_int_mm", lambda a, b: (asked.append(a.shape[0]), INT_MM(a, b))[1])
+    nq._INT_MM_IN_32S.add(torch.device("cuda", 1))
+    _int8_layer()._forward_int_mm(torch.randn(1, 200, 32))
+    assert asked == [200] and CPU not in nq._INT_MM_IN_32S
+
+
+@pytest.mark.parametrize("route", ["eager", "compiled"])
+def test_no_memory_for_the_smaller_parts_stays_an_out_of_memory_error(monkeypatch, route):
+    def int_mm(a, _b):
+        if a.shape[0] % 32:
+            raise RuntimeError(REFUSED)
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    monkeypatch.setattr(torch, "_int_mm", int_mm)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(nq, "_fused_w8a8", lambda _device: nq._w8a8_rows)
+    layer = _int8_layer()
+    run = layer._forward_int_mm if route == "eager" else layer._forward_fused
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        run(torch.randn(1, 200, 32))
+    assert nq._FUSED_STATE.get("devices", {}).get(CPU) is None
+
+
+@pytest.mark.parametrize(
+    "error, eager",
+    [
+        (RuntimeError(REFUSED), True),
+        (RuntimeError("CUDA error: an illegal memory access was encountered"), False),
+        (torch.cuda.OutOfMemoryError("CUDA out of memory."), False),
+    ],
+)
+def test_a_compiled_block_that_is_refused_runs_eager(error, eager):
+    from core.inference import diffusion_speed
+
+    def compiled(_x):
+        raise error
+
+    guard = diffusion_speed._CompileGuard(None)
+    run = guard.wrap(compiled, lambda x: x + 1, torch.nn.Identity())
+    if eager:
+        assert run(1) == 2 and "NOT_SUPPORTED" in guard.error
+    else:
+        with pytest.raises(RuntimeError):
+            run(1)
+        assert guard.error is None
