@@ -230,7 +230,7 @@ export async function replacedCaptions(files: File[], held: HeldDataset, foldCas
     const differs =
       isRead && typeof item?.caption === "string"
         ? (await file.text()).replace(/\r\n?/g, "\n").replace(PY_STRIP, "") !== item.caption.replace(PY_STRIP, "")
-        : names.has(key(name));
+        : names.has(key(name)) || (name === "captions.jsonl" && names.has("metadata.jsonl"));
     if (differs) replaced.push(file);
   }
   return replaced;

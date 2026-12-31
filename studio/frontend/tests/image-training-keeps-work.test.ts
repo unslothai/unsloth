@@ -44,6 +44,7 @@ test("a caption that would be lost is named, one with the same words is not", as
   assert.deepEqual(await replaced(["A.txt"], "old export", true), ["A.txt"]);
   assert.deepEqual(await replaced(["b.txt", "b.caption"], "old export"), ["b.txt", "b.caption"]);
   assert.deepEqual(await replaced(["Metadata.jsonl", "lone.txt"], "{}"), ["Metadata.jsonl", "lone.txt"]);
+  assert.deepEqual(await replaced(["Captions.jsonl", "other.jsonl"], "{}"), ["Captions.jsonl"]);
 });
 
 test("adding a folder again asks about edited captions, and keeping them uploads the rest", async () => {
