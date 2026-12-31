@@ -828,12 +828,8 @@ def test_known_caches_holding_excludes_empty_and_verifies_unlisted_caches(
 
     _forget_custom_folder_memos(monkeypatch)
     monkeypatch.setattr(model_cache_search, "_list_entries", lambda *_a: [])
-    assert model_cache_search.known_caches_holding(["org/missing", _EMBED_REPO]) == [
-        holding
-    ]
-    assert model_cache_search.known_caches_holding(["org/missing", _EMBED_REPO]) == [
-        holding
-    ]
+    assert model_cache_search.known_caches_holding(["org/missing", _EMBED_REPO]) == [holding]
+    assert model_cache_search.known_caches_holding(["org/missing", _EMBED_REPO]) == [holding]
 
 
 def test_a_repo_with_the_usual_spelling_is_found_without_listing_its_cache(

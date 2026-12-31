@@ -303,9 +303,7 @@ def known_caches_holding(repos: Iterable[str]) -> list[Path]:
 
     def candidates(listing: LocationListing) -> Iterator[tuple[Path, Optional[str]]]:
         for name in names:
-            for root in listing.hub_caches.get(
-                f"models--{name.replace('/', '--')}".lower(), ()
-            ):
+            for root in listing.hub_caches.get(f"models--{name.replace('/', '--')}".lower(), ()):
                 yield root, None
             for root in listing.unlisted:
                 yield root, name
