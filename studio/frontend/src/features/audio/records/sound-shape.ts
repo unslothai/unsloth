@@ -12,27 +12,41 @@ const FINE = 3000;
 const FRAME_S = 0.02;
 const PAUSE_S = 0.18;
 const SILENT = 0.001;
+const BLOCK_MS = 8;
 
-export function soundFromSamples(
+export async function soundFromSamples(
   channels: readonly Float32Array[],
   sampleRate: number,
-): RecordSound {
+  rest: () => Promise<boolean>,
+): Promise<RecordSound | null> {
   const length = channels.reduce((most, one) => Math.max(most, one.length), 0);
   const seconds = length / sampleRate;
   const step = Math.max(1, Math.round(sampleRate * FRAME_S));
   const frames = Math.max(1, Math.ceil(length / step));
   const power = new Float32Array(frames);
   const fine = new Float32Array(Math.min(FINE, Math.max(60, length)));
+  const starts = barStarts(length, fine.length);
+  let until = performance.now() + BLOCK_MS;
   for (const channel of channels) {
-    for (let i = 0; i < channel.length; i += 1) {
-      const value = channel[i];
-      power[Math.floor(i / step)] += value * value;
-      const at = Math.min(
-        fine.length - 1,
-        Math.floor((i / length) * fine.length),
-      );
-      const size = value < 0 ? -value : value;
-      if (size > fine[at]) fine[at] = size;
+    let i = 0;
+    let bar = 0;
+    for (let frame = 0; i < channel.length; ) {
+      const end = Math.min(channel.length, (frame + 1) * step, starts[bar + 1]);
+      let sum = power[frame];
+      let top = fine[bar];
+      for (; i < end; i += 1) {
+        const value = channel[i];
+        sum = Math.fround(sum + value * value);
+        const size = value < 0 ? -value : value;
+        if (size > top) top = size;
+      }
+      power[frame] = sum;
+      fine[bar] = top;
+      if (i === (frame + 1) * step) frame += 1;
+      while (i === starts[bar + 1] && bar < fine.length - 1) bar += 1;
+      if (performance.now() < until) continue;
+      if (!(await rest())) return null;
+      until = performance.now() + BLOCK_MS;
     }
   }
   const level = power.map((sum) =>
@@ -43,6 +57,17 @@ export function soundFromSamples(
     fine: scaled(fine),
     pauses: pausesIn(level, FRAME_S, seconds),
   };
+}
+
+function barStarts(length: number, bars: number): Uint32Array {
+  const starts = new Uint32Array(bars + 1);
+  for (let bar = 1; bar < bars; bar += 1) {
+    let i = Math.max(0, Math.floor((bar * length) / bars) - 1);
+    while ((i / length) * bars < bar) i += 1;
+    starts[bar] = i;
+  }
+  starts[bars] = length;
+  return starts;
 }
 
 export function soundFromPeaks(
