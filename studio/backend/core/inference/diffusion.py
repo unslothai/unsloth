@@ -16954,7 +16954,20 @@ class DiffusionBackend:
                             or _companion_split_expected(pipe, plan, split_refine),
                         )
                     )
-                    if quant_forces_compile and effective_speed == SPEED_OFF:
+                    # On ROCm a streamed ready INT8 file is faster than 16 bits also uncompiled, so its compile can wait for
+                    # the third picture, as theirs does: compiled at the first one, it came later than in 16 bits.
+                    int8_compiles_later = (
+                        speed_mode is None
+                        and pipeline_seed_scheme == TQ_INT8
+                        and transformer_quant_engaged is not None
+                        and not dense_transformer_supported(target)
+                        and not plan_keeps_transformer_resident(plan)
+                    )
+                    if (
+                        quant_forces_compile
+                        and effective_speed == SPEED_OFF
+                        and not int8_compiles_later
+                    ):
                         logger.info(
                             "diffusion.transformer_quant: forcing speed_mode=default "
                             "(a quantized transformer is compiled where this process can)"
@@ -17007,7 +17020,7 @@ class DiffusionBackend:
                     speed_deferred = (
                         speed_mode is None
                         and effective_speed == SPEED_OFF
-                        and transformer_quant_engaged is None
+                        and (transformer_quant_engaged is None or int8_compiles_later)
                         and not comfy_compile
                         # Non-probing: _engage_deferred_profile runs the ROCm probe if the 3rd image arrives.
                         and compile_eligible(target, is_gguf = False, family = fam, probe = False)
@@ -17452,6 +17465,7 @@ class DiffusionBackend:
                         transformer_quant_engaged is not None
                         and native_scheme is None
                         and not speed_applied.get("compiled")
+                        and not speed_deferred
                     ):
                         # int8 costs about the 16-bit step then; the other schemes were never measured uncompiled.
                         note = (

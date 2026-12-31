@@ -190,6 +190,11 @@ def test_the_ready_file_of_klein_streams_and_nothing_is_built(load, monkeypatch,
     assert (read, build, status["transformer_quant"]) == (["int8"], [], "int8")
     assert status["offload_policy"] in ("streaming", "group")
     assert attached == ([0] if loras else [])
+    # Uncompiled it is faster than 16 bits, so the first picture does not wait for the compile.
+    assert status["resolved"]["speed_mode"]["value"] == "deferred"
+    asked = load(KLEIN, card, loras, _pipeline_prequant_planned = "int8", speed_mode = "default")[0]
+    assert (asked["transformer_quant"], asked["speed_mode"]) == ("int8", "default")
+    read.pop()
     monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
     assert load(KLEIN, card, _pipeline_prequant_planned = "int8")[0]["transformer_quant"] is None
     assert len(read) == 1
