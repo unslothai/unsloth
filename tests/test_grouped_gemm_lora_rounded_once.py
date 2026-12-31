@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from real_accelerator import has_real_cuda
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -92,7 +93,7 @@ def test_without_an_addend_the_call_is_the_old_one(monkeypatch):
     assert seen == [15]
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "grouped GEMM needs a real CUDA device")
+@pytest.mark.skipif(not has_real_cuda(), reason = "grouped GEMM needs a real CUDA device")
 @pytest.mark.parametrize("compiled", [False, True])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("permute_x", [True, False])
