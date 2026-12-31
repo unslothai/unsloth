@@ -66,7 +66,7 @@ def match_join(image: Any, source: Any, mask: Any) -> Any:
     def resized(plane: Any, size: tuple[int, int], how: Any) -> Any:
         return np.asarray(Image.fromarray(plane.astype(np.float32)).resize(size, how))
 
-    planes = [*(plane * known for plane in shift), known]
+    planes = [*(plane * known for plane in shift), known, ~new]
     sums = np.stack([resized(plane, small, Image.BOX) for plane in planes])
     for axis in (1, 2, 1, 2):
         ends = [(0, 0)] * 3
@@ -75,7 +75,10 @@ def match_join(image: Any, source: Any, mask: Any) -> Any:
             np.pad(sums, ends, mode = "edge"), 2 * reach + 1, axis
         )
         sums = windows.mean(-1)
-    near = sums[:3] / np.maximum(sums[3], 1e-6) * np.clip(sums[3] * 4, 0, 1)
+    known, kept = sums[3], np.maximum(sums[4], 1e-6)
+    # Beside a join that is mostly another picture nothing is matched.
+    trust = np.clip(known / kept * 4 - 2, 0, 1) * np.clip(kept * 4, 0, 1)
+    near = sums[:3] / np.maximum(known, 1e-6) * trust
     bands = []
     for drawn, plane in zip(render, near):
         drawn += np.rint(resized(plane, (width, height), Image.BILINEAR)).astype(np.int16) * new

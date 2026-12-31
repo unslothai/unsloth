@@ -552,6 +552,11 @@ def test_a_colour_shift_of_the_decoder_leaves_no_edge_at_the_mask():
     other = Image.new("RGB", (384, 384), (200, 40, 40))
     kept = np.asarray(diffusion_mask.keep_outside_mask(other, Image.fromarray(source), mask))
     assert (kept[64:320, 64:320] == (200, 40, 40)).all()
+    # Nor when a few of its pixels happen to be close.
+    close = np.full((384, 384, 3), (200, 40, 40), dtype = np.uint8)
+    close[::2, ::2] = (100, 130, 170)
+    kept = diffusion_mask.keep_outside_mask(Image.fromarray(close), Image.fromarray(source), mask)
+    assert np.array_equal(np.asarray(kept)[64:320, 64:320], close[64:320, 64:320])
 
 
 def test_only_masked_with_blur_is_not_overlaid_twice(fake_runtime, tmp_path, monkeypatch):
