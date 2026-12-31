@@ -350,7 +350,7 @@ def _missing_rows(rows: int) -> int:
 
 
 def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
-    """Same bits in parts of 32-multiple rows, the last zero-padded; None if refused at any size."""
+    """Runs in parts of 32-multiple rows, the last zero-padded; None if refused at any size."""
 
     @functools.wraps(forward)
     def run(self: Any, x: Any) -> Any:
@@ -370,8 +370,7 @@ def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
 
         x2 = x.reshape(-1, self.in_features)
         step = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
-        parts = -(-x2.shape[0] // max(32, step // 32 * 32))
-        step = -(-x2.shape[0] // (32 * parts)) * 32
+        step = max(32, step // 32 * 32)
         out = None
         for start in range(0, x2.shape[0], step):
             part = x2[start : start + step]
@@ -387,6 +386,7 @@ def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
             if out is None:
                 out = got.new_empty((x2.shape[0], self.out_features))
             out[start : start + rows] = got[:rows]
+            del got, part  # freed before the next part allocates
         return out.reshape(*x.shape[:-1], self.out_features)
 
     return run
