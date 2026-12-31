@@ -102,6 +102,13 @@ def _traced_weight(weight, quant_state, dtype):
     return torch.utils.checkpoint.checkpoint(dequantize, weight, use_reentrant = False)
 
 
+def _traced_float32_add(delta, x, weight, quant_state):
+    """delta + x @ W.T in float32 and rounded once to x's dtype: autocast would round x and the weight to bf16."""
+    with torch.autocast(x.device.type, enabled = False):
+        W = _traced_weight(weight, quant_state, torch.float32)
+        return torch.addmm(delta.float(), x.float(), W.t()).to(x.dtype)
+
+
 def _traced_linear(x, weight, quant_state, bias):
     return F.linear(x, _traced_weight(weight, quant_state, x.dtype), bias)
 
@@ -238,7 +245,7 @@ def _eligible(
         return (
             lora_add
             and dtype is torch.float32
-            and x.dtype is torch.bfloat16
+            and (x.dtype is torch.bfloat16 or (x.dtype is dtype and torch.compiler.is_compiling()))
             and torch.get_autocast_dtype(x.device.type) is torch.bfloat16
         )
     return not lora_add or x.dtype is dtype
@@ -345,6 +352,8 @@ def _nf4_lora_add(self, x):
         return None
 
     def add(delta):
+        if compiling and quant_state.dtype is torch.float32:
+            return _traced_float32_add(delta, x, weight, quant_state)
         if compiling:
             return torch.addmm(delta, x, _traced_weight(weight, quant_state, x.dtype).t())
         if torch.is_grad_enabled() and (x.requires_grad or delta.requires_grad):
