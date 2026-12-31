@@ -1669,13 +1669,12 @@ def _resolve_with_fallback(
     return primary, None, None
 
 
-# The slim package has no ggml of its own: it runs on the installed llama.cpp's, paired by ggml tree id.
-# Each pair is a prerelease <full release>-slim-<ggml tree>: no search, and invisible to older Studios.
+# Slim releases are prereleases tagged <full tag>-slim-<ggml tree>: no search, invisible to older Studios.
 class SlimRefused(RuntimeError):
     """The slim package does not run here."""
 
 
-# llama.cpp's processor files stay out: the package's own ones are built for its text encoders.
+# llama.cpp's CPU ggml files stay out: the package's own are built for its text encoders.
 _SHARED_GGML_RE = re.compile(r"(?:lib)?ggml(?:-base|-cuda)?\.|libomp", re.IGNORECASE)
 _CPU_GGML_RE = re.compile(r"(?:lib)?ggml-cpu", re.IGNORECASE)
 _SLIM_MANIFESTS: dict[str, Optional[dict]] = {}
@@ -1695,7 +1694,6 @@ def _full_package_requested() -> bool:
 
 
 def slim_fits(accelerator: str, repo: str) -> bool:
-    """Only for NVIDIA cards, and only for the release Studio picks itself."""
     user_picked = ("UNSLOTH_SD_CPP_REPO", "UNSLOTH_SD_CPP_TAG", _CUDA_SMS_ENV)
     return (
         accelerator_class(accelerator) == "cuda"
@@ -1707,7 +1705,6 @@ def slim_fits(accelerator: str, repo: str) -> bool:
 
 
 def _slim_manifest(tag: str) -> Optional[dict]:
-    """Without a slim release a process makes a single request: no API call, no retry."""
     if tag not in _SLIM_MANIFESTS:
         url = _core.release_asset_download_url(DEFAULT_REPO, tag, SD_MANIFEST_ASSET)
         try:
@@ -1740,7 +1737,6 @@ def _try_slim(
     cuda_major: Optional[str],
     check_cancelled: Optional[Callable[[], None]],
 ) -> Optional[Path]:
-    """None: use the full package."""
     tag = ""
     try:
         llama = _llama_installer()
@@ -1768,7 +1764,7 @@ def _try_slim(
         if paired is None:
             raise RuntimeError(notes[-1].partition("skipped: ")[2])
         return _install_slim(target, full_tag, tag, artifact, paired, sms, check_cancelled)
-    except Exception as exc:  # noqa: BLE001 -- the full package decides what to report
+    except Exception as exc:  # noqa: BLE001
         if isinstance(exc, SlimRefused):
             _remember_refused_slim(target, tag)
         if check_cancelled is not None:
@@ -1780,7 +1776,6 @@ def _try_slim(
 def _slim_artifact(
     manifest: dict, tree: str, line: str, llama_sms: Optional[list]
 ) -> tuple[dict, list[str]]:
-    """The package for this PC and the cards it is used on."""
     system = _MANIFEST_OS.get(platform.system().lower())
     arch = _MANIFEST_ARCH.get(platform.machine().lower())
     _physical, visible = host_cuda_sms()
@@ -1795,7 +1790,6 @@ def _slim_artifact(
             and (row.get("os"), row.get("arch")) == (system, arch)
         ):
             continue
-        # A card that llama.cpp's CUDA file has no code for cannot run here either.
         sms = _core.normalize_compute_caps(row.get("fast_sms") or [])
         if llama_sms:
             sms = [sm for sm in sms if sm in _core.normalize_compute_caps(llama_sms)]
@@ -1820,7 +1814,6 @@ def _install_slim(
     check_cancelled: Optional[Callable[[], None]],
 ) -> Path:
     name = artifact["name"]
-    # A linked install folder stays a link.
     real = Path(os.path.realpath(target))
     real.parent.mkdir(parents = True, exist_ok = True)
     _remove_stale_leftovers(real)
@@ -1890,7 +1883,7 @@ def _link_llama_ggml(llama_bin: Path, dest: Path, required: Sequence[str]) -> li
 
 
 def _studio_env(binary: Path) -> dict:
-    """What Studio starts the program with, so this test finds the same CUDA runtime."""
+    """What Studio starts the program with, so the install check finds the same CUDA runtime."""
     backend = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backend")
     if backend not in sys.path:
         sys.path.append(backend)
@@ -1904,7 +1897,7 @@ def _check_slim_runs(cli: Path, server: Path) -> None:
     try:
         started = _run_probe(server, "--help", env)
         listed = _run_probe(cli, "--list-devices", env)
-    except Exception as exc:  # noqa: BLE001 -- not exec-able / timeout
+    except Exception as exc:  # noqa: BLE001
         raise SlimRefused(f"the small one does not start ({exc})") from exc
     for proc in (started, listed):
         why = loader_refusal(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
@@ -1916,7 +1909,6 @@ def _check_slim_runs(cli: Path, server: Path) -> None:
 
 
 def _keep_other_files(old: Path, tree: Path) -> None:
-    """Everything but the previous build's programs and libraries, as an extraction over it leaves them."""
     replaced = {*_binary_names(), INSTALL_RECORD}
 
     def skip(folder: str, names: list[str]) -> list[str]:
@@ -1943,7 +1935,7 @@ def _keep_other_files(old: Path, tree: Path) -> None:
 
 
 def _set_shared_files_aside(base: Path, paths: Sequence[Path]) -> None:
-    """A slim install shares files with llama.cpp: written in place, llama.cpp's would change too."""
+    """Hard links to llama.cpp's files: move them aside rather than write in place."""
     shared = [p for p in dict.fromkeys(paths) if p.is_file() and p.stat().st_nlink > 1]
     if not shared:
         return

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The small sd.cpp package that runs on llama.cpp's ggml files, from a local release server."""
-
 from __future__ import annotations
 
 import ctypes
@@ -127,7 +125,6 @@ class Host:
         text = "llama ",
         **marker,
     ):
-        """As the update does it: a new folder takes the place of the old one."""
         root = self.home / "llama.cpp"
         shutil.rmtree(root, ignore_errors = True)
         self.llama = root / "build" / "bin"
@@ -395,7 +392,6 @@ def test_a_refused_small_package_is_not_downloaded_again(
     host.install("vulkan")
     host.install()
     assert host.asked("slim") == [] and host.kind == "full"
-    # Another llama.cpp is another pair.
     host.llama_cpp(tree = OTHER_TREE)
     host.publish_slim(OTHER_TREE)
     host.install()
@@ -498,7 +494,6 @@ def test_an_unsafe_archive_does_not_move_files_outside_the_install(host):
 
 
 def test_a_later_archive_does_not_write_into_shared_files(host):
-    """The CUDA runtime of a Windows release is a second archive over the same folder."""
     host.publish_slim()
     host.install()
     name = LINUX_LIBS[0]
@@ -537,7 +532,6 @@ def test_a_new_card_and_a_new_pin_replace_the_small_package(host, monkeypatch, c
 
 
 def test_studio_repairs_updates_and_upgrades_it(host, monkeypatch):
-    """The same through the backend, which decides when the installer runs."""
     bk = sd_cpp_backend
     monkeypatch.setattr(
         bk, "_server_binary_runnable", lambda b: Path(b).read_text() in ("slim", "full cuda13")
@@ -652,7 +646,6 @@ def test_windows_names(host, monkeypatch):
 
 @pytest.mark.skipif(os.name != "nt", reason = "only Windows locks a loaded library")
 def test_a_library_that_a_running_llama_cpp_has_loaded(host):
-    """Both ways of replacing the small package: a new folder, and writing into the old one."""
     dll = Path(os.environ["SystemRoot"]) / "System32" / "version.dll"
     name = LINUX_LIBS[0]
     shutil.copyfile(dll, host.llama / name)
