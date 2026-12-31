@@ -623,6 +623,14 @@ def _loaded_model_is_4bit(model: Any) -> bool:
     return False
 
 
+def _cpu_loaded_16bit_instead(model: Any) -> bool:
+    """On a CPU, Unsloth answers a 4-bit request with 16-bit weights when they fit in RAM."""
+    return any(
+        isinstance(_object_value(current, "_unsloth_cpu_4bit_skipped"), str)
+        for current in _loaded_model_objects(model)
+    )
+
+
 def _loaded_model_refs(model: Any) -> set[tuple[str, str]]:
     refs: set[tuple[str, str]] = set()
     for current in _loaded_model_objects(model):
@@ -731,7 +739,7 @@ def build_worker_provenance_event(
         config,
         model,
         load_target = model_load_target,
-        load_in_4bit = model_load_in_4bit,
+        load_in_4bit = model_load_in_4bit and not _cpu_loaded_16bit_instead(model),
     )
 
     dataset_snapshot = None
@@ -801,6 +809,7 @@ def normalize_worker_provenance_event(
     model_repo_id = _normalized_repo_id(model_event.get("repo_id"))
     model_snapshot = None
     model_load_mode = None
+    load_mode_updates: dict[str, Any] = {}
     model_attested = (
         event.get("version") == RESOURCE_PROVENANCE_VERSION
         and model_event.get("status") == _ATTESTED
@@ -840,8 +849,12 @@ def normalize_worker_provenance_event(
                     if load_in_4bit and not snapshot_widths:
                         model_load_mode = _MODEL_LOAD_RUNTIME_4BIT
                 elif event_load_mode == _MODEL_LOAD_UNQUANTIZED:
-                    if not load_in_4bit and not snapshot_widths:
+                    cpu_loaded_16bit = load_in_4bit and config.get("device_backend") == "cpu"
+                    if (cpu_loaded_16bit or not load_in_4bit) and not snapshot_widths:
                         model_load_mode = _MODEL_LOAD_UNQUANTIZED
+                        if cpu_loaded_16bit:
+                            # The run keeps what it trained on, so a resume loads the same weights.
+                            load_mode_updates["load_in_4bit"] = False
             if model_load_mode is None:
                 model_snapshot = None
     if model_snapshot is None:
@@ -869,6 +882,7 @@ def normalize_worker_provenance_event(
 
     complete = model_snapshot is not None and dataset_attested
     return {
+        **load_mode_updates,
         "actual_model_repo_id": model_repo_id,
         "model_snapshot_path": model_snapshot,
         "dataset_snapshot_path": dataset_snapshot,
