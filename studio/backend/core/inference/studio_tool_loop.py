@@ -1159,10 +1159,10 @@ async def _without_repeat(lines: AsyncIterator[str], shown: str, turn: _Turn) ->
     held = ""
     released = False
     async for line in lines:
-        payload = _chunk_payload(line) or {}
+        payload = {} if released else _chunk_payload(line) or {}
         choices = payload.get("choices")
         choice = choices[0] if isinstance(choices, list) and choices else None
-        if released or not isinstance(choice, dict):
+        if not isinstance(choice, dict):
             yield line
             continue
         delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
