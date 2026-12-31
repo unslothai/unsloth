@@ -6135,6 +6135,8 @@ export const it = {
         preferencePromptLength: "La lunghezza massima del prompt deve essere inferiore alla lunghezza del contesto.",
         embeddingLearningRateRange:
           "Inserisci un tasso di apprendimento degli embedding maggiore di 0 e minore di 1.",
+        imageLoraTargetRequired:
+          "Nulla da addestrare. Attiva i livelli visivi o linguistici e i moduli di attenzione o MLP.",
         cptLoraTargetRequired:
           "Seleziona almeno un modulo di proiezione, come q_proj. embed_tokens e lm_head si addestrano insieme a LoRA, non da soli.",
         decisionColumnsMissing:

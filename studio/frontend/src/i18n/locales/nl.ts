@@ -6445,6 +6445,8 @@ export const nl = {
         preferencePromptLength: "De maximale promptlengte moet korter zijn dan de contextlengte.",
         embeddingLearningRateRange:
           "Voer een embedding-leersnelheid groter dan 0 en kleiner dan 1 in.",
+        imageLoraTargetRequired:
+          "Niets om te trainen. Zet visie- of taallagen aan, en attention- of MLP-modules.",
         cptLoraTargetRequired:
           "Selecteer minstens één projectiemodule, zoals q_proj. embed_tokens en lm_head trainen samen met LoRA, niet op zichzelf.",
         decisionColumnsMissing:
