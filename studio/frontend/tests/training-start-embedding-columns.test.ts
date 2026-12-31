@@ -18,6 +18,12 @@ const head = { appendChild: ignore };
 const json = (body: object) =>
   new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
 
+const MODELS: Record<string, string> = {
+  "unsloth/bge-small-en-v1.5": "embeddings",
+  "unsloth/Qwen3-0.6B": "text",
+  "unsloth/gemma-3-4b-it": "vision",
+  "unsloth/orpheus-3b-0.1-ft": "audio",
+};
 let columns: string[] = [];
 let started: Record<string, unknown>[] = [];
 Object.assign(globalThis, {
@@ -45,6 +51,19 @@ Object.assign(globalThis, {
           suggested_mapping: null,
           total_rows: 24,
           warning: "Could not auto-detect column roles",
+        }),
+      );
+    }
+    if (url.includes("/api/models/config/")) {
+      const kind = MODELS[decodeURIComponent(url).split("/config/")[1].split("?")[0]];
+      return Promise.resolve(
+        json({
+          config: {},
+          model_type: kind,
+          is_embedding: kind === "embeddings",
+          is_vision: kind === "vision",
+          is_audio: kind === "audio",
+          audio_type_known: true,
         }),
       );
     }
@@ -117,4 +136,25 @@ for (const dataset of [
 
 test("a language model still asks who speaks in such columns", async () => {
   assert.deepEqual(await start(["anchor", "positive"], TEXT), { started: 0, asked: true });
+});
+
+test("the question follows the model that is selected now", async () => {
+  const embedding = "unsloth/bge-small-en-v1.5";
+  for (const other of Object.keys(MODELS).filter((name) => name !== embedding)) {
+    for (const model of [embedding, other, embedding]) {
+      useTrainingConfigStore.getState().selectTrainingModel(model, null);
+      while (useTrainingConfigStore.getState().modelDefaultsAppliedFor !== model) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      started = [];
+      useTrainingRuntimeStore.setState(useTrainingRuntimeStore.getInitialState(), true);
+      useDatasetPreviewDialogStore.setState({ open: false });
+      const asks = model !== embedding;
+      assert.deepEqual(
+        await start(["anchor", "positive"], { selectedModel: model }),
+        { started: asks ? 0 : 1, asked: asks },
+        model,
+      );
+    }
+  }
 });
