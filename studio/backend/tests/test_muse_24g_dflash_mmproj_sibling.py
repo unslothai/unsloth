@@ -200,3 +200,89 @@ def test_a_server_that_dies_with_the_projector_in_ram_starts_without_the_drafter
     row = died[cell][0]
     assert "--model-draft" in row["argv"] and "--no-mmproj-offload" in row["argv"]
     assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == off[cell][2]
+
+
+def test_large_pictures_keep_their_detail(tmp_path):
+    H.needs_fork()
+    card = {"total_mib": 24_564, "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9")}
+    profiles = {
+        "low": {**card, "free_mib": 20_100},
+        "mid": {**card, "free_mib": 22_000},
+        "high": {**card, "free_mib": 23_380},
+        "large_file_only": {**card, "free_mib": 22_600, "hide": SMALL},
+        "typed": {**card, "free_mib": 22_000, "extra_args": ["--image-max-tokens", "1500"]},
+        "typed_large": {**card, "free_mib": 22_000, "extra_args": ["--image-max-tokens", "4096"]},
+        "off": {**card, "free_mib": 22_000, "env": {"UNSLOTH_IMAGE_DETAIL": "0"}},
+        "large_file_only_margin": {
+            **card,
+            "free_mib": 22_600,
+            "hide": SMALL,
+            "extra_args": ["--fit-target", "1024"],
+        },
+    }
+    cells = {k: f"cuda-linux|muse_glimmer_q4kxl|v24|g4|r64|{k}" for k in profiles}
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [
+            ([*cells.values()], {}, release),
+            ([*cells.values()], {lc._DFLASH_MMPROJ_SIBLING_ENV: "0"}, release),
+        ],
+        profiles,
+    )
+    for name, tokens in (
+        ("low", "2048"),
+        ("mid", "2048"),
+        ("high", "2048"),
+        ("large_file_only", "4096"),
+        ("typed", "1500"),
+        ("typed_large", "4096"),
+        ("off", None),
+        ("large_file_only_margin", None),
+    ):
+        argv, old_argv = on[cells[name]][2], off[cells[name]][2]
+        assert "--no-mmproj-offload" in argv and "--no-mmproj-offload" not in old_argv, name
+        for a in (argv, old_argv):
+            assert H.flag(a, "--image-max-tokens") == tokens, name
+        assert int(H.flag(argv, "-c")) > int(H.flag(old_argv, "-c")), name
+    ctx = {name: int(H.flag(on[cell][2], "-c")) for name, cell in cells.items()}
+    assert ctx["typed_large"] < ctx["typed"] == ctx["mid"]
+    assert ctx["large_file_only"] < ctx["large_file_only_margin"]
+
+
+def test_pictures_read_on_the_card_from_ram_keep_2048_tokens(tmp_path):
+    H.needs_fork()
+    cards = {
+        "rtx4090": ("linux", 24, 24_564, ("NVIDIA GeForce RTX 4090", "8.9"), 24_000),
+        "rtx3090": ("linux", 24, 24_576, ("NVIDIA GeForce RTX 3090", "8.6"), 23_576),
+        "rtx3090_windows": ("win", 24, 24_576, ("NVIDIA GeForce RTX 3090", "8.6"), 23_576),
+        "rtx5090": ("linux", 32, 32_607, ("NVIDIA GeForce RTX 5090", "12.0"), 24_600),
+        "no_drafter": ("linux", 24, 24_564, ("NVIDIA GeForce RTX 4090", "8.9"), 21_000),
+        "on_the_cpu": ("linux", 24, 24_564, ("NVIDIA GeForce RTX 4090", "8.9"), 24_000),
+        "rtx5080": ("linux", 16, 16_303, ("NVIDIA GeForce RTX 5080", "12.0"), 15_300),
+    }
+    profiles, cells = {}, {}
+    for name, (system, size, total, card, free) in cards.items():
+        profiles[name] = {
+            "cuda_card": card,
+            "total_mib": total,
+            "free_mib": free,
+            "hide": SMALL,
+            "env": {"UNSLOTH_MMPROJ_VISIT": "0"} if name == "on_the_cpu" else {},
+        }
+        cells[name] = f"cuda-{system}|muse_glimmer_q4kxl|v{size}|g4|r64|{name}"
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    now, plain = H.plan_variants(
+        tmp_path,
+        [
+            ([*cells.values()], {}, release),
+            ([*cells.values()], {"UNSLOTH_IMAGE_DETAIL": "0"}, release),
+        ],
+        profiles,
+    )
+    for name, cell in cells.items():
+        argv = now[cell][2]
+        assert "--no-mmproj-offload" in argv, name
+        want = None if name in ("no_drafter", "on_the_cpu", "rtx5080") else "2048"
+        assert H.flag(argv, "--image-max-tokens") == want, name
+        assert H.flag(argv, "-c") == H.flag(plain[cell][2], "-c"), name
