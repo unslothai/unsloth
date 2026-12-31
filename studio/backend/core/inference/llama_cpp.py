@@ -7239,6 +7239,8 @@ class _ProjectorInRamPlan(Exception):
         on: bool = True,
         cache_mib: int = 0,
         for_chats: bool = False,
+        long_ctx: bool = False,
+        alike: tuple = (),
     ):
         super().__init__(today)
         self.today = today
@@ -7246,6 +7248,18 @@ class _ProjectorInRamPlan(Exception):
         self.on = on
         self.cache_mib = cache_mib
         self.for_chats = for_chats
+        self.long_ctx = long_ctx
+        self.alike = alike
+
+    def _less_prompt_cache(self, cache_mib: int) -> bool:
+        return cache_mib < min(self.cache_mib, _PROJECTOR_KEEPS_PROMPT_CACHE_MIB)
+
+    def _more_chats(self, plan: _one_card.Plan, cache_mib: int) -> bool:
+        return (
+            plan.slots > self.today.slots
+            and plan._replace(gpu_projector = True).keeps(self.today)
+            and not self._less_prompt_cache(cache_mib)
+        )
 
     def settle(
         self,
@@ -7255,6 +7269,7 @@ class _ProjectorInRamPlan(Exception):
         cache_mib: int = 0,
         *,
         recover_drafter: bool = False,
+        alike: tuple = (),
     ) -> None:
         if not self.on:
             return
@@ -7265,17 +7280,28 @@ class _ProjectorInRamPlan(Exception):
                 or plan.full_kv < self.today.full_kv
                 or ubatch != self.ubatch
                 or plan.gpu_projector
-                or cache_mib < min(self.cache_mib, _PROJECTOR_KEEPS_PROMPT_CACHE_MIB)
+                or self._less_prompt_cache(cache_mib)
             ):
                 raise _ProjectorInRamPlan(self.today, on = False)
         if (
             spilled
-            or (
-                plan.slots <= self.today.slots
-                or not plan._replace(gpu_projector = True).keeps(self.today)
-                or cache_mib < min(self.cache_mib, _PROJECTOR_KEEPS_PROMPT_CACHE_MIB)
-                if self.for_chats
-                else not recover_drafter and self.today.ctx >= plan.ctx * _MMPROJ_KEEPS_CTX_SHARE
+            or not (
+                (self.for_chats and self._more_chats(plan, cache_mib))
+                or recover_drafter
+                or (
+                    (self.long_ctx or not self.for_chats)
+                    and self.today.ctx
+                    < plan.ctx
+                    * (_MMPROJ_KEEPS_LONG_CTX_SHARE if self.long_ctx else _MMPROJ_KEEPS_CTX_SHARE)
+                    and not (
+                        self.long_ctx
+                        and (
+                            plan.full_kv < self.today.full_kv
+                            or self._less_prompt_cache(cache_mib)
+                            or alike != self.alike
+                        )
+                    )
+                )
             )
             or plan.slots < self.today.slots
             or plan.drafter < self.today.drafter
@@ -7284,7 +7310,7 @@ class _ProjectorInRamPlan(Exception):
             or (self.cache_mib and not cache_mib)
         ):
             raise _ProjectorInRamPlan(self.today, on = False)
-        if self.for_chats:
+        if plan.slots > self.today.slots:
             logger.info(
                 "Auto: the vision projector stays in system RAM for %d chats at once; in VRAM it would leave "
                 "%d. Pictures are still read on the GPU (%s=0 keeps it in VRAM).",
@@ -12491,6 +12517,9 @@ _MMPROJ_CTX_CPU_MAX_BYTES = 2_000_000_000
 # "0" turns the move off, "1" also allows it on Radeon.
 _MMPROJ_KEEPS_CTX_ENV = "UNSLOTH_MMPROJ_KEEPS_CONTEXT"
 _MMPROJ_KEEPS_CTX_SHARE = 0.75
+# Timed with the projector in RAM: there also a long context gives way, for 10% more.
+_MMPROJ_KEEPS_LONG_CTX = {120: frozenset({"qwen4exp"}), 86: _INKLING2_ARCHS}
+_MMPROJ_KEEPS_LONG_CTX_SHARE = 0.9
 # Whole on an NVIDIA card with a context this far under the goal, Auto keeps some experts in RAM instead.
 _LEAST_CTX_ENV = "UNSLOTH_MOE_LEAST_CONTEXT"
 _LEAST_CTX_GAIN = 1.5
@@ -14676,6 +14705,8 @@ _GEMMA26_VK_ROOM_MIB = 32
 _QWEN4_WHOLE_ROOM_ENV = "UNSLOTH_QWEN4_WHOLE_ROOM"
 # With pictures this much more, up to this much in all.
 _QWEN4_WHOLE_ROOM_MIB, _QWEN4_WHOLE_FREE_MIB = 192, 1172
+# With the picture encoder in system RAM: with 737 MiB only 246 stayed free on an RTX 4090, with 800 it was 316.
+_QWEN4_WHOLE_RAM_PROJECTOR_FREE_MIB = 800
 
 
 def _gemma_shared_assistant(path, caps, args, env) -> bool:
@@ -60667,11 +60698,21 @@ class LlamaCppBackend:
                                 self._inkling2_hip_prompts = False
 
                         # Runs before the cap sweep and fit below, which plan at the type it picks.
+                        _kv_step_long_ctx = (
+                            _projector_plan.today.ctx
+                            if _projector_plan is not None
+                            and _projector_plan.on
+                            and _projector_plan.long_ctx
+                            else 0
+                        )
                         _kv_step_target = _kv_step_target_ctx(
                             requested_ctx,
                             effective_ctx,
                             _small_mmproj_plan.today.ctx
                             if self._dflash_mmproj_in_ram and _small_mmproj_plan is not None
+                            # 16 bits again only with the context of today's 8 bits.
+                            else _kv_step_long_ctx
+                            if _kv_step_long_ctx
                             else _QWEN4_KV_STEP_AUTO_TARGET_CTX
                             if _qwen4_ctx_policy or self._dflash_small_mmproj_picked
                             else 0,
@@ -60791,7 +60832,7 @@ class LlamaCppBackend:
                                     else 0
                                 ),
                                 f16_enough = (
-                                    _QWEN4_KV_F16_ENOUGH_CTX
+                                    max(_QWEN4_KV_F16_ENOUGH_CTX, _kv_step_long_ctx)
                                     if _qwen4_ctx_policy
                                     and not explicit_ctx
                                     and not _kv_step_cuda_q8
@@ -65417,14 +65458,15 @@ class LlamaCppBackend:
                             _room_for = "the drafter's copy of the K/V cache"
                         elif (
                             self._architecture in _QWEN4_ARCHS
-                            and mmproj_size
-                            and not _mmproj_cpu_pinned
+                            and (mmproj_size or _mmproj_cpu_pinned)
                             and self._mtp_draft_gpu_backend(binary) == "cuda"
                             and _moe_switch(_QWEN4_WHOLE_ROOM_ENV) != "off"
                         ):
                             _left = gpus[0][1] - _gpu_usable(gpus[0], _pin_fraction)
                             _room_mib = math.ceil(
-                                min(_QWEN4_WHOLE_ROOM_MIB, _QWEN4_WHOLE_FREE_MIB - _left)
+                                _QWEN4_WHOLE_RAM_PROJECTOR_FREE_MIB - _left
+                                if _mmproj_cpu_pinned
+                                else min(_QWEN4_WHOLE_ROOM_MIB, _QWEN4_WHOLE_FREE_MIB - _left)
                             )
                             _room_env = _QWEN4_WHOLE_ROOM_ENV
                             _room_for = "other programs"
@@ -68943,6 +68985,32 @@ class LlamaCppBackend:
                         and _this_plan.slots < _AS_AUTO_DEFAULT_SLOTS
                         and _this_plan.ctx >= _KV_STEP_AUTO_TARGET_CTX
                     )
+                    _long_ctx_gives_way = bool(
+                        _this_plan.drafter
+                        # 16-bit K/V: also where room left for other programs took it just below.
+                        and _this_plan.ctx
+                        >= _KV_STEP_AUTO_TARGET_CTX
+                        * (
+                            _MMPROJ_KEEPS_LONG_CTX_SHARE
+                            if _this_plan.full_kv and sys.platform != "win32"
+                            else 1
+                        )
+                        and _this_plan.ctx < (self._context_length or 0)
+                        and len(gpus) == 1
+                        and self._architecture
+                        in _MMPROJ_KEEPS_LONG_CTX.get(
+                            self._single_cuda_gpu_sm(gpus[0][0])
+                            if self._mtp_draft_gpu_backend(binary) == "cuda"
+                            else None,
+                            (),
+                        )
+                    )
+                    # Windows was timed with nothing else changed by the longer context.
+                    _long_ctx_alike = (
+                        (int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH), self._qwen4_f16_graph_room)
+                        if sys.platform == "win32"
+                        else ()
+                    )
                     if _projector_plan is not None:
                         _projector_plan.settle(
                             _this_plan,
@@ -68950,6 +69018,7 @@ class LlamaCppBackend:
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             _cache_mib,
                             recover_drafter = _recover_drafter,
+                            alike = _long_ctx_alike,
                         )
                     elif (
                         _mm_may_go_to_ram
@@ -68958,6 +69027,7 @@ class LlamaCppBackend:
                         and gpu_memory_mode != "manual"
                         and (
                             _projector_costs_chats
+                            or _long_ctx_gives_way
                             or 0 < _this_plan.ctx < _KV_STEP_AUTO_TARGET_CTX
                             and _kv_bytes(int(_this_plan.ctx / _MMPROJ_KEEPS_CTX_SHARE))
                             - _kv_bytes(_this_plan.ctx)
@@ -68974,6 +69044,8 @@ class LlamaCppBackend:
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             cache_mib = _cache_mib,
                             for_chats = _projector_costs_chats,
+                            long_ctx = _long_ctx_gives_way,
+                            alike = _long_ctx_alike,
                         )
                     _least_ctx_goal = (
                         0

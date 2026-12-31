@@ -11,7 +11,7 @@ RTX_5090 = {"cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"), "total_mib": 32607
 RTX_4090 = {"cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "total_mib": 24564}
 RTX_6000 = {"cuda_card": ("NVIDIA RTX 6000 Ada Generation", "8.9"), "total_mib": 49140}
 CARDS = {
-    "5090": {**RTX_5090, "free_mib": 31800},
+    "5090": {**RTX_5090, "free_mib": 32000},
     "4090": {**RTX_4090, "free_mib": 24000},
     "5090desk": {**RTX_5090, "free_mib": 28700},  # q8_0 there, 575 MiB stay free
     "6000": {**RTX_6000, "free_mib": 48500},  # 3% of 48 GB is more than the room
@@ -19,7 +19,7 @@ CARDS = {
 CELL = "{}|qwen4_35b_a3b_{}|{}|g4|r64|{}".format
 # group, file, card -> 256-token steps that Auto gives up
 CASES = {
-    ("cuda-linux", "q4kxl", "v32", "5090"): 28,
+    ("cuda-linux", "q4kxl", "v32", "5090"): 0,  # the picture encoder waits in RAM
     ("cuda-win", "q4kxl", "v32", "5090"): 22,
     ("cuda-linux", "iq3xxs", "v32", "5090"): 28,
     ("cuda-linux", "iq3xxs", "v24", "4090"): 28,
@@ -92,3 +92,14 @@ def test_a_second_card_does_not_cost_the_launch_of_the_best_one(tmp_path):
         for flag in ("--ubatch-size", "--cache-type-k", "--spec-draft-n-max", "--fit"):
             assert H.flag(new["argv"], flag) == H.flag(old["argv"], flag), (i, flag)
         assert {**new["env_added"], SWITCH: ""} == {**old["env_added"], SWITCH: ""}, i
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_the_projector_in_ram_keeps_less_room_but_not_none(tmp_path):
+    cell = CELL("cuda-linux", "iq3xxs", "v24", "ram")
+    profiles = {**H.PROFILES, "ram": {**RTX_4090, "free_mib": 22500}}
+    plan = H.plan_variants(tmp_path, [([cell], {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)[0]
+    argv = plan[cell][0]["argv"]
+    assert "--no-mmproj-offload" in argv
+    # 180,480 with the usual 3% of the card free, 737 MiB.
+    assert int(H.flag(argv, "-c")) == 177920

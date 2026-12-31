@@ -360,3 +360,77 @@ def test_more_chats_never_cost_context_drafter_or_kv_bits():
         with pytest.raises(_ProjectorInRamPlan) as back:
             again.settle(plan, spilled = False)
         assert not back.value.on
+
+
+def test_a_long_context_grows_on_timed_cards(tmp_path):
+    H.needs_fork()
+    rtx5090 = {"cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"), "total_mib": 32_607}
+    rtx3090 = {"cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "total_mib": 24_576}
+    profiles = {
+        "eight_bits": {**rtx5090, "free_mib": 28_900},
+        "sixteen_bits": {**rtx5090, "free_mib": 31_600},
+        "sixteen_bits_short": {**rtx5090, "free_mib": 30_000},
+        "eight_bits_windows": {**rtx5090, "free_mib": 29_200},
+        # There seven more settings would change with the projector.
+        "kept_windows": {**rtx5090, "free_mib": 31_600},
+        "kept": {**rtx5090, "free_mib": 31_600, "extra_args": ["--mmproj-offload"]},
+        "typed": {**rtx5090, "free_mib": 31_600, "ctx": 190_000},
+        "little_ram": {**rtx5090, "free_mib": 31_600, "avail_mib": 3_000},
+        "rtx5000ada": {
+            "cuda_card": ("NVIDIA RTX 5000 Ada Generation", "8.9"),
+            "total_mib": 32_760,
+            "free_mib": 31_600,
+        },
+        "inkling": {**rtx3090, "free_mib": 23_300},
+        "inkling_rtx4090": {
+            "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"),
+            "total_mib": 24_564,
+            "free_mib": 23_300,
+        },
+    }
+    models = dict.fromkeys(("inkling", "inkling_rtx4090"), "inkling2_mini_q4kxl_dspark|v24")
+    ids = {
+        name: f"cuda-{'win' if 'windows' in name else 'linux'}|{models.get(name, 'qwen4_35b_a3b_q4kxl|v32')}|g5|r64|{name}"
+        for name in profiles
+    }
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    off = {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"}
+    new, old = H.plan_variants(
+        tmp_path, [([*ids.values()], {}, release), ([*ids.values()], off, release)], profiles
+    )
+    for name, cell in ids.items():
+        now, before = new[cell][2], old[cell][2]
+        ctx, was = int(H.flag(now, "-c")), int(H.flag(before, "-c"))
+        if not name.startswith(("eight_bits", "sixteen_bits")) and name != "inkling":
+            assert now == before, name
+            continue
+        # Room left for other programs takes some of the context before.
+        assert was >= 131072 * 0.9 and ctx * 0.9 > was, name
+        assert "--no-mmproj-offload" in now and "--no-mmproj-offload" not in before, name
+        for flag in ("--parallel", "--spec-type", "--cache-type-k", "--ubatch-size"):
+            assert H.flag(now, flag) == H.flag(before, flag), (name, flag)
+
+
+def test_a_long_context_never_costs_kv_bits_or_saved_chats():
+    from core.inference.auto_one_card import Plan
+    from core.inference.llama_cpp import _ProjectorInRamPlan
+
+    today = Plan(160000, 4, True, True, True)
+    again = _ProjectorInRamPlan(today, cache_mib = 8192, long_ctx = True)
+    again.settle(Plan(180000, 4, True, True, False), spilled = False, cache_mib = 1024)
+    for plan, cache in (
+        (Plan(170000, 4, True, True, False), 8192),
+        (Plan(300000, 4, True, False, False), 8192),
+        (Plan(180000, 4, True, True, False), 1000),
+        (Plan(180000, 4, False, True, False), 8192),
+        (Plan(180000, 2, True, True, False), 8192),
+    ):
+        with pytest.raises(_ProjectorInRamPlan) as back:
+            again.settle(plan, spilled = False, cache_mib = cache)
+        assert not back.value.on
+    # Windows: nothing beside the projector and the context may change.
+    again = _ProjectorInRamPlan(today, long_ctx = True, alike = (1024, False))
+    again.settle(Plan(180000, 4, True, True, False), spilled = False, alike = (1024, False))
+    for alike in ((1024, True), (2048, False)):
+        with pytest.raises(_ProjectorInRamPlan):
+            again.settle(Plan(180000, 4, True, True, False), spilled = False, alike = alike)
