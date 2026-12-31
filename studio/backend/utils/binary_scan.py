@@ -54,6 +54,7 @@ def file_identity(path: Union[str, os.PathLike]) -> Optional[tuple]:
 
 
 def _known_identity(path) -> Optional[tuple]:
+    # The resolved name may be outdated (a renamed folder), so open only what file_identity() returns.
     name = os.fspath(path)
     try:
         st = os.stat(name)

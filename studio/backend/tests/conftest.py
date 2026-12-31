@@ -1155,6 +1155,7 @@ def _isolate_audio_gallery(monkeypatch, request, _audio_home_root):
     if "tmp_path" in request.fixturenames:
         home = request.getfixturevalue("tmp_path")
     else:
+        # Not tmp_path: pytest lists all earlier ones for each new one.
         home = _audio_home_root / f"h{next(_audio_home_counter)}"
         home.mkdir()
     monkeypatch.setattr(audio_gallery, "studio_root", lambda: home)
