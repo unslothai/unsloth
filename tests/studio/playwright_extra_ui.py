@@ -357,7 +357,7 @@ with sync_playwright() as p:
     if "chat_only_reason" not in health:
         fail(f"/api/health did not say why it is chat-only: {sorted(health)}")
         sys.exit(1)
-    # Same rule as trainsOnCpu() in the frontend: such a host trains and exports LoRA adapters.
+    # Same rule as trainsOnCpu() in the frontend.
     trains_on_cpu = (
         bool(health.get("chat_only"))
         and health["chat_only_reason"] == "no_gpu"
