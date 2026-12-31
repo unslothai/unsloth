@@ -327,7 +327,9 @@ def test_on_a_card(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DSV41_FUSED_STREAMS", "1")
     fused._STATE.update(failed = False, calls = 0)
     hc = _connection().cuda().train()
-    x, h, pre, grads = _inputs(300, 1.0)
+    # Inductor does not compile bf16 before Ampere; training runs in fp16 there.
+    dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
+    x, h, pre, grads = _inputs(300, 1.0, dtype = dtype)
     inputs = x.cuda(), h.cuda(), pre.cuda(), [g.cuda() for g in grads]
     got = _step(hc, *inputs)
     assert not fused._STATE["failed"] and fused._STATE["calls"] == 4
