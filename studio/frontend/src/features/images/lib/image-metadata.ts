@@ -1654,7 +1654,7 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     inputs = {
       positive: guider.positive ?? guider.conditioning,
       negative: guider.negative,
-      cfg: guider.cfg,
+      cfg: guider.cfg ?? guider.video_cfg,
       model: guider.model,
       noise_seed: node(inputs.noise)?.inputs?.noise_seed,
       steps: sigmas.steps,

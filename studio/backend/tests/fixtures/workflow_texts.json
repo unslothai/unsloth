@@ -32,6 +32,27 @@
   }
  },
  {
+  "name": "one guidance for the picture and one for the sound",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "guidance": 3,
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "10": ["SamplerCustomAdvanced", {"noise": ["11", 0], "guider": ["12", 0], "sampler": ["13", 0], "sigmas": ["14", 0], "latent_image": ["15", 0]}],
+   "11": ["RandomNoise", {"noise_seed": 18}],
+   "12": ["LTXVDualCFGGuider", {"video_cfg": 3, "audio_cfg": 3, "model": ["1", 0], "positive": ["16", 0], "negative": ["16", 1]}],
+   "16": ["LTXVAddGuide", {"frame_idx": 0, "strength": 0.7, "positive": ["17", 0], "negative": ["17", 1], "latent": ["15", 0]}],
+   "17": ["LTXVConditioning", {"frame_rate": 24, "positive": ["2", 0], "negative": ["3", 0]}],
+   "2": ["CLIPTextEncode", {"text": ["18", 0], "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "18": ["ComfySwitchNode", {"switch": ["19", 0], "on_false": ["20", 0], "on_true": ["21", 0]}],
+   "19": ["PrimitiveBoolean", {"value": false}],
+   "20": ["PrimitiveStringMultiline", {"value": "a boat"}],
+   "21": ["TextGenerateLTX2Prompt", {"prompt": ["20", 0], "max_length": 600, "thinking": false}]
+  }
+ },
+ {
   "name": "the same switch, on: another node writes the text",
   "prompt": "",
   "negative": "blurry",

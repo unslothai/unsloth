@@ -13,6 +13,7 @@ const TABLE = JSON.parse(readText("../../backend/tests/fixtures/workflow_texts.j
   prompt: string;
   negative: string;
   notes: string[];
+  guidance?: number;
   graph: Record<string, [string, Record<string, unknown>]>;
 }[];
 
@@ -26,5 +27,6 @@ for (const row of TABLE)
     const { missed } = completeImport(recipe, settings, () => true, () => "");
     const notes = [...missed, ...((recipe.parameters_not_applied as string[] | undefined) ?? [])];
     assert.deepEqual([recipe.prompt, recipe.negative_prompt ?? ""], [row.prompt, row.negative]);
+    if (row.guidance !== undefined) assert.equal(recipe.guidance, row.guidance);
     assert.deepEqual(notes.map((note) => note.replace(/^(LoRA \S+) \(.*/, "$1")), row.notes);
   });

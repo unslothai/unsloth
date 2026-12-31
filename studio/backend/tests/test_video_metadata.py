@@ -209,6 +209,7 @@ WORKFLOWS = json.loads(
 def test_the_texts_and_loras_of_another_programs_workflow(row):
     found = video_metadata._comfy_settings({k: _node(c, **i) for k, (c, i) in row["graph"].items()})
     assert (found["prompt"] or "", found["negative_prompt"]) == (row["prompt"], row["negative"])
+    assert found["guidance"] == row.get("guidance", found["guidance"])
     assert [re.sub(r"^(LoRA \S+) \(.*", r"\1", note) for note in found["notes"]] == row["notes"]
 
 
@@ -244,6 +245,22 @@ def test_one_output_with_both_texts():
     assert {note.split()[1] for note in found["notes"]} == {
         *("style.safetensors", "fast.safetensors")
     }
+
+
+def test_what_studio_has_no_setting_for_is_named():
+    row = next(row for row in WORKFLOWS if "guidance" in row)
+    graph = {k: _node(c, **i) for k, (c, i) in row["graph"].items()}
+    guider = next(n["inputs"] for n in graph.values() if "audio_cfg" in n["inputs"])
+    guider.update(audio_cfg = 7, positive = ["30", 0], negative = ["30", 1])
+    sides = {"positive": ["17", 0], "negative": ["17", 1], "control_net": ["31", 0]}
+    graph["30"] = _node("ControlNetApplyAdvanced", strength = 1, **sides)
+    graph["31"] = _node("ControlNetLoader", control_net_name = "depth.safetensors")
+    found = video_metadata._comfy_settings(graph)
+    assert (found["prompt"], found["guidance"]) == (row["prompt"], row["guidance"])
+    assert found["notes"] == [
+        "audio guidance 7 (there is no setting for it)",
+        "ControlNet depth.safetensors (not available for video)",
+    ]
 
 
 def test_the_notes_of_a_strangers_clip_stay_short():

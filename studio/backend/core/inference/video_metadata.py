@@ -325,7 +325,11 @@ _COMFY_MODEL = ("unet_name", "ckpt_name", "model_name", "model")
 _COMFY_HOPS = 8
 _LORA_FILES = (".safetensors", ".gguf", ".ckpt", ".pt", ".bin")
 _LORA_TAG = re.compile(r"<(?:lora|lyco|locon|loha|lokr):([^<>:]{1,300})", re.IGNORECASE)
-_LORAS_NAMED, _LORA_NAME_MAX = 16, 120
+_FILES_NAMED, _FILE_NAME_MAX = 16, 120
+
+
+def _shortened(name: str) -> str:
+    return name if len(name) <= _FILE_NAME_MAX else f"{name[: _FILE_NAME_MAX - 3]}..."
 
 
 def _comfy_settings(graph: Any) -> dict[str, Any]:
@@ -384,6 +388,8 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
             return None
         return text_at(carried[0][1], depth + 1)
 
+    controls: dict[str, None] = {}
+
     def texts_of(link: Any, hops: list[int]) -> Optional[list[str]]:
         """The texts behind a conditioning, in order; None when the way to them is not certain."""
         while hops:
@@ -395,6 +401,9 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
             inputs = node["inputs"]
             if node.get("class_type") == "ConditioningZeroOut":
                 return []
+            control = value(inputs.get("control_net"), ("control_net_name", "control_net"))
+            if isinstance(control, str):
+                controls[control] = None
             for pair in (
                 ("conditioning_1", "conditioning_2"),
                 ("conditioning_to", "conditioning_from"),
@@ -503,8 +512,9 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
         sampler = {
             "positive": guider.get("positive", guider.get("conditioning")),
             "negative": guider.get("negative"),
-            "cfg": guider.get("cfg"),
+            "cfg": guider.get("cfg", guider.get("video_cfg")),
             "model": guider.get("model"),
+            "audio_cfg": guider.get("audio_cfg"),
             "seed": sampler.get("noise"),
             "steps": (inputs_of(sampler.get("sigmas")) or {}).get("steps"),
         }
@@ -513,6 +523,7 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
         # One output that carries both texts.
         positive, negative = embeds, [embeds[0], 1]
     guidance = value(sampler.get("cfg"), ("cfg", "value"))
+    audio_guidance = value(sampler.get("audio_cfg"), ("value",))
     texts, unwanted = read_texts(positive) or [], read_texts(negative)
     prompt = _checked("\n".join(texts), _TEXT)
     notes = []
@@ -520,8 +531,12 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
         notes.append("prompt (no text could be read, the text in the box is kept)")
     elif len(texts) > 1:
         notes.append(f"prompt (joined from {len(texts)} texts of the workflow)")
-    if unwanted is None and inputs_of(negative) and guidance != 1:
+    if unwanted is None and inputs_of(negative) and (guidance, audio_guidance or 1) != (1, 1):
         notes.append("negative prompt (could not be read)")
+    if isinstance(audio_guidance, (int, float)) and audio_guidance != guidance:
+        notes.append(f"audio guidance {audio_guidance:g} (there is no setting for it)")
+    for name in list(controls)[:_FILES_NAMED]:
+        notes.append(f"ControlNet {_shortened(name)} (not available for video)")
     out = {
         "prompt": prompt,
         "negative_prompt": "\n".join(unwanted or []),
@@ -542,11 +557,9 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
         named = {name for name, _ in loras}
         rest = [name for inputs in nodes for name in loras_in(inputs)]
         loras.extend((name, "") for name in dict.fromkeys(rest) if name not in named)
-    for name, strength in loras[:_LORAS_NAMED]:
-        if len(name) > _LORA_NAME_MAX:
-            name = f"{name[: _LORA_NAME_MAX - 3]}..."
-        notes.append(f"LoRA {name} ({strength}add it by hand)")
-    if len(loras) > _LORAS_NAMED:
-        notes.append(f"{len(loras) - _LORAS_NAMED} more LoRAs (add it by hand)")
+    for name, strength in loras[:_FILES_NAMED]:
+        notes.append(f"LoRA {_shortened(name)} ({strength}add it by hand)")
+    if len(loras) > _FILES_NAMED:
+        notes.append(f"{len(loras) - _FILES_NAMED} more LoRAs (add it by hand)")
     out["notes"] = notes
     return out
