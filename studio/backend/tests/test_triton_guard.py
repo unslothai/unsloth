@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -70,6 +71,8 @@ healthy = types.SimpleNamespace(utils = types.SimpleNamespace(launch = 1))
 
 
 def _run(body: str, env: dict | None = None) -> dict:
+    if importlib.util.find_spec("torch") is None:
+        pytest.skip("the guard works on PyTorch, which is not installed")
     code = _PRELUDE.format(backend = str(_BACKEND)) + textwrap.dedent(body)
     done = subprocess.run(
         [sys.executable, "-c", code],
