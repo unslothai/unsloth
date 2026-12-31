@@ -618,6 +618,43 @@ def test_int8_only_where_each_micro_batch_alone_would_use_it():
     assert int8_lora.JOINED == [1]
 
 
+@pytest.mark.parametrize("tokens,int8", [(1024, False), (2047, False), (2048, True), (2600, True)])
+def test_a_chain_of_packed_gguf_layers_keeps_its_kernel(monkeypatch, tokens, int8):
+    """Every layer decides for the joined batch as for one micro-batch; compiled or without blocks on the card: int8."""
+    from unsloth.kernels import int8_lora
+    from unsloth.models import gguf_packed
+
+    monkeypatch.setattr(int8_lora, "_MIN_ROWS", 2048)
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(gguf_packed.GgufInt8PackedState, "_codes", lambda self: (None, None))
+    chain = []
+    for _ in range(6):
+        state = object.__new__(gguf_packed.GgufInt8PackedState)
+        state.module, state.fp16_only = torch.nn.Module(), False
+        chain.append(state)
+    group = [{"input_ids": torch.zeros(1, tokens, dtype = torch.long)} for _ in range(4)]
+    decide = lambda rows: [s._int8(torch.empty(1, rows, 8, dtype = torch.bfloat16)) for s in chain]
+    apart = decide(tokens)
+    seen = []
+
+    def inner(trainer, model, merged, items):
+        seen.append(decide(merged["input_ids"].numel()))
+        with monkeypatch.context() as m:
+            m.setattr(gguf_packed, "_compiling", lambda: True)
+            seen.append(decide(merged["input_ids"].numel()))
+        for s in chain:
+            s.module.__dict__["_unsloth_gguf_packed_home"] = torch.device("cuda")
+        seen.append(decide(merged["input_ids"].numel()))
+
+    monkeypatch.setattr(merge, "_router_loss_on", lambda *a: False)
+    for sample in group:
+        sample["labels"] = sample["input_ids"]
+    merge._run_group(None, inner, None, group, {"pad": 0}, 1, (), {})
+    assert apart == seen[0] == [int8] * 6
+    assert seen[1] == seen[2] == [True] * 6
+    assert int8_lora.JOINED == [1]
+
+
 def _trl_collator(**kwargs):
     trl = pytest.importorskip("trl.trainer.sft_trainer")
     cls = getattr(trl, "DataCollatorForLanguageModeling", None)
