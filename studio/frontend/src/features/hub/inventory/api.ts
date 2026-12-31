@@ -459,6 +459,20 @@ export async function fetchDeleteImpact(
   }
 }
 
+/** How much of a whole-model download another model on this PC already has; 0 when not known. */
+export async function fetchSharedBytes(
+  repoId: string,
+  hfToken?: string | null,
+  signal?: AbortSignal,
+): Promise<number> {
+  const response = await authFetch(`/api/hub/shared-bytes?repo_id=${encodeURIComponent(repoId)}`, {
+    headers: hubTokenHeader(hfToken),
+    signal,
+  });
+  if (!response.ok) return 0;
+  return ((await response.json()) as { shared_bytes?: number }).shared_bytes ?? 0;
+}
+
 export async function fetchOrphanCompanions(): Promise<OrphanCompanions> {
   const response = await authFetch("/api/hub/orphan-companions");
   return await parseJsonOrThrow<OrphanCompanions>(response);

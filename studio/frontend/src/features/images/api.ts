@@ -584,6 +584,8 @@ export interface DiffusionDownloadPlan {
     repo_id: string;
     files: string[];
     bytes: number;
+    /** Files that another model on this PC has; not in `bytes`. */
+    shared_bytes?: number;
     gguf_filename: string | null;
     checkpoint?: boolean;
     hosted_denoiser?: boolean;

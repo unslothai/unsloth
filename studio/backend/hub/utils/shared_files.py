@@ -6,19 +6,23 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 import re
 import stat
+import threading
 import time
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Mapping, NamedTuple, Optional, Sequence
+from typing import Callable, Iterable, Iterator, Mapping, NamedTuple, Optional, Sequence, TypeVar
 
 from hub.utils import snapshot_reuse
 from hub.utils.snapshot_reuse import digest_kind
 from loggers import get_logger
 
 logger = get_logger(__name__)
+_T = TypeVar("_T")
 
 MIN_BYTES = 1024 * 1024
 _SPEED_AFTER_SECONDS = 3.0
@@ -63,7 +67,10 @@ def _files(folder: str, prefix: str = "") -> Iterator[tuple[os.DirEntry, str]]:
             yield from _files(entry.path, f"{name}/")
 
 
-def copies_by_size(hub_caches: Iterable[Path], sizes: set[int]) -> dict[int, list[Copy]]:
+def copies_by_size(
+    hub_caches: Iterable[Path], sizes: Optional[set[int]] = None
+) -> dict[int, list[Copy]]:
+    """Without sizes every file that is worth sharing."""
     found: dict[int, list[Copy]] = {}
     for hub_cache in hub_caches:
         for repo in hub_cache.glob("models--*"):
@@ -72,7 +79,7 @@ def copies_by_size(hub_caches: Iterable[Path], sizes: set[int]) -> dict[int, lis
                     continue
                 for entry, name in _files(str(snapshot)):
                     size = entry.stat(follow_symlinks = False).st_size
-                    if size in sizes:
+                    if size in sizes if sizes is not None else size >= MIN_BYTES:
                         repo_id = repo.name.removeprefix("models--").replace("--", "/")
                         copy = Copy(Path(entry.path), repo_id, snapshot.name, name)
                         found.setdefault(size, []).append(copy)
@@ -286,3 +293,172 @@ def link_files_of_other_models(
     except Exception as exc:  # noqa: BLE001
         logger.warning("no files are shared with %s: %s", repo_id, exc)
     return linked
+
+
+_HUB_ANSWER_SECONDS = 600.0
+_WINDOW_WAIT_SECONDS = 3.0
+_hub_files: dict[tuple, tuple[float, dict[str, tuple[int, str]]]] = {}
+
+
+def _sizes_and_checksums(repo_id: str, names: Sequence[str], token) -> dict[str, tuple[int, str]]:
+    """What the Hub says of these files, asked once for all windows of the next minutes."""
+    from huggingface_hub import HfApi, constants
+
+    key = (constants.ENDPOINT, token, repo_id.lower(), frozenset(names))
+    held = _hub_files.get(key)
+    if held and time.monotonic() - held[0] < _HUB_ANSWER_SECONDS:
+        return held[1]
+    files = {}
+    for info in HfApi(token = token).get_paths_info(repo_id, list(names)):
+        lfs = getattr(info, "lfs", None)
+        if lfs is not None and digest_kind(lfs.sha256) == "sha256":
+            files[info.path] = (int(info.size or 0), lfs.sha256)
+    while len(_hub_files) >= 64:
+        _hub_files.pop(next(iter(_hub_files)), None)
+    _hub_files[key] = (time.monotonic(), files)
+    return files
+
+
+def files_to_share(root: Path) -> dict[int, list[Copy]]:
+    """The files on this PC that a download into this cache can link to; empty where symlinks do that."""
+    from huggingface_hub.file_download import are_symlinks_supported
+
+    if not root.is_dir() or are_symlinks_supported(root):
+        return {}
+    return copies_by_size(_hub_caches(root))
+
+
+def bytes_on_this_pc(
+    repo_id: str,
+    files: Mapping[str, tuple[int, str]],
+    on_disk: Mapping[int, list[Copy]],
+    root: Path,
+    token,
+) -> dict[str, int]:
+    """Size per path of the files that a download links instead of fetching.
+
+    Only a number to show: no file is read. The download proves the bytes, and checks the free room after that.
+    """
+    from utils.paths.path_utils import file_contents_available_locally
+
+    mine = repo_id.lower()
+    wanted = {}
+    copies = {}
+    for path, (size, sha) in files.items():
+        group = on_disk.get(size, ())
+        # A plan leaves out the model's own older files by itself.
+        if group and not any(copy.repo_id.lower() == mine for copy in group):
+            wanted[path], copies[size] = (size, sha), group
+    named = named_checksums(
+        [copy for group in copies.values() for copy in group],
+        lambda repo, commit, paths: snapshot_reuse.hub_remote_digests("model", repo, token)(
+            commit, paths
+        ),
+    )
+    return {
+        path: size
+        for path, (size, sha) in wanted.items()
+        if any(
+            named.get(copy) == sha
+            and file_contents_available_locally(copy.path)
+            and _can_link(copy.path, root)
+            and as_protected_as_a_download(copy.path, root)
+            for copy in copies.get(size, ())
+        )
+    }
+
+
+def _less_shared_files(plan: dict, root: Path, token) -> dict:
+    entries = [e for e in plan.get("entries") or () if e.get("bytes") and e.get("files")]
+    on_disk = files_to_share(root) if entries else {}
+    if not on_disk:
+        return plan
+
+    def shared(entry: dict) -> int:
+        try:
+            files = _sizes_and_checksums(entry["repo_id"], entry["files"], token)
+            return sum(bytes_on_this_pc(entry["repo_id"], files, on_disk, root, token).values())
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("%s is counted in full: %s", entry["repo_id"], exc)
+            return 0
+
+    with ThreadPoolExecutor(4) as pool:
+        asked = [pool.submit(contextvars.copy_context().run, shared, entry) for entry in entries]
+        found = {id(entry): answer.result() for entry, answer in zip(entries, asked)}
+    fetched, total = [], int(plan.get("total_bytes") or 0)
+    for entry in plan["entries"]:
+        have = min(found.get(id(entry), 0), entry.get("bytes") or 0)
+        if have:
+            # Never 0: that stands for "on this PC" or "size unknown", and the file still has to be linked.
+            left = max(1, entry["bytes"] - have)
+            total -= entry["bytes"] - left
+            entry = {**entry, "bytes": left, "shared_bytes": have}
+        fetched.append(entry)
+    return {**plan, "entries": fetched, "total_bytes": total}
+
+
+def _for_a_window(work: Callable[[Path, object], _T], token, otherwise: _T) -> _T:
+    """A slow Hub or disk must not hold up the window: it shows the full size then."""
+    try:
+        from utils.hf_cache_settings import active_hf_hub_cache
+
+        root = Path(active_hf_hub_cache())
+        # False is the account without a token; None would send the installation's.
+        token = token if token is False else (token or None)
+        answer: Future = Future()
+
+        def run() -> None:
+            try:
+                answer.set_result(work(root, token))
+            except Exception as exc:  # noqa: BLE001
+                answer.set_exception(exc)
+
+        threading.Thread(target = contextvars.copy_context().run, args = (run,), daemon = True).start()
+        return answer.result(_WINDOW_WAIT_SECONDS)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("a download is named with its full size: %r", exc)
+        return otherwise
+
+
+def less_shared_files(plan: dict, token = None) -> dict:
+    """The download plan with what is really fetched."""
+    return _for_a_window(lambda root, token: _less_shared_files(plan, root, token), token, plan)
+
+
+def shared_expected_files(
+    repo_id: str,
+    expected_files: Iterable,
+    token = None,
+) -> dict[str, int]:
+    """Size per path of the planned files that are linked, not fetched."""
+    files = {
+        item.path: (int(item.size or 0), item.sha256) for item in expected_files if item.sha256
+    }
+
+    def work(root: Path, token) -> dict[str, int]:
+        on_disk = files_to_share(root)
+        return bytes_on_this_pc(repo_id, files, on_disk, root, token) if on_disk else {}
+
+    return _for_a_window(work, token, {}) if files else {}
+
+
+def shared_repo_bytes(repo_id: str, token = None) -> int:
+    """How much of a whole-model download is linked, not fetched."""
+
+    def work(root: Path, token) -> int:
+        on_disk = files_to_share(root)
+        if not on_disk:
+            return 0
+        from huggingface_hub import HfApi
+        from hub.utils.gguf_plan import sibling_sha256
+        from hub.utils.snapshot_filters import snapshot_download_siblings
+
+        info = HfApi(token = token).model_info(repo_id, files_metadata = True)
+        files = {
+            s.rfilename: (int(s.size or 0), sha)
+            for s in snapshot_download_siblings(info.siblings)
+            if (sha := sibling_sha256(s))
+        }
+        return sum(bytes_on_this_pc(repo_id, files, on_disk, root, token).values())
+
+    return _for_a_window(work, token, 0)

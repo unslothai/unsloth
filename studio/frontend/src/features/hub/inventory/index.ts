@@ -26,6 +26,7 @@ export {
   deleteUploadedDataset,
   revealLocalModel,
   fetchDeleteImpact,
+  fetchSharedBytes,
   fetchOrphanCompanions,
   invalidateGgufVariantsCache,
   listGgufVariants,

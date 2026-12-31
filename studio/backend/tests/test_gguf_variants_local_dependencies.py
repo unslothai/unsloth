@@ -203,6 +203,44 @@ def test_a_requirement_past_its_refresh_ttl_still_counts_without_the_hub(hub_cal
     assert _answer(**request_kwargs).dependencies_resolved is False
 
 
+_REQUIREMENTS = gguf_variants._gguf_all_variant_requirements
+
+
+def test_a_quant_counts_a_projector_that_another_model_has(hub_calls, monkeypatch):
+    """Windows without Developer Mode: that file is linked, not downloaded."""
+    from huggingface_hub import file_download
+    from hub.utils import shared_files, snapshot_reuse
+
+    projector, size = "c" * 64, 2 * shared_files.MIN_BYTES
+    repo, _snapshot_folder = _snapshot()
+    other = repo.parent / "models--org--Other-GGUF" / "snapshots" / ("d" * 40) / "mmproj-F16.gguf"
+    _write(other, size)
+
+    def sibling(name, size, sha):
+        return SimpleNamespace(
+            rfilename = name, size = size, blob_id = "b", lfs = SimpleNamespace(sha256 = sha)
+        )
+
+    siblings = [sibling(MAIN, 7 * size, "e" * 64), sibling("mmproj-F16.gguf", size, projector)]
+    info = SimpleNamespace(filename = MAIN, quant = QUANT, display_label = None, size_bytes = 7 * size)
+    monkeypatch.setattr(
+        gguf_variants, "list_gguf_variants", lambda *a, **k: ([info], True, siblings)
+    )
+    monkeypatch.setattr(gguf_variants, "_gguf_all_variant_requirements", _REQUIREMENTS)
+    monkeypatch.setattr(shared_files, "_hub_caches", lambda root: [root])
+    monkeypatch.setattr(shared_files, "_WINDOW_WAIT_SECONDS", 60)
+    monkeypatch.setattr(
+        snapshot_reuse,
+        "hub_remote_digests",
+        lambda *_a: lambda _commit, paths: dict.fromkeys(paths, projector),
+    )
+    for symlinks, left in ((True, None), (False, 7 * size)):
+        monkeypatch.setattr(file_download, "are_symlinks_supported", lambda *_: symlinks)
+        (quant,) = _answer().variants
+        assert not quant.downloaded and quant.download_size_bytes == 8 * size
+        assert quant.download_remaining_bytes == left
+
+
 def test_a_live_listing_still_resolves_dependencies(hub_calls, monkeypatch):
     _repo, snapshot = _snapshot()
     _write(snapshot / MAIN)

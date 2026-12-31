@@ -414,3 +414,109 @@ def test_the_read_shows_as_progress(monkeypatch, tmp_path):
     assert snapshot_progress._bytes_checked(registry, "k") == 0
     download_heartbeat.HeartbeatWriter(download_heartbeat.checked_path(77)).add(5)
     assert snapshot_progress._bytes_checked(registry, "k") == 5
+
+
+@pytest.fixture
+def window(tmp_path, hub, monkeypatch):
+    """The server beside the downloads of this file: one cache, one Hub, no symlinks."""
+    from huggingface_hub import constants, file_download
+    from hub.utils import state_dir
+    from utils import hf_cache_settings
+
+    root = tmp_path / "hub"
+    root.mkdir()
+    monkeypatch.setattr(constants, "ENDPOINT", hub.url)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(root))
+    monkeypatch.setattr(file_download, "are_symlinks_supported", lambda *_: False)
+    monkeypatch.setattr(shared_files, "_hub_caches", lambda root: [root])
+    monkeypatch.setattr(shared_files, "_hub_files", {})
+    monkeypatch.setattr(shared_files, "_WINDOW_WAIT_SECONDS", 60)
+    state = tmp_path / "window-state"
+    state.mkdir()
+    monkeypatch.setattr(state_dir, "state_root", lambda create = False: state)
+    size = sum(map(len, FILES[B].values()))
+    entry = {"repo_id": B, "files": list(FILES[B]), "bytes": size, "checkpoint": True}
+    return SimpleNamespace(plan = {"entries": [entry], "total_bytes": size}, size = size, root = root)
+
+
+def test_the_window_names_what_the_download_fetches(tmp_path, hub, window):
+    assert shared_files.less_shared_files(window.plan) == window.plan
+    _download(tmp_path, hub, A)
+    plan = shared_files.less_shared_files(window.plan, "")
+    assert shared_files.shared_repo_bytes(B) == len(ENCODER) + len(VAE)
+    _download(tmp_path, hub, B)
+    fetched = sum(n for (repo, _name), n in hub.fetched.items() if repo == B)
+    assert plan["total_bytes"] == plan["entries"][0]["bytes"] == fetched
+    assert plan["entries"][0]["shared_bytes"] == window.size - fetched == len(ENCODER) + len(VAE)
+    # Now it has the files itself, and a plan leaves those out before.
+    assert shared_files.less_shared_files(window.plan) == window.plan
+
+
+def test_a_file_that_is_shared_whole_is_still_a_download(tmp_path, hub, window):
+    _download(tmp_path, hub, A)
+    entry = {"repo_id": B, "files": ["vae/vae.safetensors"], "bytes": len(VAE)}
+    plan = shared_files.less_shared_files({"entries": [entry], "total_bytes": len(VAE)})
+    assert plan["total_bytes"] == 1 and plan["entries"][0]["shared_bytes"] == len(VAE)
+
+
+@pytest.mark.parametrize("why", ["symlinks", "no hard links", "slow", "offline"])
+def test_the_window_names_the_full_size_when_the_file_will_be_fetched(
+    tmp_path, hub, window, monkeypatch, why
+):
+    from huggingface_hub import file_download
+
+    _download(tmp_path, hub, A)
+    if why == "symlinks":
+        monkeypatch.setattr(file_download, "are_symlinks_supported", lambda *_: True)
+    elif why == "no hard links":
+
+        def refused(*_args, **_kwargs):
+            raise OSError("no hard links here")
+
+        monkeypatch.setattr(os, "link", refused)
+    elif why == "slow":
+        hold = threading.Event()
+        monkeypatch.setattr(shared_files, "_WINDOW_WAIT_SECONDS", 0.2)
+        monkeypatch.setattr(shared_files, "files_to_share", lambda _root: hold.wait(20) and {})
+    else:
+        hub.server.shutdown()
+        hub.server.server_close()
+    assert shared_files.less_shared_files(window.plan) == window.plan
+    if why == "slow":
+        hold.set()
+
+
+def test_the_hub_is_asked_once_for_the_next_windows(tmp_path, hub, window, monkeypatch):
+    from huggingface_hub import HfApi
+
+    _download(tmp_path, hub, A)
+    asked = []
+    real = HfApi.get_paths_info
+    monkeypatch.setattr(
+        HfApi, "get_paths_info", lambda *a, **k: asked.append(a[1]) or real(*a, **k)
+    )
+    first = shared_files.less_shared_files(window.plan)
+    assert asked == [B, A]
+    assert shared_files.less_shared_files(window.plan) == first
+    assert asked == [B, A]
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_damaged_file_never_starts_a_download_that_cannot_fit(
+    tmp_path, hub, window, monkeypatch, damaged
+):
+    _download(tmp_path, hub, A)
+    named = shared_files.less_shared_files(window.plan)["total_bytes"]
+    if damaged:
+        encoder = _snapshot(tmp_path, A) / "text_encoder/model.safetensors"
+        encoder.chmod(0o644)
+        encoder.write_bytes(bytes(len(ENCODER)))
+    free = f"from utils import download_capacity as d\nd.download_free_bytes = lambda _p: {named}\n"
+    monkeypatch.setitem(
+        globals(), "_WORKER", _WORKER.replace("from hub.workers", free + "from hub.workers", 1)
+    )
+    said = _download(tmp_path, hub, B, ok = not damaged)
+    fetched = sum(n for (repo, _name), n in hub.fetched.items() if repo == B)
+    assert fetched == (0 if damaged else named)
+    assert ("Not enough disk space" in said) is damaged

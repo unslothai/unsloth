@@ -8,6 +8,7 @@ import {
 } from "../lib/sdxl-checkpoints";
 import {
   formatDownloadBytes,
+  sharedFilesNote,
   imageCheckpointSelection,
   type ImageCheckpointFile,
 } from "../download-manager/required-assets";
@@ -25,6 +26,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { useHttpPartialsResumable, useRepoDownload } from "../download-manager";
 import { useOnlineStatus } from "../hooks/use-online-status";
+import { useSharedBytes } from "../hooks/use-shared-bytes";
 import { deleteCachedModel } from "../inventory";
 import type { ModelInventoryFormat } from "../inventory";
 import {
@@ -252,6 +254,12 @@ export function SafetensorsDownloadCard({
     };
   }, [repoId, hfToken, sizeKey, setJobExpectedBytes, knownBytes, online, discoverCheckpoints]);
 
+  // The size of a planned model has them left out already.
+  const sharedBytes = useSharedBytes(
+    online && !assetRuntime && !checkpoint && !installed && !isPartial ? repoId : null,
+    hfToken,
+  );
+
   const repoDownloading = isRepoDownloadProgress(progress);
   const downloading = repoDownloading &&
     (!checkpoint || progress?.variant === null || progress?.scopedFiles?.includes(checkpoint.filename) === true);
@@ -278,7 +286,7 @@ export function SafetensorsDownloadCard({
       : modelTotalBytes;
   const unplanned = Boolean(assetRuntime) && !discovering && !installed;
   const formatOwn = assetRuntime && installed && !checkpoint ? formatDownloadBytes : formatBytes;
-  const ownSize = ownBytes && ownBytes > 0 ? formatOwn(ownBytes) : null;
+  const ownSize = ownBytes && ownBytes > 0 ? formatOwn(Math.max(1, ownBytes - sharedBytes)) : null;
   // Without a plan the size of the download is not known; the repository's would be wrong.
   const sizeLabel = unplanned && !planned
     ? planned === null ? "Size not known" : null
@@ -391,7 +399,12 @@ export function SafetensorsDownloadCard({
               <DotTag tone={formatModelTone(modelFormat)} label={offer && !isDownloaded ? offerTitle(offer) : formatModelLabel(modelFormat)} />
             )}
             {sizeLabel && (
-              <span className="tabular-nums">{sizeLabel}</span>
+              <span
+                className="tabular-nums"
+                title={sharedFilesNote([{ repoId, bytes: 0, sharedBytes }]) ?? undefined}
+              >
+                {sizeLabel}
+              </span>
             )}
           </span>
           <div className="ml-auto flex items-center gap-0.5">

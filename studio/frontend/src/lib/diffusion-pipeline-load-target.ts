@@ -85,6 +85,7 @@ export function diffusionStagingEntries(
     repo_id: string;
     files: string[];
     bytes: number;
+    shared_bytes?: number;
     gguf_filename: string | null;
     checkpoint?: boolean;
     hosted_denoiser?: boolean;
@@ -99,6 +100,7 @@ export function diffusionStagingEntries(
       repoId: e.repo_id,
       files: e.files,
       bytes: e.bytes,
+      ...(e.shared_bytes && { sharedBytes: e.shared_bytes }),
       ggufFilename: e.gguf_filename,
       // `??`: false is an answer; the fallback is only for older backends.
       checkpoint:
