@@ -428,10 +428,17 @@ def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
 
 
 def cached_repo_id_for_path(path: Path | str, repo_type: str = "model") -> Optional[str]:
+    """Unlike cached_repo_ref_for_path, None for a repo's link to a file outside the caches: it can be any model."""
     ref = cached_repo_ref_for_path(path)
     if ref is None or ref[1] != repo_type:
         return None
-    return ref[0]
+    try:
+        file = Path(path).expanduser().resolve(strict = True)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    roots = hf_cache_roots()
+    inside = any(same_existing_path(parent, root) for parent in file.parents for root in roots)
+    return ref[0] if inside else None
 
 
 def _is_repo_boilerplate(path: Path) -> bool:

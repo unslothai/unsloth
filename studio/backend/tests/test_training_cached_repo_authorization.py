@@ -105,6 +105,21 @@ def test_a_link_from_a_public_snapshot_names_the_private_repo_it_opens(cache_roo
     assert cached_repo_ref_for_path(link) == ("org/private", "model")
 
 
+def test_a_repo_file_kept_outside_the_cache_needs_access_but_has_no_identity(cache_root, tmp_path):
+    """A private repo's file moved to another disk stays private, but the link does not prove what it holds."""
+    from hub.utils.hf_cache_state import cached_repo_id_for_path, cached_repo_ref_for_path
+
+    file = _share_blobs(_make_repo(cache_root, "models--org--private")) / "model.safetensors"
+    assert cached_repo_id_for_path(file) == "org/private"
+
+    moved = tmp_path / "other-disk.safetensors"
+    moved.write_text("{}")
+    file.unlink()
+    file.symlink_to(moved)
+    assert cached_repo_ref_for_path(file) == ("org/private", "model")
+    assert cached_repo_id_for_path(file) is None
+
+
 def test_shared_blobs_outside_every_cache_root_are_not_attributed(cache_root, tmp_path):
     from hub.utils.hf_cache_state import cached_repo_ref_for_path
     outside = _share_blobs(_make_repo(tmp_path / "elsewhere", "models--org--private"))
