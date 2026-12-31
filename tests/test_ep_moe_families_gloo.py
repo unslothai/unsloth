@@ -693,10 +693,17 @@ def _case_save(
     lora = sum(n for k, n in sizes.items() if "lora_" in k)
 
     model = _build(build, repo, overrides, experts, model_class, exclude_modules)
-    calls = []
+    calls, whole = [], {k: p.detach().clone() for k, p in ref.named_parameters()}
+
+    def export(attr):
+        """What an export sees: the model of one process, whole."""
+        seen = dict(model.named_parameters())
+        same = seen.keys() == whole.keys() and all(torch.equal(seen[k], whole[k]) for k in whole)
+        calls.append((attr, same))
+
     for level in tpn._tp_chain(model):  # what patch_saving_functions binds on an Unsloth model
         for attr in _EXPORTS:
-            setattr(level, attr, lambda *a, attr = attr, **k: calls.append(attr))
+            setattr(level, attr, lambda *a, attr = attr, **k: export(attr))
     epn.apply_expert_parallel(model, mesh)
     received = []
     all_gather, gather = dist.all_gather, dist.gather
@@ -1016,13 +1023,24 @@ def test_ep_adapter_save_gathers_only_lora_factors_onto_rank0():
         assert rank0["lora"] < rank0["smallest_base"], rank0
 
 
-def test_ep_exports_refused_without_a_trainer():
-    for r in _saved():
-        assert not r["calls"], r["calls"]
-        assert r["refused"] and all(
-            m is not None and "not supported under expert parallel" in m
-            for m in r["refused"].values()
-        ), r["refused"]
+def _exports_whole(results):
+    """Rank 0 exports the whole model, the other ranks only wait; a list of expert modules is refused."""
+    rank0, *others = results
+    for r in results:
+        if r["listed"]:
+            assert not r["calls"] and all(
+                m is not None and "one module per expert" in m for m in r["refused"].values()
+            ), r["refused"]
+        else:
+            assert r["refused"] and not any(r["refused"].values()), r["refused"]
+    if not rank0["listed"]:
+        assert len(rank0["calls"]) == len(rank0["refused"]), rank0["calls"]
+        assert all(same for _, same in rank0["calls"]), rank0["calls"]
+    assert not any(r["calls"] for r in others), others
+
+
+def test_ep_exports_see_the_whole_model_without_a_trainer():
+    _exports_whole(_saved())
 
 
 @pytest.mark.parametrize("layout", ("rank_major", "grouped_by_expert"))
@@ -1033,11 +1051,11 @@ def test_ep_swapped_factor_family_saves_the_one_process_adapter(family, layout):
     for r in results:
         assert r["worst"] == 0 and r["expert_keys"] > 0, r
         assert r["layouts"] == [layout], r["layouts"]
-        assert r["refused"] and all(m is not None for m in r["refused"].values()), r["refused"]
         if layout == "rank_major":
             assert (r["saved_shapes"] != r["trained_shapes"]) == r["swapped"], r
     if family == "qwen3_vl_moe" and _transformers_major() >= 5:
         assert results[0]["swapped"], results[0]
+    _exports_whole(results)
 
 
 def _transformers_major():
