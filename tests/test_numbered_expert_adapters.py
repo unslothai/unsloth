@@ -39,11 +39,16 @@ _FILTER = r"(?:self_attn|attention|attn|mixer|mlp|feed_forward|ffn|dense|mixer)"
 def _written_by_unsloth(names, block = "mlp"):
     """target_modules as FastLanguageModel.get_peft_model saves it with Transformers 4.57.6."""
     names = "|".join(names)
-    experts = "|".join(n for n in names.split("|") if n in ("w1", "w2", "w3") or n[0] in "gud")
+    experts = "|".join(n for n in names.split("|") if n[0] == "w" or n in NAMES[1:])
     return (
         rf"(?:(?:.*?(?:language|text).*?{_FILTER}.*?\.(?:{names}))|"
         rf"(?:\bmodel\.layers\.[\d]{{1,}}(?!.*\.experts\.\d)\..*?{_FILTER}.*?\.(?:(?:{names}))))|"
         rf"(?:(?:model\.layers\.\d+\.{block})\.(?:experts\.\d+|shared_experts?)\.(?:{experts}))"
+        + (
+            rf"|(?:model\.layers\.\d+\.{block}\.gate)"
+            if experts and "gate" in names.split("|")
+            else ""
+        )
     )
 
 
@@ -132,7 +137,7 @@ def _model(family):
     return getattr(transformers, f"{family}ForCausalLM")(config).float().eval()
 
 
-def _old_linears(family):
+def _old_linears(family, router = False):
     config = _model(family).config
     hidden, dense = config.hidden_size, config.intermediate_size
     width = getattr(config, "moe_intermediate_size", None) or dense
@@ -148,6 +153,8 @@ def _old_linears(family):
         else:
             where = "block_sparse_moe" if family == "Mixtral" else "mlp"
             blocks.update({f"{where}.experts.{e}": width for e in range(EXPERTS)})
+            if router:
+                shapes[f"{at}.{where}.gate"] = (EXPERTS, hidden)
             if family == "Qwen2Moe":
                 blocks["mlp.shared_expert"] = config.shared_expert_intermediate_size
             elif family in ("Glm4Moe", "DeepseekV3"):
@@ -165,6 +172,7 @@ def _adapter(
     targets = None,
     ranks = None,
     skip = lambda name: False,
+    router = False,
     **config,
 ):
     names = ("q_proj", "w1", "w2", "w3") if family == "Mixtral" else NAMES
@@ -182,7 +190,7 @@ def _adapter(
     config.save_pretrained(path)
     torch.manual_seed(1)
     tensors, updates = {}, {}
-    for name, (out, into) in _old_linears(family).items():
+    for name, (out, into) in _old_linears(family, router).items():
         if skip(name):
             continue
         ranks, alphas = config.rank_pattern or {}, config.alpha_pattern or {}
@@ -208,9 +216,10 @@ def _live_updates(model, adapter = None):
             continue
         update = layer.get_delta_weight(key).detach()
         stack = getattr(layer, "parameter_name", None)
-        if stack is None:
+        if stack in (None, "weight"):
             out[name] = update
-        for expert, delta in enumerate(update if stack is not None else ()):
+            continue
+        for expert, delta in enumerate(update):
             if stack == "gate_up_proj":
                 out[f"{name}.{expert}.gate_proj"], out[f"{name}.{expert}.up_proj"] = delta.chunk(2)
             else:
@@ -291,6 +300,50 @@ def test_scale_and_rank_of_the_saved_adapter(tmp_path, config):
     if _refused_without_conversion(lambda: _open(_model("Qwen3Moe"), tmp_path)):
         return
     _assert_same(_live_updates(_open(_model("Qwen3Moe"), tmp_path)), saved)
+
+
+@pytest.mark.parametrize("family", ["Qwen2Moe", "Qwen3Moe", "Olmoe", "Mixtral"])
+@pytest.mark.parametrize("trained", ["router", "attention_router", "all", "all_names", "scaled"])
+def test_a_trained_router_is_used(tmp_path, family, trained):
+    leaves = TARGETS["names"][1:4] if family != "Mixtral" else TARGETS["names"][4:]
+    names = ["gate"] if trained == "router" else ["q_proj", "gate"]
+    if trained not in ("router", "attention_router"):
+        names += leaves
+    block = "block_sparse_moe" if family == "Mixtral" else "mlp"
+    saved = _adapter(
+        tmp_path / "old",
+        family,
+        names
+        if trained in ("all_names", "scaled") or family == "Mixtral" and trained != "all"
+        else _written_by_unsloth(names, block),
+        skip = lambda n: n.rpartition(".")[2] not in names,
+        router = True,
+        **dict(
+            rank_pattern = {"gate": 1}, alpha_pattern = {"gate": 5}, lora_dropout = 0.1, use_rslora = True
+        )
+        if trained == "scaled"
+        else {},
+    )
+    if _refused_without_conversion(lambda: _open(_model(family), tmp_path / "old")):
+        return
+    model = _open(_model(family), tmp_path / "old")
+    _assert_same(_live_updates(model), saved)
+    model.save_pretrained(tmp_path / "new")
+    _assert_same(_live_updates(_open(_model(family), tmp_path / "new")), saved)
+
+
+def test_a_router_that_was_never_trained_stays_out(tmp_path):
+    # Transformers 4 has block_sparse_moe.gate, which this regex did not match; Transformers 5 has mlp.gate.
+    saved = _adapter(
+        tmp_path,
+        "Mixtral",
+        _written_by_unsloth(["q_proj", "gate"], "block_sparse_moe"),
+        skip = lambda n: not n.endswith("q_proj"),
+        exclude_modules = r".*lm_head",
+    )
+    live = _live_updates(_open(_model("Mixtral"), tmp_path))
+    assert sorted(live) == sorted(saved)
+    _assert_same(live, saved)
 
 
 def test_only_the_trained_layers_get_expert_lora(tmp_path):
@@ -429,9 +482,11 @@ def test_adapters_of_transformers_5_and_new_regexes_stay_as_they_are(tmp_path, m
             alpha_pattern = {r".*layers\.1\.mlp\.experts\.\d+\.down_proj": 7, "down_proj": 5},
         ),
         dict(
-            targets = TARGETS["names"],
+            targets = [*TARGETS["names"], "gate"],
             layers_to_transform = [1],
+            layers_pattern = "layers",
             skip = lambda n: ".layers.1." not in n,
+            router = True,
             use_rslora = True,
         ),
     ],
@@ -440,6 +495,7 @@ def test_adapters_of_transformers_5_and_new_regexes_stay_as_they_are(tmp_path, m
 def test_saved_again_it_opens_with_the_same_updates(tmp_path, config):
     saved = _adapter(tmp_path / "old", "Olmoe", **config)
     model = _open(_model("Olmoe"), tmp_path / "old")
+    assert len(_live_updates(model)) == len(saved)
     model.save_pretrained(tmp_path / "new")
     keys = load_file(tmp_path / "new" / "adapter_model.safetensors")
     assert not [key for key in keys if re.search(r"experts\.\d", key)]
