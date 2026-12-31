@@ -432,7 +432,6 @@ export interface DeleteImpact {
 
 export interface OrphanCompanions {
   companions: CachedCopyInfo[];
-  /** Files on the disk once for several companions; not in their size_bytes. */
   shared_files?: SharedFiles[];
   total_bytes: number;
   unread_folders?: string[];

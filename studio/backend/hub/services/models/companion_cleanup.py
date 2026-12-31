@@ -27,7 +27,6 @@ logger = get_logger(__name__)
 
 
 def _links_from_other_models(repo_info, path: str) -> Optional[tuple[int, str]]:
-    """(names, this name) of a file in the store that huggingface_hub 1.32+ shares between models."""
     try:
         from huggingface_hub.utils import _shared_blobs
 
@@ -73,7 +72,6 @@ class _Freed:
         return sum(self.files().values())
 
     def whole(self) -> int:
-        """The size of the chosen files, whether or not another model keeps them on the disk."""
         return sum(size for key, size in self._sizes.items() if key not in self._kept)
 
     def add(
@@ -81,7 +79,6 @@ class _Freed:
         repo_info,
         only = None,
     ) -> int:
-        """The bytes this delete frees on top; a blob counts only if all its references match."""
         from hub.services.models.cache_inventory import _blob_key
 
         before = self.total()
@@ -122,10 +119,7 @@ def _repo_blob_bytes(
     only = None,
     freed: bool | _Freed = False,
 ) -> int:
-    """A blob counts only if all its references match; with freed, not if another hard link keeps it on disk.
-
-    A _Freed takes this delete in, and the answer is what it frees on top of those before.
-    """
+    """A blob counts only if all its references match; with freed, not if another hard link keeps it on disk."""
     if isinstance(freed, _Freed):
         return freed.add(repo_info, only)
     files = _Freed()
@@ -589,7 +583,6 @@ def _orphan_companions_blocking() -> dict:
             together.add(repo)
             offered.append((repo, alone))
     freed = together.files()
-    # A copy whose files all stay with an installed model frees nothing.
     offered = [(repo, alone) for repo, alone in offered if alone.holds(freed)]
     orphans: list[dict] = []
     for repo, alone in offered:

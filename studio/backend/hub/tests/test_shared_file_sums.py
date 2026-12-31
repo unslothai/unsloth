@@ -40,7 +40,6 @@ def _on_disk(
     files: dict[str, int],
     shared: dict[str, str] | None = None,
 ):
-    """A repository of a cache without symlinks; shared names files that are hard links to others."""
     folder = root / f"models--{repo_id.replace('/', '--')}"
     snapshot = folder / "snapshots" / ("a" * 40)
     entries = []
@@ -70,7 +69,6 @@ def _on_disk(
 
 
 def _two_with_one_encoder(root):
-    """Two bases with one encoder on the disk once; each has a VAE of its own."""
     encoder = f"models--{KLEIN_9B.replace('/', '--')}/snapshots/{'a' * 40}/{ENCODER_NAME}"
     first = _on_disk(root, KLEIN_9B, {ENCODER_NAME: 5000, VAE_NAME: 300})
     second = _on_disk(
@@ -80,8 +78,6 @@ def _two_with_one_encoder(root):
 
 
 def _freed_on_disk(root, repos) -> int:
-    """What the disk really gets back when these repositories are deleted."""
-
     def used() -> int:
         files = {p.stat().st_ino: p.stat().st_size for p in root.rglob("*") if p.is_file()}
         return sum(files.values())
@@ -167,7 +163,6 @@ def test_deleting_a_model_with_the_model_that_needs_it_names_the_shared_file_onc
 
 @pytest.fixture
 def shared_store(tmp_path):
-    """Two models as huggingface_hub 1.32+ leaves them where symlinks work: one encoder in a common store."""
     shared = pytest.importorskip("huggingface_hub.utils._shared_blobs")
     if not shared.shared_blobs_enabled():
         pytest.skip("the shared store is off")

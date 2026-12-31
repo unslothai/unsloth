@@ -2,12 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export interface SharedFiles {
-  /** Positions in the list of rows. */
   companions: number[];
   size_bytes: number;
 }
 
-/** What the disk gets back: a file that rows share goes with the last of them. */
 export function freedBytes(
   rows: readonly { size_bytes: number }[],
   shared: readonly SharedFiles[] | undefined,
