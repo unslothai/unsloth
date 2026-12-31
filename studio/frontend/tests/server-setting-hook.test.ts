@@ -10,6 +10,8 @@ import {
   stubJsxRuntime,
 } from "./helpers/module-stubs.ts";
 
+Object.assign(globalThis, { window: new EventTarget() });
+
 const SETTINGS = new URL("../src/features/settings/", import.meta.url);
 
 type Slot = { value?: unknown; deps?: unknown[]; cleanup?: () => void };
@@ -145,8 +147,8 @@ test("turning on Keep resident keeps the typed media idle seconds", async () => 
   const view = mount<{ residencyKey: boolean }, unknown>(
     (load) => {
       const section = load<{
-        MediaIdleUnloadSetting: (props: object) => StubElement;
-        MediaIdleUnloadRow: (props: object) => unknown;
+        IdleUnloadSetting: (props: object) => StubElement;
+        IdleUnloadRow: (props: object) => unknown;
       }>("components/model-auto-switch-section.tsx", {
         ...ui,
         "@/i18n": language().stub,
@@ -159,7 +161,7 @@ test("turning on Keep resident keeps the typed media idle seconds", async () => 
         },
       });
       return (props) =>
-        section.MediaIdleUnloadRow(section.MediaIdleUnloadSetting(props).props);
+        section.IdleUnloadRow(section.IdleUnloadSetting({ kind: "media", ...props }).props);
     },
     { residencyKey: false },
   );
