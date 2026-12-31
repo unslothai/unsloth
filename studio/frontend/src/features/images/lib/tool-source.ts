@@ -121,12 +121,11 @@ export class ToolSources {
 
   /** A deleted picture is archived first and then leaves the list, so what was seen archived stays gone until it is restored. */
   seen(items: readonly { id: string; archived?: boolean }[]): void {
-    if (this.kept.size === 0) return;
+    if (this.kept.size === 0 && this.gone.size === 0) return;
     const ids = new Set([...[...this.kept.values()].flat().map(({ galleryId }) => galleryId), ...this.newer.values()].map((id) => `image:${id}`));
     for (const { id, archived } of items) {
-      if (!ids.has(id)) continue;
-      if (archived) this.gone.add(id);
-      else this.gone.delete(id);
+      if (!archived) this.gone.delete(id);
+      else if (ids.has(id)) this.gone.add(id);
     }
   }
 

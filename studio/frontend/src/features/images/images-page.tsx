@@ -673,7 +673,7 @@ import {
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
 import { getPromptUpsamplerStatus } from "./prompt-upsampler-api";
 import { recipeTimeLabel } from "./lib/recipe-time";
-import { ToolSources, offersStagePicture, stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
+import { type ToolSource, ToolSources, offersStagePicture, stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
 import { upscaledSize } from "./lib/upscale-size";
 import {
   LORA_FUSE_CONTROL_HINT,
@@ -7738,6 +7738,16 @@ export function ImagesPage({
     const ids = [initSourceId, olderVersion?.id].filter(Boolean).map((id) => `image:${id}`);
     return ids.length > 0 && s.items.some((item) => item.archived && ids.includes(item.id));
   });
+  const putBack = useCallback(
+    (own: ToolSource, tool: WorkflowId) => {
+      if (own.image !== initImage) showInit(own.image, own.galleryId ?? undefined);
+      // Reference goes on showing its results. The other tools show the picture that they are about to change.
+      if (tool === "reference" || busy === "generating") return;
+      if (own.galleryId) showSource(own.galleryId);
+      else setUploadOnStage(true);
+    },
+    [busy, initImage, showInit, showSource],
+  );
   const watched = `${initSourceId} ${olderVersion?.id}`;
   const lastWatched = useRef({ watched, shelved });
   useEffect(() => {
@@ -7749,19 +7759,14 @@ export function ImagesPage({
     if (olderVersion && archived(olderVersion.id)) setOlderVersion(null);
     if (initSourceId === null || !archived(initSourceId)) return;
     const previous = sources.back(workflow);
-    if (previous) return showInit(previous.image, previous.galleryId ?? undefined);
+    if (previous) return putBack(previous, workflow);
     pictureAwaited.current = !pickShowsOnly;
     handleInitChange(null);
-  }, [watched, shelved, initSourceId, olderVersion, pickShowsOnly, handleInitChange, showInit, sources, workflow]);
+  }, [watched, shelved, initSourceId, olderVersion, pickShowsOnly, handleInitChange, putBack, sources, workflow]);
   // Also for the tools in the sidebar, which only set the workflow.
   useLayoutEffect(() => {
     const own = sources.open(workflow);
-    if (!own) return;
-    if (own.image !== initImage) showInit(own.image, own.galleryId ?? undefined);
-    // Reference goes on showing its results. The other tools show the picture that they are about to change.
-    if (workflow === "reference" || busy === "generating") return;
-    if (own.galleryId) showSource(own.galleryId);
-    else setUploadOnStage(true);
+    if (own) putBack(own, workflow);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workflow]);
   const pickTool = (id: string) => {

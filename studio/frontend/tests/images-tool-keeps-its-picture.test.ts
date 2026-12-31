@@ -165,6 +165,19 @@ test("a removed or archived picture does not come back", () => {
   assert.equal(undone.open("reference", made("b")), "data:a");
 });
 
+test("a picture that was archived in use, restored and picked again is remembered again", () => {
+  const p = page();
+  p.open("reference");
+  p.pick(made("a"));
+  p.sources.seen([{ id: "image:a", archived: true }]);
+  assert.equal(p.sources.back("reference"), null);
+  p.pick(null);
+  p.sources.seen([{ id: "image:a", archived: false }]);
+  p.pick(made("a"));
+  p.open("create");
+  assert.equal(p.open("reference", made("newest")), "data:a");
+});
+
 test("when a clicked result is deleted, the picture that was picked before it is back", () => {
   for (const first of [upload, made("a")]) {
     const p = page();
@@ -208,10 +221,11 @@ test("Upscale takes a fresh result, and a tool the new model cannot do hands its
 
 test("the Images page remembers what was picked, and puts it back however the tool is opened", () => {
   const src = readSrc("features/images/images-page.tsx");
+  const putBack = src.slice(src.indexOf("const putBack ="), src.indexOf("const watched ="));
+  assert.match(putBack, /if \(own\.image !== initImage\) showInit\(own\.image, own\.galleryId \?\? undefined\);/);
+  assert.match(putBack, /if \(tool === "reference" \|\| busy === "generating"\) return;\s*if \(own\.galleryId\) showSource\(own\.galleryId\);/);
   const opened = src.slice(src.indexOf("sources.open(workflow)"), src.indexOf("const pickTool ="));
-  assert.match(opened, /if \(own\.image !== initImage\) showInit\(own\.image, own\.galleryId \?\? undefined\);/);
-  assert.match(opened, /if \(workflow === "reference" \|\| busy === "generating"\) return;/);
-  assert.match(opened, /\}, \[workflow\]\);/);
+  assert.match(opened, /if \(own\) putBack\(own, workflow\);[\s\S]*?\}, \[workflow\]\);/);
   assert.match(src, /if \(stagePicture && !own && toolTakesStage\(/);
   // Every upload, drop, "Use as reference" and "Edit" goes through handleInitChange; the page's own choice does not.
   assert.match(src, /const handleInitChange = useCallback\(\s*\(dataUrl: string \| null, galleryId\?: string\) => changeInit\(dataUrl, galleryId, true\)/);
@@ -219,7 +233,7 @@ test("the Images page remembers what was picked, and puts it back however the to
   // A read that ends after the next tool was opened is not that tool's picture.
   assert.match(src, /if \(useImageWorkflowStore\.getState\(\)\.workflow === tool\) changeInit\(/);
   assert.equal(src.match(/sources\.keep\(/g)?.length, 2);
-  assert.match(src, /const previous = sources\.back\(workflow\);\s*if \(previous\) return showInit\(previous\.image, previous\.galleryId \?\? undefined\);/);
+  assert.match(src, /const previous = sources\.back\(workflow\);\s*if \(previous\) return putBack\(previous, workflow\);/);
   assert.match(src, /useLibraryStore\.subscribe\(\(\{ items \}\) => sources\.seen\(items\)\)/);
   assert.equal(src.match(/uploadAside\.current = false;\s*sources\.finished\(\S+\.id, recipeWorkflowTab\(\S+\.workflow\), useImageWorkflowStore\.getState\(\)\.workflow\);/g)?.length, 2);
 });
