@@ -368,6 +368,40 @@ def test_a_failed_join_gives_its_checkpoint_buffers_back(room, tmp_path, monkeyp
     _same_logs(t0, t1)
 
 
+@pytest.mark.parametrize("case", ["no error", "another error", "live graph", "older zoo"])
+def test_checkpoint_buffers_are_left_alone(room, tmp_path, monkeypatch, pool, case):
+    reset, resets = pool.reset_unsloth_gradient_checkpointing_buffers, []
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _smart_model(pool)[0])
+    reset()
+    if case == "older zoo":
+        monkeypatch.delattr(pool, "reset_unsloth_gradient_checkpointing_buffers")
+    else:
+        monkeypatch.setattr(
+            pool, "reset_unsloth_gradient_checkpointing_buffers", lambda: resets.append(1)
+        )
+    x = torch.randn(4, 64, requires_grad = True)
+    if case == "live graph":
+        outer = pool.unsloth_offloaded_gradient_checkpoint(lambda t: t * t, x, use_reentrant = True)
+    model, layers = _smart_model(pool)
+    real, calls = layers[2].self_attn.forward, []
+
+    def forward(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2 and case != "no error":
+            message = "another error" if case == "another error" else "CUDA out of memory"
+            raise (ValueError if case == "another error" else torch.OutOfMemoryError)(message)
+        return real(*args, **kwargs)
+
+    layers[2].self_attn.forward = forward
+    w1, t1, _, swap = _train(tmp_path, True, monkeypatch, model = model)
+    assert not resets and swap.resets == (case != "no error")
+    _close(w0, w1)
+    _same_logs(t0, t1)
+    if case == "live graph":
+        outer.sum().backward()
+        torch.testing.assert_close(x.grad, 2 * x.detach())
+
+
 @pytest.mark.parametrize("graph", ["finished", "pending", "retained"])
 def test_checkpoint_buffers_of_a_live_graph_stay(pool, graph):
     empty = _held_bytes(pool)
