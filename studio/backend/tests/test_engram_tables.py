@@ -46,7 +46,9 @@ PLE = "per_layer_token_embd.weight"
 def real_repo_snapshots(monkeypatch):
     """Table lookups see only what a test puts in reach, never this machine's Hub cache."""
     from core.inference import engram_tables as et
+    from hub.services.models import gguf_variants as gv
 
+    gv._SNAPSHOT_LISTED.clear()
     real = et.repo_snapshots
     monkeypatch.setattr(et, "repo_snapshots", lambda repo_id: [])
     return real
@@ -756,6 +758,50 @@ class TestListing:
         monkeypatch.setattr(gv.account_access, "managed_account", lambda: "someone")
         monkeypatch.setattr(gv.account_access, "require_model_access", lambda *a, **k: None)
         assert tables()[1] == []
+
+    @pytest.mark.parametrize("hub", ["names no table", "names other tables", "unreachable"])
+    def test_a_table_the_hub_does_not_name_is_asked_for_once(
+        self, repo, monkeypatch, tmp_path, hub
+    ):
+        import asyncio
+
+        from hub.services.models import gguf_variants as gv
+
+        listed = gv.list_gguf_variants
+        asked = []
+
+        def ask(*args, **kwargs):
+            asked.append(args)
+            if hub == "unreachable":
+                raise OSError("Hugging Face unreachable")
+            variants, vision, siblings = listed()
+            kept = "Q5_1" if hub == "names other tables" else "-of-"
+            return (
+                variants,
+                vision,
+                [s for s in siblings if "-of-" in s.rfilename or kept in s.rfilename],
+            )
+
+        monkeypatch.setattr(gv, "list_gguf_variants", ask)
+        clock = [1000.0]
+        monkeypatch.setattr(gv.time, "monotonic", lambda: clock[0])
+        snapshot = tmp_path / "other" / "models--Org--M-GGUF" / "snapshots" / ("f" * 40)
+        for name in (list(self.SHARDS)[0], "engram/M-engram-Q8_0.gguf_file"):
+            (snapshot / name).parent.mkdir(parents = True, exist_ok = True)
+            (snapshot / name).write_bytes(b"\0" * 64)
+
+        def ask_after(seconds):
+            clock[0] += seconds
+            asyncio.run(gv.get_gguf_variants_response(str(snapshot)))
+            return len(asked)
+
+        first = ask_after(0)
+        assert first == 1
+        assert ask_after(gv._HF_UPDATE_NEG_TTL - 1) == first
+        assert ask_after(3600) == (2 if hub == "unreachable" else 1)
+        # Another table on disk is a new question.
+        (snapshot / "engram/M-engram-Q5_1.gguf_file").write_bytes(b"\0" * 9)
+        assert ask_after(0) == (3 if hub == "unreachable" else 2)
 
     @pytest.mark.parametrize("name", ["models--Org--a..b", "models--a--b--c", "models--"])
     def test_a_folder_that_names_no_repo_is_never_asked_for(self, name, tmp_path):

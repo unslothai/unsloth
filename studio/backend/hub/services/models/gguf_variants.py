@@ -2211,7 +2211,19 @@ _EXTRAS_KEEP_S = 60.0
 _extras_inflight: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
-def _repo_to_list_again(path: str, variants) -> Optional[str]:
+# (repo, tables and split quants on disk) -> when to ask the Hub again; the answer may never name them all.
+_SNAPSHOT_LISTED: "OrderedDict[tuple, float]" = OrderedDict()
+
+
+def _snapshot_listed(state: tuple, retry_after: float) -> None:
+    with _VARIANT_HASH_LOCK:
+        _SNAPSHOT_LISTED[state] = time.monotonic() + retry_after
+        while len(_SNAPSHOT_LISTED) > _VARIANT_HASH_MAX:
+            _SNAPSHOT_LISTED.popitem(last = False)
+
+
+def _repo_to_list_again(path: str, variants) -> Optional[tuple]:
+    """(repo, state on disk) when the Hub has not been asked about that state yet."""
     from core.inference.engram_tables import repo_snapshots
     from hub.utils.gguf_lookup_tables import shard_names
 
@@ -2229,17 +2241,24 @@ def _repo_to_list_again(path: str, variants) -> Optional[str]:
     tables, own_by_quant = remembered_listing(repo_id) or ((), {})
     split = {v.quant.lower() for v in variants if v.quant and len(shard_names(v.filename)) > 1}
     known = on_disk <= {(t.filename, t.size_bytes) for t in tables} and split <= own_by_quant.keys()
-    return None if known else repo_id
+    state = (repo_id.lower(), frozenset(on_disk), frozenset(split))
+    with _VARIANT_HASH_LOCK:
+        asked = time.monotonic() < _SNAPSHOT_LISTED.get(state, 0.0)
+    return None if known or asked else (repo_id, state)
 
 
 async def _with_snapshot_engram(
     answer: "VariantsAnswer", path: str, hf_token: Optional[str]
 ) -> "VariantsAnswer":
     try:
-        repo_id = await _details_thread(_repo_to_list_again, path, answer.response.variants)
-        if repo_id is None:
+        unknown = await _details_thread(_repo_to_list_again, path, answer.response.variants)
+        if unknown is None:
             return answer
-        await get_gguf_variants_answer(repo_id, hf_token = hf_token)
+        repo_id, state = unknown
+        _snapshot_listed(state, _HF_UPDATE_NEG_TTL)
+        listed = await get_gguf_variants_answer(repo_id, hf_token = hf_token)
+        if listed.response.dependencies_resolved:
+            _snapshot_listed(state, float("inf"))
         cleared = [
             v.model_copy(update = {"engram_precision": None, "engram_ready": []})
             for v in answer.response.variants
