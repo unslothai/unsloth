@@ -90,7 +90,10 @@ async def generate_video(
         SKIP_BLANK_AUDIOS,
     ] = None,
     negative_prompt: Annotated[
-        Optional[str], Field(description = "What the video should avoid.")
+        Optional[str],
+        Field(
+            description = "What the video should avoid; left out, the text the model's makers recommend, empty for none."
+        ),
     ] = None,
     seed: Annotated[
         Optional[int],

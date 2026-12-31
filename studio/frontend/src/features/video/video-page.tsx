@@ -245,6 +245,15 @@ import {
 import { InfoHint } from "@/components/ui/info-hint";
 import { NegativePromptField } from "@/components/negative-prompt-field";
 import {
+  editedNegative,
+  type NegativeChoice,
+  negativeFromRecord,
+  negativeFromStored,
+  requestedNegative,
+  shownNegative,
+  storedNegative,
+} from "@/lib/negative-prompt-choice";
+import {
   ASPECT_RATIOS,
   DimensionSelect,
   matchAspect,
@@ -1104,7 +1113,7 @@ type Busy = "loading" | "unloading" | null;
 type FollowedClip = { provider: string | null };
 type ClipForm = {
   prompt: string;
-  negativePrompt: string;
+  negativeChoice: NegativeChoice;
   seed: string;
   runs: number;
   steps: number;
@@ -1324,7 +1333,7 @@ function VideoGenerator({
   const nvfp4DiffusionKnown = useNvfp4DiffusionKnown();
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
   const [prompt, setPrompt] = useState(() => readLastPrompt("video"));
-  const [negativePrompt, setNegativePrompt] = useState("");
+  const [negativeChoice, setNegativeChoice] = useState<NegativeChoice>(null);
   const [negativeOpen, setNegativeOpen] = useState(false);
   const [steps, setSteps] = useState(VIDEO_DEFAULT_GEN.steps);
   const [guidance, setGuidance] = useState(VIDEO_DEFAULT_GEN.guidance);
@@ -1797,7 +1806,10 @@ function VideoGenerator({
   const keepsCanvas = status?.defaults?.keyframe_keeps_canvas === true;
   const shownSize = (sourceSized && matchedResolution) || videoSize;
 
+  const familyNegative = status?.defaults?.negative_prompt ?? "";
+  const modelNegative = !hosted && usesNegativePrompt(guidance) ? familyNegative : "";
   const videoPresetParams = useMemo<VideoGenerationPresetParams>(() => {
+    const { negativePrompt, negativeCleared } = storedNegative(negativeChoice);
     // The picture's size goes with the picture: the next clip or visit starts from the form's own.
     return {
       negativePrompt,
@@ -1809,8 +1821,9 @@ function VideoGenerator({
       flowShift,
       audioFlowShift,
       fps: pendingPresetFps ? pendingPresetFps.fps : status?.defaults != null && fpsOptions ? fps : null,
+      negativeCleared,
     };
-  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, negativePrompt, videoSize, steps]);
+  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, negativeChoice, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
   const fixedNote = fixedRecipeNote(status?.defaults, steps, guidance);
@@ -1883,6 +1896,7 @@ function VideoGenerator({
       flowShift: defaultFlowShift,
       audioFlowShift: defaultAudioFlowShift,
       fps: presetFps(null),
+      negativeCleared: null,
     };
   }, [presetFps, presetDurationOptions, familyFps, fpsOptions, defaultAudioFlowShift, defaultFlowShift, durationOptions, familyDefaultFrames, fps, resolutionPresets, startGuidance, startHeight, startSteps, startWidth, status?.defaults, status?.loaded]);
   const applyVideoPresetParams = useCallback(
@@ -1906,7 +1920,7 @@ function VideoGenerator({
       setMatchSource((on) => on && keepsCanvas);
       if (params === videoDefaultRecipe) durationChosen.current = false;
       setDurationIntentSeconds(params.durationSeconds);
-      setNegativePrompt(params.negativePrompt);
+      setNegativeChoice(negativeFromStored(params));
       if (params.negativePrompt) setNegativeOpen(true);
       setNumFrames(durationFrames);
       setSteps(params.steps);
@@ -1930,9 +1944,11 @@ function VideoGenerator({
         height: resolution[1],
         durationSeconds: duration,
         fps: rate,
+        // Without a text of the model's own, a cleared field is an untouched one.
+        negativeCleared: (familyNegative && params.negativeCleared) || null,
       };
     },
-    [presetDurationOptions, presetFps, sizeLimits],
+    [familyNegative, presetDurationOptions, presetFps, sizeLimits],
   );
   // Until the load starts, the form's recipe is only on trial: a closed page comes back with the one before it.
   const deferRecipeSave = useCallback(
@@ -2314,8 +2330,8 @@ function VideoGenerator({
       restoredClip.current = null;
       if (pickRecipeSuperseded.current) pickRecipeSuperseded.current = () => true;
       if (video.prompt) setPrompt(video.prompt);
-      const restoredNegative = video.negative_prompt ?? "";
-      setNegativePrompt(restoredNegative);
+      const restoredNegative = negativeFromRecord(video.negative_prompt, usesNegativePrompt(video.guidance ?? 0));
+      setNegativeChoice(restoredNegative);
       if (restoredNegative) setNegativeOpen(true);
       if (video.seed != null) setSeed(String(video.seed));
       const connection = connectedVideoForRestore(connectedModels, video, generator);
@@ -4149,17 +4165,17 @@ function VideoGenerator({
 
   const clipForm = useMemo(
     () => ({
-      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      prompt, negativeChoice, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
       referenceImageSize, continuationKeep, connectedSettings, livePreview,
     }),
     [
-      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      prompt, negativeChoice, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
       referenceImageSize, continuationKeep, connectedSettings, livePreview,
     ],
   );
   const handleGenerate = useCallback(async (confirmed = false, submitted?: ClipForm) => {
     const {
-      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      prompt, negativeChoice, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
       referenceImageSize, continuationKeep, connectedSettings, livePreview,
     } = submitted ?? clipForm;
     if (admitting.current || isSecondClick(submittedAt.current, performance.now())) return;
@@ -4223,12 +4239,12 @@ function VideoGenerator({
 
     // Omitting both dimensions delegates "match source" to the backend.
     const request: VideoGenerateRequest = hosted
-      ? connectedVideoRequest(hosted, connectedSettings, { prompt: prompt.trim(), negativePrompt, firstFrame, lastFrame })
+      ? connectedVideoRequest(hosted, connectedSettings, { prompt: prompt.trim(), negativePrompt: negativeChoice ?? "", firstFrame, lastFrame })
       : {
           prompt: prompt.trim(),
           negative_prompt:
             status?.supports_cfg !== false && usesNegativePrompt(guidance)
-              ? negativePrompt.trim() || undefined
+              ? requestedNegative(negativeChoice)
               : undefined,
           ...generateCanvas,
           num_frames: numFrames,
@@ -6008,8 +6024,8 @@ function VideoGenerator({
               <PanelGroup title="Prompt">
                 {supportsNegative && (
                   <NegativePromptField
-                    value={negativePrompt}
-                    onChange={setNegativePrompt}
+                    value={shownNegative(negativeChoice, modelNegative)}
+                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative))}
                     open={negativeOpen}
                     onOpenChange={setNegativeOpen}
                     hint={
