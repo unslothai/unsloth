@@ -44,6 +44,7 @@ import {
   setLevel,
   setQuiet,
   skipBy,
+  stopLibraryAudioOf,
   usePlayback,
 } from "@/features/library/audio-playback";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
@@ -362,6 +363,10 @@ export function ClipDetails({
         </div>
       )}
 
+      {tool && before && (
+        <p className="text-ui-14 text-muted-foreground">Editing the After clip</p>
+      )}
+
       {split ? (
         <Lanes
           members={members}
@@ -467,9 +472,12 @@ export function ClipDetails({
               <button
                 key={id}
                 type="button"
-                onClick={() =>
-                  TOOLS.has(id) ? setTool(id as RangeTool) : run()
-                }
+                onClick={() => {
+                  if (!TOOLS.has(id)) return run();
+                  if (old) stopLibraryAudioOf([before.track.id]);
+                  setSide("after");
+                  setTool(id as RangeTool);
+                }}
                 className={SOFT}
               >
                 <HugeiconsIcon icon={icon} strokeWidth={1.75} />
