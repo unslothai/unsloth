@@ -27433,10 +27433,7 @@ async def get_api_monitor(
     since: Optional[float] = None,
     known: Optional[str] = None,
 ):
-    """Return recent OpenAI-compatible API activity for Unsloth.
-
-    ``known`` is the ``entries_token`` the caller holds; while it matches, ``entries`` is left empty.
-    """
+    """Recent API activity. ``entries`` is empty while ``known`` matches the current ``entries_token``."""
     # Off-loop: first get_inference_backend() waits on hardware detection.
     active_model, context_length, queue, direct_busy, additional = await asyncio.to_thread(
         lambda: (
@@ -31694,7 +31691,6 @@ async def stt_status(
     custom Hugging Face repository beyond the curated defaults.
     ``check_transformers = false`` leaves out the check that imports PyTorch and
     Transformers: Transformers ``available`` is then null, for not checked.
-    ``resident_only`` answers from memory with only what each engine holds.
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.

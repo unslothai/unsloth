@@ -2297,7 +2297,6 @@ def test_a_caller_that_holds_the_entries_gets_them_only_when_they_changed(monkey
         "entries_unchanged": True,
     }
 
-    # Another caller's rows change nothing here, and this caller's token says nothing about theirs.
     other = _start(monitor, subject = "bob")
     assert ask(token)["entries_unchanged"] is True
     app.dependency_overrides = {get_current_subject: lambda: "bob"}

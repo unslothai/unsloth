@@ -2205,7 +2205,6 @@ class ResearchSupervisor:
         _supervisors.add(self)
         self.job_account = None
         self.app = app
-        # Only the fallback for what cannot call wake(): another process, or a lease that ran out.
         self.poll_seconds = poll_seconds
         self._wake: asyncio.Event | None = None
         self._wake_loop: asyncio.AbstractEventLoop | None = None
@@ -2241,7 +2240,7 @@ class ResearchSupervisor:
 
     def wake(self) -> None:
         if self._wake_loop is not None:
-            with contextlib.suppress(RuntimeError):  # The loop is closed: the server is stopping.
+            with contextlib.suppress(RuntimeError):
                 self._wake_loop.call_soon_threadsafe(self._wake.set)
 
     async def _wait_for_wake(self, seconds: float) -> None:

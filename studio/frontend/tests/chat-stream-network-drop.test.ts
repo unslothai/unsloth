@@ -382,7 +382,6 @@ test("entries the server calls unchanged come from the last answer", async () =>
   assert.deepEqual(second, { ...rest, status: "idle", entries });
   assert.equal(fetched.at(-1)?.url, "/api/inference/monitor?window_seconds=60&since=5&known=t1");
 
-  // Two at once: each answer is completed with the entries its own question named.
   const answers: ((body: object) => void)[] = [];
   nextResponse = () =>
     new Promise((resolve) => answers.push((body) => resolve(Response.json(body))));
