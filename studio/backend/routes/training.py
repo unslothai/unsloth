@@ -5563,13 +5563,13 @@ async def upload_diffusion_dataset(
     name: str = Form(...),
     files: list[UploadFile] = File(...),
     create_only: bool = Form(False),
-    replace_captions: bool = Form(False),
+    replace_captions: bool = Form(True),
     current_subject: str = Depends(get_current_subject),
     _interlock: None = Depends(diffusion_dataset_interlock),
 ):
     """repeat uploads accumulate in one Unsloth dataset folder; pass its name as ``data_dir`` to /diffusion/start.
 
-    A caption file that would overwrite a different one is refused with 409 unless ``replace_captions`` is set."""
+    With ``replace_captions=false`` a caption file that would overwrite a different one is refused with 409."""
     _require_diffusion_dataset_mutable()
     cleaned = _clean_diffusion_dataset_name(name)
     if cleaned.casefold() in _reserved_diffusion_dataset_names():
@@ -5845,7 +5845,7 @@ def _store_diffusion_dataset_upload(
                     detail = (
                         f"'{folder.name}' already has another caption in "
                         f"{', '.join(overwritten[:3])}{more}. Nothing was uploaded. Leave these "
-                        "files out to keep the captions, or set replace_captions to overwrite them."
+                        "files out to keep the captions, or send replace_captions=true to overwrite them."
                     ),
                 )
             # Re-check: /diffusion/start may have reserved the slot while we streamed.

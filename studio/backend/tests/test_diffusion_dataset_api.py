@@ -627,8 +627,14 @@ def test_upload_allows_exact_name_overwrite_and_caption_sidecar(client, ds_root)
     assert (folder / "sample.txt").read_text(encoding = "utf-8") == "a caption"
 
 
+def _upload_keeping_captions(client, name, files):
+    parts = [("files", (n, data, "application/octet-stream")) for n, data in files]
+    data = {"name": name, "replace_captions": "false"}
+    return client.post("/api/train/diffusion/dataset", data = data, files = parts)
+
+
 @pytest.mark.parametrize("sent", ["sample.txt", "sample.TXT"])
-def test_upload_never_overwrites_an_edited_caption_unasked(client, ds_root, sent):
+def test_upload_that_keeps_captions_never_overwrites_an_edited_one(client, ds_root, sent):
     first = [("sample.png", _png_bytes()), ("sample.txt", b"old export\r\n")]
     assert _upload(client, "styleset", first).status_code == 200
     assert _upload(client, "styleset", first).status_code == 200
@@ -641,7 +647,7 @@ def test_upload_never_overwrites_an_edited_caption_unasked(client, ds_root, sent
         (sent, b"old export"),
         ("new.png", _png_bytes()),
     ]
-    r = _upload(client, "styleset", again)
+    r = _upload_keeping_captions(client, "styleset", again)
     assert r.status_code == 409
     assert "sample.txt" in r.json()["detail"]
     folder = ds_root / "styleset"
@@ -650,19 +656,18 @@ def test_upload_never_overwrites_an_edited_caption_unasked(client, ds_root, sent
     assert sorted(p.name for p in folder.iterdir()) == ["sample.png", "sample.txt"]
     assert client.get(f"{url}/images").json()["caption_files"] == ["sample.txt"]
 
-    files = [("files", (n, data, "application/octet-stream")) for n, data in again]
-    data = {"name": "styleset", "replace_captions": "true"}
-    assert client.post(url.rsplit("/", 1)[0], data = data, files = files).status_code == 200
+    # Without the field the upload replaces, as scripts expect.
+    assert _upload(client, "styleset", again).status_code == 200
     assert (folder / "sample.txt").read_text(encoding = "utf-8") == "old export"
 
 
-def test_upload_asks_before_it_replaces_metadata_or_an_uppercase_caption(client, ds_root):
+def test_upload_that_keeps_captions_checks_metadata_and_an_uppercase_caption(client, ds_root):
     folder = ds_root / "styleset"
     folder.mkdir()
     (folder / "metadata.jsonl").write_text('{"file_name": "a.png", "text": "mine"}', "utf-8")
     (folder / "b.TXT").write_text("mine too", "utf-8")
     for name in ("Metadata.jsonl", "b.txt"):
-        r = _upload(client, "styleset", [(name, b"{}")])
+        r = _upload_keeping_captions(client, "styleset", [(name, b"{}")])
         assert r.status_code == 409, name
     assert sorted(p.name for p in folder.iterdir()) == ["b.TXT", "metadata.jsonl"]
 
@@ -877,8 +882,7 @@ def test_upload_rolls_back_when_a_later_promotion_fails(ds_root, monkeypatch):
         ("files", ("a.txt", b"NEW-A", "application/octet-stream")),
         ("files", ("b.txt", b"NEW-B", "application/octet-stream")),
     ]
-    data = {"name": "styleset", "replace_captions": "true"}
-    r = noraise.post("/api/train/diffusion/dataset", data = data, files = parts)
+    r = noraise.post("/api/train/diffusion/dataset", data = {"name": "styleset"}, files = parts)
     assert r.status_code == 500
     monkeypatch.setattr(Path, "replace", real_replace)
 
