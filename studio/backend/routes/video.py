@@ -47,6 +47,7 @@ from auth.authentication import (
     request_admitted_without_credential,
 )
 from core.inference import hub_replay
+from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.model_ids import model_changed_msg, public_model_id
 from hub.dependencies import get_hf_token
 from hub.services.models import account_access
@@ -222,6 +223,7 @@ def _plan_video_files(
 
 @router.post("/video/download-plan", response_model = DiffusionDownloadPlanResponse)
 @hub_replay.replays_plan("video")
+@media_plan_route
 async def video_download_plan(
     request: VideoLoadRequest, current_subject: str = Depends(get_current_subject)
 ):
@@ -351,7 +353,8 @@ async def video_download_plan(
             from utils.torch_warmup import warm_media_imports_on_page_open
 
             if not training and not is_h3_native(fam, kind):  # the native engine needs no diffusers
-                warm_media_imports_on_page_open(to_download = plan["total_bytes"])
+                with media_plan_scope(False):  # as in routes.inference
+                    warm_media_imports_on_page_open(to_download = plan["total_bytes"])
             from core.inference.diffusion_precision_offers import (
                 text_encoder_options_on_card,
                 transformer_refusal,

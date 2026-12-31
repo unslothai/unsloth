@@ -9355,7 +9355,7 @@ _H3_ENCODER_REPOS = {
 }
 
 
-def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request):
+def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request, **kwargs):
     index = tmp_path / "model_index.json"
     index.write_text(
         json.dumps(
@@ -9386,8 +9386,95 @@ def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request):
         raising = False,
     )
     return DiffusionBackend().download_plan(
-        "MiniMaxAI/MiniMax-H3-Image", model_kind = "pipeline", text_encoder_quant = te_request
+        "MiniMaxAI/MiniMax-H3-Image", model_kind = "pipeline", text_encoder_quant = te_request, **kwargs
     )
+
+
+def _two_cuda_cards(monkeypatch, capabilities):
+    """PyTorch's device bookkeeping (c10/cuda/CUDAFunctions.cpp); opening a context fails the test."""
+    import torch
+    from core.inference import diffusion_device as dd
+
+    cuda = types.SimpleNamespace(target = -1, asked = [])
+
+    def index(device):
+        got = (
+            torch.device(device).index
+            if isinstance(device, str)
+            else getattr(device, "index", device)
+        )
+        return max(cuda.target, 0) if got is None else got
+
+    def opened(*_a, **_k):
+        pytest.fail("a download plan opened a CUDA context")
+
+    def properties(device = None):
+        cuda.asked.append(index(device))
+        return types.SimpleNamespace(total_memory = 16 << 30, integrated = False, uuid = None)
+
+    def exchange(ordinal):
+        if ordinal != 0:
+            cuda.target = ordinal
+
+    def set_device(ordinal):
+        if ordinal != 0:
+            opened()
+        cuda.target = -1
+
+    for name, value in {
+        "is_available": lambda: True,
+        "current_device": lambda: max(cuda.target, 0),
+        "_maybe_exchange_device": exchange,
+        "set_device": set_device,
+        "device": opened,
+        "mem_get_info": opened,
+        "get_device_properties": properties,
+        "get_device_capability": lambda device = None: capabilities[index(device)],
+    }.items():
+        monkeypatch.setattr(torch.cuda, name, value, raising = False)
+    monkeypatch.setattr(torch.accelerator, "set_device_index", set_device)
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.setattr(
+        "utils.hardware.hardware._context_free_cuda_memory_info", lambda i, total: total - (2 << 30)
+    )
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_target_for_ordinal",
+        lambda self, fam, ordinal: dd._cuda_or_rocm_target(torch, is_rocm = False, ordinal = ordinal),
+    )
+    return cuda
+
+
+def test_h3_preview_does_not_activate_the_selected_card(monkeypatch, tmp_path):
+    from core.inference import diffusion_minimax_h3_image as h3
+
+    cuda = _two_cuda_cards(monkeypatch, [(8, 9), (8, 6)])
+    monkeypatch.setenv(h3.HOST_BUDGET_ENV, "128")
+    monkeypatch.delenv(h3.VRAM_BUDGET_ENV, raising = False)
+    plan = _h3_image_download_plan(monkeypatch, tmp_path, _H3_ENCODER_REPOS, None, gpu_ordinal = 1)
+    assert plan["plan_failed"] is False
+    assert any(entry["repo_id"] == "unsloth/MiniMax-H3-FP8" for entry in plan["entries"])
+    assert set(cuda.asked) == {1}
+    assert cuda.target == -1
+
+
+def test_h3_preview_refuses_fp8_for_the_selected_card(monkeypatch):
+    from core.inference.media_plan import media_plan_scope
+
+    _two_cuda_cards(monkeypatch, [(8, 9), (8, 6)])
+    monkeypatch.setattr(
+        "core.inference.diffusion_precision.torchao_quantize_importable", lambda: True
+    )
+    request = dict(
+        model_kind = "pipeline",
+        transformer_quant = "fp8",
+        repo_id = "MiniMaxAI/MiniMax-H3-Image",
+    )
+    fam = detect_family("MiniMaxAI/MiniMax-H3-Image")
+    with media_plan_scope():
+        DiffusionBackend().assert_precision_available(fam, gpu_ordinal = 0, **request)
+        with pytest.raises(RuntimeError, match = "this card is 8.6"):
+            DiffusionBackend().assert_precision_available(fam, gpu_ordinal = 1, **request)
 
 
 @pytest.mark.parametrize("no_mirror", [False, True])

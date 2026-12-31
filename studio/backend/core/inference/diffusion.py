@@ -431,6 +431,7 @@ from .diffusion_hires import HiresPass, with_hires
 from .image_orientation import exif_upright
 from .mcp_images import flattened_rgb
 from .media_decode_phase import decode_phase, denoise_phase
+from .media_plan import media_plan_scope
 from .stop_pacing import StopRequested, image_stop_enabled, image_stop_scope, paced_check
 from .diffusion_speed import (
     SPEED_DEFAULT,
@@ -12109,6 +12110,7 @@ class DiffusionBackend:
 
     @replans_on_apu_pool
     @vram_budget_scope("image", load = True)
+    @media_plan_scope()
     def download_plan(
         self,
         repo_id: str,

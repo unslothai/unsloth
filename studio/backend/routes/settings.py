@@ -351,6 +351,8 @@ class VideoGenerationPresetParams(BaseModel):
     flowShift: Optional[float] = Field(default = None, gt = 0, le = 100)
     audioFlowShift: Optional[float] = Field(default = None, gt = 0, le = 100)
     fps: Optional[int] = Field(default = None, ge = 1, le = 120)
+    # An empty negativePrompt alone is an untouched field, which shows the model's own text.
+    negativeCleared: Optional[bool] = None
 
 
 class TrainingPresetParams(BaseModel):
