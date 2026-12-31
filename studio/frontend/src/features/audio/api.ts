@@ -532,6 +532,8 @@ interface TranscribeInputResponse {
   model: string;
 }
 
+export type AudioTranscriptionPurpose = "reference" | "convert" | "edit";
+
 export async function transcribeAudioInput(
   ref: AudioSourceRef,
   body: {
@@ -540,7 +542,7 @@ export async function transcribeAudioInput(
     device?: string;
     context_length?: number;
     language?: string;
-    purpose?: "reference" | "convert";
+    purpose?: AudioTranscriptionPurpose;
   },
   signal?: AbortSignal,
 ): Promise<TranscribeInputResponse> {

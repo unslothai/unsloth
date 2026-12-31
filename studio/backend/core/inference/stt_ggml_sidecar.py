@@ -49,6 +49,7 @@ from core.inference.stt_sidecar import (
     SttAudioDecodeError,
     SttLanguageError,
     SttLoadCancelledError,
+    SttModelBusyError,
     SttModelIdError,
     SttModelNotDownloadedError,
     SttUnavailableError,
@@ -920,6 +921,7 @@ class GgmlSttSidecar:
         *,
         timestamps: bool = False,
         task: str = "transcribe",
+        preloaded: bool = False,
     ) -> dict:
         self._raise_if_update_in_progress()
         ensure_engine_available()
@@ -941,7 +943,12 @@ class GgmlSttSidecar:
         wav_bytes = _pcm_to_wav_bytes(decoded_audio)
         with self._lock:
             try:
-                if cancel_event is None:
+                if preloaded:
+                    if self.loaded_model != model_id:
+                        raise SttModelBusyError(
+                            "The voice model changed. Try this recording again."
+                        )
+                elif cancel_event is None:
                     self.load(model_id)
                 else:
                     self.load(model_id, request_cancel_event = cancel_event)

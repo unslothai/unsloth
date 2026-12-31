@@ -810,6 +810,7 @@ export interface OpenAIChatChunk {
     completion_tokens: number;
     total_tokens: number;
     context_tokens?: number;
+    prior_tool_prompts?: { input: number; cached: number };
   };
   timings?: Record<string, number>;
   quote_cut?: boolean;

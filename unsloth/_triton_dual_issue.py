@@ -7,11 +7,13 @@ Unsafe: both halves read different vector registers of one parity in the same op
 such pairs; here each becomes two instructions. UNSLOTH_TRITON_DUAL_ISSUE_FIX=0 turns this off."""
 
 import functools
+import importlib.util
 import inspect
 import operator
 import os
 import re
 import runpy
+import sys
 
 __all__ = ["affected_arch", "enabled", "install", "install_in_torch_compile", "split_unsafe_pairs"]
 
@@ -202,19 +204,28 @@ def _run_repaired(task, *args, **kwargs):
     return task(*args, **kwargs)
 
 
+def _cache_tagger():
+    if "unsloth_zoo" in sys.modules:
+        from unsloth_zoo.torch_config import tag_inductor_cache
+        return tag_inductor_cache
+    # Studio's pictures run without Unsloth: importing unsloth_zoo would change PyTorch for them.
+    folder = importlib.util.find_spec("unsloth_zoo").submodule_search_locations[0]
+    return runpy.run_path(os.path.join(folder, "torch_config.py"))["tag_inductor_cache"]
+
+
 def install_in_torch_compile(archs):
     if not enabled() or not any(map(affected_arch, archs)):
         return False
     try:
         from torch._inductor import async_compile
-        from unsloth_zoo.torch_config import tag_inductor_cache
 
-        # torch keeps finished kernels in its own cache, whose key does not see the repair.
-        tag_inductor_cache("unsloth/dual-issue-1")
         task = async_compile._worker_compile_triton
+        if isinstance(task, _RepairedTask):
+            return True
+        # torch keeps finished kernels in its own cache, whose key does not see the repair.
+        _cache_tagger()("unsloth/dual-issue-1")
     except Exception:
         _say_not_repaired("this PyTorch version compiles its kernels in a new way")
         return False
-    if not isinstance(task, _RepairedTask):
-        async_compile._worker_compile_triton = _RepairedTask(task)
+    async_compile._worker_compile_triton = _RepairedTask(task)
     return True

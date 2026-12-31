@@ -6838,6 +6838,7 @@ export const he = {
       descriptionPlaceholder: "{{char}} הוא שומר מגדלור בגמלאות ש...",
       greetings: "ברכות פתיחה",
       greetingsHint: "איך צ'אט חדש נפתח.",
+      greetingsOpenWith: "צ'אטים חדשים נפתחים עם “{greeting}”. החצים שמתחתיה עוברים לברכות האחרות.",
       mainGreeting: "ראשית",
       alternateGreeting: "חלופה {number}",
       addGreeting: "הוסף ברכה",
