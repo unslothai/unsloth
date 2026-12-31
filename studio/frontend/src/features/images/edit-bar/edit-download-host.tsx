@@ -12,7 +12,7 @@ export default function EditDownloadHost({ offer }: { offer: EditModelOffer }) {
     scopeId: "diffusion",
     cancelOnUnmount: true,
     onReady: () => useEditDownload.getState().now?.onDisk(),
-    onCancelled: end,
+    onCancelled: (reason) => (reason === "failed" ? useEditDownload.getState().now?.failed() : end()),
     onReset: end,
   });
   const staged = useRef<EditModelOffer | null>(null);
