@@ -22,6 +22,22 @@ GGUF_QUANT_RE = re.compile(
 )
 
 
+_SPLIT_SUFFIX_RE = re.compile(r"-\d{3,}-of-\d{3,}$", re.IGNORECASE)
+
+
+def folder_names_own_build(path: str, quant: str) -> bool:
+    """Q4_K_M-Paired/Model-Q4_K_M-Paired.gguf is another build than Q4_K_M/Model-Q4_K_M.gguf."""
+    parents, _, name = path.replace("\\", "/").rpartition("/")
+    folder, quant = parents.rpartition("/")[2].lower(), quant.lower()
+    if folder == quant or quant not in folder:
+        return False
+    if re.search(rf"(?<![a-z0-9]){re.escape(quant)}(?![a-z0-9])", folder) is None:
+        return False
+    stem = _SPLIT_SUFFIX_RE.sub("", name.rsplit(".", 1)[0]).lower()
+    # A folder repeating the whole file name (Model-Q4_K_M/Model-Q4_K_M.gguf) adds no tag.
+    return stem.endswith(folder) and stem[: -len(folder)].endswith(("-", "_", "."))
+
+
 def is_mmproj_filename(filename: str) -> bool:
     return "mmproj" in filename.lower()
 

@@ -3205,6 +3205,8 @@ def _gguf_variant_key(filename: str) -> str:
         # A directory naming a non-quant is a different checkpoint and qualifies.
         if segment and _select_known_quant_match(segment) is None:
             return _gguf_variant_family(path)
+    if _gguf_names.folder_names_own_build(path, quant):
+        return _gguf_variant_family(path)
     return quant
 
 

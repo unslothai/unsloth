@@ -241,6 +241,8 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
     ]
     if not gguf_files:
         return None
+    # Stable: the plain Q4_K_M goes before Q4_K_M-Paired, the rest keep their order.
+    gguf_files.sort(key = names_own_build)
     by_quant: dict[str, str] = {}
     for name in gguf_files:
         by_quant.setdefault(extract_quant_label(name).upper(), name)
@@ -259,6 +261,11 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
             filename = _first_mainline_loadable(quantized) or filename
         return filename
     return _first_mainline_loadable(gguf_files)
+
+
+def names_own_build(filename: str) -> bool:
+    quant = quant_token_with_bpw(filename)
+    return quant is not None and _gguf_names.folder_names_own_build(filename, quant)
 
 
 def _first_mainline_loadable(names: list[str]) -> Optional[str]:
@@ -915,6 +922,8 @@ def gguf_variant_key(filename: str) -> str:
         return _unknown_gguf_variant_key(path)
     parents = path.rpartition("/")[0]
     if any(segment and not _is_quant_directory(segment) for segment in parents.split("/")):
+        return _unknown_gguf_variant_key(path)
+    if _gguf_names.folder_names_own_build(path, quant):
         return _unknown_gguf_variant_key(path)
     return quant
 

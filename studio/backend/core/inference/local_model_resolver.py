@@ -267,6 +267,7 @@ def local_gguf_companion_state(roots: tuple[str, ...]) -> tuple:
 def _legacy_variant_aliases(variants) -> tuple[tuple[str, str], ...]:
     """Never raises: one raise would drop the whole repo."""
     try:
+        from hub.utils.gguf import names_own_build, quant_token_with_bpw
         from utils.models.model_config import _extract_quant_label, _qualified_variant_name
 
         current = {str(v.quant).lower() for v in variants if getattr(v, "quant", None)}
@@ -276,7 +277,10 @@ def _legacy_variant_aliases(variants) -> tuple[tuple[str, str], ...]:
             filename = getattr(variant, "filename", None)
             if not quant or not filename:
                 continue
-            legacy = _qualified_variant_name(filename, _extract_quant_label(filename))
+            if names_own_build(filename):
+                legacy = quant_token_with_bpw(filename)
+            else:
+                legacy = _qualified_variant_name(filename, _extract_quant_label(filename))
             key = str(legacy).lower()
             if not key or key in current:
                 continue

@@ -15,6 +15,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Iterator, Optional, Sequence
 from urllib.parse import unquote
@@ -916,6 +917,71 @@ def migrate_ordinary_v2_manifests_for_downgrade() -> int:
         except Exception as exc:
             logger.debug("Could not record the Hub manifest migration pass: %s", exc)
     return migrated
+
+
+def _own_build_key(variant: str, files: Iterable[ExpectedFile]) -> Optional[str]:
+    from hub.utils.gguf import (
+        gguf_variant_key,
+        is_gguf_filename,
+        is_imatrix_filename,
+        names_own_build,
+        quant_token_with_bpw,
+    )
+    from hub.utils.gguf_plan import is_companion_gguf_path
+
+    main = [
+        file.path
+        for file in files
+        if is_gguf_filename(file.path)
+        and not is_companion_gguf_path(file.path)
+        and not is_imatrix_filename(file.path)
+    ]
+    keys = {gguf_variant_key(path) for path in main}
+    if len(keys) != 1 or not all(names_own_build(path) for path in main):
+        return None
+    if (quant_token_with_bpw(main[0]) or "").lower() != variant.strip().lower():
+        return None
+    return keys.pop()
+
+
+def rekey_own_build_state() -> int:
+    """Moves a Q4_K_M-Paired/ record saved under Q4_K_M, which now names the plain build."""
+    parent = manifests_dir()
+    if parent is None:
+        return 0
+    moved = 0
+    for path in islice(_migration_manifest_paths(parent, []), _MANIFEST_MIGRATION_MAX_FILES):
+        if "--variant--" not in path.name:
+            continue
+        try:
+            data = _read_state_payload(path)
+            identity = _state_payload_identity(data)
+            if identity is None or identity[0] not in (None, "model"):
+                continue
+            repo_id, variant = data["repo_id"], _payload_text(data.get("variant"))
+            manifest = _manifest_from_payload(data, "model", repo_id)
+            if manifest is None or variant is None:
+                continue
+            own = _own_build_key(variant, manifest.expected_files)
+            scope = manifest.hub_cache
+            if own is None or path != _state_read_path(
+                manifest_path, "model", repo_id, variant, scope
+            ):
+                continue
+            if read_manifest("model", repo_id, own, hub_cache = scope) is None:
+                target = manifest_path("model", repo_id, own, hub_cache = scope, create = True)
+                if target is None or not _atomic_write_json(target, {**data, "variant": own}):
+                    continue
+            if has_cancel_marker("model", repo_id, variant, hub_cache = scope):
+                transport = read_cancel_marker_transport("model", repo_id, variant, hub_cache = scope)
+                if not write_cancel_marker("model", repo_id, own, transport, hub_cache = scope):
+                    continue
+                clear_cancel_marker("model", repo_id, variant, hub_cache = scope)
+            _unlink_state_paths([path])
+            moved += 1
+        except Exception as exc:
+            logger.debug("Could not re-key Hub manifest %s: %s", path, exc)
+    return moved
 
 
 def verify_against_disk(manifest: Manifest, snapshot_dir: Path) -> VerifyResult:
