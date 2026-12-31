@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Child process of diffusion_card_replicas: a one-card image backend rendering the parent's requests, one at a time."""
-
 from __future__ import annotations
 
+import contextlib
 import os
 import sys
 import threading
@@ -53,8 +52,16 @@ def _cancel(backend: Any, ticket: Any = None) -> None:
 
 def main() -> int:
     conn = _connect()
-    from core.inference.diffusion import get_diffusion_backend
+    # As main.py does in the parent: nothing here imports unsloth, and Windows has no bitsandbytes package.
+    from utils.bnb_stand_in import install_bnb_stand_in
+    from utils.subprocess_compat import survive_refused_windows_libraries
 
+    survive_refused_windows_libraries()
+    install_bnb_stand_in()
+    from core.inference.diffusion import get_diffusion_backend
+    from utils.windows_power import full_speed_without_window
+
+    full_speed_without_window()
     backend = get_diffusion_backend()
     message = conn.recv()
     if not message or message[0] != "load":
@@ -92,11 +99,15 @@ def main() -> int:
         def _render(
             kwargs: dict[str, Any] = message[1],
             account: Any = message[2] if len(message) > 2 else None,
+            cached_loras: bool = len(message) > 3 and message[3],
         ) -> None:
+            from core.inference.diffusion_lora import cache_only_loras
             from utils.account_context import AccountContext, bind_account, reset_account
+
             token = bind_account(AccountContext(**account)) if account else None
             try:
-                with generation_ticket(ticket):
+                only_cached = cache_only_loras() if cached_loras else contextlib.nullcontext()
+                with generation_ticket(ticket), only_cached:
                     box["result"] = backend.generate(**kwargs)
             except BaseException as exc:  # noqa: BLE001 -- sent to the parent
                 box["error"] = exc

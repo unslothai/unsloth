@@ -71,7 +71,6 @@ function reasonText(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
-/** Per path, so one bad file does not discard siblings. */
 async function registerDroppedPaths(
   paths: string[],
   register: (path: string) => Promise<NativeIntent>,
@@ -109,7 +108,7 @@ function toastReadFailures(count: number, reason: unknown): void {
 
 export interface NativeFileDropOptions {
   onFiles: (files: File[]) => void | Promise<void>;
-  /** The native reader only serves media inline, so documents need registered paths. */
+  /** The native reader only serves media inline; documents need registered paths. */
   onNativeIntents?: (intents: NativeIntent[]) => void | Promise<void>;
   accept?: string;
   disabled?: boolean;
@@ -130,16 +129,12 @@ export interface NativeFileDrop {
   };
 }
 
-/** Drop zone for web and desktop: Tauri suppresses webview drop events, so `onDrop` alone is
-  dead on desktop. */
 export function useNativeFileDrop(
   options: NativeFileDropOptions,
 ): NativeFileDrop {
   const [dragging, setDragging] = useState(false);
-  // Ref so a fresh caller closure does not re-register the target.
   const latest = useRef(options);
   latest.current = options;
-  // dragenter/dragleave fire per child, so a boolean would flicker.
   const dragDepth = useRef(0);
 
   // Options from drop time: `latest` after an await may name another destination.
@@ -208,11 +203,11 @@ export function useNativeFileDrop(
     setDragging(false);
   }, []);
 
-  // Files only: preventDefault on a text drag kills editing in wrapped inputs.
+  // Files only: preventDefault on a text drag breaks editing.
   const isFileDrag = (event: React.DragEvent): boolean =>
     Array.from(event.dataTransfer?.types ?? []).includes("Files");
 
-  // preventDefault always, or the webview navigates to the dropped file.
+  // preventDefault file drops, or the webview navigates to the file.
   const dragHandlers = {
     onDragEnter: (event: React.DragEvent) => {
       if (!isFileDrag(event)) return;
@@ -237,7 +232,7 @@ export function useNativeFileDrop(
         return;
       }
       event.preventDefault();
-      // The native target owns this on desktop; both would attach it twice.
+      // The native target handles desktop drops; both would attach twice.
       if (isTauri) {
         return;
       }

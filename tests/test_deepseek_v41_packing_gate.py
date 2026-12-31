@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""SFT padding-free / packing and GRPO packed forwards stay on for Unsloth's native DeepSeek-V4.1 port, which moves
-every packed document to its own row before the engram hash and the compressors run. transformers' deepseek_v4
-(row-wide compressors) and any unverified deepseek_v41 implementation stay refused."""
 
 import ast
 import os
 from pathlib import Path
 from types import SimpleNamespace
+
+import sys
 
 import pytest
 
@@ -134,7 +133,7 @@ def _sft(
         monkeypatch.setattr(trainer_module, name, lambda model, trainer: None)
     module = SimpleNamespace(SFTTrainer = trainer_class or type("SFTTrainer", (_StubTrainer,), {}))
     trainer_module._patch_sft_trainer_auto_packing(module)
-    # The composite V4.1 config reads as a VLM; a text tokenizer keeps the processor gates out of the way.
+    # The V4.1 config reads as a VLM; a text tokenizer avoids the processor gates.
     extra = {
         key: value
         for key, value in (("train_dataset", train_dataset), ("eval_dataset", eval_dataset))
@@ -169,7 +168,6 @@ def test_native_port_is_not_a_packing_blocker():
     names = {type(m).__name__ for m in model.modules()}
     assert {"DeepseekV41NgramHashState", "DeepseekV41Compressor"} <= names
     assert packing.packing_boundary_blocker(model, ("deepseek_v41", "deepseek_v41_text")) is None
-    # a string model id resolves to the native port when transformers has no deepseek_v41
     assert (
         packing.packing_boundary_blocker("org/repo", ["deepseek_v41", "deepseek_v41_text"]) is None
     )
@@ -177,7 +175,6 @@ def test_native_port_is_not_a_packing_blocker():
 
 def test_deepseek_v4_and_unverified_v41_implementations_stay_blocked(monkeypatch):
     assert packing.packing_boundary_blocker("org/repo", ["deepseek_v4"]) == "deepseek_v4"
-    # A module with the V4.1 names but no per-document relayout (another implementation) mixes documents.
     for name in ("DeepseekV41NgramHashState", "DeepseekV41Compressor"):
         holder = torch.nn.Sequential(torch.nn.Linear(2, 2), _blind(name))
         assert packing.packing_boundary_blocker(holder) == name
@@ -185,7 +182,6 @@ def test_deepseek_v4_and_unverified_v41_implementations_stay_blocked(monkeypatch
         assert packing.packing_boundary_blocker(holder, ("deepseek_v41",)) == name
     plain = torch.nn.Sequential(torch.nn.Linear(2, 2))
     assert packing.packing_boundary_blocker(plain, ("deepseek_v41",)) == "deepseek_v41"
-    # transformers shipping its own deepseek_v41: that model is not verified, so packing stays off.
     import importlib.util
 
     real = importlib.util.find_spec
@@ -199,13 +195,11 @@ def test_deepseek_v4_and_unverified_v41_implementations_stay_blocked(monkeypatch
     assert (
         packing.packing_boundary_blocker("org/repo", ["deepseek_v41_text"]) == "deepseek_v41_text"
     )
-    # A loaded native port still splits rows per document, whatever transformers ships.
     native = _tiny_native()
     assert packing.packing_boundary_blocker(native, ("deepseek_v41",)) is None
 
 
 def test_native_port_says_it_splits_packed_rows_per_document():
-    # GRPO's packed forwards skip their sliding-window length cap only for models that carry this marker.
     model = _tiny_native()
     assert model._unsloth_packed_rows_per_document is True
     assert model.model._unsloth_packed_rows_per_document is True
@@ -228,7 +222,7 @@ def test_sft_keeps_padding_free_and_packing_on_for_the_native_port(monkeypatch, 
 
 @needs_native
 def test_multi_gpu_sft_keeps_padding_free_but_not_dataset_packing(monkeypatch):
-    # Ranks relayout a whole batch in one forward: packed rows of many short documents would pad past memory.
+    # Ranks relayout a whole batch in one forward, so packed short rows would pad past memory.
     monkeypatch.setattr(packing, "_ranks_run_collectives", lambda: True)
     model = _tiny_native()
     args = _sft(monkeypatch, model, packing = True)
@@ -242,7 +236,6 @@ def test_multi_gpu_sft_keeps_padding_free_but_not_dataset_packing(monkeypatch):
 
 @needs_native
 def test_packing_needs_a_packer_that_keeps_document_lengths(monkeypatch):
-    # The model splits documents on the position_ids resets the packer's document lengths produce.
     model = _tiny_native()
     args = _sft(monkeypatch, model, packing = True, packing_strategy = "wrapped")
     assert args.packing is False
@@ -253,7 +246,7 @@ def test_packing_needs_a_packer_that_keeps_document_lengths(monkeypatch):
 
 @needs_native
 def test_eval_packing_follows_train_packing(monkeypatch):
-    # Without packing the eval collator emits no position resets: eval rows would read as one document.
+    # Without packing, eval has no position resets, so rows would read as one document.
     model = _tiny_native()
     assert _sft(monkeypatch, model, eval_packing = True).eval_packing is False
     assert _sft(monkeypatch, model, packing = True, eval_packing = True).eval_packing is True
@@ -268,7 +261,7 @@ def test_auto_processor_keeps_the_text_only_native_port_packable(monkeypatch):
 
 @needs_native
 def test_blocked_packing_also_turns_eval_packing_off(monkeypatch):
-    # A blocked trainer (here: eval logits wanted) still lets TRL pack the eval set unless eval_packing is cleared.
+    # TRL still packs the eval set unless eval_packing is cleared.
     model = _tiny_native()
     monkeypatch.setenv("UNSLOTH_RETURN_LOGITS", "1")
     args = _sft(monkeypatch, model, packing = True, eval_packing = True)
@@ -278,7 +271,6 @@ def test_blocked_packing_also_turns_eval_packing_off(monkeypatch):
 
 @needs_native
 def test_dataset_packing_caps_each_relayout_forward_at_the_input_tokens(monkeypatch):
-    # A long document beside short ones in one packed row: no 8 x longest widening.
     assert packing.relayout_groups([1010] + [2] * 7, 1024, min_rows = 1) == [[0], list(range(1, 8))]
     assert packing.relayout_groups([1010] + [2] * 7, 1024) == [list(range(8))]
     model = _tiny_native()
@@ -291,8 +283,7 @@ def test_dataset_packing_caps_each_relayout_forward_at_the_input_tokens(monkeypa
 @needs_native
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a second device for the hidden states")
 def test_relayout_scatters_hidden_states_from_another_device():
-    # A device map can leave the decoder's last hidden state on another device than the embeddings (a GPU mask
-    # cannot index a tensor on another device).
+    # A device map can leave the last hidden state on another device than the embeddings.
     text = _tiny_native().model.cuda()
     lengths = [5, 3, 7]
     ids = torch.randint(
@@ -365,26 +356,22 @@ def _string_sft(
 
 @needs_native
 def test_remote_code_v41_by_name_is_not_packed(monkeypatch):
-    # trust_remote_code with an auto_map loads the checkpoint's own classes, not the native port.
+    # trust_remote_code with an auto_map loads the checkpoint's classes, not the native port.
     remote = _tiny_native()
     for module in remote.modules():
         module._unsloth_packed_rows_per_document = False
     assert _string_sft(monkeypatch, auto_map = True, loaded = remote).packing is False
-    # Without an auto_map the check runs again on the model the trainer loaded.
     with pytest.raises(ValueError, match = "mixes tokens across packed documents"):
         _string_sft(monkeypatch, auto_map = False, loaded = remote)
     native = _tiny_native()
     assert _string_sft(monkeypatch, auto_map = False, loaded = native).packing is True
-    # TRL loading the tokenizer itself: the native port by name is still text only.
     assert (
         _string_sft(
             monkeypatch, auto_map = False, loaded = _tiny_native(), processing_class = None
         ).packing
         is True
     )
-    # The loaded native port gets the dataset-packing relayout cap too.
     assert native.model._unsloth_relayout_min_rows == 1
-    # Known only once loaded: a packer without document lengths, or eval packing beside unpacked training.
     keeps = packing._packer_keeps_document_lengths
     monkeypatch.setattr(packing, "_packer_keeps_document_lengths", lambda strategy: False)
     with pytest.raises(ValueError, match = "cannot pack here"):
@@ -400,14 +387,13 @@ def test_remote_code_v41_by_name_is_not_packed(monkeypatch):
             padding_free = False,
             eval_packing = True,
         )
-    # No config before loading: the loaded model's own model type still decides.
     with pytest.raises(ValueError, match = "mixes tokens across packed documents"):
         _string_sft(monkeypatch, auto_map = False, loaded = remote, resolvable = False)
 
 
 @needs_native
 def test_padding_free_alignment_tail_is_not_split_into_documents():
-    # pad_to_multiple_of fills the row's tail with position 0s; packed_seq_lengths says where documents end.
+    # pad_to_multiple_of fills the tail with position 0s; packed_seq_lengths marks document ends.
     model = _tiny_native()
     lengths = [9, 2]
     tail = 5
@@ -436,7 +422,6 @@ def test_padding_free_alignment_tail_is_not_split_into_documents():
     real = sum(lengths)
     want = model(input_ids = ids[:, :real], position_ids = pos[:, :real]).logits
     torch.testing.assert_close(got[:, :real], want, rtol = 1e-5, atol = 1e-5)
-    # Batch-shaped lengths read the same.
     shaped = model(
         input_ids = ids, position_ids = pos, packed_seq_lengths = torch.tensor([lengths])
     ).logits
@@ -445,7 +430,7 @@ def test_padding_free_alignment_tail_is_not_split_into_documents():
 
 @needs_native
 def test_lengths_that_miss_a_document_keep_every_segment():
-    # A dispatcher slicing packed_seq_lengths ([4, 4] -> [4]) must not drop the second document.
+    # A dispatcher slicing packed_seq_lengths must not drop the second document.
     model = _tiny_native()
     lengths = [4, 4]
     ids = torch.randint(1, 512, (1, 8), generator = torch.Generator().manual_seed(8))
@@ -466,6 +451,19 @@ def test_lengths_that_miss_a_document_keep_every_segment():
 
 
 @needs_native
+def test_packed_rows_report_the_tokens_their_layers_get():
+    model, told, seen = _tiny_native(), [], []
+    model.model._unsloth_on_relayout = told.append
+    model.model.layers[0].register_forward_pre_hook(
+        lambda module, args: seen.append(args[0].shape[0] * args[0].shape[1])
+    )
+    positions = torch.cat([torch.arange(n) for n in [31] + [2] * 20])[None]
+    with torch.no_grad():
+        model(input_ids = torch.ones_like(positions), position_ids = positions, use_cache = False)
+    assert len(seen) == 2 and told == [sum(seen)]
+
+
+@needs_native
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU beside the CPU token ids")
 def test_relayout_reads_token_ids_from_another_device():
     text = _tiny_native().model.cuda()
@@ -480,7 +478,6 @@ def test_relayout_reads_token_ids_from_another_device():
 
 @needs_native
 def test_packing_fallback_also_unpacks_eval_and_drops_the_relayout_cap(monkeypatch):
-    # TRL refusing packing at __init__: the retry runs unpacked, so eval packing and the packed cap go too.
     class RefusesPackingOnce(_StubTrainer):
         calls = 0
 
@@ -507,7 +504,6 @@ def test_packing_fallback_also_unpacks_eval_and_drops_the_relayout_cap(monkeypat
 
 @needs_native
 def test_schema_less_text_dataset_keeps_the_native_port_packable(monkeypatch):
-    # The composite config reads as a VLM; a dataset without column names must not read as images for it.
     model = _tiny_native()
     rows = [{"text": "a b c"}, {"text": "d e"}]
     assert _sft(monkeypatch, model, train_dataset = rows, packing = True).packing is True
@@ -547,7 +543,7 @@ def test_grpo_nograd_packing_skips_the_sliding_window_cap_only_for_per_document_
 
 @needs_native
 def test_streaming_datasets_stay_padded(monkeypatch):
-    # Accelerate dispatches streaming batches by slicing packed_seq_lengths with the rows: no padding-free.
+    # Accelerate dispatch slices packed_seq_lengths with the rows, so streaming stays padded.
     class Stream(torch.utils.data.IterableDataset):
         def __iter__(self):
             yield {"input_ids": [1, 2, 3]}
@@ -556,7 +552,6 @@ def test_streaming_datasets_stay_padded(monkeypatch):
     args = _sft(monkeypatch, model, train_dataset = Stream(), padding_free = True)
     assert args.padding_free is False
     assert args.packing is False
-    # Accelerate dispatch slices map-style batches the same way.
     args = _sft(
         monkeypatch,
         _tiny_native(),
@@ -564,12 +559,10 @@ def test_streaming_datasets_stay_padded(monkeypatch):
         accelerator_config = {"dispatch_batches": True, "split_batches": True},
     )
     assert args.padding_free is False
-    # Named eval splits.
     args = _sft(monkeypatch, _tiny_native(), eval_dataset = {"val": Stream()}, padding_free = True)
     assert args.padding_free is False
     assert trainer_module._is_streaming_dataset({"val": Stream()}) is True
     assert trainer_module._is_streaming_dataset({"val": [1]}) is False
-    # Named model whose config resolves only after loading.
     with pytest.raises(ValueError, match = "streaming dataset"):
         _string_sft(
             monkeypatch,
@@ -589,14 +582,11 @@ def test_grpo_keeps_packed_forwards_on_for_the_native_port():
     assert model.__dict__["_unsloth_packing_boundary_checked"] is True
     assert getattr(model, "_unsloth_seq_packing_grad_ok", True) is True
     assert getattr(model, "_unsloth_seq_packing_nograd_ok", True) is True
-    # Scorer bins are token-capped: relayout groups stay within the packed row's tokens.
     assert model.model._unsloth_relayout_min_rows == 1
 
 
 @needs_native
 def test_packed_row_logps_and_grads_equal_per_document_runs():
-    """What packing changes for training: per-token log-probs and LoRA-free full grads of a packed row equal
-    the per-document runs, and editing one document moves no other."""
     model = _tiny_native().train()
     lengths = [1, 8, 9, 2, 17, 5]
     gen = torch.Generator().manual_seed(5)
@@ -622,13 +612,12 @@ def test_packed_row_logps_and_grads_equal_per_document_runs():
         (-alone.sum()).backward()
     got = {k: p.grad for k, p in model.named_parameters() if p.grad is not None}
     assert got.keys() == want.keys()
-    # atol: float32 sums run in another order, up to 3.5e-6 apart on torch 2.16.
+    # atol: float32 sums run in another order.
     for name in want:
         torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5, msg = name)
 
 
 def test_relayout_groups_bound_the_padding_of_many_packed_documents():
-    # One long document among many short ones: a single relayout would pad all 33 to 64 (2112 tokens for 128).
     lengths = [64] + [2] * 32
     groups = packing.relayout_groups(lengths, budget = 128)
     assert sorted(k for g in groups for k in g) == list(range(len(lengths)))
@@ -639,8 +628,7 @@ def test_relayout_groups_bound_the_padding_of_many_packed_documents():
         sum(len(g) * max(lengths[k] for k in g) for g in groups)
         <= 128 + packing.RELAYOUT_MIN_ROWS * 64
     )
-    # A padding-free batch (a few documents in one row) and left-padded or plain batches stay one forward.
-    # Rows keep their input order (routing replay and the expert-parallel pad mask read that layout).
+    # Rows keep their input order: routing replay and the expert-parallel pad mask read it.
     assert packing.relayout_groups([300, 20, 45, 7, 120, 9, 64, 3], budget = 568) == [
         [0, 1, 2, 3, 4, 5, 6, 7]
     ]
@@ -649,7 +637,7 @@ def test_relayout_groups_bound_the_padding_of_many_packed_documents():
 
 
 def test_relayout_stays_one_forward_across_distributed_ranks(monkeypatch):
-    # Ranks with other document lengths must run the same number of forwards (expert all-to-all, FSDP all-gather).
+    # All ranks must run the same number of forwards (expert all-to-all, FSDP all-gather).
     lengths = [64] + [2] * 32
     assert len(packing.relayout_groups(lengths, budget = 128)) > 1
     monkeypatch.setattr(packing, "_ranks_run_collectives", lambda: True)
@@ -687,7 +675,7 @@ def test_packed_row_split_into_several_relayout_forwards_matches_per_document_ru
         out = model(input_ids = ids, position_ids = pos, output_hidden_states = True)
     finally:
         type(model.model).forward = forward
-    assert calls.count(True) > 1  # several relayout forwards
+    assert calls.count(True) > 1
     assert len(out.hidden_states) == model.config.get_text_config().num_hidden_layers + 1
     for doc, lo in zip(docs, starts):
         alone = model(input_ids = doc.unsqueeze(0)).logits[0]
@@ -695,7 +683,139 @@ def test_packed_row_split_into_several_relayout_forwards_matches_per_document_ru
 
 
 def test_relayout_grouping_lives_outside_the_compiled_modeling_module():
-    # Unsloth's compiler swaps module-level helpers of modeling.py for fullgraph compiled copies; the grouping sorts
-    # Python ints, which Dynamo traces as symbolic and cannot sort.
+    # Unsloth compiles modeling.py helpers fullgraph, and Dynamo cannot sort symbolic ints.
     assert not hasattr(dsv41, "relayout_groups")
     assert callable(packing.relayout_groups)
+
+
+def test_a_leftover_document_shares_its_forward():
+    # torch.compile builds a second set of graphs for one-row batches.
+    assert packing.relayout_groups([43, 36, 43, 42], 164, min_rows = 1) == [[0, 2], [1, 3]]
+    assert packing.relayout_groups([9, 9, 9, 8, 8, 7], 27, min_rows = 1) == [[0, 1, 2], [3, 4, 5]]
+    assert packing.relayout_groups([20, 20, 20, 13, 13, 9], 60, min_rows = 1) == [
+        [0, 1, 2],
+        [3, 4, 5],
+    ]
+    # A document that fills a forward of its own needs those graphs anyway.
+    assert packing.relayout_groups([50, 8, 8, 8, 8, 8, 8, 8, 8, 8], 60, min_rows = 1)[0] == [0]
+    for lengths in ([30, 29, 28, 27, 26, 25, 24], [12] * 9 + [3], [40, 30, 20, 10], [7, 7, 7, 5]):
+        budget = sum(lengths)
+        for budget in (budget, budget // 2 + 1):
+            groups = packing.relayout_groups(lengths, budget, min_rows = 1)
+            assert sorted(k for g in groups for k in g) == list(range(len(lengths)))
+            assert all(
+                len(g) * max(lengths[k] for k in g) <= max(budget, max(lengths)) for g in groups
+            )
+
+
+def test_the_switch_restores_the_old_groups(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_RELAYOUT_SHARE_GRAPHS", "0")
+    assert packing.relayout_groups([43, 36, 43, 42], 164, min_rows = 1) == [[0, 2, 3], [1]]
+
+
+def _count_layer_compiles(model, batches):
+    graphs = []
+
+    def backend(gm, example_inputs):
+        graphs.append(gm)
+        return gm.forward
+
+    torch._dynamo.reset()
+    layers, per_batch = model.model.layers, []
+    plain = [layer.self_attn.forward for layer in layers]
+    for layer in layers:
+        layer.self_attn.forward = torch.compile(
+            layer.self_attn.forward, backend = backend, dynamic = True
+        )
+    try:
+        for ids, positions in batches:
+            before = len(graphs)
+            model(input_ids = ids, position_ids = positions, use_cache = False).logits.sum().backward()
+            per_batch.append(len(graphs) - before)
+    finally:
+        for layer, forward in zip(layers, plain):
+            layer.self_attn.forward = forward
+        torch._dynamo.reset()
+    return per_batch
+
+
+def _packed_ids(lengths, seed):
+    ids = torch.randint(0, 512, (1, sum(lengths)), generator = torch.Generator().manual_seed(seed))
+    return ids, torch.cat([torch.arange(n) for n in lengths])[None]
+
+
+@needs_native
+def test_document_lengths_do_not_build_new_graphs():
+    model = _tiny_native().train()
+    model.model._unsloth_relayout_min_rows = 1  # what GRPO and dataset packing set
+    batches = [
+        _packed_ids(n, k)
+        for k, n in enumerate(([43, 43, 42, 36], [40, 39, 37, 36], [38, 37, 37, 32]))
+    ]
+    first, *later = _count_layer_compiles(model, batches)
+    assert first and later == [0, 0]
+    # A plain batch: odd and even widths (none equal to a layer width: dynamo would tie the two).
+    rows = [(torch.randint(0, 512, (2, n)), None) for n in (41, 42, 45, 48)]
+    first, *later = _count_layer_compiles(model, rows)
+    assert first and later == [0, 0, 0]
+
+
+@needs_native
+def test_widened_rows_change_no_number():
+    lengths = [23, 23, 22, 17]
+    ids, positions = _packed_ids(lengths, 11)
+    model = _tiny_native().train()
+    model.model._unsloth_relayout_min_rows = 1
+    assert model.model._row_multiple() == 2 and model.eval().model._row_multiple() == 1
+    model.train()
+    out = model(input_ids = ids, position_ids = positions, use_cache = False).logits
+    out.float().pow(2).sum().backward()
+    got = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
+    model.zero_grad(set_to_none = True)
+    model.model._row_multiple = lambda: 1
+    start = 0
+    for n in lengths:
+        alone = model(input_ids = ids[:, start : start + n], use_cache = False).logits
+        torch.testing.assert_close(out[:, start : start + n], alone, rtol = 1e-5, atol = 1e-5)
+        alone.float().pow(2).sum().backward()
+        start += n
+    for name, p in model.named_parameters():
+        if p.grad is not None:
+            # Per weight: some gradients nearly cancel, and their rounding depends on the row layout.
+            off = ((got[name] - p.grad).norm() / p.grad.norm().clamp_min(1e-12)).item()
+            assert off < 1e-3, (name, off)
+
+
+@needs_native
+def test_rows_keep_their_width_where_a_table_follows_them(monkeypatch):
+    from unsloth.models import ep_native
+
+    model = _tiny_native().train()
+    ids = torch.randint(0, 512, (2, 23))
+    mask = torch.ones_like(ids)
+    mask[1, 18:] = 0
+    widths = []
+    model.model.layers[0].register_forward_pre_hook(lambda m, args: widths.append(args[0].shape[1]))
+
+    def width(mask = mask):
+        model(input_ids = ids, attention_mask = mask, use_cache = False)
+        return widths.pop()
+
+    assert width() == width(mask.float()) == 24
+    with monkeypatch.context() as patch:
+        patch.setenv("UNSLOTH_GRPO_ROUTING_REPLAY", "1")
+        assert width() == 23
+    with monkeypatch.context() as patch:
+        patch.delitem(sys.modules, "unsloth.utils.packing")
+        assert width() == 23
+        assert "unsloth.utils.packing" not in sys.modules
+    assert ep_native._install_padding_mask(model)
+    kept = []
+    model.model.layers[0].register_forward_pre_hook(
+        lambda m, args: kept.append(ep_native._kept_rows(ids.numel(), ids.device))
+    )
+    with torch.no_grad():
+        assert width() == 23
+    assert torch.equal(kept[0], mask.bool().flatten())
+    kept.clear()
+    assert width() == 23

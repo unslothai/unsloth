@@ -395,8 +395,7 @@ def test_desktop_secret_authenticates_the_shell_health_probe(monkeypatch):
 
 
 def test_shutdown_cleanup_runs_off_the_event_loop_and_once(monkeypatch):
-    # Cleanup runs off the event loop, since its seconds-long waits would keep uvicorn from closing
-    # the port; the loop must stay free and a second click is a no-op.
+    # Off the event loop, or uvicorn cannot close the port.
     import main
 
     raw = storage.create_desktop_secret()

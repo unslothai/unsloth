@@ -292,7 +292,7 @@ def test_a_model_in_another_format_is_refused_before_anything_unloads(fake, tmp_
     assert options["model_format"] == "exl3" and options["tool_parser"] == "hermes"
 
 
-@pytest.mark.parametrize("method", ["gptq", "awq"])
+@pytest.mark.parametrize("method", ["gptq", "awq", "bitsandbytes", "fp8", "compressed-tensors"])
 def test_tabbyapi_refuses_incompatible_quantized_safetensors(tmp_path, method):
     from core.inference.managed_engine import validate_model
 
@@ -304,6 +304,21 @@ def test_tabbyapi_refuses_incompatible_quantized_safetensors(tmp_path, method):
 
     with pytest.raises(ValueError, match = rf"ExLlamaV3.*{method.upper()}"):
         validate_model(config, engine = "tabbyapi")
+
+
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_vllm_and_sglang_refuse_an_exl3_checkpoint_before_unloading(tmp_path, engine, nested):
+    from core.inference.managed_engine import validate_model
+
+    metadata = {"quantization_config": {"quant_method": " ExL3 " if nested else "exl3"}}
+    if nested:
+        metadata = {"text_config": metadata}
+    (tmp_path / "config.json").write_text(json.dumps(metadata), encoding = "utf-8")
+    config = SimpleNamespace(is_local = True, path = str(tmp_path), identifier = "org/model")
+
+    with pytest.raises(ValueError, match = "cannot load EXL3"):
+        validate_model(config, engine = engine)
 
 
 def _tabbyapi_env_with_exllamav3(tmp_path, version, architectures):
@@ -1188,6 +1203,87 @@ def test_a_strata_gguf_skips_llama_cpp_gpu_placement(monkeypatch, engine):
 
 
 @pytest.mark.parametrize("engine", ["strata", "auto"])
+@pytest.mark.parametrize("diffusion_kind", [False, None])
+def test_a_strata_gguf_skips_the_llama_server_reasoning_budget_check(
+    monkeypatch, engine, diffusion_kind
+):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.inference import LoadRequest
+    from routes import inference as api
+
+    def no_llama_server(*_args, **_kwargs):
+        raise ValueError("llama-server not found")
+
+    backend = SimpleNamespace(
+        _find_llama_server_binary = lambda: None,
+        validate_reasoning_budget_capabilities = no_llama_server,
+    )
+    monkeypatch.setattr(api, "get_llama_cpp_backend", lambda: backend)
+    config = SimpleNamespace(is_gguf = True, is_lora = False, gguf_file = "/m/x.gguf")
+    request = LoadRequest(model_path = "/m/x.gguf", engine = engine, reasoning_budget = 512)
+
+    check = api._validate_reasoning_budget_preflight(config, diffusion_kind, None, request)
+    if engine == "auto":
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(check)
+        assert refused.value.status_code == 400
+        return
+    asyncio.run(check)
+
+
+@pytest.mark.parametrize("engine", ["strata", "auto"])
+def test_saved_llama_server_args_never_refuse_a_strata_gguf(monkeypatch, engine):
+    import asyncio
+
+    from fastapi import HTTPException
+    from models.inference import ValidateModelRequest
+    from routes import inference as api
+    from test_chat_load_during_training import _model_cfg
+
+    repo = "unsloth/model-GGUF"
+    config = _model_cfg(identifier = repo, display_name = repo, is_gguf = True, is_audio = False)
+    guarded = {}
+
+    async def options(*_args):
+        return {}
+
+    async def placement(*_args):
+        return api._LoadPlacement(None, None, False, False)
+
+    async def supported(request):
+        return request
+
+    monkeypatch.setattr(
+        api, "_resolve_model_identifier_for_request", lambda *_a, **_k: (repo, repo, False)
+    )
+    monkeypatch.setattr(api.ModelConfig, "from_identifier", lambda **_k: config)
+    monkeypatch.setattr(api, "load_inference_config", lambda *_a, **_k: {})
+    monkeypatch.setattr(api, "_managed_engine_options", options)
+    monkeypatch.setattr(api, "_managed_engine_request", supported)
+    monkeypatch.setattr(api, "_prepare_load_placement", placement)
+    monkeypatch.setattr(api, "_effective_parallel_slots", lambda slots, **_k: slots)
+    monkeypatch.setattr(
+        api, "_guard_chat_load_against_training", lambda *_a, **kw: guarded.update(kw)
+    )
+    request = ValidateModelRequest(
+        model_path = repo,
+        gguf_variant = "Q4_K_M",
+        engine = engine,
+        n_parallel = 4,
+        llama_extra_args = ["--batch-size", "2"],
+    )
+    check = api.validate_model(request, current_subject = "test-user")
+    if engine == "auto":
+        with pytest.raises(HTTPException, match = "--batch-size 2"):
+            asyncio.run(check)
+        return
+    assert asyncio.run(check).valid
+    assert guarded["llama_extra_args"] == []
+
+
+@pytest.mark.parametrize("engine", ["strata", "auto"])
 def test_a_resident_llama_cpp_gguf_does_not_answer_a_strata_load(engine):
     import asyncio
     from unittest.mock import patch
@@ -2030,7 +2126,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     ]
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": devices})
     monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700, r9700])
-    assert managed_engine._windows_rows_matching_hip() == {1: True}
+    assert managed_engine._windows_amd_selection() == ({1: True}, None)
 
     class Reached(Exception):
         pass
@@ -2067,7 +2163,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     devices[2] = {**devices[2], "name": "AMD Radeon Graphics"}
     for names in ([r9700, r9700, igpu], [r9700], None):
         monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda names = names: names)
-        assert managed_engine._windows_rows_matching_hip() is None
+        assert managed_engine._windows_amd_selection() == (None, None)
     trio = [
         {"index": 0, "name": "AMD Radeon RX 7900 XTX"},
         {"index": 1, "name": "AMD Radeon RX6500 XT"},
@@ -2079,7 +2175,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         "_windows_amd_adapter_names",
         lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 7900 XTX", "AMD Radeon RX 9070 XT"],
     )
-    assert managed_engine._windows_rows_matching_hip() == {2: True}
+    assert managed_engine._windows_amd_selection() == ({2: True}, None)
     swapped = [
         {"index": 0, "name": "AMD Radeon RX 5700 XT"},
         {"index": 1, "name": "AMD Radeon RX6500 XT"},
@@ -2090,7 +2186,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         "_windows_amd_adapter_names",
         lambda: ["AMD Radeon RX 6500 XT", "AMD Radeon RX 5700 XT"],
     )
-    assert managed_engine._windows_rows_matching_hip() is None
+    assert managed_engine._windows_amd_selection() == (None, None)
     swapped_with_igpu = [
         {"index": 0, "name": r9700},
         {"index": 1, "name": "AMD Radeon RX 9070 XT"},
@@ -2102,7 +2198,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     monkeypatch.setattr(
         managed_engine, "_windows_amd_adapter_names", lambda: ["AMD Radeon RX 9070 XT", r9700, igpu]
     )
-    assert managed_engine._windows_rows_matching_hip() is None
+    assert managed_engine._windows_amd_selection() == (None, None)
     four = [*swapped_with_igpu, {"index": 3, "name": r9700}]
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": four})
     monkeypatch.setattr(
@@ -2110,7 +2206,7 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
         "_windows_amd_adapter_names",
         lambda: ["AMD Radeon RX 9070 XT", r9700, igpu, r9700],
     )
-    assert managed_engine._windows_rows_matching_hip() == {2: False, 3: True}
+    assert managed_engine._windows_amd_selection() == ({2: False, 3: True}, None)
     monkeypatch.setattr(
         managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 2, 3, 1]
     )
@@ -2121,7 +2217,86 @@ def test_strata_on_windows_skips_gpu_ids_windows_lists_as_another_card(monkeypat
     pair = [{"index": 0, "name": r9700}, {"index": 1, "name": igpu, "unified_memory": True}]
     monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": pair})
     monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: [igpu, r9700])
-    assert managed_engine._windows_rows_matching_hip() is None
+    monkeypatch.setattr(hardware, "_rocm_visibility_mask_active", lambda: False)
+    assert managed_engine._windows_amd_selection() == (None, 0)
+
+
+R9700, IGPU = "AMD Radeon AI PRO R9700", "AMD Radeon(TM) Graphics"
+CARD, INTEGRATED = {"name": R9700}, {"name": "AMD Radeon Graphics", "unified_memory": True}
+
+
+@pytest.mark.parametrize(
+    "mask, devices, windows, picked, card_args",
+    [
+        (None, [CARD, INTEGRATED], [IGPU, R9700], [0], ["--set", "HIP_VISIBLE_DEVICES=0"]),
+        (None, [INTEGRATED, CARD], [R9700, IGPU], [1], ["--set", "HIP_VISIBLE_DEVICES=1"]),
+        (None, [INTEGRATED, CARD], [R9700, IGPU], None, ["--set", "HIP_VISIBLE_DEVICES=1"]),
+        (None, [CARD], [IGPU, R9700], [0], ["--set", "HIP_VISIBLE_DEVICES=0"]),
+        (None, [INTEGRATED, CARD], [IGPU, R9700], [1], ["--gpu", "1"]),
+        (None, [CARD], [R9700], [0], ["--gpu", "0"]),
+        (None, [CARD, INTEGRATED], None, [0], ["--gpu", "0"]),
+        (None, [CARD, CARD, INTEGRATED], [IGPU, R9700, R9700], [1], ["--gpu", "1"]),
+        (None, [CARD], [IGPU, R9700, R9700], [0], ["--gpu", "0"]),
+        ("HIP_VISIBLE_DEVICES", [CARD], [IGPU, R9700, R9700], [0], ["--gpu", "0"]),
+        ("HIP_VISIBLE_DEVICES", [CARD], [IGPU, R9700], [0], ["--gpu", "0"]),
+        ("CUDA_VISIBLE_DEVICES", [CARD], [IGPU, R9700], [0], ["--gpu", "0"]),
+        (None, [CARD, INTEGRATED], [IGPU, R9700], [1], ["--gpu", "1"]),
+    ],
+)
+def test_strata_on_windows_names_the_only_discrete_card_by_hip_index(
+    tmp_path, monkeypatch, mask, devices, windows, picked, card_args
+):
+    from core.inference import engine_strata, managed_engine
+    from core.inference.managed_engine import ManagedEngine
+    from utils import hf_cache_settings
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Windows")
+    for name in (
+        "ROCR_VISIBLE_DEVICES",
+        "HIP_VISIBLE_DEVICES",
+        "CUDA_VISIBLE_DEVICES",
+        "GPU_DEVICE_ORDINAL",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    if mask:
+        monkeypatch.setenv(mask, "0")
+    devices = [{"index": index, **device} for index, device in enumerate(devices)]
+    monkeypatch.setattr(hardware, "get_backend_visible_gpu_info", lambda: {"devices": devices})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: windows)
+    if picked is None:
+        monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "rocm"})
+        monkeypatch.setattr(managed_engine, "support_reason", lambda *args: None)
+        monkeypatch.setattr(managed_engine, "resolve_requested_gpu_ids", lambda ids: [0, 1])
+        monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
+        monkeypatch.setattr(managed_engine, "installed", lambda engine: {"profile_digest": "ok"})
+        monkeypatch.setattr(managed_engine, "profile_digest", lambda engine: "ok")
+        monkeypatch.setattr(managed_engine, "stale", lambda info: False)
+        request = SimpleNamespace(gpu_ids = None, gguf_variant = "Q4_K_M")
+        picked = managed_engine.validate_load("strata", request)
+        assert picked == [1]
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path / "engines")
+    monkeypatch.setattr(
+        hf_cache_settings,
+        "get_hf_cache_paths",
+        lambda: SimpleNamespace(hub_cache = tmp_path / "hub", source = "default"),
+    )
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"gguf")
+    argv, _, _ = ManagedEngine("strata")._server_command(
+        {"path": str(tmp_path / "engines" / "strata"), "platform": "rocm"},
+        {"HF_HUB_CACHE": str(tmp_path / "hub")},
+        picked,
+        {},
+        "org/m-GGUF",
+        str(model),
+        8000,
+        None,
+    )
+    option, value = card_args
+    assert "--" in argv
+    assert argv[argv.index(option) + 1] == value
+    assert ("--gpu" in argv) != ("--set" in argv)
 
 
 @pytest.mark.parametrize("system", ["Linux", "Windows"])
@@ -2362,6 +2537,175 @@ def test_a_local_model_prefers_the_persistent_library_over_retired_installs(
     assert argv[argv.index("--data-dir") + 1] == library
 
 
+@pytest.fixture
+def strata_library(tmp_path, monkeypatch):
+    from core.inference import engine_strata
+    from utils import hf_cache_settings
+
+    root = tmp_path / "engines"
+    env = root / "strata/env-current"
+    env.mkdir(parents = True)
+    (env / engine_specs.INSTALLED_MARKER).touch()
+    (env.parent / "active.json").write_text(json.dumps({"directory": env.name}))
+    hub = tmp_path / "hub"
+    monkeypatch.setattr(engine_install, "engine_root", lambda: root)
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(
+        hf_cache_settings, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = hub)
+    )
+    monkeypatch.setitem(engine_strata._QWEN4_BUILDS, "UD-IQ4_XS", 4)
+    monkeypatch.setitem(engine_strata._QWEN4_BUILDS, "UD-IQ3_XXS", 3)
+    monkeypatch.setattr(engine_strata, "_TABLE_BYTES", 2)
+    return engine_strata.cached_catalog_models, env, hub / ".unsloth-strata"
+
+
+_STRATA_TABLE = "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+_STRATA_ROW = {"repo_id": "unsloth/Qwen4-35B-A3B-GGUF", "quant": "UD-IQ4_XS"}
+
+
+def _strata_shards(data, *, table = True):
+    folder = data / "models/qwen4-35b-a3b"
+    folder.mkdir(parents = True)
+    first = folder / "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+    first.write_bytes(b"GGUF")
+    if table:
+        (folder / _STRATA_TABLE).write_bytes(b"gg")
+    return first
+
+
+def test_strata_reports_complete_builds(strata_library):
+    scan, _, library = strata_library
+    first = _strata_shards(library)
+    first.with_name(first.name.replace("IQ4_XS", "IQ3_XXS")).write_bytes(b"ggg")
+    assert scan() == [_STRATA_ROW, {**_STRATA_ROW, "quant": "UD-IQ3_XXS"}]
+
+
+def test_strata_omits_a_partial_build(strata_library):
+    scan, _, library = strata_library
+    first = _strata_shards(library)
+    first.rename(first.with_suffix(".gguf.part"))
+    assert scan() == []
+    first.write_bytes(b"GGUF")
+    assert scan() == []
+
+
+@pytest.mark.parametrize("missing_table", [True, False])
+def test_strata_omits_incomplete_shards(strata_library, missing_table):
+    scan, _, library = strata_library
+    first = _strata_shards(library, table = not missing_table)
+    if not missing_table:
+        first.write_bytes(b"GGU")
+    assert scan() == []
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_reports_a_prepared_profile(strata_library, tmp_path, monkeypatch, system):
+    scan, env, _ = strata_library
+    monkeypatch.setattr("core.inference.engine_strata.platform.system", lambda: system)
+    library = env / ("models" if system == "Windows" else "share/strata")
+    native = _strata_shards(library)
+    table = native.with_name(_STRATA_TABLE)
+    folder = native.parent / "prepared/UD-IQ4_XS" if system == "Windows" else native.parent
+    folder.mkdir(parents = True, exist_ok = True)
+    native = native.rename(folder / "trunk40.gguf")
+    pack = library / "packs/qwen4-35b-a3b-ud-iq4_xs"
+    tokenizer = pack / "tokenizer"
+    tokenizer.mkdir(parents = True)
+    (tokenizer / "vocab.json").touch()
+    experts = native.with_name("expert-profile-40x256.bin")
+    experts.touch()
+    profile_dir = env / ("install" if system == "Windows" else "share/strata/install")
+    profile = profile_dir / "strata-qwen4-35b-a3b-ud-iq4_xs.json"
+    profile.parent.mkdir(parents = True)
+
+    args = [
+        "--native",
+        str(native),
+        "--ple-gguf",
+        str(table),
+        "--pack",
+        str(pack),
+        "--expert-profile",
+        str(experts),
+    ]
+    draft = folder / "mtp-rt"
+    draft.mkdir()
+    profile.write_text(
+        json.dumps({"args": args, "tokenizer": str(tokenizer), "qwen4_mtp": str(draft)})
+    )
+    assert scan() == []
+    (pack / "native_experts.txt").touch()
+    assert scan() == []
+    (draft / "dense.bin").touch()
+    assert scan() == [_STRATA_ROW]
+    build = _STRATA_ROW["quant"]
+    gguf = f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    engine = engine_specs.SERVER_ENGINES["strata"]
+    launch = _launch(
+        tmp_path,
+        env_path = env,
+        model_path = None,
+        served_name = _STRATA_ROW["repo_id"],
+        options = {"gguf_file": gguf, "strata_local_only": True},
+    )
+    argv = engine.command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == library
+    assert argv[argv.index("--model-path") + 1] == table.parent
+    table.unlink()
+    assert scan() == []
+    with pytest.raises(ValueError, match = "no longer available"):
+        engine.command(launch)
+
+
+@pytest.mark.parametrize("system", ["Linux", "Windows"])
+def test_strata_reports_a_build_in_an_older_install(strata_library, monkeypatch, system):
+    from core.inference import engine_strata
+
+    scan, env, library = strata_library
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: system)
+    first = _strata_shards(library, table = False)
+    first.rename(first.with_suffix(".gguf.part"))
+    old = env.with_name("env-old")
+    _strata_shards(old / ("models" if system == "Windows" else "share/strata"))
+    (old / engine_specs.INSTALLED_MARKER).touch()
+    assert scan() == [_STRATA_ROW]
+
+
+def test_strata_reload_skips_a_library_missing_the_shared_table(strata_library, tmp_path):
+    scan, env, library = strata_library
+    first = _strata_shards(library)
+    _strata_shards(env / "share/strata", table = False)
+    assert scan() == [_STRATA_ROW]
+    launch = _launch(
+        tmp_path,
+        env_path = env,
+        model_path = None,
+        hub_cache = library.parent,
+        served_name = _STRATA_ROW["repo_id"],
+        options = {"gguf_file": f"UD-IQ4_XS/{first.name}", "strata_local_only": True},
+    )
+    argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == library
+    assert argv[argv.index("--model-path") + 1] == first.parent
+
+
+def test_strata_cached_models_route_returns_only_repo_and_quant(strata_library):
+    from auth.authentication import get_current_subject
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes.engines import router
+
+    _, _, library = strata_library
+    _strata_shards(library)
+    app = FastAPI()
+    app.include_router(router, prefix = "/api/engines")
+    app.dependency_overrides[get_current_subject] = lambda: "member"
+    with TestClient(app) as client:
+        response = client.get("/api/engines/strata/cached-models")
+    assert response.status_code == 200
+    assert response.json() == [_STRATA_ROW]
+
+
 def test_strata_counts_tool_call_history_without_changing_the_chat_request():
     import copy
 
@@ -2397,3 +2741,184 @@ def test_strata_counts_tool_call_history_without_changing_the_chat_request():
         {"type": "tool_use", "id": "b", "name": "time", "input": {}},
     ]
     assert [m["content"][0]["tool_use_id"] for m in received["messages"][1:]] == ["b", "a"]
+
+
+@pytest.fixture()
+def strata_on_rocm(monkeypatch):
+    from utils.hardware import amd, hardware
+
+    strata = engine_specs.SERVER_ENGINES["strata"]
+    for name in (
+        "HIP_VISIBLE_DEVICES",
+        "ROCR_VISIBLE_DEVICES",
+        "CUDA_VISIBLE_DEVICES",
+        "GPU_DEVICE_ORDINAL",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setattr(engine_specs.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(engine_specs.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(engine_install, "gpu_platform", lambda: "rocm")
+    monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {})
+    monkeypatch.setattr(type(strata), "install_reason", lambda self: None)
+    monkeypatch.setattr(hardware, "DETECTION_COMPLETE", threading.Event())
+    monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", (0.0, {}))
+
+    def kfd(*targets):
+        monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: list(targets) or None)
+
+    kfd()
+    return kfd
+
+
+def _inventory(monkeypatch, *devices):
+    from utils.hardware import hardware
+    found = {"devices": [{"vendor": "amd", **device} for device in devices]}
+    monkeypatch.setattr(hardware, "get_physical_gpu_inventory", lambda *, block = True: found)
+
+
+def test_strata_is_not_offered_on_an_amd_gpu_it_has_no_build_for(strata_on_rocm):
+    strata_on_rocm("gfx90c")
+    reason = engine_install.support_reason("strata")
+    assert reason and "no build for this AMD GPU (found gfx90c)" in reason
+    strata_on_rocm("gfx1201")
+    assert engine_install.support_reason("strata") is None
+
+
+def test_strata_checks_the_picked_amd_gpu_on_an_apu_with_a_card(strata_on_rocm):
+    strata_on_rocm("gfx90c", "gfx1100")
+    assert engine_install.support_reason("strata") is None
+    assert "found gfx90c" in engine_install.support_reason("strata", 0)
+    assert engine_install.support_reason("strata", 1) is None
+
+
+def test_strata_status_ignores_a_hidden_supported_card(strata_on_rocm, monkeypatch, tmp_path):
+    from utils.hardware import hardware
+
+    strata_on_rocm("gfx90c", "gfx1100")
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path)
+    monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.CPU)
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    assert "found gfx90c" in engine_install.status("strata")["unsupported_reason"]
+    hardware.DETECTION_COMPLETE.set()
+    assert "found gfx90c" in engine_install.status("strata")["unsupported_reason"]
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "1")
+    assert engine_install.status("strata")["unsupported_reason"] is None
+
+
+def test_strata_auto_load_skips_an_apu_it_has_no_build_for(strata_on_rocm, monkeypatch):
+    from core.inference import managed_engine
+
+    class Reached(Exception):
+        pass
+
+    def card_numbers(name, platform, ids):
+        raise Reached(ids)
+
+    strata_on_rocm("gfx1036", "gfx1100")
+    monkeypatch.setattr(managed_engine, "profile", lambda engine: {"platform": "rocm"})
+    monkeypatch.setattr(managed_engine, "_windows_amd_adapter_names", lambda: None)
+    monkeypatch.setattr(
+        managed_engine, "resolve_requested_gpu_ids", lambda ids: list(ids) if ids else [0, 1]
+    )
+    monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
+    monkeypatch.setattr(managed_engine, "_card_numbers", card_numbers)
+    with pytest.raises(Reached) as reached:
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = None))
+    assert reached.value.args == ([1],)
+    with pytest.raises(ValueError, match = "GPU 0: Strata has no build.*found gfx1036"):
+        managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = [0]))
+
+
+def test_strata_judges_the_kernel_target_under_an_hsa_override(strata_on_rocm, monkeypatch):
+    strata_on_rocm("gfx1034")
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+    monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {0: "gfx1030"})
+    assert "found gfx1034" in engine_install.support_reason("strata")
+    assert "found gfx1034" in engine_install.support_reason("strata", 0)
+
+
+def test_strata_is_not_offered_when_unsloth_can_use_no_amd_gpu(strata_on_rocm, monkeypatch):
+    from utils.hardware import hardware
+
+    strata_on_rocm("gfx1100")
+    monkeypatch.setattr(hardware, "get_parent_visible_gpu_ids", lambda: [])
+    assert engine_install.support_reason("strata") is None
+    hardware.DETECTION_COMPLETE.set()
+    assert "no AMD GPU it can assign" in engine_install.support_reason("strata")
+
+
+def test_strata_is_offered_where_a_mask_names_the_gpu_cpu_torch_cannot_see(
+    strata_on_rocm, monkeypatch
+):
+    from utils.hardware import hardware
+
+    strata_on_rocm("gfx1100")
+    monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.CPU)
+    monkeypatch.setattr(hardware, "get_physical_gpu_count", lambda: 0)
+    hardware.DETECTION_COMPLETE.set()
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0")
+    assert engine_install.support_reason("strata") is None
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES")
+    monkeypatch.delenv("ROCR_VISIBLE_DEVICES", raising = False)
+    assert "no AMD GPU it can assign" in engine_install.support_reason("strata")
+
+
+def test_strata_reads_the_amd_inventory_where_there_is_no_kfd(strata_on_rocm, monkeypatch):
+    _inventory(monkeypatch, {"gfx": "gfx90c"})
+    assert "found gfx90c" in engine_install.support_reason("strata")
+    assert "found gfx90c" in engine_install.support_reason("strata", 0)
+    assert engine_install.support_reason("strata", 1) is None
+
+
+def test_strata_passes_when_an_amd_gpu_in_the_inventory_has_no_target(strata_on_rocm, monkeypatch):
+    _inventory(monkeypatch, {"gfx": "gfx1034"})
+    assert "found gfx1034" in engine_install.support_reason("strata")
+    _inventory(monkeypatch, {"gfx": "gfx1034"}, {"gfx": None})
+    assert engine_install.support_reason("strata") is None
+
+
+def test_strata_names_a_blank_inventory_gfx_from_the_card_name(strata_on_rocm, monkeypatch):
+    rx6500 = {"name": "AMD Radeon RX6500 XT", "gfx": "gfx1034"}
+    _inventory(monkeypatch, {"name": "AMD Radeon RX 5700 XT"}, rx6500)
+    assert "found gfx1010, gfx1034" in engine_install.support_reason("strata")
+    _inventory(monkeypatch, {"name": "AMD Radeon RX 6800"}, rx6500)
+    assert engine_install.support_reason("strata") is None
+
+
+def test_strata_cannot_map_a_pick_through_a_multi_gpu_inventory(strata_on_rocm, monkeypatch):
+    _inventory(monkeypatch, {"gfx": "gfx1034"})
+    assert "found gfx1034" in engine_install.support_reason("strata", 0)
+    _inventory(monkeypatch, {"gfx": "gfx1034"}, {"gfx": "gfx1100"})
+    assert engine_install.support_reason("strata", 0) is None
+
+
+def test_strata_passes_when_torch_names_only_some_amd_gpus(strata_on_rocm, monkeypatch):
+    torch = SimpleNamespace(cuda = SimpleNamespace(device_count = lambda: 2))
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(engine_install, "_known_rocm_gpu_arches", lambda *, wait: {0: "gfx1034"})
+    _inventory(monkeypatch, {"gfx": "gfx1034"})
+    assert engine_install.support_reason("strata") is None
+    assert "found gfx1034" in engine_install.support_reason("strata", 0)
+    assert engine_install.support_reason("strata", 1) is None
+    torch.cuda.device_count = lambda: 1
+    assert "found gfx1034" in engine_install.support_reason("strata")
+
+
+def test_strata_waits_for_the_first_windows_inventory_read(strata_on_rocm, monkeypatch):
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", None)
+    monkeypatch.setattr(hardware, "_schedule_physical_gpu_inventory_refresh", lambda: None)
+    # Before the first read lands, a non-blocking status must not call an off-list card allowed.
+    assert (
+        engine_install.support_reason("strata", wait = False) == "Checking for a supported AMD GPU."
+    )
+    devices = {
+        "available": True,
+        "devices": [{"vendor": "amd", "gfx": "gfx1034"}],
+        "unknown": False,
+    }
+    monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", (time.monotonic(), devices))
+    assert "found gfx1034" in engine_install.support_reason("strata", wait = False)

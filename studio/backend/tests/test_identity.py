@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Clients check a nonce HMAC keyed by the same-user install secret before sending any credential."""
-
 import base64
 import hashlib
 import hmac
@@ -55,7 +53,6 @@ def test_proof_differs_when_secret_differs(tmp_path, monkeypatch):
 
 
 def _identity_client() -> TestClient:
-    # routes.auth pulls in heavy deps; skip if missing, the crypto is covered above.
     try:
         from routes.auth import router
     except Exception as exc:  # pragma: no cover - environment-dependent

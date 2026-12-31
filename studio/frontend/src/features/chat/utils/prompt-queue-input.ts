@@ -3,7 +3,6 @@
 
 export const PROMPT_QUEUE_DRAG_TYPE = "application/x-unsloth-prompt-queue-item";
 
-/** Never claim other drags: the page dropzone skips prevented events, dropping the file. */
 export function isPromptQueueDragTypes(
   types: ArrayLike<string> | undefined | null,
 ): boolean {
@@ -11,7 +10,7 @@ export function isPromptQueueDragTypes(
   return Array.from(types).includes(PROMPT_QUEUE_DRAG_TYPE);
 }
 
-/** Alt disqualifies it: Windows reports AltGr as Ctrl+Alt. */
+/** AltGr is Ctrl+Alt on Windows. */
 export function isPromptQueueChord(event: {
   key: string;
   shiftKey: boolean;
@@ -23,7 +22,6 @@ export function isPromptQueueChord(event: {
   return event.metaKey || event.ctrlKey;
 }
 
-/** Starting a queue awaits hydration; plain Enter must not send the text in that gap. */
 export function hasPendingPromptQueueStart(
   reservations: Iterable<{ cancelled: boolean; threadId: string | null }>,
   threadId: string | null,
@@ -35,7 +33,6 @@ export function hasPendingPromptQueueStart(
   return false;
 }
 
-/** Excludes the wait mode, which can flip mid-read and split one prompt across two keys. */
 export function pastedTextQueueKey(
   threadId: string | null,
   text: string,

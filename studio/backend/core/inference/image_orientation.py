@@ -6,17 +6,15 @@ from typing import Any
 
 
 def exif_upright(image: Any) -> Any:
-    """*image* turned per its EXIF orientation, or *image* itself when nothing turns it."""
     from PIL import Image
 
-    # Not getexif(): it also recovers orientation from XMP/ImageMagick profiles Chromium ignores.
+    # getexif() also reads XMP; Chromium does not.
     exif = Image.Exif()
     try:
         if image.info.get("exif"):
             exif.load(image.info["exif"])
     except Exception:  # noqa: BLE001 - a malformed block leaves it unrotated, as the preview
         return image
-    # WebP orientation: Chromium ignores it, WebKit applies it; TIFF applies it on load.
     method = {
         2: Image.Transpose.FLIP_LEFT_RIGHT,
         3: Image.Transpose.ROTATE_180,

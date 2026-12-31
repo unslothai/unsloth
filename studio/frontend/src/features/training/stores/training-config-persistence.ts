@@ -20,6 +20,7 @@ import type {
   TrainingMethodProvenance,
 } from "../types/config";
 import { drafterStateFrom } from "../lib/drafter-config";
+import { EMBEDDING_WARMUP_RATIO } from "../lib/embedding-warmup";
 import {
   createHfBrowseDatasetSelection,
   createUploadBrowseDatasetSelection,
@@ -245,12 +246,10 @@ function migrateThroughVersion21(
   version: number,
 ): void {
   if (version < 21) {
-    // currentStep belonged to the removed onboarding wizard and would otherwise persist forever.
     Reflect.deleteProperty(state, "currentStep");
   }
 }
 
-// Recover the pre-CPT slots from the defaults advancedSettingsBaseline froze.
 function migrateThroughVersion22(
   state: PersistedTrainingConfig,
   version: number,
@@ -295,8 +294,7 @@ function migrateThroughVersion22(
   }
 }
 
-// Drafter training arrived in 23: older state has no drafter keys, and a hand-edited or
-// partially written one must never turn the phase on.
+// A hand-edited or partial pre-23 state must never turn drafter training on.
 function migrateThroughVersion23(
   state: PersistedTrainingConfig,
   version: number,
@@ -316,8 +314,7 @@ function migrateThroughVersion23(
   );
 }
 
-// Before 25 the default was 0 and nothing recorded who set it, so a saved 0 is almost always the old
-// default; it moves to Auto once (an explicit Off from before 25 too, and is kept after that).
+// A pre-25 saved 0 was usually the default, so it moves to Auto once, explicit Off included.
 function migrateThroughVersion25(
   state: PersistedTrainingConfig,
   version: number,
@@ -470,7 +467,7 @@ export function mergeTrainingConfig(
   for (const key of ["packing", "trainOnCompletions"] as const) {
     const explicit = choices?.[key];
     if (typeof explicit === "boolean") trainingToggleChoices[key] = explicit;
-    // Older drafts did not record provenance. Preserve saved booleans instead of guessing away an opt-out.
+    // Without recorded choices, keep saved booleans rather than guess away an opt-out.
     else if (choices === undefined && typeof persistedState[key] === "boolean") {
       trainingToggleChoices[key] = persistedState[key];
     }
@@ -481,6 +478,15 @@ export function mergeTrainingConfig(
     wandbToken: current.wandbToken,
     trainOnCompletions,
     trainingToggleChoices,
+    // Saved before the ratio was: steps unlike the preset's are the user's.
+    warmupRatio:
+      persistedState.warmupRatio !== undefined
+        ? persistedState.warmupRatio
+        : advancedSettingsBaseline?.warmupSteps !== undefined &&
+            persistedState.warmupSteps !== undefined &&
+            persistedState.warmupSteps !== advancedSettingsBaseline.warmupSteps
+          ? null
+          : EMBEDDING_WARMUP_RATIO,
     modelDefaultsAppliedFor,
     advancedSettingsBaseline,
     trainOnCompletionsDefaultPendingFor,

@@ -3,29 +3,31 @@
 
 import { useEffect, useState } from "react";
 import { pdfjs } from "react-pdf";
+import { sendsPixels } from "./pdf-pictures";
 
 export type PdfWorker = {
   worker: InstanceType<typeof pdfjs.PDFWorker>;
   loaded: Set<{ destroy(): Promise<void> }>;
+  options: { isOffscreenCanvasSupported?: false };
 };
 
-/** Own worker per viewer: unpdf's globalThis.pdfjsWorker is another PDF.js version, which PDF.js would adopt. */
 export function usePdfWorker(enabled: boolean): PdfWorker | null {
   const [state, setState] = useState<PdfWorker | null>(null);
   useEffect(() => {
     if (!enabled) return;
-    const port = new Worker(pdfjs.GlobalWorkerOptions.workerSrc, {
-      type: "module",
-    });
+    const pixels = sendsPixels();
+    const port = pixels
+      ? new Worker(new URL("./pdf-pixels.worker.ts", import.meta.url), { type: "module" })
+      : new Worker(pdfjs.GlobalWorkerOptions.workerSrc, { type: "module" });
     const next: PdfWorker = {
       worker: pdfjs.PDFWorker.create({ port }),
       loaded: new Set(),
+      options: pixels ? { isOffscreenCanvasSupported: false } : {},
     };
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setState(next);
     return () => {
       setState(null);
-      // PDF.js frees a document's fonts only once the worker answers its Terminate.
       void Promise.allSettled(
         [...next.loaded].map((doc) => doc.destroy()),
       ).then(() => {

@@ -80,6 +80,7 @@ export { useEmbeddingPinsStore } from "./stores/embedding-pins-store";
 export {
   type EmbeddingSwitchResult,
   ejectEmbeddingModel,
+  MULTILINGUAL_EMBEDDING_MODEL,
   embeddingModelName,
   embeddingModelOwner,
   switchEmbeddingModel,
@@ -139,6 +140,7 @@ export {
   sttModelVariant,
   useVoiceSettingsStore,
   withSttVariant,
+  type SttDevice,
 } from "./stores/voice-settings-store";
 export type { Palette, ResolvedTheme, Theme } from "./stores/theme-store";
 

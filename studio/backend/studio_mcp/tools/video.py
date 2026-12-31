@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``generate_video``: starts a video job; get_job follows it."""
-
 from __future__ import annotations
 
 import json
@@ -15,8 +13,11 @@ from pydantic import Field
 from studio_mcp import video_queue
 from studio_mcp.caller import current_caller
 from studio_mcp.inputs import (
+    SKIP_BLANK_AUDIOS,
+    SKIP_BLANK_IMAGES,
     AudioInput,
     ImageInput,
+    OptionalImageInput,
     audio_ref,
     data_url,
     resolve_image,
@@ -29,11 +30,8 @@ from utils.upload_limits import (
     VIDEO_INPUT_REFERENCE_MAX_BYTES,
 )
 
-# /v1/videos takes a reference audio of at most 24 MB.
 MAX_REFERENCE_AUDIO_BYTES = 24 * 1024 * 1024
-# /v1/videos takes at most this many frames (MAX_VIDEO_NUM_FRAMES).
 MAX_NUM_FRAMES = 1024
-# One /v1/videos request carries about 32 MB of images once base64-encoded.
 TOO_MANY_IMAGE_BYTES = (
     "The images together are larger than the 32 MB one video request takes; "
     "send fewer or smaller images."
@@ -41,13 +39,13 @@ TOO_MANY_IMAGE_BYTES = (
 
 
 def _refuse_large_audio(caller: Any, audio: AudioInput) -> None:
-    """Refuse audio over the video cap before audio_ref reads and stores it."""
+    """Refuse audio over the cap before audio_ref stores it."""
     size = None
     if audio.path is not None and caller.reads_host_files:
         try:
             size = Path(audio.path).expanduser().stat().st_size
         except OSError:
-            return  # audio_ref reports the missing file
+            return
     elif audio.data_base64 is not None:
         size = len(audio.data_base64) * 3 // 4
     if size is not None and size > MAX_REFERENCE_AUDIO_BYTES:
@@ -69,10 +67,10 @@ async def generate_video(
         ),
     ] = None,
     size: Optional[str] = None,
-    first_frame: Optional[ImageInput] = None,
+    first_frame: OptionalImageInput = None,
     model: Optional[str] = None,
     last_frame: Annotated[
-        Optional[ImageInput],
+        OptionalImageInput,
         Field(description = "Image the clip ends on (studio_status video.supports_last_frame)."),
     ] = None,
     reference_images: Annotated[
@@ -81,6 +79,7 @@ async def generate_video(
             max_length = 9,
             description = "Up to 9 subject, style or scene references, called <Picture 1>, <Picture 2>, ... in the prompt (studio_status video.references).",
         ),
+        SKIP_BLANK_IMAGES,
     ] = None,
     reference_audios: Annotated[
         Optional[list[AudioInput]],
@@ -88,6 +87,7 @@ async def generate_video(
             max_length = 3,
             description = "Up to 3 voice or score references of up to 24 MB each, called <Audio 1>, ... in the prompt; they need reference_images.",
         ),
+        SKIP_BLANK_AUDIOS,
     ] = None,
     negative_prompt: Annotated[
         Optional[str], Field(description = "What the video should avoid.")
@@ -121,18 +121,12 @@ async def generate_video(
         Field(ge = 1, le = 120, description = "Playback frame rate; left out, the model's default."),
     ] = None,
 ) -> VideoJobRef:
-    """Start a video with the video model loaded in Unsloth Studio (<<load_model: load_model(kind="video") first | the user loads one on the Video page, or name one in ``model``>>) and return its job at once.
-    Follow it with get_job(kind="video", id=..., wait_s=50) until it is completed, which returns a thumbnail and the video's URL.
-    Unsloth Studio renders one video at a time: a call made while one runs is queued and rendered after it, so start every shot at once.
-    ``seconds`` is a number or a string and ``size`` is "WIDTHxHEIGHT" from studio_status video.size_presets; leave them out to use the model's defaults.
-    ``model`` names a video model for Unsloth Studio to switch to when its automatic model switching is on; otherwise the loaded model runs.
-    ``first_frame`` starts the video from an image and ``last_frame`` ends it on one, where the model takes it.
-    ``reference_images`` and ``reference_audios`` condition a references model (studio_status video.references).
-    The job carries the ``seed`` it used; pass it again with the same settings to repeat a take.
-    studio_status video.prompt_hint says how the loaded model reads prompts."""
+    """Start a video with the loaded video model (<<load_model: load_model(kind="video") first | the user loads one on the Video page, or name one in ``model``>>); follow it with get_job(kind="video", id=..., wait_s=50).
+    Videos are queued: start every shot at once. ``size``: "WIDTHxHEIGHT" from studio_status video.size_presets; video.prompt_hint says how to write prompts.
+    ``first_frame`` and ``last_frame``: the images it starts and ends on. ``reference_images`` and ``reference_audios``: for a references model. The same ``seed`` and settings repeat a take."""
     caller = current_caller()
     if isinstance(seconds, str) and seconds.strip().lower() in ("", "auto"):
-        seconds = None  # /v1/videos reads both as an omitted duration
+        seconds = None
     body: dict[str, Any] = {
         "prompt": prompt,
         **present(
@@ -147,9 +141,8 @@ async def generate_video(
             fps = fps,
         ),
     }
-    if reference_audios and not reference_images and first_frame is None:
+    if reference_audios and not reference_images:
         raise ToolError("reference_audios need a reference image to go with: add reference_images.")
-    # Refused here as /v1/videos would, so no audio is uploaded for a call that cannot run.
     if seconds is not None and num_frames is not None:
         raise ToolError("Send seconds or num_frames, not both.")
     if last_frame is not None and (reference_images or reference_audios):
@@ -170,6 +163,9 @@ async def generate_video(
             if budget < 0:
                 raise ToolError(TOO_MANY_IMAGE_BYTES)
             body[key] = data_url(data, mime)
+    if first_frame is not None:
+        # Else MiniMax-H3 loaded for references takes the picture as a subject.
+        body["input_reference_is_first_frame"] = True
     if reference_images:
         body["reference_images"] = await resolve_images(
             caller,
@@ -178,11 +174,8 @@ async def generate_video(
             too_large = TOO_MANY_IMAGE_BYTES,
             max_bytes = VIDEO_INPUT_REFERENCE_MAX_BYTES,
         )
-    # The request size cap counts the encoded body, prompt included. Checked before any audio is
-    # uploaded, with room for the short ids the uploads add, so a refused call stores nothing.
     sized = dict(body)
     if reference_audios:
-        # An id is at most 128 characters.
         sized["reference_audios"] = [{"input_id": "x" * 128} for _ in reference_audios]
     if len(json.dumps(sized)) > VIDEO_INPUT_REFERENCE_JSON_MAX_BYTES:
         raise ToolError(TOO_MANY_IMAGE_BYTES)

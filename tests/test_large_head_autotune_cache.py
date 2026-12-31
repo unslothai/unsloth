@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import importlib.util
 import inspect
 import json
 import os
@@ -14,6 +13,7 @@ import torch
 
 triton = pytest.importorskip("triton")
 
+from kernel_copy import load_kernel_copy  # noqa: E402
 from real_accelerator import has_real_cuda  # noqa: E402
 
 _PATH = os.path.join(
@@ -24,10 +24,7 @@ _KERNELS = ("_lh_fwd", "_lh_bwd_dq", "_lh_bwd_dkdv")
 
 
 def _load(name):
-    spec = importlib.util.spec_from_file_location(name, _PATH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return load_kernel_copy(_PATH, name)
 
 
 @pytest.mark.skipif(not _HAS_CACHE_RESULTS, reason = "Triton without autotune(cache_results=)")
@@ -41,13 +38,12 @@ def test_autotuners_cache_results_and_kill_switch(monkeypatch):
     off = _load("_lh_autotune_cache_off")
     assert off._AUTOTUNE_CACHE_KWARGS == {}
     for name in _KERNELS:
-        # Kill switch: no disk cache, whatever Triton's global setting.
         assert getattr(off, name).cache_results is False, name
 
 
 @pytest.mark.skipif(not _HAS_CACHE_RESULTS, reason = "Triton without autotune(cache_results=)")
 def test_kill_switch_overrides_tritons_global_autotune_cache(monkeypatch):
-    # vLLM exports TRITON_CACHE_AUTOTUNING=1; Triton ORs it into every autotuner's cache_results.
+    # vLLM exports TRITON_CACHE_AUTOTUNING=1; Triton ORs it into cache_results.
     monkeypatch.setenv("TRITON_CACHE_AUTOTUNING", "1")
     monkeypatch.setenv("UNSLOTH_LH_AUTOTUNE_CACHE", "0")
     off = _load("_lh_autotune_cache_off_global_on")
@@ -91,7 +87,7 @@ def _run(tmp_path, tag, env_extra):
     env.pop("TRITON_CACHE_AUTOTUNING", None)
     env.update(env_extra)
     env["TRITON_CACHE_DIR"] = str(tmp_path / "triton_cache")
-    env["UNSLOTH_LH_TILES"] = "0"  # autotuned path on every GPU
+    env["UNSLOTH_LH_TILES"] = "0"
     out = tmp_path / f"{tag}.pt"
     proc = subprocess.run(
         [sys.executable, "-c", _RUN, os.path.abspath(_PATH), str(out)],
@@ -119,10 +115,8 @@ def test_second_process_skips_benchmarking_with_identical_outputs(tmp_path):
     assert not any(second.values()), second
     for a, b in zip(out1, out2):
         assert torch.equal(a, b)
-    # Kill switch re-benchmarks and may pick another config, so outputs are not compared.
     third, _ = _run(tmp_path, "third", {"UNSLOTH_LH_AUTOTUNE_CACHE": "0"})
     assert all(third.values()), third
-    # ... even when Triton's global switch (set by vLLM) would read the warm cache.
     fourth, _ = _run(
         tmp_path, "fourth", {"UNSLOTH_LH_AUTOTUNE_CACHE": "0", "TRITON_CACHE_AUTOTUNING": "1"}
     )

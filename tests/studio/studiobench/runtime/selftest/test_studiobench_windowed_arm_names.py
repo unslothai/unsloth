@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A bad --windowed-arm name is refused before any process is started, so nothing is left running."""
-
 from __future__ import annotations
 
 import sys
@@ -35,13 +33,12 @@ def test_a_typo_is_refused_and_says_which_arms_exist():
 
 
 def test_naming_the_treatment_arm_of_a_run_that_has_no_treatment_is_refused():
-    """Without --ab there is one arm; naming treatment implies a gate that nothing applies."""
     with pytest.raises(SystemExit):
         M._windowed_arms("treatment", ["base"])
 
 
 def test_a_bad_arm_name_is_refused_before_any_process_is_started(monkeypatch):
-    """The refusal must precede the watchdog, install, pacer and browser, which each start something."""
+    """The watchdog, install, pacer and browser each start something."""
     from studiobench import pacer as pacer_mod
     from studiobench.runtime import browser as browser_mod
     from studiobench.runtime import lifecycle

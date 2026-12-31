@@ -1,4 +1,4 @@
-"""Shared pytest configuration for tests/python/."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 
 def pytest_configure(config):

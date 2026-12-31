@@ -1,5 +1,4 @@
-"""RTL bidi contract on chat composers: all three need dir="auto", and the IME
-smoke must drop the dead STUDIO_OLD_PW env var."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -24,7 +23,7 @@ def _block_around(
 
 
 def test_main_composer_has_dir_auto():
-    # Anchor on the inner message input key, which survives the JSX conditional.
+    # The message input key survives the JSX conditional.
     block = _block_around(THREAD_TSX.read_text(encoding = "utf-8"), '"chatComposer.messageInput"')
     assert 'dir="auto"' in block, 'main composer is missing dir="auto"'
 
@@ -73,8 +72,7 @@ def test_ime_playwright_script_does_not_read_studio_old_pw():
 
 
 def test_main_composer_has_stuck_compositionend_watchdog():
-    """Issue #5546: WSL Chrome never emits compositionend after IME commit, so the
-    composer needs a watchdog releasing the composing flag or Send stays disabled."""
+    """#5546: WSL Chrome may never emit compositionend; without a watchdog Send stays disabled."""
     src = THREAD_TSX.read_text(encoding = "utf-8")
     assert (
         "IME_STUCK_TIMEOUT_MS" in src
@@ -94,8 +92,7 @@ def test_compare_composer_has_stuck_compositionend_watchdog():
 
 
 def test_main_composer_keydown_repins_composing_during_ime():
-    """Issue #5546: the keydown IME gate must re-pin composingRef so a follow-up
-    Enter does not submit preedit text after the watchdog clears it."""
+    """#5546: keydown re-pins composingRef so a later Enter cannot submit preedit text."""
     src = THREAD_TSX.read_text(encoding = "utf-8")
     assert "onKeyDown" in src, "main composer is missing onKeyDown IME gate"
     assert "e.nativeEvent.isComposing" in src and "keyCode === 229" in src, (
@@ -105,8 +102,7 @@ def test_main_composer_keydown_repins_composing_during_ime():
 
 
 def test_compare_composer_keydown_repins_composing_during_ime():
-    """Compare composer onKeyDown re-pins composingRef on IME keypress so a
-    follow-up click-Send during the watchdog window does not slip preedit text."""
+    """Re-pinning on IME keydown stops a click-Send from submitting preedit text."""
     src = SHARED_TSX.read_text(encoding = "utf-8")
     assert "composingRef.current = true" in src, (
         "compare composer keydown gate must re-pin composingRef when the "
@@ -120,8 +116,6 @@ def _extract_block(
     opener: str = "(",
     closer: str = ")",
 ) -> str:
-    """Source within the first balanced opener/closer after `anchor`, scoping
-    assertions to one handler."""
     start = src.find(anchor)
     assert start != -1, f"anchor {anchor!r} not found"
     open_idx = src.find(opener, start)
@@ -139,8 +133,7 @@ def _extract_block(
 
 
 def test_main_composer_keydown_rearms_watchdog():
-    """After keydown re-pins composingRef the watchdog must re-arm, else the
-    WSL+Chrome no-compositionend path locks Send after any IME keypress (#5546)."""
+    """#5546: the watchdog must re-arm after keydown re-pins composingRef, else Send locks."""
     src = THREAD_TSX.read_text(encoding = "utf-8")
     block = _extract_block(src, "const onKeyDown = useCallback")
     assert "refreshStuckTimer" in block, (
@@ -157,7 +150,6 @@ def test_main_composer_keydown_rearms_watchdog():
 
 
 def test_compare_composer_keydown_rearms_watchdog():
-    """Same re-arm contract for the compare-mode composer."""
     src = SHARED_TSX.read_text(encoding = "utf-8")
     block = _extract_block(src, "function onKeyDown", opener = "{", closer = "}")
     assert (

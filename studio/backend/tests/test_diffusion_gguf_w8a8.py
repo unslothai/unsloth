@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import types
 
 import pytest
@@ -135,7 +136,7 @@ def test_the_real_ltx25_denoiser_marks_the_480_linears_of_the_hosted_int8_file(w
     for module in dit.modules():
         if isinstance(module, gguf_utils.GGUFLinear):
             module.weight = gguf_utils.GGUFParameter(torch.empty(1), quant_type = T.Q4_K)
-    assert w8.mark(dit, "ltx-2.5") == 480
+    assert w8.mark(dit, "ltx-2.5") == 480 and w8.whole(dit)
     names = {n.split(".", 2)[2] for n, m in dit.named_modules() if getattr(m, w8._MARK, False)}
     qkvo = ("to_q", "to_k", "to_v", "to_out.0")
     assert names == {f"attn{i}.{p}" for i in (1, 2) for p in qkvo} | {"ff.net.0.proj", "ff.net.2"}
@@ -214,7 +215,12 @@ def test_the_gelu_moves_into_the_multiply_only_when_the_card_does_it(w8, monkeyp
     assert type(exact) is GELU
 
 
-def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkeypatch):
+@pytest.mark.parametrize(
+    "family, ff_bias", [("ltx-2.5", False), ("ltx-2", True)]
+)  # LTX-2.3 has the bias
+def test_a_small_real_ltx_denoiser_renders_the_same_latents_in_int8(
+    w8, monkeypatch, family, ff_bias
+):
     from core.inference.video_ltx25_qk_rope import install_ltx2_fused_qk_rope
 
     torch.manual_seed(0)
@@ -232,7 +238,7 @@ def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkey
         num_layers = 2,
         caption_channels = 512,
         use_prompt_embeddings = False,
-        ff_bias = False,
+        ff_bias = ff_bias,
         gated_attn = True,
         perturbed_attn = True,
     ).eval()
@@ -277,7 +283,7 @@ def test_a_small_real_ltx25_denoiser_renders_the_same_latents_in_int8(w8, monkey
     with torch.no_grad():
         want = dit(**call)[0]
         assert w8.call_count() == 0
-        assert w8.mark(dit, "ltx-2.5") == 20
+        assert family in w8.FAMILIES and w8.mark(dit, family) == 20
         out = dit(**call)[0]
     assert w8.call_count() == 20 and w8._STATE["shared"] == 4 and w8._SLOT.codes is None
     assert float((out.float() - want.float()).norm() / want.float().norm()) < 0.05
@@ -348,7 +354,7 @@ def test_the_kernel_equals_the_rotation_of_the_unpacked_weight_in_every_format()
     env = {
         **os.environ,
         "TRITON_INTERPRET": "1",
-        "PYTHONPATH": str(backend),
+        "PYTHONPATH": os.pathsep.join([str(backend), *sys.path]),
         "CUDA_VISIBLE_DEVICES": "",
     }
     run = subprocess.run(
@@ -416,7 +422,7 @@ def test_install_marks_the_linears_of_the_int8_build_only(w8, monkeypatch):
     [
         dict(requested = "off"),
         dict(requested = "none"),
-        dict(backend = "rocm"),
+        dict(backend = "rocm"),  # no chip name: test_diffusion_gguf_w8a8_radeon has the measured ones
         dict(device = "mps"),
         dict(dtype = torch.float16),
         dict(cap = (10, 0)),  # B200: INT8 measured slower than bf16
@@ -594,3 +600,47 @@ def test_the_kill_switch_and_other_families(w8, monkeypatch):
     assert _install(w8, monkeypatch)[0] == 0
     monkeypatch.delenv(w8.GGUF_W8A8_ENV)
     assert w8.install(_dit(), types.SimpleNamespace(name = "wan2.2-ti2v-5b"), None) == 0
+
+
+@pytest.mark.parametrize(
+    "rows, k, parts",
+    [
+        (131072, 16384, [131072]),
+        (133760, 16384, [131072, 2688]),
+        (139808, 15360, [139808]),
+        (147456, 15360, [139808, 7648]),
+        (400000, 12288, [174760, 174760, 50480]),
+        (0, 16384, [0]),
+    ],
+)
+def test_a_very_large_input_is_converted_in_parts_the_32_bit_offsets_reach(
+    monkeypatch, rows, k, parts
+):
+    """133,760 x 16,384: a 601-frame 1280 x 704 clip with guidance; 147,456 x 15,360: 32 FLUX.1 pictures."""
+    from core.inference import diffusion_gguf_rotq_triton as rotq
+
+    launches, tensors = [], []
+
+    class Kernel:
+        def __getitem__(self, grid):
+            def run(raw, half, word, q, s, n, **options):
+                assert raw.shape[0] == q.shape[0] == s.shape[0] == n
+                assert n * k <= 2**31
+                launches.append((raw.storage_offset(), q.storage_offset(), s.storage_offset(), n))
+                tensors.append((raw, q, s))
+
+            return run
+
+    cdiv = types.SimpleNamespace(cdiv = lambda a, b: -(-a // b))
+    monkeypatch.setattr(
+        rotq, "_kernels", lambda: types.SimpleNamespace(gguf_rotq_i8 = Kernel(), triton = cdiv)
+    )
+    monkeypatch.setattr(torch.cuda, "device", lambda *_a: contextlib.nullcontext())
+    x = torch.empty((rows, k), dtype = torch.bfloat16, device = "meta")
+    q, s = rotq._launch(x, rotq._BF16, 2 * rotq._GROUP, k)
+    assert q.shape == (rows, k) and s.shape == (rows,)
+    starts = [sum(parts[:i]) for i in range(len(parts))]
+    assert launches == [(at * k, at * k, at, n) for at, n in zip(starts, parts)]
+    assert all(at * 4 % 16 == 0 for at in starts)  # the fp32 scales: else Triton compiles again
+    if len(parts) == 1:  # no views: they cost host time in every layer
+        assert all(a is b for a, b in zip(tensors[0], (x, q, s)))

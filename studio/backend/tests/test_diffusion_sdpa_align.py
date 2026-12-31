@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The SDPA layout constraint answers mask alignment without a shape guard, so a caption length that is a multiple
-of 8 does not recompile the compiled DiT blocks (Qwen-Image-2.1: a 27 s stall at step 16 on L4). Only alignment
-questions change, the cache key is tagged while installed, and uninstall restores torch."""
-
 import types
 
 import pytest
@@ -15,8 +11,6 @@ import core.training.diffusion_sdpa_align as sa
 
 
 class _SizeVars:
-    """Records what reaches torch's guarding method; statically knows only literal True / False."""
-
     def __init__(self):
         self.guards = []
 
@@ -54,7 +48,7 @@ def fresh(monkeypatch):
     monkeypatch.setattr(sa, "_STATE", {})
     monkeypatch.delenv(sa.SDPA_ALIGN_GUARD_ENV, raising = False)
     cconfig = torch.compiler.config
-    try:  # older torch has no cache_key_tag (and touching it leaves its config inconsistent)
+    try:  # Older torch lacks cache_key_tag, and touching it leaves config inconsistent.
         has_tag = isinstance(cconfig.cache_key_tag, str)
     except AttributeError:
         has_tag = False
@@ -71,7 +65,7 @@ def test_wraps_only_the_sdpa_constraint_once(fresh):
     assert table["mm"] is other
     assert table["sdpa_fwd"] is table["sdpa_bwd"] is not original
     assert table["sdpa_fwd"]._unsloth_original is original
-    assert sa.install_sdpa_align_without_guard() == 2  # idempotent: not wrapped twice
+    assert sa.install_sdpa_align_without_guard() == 2
     assert table["sdpa_fwd"]._unsloth_original is original
 
 
@@ -84,9 +78,7 @@ def test_only_alignment_questions_skip_the_guard(fresh):
     sizevars = _SizeVars()
     with V.set_graph_handler(types.SimpleNamespace(sizevars = sizevars)):
         aligned, other = table["sdpa_fwd"](None, ALIGN, OTHER)
-        # The alignment question is undecided without a guard: the misaligned path, nothing recorded for it.
         assert aligned is False
-        # Any other question still goes to torch's guarding method.
         assert other is True and sizevars.guards == [OTHER]
         assert "guard_or_false" not in vars(sizevars)
 
@@ -96,7 +88,7 @@ def test_alignment_question_detection():
     assert sa.is_alignment_question(ALIGN, sv)
     assert sa.is_alignment_question(sympy.Eq(sympy.Mod(L, 8), 0), sv)
     assert not sa.is_alignment_question(OTHER, sv)
-    # An undecided non-alignment relation next to the alignment one keeps the guard.
+    # An undecided non-alignment relation beside the alignment one keeps the guard.
     assert not sa.is_alignment_question(sympy.And(sympy.Eq(sympy.Mod(L, 8), 0), OTHER), sv)
     assert not sa.is_alignment_question("not sympy", sv)
 
@@ -112,7 +104,7 @@ def test_cache_tag_while_installed_and_uninstall_restores(fresh):
     assert table["sdpa_fwd"] is table["sdpa_bwd"] is original and table["mm"] is other
     assert cconfig.cache_key_tag == "|other_tag"
     assert not sa.installed()
-    assert sa.uninstall_sdpa_align_without_guard() == 0  # restoring twice is a no-op
+    assert sa.uninstall_sdpa_align_without_guard() == 0
 
 
 @needs_internals
@@ -134,7 +126,6 @@ def test_missing_inductor_internals_install_nothing(monkeypatch):
 
 @needs_internals
 def test_the_real_torch_registers_sdpa_under_the_wrapped_name():
-    """The internals this relies on exist in the installed torch (a rename would silently keep the stall)."""
     import torch._inductor.lowering as lowering
 
     table = lowering._maybe_layout_constraints
@@ -144,8 +135,7 @@ def test_the_real_torch_registers_sdpa_under_the_wrapped_name():
 
 
 def test_without_the_internals_the_wrapper_stays_out(fresh, monkeypatch):
-    """torch 2.4 to 2.7: no SizeVarAllocator.statically_known_true (and is_aligned_realized_tensor does not guard
-    through guard_or_false). Installing there used to raise a LoweringException on the first compiled SDPA."""
+    """torch 2.4 to 2.7 lack SizeVarAllocator.statically_known_true."""
     from torch._inductor.sizevars import SizeVarAllocator
 
     original, _other, table = fresh
@@ -225,11 +215,7 @@ def _run_compile_check(arm: str):
 
 
 def test_compiled_sdpa_runs_with_the_installer_on_this_torch():
-    """Real lowering on whatever torch runs the suite (torch 2.6 / 2.7 included), in a fresh interpreter: install,
-    then a dynamic fullgraph masked SDPA forward and backward compiles and matches eager on CPU. On torch 2.6 the
-    unconditional install raised LoweringException (SizeVarAllocator has no guard_or_false). The same graph is first
-    compiled without the installer: a host whose CPU inductor cannot compile at all (no working C++ toolchain, as on
-    a Windows runner without MSVC) skips with that reason instead of blaming the wrapper."""
+    """Compiles without the installer first, so a host that cannot compile skips."""
     base, base_ok = _run_compile_check("baseline")
     if not base_ok:
         lines = [line.strip() for line in (base.stderr or base.stdout).splitlines() if line.strip()]
@@ -273,17 +259,17 @@ def test_a_multiple_of_8_text_length_does_not_recompile(monkeypatch):
     import torch._functorch.config as functorch_config
     import torch._inductor.config as inductor_config
 
-    # Fresh compiles: a cached artifact carries the guards of the process that wrote it.
+    # Fresh compiles: a cached artifact carries its writer's guards.
     monkeypatch.setattr(inductor_config, "fx_graph_cache", False)
     monkeypatch.setattr(functorch_config, "enable_autograd_cache", False)
     monkeypatch.setattr(sa, "_STATE", {})
     monkeypatch.delenv(sa.SDPA_ALIGN_GUARD_ENV, raising = False)
     lengths = (27, 29, 24, 32, 35)
-    # torch's own guard: the first multiple of 8 compiles a second graph (the test can fail).
+    # torch's guard: the first multiple of 8 compiles a second graph.
     assert _graphs_over_text_lengths(lengths) == 2
     try:
         assert sa.install_sdpa_align_without_guard() > 0
         assert _graphs_over_text_lengths(lengths) == 1
     finally:
         sa.uninstall_sdpa_align_without_guard()
-    assert _graphs_over_text_lengths(lengths) == 2  # restored: torch's guard is back
+    assert _graphs_over_text_lengths(lengths) == 2

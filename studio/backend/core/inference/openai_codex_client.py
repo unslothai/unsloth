@@ -22,9 +22,16 @@ from urllib.parse import urlparse
 
 import httpx
 
+from core.inference.cloud_compaction import (
+    holds_provider_block,
+    is_provider_block,
+    names_compacted_block,
+)
+from core.inference.steady_http import SteadyAsyncClient
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.message_content import content_to_text
 from core.inference import openai_codex_auth as codex_auth
+from core.inference import usage_cap
 from core.inference.openai_codex_auth import (
     OPENAI_CODEX_CLIENT_VERSION,
     OPENAI_CODEX_COMPATIBILITY_INSTRUCTIONS,
@@ -36,9 +43,11 @@ from core.inference.openai_codex_auth import (
     CodexReauthorizationRequired,
 )
 from core.inference.openai_responses_shared import (
-    normalize_function_schema,
     responses_function_call,
     responses_function_output,
+    responses_function_tools,
+    responses_text_format,
+    responses_tool_choice,
     response_event_type,
     responses_usage_to_chat,
 )
@@ -99,10 +108,16 @@ def _responses_input(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str
         if role == "tool":
             call_id = _codex_call_id(message.get("tool_call_id"))
             if call_id:
-                output = content if isinstance(content, str) else json.dumps(content)
-                items.append(responses_function_output(call_id, output))
+                items.append(responses_function_output(call_id, content))
             continue
         if role == "assistant":
+            if holds_provider_block(message):
+                items = [
+                    {"type": "compaction", "encrypted_content": part["encrypted_content"]}
+                    for part in content
+                    if is_provider_block(part)
+                ]
+                continue
             extra = message.get("extra_content")
             for item in extra.get("openai_codex_reasoning", []) if isinstance(extra, dict) else []:
                 if (
@@ -212,11 +227,11 @@ def _estimated_tokens(text: str) -> float:
 def _create_http_client() -> httpx.AsyncClient:
     kwargs = {"timeout": httpx.Timeout(120.0, connect = 20.0), "follow_redirects": False}
     try:
-        return httpx.AsyncClient(**kwargs)
+        return SteadyAsyncClient(**kwargs)
     except (ImportError, ValueError) as exc:
         if "Unknown scheme for proxy URL" not in str(exc) and "socksio" not in str(exc):
             raise
-        return httpx.AsyncClient(**kwargs, trust_env = False)
+        return SteadyAsyncClient(**kwargs, trust_env = False)
 
 
 def _validated_responses_url() -> str:
@@ -670,8 +685,6 @@ async def ensure_subscription_models(provider_id: str) -> set[str]:
 
 
 def _retry_after_ms_seconds(response: httpx.Response) -> str | None:
-    """``retry-after-ms`` as whole seconds. The client's own backoff already reads this header,
-    so dropping it here left only it honoured and the caller's retry guessing."""
     raw = response.headers.get("retry-after-ms")
     if not raw:
         return None
@@ -717,8 +730,7 @@ async def _upstream_error_detail(response: httpx.Response) -> str | None:
 
 
 async def _upstream_error_code(response: httpx.Response) -> str | None:
-    """The structured error's code or type. _upstream_error_detail prefers the display message
-    and drops these, which hides a terminal code behind a generic "slow down" sentence."""
+    """The structured error's code or type, since _upstream_error_detail's display message can hide a terminal code."""
     try:
         # Reads the body before parsing; a failed read raises StreamError, not HTTPError.
         await response.aread()
@@ -745,9 +757,10 @@ async def _stream_response(
     headers: dict[str, str],
     body: dict[str, Any],
     cancel_event: threading.Event | None,
+    **options: Any,
 ):
     """Open a streaming response while allowing pre-header cancellation."""
-    context = client.stream("POST", url, headers = headers, json = body)
+    context = client.stream("POST", url, headers = headers, json = body, **options)
     if cancel_event is None:
         async with context as response:
             yield response
@@ -837,6 +850,7 @@ async def _validated_stream_response(
     body: dict[str, Any],
     cancel_event: threading.Event | None,
     refresh_access: Callable[[], Awaitable[tuple[str, str]]] | None,
+    **options: Any,
 ):
     refreshed = False
 
@@ -850,6 +864,7 @@ async def _validated_stream_response(
                 headers = headers,
                 body = body,
                 cancel_event = cancel_event,
+                **options,
             ) as response:
                 if response is None:
                     yield None
@@ -948,6 +963,7 @@ class OpenAICodexClient:
         self._token = ""
         await self._client.aclose()
 
+    @usage_cap.meters_chat_lines(usage_cap.CLOUD)
     async def stream(
         self,
         *,
@@ -962,6 +978,8 @@ class OpenAICodexClient:
         response_format: dict[str, Any] | None = None,
         cancel_event: threading.Event | None = None,
         continue_final_message: bool = False,
+        compact: bool = False,
+        read_timeout: float | None = None,
     ) -> AsyncGenerator[str, None]:
         partial_tail = ""
         if continue_final_message and messages and messages[-1].get("role") == "assistant":
@@ -969,6 +987,9 @@ class OpenAICodexClient:
             partial_tail = content_to_text(messages[-1].get("content"))[-1:]
             messages = [*messages, {"role": "user", "content": _CONTINUE_PROMPT}]
         instructions, input_items = _responses_input(messages)
+        if compact:
+            input_items.append({"type": "compaction_trigger"})
+        options = {"timeout": httpx.Timeout(read_timeout, connect = 20.0)} if read_timeout else {}
         conversation_id = thread_id or secrets.token_urlsafe(24)
         affinity = hashlib.sha256(
             f"{provider_id}\0{self._account_id}\0{conversation_id}".encode()
@@ -982,51 +1003,18 @@ class OpenAICodexClient:
             "text": {"verbosity": "low"},
             "include": ["reasoning.encrypted_content"],
             "prompt_cache_key": affinity,
-            "tool_choice": "auto",
+            "tool_choice": responses_tool_choice(tool_choice) or "auto",
             "parallel_tool_calls": True,
         }
-        response_type = response_format.get("type") if isinstance(response_format, dict) else None
-        if response_type == "json_object":
-            body["text"]["format"] = {"type": "json_object"}
-        elif response_type == "json_schema":
-            schema = response_format.get("json_schema")
-            if isinstance(schema, dict) and isinstance(schema.get("schema"), dict):
-                body["text"]["format"] = {
-                    "type": "json_schema",
-                    "name": str(schema.get("name") or "response"),
-                    "schema": schema["schema"],
-                    "strict": bool(schema.get("strict", True)),
-                }
+        if text_format := responses_text_format(response_format):
+            body["text"]["format"] = text_format
         # Codex Responses endpoint rejects max_output_tokens; do not forward a token cap.
         if self._fast_mode:
             body["service_tier"] = "priority"
         if reasoning_effort:
             body["reasoning"] = {"effort": reasoning_effort, "summary": "auto"}
-        if tools:
-            converted = []
-            for tool in tools:
-                function = (
-                    tool.get("function")
-                    if isinstance(tool, dict) and tool.get("type") == "function"
-                    else None
-                )
-                if isinstance(function, dict) and function.get("name"):
-                    converted.append(
-                        {
-                            "type": "function",
-                            "name": function["name"],
-                            "description": function.get("description", ""),
-                            "parameters": normalize_function_schema(function.get("parameters")),
-                        }
-                    )
-            if converted:
-                body["tools"] = converted
-        if isinstance(tool_choice, str) and tool_choice in ("auto", "none", "required"):
-            body["tool_choice"] = tool_choice
-        elif isinstance(tool_choice, dict):
-            fn = tool_choice.get("function") or {}
-            if fn.get("name"):
-                body["tool_choice"] = {"type": "function", "name": fn["name"]}
+        if function_tools := responses_function_tools(tools):
+            body["tools"] = function_tools
         request_id = hashlib.sha256(f"{affinity}\0{time.time_ns()}".encode()).hexdigest()[:32]
         headers = {
             "Authorization": f"Bearer {self._token}",
@@ -1054,6 +1042,7 @@ class OpenAICodexClient:
                 refresh_access = (
                     self._refresh_credentials if self._refresh_access is not None else None
                 ),
+                **options,
             ) as response:
                 if response is None:
                     return
@@ -1197,6 +1186,17 @@ class OpenAICodexClient:
                                         "summary": item.get("summary", []),
                                     }
                                 )
+                            elif (
+                                compact
+                                and isinstance(item, dict)
+                                and item.get("type") == "compaction"
+                                and isinstance(item.get("encrypted_content"), str)
+                            ):
+                                frame = {
+                                    "type": "compaction_block",
+                                    "encrypted_content": item["encrypted_content"],
+                                }
+                                yield "data: " + json.dumps({"_toolEvent": frame})
                         elif kind in ("response.completed", "response.incomplete"):
                             response_body = event.get("response") or {}
                             delta: dict[str, Any] = {}
@@ -1243,6 +1243,12 @@ class OpenAICodexClient:
                     if cancel_event is not None and cancel_event.is_set():
                         return
                     raise
+        except CodexTransportError as exc:
+            if names_compacted_block(exc.status, str(exc)) and any(
+                map(holds_provider_block, messages)
+            ):
+                exc.metadata["compaction_refused"] = True
+            raise
         finally:
             if cancel_task is not None:
                 cancel_task.cancel()

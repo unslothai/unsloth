@@ -57,7 +57,7 @@ class _List(torch.utils.data.Dataset):
         return self.rows[i]
 
 
-def _trainer(model, tmp_path):
+def _trainer(model, tmp_path, **changes):
     from transformers import Trainer, TrainingArguments
 
     kw = dict(
@@ -72,6 +72,7 @@ def _trainer(model, tmp_path):
         remove_unused_columns = False,
         logging_steps = 1,
     )
+    kw.update(changes)
     try:
         args = TrainingArguments(use_cpu = True, **kw)
     except TypeError:
@@ -89,7 +90,9 @@ def scoped_trainer_class():
     from transformers import Trainer
 
     saved = {
-        n: Trainer.__dict__[n] for n in ("train", "evaluate", "predict") if n in Trainer.__dict__
+        n: Trainer.__dict__[n]
+        for n in ("train", "evaluate", "predict", "create_accelerator_and_postprocess")
+        if n in Trainer.__dict__
     }
     if (_ROOT / "unsloth" / "_accelerate_amp_scope.py").exists():
         _scope().install_accelerate_amp_scope(Trainer)
@@ -153,9 +156,7 @@ def test_a_forward_set_after_training_is_kept(tmp_path, scoped_trainer_class):
 
 @pytest.fixture
 def fresh_accelerator_state(monkeypatch):
-    # Accelerate's states are process-wide singletons: an earlier Accelerator on this worker with another
-    # mixed_precision makes Accelerator(mixed_precision="bf16") raise. Swap in empty dicts (not .clear(),
-    # which live Accelerators share as __dict__); monkeypatch puts the originals back.
+    # Accelerate's states are process-wide singletons: swap the dicts, never .clear() the shared ones.
     from accelerate.state import AcceleratorState, GradientState, PartialState
     for state in (PartialState, AcceleratorState, GradientState):
         monkeypatch.setattr(state, "_shared_state", {})
@@ -189,3 +190,43 @@ def test_installed_at_import():
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
     ]
     assert "install_accelerate_amp_scope" in calls
+
+
+@pytest.mark.parametrize("later", ["none", "bf16", "no", "config only"])
+def test_an_earlier_trainer_clips_unscaled_gradients(
+    tmp_path, scoped_trainer_class, monkeypatch, later
+):
+    from accelerate.state import AcceleratorState
+
+    monkeypatch.setenv("ACCELERATE_MIXED_PRECISION", "no")
+
+    def norms(later):
+        model = torch.nn.Module()
+        model.proj = torch.nn.Linear(16, 16, bias = False)
+        torch.nn.init.eye_(model.proj.weight)
+
+        def forward(x, labels = None):
+            seen.append(torch.get_autocast_dtype("cpu"))
+            return {"loss": ((model.proj(x).float() - labels) ** 2).mean()}
+
+        seen = []
+        model.forward = forward
+        monkeypatch.setenv("ACCELERATE_MIXED_PRECISION", "fp16")
+        first = _trainer(model, tmp_path, bf16 = False, fp16 = True, max_grad_norm = 1.0)
+        first.accelerator.native_amp = True
+        first.accelerator.scaler = torch.amp.GradScaler("cpu", init_scale = 256.0)
+        monkeypatch.setenv("ACCELERATE_MIXED_PRECISION", "no")
+        if later in ("bf16", "no"):
+            _trainer(_MixedPrecisionToy(), tmp_path, bf16 = later == "bf16")
+        elif later == "config only":
+            transformers.TrainingArguments(output_dir = str(tmp_path), use_cpu = True)
+        before = AcceleratorState._shared_state.get("_mixed_precision")
+        assert before == {"none": "fp16", "config only": None}.get(later, later)
+        first.train()
+        after = AcceleratorState._shared_state.get("_mixed_precision")
+        assert after == (before or "fp16") and set(seen) == {torch.float16}
+        return [x["grad_norm"] for x in first.state.log_history if "grad_norm" in x]
+
+    alone = norms("none")
+    assert alone and 0 < max(alone) < 50
+    assert norms(later) == alone

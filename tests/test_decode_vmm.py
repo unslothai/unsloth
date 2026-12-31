@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Decode KV buffers on CUDA virtual memory: sleep() hands the pages back (free device memory grows), wake() maps
-new zeroed pages at the same addresses, and a CUDA graph captured on the buffer replays correctly afterwards."""
-
 import pytest
 import torch
 
@@ -32,9 +29,9 @@ def test_sleep_returns_memory_and_wake_keeps_addresses():
     awake = torch.cuda.mem_get_info()[0]
     assert V.sleep(t) >= 512 * MB
     asleep = torch.cuda.mem_get_info()[0]
-    # Other processes may allocate meanwhile: most of the 512 MB must come back.
+    # Other processes may allocate meanwhile.
     assert asleep - awake >= 400 * MB, (awake, asleep)
-    assert V.sleep(t) == 0  # idempotent
+    assert V.sleep(t) == 0
     assert V.wake(t) is True and V.wake(t) is False
     assert t.data_ptr() == ptr and torch.count_nonzero(t).item() == 0
 
@@ -47,7 +44,7 @@ def test_graph_replays_on_woken_pages():
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
-        cache.index_copy_(0, slot.view(1), (x * 2).view(1, -1))  # warmup
+        cache.index_copy_(0, slot.view(1), (x * 2).view(1, -1))
     torch.cuda.current_stream().wait_stream(stream)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):

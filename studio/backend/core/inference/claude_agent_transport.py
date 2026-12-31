@@ -16,11 +16,11 @@ from functools import partial
 from typing import Any, Callable, Optional
 
 from core.inference import claude_agent_sessions as sessions
+from core.inference import usage_cap
 from core.inference.claude_agent import (
     CLI_MISSING,
     EFFORTS,
     PROVIDER_TYPE,
-    SDK_MISSING,
     SIGN_IN,
     TOOL_PREFIX,
     TOOL_SERVER,
@@ -38,6 +38,7 @@ from core.inference.claude_agent import (
     image_url,
     outdated_message,
     remember_models,
+    sdk_missing,
     split_prompt,
     thinking_config,
     workdir,
@@ -111,7 +112,10 @@ def tool_name(name: str) -> str:
 
 def _is_error(text: str) -> bool:
     from core.inference.tool_call_parser import TOOL_ERROR_NUDGE
-    return text.endswith(TOOL_ERROR_NUDGE) or text.startswith(_ERROR_PREFIXES)
+    from core.inference.tool_facts import MEDIA_ERROR_NUDGE, MEDIA_GIVES_UP_NOTE
+
+    notes = (TOOL_ERROR_NUDGE, MEDIA_ERROR_NUDGE, MEDIA_GIVES_UP_NOTE)
+    return text.endswith(notes) or text.startswith(_ERROR_PREFIXES)
 
 
 def _mcp_content(content: Any) -> list[dict[str, Any]]:
@@ -215,6 +219,7 @@ class ClaudeAgentTransport:
         self._completed = False
         self._emitted = False
 
+    @usage_cap.meters_chat_lines(usage_cap.CLOUD)
     def stream(
         self,
         *,
@@ -308,7 +313,7 @@ class ClaudeAgentTransport:
     ) -> AsyncIterator[str]:
         sdk = _sdk()
         if sdk is None:
-            yield _error_sse_line(503, SDK_MISSING, PROVIDER_TYPE)
+            yield _error_sse_line(503, sdk_missing(), PROVIDER_TYPE)
             return
         cli = find_cli()
         if cli is None:
@@ -609,6 +614,11 @@ class ClaudeAgentTransport:
                     event = message.event
                     kind = event.get("type")
                     if kind == "message_start":
+                        if usage and usage_cap.enabled():
+                            usage_cap.charge_finished(
+                                usage_cap.CLOUD,
+                                _build_usage_chunk(self._completion_id, "anthropic", usage),
+                            )
                         usage = dict((event.get("message") or {}).get("usage") or {})
                         calls = []
                         finish_reason = None

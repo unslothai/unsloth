@@ -18,3 +18,12 @@ export function claimRunSettingsDock(slot: HTMLElement): () => void {
       useRunSettingsDock.setState({ slot: null });
   };
 }
+
+/** A move rebuilds the panel */
+export function runSettingsPlace<T>(
+  open: boolean,
+  placed: T | null,
+  slot: T | null,
+): T | null {
+  return open || placed === slot ? slot : null;
+}

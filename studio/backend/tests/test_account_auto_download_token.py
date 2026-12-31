@@ -44,7 +44,6 @@ def _request():
 
 @pytest.fixture
 def downloads(monkeypatch):
-    """Uncached, unresolvable private repo; record whether auto-download is reached."""
     monkeypatch.setattr(openai_auto_switch_settings, "get_openai_auto_switch_enabled", lambda: True)
     monkeypatch.setattr(
         openai_auto_switch_settings, "get_openai_auto_download_enabled", lambda: True
@@ -95,7 +94,6 @@ def test_the_owner_reaches_auto_download_for_an_uncached_private_repo(downloads)
 def test_a_managed_caller_with_a_token_reaches_auto_download_for_an_uncached_private_repo(
     downloads,
 ):
-    """Pre-check must not 404 an unresolved Hub repo before a caller's token can authorize it."""
     asyncio.run(
         arun_as(ALICE, inference._maybe_auto_switch_model("org/private", _request(), "alice"))
     )
@@ -105,7 +103,6 @@ def test_a_managed_caller_with_a_token_reaches_auto_download_for_an_uncached_pri
 def test_a_managed_caller_still_cannot_reach_another_accounts_cached_private_model(
     monkeypatch, downloads, tmp_path
 ):
-    """A cached foreign private model stays a 404 and never triggers a download."""
     monkeypatch.setattr(access, "model_visible", lambda *a, **k: False)
     monkeypatch.setattr(inference, "_own_local_model_for_alias", lambda alias: None)
     cached = tmp_path / "hub" / "models--org--private" / "snapshots" / "abc"
@@ -119,7 +116,6 @@ def test_a_managed_caller_still_cannot_reach_another_accounts_cached_private_mod
 
 
 def test_a_managed_caller_without_a_usable_token_is_still_refused(monkeypatch, downloads):
-    """A wrong token proves nothing, so the refusal stands and no download starts."""
     request = _request()
     request.headers = {"X-Unsloth-HF-Token": "bob-token"}
     with pytest.raises(HTTPException) as exc:

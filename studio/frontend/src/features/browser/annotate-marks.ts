@@ -41,7 +41,7 @@ const MAX_STORED_CHARS = 1_000_000;
 const STORAGE_KEY = accountDatabaseName("unsloth_browser_marks");
 const NO_MARKS: SavedMark[] = [];
 
-type MarkedTab = Pick<BrowserTab, "id" | "chat" | "history" | "index" | "displayUrl" | "openKey" | "loading">;
+type MarkedTab = Pick<BrowserTab, "id" | "chat" | "keptFor" | "history" | "index" | "displayUrl" | "openKey" | "loading">;
 
 export function documentOf(tab: MarkedTab): string | null {
   const entry = tab.history[tab.index];
@@ -214,7 +214,7 @@ export function followTabs(tabs: readonly MarkedTab[], previous: readonly Marked
     const nextKey = to !== null && (to === key || !documents[to]) ? to : key;
     const document = nextKey === key ? marked.document : (documentOf(heir!) ?? marked.document);
     const tabId = nextKey === key ? marked.tabId : heir!.id;
-    const chat = owner?.chat ?? marked.chat;
+    const chat = owner?.keptFor ?? owner?.chat ?? marked.chat;
     changed ||= nextKey !== key || chat !== marked.chat;
     next[nextKey] = nextKey === key && chat === marked.chat ? marked : { ...marked, tabId, chat, document };
   }

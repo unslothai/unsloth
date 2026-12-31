@@ -1,15 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unset is Auto where possible: an Off run that does not fit is not refused; on Windows it spills to RAM and crawls."""
-
 from typing import Any, Optional, Union
 
 OffloadLayers = Union[int, str]
 
 
 def checkpointing_is_off(value: Any) -> bool:
-    """Block Swap refuses a swapped layer without gradient checkpointing."""
     if isinstance(value, str):
         return value.strip().lower() in ("false", "0", "no", "none", "off")
     return value is False
@@ -24,8 +21,7 @@ def _torch_is_rocm(torch) -> bool:
 
 
 def _rocm_device_is_unified(props: Any) -> bool:
-    """An APU (or a part the classifier fails on) shares host RAM, so swapping to host frees nothing.
-    Same classifier as the device list's unified_memory flag, which the training page reads."""
+    """An APU shares host RAM, so swapping to host frees nothing."""
     try:
         from utils.hardware.hardware import _rocm_props_unified_status
         return _rocm_props_unified_status(props) is not False
@@ -34,7 +30,6 @@ def _rocm_device_is_unified(props: Any) -> bool:
 
 
 def single_gpu_supports_offload(gpu_count: Optional[int] = None) -> bool:
-    """One discrete CUDA or ROCm card, as install_block_swap accepts; unified memory has nothing to swap to."""
     try:
         import torch
 
@@ -53,7 +48,7 @@ def single_gpu_supports_offload(gpu_count: Optional[int] = None) -> bool:
         return False
 
 
-# The name this check shipped with, when only NVIDIA counted.
+# Alias: the name this check shipped with.
 nvidia_single_gpu_supports_offload = single_gpu_supports_offload
 
 

@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """On MLX, trl.__all__ is filtered on first read: resolving every name at import pulled torch in."""
 
 import importlib.metadata
@@ -328,6 +315,11 @@ g_cfg = trl.GRPOConfig(max_steps=1, num_generations=2, per_device_train_batch_si
 g = trl.GRPOTrainer(model, [reward], g_cfg, [], None, tok)
 assert g.reward_funcs == [reward] and g.args.dataset_order == "default"
 refused(lambda: trl.GRPOTrainer(model, [reward], g_cfg, [], None, tok, beta=0.5), "GRPOConfig")
+# On-policy distillation: CUDA Unsloth's config names, and teacher_model reaches the zoo trainer.
+d_cfg = trl.GRPOConfig(num_generations=2, per_device_train_batch_size=2, unsloth_distillation_coef=1.0)
+assert (d_cfg.unsloth_distillation_coef, d_cfg.unsloth_distillation_teacher) == (1.0, "base")
+refused(lambda: trl.GRPOTrainer(model, [reward], g_cfg, [], None, tok, teacher_model=object()),
+        "unsloth_distillation_coef is 0", kind=ValueError)
 
 # Trainer-level overrides are normalized like config arguments.
 o_cfg = trl.DPOConfig(max_steps=100, warmup_ratio=0.1)

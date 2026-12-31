@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Left-padded rows that attend to nothing give NaN under SDPA; transformers' sdpa_mask needs a fix.
-
-The fix lets such a row attend to its own key only: opening it to every key let the last pad query of a
-left-padded training row (whose logits predict the first real token) read that token and later ones.
-The own key is the query's absolute position (cache_position / q_offset - kv_offset), so preallocated
-caches whose key columns outnumber the filled slots pick the right column."""
+"""Left-pad rows attending to nothing get only their own key, at the query's absolute position."""
 
 import inspect
 
@@ -25,7 +20,7 @@ from unsloth.import_fixes import (  # noqa: E402
 
 
 def _call_sdpa_mask(fn, attention_mask):
-    """Calls sdpa_mask with whichever signature ships: q_length on 5.x, cache_position on 4.57."""
+    """q_length is the 5.x signature, cache_position the 4.57 one."""
     length = attention_mask.shape[-1]
     kwargs = {
         "batch_size": attention_mask.shape[0],
@@ -44,13 +39,12 @@ def _call_sdpa_mask(fn, attention_mask):
 
 
 def _registered():
-    """The sdpa builder models actually dispatch to (create_causal_mask reads the registry)."""
     return masking_utils.ALL_MASK_ATTENTION_FUNCTIONS["sdpa"]
 
 
 @pytest.fixture
 def unpatched():
-    """Yields the unpatched sdpa_mask via __wrapped__, since earlier tests may already have patched it."""
+    """Unwrap via __wrapped__, since earlier tests may already have patched sdpa_mask."""
     original_global = masking_utils.sdpa_mask
     original = getattr(original_global, "__wrapped__", original_global)
     interface = getattr(masking_utils, "ALL_MASK_ATTENTION_FUNCTIONS", None)
@@ -95,7 +89,6 @@ def test_the_patch_leaves_no_row_attending_to_nothing(unpatched):
 
 
 def test_the_patch_changes_nothing_a_real_row_could_read(unpatched):
-    """Only rows attending to nothing may change, or a real token could attend across padding."""
     attention_mask = _left_padded_probe_mask(torch)
     before = _call_sdpa_mask(unpatched, attention_mask).bool()
     fix_transformers_fully_masked_rows()
@@ -108,7 +101,6 @@ def test_the_patch_changes_nothing_a_real_row_could_read(unpatched):
 
 
 def test_left_pad_queries_attend_only_their_own_key(unpatched):
-    """The leak: a pad query opened to every key sees the first real token it predicts, and later ones."""
     attention_mask = torch.tensor([[0, 0, 0, 1, 1, 1], [1, 1, 1, 1, 1, 1]], dtype = torch.bool)
     before = _call_sdpa_mask(unpatched, attention_mask).bool()
     fix_transformers_fully_masked_rows()
@@ -125,7 +117,6 @@ def test_left_pad_queries_attend_only_their_own_key(unpatched):
 
 
 def test_without_coordinates_the_own_key_is_the_last_q_len_keys(unpatched):
-    """A direct call with no coordinates (prefill on a dynamic cache): queries are the last q_len keys."""
     mask = torch.zeros((1, 1, 2, 5), dtype = torch.bool)
     mask[0, 0, 1, :] = True
     fixed = _unmask_rows_attending_to_nothing(mask)
@@ -134,7 +125,6 @@ def test_without_coordinates_the_own_key_is_the_last_q_len_keys(unpatched):
 
 
 def test_both_bindings_are_patched_so_eager_and_aliases_keep_the_fix(unpatched):
-    """eager_mask and `register("name", sdpa_mask)` aliases read the module global, so it is patched too."""
     from transformers import AttentionMaskInterface
 
     fix_transformers_fully_masked_rows()
@@ -172,8 +162,7 @@ def _eager_mask(
 
 
 def test_eager_pad_rows_attend_their_own_key_and_cannot_overflow_in_fp16(unpatched):
-    """A sink-free eager all-min row is uniform over every key (future tokens included), and in fp16
-    `score + finfo.min` is -inf once every score is below about -16, so the softmax returns NaN."""
+    """In fp16, score + finfo.min can overflow to -inf, and the softmax returns NaN."""
     from transformers import LlamaConfig
 
     attention_mask = torch.tensor([[0, 0, 1, 1]], dtype = torch.bool)
@@ -194,7 +183,6 @@ def test_eager_pad_rows_attend_their_own_key_and_cannot_overflow_in_fp16(unpatch
 
 
 def test_eager_with_attention_sinks_keeps_upstream_rows(unpatched):
-    """With sinks (gpt-oss) an all-min row puts all of its weight on the sink and outputs 0, as flex does."""
     from transformers import GptOssConfig
 
     attention_mask = torch.tensor([[0, 0, 1, 1]], dtype = torch.bool)
@@ -217,9 +205,7 @@ def test_eager_with_attention_sinks_keeps_upstream_rows(unpatched):
 def test_fp16_eager_pad_rows_stay_finite_for_sink_families_without_a_sink_logit(
     unpatched, model_type, sinks
 ):
-    """Granite SWA scales a plain softmax by sigmoid(lse - sink), and MiMo V2 Flash's full layers have no sink:
-    an fp16 all-min row overflows to -inf there and the pad rows, and every gradient, turn NaN. Those families
-    take the own key like sink-free models."""
+    """Granite SWA and MiMo V2 Flash full layers overflow on fp16 all-min rows, so they take the own key."""
     import importlib
     from types import SimpleNamespace
 
@@ -241,7 +227,7 @@ def test_fp16_eager_pad_rows_stay_finite_for_sink_families_without_a_sink_logit(
     layer.eval()
     out, _ = modeling.eager_attention_forward(layer, q, k, v, mask, 1.0)
     assert bool(torch.isfinite(out).all()), out.flatten().tolist()
-    out[..., 2:, :].float().sum().backward()  # the real rows alone
+    out[..., 2:, :].float().sum().backward()
     for t in (q, k, v):
         assert bool(torch.isfinite(t.grad).all())
 
@@ -264,8 +250,7 @@ def _causal_mask(config, inputs_embeds, attention_mask, cache, positions):
 @pytest.mark.parametrize("static", [False, True])
 @pytest.mark.parametrize("prefix", [0, 3])
 def test_a_preallocated_cache_pad_query_attends_its_own_slot(unpatched, static, prefix):
-    """A StaticCache has more key columns than filled slots: the own key is the query's position, not
-    one of the last q_len (unfilled) columns. Through the real registry with a live cache."""
+    """A StaticCache has unfilled key columns, so the own key is the query's position."""
     from transformers import DynamicCache, LlamaConfig, StaticCache
 
     fix_transformers_fully_masked_rows()
@@ -316,7 +301,6 @@ def test_static_sliding_window_slot_offsets(prefix, length):
 
 
 def test_the_coordinates_are_read_from_either_signature(unpatched):
-    """4.57 passes cache_position, 5.x q_offset (int or tensor) and kv_offset; positional or keyword."""
     from unsloth.import_fixes import _mask_coordinates
 
     def v4(
@@ -362,7 +346,6 @@ def test_the_coordinates_are_read_from_either_signature(unpatched):
 
 
 def test_the_correction_traces_once_under_dynamic_shapes():
-    """No shape branch on the coordinate path: one graph across lengths, no graph breaks."""
     import torch._dynamo
 
     torch._dynamo.reset()
@@ -385,7 +368,6 @@ def test_the_correction_traces_once_under_dynamic_shapes():
 
 
 def test_encoder_registrations_use_the_repaired_builder(unpatched, monkeypatch):
-    """Decision and SentenceTransformer register their own mask key; it must carry the fix."""
     from transformers import AttentionMaskInterface
 
     fix_transformers_fully_masked_rows()
@@ -399,20 +381,25 @@ def test_encoder_registrations_use_the_repaired_builder(unpatched, monkeypatch):
     monkeypatch.setattr(AttentionMaskInterface, "register", classmethod(record))
     from types import SimpleNamespace
 
-    from transformers import BertConfig, BertModel
+    # Llama reads transformers' attention registry on every supported version (Bert and ModernBERT on 5.x only).
+    from transformers import LlamaConfig, LlamaModel
 
     _compilable_attention = pytest.importorskip(
         "unsloth.models._decision_fast"
     )._compilable_attention
-    config = BertConfig(
-        hidden_size = 16, num_attention_heads = 2, num_hidden_layers = 1, intermediate_size = 16
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 16,
+        num_attention_heads = 2,
+        num_hidden_layers = 1,
+        intermediate_size = 16,
     )
     config._attn_implementation = "sdpa"
-    wrapper = SimpleNamespace(encoder = BertModel(config))
+    wrapper = SimpleNamespace(encoder = LlamaModel(config))
     try:
         with _compilable_attention(wrapper, enabled = True):
             pass
-    except Exception as e:  # the context needs more of a Decision model on some builds
+    except Exception as e:
         pytest.skip(f"_compilable_attention needs a fuller model here ({e})")
     finally:
         AttentionMaskInterface._global_mapping.pop("unsloth_decision_sdpa", None)
@@ -420,7 +407,6 @@ def test_encoder_registrations_use_the_repaired_builder(unpatched, monkeypatch):
 
 
 def test_native_sdpa_dispatch_opens_only_the_own_key_for_a_causal_pad_row():
-    """Unsloth's own SDPA dispatch: a causal left pad row attends to its own key, not every key."""
     ad = pytest.importorskip("unsloth.utils.attention_dispatch")
     torch.manual_seed(0)
     B, H, L, D = 2, 2, 6, 8
@@ -456,9 +442,7 @@ def test_native_sdpa_dispatch_opens_only_the_own_key_for_a_causal_pad_row():
 
 @pytest.mark.parametrize("mask_rank", [2, 4])
 def test_native_sdpa_dispatch_reads_positions_from_the_filled_length(mask_rank):
-    """K preallocated past the filled slots (a static cache: 8 columns, 4 filled by a prefill at positions 0..3).
-    The queries sit at kv_seq_len - q_len, not at K's last q_len columns: a fully masked left pad query attends
-    its own slot, not an unfilled one, and with a 2D mask a real query sees no later filled position."""
+    """With K preallocated, queries sit at kv_seq_len - q_len, not at K's last q_len columns."""
     ad = pytest.importorskip("unsloth.utils.attention_dispatch")
     torch.manual_seed(0)
     B, H, L, S, D = 2, 2, 4, 8, 8
@@ -467,7 +451,7 @@ def test_native_sdpa_dispatch_reads_positions_from_the_filled_length(mask_rank):
     K[:, :, :L], V[:, :, :L] = torch.randn(B, H, L, D), torch.randn(B, H, L, D)
     keys = torch.zeros((B, S), dtype = torch.long)
     keys[:, :L] = 1
-    keys[0, :2] = 0  # row 0 left padded by two
+    keys[0, :2] = 0
     if mask_rank == 2:
         mask = keys
     else:
@@ -488,14 +472,12 @@ def test_native_sdpa_dispatch_reads_positions_from_the_filled_length(mask_rank):
     )
     out = ad.run_attention(config = config, context = context, Q = Q, K = K, V = V)
     out = out.reshape(B, L, H, D) if out.dim() == 4 and out.shape[1] == L else out.transpose(1, 2)
-    for query in (0, 1):  # pad queries: their own slot
+    for query in (0, 1):
         torch.testing.assert_close(out[0, query], V[0, :, query])
-    torch.testing.assert_close(out[1, 0], V[1, :, 0])  # a real first query reads only position 0
+    torch.testing.assert_close(out[1, 0], V[1, :, 0])
 
 
 def test_left_padded_model_loss_cannot_read_future_tokens(unpatched):
-    """End to end on a random tiny Llama (transformers' own forward, sdpa): the last pad position's
-    logits must not change when a later token does, and real rows must be bitwise unchanged."""
     from transformers import LlamaConfig, LlamaForCausalLM
 
     torch.manual_seed(0)
@@ -537,15 +519,12 @@ def test_patching_twice_does_not_stack_wrappers(unpatched):
 
 
 def test_the_original_stays_reachable(unpatched):
-    """Keep the original builder reachable and the upstream probe repeatable."""
     fix_transformers_fully_masked_rows()
     assert _registered().__wrapped__ is unpatched
     assert _sdpa_mask_leaves_rows_fully_masked() is True
 
 
 def test_the_probe_says_no_when_the_build_already_corrects_itself(unpatched):
-    """A build that already corrects itself: the probe must answer False and the fix changes nothing."""
-
     def already_correct(*args, **kwargs):
         mask = unpatched(*args, **kwargs)
         if mask is not None and not mask.is_floating_point():
@@ -563,14 +542,13 @@ def test_the_probe_says_no_when_the_build_already_corrects_itself(unpatched):
 
 
 def test_the_probe_is_dtype_honest(unpatched):
-    """Probe with a bool mask like real callers; an int64 probe once gave a false not-affected answer."""
+    """Probe with a bool mask: an int64 probe once gave a false not-affected answer."""
     assert _left_padded_probe_mask(torch).dtype == torch.bool
     mask = _call_sdpa_mask(unpatched, _left_padded_probe_mask(torch))
     assert mask.dtype == torch.bool
 
 
 def test_a_batch_with_no_padding_is_untouched(unpatched):
-    """No pad, no fully-masked row, nothing for the patch to do."""
     attention_mask = torch.ones((2, 2), dtype = torch.bool)
     before = _call_sdpa_mask(unpatched, attention_mask).bool()
     fix_transformers_fully_masked_rows()
@@ -579,7 +557,6 @@ def test_a_batch_with_no_padding_is_untouched(unpatched):
 
 
 def test_the_probe_is_pinned_to_cpu_whatever_the_default_device_is(unpatched):
-    """The probe mask is pinned to CPU, so a meta default device cannot abort the import."""
     torch.set_default_device("meta")
     try:
         assert _left_padded_probe_mask(torch).device.type == "cpu"
@@ -589,7 +566,7 @@ def test_the_probe_is_pinned_to_cpu_whatever_the_default_device_is(unpatched):
 
 
 def test_a_reloaded_masking_utils_is_patched_again(unpatched):
-    """Gate on the live binding, not a module marker: reload reverts the registry but keeps the marker."""
+    """Gate on the live binding: reload reverts the registry but keeps the module marker."""
     fix_transformers_fully_masked_rows()
     assert _sdpa_mask_is_patched(masking_utils)
 
@@ -604,7 +581,6 @@ def test_a_reloaded_masking_utils_is_patched_again(unpatched):
 
 
 def test_the_correction_itself_on_every_dtype_it_can_meet():
-    """Checks the unmasking helper directly on every dtype it can meet; no transformers needed."""
     bool_mask = torch.tensor([[[[False, False], [False, True]]]])
     fixed = _unmask_rows_attending_to_nothing(bool_mask)
     assert fixed.tolist() == [[[[True, False], [False, True]]]], (
@@ -623,8 +599,6 @@ def test_the_correction_itself_on_every_dtype_it_can_meet():
 
 
 def test_the_correction_is_idempotent_and_self_neutralising():
-    """The row unmasking is idempotent and an identity on already-correct masks, so it is safe to
-    leave in place if a future transformers restores its own guard."""
     mask = torch.tensor([[[[False, False], [False, True]]]])
     once = _unmask_rows_attending_to_nothing(mask)
     twice = _unmask_rows_attending_to_nothing(once)
@@ -635,7 +609,6 @@ def test_the_correction_is_idempotent_and_self_neutralising():
 
 
 def test_the_coordinates_trace_without_a_graph_break_for_a_symbolic_q_length():
-    """Under dynamic shapes 5.x's int `q_length` is a SymInt: reading its coordinates must not break the graph."""
     import torch._dynamo
     import torch._dynamo.utils as dynamo_utils
     from unsloth.import_fixes import _mask_coordinates

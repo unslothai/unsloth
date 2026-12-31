@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drafterless speculative decoding (--spec-default / ngram-mod) is not free on the GPU.
-
-Current llama-server reserves the target's output rows at slots * (n_max + 1)
-(server_output_limits), and ngram-mod drafts up to 64 tokens, so once the speculative context
-initialises a third sched_reserve grows the compute buffer by about 256 vocab-wide rows. On an
-RTX 3070 (7861 MiB free) Qwen3.5-4B UD-Q4_K_XL with --fit off, f16 K/V and -c 131072 loaded
-2766.74 MiB of weights, 4096 MiB KV, 201 MiB RS and a 396.31 MiB compute buffer, then the third
-reserve asked 643.55 MiB and cudaMalloc failed. The same card loaded q8_0 K/V at -c 195584 with
-the compute buffer at 1018.01 MiB in all three reserves (the logits rows reuse the f16 K/V copy a
-quantized cache makes) and 437 MiB left free.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -32,28 +20,23 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 MIB = 1024**2
 VOCAB = 248320
-# nvidia-smi on the Vast RTX 3070 fixtures: total 8192 MiB, free 7861 / 7839 MiB.
 FREE_3070 = (7861, 7839)
 TOTAL_3070 = 8192
 
-# Measured on llama.cpp b13171 (CUDA, sm_86), --parallel 4 --kv-unified -fa on -ub 512.
 WEIGHTS_MIB = 2766.74
 RS_MIB = 201.0
-# Device memory past the logged buffers (CUDA context, cuBLAS workspace): 7425 MiB used vs 7232.7 logged.
+# Device memory past the logged buffers (CUDA context, cuBLAS workspace).
 RUNTIME_MIB = 192.3
 F16_KV_BYTES_PER_CELL = 8 * 4 * (256 + 256) * 2  # 8 attention layers, 4 KV heads, K+V 256 each
 Q8_KV_BYTES_PER_CELL = F16_KV_BYTES_PER_CELL * 34 // 64
 KQ_MASK_BYTES_PER_CELL = 512 * 2
 DEQUANT_BYTES_PER_CELL = 4 * (256 + 256) * 2
-# Compute buffer phases past the mask: the output phase (4 rows 268.3 MiB, 260 rows 515.5 MiB) and
-# the attention phase over a quantized cache (its f16 copy plus 63 MiB).
 OUTPUT_PHASE_MIB = 268.3
 SPEC_ROWS_MIB = 247.2
 ATTN_PHASE_REST_MIB = 63.0
 
 
 def _measured_device_mib(ctx: int, kv_type, spec: bool) -> float:
-    """What llama.cpp b13171 allocates on the 3070 for this plan (reproduces all three logs)."""
     quant = kv_type == "q8_0"
     kv = ctx * (Q8_KV_BYTES_PER_CELL if quant else F16_KV_BYTES_PER_CELL) / MIB
     output_phase = OUTPUT_PHASE_MIB + (SPEC_ROWS_MIB if spec else 0.0)
@@ -63,7 +46,6 @@ def _measured_device_mib(ctx: int, kv_type, spec: bool) -> float:
 
 
 def test_measured_model_reproduces_the_3070_logs():
-    # The f16 131072 load that OOMed, and the q8_0 195584 load that ran with 437 MiB free.
     assert _measured_device_mib(131072, None, True) == pytest.approx(7899.6, abs = 1)
     assert _measured_device_mib(195584, "q8_0", True) == pytest.approx(7425, abs = 1)
     assert _measured_device_mib(131072, None, True) > FREE_3070[0]
@@ -110,16 +92,14 @@ def _backend(tmp_path):
 def test_ngram_verify_rows_follow_the_output_limit():
     backend = _qwen35_4b(LlamaCppBackend())
     rows = backend._spec_verify_output_bytes(n_ubatch = 512, n_parallel = 4, spec_draft_n_max = 64)
-    # 4 slots x 65 verified tokens = 260 rows, 4 of which the plain plan already held.
+    # 4 slots x 65 verified tokens = 260 rows; the plain plan already holds 4.
     assert rows == pytest.approx(VOCAB * 4 * (260 - 4) * backend._COMPUTE_BUFFER_SAFETY, rel = 1e-6)
     assert rows / MIB >= SPEC_ROWS_MIB
-    # Capped at the micro-batch, as llama.cpp reserves min(n_ubatch, n_outputs_max).
     capped = backend._spec_verify_output_bytes(n_ubatch = 512, n_parallel = 16, spec_draft_n_max = 64)
     assert capped == pytest.approx(
         VOCAB * 4 * (512 - 16) * backend._COMPUTE_BUFFER_SAFETY, rel = 1e-6
     )
     assert backend._spec_verify_output_bytes(n_ubatch = 512, n_parallel = 4) == 0
-    # Older llama.cpp builds already reserve a row per micro-batch token.
     backend._reserves_micro_batch_outputs = True
     assert backend._spec_verify_output_bytes(n_ubatch = 512, n_parallel = 4, spec_draft_n_max = 64) == 0
 
@@ -134,11 +114,10 @@ def test_rows_add_to_f16_compute_and_reuse_the_quantized_kv_copy():
     q8 = backend._compute_buffer_ctx_bytes(195584, 512, "q8_0", **kw)
     q8_spec = backend._compute_buffer_ctx_bytes(195584, 512, "q8_0", spec_rows_bytes = rows, **kw)
     assert q8_spec == q8
-    # A short quantized context whose f16 copy is smaller than the rows pays the excess.
     small = backend._compute_buffer_ctx_bytes(16384, 512, "q8_0", **kw)
     small_spec = backend._compute_buffer_ctx_bytes(16384, 512, "q8_0", spec_rows_bytes = rows, **kw)
     assert small_spec - small == rows - 16384 * DEQUANT_BYTES_PER_CELL
-    # A layer split keeps the rows on top: the copy is per device, the logits on the last one.
+    # Layer split keeps the rows on top: KV copy is per device, logits on the last one.
     split = backend._compute_buffer_ctx_bytes(195584, 512, "q8_0", layer_split = True, **kw)
     split_spec = backend._compute_buffer_ctx_bytes(
         195584, 512, "q8_0", layer_split = True, spec_rows_bytes = rows, **kw
@@ -155,7 +134,7 @@ def _plan(
     backend, gguf = placement._backend(tmp_path, vulkan = False, memory = [(0, free_mib, TOTAL_3070)])
     backend._get_gguf_size_bytes = lambda _path: 2912109728
     backend._read_gguf_metadata = lambda _path: _qwen35_4b(backend)
-    del backend._can_estimate_kv  # the real check, from the dims above
+    del backend._can_estimate_kv
     caps = {
         **backend.probe_server_capabilities(),
         "supports_kv_unified": True,
@@ -195,7 +174,6 @@ def test_both_3070_fixtures_plan_the_same_launch(tmp_path):
 
     (ctx_a, k_a, _), (ctx_b, k_b, _) = plans
     assert k_a == k_b, plans
-    # 22 MiB apart buys at most about a thousand q8_0 cells, never a different KV regime.
     assert abs(ctx_a - ctx_b) <= 2048, plans
 
 

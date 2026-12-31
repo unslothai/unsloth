@@ -6,9 +6,7 @@ import { readFastApiError } from "@/lib/format-fastapi-error";
 
 export type FirstTokenTimeoutSettings = {
   minutes: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_minutes: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_minutes: number;
 };
 

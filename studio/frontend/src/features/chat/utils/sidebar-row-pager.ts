@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { keepUnchanged } from "../../../lib/keep-unchanged.ts";
+
 export interface RowPageResult<T> {
   rows: T[];
   nextCursor: string | null;
@@ -42,7 +44,6 @@ function dedupeAppend<T extends { id: string }>(head: T[], tail: T[]): T[] {
   return out;
 }
 
-/** One list read a page at a time; a refresh re-reads the loaded window; answers from an older generation are dropped. */
 export class RowPager<Q, T extends { id: string }> {
   private state: RowPagerState<T> = {
     rows: [],
@@ -56,7 +57,7 @@ export class RowPager<Q, T extends { id: string }> {
   private generation = 0;
   private pending: Promise<void> | null = null;
   private refreshing = false;
-  // the rows on screen are not this query's top window (a refresh failed), so retry re-reads
+  // Rows are stale after a failed refresh, so retry re-reads.
   private stale = false;
   private wantedDepth = 0;
   private readonly listeners = new Set<() => void>();
@@ -79,6 +80,10 @@ export class RowPager<Q, T extends { id: string }> {
     this.maxRequestLimit = options.maxRequestLimit ?? DEFAULT_MAX_REQUEST_LIMIT;
   }
 
+  getQuery(): Q {
+    return this.query;
+  }
+
   getState(): RowPagerState<T> {
     return this.state;
   }
@@ -88,7 +93,6 @@ export class RowPager<Q, T extends { id: string }> {
     return () => this.listeners.delete(listener);
   }
 
-  /** `quiet` stores without telling listeners: nothing on screen changed, so no render is owed. */
   private patch(next: Partial<RowPagerState<T>>, quiet = false): void {
     this.state = { ...this.state, ...next };
     if (quiet) return;
@@ -117,7 +121,7 @@ export class RowPager<Q, T extends { id: string }> {
       next = page.nextCursor;
       hasMore = page.hasMore && page.nextCursor !== null;
       total = page.total ?? total;
-      // a page emptied by chats deleted here still moves the cursor on; only one that did not ends it
+      // An empty page with a moved cursor (local deletes) does not end the read.
       if (page.rows.length === 0 && next === from) break;
     }
     return { rows, cursor: next, hasMore, total };
@@ -129,12 +133,11 @@ export class RowPager<Q, T extends { id: string }> {
     return this.refresh();
   }
 
-  /** Keeps the loaded depth, so a re-sort or a pin does not reset the scroll to page one. */
+  /** Keeps the loaded depth, so a re-sort or pin does not reset the scroll. */
   setQuery(query: Q, queryKey: string): Promise<void> {
     if (queryKey === this.queryKey) return Promise.resolve();
     this.query = query;
     this.queryKey = queryKey;
-    // a page asked of the old query is not a page of this one
     this.wantedDepth = 0;
     if (!this.state.loaded && !this.state.loading) return Promise.resolve();
     return this.refresh();
@@ -142,9 +145,10 @@ export class RowPager<Q, T extends { id: string }> {
 
   refresh(): Promise<void> {
     const generation = ++this.generation;
-    // a page asked for and not yet drawn is read too, or the refresh would drop the scroll's page
+    // Includes a requested, undrawn page, or the refresh would drop it.
     const window = Math.max(this.options.initialLimit, this.state.rows.length, this.wantedDepth);
-    this.patch({ loading: true }, this.state.loaded);
+    const shown = !this.state.loaded || (this.state.error !== null && this.state.rows.length === 0);
+    this.patch({ loading: true }, !shown);
     this.refreshing = true;
     const run = (async () => {
       try {
@@ -155,15 +159,17 @@ export class RowPager<Q, T extends { id: string }> {
         this.cursor = result.cursor;
         this.stale = false;
         const prev = this.state;
+        // A chat that did not change keeps its object, so its row is not drawn again.
+        const rows = keepUnchanged(result.rows, prev.rows);
         const same =
           prev.loaded &&
           prev.error === null &&
           prev.hasMore === result.hasMore &&
           prev.total === result.total &&
-          JSON.stringify(prev.rows) === JSON.stringify(result.rows);
+          rows === prev.rows;
         this.patch(
           {
-            rows: same ? prev.rows : result.rows,
+            rows,
             hasMore: result.hasMore,
             total: result.total,
             loaded: true,
@@ -193,7 +199,8 @@ export class RowPager<Q, T extends { id: string }> {
     }
     const generation = this.generation;
     if (count === this.options.pageSize) this.wantedDepth = this.state.rows.length + count;
-    this.patch({ loading: true });
+    // Quiet: no list shows a page on its way, and telling them redraws every row.
+    this.patch({ loading: true }, true);
     const run = (async () => {
       try {
         const result = await this.read(this.cursor, count, generation);

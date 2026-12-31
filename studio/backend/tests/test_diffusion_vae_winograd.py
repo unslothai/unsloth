@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CUDA Winograd conv3d route for the Wan VAE on CPU: causal_conv dispatch, kill switch, cold fallback, the race
-cache, the workspace cap, the fp16 overflow bound, and the kernels themselves under the Triton interpreter."""
-
 from __future__ import annotations
 
 import os
@@ -27,7 +24,7 @@ _WINO_MOD = "core.inference.diffusion_vae_winograd"
 
 
 def _fake_dispatcher(monkeypatch, fake):
-    """Swap the Winograd module ``causal_conv`` imports (``from . import``: the package attribute, then sys.modules)."""
+    """causal_conv uses `from . import`, so patch both sys.modules and the package attribute."""
     import core.inference as pkg
 
     monkeypatch.setitem(sys.modules, _WINO_MOD, fake)
@@ -46,8 +43,6 @@ def wino(monkeypatch):
 
 
 class _RMS(torch.nn.Module):
-    """Wan ``RMS_norm`` (channel-first, no bias)."""
-
     def __init__(self, dim: int) -> None:
         super().__init__()
         self.scale = dim**0.5
@@ -90,12 +85,7 @@ def _ref_causal(
     return F.conv3d(p, conv.weight, None, 1, (0, 1, 1)), p
 
 
-# ---------------------------------------------------------------- causal_conv dispatch
-
-
 def test_causal_conv_routes_a_bound_residual_conv(monkeypatch):
-    """A residual conv with a bound verdict goes through the Winograd dispatcher with the padded input; the base
-    code never consults it."""
     conv, norm = _conv_norm()
     seen = []
     sentinel = object()
@@ -141,16 +131,12 @@ def test_causal_conv_skips_dispatcher(monkeypatch, case):
     kw = {} if case == "no_norm" else {"norm": norm, "act": True}
     fused.causal_conv(conv, x, None, with_bias = False, **kw)
     if case == "plain_path":
-        assert len(called) == 1  # the non-tail path dispatches too
+        assert len(called) == 1
     else:
         assert called == []
 
 
-# ---------------------------------------------------------------- maybe_conv gates
-
-
 def _fake_cuda(monkeypatch, wino):
-    """Make a CPU tensor pass the device checks; the conv itself is replaced by a recorder."""
     monkeypatch.setattr(wino, "eligible", lambda x, w: True)
     monkeypatch.setattr(wino, "_index", lambda device: 0)
     monkeypatch.setattr(wino, "_compiling_or_capturing", lambda torch: False)
@@ -171,8 +157,6 @@ def _fake_cuda(monkeypatch, wino):
 
 
 class _X:
-    """Stands in for a CUDA bf16 tensor (shape, device, dtype only)."""
-
     def __init__(self, shape = (1, 8, 4, 32, 32)):
         self.shape = shape
         self.device = types.SimpleNamespace(type = "cuda", index = 0)
@@ -195,9 +179,7 @@ def _bound_conv(
 def test_maybe_conv_cold_kernels_stay_on_cudnn(monkeypatch, wino):
     calls = _fake_cuda(monkeypatch, wino)
     conv = _bound_conv(wino)
-    assert (
-        wino.maybe_conv(conv, _X()) is None
-    )  # verdict says Winograd, kernels never ran here: no JIT on a request
+    assert wino.maybe_conv(conv, _X()) is None  # Kernels never ran here, so no JIT on a request.
     assert wino.COUNTS["fallback_cold"] == 1 and calls == []
     wino._WARM.add((0, "bfloat16"))
     assert wino.maybe_conv(conv, _X()) == "wino-out"
@@ -221,11 +203,9 @@ def test_verdict_scope_min_hw_dtype_and_force(monkeypatch, wino):
     wino._WARM.add((0, "bfloat16"))
     conv = _bound_conv(wino, min_hw = 32 * 32)
     assert wino.maybe_conv(conv, _X((1, 8, 4, 32, 32))) == "wino-out"
-    assert (
-        wino.maybe_conv(conv, _X((1, 8, 4, 16, 32))) is None
-    )  # below the raced size the verdict reaches
+    assert wino.maybe_conv(conv, _X((1, 8, 4, 16, 32))) is None
     off = _bound_conv(wino, min_hw = None)
-    assert wino.maybe_conv(off, _X()) is None  # cuDNN won the race
+    assert wino.maybe_conv(off, _X()) is None
     monkeypatch.setenv(wino.ENV, "1")
     assert (
         wino.maybe_conv(off, _X()) == "wino-out"
@@ -262,22 +242,20 @@ def test_oom_falls_back_and_other_errors_disable(monkeypatch, wino):
     assert wino.maybe_conv(conv, _X()) is None
     assert wino._STATE["failed"] and wino.COUNTS["fallback_error"] == 1
     monkeypatch.setattr(wino, "conv3d", lambda *a, **k: "wino-out")
-    assert wino.maybe_conv(conv, _X()) is None  # cuDNN for the rest of the process
+    assert wino.maybe_conv(conv, _X()) is None
 
 
 def test_eligible_shape_gate(wino):
     w = torch.zeros(16, 8, 3, 3, 3, dtype = torch.bfloat16)
     x = torch.zeros(1, 3, 4, 4, 8, dtype = torch.bfloat16).permute(0, 4, 1, 2, 3)
-    assert not wino.eligible(x, w)  # CPU tensors never route
-    assert not wino.eligible(x[:, :, :2], w)  # fewer than 3 padded frames
-    assert not wino.eligible(x.contiguous(), w)  # not channels-last
-    assert not wino.eligible(x, w[:, :, :1])  # temporal kernel 1
-    assert not wino.eligible(x.float(), w.float())  # fp32 VAE stays on cuDNN
+    assert not wino.eligible(x, w)
+    assert not wino.eligible(x[:, :, :2], w)
+    assert not wino.eligible(x.contiguous(), w)
+    assert not wino.eligible(x, w[:, :, :1])
+    assert not wino.eligible(x.float(), w.float())
 
 
 class _CudaLike:
-    """Channels-last bf16 tensor on a CUDA device, as far as eligible() looks."""
-
     def __init__(self, shape, strides):
         self.shape, self._strides = shape, strides
         self.dtype = torch.bfloat16
@@ -300,7 +278,7 @@ def test_eligible_refuses_rocm_wheels_without_version_hip(monkeypatch, wino):
     w = _CudaLike((16, 8, 3, 3, 3), (216, 27, 9, 3, 1))
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(torch, "__version__", "2.10.0+cu128")
-    assert wino.eligible(x, w)  # the stand-in passes every other gate on a CUDA build
+    assert wino.eligible(x, w)
     _sdk_rocm_torch(monkeypatch)
     assert not wino.eligible(x, w)
 
@@ -314,15 +292,12 @@ def test_race_skips_rocm_wheels_without_version_hip(monkeypatch, wino):
     assert out["skip"] == "ROCm has its own conv3d router"
 
 
-# ---------------------------------------------------------------- workspace cap ("tiling" of the transform)
-
-
 @pytest.mark.parametrize(
     "shape",
     [
         (1, 256, 10, 352, 640, 256),
         (1, 1024, 10, 176, 320, 512),
-        (1, 256, 10, 1024, 1792, 256),  # 4K-class untiled decode
+        (1, 256, 10, 1024, 1792, 256),
         (1, 1024, 4, 44, 80, 1024),
     ],
 )
@@ -332,7 +307,7 @@ def test_workspace_stays_under_cap_at_any_resolution(wino, shape):
     rows, tw, th, ws = wino._plan(c, d, h, w, k, cap)
     assert ws <= cap or rows == 1
     assert rows * 4 >= 4 and rows <= th and tw == (w + 3) // 4
-    # the band workspace plus the transformed filter: always well under the 1.5 GiB extra-peak bar
+    # Workspace plus transformed filter must stay well under the 1.5 GiB extra-peak bar.
     assert wino.workspace_for((1, c, d, h, w), k) < int(1.5 * 2**30) - (256 << 20)
 
 
@@ -343,9 +318,6 @@ def test_workspace_env_is_clamped(monkeypatch, wino):
     assert wino.workspace_bytes() == 16 << 20
     monkeypatch.setenv(wino.WORKSPACE_ENV, "junk")
     assert wino.workspace_bytes() == wino.WORKSPACE_MIB << 20
-
-
-# ---------------------------------------------------------------- fp16 overflow bound
 
 
 def _transform(weight):
@@ -383,9 +355,6 @@ def test_act_bound_matches_rms_norm(wino):
     x[:, 3] = 1e4  # one dominant channel reaches the bound
     with torch.no_grad():
         assert float(F.silu(norm(x)).abs().max()) <= bound + 1e-3
-
-
-# ---------------------------------------------------------------- race cache
 
 
 class _Store:
@@ -433,7 +402,7 @@ def test_stored_verdicts_bind_at_load_and_only_warm_is_queued(monkeypatch, wino)
     for conv, _ in convs:
         assert getattr(conv, wino._ATTR)[2] == 128
     job = wino._JOB[0]
-    assert job is not None and job.left == []  # nothing to race, the warm-up only
+    assert job is not None and job.left == []
     races = []
     monkeypatch.setattr(wino, "race_one", lambda *a, **k: races.append(a) or {})
     monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
@@ -457,7 +426,6 @@ def test_missing_verdicts_race_when_idle_and_persist(monkeypatch, wino):
     monkeypatch.setattr(wino, "warm", lambda d, t: wino._WARM.add((0, "bfloat16")))
     wino.run_idle_job(wino._JOB[0])
     assert store.puts == keys
-    # 16x16 lost, 32x32 won: the verdict covers 32x32 and up only
     for conv, _ in convs:
         assert getattr(conv, wino._ATTR)[2] == 32 * 32
 
@@ -531,14 +499,11 @@ def test_stage_shapes_follow_the_upsamplers(wino):
     del diffusers
 
 
-# ---------------------------------------------------------------- the kernels (Triton interpreter, CPU)
-
-
 def test_kernels_match_conv3d_under_triton_interpreter(tmp_path):
     pytest.importorskip("triton")
     from core.inference import diffusion_vae_winograd as w
 
-    if not w._triton_ok():  # below the floor the route is off (cuDNN), never a half-working kernel
+    if not w._triton_ok():
         assert w.kernels() is None
         pytest.skip(f"Triton older than {w._MIN_TRITON}: route off, cuDNN only")
     script = textwrap.dedent(
@@ -571,17 +536,11 @@ def test_kernels_match_conv3d_under_triton_interpreter(tmp_path):
     )
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-4000:]
     worst = float(r.stdout.split("WORST")[-1])
-    # bf16 output rounding plus fp16 transforms (~5e-3; the Triton 3.3 interpreter reads 2.4e-2); a wrong tap, mode
-    # or mask is O(1). The error size itself is pinned by the ceiling test below.
+    # bf16 output rounding plus fp16 transforms err by up to ~2.4e-2; a wrong tap or mask is O(1).
     assert worst < 5e-2
 
 
-# Winograd F(4x4, 3x3) rounds the transformed input and filter to fp16 and the transforms grow the error, so it can
-# never match cuDNN: the ship gate is the decoded video (worst-frame PSNR >= 45 dB, paired LPIPS 95% upper bound <=
-# +0.01). This pins the per-conv error against the irreducible output rounding (the fp64 result rounded to the
-# output dtype) so a regression in the transform (a coefficient, tap, mask, scale or operand precision) is caught.
-# Measured under the interpreter: bf16 2.9-3.0x, fp16 15-18.5x (rel L2); B200 against real cuDNN: bf16 1.7-2.4x,
-# fp16 11.5-17.3x. A 2**-7 output scale error reads 3.8x / 42x: the fp16 ceiling catches it.
+# Per-conv error over output rounding; fp16 transforms keep it from ever matching cuDNN.
 _RATIO_CEILING = {"bfloat16": 4.0, "float16": 25.0}
 
 
@@ -628,18 +587,11 @@ def test_per_conv_error_stays_under_the_measured_ceiling():
     for dt, ceiling in _RATIO_CEILING.items():
         got = ratios[dt]
         assert got["rel_l2"] <= ceiling and got["mean"] <= ceiling, (dt, got)
-        assert (
-            got["rel_l2"] >= 1.0
-        )  # never better than the output rounding itself: the measurement is live
-    assert ratios["float16"]["negctl_rel_l2"] > _RATIO_CEILING["float16"]  # the bar can fail
-
-
-# ---------------------------------------------------------------- review fixes (external review, 2026-12-05)
+        assert got["rel_l2"] >= 1.0  # A ratio of at least 1 shows the measurement is live.
+    assert ratios["float16"]["negctl_rel_l2"] > _RATIO_CEILING["float16"]
 
 
 class _Launch:
-    """Fake Triton kernel: records whether each launch ran inside the operand-device scope."""
-
     def __init__(self, log, flag):
         self.log, self.flag = log, flag
 
@@ -648,8 +600,7 @@ class _Launch:
 
 
 def test_conv3d_launches_on_the_operand_card_with_fp32_accumulation(monkeypatch, wino):
-    """Triton launches on the current device, not the operand's; cuBLAS may accumulate fp16 products in fp16 when
-    Studio's speed tier enabled it process-wide. Both must be pinned around the whole conv."""
+    """Pin the operand's device and fp32 cuBLAS accumulation around the whole conv."""
     import contextlib
 
     flag, log, accum = {"inside": False}, [], []
@@ -695,7 +646,7 @@ def test_conv3d_launches_on_the_operand_card_with_fp32_accumulation(monkeypatch,
 def test_weight_scale_stays_finite_for_tiny_bounds_and_dead_channels(wino):
     torch.manual_seed(0)
     weight = torch.randn(8, 16, 3, 3, 3) * 0.05
-    weight[0] = 0.0  # a dead output channel
+    weight[0] = 0.0
     for bound in (1e-8, 1e-4, 1.0, 300.0):
         s = wino.weight_scale(weight, bound).double()
         assert torch.isfinite(s).all() and (s > 0).all(), bound
@@ -711,7 +662,7 @@ def test_mode_strides_are_int64_in_every_kernel():
     src = (_BACKEND / "core" / "inference" / "diffusion_vae_winograd_kernels.py").read_text(
         encoding = "utf-8"
     )
-    # 35 * a per-mode stride overflows int32 once a mode passes 61M elements (rows clamped to 1 on a huge width)
+    # 35 * a per-mode stride overflows int32 once a mode passes 61M elements.
     assert not re.search(r"\b\d+ \* (ms|ps|vs)\b", src)
     for name in ("ms", "ps", "vs"):
         assert f"{name}64 = {name}.to(tl.int64)" in src
@@ -730,10 +681,10 @@ def test_force_mode_warms_but_never_races(monkeypatch, wino):
 
 def test_partial_race_never_reaches_unmeasured_sizes(monkeypatch, wino):
     vae, convs, plan = _fake_vae(wino, monkeypatch)
-    keys = list(plan)  # 16x16, then 32x32
+    keys = list(plan)
     dev = types.SimpleNamespace(type = "cuda", index = 0)
     verdicts = wino._apply(plan, {keys[0]: {"winograd": True}}, dev, torch.bfloat16)
-    assert verdicts == {(8, 8): None}  # 32x32 not measured yet (or skipped for memory): cuDNN
+    assert verdicts == {(8, 8): None}  # 32x32 is not measured yet, so it stays on cuDNN.
     verdicts = wino._apply(
         plan, {keys[0]: {"winograd": True}, keys[1]: {"winograd": True}}, dev, torch.bfloat16
     )
@@ -741,7 +692,7 @@ def test_partial_race_never_reaches_unmeasured_sizes(monkeypatch, wino):
 
 
 def test_temporal_depth_below_the_raced_one_stays_on_cudnn(monkeypatch, wino):
-    """Paired-frame cards race D >= 4: a one-frame call (first chunk, tiled decode) is an unraced regime."""
+    """Paired-frame cards race D >= 4, so a one-frame call is unraced."""
     _fake_cuda(monkeypatch, wino)
     wino._WARM.add((0, "bfloat16"))
     conv = _bound_conv(wino, min_hw = 1, min_d = 4)
@@ -785,7 +736,7 @@ def test_library_oom_text_is_a_memory_fallback(monkeypatch, wino, msg):
 
 
 def test_filter_scales_are_not_conv_attributes(wino):
-    """A multi-GPU replica deep-copies the VAE: a cached scale tensor on the conv would land on the source card."""
+    """A multi-GPU replica deep-copies the VAE; a cached scale tensor would stay on the source card."""
     conv, _ = _conv_norm()
     wino._scale_for(conv, conv.weight.detach(), 4.0)
     assert not any(
@@ -798,7 +749,7 @@ def test_idle_job_waits_for_the_fold_race_and_holds_no_vae(monkeypatch, wino):
 
     monkeypatch.setattr(fold, "studio_busy", lambda: False)
     monkeypatch.setattr(fold, "_JOB", [types.SimpleNamespace(left = ["x"], cancelled = False)])
-    assert wino._busy()  # never two idle races timing the same card at once
+    assert wino._busy()
     monkeypatch.setattr(fold, "_JOB", [None])
     assert not wino._busy()
     job = wino._IdleJob(None, None, "cuda:0", {}, {}, [], None)
@@ -806,7 +757,6 @@ def test_idle_job_waits_for_the_fold_race_and_holds_no_vae(monkeypatch, wino):
 
 
 def test_race_input_peaks_at_its_priced_size(wino):
-    """race_one prices the timing input at its element size; an fp32 draw + fp32 silu copy peaked at 5x that."""
     import weakref
 
     from torch.utils._python_dispatch import TorchDispatchMode
@@ -858,7 +808,6 @@ def _idle_job_env(monkeypatch, wino, race):
 
 
 def test_finished_idle_job_releases_the_vae_convs(monkeypatch, wino):
-    """A finished job must not keep the loaded VAE's (conv, norm) alive through the idle-job slot."""
     import gc
     import weakref
 
@@ -882,7 +831,6 @@ def test_finished_idle_job_releases_the_vae_convs(monkeypatch, wino):
 
 
 def test_warm_oom_is_not_a_broken_kernel(monkeypatch, wino):
-    """A full card during warm-up leaves the route available for the next load (not failed for the process)."""
     _idle_job_env(monkeypatch, wino, lambda *a, **k: {"winograd": True, "ms": {}})
     monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
 
@@ -906,7 +854,6 @@ def test_warm_oom_is_not_a_broken_kernel(monkeypatch, wino):
 
 
 def test_idle_race_holds_off_a_capture_on_its_card(monkeypatch, wino):
-    """While a CUDA graph records on the card, the race and warm-up launch nothing and empty_cache is not called."""
     from core.inference import diffusion_cuda_graph as cg
 
     raced, warmed, emptied = [], [], []
@@ -939,14 +886,13 @@ def test_idle_race_holds_off_a_capture_on_its_card(monkeypatch, wino):
     monkeypatch.setattr(wino, "_wait_idle", spells(3))
     job = wino._IdleJob(torch.device("cpu"), torch.bfloat16, "cuda:0", plan, {}, [skey], None)
     wino.run_idle_job(job)
-    assert not warmed and not raced and not emptied  # capture recording: nothing ran
-    # Warm already done, capture still recording: the shape is put back (aborted), never raced or emptied.
+    assert not warmed and not raced and not emptied
+    # With warm-up done but capture recording, the shape is put back, never raced.
     wino._WARM.add((0, "bfloat16"))
     monkeypatch.setattr(wino, "_wait_idle", spells(3))
     job = wino._IdleJob(torch.device("cpu"), torch.bfloat16, "cuda:0", plan, {}, [skey], None)
     wino.run_idle_job(job)
     assert not raced and not emptied and job.aborts == 3 and job.left == [skey]
-    # Capture over: it races and hands memory back.
     monkeypatch.setattr(cg, "_DEVICE_DEPTH", {})
     monkeypatch.setattr(cg, "_CAPTURE_DEPTH", 0)
     monkeypatch.setattr(wino, "_wait_idle", spells(3))
@@ -956,7 +902,6 @@ def test_idle_race_holds_off_a_capture_on_its_card(monkeypatch, wino):
 
 
 def test_video_unload_joins_the_idle_race():
-    """Unload waits (bounded) for the race thread, which holds the VAE's convs until it sees the cancel."""
     src = (Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py").read_text(
         encoding = "utf-8"
     )
@@ -966,9 +911,6 @@ def test_video_unload_joins_the_idle_race():
 def test_verdict_key_carries_workspace_and_pairing(monkeypatch, wino):
     extra = wino._cudnn_extra()
     assert {"cudnn", "workspace_mib", "pair_frames"} <= set(extra)
-
-
-# ---------------------------------------------------------------- real CUDA (runs where a GPU is visible)
 
 
 _needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs an NVIDIA GPU")
@@ -1024,17 +966,13 @@ def test_cuda_launches_on_the_operand_card(wino):
     assert y.device == x.device and float((y.double() - ref).norm() / ref.norm()) < 6e-3
 
 
-# ---------------------------------------------------------------- returning process: warm without the idle wait
-
-
 def _stored_all(
     wino,
     monkeypatch,
     tmp_path,
     cached = True,
 ):
-    """Every planned verdict stored (Winograd won) and, when ``cached``, an earlier process's warm-up record whose
-    Triton cache files are still on disk."""
+    """Stores winning verdicts and, if cached, a warm-up record with its Triton files on disk."""
     vae, convs, plan = _fake_vae(wino, monkeypatch)
     table = {k: {"winograd": True} for k in plan}
     if cached:
@@ -1050,7 +988,6 @@ def _stored_all(
 
 
 def _no_idle_spell(monkeypatch, wino):
-    """Back-to-back traffic: an idle spell never comes."""
     waits = []
 
     def wait(job):
@@ -1087,7 +1024,7 @@ def test_returning_process_warms_at_load_and_the_first_decode_is_winograd(
     convs[0][0].weight.requires_grad_(False)
     assert wino.maybe_conv(convs[0][0], _X()) == "wino-out"
     assert wino.COUNTS["fallback_cold"] == 0 and wino.COUNTS["routed"] == 1 and calls
-    assert store.puts == []  # nothing raced, the record was already there
+    assert store.puts == []
 
 
 def test_fresh_process_keeps_the_idle_wait(monkeypatch, wino, tmp_path):
@@ -1108,12 +1045,12 @@ def test_a_cleared_triton_cache_or_a_missing_verdict_keeps_the_idle_wait(
     monkeypatch, wino, tmp_path
 ):
     vae, convs, store = _stored_all(wino, monkeypatch, tmp_path)
-    (tmp_path / "_wino_pack.json").unlink()  # the Triton cache was cleared: a warm-up would compile
+    (tmp_path / "_wino_pack.json").unlink()  # Triton cache cleared, so a warm-up would compile.
     assert not wino.bind_at_load(vae, start = False).get("warm")
     assert not wino._JOB[0].fast
     wino.reset()
     vae, convs, store = _stored_all(wino, monkeypatch, tmp_path)
-    store.table.pop(next(k for k in store.table if k.startswith("wan|")))  # a shape still to race
+    store.table.pop(next(k for k in store.table if k.startswith("wan|")))
     out = wino.bind_at_load(vae, start = False)
     assert out["queued"] and not out.get("warm") and not wino._JOB[0].fast
 
@@ -1280,11 +1217,7 @@ def test_the_cached_warm_prepares_triton_before_the_capture_hold(monkeypatch, wi
     assert order[:2] == ["prepare", "hold"]
 
 
-# ---------------------------------------------------------------- seeded replay: one routing per load
-
-
 def _decode(wino, convs):
-    """One decode: every planned conv once, its route (Winograd output or cuDNN)."""
     routes = []
     for conv, _ in convs:
         conv.weight.requires_grad_(False)
@@ -1293,8 +1226,7 @@ def _decode(wino, convs):
 
 
 def test_a_race_landing_between_renders_binds_from_the_next_load(monkeypatch, wino):
-    """Fresh process: the first render decodes before the idle race; the race lands between renders. Every render of
-    this load keeps the first decode's cuDNN routing (same seed, same frames); the next load takes the verdict."""
+    """Every render of one load keeps the first decode's routing, so one seed gives the same frames."""
     vae, convs, plan = _fake_vae(wino, monkeypatch)
     store = _Store()
     monkeypatch.setattr(wino, "_store", lambda: store)
@@ -1306,11 +1238,11 @@ def test_a_race_landing_between_renders_binds_from_the_next_load(monkeypatch, wi
     monkeypatch.setattr(wino, "_wait_idle", lambda job: True)
     monkeypatch.setattr(wino, "warm", lambda d, t: wino._WARM.add((0, "bfloat16")))
     wino.run_idle_job(wino._JOB[0])
-    assert all(getattr(c, wino._ATTR)[2] is not None for c, _ in convs)  # bound, and persisted
-    # a GPU host may also record the warm key (real Triton files on disk)
+    assert all(getattr(c, wino._ATTR)[2] is not None for c, _ in convs)
+    # A GPU host may also record the warm key.
     assert sorted(k for k in store.puts if not k.startswith("warm|")) == sorted(plan)
-    assert _decode(wino, convs) == [None, None]  # same load: the routing its first decode saw
-    wino.bind_at_load(vae, start = False)  # the next load reads the stored verdicts
+    assert _decode(wino, convs) == [None, None]
+    wino.bind_at_load(vae, start = False)
     assert _decode(wino, convs) == ["wino-out", "wino-out"]
     assert _decode(wino, convs) == ["wino-out", "wino-out"]
 
@@ -1322,15 +1254,13 @@ def test_a_warm_up_landing_after_the_first_decode_waits_for_the_next_load(
     _fake_cuda(monkeypatch, wino)
     wino.bind_at_load(vae, start = False)
     assert _decode(wino, convs) == [None, None]
-    wino._WARM.add((0, "bfloat16"))  # the idle warm-up lands between renders
+    wino._WARM.add((0, "bfloat16"))
     assert _decode(wino, convs) == [None, None]
     wino.bind_at_load(vae, start = False)
     assert _decode(wino, convs) == ["wino-out", "wino-out"]
 
 
 def test_the_first_decode_waits_for_a_cached_warm_in_flight(monkeypatch, wino, tmp_path):
-    """Returning process: the cached warm-up started at load is still running at the first decode; the decode waits
-    for it, so it routes like every other returning process."""
     import threading
 
     vae, convs, store = _stored_all(wino, monkeypatch, tmp_path)
@@ -1354,8 +1284,7 @@ def test_a_conv_bound_without_a_load_keeps_live_routing(monkeypatch, wino):
 
 
 def test_idle_race_publishes_its_verdict_before_a_capture_can_enter(monkeypatch, wino):
-    """The real ``_apply`` reads the norms' device tensors (``act_bound``): a render that starts capturing as the
-    timed race ends must not see that read, nor the cache release, inside its open capture window."""
+    """The real _apply reads device tensors and releases cache; neither may happen inside a capture."""
     import threading
 
     from core.inference import diffusion_cuda_graph as cg
@@ -1404,14 +1333,11 @@ def test_idle_race_publishes_its_verdict_before_a_capture_can_enter(monkeypatch,
         for t in threads:
             t.join(5.0)
     assert entered.is_set() and ("act_bound", 0) in ops
-    assert [o for o in ops if o[1]] == []  # no device read or release inside the capture window
-    assert (
-        getattr(conv, wino._ATTR)[3] is not None
-    )  # the verdict was bound with its activation bound
+    assert [o for o in ops if o[1]] == []
+    assert getattr(conv, wino._ATTR)[3] is not None
 
 
 def test_idle_cache_release_syncs_the_other_cards_and_skips_a_capture(monkeypatch, wino):
-    """The idle job's empty_cache goes through the peer-synced release, and never runs while a capture records."""
     from core.inference import diffusion_cuda_graph as cg
 
     events = []

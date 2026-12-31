@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""CPU, Triton interpreter: the multi-tensor AdamW kernel writes the same bits as one _adamw_kernel launch per
-weight (weights, both moments), across chunk tails, mixed steps and gradient dtypes. TRITON_INTERPRET must be set
-before triton imports, so the check runs in a subprocess."""
+"""TRITON_INTERPRET must be set before triton imports, hence the subprocess."""
 
 import os
 import subprocess
@@ -103,9 +101,7 @@ PROBE_SCRIPT = textwrap.dedent(
 
 
 def test_the_shipped_probes_pass_interpreted(tmp_path):
-    """_triton_ok and _multi_ok gate the one-pass and multi-tensor kernels per device and swallow any error
-    into "unavailable". A probe launching a kernel with a stale signature therefore turns the path off on
-    every GPU without failing anything, so run the probes themselves, not a copy of their launches."""
+    """Probes swallow errors, so a stale launch signature silently disables the path; run the real probes."""
     script = tmp_path / "probe.py"
     script.write_text(PROBE_SCRIPT, encoding = "utf-8")
     env = dict(os.environ, TRITON_INTERPRET = "1")

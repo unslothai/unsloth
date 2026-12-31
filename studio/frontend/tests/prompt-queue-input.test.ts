@@ -68,7 +68,6 @@ test("file and foreign drags are not claimed", () => {
 });
 
 test("the drag type is private to the queue", () => {
-  // A generic type would collide with drags from other panes.
   assert.match(PROMPT_QUEUE_DRAG_TYPE, /^application\/x-unsloth-/);
 });
 
@@ -129,7 +128,6 @@ test("concurrent pasted-text reads are tracked per thread", () => {
   assert.equal(hasPendingPromptQueueStart(reads, "thread-2"), true);
 });
 
-// A submit during the read is queued, so the read must be recognisable to avoid a duplicate.
 test("the same pasted prompt reads under one key", () => {
   const key = () => pastedTextQueueKey("t1", "notes", ["a1", "a2"]);
   assert.equal(key(), key());

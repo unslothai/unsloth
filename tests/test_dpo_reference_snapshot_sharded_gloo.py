@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DPO default reference snapshots the in-memory trained sharded policy, not the checkpoint on disk."""
-
 import multiprocessing
 import os
 
@@ -211,7 +209,6 @@ def test_sharded_policy_snapshot_into_reference(mode, arch, tied):
         pytest.skip("torch 2.6's FSDP2 all-gather needs CPU stream record_event")
     for rec in _run(mode, arch, tied):
         assert rec["trained_differs"] > 0, rec
-        # main rejected DTensor shards and kept the checkpoint reference.
         assert rec["loadable"], rec
         assert rec.get("retained_gathers") == 0, rec
         assert rec["ref_equals_trained"] and not rec["ref_equals_checkpoint"], str(rec)

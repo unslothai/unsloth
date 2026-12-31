@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Voxtral fine-tuning (#3013): saving its MistralCommonBackend processor, and training Voxtral
-Realtime with input gradients on."""
-
 import pytest
 
 transformers = pytest.importorskip("transformers")

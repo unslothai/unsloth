@@ -47,7 +47,6 @@ const HELP_SETTINGS_TABS: Partial<Record<HelpAction, SettingsTab>> = {
   "help-system-status": "resources",
 };
 
-/** False when the action's Settings page is owner-only and this account cannot open it. */
 export function helpActionAvailable(action: HelpAction, isOwner: boolean): boolean {
   const tab = HELP_SETTINGS_TABS[action];
   return !tab || settingsTabVisible(tab, isOwner);

@@ -56,6 +56,8 @@ def _tiny(model_type):
 )
 def test_dense_base_has_the_tensors_transformers_releases(tmp_path, model_type):
     pytest.importorskip("transformers.conversion_mapping")
+    if model_type == "minimax_m2":
+        pytest.importorskip("transformers.models.minimax_m2")  # not in transformers 4
     torch.manual_seed(0)
     model = _tiny(model_type).to(torch.bfloat16)
     model.save_pretrained(tmp_path / "release")
@@ -140,7 +142,7 @@ def test_lfm2_moe_lora_merge_reloads(tmp_path, monkeypatch):
 
 
 def test_the_converter_reads_glm5_next_under_its_released_name(tmp_path):
-    from unsloth.save import _gguf_converter_glm5_next_config
+    from unsloth.save import _gguf_converter_text_only_config
 
     glm = pytest.importorskip("tests.test_gguf_packed_glm5_next")
     glm._skip_unless_supported()
@@ -149,17 +151,17 @@ def test_the_converter_reads_glm5_next_under_its_released_name(tmp_path):
     path.write_text(json.dumps(config), encoding = "utf-8")
     before = path.read_bytes()
     with pytest.raises(RuntimeError, match = "converter"):
-        with _gguf_converter_glm5_next_config(tmp_path):
+        with _gguf_converter_text_only_config(tmp_path):
             seen = json.loads(path.read_text(encoding = "utf-8"))
             assert seen["architectures"] == ["Glm5NextForConditionalGeneration"]
             assert seen["linear_attn_config"]["num_heads"] == config["linear_num_heads"]
             raise RuntimeError("converter")
     assert path.read_bytes() == before
-    with _gguf_converter_glm5_next_config(tmp_path):
+    with _gguf_converter_text_only_config(tmp_path):
         path.unlink()
     assert not path.exists()
     path.write_text('{"model_type": "llama"}', encoding = "utf-8")
-    with _gguf_converter_glm5_next_config(tmp_path):
+    with _gguf_converter_text_only_config(tmp_path):
         assert path.read_text(encoding = "utf-8") == '{"model_type": "llama"}'
 
 

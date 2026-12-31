@@ -10,7 +10,7 @@ import types
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda
+from real_accelerator import has_real_cuda, has_real_nvidia
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _OPT = os.path.join(_ROOT, "unsloth", "optimizers")
@@ -490,7 +490,7 @@ def test_late_param_groups_resume_exactly():
         assert torch.equal(opt.state[p]["momentum_q"], opt2.state[q]["momentum_q"])
 
 
-@pytest.mark.skipif(not has_real_cuda() or torch.version.hip is not None, reason = "CUDA graphs")
+@pytest.mark.skipif(not has_real_nvidia(), reason = "CUDA graphs")
 def test_capture_is_refused():
     grad = torch.randn(4, 300, device = "cuda")
     codes, absmax = Q8.q8_state(grad)
@@ -607,7 +607,7 @@ def test_resume_honours_a_load_pre_hook_and_keeps_unmapped_state():
 
 @pytest.mark.gpu
 @pytest.mark.skipif(
-    not has_real_cuda() or torch.version.hip is not None,
+    not has_real_nvidia(),
     reason = "CUDA graphs on NVIDIA GPUs",
 )
 def test_8bit_momentum_never_builds_a_cuda_graph(monkeypatch):
@@ -751,8 +751,6 @@ def test_torch_fallback_row_absmax_matches_one_row(sr):
 
 
 def test_dense_to_8bit_conversion_is_tiled_and_bitwise(monkeypatch):
-    # Resuming a float32-momentum checkpoint with momentum_8bit=True quantizes each dense buffer in bounded tiles of
-    # whole blocks (not one full-size float32 pass); codes, scales and the next steps match the one-pass encoder.
     monkeypatch.setenv("UNSLOTH_MUON_8BIT_SR", "0")
     shapes = [(64, 1024), (6, 40, 256), (30, 70), (8, 8)]
 
@@ -783,8 +781,7 @@ def test_dense_to_8bit_conversion_is_tiled_and_bitwise(monkeypatch):
     ref_params, ref_states, ref_calls = run(16384)
     params, states, calls = run(2)
     assert len(ref_calls) == len(shapes)
-    # 64x1024 (256 blocks) and 6x40x256 (240 blocks) take the tiled encoder; the ragged (30, 70) and the small
-    # (8, 8) keep the one-pass q8_quantize_.
+    # Ragged (30, 70) and small (8, 8) keep the one-pass q8_quantize_.
     assert calls == [9, 1]
     for p, q in zip(ref_params, params):
         assert torch.equal(p, q)

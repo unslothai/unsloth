@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Probe: does a compact tail leave an empty band on the first commit? Prints only; not a gate."""
+"""Probe for an empty band under a compact tail on first commit; prints only, not a gate."""
 
 from __future__ import annotations
 import json, os, sys, time
@@ -100,7 +100,7 @@ def run_engine(pw, engine: str) -> dict:
             result = page.evaluate(RUN_JS, [plan["messages"], 6])
             samples = result["samples"]
             first = samples[0]
-            # Measured against the settled gap, not zero: the bottom spacer and sticky footer leave a band.
+            # Measured against the settled gap: the bottom spacer and sticky footer leave a band.
             baseline = samples[-1]["gapBottom"]
 
             def netgap(s):
@@ -151,7 +151,7 @@ def run_engine(pw, engine: str) -> dict:
         )
         page.screenshot(path = str(OUT / f"{LABEL}-{engine}-{height}-firstcommit.png"))
         out[height] = rounds
-        # Written after every height so a browser dying on the tallest viewport keeps earlier results.
+        # Written after every height so a browser crash keeps earlier results.
         (OUT / f"{LABEL}-{engine}-rounds.json").write_text(
             json.dumps(out, indent = 1), encoding = "utf-8"
         )

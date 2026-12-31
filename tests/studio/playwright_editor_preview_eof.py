@@ -11,10 +11,7 @@ from playwright_chat_query import BASE, BROWSER, PORT, fixture
 
 
 def open_editor_preview(page):
-    """Open the editor preview the way this viewport offers it.
-
-    Since #24570 desktop chats open it from the side panel's new tab page; mobile keeps the
-    header's "Editor preview" button. Either way the first attempt waits for the page to settle."""
+    """Desktop opens it from the side panel, mobile from a header button (#24570)."""
     panel = page.get_by_role("button", name = "Open side panel", exact = True)
     preview = page.get_by_role("button", name = "Editor preview", exact = True)
     panel.or_(preview).first.wait_for(state = "visible")

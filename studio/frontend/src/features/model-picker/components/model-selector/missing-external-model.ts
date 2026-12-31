@@ -14,7 +14,6 @@ export interface ExternalModelRef {
   providerType: string;
 }
 
-/** `availableModels` caches the whole catalogue; `models` holds only the ticked subset. */
 export interface ExternalConnectionRef {
   id: string;
   name: string;
@@ -22,7 +21,6 @@ export interface ExternalConnectionRef {
   availableModels?: readonly string[];
 }
 
-/** `disabled` is the user's doing and reversible; `dropped` is the provider's. */
 export type MissingExternalModelState = "disabled" | "dropped";
 
 export interface MissingExternalModel {
@@ -32,8 +30,6 @@ export interface MissingExternalModel {
   state: MissingExternalModelState;
 }
 
-/** Describes an `external::<connectionId>::<modelId>` selection with no option behind it, or null.
-  *  `dropped` is claimed only when a non-empty cached catalogue that could list the model omits it. */
 export function missingExternalModel(
   selected: string | null | undefined,
   externalModels: readonly ExternalModelRef[],
@@ -53,11 +49,9 @@ export function missingExternalModel(
     (entry) => entry.id === parsed.providerId,
   );
   const catalog = connection?.availableModels;
-  // Providers that accept typed-in model IDs never catalogue them, so silence proves nothing.
   const catalogCoversEveryId = !allowsManualModelIdsWithCatalog(
     connection?.providerType,
   );
-  // An empty catalogue is unknown, since one is never written with no enabled models.
   const dropped =
     connection == null ||
     (catalogCoversEveryId &&

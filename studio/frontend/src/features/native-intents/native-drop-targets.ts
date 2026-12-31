@@ -9,8 +9,21 @@ export interface NativeDropTargetHandlers {
   onDragOver?: (over: boolean) => void;
 }
 
-// Tauri delivers OS drops window-wide and suppresses webview drop events, so targets are hit-tested here.
+// Tauri drops are window-wide, so hit-test targets here.
 const targets = new Map<HTMLElement, NativeDropTargetHandlers>();
+
+const watchers = new Set<(over: boolean) => void>();
+
+export function watchNativeDrag(onChange: (over: boolean) => void): () => void {
+  watchers.add(onChange);
+  return () => {
+    watchers.delete(onChange);
+  };
+}
+
+function setDragging(over: boolean): void {
+  for (const watcher of watchers) watcher(over);
+}
 
 let scaleFactor =
   typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
@@ -50,23 +63,23 @@ function listen(): void {
     .then(async ([{ getCurrentWebview }, { getCurrentWindow }]) => {
       await getCurrentWebview().onDragDropEvent(({ payload }) => {
         if (payload.type === "leave") {
+          setDragging(false);
           setHovered(null);
           return;
         }
         const target = nativeDropTargetAt(payload.position);
         if (payload.type !== "drop") {
+          setDragging(true);
           setHovered(target);
           return;
         }
         setHovered(null);
         if (target) targets.get(target)?.onDrop(payload.paths);
+        setDragging(false);
       });
-      // Only now can a target be claimed, else window-wide handlers defer to a dead listener.
       ready = true;
 
-      // Scale is a refinement; the devicePixelRatio seed holds until it lands.
-      // Failing here must not reset `listening`, or the next registration would
-      // stack a second drop listener and double every drop.
+      // Don't reset `listening` on scale errors: a second listener doubles drops.
       const currentWindow = getCurrentWindow();
       let scaleReported = false;
       await currentWindow
@@ -83,7 +96,6 @@ function listen(): void {
     });
 }
 
-// Install at app start, not under the user's first drop.
 listen();
 
 export function registerNativeDropTarget(

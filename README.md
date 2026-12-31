@@ -15,7 +15,7 @@ Unsloth is the first desktop app to run and train models.
 
 <p align="center">
   <a href="https://unsloth.ai/docs/desktop">
-    <img height="400" alt="unsloth desktop" src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth-desktop-qwen4.png" />
+    <img height="400" alt="unsloth desktop" src="https://unsloth.ai/cgi/asset/unsloth_promo_rounded_DLzDCbBtPDWoZ1K2U7WZx.webp" />
   </a>
 </p>
 
@@ -231,6 +231,10 @@ setx UNSLOTH_STUDIO_PROXY_HOSTS studio.example.com              # Windows
 ```
 Forward the allowed hostname in `Host` or `X-Forwarded-Host`. In cloudflared, leave the HTTP Host Header override unset. Sign in with the password under `Settings > Remote access > Remote password`.
 
+For **proxy sign-in**, set `UNSLOTH_STUDIO_TRUSTED_USER_HEADER` (for example `Remote-User`) and `UNSLOTH_STUDIO_TRUSTED_PROXY_SECRET` (a long random value shared only with the proxy). After authenticating the user, the proxy must **overwrite** both the identity header and `X-Unsloth-Proxy-Secret` with the verified username and shared secret. Only use a trusted identity provider that controls username assignment, including `unsloth` and the owner's sign-in alias.
+
+Serve Studio over HTTPS and preserve the browser's `Sec-Fetch-Site` header. Only same-origin requests can use proxy sign-in. The web login page offers **Continue as _username_** for an existing active Studio account that has finished setup. Names match without regard to case. This does not create accounts or disable password sign-in.
+
 For HTTPS with your own certificate, set both variables before `unsloth studio` (Docker or systemd). Either `--ssl-certfile` or `--ssl-keyfile` overrides both.
 ```bash
 UNSLOTH_STUDIO_SSL_CERTFILE=/path/to/full-chain.pem \
@@ -249,6 +253,10 @@ Reset your password:
 ```bash
 unsloth studio reset-password
 ```
+Remove a forgotten token limit password (`Settings > Account > Token limit`):
+```bash
+unsloth studio reset-token-limit-password
+```
 
 #### Developer, Nightly, Uninstall
 To see developer, nightly and uninstallation etc. instructions, see [advanced installation](#-advanced-installation).
@@ -261,6 +269,8 @@ uv venv unsloth_env --python 3.13
 source unsloth_env/bin/activate
 uv pip install unsloth --torch-backend=auto
 ```
+Without an NVIDIA or AMD GPU (for example, only Intel integrated graphics), use `uv pip install -U unsloth` instead. With `--torch-backend=auto`, uv finds no recent xformers there and silently installs Unsloth 2024.8.
+On ARM64 (DGX Spark, DGX Station, WSL on RTX Spark), run `uv pip install torchao` before the last command: PyTorch's CUDA indexes have no torchao for ARM64, so uv would silently install Unsloth 2025.8.
 #### Windows:
 ```powershell
 winget install -e --id Python.Python.3.13
@@ -270,7 +280,7 @@ uv venv unsloth_env --python 3.13
 uv pip install torchao
 uv pip install unsloth --torch-backend=auto
 ```
-Install torchao first on Windows: `--torch-backend` looks for it only on the PyTorch index, which has no recent Windows torchao, so a one-step install silently resolves an old Unsloth.
+Install torchao first on Windows: `--torch-backend` looks for it only on the PyTorch index, which has no recent Windows torchao, so a one-step install silently resolves an old Unsloth. On x64 without an NVIDIA or AMD GPU, use `uv pip install -U unsloth` here too. On Windows ARM64 (RTX Spark), use [Unsloth Desktop](#unsloth-desktop-recommended), the [Unsloth Studio](#unsloth-studio-web-ui) install command for Windows, or [WSL](#linux-wsl) instead: uv finds no PyTorch with CUDA there and installs Unsloth 2024.8.
 
 #### AMD, Intel, DGX Spark, Blackwell:
 See our [Blackwell guide](https://unsloth.ai/docs/blog/fine-tuning-llms-with-blackwell-rtx-50-series-and-unsloth) and [DGX Spark guide](https://unsloth.ai/docs/blog/fine-tuning-llms-with-nvidia-dgx-spark-and-unsloth). <br>
@@ -357,7 +367,7 @@ In PowerShell, quote text values, e.g. `$env:UNSLOTH_STUDIO_HOME='C:\path'`.
 
 | Variable | Effect |
 | --- | --- |
-| `UNSLOTH_NO_TORCH=1` | Skip PyTorch. Chat only mode: GGUF models, plus MLX models on Apple Silicon. |
+| `UNSLOTH_NO_TORCH=1` | Skip PyTorch (light install, the default of the desktop app on Windows and Linux): GGUF models, images, speech and documents, plus MLX models on Apple Silicon. Training needs the full install. |
 | `UNSLOTH_LLAMA_CPP_BACKEND=vulkan` | Pick the `llama.cpp` build for GGUF chat: `vulkan`, `cpu`, `cuda`, `rocm` or `auto`. PyTorch is chosen separately. |
 | `UNSLOTH_RDNA4_VULKAN=1` | Use the Vulkan `llama.cpp` build on Linux AMD RDNA 4 GPUs (Radeon AI PRO R9700, RX 9000), which otherwise get the ROCm build. `=0` keeps ROCm on hosts with several of these GPUs too. |
 | `UNSLOTH_PYTHON=3.12` | Pin the Python version. |

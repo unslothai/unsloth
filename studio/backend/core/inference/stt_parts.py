@@ -12,7 +12,7 @@ PART_SECONDS = 5 * 60
 
 
 def wav_parts(path: Path, part_seconds: int = PART_SECONDS) -> Iterator[tuple[float, float, bytes]]:
-    """``(start_s, end_s, wav)`` pieces of a prepared 16 kHz mono 16-bit WAV, cut in a pause if one is near."""
+    """Expects a prepared 16 kHz mono 16-bit WAV."""
     import numpy as np
 
     from core.inference.stt_sidecar import _stt_quiet_window_end

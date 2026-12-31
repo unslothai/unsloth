@@ -9,12 +9,13 @@ import uuid
 from typing import Annotated, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, ConfigDict, Field
 
 from auth import policy
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.scheduled_tasks.schedule import InvalidSchedule, Schedule, next_run_after, parse_schedule
 from storage import scheduled_tasks_db as db
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 
@@ -93,7 +94,8 @@ class ScheduledTaskCreate(BaseModel):
     skills: Skills = None
     access: Access = "sandboxed"
     sandboxLevel: SandboxLevel = "high"
-    maxToolCalls: MaxToolCalls = 50
+    # The run limit in minutes is what ends a task that never finishes.
+    maxToolCalls: MaxToolCalls = 200
     maxRunMinutes: MaxRunMinutes = 30
     mcpServerIds: McpServerIds = Field(default_factory = list)
     threadId: Optional[ThreadId] = None
@@ -170,7 +172,7 @@ class ScheduledTask(BaseModel):
     skills: Optional[Union[Literal["*"], list[str]]] = None
     access: Access = "sandboxed"
     sandboxLevel: SandboxLevel = "high"
-    maxToolCalls: int = 50
+    maxToolCalls: int = 200
     maxRunMinutes: int = 30
     mcpServerIds: McpServerIds = Field(default_factory = list)
     threadId: Optional[str] = None
@@ -289,6 +291,11 @@ def _computer_unavailable() -> Optional[str]:
         return computer_policy.NO_IDLE_TIME
 
 
+def _browser_language(request: Request) -> Optional[str]:
+    language = request.headers.get("accept-language", "").split(",")[0].split(";")[0].strip()
+    return language[:64] if language.strip("*") else None
+
+
 def _wake_scheduler(request: Request) -> None:
     scheduler = getattr(request.app.state, "scheduled_task_scheduler", None)
     if scheduler is not None:
@@ -326,6 +333,7 @@ def create_scheduled_task(
         "prompt": payload.prompt,
         "schedule": payload.schedule.model_dump(),
         "timezone": payload.timezone,
+        "language": _browser_language(request),
         "enabled": payload.enabled,
         "notify": payload.notify,
         "named": payload.named,
@@ -395,6 +403,8 @@ def update_scheduled_task(
         _existing_project(changes["projectId"])
     if changes.get("threadId") is not None:
         _existing_chat(changes["threadId"])
+    if (language := _browser_language(request)) is not None:
+        changes["language"] = language
     stored = db.get_task(task_id)
     if stored is None:
         raise HTTPException(status_code = 404, detail = _NOT_FOUND)

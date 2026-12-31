@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The audio.cpp release policy: the tolerant version parser, is_behind with its downgrade guard, and the release caches, including the cache-only read the Audio page status relies on."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -27,7 +25,7 @@ _VERSIONS = [
     ("", None),
     (None, None),
     ("latest", None),
-    # Tags are lowercase-v and carry no spaces; both parsers refuse anything else alike.
+    # Both parsers refuse an uppercase V or spaces in a tag.
     ("V0.9.1-unsloth.1", None),
     ("v0.9.1-unsloth.1 rc", None),
 ]
@@ -50,9 +48,6 @@ def _no_network(monkeypatch):
 
     monkeypatch.setattr(freshness_flow, "_fetch_newest_published_release", boom)
     return calls
-
-
-# --- version policy ---
 
 
 @pytest.mark.parametrize("tag, key", _VERSIONS)
@@ -91,9 +86,6 @@ def test_is_behind(installed, latest, behind):
     assert fr.is_behind(installed, latest) is behind
 
 
-# --- release caches ---
-
-
 def test_latest_is_memoized_and_written_to_disk(monkeypatch, tmp_path):
     calls: list = []
     monkeypatch.setattr(
@@ -116,7 +108,6 @@ def test_a_failed_lookup_is_not_retried_on_every_poll(monkeypatch):
     assert fr.latest_published_release(_REPO) is None
     assert fr.latest_published_release(_REPO) is None
     assert calls == [_REPO]
-    # An explicit check skips the failure memo.
     assert fr.latest_published_release(_REPO, force_refresh = True) is None
     assert calls == [_REPO, _REPO]
 
@@ -186,7 +177,6 @@ def test_reset_caches_can_drop_the_disk_cache(monkeypatch, tmp_path):
     fr.latest_published_release(_REPO)
     fr.latest_release_assets(_REPO)
     fr.reset_caches()
-    # Memory only: the disk cache still answers.
     assert fr._release_memo == {} and fr._assets_memo == {}
     assert fr.cached_latest_release(_REPO) == "v0.9.1-unsloth.1"
     fr.reset_caches(drop_disk = True)

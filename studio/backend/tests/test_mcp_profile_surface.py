@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each caller profile reads only about the tools it was given, at a bounded cost per message."""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,10 +28,12 @@ def test_chat_withholds_each_tool_by_its_facts_and_never_names_one():
         "start_training",
         "export_model",
         "cancel",
+        "find_app_tools",
+        "use_app_tool",
     }
     tools = _texts(CHAT)
     assert not absent & set(tools)
-    # Called like a tool or named in prose; `cancel_id` and "cancel" as a verb are not the tool.
+    # `cancel_id` and "cancel" as a verb are not the tool.
     names = "|".join(sorted(re.escape(n) for n in absent - {"chat", "cancel"}))
     named = re.compile(rf"\b({names})(\(|\b(?![_ ]?(id|ids)\b))|\b(chat|cancel)\(")
     for name, t in tools.items():
@@ -52,6 +52,17 @@ def test_agent_text_still_points_at_load_model():
     assert 'load_model(kind="image")' in tools["generate_image"].description
     for name, t in tools.items():
         assert "<<" not in json.dumps([t.description, t.inputSchema, t.outputSchema]), name
+
+
+def test_gpu_selection_is_optional_for_agents_and_hidden_from_chat():
+    agent = _texts(AGENT)
+    for name in ("load_model", "plan_load"):
+        schema = agent[name].inputSchema
+        ids = schema["properties"]["gpu_ids"]
+        assert ids["type"] == "array" and ids["minItems"] == 1
+        assert ids["items"] == {"type": "integer", "minimum": 0}
+        assert "gpu_ids" not in schema.get("required", [])
+    assert "gpu_ids" not in _texts(CHAT)["load_model"].inputSchema["properties"]
 
 
 def test_a_profile_withholds_by_the_facts_tools_declare():

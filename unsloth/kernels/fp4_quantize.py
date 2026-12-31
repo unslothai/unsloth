@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Round-to-nearest NVFP4 / MXFP4 quantizers for 16-bit Linear weights, in the layout of `unsloth.kernels.nvfp4`.
-
-Both return (packed uint8 [N, K / 2], block scale [N, K / 16], global scale fp32 [1]) with decode
-`e2m1 * scale / global_scale`, the compressed-tensors NVFP4 convention, so the W4A16 kernels and
-`_UnslothNVFP4Linear` run either format unchanged.
-
-MXFP4 (OCP: E2M1 values, one power-of-two scale per 32) is exact in that layout: each 32-group scale is
-written to both of its 16-groups, as e4m3 under a power-of-two global scale when the tensor's block exponents
-span at most 17 octaves (4.5 bits per weight), else as bfloat16 (5 bits per weight).
-"""
+"""NVFP4 / MXFP4 quantizers; both decode as e2m1 * scale / global_scale."""
 
 import os
 
@@ -32,11 +23,10 @@ _E4M3_MAX = 448.0
 _E4M3_MAX_4OVER6 = 256.0  # largest max / 4 block scale (256 * 6 / 4 = 384) that still fits 448
 NVFP4_GROUP = 16
 MXFP4_GROUP = 32
-# e4m3 holds 2^-9 (subnormal) .. 2^8 exactly: 17 octaves of power-of-two MX scales under one global scale.
+# e4m3 holds 2^-9 (subnormal) .. 2^8 exactly, a span of 17 octaves.
 _E4M3_POW2_SPAN = 17
-# Values quantized per step: the fp32 temporaries take about 8 times this, 0.25 GiB.
 _CHUNK_ELEMENTS = 1 << 23
-# Largest finite power of two in fp32: a global scale above it is inf, and 0 * inf decodes all-zero blocks to NaN.
+# A larger global scale is inf in fp32, and 0 * inf decodes all-zero blocks to NaN.
 _FP32_POW2_MAX = 2.0**127
 
 NVFP4_WEIGHT_QUANT_ENV = (
@@ -71,8 +61,7 @@ _MXFP4_DEFAULT_METHOD = "mse"
 
 
 def nvfp4_weight_quant_method(method = None):
-    """`max6` (block max mapped to 6) or `4over6` (per block the lower-error of max -> 6 and max -> 4); the
-    default is 4over6, as unsloth_zoo's expert quantizer."""
+    """`4over6` picks the lower-error of max -> 6 and max -> 4 per block."""
     raw = method if method is not None else os.environ.get(NVFP4_WEIGHT_QUANT_ENV, "")
     value = str(raw).strip().lower().replace("-", "_").replace(" ", "")
     if value == "":
@@ -83,9 +72,7 @@ def nvfp4_weight_quant_method(method = None):
 
 
 def mxfp4_weight_quant_method(method = None):
-    """`mse` (the default: per 32-value block the lower squared error of the OCP shared exponent and the next
-    one up, which never clips the block max; ties keep OCP's) or `rtn` (the OCP exponent floor(log2(amax)) - 2
-    only, the block max may clip at 6). Both are valid OCP MXFP4."""
+    """`mse` picks per block the OCP exponent or the next one up by squared error."""
     raw = method if method is not None else os.environ.get(MXFP4_WEIGHT_QUANT_ENV, "")
     value = str(raw).strip().lower().replace("-", "_").replace(" ", "")
     if value == "":
@@ -96,9 +83,9 @@ def mxfp4_weight_quant_method(method = None):
 
 
 def _round_e2m1(y):
-    """Nearest E2M1 code (0..15, bit 3 = sign) of y, saturating at 6, ties to the even code."""
+    """E2M1 code (0..15, bit 3 = sign), saturating at 6, ties to the even code."""
     a = y.abs()
-    # Left insertion puts a tie on its lower code; 0.75, 1.75, 3.5 sit on an odd one: step them up to the even code.
+    # Bucketize puts ties on the lower code; 0.75, 1.75 and 3.5 must step up to the even code.
     idx = torch.bucketize(a, _E2M1_MIDS.to(device = a.device, dtype = a.dtype), out_int32 = True)
     idx += (a == 0.75) | (a == 1.75) | (a == 3.5)
     del a
@@ -118,7 +105,6 @@ def _pack_nibbles(codes):
 
 
 def chunk_rows(cols):
-    """Rows of a weight with `cols` columns quantized per step."""
     return max(1, _CHUNK_ELEMENTS // cols)
 
 
@@ -139,17 +125,13 @@ def _nvfp4_candidate(blocks, bmax, g, top):
 
 
 def _e2m1_magnitude(a):
-    """Nearest E2M1 magnitude of a >= 0 as a value, equal to `_e2m1_to_float(_round_e2m1(a))`: the grid steps
-    are 0.5 below 2, 1 below 4 and 2 up to the saturation at 6, and round-half-even of a / step lands on the
-    even code at every midpoint."""
+    """Nearest E2M1 magnitude of a >= 0; must equal `_e2m1_to_float(_round_e2m1(a))`."""
     a = a.clamp(max = _E2M1_MAX)
     step = torch.where(a < 2.0, 0.5, torch.where(a < 4.0, 1.0, 2.0)).to(a.dtype)
     return torch.round(a / step) * step
 
 
 def _block_error(ax, decode):
-    """Squared error per block of |x| (`ax`) under `decode`; the sign drops out, so this is bit-equal to the
-    error of the signed codes."""
     d = decode[..., None]
     y = torch.where(d > 0, ax / d, torch.zeros_like(ax))
     return ((_e2m1_magnitude(y) * d - ax) ** 2).sum(dim = -1)
@@ -161,8 +143,7 @@ def _codes_at(blocks, decode):
 
 
 def _nvfp4_pick_scales(blocks, bmax, g, method):
-    """Per-block E2M1 codes and e4m3 scales. `max6`: max -> 6. `4over6`: the lower squared error of max -> 6 and
-    max -> 4 (ties keep /6); the errors come from the magnitudes, so only the winning scale is rounded to codes."""
+    """Under `4over6`, ties keep max -> 6."""
     if method == "max6":
         q, s, _ = _nvfp4_candidate(blocks, bmax, g, _E2M1_MAX)
         return q, s
@@ -177,9 +158,7 @@ def _nvfp4_pick_scales(blocks, bmax, g, method):
 
 
 def _raise_clipping_exponents_(w, bmax, e):
-    """MXFP4 `mse`, in place on the fp32 exponents `e` of the (..., 32) blocks `w`: e + 1 where its squared
-    error is strictly lower. Only blocks whose max clips at e (bmax > 6 * 2^e) are tried: below that the e + 1
-    grid inside [0, 6 * 2^e] is a subset of the e grid, so no element can get closer."""
+    """Only blocks that clip at e are tried: up to 6 * 2^e the e + 1 grid is a subset of the e grid."""
     idx = ((bmax > _E2M1_MAX * torch.exp2(e)) & (e < 127)).nonzero(as_tuple = True)
     if idx[0].numel() == 0:
         return
@@ -190,7 +169,7 @@ def _raise_clipping_exponents_(w, bmax, e):
 
 @torch.no_grad()
 def nvfp4_quantize_weight(weight, method = None):
-    """NVFP4 of an (N, K) weight: one fp32 global scale (`top * 6 / amax`), e4m3 scale per 16, E2M1 codes."""
+    """Returns packed uint8 [N, K / 2], e4m3 scales [N, K / 16] and the fp32 global scale [1]."""
     _check_weight(weight, NVFP4_GROUP)
     method = nvfp4_weight_quant_method(method)
     top = _E4M3_MAX_4OVER6 if method == "4over6" else _E4M3_MAX
@@ -198,7 +177,6 @@ def nvfp4_quantize_weight(weight, method = None):
     low, high = torch.aminmax(weight)  # abs() would copy the whole weight
     amax = torch.maximum(-low, high).to(torch.float32)
     g = torch.where(amax > 0, (top * _E2M1_MAX) / amax, torch.ones_like(amax))
-    # amax below ~1e-35 would need a global scale past fp32: cap it (the block scales come out smaller).
     g = g.clamp(max = _FP32_POW2_MAX)
     packed = torch.empty((N, K // 2), dtype = torch.uint8, device = weight.device)
     scales = torch.empty((N, K // NVFP4_GROUP), dtype = torch.float8_e4m3fn, device = weight.device)
@@ -216,9 +194,7 @@ def nvfp4_quantize_weight(weight, method = None):
 
 @torch.no_grad()
 def mxfp4_quantize_weight(weight, method = None):
-    """OCP MXFP4 of an (N, K) weight (shared exponent floor(log2(block amax)) - 2, raised by one per block
-    under `mse` where that lowers the squared error; E2M1 RTN), written in the NVFP4 kernel layout (see the
-    module docstring)."""
+    """OCP MXFP4 in the NVFP4 kernel layout: each 32-group scale is written to both of its 16-groups."""
     _check_weight(weight, MXFP4_GROUP)
     method = mxfp4_weight_quant_method(method)
     N, K = weight.shape
@@ -243,10 +219,10 @@ def mxfp4_quantize_weight(weight, method = None):
     live = exps[nonzero]
     e_max = int(live.max()) if live.numel() else 0
     e_min = int(live.min()) if live.numel() else 0
-    # All-zero blocks decode to 0 under any scale: give them the top one so they never widen the span.
+    # All-zero blocks take the top scale so they never widen the exponent span.
     exps = torch.where(nonzero, exps, torch.full_like(exps, e_max))
-    shift = 8 - e_max  # the largest block scale lands on 2^8
-    # 2^shift must be a finite fp32 global scale (e_max >= -119); tinier tensors take the bfloat16 scales.
+    shift = 8 - e_max
+    # 2^shift must be a finite fp32 global scale.
     if e_max - e_min <= _E4M3_POW2_SPAN and shift <= 127:
         scale = torch.exp2((exps + shift).to(torch.float32)).to(torch.float8_e4m3fn)
         global_scale = torch.tensor([2.0**shift], dtype = torch.float32, device = weight.device)
@@ -264,6 +240,6 @@ def fp4_quantize_weight(
     if fmt == "nvfp4":
         return nvfp4_quantize_weight(weight, method)
     if fmt == "mxfp4":
-        # `method` names an NVFP4 rule; MXFP4 takes UNSLOTH_MXFP4_WEIGHT_QUANT (mxfp4_quantize_weight's own `method`).
+        # `method` names an NVFP4 rule, so it is not passed to MXFP4.
         return mxfp4_quantize_weight(weight)
     raise ValueError(f"Unsloth: unknown FP4 format {fmt!r}; use 'nvfp4' or 'mxfp4'")

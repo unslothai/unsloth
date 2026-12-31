@@ -81,19 +81,23 @@ def test_single_env_installs_the_mcp_that_speaks_the_modern_protocol(name):
     assert not requirement.specifier.contains("1.30.0")
 
 
-def test_data_designer_mcp_pin_is_relaxed_for_pip_check(tmp_path):
+@pytest.mark.parametrize(
+    "declared, installed",
+    [("mcp<2,>=1.26.0", "2.3.0"), ("pillow<13,>=12.1.1", "13.0.0")],
+)
+def test_data_designer_pins_are_relaxed_for_pip_check(tmp_path, declared, installed):
     spec = importlib.util.spec_from_file_location(
         "patch_metadata", _SINGLE_ENV / "patch_metadata.py"
     )
     patch_metadata = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(patch_metadata)
     metadata = tmp_path / "METADATA"
-    metadata.write_text("Requires-Dist: mcp<2,>=1.26.0\n", encoding = "utf-8")
+    metadata.write_text(f"Requires-Dist: {declared}\n", encoding = "utf-8")
 
     assert patch_metadata.patch_file(metadata) is True
 
     relaxed = Requirement(metadata.read_text(encoding = "utf-8").split(": ", 1)[1].strip())
-    assert relaxed.specifier.contains("2.3.0")
+    assert relaxed.specifier.contains(installed)
 
 
 def test_recipe_worker_reaches_mcp_through_data_designers_client_import(tmp_path):

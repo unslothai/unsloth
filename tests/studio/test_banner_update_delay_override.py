@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Typos in the shared update-check delay override fail silently, so its spelling is asserted here."""
-
 import re
 from pathlib import Path
 
@@ -29,7 +27,7 @@ def test_both_sides_spell_the_override_the_same_way():
 
 
 def test_the_suite_actually_sets_it_before_the_app_runs():
-    """Must be an init script: the hook reads the delay at mount, before any page.evaluate could set it."""
+    """Must be an init script: the hook reads the delay at mount."""
     suite = SUITE.read_text(encoding = "utf-8")
     assert "add_init_script" in suite, (
         f"{SUITE.name} no longer installs an init script, so the override cannot be in "
@@ -43,7 +41,6 @@ def test_the_suite_actually_sets_it_before_the_app_runs():
 
 
 def test_production_keeps_the_five_second_delay():
-    """Production keeps the 5000ms update-check delay: CI shortening must not change the real one."""
     hook = HOOK.read_text(encoding = "utf-8")
     assert re.search(r"const WEB_UPDATE_CHECK_DELAY_MS = 5000;", hook), (
         "the production update-check delay is no longer 5000ms. Shortening the CI wait "

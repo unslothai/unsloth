@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""#10844: bitsandbytes' Triton quantize ops with no host C compiler. One subprocess per case:
-kernel registrations are process-wide."""
+"""#10844. One subprocess per case: kernel registrations are process-wide."""
 
 import json
 import os
@@ -120,7 +106,6 @@ def test_no_compiler_falls_back_to_the_pytorch_kernels_once():
     assert result["ok"], result
     assert result["rel_err"] < 0.15
     assert "Failed to find C compiler" in result["fallback_error"]
-    # Triton is tried once, then never again: the second quantize goes straight to PyTorch.
     assert result["calls"] == ["quantize_4bit"]
     assert stdout.count("Triton could not build its kernel launcher") == 1
 
@@ -171,7 +156,6 @@ _GPU_RUNNER = textwrap.dedent(
 @pytest.mark.skipif(not has_real_cuda(), reason = "real Triton launches need a GPU")
 @pytest.mark.parametrize("patch", [False, True])
 def test_real_triton_without_a_compiler(tmp_path, patch):
-    """Real Triton, with gcc / clang hidden and a cold cache: its launcher build raises."""
     env = dict(os.environ, TRITON_CACHE_DIR = str(tmp_path), PATH = os.path.dirname(sys.executable))
     env.pop("CC", None)
     env.pop("CXX", None)

@@ -16,6 +16,7 @@ from fastapi import HTTPException
 
 from hub.utils import hf_cache_state
 from models.training import TrainingStartRequest
+from utils.models import unsloth_mirror
 
 PLAIN = "unsloth/Qwen3-0.6B"
 BNB = "unsloth/Qwen3-0.6B-unsloth-bnb-4bit"
@@ -24,6 +25,9 @@ VLM, VLM_BNB = "unsloth/Qwen2.5-VL-3B-Instruct", "unsloth/Qwen2.5-VL-3B-Instruct
 
 @pytest.fixture(autouse = True)
 def _offline_cuda_host(monkeypatch, tmp_path):
+    # A lookup made while another test had a fake unsloth in place is remembered as "no tables".
+    unsloth_mirror._mapper_tables.cache_clear()
+    unsloth_mirror._bad_mappings.cache_clear()
     monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda **kw: [tmp_path])
     monkeypatch.setattr("utils.models.model_config.active_hf_hub_cache", lambda: str(tmp_path))
     monkeypatch.setattr(

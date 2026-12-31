@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Windows commit gap in --fit-target against a fitter that caps an integrated GPU itself.
-
-RTX Spark N1X (Windows 11 ARM64): CUDA reports 112150 MiB free, Windows commit had 55156 MiB, so
-Studio's margin carried a 56994 MiB commit gap (61602 MiB in all). The r14.2 prebuilt's fitter
-(unslothai/llama.cpp#489) already reads an unmapped integrated GPU as min(driver free, available
-RAM - input layer) = 55019 MiB, so the target exceeded its whole reading and the load was refused.
-"""
-
 from __future__ import annotations
 
 import os
@@ -46,13 +38,13 @@ def _cmd(*extra, ft = "61602"):
 
 def test_spark_auto_load_drops_the_double_counted_gap(monkeypatch):
     out = _backend(monkeypatch)._unified_cap_fit_target_argv(_cmd(), {})
-    # 61602 - min(56994, 55156 + 56994 - 55355): the fitter keeps 112150 - 61602 less its input layer.
+    # 61602 - min(56994, 55156 + 56994 - 55355): keeps 112150 - 61602, less the input layer.
     assert out[out.index("--fit-target") + 1] == "4807"
 
 
 @pytest.mark.parametrize("mode", ["mmap", "mmap+mlock"])
 def test_mapped_load_keeps_the_gap(monkeypatch, mode):
-    # A mapped load is not capped by #489: the fitter reads the driver's 112150 MiB.
+    # llama.cpp#489 does not cap a mapped load.
     cmd = _cmd("--load-mode", mode)
     assert _backend(monkeypatch)._unified_cap_fit_target_argv(cmd, {}) == cmd
 
@@ -67,7 +59,6 @@ def test_env_load_mode_and_kill_switch(monkeypatch):
     b = _backend(monkeypatch)
     cmd = _cmd()
     assert b._unified_cap_fit_target_argv(cmd, {"LLAMA_ARG_LOAD_MODE": "mmap"}) == cmd
-    # LLAMA_FIT_UMA_INPUT=0 turns the fitter's cap off, so the whole gap is needed again.
     assert b._unified_cap_fit_target_argv(cmd, {"LLAMA_FIT_UMA_INPUT": "0"}) == cmd
 
 
@@ -77,14 +68,12 @@ def test_fitter_without_the_cap_keeps_the_gap(monkeypatch):
 
 
 def test_ram_above_the_driver_reading_keeps_the_gap(monkeypatch):
-    # The fitter's min(driver free, RAM) is the driver's reading: nothing counts twice.
     cmd = _cmd()
     b = _backend(monkeypatch, avail = SPARK_COMMIT + SPARK_GAP + 10)
     assert b._unified_cap_fit_target_argv(cmd, {}) == cmd
 
 
 def test_ram_below_commit_drops_the_whole_gap_only(monkeypatch):
-    # RAM below commit: the fitter is stricter than the commit cap, the margin keeps its non-gap part.
     out = _backend(monkeypatch, avail = 40000)._unified_cap_fit_target_argv(_cmd(), {})
     assert out[out.index("--fit-target") + 1] == str(61602 - SPARK_GAP)
 

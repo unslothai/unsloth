@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm: a failed image load stamps its error before it releases its memory, releases the pinned host cache before
-the device sync, and the next load waits for that release (RX 7900 XTX, 15 GB host, Krea-2-Turbo setup OOM)."""
-
 import sys
 import threading
 import types
@@ -14,6 +11,8 @@ from core.inference import diffusion as dmod
 from core.inference import diffusion_memory as mem
 from core.inference.diffusion import DiffusionBackend, _LoadingState
 from utils.hardware import hardware as hw
+
+from ._whole_model_files import write_whole  # noqa: E402
 
 _DETECTED = (
     "IS_ROCM",
@@ -51,7 +50,6 @@ def _failing_run_load(
     hip,
     env = None,
 ):
-    """``_run_load`` whose load raises; returns the ordered cleanup events and the backend."""
     monkeypatch.setitem(sys.modules, "torch", _torch(hip))
     if env is None:
         monkeypatch.delenv("UNSLOTH_DIFFUSION_ROCM_DEFERRED_FAILURE_CLEANUP", raising = False)
@@ -98,7 +96,6 @@ def _failing_run_load(
 def test_rocm_failed_load_stamps_the_error_before_releasing_memory(monkeypatch):
     events, backend = _failing_run_load(monkeypatch, hip = True)
     assert "refusing the load" in backend._loading.error
-    # every release step ran after the client could read the error
     assert events and all(stamped is not False for _name, stamped in events), events
     names = [name for name, _ in events]
     assert "release_pinned" in names
@@ -161,11 +158,11 @@ def test_cuda_and_the_kill_switch_keep_the_inline_cleanup(monkeypatch, hip, env)
 def test_a_load_that_fails_after_its_pins_started_returns_the_locked_ram(
     fake_runtime, tmp_path, monkeypatch
 ):
-    """Windows pins in blocks of torch's allocator, which keeps them cached until they are released."""
+    """Windows pins in blocks that torch's allocator keeps cached until released."""
     import gc
     import weakref
 
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     copies: list = []
     alive_at_release: list = []
 
@@ -216,7 +213,7 @@ def test_inner_cleanup_is_left_to_the_requesting_caller_on_rocm(
 ):
     from core.inference import diffusion_failed_load_cleanup as flc
 
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     cleared: list = []
     monkeypatch.setattr(dmod, "clear_gpu_cache", lambda: cleared.append(1))
 
@@ -242,7 +239,7 @@ def test_inner_cleanup_is_left_to_the_requesting_caller_on_rocm(
         _load()
     finally:
         flc.reset(token)
-    assert cleared == [1]  # _run_load releases it after stamping the error
+    assert cleared == [1]
 
 
 from .test_diffusion_backend import fake_runtime  # noqa: E402,F401 - fixture

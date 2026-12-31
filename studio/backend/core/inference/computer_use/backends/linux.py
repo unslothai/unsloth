@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import ctypes
 import ctypes.util
 import os
@@ -14,8 +16,9 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
+from ..keys import chord_char, is_shortcut, layout_chord
 from .base import Backend, BackendError, Display, FrontWindow
 
 _BUTTONS = {"left": 1, "middle": 2, "right": 3}
@@ -33,6 +36,9 @@ _UNICODE_KEYSYM = 0x01000000
 _ANY_PROPERTY_TYPE = 0
 # Clients re-read the keyboard map lazily; typing straight after a change lands the old symbol.
 _REMAP_SETTLE_S = 0.03
+# A busy app reads the map only when it gets to the key, so a borrowed key keeps its symbol a while.
+_BORROW_S = 5.0
+_DRAIN_S, _DRAIN_PER_KEY_S, _DRAIN_MAX_S = 0.1, 0.03, 3.0
 _APP_DIRS = (
     "~/.local/share/applications",
     "/usr/local/share/applications",
@@ -78,6 +84,31 @@ class _ScreenSaverInfo(ctypes.Structure):
     ]
 
 
+class _XkbState(ctypes.Structure):
+    _fields_ = [
+        ("group", ctypes.c_ubyte),
+        ("locked_group", ctypes.c_ubyte),
+        # base_group to ptr_buttons, none of it read here.
+        ("rest", ctypes.c_ushort * 8),
+    ]
+
+
+class _MonitorInfo(ctypes.Structure):
+    _fields_ = [
+        ("name", ctypes.c_ulong),
+        ("primary", ctypes.c_int),
+        ("automatic", ctypes.c_int),
+        ("noutput", ctypes.c_int),
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("mwidth", ctypes.c_int),
+        ("mheight", ctypes.c_int),
+        ("outputs", ctypes.c_void_p),
+    ]
+
+
 class _WindowAttributes(ctypes.Structure):
     _fields_ = [
         ("x", ctypes.c_int),
@@ -106,6 +137,12 @@ class _WindowAttributes(ctypes.Structure):
     ]
 
 
+def _keysym(char: str) -> int:
+    point = ord(char)
+    latin = 0x20 <= point <= 0x7E or 0xA0 <= point <= 0xFF
+    return point if latin else _UNICODE_KEYSYM | point
+
+
 def _program(command: str) -> str:
     """The program an Exec line starts ("eog" for "env A=1 /usr/bin/eog %U"), as models name apps."""
     try:
@@ -114,6 +151,18 @@ def _program(command: str) -> str:
         return ""
     words = [word for word in words if word != "env" and "=" not in word]
     return os.path.basename(words[0]).casefold() if words else ""
+
+
+class _Library:
+    """Xlib ends or hangs the process on a call made after the server went away, so none is handed out."""
+
+    def __init__(self, backend: Any, library: Any) -> None:
+        self._backend = backend
+        self._library = library
+
+    def __getattr__(self, name: str) -> Any:
+        self._backend._ready()
+        return getattr(self._library, name)
 
 
 class LinuxBackend(Backend):
@@ -126,7 +175,12 @@ class LinuxBackend(Backend):
         self._launcher: Optional[tuple[float, list]] = None
         self._x11: Any = None
         self._xtst: Any = None
+        self._xrandr: Any = None
         self._display: Any = None
+        # Keycode to the keysym it was lent, until the timer empties it again.
+        self._borrowed: dict[int, int] = {}
+        self._typed = 0
+        self._give_back_timer: Optional[threading.Timer] = None
         self._problem = _session_problem()
         if self._problem is None:
             self._problem = self._load()
@@ -190,6 +244,8 @@ class LinuxBackend(Backend):
         sig(x11, "XGetWindowAttributes", cint, ref, ulong, pointer(_WindowAttributes))
         sig(x11, "XGetInputFocus", cint, ref, pointer(ulong), pointer(cint))
         sig(x11, "XkbLockModifiers", cint, ref, uint, uint, uint)
+        sig(x11, "XkbLockGroup", cint, ref, uint, uint)
+        sig(x11, "XkbGetState", cint, ref, uint, pointer(_XkbState))
         sig(xtst, "XTestFakeMotionEvent", cint, ref, cint, cint, cint, ulong)
         sig(xtst, "XTestFakeButtonEvent", cint, ref, uint, cint, ulong)
         sig(xtst, "XTestFakeKeyEvent", cint, ref, uint, cint, ulong)
@@ -224,7 +280,20 @@ class LinuxBackend(Backend):
             self._on_lost = ctypes.CFUNCTYPE(None, ref, ref)(self._lost)
             x11.XSetIOErrorExitHandler.argtypes = [ref, ctypes.c_void_p, ref]
             x11.XSetIOErrorExitHandler(display, ctypes.cast(self._on_lost, ctypes.c_void_p), None)
-        self._x11, self._xtst, self._display = x11, xtst, display
+            # Xlib's own handler exits before that one is asked.
+            self._on_io_error = ctypes.CFUNCTYPE(cint, ref)(lambda _display: 0)
+            x11.XSetIOErrorHandler.argtypes = [ctypes.c_void_p]
+            x11.XSetIOErrorHandler(ctypes.cast(self._on_io_error, ctypes.c_void_p))
+        self._x11, self._xtst = _Library(self, x11), _Library(self, xtst)
+        self._display = display
+        try:
+            xrandr = ctypes.CDLL(ctypes.util.find_library("Xrandr") or "libXrandr.so.2")
+            sig(xrandr, "XRRGetMonitors", pointer(_MonitorInfo), ref, ulong, cint, pointer(cint))
+            sig(xrandr, "XRRFreeMonitors", None, pointer(_MonitorInfo))
+            self._xrandr = _Library(self, xrandr)
+        except (OSError, AttributeError):
+            pass  # Without RandR 1.5 the whole X screen is the one display.
+        atexit.register(self._give_back)
         return None
 
     def _lost(self, _display: Any, _data: Any) -> None:
@@ -253,7 +322,7 @@ class LinuxBackend(Backend):
                 ctypes.c_ulong,
                 ctypes.POINTER(_ScreenSaverInfo),
             ]
-            self._xss = xss
+            self._xss = xss = _Library(self, xss)
         info = _ScreenSaverInfo()
         with self._lock:
             root = self._x11.XDefaultRootWindow(self._display)
@@ -277,14 +346,43 @@ class LinuxBackend(Backend):
             screen = self._x11.XDefaultScreen(self._display)
             width = self._x11.XDisplayWidth(self._display, screen)
             height = self._x11.XDisplayHeight(self._display, screen)
-        # The X screen spans every monitor, so it is the one display.
-        return [Display(1, 0, 0, width, height, True)]
+            monitors = self._monitors()
+        if len(monitors) < 2:
+            return [Display(1, 0, 0, width, height, True)]
+        return [Display(index, *rect, index == 1) for index, rect in enumerate(monitors, start = 1)]
+
+    def _monitors(self) -> list[tuple[int, int, int, int]]:
+        """Call with the lock held. The main monitor first, then left to right, without mirrors."""
+        if self._xrandr is None:
+            return []
+        count = ctypes.c_int(0)
+        root = self._x11.XDefaultRootWindow(self._display)
+        found = self._xrandr.XRRGetMonitors(self._display, root, 1, ctypes.byref(count))
+        if not found:
+            return []
+        try:
+            monitors = sorted(found[: count.value], key = lambda m: (not m.primary, m.x, m.y))
+            rects = [(m.x, m.y, m.width, m.height) for m in monitors]
+        finally:
+            self._xrandr.XRRFreeMonitors(found)
+        shown: list[tuple[int, int, int, int]] = []
+        for x, y, width, height in rects:
+            if not any(
+                left <= x and top <= y and x + width <= left + w and y + height <= top + h
+                for left, top, w, h in shown
+            ):
+                shown.append((x, y, width, height))
+        return shown
 
     def capture(self, display: Display) -> Any:
         from PIL import ImageGrab
+
         self._ready()
+        left, top = int(display.x), int(display.y)
+        box = (left, top, left + int(display.width), top + int(display.height))
         try:
-            return ImageGrab.grab(xdisplay = os.environ.get("DISPLAY")).convert("RGB")
+            image = ImageGrab.grab(xdisplay = os.environ.get("DISPLAY"))
+            return (image if box == (0, 0, *image.size) else image.crop(box)).convert("RGB")
         except Exception as exc:  # noqa: BLE001 - Pillow raises OSError or its own errors here
             raise BackendError("the screen could not be captured on this X display.") from exc
 
@@ -304,6 +402,8 @@ class LinuxBackend(Backend):
                 ctypes.byref(win_y),
                 ctypes.byref(mask),
             )
+        # The call that finds the server gone answers (0, 0), which would read as the stop corner.
+        self._ready()
         return root_x.value, root_y.value
 
     def _motion(self, x: float, y: float) -> None:
@@ -324,14 +424,11 @@ class LinuxBackend(Backend):
         with self._lock:
             self._motion(x, y)
             time.sleep(0.03)
-            self._modifiers(mods, True)
-            try:
+            with self._holding(mods):
                 for _ in range(count):
                     self._button(_BUTTONS[button], True)
                     self._button(_BUTTONS[button], False)
                     time.sleep(0.03)
-            finally:
-                self._modifiers(mods, False)
 
     def drag(self, points: list[tuple[float, float]]) -> None:
         self._ready()
@@ -360,12 +457,21 @@ class LinuxBackend(Backend):
                     self._button(button, True)
                     self._button(button, False)
 
-    def _keycode(self, name: str) -> int:
+    def _keycode(
+        self,
+        name: str,
+        table: Optional[dict[int, tuple[int, bool]]] = None,
+    ) -> int:
         symbol = _KEYSYM_NAMES.get(name) or (
             name.upper() if name[:1] == "f" and name[1:].isdigit() else name
         )
         keysym = self._x11.XStringToKeysym(symbol.encode("ascii", "ignore"))
-        code = self._x11.XKeysymToKeycode(self._display, keysym) if keysym else 0
+        if table is None:
+            table = self._keyboard_map()[0]
+        # Xlib's own lookup keeps the map it read first, so it misses a layout switched since.
+        code = table[keysym][0] if keysym in table else 0
+        if not code and keysym:
+            code = self._x11.XKeysymToKeycode(self._display, keysym)
         if not code:
             raise BackendError(f"the {name} key isn't on this keyboard layout.")
         return code
@@ -374,52 +480,118 @@ class LinuxBackend(Backend):
         self._xtst.XTestFakeKeyEvent(self._display, code, 1 if down else 0, 0)
         self._flush()
 
-    def _modifiers(self, mods: tuple[str, ...], down: bool) -> None:
-        for mod in mods if down else reversed(mods):
-            self._key_event(self._keycode(mod), down)
+    @contextlib.contextmanager
+    def _holding(
+        self,
+        mods: tuple[str, ...],
+        table: Optional[dict[int, tuple[int, bool]]] = None,
+    ) -> Iterator[None]:
+        # All looked up before any is pressed: one the layout lacks would leave the others down.
+        codes = [self._keycode(mod, table) for mod in mods]
+        pressed: list[int] = []
+        try:
+            for code in codes:
+                pressed.append(code)
+                self._key_event(code, True)
+            yield
+        finally:
+            for code in reversed(pressed):
+                self._key_event(code, False)
 
     def key(self, mods: tuple[str, ...], key: Optional[str]) -> None:
         self._ready()
         with self._lock:
-            code = self._keycode(key) if key is not None else None
-            self._modifiers(mods, True)
-            try:
+            char = key if key is not None and len(key) == 1 else ""
+            table, _spares, group = self._keyboard_map({ord(char)} if char else set())
+            chord = layout_chord(mods, char, lambda c: table.get(ord(c))) if char else None
+            if char and chord is None and not is_shortcut(mods):
+                self.type_text(chord_char(mods, char))
+                return
+            code, mods = chord or (self._keycode(key, table) if key is not None else None, mods)
+            with self._group(group if char else None), self._holding(mods, table):
                 if code is not None:
                     self._key_event(code, True)
                     self._key_event(code, False)
-            finally:
-                self._modifiers(mods, False)
         time.sleep(0.01)
 
-    def _keyboard_map(self) -> tuple[dict[int, tuple[int, bool]], Optional[int]]:
-        """Keysym to (keycode, needs Shift), and a spare keycode to borrow for everything else."""
+    @contextlib.contextmanager
+    def _group(self, group: Optional[int]) -> Iterator[None]:
+        """Keycodes mean what the table says only while its layout is the active one."""
+        state = _XkbState()
+        if group is not None:
+            self._x11.XkbGetState(self._display, _USE_CORE_KBD, ctypes.byref(state))
+        switch = group is not None and state.group != group
+        if switch:
+            self._x11.XkbLockGroup(self._display, _USE_CORE_KBD, group)
+            self._flush()
+        try:
+            yield
+        finally:
+            if switch:
+                self._x11.XkbLockGroup(self._display, _USE_CORE_KBD, state.locked_group)
+                self._flush()
+
+    def _keyboard_map(
+        self, wanted: Iterable[int] = ()
+    ) -> tuple[dict[int, tuple[int, bool]], list[int], int]:
+        """Keysym to (keycode, needs Shift), empty keycodes and group, for the layout (of two) with more wanted keysyms."""
         low, high, per = ctypes.c_int(0), ctypes.c_int(0), ctypes.c_int(0)
         self._x11.XDisplayKeycodes(self._display, ctypes.byref(low), ctypes.byref(high))
         count = high.value - low.value + 1
         symbols = self._x11.XGetKeyboardMapping(self._display, low.value, count, ctypes.byref(per))
-        table: dict[int, tuple[int, bool]] = {}
-        spare = None
+        tables: tuple[dict[int, tuple[int, bool]], ...] = ({}, {})
+        spares: list[int] = []
         if not symbols:
-            return table, spare
+            return tables[0], spares, 0
         try:
             width = per.value
             for index in range(count):
                 row = [symbols[index * width + level] for level in range(width)]
                 code = low.value + index
                 if not any(row):
-                    spare = code
+                    spares.append(code)
                     continue
-                for level, keysym in enumerate(row[:2]):
-                    if keysym and keysym not in table:
-                        table[keysym] = (code, level == 1)
+                # Two columns per layout; a key with one layout has empty or repeated second ones.
+                for table, first in zip(tables, (row[:2], row[2:4] if any(row[2:4]) else row[:2])):
+                    for level, keysym in enumerate(first):
+                        if keysym:
+                            table.setdefault(keysym, (code, level == 1))
         finally:
             self._x11.XFree(symbols)
-        return table, spare
+        missing = [sum(keysym not in table for keysym in wanted) for table in tables]
+        group = int(missing[1] < missing[0])
+        return tables[group], spares, group
 
-    def _remap(self, code: int, keysym: int) -> None:
-        self._x11.XChangeKeyboardMapping(self._display, code, 1, (ctypes.c_ulong * 1)(keysym), 1)
+    def _remap(self, codes: dict[int, int]) -> None:
+        for code, keysym in codes.items():
+            self._x11.XChangeKeyboardMapping(
+                self._display, code, 1, (ctypes.c_ulong * 1)(keysym), 1
+            )
         self._flush()
         time.sleep(_REMAP_SETTLE_S)
+
+    def _borrow(self, keysyms: set[int], spares: list[int]) -> dict[int, int]:
+        """Give each keysym a keycode of its own, as an app may read them all late."""
+        lent = {keysym: code for code, keysym in self._borrowed.items()}
+        new = sorted(keysyms - lent.keys())
+        if len(new) > len(spares):
+            time.sleep(min(_DRAIN_MAX_S, _DRAIN_S + _DRAIN_PER_KEY_S * self._typed))
+            self._typed = 0
+            spares = spares + [c for c, keysym in self._borrowed.items() if keysym not in keysyms]
+        changed = dict(zip(spares, new))
+        if changed:
+            self._borrowed.update(changed)
+            self._remap(changed)
+        return {keysym: code for code, keysym in self._borrowed.items()}
+
+    def _give_back(self) -> None:
+        with contextlib.suppress(BackendError), self._lock:
+            timer, self._give_back_timer = self._give_back_timer, None
+            if timer is not None:
+                timer.cancel()
+            borrowed, self._borrowed, self._typed = self._borrowed, {}, 0
+            if borrowed:
+                self._remap(dict.fromkeys(borrowed, 0))
 
     def _caps_locked(self) -> bool:
         root, child = ctypes.c_ulong(0), ctypes.c_ulong(0)
@@ -439,49 +611,63 @@ class LinuxBackend(Backend):
 
     def type_text(self, text: str) -> None:
         self._ready()
+        text = text.replace("\r\n", "\n")
+        named = {"\n": "enter", "\r": "enter", "\t": "tab"}
         with self._lock:
-            table, spare = self._keyboard_map()
-            shift = self._keycode("shift")
-            borrowed = None
+            # The timer must not empty a key this text still uses.
+            timer, self._give_back_timer = self._give_back_timer, None
+            if timer is not None:
+                timer.cancel()
+            table, spares, group = self._keyboard_map({_keysym(c) for c in text if c not in named})
+            for keysym in self._borrowed.values():
+                table.pop(keysym, None)
+            shift = self._keycode("shift", table)
+            room = len(spares) + len(self._borrowed)
             # XTEST keys pass through the lock state, so Caps Lock would flip every letter's case.
             caps = self._caps_locked()
             if caps:
                 self._set_caps_lock(False)
             try:
-                for char in text.replace("\r\n", "\n"):
-                    if char in ("\n", "\r"):
-                        self.key((), "enter")
-                        continue
-                    if char == "\t":
-                        self.key((), "tab")
-                        continue
-                    point = ord(char)
-                    keysym = (
-                        point
-                        if 0x20 <= point <= 0x7E or 0xA0 <= point <= 0xFF
-                        else (_UNICODE_KEYSYM | point)
-                    )
-                    known = table.get(keysym)
-                    if known is None:
-                        if spare is None:
-                            raise BackendError(f"this keyboard layout can't type {char!r}.")
-                        if borrowed != keysym:
-                            self._remap(spare, keysym)
-                            borrowed = keysym
-                        known = (spare, False)
-                    code, shifted = known
-                    if shifted:
-                        self._key_event(shift, True)
-                    self._key_event(code, True)
-                    self._key_event(code, False)
-                    if shifted:
-                        self._key_event(shift, False)
-                    time.sleep(0.004)
+                with self._group(group):
+                    at = 0
+                    while at < len(text):
+                        end, lent = at, set()
+                        while end < len(text):
+                            char = text[end]
+                            keysym = _keysym(char)
+                            if char not in named and keysym not in table and keysym not in lent:
+                                if not room:
+                                    raise BackendError(f"this keyboard layout can't type {char!r}.")
+                                if len(lent) == room:
+                                    break
+                                lent.add(keysym)
+                            end += 1
+                        codes = self._borrow(lent, spares) if lent else {}
+                        spares = [code for code in spares if code not in self._borrowed]
+                        for char in text[at:end]:
+                            if char in named:
+                                code, shifted = self._keycode(named[char], table), False
+                            else:
+                                keysym = _keysym(char)
+                                code, shifted = table.get(keysym) or (codes[keysym], False)
+                            if shifted:
+                                self._key_event(shift, True)
+                            try:
+                                self._key_event(code, True)
+                                self._key_event(code, False)
+                            finally:
+                                if shifted:
+                                    self._key_event(shift, False)
+                            time.sleep(0.004)
+                        self._typed += end - at
+                        at = end
             finally:
-                if borrowed is not None and spare is not None:
-                    self._remap(spare, 0)
                 if caps:
                     self._set_caps_lock(True)
+                if self._borrowed:
+                    self._give_back_timer = threading.Timer(_BORROW_S, self._give_back)
+                    self._give_back_timer.daemon = True
+                    self._give_back_timer.start()
 
     def _property(self, window: int, name: bytes) -> tuple[int, bytes]:
         atom = self._x11.XInternAtom(self._display, name, 1)

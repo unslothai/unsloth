@@ -1,4 +1,4 @@
-"""Tests for PR #4562 bug fixes (1-4), latest-tag resolution, and binary_env."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import importlib.util
 import json
@@ -32,7 +32,6 @@ SETUP_PS1 = PACKAGE_ROOT / "studio" / "setup.ps1"
 
 
 def make_host(*, system: str) -> HostInfo:
-    """HostInfo for the given OS."""
     return HostInfo(
         system = system,
         machine = "x86_64" if system != "Darwin" else "arm64",
@@ -59,7 +58,6 @@ def run_bash(
     timeout: int = 10,
     env: dict | None = None,
 ) -> str:
-    """Run a bash fragment, return stdout."""
     run_env = os.environ.copy()
     if env:
         run_env.update(env)
@@ -77,12 +75,9 @@ def run_bash(
 
 
 class TestBinaryEnvCrossPlatform:
-    """binary_env returns correct library paths for all OSes (Bug 4)."""
-
     def test_linux_binary_parent_comes_before_install_dir(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        """build/bin should be searched before install_dir for .so files."""
         install_dir = tmp_path / "llama.cpp"
         bin_dir = install_dir / "build" / "bin"
         bin_dir.mkdir(parents = True)
@@ -101,7 +96,6 @@ class TestBinaryEnvCrossPlatform:
     def test_linux_deduplicates_when_binary_parent_equals_install_dir(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        """When binary is directly in install_dir, no duplicate entries."""
         install_dir = tmp_path / "llama.cpp"
         install_dir.mkdir(parents = True)
         binary_path = install_dir / "llama-server"
@@ -175,7 +169,6 @@ class TestBinaryEnvCrossPlatform:
         dyld_parts = [p for p in env["DYLD_LIBRARY_PATH"].split(os.pathsep) if p]
         assert str(bin_dir) in dyld_parts, f"build/bin not in DYLD_LIBRARY_PATH: {dyld_parts}"
         assert str(install_dir) in dyld_parts, f"install_dir not in DYLD_LIBRARY_PATH: {dyld_parts}"
-        # build/bin must come before install_dir.
         assert dyld_parts.index(str(bin_dir)) < dyld_parts.index(str(install_dir))
 
 
@@ -341,10 +334,7 @@ class TestFetchJsonRetries:
 
 
 class TestSetupShLogic:
-    """setup.sh fragments via bash subprocess with controlled PATH."""
-
     def test_cmake_missing_preserves_install(self, tmp_path: Path):
-        """Bug 3: cmake missing -> rm -rf must NOT run."""
         llama_dir = tmp_path / "llama.cpp"
         llama_dir.mkdir()
         marker = llama_dir / "marker.txt"
@@ -376,7 +366,6 @@ class TestSetupShLogic:
         assert marker.exists(), "Install dir was deleted despite cmake missing!"
 
     def test_git_missing_preserves_install(self, tmp_path: Path):
-        """Bug 3: git missing -> rm -rf must NOT run."""
         llama_dir = tmp_path / "llama.cpp"
         llama_dir.mkdir()
         marker = llama_dir / "marker.txt"
@@ -408,7 +397,6 @@ class TestSetupShLogic:
         assert marker.exists(), "Install dir was deleted despite git missing!"
 
     def test_both_present_runs_rm_and_clone(self, tmp_path: Path):
-        """Bug 3: both present -> rm -rf runs before clone."""
         llama_dir = tmp_path / "llama.cpp"
         llama_dir.mkdir()
         marker = llama_dir / "marker.txt"
@@ -438,7 +426,6 @@ class TestSetupShLogic:
         assert not marker.exists(), "Install dir should have been deleted"
 
     def test_clone_uses_pinned_tag(self, tmp_path: Path):
-        """Bug 2: git clone should use --branch with the resolved tag."""
         mock_bin = tmp_path / "mock_bin"
         mock_bin.mkdir()
         log_file = tmp_path / "git_calls.log"
@@ -454,7 +441,6 @@ class TestSetupShLogic:
         assert "--branch b8508" in log, f"Expected --branch b8508 in: {log}"
 
     def test_fetch_checkout_b_pattern(self, tmp_path: Path):
-        """Bug 1: Re-run should use fetch + checkout -B, not pull + checkout FETCH_HEAD."""
         mock_bin = tmp_path / "mock_bin"
         mock_bin.mkdir()
         log_file = tmp_path / "git_calls.log"
@@ -485,7 +471,6 @@ class TestSetupShLogic:
         assert "pull" not in log, "Should use fetch, not pull"
 
     def test_fetch_failure_warns_not_aborts(self, tmp_path: Path):
-        """Bug 1: fetch failure should warn and continue, not set BuildOk=false."""
         mock_bin = tmp_path / "mock_bin"
         mock_bin.mkdir()
         (mock_bin / "git").write_text(
@@ -518,8 +503,6 @@ class TestSetupShLogic:
 
 
 class TestLatestTagResolution:
-    """Fallback chain: helper resolver -> raw."""
-
     RESOLVE_TEMPLATE = textwrap.dedent("""\
         _REQUESTED_LLAMA_TAG="{requested_tag}"
         _RESOLVED_LLAMA_TAG=""
@@ -591,10 +574,7 @@ class TestLatestTagResolution:
 
 
 class TestSourceCodePatterns:
-    """Verify the source files contain the expected fix patterns."""
-
     def test_setup_sh_no_rm_before_prereq_check(self):
-        """rm -rf must appear AFTER cmake/git checks, not before."""
         content = SETUP_SH.read_text(encoding = "utf-8")
         idx_block = content.find("command -v cmake")
         assert idx_block != -1
@@ -606,19 +586,16 @@ class TestSourceCodePatterns:
         assert idx_rm > idx_git, "rm -rf should come after git check"
 
     def test_setup_sh_clone_uses_branch_tag(self):
-        """git clone in source-build should use --branch via the clone args array."""
         content = SETUP_SH.read_text(encoding = "utf-8")
         assert "_CLONE_ARGS=(git clone --depth 1)" in content
         assert (
             '_CLONE_ARGS+=(--branch "$_RESOLVED_SOURCE_REF")' in content
         ), "_CLONE_ARGS should be extended with --branch $_RESOLVED_SOURCE_REF"
-        # branch only when tag is not "latest".
         assert (
             '_RESOLVED_SOURCE_REF" != "latest"' in content
         ), "Should guard against literal 'latest' tag"
 
     def test_setup_sh_source_build_uses_helper_latest_tag_only(self):
-        """Shell source fallback should only use helper latest-tag resolution."""
         content = SETUP_SH.read_text(encoding = "utf-8")
         assert "--resolve-source-build" not in content
         assert "--resolve-install-tag" not in content
@@ -629,15 +606,13 @@ class TestSourceCodePatterns:
         assert "_RESOLVED_SOURCE_REF" in content
 
     def test_setup_sh_prebuilt_install_entrypoint(self):
-        """Shell prebuilt path uses the helper install entrypoint, not the old releases-latest flow."""
         content = SETUP_SH.read_text(encoding = "utf-8")
         assert "--resolve-install-tag" not in content
         assert "_HELPER_RELEASE_REPO}/releases/latest" not in content
         assert "ggml-org/llama.cpp/releases/latest" not in content
 
     def test_setup_sh_routes_every_host_to_fork(self):
-        """Every host routes to the unslothai/llama.cpp fork, so no ggml-org CPU routing branch may
-        return."""
+        """Every host routes to the unslothai/llama.cpp fork, so no ggml-org CPU routing branch may return."""
         content = SETUP_SH.read_text(encoding = "utf-8")
         assert '_HELPER_RELEASE_REPO="unslothai/llama.cpp"' in content
         assert '_HELPER_RELEASE_REPO="ggml-org/llama.cpp"' not in content
@@ -648,14 +623,12 @@ class TestSourceCodePatterns:
         assert "command -v amd-smi" in content
 
     def test_setup_sh_reports_installed_prebuilt_release(self):
-        """Shell wrapper should report the installed prebuilt release from metadata."""
         content = SETUP_SH.read_text(encoding = "utf-8")
         assert "UNSLOTH_PREBUILT_INFO.json" in content
         assert "installed release:" in content
         assert 'print_installed_llama_prebuilt_release "$LLAMA_CPP_DIR"' in content
 
     def test_setup_sh_macos_arm64_uses_metal_flags(self):
-        """Apple Silicon source builds should explicitly enable Metal like upstream."""
         content = SETUP_SH.read_text(encoding = "utf-8")
         assert "_IS_MACOS_ARM64=true" in content
         assert 'if [ "$_IS_MACOS_ARM64" = true ]; then' in content
@@ -666,15 +639,14 @@ class TestSourceCodePatterns:
         assert "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON" in content
 
     def test_setup_sh_macos_metal_configure_has_cpu_fallback(self):
-        """GPU configure/build failure retries a CPU build. Stays label-agnostic
-        (PR #5826 generalised the Metal-only wording via $_FB_LABEL)."""
+        """Stays label-agnostic: PR #5826 generalised the Metal-only wording via $_FB_LABEL."""
         content = SETUP_SH.read_text(encoding = "utf-8")
         assert "_TRY_METAL_CPU_FALLBACK=true" in content
         assert 'configure failed; retrying CPU build..." "$C_WARN"' in content
         assert 'build failed; retrying CPU build..." "$C_WARN"' in content
         assert 'run_quiet_no_exit "cmake llama.cpp (cpu fallback)"' in content
         assert "-DGGML_METAL=OFF" in content
-        # Reset to false in both fallback branches: 1 init + 2 resets = >=3.
+        # 1 init + 2 fallback resets (configure and build) = at least 3.
         assert content.count("_TRY_METAL_CPU_FALLBACK=false") >= 3, (
             "_TRY_METAL_CPU_FALLBACK=false should appear at least 3 times "
             "(init + configure fallback + build fallback)"
@@ -683,9 +655,7 @@ class TestSourceCodePatterns:
         assert 'echo "Metal"' in content
 
     def test_setup_sh_exports_allow_unsupported_compiler(self):
-        """PR #5826: a fresh CUDA toolkit's host-compiler whitelist lags distro gcc/clang
-        (nvcc "#error -- unsupported GNU version"). setup.sh exports
-        NVCC_PREPEND_FLAGS=-allow-unsupported-compiler via env, not CMAKE_ARGS (word-splitting safety)."""
+        """PR #5826: a new CUDA toolkit's compiler whitelist can lag distro gcc/clang."""
         content = SETUP_SH.read_text(encoding = "utf-8")
         assert "-allow-unsupported-compiler" in content
         # Via NVCC_PREPEND_FLAGS (covers the configure-time probe too), not CMAKE_ARGS.
@@ -696,17 +666,15 @@ class TestSourceCodePatterns:
         ), "flag must stay out of CMAKE_ARGS (bash word-splitting safety)"
 
     def test_setup_ps1_exports_allow_unsupported_compiler(self):
-        """Windows parity for PR #5826: CUDA toolkit whitelist lags MSVC. setup.ps1 sets
-        NVCC_PREPEND_FLAGS=-allow-unsupported-compiler in the CUDA branch via env, out of $CmakeArgs."""
         content = SETUP_PS1.read_text(encoding = "utf-8")
         assert "-allow-unsupported-compiler" in content
-        # Via process env, not $CmakeArgs, so it reaches both the configure probe and `cmake --build`.
+        # Process env, not $CmakeArgs, reaches both the configure probe and `cmake --build`.
         assert "$env:NVCC_PREPEND_FLAGS" in content
         cmake_args_lines = [line for line in content.splitlines() if "$CmakeArgs +=" in line]
         assert all(
             "-allow-unsupported-compiler" not in line for line in cmake_args_lines
         ), "flag must not be pushed into the $CmakeArgs array"
-        # Scoped to the CUDA-on branch; it also has an early GGML_CUDA=OFF, so anchor on ON and the final OFF.
+        # setup.ps1 also has an early GGML_CUDA=OFF, so anchor on ON and the final OFF.
         flag_idx = content.index("-allow-unsupported-compiler")
         cuda_guard_idx = content.index("if ($HasNvidiaDriverEvidence -and $NvccPath)")
         cuda_on_idx = content.index("'-DGGML_CUDA=ON'")
@@ -717,7 +685,6 @@ class TestSourceCodePatterns:
         )
 
     def test_macos_arm64_cpu_fallback_args_exclude_rpath(self):
-        """CPU fallback args must NOT contain Metal-only RPATH flags at runtime."""
         script = '_IS_MACOS_ARM64=true\nNVCC_PATH=""\nGPU_BACKEND=""\n' + _GPU_BACKEND_FRAGMENT
         output = run_bash(script)
         fallback_line = next(
@@ -732,7 +699,6 @@ class TestSourceCodePatterns:
         ), "CPU fallback args should not contain RPATH build flag"
 
     def test_setup_sh_does_not_enable_metal_for_intel_macos(self):
-        """Intel macOS should stay on the existing non-Metal path in this patch."""
         content = SETUP_SH.read_text(encoding = "utf-8")
         assert 'if [ "$_IS_MACOS_ARM64" = true ]; then' in content
         assert (
@@ -747,19 +713,16 @@ class TestSourceCodePatterns:
         )
 
     def test_setup_ps1_uses_checkout_b(self):
-        """PS1 should use checkout -B, not checkout --force FETCH_HEAD."""
         content = SETUP_PS1.read_text(encoding = "utf-8")
         assert "checkout -B unsloth-llama-build" in content
         assert "checkout --force FETCH_HEAD" not in content
 
     def test_setup_ps1_clone_uses_branch_tag(self):
-        """PS1 clone should use --branch with the resolved tag."""
         content = SETUP_PS1.read_text(encoding = "utf-8")
         assert "--branch" in content and "$ResolvedSourceRef" in content
         assert "# git clone --depth 1 --branch" not in content
 
     def test_setup_ps1_no_git_pull(self):
-        """PS1 should use fetch, not pull (which fails in detached HEAD)."""
         content = SETUP_PS1.read_text(encoding = "utf-8")
         # `git pull` is only valid on a branch, not a tag checkout.
         lines = content.splitlines()
@@ -771,14 +734,12 @@ class TestSourceCodePatterns:
                     pytest.fail(f"Found 'git pull' in llama.cpp build section at line {i + 1}")
 
     def test_setup_ps1_prebuilt_install_entrypoint(self):
-        """PS1 prebuilt path uses the helper install entrypoint, not the old releases-latest flow."""
         content = SETUP_PS1.read_text(encoding = "utf-8")
         assert "--resolve-install-tag" not in content
         assert "$HelperReleaseRepo/releases/latest" not in content
         assert "ggml-org/llama.cpp/releases/latest" not in content
 
     def test_setup_ps1_reports_installed_prebuilt_release(self):
-        """PS1 wrapper should report the installed prebuilt release from metadata."""
         content = SETUP_PS1.read_text(encoding = "utf-8")
         assert "Get-InstalledLlamaPrebuiltRelease" in content
         assert "UNSLOTH_PREBUILT_INFO.json" in content
@@ -789,7 +750,6 @@ class TestSourceCodePatterns:
         )
 
     def test_setup_ps1_source_build_uses_helper_latest_tag_only(self):
-        """PS1 source fallback should only use helper latest-tag resolution."""
         content = SETUP_PS1.read_text(encoding = "utf-8")
         assert "--resolve-source-build" not in content
         assert "--resolve-install-tag" not in content
@@ -802,7 +762,6 @@ class TestSourceCodePatterns:
         assert "$ResolvedSourceRef" in content
 
     def test_setup_ps1_prebuilt_install_disables_native_error_abort(self):
-        """PS1 prebuilt install should not abort setup on helper stderr."""
         content = SETUP_PS1.read_text(encoding = "utf-8")
         install_idx = content.index("& python @prebuiltArgs 2>&1")
         block = content[max(0, install_idx - 800) : install_idx + 800]
@@ -811,7 +770,6 @@ class TestSourceCodePatterns:
         assert "$PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference" in block
 
     def test_setup_ps1_helper_disables_error_action_abort(self):
-        """Helper resolution should suppress terminating NativeCommandError on PS 5.1."""
         content = SETUP_PS1.read_text(encoding = "utf-8")
         helper_idx = content.index("function Invoke-LlamaHelper")
         block = content[helper_idx : helper_idx + 2200]
@@ -820,13 +778,11 @@ class TestSourceCodePatterns:
         assert "$ErrorActionPreference = $previousErrorActionPreference" in block
 
     def test_setup_ps1_uses_local_tempfile_helper(self):
-        """PS1 should not depend on New-TemporaryFile being available anywhere."""
         content = SETUP_PS1.read_text(encoding = "utf-8")
         assert "function New-UnslothTemporaryFile" in content
         assert "$resolveErrorLog = New-TemporaryFile" not in content
 
     def test_setup_ps1_find_nvcc_uses_version_sort_for_latest_toolkit(self):
-        """The unconstrained nvcc fallback should not sort toolkit dirs lexicographically."""
         content = SETUP_PS1.read_text(encoding = "utf-8")
         assert "Sort-Object Name | Select-Object -Last 1" not in content
         assert "Sort-Object { [version]($_.Name -replace '^v','') } -Descending" in content
@@ -862,10 +818,7 @@ _GPU_BACKEND_FRAGMENT = textwrap.dedent("""\
 
 
 class TestMacOSMetalBuildLogic:
-    """Behavioral bash tests for the Metal GPU backend logic."""
-
     def test_macos_arm64_cmake_args_contain_metal_flags(self):
-        """macOS arm64 should enable Metal, not CUDA."""
         script = '_IS_MACOS_ARM64=true\nNVCC_PATH=""\nGPU_BACKEND=""\n' + _GPU_BACKEND_FRAGMENT
         output = run_bash(script)
         assert "-DGGML_METAL=ON" in output
@@ -873,14 +826,12 @@ class TestMacOSMetalBuildLogic:
         assert "BUILD_DESC=building (Metal)" in output
 
     def test_intel_macos_no_metal_flags(self):
-        """Intel macOS (not arm64) should not get Metal flags."""
         script = '_IS_MACOS_ARM64=false\nNVCC_PATH=""\nGPU_BACKEND=""\n' + _GPU_BACKEND_FRAGMENT
         output = run_bash(script)
         assert "-DGGML_METAL=ON" not in output
         assert "BUILD_DESC=building (CPU)" in output
 
     def test_macos_arm64_metal_precedes_nvcc(self):
-        """Even with nvcc in PATH, macOS arm64 should use Metal, not CUDA."""
         script = (
             '_IS_MACOS_ARM64=true\nNVCC_PATH="/usr/local/cuda/bin/nvcc"\n'
             'GPU_BACKEND="cuda"\n' + _GPU_BACKEND_FRAGMENT
@@ -891,7 +842,6 @@ class TestMacOSMetalBuildLogic:
         assert "BUILD_DESC=building (Metal)" in output
 
     def test_metal_cpu_fallback_triggers_on_cmake_failure(self, tmp_path: Path):
-        """When cmake fails on Metal, the fallback should retry with -DGGML_METAL=OFF."""
         mock_bin = tmp_path / "mock_bin"
         mock_bin.mkdir()
         calls_file = tmp_path / "cmake_calls.log"
@@ -972,7 +922,6 @@ class TestMacOSMetalBuildLogic:
         ), f"CPU fallback should not have RPATH build flag: {calls[1]}"
 
     def test_metal_build_failure_retries_cpu_fallback(self, tmp_path: Path):
-        """When cmake --build fails on Metal, the fallback should re-configure and rebuild with CPU."""
         mock_bin = tmp_path / "mock_bin"
         mock_bin.mkdir()
         calls_file = tmp_path / "cmake_calls.log"

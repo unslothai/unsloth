@@ -21,7 +21,7 @@ import {
   stopStream,
 } from "./studio-web-speech-dictation-adapter";
 
-// WAV, not MediaRecorder webm: the attachment path routes webm as video.
+// WAV: the attachment path routes webm as video.
 export function listenForAudioClip(
   onClip: (file: File) => Promise<unknown> | unknown,
   room: MicClipRoom = { maxBytes: MAX_AUDIO_SIZE },
@@ -81,7 +81,7 @@ export function listenForAudioClip(
       }
       stopLevelMeter();
       let delivering = false;
-      // PcmRecorder emits its one blob synchronously from stop().
+      // PcmRecorder.stop() emits its one blob synchronously.
       active.addEventListener(
         "dataavailable",
         (event) => {
@@ -98,7 +98,6 @@ export function listenForAudioClip(
                 outcome.clip = file;
               },
               (error: unknown) => {
-                // The attachment adapter already toasts its own refusals.
                 console.error("Could not attach the recording:", error);
                 outcome.failed = true;
               },
@@ -139,7 +138,6 @@ export function listenForAudioClip(
       const resumed = recorder;
       const active = resumed ?? new PcmRecorder(stream);
       recorder = active;
-      // The pre-check assumes 16 kHz; a device-rate fallback needs more room for the same second.
       if (maxBytes < active.bytesFor(1)) {
         active.discard();
         recorder = null;
@@ -167,7 +165,7 @@ export function listenForAudioClip(
       progress.start();
       events.speechStarted();
     } catch (error) {
-      // Cancelled already: the outcome flags now belong to the next session.
+      // Cancelled: the outcome flags now belong to the next session.
       if (!wanted()) return;
       console.error("Microphone error:", error);
       toast.error(describeMediaError(error));
@@ -194,7 +192,7 @@ type CheckpointStore = {
   subscribe: (listener: (state: ModelState) => void) => () => void;
 };
 
-/** A load starting counts as a change: `checkpoint` only moves once the load succeeds. */
+/** A load starting counts as a model change: `checkpoint` only moves once the load succeeds. */
 export function discardClipWhenModelChanges(
   session: StudioDictationSession,
   store: CheckpointStore,

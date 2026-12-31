@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A tiny random MiniMax-H3 (video) modular release on disk: a 54-layer Qwen3-VL conditioner (the trainer reads
-hidden_states[50]), both VAEs on the released grid, and a two-block denoiser, all small enough for CPU tests."""
+"""Conditioner has 54 layers: the trainer reads hidden_states[50]."""
 
 from __future__ import annotations
 
@@ -71,7 +70,7 @@ def _spec(cls_lib: str, cls_name: str, root: Path, subfolder: str) -> list:
 
 
 def make_tokenizer_and_processor(out: Path) -> Any:
-    """Qwen2TokenizerFast + Qwen3VLProcessor, the classes the H3 index names (4.57 refuses other tokenizers)."""
+    """Classes the H3 index names: transformers 4.57 refuses other tokenizers."""
     from tokenizers import Tokenizer, models, pre_tokenizers
     from transformers import Qwen2TokenizerFast, Qwen3VLProcessor
     from transformers.models.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
@@ -151,7 +150,6 @@ def write_clip(
     width: int = 64,
     height: int = 64,
 ) -> Path:
-    """A short mp4 with a moving pattern and a stereo tone, enough for one training window."""
     import av
     import numpy as np
 

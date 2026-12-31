@@ -7,7 +7,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import {
   Select,
   SelectContent,
@@ -167,8 +167,7 @@ export function DrafterSection(): ReactElement | null {
                 </Select>
               </ParamsRow>
               <ParamsRow label={t("studio.params.drafterMaxExamples")}>
-                <Input
-                  type="number"
+                <NumberInput
                   step="100"
                   min="16"
                   max="100000"
@@ -180,8 +179,7 @@ export function DrafterSection(): ReactElement | null {
                 />
               </ParamsRow>
               <ParamsRow label={t("studio.params.drafterEpochs")}>
-                <Input
-                  type="number"
+                <NumberInput
                   step="0.5"
                   min="0.1"
                   max="20"
@@ -193,8 +191,7 @@ export function DrafterSection(): ReactElement | null {
                 />
               </ParamsRow>
               <ParamsRow label={t("studio.params.drafterLearningRate")}>
-                <Input
-                  type="number"
+                <NumberInput
                   step="0.00001"
                   min="0"
                   placeholder={t("studio.params.drafterLearningRateDefault")}
@@ -212,8 +209,7 @@ export function DrafterSection(): ReactElement | null {
                 />
               </ParamsRow>
               <ParamsRow label={t("studio.params.drafterDraftSteps")}>
-                <Input
-                  type="number"
+                <NumberInput
                   step="1"
                   min="1"
                   max="8"

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Context parallelism plumbing that runs without a process group (the ring itself needs >= 2 GPUs)."""
-
 import contextlib
 import types
 
@@ -161,8 +159,7 @@ def test_training_step_divides_the_pre_shard_token_count_by_cp_size(monkeypatch)
 
 
 def test_training_step_installs_the_idle_expert_hook_once(monkeypatch):
-    # Under CP every-expert MoE blocks get the optimizer pre-hook that drops globally idle experts'
-    # zero gradients; through accelerate's wrapper, once, and not for a model without such blocks.
+    # The idle-expert optimizer pre-hook is installed once, through accelerate's wrapper.
     monkeypatch.setattr(cp, "context_parallel", _fake_context_parallel([]))
 
     class Experts(torch.nn.Module):
@@ -334,8 +331,7 @@ def _patched_trainer(
             inputs,
             num_items_in_batch = None,
         ):
-            # Like TRL's SFTTrainer: a per-token loss of 1 over this shard's targets, divided by the
-            # num_items_in_batch argument (an inputs["num_items_in_batch"] key is not read).
+            # Like TRL's SFTTrainer, this divides by the argument, not inputs["num_items_in_batch"].
             assert inputs["use_cache"] is False
             targets = inputs["shift_labels"].ne(-100).sum()
             if num_items_in_batch is None:
@@ -399,8 +395,7 @@ def _model_normalised_loss(
     inputs,
     num_items_in_batch = None,
 ):
-    # TRL < 1 hands inputs to the model: sum / inputs["num_items_in_batch"] when the key is there, else
-    # transformers' token mean over this shard, 0 / 0 on a shard without targets.
+    # TRL < 1: without inputs["num_items_in_batch"], a shard with no targets gives 0 / 0.
     targets = inputs["shift_labels"].ne(-100).sum().float()
     count = inputs.get("num_items_in_batch")
     return targets / (targets if count is None else count)
@@ -425,7 +420,7 @@ def test_eval_loss_is_not_multiplied_by_the_cp_size(monkeypatch, compute_loss):
     manager = _manager(size = 2)
     manager.mesh = types.SimpleNamespace(get_group = lambda: "cp")
     trainer._context_parallel_manager = manager
-    # Two ranks holding 2 of the 4 targets each, with the same per-token loss: the sum is 1, not 2.
+    # Two ranks with 2 of the 4 targets each: the loss is 1, not 2.
     monkeypatch.setattr(cp.dist, "all_reduce", lambda tensor, group = None: tensor.mul_(2))
     labels = torch.tensor([[-100, 1, 1, -100, -100, -100, -100, 1, 1]])  # padded to 12, halves of 6
     batch = {"input_ids": torch.ones(1, 9, dtype = torch.long), "labels": labels}
@@ -450,7 +445,7 @@ def test_eval_loss_of_a_shard_without_targets_is_zero_even_when_its_mean_is_nan(
     manager = _manager(size = 2)
     manager.mesh = types.SimpleNamespace(get_group = lambda: "cp")
     trainer._context_parallel_manager = manager
-    # This rank holds the prompt (no targets), the other rank's share is the whole mean, 1.
+    # This rank holds no targets; the other rank's share is the whole mean, 1.
     monkeypatch.setattr(cp.dist, "all_reduce", lambda tensor, group = None: tensor.add_(1.0))
     labels = torch.tensor([[-100] * 7 + [1, 1]])
     batch = {"input_ids": torch.ones(1, 9, dtype = torch.long), "labels": labels}
@@ -918,8 +913,7 @@ def test_transformers_cp_size_is_refused(monkeypatch):
 
 @pytest.mark.parametrize("cp_size", [1, 2])
 def test_accelerate_config_cp_size_is_refused(monkeypatch, cp_size):
-    # `accelerate launch` with parallelism_config_cp_size: the Accelerator builds its
-    # ParallelismConfig from the environment and TrainingArguments.parallelism_config stays None.
+    # With `accelerate launch` cp_size, TrainingArguments.parallelism_config stays None.
     import types
 
     accelerator = types.SimpleNamespace(
@@ -950,7 +944,7 @@ def test_cp_state_is_reinstalled_at_train_after_another_trainer(monkeypatch):
     trainer._context_parallel_manager = types.SimpleNamespace(
         size = 2, backend = "ring", device_mesh = mesh
     )
-    # A later non-CP trainer cleared the shared state; train() must put the CP mesh back while it runs.
+    # A later non-CP trainer cleared the shared state; train() must put the CP mesh back.
     seen = []
     release = cp._release_accelerator_state
     monkeypatch.setattr(
@@ -1004,7 +998,6 @@ def test_decoder_layers_see_no_mask_inside_a_cp_step_only():
                 layer(x, attention_mask = m)
         return [layer.seen for layer in model.layers]
 
-    # No CP manager: the exact same object passes through.
     plain = run([mask, None])
     assert plain[0][0] is mask and plain[0][1] is None and plain[1][0] is mask
     with cp._manager_scope(_manager()):
@@ -1131,7 +1124,6 @@ def _gated_trainer(
     on_init = None,
     **args_overrides,
 ):
-    """A trainer that clears every CP gate, with the manager stubbed (no process group)."""
     import types
 
     _cp_env(monkeypatch)
@@ -1178,8 +1170,7 @@ _CP_METHODS = (
 def test_cp_methods_are_bound_only_on_the_trainer_that_enables_cp(monkeypatch):
     import inspect
 
-    # With CP off class wrappers slowed torch 2.10 LoRA steps by ~35%, so only __init__ is patched on the
-    # class and the CP wrappers are bound per trainer that enables CP.
+    # Class wrappers slow CP-off LoRA steps on torch 2.10, so only __init__ is patched on the class.
     import types
 
     Trainer = _patched_trainer(monkeypatch, install_cp_methods = False)
@@ -1387,7 +1378,7 @@ def test_ring_pins_sdpa_to_kernels_the_dispatcher_rings(monkeypatch, raises, flo
             )
             if raises:
                 raise RuntimeError("boom")
-    # Half precision: flash only (the ringed efficient backward is wrong there); float32 keeps efficient.
+    # Half precision is flash only, as the ringed efficient backward is wrong; float32 keeps efficient.
     assert seen == [(True, float32, False)]
     assert (
         cuda.flash_sdp_enabled(),
@@ -1479,7 +1470,7 @@ def test_generated_sft_config_carries_the_cp_options(tmp_path):
 
 
 def test_stock_sft_config_takes_the_cp_options(tmp_path):
-    # The CPU backend keeps TRL's own SFTConfig, which has no CP fields: the options still go in the config.
+    # The CPU backend keeps TRL's SFTConfig without CP fields; the options still go in the config.
     import dataclasses
     import trl
 
@@ -1657,7 +1648,7 @@ def test_total_train_batch_size_counts_cp_groups_not_ranks(monkeypatch, fsdp2):
     import transformers
     import trl
 
-    # The real transformers formula: DDP leaves parallelism_config unset, FSDP2 installs cp_size = 1.
+    # DDP leaves parallelism_config unset, FSDP2 installs cp_size = 1.
     class Trainer(transformers.Trainer):
         def __init__(self, *a, **k):
             pass
@@ -1679,8 +1670,7 @@ def test_total_train_batch_size_counts_cp_groups_not_ranks(monkeypatch, fsdp2):
 
 
 def test_instance_wrappers_made_in_init_capture_the_cp_methods(monkeypatch):
-    # Auto packing (self.train) and the token budget (self.training_step) wrap the class methods on
-    # the instance inside __init__; with lazy installation they must already see the CP wrappers.
+    # Instance wrappers made in __init__ must already see the CP wrappers.
     import functools
 
     captured = {}
@@ -1700,25 +1690,21 @@ def test_instance_wrappers_made_in_init_capture_the_cp_methods(monkeypatch):
         )
         plain = {name: Trainer.__dict__[name] for name in ("train", "training_step")}
         if forwarded:
-            # SFTTrainer(model, args = base_args, context_parallel_size = 2): moved into args in __init__
+            # The keyword is moved into args in __init__.
             Trainer(
                 None, args = types.SimpleNamespace(context_parallel_size = 1), context_parallel_size = 2
             )
         else:
-            Trainer(
-                None, args = args
-            )  # SFTTrainer(model, args = SFTConfig(context_parallel_size = 2))
+            Trainer(None, args = args)
         assert built == [(2, "ulysses", "allgather")]  # the default backend: auto
         for name, method in captured.items():
             assert method.__func__ is not plain[name] and method.__func__.__wrapped__ is plain[name]
-        # The class keeps its own methods.
         assert {name: Trainer.__dict__[name] for name in plain} == plain
 
 
 @pytest.mark.parametrize("unhashable", [False, True])
 def test_a_trainer_built_before_cp_still_restores_the_accelerator_state(monkeypatch, unhashable):
-    # A non-CP trainer whose __init__ wrapped self.train (auto packing) before any CP trainer existed
-    # must still drop the mesh a later CP trainer installs, as patched_train does.
+    # Auto packing wrapped self.train before any CP trainer; it must still drop the CP mesh.
     import functools
     import types
 
@@ -1743,18 +1729,15 @@ def test_a_trainer_built_before_cp_still_restores_the_accelerator_state(monkeypa
     early = Trainer(None, args = types.SimpleNamespace(context_parallel_size = 1))
     assert early._context_parallel_manager is None
     Trainer(None, args = args)  # enables CP: binds the wrappers on that trainer only
-    assert built == [(2, "ulysses", "allgather")]  # the default backend: auto
-    # The CP trainer put the shared state back at the end of its __init__ ...
+    assert built == [(2, "ulysses", "allgather")]
     assert early.accelerator.state.device_mesh is None
-    # ... and the earlier trainer runs the class's own train.
     assert Trainer.__dict__["train"] is plain_train and early.train.func is plain_train
     assert early.train() == "trained"
 
 
 @pytest.mark.parametrize("forwarded", [1, None])
 def test_a_forwarded_cp_size_of_one_installs_no_wrappers(monkeypatch, forwarded):
-    # SFTTrainer(..., args = config_with_cp_2, context_parallel_size = 1): the keyword wins in
-    # _backwards_compatible_trainer, so CP is off and the class must stay unwrapped.
+    # The keyword wins over the config, so CP is off and the class must stay unwrapped.
     import types
 
     def on_init(self):
@@ -1768,8 +1751,7 @@ def test_a_forwarded_cp_size_of_one_installs_no_wrappers(monkeypatch, forwarded)
 
 @pytest.mark.parametrize("rope", ["dynamic", "longrope"])
 def test_ulysses_seq_len_rope_uses_the_whole_sequence(monkeypatch, rope):
-    # dynamic / longrope choose frequencies from max(position_ids) + 1: rank 0 of 2 sees positions
-    # 0..15 (within the original 16), the whole sequence 0..31 (beyond it).
+    # dynamic / longrope pick frequencies from max(position_ids) + 1, which differs per shard.
     import copy
     import types
     from transformers import LlamaConfig, LlamaForCausalLM, Phi3Config, Phi3ForCausalLM
@@ -1800,7 +1782,7 @@ def test_ulysses_seq_len_rope_uses_the_whole_sequence(monkeypatch, rope):
         )
         model = Phi3ForCausalLM(config)
     rotary = model.model.rotary_emb
-    # rope_scaling: the form transformers 4.57 reads and 5.x converts, so neither corner falls back to default.
+    # transformers 4.57 reads rope_scaling and 5.x converts it.
     assert rotary.rope_type == rope
     x = torch.ones(1, 32, 8)
     full = torch.arange(32)[None]
@@ -1828,8 +1810,7 @@ def test_ulysses_seq_len_rope_uses_the_whole_sequence(monkeypatch, rope):
     ],
 )
 def test_ulysses_packing_blocker_classifies_model_id_strings(model_type, blocker):
-    # A model ID string has no modules yet: its config's model type must give the instance outcome,
-    # so SFT also turns eval_packing off for hybrids whose Ulysses mixers refuse packed batches.
+    # A model ID has no modules yet: its model type must give the instance outcome.
     assert cp.ulysses_packing_blocker("some/model-id", model_types = (model_type,)) == blocker
 
 

@@ -38,18 +38,18 @@ class Host {
   strictRemount() {
     for (const slot of this.slots) {
       const effect = slot as Effect | undefined;
-      if (effect && "run" in effect) effect.cleanup?.();
+      if (effect && typeof effect === "object" && "run" in effect) effect.cleanup?.();
     }
     for (const slot of this.slots) {
       const effect = slot as Effect | undefined;
-      if (effect && "run" in effect) effect.cleanup = effect.run?.();
+      if (effect && typeof effect === "object" && "run" in effect) effect.cleanup = effect.run?.();
     }
   }
 
   unmount() {
     for (const slot of this.slots) {
       const effect = slot as Effect | undefined;
-      if (effect && "run" in effect) effect.cleanup?.();
+      if (effect && typeof effect === "object" && "run" in effect) effect.cleanup?.();
     }
   }
 }
@@ -125,6 +125,7 @@ function harness(
       "@hugeicons/react": {},
       "lucide-react": {},
       "@/components/ui/alert-dialog": {},
+      "@/components/segmented-control": {},
       "@/components/ui/button": { Button: "Button" },
       "@/components/ui/dialog": {
         Dialog: "Dialog",
@@ -154,9 +155,13 @@ function harness(
         ) =>
           select({ isUnavailable: () => false, unavailableReason: () => null }),
       },
-      "../types/rag": { isLinkedFolderManaged: () => false },
-      "./document-status-chip": {},
+      "../types/rag": {},
+      "./document-list": {},
+      "./search-language-notice": {},
+      "./try-search": {},
       "./linked-folders-manager": {},
+      "./pick-source-folder": {},
+      "@/lib/api-base": { isTauri: false },
       "./source-drop-policy": { RAG_SOURCE_UPLOAD_ACCEPT: "" },
       "./source-folder-copy": { embeddedSummary: () => "" },
       "./use-rag-documents": {

@@ -5,35 +5,13 @@ import { useEffect, useState } from "react";
 
 import { ModelLoadDescription } from "@/features/chat";
 import { MODEL_LOAD_TOAST_CLASSNAMES } from "@/features/chat/components/model-load-status";
-import { formatBytes, formatDownloadBytes, type StagedDownloadProgress } from "@/features/hub";
 import {
   createPickToast,
   type PickToast,
   type PickToastPhase,
-  type PickToastProgress,
 } from "@/lib/diffusion-pick-toast";
 
-function progressSize(bytes: number): string {
-  return bytes > 0 ? formatDownloadBytes(bytes) : formatBytes(bytes);
-}
-
-function describePick(phase: PickToastPhase, progress: PickToastProgress | null, modelName?: string) {
-  if (phase === "downloading") {
-    return (
-      <ModelLoadDescription
-        title={modelName ? `Downloading ${modelName}…` : "Downloading model…"}
-        message="Track progress in Downloads."
-        progressPercent={
-          progress ? (progress.downloadedBytes / progress.totalBytes) * 100 : null
-        }
-        progressLabel={
-          progress
-            ? `${progressSize(progress.downloadedBytes)} of ${progressSize(progress.totalBytes)}`
-            : null
-        }
-      />
-    );
-  }
+function describePick(phase: Exclude<PickToastPhase, "downloading">, modelName?: string) {
   if (phase === "queued") {
     return (
       <ModelLoadDescription
@@ -72,14 +50,4 @@ export function useDiffusionPickToast(): PickToast {
   );
   useEffect(() => () => pickToast.dismissAll(), [pickToast]);
   return pickToast;
-}
-
-/** Separate because staging is initialized after the pick toast. */
-export function usePickToastProgress(
-  pickToast: PickToast,
-  progress: StagedDownloadProgress | null,
-): void {
-  useEffect(() => {
-    pickToast.progress(progress);
-  }, [pickToast, progress]);
 }

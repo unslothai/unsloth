@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Compare mode needs a real git repo: only it can tell whether this diff introduced a duplicate."""
-
 import subprocess
 import sys
 from pathlib import Path
@@ -44,7 +42,6 @@ def _run(repo, before, after, *paths):
 
 
 def test_duplicate_inserted_above_the_original_is_blocked(repo):
-    """A duplicate inserted above the original must be blocked; judging by added lines misses it."""
     (repo / "mod.py").write_text(SINGLE)
     before = _commit(repo, "base")
     (repo / "mod.py").write_text("def go():\n    return 2\n\n\ndef go():\n    return 1\n")
@@ -77,7 +74,7 @@ def test_duplicate_in_a_file_the_branch_adds_is_blocked(repo):
 
 
 def test_rename_carrying_a_pre_existing_duplicate_does_not_block(repo):
-    """The sweep reports a rename under its NEW name, which does not exist at `before`."""
+    """The sweep reports a rename under its NEW name, absent at `before`."""
     (repo / "mod.py").write_text(DUPLICATE)
     before = _commit(repo, "base with duplicate")
     _git(repo, "mv", "mod.py", "moved.py")
@@ -103,7 +100,6 @@ def test_rename_that_also_adds_a_duplicate_still_blocks(repo):
 
 
 def test_a_scoped_duplicate_is_not_absorbed_by_a_module_level_one(repo):
-    """Finding identity must keep scope and source as separate fields, or distinct duplicates collide."""
     (repo / "mod.py").write_text("from A.m import x\nfrom A.m import x\n")
     before = _commit(repo, "module-level duplicate")
     (repo / "mod.py").write_text("class A:\n    from m import x\n    from m import x\n")
@@ -115,7 +111,6 @@ def test_a_scoped_duplicate_is_not_absorbed_by_a_module_level_one(repo):
 
 
 def test_a_file_declaring_a_non_utf8_source_encoding_is_read_not_crashed_on(repo):
-    """Decode the file by its PEP 263 coding declaration; a UTF-8 read crashed the whole lint run."""
     (repo / "mod.py").write_bytes(b'# coding: cp1252\nS = "caf\xe9"\n\n\ndef go():\n    return 1\n')
     before = _commit(repo, "base")
     (repo / "mod.py").write_bytes(
@@ -130,7 +125,6 @@ def test_a_file_declaring_a_non_utf8_source_encoding_is_read_not_crashed_on(repo
 
 
 def test_a_rename_from_a_non_python_file_is_treated_as_an_addition(repo):
-    """A rename from a non-Python file counts as an addition, since its duplicates were never live code."""
     (repo / "mod.txt").write_text(DUPLICATE)
     before = _commit(repo, "base with a duplicate in a text file")
     _git(repo, "mv", "mod.txt", "mod.py")
@@ -142,7 +136,6 @@ def test_a_rename_from_a_non_python_file_is_treated_as_an_addition(repo):
 
 
 def test_a_second_copy_of_an_already_duplicated_name_is_blocked(repo):
-    """Two copies before, three after. Counting by identity has to notice the third."""
     (repo / "mod.py").write_text(DUPLICATE)
     before = _commit(repo, "base with duplicate")
     (repo / "mod.py").write_text(DUPLICATE + "\n\ndef go():\n    return 3\n")
@@ -153,7 +146,6 @@ def test_a_second_copy_of_an_already_duplicated_name_is_blocked(repo):
 
 
 def test_a_new_plain_import_duplicate_is_not_absorbed_by_a_different_one(repo):
-    """Finding identity must include the source module, or two different aliased imports collide."""
     (repo / "mod.py").write_text("import alpha as x\nimport alpha as x\n")
     before = _commit(repo, "base with a duplicate import")
     (repo / "mod.py").write_text("import beta as x\nimport beta as x\n")

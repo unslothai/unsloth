@@ -150,8 +150,7 @@ def _census(model_type, user_skip = None):
     quantizer = AutoHfQuantizer.from_config(
         BitsAndBytesConfig(llm_int8_skip_modules = skip, **kw), pre_quantized = False
     )
-    # Unsloth's fp8 -> NF4 load registers a Bnb4BitHfQuantizer subclass process-wide, identical to its parent on a
-    # load without the parked fp8 block: what matters is that this is the bnb 4-bit quantizer.
+    # Unsloth may register a Bnb4BitHfQuantizer subclass process-wide, so check isinstance.
     from transformers.quantizers.quantizer_bnb_4bit import Bnb4BitHfQuantizer
 
     assert isinstance(quantizer, Bnb4BitHfQuantizer), type(quantizer)

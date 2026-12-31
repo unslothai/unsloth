@@ -209,6 +209,26 @@ def test_list_chat_attachments_orders_newest_first(tmp_path, monkeypatch):
     assert [r["id"] for r in studio_db.list_chat_attachments()] == ["att-new", "att-old"]
 
 
+def test_the_full_attachment_list_is_one_read_and_matches_its_pages(tmp_path, monkeypatch):
+    _reset_studio_db(tmp_path, monkeypatch)
+    studio_db.upsert_chat_thread(_thread())
+    for index in range(5):
+        attachments = [_image_attachment(f"att-{index}-{n:02d}") for n in range(50)]
+        studio_db.upsert_chat_message(
+            _message(f"msg-{index}", 1_700_000_000_000 + index // 2, attachments)
+        )
+    assert studio_db.delete_chat_attachment("msg-1", "att-1-07") is True
+    pages, offset = [], 0
+    while offset is not None:
+        page, offset = studio_db.list_chat_attachments_page(limit = 83, offset = offset)
+        pages.append(page)
+    assert [len(page) for page in pages] == [83, 83, 83]
+    opened, connect = [], studio_db.get_connection
+    monkeypatch.setattr(studio_db, "get_connection", lambda: opened.append(1) or connect())
+    assert studio_db.list_chat_attachments() == [record for page in pages for record in page]
+    assert len(opened) == 1
+
+
 def test_list_chat_attachments_survives_missing_thread_row(tmp_path, monkeypatch):
     _reset_studio_db(tmp_path, monkeypatch)
     studio_db.upsert_chat_thread(_thread())

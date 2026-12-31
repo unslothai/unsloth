@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""Validates RDNA 2/3/4 routing on CPU CI; the torch spoof runs in a subprocess so it cannot leak."""
 
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ pytest.importorskip("unsloth_zoo")
 
 _TESTS_DIR = Path(__file__).resolve().parents[2]
 
-# gfx -> (expected llama.cpp target, expected ROCm bundle family).
+# gfx -> (llama.cpp target, ROCm bundle family)
 _ARCHES = {
     "gfx1030": (("rocm", "gfx1030"), "gfx103X"),
     "gfx1031": (("rocm", "gfx1031"), "gfx103X"),
@@ -26,7 +25,7 @@ _ARCHES = {
     "gfx1100": (("rocm", "gfx1100"), "gfx110X"),
     "gfx1101": (("rocm", "gfx1101"), "gfx110X"),
     "gfx1102": (("rocm", "gfx1102"), "gfx110X"),
-    "gfx1150": (("rocm", "gfx1150"), "gfx1150"),  # RDNA3.5 APU (self-family)
+    "gfx1150": (("rocm", "gfx1150"), "gfx1150"),
     "gfx1151": (("rocm", "gfx1151"), "gfx1151"),
     "gfx1200": (("rocm", "gfx1200"), "gfx120X"),
     "gfx1201": (("rocm", "gfx1201"), "gfx120X"),

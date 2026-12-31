@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Partial text-encoder residency places a Qwen-VL vision tower last on every tier (CPU group offloading)."""
-
 import types
 
 import pytest
@@ -14,7 +12,7 @@ from core.inference import diffusion_memory as dm  # noqa: E402
 
 
 def _qwen_vl_like():
-    """Registers ``visual`` before ``language_model``, as Qwen3-VL does; every Linear holds 1 MiB."""
+    """visual is registered before language_model, as in Qwen3-VL; each Linear is 1 MiB."""
 
     class Inner(torch.nn.Module):
         def __init__(self):
@@ -70,7 +68,7 @@ def test_vision_last_keeps_the_text_layers_resident(monkeypatch):
     assert dm._keep_groups_resident(te, 4, "cpu", last = last) == 4
     assert _resident(te, te.model.language_model) == [True] * 4
     assert _resident(te, te.model.visual) == [False] * 3
-    # a later call without ``last`` (a restore after a release) keeps the same order
+    # A later call without `last` keeps the same order.
     assert te._unsloth_resident_last is last
     restore = dm.release_resident_groups(
         types.SimpleNamespace(components = {"text_encoder": te}), 1 << 10

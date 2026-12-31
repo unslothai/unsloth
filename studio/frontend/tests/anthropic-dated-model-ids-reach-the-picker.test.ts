@@ -11,7 +11,7 @@ type Prune = (providerType: string, modelIds: string[]) => string[];
 let vite: ViteDevServer;
 let pruneProviderModelIds: Prune;
 
-// /v1/models lists dated ids for pre-4.6 models; undated aliases would be demoted to manual entries.
+// These pre-4.6 models' undated aliases would be demoted to manual entries.
 const DATED = [
   "claude-opus-4-5-20251101",
   "claude-sonnet-4-5-20250929",

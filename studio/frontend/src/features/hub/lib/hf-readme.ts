@@ -16,7 +16,7 @@ export interface FetchedReadme {
 
 interface ReadmeCacheEntry {
   promise: Promise<FetchedReadme | null>;
-  // Epoch ms to refetch; 404s and transient failures expire, positives last the session.
+  // Epoch ms; only 404s and transient errors expire.
   staleAt: number;
 }
 
@@ -50,7 +50,7 @@ async function fetchReadmeOnce(
   let transient = false;
   for (const branch of revision ? [revision] : ["main", "master"]) {
     try {
-      // /resolve, not /raw: /raw is a web route a mirror need not serve, and README.md is never LFS.
+      // /resolve: a mirror need not serve /raw, and README.md is never LFS.
       const url = `${getHfEndpoint()}/${prefix}${repoId}/resolve/${encodeURIComponent(branch)}/README.md`;
       const res = await fetchWithTimeout(
         url,
@@ -134,7 +134,7 @@ function isBlockedReadmeUrl(
   return String(node.tagName ?? "").toLowerCase() !== "img";
 }
 
-// Delegates to defaultUrlTransform so unsafe schemes stay stripped.
+// defaultUrlTransform keeps unsafe schemes stripped.
 export function createReadmeUrlTransform(baseUrl: string): UrlTransform {
   return (url, key, node) => {
     const resolved = resolveAgainstBase(url, baseUrl);

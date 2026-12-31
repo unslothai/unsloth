@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Source assertions: a .tsx barrel in the store's import graph blocks a bare node test.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -24,7 +22,7 @@ test("the read waits for this chat's own write before it can be believed", () =>
   // A GET that overtakes an in-flight PATCH returns the pre-edit snapshot.
   const sync = slice(provider, "const sync = () => {", "// The read did not answer");
   assert.match(sync, /awaitThreadScopedSettingsWrite\(activeThreadId\)/);
-  // initialize() resolves before its POST lands, so a first read can overtake row creation.
+  // initialize() resolves before its POST lands, so a read can overtake row creation.
   assert.match(sync, /awaitStoredChatThreadWrites\(activeThreadId\)/);
   assert.ok(
     sync.indexOf("awaitThreadScopedSettingsWrite") <
@@ -33,7 +31,6 @@ test("the read waits for this chat's own write before it can be believed", () =>
   );
 });
 
-/** sync()'s body without comments, so prose mentions of a call do not skew the order checks. */
 function syncCode(): string {
   return slice(provider, "const sync = () => {", "// The read did not answer")
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -41,7 +38,6 @@ function syncCode(): string {
 }
 
 test("both waits sit inside the attempt's deadline, not in front of it", () => {
-  // Neither wait is bounded on its own, so both must sit inside the deadline.
   const sync = syncCode();
   const race = sync.indexOf("Promise.race");
   assert.ok(race !== -1, "the per-attempt deadline is gone");
@@ -55,7 +51,6 @@ test("both waits sit inside the attempt's deadline, not in front of it", () => {
 });
 
 test("the pairing wait still outlasts the worst case read chain", () => {
-  // Read from source so this cannot drift from THREAD_PAIRING_WAIT_MS's stated arithmetic.
   const constant = (source: string, name: string): number => {
     const match = source.match(new RegExp(`${name}\\s*=\\s*([0-9_]+)`));
     assert.ok(match, `${name} not found`);
@@ -76,7 +71,6 @@ test("the pairing wait still outlasts the worst case read chain", () => {
 });
 
 test("running out of read retries ends the pairing rather than parking sends forever", () => {
-  // The pending flag gates the composer, so a pairing with no retry left blocks every send.
   const retry = slice(provider, "const retryThreadRead = () => {", "\n    sync();");
   const exhausted = slice(retry, "if (retriesLeft <= 0) {", "return;");
   assert.match(exhausted, /applyThreadScopedSettings\(null, null\)/);
@@ -90,7 +84,7 @@ test("running out of read retries ends the pairing rather than parking sends for
 });
 
 test("a failed backend read is retried, not treated as a chat with no snapshot", () => {
-  // cacheable:false means the GET failed and Dexie answered; do not release held edits.
+  // cacheable:false means the GET failed and Dexie answered.
   const fallback = slice(provider, "if (thread && !cacheable) {", "}");
   assert.match(fallback, /retryThreadRead\(\)/);
 });
@@ -101,7 +95,6 @@ test("a chat with no row releases its held edits on the first answer", () => {
 });
 
 test("the defaults are captured when pairing begins, not reconstructed later", () => {
-  // On the first pairing there is no earlier capture, so the default is sampled up front.
   const begin = slice(store, "export function beginThreadScopedPairing", "\n}");
   assert.match(begin, /pairingWindowDefaults =/);
   assert.match(begin, /(?:readThreadScopedSettings|readInstallationDefaults)\(/);
@@ -114,7 +107,6 @@ test("the defaults are captured when pairing begins, not reconstructed later", (
 });
 
 test("dropping to the defaults keeps holding for a chat still awaiting its read", () => {
-  // Releasing held edits here would move every snapshot-less chat's default.
   const guard = slice(
     store,
     "      } else if (",
@@ -125,7 +117,7 @@ test("dropping to the defaults keeps holding for a chat still awaiting its read"
 });
 
 test("an edit whose chat was never read is sent as a merge, not a replacement", () => {
-  // The store shows installation defaults, so a full snapshot would erase untouched stored keys.
+  // Held edits must merge: a full snapshot would erase untouched stored keys.
   const commit = slice(
     store,
     "export function commitHeldThreadScopedEditsToTheirThread",
@@ -140,7 +132,7 @@ test("an edit whose chat was never read is sent as a merge, not a replacement", 
 });
 
 test("hydration does not overwrite a field whose edit is still held", () => {
-  // A held edit advances no mutation version, so it must be protected explicitly.
+  // A held edit advances no mutation version, so it needs explicit protection.
   const loop = slice(store, "for (const key of SCALAR_SETTING_KEYS) {", "return nextState;");
   assert.match(loop, /if \(isHeldThreadScopedField\(key\)\) \{/);
   const held = slice(loop, "if (isHeldThreadScopedField(key)) {", "\n    }");
@@ -153,7 +145,7 @@ test("hydration does not overwrite a field whose edit is still held", () => {
 });
 
 test("every snapshot write is ordered against the others", () => {
-  // Aborting a fetch does not stop a started handler, so writes carry a server-ordered seq.
+  // Aborting a fetch does not stop a started handler, so writes carry a sequence number.
   assert.match(store, /function nextThreadSettingsSeq\(\): number \{/);
   const write = slice(store, "function writeThreadScopedSettings", "\n}");
   assert.match(write, /const settingsSeq = nextThreadSettingsSeq\(\);/);
@@ -165,7 +157,7 @@ test("every snapshot write is ordered against the others", () => {
 });
 
 test("a normal flush stays resendable until it lands", () => {
-  // visibilitychange(hidden) flushes and clears the snapshot before pagehide fires.
+  // visibilitychange(hidden) flushes and clears the snapshot before pagehide.
   const flush = slice(store, "function flushThreadScopedSettingsWrite", "\n}");
   assert.match(flush, /trackUnsettledThreadSettingsWrite\(threadId, snapshot\)/);
   const track = slice(store, "function trackUnsettledThreadSettingsWrite", "\n}");
@@ -190,7 +182,6 @@ test("write ordering is per writer, never one browser's counter against another'
 });
 
 test("a tab-close write that could not be confirmed is replayed next session", () => {
-  // A chat whose row is still being created answers 404 to the beacon.
   const beacon = slice(store, "function sendThreadScopedSettingsBeacon", "\n}");
   assert.match(beacon, /rememberThreadSettingsForReplay\(threadId, body\)/);
   assert.match(store, /export function replayUnconfirmedThreadSettings/);
@@ -215,7 +206,6 @@ test("compare mode drops the thread-scoped state rather than keeping the last ch
 });
 
 test("a retry does not resample the defaults over the edit it is holding", () => {
-  // Retry re-pairs with the edit still in the store, so sample once, not per attempt.
   const begin = slice(store, "export function beginThreadScopedPairing", "\n}");
   assert.match(begin, /if \(pairingWindowDefaultsThreadId !== threadId\) \{/);
   assert.match(
@@ -225,7 +215,6 @@ test("a retry does not resample the defaults over the edit it is holding", () =>
 });
 
 test("a pending pin answers the override rather than the null it has stored", () => {
-  // A chat being pinned has no snapshot yet, so the override must come from the held edit.
   const override = slice(store, "export function threadScopedOverride", "\n}");
   assert.match(override, /threadSettingsWriteSnapshot\[key\] !== undefined/);
 });
@@ -240,7 +229,6 @@ test("the prompt queue waits for this chat's settings too, not just a direct sen
 });
 
 test("the defaults sample is never taken from the outgoing chat's values", () => {
-  // On A -> B the store still holds A's pills, so B's pairing must not sample them.
   const begin = slice(store, "export function beginThreadScopedPairing", "\n}");
   assert.match(
     begin,
@@ -250,14 +238,13 @@ test("the defaults sample is never taken from the outgoing chat's values", () =>
 });
 
 test("the read that gates sends cannot hang forever", () => {
-  // The GET has no timeout, so each attempt needs its own deadline.
   const sync = slice(provider, "const sync = () => {", "// The read did not answer");
   assert.match(sync, /Promise\.race\(\[/);
   assert.match(sync, /THREAD_READ_TIMEOUT_MS/);
 });
 
 test("every run waits for the chat's settings, not just the composer", () => {
-  // Reload, Continue and send-from-edit bypass handleSubmit, so the wait is in the adapter.
+  // Reload, Continue and send-from-edit bypass handleSubmit.
   const adapter = readText("../src/features/chat/api/chat-adapter.ts");
   const run = slice(adapter, "await useChatRuntimeStore.getState().hydratePersistedSettings();", "let runtime =");
   assert.match(run, /await awaitThreadScopedPairing\(runThreadId\)/);
@@ -289,7 +276,6 @@ test("forking settles a held edit, not just the debounce", () => {
 });
 
 test("the run's wait is bound to the run's own chat", () => {
-  // Gates are per chat; one shared promise released A's run on B's pairing.
   const wait = slice(store, "export function awaitThreadScopedPairing", "\n}");
   assert.match(wait, /threadId: string \| null \| undefined/);
   assert.match(wait, /pairingSettledByThreadId\.get\(threadId\)/);
@@ -298,14 +284,14 @@ test("the run's wait is bound to the run's own chat", () => {
 });
 
 test("two unsettled writes for one chat do not cancel each other's tracking", () => {
-  // Ordinary edits share a null snapshot, so tracking must be by identity, not value.
+  // Ordinary edits share a null snapshot, so track by identity, not value.
   const track = slice(store, "function trackUnsettledThreadSettingsWrite", "\n}");
   assert.match(track, /const entry: UnsettledThreadSettingsWrite = \{ snapshot \}/);
   assert.match(track, /unsettledThreadSettingsWrites\.get\(threadId\) === entry/);
 });
 
 test("a terminal event does not send a stale snapshot after the newest one", () => {
-  // Each beacon takes a higher seq, so an older unsettled snapshot must not be re-sent.
+  // Each beacon takes a higher seq, so older snapshots must not be re-sent.
   const terminal = slice(store, "function flushSettingsOnPageHidden", "\n}");
   assert.match(terminal, /const sentNewest = new Set<string>\(\)/);
   assert.match(terminal, /beaconUnsettledThreadSettingsWrites\(sentNewest\)/);
@@ -314,7 +300,7 @@ test("a terminal event does not send a stale snapshot after the newest one", () 
 });
 
 test("last session's replay is ordered before this session's writes", () => {
-  // The replay has the previous session's writer id, so it must settle before new edits.
+  // The replay has the old writer id, so it must settle before new edits.
   assert.match(store, /let threadSettingsReplaySettled: Promise<void>/);
   const write = slice(store, "function writeThreadScopedSettings", "\n}");
   assert.match(write, /\.then\(\(\) => threadSettingsReplaySettled\)/);
@@ -346,7 +332,6 @@ test("a read nobody is waiting for any more is cancelled", () => {
 });
 
 test("the ensure step in front of a settings write is bounded too", () => {
-  // It runs before the write, outside the caller's signal and write timeout.
   const storage = readText("../src/features/chat/utils/chat-history-storage.ts");
   const update = slice(storage, "export async function updateStoredChatThread", "\n}");
   assert.match(update, /ensureStoredChatThread\(threadId, undefined, \{/);
@@ -423,8 +408,7 @@ test("a fork stops when the chat's settings could not be saved", () => {
 });
 
 test("an unsaved chat's edit reaches the installation defaults without a round trip", () => {
-  // A chat is unsaved only until its first send, so key on the pending-new-thread id,
-  // not the permanent `__LOCALID_` prefix.
+  // Key on the pending-new-thread id: the `__LOCALID_` prefix is permanent.
   const effect = slice(
     provider,
     "const { applyThreadScopedSettings } = useChatRuntimeStore.getState();",
@@ -454,7 +438,6 @@ test("a run whose pairing never settled is refused, not run on another chat's se
 });
 
 test("the pairing wait outlasts the read it is waiting for", () => {
-  // Must stay longer than the read's own budget, or a slow read fails the send.
   const waitMs = /THREAD_PAIRING_WAIT_MS = ([\d_]+)/.exec(store);
   assert.ok(waitMs, "no pairing wait constant");
   const pairing = Number(waitMs[1].replace(/_/g, ""));
@@ -472,7 +455,7 @@ test("the pairing wait outlasts the read it is waiting for", () => {
 });
 
 test("a fork does not copy a row whose edit failed to reach it", () => {
-  // The replacement write resolves false on failure; awaiting the chain alone cannot tell.
+  // A failed write resolves false, so awaiting the chain alone cannot tell.
   const await_ = slice(store, "export async function awaitThreadScopedSettingsWrite", "\n}");
   assert.match(await_, /Promise<boolean>/);
   assert.match(await_, /landed !== false/);
@@ -489,7 +472,7 @@ test("a replay only clears the body it actually sent", () => {
 });
 
 test("a provider constraint does not rewrite what the chat stored", () => {
-  // Kimi built-in search may not run with thinking, so that provider value must not be saved.
+  // Kimi built-in search may not run with thinking, so that provider value is not saved.
   assert.match(store, /const constraintSuppressedThreadFields = new Set<string>\(\);/);
   const reasoning = slice(store, "setReasoningEnabled: (reasoningEnabled, options)", "\n    }),");
   assert.match(reasoning, /noteConstraintSuppressedThreadField\("reasoningEnabled"\)/);
@@ -505,7 +488,6 @@ test("a provider constraint does not rewrite what the chat stored", () => {
   assert.match(store, /constraintSuppressedThreadFields\.clear\(\);/);
 });
 
-// Sampling params live under `params`; a direct field read is undefined and stores nothing.
 test("the sampling params are read and applied through params", () => {
   assert.match(
     store,
@@ -523,7 +505,6 @@ test("the sampling params are read and applied through params", () => {
   );
 });
 
-// A model's recommendation is not a user choice and must not pin the chat.
 test("only a user edit to a sampling param lands on the chat", () => {
   const drop = slice(store, "function withoutCapturedThreadEdits", "\n}");
   assert.match(
@@ -559,7 +540,6 @@ test("an edit held through the pairing window keeps its sampling value", () => {
   );
 });
 
-// fromModelDefaults only changed persistence; the recommendation still hit the live params.
 test("a model's recommendation does not overwrite the chat's sampling", () => {
   const setParams = slice(store, "setParams: (params, options)", "\n  setCustomPresets:");
   assert.match(
@@ -577,7 +557,6 @@ test("a model's recommendation does not overwrite the chat's sampling", () => {
   assert.doesNotMatch(restore, /\|\| threadScopedOverride\(key\)/);
 });
 
-// Think mode must apply its params even when the chat pins sampling.
 test("toggling Think applies its params even in a chat that pins sampling", () => {
   const qwen = readText("../src/features/chat/utils/qwen-params.ts");
   assert.match(qwen, /store\.setParams\(\{ \.\.\.store\.params, \.\.\.params \}, \{ fromThinkingMode: true \}\);/);
@@ -591,7 +570,6 @@ test("toggling Think applies its params even in a chat that pins sampling", () =
   assert.match(post, /fromModelDefaults: true/);
 });
 
-// Diff against the model's values, or a pinned key hides the model default from installation.
 test("a chat pinning a param does not withhold the model's default from the rest", () => {
   const setParams = slice(store, "setParams: (params, options)", "\n  setCustomPresets:");
   assert.match(
@@ -608,26 +586,23 @@ test("a chat pinning a param does not withhold the model's default from the rest
   assert.match(setParams, /params: effective,/);
 });
 
-// applyThreadScopedSettings falls back to an in-memory copy that must track written defaults.
 test("the in-memory defaults follow the model defaults that were just written", () => {
   const setParams = slice(store, "setParams: (params, options)", "\n  setCustomPresets:");
   assert.match(setParams, /noteThreadScopedDefaults\(sharedParams\);/);
   const note = slice(store, "function noteThreadScopedDefaults", "\n}");
   assert.match(note, /if \(!isThreadScopedParamKey\(key\)\) continue;/);
   assert.match(note, /if \(globalThreadScopedDefaults === null\) continue;/);
-  // A default published inside the pairing window must be recorded for held-field restore.
   assert.match(
     note,
     /if \(isHeldThreadScopedField\(key\)\) \{\s*hydratedDefaultsByHeldField\.set\(key, value\);/,
   );
-  // Not ??: a cleared seed is stored as null and must not fall through to the installation pin.
+  // Not ??: a cleared seed stored as null must not fall through to the installation pin.
   assert.match(
     store,
     /firstSetThreadScopedValue\(\s*stored\?\.\[key\],\s*(?:npuPillDefault\([^)]*\),\s*)?globalThreadScopedDefaults\?\.\[key\],/,
   );
 });
 
-// setCheckpoint replays remembered params outside setParams, so it must restore the chat's.
 test("switching model in a chat keeps the chat's sampling, not the model's", () => {
   const set = slice(store, "setCheckpoint: (modelId, ggufVariant, options)", "\n  setActiveThreadId:");
   assert.match(
@@ -638,7 +613,6 @@ test("switching model in a chat keeps the chat's sampling, not the model's", () 
   assert.match(set, /getReplayStatePatch\(state, nextParams, outgoing, baseParams\)/);
 });
 
-// The outgoing model's snapshot is written first, so it must exclude the open chat's values.
 test("the model being left does not remember the open chat's values", () => {
   const remember = slice(store, "function rememberOutgoingModel", "\n}");
   assert.match(

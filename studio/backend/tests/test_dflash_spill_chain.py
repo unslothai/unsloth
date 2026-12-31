@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Muse Glimmer drafts with ngram-mod + DFlash2 on one small CUDA card it spills from (UNSLOTH_DFLASH_SPILL_CHAIN)."""
-
 from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,20 +27,21 @@ SWITCH = "UNSLOTH_DFLASH_SPILL_CHAIN"
 CHAIN_SWITCH = "UNSLOTH_DFLASH_NGRAM_CHAIN"
 MIB = 1024 * 1024
 TARGET = 15_249 * MIB  # 14,225 MiB of layers plus the 1 GiB KV floor
+CHAIN = "ngram-mod:24/48/64,dflash:3+md"
 CHAIN_CMD = ["llama-server", "--parallel", "1", "--spec-type", "ngram-mod,draft-dflash"]
 
 
 @pytest.mark.parametrize(
     "free_mib, totals_mib, backend, expected",
     [
-        (11_865, [12_227], "cuda", True),  # RTX 5070 12 GB, measured
+        (11_865, [12_227], "cuda", True),
         (7_850, [8_188], "cuda", True),  # 8 GB, measured by holding the 12 GB card to it
         (7_600, [8_188], "cuda", False),  # past the measured size range
-        (12_150, [12_282], "cuda", True),  # an idle headless 12 GB card
-        (12_300, [15_360], "cuda", False),  # nearly fits: a T4 wrote new text at 0.28-0.54x
+        (12_150, [12_282], "cuda", True),
+        (12_300, [15_360], "cuda", False),
         (14_900, [15_360], "cuda", False),
         (15_800, [16_376], "cuda", False),  # the target fits
-        (13_800, [16_376], "cuda", False),  # a busy 16 GB card
+        (13_800, [16_376], "cuda", False),
         (11_865, [24_564], "cuda", False),
         (11_865, [12_227, 12_288], "cuda", False),
         (11_865, [], "cuda", False),
@@ -205,6 +203,7 @@ CELLS = {
             "nospec",
             "user_spec",
             "user_batch",
+            "user_headroom",
             "user_ngl",
             "rtx5070",
             "two_cards",
@@ -228,9 +227,9 @@ CELLS = {
 
 
 def _plan(tmp_path_factory, cells, env_extra):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("spillchain")
     models_dir = root / "models"
-    H.materialize(str(models_dir))
     rows = [
         dict(
             id = name,
@@ -252,22 +251,17 @@ def _plan(tmp_path_factory, cells, env_extra):
         )
         env = {k: v for k, v in os.environ.items() if k not in (SWITCH, CHAIN_SWITCH)}
         env["LAUNCH_PLAN_ENV"] = json.dumps(env_extra)
-        res = subprocess.run(
+        H.run(
             [
-                sys.executable,
-                str(_TESTS_DIR / "_launch_plan_harness.py"),
                 *("--group", group, "--cells", str(cdir / "cells.json")),
                 *("--models", str(models_dir), "--workdir", str(cdir), "-j", "3"),
             ],
-            capture_output = True,
-            text = True,
             env = env,
-            timeout = 900,
         )
-        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
         for cid, row in json.loads((cdir / "results.json").read_text(encoding = "utf-8")).items():
             summ = dict(kv.split("=", 1) for kv in H.summary(row, str(models_dir)).split())
             out[cid] = (H.normalize(row.get("argv") or [], str(models_dir)), summ)
+            out[cid + "/env"] = row.get("env_added") or {}
     return out
 
 
@@ -285,10 +279,9 @@ def test_small_cards_draft_with_both(plans, name):
         f"{'win' if name.startswith('win') else 'linux'}_v{8 if '8' in name else 12}_off"
     ]
     assert "dflash" not in base["spec"] and base["fit"] == "on" and base["b"] == "-"
-    assert summ["spec"] == "ngram-mod,dflash:3+md"
+    assert summ["spec"] == CHAIN
     assert summ["b"] == "512"
     assert argv[argv.index("--spec-draft-n-ubatch") + 1] == "64"
-    # Same context, slots and free memory margin as without the drafter.
     for key in ("c", "np", "ub", "kv", "fit", "ft", "ngl", "mmproj"):
         assert summ[key] == base[key], key
 
@@ -314,7 +307,7 @@ def test_larger_cards_keep_their_plan(plans, name):
 @pytest.mark.parametrize("name", ["t4", "16gb_busy", "8gb_desktop", "two_cards", "nospec", "rocm"])
 def test_other_launches_do_not_chain(plans, name):
     _argv, summ = plans[name]
-    assert summ["spec"] != "ngram-mod,dflash:3+md" and summ["b"] == "-"
+    assert not ("ngram-mod" in summ["spec"] and "dflash" in summ["spec"]) and summ["b"] == "-"
 
 
 def test_few_cores_keep_the_plan(plans):
@@ -337,8 +330,40 @@ def test_a_user_setting_wins(plans):
         plans["user_spec"][1]["spec"].startswith("ngram-mod")
         and "--model-draft" not in plans["user_spec"][0]
     )
-    assert (
-        plans["user_batch"][1]["spec"] == "ngram-mod,dflash:3+md"
-        and plans["user_batch"][1]["b"] == "1024"
-    )
+    assert plans["user_batch"][1]["spec"] == CHAIN and plans["user_batch"][1]["b"] == "1024"
     assert "--model-draft" not in plans["user_ngl"][0] and plans["user_ngl"][1]["ngl"] == "20"
+
+
+HEADROOM = "GGML_SCHED_PREFETCH_HEADROOM_MIB"
+
+
+@pytest.mark.parametrize("name", ["linux_v8", "linux_v12", "rtx5070", "win_v8", "win_v12"])
+def test_the_plan_keeps_the_prompt_prefetch(plans, name):
+    assert plans[f"{name}/env"][HEADROOM] == "256"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "linux_v12_off",
+        "linux_v16",
+        "linux_v24",
+        "dflash",
+        "nospec",
+        "user_spec",
+        "user_batch",
+        "old_build",
+        "rocm",
+        "t4",
+    ],
+)
+def test_no_other_plan_sets_the_headroom(plans, name):
+    assert HEADROOM not in plans[f"{name}/env"]
+
+
+def test_a_users_headroom_wins(plans):
+    assert plans["user_headroom"][1]["spec"] == CHAIN
+    assert plans["user_headroom/env"].get(HEADROOM) in (None, "700")
+    assert lc._dflash_spill_chain_env({HEADROOM: "700"}) is None
+    assert lc._dflash_spill_chain_env({HEADROOM.lower(): "700"}) is None  # Windows ignores case
+    assert lc._dflash_spill_chain_env({"A": "1"}) == {"A": "1", HEADROOM: "256"}

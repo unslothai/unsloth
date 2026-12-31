@@ -18,7 +18,7 @@ export type Bookmark = {
 };
 
 export const MAX_BOOKMARKS = 2000;
-// A 32px PNG is a few KB; anything far bigger isn't one, and would eat into Studio's storage.
+// Caps icon size so it can't eat Studio's storage.
 const MAX_ICON_CHARS = 24 * 1024;
 
 let nextId = 0;
@@ -27,14 +27,12 @@ const newId = () => `${Date.now().toString(36)}-${(nextId++).toString(36)}`;
 interface BrowserBookmarksState {
   bookmarks: Bookmark[];
   lastFolder: BookmarkFolder;
-  /** Saves `url`, or returns the bookmark it already has; null for an address too long to keep. */
+  /** Saves `url` or returns its existing bookmark; null if the address is too long. */
   addBookmark: (url: string, title: string, folder?: BookmarkFolder) => Bookmark | null;
   updateBookmark: (id: string, patch: { title?: string; folder?: BookmarkFolder }) => void;
   removeBookmark: (id: string) => void;
   setBookmarkIcon: (id: string, icon: string) => void;
   restoreBookmark: (bookmark: Bookmark, index: number) => void;
-  /** Saves many at once (an import), skipping saved addresses; how many it added, and how many
-   *  new ones it left out at the bookmark limit. */
   importBookmarks: (
     items: { url: string; title: string; folder: BookmarkFolder; addedAt?: number }[],
   ) => { added: number; leftOut: number };
@@ -100,7 +98,6 @@ export const useBrowserBookmarksStore = create<BrowserBookmarksState>()(
             addedAt: item.addedAt ?? Date.now(),
           });
         }
-        // One write instead of one per bookmark.
         if (added.length > 0) set((state) => ({ bookmarks: [...state.bookmarks, ...added] }));
         return { added: added.length, leftOut };
       },

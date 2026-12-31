@@ -22,12 +22,10 @@ function wideQuery(): MediaQueryList | null {
 
 function loadPinned(): boolean {
   if (typeof window === "undefined") return true;
-  // Unpinned below lg; with no width to read, keep the desktop default.
   return readStored() ?? wideQuery()?.matches ?? true;
 }
 
 let pinnedValue = loadPinned();
-// Once the user toggles, width changes never override it.
 let chosen = false;
 // A tour override: never persisted or counted as a choice.
 let held = false;
@@ -41,7 +39,6 @@ function subscribe(cb: () => void) {
   }
   const onStorage = (e: StorageEvent) => {
     if (e.key === PINNED_KEY || e.key === null) {
-      // Another tab set or cleared it (Reset all local preferences).
       chosen = readStored() !== null;
       if (held) beforeHold = loadPinned();
       else pinnedValue = loadPinned();

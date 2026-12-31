@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Compressed export frees GPU weights, even multi-GPU shards, before its llm-compressor subprocess."""
-
 from __future__ import annotations
 
 import ast
@@ -24,13 +22,14 @@ _WANTED = {
     "_share_tensor",
     "_restore_dispatch_state",
     "_parameter_homes",
+    "_model_to_ram",
     "_offload_model_for_quantize_subprocess",
     "_restore_model_after_quantize_subprocess",
 }
 _WANTED_ASSIGNS = {
     "_DISPATCH_SNAPSHOT_ATTR",
     "_ACCELERATE_MOVE_GUARDS",
-}  # module constants the helpers close over
+}
 
 
 class _FakeLogger:
@@ -124,7 +123,6 @@ def test_dispatched_multi_gpu_model_is_released_and_redispatched(_fake_accelerat
 
 
 def test_dispatched_move_failure_redispatches_and_returns_none(_fake_accelerate):
-    # If .to("cpu") raises after the hooks came off, the model must be re-dispatched.
     ns = _load_helpers(_fake_torch(), _FakeLogger())
     device_map = {"model.embed": 0, "model.layers.1": 1}
 
@@ -203,7 +201,6 @@ def test_single_device_model_keeps_plain_move():
 
 
 def test_quantized_model_is_released_when_the_stack_allows_it():
-    # Unsloth exports load 4-bit by default, so quantized models must be released too.
     ns = _load_helpers(_fake_torch(), _FakeLogger())
     model = _FakeModel(devices = ("cuda:0",), quantized = True)
     token = ns["_offload_model_for_quantize_subprocess"](model)
@@ -227,7 +224,7 @@ def test_no_cuda_is_noop_and_restore_none_is_noop():
     ns = _load_helpers(_fake_torch(cuda_available = False), _FakeLogger())
     model = _FakeModel()
     assert ns["_offload_model_for_quantize_subprocess"](model) is None
-    ns["_restore_model_after_quantize_subprocess"](model, None)  # must not raise
+    ns["_restore_model_after_quantize_subprocess"](model, None)
     assert model.moved_to == []
 
 
@@ -245,7 +242,7 @@ def test_restore_failure_warns_instead_of_raising(_fake_accelerate):
 
 
 def test_lora_merge_budgets_per_device():
-    # A merged W lives on its source layer's GPU, so budget against W's device, not GPU0.
+    # A merged W lives on its source layer's GPU, so budget against W's device.
     src = _SAVE_PY.read_text(encoding = "utf-8")
     tree = ast.parse(src)
     fn = next(
@@ -271,7 +268,6 @@ def _fake_torch_xpu():
 
 
 def test_dispatched_xpu_model_is_released(_fake_accelerate):
-    # torchao runs on Intel GPUs too, so an XPU shard must release like a CUDA one.
     ns = _load_helpers(_fake_torch_xpu(), _FakeLogger())
     device_map = {"model.embed": "xpu:0", "model.layers.0": "xpu:1"}
     model = _FakeModel(device_map = device_map, devices = ("xpu:0", "xpu:1"))
@@ -295,7 +291,6 @@ def test_single_device_xpu_model_is_released():
 
 
 def test_torchao_export_uses_the_shared_release():
-    """The torchao export reuses the shared release; a plain .to("cpu") is invalid on a dispatched model."""
     src = _SAVE_PY.read_text(encoding = "utf-8")
     torchao = src.split("def _unsloth_save_torchao(", 1)[1].split("\ndef ", 1)[0]
     assert "_offload_model_for_quantize_subprocess(model)" in torchao
@@ -304,8 +299,6 @@ def test_torchao_export_uses_the_shared_release():
 
 
 class _Child:
-    """Minimal stand-in for an nn.Module leaf, enough for the dispatch walk."""
-
     def __init__(
         self,
         name = "inner",
@@ -336,9 +329,7 @@ class _Child:
 
 
 class _PeftLikeWrapper(_Child):
-    """Proxies unknown attributes to the wrapped model, like ``PeftModelForCausalLM``:
-    ``hasattr(wrapper, "_hf_hook")`` is True while ``delattr`` fails, which is what made
-    the offload a silent no-op."""
+    """Like PeftModelForCausalLM: hasattr(wrapper, "_hf_hook") is True but delattr fails."""
 
     def __init__(self, inner):
         super().__init__(name = "wrapper")
@@ -366,7 +357,6 @@ def test_dispatch_root_is_the_inner_model_for_a_peft_style_wrapper(_fake_acceler
     assert ns["_accelerate_dispatch_root"](wrapper) is inner
 
     token = ns["_offload_model_for_quantize_subprocess"](wrapper)
-    # hooks must come off the INNER module, not the proxying wrapper
     assert _fake_accelerate["removed"] == [inner]
     assert wrapper.moved_to == ["cpu"]
     assert token == ("dispatch", device_map)
@@ -379,7 +369,6 @@ def test_dispatch_root_falls_back_to_the_model_it_was_given():
 
 
 def test_offload_failure_is_logged_not_swallowed():
-    # A bare `return None` is indistinguishable from "nothing to move".
     fake_logger = _FakeLogger()
     ns = _load_helpers(_fake_torch(), fake_logger)
 
@@ -406,9 +395,7 @@ def test_restore_without_a_snapshot_forwards_skip_keys(_fake_accelerate):
 
 
 def test_snapshot_restores_a_forward_patched_after_the_dispatch(_fake_accelerate):
-    """accelerate restores ``forward = _old_forward`` on removal, and ``_old_forward``
-    is the forward from when the hook was FIRST attached. unsloth patches forwards after
-    the dispatch, so a naive remove/re-add throws every fused kernel away for good."""
+    """accelerate's hook removal restores the dispatch-time forward, dropping unsloth's later patches."""
     ns = _load_helpers(_fake_torch(), _FakeLogger())
     root = _Child(device_map = {"model.embed": 0, "mlp": 1})
     mlp = _Child(name = "mlp")
@@ -417,8 +404,8 @@ def test_snapshot_restores_a_forward_patched_after_the_dispatch(_fake_accelerate
     stock_forward = lambda *a, **k: "stock"  # noqa: E731
     fused_forward = lambda *a, **k: "unsloth-fused"  # noqa: E731
     mlp._hf_hook = object()
-    mlp._old_forward = stock_forward  # captured by accelerate at dispatch time
-    mlp.forward = fused_forward  # installed by unsloth afterwards
+    mlp._old_forward = stock_forward
+    mlp.forward = fused_forward
 
     snapshot = ns["_snapshot_dispatch_state"](root)
 
@@ -433,8 +420,6 @@ def test_snapshot_restores_a_forward_patched_after_the_dispatch(_fake_accelerate
 
 
 def test_snapshot_reties_shared_parameters(_fake_accelerate):
-    """A CPU round trip repoints every tensor, so replaying the hooks alone leaves tied
-    weights as independent copies: double VRAM, and updates to one never reach the other."""
     import torch
 
     root = _Child(device_map = {"embed": 0, "head": 0})
@@ -474,8 +459,7 @@ def test_snapshot_reties_shared_parameters(_fake_accelerate):
 
 
 def test_meta_tensors_never_form_tie_groups(_fake_accelerate):
-    """Offloaded parameters all sit on meta with storage pointer 0, so grouping by
-    pointer alone would collapse them into one fake tie and overwrite them all."""
+    """Meta tensors all have storage pointer 0, which would look like one fake tie."""
     import torch
 
     root = _Child(device_map = {"a": 0, "b": "cpu", "c": "cpu"})
@@ -497,8 +481,6 @@ def test_meta_tensors_never_form_tie_groups(_fake_accelerate):
 
 
 def test_accelerate_move_guards_survive_the_replay(_fake_accelerate):
-    """remove_hook_from_module also deletes the to/cuda/... guards dispatch_model
-    installs to stop a caller moving an offloaded model."""
     ns = _load_helpers(_fake_torch(), _FakeLogger())
     root = _Child(device_map = {"": 0})
     guard = lambda *a, **k: "blocked"  # noqa: E731
@@ -515,7 +497,7 @@ def test_accelerate_move_guards_survive_the_replay(_fake_accelerate):
 
 
 def test_gradients_survive_the_offload_round_trip():
-    """init_hook rebuilds the Parameter and drops .grad, so the snapshot has to carry it."""
+    """init_hook rebuilds the Parameter and drops .grad."""
     import torch
 
     root = _Child(device_map = {"": 0})
@@ -528,7 +510,6 @@ def test_gradients_survive_the_offload_round_trip():
     snapshot = ns["_snapshot_dispatch_state"](root)
     assert torch.equal(snapshot[4]["weight"], torch.full((4, 4), 3.0))
 
-    # What init_hook does: same name, fresh Parameter, no grad.
     replacement = torch.nn.Parameter(torch.zeros(4, 4))
     assert replacement.grad is None
     root._parameters = {"weight": replacement}
@@ -539,7 +520,6 @@ def test_gradients_survive_the_offload_round_trip():
 
 
 def test_the_other_torchao_path_also_clears_the_failed_copy():
-    """Both torchao paths must drop the copy and the traceback pinning it before restoring."""
     src = _SAVE_PY.read_text(encoding = "utf-8")
     body = src.split("\ndef _unsloth_save_torchao(", 1)[1].split("\ndef ", 1)[0]
     finally_block = body.split("    finally:", 1)[1]
@@ -551,8 +531,6 @@ def test_the_other_torchao_path_also_clears_the_failed_copy():
 
 
 def test_cpu_spill_rejection_is_retryable():
-    """bitsandbytes rejects a CPU-spilled map with a ValueError that says nothing about
-    memory, so the single-device retry has to match it explicitly."""
     import importlib.util
     from pathlib import Path
 
@@ -587,8 +565,6 @@ def test_cpu_spill_rejection_is_retryable():
 
 
 def test_torchao_releases_the_quantized_copy_in_finally():
-    """If save_pretrained raises, the quantized copy must still be dropped before the
-    original is restored, or both are resident at once."""
     src = _SAVE_PY.read_text(encoding = "utf-8")
     body = src.split("def _unsloth_save_torchao_with_given_config(", 1)[1].split("\ndef ", 1)[0]
     finally_block = body.split("    finally:", 1)[1]
@@ -597,7 +573,7 @@ def test_torchao_releases_the_quantized_copy_in_finally():
     assert finally_block.index("del quantized_model") < finally_block.index(
         "_restore_model_after_quantize_subprocess"
     )
-    # dropping the local is not enough: the live traceback still holds the frames
+    # The live traceback still holds the frames that reference the copy.
     assert "traceback.clear_frames" in finally_block
     assert finally_block.index("traceback.clear_frames") < finally_block.index(
         "_restore_model_after_quantize_subprocess"
@@ -605,7 +581,6 @@ def test_torchao_releases_the_quantized_copy_in_finally():
 
 
 def test_a_live_traceback_pins_the_failed_copy_until_its_frames_are_cleared():
-    """Why the clear_frames call above is load-bearing, on plain objects."""
     import sys
     import traceback
     import weakref
@@ -637,3 +612,17 @@ def test_a_live_traceback_pins_the_failed_copy_until_its_frames_are_cleared():
 
     assert _run(clear_frames = False), "expected the traceback to pin the copy"
     assert not _run(clear_frames = True), "clear_frames must release it"
+
+
+@pytest.mark.parametrize("zoo", ["new", "old"])
+def test_the_move_works_with_an_older_unsloth_zoo(monkeypatch, zoo):
+    asked = []
+    host_copy = types.ModuleType("unsloth_zoo.host_copy")
+    if zoo == "new":
+        host_copy.model_to_ram = lambda model: (asked.append(model), model.to("cpu"))[1]
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", types.ModuleType("unsloth_zoo"))
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.host_copy", host_copy)
+    helpers = _load_helpers(_fake_torch(), _FakeLogger())
+    model = _FakeModel()
+    assert helpers["_offload_model_for_quantize_subprocess"](model) == ("device", "cuda:0")
+    assert model.moved_to == ["cpu"] and asked == ([model] if zoo == "new" else [])

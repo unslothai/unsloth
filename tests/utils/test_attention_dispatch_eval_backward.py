@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""An eval-mode forward that will backpropagate (LoRA-GA calibration) must not get the GQA layout that
-xformers can only run forward."""
+"""Grad eval must not get xformers' forward-only GQA."""
 
 import pytest
 import torch
@@ -45,7 +44,7 @@ def _run(monkeypatch, requires_grad, grad_enabled):
 
 @pytest.mark.parametrize(
     "requires_grad, grad_enabled, ndim",
-    [(False, True, 4), (False, False, 5), (True, True, 4)],
+    [(False, True, 4), (False, False, 5), (True, True, 4), (True, False, 4)],
 )
 def test_xformers_gqa_layout_follows_backward(monkeypatch, requires_grad, grad_enabled, ndim):
     assert _run(monkeypatch, requires_grad, grad_enabled) == ndim

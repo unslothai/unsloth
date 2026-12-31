@@ -724,15 +724,7 @@ def test_a_non_string_model_is_not_a_server_error(studio_embedder, named):
     ],
 )
 def test_actionable_embedder_errors_keep_their_message(studio_embedder, exc, fragment):
-    """The caller can fix these two, but only if it is told what they are.
-
-    Picking a model in Settings and querying before its download finishes is the common
-    one, and it reaches this route through `unsloth start openclaw`: the generated
-    openclaw.json points memory search here, so this detail string is the entire
-    diagnosis the user sees. Routed through _friendly_error -- written for llama-server
-    transport faults -- it became a 502 "An internal error occurred", which says nothing
-    and suggests the wrong owner.
-    """
+    """The caller can fix these, and `unsloth start openclaw` users see only this detail."""
 
     def boom(*_args, **_kwargs):
         raise exc
@@ -1161,7 +1153,7 @@ def _gguf(tmp_path, entries):
 
 
 def test_gguf_context_length_is_read_from_the_header(tmp_path):
-    from core.rag import embed_llama_server
+    from utils.models.gguf_metadata import read_gguf_arch_uint
 
     path = _gguf(
         tmp_path,
@@ -1172,8 +1164,8 @@ def test_gguf_context_length_is_read_from_the_header(tmp_path):
             ("bert.context_length", 10, 512),
         ],
     )
-    assert embed_llama_server._gguf_context_length(path) == 512
-    assert embed_llama_server._gguf_context_length(str(tmp_path / "missing.gguf")) is None
+    assert read_gguf_arch_uint(path, "context_length") == 512
+    assert read_gguf_arch_uint(str(tmp_path / "missing.gguf"), "context_length") is None
 
 
 def test_llama_max_tokens_comes_from_the_gguf_minus_its_special_tokens(tmp_path, monkeypatch):
@@ -1287,8 +1279,7 @@ def test_llama_max_tokens_is_capped_by_the_ubatch_we_launched_with(tmp_path, mon
 
 
 def test_only_a_smaller_reported_ubatch_lowers_the_launch_value(monkeypatch):
-    """n_batch is the logical batch; llama.cpp takes min(n_batch, n_ubatch or n_batch), so
-    against the -ub this backend launches with it is never the physical limit."""
+    """llama.cpp's limit is min(n_batch, n_ubatch or n_batch), so n_batch never lowers it."""
     from core.rag import embed_llama_server
 
     backend = embed_llama_server.LlamaServerBackend()
@@ -1700,8 +1691,7 @@ def test_the_embed_server_does_not_enlarge_its_batch(tmp_path):
     model = _gguf(tmp_path, [("general.architecture", 8, "bert"), ("bert.context_length", 4, 8192)])
     cmd = backend._build_cmd("llama-server", model, 9999, use_gpu = True)
     assert "-b" not in cmd
-    # Pinned at llama.cpp's own default, so nothing is allocated that was not already, and
-    # max_tokens has a batch to bound the advert with (/props publishes none).
+    # Pinned at llama.cpp's default; max_tokens needs a batch bound, as /props has none.
     assert cmd[cmd.index("-ub") + 1] == str(embed_llama_server._UBATCH_SIZE)
 
 

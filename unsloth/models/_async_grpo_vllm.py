@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-# TRL's AsyncGRPOTrainer generates through a vLLM server over HTTP. With fast_inference=True the model already owns
-# an in-process vLLM engine sharing its base weights, so serve that engine on localhost instead: the rollout process
-# is unchanged, no weights are copied, and only the LoRA adapter moves on each sync.
+# Serves the model's own in-process vLLM engine to TRL's AsyncGRPOTrainer over localhost HTTP.
 
 __all__ = [
     "UnslothAsyncVLLMServer",
@@ -32,27 +30,26 @@ logger = logging.getLogger(__name__)
 
 # Adapter ids of their own, so they never collide with the ids Unsloth's GRPOTrainer hands out.
 _LORA_ID_BASE = 1_000_000
-# Process-wide: one engine outlives each trainer's server, and vLLM ignores a re-added id it already holds.
+# Process-wide: the engine outlives each server, and vLLM ignores a re-added id it already holds.
 _LORA_IDS = itertools.count(_LORA_ID_BASE)
-# Every request is served by the newest adapter (see `_lora_for`), so any number of named versions is servable.
+# Every request is served by the newest adapter, so any number of named versions is servable.
 _SERVABLE_LORAS = 1 << 20
 _BATCH_WAIT_S = 0.0005
 _DISCONNECT_POLL_S = 0.25
 
 
 def _inplace_lora():
-    # One slot overwritten per sync: with max_loras=1 a new id per sync stalls new requests behind stragglers.
+    # With max_loras=1, a new adapter id per sync would stall new requests behind stragglers.
     return os.environ.get("UNSLOTH_ASYNC_GRPO_INPLACE_LORA", "1") != "0"
 
 
 def _tensor_sync():
-    # Kill switch: 0 hands each synced adapter to vLLM through TRL's safetensors files and a load from disk.
+    # 0 makes vLLM load each synced adapter from TRL's safetensors files.
     return os.environ.get("UNSLOTH_ASYNC_GRPO_TENSOR_SYNC", "1") != "0"
 
 
 def _tensor_request_builder():
-    # Zoo's load_lora(load_tensors = True) body without the merged-rollout branch, which folds the adapter into
-    # the shared base around a generate call and cannot serve a continuously stepping engine.
+    # Avoids zoo's merged-rollout branch, which cannot serve a continuously stepping engine.
     try:
         from unsloth_zoo.vllm_utils import _build_lora_request
     except Exception:
@@ -61,7 +58,7 @@ def _tensor_request_builder():
 
 
 def _vllm_request_loader(model_ref, load_lora):
-    # Zoo's merged-rollout answer only loads via LLM.generate; this engine drives llm_engine, so rebuild vLLM's request.
+    # Zoo's merged-rollout request only loads via LLM.generate, but this engine drives llm_engine.
     def load(path, lora_request_id = None):
         lora = load_lora(path, lora_request_id = lora_request_id)
         if not getattr(lora, "_unsloth_merged", False):
@@ -121,9 +118,7 @@ def _host_snapshot(tensors, dtype = None):
 
 
 def _upload_copy(lora):
-    """The request handed to `add_lora`. vLLM's tensor load keeps a same-dtype tensor's storage and scales LoRA B
-    in place, so a staged request goes up as a copy and the retained snapshot keeps the values TRL saved: a
-    restore or a rollback then serves them exactly once scaled, as a reload of TRL's files does."""
+    """vLLM scales LoRA B in place, so upload a copy and keep the retained snapshot unscaled."""
     tensors = getattr(lora, "lora_tensors", None)
     if not tensors:
         return lora
@@ -133,13 +128,12 @@ def _upload_copy(lora):
 
 
 def _pause_on_sync():
-    # Kill switch: 1 stops decoding from TRL's /pause to its /resume, as `vllm serve` does.
+    # 1 stops decoding from TRL's /pause to its /resume, as `vllm serve` does.
     return os.environ.get("UNSLOTH_ASYNC_GRPO_PAUSE_ON_SYNC", "0") == "1"
 
 
 def _prefix_cache_syncs():
-    # Opt-in: share the prefix cache across this many slot syncs (1 = fresh per sync). Cached KV may then come from
-    # other adapter versions in the same epoch; the sampled logprobs carry that mix and the trainer reweights by them.
+    # Above 1, cached KV may come from other adapter versions in the same epoch.
     value = os.environ.get("UNSLOTH_ASYNC_GRPO_PREFIX_CACHE_SYNCS", "1").strip()
     try:
         syncs = int(value)
@@ -154,14 +148,14 @@ def _prefix_cache_syncs():
 
 
 def _abort_disconnected():
-    # Kill switch: 0 keeps decoding a completion whose client hung up (timed out or exited) until it finishes.
+    # 0 keeps decoding a completion after its client hung up.
     return os.environ.get("UNSLOTH_ASYNC_GRPO_ABORT_DISCONNECTED", "1") != "0"
 
 
 def _client_gone(connection):
     """True once the peer closed its end: readable with nothing to read (EOF) or a socket error."""
     try:
-        # poll, not select: select raises ValueError for descriptors >= FD_SETSIZE (1024), common in a vLLM process.
+        # select raises ValueError for descriptors >= FD_SETSIZE (1024), common in a vLLM process.
         if hasattr(select, "poll"):
             poller = select.poll()
             poller.register(connection, select.POLLIN)
@@ -178,7 +172,7 @@ _NONFINITE_LOGPROBS = [0]
 
 
 def _logprob(value):
-    # Clamp -inf to vLLM's OpenAI-server floor; refuse NaN/+inf, which would poison TRL's importance ratios.
+    # Clamp -inf to vLLM's OpenAI-server floor; NaN/+inf would poison TRL's importance ratios.
     value = float(getattr(value, "logprob", value))
     if value != value or value == float("inf"):
         _NONFINITE_LOGPROBS[0] += 1
@@ -187,8 +181,7 @@ def _logprob(value):
 
 
 def _sampled_logprob(logprobs, position, token_id):
-    # vLLM always records the sampled token; any other entry is another token's logprob and would corrupt the
-    # importance ratio TRL builds from these, so refuse instead of substituting it.
+    # Another token's logprob would corrupt TRL's importance ratio, so refuse to substitute it.
     entry = logprobs[position]
     if token_id not in entry:
         raise ValueError(
@@ -207,15 +200,14 @@ def _top_logprobs(entry, num_top_logprobs):
 
 
 def _scheduler(llm_engine):
-    # In-process V1 engine (Unsloth sets VLLM_ENABLE_V1_MULTIPROCESSING=0): LLMEngine -> InprocClient -> EngineCore.
+    # In-process V1 engine: LLMEngine -> InprocClient -> EngineCore.
     core = getattr(llm_engine, "engine_core", None)
     core = getattr(core, "engine_core", core)
     return getattr(core, "scheduler", None)
 
 
 def _track_preemptions(scheduler):
-    # vllm:num_preemptions_total needs log_stats (off in-process): bank per-request counts on free so the total
-    # stays monotonic. Once per scheduler, since the engine outlives each server.
+    # Bank per-request counts on free so the total stays monotonic; vLLM's own metric needs log_stats.
     if scheduler is None or hasattr(scheduler, "_unsloth_preemptions_freed"):
         return
     free_blocks = getattr(scheduler, "_free_blocks", None)
@@ -269,8 +261,7 @@ class _Engine:
         self.newest = None
         self.lora_holds = {}
         self.inplace = _inplace_lora()
-        # Tensor hand-off only through the shared slot: with distinct ids vLLM can evict a version and reload it
-        # lazily from the request a rollout names, and each tensor load scales B in place; files re-read cleanly.
+        # With distinct ids vLLM may lazily reload an evicted version, and each tensor load scales B in place.
         self.tensor_sync = _tensor_sync() and self.inplace
         # (path, LoRARequest) snapshotted by `stage` for the next load of that path; guarded by `cv`.
         self.staged = None
@@ -436,15 +427,14 @@ class _Engine:
         self.active[request_id] = (future, lora_id)
 
     def _default_kwargs(self):
-        # As `vllm serve` fills unset fields, minus min_p: TRL omits it unless set, and its log-probs are full-vocab.
+        # As `vllm serve` fills unset fields, minus min_p, which TRL omits unless set.
         names = ("temperature", "top_p", "top_k", "repetition_penalty")
         return {
             name: getattr(self.defaults, name) for name in names if hasattr(self.defaults, name)
         }
 
     def _lora_for(self, model):
-        # Serving the newest adapter keeps one adapter active (Unsloth engines hold max_loras=1) and is never staler
-        # than the version the rollout named; the sampled logprobs are the serving policy's own.
+        # The newest adapter is never staler than the version the rollout named, and this keeps one adapter active.
         if self.newest is None:
             return None
         return self.loras[self.newest]
@@ -470,7 +460,7 @@ class _Engine:
             logger.info(f"Unsloth: could not remove LoRA {lora_id} from vLLM: {error}")
 
     def _abort(self, future, error):
-        # Engine thread: a request that finished meanwhile is no longer active, so this is a no-op for it.
+        # A request that finished meanwhile is no longer active, so this is a no-op for it.
         for request_id, (active_future, lora_id) in list(self.active.items()):
             if active_future is future:
                 del self.active[request_id]
@@ -500,7 +490,7 @@ class _Engine:
                 self.lora_holds[lora_id][1] -= 1
                 self._maybe_remove(lora_id)
 
-    # Called from the trainer thread while TRL saves the adapter; the engine keeps stepping.
+    # Called from the trainer thread while the engine keeps stepping.
     def stage(self, path, lora):
         with self.cv:
             if self.stopping or not self.tensor_sync:
@@ -514,7 +504,6 @@ class _Engine:
             self.staged = None
 
     def _staged_for(self, path):
-        # One read of path and request together, under the lock the trainer thread publishes with.
         with self.cv:
             staged = self.staged
         if staged is None or staged[0] != path or staged[1].lora_int_id != self.slot_id:
@@ -522,7 +511,7 @@ class _Engine:
         return staged
 
     def _consume(self, staged):
-        # Only after vLLM accepted it: an unrelated load or a failed one leaves the version for its own load.
+        # Called only after vLLM accepted the load, so a failed load keeps the staged version.
         with self.cv:
             if self.staged is staged:
                 self.staged = None
@@ -542,7 +531,7 @@ class _Engine:
         return lora.lora_int_id
 
     def _reload_slot(self, lora, previous):
-        # Manager skips held ids, so drop and re-add between engine steps (no step sees it empty).
+        # vLLM's LoRA manager skips held ids, so remove and re-add between engine steps.
         loaded = self.slot_id in self.lora_holds
         if loaded:
             self.engine.remove_lora(self.slot_id)
@@ -581,8 +570,7 @@ class _Engine:
         was_newest = self.newest == name
         remaining = [other for other in self.loras if other != name]
         if lora.lora_int_id == self.slot_id and remaining:
-            # One slot serves every name; restore the newest remaining version. Reload before touching the
-            # registry: a failed reload puts this version back in the slot, so the registry must keep naming it.
+            # Reload before touching the registry: a failed reload puts this version back in the slot.
             if was_newest:
                 self._reload_slot(self.loras[remaining[-1]], lora)
                 self.newest = remaining[-1]
@@ -626,11 +614,7 @@ class _Engine:
         return True
 
     def begin_sync(self):
-        # TRL pauses before saving the adapter and resumes after loading it. The load is already an engine-thread
-        # command between steps with rollback (`_reload_slot`), so decoding goes on through the save and barrier on
-        # the previous adapter. TRL stamps a group's version when its first rollout is dispatched and bumps it only
-        # after the load, so the stamp is never newer than any adapter that sampled the group's tokens (a request
-        # running across a reload continues under the newer adapter): its staleness is an upper bound, never under.
+        # Decoding continues on the previous adapter: the load runs between engine steps with rollback.
         self.syncing = True
         self.stats["syncs"] += 1
         if self.pause_on_sync:
@@ -763,8 +747,7 @@ class UnslothAsyncVLLMServer:
             self._model = weakref.ref(model)
         except TypeError:
             self._model = lambda: None
-        # Private per-server directory (mkdtemp, mode 0700) for the one adapter_config.json the tensor request
-        # needs; never a path derived from TRL's output directory, which other users may be able to write.
+        # Private directory: never derive it from TRL's output directory, which others may be able to write.
         self._tensor_dir = None
         self._tensor_lock = threading.Lock()
         self.engine = _Engine(llm, _vllm_request_loader(self._model, load_lora), sampling_params)
@@ -850,7 +833,6 @@ class UnslothAsyncVLLMServer:
         lines.append(f"vllm:num_requests_waiting{{{labels}}} {float(load['waiting'])}")
         if load["preemptions"] is not None:
             lines.append(f"vllm:num_preemptions_total{{{labels}}} {float(load['preemptions'])}")
-        # Host-side engine counters (no device sync); TRL ignores them.
         stats = load["stats"]
         for name, key in (
             ("requests_finished_total", "requests"),
@@ -937,19 +919,16 @@ class UnslothAsyncVLLMServer:
         return {"id": output.request_id, "object": "text_completion", "choices": [choice]}
 
     def discard_staged(self, model):
-        """A save of `model` that writes TRL's files: those files are newer than any pending snapshot."""
+        """Saving `model` writes files newer than any pending snapshot."""
         if model is self._model():
             self.engine.discard_staged()
 
     def stage_adapter(self, model, adapter_name, dest_dir):
-        """Snapshot the adapter TRL is about to save to `dest_dir` for its next `/v1/load_lora_adapter`, so the
-        sync skips the safetensors round trip (PEFT's save also probes the Hub for the base config each time).
-        False: nothing staged, TRL saves the files as usual."""
+        """Snapshots the adapter for its next load; returns False when TRL must save the files as usual."""
         engine = self.engine
         if self.stopped or model is not self._model():
             return False
-        # This save is the newest version: drop an older pending snapshot first, so a decline below leaves
-        # TRL's fresh files as the only source.
+        # Drop the older snapshot first, so declining below leaves TRL's fresh files as the only source.
         engine.discard_staged()
         if not engine.tensor_sync or not isinstance(dest_dir, str):
             return False
@@ -1003,7 +982,7 @@ class UnslothAsyncVLLMServer:
 
 
 def _keep_awake(llm):
-    # Async generation overlaps training, so a standby (sleep mode) engine has to stay awake for the whole run.
+    # Async generation overlaps training, so a standby engine must stay awake for the whole run.
     try:
         if llm.llm_engine.is_sleeping():
             llm.wake_up()

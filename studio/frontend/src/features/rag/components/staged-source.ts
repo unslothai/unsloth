@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { NativeIntent } from "@/features/native-intents";
+import { folderFilePath } from "../../../lib/dropped-folders.ts";
 
 export interface StagedSource {
   id: string;
@@ -12,7 +13,6 @@ export interface StagedSource {
   upload: File | { nativeToken: string; expiresAtMs: number };
 }
 
-// Client-side dedup key; the backend dedups authoritatively by content hash.
 export function sourceSignature(entry: StagedSource): string {
   return entry.dedupKey;
 }
@@ -22,12 +22,13 @@ function stagedId(): string {
 }
 
 export function stagedFromFile(file: File): StagedSource {
+  const name = folderFilePath(file) ?? file.name;
   return {
     id: stagedId(),
-    name: file.name,
+    name,
     size: file.size,
     modifiedMs: file.lastModified,
-    dedupKey: `${file.name}|${file.size}|${file.lastModified}`,
+    dedupKey: `${name}|${file.size}|${file.lastModified}`,
     upload: file,
   };
 }
@@ -40,7 +41,7 @@ export function stagedFromIntent(intent: NativeIntent): StagedSource {
     name: displayLabel,
     size: sizeBytes ?? 0,
     modifiedMs: modifiedMs ?? 0,
-    // Absent metadata as 0 would collapse same-named files, so fall back to the unique token.
+    // Missing metadata as 0 would collapse same-named files.
     dedupKey:
       sizeBytes == null || modifiedMs == null
         ? `token:${token}`
@@ -49,7 +50,6 @@ export function stagedFromIntent(intent: NativeIntent): StagedSource {
   };
 }
 
-/** Treat a native path token about to lapse as already gone. */
 export const EXPIRY_GRACE_MS = 30_000;
 
 export function nativeExpiryMs(entry: StagedSource): number | null {

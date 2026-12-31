@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama-fit-params probe: say why a measurement failed, and only cache answers that repeat."""
-
 import sys
 
 import pytest
@@ -117,7 +115,6 @@ def test_a_valid_table_still_parses_and_caches(tmp_path):
 
 
 def test_the_launch_log_carries_the_reason():
-    """The "stay charged" line names the cause instead of a fixed guess."""
     import inspect
 
     src = inspect.getsource(LlamaCppBackend._metal_demand_paged_embedding_bytes)
