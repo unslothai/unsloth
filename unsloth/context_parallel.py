@@ -2171,7 +2171,8 @@ def _inject_env_cp(config, kwargs, requested: int, trainer_name: str) -> int:
     backend = env_cp_backend()
     if size > 1 and requested in (1, size) and _pipeline_owns_cp():
         # The pipeline step cuts the rows itself (models/pp_env.py); the trainer runs as without context parallel.
-        if kwargs.pop("context_parallel_size", None) is None and requested == size:
+        kwargs.pop("context_parallel_size", None)
+        if (getattr(config, "context_parallel_size", None) or 1) > 1:
             config.context_parallel_size = 1
         return 1
     if config is not None and not _declares_cp_fields(config):
