@@ -80020,8 +80020,7 @@ class LlamaCppBackend:
                 "finish_reason": finish_reason,
                 "stop_sequence": _stop_sequence,
             }
-            # Studio accounts for each earlier pass. API usage and the
-            # context meter still describe the prompt of the final pass.
+            # Usage's prompt_tokens and the context meter cover only the final pass.
             if _prior_tool_input:
                 metadata["prior_tool_prompts"] = {
                     "input": _prior_tool_input,
