@@ -134,7 +134,6 @@ def test_no_other_card_even_when_switched_on(launch, monkeypatch):
             ("Intel(R) Arc(TM) 140V GPU", STRIX_ARGS, "win32"),
             ("NVIDIA GeForce RTX 4090", STRIX_ARGS, "win32"),
             ([STRIX_WINDOWS, "AMD Radeon RX 9070 XT"], STRIX_ARGS, "win32"),
-            # R9700: one chat with MTP on Linux is what was measured.
             ("AMD Radeon AI PRO R9700", R9700_ARGS + MTP2, "win32"),
             (R9700, R9700_ARGS, "linux"),
             (R9700, STRIX_ARGS, "linux"),

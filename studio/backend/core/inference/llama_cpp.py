@@ -22058,8 +22058,7 @@ _QSA_ALLFIT_LIMIT_VULKAN = _PinOptIn(
 )
 
 # unslothai/llama.cpp#1085: a prompt shares each list of attention cells between 2 tokens instead of 8, and sums the
-# experts in one pass. 8K / 32K prompts of UD-Q4_K_XL: Strix Halo 1.06x / 1.11x on Linux and 1.05x / 1.09x on Windows,
-# R9700 1.06x / 1.10x. An RX 9060 XT, with experts in RAM, gained nothing.
+# experts in one pass. An RX 9060 XT, with experts in RAM, gained nothing.
 _QSA_PROMPT_GROUP_ENV = "LLAMA_QSA_PROMPT_GROUP"
 _VK_MOE_SUM_ENV = "GGML_VK_MOE_SUM"
 _QWEN4_VK_PROMPTS_SWITCH = "UNSLOTH_QWEN4_VK_PROMPTS"
@@ -22087,7 +22086,7 @@ _QWEN4_VK_PROMPT_PINS = tuple(
     )
     for requires, host, chips in (
         ((), _x86_64_linux_or_windows, frozenset({"gfx1151"})),
-        # _vk_pin_env sets both for one chat with MTP on an R9700 only, which is the launch that was measured.
+        # _vk_pin_env sets both only for one MTP chat on an R9700, the measured launch.
         (("GGML_VK_HC_POST_NORM", _VK_GDN_PENDING_ENV), _x86_64_linux, frozenset()),
     )
 )
