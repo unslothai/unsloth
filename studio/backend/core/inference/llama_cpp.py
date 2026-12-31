@@ -10813,10 +10813,13 @@ def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[by
     return False
 
 
+@functools.lru_cache(maxsize = 1024)
+def _env_name_mark(name: str) -> "re.Pattern[bytes]":
+    return re.compile(re.escape(name.encode()) + b"\0")
+
+
 def _lib_reads_env(lib_dir: Optional[Path], globs: Iterable[str], name: str) -> bool:
-    return lib_dir is not None and _lib_dir_matches(
-        lib_dir, globs, re.compile(re.escape(name.encode()) + b"\0")
-    )
+    return lib_dir is not None and _lib_dir_matches(lib_dir, globs, _env_name_mark(name))
 
 
 # nvcc stamps every fatbin it builds with this line.
@@ -12179,6 +12182,21 @@ def _auto_dflash_spill_predicted(device_bytes: int, free_mib: Iterable[int]) -> 
         device_bytes * _AUTO_DFLASH_SPILL_MARGIN > free
         and device_bytes <= free * _AUTO_DFLASH_MAX_SPILL_RATIO
     )
+
+
+def _nextn_bytes_in_file(path: str, first: int, experts_only: bool) -> int:
+    from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
+
+    def in_head(name: str) -> bool:
+        match = _BLOCK_RE.match(name)
+        return (
+            bool(match)
+            and int(match.group(1)) >= first
+            and (not experts_only or bool(_MOE_EXPERT_RE.match(match.group(2))))
+        )
+
+    sizes = LlamaCppBackend._gguf_scan_tensor_bytes(path, also = in_head)[1]
+    return sum(size for name, size in sizes.items() if in_head(name))
 
 
 def _dflash_block_size(path: Optional[str]) -> Optional[int]:
@@ -31446,7 +31464,7 @@ class LlamaCppBackend:
         experts_only: bool = False,
     ) -> int:
         """Embedded NextN/MTP bytes llama.cpp skips without --spec-type draft-mtp; 0 when unknown."""
-        from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
+        from utils.models.gguf_metadata import _cached
 
         nextn = int(getattr(self, "_nextn_predict_layers", None) or 0)
         n_blocks = int(getattr(self, "_n_layers", None) or 0)
@@ -31465,22 +31483,10 @@ class LlamaCppBackend:
                 build = None
             if build is not None and build < min_build:
                 return 0
-        first = n_blocks - nextn
-
-        def in_head(name: str) -> bool:
-            match = _BLOCK_RE.match(name)
-            return (
-                bool(match)
-                and int(match.group(1)) >= first
-                and (not experts_only or bool(_MOE_EXPERT_RE.match(match.group(2))))
-            )
-
         try:
             return sum(
-                size
+                _cached(_nextn_bytes_in_file, p, n_blocks - nextn, experts_only)
                 for p in self._gguf_files_read(model_path)
-                for name, size in self._gguf_scan_tensor_bytes(p, also = in_head)[1].items()
-                if in_head(name)
             )
         except Exception as e:
             logger.debug("NextN block scan failed for %s (%s)", model_path, e)
