@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -41,7 +40,6 @@ def _cell(group: str, model: str, vram: int, avail: int) -> dict:
 def _run(tmp_path: Path, cells, extra_env) -> dict:
     H.needs_fork()
     models_dir = tmp_path / "models"
-    H.materialize(str(models_dir), cells)
     by_group: dict = {}
     for c in cells:
         by_group.setdefault(c["group"], []).append(c)
@@ -55,8 +53,6 @@ def _run(tmp_path: Path, cells, extra_env) -> dict:
         env["LAUNCH_PLAN_ENV"] = json.dumps(extra_env)
         env.pop("LAUNCH_PLAN_TEXTONLY_RETRY", None)
         cmd = [
-            sys.executable,
-            str(_TESTS_DIR / "_launch_plan_harness.py"),
             "--group",
             group,
             "--cells",
@@ -68,8 +64,7 @@ def _run(tmp_path: Path, cells, extra_env) -> dict:
             "-j",
             "1",
         ]
-        res = subprocess.run(cmd, capture_output = True, text = True, env = env, timeout = 900)
-        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
+        H.run(cmd, env = env)
         loaded = json.loads((cdir / "results.json").read_text(encoding = "utf-8"))
         for cid, row in loaded.items():
             out[cid] = (
