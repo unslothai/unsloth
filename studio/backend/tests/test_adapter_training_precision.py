@@ -252,6 +252,7 @@ def test_gguf_run_records_its_base_file(tmp_path):
         ("checkpoint-2", {"unsloth_load_in_4bit": False}, "org/dense", False),
         ("checkpoint-2", {}, "org/other", False),
         ("exported", {}, "org/dense", False),
+        ("checkpoint-best", {}, "org/dense", False),
     ],
 )
 def test_an_unmarked_checkpoint_loads_as_its_run_does(tmp_path, folder, own, run_base, expected):
@@ -268,3 +269,9 @@ def test_an_unmarked_checkpoint_loads_as_its_run_does(tmp_path, folder, own, run
     if expected:
         read = with_run_precision(mc.path, _read_adapter_config(Path(mc.path)))
         assert read == {**base, **marks}
+
+
+def test_a_checkpoint_that_names_no_base_takes_nothing(tmp_path):
+    from utils.models.checkpoints import with_run_precision
+    (tmp_path / "adapter_config.json").write_text(json.dumps({"unsloth_load_in_4bit": True}))
+    assert with_run_precision(tmp_path / "checkpoint-2", {"r": 8}) == {"r": 8}

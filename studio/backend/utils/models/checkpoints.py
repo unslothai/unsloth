@@ -540,16 +540,18 @@ TRAINING_PRECISION_KEYS = ("unsloth_training_method", "unsloth_load_in_4bit")
 def with_run_precision(folder: str | Path, config: dict) -> dict:
     """Older runs recorded how they were trained only in the run folder, not in its checkpoint-N folders."""
     folder = Path(folder)
-    if not folder.name.startswith("checkpoint-") or any(
-        k in config for k in TRAINING_PRECISION_KEYS
+    base = config.get("base_model_name_or_path")
+    if (
+        not base
+        or _checkpoint_step(folder.name) is None
+        or any(k in config for k in TRAINING_PRECISION_KEYS)
     ):
         return config
     try:
         run = json.loads((folder.parent / "adapter_config.json").read_text(encoding = "utf-8-sig"))
     except (OSError, ValueError):
         return config
-    base = "base_model_name_or_path"
-    if not isinstance(run, dict) or run.get(base) != config.get(base):
+    if not isinstance(run, dict) or run.get("base_model_name_or_path") != base:
         return config
     return {**config, **{k: run[k] for k in TRAINING_PRECISION_KEYS if k in run}}
 

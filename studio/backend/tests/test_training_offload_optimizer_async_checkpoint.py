@@ -179,3 +179,18 @@ def test_progress_callback_leaves_background_saves_on(gguf_file):
     stub = type("Stub", (), {"gguf_file": gguf_file})()
     callback = UnslothTrainer._create_progress_callback(stub)
     assert core._reads_checkpoint(callback) is False
+
+
+def test_another_progress_callback_keeps_saves_synchronous():
+    core = pytest.importorskip("unsloth.models._async_checkpoint")
+    from transformers import TrainerCallback
+
+    from core.training.trainer import UnslothTrainer
+
+    def on_save(self, args, state, control, **kwargs):
+        pass
+
+    ours = type(UnslothTrainer._create_progress_callback(type("Stub", (), {})()))
+    for parent in (TrainerCallback, ours):
+        users = type("_ProgressCallback", (parent,), {"on_save": on_save})
+        assert core._reads_checkpoint(users()) is True

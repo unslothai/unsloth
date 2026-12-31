@@ -468,7 +468,6 @@ _INERT_ON_SAVE = {
     "UnslothMFUCallback",
     "_RecordTier",
     "EvalLossEarlyStopping",
-    "_ProgressCallback",
     "_AsyncCheckpointDrain",
 }
 
@@ -482,6 +481,8 @@ def _reads_checkpoint(callback):
 
     cls = type(callback)
     if getattr(cls, "on_save", None) is TrainerCallback.on_save or cls.__name__ in _INERT_ON_SAVE:
+        return False
+    if "_unsloth_inert_on_save" in vars(cls):  # not inherited: a subclass may read the weights
         return False
     a = lambda name: getattr(callback, name, None)
     known = {

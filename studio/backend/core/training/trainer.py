@@ -1490,6 +1490,8 @@ class UnslothTrainer:
         keep = CheckpointKeepStatus()
 
         class _ProgressCallback(TrainerCallback):
+            # on_save edits only adapter_config.json, which UNSLOTH_ASYNC_CHECKPOINT never defers.
+            _unsloth_inert_on_save = True
             # Throttled republish: without HF's tqdm bar a long eval looks stalled after the last step log.
             _eval_seen = 0
             _eval_last_report = 0.0
@@ -1663,7 +1665,6 @@ class UnslothTrainer:
                     retire_substep_hook(self)
 
             def on_save(self, args, state, control, **kwargs):
-                # Core lists this class as inert for UNSLOTH_ASYNC_CHECKPOINT: adapter_config.json is never deferred.
                 if state.is_world_process_zero:
                     trainer_ref._record_training_in_checkpoint(args.output_dir, state.global_step)
 
