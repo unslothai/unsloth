@@ -227,7 +227,7 @@ def _note_recompile_limit(
 
 
 _RUNNING_BLOCK = [None]
-_RUNNING_SIZE = [None]
+_RUNNING_SIZE = [None]  # its (batch, sequence length)
 
 # Block: codes at the recompile limit. A checkpoint recompute must run each piece the way its forward ran.
 _FULL_BLOCKS = {}
@@ -355,7 +355,9 @@ def _is_block_frame(frame):
 
 @contextlib.contextmanager
 def _piece_marked_dynamic(frame):
-    """Marks come off after the compile: newer torch guards on them, and one left on a weight changes the recompute's graph."""
+    """Marks batch and length in the inputs of a piece behind a graph break, which lack the block's own marks.
+
+    They come off after the compile: newer torch guards on them, and one left on a weight changes the recompute's graph."""
     found = []
     if _RUNNING_SIZE[0] is not None and not _is_block_frame(frame):
         try:
