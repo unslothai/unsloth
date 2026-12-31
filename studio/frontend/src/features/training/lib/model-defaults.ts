@@ -82,6 +82,17 @@ function toGradientCheckpointing(
   return resolved;
 }
 
+/** Steps win over a ratio, as in a run; a config that names neither changes nothing. */
+export function warmupRatioPatch(
+  training: BackendModelConfig["training"],
+): Partial<Pick<TrainingConfigState, "warmupRatio">> {
+  if (toNumber(training?.warmup_steps) !== undefined) {
+    return { warmupRatio: null };
+  }
+  const warmupRatio = toNumber(training?.warmup_ratio);
+  return warmupRatio === undefined ? {} : { warmupRatio };
+}
+
 export function mapBackendModelConfigToTrainingPatch(
   config?: BackendModelConfig | null,
 ): ModelDefaultsPatch {

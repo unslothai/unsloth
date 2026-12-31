@@ -37,7 +37,11 @@ import {
 import { resolveDeletedLocalDatasetSelection } from "../lib/dataset-selection";
 import { requiresExplicitCachedDatasetSplit } from "../lib/dataset-split-policy";
 import { isMissingLocalDatasetCacheError } from "../lib/local-cache-errors";
-import { mapBackendModelConfigToTrainingPatch } from "../lib/model-defaults";
+import { EMBEDDING_WARMUP_RATIO } from "../lib/embedding-warmup";
+import {
+  mapBackendModelConfigToTrainingPatch,
+  warmupRatioPatch,
+} from "../lib/model-defaults";
 import {
   MODEL_DEFAULT_STATE_KEYS,
   type ModelDefaultsPatch,
@@ -687,6 +691,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               ...patch,
               ...cptOverrides,
               ...cptTargetOverrides,
+              ...(patch.warmupSteps !== undefined
+                ? { warmupRatio: EMBEDDING_WARMUP_RATIO }
+                : {}),
               ...(modelDefaultsPatch.targetModules !== undefined &&
               (shouldApplyTrainingDefaults || shouldApplyCptTargetDefaults)
                 ? { targetModulesTyped: false }
@@ -1725,7 +1732,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         setGradientAccumulation: (gradientAccumulation) =>
           setUserEdit({ gradientAccumulation }),
         setWeightDecay: (weightDecay) => setUserEdit({ weightDecay }),
-        setWarmupSteps: (warmupSteps) => setUserEdit({ warmupSteps }),
+        setWarmupSteps: (warmupSteps) =>
+          setUserEdit({ warmupSteps, warmupRatio: null }),
         setMaxSteps: (maxSteps) => {
           const state = get();
           const streamingPatch = streamingCompatiblePatch({
@@ -1881,6 +1889,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit({
             ...hyperparameters,
             ...(switchesPickLayers ? { targetModules: ["all-linear"] } : {}),
+            ...warmupRatioPatch(config),
             targetModulesTyped:
               hyperparameters.targetModules !== undefined &&
               selections.trainingMethod !== "cpt",
@@ -1969,6 +1978,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               patch.trainOnCompletions !== undefined;
             return {
               ...patch,
+              ...warmupRatioPatch(config.training),
               ...(state.trainingMethod === "cpt"
                 ? {}
                 : patch.targetModules !== undefined

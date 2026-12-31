@@ -3142,6 +3142,11 @@ async def _admit_training_request(
     if training_kwargs["gguf_file"]:
         # gguf_packed trains on the GGUF's own packed blocks, which have no 4-bit load.
         training_kwargs["load_in_4bit"] = False
+    from core.training.training import embedding_ignores_4bit
+
+    if embedding_ignores_4bit(training_kwargs):
+        training_kwargs["load_in_4bit"] = False
+        training_kwargs["load_in_4bit_forced_16bit"] = True
 
     # Latest-sidecar models train 16-bit (4-bit is disabled), so VRAM checks must not underestimate.
     from core.training.provenance import (
