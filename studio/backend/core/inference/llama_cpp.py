@@ -12327,6 +12327,9 @@ _IMAGE_DETAIL_STEPS = ((4096, 1434), (3072, 1006), (2048, 613))
 # Shared-memory GPUs stop here: larger pages encode too slowly.
 _IMAGE_DETAIL_SHARED_MEMORY_MAX = 2048
 _IMAGE_DETAIL_CTX_SHARE = 4
+# Pictures read on the GPU from RAM: 2,048 tokens fit in the 881 MiB the text model lends (RTX 4090).
+_IMAGE_DETAIL_VISIT_FREE_TOKENS = 2048
+_IMAGE_DETAIL_VISIT_ROOM_BYTES = 1024 * 1024 * 1024
 _IMAGE_CAP_MARKERS = (b"image max tokens is capped to",)
 _MTMD_LIB_NAMES = (
     "libmtmd.so.0",
@@ -27340,7 +27343,8 @@ def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]
 def _windows_amd_slow_note(held_mib: float, total_mib: float) -> str:
     return (
         f"Other programs or models use {held_mib / 1024:.1f} GB of the GPU's "
-        f"{total_mib / 1024:.0f} GB. This model may be slow until they are closed."
+        f"{total_mib / 1024:.0f} GB. This model may be slow. Close them, then load the "
+        "model again for full speed."
     )
 
 
@@ -39738,7 +39742,7 @@ class LlamaCppBackend:
             logger.warning(
                 "Windows: other programs and loaded models hold %d MiB of the AMD GPU's %d MiB. The %d "
                 "MiB left are too few for this model, so the load is planned as if the card were free. "
-                "It may be slow until they are closed.",
+                "It may be slow; loading it again after they are closed gives full speed.",
                 held_mib,
                 total_mib,
                 left_mib,
@@ -54977,7 +54981,7 @@ class LlamaCppBackend:
                 # The APU RAM guard prices system RAM, where a CPU-pinned projector still lives.
                 _mmproj_pinned_bytes = 0
                 # Read after planning, which may fail before it sets them.
-                _mm_may_go_to_ram = _user_margin_fit = _moe_edge_qwen4 = False
+                _mm_may_go_to_ram = _user_margin_fit = _moe_edge_qwen4 = _visit_room = False
                 gguf_size = mmproj_size = 0
                 original_ctx, explicit_ctx = requested_ctx, requested_ctx > 0
                 # Raised after this block so the except below cannot swallow it.
@@ -57203,6 +57207,25 @@ class LlamaCppBackend:
                                         break
                             _apply_mmproj_cpu_pin(_mm_floor_ctx, quiet = True)
                             _mm_needs_fit = True
+                            _visit_tokens = (
+                                extra_args_image_max_tokens(extra_args)
+                                if self._dflash_small_mmproj_picked
+                                else 0
+                            )
+                            if _visit_tokens is None and not _user_sized_fit(extra_args):
+                                from utils.models.gguf_metadata import (
+                                    read_mmproj_vision_projector_type,
+                                )
+                                _visit_tokens = _image_detail_tokens(
+                                    read_mmproj_vision_projector_type(launch_mmproj_path),
+                                    _mmproj_pinned_bytes,
+                                    self._context_length or 0,
+                                    reserve_share = self._MMPROJ_VRAM_SAFETY - 1.0,
+                                    extra_args = extra_args,
+                                )
+                            if (_visit_tokens or 0) > _IMAGE_DETAIL_VISIT_FREE_TOKENS:
+                                model_size += _IMAGE_DETAIL_VISIT_ROOM_BYTES
+                                _visit_room = True
                         elif _mm_needs_fit:
                             if tensor_parallel:
                                 # Held, not applied: layer-split numbers would misprice a tensor load; the tensor downgrade needs this.
@@ -68777,16 +68800,25 @@ class LlamaCppBackend:
                         )
 
                     _image_tokens = (
-                        _detail_tokens(mmproj_size)
+                        _detail_tokens(self._mmproj_vram_bytes(launch_mmproj_path))
                         if gpus
                         and not use_fit
-                        and not _mmproj_cpu_pinned
+                        and (
+                            not _mmproj_cpu_pinned
+                            # Beside a drafter the text model lends enough. Alone it leaves about 20 MiB (RTX 4090).
+                            or "--model-draft" in cmd
+                            and self._pictures_read_on_gpu_from_ram(
+                                binary, launch_mmproj_path, extra_args, [i for i, _f in gpus]
+                            )
+                        )
                         and planned_flash_attn
                         and gpu_memory_mode != "manual"
                         and not is_vulkan_backend
                         and _resolved_mmproj_offload(extra_args, os.environ) is not False
                         else None
                     )
+                    if _image_tokens and _mmproj_cpu_pinned and not _visit_room:
+                        _image_tokens = min(_image_tokens, _IMAGE_DETAIL_VISIT_FREE_TOKENS)
                     if _image_tokens and _build_caps_image_tokens(binary):
                         _image_detail_flags = ["--image-max-tokens", str(_image_tokens)]
                         cmd.extend(_image_detail_flags)

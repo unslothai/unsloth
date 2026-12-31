@@ -12,6 +12,7 @@ from _cp_tp_rl_runs import _without_checkpointing  # noqa: E402
 from _cp_tp_rl_runs import close as _close  # noqa: E402
 from _cp_tp_rl_runs import run_worker as _run  # noqa: E402
 from _shared.warm_script import WarmScripts  # noqa: E402
+from pp_gloo_train import moe_layer_modes  # noqa: E402
 
 pytestmark = [
     pytest.mark.timeout(900),
@@ -95,10 +96,17 @@ def test_pp2_moe_trainers_match_one_process(launch, tmp_path, arch, kind, run):
     if four:
         pytest.importorskip("bitsandbytes")
     (one,) = _run(tmp_path, kind, 4, arch, 1, None, launch, **run)
-    stages = _run(tmp_path, kind, 4, arch, 2, "pp=2", launch, **run)
+    for compiled in moe_layer_modes(arch):
+        stages = _run(tmp_path, kind, 4, arch, 2, "pp=2", launch, compile = compiled, **run)
+        _check_stages(stages, one, arch, kind, run, compiled)
+
+
+def _check_stages(stages, one, arch, kind, run, compiled):
     for rank, res in enumerate(stages):
         assert f"stage {rank}" in res["stage"], res["stage"]
-        assert res["ran"] == one["ran"] and res["ran"]["expert_lora"], (res["ran"], one["ran"])
+        assert (res["blocks_compiled"] > 0) == compiled, res["blocks_compiled"]
+        ran = dict(one["ran"], compile = "block" if compiled else "eager")
+        assert res["ran"] == ran and res["ran"]["expert_lora"], (res["ran"], one["ran"])
         assert (res["ran"]["memory"] == "none") == _without_checkpointing(run), res["ran"]
     if arch == "deepseek_v41" and kind != "sft":
         driver = stages[1]["driver"]  # the last stage drives
@@ -106,7 +114,7 @@ def test_pp2_moe_trainers_match_one_process(launch, tmp_path, arch, kind, run):
         assert driver["relayouts"], driver
         assert (kind == "grpo") == (driver["decode_steps"] > 0), driver
     kept = [(r["four_bit"] + r["four_bit_experts"]) for r in (one, *stages)]
-    assert kept[0] == kept[1] + kept[2] and bool(kept[0]) == four, kept
+    assert kept[0] == kept[1] + kept[2] and bool(kept[0]) == run["four"], kept
     first, last = (set(r["grads"]) for r in stages)
     assert first and last and not first & last, "both stages train their own layers"
     whole = dict(
