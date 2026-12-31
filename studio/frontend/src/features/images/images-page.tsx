@@ -589,6 +589,7 @@ import {
   MAX_LORAS,
   lorasOverLimit,
   newerRecipeSchema,
+  notAppliedNote,
   pastedParameters,
   pngRecipe,
   readEmbeddedRecipe,
@@ -3534,7 +3535,7 @@ export function ImagesPage({
     ];
     if (notApplied.length > 0) {
       toast.warning("Some settings in this image were not applied", {
-        description: `Not applied: ${notApplied.join(", ")}. This model or build does not support them.`,
+        description: notAppliedNote(notApplied),
       });
     }
     const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
@@ -3719,11 +3720,7 @@ export function ImagesPage({
       }
       if (notApplied.length > 0 || newerRecipeSchema(recipe)) {
         toast.warning("Some settings in this image were not applied", {
-          description:
-            (notApplied.length > 0 ? `Not applied: ${notApplied.join(", ")}. ` : "") +
-            (newerRecipeSchema(recipe)
-              ? "It was made with a newer Unsloth; update to use every setting."
-              : "This model or build does not support them."),
+          description: notAppliedNote(notApplied, newerRecipeSchema(recipe)),
         });
       }
       return true;
