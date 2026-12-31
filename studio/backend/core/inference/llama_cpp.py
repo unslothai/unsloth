@@ -68,6 +68,7 @@ from typing import (
     Any,
     Callable,
     Collection,
+    Container,
     Generator,
     Iterable,
     List,
@@ -9718,6 +9719,11 @@ _CHECKPOINT_LINE_RE = re.compile(
 
 _PROMPT_SPEED_LINE_RE = re.compile(r"\| prompt eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
 _PROMPT_SPEED_MIN_TOKENS = 512
+
+_SLOT_REUSE_LINE_RE = re.compile(
+    r"\bid\s+(\d+) \| task -?\d+ \| "
+    r"(?:cached n_tokens = (\d+)|selected slot by LCP similarity.* f_keep = ([\d.]+)|selected slot by |clearing prompt with )"
+)
 
 # ggml-org/llama.cpp#26004: a slot file holds the context checkpoints, which a compact SWA cache rolls back to.
 _SLOT_FILE_CHECKPOINTS_BUILD = 11506
@@ -20118,6 +20124,20 @@ def _nemochonk_draft_head_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+def _nemochonk_r9700(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model, draft = (
+        _model_file_name(_last_flag_value(cmd, flags))
+        for flags in (frozenset({"-m", "--model"}), _LOCAL_DRAFT_FLAGS)
+    )
+    return (
+        "ud-iq2_xxs" in model
+        and "q8_0" in draft
+        and _argv_fully_gpu_resident(cmd, env)
+        and _accumulated_spec_types(cmd, env) == {"draft-mtp"}
+        and _extra_args_spec_draft_n_max(cmd) == 2
+    )
+
+
 def _nemochonk_output_matrix_shared(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """UD-Q4_K_XL with the Q8_0 MTP file, whose output matrices are the same bytes; llama-server refuses any other pair."""
     model, draft = (
@@ -24166,6 +24186,83 @@ _PIN_OPT_INS = (
             (_CUDA_INPUT_BATCH_ENV, _HIP_INPUT_BATCH_SWITCH, _GGML_GPU_LIB_GLOBS["hip"]),
         )
     ),
+    # MMVQ_WIDE changes output words, not accuracy.
+    *(
+        _PinOptIn(
+            name,
+            switch,
+            globs,
+            _NEMOCHONK_ARCHS,
+            backends = frozenset({"rocm"}),
+            requires = requires,
+            when = _nemochonk_r9700,
+            host = _x86_64_linux,
+            value = value,
+            gpu_only = True,
+            free_mib = _WHOLE_ON_32GB_FREE_MIB,
+            hip_archs = frozenset({"gfx1201"}),
+            sets = sets,
+            markers = tuple(name.encode() for name, _ in sets),
+        )
+        for name, switch, globs, value, requires, sets in (
+            (
+                "GGML_HIP_MMVQ_MULTI",
+                "UNSLOTH_HIP_MMVQ_MULTI",
+                _GGML_GPU_LIB_GLOBS["hip"],
+                "1",
+                (),
+                (),
+            ),
+            (
+                "GGML_HIP_MMVQ_DENSE_UNROLL",
+                "UNSLOTH_HIP_MMVQ_DENSE_UNROLL",
+                _GGML_GPU_LIB_GLOBS["hip"],
+                "8",
+                (),
+                (),
+            ),
+            (
+                "GGML_HIP_STEP_FUSE",
+                "UNSLOTH_HIP_STEP_FUSE",
+                _GGML_GPU_LIB_GLOBS["hip"],
+                "1",
+                (),
+                (),
+            ),
+            (
+                "LLAMA_RS_PENDING_FIRST",
+                "UNSLOTH_RS_PENDING_FIRST",
+                _LLAMA_LIB_GLOBS,
+                "1",
+                ("GGML_HIP_STEP_FUSE",),
+                (),
+            ),
+            (
+                "GGML_CUDA_GET_ROWS_JOIN",
+                "UNSLOTH_CUDA_GET_ROWS_JOIN",
+                _GGML_GPU_LIB_GLOBS["hip"],
+                "1",
+                ("GGML_HIP_STEP_FUSE",),
+                (),
+            ),
+            (
+                "GGML_HIP_MMVQ_WIDE",
+                "UNSLOTH_HIP_MMVQ_WIDE",
+                _GGML_GPU_LIB_GLOBS["hip"],
+                "1",
+                (),
+                (),
+            ),
+            (
+                "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+                "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+                _LLAMA_LIB_GLOBS,
+                "1",
+                (),
+                (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+            ),
+        )
+    ),
     _PinOptIn(
         "GGML_CUDA_MOE_REDUCE_COL_GRID",
         "UNSLOTH_MOE_REDUCE_COL_GRID",
@@ -27785,6 +27882,7 @@ class LlamaCppBackend:
 
     # Held across a whole teardown so a lifecycle cannot reopen mid-kill; taken before _spawn_lock.
     _teardown_lock = threading.Lock()
+    _slot_files_held: Optional[tuple[object, dict[int, dict]]] = None
 
     def __init__(self, *, manages_processes: bool = True):
         """manages_processes=False is an inert probe: no /proc orphan reaping, no atexit handler."""
@@ -45768,6 +45866,8 @@ class LlamaCppBackend:
                         self._note_slot_checkpoint(proc, line)
                     elif "prompt eval time" in line:
                         self._note_prompt_speed(proc, line)
+                    elif self._slot_files_held is not None:
+                        self._note_slot_reuse(proc, line)
                     if startup_len is None and "devices" in line:
                         found = _GPU_DEVICE_COUNT_RE.search(line)
                         if found:
@@ -77149,6 +77249,7 @@ class LlamaCppBackend:
                 stdout_thread.join(timeout = 2)
                 self._stdout_thread = None
             self._drop_unfinished_slot_files()
+            self.drop_held_kv()
             self._close_attempt_log(
                 reason = "exited" if _exited_first else "killed", exit_code = _exit_code
             )
@@ -78256,6 +78357,42 @@ class LlamaCppBackend:
         if ms > 0 and tokens >= longest:
             self._prompt_speed_seen = (proc, tokens, tokens * 1000.0 / ms)
 
+    def _held_slot_files(self) -> dict[int, dict]:
+        held = self._slot_files_held
+        return held[1] if held is not None and held[0] is self._process else {}
+
+    def _note_slot_reuse(self, proc, line: str) -> None:
+        found = _SLOT_REUSE_LINE_RE.search(line)
+        held = self._slot_files_held
+        if not found or held is None or held[0] is not proc:
+            return
+        entry = held[1].get(int(found[1]))
+        if entry is None:
+            return
+        if found[2] is not None:
+            entry["common"] = min(entry["common"], int(found[2]))
+            entry["seen"] = True
+        elif found[3] is None or float(found[3]) < 0.5:
+            # Below half the server looks for a better chat in its RAM cache.
+            entry["common"] = 0
+
+    def held_kv_bytes(self) -> int:
+        total = 0
+        for entry in list(self._held_slot_files().values()):
+            with contextlib.suppress(OSError):
+                total += (Path(entry["dir"]) / entry["filename"]).stat().st_size
+        return total
+
+    def drop_held_kv(self, keep: Container[int] = ()) -> None:
+        held = self._slot_files_held
+        if held is None:
+            return
+        for slot in [slot for slot in held[1] if slot not in keep]:
+            entry = held[1].pop(slot, None)
+            if entry is not None:
+                with contextlib.suppress(OSError):
+                    (Path(entry["dir"]) / entry["filename"]).unlink()
+
     def _chat_read_speed(self) -> Optional[float]:
         key = (str(self._gguf_path), self._slot_launch_fingerprint())
         seen = self._prompt_speed_seen
@@ -78333,10 +78470,12 @@ class LlamaCppBackend:
             logger.debug("Skipping slot save: model files changed on disk since load")
             return None
         slot_tokens = self._slot_tokens()
+        asked = set(slot_tokens or ())
         restored = self._slots_restored
         if slot_tokens is not None and restored is not None and restored[0] is self._process:
             slot_tokens = {**restored[1], **slot_tokens}
         skip: set[int] = set()
+        reuse: set[int] = set()
         rate = None
         least = slot_save_min_read_s()
         read_speed = self._chat_read_speed() if slot_tokens and (least > 0 or compact_swa) else None
@@ -78348,8 +78487,27 @@ class LlamaCppBackend:
                     sorted(skip),
                     least,
                 )
-            if skip.issuperset(range(self.effective_parallel_slots)):
-                return None
+            reuse = {
+                slot
+                for slot, entry in list(self._held_slot_files().items())
+                if slot not in skip
+                # A build whose log does not say how much was reused: the chat may be another one.
+                and (entry["seen"] or slot not in asked)
+                and (slot_tokens.get(slot, 0) - entry["common"]) / read_speed < least
+            }
+        self.drop_held_kv(keep = reuse)
+
+        def result(entries: Iterable[dict] = ()) -> Optional[dict]:
+            files = self._held_slot_files()
+            kept = [files.pop(slot) for slot in sorted(reuse) if slot in files]
+            slots = [*kept, *entries]
+            return {**manifest, "slots": slots} if slots else None
+
+        if reuse:
+            logger.info("Not writing slots %s again: their last files still serve", sorted(reuse))
+            skip |= reuse
+        if skip.issuperset(range(self.effective_parallel_slots)):
+            return result()
         held = self._slot_checkpoint_bytes() if slot_tokens else None
         if held and not compact_swa and not self._slot_file_keeps_checkpoints():
             held = None
@@ -78369,6 +78527,7 @@ class LlamaCppBackend:
         if free is not None and cap < _SLOT_SAVE_ROOMY_MAX_BYTES:
             from core.inference.llama_keepwarm import kept_kv_bytes
             cap = _slot_save_cap(free + kept_kv_bytes())
+        cap -= self.held_kv_bytes()
         try:
             context_total = (
                 self._kv_cache_context_total
@@ -78404,21 +78563,21 @@ class LlamaCppBackend:
                     estimate,
                     cap,
                 )
-                return None
+                return result()
             disk = _slot_write_bytes_per_s(self._slot_save_dir)
             if disk < _SLOT_FILE_BYTES_PER_S and estimate / disk > _SLOT_SAVE_HTTP_TIMEOUT:
                 logger.info("Skipping slot save: the last one was too slow for this disk")
-                return None
+                return result()
             if estimate > _SLOT_SAVE_MAX_BYTES:
                 speed = read_speed or (self._chat_read_speed() if cached else None)
                 if speed and 2 * estimate / _SLOT_FILE_BYTES_PER_S > cached / speed:
                     logger.info("Skipping slot save: reading the chat again is quicker")
-                    return None
+                    return result()
             # The write has no size limit: need disk for the most the slots can hold, or the cap if unknown.
             most = kv_bytes(context_total, self._slot_ctx_checkpoints)
             if free is not None and free < (most or _SLOT_SAVE_MAX_BYTES) + (1 << 30):
                 logger.info("Skipping slot save: insufficient free disk")
-                return None
+                return result()
         except Exception:
             pass
         token = uuid.uuid4().hex[:8]
@@ -78482,8 +78641,6 @@ class LlamaCppBackend:
             entries.append({"id": slot, "filename": filename, "n_saved": n_saved})
             if total_bytes > cap:
                 break
-        if not entries:
-            return None
         if total_bytes > cap:
             logger.info(
                 "Discarding slot save: %d bytes exceeds cap %d",
@@ -78493,14 +78650,17 @@ class LlamaCppBackend:
             for entry in entries:
                 with contextlib.suppress(OSError):
                     (save_dir / entry["filename"]).unlink()
-            return None
-        return {**manifest, "slots": entries}
+            return result()
+        return result(entries)
 
     def restore_slots_for_resume(self, manifest: dict) -> None:
         if not self.is_loaded or not self._slot_save_dir:
             return
         self._slots_restored = (self._process, {})
-        for entry in manifest.get("slots") or []:
+        self.drop_held_kv()
+        self._slot_files_held = (self._process, {})
+        held = self._slot_files_held[1]
+        for entry in list(manifest.get("slots") or []):
             try:
                 resp = httpx.post(
                     f"{self.base_url}/slots/{int(entry['id'])}",
@@ -78519,7 +78679,16 @@ class LlamaCppBackend:
             if resp.status_code != 200:
                 logger.info(f"slot {entry.get('id')} restore returned HTTP {resp.status_code}")
                 continue
-            self._slots_restored[1][int(entry["id"])] = int(entry.get("n_saved") or 0)
+            slot, n_saved = int(entry["id"]), int(entry.get("n_saved") or 0)
+            self._slots_restored[1][slot] = n_saved
+            # Now this backend's file: the caller deletes only what stays in the manifest.
+            manifest["slots"] = [other for other in manifest["slots"] if other is not entry]
+            held[slot] = {
+                **entry,
+                "dir": str(manifest.get("dir") or ""),
+                "common": min(n_saved, int(entry.get("common", n_saved))),
+                "seen": False,
+            }
 
     def _maybe_recover_from_mtp_crash(
         self,

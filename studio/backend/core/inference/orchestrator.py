@@ -524,12 +524,18 @@ def _load_settings(sub_config: dict) -> dict:
     }
 
 
+def _delete_resume_dir(manifest) -> None:
+    import shutil
+    shutil.rmtree(manifest["dir"], ignore_errors = True)
+
+
 class InferenceOrchestrator:
     """Same API surface as InferenceBackend; all heavy ML work runs in a persistent subprocess."""
 
     _replies_read = 0
 
     _load_download_keys: Sequence[str] = ()
+    _held_resume: Optional[dict] = None
 
     def __init__(self):
         self._managed_engine = None
@@ -934,6 +940,7 @@ class InferenceOrchestrator:
             self._stop_shutdown_drainer()
             self._proc = None
             pc_restart_guard.note_unload(self)
+            self.drop_held_kv()
             return True
 
         self._teardown_going_out()
@@ -995,6 +1002,7 @@ class InferenceOrchestrator:
         self._stop_ledger = None
         self._pending_teardowns = None
         self._reset_worker_scoped_state()
+        self.drop_held_kv()
         logger.info("Inference subprocess shut down")
         return True
 
@@ -3748,12 +3756,27 @@ class InferenceOrchestrator:
                 logger.debug("MLX prompt cache save failed: %s", resp["error"])
             elif resp is not None:
                 manifest = resp.get("result")
+                held, self._held_resume = self._held_resume, None
+                if held is not None and (manifest or {}).get("dir") != held["dir"]:
+                    _delete_resume_dir(held)
             return manifest
         finally:
             self._gen_lock.release()
-            if not manifest and directory is not None:
-                import shutil
-                shutil.rmtree(directory, ignore_errors = True)
+            if directory is not None and (manifest or {}).get("dir") != str(directory):
+                _delete_resume_dir({"dir": directory})
+
+    def held_kv_bytes(self) -> int:
+        held = self._held_resume
+        total = 0
+        for slot in (held or {}).get("slots") or ():
+            with contextlib.suppress(OSError):
+                total += os.path.getsize(os.path.join(held["dir"], slot["filename"]))
+        return total
+
+    def drop_held_kv(self) -> None:
+        held, self._held_resume = self._held_resume, None
+        if held is not None:
+            _delete_resume_dir(held)
 
     def restore_prompt_cache_for_resume(
         self,
@@ -3779,7 +3802,12 @@ class InferenceOrchestrator:
                 "timed out" if resp is None else resp["error"],
             )
             return 0
-        return int(resp.get("result") or 0)
+        restored = int(resp.get("result") or 0)
+        if restored:
+            self.drop_held_kv()
+            self._held_resume = dict(manifest)
+            manifest["slots"] = []
+        return restored
 
     def generate_completion(
         self,
