@@ -142,9 +142,7 @@ def text_encoder_options(
     own_encoder = _name(fam) in (H3_VIDEO, H3_IMAGE) and model_kind == "gguf"
     for mode in TE_QUANT_MODES:
         try:
-            refusal = te_family_refusal(
-                fam, mode, model_kind = model_kind, base = base, target = target
-            )
+            refusal = te_family_refusal(fam, mode, model_kind = model_kind, base = base, target = target)
             if refusal is not None:
                 options[mode] = refusal.reason
             elif te_loads_its_own_file(fam, model_kind) or nvfp4_blocked(mode):
