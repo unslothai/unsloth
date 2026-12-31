@@ -948,14 +948,14 @@ function BookmarksPage({ tabId }: { tabId: string }) {
   );
 }
 
-function EditorPage({ tabId }: { tabId: string }) {
+function EditorPage({ tabId, active }: { tabId: string; active: boolean }) {
   const chat = useBrowserStore((state) => state.tabs.find((tab) => tab.id === tabId)?.chat ?? "");
-  return <EditorPreviewPanel threadId={threadOfChatKey(chat)} />;
+  return <EditorPreviewPanel threadId={threadOfChatKey(chat)} shown={active} />;
 }
 
-export function InternalPageView({ page, tabId }: { page: InternalPage; tabId: string }) {
+export function InternalPageView({ page, tabId, active }: { page: InternalPage; tabId: string; active: boolean }) {
   if (page === "history") return <HistoryPage tabId={tabId} />;
   if (page === "bookmarks") return <BookmarksPage tabId={tabId} />;
-  if (page === "editor") return <EditorPage tabId={tabId} />;
+  if (page === "editor") return <EditorPage tabId={tabId} active={active} />;
   return <DownloadsPage />;
 }

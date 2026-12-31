@@ -16,6 +16,7 @@ import {
   MemoryEstimateRefusalError,
 } from "./lib/memory-refusal";
 import { isLoraReloadRefusal, LoraReloadRefusalError } from "./lib/lora-reload";
+import type { ExtendCanvas } from "./lib/inpaint-options";
 import type { DetailerRecord, DetailerRequest } from "./lib/detailer";
 import type { PromptEnhancement } from "./lib/prompt-enhance";
 import type { HiresCapability, HiresRequest } from "./lib/hires-choice";
@@ -274,6 +275,7 @@ export interface DiffusionGenerateRequest {
   allow_oversized?: boolean;
   reference_images?: string[];
   workflow?: "edit" | "reference" | "outpaint";
+  extend_canvas?: ExtendCanvas;
   reference_resolution?: number;
   localized_edit?: { mode: LocalizedEditMode; image: string };
   loras?: LoraSpecInput[];
@@ -390,6 +392,7 @@ export interface GalleryImage {
   loras?: string[];
   controlnet?: string | null;
   workflow?: string | null;
+  extend_canvas?: ExtendCanvas | null;
   strength?: number | null;
   upscale?: number | null;
   controlnet_guidance?: string | null;

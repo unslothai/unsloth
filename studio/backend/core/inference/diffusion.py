@@ -8511,6 +8511,18 @@ class DiffusionBackend:
     def _pipeline_int8_ram_refusal(self, fam: Any, kwargs: dict) -> Optional[str]:
         """The refusal of a pipeline load, asked before the unload and the download."""
         try:
+            if getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME:
+                from .diffusion_minimax_h3_image import ram_refusal
+                ordinal = kwargs.get("gpu_ordinal")
+                with media_plan_scope(), diffusion_device_scope(ordinal):
+                    return ram_refusal(
+                        self._target_for_ordinal(fam, ordinal),
+                        transformer_quant = kwargs.get("transformer_quant"),
+                        text_encoder_quant = kwargs.get("text_encoder_quant"),
+                        local_encoder = (
+                            Path(kwargs["repo_id"]).expanduser() / "text_encoder" / "config.json"
+                        ).is_file(),
+                    )
             if (
                 kwargs.get("transformer_prequant_path")
                 or (refusal := self._int8_ram_refusal(fam)) is None
@@ -12539,7 +12551,13 @@ class DiffusionBackend:
                     "text_encoder_quant": text_encoder_quant,
                 },
             )
-        if kind == "pipeline" and fam is not None and allow_device_probe:
+        # A plan for training asks no verdict: that load is another one.
+        if (
+            kind == "pipeline"
+            and fam is not None
+            and allow_device_probe
+            and (memory_verdict or not h3_image)
+        ):
             incompatible = incompatible or self._pipeline_int8_ram_refusal(
                 fam,
                 {
@@ -22912,6 +22930,11 @@ class DiffusionBackend:
                 elif mask_image is not None and init_image is not None:
                     workflow = "inpaint"
                     pipe = self._workflow_pipe(state, fam.inpaint_pipeline_class, workflow)
+                    if any(reference_images or ()):
+                        raise ValueError(
+                            "Inpaint and Extend cannot use reference_images: the model would ignore them. Leave out "
+                            "reference_images, or leave out mask_image to draw a new image from the references."
+                        )
                     init_pil = condition_srgb(
                         decode_b64_image(init_image, mode = "RGB"), in_place = True
                     )
