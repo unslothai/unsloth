@@ -178,9 +178,8 @@ def _norm_key(path: Path | str) -> str:
     return os.path.normcase(os.path.normpath(str(path)))
 
 
-def _known_cache_rows() -> list[_Row]:
+def _known_cache_rows(active: Path) -> list[_Row]:
     """Paths are not resolved here: a dead mount would hang before the budget."""
-    from core.inference.stt_sidecar import _active_hf_hub_cache
     from hub.utils.paths import hf_default_cache_dir, legacy_hf_cache_dir
     from utils.hf_cache_settings import known_hf_hub_cache_candidates
 
@@ -189,7 +188,7 @@ def _known_cache_rows() -> list[_Row]:
     except Exception as exc:  # noqa: BLE001 - the legacy and default caches still count
         logger.debug("Could not list known Hub caches: %s", exc)
         known = []
-    seen = {_norm_key(_active_hf_hub_cache())}
+    seen = {_norm_key(active)}
     rows: list[_Row] = []
     for root in (*known, legacy_hf_cache_dir(), hf_default_cache_dir()):
         key = _norm_key(root)
@@ -215,17 +214,22 @@ def _custom_folder_rows() -> list[_Row]:
 
 
 def search_other_locations(
-    candidates: Callable[[LocationListing], Iterable[_C]], probe: Callable[[_C], Optional[_T]]
+    candidates: Callable[[LocationListing], Iterable[_C]],
+    probe: Callable[[_C], Optional[_T]],
+    active: Optional[Path] = None,
 ) -> Optional[_T]:
-    """A location whose memoised listing names no candidate is skipped without touching the disk."""
-    from core.inference.stt_sidecar import _active_hf_hub_cache
+    """Every location but ``active``, the cache the caller has probed already.
+
+    A location whose memoised listing names no candidate is skipped without touching the disk."""
+    if active is None:
+        from core.inference.stt_sidecar import _active_hf_hub_cache
+        active = Path(_active_hf_hub_cache())
 
     scope = account_scope()
-    # The rows leave out the active cache, so they are only right for that one.
-    rows_key = (scope, str(_active_hf_hub_cache()))
+    rows_key = (scope, str(active))
     rows = _memo_get(_location_rows_memo, rows_key)
     if rows is None:
-        rows = (*_known_cache_rows(), *_custom_folder_rows())
+        rows = (*_known_cache_rows(active), *_custom_folder_rows())
         _memo_put(_location_rows_memo, rows_key, rows)
     for raw, path, recursive, kind in rows:
         listing = _memo_get(_location_listings_memo, (scope, kind, raw))
@@ -300,7 +304,8 @@ def find_in_snapshots(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opti
                 return found
         return None
 
-    found = in_cache(Path(active_hf_hub_cache()))
+    active = Path(active_hf_hub_cache())
+    found = in_cache(active)
     if found is not None:
         return found
-    return search_other_locations(lambda listing: listing.caches_holding(repo), in_cache)
+    return search_other_locations(lambda listing: listing.caches_holding(repo), in_cache, active)

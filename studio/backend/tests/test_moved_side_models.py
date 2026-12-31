@@ -696,6 +696,17 @@ def test_embedder_is_found_right_after_the_models_folder_changed(
     assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
 
 
+def test_embedder_is_found_in_the_startup_folder_after_a_reset(
+    caches, embedder, monkeypatch, tmp_path
+):
+    # Reset leaves the speech models on the startup folder until a restart.
+    startup, default = caches["active"], tmp_path / "default"
+    caches["known"].extend([default, startup])
+    snapshot = _hub_tree(startup, _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(default))
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
+
+
 @pytest.fixture
 def offline_save(caches, embedder, monkeypatch):
     from routes import settings
