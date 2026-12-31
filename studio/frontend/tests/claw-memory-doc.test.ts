@@ -49,3 +49,17 @@ test("typing during a save is saved next; a refused save keeps the draft until m
   await doc.flush(true);
   assert.equal(doc.dirty, false);
 });
+
+test("mine is written over their version even when the draft reads as it did at first", async () => {
+  let theirs = "changed elsewhere";
+  const doc = new MemoryDoc("USER.md", "a", "stale", async (_name, text, etag) => {
+    if (etag === "stale") throw new Error("409");
+    theirs = text;
+    return { etag: "e1" };
+  });
+  doc.draft = "b";
+  await assert.rejects(doc.flush());
+  doc.draft = "a";
+  await doc.flush(true);
+  assert.deepEqual([theirs, doc.etag, doc.dirty], ["a", "e1", false]);
+});

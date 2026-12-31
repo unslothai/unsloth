@@ -1180,6 +1180,7 @@ async def claw_file(name: str, subject: str = Depends(owner)):
 async def claw_write_file(
     name: str,
     payload: FileWrite,
+    request: Request,
     subject: str = Depends(owner),
 ):
     if name not in MEMORY_FILES:
@@ -1188,9 +1189,9 @@ async def claw_write_file(
     if len(data) > MAX_MEMORY_FILE_BYTES:
         raise HTTPException(status_code = 413, detail = f"{name} would be over 256 KB.")
 
-    def write() -> dict:
-        from core.claw import workspace
+    from core.claw import workspace
 
+    def write() -> bytes:
         _workspace_ready()
         current = _read_memory(name)
         if payload.etag is not None and payload.etag != _etag(current):
@@ -1198,9 +1199,29 @@ async def claw_write_file(
                 status_code = 409, detail = "The agent changed this file after you opened it."
             )
         workspace._write(name, payload.text)
-        return {"etag": _etag(data)}
+        return current
 
-    return await asyncio.to_thread(write)
+    before = await asyncio.to_thread(write)
+    if name == "USER.md":
+        # Jobs run on the setting, not on the note: a zone picked in the note has to move it too.
+        zone = workspace.note_zone(payload.text)
+        if zone and zone != workspace.note_zone(before.decode("utf-8", "replace")):
+            await _follow_note_zone(request, zone)
+    return {"etag": _etag(data)}
+
+
+async def _follow_note_zone(request: Request, zone: str) -> None:
+    from core.claw import config as claw_config
+    from core.claw import settings
+
+    patch = {"timezone": zone}
+    try:
+        await asyncio.to_thread(
+            claw_config.update_config, lambda on_disk: settings.apply_patch(on_disk, patch)
+        )
+    except ValueError:  # The note is free text: it may not name a real zone.
+        return
+    await _service(request).apply_settings(patch)
 
 
 @router.get("/attachments/workspace/{path:path}")

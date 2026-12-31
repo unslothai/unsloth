@@ -123,7 +123,7 @@ export function MemoryEditor({
     async (force = false): Promise<boolean> => {
       window.clearTimeout(timer.current);
       const open = doc.current;
-      if (!open || !open.dirty) return true;
+      if (!open || !(open.dirty || force)) return true;
       if (refused.current && !force) return false;
       setState("saving");
       setError(null);

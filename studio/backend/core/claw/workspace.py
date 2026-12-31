@@ -125,6 +125,12 @@ def made_by_agent(relative: str) -> bool:
     return folder not in ("inbox", "jobs") and "__pycache__" not in relative.split("/")
 
 
+def note_zone(text: str) -> Optional[str]:
+    """The time zone the owner's note, USER.md, gives."""
+    found = re.search(r"^- Timezone:[ \t]*(\S+)[ \t\r]*$", text, re.MULTILINE)
+    return found[1] if found else None
+
+
 def learned(
     name: str,
     text: str,

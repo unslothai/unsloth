@@ -235,6 +235,23 @@ def test_memory_files_refuse_a_stale_save_and_an_oversized_one(api):
         api("GET", f"files/{name}", status = 404)
 
 
+def test_a_time_zone_changed_in_the_note_moves_the_jobs(api):
+    zone = lambda: (api("GET", "settings")["timezone"], store.get_job("morning-news")["timezone"])
+    api("PATCH", "settings", {"timezone": "Europe/Rome"})
+    api("POST", "jobs", NEWS, status = 201)
+    etag = api("GET", "files/USER.md")["etag"]
+    note = "# User\n\n- Name: Ana\n- Timezone: {}\n"
+    api("PUT", "files/USER.md", {"text": note.format("Asia/Tokyo"), "etag": "old"}, status = 409)
+    assert zone() == ("Europe/Rome",) * 2
+    api("PUT", "files/USER.md", {"text": note.format("Asia/Tokyo"), "etag": etag})
+    assert zone() == ("Asia/Tokyo",) * 2
+    # Another line, or no real zone: the zone chosen in Settings since then stays.
+    api("PATCH", "settings", {"timezone": "Europe/Rome"})
+    for text in (note.format("Asia/Tokyo") + "- Likes: tea\n", note.format("Asia/To"), "# User\n"):
+        api("PUT", "files/USER.md", {"text": text})
+        assert zone() == ("Europe/Rome",) * 2
+
+
 def test_settings_validate_and_full_access_needs_permission(api, monkeypatch):
     settings = api("GET", "settings")
     assert settings["approvals"]["mode"] == "risky" and settings["approvals"]["heartbeat"] == "deny"

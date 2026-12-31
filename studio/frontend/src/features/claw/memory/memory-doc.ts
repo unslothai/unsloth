@@ -66,7 +66,8 @@ export class MemoryDoc {
 
   private async run(force: boolean): Promise<void> {
     let over = force;
-    while (this.dirty) {
+    // Over another version even a draft that reads as it did at first has to be written.
+    while (this.dirty || over) {
       const sent = this.draft;
       const { etag } = await this.save(this.name, sent, over ? null : this.etag);
       this.saved = sent;
