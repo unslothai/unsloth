@@ -225,7 +225,7 @@ def test_memory_files_refuse_a_stale_save_and_an_oversized_one(api):
     api("PUT", "files/USER.md", {"text": user, "etag": opened["etag"]})
     api("PUT", "files/USER.md", {"text": "other", "etag": opened["etag"]}, status = 409)
     assert api("GET", "files/USER.md")["text"] == user
-    memory = "# Memory\n\n## Work\n- **Acme** ships\n- Language:\n- [ ] Call `Bo`\n1. c\n2. d"
+    memory = "# Memory\n\n## Work\n- **Acme** ships\n- Language:\n- [x] Paid Cy\n- [ ] Call `Bo`\n1. c\n2. d"
     api("PUT", "files/MEMORY.md", {"text": memory})
     learned = {item["name"]: item["learned"] for item in api("GET", "files")["files"]}
     assert learned["SOUL.md"] == [] and learned["USER.md"] == ["Name: Ana"]

@@ -136,6 +136,9 @@ def learned(
         line = line.strip()
         if not line or line in stock or line.startswith(("#", "```", "---", "<!--")):
             continue
+        # A task that is done says nothing about what the agent still does.
+        if re.match(r"[-*+]\s+\[[xX]\]", line):
+            continue
         line = (
             re.sub(r"^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?", "", line)
             .replace("**", "")
