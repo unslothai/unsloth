@@ -291,6 +291,25 @@ def test_each_batched_clip_matches_its_solo_render(monkeypatch, saved):
     )
 
 
+def test_every_clip_of_a_batch_gets_the_models_negative_prompt_or_its_own(monkeypatch, saved):
+    backend = _backend(monkeypatch)
+    default = backend._state.family.default_negative_prompt
+    assert default
+    backend.begin_generate(
+        prompt = "a cat", seed = 1, video_id = "lead", batch_open = True, negative_prompt = "", **_SHAPE
+    )
+    backend.begin_generate(prompt = "a dog", seed = 2, video_id = "blank", join = True, **_SHAPE)
+    backend.begin_generate(
+        prompt = "a fox", seed = 3, video_id = "own", join = True, negative_prompt = "rain", **_SHAPE
+    )
+    assert backend.seal_batch() == 3
+    _wait_idle(backend)
+    recorded = {name: saved[name][1]["negative_prompt"] for name in ("lead", "blank", "own")}
+    assert recorded == {"lead": "", "blank": default, "own": "rain"}
+    _solo(backend, "a dog", 2, "solo", negative_prompt = default)
+    _assert_same_clip(saved, "blank", "solo")
+
+
 @pytest.mark.parametrize("target_row", [0, 1, 2])
 def test_a_neighbours_prompt_and_seed_never_change_a_clip(monkeypatch, saved, target_row):
     """Fixed execution shape (three rows); only the neighbours change."""
@@ -357,7 +376,7 @@ def test_an_out_of_memory_batch_renders_its_clips_one_at_a_time(monkeypatch, sav
     monkeypatch.setattr(pipe_cls, "__call__", _call)
     _batch(backend, [("a cat", 1, "b-cat"), ("a dog", None, "b-dog")])
     assert calls[0] == ["a cat", "a dog"] and calls[1:] == ["a cat", "a dog"]
-    assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
+    _assert_same_clip(saved, "b-cat", "solo-cat")
     # Unseeded: the rerun replays the seed drawn for the batch, and the recipe returns it.
     assert set(saved) == {"solo-cat", "solo-dog", "b-cat", "b-dog"}
     assert isinstance(saved["b-dog"][1]["seed"], int)
@@ -591,8 +610,8 @@ def test_auto_step_cache_keeps_clips_apart(monkeypatch, saved):
     monkeypatch.setattr(pipe_cls, "__call__", _call)
     _batch(backend, [("a cat", 1, "b-cat"), ("a dog", 2, "b-dog")])
     assert calls == ["a cat", "a dog"]
-    assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
-    assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
+    _assert_same_clip(saved, "b-cat", "solo-cat")
+    _assert_same_clip(saved, "b-dog", "solo-dog")
 
 
 def _hold_steps(monkeypatch, backend):
@@ -815,6 +834,7 @@ class _TwoCardCalls:
             card = "partner" if threading.current_thread().name == "unsloth-vae-split" else "load"
             self.count[card] += 1
             if self.count[card] == 1:
+                self.together.wait()  # each card is past its stop check
                 if card == where:
                     then()
                 self.together.wait()

@@ -64,6 +64,7 @@ def _write(path, formats):
     makers = {
         "FP8": (_fp8, {"quant_algo": "FP8"}),
         "MXFP8": (lambda w: _mxfp8(w)[0], {"quant_algo": "MXFP8", "group_size": 32}),
+        "MXFP8_SCALE": (lambda w: _mxfp8(w, "weight_scale")[0], {"quant_algo": "MXFP8"}),
         "NVFP4": (_nvfp4, {"quant_algo": "NVFP4", "group_size": 16}),
     }
     state, layers = {}, {}
@@ -123,9 +124,10 @@ NVFP4 = {name: "NVFP4" for name in ("q_proj", "k_proj", "v_proj", "gate_proj", "
     [
         NVFP4 | {"o_proj": "NVFP4", "down_proj": "NVFP4"},
         NVFP4 | {"o_proj": "MXFP8", "down_proj": "MXFP8"},
+        NVFP4 | {"o_proj": "MXFP8_SCALE", "down_proj": "MXFP8_SCALE"},
         NVFP4 | {"o_proj": "FP8", "down_proj": "FP8"},
     ],
-    ids = ["nvfp4", "mxfp8", "fp8"],
+    ids = ["nvfp4", "mxfp8", "mxfp8_scale", "fp8"],
 )
 def test_a_modelopt_checkpoint_loads_the_same_through_the_disk(tmp_path, formats, capsys):
     path = _write(str(tmp_path / "model"), formats)
@@ -140,7 +142,7 @@ def test_a_modelopt_checkpoint_loads_the_same_through_the_disk(tmp_path, formats
 
 @pytest.mark.parametrize("on_disk", [True, False], ids = ["disk", "ram"])
 @pytest.mark.parametrize("packed", [True, False], ids = ["packed", "unpacked"])
-@pytest.mark.parametrize("other", ["NVFP4", "MXFP8", "FP8"])
+@pytest.mark.parametrize("other", ["NVFP4", "MXFP8", "MXFP8_SCALE", "FP8"])
 def test_a_modelopt_checkpoint_loads_the_same_through_the_loader(
     tmp_path, monkeypatch, other, packed, on_disk
 ):

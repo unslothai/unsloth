@@ -60,6 +60,15 @@ def test_image_and_video_presets_persist_independently(monkeypatch):
     assert video["customPresets"] == []
 
 
+def test_a_cleared_negative_prompt_is_not_an_untouched_one(monkeypatch):
+    client = _client(monkeypatch)
+    url = "/api/settings/generation-presets/video"
+    for sent, kept in (({"negativeCleared": True}, True), ({}, None)):
+        state = {"currentParams": {"negativePrompt": "", **sent}, "activePreset": "Default"}
+        assert client.put(url, json = state).status_code == 200
+        assert client.get(url).json()["currentParams"]["negativeCleared"] is kept
+
+
 def test_preset_payload_rejects_per_run_or_unknown_fields(monkeypatch):
     client = _client(monkeypatch)
     payload = {

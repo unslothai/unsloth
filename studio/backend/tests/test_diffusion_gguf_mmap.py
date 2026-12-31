@@ -333,3 +333,43 @@ def test_bf16_norm_gguf_loads_and_runs_through_from_single_file(tmp_path, dtype)
         return_dict = False,
     )[0]
     assert out.shape == (1, 16, 16) and bool(torch.isfinite(out).all())
+
+
+def _sixteen_bit(path, kind):
+    writer = gguf.GGUFWriter(str(path), "flux")
+    ones = np.ones((1024, 2048), dtype = np.float16)
+    data = ones if kind is T.F16 else gguf.quants.quantize(ones.astype(np.float32), T.BF16)
+    shape = None if kind is T.F16 else data.shape
+    for i in range(3):  # 12 MiB
+        writer.add_tensor(f"blocks.{i}.weight", data, raw_shape = shape, raw_dtype = kind)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
+
+
+@needs_posix
+def test_a_file_whose_weights_are_converted_needs_ram_for_them(tmp_path, monkeypatch):
+    from core.inference import diffusion_memory as dm
+    from core.inference.diffusion_batched import HostMemoryLoadError
+
+    free = {"room": (5, 6)}
+    monkeypatch.setattr(dm, "linux_host_room_mib", lambda: free["room"])
+    f16, bf16 = (
+        _sixteen_bit(tmp_path / "m-F16.gguf", T.F16),
+        _sixteen_bit(tmp_path / "m-BF16.gguf", T.BF16),
+    )
+    with pytest.raises(
+        HostMemoryLoadError, match = "m-F16.gguf needs .* BF16 file of the same model"
+    ):
+        gm.refuse_cast_without_ram(f16, torch.bfloat16)
+    with pytest.raises(HostMemoryLoadError, match = "m-BF16.gguf needs .* Q8_0"):
+        gm.refuse_cast_without_ram(bf16, torch.float16)  # a card without bfloat16
+    gm.refuse_cast_without_ram(bf16, torch.bfloat16)
+    gm.refuse_cast_without_ram(f16, torch.float16)
+    monkeypatch.setenv(gm.GGUF_MMAP_ENV, "0")  # the whole file is read into RAM either way
+    gm.refuse_cast_without_ram(f16, torch.bfloat16)
+    monkeypatch.delenv(gm.GGUF_MMAP_ENV)
+    for free["room"] in ((12, 0), (6, 6), None):  # swap counts; not Linux or unreadable: as before
+        gm.refuse_cast_without_ram(f16, torch.bfloat16)

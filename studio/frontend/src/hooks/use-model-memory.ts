@@ -3,12 +3,11 @@
 
 // Deep paths: the chat barrel imports this, a cycle that blanks dev pages.
 import { estimateKvCache } from "@/features/chat/api/chat-api";
+import { plannedGpuMemoryMode } from "@/features/chat/lib/gpu-placement";
 import {
-  CHAT_GPU_MEMORY_MODE_KEY,
   CHAT_SPECULATIVE_TYPE_KEY,
 } from "@/features/chat/stores/chat-runtime-keys";
 import {
-  readPersistedGpuMemoryMode,
   readPersistedSpeculativeType,
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
@@ -136,7 +135,6 @@ function subscribeToConfigChanges(onChange: () => void): () => void {
 /** Function: import cycles can leave these consts in TDZ. */
 const watchedStorageKeys = () => [
   PER_MODEL_CONFIG_STORAGE_KEY,
-  CHAT_GPU_MEMORY_MODE_KEY,
   CHAT_SPECULATIVE_TYPE_KEY,
 ];
 
@@ -153,7 +151,7 @@ let configsDirty = true;
 function readConfigEpoch(): number {
   const pin = useChatRuntimeStore.getState();
   const pinSignature = `${(pin.selectedGpuIds ?? []).join(",")} ${pin.selectedGpuIndexKind ?? ""} ${pin.speculativeType ?? ""}`;
-  const prefSignature = `${readPersistedGpuMemoryMode()} ${readPersistedSpeculativeType()} ${pinSignature}`;
+  const prefSignature = `${readPersistedSpeculativeType()} ${pinSignature}`;
   if (prefSignature !== lastPrefSignature) {
     lastPrefSignature = prefSignature;
     configEpoch += 1;
@@ -184,11 +182,12 @@ function pinnedContext(config: PerModelConfig | undefined): number | undefined {
 }
 
 function budgetIsMeaningful(config: PerModelConfig | undefined): boolean {
-  const mode = config?.gpuMemoryMode ?? readPersistedGpuMemoryMode();
-  if (mode === "manual") return false;
   const sessionPin = useChatRuntimeStore.getState().selectedGpuIds;
   if (sessionPin != null && sessionPin.length > 0) return false;
   if (!config) return true;
+  if (config.gpuMemoryMode && plannedGpuMemoryMode(config.gpuMemoryMode, -1) === "manual") {
+    return false;
+  }
   if (extraArgsOwnPlacement(config.llamaExtraArgs)) return false;
   if (extraArgsShapeKvCache(config.llamaExtraArgs)) return false;
   if (extraArgsAddResidentFiles(config.llamaExtraArgs)) return false;
