@@ -235,8 +235,14 @@ def _shares(sizes: dict[str, int], budget: int) -> dict[str, int]:
     return shares
 
 
+def _approved(name: str) -> str:
+    from core.claw import rules
+    text = rules.approved(name)
+    return _read(name) if text is None else text
+
+
 def shown_files() -> dict[str, str]:
-    return {name: _read(name) for name in (*dict(PERSONA_FILES), MEMORY_FILE)}
+    return {name: _approved(name) for name in (*dict(PERSONA_FILES), MEMORY_FILE)}
 
 
 def persona_sections(
@@ -472,7 +478,7 @@ def edit_note(path: str) -> str:
 
 
 def identity_name() -> Optional[str]:
-    for line in _read("IDENTITY.md").splitlines():
+    for line in _approved("IDENTITY.md").splitlines():
         match = re.match(r"^\s*[-*]?\s*\**name\**\s*:\s*(.+?)\s*$", line, flags = re.IGNORECASE)
         if match and match.group(1).strip("*_ "):
             return match.group(1).strip("*_ ")[:60]

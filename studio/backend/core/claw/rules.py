@@ -56,6 +56,15 @@ def wrote(name: str, text: str) -> None:
             _known[name] = text
 
 
+def approved(name: str) -> Optional[str]:
+    """A rule file's text while calls run, None if the file itself has it. A command in the background can
+    have changed the file long before it ends and the change is put back: no prompt may show that."""
+    with _lock:
+        if name not in _known or _allowed[name] > 0:
+            return None
+        return _known[name].replace("\r\n", "\n")
+
+
 def _begin(root: str, named: set[str]) -> None:
     global _running
     with _lock:
