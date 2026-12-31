@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { DiffusionGenerateRequest, GalleryImage } from "../api";
+import type { GalleryImage } from "../api";
+import { MARKS_NOTE } from "../edit-bar/edit-geometry";
 
 type Sourced = Pick<GalleryImage, "id" | "sources">;
 
@@ -23,23 +24,7 @@ export function restorableSlots(image: Sourced): RestoreSlots | null {
   };
 }
 
-// Pins are part of the picture, so without the closing paragraph about them the model draws them too.
+// Pins are part of the picture, so without the sentence about them the model draws them too.
 export function explainedEdit<T extends { instruction: string }>(edit: T | null, prompt: string): T | null {
-  const explanation = edit?.instruction.split("\n\n").at(-1) ?? "";
-  return edit && prompt.includes(explanation) ? edit : null;
-}
-
-// A localized layer takes the marks slot, so the picture with its pins is kept as the source instead.
-export function viewerReplayFields(
-  edit: { original: string; instruction: string; title: string },
-  prompt: string,
-  galleryId: string | null,
-  localized: boolean,
-): Pick<DiffusionGenerateRequest, "source_image_id" | "viewer_marked" | "source_image" | "saved_prompt"> {
-  if (localized) return { source_image_id: undefined };
-  return {
-    viewer_marked: true,
-    source_image: galleryId ? undefined : edit.original,
-    saved_prompt: prompt.trim() === edit.instruction ? edit.title : undefined,
-  };
+  return edit && (prompt.includes(MARKS_NOTE) || prompt.trim() === edit.instruction.trim()) ? edit : null;
 }

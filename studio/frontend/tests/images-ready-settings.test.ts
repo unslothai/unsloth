@@ -12,7 +12,7 @@ const { DEFAULT_SIZE_LIMITS } = await import("../src/features/images/image-size.
 const { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } = await import("../src/features/images/lib/quality-tiers.ts");
 const { upscaledSize } = await import("../src/features/images/lib/upscale-size.ts");
 const { estimateSeconds } = await import("../src/features/images/lib/time-estimate.ts");
-const { explainedEdit, restorableSlots, viewerReplayFields } = await import("../src/features/images/lib/edit-history.ts");
+const { explainedEdit, restorableSlots } = await import("../src/features/images/lib/edit-history.ts");
 const { describePrompt } = await import("../src/features/images/edit-bar/edit-geometry.ts");
 
 const image = (fields: Partial<GalleryImage>): GalleryImage =>
@@ -106,26 +106,19 @@ test("restored pins go out again only with the words that explain them", () => {
     const edit = { instruction: describePrompt("Keep it sunny", marks) };
     assert.equal(explainedEdit(edit, edit.instruction), edit);
     assert.equal(explainedEdit(edit, edit.instruction.replace("sunny", "dark")), edit);
+    const longer = { instruction: `${edit.instruction}\n\nAdd a tree` };
+    assert.equal(explainedEdit(longer, longer.instruction.replace("a tree", "two trees")), longer);
     assert.equal(explainedEdit(edit, "Put a tree behind the cars"), null);
   }
+  const rewritten = { instruction: "The car at pin 1 is blue." };
+  assert.equal(explainedEdit(rewritten, rewritten.instruction), rewritten);
   assert.equal(explainedEdit(null, "a red kite"), null);
   assert.match(readSrc("features/images/images-page.tsx"), /explainedEdit\(restoredEdit, prompt\)/);
 });
 
-test("restored pins stay in the kept source when a localized layer is added", () => {
-  const edit = { original: "clean", instruction: "At pin 1: blue", title: "blue" };
-  const sent = (localized: boolean) => ({
-    init_image: "marked",
-    source_image_id: "gallery",
-    ...viewerReplayFields(edit, edit.instruction, "gallery", localized),
-  });
-  assert.deepEqual(JSON.parse(JSON.stringify(sent(true))), { init_image: "marked" });
-  assert.deepEqual(JSON.parse(JSON.stringify(sent(false))), {
-    init_image: "marked",
-    source_image_id: "gallery",
-    viewer_marked: true,
-    saved_prompt: "blue",
-  });
+test("restored pins are not combined with a localized layer", () => {
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /viewerReplayFields\(viewerEdit, prompt, initSourceId, Boolean\(condFields\?\.localized_edit\)\)/);
+  assert.match(page, /const hasPins = explainedEdit\(viewerEdit, prompt\) !== null;\s*const localizedMode = hasPins \? null : /);
+  assert.match(page, /const localizedMode = viewerEdit \? null : localizedModeFor\(pickedLocalizedMode\);/);
+  assert.match(page, /value=\{localizedMode \?\? "off"\}\s*disabled=\{hasPins\}/);
 });

@@ -308,7 +308,7 @@ import { isCloudRun } from "./lib/connection-run";
 import { ExtendPreview, type ExtendSides } from "./tool-stage";
 import { imageSourceUrl, listImageVersions, readImageSources } from "./image-sources-api";
 import { CompareSlider } from "./compare-slider";
-import { explainedEdit, restorableSlots, viewerReplayFields } from "./lib/edit-history";
+import { explainedEdit, restorableSlots } from "./lib/edit-history";
 import {
   currentMediaCatalog,
   type DownloadOffer,
@@ -2364,7 +2364,9 @@ export function ImagesPage({
     (picked: LocalizedEditMode | null) => (picked && conditioning?.localized_edit_modes?.includes(picked) ? picked : null),
     [conditioning],
   );
-  const localizedMode = localizedModeFor(pickedLocalizedMode);
+  // Restored pins and a localized layer would need the same slot in the saved picture.
+  const hasPins = explainedEdit(viewerEdit, prompt) !== null;
+  const localizedMode = hasPins ? null : localizedModeFor(pickedLocalizedMode);
   const multiImageEdit = !unifiedEdit && Boolean(conditioning?.multi_image_edit);
   const referenceResolutions = conditioning?.reference_resolutions ?? [];
   const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
@@ -6327,7 +6329,7 @@ export function ImagesPage({
     const initImage = restoredEdit && !viewerEdit ? restoredEdit.original : shownImage;
     const effectiveSteps = maxSteps === null ? form.steps : Math.min(form.steps, maxSteps);
     const batchSize = Math.min(pickedBatchSize, maxBatch);
-    const localizedMode = localizedModeFor(pickedLocalizedMode);
+    const localizedMode = viewerEdit ? null : localizedModeFor(pickedLocalizedMode);
     const cfg = guidanceFixed ? effectiveGuidance : guidance;
     const negativeEngaged = negativeEngagedFor(cfg, form);
     const controlnetEngaged = controlnetRuns(form);
@@ -6550,7 +6552,11 @@ export function ImagesPage({
         batch_size: batchSize,
         source_image_id: usesInit ? (initSourceId ?? undefined) : undefined,
         ...(viewerEdit && (isEdit || isReference)
-          ? viewerReplayFields(viewerEdit, prompt, initSourceId, Boolean(condFields?.localized_edit))
+          ? {
+              viewer_marked: true,
+              source_image: initSourceId ? undefined : viewerEdit.original,
+              saved_prompt: prompt.trim() === viewerEdit.instruction ? viewerEdit.title : undefined,
+            }
           : {}),
         snapback: isEdit && snapback ? true : undefined,
         init_image: condInit,
@@ -9096,10 +9102,15 @@ export function ImagesPage({
                   {conditioning?.localized_edit_modes?.length ? (
                     <PanelField
                       label="Localize"
-                      hint="Point the edit at a region. It guides a generative edit: the model redraws the whole image and is asked to change the marked area, so pixels outside it are not guaranteed to stay identical."
+                      hint={
+                        hasPins
+                          ? "The restored notes already mark where to edit. Replace the text to use this instead."
+                          : "Point the edit at a region. It guides a generative edit: the model redraws the whole image and is asked to change the marked area, so pixels outside it are not guaranteed to stay identical."
+                      }
                     >
                       <Select
                         value={localizedMode ?? "off"}
+                        disabled={hasPins}
                         onValueChange={(v) => {
                           setLocalizedMode(v === "off" ? null : (v as LocalizedEditMode));
                           setStageView("paint");
