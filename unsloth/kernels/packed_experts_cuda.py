@@ -229,11 +229,11 @@ extern "C" __global__ void packed_experts_rows(const int* __restrict__ counts, i
   rows[m] = make_int4(e, first, first + counts[e], 0);
 }
 
-// step and line: the bytes from one expert to the next and from one of its rows to the next.
+// GAPS: apart and wide are the bytes from one expert to the next and from one of its rows to the next.
 // Up to S rows of one expert share a block. A lane takes 4 of every 16 of K and one row of each of WN groups of 8 of N.
 extern "C" __global__ void __launch_bounds__(SPLIT * 32) packed_experts(
     const u16* __restrict__ X, const u8* __restrict__ W, const signed char* __restrict__ grid, const int4* __restrict__ rows, const u16* __restrict__ add,
-    u16* __restrict__ Y, int M, int N, int K, int step, int line) {
+    u16* __restrict__ Y, int M, int N, int K, int apart, int wide) {
   __shared__ float part[SPLIT * 4][WN * 8][S];
 #if LUT
   __shared__ Codes lut[256];
@@ -244,7 +244,13 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) packed_experts(
   const int4 who = rows[m];
   if ((m - who.y) % S) return;
   const int team = min(S, who.z - m), first = blockIdx.x * WN * 8, units = K / 64;
-  const u8* expert = W + (size_t)who.x * step;
+#if GAPS
+  const size_t line = wide;
+  const u8* expert = W + (size_t)who.x * apart;
+#else
+  const size_t line = (size_t)(K / QK) * BS;
+  const u8* expert = W + (size_t)who.x * N * line;
+#endif
 #if LUT
   for (int i = threadIdx.x; i < 256; i += SPLIT * 32) lut[i] = pair(LEVEL(i & 15), LEVEL(i >> 4));
   __syncthreads();
@@ -428,15 +434,13 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
     if packed.data_ptr() & 15:
         return False
     values, size = TYPES[kind]
-    line = K // values * size
-    step = N * line
-    if not packed.is_contiguous():
-        # A half of a gate and up stack is read where it lies, between the rows of the other half.
-        step, line = packed.stride()[:2]
-        if (step | line) & 15:
+    # A half of a gate and up stack is read where it lies, between the rows of the other half. A kernel of its own: with
+    # both steps as arguments, whole stacks took up to 14% longer.
+    gaps, apart, wide = not packed.is_contiguous(), 0, 0
+    if gaps:
+        apart, wide = packed.stride()[:2]
+        if (apart | wide) & 15 or apart >= 1 << 31:
             return False
-    if step >= 1 << 31:
-        return False
     wn, split, share = config or _config(M, K, kind, C.arch(x.device.index))
     index = x.device.index
     defines = {
@@ -449,6 +453,7 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
         "SPLIT": split,
         "S": share,
         "ACT": 1,
+        "GAPS": gaps,
     }
     first = E._ready(index, "packed_experts_rows", defines, _ROWS, 256, _SOURCE)
     main = E._ready(index, "packed_experts", defines, _MAIN, 32 * split, _SOURCE)
@@ -468,8 +473,8 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
             M,
             N,
             K,
-            step,
-            line,
+            apart,
+            wide,
         ),
         -(N // -(8 * wn)),
         M,
