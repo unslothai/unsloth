@@ -5084,8 +5084,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       };
     }
   } catch {
-    options?.abortSignal?.throwIfAborted();
+    // The server can finish loading after the send was stopped.
     toast.dismiss(toastId);
+    options?.abortSignal?.throwIfAborted();
     hadNonTrustFailure = true;
     return {
       loaded: false,

@@ -657,7 +657,7 @@ const toast: any = Object.assign(
       EVENTS.push({ kind: "toast.warning", msg, description: opts?.description }),
     error: (msg: string, opts?: any) =>
       EVENTS.push({ kind: "toast.error", msg, description: opts?.description }),
-    dismiss: () => EVENTS.push({ kind: "toast.dismiss" }),
+    dismiss: (id: string) => EVENTS.push({ kind: "toast.dismiss", id }),
     info: (msg: string) => EVENTS.push({ kind: "toast.info", msg }),
   },
 );
@@ -1583,6 +1583,19 @@ def test_a_failed_last_used_model_is_kept_and_named_on_the_fallback():
         "llama-server was stopped by the operating system"
     )
     assert _toasts(out, "toast.error") == []
+
+
+def test_stopping_a_send_dismisses_the_last_model_toast_when_load_completes():
+    out = _run(
+        "scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS },"
+        " lastLoaded: { id: GEMMA.repo_id, kind: 'gguf', ggufVariant: 'UD-Q4_K_XL' },"
+        " load: (payload) => { globalThis.__stopSend(); return LOADED(payload); } })"
+    )
+
+    assert out["result"] == {"thrown": "AbortError"}
+    assert _toasts(out, "toast.message")[-1]["msg"] == "Loading last used model…"
+    assert [e["id"] for e in _toasts(out, "toast.dismiss")] == ["toast-id"]
+    assert _toasts(out, "toast.success") == []
 
 
 def test_a_last_used_model_that_loads_is_still_recorded_without_a_warning():
