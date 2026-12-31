@@ -761,7 +761,7 @@ _CP_TP_RL_MATCH = {
 }
 # (mode, data parallel sizes a test ran it with)
 _CP_TP_RL_FORMATS = ((("lora",), (1, 2)), (("qlora", "full"), (1,)))
-_CP_TP_MODES = "tests/test_cp_tp_rl_gloo.py::test_cp_x_tp_training_modes_match_one_process"
+_CP_TP_MODES = "tests/test_cp_tp_rl_modes*_gloo.py::test_cp_x_tp_training_modes_match_one_process"
 _PARITY = _GLOO + "test_cp_x_tp_from_unsloth_parallel_matches_one_process"
 _CP_TP_CUDA = "tests/test_cp_tp_cuda.py::test_cp_x_tp_fast_model_matches_one_gpu"
 _CP_TP_CUDA_RUNS = (
@@ -771,7 +771,7 @@ _CP_FP8 = (
     "tests/test_cp_low_precision_gloo.py::test_fp8_lora_with_per_token_scales_matches_one_process"
 )
 _CP_RL_FAMILIES = (
-    "tests/test_cp_tp_rl_gloo.py::"
+    "tests/test_cp_tp_rl_hf_attention_gloo.py::"
     "test_rl_context_parallel_on_other_hf_attention_matches_one_process"
 )
 _CP_TP_RUNS = _GLOO + "test_cp_x_tp_packed_rows_and_full_finetuning_match_one_process"
@@ -1265,7 +1265,7 @@ _MOE_PP_BLOCK_COMPILE = {
         "[1f1b|gpipe]"
     ),
 }
-_PP4_MOE = "tests/test_pp_driver_gloo.py::test_pp4_moe_with_checkpointing_matches_one_process"
+_PP4_MOE = "tests/test_pp_driver_moe_gloo.py::test_pp4_moe_with_checkpointing_matches_one_process"
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
 _MOE_CP2 = "tests/test_cp_moe_trainer_gloo.py::test_cp2_moe_trainer_matches_one_process"
 _MOE_CP2_GC = (
@@ -1337,7 +1337,7 @@ def _ep_pp_proof(family, precision, split):
 
 
 _PP_DRIVER_MOE = (
-    "tests/test_pp_driver_gloo.py::"
+    "tests/test_pp_driver_moe_gloo.py::"
     "test_pp2_moe_router_loss_of_preference_trainers_matches_one_process"
 )
 _KIMI_MOE = "tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process"
@@ -1801,7 +1801,9 @@ def _moe_cells():
                         if precision != "qlora" and not more:
                             four = {**two, "pp": (4,), "packing": (False,)}  # only padded rows ran
                             rl = {"trainer": ("dpo", "grpo", "other_rl")}
-                            one_moe = "KTO and GRPO: Qwen3-MoE only (tests/test_pp_driver_gloo.py)"
+                            one_moe = (
+                                "KTO and GRPO: Qwen3-MoE only (tests/test_pp_driver_{,moe_}gloo.py)"
+                            )
                             rows += [
                                 (
                                     "two stages, preference and RL trainers",
@@ -2032,7 +2034,7 @@ _PP_ENGAGED = "tests/test_pp_env_engagement_gloo.py::test_pp_env_composed_axis_e
 _PP_API = "tests/test_pp_fsdp2_gloo.py::"
 _TP_ENV = "tests/test_tp_env_gloo.py::"
 _TP_PARITY = _TP_ENV + "test_env_tp2_x_dp2_trainer_matches_one_process"
-_TP_RESUME = _TP_ENV + "test_env_tp_checkpoint_resume_equals_uninterrupted"
+_TP_RESUME = "tests/test_tp_env_resume_gloo.py::test_env_tp_checkpoint_resume_equals_uninterrupted"
 _LEGACY_EAGER = "eager: no compiled region"
 _LEGACY_NOTE = (
     "not measured here: SFTTrainer / TRL trainers, other families, QLoRA, sdpa / flash attention, gradient "
@@ -2111,7 +2113,7 @@ SWAP_AXES = {
 }
 # First match wins, so these come before the per-family rows.
 _CP_MOE_DEFAULTS = (
-    "tests/test_cp_tp_rl_gloo.py::"
+    "tests/test_cp_tp_rl_*_gloo.py::"
     "test_context_parallel_on_vision_language_and_moe_models_matches_one_process"
 )
 _CP_MOE_ROUTER_LOSS = ("qwen3_moe", "qwen3_5_moe", "qwen4_moe", "qwen4_exp")
@@ -2250,6 +2252,28 @@ _CP_MOE_CELLS = tuple(
     )
     for compiled, case in runs.items()
 )
+# cp x dp and cp x ep on two cp ranks: each trainer against one process.
+_CP_MOE_LAYOUTS = (
+    "tests/test_cp_moe_layouts_*_gloo.py::test_context_parallel_with_replicas_or_expert_parallel"
+)
+_CP_MOE_LAYOUT_CELLS = tuple(
+    dataclasses.replace(
+        cell,
+        name = f"{cell.name}, with {axis}",
+        match = {**cell.match, "dp": dp, "ep": ep},
+        parity = f"{_CP_MOE_LAYOUTS}[*-{case}]",
+        engagement = f"{_CP_MOE_LAYOUTS}[*-{case}] (seq / cp tokens, own cp group, sharded experts under ep)",
+        compile = cell.compile
+        if cell.min_torch is None
+        else f"{_CP_MOE_LAYOUTS}[*-{case}] (graph breaks / recompiles <= one process)",
+        note = f"unsloth_checkpointing: {_CP_MOE_LAYOUTS}[*-{case}]",
+    )
+    for cell in _CP_MOE_CELLS
+    for axis, dp, ep, case in (
+        ("dp", (2,), _ONE, "dp2_cp2-*"),
+        ("ep", (1, 2), (2,), "dp2_ep2_cp2-*|*-ep2_cp2-*"),
+    )
+)
 _PP_MOE_TRAINERS = "tests/test_moe_pp_trainers_gloo.py::test_pp2_moe_trainers_match_one_process"
 _PP_MOE_RL_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
 _PP_MOE_CELLS = tuple(
@@ -2332,6 +2356,7 @@ _PP_MOE_SHARED_CELLS = tuple(
 CELLS = (
     CELLS
     + _CP_MOE_CELLS
+    + _CP_MOE_LAYOUT_CELLS
     + _PP_MOE_CELLS
     + _PP_MOE_SHARED_CELLS
     + _moe_cells()
@@ -2546,7 +2571,38 @@ _CHANGES = (
     ("mode", "lora", "load_in_4bit = False"),
     ("compile", "eager", "UNSLOTH_COMPILE_DISABLE=1"),
 )
+_LAYOUT = ("pp", "dp", "cp", "tp", "ep")
 _AXES = (("cp", "context parallel"), ("pp", "pipeline parallel"), ("tp", "tensor parallel"))
+
+
+def _layout_words(query: Query) -> str:
+    words = " x ".join(
+        f"{name} {getattr(query, name)}" for name in _LAYOUT if getattr(query, name) > 1
+    )
+    return words + (", FSDP2" if query.fsdp2 else "")
+
+
+def _smaller_layout(query: Query) -> Query | None:
+    """The closest layout below the asked one that runs with the same settings and keeps its cp, pp or tp axis."""
+    import itertools
+
+    sizes = [
+        [n for n in dict.fromkeys((getattr(query, name), 2, 1)) if n <= getattr(query, name)]
+        for name in _LAYOUT
+    ]
+    found = [dataclasses.replace(query, **dict(zip(_LAYOUT, s))) for s in itertools.product(*sizes)]
+    found += [dataclasses.replace(q, fsdp2 = False) for q in found if query.fsdp2]
+    found = [q for q in found if q != query and (q.dp > 1 or not q.fsdp2)]
+    changed = [sum(getattr(q, n) != getattr(query, n) for n in (*_LAYOUT, "fsdp2")) for q in found]
+    size = [q.pp * q.dp * q.cp * q.tp * q.ep for q in found]
+    for _, _, other in sorted(zip(changed, (-n for n in size), found), key = lambda row: row[:2]):
+        if any(getattr(query, n) > 1 and getattr(other, n) > 1 for n, _ in _AXES):
+            try:
+                check(other, plain = False)
+                return other
+            except NotImplementedError:
+                continue
+    return None
 
 
 def _in_plain_words(query: Query) -> str:
@@ -2554,6 +2610,8 @@ def _in_plain_words(query: Query) -> str:
     import itertools
 
     axes = " and ".join(words for name, words in _AXES if getattr(query, name) > 1)
+    asked, smaller = f"{axes} ({_layout_words(query)})", _smaller_layout(query)
+    runs = f"the layout {_layout_words(smaller)}" if smaller else ""
     trainer = {"other_rl": "this trainer", "trainer": "this trainer"}.get(
         query.trainer, query.trainer.upper()
     )
@@ -2576,8 +2634,11 @@ def _in_plain_words(query: Query) -> str:
             except NotImplementedError:
                 continue
             words = " and ".join(words for *_, words in picked)
-            return f"{trainer} with {axes} does not run on this model yet, but it runs with {words}"
-    return f"{axes} does not run on this model with these settings yet: run it without {axes}"
+            other_way = f", or with {runs}" if runs else ""
+            return f"{trainer} with {asked} does not run on this model yet, but it runs with {words}{other_way}"
+    if runs:
+        return f"{trainer} with {asked} does not run on this model yet, but it runs with {runs}"
+    return f"{asked} does not run on this model with these settings yet: run it without {axes}"
 
 
 def check(

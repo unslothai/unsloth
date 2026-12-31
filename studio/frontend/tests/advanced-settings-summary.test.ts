@@ -33,6 +33,7 @@ const defaultState = {
   finetuneLanguageLayers: DEFAULT_HYPERPARAMS.finetuneLanguageLayers,
   finetuneAttentionModules: DEFAULT_HYPERPARAMS.finetuneAttentionModules,
   finetuneMLPModules: DEFAULT_HYPERPARAMS.finetuneMLPModules,
+  finetuneAudioLayers: DEFAULT_HYPERPARAMS.finetuneAudioLayers,
   loraRank: DEFAULT_HYPERPARAMS.loraRank,
   loraAlpha: DEFAULT_HYPERPARAMS.loraAlpha,
   loraDropout: DEFAULT_HYPERPARAMS.loraDropout,

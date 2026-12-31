@@ -5,10 +5,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { AudioSourceSelection } from "../src/features/audio/audio-run-request.ts";
+import type { AudioSourceStatus } from "../src/features/audio/hooks/audio-source-state.ts";
 import type { useAudioSource } from "../src/features/audio/hooks/use-audio-source.ts";
 import { jsxRuntime, open, react, zustandCreate } from "./helpers/component-view.ts";
 import { loose } from "./helpers/loose-stubs.ts";
+import { registerBundlerResolver } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+registerBundlerResolver();
+const sourceState = await import("../src/features/audio/hooks/audio-source-state.ts");
 
 type Source = ReturnType<typeof useAudioSource>;
 
@@ -164,11 +169,13 @@ test("a chosen recording is looked for once, and one that is gone says so", asyn
   assert.deepEqual((await draw()).status(), {
     phase: "error",
     message: "This clip was deleted. Pick another one.",
+    gone: true,
   });
   kept.value = { ...clip, kind: "voice" };
   assert.deepEqual((await draw()).status(), {
     phase: "error",
     message: "This saved voice was deleted. Pick another one.",
+    gone: true,
   });
   kept.value = { ...clip, kind: "input" };
   assert.equal((await draw()).phase(), "expired");
@@ -223,4 +230,95 @@ test("leaving Transcribe keeps the upload unless a newer source takes its place"
   session++;
   await land("last.wav");
   assert.equal(store.getState().source, null);
+});
+
+async function transcribePage(source: AudioSourceSelection) {
+  const store = zustandCreate(() => ({ source }));
+  const statuses: AudioSourceStatus[] = [];
+  const { TranscribePage } = loadWithStubs<{ TranscribePage: Parameters<typeof open>[0] }>(
+    new URL("../src/features/audio/pages/transcribe-page.tsx", import.meta.url),
+    loose({
+      react,
+      "react/jsx-runtime": jsxRuntime,
+      "../hooks/audio-source-state": sourceState,
+      "../hooks/use-audio-source": { useAudioSource: use },
+      "../stores/audio-transcribe-store": { useAudioTranscribeStore: store },
+    }),
+  );
+  let startedAt: number | null = null;
+  const view = open(TranscribePage, () => ({
+    active: true,
+    busy: null,
+    switches: { sourceHint: "" },
+    onSourceStatusChange: (status: AudioSourceStatus) => void statuses.push(status),
+    sendHandlersFor() {},
+    transcription: {
+      live: { phase: "off", stop() {}, clearError() {} },
+      transcriptDetails: {},
+      transcriptionStartedAt: startedAt,
+      transcriptionFinishedAt: null,
+      confirmTranscriptReplacement: () => true,
+      clearTranscript() {},
+      setTranscriptionStartedAt() {},
+    },
+  }));
+  await view.settle();
+  return {
+    store,
+    view,
+    status: () => statuses.at(-1),
+    add: async (file: File) => {
+      view.find("input", { type: "file" })[0].props.onChange({ target: { files: [file] } });
+      await view.settle();
+    },
+    run: async () => {
+      startedAt = 1;
+      store.setState({});
+      await view.settle();
+    },
+    ways: () =>
+      [...view.find("AddButton").map(({ props }) => props.label), ...view.find("PickSound").map(() => "library")],
+  };
+}
+const oldClip = { kind: "clip", id: "old", name: "Old", durationS: 9 } as const;
+
+test("Transcribe says that a picked clip was deleted, and offers the library again", async () => {
+  alive = false;
+  const { view, ways, status } = await transcribePage(oldClip);
+  alive = true;
+  assert.equal(view.find("Chosen").length, 0);
+  assert.equal(view.find("AddHere")[0].props.problem, "This clip was deleted. Pick another one.");
+  assert.deepEqual(ways(), ["Add a file", "library"]);
+  assert.equal(sourceState.sourceLost(status()!), true);
+  view.close();
+});
+
+test("a file Transcribe refuses says why and leaves the old one in place", async () => {
+  const { view, store, add, ways, status, run } = await transcribePage(oldClip);
+  const said = () => view.find("Chosen")[0].props.problem ?? null;
+  assert.equal(said(), null);
+  for (const [file, reason] of [
+    [new File([], "empty.wav"), /empty/],
+    [new File(["x"], "a.png", { type: "image/png" }), /not an audio file/],
+  ] as const) {
+    await add(file);
+    assert.match(said(), reason);
+    assert.equal(store.getState().source, oldClip);
+    assert.equal(sourceState.sourceLost(status()!), false);
+    assert.deepEqual(ways(), ["Use another file"]);
+  }
+  await run();
+  assert.equal(said(), null);
+  view.close();
+});
+
+test("a refused file does not make a deleted clip usable again", async () => {
+  alive = false;
+  const { view, add, status } = await transcribePage(oldClip);
+  await add(new File([], "empty.wav"));
+  alive = true;
+  assert.equal(view.find("Chosen").length, 0);
+  assert.match(view.find("AddHere")[0].props.problem, /empty/);
+  assert.equal(sourceState.sourceLost(status()!), true);
+  view.close();
 });

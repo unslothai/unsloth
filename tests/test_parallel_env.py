@@ -784,6 +784,7 @@ def test_declarations_accept_what_composes():
 
 
 def test_every_cell_carries_three_kinds_of_evidence_that_exist():
+    import glob
     import os
     import re
 
@@ -800,11 +801,14 @@ def test_every_cell_carries_three_kinds_of_evidence_that_exist():
             if ref.startswith("eager:"):
                 assert cell.match["compile"] == ("eager",), cell.name
                 continue
-            tests = re.findall(r"(tests/[\w.]+\.py)::(\w+)", ref)
+            tests = re.findall(r"(tests/[\w.*]+\.py)::(\w+)", ref)
             assert tests and ref.startswith("tests/"), ref
             for path, name in tests:
-                with open(os.path.join(os.path.dirname(here), path), encoding = "utf-8") as f:
-                    assert f"def {name}(" in f.read(), ref
+                sources = []
+                for file in glob.glob(os.path.join(os.path.dirname(here), path)):
+                    with open(file, encoding = "utf-8") as f:
+                        sources.append(f.read())
+                assert any(f"def {name}(" in source for source in sources), ref
     assert caps.markdown_table("cells").count("\n") == len(caps.CELLS) + 1
 
 
@@ -1123,7 +1127,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
         two = _q(cp = 2, cp_backend = "ulysses", **{**moe_q, **extra})
         assert caps.cell_status(two)[0] == "supported", (extra, caps.cell_status(two))
         caps.check(two)
-        for more in (dict(cp = 4), dict(dp = 2), dict(cp_backend = "ring")):
+        for more in (dict(cp = 4), dict(dp = 4), dict(cp_backend = "ring")):
             wider = dataclasses.replace(two, **more)
             assert caps.cell_status(wider)[0] != "supported", (extra, more)
     caps.check(_q(dp = 2, cp = 2, fsdp2 = True, cp_backend = "ulysses", **moe_q))

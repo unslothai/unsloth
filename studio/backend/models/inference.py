@@ -388,7 +388,7 @@ class LoadRequest(BaseModel):
             "Speculative decoding mode for GGUF models. Canonical values: "
             "'auto' (platform-aware: DSpark when the model ships a sidecar, "
             "else DFlash when it ships one, else MTP on MTP GGUFs, ngram-mod "
-            "fallback for sub-3B), "
+            "fallback for sub-3B models without a Radeon GPU (ROCm) that holds the head too), "
             "'mtp' (force draft-mtp only on both GPU and CPU), "
             "'dspark' (force a draft-dspark sidecar), "
             "'dflash' (force a draft-dflash sidecar), "
@@ -2350,6 +2350,10 @@ class _InferenceRuntimeFields(BaseModel):
             "repo labels it; None when it runs with the table its quant ships with."
         ),
     )
+    vision_needs_gpu: bool = Field(
+        False,
+        description = "Whether only the text part of a vision model is loaded because there is no GPU.",
+    )
     vision_disabled_by_user: bool = Field(
         False,
         description = (
@@ -2651,7 +2655,8 @@ class LoadProgressResponse(BaseModel):
         description = (
             "Load phase: 'fit' (llama-server's --fit is searching for a layer "
             "placement and reads no weights yet), 'mmap' (weights paging into "
-            "RAM via mmap), 'downloading' (a managed engine such as Strata is "
+            "RAM via mmap), 'check' (llama-server is up and the rest of the files is "
+            "still compared with their checksums), 'downloading' (a managed engine such as Strata is "
             "downloading the model itself, or the load is fetching the projector "
             "or drafter named in 'file'; bytes are of that download), 'ready' "
             "(llama-server reported healthy), or null "
@@ -3576,6 +3581,10 @@ class ChatCompletionRequest(BaseModel):
     )
     image_generator: Optional[str] = Field(
         None, min_length = 1, description = "Downloaded image generator for this local chat request."
+    )
+    image_generator_build: Optional[Literal["full", "diffusers", "sd_cpp"]] = Field(
+        None,
+        description = "Build of image_generator to load: the 16-bit model, or its GGUF on one engine. Unset: Auto.",
     )
     confirm_paid_images: Optional[bool] = Field(
         None,
@@ -7132,6 +7141,9 @@ class DiffusionDownloadPlanResponse(BaseModel):
         "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
         "PyTorch and this install has none; null otherwise.",
     )
+    engine: Optional[Literal["diffusers", "sd_cpp", "mlx"]] = Field(
+        None, description = "Engine the files are planned for; null when no family was resolved."
+    )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
         description = "Explicit transformer precision (int8, fp8, nvfp4, mxfp8) -> why a request for it would be "
@@ -7586,6 +7598,11 @@ class DiffusionStatusResponse(BaseModel):
         description = "Engine UNSLOTH_DIFFUSION_ENGINE pins (diffusers | sd_cpp); a load's own engine pick "
         "is ignored while set. Null when unset.",
     )
+    native_unused_settings: Optional[Dict[str, Dict[str, str]]] = Field(
+        None,
+        description = "Load setting -> value -> why it does nothing on the native engine (stable-diffusion.cpp). Sent when the "
+        "loaded pick runs or can run on it, and always on an install without PyTorch.",
+    )
     native_engine_eligible: bool = Field(
         False,
         description = "Whether the loaded pick is a GGUF of a family the native sd.cpp engine can run "
@@ -7703,6 +7720,14 @@ class DiffusionStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    slower_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs uncompiled and slower, and what to install (null when it does not)",
+    )
+    slower_command: Optional[str] = Field(
+        None,
+        description = "The install command in slower_notice (null when it has none)",
     )
     processor_notice: Optional[str] = Field(
         None,
@@ -9673,6 +9698,11 @@ class VideoStatusResponse(BaseModel):
         "loaded model (the model has no such encoder file and no way to make it, or the card cannot run it), or null when it "
         "can be asked for. Null as a whole when nothing is loaded.",
     )
+    native_unused_settings: Optional[Dict[str, Dict[str, str]]] = Field(
+        None,
+        description = "Load setting -> value -> why it does nothing on the native engine (stable-diffusion.cpp). Null when the "
+        "loaded model runs on PyTorch.",
+    )
     precision_options_card: Optional[int] = Field(
         None,
         description = "The PHYSICAL GPU id (the index space of gpu_ids and the UI's GPU picker, not the torch "
@@ -9883,6 +9913,14 @@ class VideoStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    slower_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs uncompiled and slower, and what to install (null when it does not)",
+    )
+    slower_command: Optional[str] = Field(
+        None,
+        description = "The install command in slower_notice (null when it has none)",
     )
     processor_notice: Optional[str] = Field(
         None,

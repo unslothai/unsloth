@@ -124,10 +124,12 @@ test("marks reach the model as notes, plain words untouched", () => {
 });
 
 const mediaNames = await import("../src/lib/loaded-media-name.ts");
+const loadTarget = await import("../src/lib/diffusion-pipeline-load-target.ts");
 type Model = { kind: string; id: string; label: string };
 const models = loadWithStubs<{
   chosenModel: (models: Model[], picked: { id: string; over: string | null } | null, known: boolean) => Model | null;
   storedPick: (text: string | null) => { id: string; over: string | null } | null;
+  missingPick: (models: Model[], picked: { id: string; over: string | null; also?: string } | null) => object | null;
   editModels: (status: object | null, downloaded: object[], connected: object[]) => Model[];
   editRequest: (model: Model, ask: object) => Record<string, unknown>;
   maxReferences: (model: object) => number;
@@ -214,6 +216,7 @@ const editJob = (stubs: Record<string, unknown>) =>
     "../connection-run": connectionRun,
     "./edit-download": {},
     "./edit-models": models,
+    "@/lib/diffusion-pipeline-load-target": loadTarget,
     "./edit-unfinished": { unfinishedKey: () => "k1", rememberEdit: () => {}, forgetEdit: () => {} },
     "@/lib/gallery-flags": { notifyGalleryChanged: () => {} },
     ...stubs,
@@ -223,7 +226,7 @@ test("an edit sent while its model downloads runs once it loads, and stopping ne
   const calls: unknown[][] = [];
   const downloads = loadWithStubs<{ useEditDownload: zustand.StoreApi<{ now: { onDisk: () => void } | null }> }>(
     new URL("../src/features/images/edit-bar/edit-download.ts", import.meta.url),
-    { zustand },
+    { zustand, "@/lib/diffusion-pipeline-load-target": loadTarget },
   );
   const job = editJob({
     "@/lib/toast": { toast: { success: () => {}, error: (...said: unknown[]) => calls.push(["error", ...said]) } },
@@ -249,6 +252,71 @@ test("an edit sent while its model downloads runs once it loads, and stopping ne
   await edit;
   assert.deepEqual(calls, [["load", true], ["edit", "loaded"]]);
   assert.equal(downloads.useEditDownload.getState().now, null);
+});
+
+test("files a downloaded model still needs are fetched before its load, which makes room for it", async () => {
+  type Now = { offer: { entries: { repoId: string }[] }; onDisk: () => void; failed: () => void };
+  const downloads = loadWithStubs<{ useEditDownload: zustand.StoreApi<{ now: Now | null }> }>(
+    new URL("../src/features/images/edit-bar/edit-download.ts", import.meta.url),
+    { zustand, "@/lib/diffusion-pipeline-load-target": loadTarget },
+  );
+  const now = () => downloads.useEditDownload.getState().now;
+  const calls: unknown[][] = [];
+  let plan: object | null = null;
+  const job = editJob({
+    "@/lib/toast": { toast: { success: () => {}, error: (...said: unknown[]) => calls.push(["error", ...said]) } },
+    "../api": {
+      getDiffusionDownloadPlan: async (body: { model_path: string }) => {
+        calls.push(["plan", body.model_path]);
+        if (!plan) throw new Error("offline");
+        return plan;
+      },
+      loadDiffusionModel: async (body: { local_files_only?: boolean }) => calls.push(["load", body.local_files_only]),
+      getDiffusionLoadProgress: async () => ({ phase: "ready" }),
+      getDiffusionStatus: async () => status,
+      enqueueDiffusionImage: async () => ({ status: "cancelled" }),
+    },
+    "./edit-download": downloads,
+  });
+  const [model] = editModels(null, [{ ...onDisk, loaded: false }], []);
+  const send = async () => {
+    calls.length = 0;
+    const edit = job.startEdit({ key: "k", tool: "describe", model, request: () => ({}) });
+    await new Promise((resolve) => setTimeout(resolve));
+    return edit;
+  };
+  const entry = { repo_id: "u/encoder", files: ["a"], bytes: 5, gguf_filename: null, checkpoint: false };
+
+  plan = { entries: [entry] };
+  const edit = job.startEdit({ key: "k", tool: "describe", model, request: () => ({}) });
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(calls, [["plan", "u/klein"]], "no load while the files are on their way");
+  assert.deepEqual(now()?.offer.entries.map(({ repoId }) => repoId), ["u/encoder"]);
+  now()?.onDisk();
+  await edit;
+  assert.deepEqual(calls, [["plan", "u/klein"], ["load", true]]);
+
+  calls.length = 0;
+  const stopped = job.startEdit({ key: "k", tool: "describe", model, request: () => ({}) });
+  await new Promise((resolve) => setTimeout(resolve));
+  job.stopEdit();
+  assert.equal(await stopped, false);
+  assert.deepEqual(calls, [["plan", "u/klein"]], "stopped: nothing was unloaded, and nothing failed");
+
+  calls.length = 0;
+  const failed = job.startEdit({ key: "k", tool: "describe", model, request: () => ({}) });
+  await new Promise((resolve) => setTimeout(resolve));
+  now()?.failed();
+  assert.equal(await failed, false);
+  assert.deepEqual(calls.map(([what]) => what), ["plan", "error"], "a failed download is said once, and nothing was unloaded");
+  assert.equal(now(), null);
+
+  plan = { entries: [] };
+  await send();
+  assert.deepEqual(calls, [["plan", "u/klein"], ["load", undefined]]);
+  plan = null;
+  await send();
+  assert.deepEqual(calls, [["plan", "u/klein"], ["load", undefined]], "without an answer the load decides, as before");
 });
 
 test("an edit never goes on in the next account after a sign-out", async () => {
@@ -325,6 +393,36 @@ test("a picture never goes to a connected model the user did not pick", () => {
   assert.equal(chosenModel([local, cloud], "local:gone:", true), local);
 });
 
+test("no other model takes the place of the picked one: Send says that it cannot be used", () => {
+  const { chosenModel, missingPick } = models;
+  const klein = { ...onDisk, loaded: false };
+  const turbo = { id: "local:Qwen/turbo:", over: null };
+  assert.equal(chosenModel(editModels(null, [klein], [hosted]), turbo, true), null);
+  assert.equal(missingPick(editModels(null, [klein], [hosted]), turbo), turbo);
+  const [loaded] = editModels(status, [onDisk], []);
+  assert.equal(chosenModel([loaded], { ...turbo, over: loaded.id }, true), null, "picked while the loaded one was there");
+  assert.equal(chosenModel([loaded], turbo, true), loaded, "loaded after the pick");
+  assert.equal(missingPick([loaded], turbo), null);
+  assert.equal(missingPick(editModels(null, [klein], []), null), null, "nothing was picked");
+  const cloud = { id: "p1:gone", over: null };
+  assert.equal(chosenModel(editModels(null, [klein], []), cloud, true), null);
+
+  const bar = readSrc("features/images/edit-bar/image-edit-bar.tsx");
+  assert.match(bar, /if \(gone\) toast\.info\(t\("imageEdit\.pickGone", \{ model: gone \}\)\);\s*setWaiting/);
+});
+
+test("a pick finds its model under the name it had while loaded and the one it has on disk", () => {
+  const { chosenModel, storedPick } = models;
+  const row = { model_path: "Qwen/turbo", repo_id: "unsloth/turbo-FP8", gguf_filename: null };
+  const [loaded] = editModels({ ...status, repo_id: "unsloth/turbo", gguf_filename: null }, [{ ...row, loaded: true }], []);
+  const { id, also } = loaded as Model & { also?: string };
+  const picked = { id, over: id, also };
+  const later = editModels(null, [{ ...row, loaded: false }, { ...onDisk, loaded: false }], []);
+  assert.equal(chosenModel(later, picked, true), later[0]);
+  assert.equal(chosenModel(later, { id: "local:unsloth/turbo-FP8:", over: null }, true), later[0]);
+  assert.deepEqual(storedPick(JSON.stringify({ ...picked, label: "Turbo" })), { ...picked, label: "Turbo" });
+});
+
 test("the loaded model edits, unless another one was picked while it was loaded", () => {
   const { chosenModel, storedPick } = models;
   const other = { name: "u/other", model_path: "u/other", repo_id: "u/other", gguf_filename: null };
@@ -340,7 +438,7 @@ test("the loaded model edits, unless another one was picked while it was loaded"
 });
 
 const offerStubs = Object.fromEntries(
-  ["@hugeicons/core-free-icons", "@hugeicons/react", "react", "@/components/ui/button", "@/components/ui/dropdown-menu", "@/components/ui/info-hint", "@/features/hub/download-manager", "@/features/hub/stores/hf-token-store", "@/features/media-catalog/use-media-catalog", "@/features/media-catalog/use-starter-cards", "@/features/model-picker/components/model-selector/model-catalog", "@/hooks/use-host-class", "@/i18n", "@/lib/loaded-media-name", "@/lib/diffusion-pipeline-load-target", "../api", "../examples/fox-watercolor.webp", "../examples/fox.webp", "../lib/model-note", "./edit-offer.css", "react/jsx-runtime"].map((name) => [name, {}]),
+  ["@hugeicons/core-free-icons", "@hugeicons/react", "react", "@/components/ui/button", "@/components/ui/dropdown-menu", "@/components/ui/info-hint", "@/features/hub/download-manager", "@/features/hub/stores/hf-token-store", "@/features/media-catalog/use-media-catalog", "@/features/media-catalog/use-starter-cards", "@/features/model-picker/components/model-selector/model-catalog", "@/hooks/use-host-class", "@/i18n", "@/lib/loaded-media-name", "@/lib/diffusion-pipeline-load-target", "./edit-download", "../api", "../examples/fox-watercolor.webp", "../examples/fox.webp", "../lib/model-note", "./edit-offer.css", "react/jsx-runtime"].map((name) => [name, {}]),
 );
 
 test("an offered model says in one short line whether it fits, in every language", () => {
@@ -513,6 +611,7 @@ test("a queued edit the server no longer knows is reported, and one lost answer 
   const job = editJob({
     "@/lib/toast": { toast: { error: (...words: unknown[]) => said.push(words) } },
     "../api": {
+      getDiffusionDownloadPlan: async () => ({ entries: [] }),
       loadDiffusionModel: async () => {},
       getDiffusionLoadProgress: async () => {
         asked += 1;

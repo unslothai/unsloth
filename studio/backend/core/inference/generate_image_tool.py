@@ -295,9 +295,61 @@ def _installed_offers(
     return offers
 
 
+_LORA_LOADS: dict[tuple, tuple[float, Optional[int]]] = {}
+_LORA_LOADS_TTL_S = 300.0
+
+
+def _lora_load_missing(pick, fam, offer: _ChatLora, dense: bool) -> Optional[int]:
+    from core.inference import chat_media_swap, media_locality
+    from core.inference.media_model_index import _hf_cache_epoch
+
+    key = (
+        pick,
+        dense,
+        chat_media_swap.request_image_build.get(),
+        media_locality.planned_gpu_ordinal(),
+        _hf_cache_epoch(),
+    )
+    known = _LORA_LOADS.get(key)
+    if known is not None and time.monotonic() - known[0] < _LORA_LOADS_TTL_S:
+        return known[1]
+    loras = [{"id": offer.id, "weight": offer.weight_default}]
+    missing, _build = chat_media_swap.build_on_disk(pick, loras)
+    if missing is None and media_locality.offline_seed_cached(pick, fam, loras):
+        missing = 0
+    if missing is None:
+        return None
+    for old in [k for k in _LORA_LOADS if k[-1] != key[-1]]:
+        _LORA_LOADS.pop(old, None)
+    _LORA_LOADS[key] = (time.monotonic(), missing)
+    return missing
+
+
+def _loadable_offers(pick, fam, offers: list[_ChatLora]) -> tuple[list[_ChatLora], dict[str, str]]:
+    from core.inference.chat_media_swap import lora_needs_download
+    from core.inference.diffusion_denoiser_prequant import hosted_int8_takes_lora_files
+
+    usable, waiting = [], {}
+    part = getattr(fam, "denoiser_attr", None) or "transformer"
+    for offer in offers:
+        dense = not hosted_int8_takes_lora_files(
+            fam, [(offer.id, offer.weight_default)], local_files_only = True
+        )
+        missing = _lora_load_missing(pick, fam, offer, dense)
+        if missing == 0:
+            usable.append(offer)
+        else:
+            waiting[offer.id] = lora_needs_download(pick.model_id, missing, part)
+    return usable, waiting
+
+
 def swap_loras(name: Optional[str]) -> list[_ChatLora]:
+    return _swap_loras(name)[0]
+
+
+def _swap_loras(name: Optional[str]) -> tuple[list[_ChatLora], dict]:
     if not name:
-        return []
+        return [], {}
     from core.inference import diffusion_lora
     from core.inference.chat_media_swap import resolve_swap_pick
     from core.inference.diffusion import resolve_model_kind
@@ -313,27 +365,30 @@ def swap_loras(name: Optional[str]) -> list[_ChatLora]:
             e for e in diffusion_lora.list_loras() if e.source == "local" or _hub_lora_cached(e)
         ]
         if not entries or (pick := resolve_swap_pick(name)) is None:
-            return []
+            return [], {}
         pick = normalized_pick(pick)
         fam = detected_image_family(pick)
-        # Without its own denoiser weights the load would have to download them to bake an adapter.
-        if fam is None or fam.name in _MERGES_LORAS_AT_LOAD or denoiser_missing(pick):
-            return []
+        if fam is None or fam.name in _MERGES_LORAS_AT_LOAD:
+            return [], {}
         engine = predicted_engine(pick, fam, with_loras = True)
-        if diffusion_lora.lora_unavailable_reason(
+        about = {"family": fam.name}
+        if reason := diffusion_lora.lora_unavailable_reason(
             engine = engine,
             family = fam.name,
             model_kind = resolve_model_kind(pick.gguf_filename, pick.model_kind),
             transformer_quant = None,
         ):
-            return []
+            return [], {**about, "lora_unavailable_reason": reason}
         fitting = [
             e for e in entries if not e.families or fam.name in {f.lower() for f in e.families}
         ]
-        return list(_installed_offers(fitting, engine = engine).values())
+        offers = list(_installed_offers(fitting, engine = engine).values())
+        if offers and denoiser_missing(pick):
+            offers, about["loras_waiting"] = _loadable_offers(pick, fam, offers)
+        return offers, about
     except Exception as exc:  # noqa: BLE001
         logger.debug("generate_image: LoRA discovery for %s failed: %s", name, exc)
-        return []
+        return [], {}
 
 
 def _fmt_weight(weight: float) -> str:
@@ -397,9 +452,12 @@ def _lora_selection(
         for item in raw:
             lora_id = item.get("id") if isinstance(item, dict) else item
             if isinstance(lora_id, str) and lora_id.strip():
-                why = _tp_unfit(lora_id.strip(), _catalog_entry(lora_id.strip()), status)
+                entry = _catalog_entry(lora_id.strip())
+                why = _tp_unfit(lora_id.strip(), entry, status)
                 if why:
                     raise ValueError(f"{why}. Omit loras.")
+                if why := _installed_but_unusable(lora_id.strip(), entry, status):
+                    raise ValueError(why)
         raise ValueError(
             "no LoRA is available to the chat for the loaded image model. Omit loras, or install and "
             "pick adapters on the Images page."
@@ -445,6 +503,25 @@ def _tp_unfit(lora_id: str, entry, status: dict) -> Optional[str]:
     )
 
 
+def _installed_but_unusable(lora_id: str, entry, status: dict) -> Optional[str]:
+    if waiting := (status.get("loras_waiting") or {}).get(lora_id):
+        return waiting
+    family = str(status.get("family") or "").strip().lower()
+    if entry is None or not family or (entry.source != "local" and not _hub_lora_cached(entry)):
+        return None
+    if entry.families and family not in {f.lower() for f in entry.families}:
+        return (
+            f"LoRA '{lora_id}' is built for {', '.join(entry.families)}, not {family}. Omit loras."
+        )
+    quant = str(status.get("transformer_quant") or "").strip().lower()
+    if status.get("supports_lora") is True and quant in _BAKING_SCHEMES:
+        return (
+            f"LoRA '{lora_id}' is installed, but the loaded {quant.upper()} model takes a LoRA only while it "
+            "loads. Load the model with it on the Images page, or omit loras."
+        )
+    return None
+
+
 def _unknown_lora(lora_id: str, offers: dict, status: dict) -> str:
     available = ", ".join(list(offers)[:_MAX_LISTED_LORAS])
     family = str(status.get("family") or "").strip()
@@ -452,11 +529,13 @@ def _unknown_lora(lora_id: str, offers: dict, status: dict) -> str:
     why = _tp_unfit(lora_id, entry, status)
     if why:
         return f"{why}. Available: {available}."
-    if entry is not None and entry.families and family:
+    if entry is not None and entry.families and family and family not in entry.families:
         return (
             f"LoRA '{lora_id}' is built for {', '.join(entry.families)}, not the loaded {family} "
             f"model. Available: {available}."
         )
+    if why := _installed_but_unusable(lora_id, entry, status):
+        return f"{why} Available: {available}."
     return f"unknown LoRA '{lora_id}'. Available: {available}."
 
 
@@ -1042,7 +1121,8 @@ def _run_with_swap(arguments, prompt, workdir, cancel_event, timeout, account, l
     loras = None
     if arguments.get("loras") and (name := chat_media_swap.default_image_model()):
         try:
-            loras = _lora_selection(arguments["loras"], {}, swap_loras(name))
+            offers, about = _swap_loras(name)
+            loras = _lora_selection(arguments["loras"], about, offers)
         except ValueError as exc:
             return f"Error: invalid generate_image arguments: {exc}"
         loras = [lora for lora in loras or () if lora["weight"]] or None

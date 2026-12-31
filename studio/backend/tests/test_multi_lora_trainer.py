@@ -1086,12 +1086,21 @@ def test_a_forward_that_ignores_the_hidden_state_flag_keeps_the_logits_loss(
 ):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     calls = _count_hidden_losses(monkeypatch)
+    base = _base()
+    forward = base.forward
+
+    def ignores_the_flag(*args, **kwargs):  # Unsloth's own Llama forward of older versions reads it
+        with monkeypatch.context() as m:
+            m.delenv("UNSLOTH_RETURN_HIDDEN_STATES", raising = False)
+            return forward(*args, **kwargs)
+
+    base.forward = ignores_the_flag
     seen = []
     real = mlt._hidden_state_head
     monkeypatch.setattr(
         mlt, "_hidden_state_head", lambda model: seen.append(real(model)) or seen[-1]
     )
-    events, _, _ = _run(monkeypatch, MEMBERS[:1])
+    events, _, _ = _run(monkeypatch, MEMBERS[:1], base = base)
     assert seen and seen[0] is not None and calls == []
     losses = _final(events, "job_a")[0]
     assert len(losses) == EXPECTED_STEPS["job_a"] and all(math.isfinite(x) for x in losses)
