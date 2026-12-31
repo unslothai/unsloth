@@ -1701,7 +1701,7 @@ def _released_layout(names):
 
 
 _ENGRAM_FULL_SAVE = [0]
-# A save changes the config and unsloth_zoo patches the experts until it ends: one at a time.
+# A save changes the config, and unsloth_zoo's patch the experts, until it ends: one at a time.
 _ONE_SAVE = threading.RLock()
 
 

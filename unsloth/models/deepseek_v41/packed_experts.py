@@ -82,9 +82,7 @@ def _same_memory(a, b):
 
 
 def packed_stacks_by_parameter_name(model, state_dict, swapped):
-    """unsloth_zoo's save patch decodes the module's stack under the parameter's name, not supplied blocks + scales.
-
-    A stack that is not the live one takes its place; the caller puts back the (module, name, param) in `swapped`."""
+    """unsloth_zoo's save patch decodes stacks by parameter name, not blocks + scales; callers restore `swapped`."""
     out = state_dict  # copied only for a rename: transformers 5 frees a supplied dict as it writes
     for module_name, module in model.named_modules():
         for name in ("gate_up", "down"):
