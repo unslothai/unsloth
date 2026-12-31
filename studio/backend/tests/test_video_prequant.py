@@ -285,6 +285,15 @@ def test_the_h3_partition_task_matches_the_reference_workflow_name():
     assert fam.prequant_partition_tasks == (H3_TASK_REFERENCES,)
 
 
+@pytest.fixture
+def _not_a_mac(monkeypatch):
+    """A Mac refuses MiniMax-H3 pipelines before it looks at the precision."""
+    monkeypatch.setattr(
+        "core.inference.video.resolve_diffusion_device_target", _forced_target("cpu")
+    )
+
+
+@pytest.mark.usefixtures("_not_a_mac")
 def test_a_reference_load_is_refused_when_its_scheme_has_no_reference_artifact(monkeypatch):
     fam = _fam(
         name = "partitioned",
@@ -334,6 +343,7 @@ def test_a_modular_family_refuses_a_single_file_load_before_anything_downloads()
     assert "unsloth/MiniMax-H3-GGUF" in message
 
 
+@pytest.mark.usefixtures("_not_a_mac")
 def test_an_unavailable_transformer_quant_is_refused_with_the_workable_schemes():
     backend = VideoBackend()
     with pytest.raises(ValueError) as excinfo:
@@ -344,6 +354,7 @@ def test_an_unavailable_transformer_quant_is_refused_with_the_workable_schemes()
 
 
 @pytest.mark.parametrize("scheme", ["int8", "fp8"])
+@pytest.mark.usefixtures("_not_a_mac")
 def test_a_scheme_with_a_hosted_checkpoint_is_not_refused(scheme):
     backend = VideoBackend()
     try:
@@ -354,6 +365,7 @@ def test_a_scheme_with_a_hosted_checkpoint_is_not_refused(scheme):
         pass
 
 
+@pytest.mark.usefixtures("_not_a_mac")
 def test_auto_is_never_refused():
     backend = VideoBackend()
     try:
