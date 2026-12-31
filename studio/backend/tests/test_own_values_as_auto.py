@@ -1395,6 +1395,13 @@ def test_launch_facts_read_every_spelling():
     assert odd.draft_depth == odd.prompt_group == 0
 
 
+def test_room_for_a_prompt_is_no_switch_to_keep():
+    room = dict.fromkeys(L._PROMPT_ROOM_ENVS, "224")
+    own = OWN._replace(launch = ((), {**room, "LLAMA_KV_LEND": "1"}))
+    assert AUTO_FACTS._replace(launch = ((), {"LLAMA_KV_LEND": "1"})).keeps_switches(own)
+    assert not AUTO_FACTS._replace(launch = ((), room)).keeps_switches(own)
+
+
 def test_a_smaller_micro_batch_in_the_extra_arguments_keeps_lending(tmp_path):
     H.needs_fork()
     profiles = {"ub_args": {**AUTO, "extra_args": ["--ubatch-size", "1024"]}}

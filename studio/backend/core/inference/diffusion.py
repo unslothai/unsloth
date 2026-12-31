@@ -3234,6 +3234,7 @@ def _install_gguf_dim_restore(logger: Any) -> None:
         if getattr(original, "_unsloth_dim_restore", False):
             return
 
+        @functools.wraps(original)  # the load progress reads the signature
         def _restoring_loader(model, state_dict, *args: Any, **kwargs: Any):
             try:
                 state_dict = _restore_gguf_trimmed_dims(model, state_dict)

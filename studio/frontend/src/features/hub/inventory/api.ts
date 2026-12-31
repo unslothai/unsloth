@@ -425,6 +425,15 @@ export interface DeleteImpact {
   own_parts?: CachedCopyInfo[];
   /** Copies that must be deleted with this one, in the order the server deletes them. */
   delete_with?: CachedCopyInfo[];
+  own_files_blocking?: string[];
+  unread_folders?: string[];
+}
+
+export interface OrphanCompanions {
+  companions: CachedCopyInfo[];
+  total_bytes: number;
+  unread_folders?: string[];
+  withheld?: boolean;
 }
 
 export async function fetchDeleteImpact(
@@ -450,15 +459,9 @@ export async function fetchDeleteImpact(
   }
 }
 
-export async function fetchOrphanCompanions(): Promise<{
-  companions: CachedCopyInfo[];
-  total_bytes: number;
-}> {
+export async function fetchOrphanCompanions(): Promise<OrphanCompanions> {
   const response = await authFetch("/api/hub/orphan-companions");
-  return await parseJsonOrThrow<{
-    companions: CachedCopyInfo[];
-    total_bytes: number;
-  }>(response);
+  return await parseJsonOrThrow<OrphanCompanions>(response);
 }
 
 export async function deleteCachedModel(

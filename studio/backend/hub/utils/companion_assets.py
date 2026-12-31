@@ -9,12 +9,13 @@ import threading
 import uuid
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable, NamedTuple, Optional
 
 from loggers import get_logger
 
 from hub.utils.state_dir import state_root
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.scan_memo import memoized
 
 logger = get_logger(__name__)
 
@@ -22,16 +23,26 @@ logger = get_logger(__name__)
 _LINKS_FILENAME = "companion-assets.json"
 _LINKS_VERSION = 1
 _MAX_LINKS = 512
+_FOLDERS_FILENAME = "companion-local-folders.json"
+_MAX_LOCAL_FOLDERS = 32
 _MAX_BASES_PER_CHECKPOINT = 16
 # Serialises read-modify-write: a lost link can make a needed base look orphaned and be offered for removal.
 _WRITE_LOCK = threading.Lock()
 
 
-def _links_path(*, create: bool = False) -> Optional[Path]:
+class OwnFile(NamedTuple):
+    name: str
+    folder: str
+    file: Optional[str]
+    kind: str
+    family: object
+
+
+def _links_path(*, create: bool = False, name: str = _LINKS_FILENAME) -> Optional[Path]:
     root = state_root(create = create)
     if root is None:
         return None
-    return root / _LINKS_FILENAME
+    return root / name
 
 
 def _normalise(repo_id: Optional[str]) -> str:
@@ -76,12 +87,44 @@ def _retired_link_ids() -> frozenset[str]:
 
 
 def _write_companion_links(links: dict[str, list[str]]) -> bool:
-    path = _links_path(create = True)
-    if path is None:
-        return False
     if len(links) > _MAX_LINKS:
         links = dict(list(links.items())[-_MAX_LINKS:])
-    payload = {"version": _LINKS_VERSION, "links": links}
+    return _write_state(_links_path(create = True), {"version": _LINKS_VERSION, "links": links})
+
+
+def read_local_folders() -> list[str]:
+    path = _links_path(name = _FOLDERS_FILENAME)
+    try:
+        folders = json.loads(path.read_text(encoding = "utf-8")) if path else []
+    except (OSError, ValueError):
+        return []
+    return [f for f in folders if isinstance(f, str) and f] if isinstance(folders, list) else []
+
+
+def _record_local_folder(checkpoint: Path) -> None:
+    folder = str((checkpoint.parent if checkpoint.is_file() else checkpoint).absolute())
+    with _WRITE_LOCK:
+        folders = read_local_folders()
+        if folder not in folders[-1:]:
+            kept = [f for f in folders if f != folder]
+            _write_state(
+                _links_path(create = True, name = _FOLDERS_FILENAME),
+                [*kept, folder][-_MAX_LOCAL_FOLDERS:],
+            )
+
+
+def forget_local_folders(removed: str) -> None:
+    from hub.utils.paths import path_is_same_or_child
+    with _WRITE_LOCK:
+        folders = read_local_folders()
+        kept = [f for f in folders if not path_is_same_or_child(Path(f), Path(removed))]
+        if kept != folders:
+            _write_state(_links_path(create = True, name = _FOLDERS_FILENAME), kept)
+
+
+def _write_state(path: Optional[Path], payload) -> bool:
+    if path is None:
+        return False
     tmp = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex[:8]}")
     try:
         # NOT sort_keys: document order is the recency record the trim reads.
@@ -89,7 +132,7 @@ def _write_companion_links(links: dict[str, list[str]]) -> bool:
         os.replace(tmp, path)
         return True
     except OSError as exc:
-        logger.debug("Could not record companion links at %s: %s", path, exc)
+        logger.debug("Could not record %s: %s", path, exc)
         try:
             tmp.unlink()
         except OSError:
@@ -102,10 +145,11 @@ def record_companion_link(checkpoint_repo_id: str, base_repo_id: str) -> bool:
     base = (base_repo_id or "").strip()
     if not checkpoint or not base or _normalise(checkpoint) == _normalise(base):
         return False
-    if (
-        "/" not in checkpoint.replace("\\", "/").strip("/")
-        or Path(checkpoint).expanduser().exists()
-    ):
+    local = Path(checkpoint).expanduser()
+    if local.exists():
+        _record_local_folder(local)
+        return False
+    if "/" not in checkpoint.replace("\\", "/").strip("/"):
         return False
     if Path(base).expanduser().exists():
         return False
@@ -157,6 +201,10 @@ _HOSTED_GGUF_VAE = "gguf_vae"
 
 
 def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]:
+    return memoized("hosted_component_table", _build_hosted_component_table)
+
+
+def _build_hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]:
     table: dict[str, dict[str, set[tuple[str, str, str]]]] = {}
 
     def add(repo_id, names, owner, kind) -> None:
@@ -536,21 +584,14 @@ def _family_bases_for_names(repo_id: str, gguf_filenames: Iterable[Optional[str]
 
 
 def _family_bases(repo_id: str, gguf_filename: Optional[str] = None) -> set[str]:
+    fam = _detect_family(repo_id, gguf_filename)
+    return set() if fam is None else _bases_of(fam, repo_id, gguf_filename)
+
+
+def _bases_of(fam, repo_id: str, gguf_filename: Optional[str]) -> set[str]:
     """Returns both upstream and mirror ids, as either may be what is on disk."""
-    try:
-        from core.inference.diffusion_families import (
-            detect_family_for_pick,
-            resolve_base_repo,
-        )
-    except Exception as exc:  # noqa: BLE001 -- classification failure protects nothing new
-        logger.debug("Companion base derivation unavailable for %s: %s", repo_id, exc)
-        return set()
-    try:
-        fam = detect_family_for_pick(repo_id, gguf_filename)
-    except Exception:  # noqa: BLE001
-        return set()
-    if fam is None:
-        return set()
+    from core.inference.diffusion_families import resolve_base_repo
+
     bases = {resolve_base_repo(fam, None)}
     bases |= _curated_variant_bases(fam, repo_id, gguf_filename)
     # The native engine fetches VAE and encoder from their own repos; links miss older installs.
@@ -613,7 +654,9 @@ def _sd_cpp_component_specs(
     return specs
 
 
-def required_companion_asset_files(cache_scans) -> dict[str, set[str]]:
+def required_companion_asset_files(
+    cache_scans, own_files: Iterable[OwnFile] = ()
+) -> dict[str, set[str]]:
     pick_names = _cached_checkpoint_pick_names(cache_scans)
     files: dict[str, set[str]] = {}
     for repo_id in _cached_model_repo_ids(cache_scans):
@@ -624,7 +667,72 @@ def required_companion_asset_files(cache_scans) -> dict[str, set[str]]:
             for repo, filename in _sd_cpp_component_specs(fam, repo_id, name):
                 if filename:
                     files.setdefault(_normalise(repo), set()).add(filename)
+    for own in own_files:
+        for repo, filename in _own_native_files(own):
+            # A delete can only name top-level files.
+            if filename and "/" not in filename:
+                files.setdefault(_normalise(repo), set()).add(filename)
     return files
+
+
+def _own_native_files(own: OwnFile) -> set[tuple[str, str]]:
+    if own.file is None:
+        return set()
+    if own.kind == "image":
+        return _sd_cpp_component_specs(own.family, own.folder, own.file)
+    if not own.file.lower().endswith(".gguf") or not own.family.name.startswith(("ltx", "wan")):
+        return set()
+    try:
+        from core.inference.video_sd_cpp import native_files
+        return {
+            (item.repo, item.filename)
+            for item in native_files(own.family, own.folder, own.file)
+            if not Path(item.repo).is_absolute()
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Native files unavailable for %s: %s", own.name, exc)
+        return set()
+
+
+def _own_file_bases(own: OwnFile) -> set[str]:
+    if own.file is None:
+        return set()
+    if own.kind == "video":
+        from core.inference.video_families import resolve_video_base_repo
+        bases = {resolve_video_base_repo(own.family, None, own.folder)}
+        return _with_mirrors(bases | {repo for repo, _file in _own_native_files(own)})
+    from core.inference.diffusion_compat import klein_base_for_pick
+    from core.inference.diffusion_families import named_variant_base
+
+    named = named_variant_base(own.family, own.folder, own.file) or own.family.base_repo
+    try:
+        by_width = klein_base_for_pick(own.family, named, own.folder, own.file, allow_network = False)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not read the width of %s: %s", own.name, exc)
+        by_width = named
+    return _bases_of(own.family, own.folder, own.file) | _with_mirrors({named, by_width})
+
+
+def _own_pipeline_reads_hosted(own: OwnFile) -> bool:
+    if own.file is not None:
+        return False
+    from core.inference.model_ids import hf_cache_repo_id
+
+    fam = own.family
+    releases = _with_mirrors({fam.base_repo, *(getattr(fam, "named_variant_bases", ()) or ())})
+    return _fold(Path(hf_cache_repo_id(own.folder) or own.folder).name) in {
+        _fold(r.rsplit("/", 1)[-1]) for r in releases
+    }
+
+
+@lru_cache(maxsize = 1)
+def _video_companion_ids() -> frozenset[str]:
+    ids: set[str] = set()
+    for kind, fam in _family_tables():
+        if kind == "video":
+            pick = OwnFile("", "", "a-high_noise-Q8_0.gguf", kind, fam)
+            ids |= {fam.base_repo} | {repo for repo, _file in _own_native_files(pick) if repo}
+    return frozenset(_normalise(i) for i in _with_mirrors(ids))
 
 
 def _detect_family(repo_id: str, gguf_filename: Optional[str]):
@@ -686,7 +794,7 @@ def _mirror_pair_ids() -> set[str]:
 
 def is_companion_base(repo_id: str) -> bool:
     key = _normalise(repo_id)
-    if key in known_companion_base_ids():
+    if key in known_companion_base_ids() or key in _video_companion_ids():
         return True
     # Expand identities as required_companion_bases does, or a repack copy stays deletable.
     return any(
@@ -771,7 +879,10 @@ def _retired_copy_is_self_contained(repo_id: str, cache_scans) -> bool:
 
 
 def required_companion_bases(
-    cache_scans, *, ignore_repo_ids: Iterable[str] = ()
+    cache_scans,
+    *,
+    ignore_repo_ids: Iterable[str] = (),
+    own_files: Iterable[OwnFile] = (),
 ) -> dict[str, set[str]]:
     ignored = {_normalise(r) for r in ignore_repo_ids}
     links = read_companion_links()
@@ -793,7 +904,11 @@ def required_companion_bases(
             if not base_key or base_key in self_keys or _normalise(_canonical(base)) in self_keys:
                 continue
             required.setdefault(base_key, set()).add(repo_id)
-    _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignored)
+    own_files = tuple(own_files)
+    for own in own_files:
+        for base in _own_file_bases(own):
+            required.setdefault(_normalise(base), set()).add(own.name)
+    _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignored, own_files)
     return required
 
 
@@ -842,7 +957,14 @@ def _has_whole_vae(repo) -> bool:
     )
 
 
-def _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignored) -> None:
+def _add_hosted_dependents(
+    required,
+    cache_scans,
+    checkpoints,
+    pick_names,
+    ignored,
+    own_files = (),
+) -> None:
     table = _hosted_component_table()
     if not table:
         return
@@ -891,8 +1013,19 @@ def _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignor
                     required.setdefault(key, set()).add(dependents[key][0])
             except Exception:  # noqa: BLE001
                 continue
+    ggufs = {
+        key for key, names in pick_names.items() if any(n.lower().endswith(".gguf") for n in names)
+    }
+    for file in own_files:
+        whole = _own_pipeline_reads_hosted(file)
+        if file.file is None and not whole:
+            continue
+        key = os.path.join(file.folder, file.file or "")
+        depend(key, file.name, {(file.kind, str(file.family.name))}, whole)
+        if key.lower().endswith(".gguf"):
+            ggufs.add(key)
     for own, (repo_id, families, reads_denoisers) in dependents.items():
-        gguf = any(name.lower().endswith(".gguf") for name in pick_names.get(own, ()))
+        gguf = own in ggufs
         unread = set() if gguf else {_HOSTED_GGUF_VAE}
         if not reads_denoisers:
             unread |= {_HOSTED_DENOISER, _HOSTED_PIPELINE_ENCODER}

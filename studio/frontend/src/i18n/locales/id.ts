@@ -228,6 +228,7 @@ export const id = {
     noResult: "Model tidak menghasilkan gambar. Coba lagi.",
     loadFailed: "Tidak dapat memuat {model}. Buka sekali di halaman Gambar, lalu coba lagi.",
     cannotEdit: "{model} hanya dapat membuat gambar baru. Pilih model lain untuk mengedit gambar ini.",
+    pickGone: "{model} sedang tidak tersedia. Pilih model lain untuk pengeditan ini.",
     notExtended: "Gambar tidak dapat diperluas",
     notExtendedHint: "Model membiarkan tepi baru kosong. Tidak ada yang diubah.",
     notExtendedPaid: "Model membiarkan tepi baru kosong. Penyedia tetap menagih pesanan ini. Gambarnya muncul di galeri Anda dalam beberapa menit dengan tanda “{mark}”.",
@@ -6398,6 +6399,8 @@ export const id = {
         preferencePromptLength: "Panjang prompt maksimum harus lebih pendek dari panjang konteks.",
         embeddingLearningRateRange:
           "Masukkan laju pembelajaran embedding yang lebih besar dari 0 dan kurang dari 1.",
+        imageLoraTargetRequired:
+          "Tidak ada yang dilatih. Aktifkan lapisan vision atau bahasa, dan modul attention atau MLP.",
         cptLoraTargetRequired:
           "Pilih setidaknya satu modul proyeksi, seperti q_proj. embed_tokens dan lm_head dilatih bersama LoRA, bukan sendiri.",
         decisionColumnsMissing:
@@ -10072,6 +10075,8 @@ export const id = {
       ownParts: "Ini termasuk file model ini di {assets} ({size}).",
       retained: "{size} aset bersama tetap di disk: {assets} masih diperlukan oleh {models}.",
       freeable: "Ini juga menyisakan {size} aset bersama ({assets}) yang tidak diperlukan lagi oleh apa pun. Hapus dengan Kosongkan ruang di tab Di Perangkat.",
+      unread: "Unsloth tidak dapat membaca {path} saat ini. Model di sana mungkin memerlukan file ini.",
+      ownFiles: "{names} berada di salah satu folder Anda sendiri. Unsloth juga berhenti menghitungnya setelah Anda menghapus folder itu dari folder model.",
     },
     transport: {
       title: "Mode transfer berbeda",
