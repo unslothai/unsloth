@@ -131,6 +131,19 @@ def test_skipping_batches_keeps_the_epoch_with_an_older_accelerate(monkeypatch, 
     assert _batches(before_1_15(prepared(), 3)) != second[3:]
 
 
+def test_the_second_epoch_runs_after_a_negative_torch_seed():
+    with torch.random.fork_rng(devices = []):
+        torch.manual_seed(-1)
+        loader = torch.utils.data.DataLoader(
+            _Rows(range(32)), batch_size = 2, sampler = LengthGroupedSampler(2, lengths = _LENGTHS)
+        )
+        loader = prepare_data_loader(loader, num_processes = 1, process_index = 0, put_on_device = False)
+        first = sum(_batches(loader), [])
+        loader.set_epoch(1)
+        second = sum(_batches(loader), [])
+    assert sorted(first) == sorted(second) == list(range(32)) and first != second
+
+
 def test_the_first_epoch_and_a_given_generator_are_as_before():
     torch.manual_seed(321)
     want = get_length_grouped_indices(_LENGTHS, 2)

@@ -6442,9 +6442,12 @@ class _FileCheck:
             kind = digest_kind(checksum)
             if kind in (None, "git-sha1"):
                 continue
-            self._stamps[path] = _file_stamp(path)
+            stamp = _file_stamp(path)
             digest, _ = cached_file_digest(path, kind, compute = False, persisted = known)
             with self._changed:
+                if path in self._expected:  # taken meanwhile by the Hub's answer, or by this load
+                    continue
+                self._stamps[path] = stamp
                 self._expected[path] = checksum
                 if digest is None and path.is_file():
                     unread.append(path)

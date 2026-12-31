@@ -635,6 +635,14 @@
       "reason": "Every caller passes a fixed unsloth_zoo.hf_xet_health / unsloth_zoo.hf_xet_tuning name."
     },
     {
+      "file": "studio/backend/utils/large_file_maps.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "82518513c27d793b",
+      "count": 1,
+      "reason": "Loads models/_large_file_maps.py, a fixed name, from the installed unsloth package, located via find_spec."
+    },
+    {
       "file": "studio/backend/utils/lean_media_imports.py",
       "rule": "dynamic-import",
       "sink": "import_module",
