@@ -45,6 +45,39 @@ def test_variables_in_front_of_a_command_are_kept():
     assert program(entry.url, True).startswith("npx ")
 
 
+GITHUB = "https://api.githubcopilot.com/mcp/"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        f"--url {GITHUB} --bearer-token-env-var GH_PAT",
+        f"--bearer-token-env-var GH_PAT --url {GITHUB}",
+    ],
+)
+def test_a_codex_command_asks_for_the_token_it_names(options):
+    [entry], errors = parse_paste(f"codex mcp add github {options}", {})
+    assert errors == [] and (entry.display_name, entry.url) == ("github", GITHUB)
+    assert (entry.headers, entry.missing) == ({"Authorization": "Bearer "}, ["Authorization"])
+
+
+def test_claude_add_json_adds_the_server_in_its_json():
+    remote = {"type": "http", "url": GITHUB, "headers": {"Authorization": "Bearer YOUR_GITHUB_PAT"}}
+    command = f"claude mcp add-json github '{json.dumps(remote)}'"
+    scoped = [command.replace(name, f"{name} --scope user", 1) for name in ("add-json", "github")]
+    wrapped = command.replace(" '", " \\\n  ' ")
+    for text in (command, f"$ {command} --scope user", wrapped, *scoped):
+        [entry], errors = parse_paste(text, {})
+        assert errors == [] and (entry.display_name, entry.url) == ("github", GITHUB)
+        assert (entry.headers, entry.missing) == ({"Authorization": "Bearer "}, ["Authorization"])
+    local = {"command": "npx", "args": ["-y", "notes-mcp"], "env": {"A_KEY": "k"}}
+    [entry], _ = parse_paste(f"claude mcp add-json notes '{json.dumps(local)}'", {})
+    assert (entry.url, entry.headers) == ("npx -y notes-mcp", {"A_KEY": "k"})
+    for cut_off in ("'{\"command\": '", '\'{"command": "npx"}', "'"):
+        entries, errors = parse_paste(f"claude mcp add-json notes {cut_off}")
+        assert entries == [] and "cut off" in errors[0]
+
+
 @pytest.mark.parametrize("value", ["<your-token>", "YOUR_API_KEY", "${API_KEY}", ""])
 def test_a_placeholder_key_is_asked_for_instead_of_saved(value):
     text = '{"s": {"url": "https://s.example", "headers": {"KEY": "%s", "Auth": "Bearer <token>"}}}'

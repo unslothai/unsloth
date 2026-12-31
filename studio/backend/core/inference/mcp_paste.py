@@ -91,13 +91,31 @@ def _name_from_command(argv: list[str]) -> str:
     return name or program
 
 
-def _split_command(text: str) -> list[str]:
+def _split_command(text: str, posix: bool = False) -> list[str]:
     joined = re.sub(r"\\\r?\n\s*", " ", text).strip()
     joined = re.sub(r"^[$>]\s+", "", joined)
     try:
-        return shlex.split(joined) if sys.platform != "win32" else parse_stdio_command(joined)
+        if posix or sys.platform != "win32":
+            return shlex.split(joined)
+        return parse_stdio_command(joined)
     except ValueError:
         return []
+
+
+_SCOPE = r"(?:(?:-s|--scope)[\s=]\s*\S+\s+)?"
+_ADD_JSON = re.compile(rf"(?:[$>]\s+)?claude\s+mcp\s+add-json\s+{_SCOPE}(\S+)\s+{_SCOPE}(.*)", re.S)
+
+
+def _load_add_json(command: re.Match) -> Optional[dict]:
+    # Guides quote the JSON for a POSIX shell, also when it is pasted on Windows.
+    words = _split_command(command[2], posix = True)
+    server = _load_json(words[0]) if words else None
+    return server and {"mcpServers": {command[1]: server}}
+
+
+_ADD_OPTIONS = frozenset(
+    "-e --env -H --header -s --scope -t --transport --url --bearer-token-env-var".split()
+)
 
 
 def _from_cli(argv: list[str]) -> Optional[tuple[Optional[str], list[str], dict, dict]]:
@@ -113,7 +131,7 @@ def _from_cli(argv: list[str]) -> Optional[tuple[Optional[str], list[str], dict,
             positional += rest
             break
         flag, _, inline = arg.partition("=")
-        if flag in ("-e", "--env", "-H", "--header", "-s", "--scope", "-t", "--transport", "--url"):
+        if flag in _ADD_OPTIONS:
             value = inline or (rest.pop(0) if rest else "")
             if flag in ("-e", "--env") and (match := _ASSIGNMENT.fullmatch(value)):
                 env[match[1]] = match[2]
@@ -122,6 +140,8 @@ def _from_cli(argv: list[str]) -> Optional[tuple[Optional[str], list[str], dict,
                 headers[key.strip()] = content.strip()
             elif flag == "--url":
                 positional.append(value)
+            elif flag == "--bearer-token-env-var":
+                headers["Authorization"] = f"Bearer ${{{value}}}"
         elif len(positional) >= 2 or not arg.startswith("-"):
             positional.append(arg)
     return (positional[0] if positional else None), positional[1:], env, headers
@@ -361,7 +381,11 @@ def parse_paste(
         return [], []
     if env is not None:
         text = ask_for_unset(text, env)
-    config = _load_json(text) if re.match(r"[{\"/]", text) else None
+    added = _ADD_JSON.match(text)
+    if added:
+        config = _load_add_json(added)
+    else:
+        config = _load_json(text) if re.match(r"[{\"/]", text) else None
     if config is None and "mcp_servers" in text:
         config = _load_toml(text)
     if config is not None:
@@ -380,7 +404,7 @@ def parse_paste(
             if errors == ["Config has no 'mcpServers' (or 'servers') object."]:
                 errors = ["This config has no MCP servers in it."]
         return [_ask_for_placeholders(entry) for entry in entries], errors
-    if text[0] in "{[":
+    if added or text[0] in "{[":
         return [], ["This config is cut off or has a typo."]
     entry = _parse_line(text)
     return ([_ask_for_placeholders(entry)], []) if entry else ([], [_UNREADABLE])
