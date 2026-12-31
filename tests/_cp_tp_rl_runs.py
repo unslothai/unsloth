@@ -427,7 +427,9 @@ def check_layout_run(reference, arch, kind, layout, run):
     if tuple(map(int, torch.__version__.split(".")[:2])) < BLOCK_COMPILE_TORCH:
         compiled = False  # refused under cp below it
     args = dict(packing = True) if "packed" in run else {}
-    if kind != "grpo" and arch in _ROUTER_LOSS and (layout, run) not in WITHOUT_ROUTER_LOSS:
+    # The reference accumulates the replicas' rows, where TRL < 1 adds SFT's router loss once per micro-batch.
+    router_loss = kind == "dpo" or kind == "sft" and not _trl_below_1()
+    if router_loss and arch in _ROUTER_LOSS and (layout, run) not in WITHOUT_ROUTER_LOSS:
         args["router_aux_loss_coef"] = 0.5
     axes, world, dp = LAYOUTS[layout]
     run = dict(four = four, compile = compiled, gc = "unsloth", save = True, args = args)

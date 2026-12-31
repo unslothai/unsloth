@@ -8,7 +8,7 @@ from tests._cp_tp_rl_runs import check_layout_run, layout_runs, reference  # noq
 pytestmark = pytest.mark.timeout(900)
 
 
-@layout_runs("mm:qwen4_moe", "dpo", "grpo")
+@layout_runs("nemochonk", "dpo")
 def test_context_parallel_with_replicas_or_expert_parallel(
     reference,  # noqa: F811
     arch,
