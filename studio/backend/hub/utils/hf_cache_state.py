@@ -427,18 +427,34 @@ def cached_repo_ref_for_path(path: Path | str) -> Optional[tuple[str, str]]:
     return fallback
 
 
+def _is_shared_blob_of_same_cache(path: Path, file: Path) -> bool:
+    """Hub >= 1.32: <cache>/models--org--repo/blobs/<etag> links to <cache>/blobs/<xx>/<hash>."""
+    links = _links_to_file(path)
+    store = file.parent.parent
+    return (
+        bool(links)
+        and store.name == "blobs"
+        and re.fullmatch(r"[0-9a-f]{64}", file.name) is not None
+        and file.parent.name == file.name[:2]
+        and same_existing_path(links[0].parent.parent.parent, store.parent)
+    )
+
+
 def cached_repo_id_for_path(path: Path | str, repo_type: str = "model") -> Optional[str]:
-    """Unlike cached_repo_ref_for_path, None for a repo's link to a file outside the caches: it can be any model."""
+    """Stricter than cached_repo_ref_for_path: a repo's link to a file the Hub did not put there names no model."""
     ref = cached_repo_ref_for_path(path)
     if ref is None or ref[1] != repo_type:
         return None
     try:
-        file = Path(path).expanduser().resolve(strict = True)
+        given = Path(path).expanduser()
+        file = given.resolve(strict = True)
+        if cached_repo_ref_for_path(file) is None and not _is_shared_blob_of_same_cache(
+            given, file
+        ):
+            return None
     except (OSError, RuntimeError, ValueError):
         return None
-    roots = hf_cache_roots()
-    inside = any(same_existing_path(parent, root) for parent in file.parents for root in roots)
-    return ref[0] if inside else None
+    return ref[0]
 
 
 def _is_repo_boilerplate(path: Path) -> bool:
