@@ -671,8 +671,17 @@ class DeleteImpactResponse(BaseModel):
     )
 
 
+class SharedFilesInfo(BaseModel):
+    companions: List[int] = Field(description = "Positions in the list of companions")
+    size_bytes: int = Field(description = "Freed only when all of them are deleted")
+
+
 class OrphanCompanionsResponse(BaseModel):
     companions: List[CachedCopyInfo] = Field(default_factory = list)
+    shared_files: List[SharedFilesInfo] = Field(
+        default_factory = list,
+        description = "Files on the disk once for several companions; not in their size_bytes",
+    )
     total_bytes: int = 0
     unread_folders: List[str] = Field(
         default_factory = list,
