@@ -4336,6 +4336,7 @@ _ANSWER_PIVOT = re.compile(
 # LFM2 / LFM2.5 tool-call opener, one special token in their vocabularies.
 _LFM_CALL_OPENER = "<|tool_call_start|>"
 # What a model writes first when it calls a tool; only those that are one token can be banned.
+# Not Inkling's: it writes the tool name first, and with the opener banned it can think until the token limit.
 _CALL_OPENERS = (
     "<tool_call>",
     "<|tool_call>",
@@ -4348,7 +4349,6 @@ _CALL_OPENERS = (
     "<minimax:tool_call>",
     "<seed:tool_call>",
     "[TOOL_CALLS]",
-    "<|content_invoke_tool_json|>",
 )
 
 

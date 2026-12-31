@@ -629,7 +629,7 @@ def test_a_failed_opener_lookup_is_tried_again(monkeypatch):
             return httpx.Response(status, json = body, request = httpx.Request("POST", url))
 
     monkeypatch.setattr(llama_cpp.httpx, "Client", _Client)
-    backend._chat_template = "{{ '<|content_invoke_tool_json|>' }}"
+    backend._chat_template = "{{ '<|tool_call_start|>[' }}"
     assert backend.tool_call_opener_ids() == []
     assert backend.tool_call_opener_ids() == [10]
 
