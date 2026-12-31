@@ -1280,9 +1280,10 @@ def _telemetry(
     )
 
 
-def test_preview_ranks_cards_without_entering_cuda(monkeypatch):
+@pytest.mark.parametrize("planning", [True, False])
+def test_a_load_and_its_plan_rank_the_cards_alike_without_entering_cuda(monkeypatch, planning):
     _telemetry(monkeypatch, [2, 9, 5])
-    with media_plan_scope():
+    with media_plan_scope(planning):
         assert dd._rank_by_free_vram([2, 0, 1]) == [1, 2, 0]
 
 

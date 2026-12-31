@@ -14,7 +14,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from .media_plan import cuda_media_plan
+from .media_plan import cuda_media_plan, media_plan_scope
 
 
 @dataclass(frozen = True)
@@ -693,7 +693,10 @@ def _rank_by_free_vram(ordinals: list[int]) -> list[int]:
         try:
             import torch
 
-            free, total = planned_mem_get_info(torch.cuda.mem_get_info, ordinal)
+            with (
+                media_plan_scope()
+            ):  # for a load too, so that it takes the card its plan was made for
+                free, total = planned_mem_get_info(torch.cuda.mem_get_info, ordinal)
             free = min(free + outgoing.get(physical_gpu_id_for_ordinal(ordinal), 0), total)
             from .diffusion_memory import _user_budget_reserve_mib
 
