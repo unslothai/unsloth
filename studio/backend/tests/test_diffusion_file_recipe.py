@@ -137,6 +137,33 @@ def test_a_model_folder_keeps_what_it_says_itself(
     assert not asked
 
 
+@pytest.mark.parametrize(
+    "source, folder, distilled, steps, guidance",
+    [
+        (_tiny_klein, "FLUX.2-klein-4B-Base", False, 20, 5.0),
+        (_tiny_klein, "my-mix", True, 4, 1.0),
+        (_tiny_krea2, "my-mix", False, 52, 3.5),
+        (_tiny_krea2, "my-mix", True, 8, 0.0),
+    ],
+)
+def test_a_loaded_folder_reports_the_recipe_of_its_model(
+    two_roots, tmp_path, source, folder, distilled, steps, guidance
+):
+    from core.inference import diffusion as d
+
+    source = source()
+    source.register_to_config(is_distilled = distilled)
+    source.save_pretrained(tmp_path / folder)
+    loader = d.DiffusionBackend()
+    try:
+        loader.load_pipeline(str(tmp_path / folder), local_files_only = True, speed_mode = "off")
+        status = loader.status()
+    finally:
+        loader.unload()
+    assert status["generation_defaults"] == {"steps": steps, "guidance": guidance}
+    assert status["generation_defaults_from_header"] is True
+
+
 def _scheduler(name):
     if name == "unipc":
         return diffusers.UniPCMultistepScheduler(
