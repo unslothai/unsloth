@@ -12,9 +12,9 @@ UTILS_PATH = REPO_ROOT / "unsloth" / "models" / "_utils.py"
 LOADER_PATH = REPO_ROOT / "unsloth" / "models" / "loader.py"
 
 
-def _helpers():
+def _helpers(*wanted):
     tree = ast.parse(UTILS_PATH.read_text(encoding = "utf-8"))
-    wanted = {"_QWEN3_ASR_PACKAGE_KEY_MAPPING", "_convert_qwen3_asr_package_config"}
+    wanted = wanted or ("_convert_qwen3_asr_package_config", "_QWEN3_ASR_PACKAGE_KEY_MAPPING")
     nodes = [
         n
         for n in tree.body
@@ -23,7 +23,7 @@ def _helpers():
     ]
     ns = {"re": re}
     exec(compile(ast.Module(nodes, []), str(UTILS_PATH), "exec"), ns)
-    return ns["_convert_qwen3_asr_package_config"], ns["_QWEN3_ASR_PACKAGE_KEY_MAPPING"]
+    return tuple(ns[name] for name in wanted)
 
 
 def _tiny_native():
@@ -170,26 +170,10 @@ _PACKAGE_TEMPLATE = (
     "{%- set ns2.audio_tokens = ns2.audio_tokens + '<|audio_start|><|audio_pad|><|audio_end|>' -%}"
     "{%- endfor -%}{%- endfor -%}"
     "{{- '<|im_start|>system\n' + ns.system_text + '<|im_end|>\n' -}}"
-    "{{- '<|im_start|>user\n' + ns2.audio_tokens + '<|im_end|>\n' -}}"
+    r"{{- '<|im_start|>user\n' + ns2.audio_tokens + '<|im_end|>\n' -}}"
+    "\n"
     "{%- if add_generation_prompt -%}{{- '<|im_start|>assistant\n' -}}{%- endif -%}"
 )
-
-
-def _add_turns():
-    tree, ns = ast.parse(UTILS_PATH.read_text(encoding = "utf-8")), {}
-    wanted = {
-        "_QWEN3_ASR_GENERATION_PROMPT",
-        "_QWEN3_ASR_ASSISTANT_TURNS",
-        "_add_qwen3_asr_assistant_turns",
-    }
-    nodes = [n for n in tree.body if getattr(n, "name", None) in wanted]
-    nodes += [
-        n
-        for n in tree.body
-        if isinstance(n, ast.Assign) and any(getattr(t, "id", None) in wanted for t in n.targets)
-    ]
-    exec(compile(ast.Module(nodes, []), str(UTILS_PATH), "exec"), ns)
-    return ns["_add_qwen3_asr_assistant_turns"]
 
 
 @pytest.mark.parametrize("parts", [True, False])
@@ -208,7 +192,8 @@ def test_the_transcript_is_in_the_training_text(parts):
     ]
     processor = SimpleNamespace(chat_template = _PACKAGE_TEMPLATE)
     assert render([chat], chat_template = _PACKAGE_TEMPLATE)[0][0] == prompt  # the defect
-    _add_turns()(processor)
+    repair, _ = _helpers("_add_qwen3_asr_assistant_turns", "_QWEN3_ASR_ASSISTANT_TURNS")
+    repair(processor)
     fixed = processor.chat_template
     text, spans = render([chat], chat_template = fixed, return_assistant_tokens_mask = True)
     assert text[0] == prompt + f"<|im_start|>assistant\n{transcript}<|im_end|>\n"
@@ -216,16 +201,17 @@ def test_the_transcript_is_in_the_training_text(parts):
     assert text[0][start:end] == f"{transcript}<|im_end|>\n"
     asked = render([chat[:1]], chat_template = fixed, add_generation_prompt = True)[0][0]
     assert asked == prompt + "<|im_start|>assistant\n"
-    # Templates that have the turn stay, and an old adapter folder has the template on the tokenizer too.
     own = _PACKAGE_TEMPLATE.replace(
         "{%- if add",
-        '{%- for m in messages if m.role == "assistant" -%}{{- m.content -}}{%- endfor -%}{%- if add',
+        "{%- for m in messages if m.role == 'assistant' -%}"
+        "{%- for c in m.content if c.type == 'text' -%}{{- c.text -}}{%- endfor -%}"
+        "{%- endfor -%}{%- if add",
     )
     tokenizer = SimpleNamespace(chat_template = _PACKAGE_TEMPLATE)
-    for before, after in (fixed, fixed), (own, own), (None, None):
+    for before in (fixed, own, None):
         processor = SimpleNamespace(chat_template = before, tokenizer = tokenizer)
-        _add_turns()(processor)
-        assert processor.chat_template == after
+        repair(processor)
+        assert processor.chat_template == before
     assert tokenizer.chat_template == fixed
 
 
