@@ -228,6 +228,7 @@ export const id = {
     noResult: "Model tidak menghasilkan gambar. Coba lagi.",
     loadFailed: "Tidak dapat memuat {model}. Buka sekali di halaman Gambar, lalu coba lagi.",
     cannotEdit: "{model} hanya dapat membuat gambar baru. Pilih model lain untuk mengedit gambar ini.",
+    pickGone: "{model} sedang tidak tersedia. Pilih model lain untuk pengeditan ini.",
     notExtended: "Gambar tidak dapat diperluas",
     notExtendedHint: "Model membiarkan tepi baru kosong. Tidak ada yang diubah.",
     notExtendedPaid: "Model membiarkan tepi baru kosong. Penyedia tetap menagih pesanan ini. Gambarnya muncul di galeri Anda dalam beberapa menit dengan tanda “{mark}”.",
@@ -3609,18 +3610,20 @@ export const id = {
         descriptionCpu:
           "Instalasi ringan (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
         action: "Tingkatkan ke instalasi lengkap",
+        enableFast: "Aktifkan Pembuatan Cepat",
         confirmTitle: "PyTorch perlu dipasang",
         confirmDescription:
-          "Pelatihan, ekspor, video, dan pembuatan gambar cepat memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
         confirmDescriptionCpu:
           "Pelatihan di CPU komputer ini memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Jauh lebih lambat daripada di kartu grafis.",
         runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
         modelTitle: "Model ini memerlukan PyTorch",
-        modelDescription: "PyTorch memakai ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
+        modelDescription:
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
         modelDescriptionNoGguf:
-          "PyTorch memakai ruang disk 5 GB. Model ini tidak punya versi GGUF.",
+          "Pembuatan video dan gambar 4x lebih cepat, pelatihan, dan ekspor memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Model ini tidak punya versi GGUF.",
         useGguf: "Gunakan GGUF",
-        installPyTorch: "Pasang PyTorch",
+        install: "Pasang",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors instalasi lengkap tingkatkan pelatihan latih ekspor gambar",
       },
@@ -6228,6 +6231,7 @@ export const id = {
         "Probabilitas dropout untuk lapisan LoRA guna mengurangi overfitting.",
       visionLayers: "Lapisan vision",
       languageLayers: "Lapisan bahasa",
+      audioLayers: "Lapisan audio",
       attentionModules: "Modul attention",
       mlpModules: "Modul MLP",
       targetModules: "Modul Target",
@@ -6398,6 +6402,10 @@ export const id = {
         preferencePromptLength: "Panjang prompt maksimum harus lebih pendek dari panjang konteks.",
         embeddingLearningRateRange:
           "Masukkan laju pembelajaran embedding yang lebih besar dari 0 dan kurang dari 1.",
+        audioLoraTargetRequired:
+          "Tidak ada yang dilatih. Aktifkan lapisan bahasa atau audio, dan modul attention atau MLP.",
+        imageLoraTargetRequired:
+          "Tidak ada yang dilatih. Aktifkan lapisan vision atau bahasa, dan modul attention atau MLP.",
         cptLoraTargetRequired:
           "Pilih setidaknya satu modul proyeksi, seperti q_proj. embed_tokens dan lm_head dilatih bersama LoRA, bukan sendiri.",
         decisionColumnsMissing:
@@ -10072,6 +10080,8 @@ export const id = {
       ownParts: "Ini termasuk file model ini di {assets} ({size}).",
       retained: "{size} aset bersama tetap di disk: {assets} masih diperlukan oleh {models}.",
       freeable: "Ini juga menyisakan {size} aset bersama ({assets}) yang tidak diperlukan lagi oleh apa pun. Hapus dengan Kosongkan ruang di tab Di Perangkat.",
+      unread: "Unsloth tidak dapat membaca {path} saat ini. Model di sana mungkin memerlukan file ini.",
+      ownFiles: "{names} berada di salah satu folder Anda sendiri. Unsloth juga berhenti menghitungnya setelah Anda menghapus folder itu dari folder model.",
     },
     transport: {
       title: "Mode transfer berbeda",

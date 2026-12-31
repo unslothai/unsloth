@@ -227,6 +227,7 @@ export const th = {
     noResult: "โมเดลไม่ได้ส่งรูปภาพกลับมา ลองอีกครั้ง",
     loadFailed: "ไม่สามารถโหลด {model} ได้ เปิดโมเดลหนึ่งครั้งในหน้ารูปภาพ แล้วลองอีกครั้ง",
     cannotEdit: "{model} สร้างได้เฉพาะรูปภาพใหม่ เลือกโมเดลอื่นเพื่อแก้ไขรูปภาพนี้",
+    pickGone: "{model} ยังใช้งานไม่ได้ในขณะนี้ เลือกโมเดลอื่นสำหรับการแก้ไขนี้",
     notExtended: "ขยายรูปภาพไม่สำเร็จ",
     notExtendedHint: "โมเดลปล่อยขอบใหม่ไว้ว่างเปล่า ไม่มีอะไรเปลี่ยนแปลง",
     notExtendedPaid: "โมเดลปล่อยขอบใหม่ไว้ว่างเปล่า ผู้ให้บริการยังคงคิดค่าใช้จ่ายสำหรับคำสั่งนี้ รูปภาพจะปรากฏในแกลเลอรีภายในไม่กี่นาที พร้อมเครื่องหมาย “{mark}”",
@@ -3497,18 +3498,20 @@ export const th = {
         descriptionCpu:
           "การติดตั้งแบบเบา (GGUF) ไม่พบ GPU ที่รองรับ การติดตั้งแบบเต็มจึงเพิ่มการเทรนบน CPU",
         action: "อัปเกรดเป็นการติดตั้งแบบเต็ม",
+        enableFast: "เปิดใช้การสร้างแบบเร็ว",
         confirmTitle: "ต้องติดตั้ง PyTorch",
         confirmDescription:
-          "การฝึก การส่งออก วิดีโอ และการสร้างภาพแบบเร็วต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB",
+          "การสร้างวิดีโอและภาพเร็วขึ้น 4 เท่า การฝึก และการส่งออกต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB",
         confirmDescriptionCpu:
           "การฝึกบน CPU ของคอมพิวเตอร์เครื่องนี้ต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB และช้ากว่าบนการ์ดจอมาก",
         runCommand: "ปิด Unsloth แล้วรันคำสั่งนี้บนคอมพิวเตอร์ที่ติดตั้งไว้:",
         modelTitle: "โมเดลนี้ต้องใช้ PyTorch",
         modelDescription:
-          "PyTorch ใช้พื้นที่ดิสก์ 5 GB ส่วนเวอร์ชัน GGUF ทำงานได้โดยไม่ต้องใช้",
-        modelDescriptionNoGguf: "PyTorch ใช้พื้นที่ดิสก์ 5 GB โมเดลนี้ไม่มีเวอร์ชัน GGUF",
+          "การสร้างวิดีโอและภาพเร็วขึ้น 4 เท่า การฝึก และการส่งออกต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB ส่วนเวอร์ชัน GGUF ทำงานได้โดยไม่ต้องใช้",
+        modelDescriptionNoGguf:
+          "การสร้างวิดีโอและภาพเร็วขึ้น 4 เท่า การฝึก และการส่งออกต้องใช้ PyTorch ซึ่งต้องใช้พื้นที่ดิสก์ 5 GB โมเดลนี้ไม่มีเวอร์ชัน GGUF",
         useGguf: "ใช้ GGUF",
-        installPyTorch: "ติดตั้ง PyTorch",
+        install: "ติดตั้ง",
         keywords:
           "ติดตั้งแบบเต็ม อัปเกรด ประเภทการติดตั้ง แชทเท่านั้น เทรน ปรับแต่งโมเดล ส่งออก วิดีโอ สร้างรูปภาพ full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
@@ -6019,6 +6022,7 @@ export const th = {
         "ความน่าจะเป็นของ dropout สำหรับเลเยอร์ LoRA เพื่อลด overfitting",
       visionLayers: "เลเยอร์วิชัน",
       languageLayers: "เลเยอร์ภาษา",
+      audioLayers: "เลเยอร์เสียง",
       attentionModules: "โมดูล attention",
       mlpModules: "โมดูล MLP",
       targetModules: "โมดูลเป้าหมาย",
@@ -6180,6 +6184,10 @@ export const th = {
         preferencePromptLength: "ความยาวพรอมต์สูงสุดต้องสั้นกว่าความยาวบริบท",
         embeddingLearningRateRange:
           "ป้อนอัตราการเรียนรู้ของ Embedding ที่มากกว่า 0 และน้อยกว่า 1",
+        audioLoraTargetRequired:
+          "ไม่มีอะไรให้ฝึก เปิดเลเยอร์ภาษาหรือเลเยอร์เสียง และโมดูล attention หรือ MLP",
+        imageLoraTargetRequired:
+          "ไม่มีอะไรให้ฝึก เปิดเลเยอร์วิชันหรือเลเยอร์ภาษา และโมดูล attention หรือ MLP",
         cptLoraTargetRequired:
           "เลือกโมดูล projection อย่างน้อยหนึ่งรายการ เช่น q_proj โดย embed_tokens และ lm_head จะฝึกร่วมกับ LoRA ไม่สามารถฝึกเพียงลำพังได้",
         decisionColumnsMissing:
@@ -9770,6 +9778,8 @@ export const th = {
       ownParts: "รวมถึงไฟล์ของโมเดลนี้ใน {assets} ({size})",
       retained: "ไฟล์ที่ใช้ร่วมกันขนาด {size} ยังคงอยู่บนดิสก์: {models} ยังต้องใช้ {assets}",
       freeable: "การดำเนินการนี้ยังเหลือไฟล์ที่ใช้ร่วมกันขนาด {size} ({assets}) ที่ไม่มีอะไรใช้แล้ว ลบได้ด้วยเพิ่มพื้นที่ว่างในแท็บในอุปกรณ์",
+      unread: "ขณะนี้ Unsloth อ่าน {path} ไม่ได้ โมเดลที่อยู่ในนั้นอาจต้องใช้ไฟล์เหล่านี้",
+      ownFiles: "{names} อยู่ในโฟลเดอร์ของคุณเอง Unsloth จะไม่นับไฟล์นี้อีกเช่นกันเมื่อคุณนำโฟลเดอร์นั้นออกจากโฟลเดอร์โมเดล",
     },
     transport: {
       title: "โหมดการรับส่งต่างกัน",

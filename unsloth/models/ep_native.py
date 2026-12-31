@@ -2849,13 +2849,15 @@ def ep_trainer_setup(trainer):
     def ep_load_from_checkpoint(resume_from_checkpoint, model_ = None):
         refuse_other_reference(trainer, resume_from_checkpoint)
         if mode_of(resume_from_checkpoint) == "portable":
-            portable_resume.portable_load_weights(
-                model, resume_from_checkpoint, lambda saved: _float32_lora_for(model, saved)
-            )
+            with portable_resume.rescored_reference(trainer):
+                portable_resume.portable_load_weights(
+                    model, resume_from_checkpoint, lambda saved: _float32_lora_for(model, saved)
+                )
         else:
             payload = rank_payload(resume_from_checkpoint, weights = True)
             _load_rank_weights(model, resume_from_checkpoint, payload)
             staged[resume_from_checkpoint] = {"optimizer": payload["optimizer"]}
+            portable_resume.restore_reference_adapter(trainer, resume_from_checkpoint)
 
     def ep_load_optimizer_and_scheduler(checkpoint):
         # On the saved layout the rank state is authoritative: an older checkpoint's optimizer.pt is rank 0's only.
@@ -2881,6 +2883,7 @@ def ep_trainer_setup(trainer):
                     trainer.optimizer, _tpn()._resume_torch_load(path)
                 )
             )
+        portable_resume.load_entropy_control(trainer, checkpoint)
         return None
 
     if getattr(trainer.args, "load_best_model_at_end", False) and getattr(

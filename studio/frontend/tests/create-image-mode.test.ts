@@ -634,7 +634,7 @@ test("nothing to download loads at once, the loaded model just turns on, one qua
   assert.match(dialog, /if \(!pending \|\| plan\.status === "loading" \|\| loadsNow\) return null/);
   assert.match(
     dialog,
-    /const loadsNow =\s+pending !== null &&\s+plan\.status === "ready" &&\s+!refusal &&\s+!unverified &&\s+!offer &&\s+entries\.length === 0;/,
+    /const loadsNow =\s+pending !== null &&\s+plan\.status === "ready" &&\s+!instead &&\s+!refusal &&\s+!unverified &&\s+!offer &&\s+entries\.length === 0;/,
   );
   assert.match(dialog, /planned && planned\.pick === pending/);
   const picker = readSrc("features/chat/create-image-model-picker.tsx");
