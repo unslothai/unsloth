@@ -288,7 +288,8 @@ def _with_remembered_engram(
     by_path = is_local_path(repo_id)
     if by_path:
         # A model in another Hub cache is listed by its path and loads its repo's tables.
-        repo_id, pinned_to = _hub_snapshot_of(repo_id) or ("", None)
+        found = None if account_access.managed_account() else _hub_snapshot_of(repo_id)
+        repo_id, pinned_to = found or ("", None)
     if not _is_valid_repo_id(repo_id):
         return response
     remembered = remembered_listing(repo_id)
@@ -2192,22 +2193,43 @@ _EXTRAS_KEEP_S = 60.0
 _extras_inflight: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
+def _snapshot_engram_repo(path: str) -> Optional[tuple[str, bool]]:
+    """(repo, whether the last Hub answer names every table on disk) of a cached snapshot path."""
+    found = _hub_snapshot_of(path) if is_local_path(path) else None
+    # The remembered answer is the installation's; the account may not have access to the repo.
+    if found is None or account_access.managed_account():
+        return None
+    repo_id, snapshot = found
+    on_disk = {
+        engram_table_precision(f"{ENGRAM_FOLDER}/{t.name}")
+        for t in cached_engram_tables(Path(snapshot))
+    }
+    remembered = remembered_listing(repo_id)
+    named = {t.precision for t in remembered[0]} if remembered else set()
+    return (repo_id, on_disk <= named) if on_disk else None
+
+
 async def _with_snapshot_engram(
     answer: "VariantsAnswer", repo_id: str, hf_token: Optional[str]
 ) -> "VariantsAnswer":
-    """A repo downloaded outside the app was never listed, so its tables are not remembered."""
-    if answer.response.engram_tables or not is_local_path(repo_id):
-        return answer
+    """A download made outside the app can hold tables no listing has named yet."""
     try:
-        found = await _details_thread(_hub_snapshot_of, repo_id)
-        if (
-            found is None
-            or not await _details_thread(cached_engram_tables, Path(found[1]))
-            or remembered_listing(found[0]) is not None
-        ):
+        found = await _details_thread(_snapshot_engram_repo, repo_id)
+        if found is None:
             return answer
-        await get_gguf_variants_answer(found[0], hf_token = hf_token)
-        response = await _details_thread(_with_remembered_engram, repo_id, answer.response)
+        hub_repo, listed = found
+        if not listed:
+            await get_gguf_variants_answer(hub_repo, hf_token = hf_token)
+        bare = answer.response.model_copy(
+            update = {
+                "engram_tables": [],
+                "variants": [
+                    v.model_copy(update = {"engram_precision": None, "engram_ready": []})
+                    for v in answer.response.variants
+                ],
+            }
+        )
+        response = await _details_thread(_with_remembered_engram, repo_id, bare)
         return answer._replace(response = response)
     except Exception as exc:  # noqa: BLE001 -- the listing never fails on this
         logger.debug("engram: tables of a cached snapshot skipped (%s)", type(exc).__name__)
