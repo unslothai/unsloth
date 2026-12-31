@@ -4120,7 +4120,6 @@ function VideoGenerator({
       const trigger = args.trigger.trim();
       const textReplaced = Boolean(trigger && prompt.trim() && prompt !== trigger);
       if (trigger) setPrompt(trigger);
-      // The first clip shows the new LoRA, not an old picture or clip that is still in the box.
       const bringBack = openCreate();
       if (textReplaced || bringBack)
         toast(bringBack ? "Create opened without your picture or clip" : "Your text was replaced", {

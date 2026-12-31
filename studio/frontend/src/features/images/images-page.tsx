@@ -6048,7 +6048,6 @@ export function ImagesPage({
       pickGuard.cancel();
       pickToast.dismissAll();
       leaveCloud();
-      // Not the tool that was open last: its picture would be redrawn.
       if (args.trigger.trim()) replacePrompt("create", args.trigger.trim());
       setWorkflow("create");
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
