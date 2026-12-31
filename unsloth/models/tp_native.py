@@ -489,7 +489,7 @@ def _refuse_latent(layers, text):
         name + "."
         for name, module in layers.named_modules()
         if name.rsplit(".", 1)[-1] in _ATTN_NAMES
-        and (_is_mla(module) or _is_latent_mqa(module, text))
+        and (_is_mla(module) or _is_latent_mqa(module, text) or _is_nemochonk_attention(module))
     ]
     for name, _ in layers.named_modules():
         if name.rsplit(".", 1)[-1] in _MLA_NAMES and not any(name.startswith(p) for p in known):
@@ -699,6 +699,9 @@ def derive_tp_plan(
                 continue
             if kind == "attention" and _is_inkling2_attention(child):
                 regions.append(_inkling2_attention_region(path, child, compiled, user, tp_size))
+                continue
+            if kind == "attention" and _is_nemochonk_attention(child):
+                regions.append(_nemochonk_attention_region(path, child, compiled, user, tp_size))
                 continue
             regions.append(_region(path, child, kind, compiled, text, tp_size))
         # A pipeline parallel pass-through (a layer another stage owns) is not a replicated layer.
@@ -1196,6 +1199,90 @@ _INKLING2_ATTENTION_CHILDREN = (
     "sink_proj",
     "relative_position_bias",
 )
+
+
+def _is_nemochonk_attention(module):
+    return type(module).__name__ in ("NemoChonkLinearAttention", "NemoChonkSparseAttention")
+
+
+def _refuse_fixed_plan(path, module, compiled, user, what):
+    if not (user and compiled):
+        return
+    paths = [path, *(f"{path}.{name}" for name, _ in module.named_modules() if name)]
+    hit = sorted({key for key, regex, _ in compiled for p in paths if regex.search(p)})
+    if hit:
+        raise ValueError(
+            f"Unsloth: tensor parallelism shards the {what} attention '{path}' by heads with a fixed rule; "
+            f"drop {hit[:3]} from the plan."
+        )
+
+
+def _nemochonk_attention_region(path, module, compiled, user, tp):
+    """Both token mixers by heads. Sparse: every rank keeps the one key / value head and the frozen indexer whole,
+    so all pick the same keys. Linear: convolution, decay and state are per head."""
+    _refuse_fixed_plan(path, module, compiled, user, "NemoChonk")
+    heads, children = module.heads, module._modules
+    _check_divisible("the number of heads", heads, tp, path)
+    child_params, head_params, replicated = [], [], []
+    if "indexer" in children:
+        width, kv_heads = module.head_dim, 1
+        columns = {"q_proj": heads * width}
+        whole = {"k_proj": width, "v_proj": width}
+        replicated.append(("indexer", module.indexer))
+        own = set()
+    else:
+        width, kv_heads, dk, r = module.dv, heads, module.dk, module.updates
+        whole = {}
+        columns = {
+            "q_proj": heads * dk,
+            "k_proj": heads * r * dk,
+            "v_proj": heads * r * width,
+            "output_gate": heads * width,
+            "decay_proj": heads,
+            "beta_proj": heads * r,
+        }
+        conv = (columns["q_proj"], columns["k_proj"], columns["v_proj"])
+        head_params = ["decay_log", "decay_bias"]
+        child_params = [
+            (module, "qkv_conv", conv),
+            (module.o_norm, "weight", (heads * width,)),
+        ]
+        own = {"qkv_conv", *head_params}
+    known = {*columns, *whole, "o_proj", "o_norm", "indexer"}
+    extra = sorted((set(children) - known) | (set(module._parameters) ^ own))
+    if extra:
+        raise ValueError(f"Unsloth: tensor parallelism has no rule for {extra} of '{path}'.")
+    projs = []
+    sizes = (
+        *((name, COLWISE, out) for name, out in columns.items()),
+        *((name, KV_REPLICATED, out) for name, out in whole.items()),
+        ("o_proj", ROWWISE, heads * width),
+    )
+    for name, style, size in sizes:
+        out_features, in_features = _logical_shape(*_weight(children[name]))
+        if size != (in_features if style == ROWWISE else out_features):
+            raise ValueError(
+                f"Unsloth: '{path}.{name}' is {out_features} x {in_features}, not {size} wide over its heads."
+            )
+        projs.append(_Proj(name, children[name], style, (out_features,)))
+    local_attrs = [(module, {"heads": heads // tp})]
+    if "o_norm" in children:
+        local_attrs.append((module.o_norm, {"groups": heads // tp}))
+    return _Region(
+        path,
+        module,
+        "attention",
+        projs,
+        [],
+        replicated = replicated,
+        heads = heads,
+        kv_heads = kv_heads,
+        head_dim = width,
+        kv_replicated = bool(whole),
+        head_params = head_params,
+        child_params = child_params,
+        local_attrs = local_attrs,
+    )
 
 
 def _is_inkling2_attention(module):

@@ -2922,6 +2922,8 @@ def _direct_params(model) -> bool:
                 not attention and tp_native._is_moe_block(child)
             ):
                 continue
+            if tp_native._is_nemochonk_attention(child):
+                continue  # all its parameters are per head
             for name, param in child.named_parameters(recurse = False):
                 if not (attention and name in tp_native._HEAD_PARAMS and param.ndim == 1):
                     return True
