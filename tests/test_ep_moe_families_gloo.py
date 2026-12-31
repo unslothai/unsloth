@@ -697,7 +697,6 @@ def _case_save(
     calls, whole = [], {k: p.detach().clone() for k, p in ref.named_parameters()}
 
     def export(attr):
-        """What an export sees: the model of one process, whole."""
         seen = dict(model.named_parameters())
         same = seen.keys() == whole.keys() and all(torch.equal(seen[k], whole[k]) for k in whole)
         calls.append((attr, same))
@@ -1025,7 +1024,6 @@ def test_ep_adapter_save_gathers_only_lora_factors_onto_rank0():
 
 
 def _exports_whole(results):
-    """Rank 0 exports the whole model, the other ranks only wait; a list of expert modules is refused."""
     rank0, *others = results
     for r in results:
         if r["listed"]:
@@ -1045,7 +1043,6 @@ def test_ep_exports_see_the_whole_model_without_a_trainer():
 
 
 def _case_export_fails(rank, world, tmp, repo):
-    """Each way an export can fail, then one that works and a training step."""
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -1080,7 +1077,6 @@ def _case_export_fails(rank, world, tmp, repo):
             or key
             in ("save_pretrained", "push_to_hub", "num_experts", "out_features", "in_features")
         ]
-        # sorted: marks that were taken off and put back come last in their module
         return [(n, id(p), p.detach().clone()) for n, p in model.named_parameters()], sorted(marks)
 
     def same(a, b):
@@ -1109,7 +1105,7 @@ def _case_export_fails(rank, world, tmp, repo):
 
         return name, broken
 
-    first = step()  # the first forward moves the expert stacks to the end of their module
+    first = step()
     before, seen = state(), {}
     for case, (name, broken) in {
         "first process, before a gather": out_of_memory("_reserve", 0, False),
@@ -1156,7 +1152,6 @@ def _case_export_fails(rank, world, tmp, repo):
 
 @pytest.mark.parametrize("world", (2, 4))
 def test_a_failed_export_ends_on_every_process_and_training_goes_on(world):
-    """world 4: the second group holds copies of the same experts and takes no part in the gather."""
     results = _spawn("_case_export_fails", world, repo = FAMILIES["gpt_oss"])
     for rank, r in enumerate(results):
         assert r is not None and "error" not in r, results

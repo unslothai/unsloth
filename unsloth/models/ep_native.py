@@ -1722,9 +1722,7 @@ def _sync_generate(level):
     level.generate = generate
 
 
-_EP_PRIOR = (
-    "_unsloth_ep_prior_methods"  # the level's own save_pretrained / push_to_hub (None: its class's)
-)
+_EP_PRIOR = "_unsloth_ep_prior_methods"
 _SAVING = []  # inside an expert parallel save_pretrained: inner saves write what they are given
 
 
@@ -2576,7 +2574,7 @@ def _export(level, what, prior):
     def export(*args, **kwargs):
         from .ep_export import ep_collective
 
-        save = sys.modules.get("unsloth.save")  # loaded wherever its exports are bound
+        save = sys.modules.get("unsloth.save")
         in_place = save and save._is_in_place_merge(prior, args, kwargs)
         return ep_collective(level, what, lambda: prior(*args, **kwargs), in_place)
 
@@ -2594,7 +2592,6 @@ _EP_EXPORTS = (
 
 
 def _ep_exports(level):
-    """These read all weights, and a rank holds its own experts only: called on every rank, rank 0 writes."""
     for attr in _EP_EXPORTS:
         prior = getattr(level, attr, None)
         if callable(prior) and not getattr(prior, "_unsloth_ep_export", False):

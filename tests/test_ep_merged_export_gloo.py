@@ -25,7 +25,6 @@ def _tensors(folder):
 
 @pytest.mark.parametrize("world, layout", [(2, "ep=2"), (4, "dp=4,ep=2"), (4, "ep=2,cp=2")])
 def test_merged_model_is_that_of_one_process(nemochonk, world, layout):  # noqa: F811
-    """Packed experts, trained expert LoRA; dp=4,ep=2: two processes hold each expert and only one group sends."""
     work, mode = nemochonk, "experts-merged-noaux"
     batches = 2 if "cp" in layout else world
     one, name = f"merged_one{batches}", f"merged_{layout}"

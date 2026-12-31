@@ -297,7 +297,6 @@ def swap_tensor_parallel_shards(model, layers, indices):
 
 
 def bring_back(model, group, what):
-    """Collective over `group` (None: the world): every rank must call it."""
     if not installed(model):
         return
     import torch.distributed as dist

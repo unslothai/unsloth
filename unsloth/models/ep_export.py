@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Merged, GGUF and torchao exports of an expert parallel model: rank 0 gathers all experts and writes."""
-
 from __future__ import annotations
 
 import contextlib
@@ -22,7 +20,6 @@ _ONE_PROCESS = (
 
 
 def _expert_items(model):
-    """(parameter, [(module, name)]) of this rank's expert shards, by name: a forward reorders a module's parameters."""
     found = {}
     for path, module in model.named_modules():
         for name, param in module._parameters.items():
@@ -36,7 +33,6 @@ def export_problem(
     what,
     in_place = None,
 ):
-    """Why this export cannot run here, or None. The same answer on every rank."""
     why = None
     if tpn.is_tensor_parallel(model):
         why = "with tensor parallel the attention and MLP weights are split too"
@@ -60,7 +56,7 @@ def _local_bytes(param):
 def _companion_bytes(param):
     state = getattr(param, "quant_state", None)
     if state is not None:
-        return state.absmax.numel() * 4  # gathered as float32
+        return state.absmax.numel() * 4
     values = param._init_kwargs().values() if hasattr(param, "_init_kwargs") else ()
     return sum(v.numel() * v.element_size() for v in values if isinstance(v, torch.Tensor))
 
@@ -71,7 +67,6 @@ def _whole_bytes(items, ep):
 
 
 def _agree(error, what):
-    """Collective over the world: raises on every rank when one of them failed."""
     if not _any_failed(error, None):
         return
     if error is not None:
@@ -91,9 +86,8 @@ def _any_failed(error, group):
 
 def _reserve(param, ep, keep):
     """Takes and frees the buffers of the next gather: out of memory must show before it, not inside it."""
-    if keep or getattr(param, epn._EP)[0] == "4bit":  # 4-bit stacks go through an all_gather
+    if keep or getattr(param, epn._EP)[0] == "4bit":
         size = _local_bytes(param)
-        # All at once, each its own block: the gather then takes these from the allocator's cache.
         held = [
             torch.empty(n, dtype = torch.uint8, device = param.device)
             for n in [size] * ep + [size * ep]
@@ -102,7 +96,6 @@ def _reserve(param, ep, keep):
 
 
 def _pick_device(model, items, ep, keep):
-    """Collective over the world: rank 0's GPU if all experts fit there, else host RAM, else None."""
     import torch.distributed as dist
 
     device, choice = tp_replica._device(model), [None]
@@ -120,7 +113,6 @@ def _pick_device(model, items, ep, keep):
 
 
 def _whole_packed(param, group, ep, device, keep):
-    """The packed stacks (codes, scales) are expert-major; what every expert shares stays as it is."""
     held, kwargs = param.shape[0], dict(param._init_kwargs())
     data = tp_replica._gather_cat(param.data, 0, group, ep)
     for key, value in kwargs.items():
@@ -177,8 +169,7 @@ def _swap_in(items, group, ep, device, keep, swaps):
 
 @contextlib.contextmanager
 def _without_layout(model):
-    """Off: what marks the model as split. Exports refuse on it, and a copy of the model that an export merges could
-    neither copy the process groups nor save itself (these methods save the model they were made for)."""
+    """Hides the split marks while an export runs, so the copy it merges can be copied and saved as a plain model."""
     hidden = []
 
     def hide(owner, key):
@@ -202,7 +193,6 @@ def _without_layout(model):
 
 @contextlib.contextmanager
 def _whole_experts(model, what):
-    """Rank 0 holds every expert inside; the shards come back after. The other ranks only send theirs."""
     import torch.distributed as dist
 
     mesh = epn._mesh(model)

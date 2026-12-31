@@ -467,7 +467,6 @@ def _run_ep(
 
 
 def _case_export(rank, world, tmp):
-    """What an export finds on rank 0: every GGUF block and scale of the unsplit model."""
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth_models_loader import load_models_module
 

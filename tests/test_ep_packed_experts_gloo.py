@@ -403,7 +403,6 @@ def test_ep_nf4_two_experts_per_rank_still_quantizes():
 
 
 def _case_export(rank, world, tmp, fmt, num_experts):
-    """What an export finds on rank 0: every stack of the unsplit model, codes and scales."""
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth_models_loader import load_models_module
 
@@ -569,12 +568,11 @@ def test_ep_experts_quantize_after_sharded_load_matches_one_process(fmt):
     "fmt, num_experts", [*((f, n) for f in FORMATS for n in (2, 4)), ("nf4", 4)]
 )
 def test_an_export_sees_the_stacks_of_one_process(fmt, num_experts):
-    """num_experts 2: one per rank."""
     _requirements()
     rank0, rank1 = _spawn("_case_export", fmt = fmt, num_experts = num_experts)
     assert "error" not in rank0 and "error" not in rank1, (rank0, rank1)
     assert not rank0["differ"] and not rank0["marked"] and rank0["stacks"] == 4, rank0
-    assert rank1["differ"] and rank1["marked"], rank1  # it only sent its own
+    assert rank1["differ"] and rank1["marked"], rank1
     assert rank0["back"] and rank1["back"]
 
 
