@@ -14,3 +14,7 @@ export function movedAfter(ids: readonly string[], id: string, afterId: string |
   rest.splice(afterId === null ? 0 : rest.indexOf(afterId) + 1, 0, id);
   return rest;
 }
+
+/** A joined clip keeps its title and size in the file. A clip that was made has steps too. */
+export const isJoinedClip = (settings: { prompt?: string | null; steps?: number | null }): boolean =>
+  settings.steps == null && /^Joined from \d+ clips$/.test(settings.prompt ?? "");

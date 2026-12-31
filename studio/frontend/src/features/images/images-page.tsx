@@ -580,6 +580,7 @@ import {
   type ImportedRecipe,
   importedRecipe,
   importNotApplied,
+  completeImport,
   literalPromptNotApplied,
   variationApplies,
   textualInversionLabel,
@@ -2204,7 +2205,7 @@ export function ImagesPage({
   );
   const [livePreviewOff, setLivePreviewOff] = usePersistedToggle("unsloth_images_live_preview_off");
   const livePreview = !livePreviewOff;
-  const [draftFirst, setDraftFirst] = usePersistedToggle("unsloth_images_draft_first");
+  const [draftFirst, setDraftFirst, showDraftFirst] = usePersistedToggle("unsloth_images_draft_first");
   const [fastCfgOn, setFastCfgOn, showFastCfg] = usePersistedToggle(FAST_CFG_STORAGE_KEY);
   // A restored recipe's Fast CFG stop, sent until the switch is touched; null means the preset's.
   const [fastCfgEnd, setFastCfgEnd] = useState<number | null>(null);
@@ -2981,6 +2982,7 @@ export function ImagesPage({
     restoredFrom.current = null;
     setRestoredSampler(null);
     showFastCfg(null);
+    showDraftFirst(null);
     setFastCfgEnd(null);
     showSnapback(null);
     setDetailerOptionsState(readDetailerOptions());
@@ -3445,17 +3447,34 @@ export function ImagesPage({
         : sizeLimits;
     const shown = recipeForm(image, limits, status?.hires);
     const { base, size: restored, overLimit } = shown;
+    let canvas = restored;
+    if (reopened === "create" && !viaConnection && via !== "vary") {
+      // A draft records the full size and steps: with Draft first on they make the same draft again.
+      const full = image.draft;
+      const expected =
+        full && status?.loaded && status.workflows?.includes("upscale") &&
+        recipeModelToReload(image, status, ggufQuantLabel) === null &&
+        sameSize(fitSize(full.width, full.height, limits), full)
+          ? draftSettings({ ...full, guidance: image.guidance }, limits)
+          : null;
+      const again = expected !== null && sameSize(expected, image) && expected.steps === image.steps;
+      showDraftFirst(again);
+      if (full && again) {
+        canvas = full;
+        setSteps(full.steps);
+      } else if (full) toast.info("Restored the rendered size and steps without Draft first.");
+    }
     setHires(shown.hires);
     setUpscaleModel(image.upscale_model ?? null);
     chooseSize();
-    setWidth(restored.width);
-    setHeight(restored.height);
+    setWidth(canvas.width);
+    setHeight(canvas.height);
     setBatchSize(image.batch_size ?? 1);
     setShiftValue(shiftFromRecipe(image));
     const restoredFastCfgEnd = fastCfgEndFromRecipe(image);
     showFastCfg(restoredFastCfgEnd !== null);
     setFastCfgEnd(restoredFastCfgEnd);
-    const m = matchAspect(restored.width, restored.height);
+    const m = matchAspect(canvas.width, canvas.height);
     setAspect(m.key);
     setPortrait(m.portrait);
     // Split on the LAST colon so an id containing ':' survives.
@@ -3547,7 +3566,7 @@ export function ImagesPage({
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
-  }, [connectedImageModels, dropArriving, externalModelId, handleInitChange, restoreInputs, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setEnhanceOverride, setPromptFor, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
+  }, [connectedImageModels, dropArriving, externalModelId, handleInitChange, restoreInputs, showDraftFirst, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setEnhanceOverride, setPromptFor, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3613,13 +3632,12 @@ export function ImagesPage({
         tagged.loras.length > 0
           ? { ...recipe, loras: [...(Array.isArray(recipe.loras) ? recipe.loras : []), ...tagged.loras] }
           : recipe;
-      const settings = recipeSettings(merged, { width, height, steps, guidance });
-      // Only files of other programs lack these: a prompt that could not be read, a tool for their pictures.
-      const pictures = recipe.workflow === undefined ? (settings.reference_image_count ?? -1) + 1 : 0;
-      const pictureTool = (["reference", "edit"] as const).find((tool) => isWorkflowEnabled(tool, supported));
-      if (pictures > 0 && pictureTool) settings.workflow = pictureTool;
-      const noPrompt = recipe.schema_version === undefined && !settings.prompt.trim();
-      if (noPrompt) settings.prompt = prompts[recipeWorkflowTab(settings.workflow)];
+      const { settings, missed: notInFile } = completeImport(
+        recipe,
+        recipeSettings(merged, { width, height, steps, guidance }),
+        (tool) => isWorkflowEnabled(tool, supported),
+        (tool) => prompts[recipeWorkflowTab(tool)],
+      );
       const localized = settings.localized_edit;
       const restoredOk = restoreSettings(
         {
@@ -3676,8 +3694,7 @@ export function ImagesPage({
         ...hiresNotApplied(hiresFromRecipe(settings), status?.loaded ? status.hires : null),
         ...unknownRecipeKeys(recipe),
       ];
-      if (pictures > 0 && !pictureTool) notApplied.unshift(pictures > 1 ? `${pictures} reference pictures` : "reference picture");
-      if (noPrompt) notApplied.unshift("prompt (no text could be read, the text in the box is kept)");
+      notApplied.unshift(...notInFile);
       notApplied.unshift(...detailerNotApplied(Boolean(settings.detailer), detailerReady));
       if (tiMatch) {
         const { installed, missing } = tiMatch;

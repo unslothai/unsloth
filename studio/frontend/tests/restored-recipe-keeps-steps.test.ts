@@ -13,6 +13,8 @@ import * as imageDefaults from "../src/features/images/image-generation-defaults
 import { DEFAULT_SIZE_LIMITS, fitSize, sizeLimitsFrom } from "../src/features/images/image-size.ts";
 import { loraPresetRecipe, pickRecipe } from "../src/features/images/lib/lora-preset.ts";
 import { overrideAfterFamilyChange, promptUpsamplerCapability } from "../src/features/images/lib/prompt-enhance.ts";
+import { draftSettings } from "../src/features/images/lib/quality-tiers.ts";
+import { recipeSettings, unknownRecipeKeys } from "../src/features/images/lib/image-metadata.ts";
 import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
 import { EMPTY_SHIFT, shiftFromRecipe } from "../src/features/images/lib/shift-choice.ts";
 import { shouldApplyModelDefaults } from "../src/features/generation-presets/preset-policy.ts";
@@ -92,6 +94,50 @@ const SDXL = "stabilityai/stable-diffusion-xl-base-1.0";
 const FLUX = "black-forest-labs/FLUX.1-dev";
 const image = { model: SDXL, model_kind: "pipeline", steps: 12, guidance: 5, width: 1024, height: 1024 };
 
+test("Restore drafts once and keeps the Enhance target, including settings imported from a PNG", () => {
+  const target = { width: 1344, height: 768, steps: 30 };
+  const drawn = draftSettings({ ...target, guidance: 5 }, DEFAULT_SIZE_LIMITS);
+  const recorded = { ...image, ...drawn, prompt: "harbor", workflow: "txt2img", draft: target };
+  for (const saved of [recorded, recipeSettings(recorded, image)]) {
+    for (const previous of [true, false]) {
+      const { form, restore } = images();
+      form.status = { loaded: true, repo_id: SDXL, workflows: ["txt2img", "upscale"] };
+      form.draftFirst = previous;
+      restore(saved, false, saved === recorded ? "restore" : "import");
+      assert.equal(form.draftFirst, true);
+      assert.deepEqual({ width: form.width, height: form.height, steps: form.steps }, target);
+      assert.deepEqual(draftSettings({ ...target, guidance: form.guidance }, DEFAULT_SIZE_LIMITS), drawn);
+      restore(image);
+      assert.equal(form.draftFirst, false);
+      assert.equal(form.width, image.width);
+      assert.equal(form.steps, image.steps);
+    }
+  }
+  assert.deepEqual(unknownRecipeKeys({ prompt: "harbor", draft: target }), []);
+});
+
+test("a draft restored on one model does not put another model in Draft first", async () => {
+  const { form, restore, pick, loaded } = images();
+  form.status = { loaded: true, repo_id: SDXL, workflows: ["txt2img", "upscale"] };
+  form.showDraftFirst = (on: boolean | null) => { form.draftFirst = on ?? false; };
+  restore({ ...image, width: 768, height: 768, steps: 10, draft: { width: 1024, height: 1024, steps: 20 } });
+  assert.equal(form.draftFirst, true);
+  pick(FLUX);
+  await loaded({ repo_id: FLUX });
+  assert.equal(form.draftFirst, false);
+});
+
+test("a missing workflow or mismatched draft target restores the recorded render, not a larger one", () => {
+  for (const [workflows, steps] of [[["txt2img"], 20], [["txt2img", "upscale"], 40]] as const) {
+    const { form, restore } = images();
+    form.status = { loaded: true, repo_id: SDXL, workflows };
+    form.draftFirst = true;
+    restore({ ...image, width: 768, height: 768, steps: 10, draft: { width: 1024, height: 1024, steps } });
+    assert.equal(form.draftFirst, false);
+    assert.deepEqual([form.width, form.height, form.steps], [768, 768, 10]);
+  }
+});
+
 function images() {
   const claims = formClaims();
   const form: Scope = {
@@ -112,6 +158,8 @@ function images() {
     isWorkflowEnabled: () => true,
     recipeWorkflowTab: () => "create",
     recipeForm,
+    draftSettings,
+    showDraftFirst: (on: boolean) => { form.draftFirst = on; },
     sizeLimits: DEFAULT_SIZE_LIMITS,
     sizeLimitsFrom,
     fitSize,

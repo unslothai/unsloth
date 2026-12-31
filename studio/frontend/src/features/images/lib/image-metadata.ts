@@ -6,6 +6,7 @@ import {
   detailerRecordOf,
   type DetailerRecord,
 } from "./detailer.ts";
+import type { DraftSpec } from "../api";
 import { xyGridCellSize } from "../image-size.ts";
 import { parseHiresInfotext } from "./hires-choice.ts";
 import { SAMPLER_LABELS, SCHEDULE_LABELS } from "./sampler-choice.ts";
@@ -898,6 +899,7 @@ export interface RestorableRecipe {
   model: string | null;
   workflow?: string;
   loras: string[];
+  draft?: DraftSpec;
   strength?: number;
   upscale?: number;
   reference_image_count?: number;
@@ -948,6 +950,7 @@ export const APPLIED_RECIPE_KEYS = [
   "batch_seed",
   "batch_size",
   "batch_index",
+  "draft",
   "loras",
   "workflow",
   "strength",
@@ -1144,7 +1147,7 @@ export function importNotApplied(
 
 // The endings with which an entry says itself why it was left out.
 const OWN_REASON =
-  / \((?:not installed|not available|add it by hand|load its model first|strength [^,()]+, (?:add|load)|named twice|ambiguous|clamped to|out of range|over the|model changed|joined from|could not be read|the text in the box|the (?:installed|native|latent)|this engine needs|load-time)[^]*\)$|(?: is passed as plain text| are passed with their backslashes)$/;
+  / \((?:not installed|not available|add it by hand|load its model first|strength [^,()]+, (?:add|load)|named twice|ambiguous|clamped to|out of range|over the|model changed|joined from|could not be read|no text could be read|the (?:installed|native|latent)|this engine needs|load-time)[^]*\)$|(?: is passed as plain text| are passed with their backslashes)$/;
 
 /** The text of the note. The model or build is only blamed when an entry gives no reason of its own. */
 export function notAppliedNote(items: readonly string[], newer = false): string {
@@ -1242,6 +1245,17 @@ function optionsOf(value: unknown): Record<string, string> | undefined {
   return kept.length > 0 ? Object.fromEntries(kept) : undefined;
 }
 
+function draftTarget(value: unknown): DraftSpec | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const width = int(raw.width);
+  const height = int(raw.height);
+  const steps = int(raw.steps);
+  if (!width || width < 64 || width > 8192 || !height || height < 64 || height > 8192) return undefined;
+  if (!steps || steps < 1 || steps > 100) return undefined;
+  return { width, height, steps };
+}
+
 export function recipeSettings(
   r: ImportedRecipe,
   d: RecipeDefaults,
@@ -1260,6 +1274,7 @@ export function recipeSettings(
     seed: seedOf(r.seed),
     batch_seed: seedOf(r.batch_seed),
     batch_size: batchSize,
+    draft: draftTarget(r.draft),
     batch_index: clamp(int(r.batch_index), 0, batchSize - 1) ?? 0,
     model: str(r.model) ?? null,
     workflow: str(r.workflow),
@@ -1316,6 +1331,29 @@ export function recipeSettings(
     detailer: detailerRecordOf(r.detailer),
     ...hiresRecipeFields(r),
   };
+}
+
+/** What a file of another program leaves open: the tool for its pictures, and a prompt that could not be read. */
+export function completeImport(
+  recipe: ImportedRecipe,
+  settings: RestorableRecipe,
+  offers: (tool: "reference" | "edit") => boolean,
+  textIn: (workflow: string | undefined) => string,
+): { settings: RestorableRecipe; missed: string[] } {
+  const out = { ...settings };
+  const missed: string[] = [];
+  if (recipe.schema_version !== undefined) return { settings: out, missed };
+  if (recipe.workflow === undefined && settings.reference_image_count !== undefined) {
+    const tool = (["reference", "edit"] as const).find(offers);
+    const pictures = settings.reference_image_count + 1;
+    if (tool) out.workflow = tool;
+    else missed.push(pictures > 1 ? `${pictures} reference pictures` : "reference picture");
+  }
+  if (!settings.prompt.trim()) {
+    out.prompt = textIn(out.workflow);
+    missed.unshift("prompt (no text could be read, the text in the box is kept)");
+  }
+  return { settings: out, missed };
 }
 
 function hiresRecipeFields(r: ImportedRecipe): Partial<RestorableRecipe> {
@@ -1462,7 +1500,7 @@ const COMFY_TEXT_INPUTS = [
   "bert",
 ];
 const COMFY_PROMPT_INPUTS = [...COMFY_TEXT_INPUTS, "prompt"];
-const COMFY_TEXT_CARRIERS = new Set(["text", "string", "value", "prompt"]);
+const COMFY_TEXT_CARRIERS = new Set(["text", "string", "value", "prompt", "source"]);
 const COMFY_SAMPLER_IDS: Record<string, string> = {
   euler: "euler",
   euler_ancestral: "euler_a",
@@ -1558,7 +1596,7 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
   let fluxGuidance: unknown;
   let control: unknown;
   let pictures = 0;
-  let hopsLeft = 200;
+  let hopsLeft = 0;
   // The texts behind a conditioning, in order; undefined when the way to them is not certain.
   const textsOf = (start: unknown, positive: boolean): string[] | undefined => {
     let link = source(start);
@@ -1597,6 +1635,10 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
       return [texts.find((text) => text?.trim()) ?? ""];
     }
   };
+  const readTexts = (link: unknown, positive: boolean) => {
+    hopsLeft = 200;
+    return textsOf(link, positive);
+  };
   const samplers = Object.values(graph).filter(
     (n) =>
       typeof n?.class_type === "string" && COMFY_SAMPLERS.has(n.class_type),
@@ -1623,10 +1665,10 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     };
   }
   const notes: string[] = [];
-  const texts = (textsOf(inputs.positive, true) ?? []).filter((text) => text.trim());
+  const texts = (readTexts(inputs.positive, true) ?? []).filter((text) => text.trim());
   const out: ImportedRecipe = { prompt: texts.join("\n") };
   if (texts.length > 1) notes.push(`prompt (joined from ${texts.length} texts of the workflow)`);
-  const negative = textsOf(inputs.negative, false);
+  const negative = readTexts(inputs.negative, false);
   if (negative?.length) out.negative_prompt = negative.filter((text) => text.trim()).join("\n");
   const seed = value(inputs.seed ?? inputs.noise_seed, [
     "seed",
