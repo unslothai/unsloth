@@ -34,7 +34,7 @@ __all__ = [
 
 @dataclasses.dataclass(frozen = True)
 class Query:
-    trainer: str = "trainer"  # trainer, sft, dpo, grpo, other_rl, other
+    trainer: str = "trainer"  # trainer, sft, dpo, grpo, kto, orpo, other_rl, other
     family: str = ""  # config.model_type
     hybrid: bool = False  # linear attention / state space layers beside attention
     multimodal: bool = False
@@ -44,6 +44,7 @@ class Query:
     tp_blocker: str = ""
     ep_blocker: str = ""
     mode: str = "lora"  # lora, qlora, full, fp8 (float8_training, LoRA or full)
+    fp8_full: bool = False  # mode fp8 as full finetuning
     packing: bool = False
     cp_backend: Optional[str] = None  # ulysses, ring (resolved)
     torch: tuple = (0, 0)
@@ -94,8 +95,18 @@ class Rule:
     alternative: str
 
 
+RL_TRAINERS = ("dpo", "grpo", "kto", "orpo", "other_rl")
+
+
 def _rl(q):
-    return q.trainer in ("dpo", "grpo", "other_rl")
+    return q.trainer in RL_TRAINERS
+
+
+def _meets(query: Query, field: str, values) -> bool:
+    value = getattr(query, field)
+    return value in values or (
+        field == "trainer" and value in ("kto", "orpo") and "other_rl" in values
+    )
 
 
 def _vllm_tp_shared(q):
@@ -740,7 +751,7 @@ class Cell:
     def covers(self, query: Query) -> bool:
         if self.min_torch is not None and tuple(query.torch) < self.min_torch:
             return False
-        return all(getattr(query, k) in v for k, v in self.match.items())
+        return all(_meets(query, k, v) for k, v in self.match.items())
 
     def missing(self) -> list:
         return [k for k in ("parity", "engagement", "compile") if not getattr(self, k)]
@@ -2262,7 +2273,9 @@ _CP_MOE_CELLS = tuple(
             "trainer": trainers,
             "family": families,
             "multimodal": (False, True),
-            "mode": (mode,),
+            # A frozen int8 / fp8 base changes the Linear layers only: exchange and experts are those of 16 bit.
+            "mode": ("lora", "fp8") if mode == "lora" else (mode,),
+            "fp8_full": (False,),
             "expert_lora": (False, True),
             "router_aux_loss": (aux,),
             "memory": _WITH_UNSLOTH_GC,
@@ -2409,6 +2422,7 @@ _CP_MOE_LAYOUT_CELLS = tuple(
 )
 _PP_MOE_TRAINERS = "tests/test_moe_pp_trainers_gloo.py::test_pp2_moe_trainers_match_one_process"
 _PP_MOE_RL_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
+_PP2_MOE_RL_FAMILIES = (*_PP_MOE_RL_FAMILIES, "deepseek_v41")  # pp=2 alone, DPO and GRPO
 _PP_MOE_CELLS = tuple(
     Cell(
         f"MoE x pp, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
@@ -2432,12 +2446,58 @@ _PP_MOE_CELLS = tuple(
         compile = "eager: no compiled region",
     )
     for mode, trainers, families, aux, case in (
-        ("lora", ("dpo", "grpo"), _PP_MOE_RL_FAMILIES, False, "*-lora"),
-        ("qlora", ("dpo", "grpo"), _PP_MOE_RL_FAMILIES, False, "*-qlora"),
+        ("lora", ("dpo", "grpo"), _PP2_MOE_RL_FAMILIES, False, "*-lora"),
+        ("qlora", ("dpo", "grpo"), _PP2_MOE_RL_FAMILIES, False, "*-qlora"),
         ("qlora", ("sft",), ("deepseek_v41",), False, "deepseek_v41-sft-qlora"),
         ("lora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-lora-router_loss"),
         ("qlora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-qlora-router_loss"),
     )
+)
+_PP_MOE_LAYOUTS = (
+    "tests/test_pp_moe_layouts_*_gloo.py::test_two_stages_with_replicas_or_expert_parallel"
+)
+# Apart from _PP2_MOE_RL_FAMILIES: a family measured on two stages alone is not measured here.
+_PP_MOE_LAYOUT_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
+_PP_MOE_LAYOUT_CELLS = tuple(
+    Cell(
+        f"MoE x pp, two stages{words}, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
+        {
+            **_MOE_COMMON,
+            **_MOE_MODES["pp"],
+            "trainer": trainers,
+            "family": families,
+            "multimodal": (False, True),
+            "mode": (mode,),
+            "expert_lora": (False, True),
+            "router_aux_loss": (aux,),
+            "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+            "loss": ("standard", "fused_rl"),
+            "block_swap": (False,),
+            "compile": ("eager",),
+            "pp": (2,),
+            "dp": dp,
+            "ep": ep,
+        },
+        parity = f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}]",
+        engagement = f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}] (each stage trains its own layers)",
+        compile = "eager: no compiled region",
+    )
+    for layout, words, dp, ep in (
+        ("pp2", "", _ONE, _ONE),
+        ("dp2_pp2", " with dp", (2,), _ONE),
+        ("ep2_pp2", " with ep", (2,), (2,)),
+    )
+    for mode in ("lora", "qlora")
+    for trainers, families, aux in (
+        (("sft",), ("qwen3_5_moe", "nemochonk"), False),
+        (("sft",), ("qwen3_5_moe",), True),
+        (("sft",), ("deepseek_v41",), False),
+        (("dpo", "grpo"), _PP_MOE_LAYOUT_FAMILIES, False),
+        (("dpo",), _CP_MOE_ROUTER_LOSS, True),
+        (("kto", "orpo"), _PP_MOE_LAYOUT_FAMILIES, False),
+        (("kto",), _CP_MOE_ROUTER_LOSS, True),
+    )
+    if (layout != "pp2" or "kto" in trainers) and (families != ("deepseek_v41",) or mode == "qlora")
 )
 _PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
 _PP_MOE_SHARED_CELLS = tuple(
@@ -2490,6 +2550,7 @@ CELLS = (
     CELLS
     + _CP_MOE_CELLS
     + _CP_MOE_LAYOUT_CELLS
+    + _PP_MOE_LAYOUT_CELLS
     + _PP_MOE_CELLS
     + _PP_MOE_SHARED_CELLS
     + _moe_cells()
@@ -2658,9 +2719,7 @@ def cell_status(query: Query) -> tuple:
         return ("single", None)
     uncompiled = dataclasses.replace(query, compile = "eager")
     for cell in CELLS:
-        if cell.min_torch is not None and all(
-            getattr(query, k) in v for k, v in cell.match.items()
-        ):
+        if cell.min_torch is not None and all(_meets(query, k, v) for k, v in cell.match.items()):
             have, need = ".".join(map(str, query.torch)), ".".join(map(str, cell.min_torch))
             eager = (
                 "; UNSLOTH_BLOCK_COMPILE_LEGACY=0 at load runs it eager"
@@ -2677,7 +2736,7 @@ def cell_status(query: Query) -> tuple:
     for cell in CELLS:
         if cell.missing():
             continue
-        off = {k: v for k, v in cell.match.items() if getattr(query, k) not in v}
+        off = {k: v for k, v in cell.match.items() if not _meets(query, k, v)}
         if cell.min_torch is not None and tuple(query.torch) < cell.min_torch:
             off["torch"] = (".".join(map(str, cell.min_torch)) + "+",)
         rank = ("moe" in off, sum(k in layout for k in off), "family" in off, len(off))
@@ -2695,13 +2754,19 @@ def cell_status(query: Query) -> tuple:
 
 # What a user can change on a refused run, in the order it is suggested: field, the value that may run, its words.
 _CHANGES = (
-    ("router_aux_loss", False, "router_aux_loss_coef = 0.0 in the trainer config"),
+    (
+        "router_aux_loss",
+        False,
+        "router_aux_loss_coef = 0.0 in the trainer config (model.config.output_router_logits = False if it has "
+        "no such field)",
+    ),
     ("router_aux_loss", True, "router_aux_loss_coef left unset (the router loss on)"),
     ("cp_backend", "ulysses", "context_parallel_backend = 'ulysses'"),
     ("packing", False, "packing = False"),
     ("memory", "gc", "use_gradient_checkpointing = True"),
     ("trainer", "sft", "SFTTrainer"),
     ("mode", "lora", "load_in_4bit = False"),
+    ("fp8_full", False, "LoRA instead of full finetuning"),
     ("compile", "eager", "UNSLOTH_COMPILE_DISABLE=1"),
 )
 _LAYOUT = ("pp", "dp", "cp", "tp", "ep")
@@ -2753,6 +2818,8 @@ def _in_plain_words(query: Query) -> str:
         changes = [c for c in changes if c[0] != "mode"]
     if query.mode == "full":
         changes.append(("mode", "lora", "LoRA instead of full finetuning"))
+    if query.mode == "fp8":
+        changes.append(("mode", "lora", "a 16-bit base (no load_in_8bit or float8_training)"))
     if query.cp_backend != "ring":
         changes = [c for c in changes if c[0] != "cp_backend"]
     if not query.memory.startswith("unsloth"):
@@ -2861,13 +2928,13 @@ def _trainer_kind(trainer_cls) -> str:
     for kind, markers in (
         ("grpo", ("GRPOTrainer",)),
         ("dpo", ("DPOTrainer",)),
+        ("kto", ("KTOTrainer",)),
+        ("orpo", ("ORPOTrainer",)),
         ("sft", ("SFTTrainer",)),
     ):
         if any(n in markers or n == "Unsloth" + markers[0] for n in names):
             return kind
     rl = (
-        "ORPOTrainer",
-        "KTOTrainer",
         "PPOTrainer",
         "RLOOTrainer",
         "CPOTrainer",
@@ -2922,6 +2989,8 @@ def _direct_params(model) -> bool:
                 not attention and tp_native._is_moe_block(child)
             ):
                 continue
+            if tp_native._is_nemochonk_attention(child):
+                continue  # all its parameters are per head
             for name, param in child.named_parameters(recurse = False):
                 if not (attention and name in tp_native._HEAD_PARAMS and param.ndim == 1):
                     return True
@@ -3005,7 +3074,7 @@ def _ep_stacks(model, ep) -> bool:
 
 
 def _low_precision(model) -> Optional[str]:
-    """Return "fp8" if fp8 LoRA is requested / attached or torchao Float8Linear layers exist, else None."""
+    """Return "fp8" for fp8 / int8 LoRA (requested or attached), "fp8_full" for layers trained in them, else None."""
     stack, seen = [model], set()
     while stack and len(seen) < 8:
         m = stack.pop()
@@ -3016,9 +3085,11 @@ def _low_precision(model) -> Optional[str]:
         requested = isinstance(getattr(m, "_unsloth_fp8_lora_recipe", None), str) and (
             getattr(m, "_unsloth_fp8_lora_bases", None) != ()
         )
-        linears = getattr(m, "_unsloth_float8_linears", None)
-        if requested or (isinstance(linears, (list, tuple)) and len(linears) > 0):
+        if requested:
             return "fp8"
+        linears = getattr(m, "_unsloth_float8_linears", None)
+        if isinstance(linears, (list, tuple)) and len(linears) > 0:
+            return "fp8_full"
         stack.extend(getattr(m, attr, None) for attr in ("base_model", "model"))
     try:
         for m in model.modules():
@@ -3028,7 +3099,7 @@ def _low_precision(model) -> Optional[str]:
                 c.__name__ == "Float8Linear" and c.__module__.startswith("torchao.")
                 for c in type(m).__mro__
             ):
-                return "fp8"
+                return "fp8_full"
     except Exception:
         pass
     return None
@@ -3213,7 +3284,7 @@ def _aux_loss_on(model, args, trainer_kind) -> bool:
     config = getattr(model, "config", None)
     text = getattr(config, "text_config", None) or config
     trl_args = (
-        trainer_kind in ("sft", "dpo", "grpo", "other_rl")
+        trainer_kind in ("sft", *RL_TRAINERS)
         and args is not None
         and hasattr(args, "router_aux_loss_coef")
     )
@@ -3331,6 +3402,9 @@ def query_from(
 ):
     family, hybrid, multimodal, windowed = _model_traits(model)
     mode = _mode(model)
+    fp8_full = mode == "fp8_full"
+    if fp8_full:
+        mode = "fp8"
     if peft_config is not None and mode == "full":
         mode = "lora"  # GKDTrainer and older DPOTrainers attach the adapters inside their __init__
     moe, _ = _moe(model)
@@ -3353,6 +3427,7 @@ def query_from(
         ep_blocker = _ep_blocker(model, getattr(layout, "ep", 1)),
         ep_stacks = _ep_stacks(model, getattr(layout, "ep", 1)),
         mode = mode,
+        fp8_full = fp8_full,
         packing = packing,
         cp_backend = backend,
         torch = _torch_version(),
