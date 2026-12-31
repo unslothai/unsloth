@@ -137,6 +137,11 @@ def test_a_hub_model_is_an_embedding_model_by_its_modules(monkeypatch, tmp_path,
     from core.export import reap
 
     asked, tokens = [], set()
+    files = {
+        "org/encoder": ("modules.json",),
+        "org/reranker": ("modules.json", "config_sentence_transformers.json"),
+        "org/unreadable": ("modules.json", "config_sentence_transformers.json"),
+    }
     kind = tmp_path / "config_sentence_transformers.json"
     kind.write_text('{"model_type": "CrossEncoder"}')
 
@@ -148,7 +153,7 @@ def test_a_hub_model_is_an_embedding_model_by_its_modules(monkeypatch, tmp_path,
         tokens.add(token)
         if repo == "org/reranker" and name == kind.name:
             return str(kind)
-        raise FileNotFoundError(name)
+        raise ConnectionError(name)
 
     def exists(
         repo,
@@ -157,7 +162,8 @@ def test_a_hub_model_is_an_embedding_model_by_its_modules(monkeypatch, tmp_path,
     ):
         asked.append((repo, name))
         tokens.add(token)
-        return repo != "org/chat"
+        # The kind of org/unreadable is there, but its download fails.
+        return name in files.get(repo, ())
 
     monkeypatch.setattr(reap, "hub_file_exists", exists)
     backend = _backend(monkeypatch, None)
@@ -177,12 +183,13 @@ def test_a_hub_model_is_an_embedding_model_by_its_modules(monkeypatch, tmp_path,
     loader = types.SimpleNamespace(from_pretrained = from_pretrained)
     monkeypatch.setattr(sys.modules["unsloth"], "FastSentenceTransformer", loader, raising = False)
 
-    repos = ("org/encoder", "org/reranker", "org/chat")
+    repos = (*files, "org/chat")
     for repo in repos:
         backend.load_checkpoint(repo, hf_token = False)
 
     # An embedding model for images too keeps its vision tower: it is not even asked about.
-    assert asked == ([] if vision else [(r, "modules.json") for r in repos])
+    assert [r for r, name in asked if name == "modules.json"] == ([] if vision else list(repos))
+    assert [name for r, name in asked if r == "org/chat"] == ([] if vision else ["modules.json"])
     assert loads == ([] if vision else ["org/encoder"])
     # A denied token stays denied: None would use the host's stored login.
     assert tokens == (set() if vision else {False})

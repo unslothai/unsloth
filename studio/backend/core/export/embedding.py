@@ -43,12 +43,13 @@ def _in_folder(path, name) -> str:
 
 
 def _on_hub(repo, name, hf_token) -> str:
-    """The path in the cache, empty without such a file."""
+    """The path in the cache, empty if the repository has no such file. Raises if that is unknown."""
+    from core.export.reap import hub_file_exists
     from huggingface_hub import hf_hub_download
-    try:
-        return hf_hub_download(str(repo), name, token = hf_token)
-    except Exception:
+
+    if not hub_file_exists(str(repo), name, hf_token):
         return ""
+    return hf_hub_download(str(repo), name, token = hf_token)
 
 
 def _makes_embeddings(file) -> bool:
@@ -86,7 +87,10 @@ def trained_max_length(path, hf_token = None) -> Optional[int]:
     name = "sentence_bert_config.json"
     file = _in_folder(path, name)
     if not os.path.isfile(file) and not is_local_path(str(path)):
-        file = _on_hub(path, name, hf_token)
+        try:
+            file = _on_hub(path, name, hf_token)
+        except Exception:
+            return None
     length = _read_json(file).get("max_seq_length")
     return length if type(length) is int and length > 0 else None
 
