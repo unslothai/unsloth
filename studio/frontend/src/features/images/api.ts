@@ -102,6 +102,10 @@ export interface DiffusionStatus {
   supports_inpaint_only_masked?: boolean;
   // Negative prompt applies above this guidance; null when not gated.
   negative_prompt_min_guidance?: number | null;
+  // What a guided picture gets when its request names no negative prompt.
+  default_negative_prompt?: string | null;
+  // Backend workflow ids, and "hires" for Hires fix.
+  default_negative_prompt_workflows?: string[];
   supports_guidance?: boolean;
   supports_cfg_interval?: boolean;
   supports_live_preview?: boolean;

@@ -567,7 +567,7 @@ def generate_image_schema(status: dict, offers: Optional[list[_ChatLora]] = None
     if status.get("supports_negative_prompt"):
         properties["negative_prompt"] = {
             "type": "string",
-            "description": "What the image should not show.",
+            "description": "What the image should not show. Omitted: the model's own text, if it has one.",
         }
     if offers is None:
         offers = chat_loras(status)

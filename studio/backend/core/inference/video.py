@@ -390,6 +390,7 @@ from .diffusion_precision_offers import (
 )
 from .family_name_match import model_identity
 from .video_families import (
+    default_negative_prompt_for,
     VIDEO_CANCELLED_MSG,
     VIDEO_GENERATION_BUSY_MSG,
     VIDEO_MODEL_CHANGED_MSG,
@@ -1246,7 +1247,9 @@ def _default_negative_prompt(state: Any) -> Optional[str]:
     fam = state.family
     if not fam.supports_cfg or state_dmd_timesteps(state) is not None:
         return None
-    return getattr(fam, "default_negative_prompt", None)
+    return default_negative_prompt_for(
+        fam, state.gguf_filename, state.display_repo_id, state.repo_id, state.base_repo
+    )
 
 
 def _h3_turbo_recipe(fam: Any, pipe: Any) -> Any:

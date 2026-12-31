@@ -134,6 +134,8 @@ def describe_model(status: Mapping[str, Any], steps: int, guidance: float) -> di
         "max_images": 32,
         "supports_negative_prompt": status.get("supports_negative_prompt") is not False,
         "negative_prompt_min_guidance": status.get("negative_prompt_min_guidance"),
+        "default_negative_prompt": status.get("default_negative_prompt"),
+        "default_negative_prompt_workflows": status.get("default_negative_prompt_workflows") or [],
         "supports_guidance": status.get("supports_guidance") is not False,
         "supports_inpaint_only_masked": bool(status.get("supports_inpaint_only_masked")),
         "prompt_hint": status.get("prompt_hint"),

@@ -28,6 +28,8 @@ export interface ImageGenerationPresetParams {
   guidance: number;
   batchSize: number;
   runs: number;
+  /** The user emptied the field; an empty negativePrompt alone is an untouched field. */
+  negativeCleared?: true | null;
 }
 
 export interface VideoGenerationPresetParams {

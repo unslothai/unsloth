@@ -6046,7 +6046,9 @@ class DiffusionGenerateRequest(BaseModel):
 
     prompt: str = Field(..., min_length = 1, description = "Text prompt")
     negative_prompt: Optional[str] = Field(
-        None, description = "What to avoid (if the model supports it)"
+        None,
+        description = "What to avoid (if the model supports it). Omitted: the model's own text "
+        "(default_negative_prompt of the status), if it has one. An empty string: none.",
     )
     width: int = Field(
         1024,
@@ -7242,6 +7244,8 @@ class RemoteImageModel(BaseModel):
     max_images: int = Field(1, ge = 1, le = 32)
     supports_negative_prompt: bool = False
     negative_prompt_min_guidance: Optional[float] = None
+    default_negative_prompt: Optional[str] = Field(None, max_length = 20000)
+    default_negative_prompt_workflows: list[str] = Field(default_factory = list, max_length = 32)
     supports_guidance: bool = True
     supports_inpaint_only_masked: bool = False
     prompt_hint: Optional[str] = Field(None, max_length = 1000)
@@ -7671,6 +7675,15 @@ class DiffusionStatusResponse(BaseModel):
         description = "The guidance Unsloth passes a negative prompt above (1 for classifier-free guidance, 0 "
         "for Z-Image and Krea 2 on diffusers); null when guidance does not gate it. Drives the Negative prompt hint.",
     )
+    default_negative_prompt: Optional[str] = Field(
+        None,
+        description = "The negative prompt a guided request gets when it names none, or null for no text",
+    )
+    default_negative_prompt_workflows: list[str] = Field(
+        default_factory = list,
+        description = "The workflows that get default_negative_prompt; `hires` stands for Hires fix. Every other "
+        "request that names no negative prompt runs without one.",
+    )
     supports_guidance: bool = Field(
         True,
         description = "Whether the loaded model reads the guidance value on this engine (drives the Guidance "
@@ -7866,7 +7879,9 @@ class ImageGenerationRequest(BaseModel):
         "each image derives its own seed from it.",
     )
     negative_prompt: Optional[str] = Field(
-        None, description = "[x-unsloth] What to avoid, on models that take a negative prompt."
+        None,
+        description = "[x-unsloth] What to avoid, on models that take a negative prompt. Omitted: the model's own "
+        "text, if it has one. An empty string: none.",
     )
     loras: Optional[list[LoraSpec]] = Field(
         None,

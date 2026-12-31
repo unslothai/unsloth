@@ -26,7 +26,10 @@ export interface CompareSdControls {
 
 export interface CompareContext {
   prompt: string;
+  // The text a guided cell gets: the form's, or the model's own.
   negativePrompt: string;
+  // The user emptied the field, so no cell gets the model's own text.
+  negativeCleared?: boolean;
   negativeCapable: boolean;
   // Guidance above which a negative prompt is engaged; null = always.
   negativeMinGuidance: number | null;
@@ -394,6 +397,11 @@ function negativeEngaged(ctx: CompareContext, guidance: number): boolean {
   );
 }
 
+function engagedNegative(ctx: CompareContext, guidance: number): string | undefined {
+  if (!negativeEngaged(ctx, guidance)) return undefined;
+  return ctx.negativePrompt.trim() || (ctx.negativeCleared ? "" : undefined);
+}
+
 export function gridNegativePrompt(plan: CompareGridPlan, ctx: CompareContext): string | undefined {
   const text = ctx.negativePrompt.trim();
   if (!text) return undefined;
@@ -436,7 +444,7 @@ export function buildCellRequest(
   if (cell.steps !== undefined) req.steps = cell.steps;
   if (cell.guidance !== undefined) {
     req.guidance = cell.guidance;
-    req.negative_prompt = negativeEngaged(ctx, cell.guidance) ? ctx.negativePrompt.trim() || undefined : undefined;
+    req.negative_prompt = engagedNegative(ctx, cell.guidance);
   }
   if (cell.sampler !== undefined || cell.schedule !== undefined) {
     const sampler = cell.sampler ?? ctx.samplerChoice.sampler;
@@ -459,7 +467,7 @@ export function buildCellRequest(
   }
   if (cell.replacements.length > 0) {
     let prompt = req.prompt;
-    let negative = req.negative_prompt;
+    let negative = req.negative_prompt ?? engagedNegative(ctx, req.guidance ?? ctx.guidance);
     for (const [search, replace] of cell.replacements) {
       prompt = prompt.split(search).join(replace);
       if (negative !== undefined) negative = negative.split(search).join(replace);

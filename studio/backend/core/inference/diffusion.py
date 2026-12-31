@@ -78,6 +78,7 @@ from . import (
     pin_pace,
 )
 from .diffusion_families import (
+    default_negative_prompt_for,
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
     named_variant_base,
@@ -3108,6 +3109,29 @@ def _state_generation_defaults(state: Any) -> Optional[dict[str, float]]:
         base_repo,
         pipe_sample_sigmas(getattr(state, "pipe", None)),
         family = getattr(state, "family", None),
+    )
+
+
+def _default_negative_prompt(
+    state: Any,
+    guidance: Any = None,
+    workflow: Optional[str] = None,
+) -> Optional[str]:
+    """The model's own text; None where the given guidance or workflow runs without it."""
+    fam = state.family
+    if not fam.uses_negative_prompt:
+        return None
+    if guidance is not None and not _negative_prompt_engaged(fam, guidance):
+        return None
+    if workflow is not None and workflow not in fam.default_negative_prompt_workflows:
+        return None
+    repo_id = getattr(state, "repo_id", None)
+    base_repo = getattr(state, "base_repo", None)
+    if _header_names_model(state):
+        return default_negative_prompt_for(fam, base_repo)
+    filename = getattr(state, "gguf_filename", None)
+    return default_negative_prompt_for(
+        fam, filename, content_variant_hint(repo_id, filename), repo_id, base_repo
     )
 
 
@@ -22943,6 +22967,11 @@ class DiffusionBackend:
                         if restore_scheduler is None:
                             restore_scheduler = (pipe, pipe.scheduler)
                         pipe.scheduler = shifted
+                if negative_prompt is None:
+                    # Not named; an empty text is "none".
+                    negative_prompt = _default_negative_prompt(
+                        state, guidance, "hires" if _hires_pass is not None else workflow
+                    )
                 if (
                     negative_prompt
                     and _negative_prompt_engaged(state.family, guidance)
@@ -25229,7 +25258,7 @@ class DiffusionBackend:
         if race._compiled(state) or getattr(state, "cuda_graphs", ()):
             # Its serial renders would compile or capture a layout no user render ran, holding the slot.
             layouts = {
-                _idle_race_signature(state, p, None, guidance)
+                _idle_race_signature(state, p, _default_negative_prompt(state, guidance), guidance)
                 for p in race.RACE_PROMPTS[: max(sizes)]
             }
             if None in layouts or not batch_idle_race.served(width, height, layouts):
@@ -25996,6 +26025,10 @@ class DiffusionBackend:
                 getattr(state.family, "inpaint_pipeline_class", None)
             ),
             "negative_prompt_min_guidance": _negative_prompt_guidance_threshold(state.family),
+            "default_negative_prompt": _default_negative_prompt(state),
+            "default_negative_prompt_workflows": list(
+                state.family.default_negative_prompt_workflows
+            ),
             "supports_guidance": _guidance_supported(state),
             "supports_cfg_interval": _cfg_interval_supported(state),
             "supports_live_preview": _live_preview_available(state),

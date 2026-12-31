@@ -335,6 +335,8 @@ class ImageGenerationPresetParams(BaseModel):
     guidance: float = Field(default = 0, ge = 0, le = 20)
     batchSize: int = Field(default = 1, ge = 1, le = 32)
     runs: int = Field(default = 1, ge = 1)
+    # An empty negativePrompt alone is an untouched field, which shows the model's own text.
+    negativeCleared: Optional[bool] = None
 
 
 class VideoGenerationPresetParams(BaseModel):

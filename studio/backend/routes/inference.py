@@ -64774,7 +64774,12 @@ def _run_detailer(
         settings,
         prompt_for = _prompt_for,
         # The submitted negative prompt: the render drops it at base CFG off, but Detailer CFG may use it.
-        negative_prompt = request.negative_prompt,
+        # With none submitted, the text the picture was made with, so the redraw matches its picture.
+        negative_prompt = (
+            result.get("negative_prompt")
+            if request.negative_prompt is None
+            else request.negative_prompt
+        ),
         account = account_access.tracked_generation_account(),
         steps = request.steps,
         guidance = request.guidance,
