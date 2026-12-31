@@ -23124,6 +23124,7 @@ def _primary_model_label() -> Optional[str]:
 def _is_voice_model(request: LoadRequest) -> bool:
     from core.inference import npu_tts
     from core.inference.audio_cpp_models import resolve
+
     if npu_tts.resolve(request.model_path) == npu_tts.CUSTOM_VOICE_MODEL:
         return True
     try:
