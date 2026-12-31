@@ -2841,8 +2841,10 @@ const TrainPanel = memo(function TrainPanel({
               )}
               {replaceAsk && replaceAsk.captions.length > 0 ? (
                 <>
-                  Replace {replaceAsk.names.length > 0 ? "also " : ""}overwrites these captions in &quot;
-                  {replaceAsk.dataset}&quot;, which differ from the new files, and any edits made to them:
+                  {replaceAsk.names.length > 0
+                    ? "Replace also overwrites these captions"
+                    : `Replace overwrites these captions in "${replaceAsk.dataset}"`}
+                  , which differ from the new files, and any edits made to them:
                   <span className="mt-2 block max-h-[30dvh] overflow-y-auto">{replaceAsk.captions.join(", ")}</span>
                 </>
               ) : (
