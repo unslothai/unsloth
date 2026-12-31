@@ -12,6 +12,7 @@ import math
 import os
 import sys
 import threading
+import weakref
 from collections import OrderedDict
 from collections.abc import Mapping
 from functools import lru_cache, wraps
@@ -322,12 +323,29 @@ def _scope_flash_attention_impl(
         logging.getLogger(__name__).info(f"Unsloth: flash attention impl not scoped ({exc})")
 
 
-def _mask_padding_free_boundary_labels(batch) -> None:
+def _serve_labels_of(collator, trainer) -> None:
+    try:
+        collator._unsloth_label_trainer = weakref.ref(trainer)
+    except TypeError:
+        collator._unsloth_label_trainer = None
+
+
+def _mask_padding_free_boundary_labels(batch, collator = None) -> None:
     """TRL < 0.23.1 targets document starts; the zoo count excludes them; single row only."""
     labels = batch.get("labels") if isinstance(batch, Mapping) else None
     if not isinstance(labels, torch.Tensor) or labels.dim() != 2 or labels.shape[0] != 1:
         return
-    batch["labels"] = mask_packed_boundary_labels(labels, batch["packed_seq_lengths"])
+    ignore_index = None
+    trainer = getattr(collator, "_unsloth_label_trainer", None)
+    trainer = None if trainer is None else trainer()
+    if trainer is not None:
+        from ..models.fused_label_smoothing import ignore_index_in_force
+        ignore_index = ignore_index_in_force(trainer, labels)
+    if ignore_index is None:
+        ignore_index = -100
+    batch["labels"] = mask_packed_boundary_labels(
+        labels, batch["packed_seq_lengths"], ignore_index = ignore_index
+    )
 
 
 def _host_lengths(batch):
@@ -406,6 +424,7 @@ def enable_sample_packing(
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
     _install_packed_forward_no_cache(model)
+    _serve_labels_of(collator, trainer)
     if getattr(collator, "_unsloth_packing_wrapped", False):
         return
 
@@ -431,7 +450,7 @@ def enable_sample_packing(
                         seq_lengths.append(len(ids))
             if seq_lengths:
                 batch["packed_seq_lengths"] = torch.tensor(seq_lengths, dtype = torch.int32)
-                _mask_padding_free_boundary_labels(batch)
+                _mask_padding_free_boundary_labels(batch, collator)
                 if "attention_mask" in batch:
                     batch.pop("attention_mask")
         return batch
@@ -450,6 +469,7 @@ def enable_padding_free_metadata(model, trainer):
     _install_packed_router_aux_mask(model)
     _install_packed_mask_position_ids(model)
     _install_packed_forward_no_cache(model)
+    _serve_labels_of(collator, trainer)
     if getattr(collator, "_unsloth_padding_free_lengths_wrapped", False):
         return
 
@@ -485,7 +505,7 @@ def enable_padding_free_metadata(model, trainer):
                 seq_lengths,
                 dtype = torch.int32,
             )
-            _mask_padding_free_boundary_labels(batch)
+            _mask_padding_free_boundary_labels(batch, collator)
         return batch
 
     _install_host_lengths_carry()
@@ -2551,6 +2571,37 @@ def _probe_target(modules):
     return None
 
 
+def _fsdp2_shard_tag(module):
+    tags = [getattr(p, "_unsloth_fsdp2_preload", None) for p in module._parameters.values()]
+    tags.append(module.__dict__.get("_unsloth_fsdp2_ct_chunk"))
+    return next((tag for tag in tags if tag is not None and tag["world"] > 1), None)
+
+
+def _swap_sharded_linears(module, swapped):
+    """Whole random Linears for this rank's parts: whether kernels mix documents does not depend on the weights."""
+    conv = _probe_conv_weight(module)
+    # Seeded, so every rank probes with the same weights.
+    generator = torch.Generator(conv.device).manual_seed(0)
+    for parent in list(module.modules()):
+        for name, child in list(parent._modules.items()):
+            # Not by class: transformers' GgufLinear is no nn.Linear.
+            if not hasattr(child, "out_features") or _fsdp2_shard_tag(child) is None:
+                continue
+            whole = torch.nn.utils.skip_init(
+                torch.nn.Linear,
+                child.in_features,
+                child.out_features,
+                bias = getattr(child, "bias", None) is not None,
+                device = conv.device,
+                dtype = conv.dtype,
+            )
+            bound = child.in_features**-0.5
+            for p in whole.parameters():
+                p.uniform_(-bound, bound, generator = generator)
+            swapped.append((parent, name, child))  # before the swap, so an error here can be undone
+            parent._modules[name] = whole
+
+
 def _hybrid_exactness_probe(module) -> Optional[str]:
     """Packed vs per-document mixer output: None if exact, else the reason. Eval mode, forked RNG."""
     weight = _probe_conv_weight(module)
@@ -2577,9 +2628,11 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
     modes = [(m, m.training) for m in module.modules()]
     HYBRID_PACKING_STATS["probe_runs"] += 1
     rng_devices = [device] if device.type == "cuda" else []
+    swapped = []
     try:
-        module.eval()
         with torch.no_grad(), torch.random.fork_rng(devices = rng_devices):
+            _swap_sharded_linears(module, swapped)
+            module.eval()
             for flag in (
                 "_unsloth_varlen_conv_hit",
                 "_unsloth_varlen_scan_hit",
@@ -2595,6 +2648,8 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
     except Exception as exc:
         return f"exactness probe failed to run ({type(exc).__name__}: {str(exc)[:200]})"
     finally:
+        for parent, name, child in swapped:
+            parent._modules[name] = child
         _restore_mixers(saved)
         # train() syncs module state (Int4PackedLinear); flags are then reset for children shared by two parents.
         for m, training in modes:
@@ -2617,7 +2672,41 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
 
 
 def patch_hybrid_linear_attention_varlen(model) -> bool:
-    """Feed seq_idx / cu_seqlens to hybrid mixers; True when packing is active. Fail-closed, idempotent."""
+    """Feed seq_idx / cu_seqlens to hybrid mixers; True when packing is active. Fail-closed, idempotent.
+
+    After FSDP2 sharded loading every rank must call this."""
+    # Direct packed calls ask again before every forward: once installed, no scan and no vote.
+    installed = getattr(model, "_unsloth_varlen_forward_wrapped", False)
+    tags = () if installed else filter(None, map(_fsdp2_shard_tag, model.modules()))
+    tag = next(iter(tags), None)
+    if tag is None:
+        return _patch_hybrid_varlen(model, lambda reason: reason)
+    from ..models._jit_checkpoint import _any_rank, _world
+
+    dist, group, voted = _world(), None, []
+    if dist is not None and len(tag["ranks"]) < dist.get_world_size():
+        # Only the ranks that loaded this model are here to vote.
+        group = dist.new_group(tag["ranks"], backend = "gloo", use_local_synchronization = True)
+
+    def agree(reason):
+        voted.append(True)
+        if dist is not None and _any_rank(dist, reason is not None, group) and reason is None:
+            return "another rank cannot pack"
+        return reason
+
+    try:
+        active = _patch_hybrid_varlen(model, agree)
+    except Exception:
+        if not voted:
+            agree("failed")
+        raise
+    # One vote per call on every path, else the other ranks wait forever.
+    if not voted:
+        active = agree(None if active else "rejected") is None
+    return active
+
+
+def _patch_hybrid_varlen(model, agree) -> bool:
     mixers = _iter_stateful_mixers(model)
     # LFM2 short convs and PLE have boundary-safe torch paths, so they also pack without CUDA.
     torch_varlen_only = bool(mixers) and all(kind in ("short_conv", "ple") for _, kind in mixers)
@@ -2768,14 +2857,14 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
             module._unsloth_varlen = None
             module._unsloth_varlen_wrapped = True
 
+    reason = agree(None if probe_target is None else _hybrid_exactness_probe(probe_target))
+    if reason is not None:
+        HYBRID_PACKING_STATS["probe_failed"] += 1
+        _restore_mixers(rollback)
+        for ns, before in namespace_rollback.values():
+            ns.update(before)
+        return _hybrid_reject(reason)
     if probe_target is not None:
-        reason = _hybrid_exactness_probe(probe_target)
-        if reason is not None:
-            HYBRID_PACKING_STATS["probe_failed"] += 1
-            _restore_mixers(rollback)
-            for ns, before in namespace_rollback.values():
-                ns.update(before)
-            return _hybrid_reject(reason)
         HYBRID_PACKING_STATS["probe_passed"] += 1
 
     wrapped_fused: dict[int, Any] = {}

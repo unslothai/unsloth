@@ -1097,7 +1097,12 @@ _BUCKET_PACKED_KEYS = (
 )
 
 
-def _padded_to_packed(inputs, ids, mask):
+def _padded_to_packed(
+    inputs,
+    ids,
+    mask,
+    ignore_index = -100,
+):
     if ids.shape[0] < 2 or inputs.get("shift_labels") is not None or mask.is_floating_point():
         return None
     batch, length = ids.shape
@@ -1130,7 +1135,9 @@ def _padded_to_packed(inputs, ids, mask):
             from unsloth.utils.packing import mask_packed_boundary_labels
         except Exception:
             return None
-        out["labels"] = mask_packed_boundary_labels(labels, out["packed_seq_lengths"])
+        out["labels"] = mask_packed_boundary_labels(
+            labels, out["packed_seq_lengths"], ignore_index = ignore_index
+        )
     return out
 
 
@@ -1197,6 +1204,7 @@ def bucket_training_inputs(
     inputs,
     training = None,
     pack_padded = False,
+    ignore_index = -100,
 ):
     """Pass pack_padded only if the trainer allows packing; training=True for train batches fetched in eval mode."""
     try:
@@ -1221,7 +1229,7 @@ def bucket_training_inputs(
             and tuple(mask.shape) == tuple(ids.shape)
             and not any(inputs.get(k) is not None for k in _BUCKET_PACKED_KEYS)
         ):
-            converted = _padded_to_packed(inputs, ids, mask)
+            converted = _padded_to_packed(inputs, ids, mask, ignore_index)
             if converted is not None:
                 BUCKET_STATS["converted"] += 1
                 inputs = converted
@@ -1297,7 +1305,7 @@ def bucket_training_inputs(
                 BUCKET_STATS["skipped"] += 1
                 return inputs
             if key in ("labels", "shift_labels"):
-                fill = -100
+                fill = ignore_index
             elif key == "input_ids":
                 pad = getattr(getattr(model, "config", None), "pad_token_id", None)
                 fill = pad if isinstance(pad, int) and pad >= 0 else 0
@@ -1355,6 +1363,17 @@ def bucket_training_inputs(
         return inputs
 
 
+def _added_label(trainer, batch):
+    from unsloth.models.fused_label_smoothing import ignore_index_in_force
+
+    labels = batch.get("labels") if isinstance(batch, Mapping) else None
+    index = ignore_index_in_force(trainer, labels)
+    # Trainer counts labels != -100 and hands that count to a custom loss: more of another label would change it.
+    if index != -100 and callable(getattr(trainer, "compute_loss_func", None)):
+        return None
+    return index
+
+
 class _BucketCollator:
     """Pads nothing in DataLoader workers, which hold a stale copy of the graph state."""
 
@@ -1377,6 +1396,10 @@ class _BucketCollator:
             return batch
         auto = _CUDAGRAPH_STATE["auto"]
         auto["collated"] = auto["decision"] == "on"
+        ignore_index = _added_label(trainer, batch)
+        if ignore_index is None:
+            BUCKET_STATS["kept"] += 1
+            return batch
         return bucket_training_inputs(
             getattr(trainer, "model", None),
             batch,
@@ -1384,6 +1407,7 @@ class _BucketCollator:
             # Set by the Unsloth SFT trainer from its packing verdict; other trainers never pack.
             pack_padded = getattr(getattr(trainer, "args", None), "_unsloth_pack_padded_ok", False)
             is True,
+            ignore_index = ignore_index,
         )
 
     def __getattr__(self, name):
@@ -4756,6 +4780,31 @@ def _rocm_fp32_fault_devices():
         return frozenset()
 
 
+_GDN_AUTOCAST = [os.environ.get("UNSLOTH_GDN_AUTOCAST", "1") != "0"]
+# ROCm gfx10 device indices (RX 5000 / 6000), where bf16 kernels end the process (#7922).
+_GDN_NO_BF16 = [frozenset()]
+
+
+def _rocm_cards_without_bf16():
+    if not is_rocm_torch(torch):
+        return frozenset()
+    try:
+        # Both must agree: the self-check compares the compiled op with zoo's kernel.
+        from unsloth_zoo.temporary_patches.fla_vendor import _rocm_cards_without_bf16 as cards
+        return cards()
+    except Exception:
+        pass  # an older unsloth_zoo
+    from ..device_type import arch_lacks_bf16
+
+    def lacks_bf16(index):
+        try:
+            return arch_lacks_bf16(torch.cuda.get_device_properties(index).gcnArchName)
+        except Exception:
+            return True  # unreadable: float32 is slow, but cannot end the process
+
+    return frozenset(index for index in range(torch.cuda.device_count()) if lacks_bf16(index))
+
+
 def _gdn_fp32_faults(q):
     return (
         q.dtype == torch.float32
@@ -4845,6 +4894,18 @@ def _gdn_fp32_fn_id(original):
         return None
 
 
+def _gdn_autocast_bf16(dtype, device):
+    """Under bf16 autocast, fla's float32 kernels run about 100 times slower, so float32 is lowered."""
+    return (
+        dtype == torch.float32
+        and device.type == "cuda"
+        and torch.is_autocast_enabled("cuda")
+        and torch.get_autocast_dtype("cuda") == torch.bfloat16
+        and _GDN_AUTOCAST[0]
+        and device.index not in _GDN_NO_BF16[0]
+    )
+
+
 def _gdn_chunk_adapter(original):
     forwarded = _hub_forwarded_params(original)
     fp32_id = _gdn_fp32_fn_id(original)
@@ -4862,13 +4923,15 @@ def _gdn_chunk_adapter(original):
         cu_seqlens = (
             kwargs.get("cu_seqlens") if forwarded is None or "cu_seqlens" in forwarded else None
         )
+        # The dtype test here keeps bf16 / fp16 blocks free of a guard on the helper.
+        lowered = q.dtype == torch.float32 and _gdn_autocast_bf16(q.dtype, q.device)
         if (
             _GDN_OP[0]
             and torch.compiler.is_compiling()
             # A prefix-trie row (TRL AsyncGRPO) scans along each sample's path, not the packed order.
             and "tree_segment_parents" not in kwargs
             and kwargs.get("use_qk_l2norm_in_kernel") is True
-            and not _gdn_fp32_faults(q)
+            and (lowered or not _gdn_fp32_faults(q))
             and (_GDN_DENSE[0] if cu_seqlens is None else (_GDN_VARLEN[0] and q.shape[0] == 1))
             and all(
                 value is None or value is False
@@ -4877,6 +4940,9 @@ def _gdn_chunk_adapter(original):
                 and (forwarded is None or key in forwarded)
             )
         ):
+            if lowered:
+                # The gate g stays float32, as in a bf16 model.
+                q, k, v, beta = (t.to(torch.bfloat16) for t in (q, k, v, beta))
             # Inductor pins a custom op's input strides; a sliced input fails at the next length.
             q, k, v, g, beta = (t.contiguous() for t in (q, k, v, g, beta))
             scale = q.shape[-1] ** -0.5
@@ -4887,7 +4953,7 @@ def _gdn_chunk_adapter(original):
                 out = torch.ops.unsloth.qwen3_5_gdn_chunk_v2(
                     q, k, v, g, beta, scale, cu_seqlens.contiguous()
                 )
-            return out[0], None
+            return (out[0].to(torch.float32) if lowered else out[0]), None
         if _GDN_OP[0] and torch.compiler.is_compiling():
             if (
                 fp32_id is not None
@@ -5341,6 +5407,9 @@ def _gdn_check_inputs(
     # fla's float32 kernels fault on gfx11, where a float32 check would leave the op off.
     if dt == torch.float32 and dev.type == "cuda" and dev.index in _GDN_FP32_FAULTS[0]:
         dt = torch.bfloat16
+    # unsloth_zoo runs fla's own kernel in bf16 here too, so check bf16: float32 would not compare equal.
+    elif _gdn_autocast_bf16(dt, dev):
+        dt = torch.bfloat16
 
     def make_inputs():
         gen = torch.Generator(device = dev).manual_seed(0)
@@ -5433,6 +5502,7 @@ def _prepare_gdn(
         return
     _GDN_OP[0] = False
     _GDN_FP32_FAULTS[0] = _rocm_fp32_fault_devices()
+    _GDN_NO_BF16[0] = _rocm_cards_without_bf16()
     try:
         _route_sm_count()
     except Exception:

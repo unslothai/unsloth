@@ -228,6 +228,7 @@ export const ar = {
     noResult: "لم يُرجع النموذج صورة. حاول مرة أخرى.",
     loadFailed: "تعذّر تحميل {model}. افتحه مرة واحدة في صفحة الصور ثم حاول مرة أخرى.",
     cannotEdit: "يمكن للنموذج {model} إنشاء صور جديدة فقط. اختر نموذجًا آخر لتعديل هذه الصورة.",
+    pickGone: "النموذج {model} غير متاح الآن. اختر نموذجًا آخر لهذا التعديل.",
     notExtended: "تعذّر توسيع الصورة",
     notExtendedHint: "ترك النموذج الحواف الجديدة فارغة. لم يتغير شيء.",
     notExtendedPaid: "ترك النموذج الحواف الجديدة فارغة. لا يزال المزوّد يحاسبك على هذا الطلب. ستظهر الصورة في معرضك خلال بضع دقائق مع العلامة «{mark}».",
@@ -3396,18 +3397,20 @@ export const ar = {
         descriptionCpu:
           "تثبيت خفيف (GGUF). لم يُعثر على وحدة معالجة رسومات مدعومة، لذا يضيف التثبيت الكامل التدريب على المعالج المركزي.",
         action: "الترقية إلى التثبيت الكامل",
+        enableFast: "تفعيل التوليد السريع",
         confirmTitle: "يجب تثبيت PyTorch",
         confirmDescription:
-          "يتطلب التدريب والتصدير والفيديو وتوليد الصور السريع PyTorch، الذي يحتاج إلى مساحة 5 غيغابايت على القرص.",
+          "يتطلب توليد الفيديو والصور بسرعة 4 أضعاف والتدريب والتصدير PyTorch، الذي يحتاج إلى مساحة 5 غيغابايت على القرص.",
         confirmDescriptionCpu:
           "يتطلب التدريب على معالج هذا الكمبيوتر PyTorch، الذي يحتاج إلى مساحة 5 غيغابايت على القرص. وهو أبطأ بكثير من بطاقة الرسومات.",
         runCommand: "أغلق Unsloth، ثم شغّل هذا الأمر على الكمبيوتر المثبَّت عليه:",
         modelTitle: "يتطلب هذا النموذج PyTorch",
-        modelDescription: "يشغل PyTorch مساحة 5 غيغابايت على القرص. يعمل إصدار GGUF بدونه.",
+        modelDescription:
+          "يتطلب توليد الفيديو والصور بسرعة 4 أضعاف والتدريب والتصدير PyTorch، الذي يحتاج إلى مساحة 5 غيغابايت على القرص. يعمل إصدار GGUF بدونه.",
         modelDescriptionNoGguf:
-          "يشغل PyTorch مساحة 5 غيغابايت على القرص. لا يتوفر إصدار GGUF لهذا النموذج.",
+          "يتطلب توليد الفيديو والصور بسرعة 4 أضعاف والتدريب والتصدير PyTorch، الذي يحتاج إلى مساحة 5 غيغابايت على القرص. لا يتوفر إصدار GGUF لهذا النموذج.",
         useGguf: "استخدام GGUF",
-        installPyTorch: "تثبيت PyTorch",
+        install: "تثبيت",
         keywords:
           "full install upgrade نوع التثبيت التثبيت الكامل ترقية دردشة فقط chat only gguf add training تدريب train fine-tune pytorch torch تصدير فيديو توليد الصور safetensors",
       },
@@ -5915,6 +5918,7 @@ export const ar = {
         "احتمال Dropout لطبقات LoRA لتقليل فرط التخصيص.",
       visionLayers: "طبقات الرؤية",
       languageLayers: "طبقات اللغة",
+      audioLayers: "طبقات الصوت",
       attentionModules: "وحدات الانتباه",
       mlpModules: "وحدات MLP",
       targetModules: "الوحدات المستهدفة",
@@ -6091,6 +6095,10 @@ export const ar = {
         preferencePromptLength: "يجب أن يكون الطول الأقصى للموجّه أقصر من طول السياق.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
+        audioLoraTargetRequired:
+          "لا يوجد ما يُدرَّب. فعّل طبقات اللغة أو الصوت، ووحدات الانتباه أو وحدات MLP.",
+        imageLoraTargetRequired:
+          "لا يوجد ما يُدرَّب. فعّل طبقات الرؤية أو اللغة، ووحدات الانتباه أو وحدات MLP.",
         cptLoraTargetRequired:
           "حدد وحدة إسقاط واحدة على الأقل، مثل q_proj. يتدرب embed_tokens وlm_head مع LoRA، وليس بمفردهما.",
         decisionColumnsMissing:
@@ -6762,6 +6770,7 @@ export const ar = {
       descriptionPlaceholder: "{{char}} حارس منارة متقاعد...",
       greetings: "التحيات",
       greetingsHint: "كيف تبدأ المحادثة الجديدة.",
+      greetingsOpenWith: "تبدأ المحادثات الجديدة بـ«{greeting}». تتيح الأسهم أسفلها التبديل إلى التحيات الأخرى.",
       mainGreeting: "الرئيسية",
       alternateGreeting: "بديلة {number}",
       addGreeting: "إضافة تحية",
@@ -7582,6 +7591,7 @@ export const ar = {
       chatFilesWaiting: "ستُرفق عند تحميل نموذج يمكنه قراءتها: {count}.",
       openFilesFailed: "تعذّر فتح الملفات",
       editImageFailed: "تعذّر فتح الصورة لتعديلها",
+      notChatModel: "{name} ليس نموذج دردشة",
       speechModel: "{name} نموذج كلام",
       speechModelDescription: "اختره من قائمة النماذج في صفحة الصوت.",
       noMediaLink: "لم يُرجع الخادم أي رابط لتشغيل هذا الملف.",
@@ -9640,6 +9650,10 @@ export const ar = {
       localCounting: "جارٍ التحقق من الملفات التي تخص هذا النموذج…",
       localFiles: "الملفات التي ستُحذف: {count} ({size})",
       localKept: "ليست جزءًا من هذا النموذج وستبقى في المجلد: {names}",
+      foreign: "يحتوي هذا المجلد أيضًا على ملفات ليست من Unsloth: {names}. سيتم حذفها أيضًا.",
+      foreignMore: "{names} و{count} أخرى",
+      foreignFolder: "{name} (مجلد، عدد الملفات: {count})",
+      foreignFolderOne: "{name} (مجلد، ملف واحد)",
       namesPair: "{first} و{second}",
       namesMore: "{first} و{second} و{count} أخرى",
       blocked: "هذه أصول مشتركة لا يزال {models} يحتاج إليها، لذا لا يمكن إزالتها بعد. احذف تلك النماذج أولًا.",
@@ -9651,6 +9665,8 @@ export const ar = {
       ownParts: "يشمل ذلك ملفات هذا النموذج في {assets} ({size}).",
       retained: "تبقى {size} من الأصول المشتركة على القرص: لا يزال {models} يحتاج إلى {assets}.",
       freeable: "يترك هذا أيضًا {size} من الأصول المشتركة ({assets}) لا يحتاج إليها أي شيء آخر. أزلها باستخدام «تحرير المساحة» في علامة تبويب «على الجهاز».",
+      unread: "لا يستطيع Unsloth قراءة {path} الآن. قد يحتاج نموذج موجود هناك إلى هذه الملفات.",
+      ownFiles: "يوجد {names} في أحد مجلداتك الخاصة. يتوقف Unsloth أيضًا عن احتسابه عند إزالة ذلك المجلد من مجلدات النماذج.",
     },
     transport: {
       title: "وضع نقل مختلف",

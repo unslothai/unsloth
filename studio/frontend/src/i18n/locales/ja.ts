@@ -229,6 +229,7 @@ export const ja = {
     noResult: "モデルが画像を返しませんでした。もう一度お試しください。",
     loadFailed: "{model} を読み込めませんでした。画像ページで一度開いてから、もう一度お試しください。",
     cannotEdit: "{model} は新しい画像の作成のみに対応しています。この画像を編集するには別のモデルを選んでください。",
+    pickGone: "{model} は現在利用できません。この編集には別のモデルを選んでください。",
     notExtended: "画像を拡張できませんでした",
     notExtendedHint: "モデルが新しい端を空のまま残しました。何も変更されていません。",
     notExtendedPaid: "モデルが新しい端を空のまま残しました。この注文の料金はプロバイダーから請求されます。画像は数分後に「{mark}」の印付きでギャラリーに表示されます。",
@@ -3364,17 +3365,17 @@ export const ja = {
         descriptionCpu:
           "軽量インストール (GGUF)。対応 GPU が見つからないため、フルインストールでは CPU でのトレーニングが追加されます。",
         action: "フルインストールにアップグレード",
+        enableFast: "高速生成を有効にする",
         confirmTitle: "PyTorch のインストールが必要です",
-        confirmDescription:
-          "トレーニング、エクスポート、動画、高速な画像生成には PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
+        confirmDescription: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
         confirmDescriptionCpu:
           "このコンピュータの CPU でのトレーニングには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。グラフィックカードよりもかなり遅くなります。",
         runCommand: "Unsloth を終了し、インストール先のコンピューターで次のコマンドを実行してください:",
         modelTitle: "このモデルには PyTorch が必要です",
-        modelDescription: "PyTorch は 5 GB のディスク容量を使います。GGUF 版は PyTorch なしで動作します。",
-        modelDescriptionNoGguf: "PyTorch は 5 GB のディスク容量を使います。このモデルに GGUF 版はありません。",
+        modelDescription: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。GGUF 版は PyTorch なしで動作します。",
+        modelDescriptionNoGguf: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。このモデルに GGUF 版はありません。",
         useGguf: "GGUF を使う",
-        installPyTorch: "PyTorch をインストール",
+        install: "インストール",
         keywords:
           "full install upgrade インストールの種類 フルインストール アップグレード チャット専用 chat only gguf add training トレーニング 学習 train fine-tune pytorch torch エクスポート 動画 画像生成 safetensors",
       },
@@ -5853,6 +5854,7 @@ export const ja = {
       dropoutTooltip: "過学習を抑えるための LoRA レイヤーのドロップアウト確率。",
       visionLayers: "ビジョンレイヤー",
       languageLayers: "言語レイヤー",
+      audioLayers: "音声レイヤー",
       attentionModules: "Attention モジュール",
       mlpModules: "MLP モジュール",
       targetModules: "ターゲットモジュール",
@@ -6032,6 +6034,10 @@ export const ja = {
         preferencePromptLength: "最大プロンプト長はコンテキスト長より短くしてください。",
         embeddingLearningRateRange:
           "0 より大きく 1 より小さい埋め込み学習率を入力してください。",
+        audioLoraTargetRequired:
+          "学習する対象がありません。言語レイヤーまたは音声レイヤーと、Attention モジュールまたは MLP モジュールをオンにしてください。",
+        imageLoraTargetRequired:
+          "学習する対象がありません。ビジョンレイヤーまたは言語レイヤーと、Attention モジュールまたは MLP モジュールをオンにしてください。",
         cptLoraTargetRequired:
           "q_proj などのプロジェクションモジュールを 1 つ以上選択してください。embed_tokens と lm_head は LoRA と一緒に学習され、単独では学習できません。",
         decisionColumnsMissing:
@@ -6689,6 +6695,7 @@ export const ja = {
       descriptionPlaceholder: "{{char}} は引退した灯台守で...",
       greetings: "挨拶",
       greetingsHint: "新しいチャットの始まり方。",
+      greetingsOpenWith: "新しいチャットは「{greeting}」で始まります。その下の矢印でほかの挨拶に切り替えられます。",
       mainGreeting: "メイン",
       alternateGreeting: "別案 {number}",
       addGreeting: "挨拶を追加",
@@ -7509,6 +7516,7 @@ export const ja = {
       chatFilesWaiting: "{count} 個は、読み取れるモデルが読み込まれると添付されます。",
       openFilesFailed: "ファイルを開けませんでした",
       editImageFailed: "編集のために画像を開けませんでした",
+      notChatModel: "{name} はチャットモデルではありません",
       speechModel: "{name} は音声モデルです",
       speechModelDescription: "音声ページのモデルメニューから選択してください。",
       noMediaLink: "サーバーからこのファイルを再生するためのリンクが返されませんでした。",
@@ -9545,6 +9553,10 @@ export const ja = {
       localCounting: "このモデルのファイルを確認しています…",
       localFiles: "削除されるファイル: {count} ({size})",
       localKept: "このモデルのものではないため、フォルダーに残ります: {names}",
+      foreign: "このフォルダーには Unsloth が作成したものではないファイルも含まれています: {names}。これらも削除されます。",
+      foreignMore: "{names}、ほか {count} 件",
+      foreignFolder: "{name} (フォルダー、{count} ファイル)",
+      foreignFolderOne: "{name} (フォルダー、1 ファイル)",
       namesPair: "{first} と {second}",
       namesMore: "{first}、{second} ほか {count} 件",
       blocked: "これらは {models} がまだ必要とする共有アセットのため、まだ削除できません。先にそれらのモデルを削除してください。",
@@ -9556,6 +9568,8 @@ export const ja = {
       ownParts: "{assets} にあるこのモデルのファイル ({size}) も含まれます。",
       retained: "{size} の共有アセットはディスクに残ります: {assets} は {models} がまだ必要としています。",
       freeable: "これにより、ほかに必要とされていない共有アセット ({assets}) が {size} 残ります。「デバイス上」タブの「空き容量を確保」で削除できます。",
+      unread: "現在 Unsloth は {path} を読み取れません。そこにあるモデルがこれらのファイルを必要としている可能性があります。",
+      ownFiles: "{names} はご自身のフォルダーにあります。そのフォルダーをモデルフォルダーから外した場合も、Unsloth はこのファイルを対象に含めなくなります。",
     },
     transport: {
       title: "転送方式が異なります",

@@ -4,7 +4,7 @@
 """Pydantic Hub inventory schemas, kept independent of upstream models/models.py by design."""
 
 from pydantic import Field, PrivateAttr, model_validator
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Tuple
 
 from core.inference.audio_workflows import inventory_audio_workflows
 from utils.lazy_model import BaseModel
@@ -582,6 +582,8 @@ class LocalDeletePlanResponse(BaseModel):
     kept: List[str] = Field(default_factory = list, description = "The first few files that stay")
     kept_count: int = 0
     refusal: Optional[str] = Field(None, description = "Why the delete would be refused")
+    foreign: List[Tuple[str, Optional[int]]] = []
+    foreign_count: int = 0
 
 
 class DeleteCachedModelResponse(BaseModel):
@@ -654,6 +656,14 @@ class DeleteImpactResponse(BaseModel):
         default_factory = list,
         description = "Installed models that make this delete impossible (shared-asset guard)",
     )
+    own_files_blocking: List[str] = Field(
+        default_factory = list,
+        description = "The entries of blocked_by that are files in the user's own folders",
+    )
+    unread_folders: List[str] = Field(
+        default_factory = list,
+        description = "Model folders that cannot be read now; a model there may need these files",
+    )
     delete_with: List[CachedCopyInfo] = Field(
         default_factory = list,
         description = "Installed copies that must go with this one, in the order the server deletes them",
@@ -663,6 +673,14 @@ class DeleteImpactResponse(BaseModel):
 class OrphanCompanionsResponse(BaseModel):
     companions: List[CachedCopyInfo] = Field(default_factory = list)
     total_bytes: int = 0
+    unread_folders: List[str] = Field(
+        default_factory = list,
+        description = "Model folders that cannot be read now, so their models are not counted",
+    )
+    withheld: bool = Field(
+        False,
+        description = "Nothing is offered, because a whole folder of unread_folders cannot be read",
+    )
 
 
 class ModelsFolderResponse(BaseModel):

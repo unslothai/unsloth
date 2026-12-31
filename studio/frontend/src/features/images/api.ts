@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
+import { statusAfterUnload, unloadRequest, withBackgroundLoadNotice } from "@/lib/model-lifecycle-events";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { dropVramBudgetRetry, loadVramBudgetSettings, settleVramBudgetSave, setVramBudgetLocked } from "@/features/settings/api/vram-budget";
 import { authFetch } from "@/features/auth";
@@ -67,6 +67,8 @@ export interface DiffusionStatus {
   cpu_offload: boolean;
   // Engaged runtime build, not the request; null = GGUF ran as-is.
   transformer_quant?: string | null;
+  transformer_stored_precision?: string | null;
+  text_encoder_stored_precision?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
   text_encoder_quant?: string | null;
@@ -102,6 +104,8 @@ export interface DiffusionStatus {
   supports_inpaint_only_masked?: boolean;
   // Negative prompt applies above this guidance; null when not gated.
   negative_prompt_min_guidance?: number | null;
+  default_negative_prompt?: string | null;
+  default_negative_prompt_workflows?: string[];
   supports_guidance?: boolean;
   supports_cfg_interval?: boolean;
   supports_live_preview?: boolean;
@@ -112,6 +116,8 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
+  slower_notice?: string | null;
+  slower_command?: string | null;
   processor_notice?: string | null;
   engine_build?: { name: string; reason: string } | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
@@ -143,6 +149,7 @@ export interface DiffusionConditioning {
   unified_edit: boolean;
   multi_image_edit?: boolean;
   localized_edit_modes: LocalizedEditMode[];
+  restores_unchanged_areas?: boolean;
   notes?: string[];
 }
 
@@ -239,6 +246,7 @@ export interface DiffusionGenerateRequest {
   prompt: string;
   saved_prompt?: string;
   source_image?: string;
+  init_has_marks?: boolean;
   temporary_chat?: string;
   unfinished?: string;
   live_preview?: boolean;
@@ -418,6 +426,7 @@ export interface GalleryImage {
     init?: ImageSourceRef;
     mask?: ImageSourceRef;
     marks?: ImageSourceRef;
+    viewer_marked?: boolean;
     references?: ImageSourceRef[];
   } | null;
   parent_id?: string | null;
@@ -470,6 +479,15 @@ export async function getDiffusionStatus(
 ): Promise<DiffusionStatus> {
   const query = options?.explicitImage ? "?explicit_image=true" : "";
   return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
+}
+
+export async function getImageModelTools(repoIds: string[]): Promise<Record<string, string[]>> {
+  const response = await authFetch("/api/inference/images/model-tools", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo_ids: repoIds }),
+  });
+  return (await parseJson<{ models: Record<string, string[]> }>(response)).models;
 }
 
 export interface ChatImageModel {
@@ -567,6 +585,7 @@ export interface DiffusionDownloadPlan {
   total_bytes: number;
   required_bytes?: number;
   checkpoint_bytes?: number;
+  engine?: "diffusers" | "sd_cpp" | "mlx" | null;
   incompatible_reason?: string | null;
   memory_notice?: string | null;
   incompatible_code?: string | null;
@@ -577,7 +596,7 @@ export interface DiffusionDownloadPlan {
 export async function getDiffusionDownloadPlan(
   body: DiffusionLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
-  return parseJson(
+  return parseLoadJson(
     await authFetch("/api/inference/images/download-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -667,14 +686,16 @@ export async function generateDiffusionImage(
   return parseJson(response);
 }
 
+/** With `sequence` only the run sent with that id stops; without it whatever is drawing does. */
 export async function cancelDiffusionGeneration(
   signal?: AbortSignal,
+  sequence?: string | null,
 ): Promise<{ cancelled: boolean }> {
   return parseJson(
     // No retry: a newer run could be cancelled.
     await authFetch(
       "/api/inference/images/generate/cancel",
-      { method: "POST", signal },
+      { method: "POST", signal, ...(sequence && { headers: { "X-Unsloth-Run-Sequence": sequence } }) },
       { retryNetworkErrors: false },
     ),
   );
@@ -751,8 +772,10 @@ export async function clearDiffusionQueue(): Promise<ImageQueueJob[]> {
   return queueJobs(await parseJson(res));
 }
 
-export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
-  return parseJson(await authFetch("/api/inference/images/unload", { method: "POST" }));
+export async function unloadDiffusionModel(expectedLoadId?: string | null): Promise<DiffusionStatus> {
+  return statusAfterUnload<DiffusionStatus>(
+    await parseJson(await authFetch("/api/inference/images/unload", unloadRequest(expectedLoadId))),
+  );
 }
 
 export async function listDiffusionLoras(family?: string, h3Task?: string | null): Promise<DiffusionLoraInfo[]> {

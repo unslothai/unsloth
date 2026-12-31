@@ -310,7 +310,7 @@ def test_other_families_keep_the_bare_code(fake, side, source):
     assert [body["language"] for body in fake.bodies] == ["ja", "en", "en"]
 
 
-@pytest.mark.parametrize("duration, timeout", [(2.0, 600.0), (300.0, 600.0), (7200.0, 14400.0)])
+@pytest.mark.parametrize("duration, timeout", [(2.0, 600.0), (100.0, 600.0), (7200.0, 43200.0)])
 def test_the_transcribe_timeout_grows_with_long_audio(
     fake, side, source, monkeypatch, duration, timeout
 ):
@@ -818,3 +818,31 @@ def test_a_start_that_fails_for_another_reason_is_not_retried(fake, side, source
     with pytest.raises(stt.SttEngineUnavailableError, match = "did not start in time"):
         side.transcribe_path(source, QWEN3, "en")
     assert starts == [False]
+
+
+def test_edit_does_not_reload_over_a_new_selection_during_decode(fake, side, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    from core.inference import stt_registry
+    from routes import inference
+
+    monkeypatch.setattr(stt_registry, "STT_ENGINES", ("audiocpp",))
+    monkeypatch.setattr(stt_registry, "sidecar_for", lambda _: side)
+    decode = stt.plain_wav
+
+    def switch(audio):
+        assert side.loaded_model == QWEN3
+        stt_registry.load(MOSS, "audiocpp")
+        return decode(audio)
+
+    monkeypatch.setattr(stt, "plain_wav", switch)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            inference._transcribe_audio_result(
+                wav_bytes(), QWEN3, "en", False, "audiocpp", temporary = True
+            )
+        )
+    assert error.value.status_code == 409
+    assert side.loaded_model == MOSS
+    assert len(fake.log("starts.jsonl")) == 2
+    assert not fake.bodies

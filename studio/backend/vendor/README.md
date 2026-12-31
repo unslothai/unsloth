@@ -163,7 +163,9 @@ diffusers 0.42 Ideogram 4 text path) and taps the same pre-norm outputs that tra
 transformers 5.5.4 (fallback) and 5.27.1 (upstream path). All four files also gain
 `from __future__ import annotations`, so their PEP 604 annotations are not evaluated on Python 3.9.
 `transformer_ideogram4_6.py` also accepts `segment_ids=None` (every row is one unpadded segment) and then builds no
-attention mask; `_unsloth_optional_segment_ids` marks the class. Nothing else differs; the upstream
+attention mask; `_unsloth_optional_segment_ids` marks the class. Text features may also be shorter than the packed
+sequence: `pipeline_ideogram4_6.py` ends them at the last text token and `transformer_ideogram4_6.py` projects only those
+rows, instead of zero rows for every reference and image token (53,248 values each). Nothing else differs; the upstream
 hashes are under `patches` in the manifest.
 
 ### How it is imported

@@ -4878,8 +4878,14 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
             or "weight_scale" in input_dict
         ):
             return convert(self, input_dict, *args, **kwargs)
+        self = _with_the_experts_scheme(self, input_dict, args, kwargs)
         plain, mixed = {}, []
         for key in input_dict:
+            if isinstance(key, str) and key.endswith(".weight_packed"):
+                stem = key[: -len("weight_packed")]
+                if f"{stem}weight" not in input_dict and _needs_own_unpacking(input_dict, stem):
+                    plain[key] = _unpacked_experts(self, input_dict, stem, kwargs)
+                continue
             if not isinstance(key, str) or not key.endswith(".weight"):
                 continue
             stem = key[: -len("weight")]
@@ -4906,7 +4912,7 @@ def _pass_unquantized_through_compressed_tensors_dequantize():
         rest = {
             key: value
             for key, value in input_dict.items()
-            if key not in plain and not _belongs_to_int8(key, plain, input_dict)
+            if key not in plain and not _belongs_to_decoded(key, plain, input_dict)
         }
         out = dict(convert(self, rest, *args, **kwargs) or {}) if rest else {}
         out.update(plain)
@@ -4922,10 +4928,133 @@ def _is_int8(value):
     return isinstance(first, torch.Tensor) and first.dtype == torch.int8
 
 
-def _belongs_to_int8(key, plain, input_dict):
+def _with_the_experts_scheme(op, input_dict, args, kwargs):
+    """transformers up to 5.27 takes the first group that names experts, also when it names those of other layers."""
+    import copy
+
+    config = getattr(getattr(op.hf_quantizer, "compressor", None), "quantization_config", None)
+    groups = getattr(config, "config_groups", None)
+    name = kwargs.get("full_layer_name") or (args[2] if len(args) > 2 else None)
+    if (
+        getattr(op, "scheme", None) is not None
+        or not groups
+        or len(groups) < 2
+        or ".experts." not in str(name)
+    ):
+        return op
+    scheme = _experts_group(list(groups.values()), str(name), input_dict)
+    if scheme is None:
+        return op
+    op = copy.copy(op)
+    op.scheme = scheme
+    return op
+
+
+def _experts_group(groups, name, keys):
+    import re
+
+    # The targets use the names of the checkpoint: another prefix, or Mixtral's `block_sparse_moe.experts.0.w1`.
+    layer, _, block = name.partition(".experts.")[0].rpartition(".")
+    found = [
+        re.search(r"(?:(\w+)\.)?experts\.(?:\*|\d+)\.(\w+)\.weight", str(k).replace("\\", ""))
+        for k in keys
+    ]
+    tails = {
+        f".{b}.experts.0.{m[2]}"
+        for m in found
+        if m
+        for b in (block, m[1] or block, "block_sparse_moe")
+    }
+    inner = layer[layer.find("layers.") :]
+    heads = ("", "model.", "language_model.", "model.language_model.", "language_model.model.")
+    names = {head + tail for head in (layer, *(h + inner for h in heads)) for tail in tails}
+
+    def named(target, names):
+        if target[:3] != "re:":
+            return target in names
+        return any(re.match(target[3:], n) for n in names)
+
+    hits = [(g, t) for g in groups for t in g.targets if named(t, names)]
+    for group, target in hits:
+        if "experts" in target:
+            return group
+    # A pattern that fits no layer's experts either is written for names unknown here.
+    others = None
+    for group in groups:
+        for target in group.targets:
+            if target[:3] == "re:" and "experts" in target and "mtp" not in target:
+                others = others or {
+                    re.sub(r"(?<=layers\.)\d+", str(i), n) for n in names for i in range(256)
+                } | {
+                    n.replace(".experts.0.", f".shared_expert{s}.")
+                    for n in names
+                    for s in ("", "s")
+                }
+                if not named(target, others):
+                    return group
+    if hits:
+        return hits[0][0]
+    return next((g for g in groups if "Linear" in g.targets), None)
+
+
+def _belongs_to_decoded(key, plain, input_dict):
     stem, _, kind = str(key).rpartition(".")
     weight = f"{stem}.weight"
-    return kind.startswith("weight_") and weight in plain and _is_int8(input_dict.get(weight))
+    if not kind.startswith("weight_"):
+        return False
+    return f"{stem}.weight_packed" in plain or (
+        weight in plain and _is_int8(input_dict.get(weight))
+    )
+
+
+def _first_dtype(value):
+    first = value[0] if isinstance(value, (list, tuple)) and value else value
+    return getattr(first, "dtype", None)
+
+
+def _needs_own_unpacking(input_dict, stem):
+    """transformers up to 5.27 leaves the zero points out, and takes MXFP4 (its scales are exponents) for FP8."""
+    import torch
+
+    if _first_dtype(input_dict.get(f"{stem}weight_zero_point")) is not None:
+        return True
+    names = (f"{stem}weight_packed", f"{stem}weight_scale")
+    return all(_first_dtype(input_dict.get(name)) == torch.uint8 for name in names)
+
+
+def _unpacked_experts(op, input_dict, stem, kwargs):
+    import torch
+
+    parts = {
+        kind: value if isinstance(value, (list, tuple)) else [value]
+        for kind in ("weight_packed", "weight_scale", "weight_zero_point", "weight_shape")
+        if (value := input_dict.get(stem + kind)) is not None and len(value)
+    }
+    dtype = _converter_target_dtype((), kwargs)
+    if "weight_zero_point" in parts:
+        from compressed_tensors.compressors import BaseCompressor
+        from transformers.integrations.compressed_tensors import get_experts_scheme
+
+        config = op.hf_quantizer.compressor.quantization_config
+        scheme = getattr(op, "scheme", None) or get_experts_scheme(config)
+        compressor = BaseCompressor.get_value_from_registry(scheme.format or config.format)
+
+        def decode(i):
+            return compressor.decompress({k: v[i] for k, v in parts.items()}, scheme)["weight"]
+    else:
+        from .models.mxfp4_compressed_linear import dequantize_mxfp4_packed
+        def decode(i):
+            packed, scale = parts["weight_packed"][i], parts["weight_scale"][i]
+            return dequantize_mxfp4_packed(packed, scale, dtype or torch.bfloat16)
+
+    out = None
+    for i in range(len(parts["weight_packed"])):
+        dense = decode(i)
+        if out is None:
+            shape = (len(parts["weight_packed"]), *dense.shape)
+            out = torch.empty(shape, dtype = dtype or dense.dtype, device = dense.device)
+        out[i].copy_(dense)
+    return out
 
 
 def _int8_experts(op, input_dict, stem, kwargs):
@@ -16403,6 +16532,50 @@ def fix_transformers_init_of_integer_weights():
         functools.update_wrapper(skip_integers, init)
         skip_integers._unsloth_skips_integers = True
         TORCH_INIT_FUNCTIONS[name] = skip_integers
+
+
+def _peft_prefix_renaming():
+    """`base_model.model.` -> ``, on load only: reversed by a save, the empty name would match every name."""
+    from transformers.core_model_loading import WeightRenaming
+
+    class PeftPrefixRenaming(WeightRenaming):
+        def reverse_transform(self):
+            return WeightRenaming("(?!)", "")
+
+        def __reduce__(self):
+            return _peft_prefix_renaming, ()
+
+    return PeftPrefixRenaming("base_model.model.", "")
+
+
+def fix_transformers_lora_of_a_bare_encoder():
+    """Transformers 5.0-5.5 lack the bare-encoder LoRA name, so lora_B stays zero; 5.6 adds the name."""
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        if not Version("5.0.0") <= Version(importlib_version("transformers")) < Version("5.6.0"):
+            return
+        from transformers.integrations import peft as integration
+
+        # Private before 5.4.
+        name = "build_peft_weight_mapping"
+        name = name if hasattr(integration, name) else f"_{name}"
+        build = getattr(integration, name)
+    except Exception:
+        return
+    if getattr(build, "_unsloth_bare_encoder", False):
+        return
+
+    @functools.wraps(build)
+    def build_peft_weight_mapping(*args, **kwargs):
+        mapping = build(*args, **kwargs)
+        if mapping:
+            # After the longer name, which it is the start of.
+            mapping.insert(1, _peft_prefix_renaming())
+        return mapping
+
+    build_peft_weight_mapping._unsloth_bare_encoder = True
+    setattr(integration, name, build_peft_weight_mapping)
 
 
 def fix_compressed_tensors_kv_cache_in_training():

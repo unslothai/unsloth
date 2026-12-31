@@ -15,10 +15,20 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._import_stats import install as _install_import_stats
+
+_import_stats_token = _install_import_stats(sys.modules.get(__name__))
+del _install_import_stats
+
 from ._import_transformers_index import install as _install_transformers_index
 
 _install_transformers_index()
 del _install_transformers_index
+
+from ._triton_key import install as _install_triton_key
+
+_install_triton_key()
+del _install_triton_key
 
 _trl_modules_loaded_before = frozenset(x for x in sys.modules if x.startswith("trl."))
 _import_runs = True  # until all is imported; read by models._lazy_trainers
@@ -2539,6 +2549,12 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_transformers_lora_of_a_bare_encoder as _fix_encoder_lora
+        _fix_encoder_lora()
+        del _fix_encoder_lora
+    except Exception:
+        pass
+    try:
         from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
         _patch_max_steps_none()
         del _patch_max_steps_none
@@ -2716,6 +2732,11 @@ if not globals().get("_IS_CPU_BACKEND", True):
         del _require_marker
     except Exception:
         pass
+
+from ._import_stats import uninstall as _uninstall_import_stats
+
+_uninstall_import_stats(_import_stats_token)
+del _uninstall_import_stats, _import_stats_token
 
 from ._import_metadata_cache import uninstall as _uninstall_metadata_cache
 

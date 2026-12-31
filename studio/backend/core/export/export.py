@@ -19,12 +19,15 @@ from typing import Optional, Tuple, List
 
 # unsloth imports torch, so --no-torch installs raise here; stay importable and return a clean PyTorch is not installed error
 try:
+    import unsloth
     from unsloth import FastLanguageModel, FastVisionModel, _IS_MLX
+
+    _IS_CPU_BACKEND = getattr(unsloth, "_IS_CPU_BACKEND", False)
     _UNSLOTH_IMPORT_ERROR = None
 except Exception as _unsloth_exc:
     FastLanguageModel = None
     FastVisionModel = None
-    _IS_MLX = False
+    _IS_MLX = _IS_CPU_BACKEND = False
     _UNSLOTH_IMPORT_ERROR = _unsloth_exc
 
 try:
@@ -1066,22 +1069,30 @@ def _restaged_checkpoint_refusal(checkpoint_path) -> Optional[str]:
     return None
 
 
-def _with_base_processor(tokenizer, base_model: str, **load_kw):
-    """A text-only VLM adapter saves a bare tokenizer; the export still needs the base's processor (mmproj)."""
+def _with_base_processor(tokenizer, *sources: str, **load_kw):
+    """Put a bare tokenizer into the first processor found: the run's own, else the base's (mmproj needs one)."""
     if tokenizer is None or hasattr(tokenizer, "tokenizer"):
         return tokenizer
-    try:
-        from transformers import AutoProcessor
-        processor = AutoProcessor.from_pretrained(base_model, **load_kw)
-    except Exception as e:
-        logger.info(f"No processor from base model {base_model}: {e}")
-        return tokenizer
-    if not hasattr(processor, "tokenizer"):
-        return tokenizer
-    processor.tokenizer = tokenizer
-    if getattr(tokenizer, "chat_template", None):
-        processor.chat_template = tokenizer.chat_template
-    return processor
+    unread = None
+    for source in sources:
+        try:
+            from transformers import AutoProcessor
+            processor = AutoProcessor.from_pretrained(source, **load_kw)
+        except Exception as e:
+            logger.info(f"No processor from {source}: {e}")
+            unread = unread or source
+            continue
+        if not hasattr(processor, "tokenizer"):
+            continue
+        if unread:
+            # Transformers 4 finds some processors only through config.json, which adapter folders lack.
+            with contextlib.suppress(Exception):
+                processor = type(processor).from_pretrained(unread, **load_kw)
+        processor.tokenizer = tokenizer
+        if getattr(tokenizer, "chat_template", None):
+            processor.chat_template = tokenizer.chat_template
+        return processor
+    return tokenizer
 
 
 def _restore_use_cache(model) -> None:
@@ -1376,6 +1387,8 @@ class ExportBackend:
     # {"layout", "adapter_only"} for a decision checkpoint (GGUF only), else None.
     decision: Optional[dict] = None
 
+    is_embedding = False
+
     def __init__(self):
         self.inference_backend = get_inference_backend()
         self.current_checkpoint = None
@@ -1533,6 +1546,7 @@ class ExportBackend:
             self._gguf_base = None
             self._qat_export_applied = False
             self._merge_refusal = None
+            self.is_embedding = False
             self.adapter_only = False
 
             # Must precede the base, audio and vision probes: a decision run never reaches the chat loaders.
@@ -1646,6 +1660,11 @@ class ExportBackend:
                         model_id, hf_token = probe_token, local_files_only = local_files_only
                     )
                 )
+                # The text load returns only a tokenizer, also for a run that saved a processor.
+                bare_tokenizer = self._audio_type == "audio_vlm" or self.is_vision
+                if _IS_CPU_BACKEND and self.is_vision:
+                    # Trained there on the text part only.
+                    self.is_vision, self._audio_type = False, None
                 if self.diffusion_lm_profile:
                     # DiffusionGemma ships a vision tower, but it loads as text diffusion.
                     self.is_vision = False
@@ -1655,10 +1674,31 @@ class ExportBackend:
             if refusal:
                 return False, refusal
 
+            from core.export.embedding import (
+                is_embedding_folder,
+                is_embedding_repo,
+                trained_max_length,
+            )
+
+            # A causal LM fits none of an embedding run's LoRA and drops the pooling.
+            sentence_model = None
+            sentence_length = None
+            # `token`, not `probe_token`: False must not become the host's stored login.
+            with _offline_window_if(local_files_only):
+                is_sentence_model = not _IS_MLX and (
+                    is_embedding_folder(checkpoint_path)
+                    # An embedding model for images too keeps the load that has its vision tower.
+                    or not (self.is_vision or self._audio_type or self.diffusion_lm_profile)
+                    and is_embedding_repo(checkpoint_path, token)
+                )
+                if is_sentence_model:
+                    sentence_length = trained_max_length(checkpoint_path, token)
+
             base_weights = contextlib.nullcontext()
             if (
                 adapter_only
                 and base_model
+                and not is_sentence_model
                 and not _IS_MLX
                 and (self.is_vision or not self._audio_type)
                 and not self.diffusion_lm_profile
@@ -1699,7 +1739,27 @@ class ExportBackend:
                             weight_bytes, free_vram + (other_programs_mib() << 20), free_ram
                         )
 
-            if self._audio_type == "csm":
+            if is_sentence_model:
+                if _IS_CPU_BACKEND:
+                    return False, "Exporting an embedding model needs a GPU."
+                from unsloth import FastSentenceTransformer
+
+                logger.info("Loading as embedding model...")
+                self.is_vision, self._audio_type = False, None
+                # The encoder goes to one card, and the scan does not cover the code modules.json names.
+                _device_map_kw, trust_remote_code = {}, False
+                sentence_model = FastSentenceTransformer.from_pretrained(
+                    model_name = checkpoint_path,
+                    max_seq_length = sentence_length,
+                    token = token,
+                    trust_remote_code = False,
+                    local_files_only = local_files_only,
+                )
+                model, tokenizer = sentence_model[0].auto_model, sentence_model.tokenizer
+                # The export reads it off the model it saves.
+                sentence_model.config = model.config
+
+            elif self._audio_type == "csm":
                 from unsloth import FastModel
                 from transformers import CsmForConditionalGeneration
 
@@ -1808,6 +1868,7 @@ class ExportBackend:
                     with _offline_window_if(local_files_only):
                         tokenizer = _with_base_processor(
                             tokenizer,
+                            checkpoint_path,
                             base_model,
                             trust_remote_code = trust_remote_code,
                             token = token,
@@ -1849,6 +1910,7 @@ class ExportBackend:
                     with _offline_window_if(local_files_only):
                         processor = _with_base_processor(
                             processor,
+                            checkpoint_path,
                             base_model,
                             trust_remote_code = trust_remote_code,
                             token = token,
@@ -1872,6 +1934,16 @@ class ExportBackend:
                     )
                 if _IS_MLX and adapter_config.exists():
                     tokenizer = load_mlx_adapter_tokenizer(tokenizer, checkpoint_path)
+                elif base_model and bare_tokenizer:
+                    with _offline_window_if(local_files_only):
+                        tokenizer = _with_base_processor(
+                            tokenizer,
+                            checkpoint_path,
+                            base_model,
+                            trust_remote_code = trust_remote_code,
+                            token = token,
+                            local_files_only = local_files_only,
+                        )
 
             if without_weights and export_reads_base(model):
                 raise RuntimeError("exporting this adapter reads the base model's weights")
@@ -1908,7 +1980,8 @@ class ExportBackend:
 
             # The MLX GGUF LoRA converter honors the approved load decision.
             self.trust_remote_code = bool(trust_remote_code)
-            self.current_model = model
+            self.current_model = model if sentence_model is None else sentence_model
+            self.is_embedding = is_sentence_model
             self.current_tokenizer = tokenizer
             self.current_checkpoint = checkpoint_path
             self._checkpoint_token = token
@@ -1931,6 +2004,8 @@ class ExportBackend:
                 model_type = f"Text-diffusion ({self.diffusion_lm_profile})"
             elif self.is_vision:
                 model_type = "Vision"
+            elif is_sentence_model:
+                model_type = "Embedding"
             else:
                 model_type = "Text"
             peft_info = " (PEFT Adapter)" if self.is_peft else " (Merged Model)"
@@ -2295,6 +2370,9 @@ class ExportBackend:
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
         refusal = self._diffusion_refusal("merged") or self._peft_merge_refusal()
+        if not refusal and self.is_embedding and (compressed_method or "16-bit" not in format_type):
+            from core.export.embedding import MERGED_REFUSAL
+            refusal = MERGED_REFUSAL
         if refusal:
             return False, refusal, None
         if compressed_method == QAT_EXPORT_METHOD:
@@ -2852,6 +2930,9 @@ class ExportBackend:
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
         refusal = self._diffusion_refusal("gguf") or self._peft_merge_refusal()
+        if not refusal and self.is_embedding:
+            from core.export.embedding import gguf_refusal
+            refusal = gguf_refusal(getattr(self.current_model.config, "model_type", None))
         if refusal:
             return False, refusal, None
 
@@ -3578,6 +3659,9 @@ class ExportBackend:
                 f"LoRA -> GGUF conversion failed (exit {result.returncode}): "
                 + (result.stderr or result.stdout or "").strip()[-2000:]
             )
+        for line in (result.stdout or "").splitlines():
+            if line.startswith("Unsloth: Warning: "):
+                logger.warning(line)
         if not os.path.isfile(out_gguf):
             raise RuntimeError(
                 f"LoRA GGUF conversion reported success but wrote no .gguf file to {out_gguf}. "
@@ -3603,6 +3687,9 @@ class ExportBackend:
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
         refusal = self._diffusion_refusal("gguf") if gguf else None
+        if gguf and self.is_embedding:
+            from core.export.embedding import GGUF_ADAPTER_REFUSAL
+            refusal = GGUF_ADAPTER_REFUSAL
         if refusal:
             return False, refusal, None
 
@@ -3821,7 +3908,7 @@ class ExportBackend:
                             repo_id = repo_id,
                             repo_type = "model",
                         )
-                elif precision:
+                elif precision or self.is_embedding:
                     with tempfile.TemporaryDirectory() as upload_dir:
                         save_peft_adapter(upload_dir)
                         repo_id = _open_hub_repo(hf_api, repo_id, private)

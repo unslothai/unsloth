@@ -175,6 +175,21 @@ def test_asking_for_int8_keeps_a_split_4bit_base_4bit_and_says_so_once(
         assert capsys.readouterr().out.count("not on one CUDA device") == lines
 
 
+@pytest.mark.parametrize("asked", [False, True])
+def test_layers_offloaded_one_by_one_get_no_line_about_a_16bit_base(
+    geforce, monkeypatch, capsys, asked
+):
+    model = _qlora_model()
+    model.__dict__["_unsloth_block_swap_per_block"] = True
+    if asked:
+        monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    assert f8t.int8_lora_from_env(model) is None
+    out = capsys.readouterr().out
+    assert "16 bit" not in out and "turns it on" not in out
+    # Nothing to tell a user who set nothing; one who asked for int8 reads why the base stays 4-bit.
+    assert ("ignored here: the base stays 4-bit" in out) == asked and bool(out) == asked
+
+
 def test_l4_keeps_the_16bit_family_and_hidden_rules(geforce):
     geforce.update(name = "NVIDIA L4", cap = (8, 9))
     model = _qlora_model(hidden = 1536)
