@@ -640,14 +640,46 @@ def _write_space_free_override(text: str) -> tuple[str, str | None]:
     return "", None
 
 
+def _own_triton_override() -> "list[str]":
+    """torch for ROCm and XPU brings triton under a name of its own, so PyPI's, which unsloth asks for, would only be
+    downloaded for _ensure_xpu_triton to swap it back. Twin of install.sh's _build_unsloth_torch_overrides."""
+    if not IS_LINUX:
+        return []
+    try:
+        rows = importlib.metadata.requires("torch") or []
+    except importlib.metadata.PackageNotFoundError:
+        return []
+    names = {re.match(r"[A-Za-z0-9._-]*", row)[0].lower() for row in rows} - {"triton"}
+    if any("triton" in name and _installed_distribution_version(name) for name in names):
+        return ["triton; sys_platform == 'never'"]
+    return []
+
+
+_PYPI_TRITON_LEFT_OUT = False
+
+
+def _restore_pypi_triton() -> None:
+    """The core update left it out for a torch that this pass then replaced, as after a move to an NVIDIA card."""
+    if (
+        not _PYPI_TRITON_LEFT_OUT
+        or _own_triton_override()
+        or _installed_distribution_version("triton")
+    ):
+        return
+    rows = importlib.metadata.requires("torch") or []
+    spec = next(
+        (row.partition(";")[0].strip() for row in rows if re.match(r"triton\b", row)), "triton"
+    )
+    pip_install("Installing triton", "--no-cache-dir", "--no-deps", spec)
+
+
 class _FreezeNewTorchForCoreUpdate:
     def __enter__(self):
         self._path = None
         self._previous = os.environ.get("UV_OVERRIDE")
         release = _resident_torch_release()
-        if release is None:
-            return self
-        if not (
+        pins: list[str] = []
+        if release is not None and (
             (
                 (
                     sys.platform.startswith("linux")
@@ -657,12 +689,12 @@ class _FreezeNewTorchForCoreUpdate:
             )
             or (sys.platform == "darwin" and platform.machine() == "arm64")
         ):
-            return self
-        pins = _resident_torch_trio_pins()
-        if not pins:
+            pins = _resident_torch_trio_pins()
+        own_triton = _own_triton_override()
+        lines = pins + own_triton
+        if not lines:
             return self
         # uv stacks overrides: merge inherited files without their trio entries.
-        lines = list(pins)
         for inherited in (self._previous or "").split():
             try:
                 text = Path(inherited).read_text(encoding = "utf-8")
@@ -670,7 +702,7 @@ class _FreezeNewTorchForCoreUpdate:
                 continue
             base = Path(inherited).parent
             for line in text.splitlines():
-                if _TORCH_TRIO_LINE.match(line):
+                if pins and _TORCH_TRIO_LINE.match(line):
                     continue
                 include = _OVERRIDE_INCLUDE.match(line)
                 if include and "://" not in include[2] and not os.path.isabs(include[2]):
@@ -679,7 +711,7 @@ class _FreezeNewTorchForCoreUpdate:
         name, safe = _write_space_free_override("\n".join(lines) + "\n")
         if safe is None:
             # uv splits UV_OVERRIDE on whitespace; spaced paths abort on Linux, keeping torch.
-            if sys.platform == "win32":
+            if sys.platform == "win32" or not pins:
                 return self
             _step(
                 "error",
@@ -689,8 +721,9 @@ class _FreezeNewTorchForCoreUpdate:
             raise SystemExit(1)
         self._path = Path(name)
         os.environ["UV_OVERRIDE"] = safe
-        global _TORCH_FREEZE_ACTIVE
-        _TORCH_FREEZE_ACTIVE = True
+        global _TORCH_FREEZE_ACTIVE, _PYPI_TRITON_LEFT_OUT
+        _TORCH_FREEZE_ACTIVE = bool(pins)
+        _PYPI_TRITON_LEFT_OUT = bool(own_triton)
         return self
 
     def __exit__(self, *exc):
@@ -7555,6 +7588,50 @@ def _effective_constraints() -> "tuple[Path, list[Path]]":
     return path, temps
 
 
+def _triton_windows_range(torch_version: str, win_arm64: bool) -> "str | None":
+    """The triton-windows that setup.ps1 pairs with this torch (Get-TritonWindowsSpec, Get-TritonWindowsRocmSpec)."""
+    found = re.match(r"2\.(\d+)\.(\d+).*?\+(cu|rocm)", torch_version)
+    if not found:
+        return None
+    minor, patch, family = int(found[1]), int(found[2]), found[3]
+    if family == "rocm":
+        return ">=3.8,<3.9" if minor in (11, 12) else None
+    ranges = {12: (7, 8), 13: (7, 8), 14: (8, 9), 15: (9, 10), 16: (9, 10)}
+    if win_arm64:
+        low, high = ranges.get(minor, (0, 0))
+        if low < 8:
+            return ">=3.8.0.post28"
+        return f">={'3.8.0.post28' if low == 8 else f'3.{low}'},<3.{high}"
+    if minor not in ranges:
+        return "<3.7"
+    if (minor, patch) == (12, 0):
+        return ">=3.7,<3.7.1"
+    return ">=3.{},<3.{}".format(*ranges[minor])
+
+
+def _write_installer_constraints(target: str) -> None:
+    """For install.sh and install.ps1's own resolve. The core pair is fixed, or uv could take an older one."""
+    constraints, temps = _effective_constraints()
+    try:
+        text = [constraints.read_text(encoding = "utf-8")]
+        for name in ("extras.txt", "extras-no-deps.txt", "studio.txt", "diffusers-pin.txt"):
+            req = REQ_ROOT / name
+            rewritten = _datasets_pin_for_torchvision(req)
+            if rewritten is not None:
+                temps.append(rewritten)
+            text.append((rewritten or req).read_text(encoding = "utf-8"))
+    finally:
+        for temp in temps:
+            temp.unlink(missing_ok = True)
+    text += [f"{name}=={importlib.metadata.version(name)}" for name in ("unsloth", "unsloth-zoo")]
+    if IS_WINDOWS:
+        torch_version = _installed_distribution_version("torch") or ""
+        triton = _triton_windows_range(torch_version, _is_win_arm64_interpreter())
+        if triton:
+            text.append(f"triton-windows{triton}")
+    Path(target).write_text("\n".join(text) + "\n", encoding = "utf-8")
+
+
 def _ensure_datasets_tolerates_torchvision() -> None:
     if not _torchvision_lacks_videoreader():
         return
@@ -11284,6 +11361,7 @@ def install_python_stack() -> int:
             return 1
         # The +xpu label drives this swap, so run after torch migrations.
         _ensure_xpu_triton()
+        _restore_pypi_triton()
 
     if IS_WINDOWS and not NO_TORCH and not _has_usable_nvidia_gpu():
         _win_amd_gpu = False
@@ -11697,6 +11775,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:] == ["--install-data-recipes"]:
         sys.exit(_install_data_recipes())
+    if sys.argv[1:2] == ["--write-installer-constraints"] and len(sys.argv) == 3:
+        _write_installer_constraints(sys.argv[2])
+        sys.exit(0)
     if sys.argv[1:] == ["--retry-security-floors"]:
         _retry_security_floors()
         sys.exit(0)

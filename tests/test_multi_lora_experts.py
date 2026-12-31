@@ -475,6 +475,56 @@ def test_grouped_is_one_pass_on_zoo_gemms(monkeypatch, U):
     assert calls == {"base": 2, "lora": 4}
 
 
+@pytest.mark.parametrize("off", [False, True])
+def test_a_small_lora_is_not_rounded_away(monkeypatch, off):
+    """The bf16 base product starts from the LoRA term, so a small change of the LoRA reaches the output."""
+    _need_grouped(torch.bfloat16)
+    if DEVICE == "cuda" and not torch.cuda.is_bf16_supported(including_emulation = False):
+        pytest.skip("no bfloat16 on this GPU")
+    from unsloth_zoo.temporary_patches import moe_utils
+
+    if not hasattr(moe_utils, "base_mm_from_lora"):
+        pytest.skip("this Unsloth Zoo adds the LoRA afterwards")
+    monkeypatch.delenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", raising = False)
+    monkeypatch.setenv("UNSLOTH_LORA_FIRST_PEFT", "0" if off else "1")
+    T, k, E, H, I = 192, 2, 4, 64, 32
+    module = _Experts(E, H, I).to(torch.bfloat16).requires_grad_(False)
+    ids = torch.arange(T, device = DEVICE) % 3
+    experts = _wrapped(module, RANKS, ALPHAS, False, ids).to(DEVICE)
+    index = torch.randint(0, E, (T, k), generator = torch.Generator().manual_seed(0)).to(DEVICE)
+    weights = torch.full((T, k), 0.5, dtype = torch.bfloat16, device = DEVICE)
+    hidden = torch.randn(T, H, generator = torch.Generator().manual_seed(2))
+    hidden = hidden.to(DEVICE, torch.bfloat16)
+    joined, real = [], moe_utils.base_mm_from_lora
+
+    def spy(*args):
+        out = real(*args)
+        joined.append(out is not None)
+        return out
+
+    monkeypatch.setattr(moe_utils, "base_mm_from_lora", spy)
+    signs = [torch.sign(B.detach()) for B in experts.adapters["down_proj"].lora_B]
+
+    def moved(size):
+        out = []
+        for s in (size, -size):
+            with torch.no_grad():
+                for B, sign in zip(experts.adapters["down_proj"].lora_B, signs):
+                    B.copy_(s * sign)
+                for B in experts.adapters["gate_up_proj"].lora_B:
+                    B.zero_()
+            out.append(experts(hidden, index, weights).detach().double())
+        return out[0] - out[1]
+
+    small, large = moved(1e-3), moved(1e-1) / 100
+    assert experts.mode == "grouped"
+    share = float((small * large).sum() / large.square().sum())
+    if not all(joined) and not off:
+        pytest.skip("Unsloth's kernel does not run this product on this GPU")
+    assert not (off and any(joined))
+    assert (share < 0.8) if off else share == pytest.approx(1.0, abs = 0.1), share
+
+
 def test_one_present_adapter_runs_its_own_pass(monkeypatch):
     _need_grouped()
     monkeypatch.delenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", raising = False)

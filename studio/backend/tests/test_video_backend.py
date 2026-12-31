@@ -1798,6 +1798,67 @@ def test_the_status_says_when_steps_come_from_a_speed_lora(fake_runtime, tmp_pat
     assert (defaults["steps"], defaults["guidance"], defaults["from_lora"]) == (4, 1.0, True)
 
 
+@pytest.mark.parametrize(
+    "available, card, stays",
+    [(1, "float16", None), (10859, "float16", True), (13500, "float16", True)]
+    + [(20000, "float16", False), (1, "bfloat16", False)],
+)
+def test_a_wan_gguf_on_an_fp16_card_never_copies_its_encoder_into_short_ram(
+    fake_runtime, tmp_path, monkeypatch, available, card, stays
+):
+    import core.inference.diffusion_small_host as sh
+    import core.inference.video as video_mod
+    import core.inference.video_small_host as vsh
+    from core.inference.diffusion_device import DiffusionDeviceTarget
+
+    torch = sys.modules["torch"]
+    write_whole(tmp_path / "Wan2.2-TI2V-5B-Q4_K_M.gguf")
+    monkeypatch.setattr(
+        "core.inference.diffusion_prequant_cache._local_file",
+        lambda source, name, *a, **k: str(tmp_path / name),
+    )
+    target = DiffusionDeviceTarget(
+        device = "cuda",
+        dtype = getattr(torch, card),
+        backend = "cuda",
+        vendor = "nvidia",
+        supports_model_cpu_offload = True,
+        supports_default_torch_compile = False,
+        supports_pinned_transfer = False,
+    )
+    monkeypatch.setattr(video_mod, "resolve_diffusion_device_target", lambda **kw: target)
+    _stub_apply_memory_plan(monkeypatch, video_mod, policy = "group")
+    encoder = sh.StoredComponent("text_encoder", 10835, "bfloat16", 1920, "transformers")
+    monkeypatch.setattr(sh, "stored_components", lambda snapshot: {"text_encoder": encoder})
+    monkeypatch.setattr(sh, "host_ram_mib", lambda *a: (16000, available))
+    monkeypatch.setattr(sh, "host_commit_mib", lambda: None)
+    cast = []
+    monkeypatch.setattr(
+        vsh,
+        "cast_mapped_encoders_",
+        lambda pipe, decision, dtype, **kw: cast.append((list(decision.storage_dtypes), dtype)),
+        raising = False,
+    )
+
+    def load():
+        return VideoBackend().load_pipeline(
+            str(tmp_path),
+            gguf_filename = "Wan2.2-TI2V-5B-Q4_K_M.gguf",
+            base_repo = "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+            family_override = "wan2.2-ti2v-5b",
+        )
+
+    if stays is None:
+        with pytest.raises(RuntimeError, match = "Not enough system RAM"):
+            load()
+        return
+    load()
+    dtypes = _FakeWanPipelineSingle.last["torch_dtype"]
+    assert dtypes["vae"] is torch.float32 and dtypes["default"] is target.dtype
+    assert dtypes.get("text_encoder") is (torch.bfloat16 if stays else None)
+    assert cast == ([(["text_encoder"], torch.float16)] if stays else [])
+
+
 def test_the_full_ltx23_model_renders_its_own_recipe(fake_runtime, tmp_path):
     write_whole(tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf")
     backend = VideoBackend()

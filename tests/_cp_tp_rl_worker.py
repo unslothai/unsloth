@@ -28,6 +28,7 @@ sys.path.insert(0, root)
 import unsloth  # noqa: E402
 from unsloth import FastLanguageModel, FastModel  # noqa: E402
 from unsloth import context_parallel as cp  # noqa: E402
+from unsloth.models import pp_native  # noqa: E402
 import torch  # noqa: E402
 import torch.distributed as dist  # noqa: E402
 import transformers  # noqa: E402
@@ -131,6 +132,12 @@ if vlm:  # The CPU backend prefers the text-only class, which reads config diffe
         return cpu_loader._image_text_from_pretrained(name, config, load_kwargs, kwargs)
 
     cpu_loader._causal_lm_from_pretrained = full_model
+if run.get("rewritten"):
+    os.environ["UNSLOTH_COMPILE_DISABLE"] = "1"
+    from unsloth.models._utils import unsloth_compile_transformers
+    unsloth_compile_transformers(
+        torch.float32, fixture, [run["rewritten"]], fast_residual_stream = False
+    )
 model, tok = Loader.from_pretrained(
     model_name = fixture,
     max_seq_length = 64,
@@ -139,6 +146,9 @@ model, tok = Loader.from_pretrained(
     full_finetuning = full,
     use_gradient_checkpointing = gc,
 )
+forwards = [
+    os.path.basename(fn.__code__.co_filename) for fn in pp_native._forward_candidates(model)
+]
 if config_aux is not None:
     for config in (model.config, model.config.get_text_config()):
         config.output_router_logits = True
@@ -563,6 +573,7 @@ torch.save(
         blocks_compiled = sum(
             1 for m in trainer.model.modules() if m.__dict__.get("_unsloth_block_checked")
         ),
+        forwards = forwards,
         ran = dict(
             mode = query.mode,
             compile = query.compile,
