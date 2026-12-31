@@ -69,7 +69,7 @@ fn existing(app: &AppHandle) -> Option<WebviewWindow> {
     if let Some(window) = app.get_webview_window(HUD_LABEL) {
         return Some(window);
     }
-    let built = WebviewWindowBuilder::new(app, HUD_LABEL, WebviewUrl::App("voice-hud.html".into()))
+    let builder = WebviewWindowBuilder::new(app, HUD_LABEL, WebviewUrl::App("voice-hud.html".into()))
         .title("Unsloth voice typing")
         .inner_size(HUD_WIDTH, HUD_HEIGHT)
         .resizable(false)
@@ -80,8 +80,18 @@ fn existing(app: &AppHandle) -> Option<WebviewWindow> {
         .skip_taskbar(true)
         .focused(false)
         .focusable(false)
-        .visible(false)
-        .build();
+        .visible(false);
+    // WebView2 rejects a second webview whose environment options differ from the main window's (0x8007139F).
+    #[cfg(target_os = "windows")]
+    let builder = builder.additional_browser_args(
+        app.config()
+            .app
+            .windows
+            .first()
+            .and_then(|window| window.additional_browser_args.clone())
+            .unwrap_or_default(),
+    );
+    let built = builder.build();
     match built {
         Ok(window) => {
             // Focusable is false (WS_EX_NOACTIVATE), so clicking the cancel button on
