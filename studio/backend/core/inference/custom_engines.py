@@ -317,6 +317,7 @@ class CustomEngineReader:
         self._client = client
         self.unready = False
         self.recognised: Optional[CustomEngine] = None
+        self.listed: list[dict[str, Any]] = []
 
     async def _json(
         self,
@@ -469,10 +470,11 @@ class CustomEngineReader:
                 e for e in entries if isinstance(e.get("aliases"), list) and model in e["aliases"]
             ]
             wanted = wanted[:1]
-        engine = self.recognised = await self.engine((wanted or entries)[0])
         found = {e["id"]: r for e in wanted if (r := _from_listing(e)) != {}}
+        self.listed = [{"id": i, "reasoning": r} for i, r in found.items()]
+        engine = self.recognised = await self.engine((wanted or entries)[0])
         if engine is None:
-            return None, [{"id": i, "reasoning": r} for i, r in found.items()]
+            return None, self.listed
         details: dict[str, Any] = {}
         if engine.id in _PROPS_ENGINES:
             details = await self._props(engine, entries, wanted)

@@ -294,6 +294,14 @@ def test_a_slow_detail_does_not_lose_the_engine(monkeypatch):
     assert server.send(reasoning_effort = "none")["enable_thinking"] is False
 
 
+def test_a_slow_probe_does_not_lose_the_listed_levels(monkeypatch):
+    models = listing(owned_by = "some-cloud", **LARGE)
+    server = _Server(
+        monkeypatch, models, {"/model_group/info": Mock(side_effect = asyncio.TimeoutError)}
+    )
+    assert server.send(reasoning_effort = "max")["reasoning_effort"] == "max"
+
+
 def test_a_server_that_is_slow_or_has_no_listing_is_not_asked_every_turn(monkeypatch):
     hang = Mock(side_effect = httpx.ReadTimeout("slow"))
     for models in (hang, None):

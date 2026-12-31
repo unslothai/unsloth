@@ -8708,7 +8708,7 @@ class ExternalProviderClient:
             if starting:
                 return None, {}
             # Kept like an answer, or every turn would ask again.
-            engine, records = reader.recognised, []
+            engine, records = reader.recognised, reader.listed
         reasoning = records[0]["reasoning"] if records else {}
         if reader.unready:
             return engine, reasoning
