@@ -7227,7 +7227,6 @@ class _ProjectorInRamPlan(Exception):
                 or plan.full_kv < self.today.full_kv
                 or ubatch != self.ubatch
                 or plan.gpu_projector
-                # The projector may take RAM from the saved chats, but not below this.
                 or cache_mib < min(self.cache_mib, _DRAFTER_KEEPS_PROMPT_CACHE_MIB)
             ):
                 raise _ProjectorInRamPlan(self.today, on = False)
