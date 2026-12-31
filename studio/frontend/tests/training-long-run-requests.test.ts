@@ -64,3 +64,81 @@ test("more than 200 loaded cards are read again in pages the server accepts", as
   await api.listNewestTrainingRuns(12);
   assert.equal(urls.length, 3, "a short list is still one request");
 });
+
+function lifecycle(patch: Record<string, unknown>) {
+  const calls = { status: 0, metrics: 0, streamedFrom: [] as unknown[] };
+  const cleanups: (() => void)[] = [];
+  const state: Record<string, unknown> = {
+    jobId: "job-1",
+    phase: "training",
+    isTrainingRunning: true,
+    isStarting: false,
+    hasHydrated: true,
+    isHydrating: false,
+    currentStep: 50,
+    lastEventId: null,
+    historyPolledTo: null,
+    startError: null,
+    ...patch,
+  };
+  for (const name of ["applyStatus", "applyMetrics", "setHydrating", "setHasHydrated", "setSseConnected"]) {
+    state[name] = () => {};
+  }
+  const store = { getState: () => state, subscribe: () => () => {} };
+  const { useTrainingRuntimeLifecycle: start } = loadWithStubs<{ useTrainingRuntimeLifecycle: () => void }>(
+    new URL("../src/features/training/hooks/use-training-runtime-lifecycle.ts", import.meta.url),
+    {
+      react: {
+        useEffect: (effect: () => () => void) => cleanups.push(effect()),
+      },
+      "@/features/auth": { hasAuthToken: () => true },
+      "@/features/hub": { useHfTokenStore: store },
+      "@/i18n": { translate: (key: string) => key },
+      "@/lib/native-notifications": {},
+      "../api/train-api": {
+        getTrainingStatus: async () => ((calls.status += 1), {}),
+        getTrainingMetrics: async () => ((calls.metrics += 1), {}),
+        isAbortError: () => false,
+        streamTrainingProgress: ({ lastEventId }: { lastEventId: unknown }) => {
+          calls.streamedFrom.push(lastEventId);
+          return new Promise(() => {});
+        },
+      },
+      "../lib/training-status-request": {
+        isTrainingStatusRequestCurrent: () => true,
+        trainingStatusRequestKey: () => "key",
+      },
+      "../lib/training-status-poll-owner": { registerTrainingStatusPoller: () => () => {} },
+      "../lib/training-stream-scope": {
+        createTrainingStreamScope: () => ({ jobId: "job-1" }),
+        isTrainingProgressForScope: () => true,
+        isTrainingStreamScopeCurrent: () => true,
+      },
+      "../stores/training-config-store": { useTrainingConfigStore: store },
+      "../stores/training-runtime-store": { useTrainingRuntimeStore: store },
+    },
+  );
+  start();
+  return { calls, close: () => cleanups.forEach((cleanup) => cleanup()) };
+}
+
+function stubPage() {
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  (globalThis as { document?: unknown }).document = page;
+}
+const settle = () => new Promise<void>((done) => setImmediate(done));
+
+for (const [name, lastEventId, historyPolledTo, from] of [
+  ["steps that /status brought are not streamed again, but the newest one is", 100, 20_000, 19_999],
+  ["a stream that is ahead of the last poll goes on where it was", 105, 100, 105],
+  ["a page that never streamed asks for the present step", null, 20_000, null],
+  ["without a polled history nothing changes", 100, null, 100],
+] as const) {
+  test(name, async () => {
+    stubPage();
+    const { calls, close } = lifecycle({ lastEventId, historyPolledTo });
+    await settle();
+    close();
+    assert.deepEqual(calls.streamedFrom, [from]);
+  });
+}
