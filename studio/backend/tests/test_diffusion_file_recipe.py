@@ -317,29 +317,35 @@ def test_only_sdxl_schedulers_with_the_leading_grid_change():
         assert pipe.scheduler is scheduler
 
 
+_LIGHTNING_LORA = "/loras/sdxl_lightning_4step_lora.safetensors"
+
+
 @pytest.mark.parametrize(
-    "path, weight, steps, first",
+    "path, weight, steps, guidance, first",
     [
-        ("/loras/sdxl_lightning_4step_lora.safetensors", 1.0, 4, 999),
-        ("C:\\loras\\Hyper-SDXL-8steps-lora.safetensors", 1.0, 4, 999),
+        (_LIGHTNING_LORA, 1.0, 4, 0.0, 999),
+        (_LIGHTNING_LORA, 1.0, 4, 2.0, 999),
+        ("C:\\loras\\Hyper-SDXL-8steps-lora.safetensors", 1.0, 4, None, 999),
         (
             "/hub/models--latent-consistency--lcm-lora-sdxl/snapshots/abc/pytorch_lora_weights.safetensors",
             1.0,
             4,
+            0.0,
             999,
         ),
-        ("/loras/sdxl_lightning_4step_lora.safetensors", 0.0, 4, 751),
-        ("/loras/sdxl_lightning_4step_lora.safetensors", 1.0, 25, 961),
-        ("/lightning/papercut.safetensors", 1.0, 4, 751),
+        (_LIGHTNING_LORA, 0.0, 4, 0.0, 751),
+        (_LIGHTNING_LORA, 1.0, 4, 7.0, 751),
+        (_LIGHTNING_LORA, 1.0, 20, 0.0, 951),
+        ("/lightning/papercut.safetensors", 1.0, 4, 0.0, 751),
     ],
 )
-def test_a_distilled_sdxl_lora_draws_from_full_noise(path, weight, steps, first):
+def test_a_distilled_sdxl_lora_draws_from_full_noise(path, weight, steps, guidance, first):
     from core.inference.diffusion_file_recipe import few_step_lora_scheduler
 
     pipe = types.SimpleNamespace(
         scheduler = _scheduler("sdxl"), _unsloth_loras = (("a", path, weight),)
     )
-    own = few_step_lora_scheduler(pipe, families.detect_family("sdxl"), steps)
+    own = few_step_lora_scheduler(pipe, families.detect_family("sdxl"), steps, guidance)
     assert (own is not None) is (first == 999)
     scheduler = own or pipe.scheduler
     scheduler.set_timesteps(steps)
@@ -348,16 +354,17 @@ def test_a_distilled_sdxl_lora_draws_from_full_noise(path, weight, steps, first)
 
 @pytest.mark.allow_network
 @pytest.mark.parametrize(
-    "folder, steps, lora, first",
+    "folder, steps, lora, sampler, first",
     [
-        ("some_xl_lightning", 6, None, 999),
-        ("some_xl_mix", 25, None, 961),
-        ("some_xl_mix", 4, "sdxl_lightning_4step_lora.safetensors", 999),
-        ("some_xl_mix", 4, None, 751),
+        ("some_xl_lightning", 6, None, None, 999),
+        ("some_xl_mix", 25, None, None, 961),
+        ("some_xl_mix", 4, _LIGHTNING_LORA, None, 999),
+        ("some_xl_mix", 4, _LIGHTNING_LORA, "euler_a", 751),
+        ("some_xl_mix", 4, None, None, 751),
     ],
 )
 def test_a_fast_sdxl_folder_is_drawn_from_full_noise(
-    tmp_path, monkeypatch, folder, steps, lora, first
+    tmp_path, monkeypatch, folder, steps, lora, sampler, first
 ):
     import shutil
 
@@ -374,7 +381,7 @@ def test_a_fast_sdxl_folder_is_drawn_from_full_noise(
     if lora:
 
         def applied(self, state, loras, cancel):
-            state.pipe._unsloth_loras = (("a", f"/loras/{lora}", 1.0),)
+            state.pipe._unsloth_loras = (("a", lora, 1.0),)
 
         monkeypatch.setattr(d.DiffusionBackend, "_apply_loras_with_tp_view", applied)
     loader, seen = d.DiffusionBackend(), []
@@ -394,7 +401,15 @@ def test_a_fast_sdxl_folder_is_drawn_from_full_noise(
         )
         own = pipe.scheduler
         pipe.unet.register_forward_pre_hook(lambda _m, args: seen.append(int(args[1])))
-        loader.generate(prompt = "a fox", width = 256, height = 256, steps = steps, guidance = 0.0, seed = 1)
+        loader.generate(
+            prompt = "a fox",
+            width = 256,
+            height = 256,
+            steps = steps,
+            guidance = 0.0,
+            sampler = sampler,
+            seed = 1,
+        )
         assert pipe.scheduler is own
     finally:
         loader.unload()

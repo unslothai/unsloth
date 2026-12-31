@@ -23114,14 +23114,14 @@ class DiffusionBackend:
                     self._align_vae_dtype(pipe, state.family.denoiser_attr)
                     self._make_vae_encode_dtype_safe(pipe)
 
-                lora_scheduler = few_step_lora_scheduler(pipe, state.family, steps)
                 swapped, resolved_schedule = build_scheduler(
-                    lora_scheduler or getattr(pipe, "scheduler", None),
+                    getattr(pipe, "scheduler", None),
                     sampler,
                     schedule_type,
                     flow_solvers = _state_flow_solvers(state),
                 )
-                swapped = swapped or lora_scheduler
+                if swapped is None:
+                    swapped = few_step_lora_scheduler(pipe, state.family, steps, guidance)
                 if swapped is not None:
                     restore_scheduler = (pipe, pipe.scheduler)
                     pipe.scheduler = swapped

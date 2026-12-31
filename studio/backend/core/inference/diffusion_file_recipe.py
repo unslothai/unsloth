@@ -199,9 +199,17 @@ def apply_few_step_grid(
     return True
 
 
-def few_step_lora_scheduler(pipe: Any, fam: Any, steps: int) -> Any:
-    """The same grid while a distilled SDXL LoRA (sdxl_lightning_4step_lora) is on; None keeps the model's own."""
-    if getattr(fam, "name", None) != "sdxl" or steps >= FULL_LENGTH_STEPS:
+# Makers of distilled LoRAs ask for guidance 0 to 2.
+_FEW_STEP_LORA_GUIDANCE = 2.0
+
+
+def few_step_lora_scheduler(pipe: Any, fam: Any, steps: int, guidance: Optional[float]) -> Any:
+    """The same grid for a distilled SDXL LoRA (sdxl_lightning_4step_lora) at its few steps and low guidance; None keeps the model's own."""
+    if (
+        getattr(fam, "name", None) != "sdxl"
+        or steps >= FULL_LENGTH_STEPS
+        or (guidance or 0.0) > _FEW_STEP_LORA_GUIDANCE
+    ):
         return None
     for _name, path, weight in getattr(pipe, "_unsloth_loras", ()) or ():
         path = str(path).replace("\\", "/")
