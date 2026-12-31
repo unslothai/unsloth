@@ -61,3 +61,42 @@ def test_only_tensor_parallel_peers_save_the_random_state(monkeypatch, case):
         assert torch.equal(own, drawn) and torch.equal(torch.get_rng_state(), before)
     else:
         assert own is None and torch.equal(torch.get_rng_state(), drawn)
+
+
+@pytest.mark.parametrize("copies, cap", [(1, 8), (2, 8), (2, 4)])
+def test_tp_completion_table_keeps_each_replica_once(copies, cap):
+    from collections import deque
+
+    edit = _rl_replacements_function("grpo_trainer_tp_rollout_statistics")
+    # Two data replicas of two shards each, or four independent workers.
+    source = """def log(self, rows):
+    self._logs["completion"].extend(rows)
+    self._logs["rewards"][name].extend(rows)
+    self._logs["extra"][column].extend(rows)
+"""
+    scope = edit.__globals__
+    rewritten = edit("_generate_and_score_completions", source)
+    if "_unsloth_extend_rollout_log" in rewritten:
+        scope["_unsloth_extend_rollout_log"] = _rl_replacements_function(
+            "_unsloth_extend_rollout_log", "_unsloth_rollout_copies", "_unsloth_own_rollouts"
+        )
+    scope.update(name = "score", column = "note")
+    exec(rewritten, scope)
+    logs = {
+        "completion": deque(maxlen = cap),
+        "rewards": {"score": deque(maxlen = cap)},
+        "extra": {"note": deque(maxlen = cap)},
+    }
+    trainer = types.SimpleNamespace(
+        accelerator = types.SimpleNamespace(
+            num_processes = 4, _unsloth_tp_rollout_copies = copies, split_batches = False
+        ),
+        args = types.SimpleNamespace(per_device_train_batch_size = 1, steps_per_generation = 2),
+        _logs = logs,
+    )
+    scope["log"](trainer, [0] * 8)
+    # Equal texts in the same rank are distinct draws. A peer's extras may differ.
+    rows = [1, 1, 2, 2, 3, 4, 5, 6]
+    scope["log"](trainer, rows)
+    for col in (logs["completion"], logs["rewards"]["score"], logs["extra"]["note"]):
+        assert list(col) == ([1, 1, 3, 4] if copies == 2 else rows)

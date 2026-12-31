@@ -5134,6 +5134,21 @@ def _unsloth_rollout_share(self, rows):
     return one.expand(-1, copies, *one.shape[2:]).reshape(rows.shape)
 
 
+def _unsloth_extend_rollout_log(self, columns, key, rows):
+    """The completion table takes one copy of world-gathered rows; equal answers of one rank all stay."""
+    copies = _unsloth_rollout_copies(self)
+    world = self.accelerator.num_processes
+    if copies > 1 and rows and len(rows) % world == 0:
+        local = len(rows) // world
+        rows = [row for i, row in enumerate(rows) if i // local % copies == 0]
+        # TRL sizes the window for every rank, so the previous step's rows would stay in it.
+        replicas = 1 if self.accelerator.split_batches else world // copies
+        size = self.args.per_device_train_batch_size * self.args.steps_per_generation * replicas
+        if columns[key].maxlen is not None and size < columns[key].maxlen:
+            columns[key] = type(columns[key])(columns[key], maxlen = size)
+    columns[key].extend(rows)
+
+
 def _unsloth_keep_shared_rng(self):
     """Called before the rewards. Context parallel broadcasts its shuffled batch, so it needs no state."""
     if (
@@ -5188,6 +5203,12 @@ def grpo_trainer_tp_rollout_statistics(function_name, function):
     )
     if function_name != "_generate_and_score_completions":
         return function
+    function = re.sub(
+        r"^([ \t]+)(self\._logs(?:\[\"(?:rewards|extra)\"\])?)\[([^\]\n]+)\]\.extend\((.+)\)$",
+        r"\1_unsloth_extend_rollout_log(self, \2, \3, \4)",
+        function,
+        flags = re.MULTILINE,
+    )
     for rows in ("rewards", "advantages", "rewards_per_func[:, i]"):
         one = f"_unsloth_rollout_copy(self, {rows})"
         function = function.replace(f"nanstd({rows})", f"nanstd({one})")
@@ -5203,6 +5224,7 @@ for _trainer in ("grpo_trainer", "rloo_trainer"):
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_pipeline_peers))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copy))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_share))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_extend_rollout_log))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_keep_shared_rng))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_shuffle_like_peers))
     RL_FUNCTIONS[_trainer].append(grpo_trainer_tp_rollout_statistics)

@@ -1543,6 +1543,18 @@ def remap_scheduler_state(optimizer, state):
     return _scheduler_lr_types(inner, state)
 
 
+def load_entropy_control(trainer, checkpoint):
+    """GRPO's adaptive entropy state, which TRL reads in the optimizer loader that the parallel loaders replace."""
+    path = os.path.join(checkpoint, "entropy_ctrl_state.json")
+    if getattr(trainer, "use_adaptive_entropy", False) and os.path.isfile(path):
+        import json
+
+        with open(path, encoding = "utf-8") as file:
+            state = json.load(file)
+        trainer.entropy_coef = state["entropy_coef"]
+        trainer._last_world_entropy = state["last_world_entropy"]
+
+
 _SCHEDULER_LR_KEYS = ("base_lrs", "_last_lr", "min_lrs", "max_lrs")
 
 
