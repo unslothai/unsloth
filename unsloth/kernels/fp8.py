@@ -3294,7 +3294,7 @@ def resolve_fp8_block_quant_linear():
         fp8_fbgemm_block_linear if has_fbgemm else fp8_torch_block_quant_forward
     )
     if FP8Linear is not None and getattr(FP8Linear.forward, "_unsloth_fp8_unresolved", False):
-        FP8Linear.forward = module_forward_patch(
+        FP8Linear.forward = FP8Linear._unsloth_own_forward = module_forward_patch(
             fp8_block_quant_linear, "weight_scale_inv", _fp8_per_row_linear
         )
     return fp8_block_quant_linear
@@ -3503,7 +3503,9 @@ def _fp8_block_lora_add(self, x):
     """Returns add(delta) = delta + this layer's output without bias, rounded once; None: the base output comes first."""
     weight, scale = self.weight, self.weight_scale_inv
     if (
-        weight.dtype is not torch.float8_e4m3fn
+        # Replaced on the class after the load: it must run. PEFT's LoRA forward sees one set on the layer.
+        type(self).forward is not type(self)._unsloth_own_forward
+        or weight.dtype is not torch.float8_e4m3fn
         or weight.requires_grad
         or weight.device != x.device
         or x.dtype is not torch.bfloat16
@@ -3524,7 +3526,7 @@ def _fp8_block_lora_add(self, x):
 
 if FP8Linear is not None:
     FP8Linear._unsloth_lora_add = _fp8_block_lora_add
-    FP8Linear.forward = module_forward_patch(
+    FP8Linear.forward = FP8Linear._unsloth_own_forward = module_forward_patch(
         fp8_block_quant_linear, "weight_scale_inv", _fp8_per_row_linear
     )
     if fp8_block_quant_linear is _fp8_block_quant_linear_unresolved:

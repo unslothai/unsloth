@@ -3,6 +3,9 @@
 
 """FP8 checkpoints with 128 x 128 blocks (Qwen's own): base + LoRA is rounded once, so small updates arrive."""
 
+import functools
+import types
+
 import pytest
 import torch
 
@@ -126,6 +129,54 @@ def test_narrow_layers_and_few_rows_keep_the_faster_order():
     wide = _layer("cpu").base_layer
     assert wide._unsloth_lora_add(x) is not None
     assert wide._unsloth_lora_add(x[:512]) is None
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+@pytest.mark.parametrize("hooked", [False, True])
+def test_every_layer_of_a_chain_takes_the_new_order(compiled, hooked, monkeypatch):
+    if compiled and tuple(int(v) for v in torch.__version__.split(".")[:2]) < (2, 10):
+        pytest.skip("compiled layers keep PEFT's order before torch 2.10")
+    layers = [_layer("cpu", N = 2048, bias = i % 2 == 1) for i in range(4)]
+    if hooked:
+        hooks = pytest.importorskip("accelerate.hooks")
+        for layer in layers:
+            hooks.add_hook_to_module(layer.base_layer, hooks.AlignDevicesHook("cpu"))
+    fp8.resolve_fp8_block_quant_linear()
+    taken = []
+    add = fp8._fp8_block_lora_add
+
+    def counted(self, x):
+        out = add(self, x)
+        taken.append(out is not None)
+        return out
+
+    monkeypatch.setattr(fp8.FP8Linear, "_unsloth_lora_add", counted)
+    model = torch.nn.Sequential(*layers)
+    run = torch.compile(model, backend = "aot_eager", fullgraph = not hooked) if compiled else model
+    x = torch.randn(2, 400, 2048).to(BF16).requires_grad_()
+    with torch.autocast("cpu", dtype = BF16, cache_enabled = False):
+        run(x).float().sum().backward()
+    assert len(taken) >= 4 and all(taken)
+    assert all(layer.lora_B["default"].weight.grad.norm() > 0 for layer in layers)
+
+
+@pytest.mark.parametrize("where", ["layer", "class"])
+def test_a_forward_replaced_after_the_load_runs_once(where, monkeypatch):
+    layer = _layer("cpu")
+    base, own, ran = layer.base_layer, fp8.FP8Linear.forward, []
+
+    @functools.wraps(own)
+    def other(self, x):
+        ran.append(1)
+        return own(self, x) + 1000
+
+    if where == "layer":
+        base.forward = types.MethodType(other, base)
+    else:
+        monkeypatch.setattr(fp8.FP8Linear, "forward", other)
+    with torch.autocast("cpu", dtype = BF16, cache_enabled = False):
+        out = layer(torch.randn(1, 1000, 2048).to(BF16))
+    assert len(ran) == 1 and out.float().mean() > 900
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "the FP8 kernels need CUDA")
