@@ -18948,6 +18948,7 @@ def _mlx_estimate_offload(
         ),
         drafter or None,
         auto = mlx_speculative.mlx_spec_mode(request.speculative_type) == "auto",
+        fast_verify = getattr(request, "mlx_fast_verify", None),
         pinned = request.max_seq_length or None,
         load_in_4bit = load_in_4bit,
         # As in the load, any mlx-vlm route keeps no history without the snapshot store.
@@ -19017,17 +19018,14 @@ def _mlx_estimate_drafter(
     from core.inference import mlx_speculative
     from core.inference.mlx_inference import (
         mlx_drafter_fit,
-        mlx_fast_verify_checkpoint_status,
+        mlx_expected_fast_verify,
         mlx_priced_drafter,
     )
 
     if not _mlx_estimate_speculates(request, model_dir):
         return None, None, False, False
     # Only a load request carries it; an estimate without it prices zoo's own default.
-    fast_verify = getattr(request, "mlx_fast_verify", None)
-    if fast_verify and mlx_fast_verify_checkpoint_status(model_dir)[1] == "no_lane_kernel":
-        # The load turns it off too. Its other checks see more than the checkpoint's headers show.
-        fast_verify = False
+    fast_verify = mlx_expected_fast_verify(model_dir, getattr(request, "mlx_fast_verify", None))
     mode = mlx_speculative.mlx_spec_mode(request.speculative_type)
     resolution = mlx_speculative.resolve_speculation(
         request.speculative_type,

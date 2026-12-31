@@ -1957,20 +1957,33 @@ def mlx_resolve_offload(
 MLX_AUTO_DRAFTER_ROOM = 0.04
 
 
-def mlx_resolve_drafter_offload(model_dir, knobs, drafter, *, auto: bool, **priced) -> tuple:
+def mlx_resolve_drafter_offload(
+    model_dir,
+    knobs,
+    drafter,
+    *,
+    auto: bool,
+    fast_verify = None,
+    **priced,
+) -> tuple:
     """Returns (plan, baseline); for an auto drafter, baseline is the target-only plan its costless check compares against."""
     if not drafter:
         return mlx_resolve_offload(model_dir, knobs, **priced), None
     from types import SimpleNamespace
+
+    source = SimpleNamespace(path = drafter[0], builtin = drafter[1])
+    fast_verify = mlx_expected_fast_verify(model_dir, fast_verify)
+    drafter = mlx_priced_drafter(source, fast_verify)
 
     def fits(plan, **kwargs):
         return mlx_drafter_fit(
             model_dir,
             mlx_checkpoint_window(model_dir),
             priced["pinned"],
-            SimpleNamespace(path = drafter[0], builtin = drafter[1]),
+            source,
             load_in_4bit = priced["load_in_4bit"],
             kv_bits = priced.get("kv_bits"),
+            fast_verify = fast_verify,
             **kwargs,
             **mlx_offload_route(plan),
         )[0]
@@ -2166,6 +2179,13 @@ def mlx_fast_verify_checkpoint_status(model_dir) -> tuple[bool, str]:
         logger.debug("MLX Fast Verify checkpoint check failed for %s: %s", model_dir, exc)
         return False, "probe_failed"
     return bool(verdict.available), verdict.reason
+
+
+def mlx_expected_fast_verify(model_dir, requested):
+    """Only a missing lane kernel surely turns it off; the load may find projections the headers do not show."""
+    if requested and mlx_fast_verify_checkpoint_status(model_dir)[1] == "no_lane_kernel":
+        return False
+    return requested
 
 
 def _vlm_generation_context():
@@ -8151,7 +8171,12 @@ class MLXInferenceBackend:
                     allowed = spec_drafters_allowed,
                 )
                 chosen, alone = mlx_resolve_drafter_offload(
-                    model_dir, wanted, drafter or None, auto = spec_mode == "auto", **priced
+                    model_dir,
+                    wanted,
+                    drafter or None,
+                    auto = spec_mode == "auto",
+                    fast_verify = fast_verify,
+                    **priced,
                 )
                 # A repeat call sees the fractions and plans no step: keep the first baseline.
                 if "auto" in wanted:

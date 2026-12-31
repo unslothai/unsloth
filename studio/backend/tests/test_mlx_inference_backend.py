@@ -1571,10 +1571,21 @@ def test_mlx_load_offloads_what_unsloth_zoo_applies_and_says_why_not(monkeypatch
         patch.setattr(
             mlx_speculative,
             "resolve_speculation",
-            lambda mode, *a, **k: mlx_speculative.SpecResolution(mode),
+            lambda mode, *a, **k: mlx_speculative.SpecResolution(
+                mode, (mlx_speculative.DrafterSource("mtp", "/head", True),)
+            ),
         )
         patch.setattr(mlx_speculative, "build_draft", lambda *a, **k: (None, None, None, None))
-        load(None, None)
+        patch.setattr(mlx_inference, "_fast_verify_zoo", lambda: object())
+        patch.setattr(mlx_inference, "mlx_expected_fast_verify", lambda d, requested: requested)
+        patch.setattr(mlx_inference, "_settle_fast_verify", lambda status, *a: status)
+        patch.setattr(
+            mlx_inference,
+            "_fast_verify_status",
+            lambda asked, model: {"requested": asked, "active": asked, "reason": ""},
+        )
+        load(None, None, {"fast_verify": True})
+        assert planned.pop(-2)[1]["drafter"] == ("/head", True, True)
     assert planned[-1][1]["vision"] is True
     load("off", None, {"max_seq_length": 8192})
     assert pick("ple", "context", "max_ctx") == (None, 8192, 8192)
@@ -1684,6 +1695,7 @@ def test_an_auto_drafter_gets_offload_room_only_within_the_cap_where_it_then_fit
             {
                 "load_in_4bit": False,
                 "kv_bits": None,
+                "fast_verify": None,
                 "costless": True,
                 "baseline": {"offload": (0.5, 0.5), "prefill_chunk": 8192},
                 "offload": (0.5, 0.53),
@@ -1699,12 +1711,56 @@ def test_an_auto_drafter_gets_offload_room_only_within_the_cap_where_it_then_fit
     assert asked[-1][4] == {
         "load_in_4bit": False,
         "kv_bits": None,
+        "fast_verify": None,
         "offload": (None, 1.0),
         "prefill_chunk": None,
         "reserve": False,
     }
     fits.update(on = None)
     assert resolve(False) == ((None, 1.0, None), None)
+
+
+@pytest.mark.parametrize(
+    "requested, reason, settled",
+    [
+        (True, "", (True,)),
+        (True, "no_eligible_projections", (True,)),
+        (True, "no_lane_kernel", (False,)),
+        (False, "", (False,)),
+        (None, "", ()),
+    ],
+)
+def test_offload_makes_room_for_the_drafter_the_fast_verify_load_holds(
+    monkeypatch, requested, reason, settled
+):
+    from core.inference import mlx_inference as mi
+
+    planned, fits = [], []
+    monkeypatch.setattr(mi, "_fast_verify_zoo", lambda: object())
+    monkeypatch.setattr(mi, "mlx_fast_verify_checkpoint_status", lambda d: (not reason, reason))
+    monkeypatch.setattr(mi, "mlx_checkpoint_window", lambda d: 32768)
+    monkeypatch.setattr(
+        mi,
+        "mlx_resolve_offload",
+        lambda d, knobs, drafter = None, **_: planned.append(drafter)
+        or (None, 0.5 if drafter else 0.48, 8192),
+    )
+    monkeypatch.setattr(
+        mi, "mlx_drafter_fit", lambda *a, **kw: fits.append(kw["fast_verify"]) or (True, None)
+    )
+    for auto in (True, False):
+        mi.mlx_resolve_drafter_offload(
+            "/snap",
+            ("auto", "auto"),
+            ("/head", True),
+            auto = auto,
+            fast_verify = requested,
+            pinned = None,
+            load_in_4bit = False,
+        )
+    priced = ("/head", True, *settled)
+    assert planned == [priced, None, priced]
+    assert fits == [settled[0] if settled else None] * 2
 
 
 def test_an_auto_load_fits_its_drafter_against_the_target_only_plan(monkeypatch, tmp_path):

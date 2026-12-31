@@ -1028,7 +1028,7 @@ def _drafter_sizing(config: dict, dtype, drafter: tuple) -> tuple:
     if not builtin and (_snapshot_config(path) or {}).get("model_file"):
         raise ValueError("this drafter carries its own model module")
     target = _whole_model(config, dtype)
-    # The stand-in is unquantized; a drafter that copies part of the head sizes it from the checkpoint's format.
+    # The stand-in is unquantized: a drafter copying part of the head reads its format from here.
     target._config = config
     decision = {"fast_verify": fast_verify[0]} if fast_verify else {}
     # The fused Qwen4 runtime evaluates eagerly and would materialize the random target weights.

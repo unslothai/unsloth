@@ -69,7 +69,7 @@ import asyncio  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 
 import routes.inference as ri  # noqa: E402
-from models.inference import EstimateMemoryRequest  # noqa: E402
+from models.inference import EstimateMemoryRequest, LoadRequest  # noqa: E402
 from utils.models.model_config import ModelConfig  # noqa: E402
 
 # Load the real GGUF builder by path; `tests` is not importable on every runner.
@@ -1544,8 +1544,6 @@ class TestEstimateMemoryRoute:
         assert asked == [on, on, off, off, unsettled, unsettled]
 
     def test_admission_prices_the_drafter_with_the_requests_fast_verify(self, monkeypatch):
-        from types import SimpleNamespace
-
         import core.inference.mlx_inference as mlx_inference
         from core.inference import mlx_speculative as spec
 
@@ -1975,6 +1973,17 @@ class TestEstimateMemoryRoute:
             estimate(mlx_ple_offload = "off", speculative_type = "mtp")
             assert planned[-1]["drafter"] == (str(tmp_path), True)
             assert fits[-1] == ((None, 0.62), None)
+            patch.setattr(mlx_inference, "_fast_verify_zoo", lambda: object())
+            request = LoadRequest(
+                model_path = "org/model",
+                max_seq_length = 4096,
+                mlx_ple_offload = "off",
+                speculative_type = "mtp",
+                mlx_fast_verify = False,
+            )
+            config = SimpleNamespace(is_vision = False)
+            ri._mlx_estimate_offload(request, config, "org/model", str(tmp_path), False, None)
+            assert planned.pop()["drafter"] == (str(tmp_path), True, False)
         assert planned[-1]["vision"] is True and len(planned) == 5
         four_bit["on"] = True  # already quantized: nothing for the load to quantize, so it offloads
         assert price(mlx_ple_offload = 1.0) == (1.0, 0.6)
