@@ -488,7 +488,7 @@ def torch_tree_chunk_gated_delta_rule(
     return torch.cat(outs, dim = 1), None
 
 
-# Measured on an RTX 3090, 4080 and 5080 with 608 to 12,288 tokens.
+# Variants for TRL's copies where fla's table is slower (None: time them all), measured on an RTX 3090, 4080 and 5080.
 _TRL_L2NORM = {
     "l2norm_fwd_kernel": ({"BT": 64}, 4, 3),
     "l2norm_bwd_kernel": ({"BT": 64}, 16, 3),
@@ -551,6 +551,7 @@ def use_fla_autotuner(kernels):
 
         plain = CachedAutotuner.__base__
         for kernel in vars(kernels).values():
+            # @triton.heuristics can wrap the autotuner.
             tuner = kernel if type(kernel) is plain else getattr(kernel, "fn", None)
             if type(tuner) is plain and hasattr(tuner, "keys"):
                 name = tuner.fn.fn.__name__
