@@ -7757,6 +7757,8 @@ class _AsAutoTry(NamedTuple):
     # Speculation mode and required context when replacing Auto's short drafted launch.
     floor_spec: str = ""
     floor_min: int = 0
+    # Minimum total context for a shorter list of default chats. Never a typed -c.
+    slot_goal: int = 0
     keep_batch: int = 0
     keep_depth: int = 0
     keep_kv_type: str = ""
@@ -7891,6 +7893,8 @@ class _AsAutoPlan(Exception):
 
     def starts(self, auto: _LaunchFacts, ctx: int, kv_type: Optional[str]) -> bool:
         """Whether the plan that won, made once more for its start, still has the user's values and costs nothing."""
+        if self.now.slot_goal:
+            return _vulkan_slot_wins(self.own, self.now, auto)
         if self.now.floor_spec:
             return (
                 not auto.drafter
@@ -8238,6 +8242,52 @@ def _draft_ctx_is_auto(intent: GgufLoadIntent, env: Mapping[str, str]) -> bool:
     )
 
 
+@functools.lru_cache(maxsize = 1)
+def _vulkan_slot_floor_enabled() -> bool:
+    return _env_switch(os.environ, "UNSLOTH_VULKAN_SLOT_FLOOR", True)
+
+
+def _vulkan_slot_tries(own: _LaunchFacts, requested: int) -> tuple[_AsAutoTry, ...]:
+    # These fits already use Auto's Q8 step. Do not introduce a new K/V trade.
+    if (
+        not own.resident
+        or not 0 < own.ctx < _REASONING_SLOT_CTX_FLOOR
+        or own.kv_types != ("q8_0", "q8_0")
+    ):
+        return ()
+    # A head may already have taken Auto down to one slot. A split can fit two again.
+    steps = _reasoning_floor_slot_steps(requested if own.slots == 1 else own.slots)
+    return tuple(
+        _AsAutoTry(
+            keep_slots = slots,
+            keep_kv_type = own.kv_types[0],
+            ubatch_cap = own.ubatch,
+            slot_goal = max(_REASONING_SLOT_CTX_FLOOR * slots, (3 * own.ctx + 1) // 2),
+        )
+        for slots in steps
+    )
+
+
+def _vulkan_slot_wins(own: _LaunchFacts, trial: _AsAutoTry, now: _LaunchFacts) -> bool:
+    # Compare what would actually start, including the second plan made for launch.
+    return (
+        now.ctx >= trial.slot_goal
+        and now.slots == trial.keep_slots
+        and now.load_mode == own.load_mode
+        and now.prompt_cache_mib >= own.prompt_cache_mib
+        and now.fit_target_mib >= 256
+        and now.kv_types == own.kv_types
+        and now.batch == own.batch
+        and now.ubatch == own.ubatch
+        and now.draft_kind == own.draft_kind
+        and now.draft_depth == own.draft_depth
+        and all(
+            _last_flag_value(now.argv, flags) == _last_flag_value(own.argv, flags)
+            for flags in (_LOCAL_DRAFT_FLAGS, frozenset({"--mmproj"}))
+        )
+    )
+
+
 def _plan_again_as_auto(load: Callable):
     """A setting equal to Auto's own must not start a worse launch than Auto's.
 
@@ -8252,12 +8302,19 @@ def _plan_again_as_auto(load: Callable):
     ):
         # After a stalled start every plan asks the driver again, which can take long.
         compare_settings = _own_values_as_auto(intent)
-        draft_floor = (
-            _draft_ctx_floor_enabled()
-            and not _metal_capable_host()  # not timed on a Mac
-            and _draft_ctx_is_auto(intent, os.environ)
+        # Not timed on a Mac.
+        auto = not _metal_capable_host() and _draft_ctx_is_auto(intent, os.environ)
+        draft_floor = auto and _draft_ctx_floor_enabled()
+        slot_floor = (
+            auto
+            and _vulkan_slot_floor_enabled()
+            and not intent.cpu_fallback
+            and not intent.tensor_parallel
+            and not intent.extra_args
+            and not _kv_step_user_owned(intent.cache_type_kv, intent.extra_args)
+            and not _batch_set_by_user(intent)
         )
-        if not (compare_settings or draft_floor) or self._cpu_fallback_reason:
+        if not (compare_settings or draft_floor or slot_floor) or self._cpu_fallback_reason:
             return load(self, intent, load_cancel_event = load_cancel_event)
 
         def _cancelled() -> bool:
@@ -8265,7 +8322,7 @@ def _plan_again_as_auto(load: Callable):
                 load_cancel_event is not None and load_cancel_event.is_set()
             )
 
-        def _winner(plan: _AsAutoPlan) -> Optional[_AsAutoPlan]:
+        def _winner(plan: _AsAutoPlan, *, vulkan: bool = False) -> Optional[_AsAutoPlan]:
             """The plan to start in place of the user's own, None to go on with that one."""
             _AS_AUTO_PLAN.compare = None
             _AS_AUTO_PLAN.floor_only = False
@@ -8275,6 +8332,10 @@ def _plan_again_as_auto(load: Callable):
                 least = plan.own.ctx + (plan.own.ctx + 1) // 2
                 first = _AsAutoTry(own_settings = True, floor_spec = "off", floor_min = least)
                 plan = plan.again(tries = (first, *plan.tries))
+            if slot_floor and vulkan:
+                # Give the launch with its drafter the first chance at the floor.
+                tries = _vulkan_slot_tries(plan.own, intent.n_parallel)
+                plan = plan.again(tries = (*tries, *plan.tries))
             try:
                 while plan.now is not None and not _cancelled():
                     _AS_AUTO_PLAN.plan = plan
@@ -8286,7 +8347,15 @@ def _plan_again_as_auto(load: Callable):
                         facts = trial.facts
                     except Exception as exc:  # noqa: BLE001 - then Auto has no launch for this model
                         logger.debug("Auto's launch for these values could not be planned: %s", exc)
+                        if slot_floor and plan.now.slot_goal:
+                            plan = plan.again(tries = plan.tries[1:])
+                            continue
                         return plain
+                    if slot_floor and plan.now.slot_goal:
+                        if plan.starts(facts, 0, None):
+                            return plan
+                        plan = plan.again(tries = plan.tries[1:])
+                        continue
                     if draft_floor and plan.now.floor_spec:
                         wins = plan.starts(facts, 0, _requested_kv_type(intent.cache_type_kv))
                         # The longer context must not take the RAM in which other chats wait.
@@ -53026,6 +53095,7 @@ class LlamaCppBackend:
         _floor_only = _AS_AUTO_PLAN.floor_only
         # Only worked out: nothing is started, written or fetched.
         _as_auto_silent = _as_auto_trial and _AS_AUTO_PLAN.silent
+        _slot_goal = _as_auto_try.slot_goal if _as_auto_trial else 0
         _as_auto_cap = _as_auto_try.ctx_cap if _as_auto_trial else 0
         _as_auto_ubatch_cap = _as_auto_try.ubatch_cap if _as_auto_trial else 0
         n_parallel = intent.n_parallel
@@ -58050,6 +58120,9 @@ class LlamaCppBackend:
                                 _chain_gate["force"] = _was
 
                         def _probe_target_ctx(_n: int, _subset) -> Optional[int]:
+                            if _slot_goal and _as_auto.own.drafter:
+                                # A target-only fit must not throw away the head in this trial.
+                                return None
                             _base_wo = _probe_base(False, _n)
                             _facts_wo = _subset_facts(
                                 _subset, _probe_frac(False), _base_wo, drafter = False
@@ -59380,7 +59453,9 @@ class LlamaCppBackend:
                                     frac = pin_fraction,
                                     mtp_bytes = _mtp_bytes,
                                 ),
-                                min_ctx = _spill_edge_asked.ctx if _spill_edge_asked else 0,
+                                min_ctx = max(
+                                    _slot_goal, _spill_edge_asked.ctx if _spill_edge_asked else 0
+                                ),
                             )
                             _qwen4_spills = bool(_resident.spilled_for_ctx)
                             if _qwen4_spills:
@@ -59430,7 +59505,9 @@ class LlamaCppBackend:
                                         ),
                                         None,
                                     )
-                                    if subset is not None and not _qwen4_spills:
+                                    # The 8K fallback also counts as resident. In this trial it
+                                    # would bypass the normal spill budget and reasoning floor.
+                                    if subset is not None and not _qwen4_spills and not _slot_goal:
                                         gpu_indices = sorted(idx for idx, _ in subset)
                                         use_fit = False
                                     else:
@@ -61334,6 +61411,7 @@ class LlamaCppBackend:
                         and gpus
                         and self._can_estimate_kv()
                         and effective_ctx > 0
+                        and not _slot_goal  # don't pin again below the context this trial needs
                         and not ((_qwen4_ctx_policy or _moe_edge_spilled) and not explicit_ctx)
                     ):
                         # Probe at _FIT_MIN_CTX, not _AUTO_OFFLOAD_CTX (higher fails the slot reduction); match the _largest_ctx floor.
@@ -73055,7 +73133,20 @@ class LlamaCppBackend:
                                         max_ctx = int(max_available_ctx or 0),
                                         fetched = _fetched,
                                         load_note = _commit_load_note,
-                                    )
+                                    ),
+                                    vulkan = (
+                                        is_vulkan_backend
+                                        and not _spawn_cpu_only
+                                        and len(_detected_gpus) == 1
+                                        and not _shared_gpu_ids
+                                        and self._supports_reasoning
+                                        and (
+                                            self._architecture in _INKLING2_ARCHS
+                                            or _is_gemma4_resident_moe(
+                                                self._architecture, self._n_experts
+                                            )
+                                        )
+                                    ),
                                 )
                             elif _as_auto_trial and not _as_auto.starts(
                                 _facts,
@@ -73075,7 +73166,16 @@ class LlamaCppBackend:
                                     if _path is not None:
                                         with contextlib.suppress(OSError):
                                             os.unlink(_path)
-                                if _as_auto_open and _winner.now.floor_spec:
+                                if _as_auto_open and _winner.now.slot_goal:
+                                    _say_held_lines(drop = True)
+                                    logger.info(
+                                        "Vulkan Auto: only %d tokens fit with all layers on the card. "
+                                        "Planning at least %d tokens with %d default chat slot(s).",
+                                        _facts.ctx,
+                                        _winner.now.slot_goal,
+                                        _winner.now.keep_slots,
+                                    )
+                                elif _as_auto_open and _winner.now.floor_spec:
                                     _say_held_lines(drop = True)
                                     logger.info(
                                         "Auto: the drafter leaves only %d tokens. Planning without "

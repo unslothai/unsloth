@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A short all-GPU fit must compete with a complete launch, not an estimate."""
+
+import sys
+import threading
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import core.inference.llama_cpp as lc  # noqa: E402
+
+
+SWITCH = "UNSLOTH_VULKAN_SLOT_FLOOR"
+AUTO = lc.GgufLoadIntent(
+    model_identifier = "Inkling-2-Mini",
+    n_ctx = 0,
+    n_parallel = 4,
+    n_parallel_from_default = True,
+)
+
+
+def _own(ctx = 14848, slots = 4):
+    argv = f"-c {ctx} --parallel {slots} -ctk q8_0 -ctv q8_0 --spec-type ngram-mod"
+    return lc._LaunchFacts.read(argv.split(), {}, True)
+
+
+@pytest.fixture(autouse = True)
+def _switch(monkeypatch):
+    monkeypatch.delenv(SWITCH, raising = False)
+    lc._vulkan_slot_floor_enabled.cache_clear()
+    yield
+    lc._vulkan_slot_floor_enabled.cache_clear()
+
+
+def test_switch_once(monkeypatch):
+    monkeypatch.setenv(SWITCH, "0")
+    assert not lc._vulkan_slot_floor_enabled()
+    monkeypatch.setenv(SWITCH, "1")
+    assert not lc._vulkan_slot_floor_enabled()
+
+
+def test_resident_only():
+    own = _own()
+    for same in (
+        own._replace(ctx = 32768),
+        own._replace(ctx = 0),
+        own._replace(resident = False),
+        own._replace(kv_types = ("f16", "f16")),
+    ):
+        assert not lc._vulkan_slot_tries(same, 4)
+    assert [t.keep_slots for t in lc._vulkan_slot_tries(_own(slots = 2), 4)] == [1]
+    assert [t.keep_slots for t in lc._vulkan_slot_tries(_own(12800, 1), 4)] == [2, 1]
+
+
+def test_launch_rechecked():
+    own = _own(32512)
+    plan = lc._AsAutoPlan(own, lc._vulkan_slot_tries(own, 4)[1:])
+    yes = own._replace(ctx = 48768, resident = False, slots = 1)
+    assert plan.starts(yes, 0, None)
+    for change in (
+        dict(ctx = 48767),
+        dict(slots = 2),
+        dict(batch = own.batch * 2),
+        dict(ubatch = own.ubatch * 2),
+        dict(kv_types = ("q4_0", "q4_0")),
+        dict(draft_kind = ""),
+        dict(draft_depth = 3),
+        dict(prompt_cache_mib = 0),
+        dict(fit_target_mib = 255),
+        dict(load_mode = "mmap"),
+        dict(argv = (*yes.argv, "--mmproj", "other.gguf")),
+    ):
+        assert not plan.starts(yes._replace(**change), 0, None)
+
+
+@pytest.mark.parametrize(
+    "two, one, vk, manual, want, probes",
+    [
+        (65536, 98304, True, False, 2, [2]),
+        (65280, 32768, True, False, 1, [2, 1]),
+        (65280, 32512, True, False, 4, [2, 1]),
+        (65536, 98304, False, False, 4, []),
+        (65536, 98304, True, True, 4, []),
+    ],
+)
+def test_try_before_launch(two, one, vk, manual, want, probes, monkeypatch):
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
+    monkeypatch.setattr(lc, "_own_values_as_auto", lambda intent: False)
+    backend = SimpleNamespace(
+        _serial_load_lock = threading.RLock(),
+        _cancel_event = threading.Event(),
+        _cpu_fallback_reason = None,
+    )
+    calls = []
+    own = _own()
+
+    @lc._plan_again_as_auto
+    def load(self, intent, load_cancel_event):
+        state = lc._AS_AUTO_PLAN
+        if state.plan is None:
+            if state.compare:
+                plan = state.compare(lc._AsAutoPlan(own, ()), vulkan = vk)
+                if plan is not None:
+                    raise plan
+            return 4
+        n = state.plan.now.keep_slots
+        now = own._replace(ctx = two if n == 2 else one, slots = n, resident = False)
+        if state.silent:
+            calls.append(n)
+            raise lc._AsAutoFacts(now)
+        assert state.plan.starts(now, 0, None)
+        return n
+
+    assert load(backend, replace(AUTO, n_parallel_from_default = not manual)) == want
+    assert calls == probes
+    assert lc._AS_AUTO_PLAN.plan is None
