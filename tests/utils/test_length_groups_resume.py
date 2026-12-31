@@ -66,8 +66,6 @@ def test_a_resumed_loader_goes_on_in_its_epoch(processes, late_zero):
 
 
 class _ShuffledBatches(torch.utils.data.BatchSampler):
-    """Shuffles by epoch in the batch sampler, as Sentence Transformers' no_duplicates and group_by_label do."""
-
     seed = 0
 
     def __init__(self):
@@ -105,13 +103,15 @@ def test_a_batch_sampler_hears_the_epoch_through_the_wrappers(processes, late_ze
         assert _batches(resumed) == list(alone)[rank::processes][3:]
 
 
-@pytest.mark.parametrize("processes", [1, 2])
+@pytest.mark.parametrize("processes", [1, 2, "dispatch"])
 def test_a_batch_sampler_that_wraps_another_keeps_its_own_epochs(processes):
     class EveryOrderTwice(torch.utils.data.BatchSampler):
         def __init__(self):
             self.batch_sampler, self.batch_size, self.drop_last = _ShuffledBatches(), 2, False
+            self.epochs = []
 
         def set_epoch(self, epoch):
+            self.epochs.append(epoch)
             self.batch_sampler.set_epoch(epoch // 2)
 
         def __iter__(self):
@@ -122,14 +122,19 @@ def test_a_batch_sampler_that_wraps_another_keeps_its_own_epochs(processes):
 
     batches = EveryOrderTwice()
     loader = torch.utils.data.DataLoader(range(32), batch_sampler = batches)
+    dispatch = processes == "dispatch"
     loader = prepare_data_loader(
-        loader, num_processes = processes, process_index = 0, put_on_device = False
+        loader,
+        num_processes = 1 if dispatch else processes,
+        process_index = 0,
+        dispatch_batches = dispatch,
+        put_on_device = dispatch,
+        device = torch.device("cpu"),
     )
-    seeds = []
-    for _ in range(4):
-        _batches(loader)
-        seeds.append(batches.batch_sampler.seed)
-    assert seeds == [0, 0, 1, 1]
+    for epoch in (0, 1, 2, 3, 1, 0):
+        loader.set_epoch(epoch)
+        assert batches.batch_sampler.seed == epoch // 2
+    assert batches.epochs == [0, 1, 2, 3, 1, 0]
 
 
 @pytest.mark.parametrize("processes", [1, 2])
