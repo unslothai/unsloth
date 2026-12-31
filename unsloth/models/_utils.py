@@ -18412,7 +18412,7 @@ def replan_auto_offload_for_trainer(trainer):
 
     def held():
         # Short rows peak in the optimizer step, after the copies are gone.
-        return buckets + int(copies * min(1, rows * seq_len / 2048))
+        return buckets + int(copies * min(1, max(rows * seq_len, 512) / 2048))
 
     reserve += held()
     old = list(getattr(swapper, "indices", None) or ())
