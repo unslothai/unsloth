@@ -469,6 +469,52 @@ class TestMemoryBreakdown:
 
         monkeypatch.setattr(ri.LlamaCppBackend, "_get_gguf_size_bytes", staticmethod(_size))
 
+    def test_a_loaded_qwen4_is_priced_with_what_its_launch_proved(self, tmp_path, monkeypatch):
+        fields = {
+            **_kv_mod.TestQwen4IndexerKV._FIELDS,
+            "context_length": 1048576,
+            "nextn_predict_layers": 1,
+        }
+        path = _write_gguf(tmp_path, "qwen4exp", fields)
+        config = SimpleNamespace(identifier = "local/qwen4", gguf_file = path, is_gguf = True)
+        live = ri.LlamaCppBackend(manages_processes = False)
+        live._process = SimpleNamespace(poll = lambda: None)
+        live._healthy = True
+        live._gguf_path = path
+        live._child_gpu_physical_ids = (1,)
+        live._gpu_offload_layers = (42, 42)
+        live._qsa_kv_rows_ids = frozenset({1})
+        live._qsa_compact = True
+        live._launched_argv = ["llama-server", "--spec-draft-n-ubatch", "512"]
+        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: live)
+        monkeypatch.setattr(ri.LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
+        monkeypatch.setattr(ri.LlamaCppBackend, "probe_server_capabilities", lambda *a: {})
+        monkeypatch.setattr(ri.LlamaCppBackend, "reserves_micro_batch_outputs", lambda *a: False)
+        monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **kw: True)
+        ctx = 786432
+
+        def price(**kw):
+            b = ri._gguf_memory_breakdown(config, path, n_ctx = ctx, **{"n_ubatch": 2048, **kw})
+            return b.compute_bytes, b.drafter_runtime_bytes
+
+        mask = ctx * 2048 * 2
+        loaded = price()
+        assert loaded[0] < mask / 4
+        assert loaded[1] == price(n_ubatch = 512)[1]
+        assert price(selected_gpu_ids = [1]) == loaded
+        assert price(gpu_memory_mode = "manual", gpu_layers = 42) == loaded
+        # A reload that can bring the full mask back is charged for it.
+        for moved in (
+            {"selected_gpu_ids": [0]},
+            {"n_parallel": 2},
+            {"gpu_memory_mode": "manual", "gpu_layers": 41},
+            {"llama_extra_args": ["--no-kv-offload"]},
+        ):
+            assert price(**moved)[0] >= mask, moved
+        live._healthy = False
+        unloaded = price()
+        assert unloaded[0] > mask and unloaded[1] > mask
+
     def test_weights_do_not_move_with_context(self, config, gqa_gguf):
         small = ri._gguf_memory_breakdown(config, gqa_gguf, n_ctx = 2048)
         large = ri._gguf_memory_breakdown(config, gqa_gguf, n_ctx = 32768)

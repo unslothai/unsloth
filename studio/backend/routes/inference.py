@@ -16552,6 +16552,63 @@ class _GgufRuntimeBytes(NamedTuple):
 _GGUF_RUNTIME_UNKNOWN = _GgufRuntimeBytes(0, 0, False, 0, None, 1)
 
 
+class _ResidentGguf(NamedTuple):
+    """The loaded copy of a GGUF being priced: its launch proved what a fresh probe cannot."""
+
+    backend: LlamaCppBackend
+    # The one card holding every layer, else empty: a CPU attention layer brings the full mask back.
+    cards: tuple[int, ...]
+    draft_ubatch: Optional[int]
+
+
+def _resident_gguf(
+    gguf_path: str,
+    selected_gpu_ids: Optional[list[int]],
+    gpu_layers: Optional[int],
+    extras: Optional[list[str]],
+) -> Optional[_ResidentGguf]:
+    from core.inference.llama_cpp import (
+        _device_selection_is_cpu,
+        _draft_n_ubatch,
+        _kv_offload_from_args,
+    )
+
+    backend = next(
+        (
+            b
+            for b in (get_llama_cpp_backend(), *(slot.llama for slot in model_slots.visible()))
+            if getattr(b, "is_loaded", False) and getattr(b, "gguf_path", None) == gguf_path
+        ),
+        None,
+    )
+    if backend is None:
+        return None
+    cards = tuple(getattr(backend, "_child_gpu_physical_ids", None) or ())
+    layers = getattr(backend, "offloaded_layers", None)
+    if (
+        len(cards) != 1
+        or list(selected_gpu_ids or cards) != list(cards)
+        or not layers
+        or layers != getattr(backend, "offload_total_layers", None)
+        or 0 <= (layers if gpu_layers is None else gpu_layers) < layers
+        or not getattr(backend, "_flash_attn_enabled", True)
+        or not _kv_offload_from_args(extras)
+        or _device_selection_is_cpu(extras, os.environ)
+    ):
+        cards = ()
+    # The drafter runs at its own micro-batch, which Studio can pin below the target's.
+    draft_ubatch = _draft_n_ubatch(extras) or _draft_n_ubatch(
+        getattr(backend, "_launched_argv", None), {}
+    )
+    return _ResidentGguf(backend, cards, draft_ubatch)
+
+
+def _adopt_resident_sizing(probe: LlamaCppBackend, resident: Optional[_ResidentGguf]) -> None:
+    if resident is not None:
+        probe._qsa_kv_rows_ids = getattr(resident.backend, "_qsa_kv_rows_ids", frozenset())
+        probe._qsa_compact = getattr(resident.backend, "_qsa_compact", False)
+
+
 def _inherited_ctx_size() -> int:
     """The launch keeps a positive LLAMA_ARG_CTX_SIZE, so the estimate uses it."""
     raw = (os.environ.get("LLAMA_ARG_CTX_SIZE") or "").strip()
@@ -16714,6 +16771,7 @@ def _gguf_runtime_bytes(
     launch_required_ubatch: int = 0,
     # True also reserves for a flash-attention-off respawn (guard use).
     reserve_no_flash_respawn: bool = False,
+    resident: Optional[_ResidentGguf] = None,
 ) -> _GgufRuntimeBytes:
     """ctx_last_wins uses the -c the launch runs, not the guard's max of max_seq_length and -c."""
     try:
@@ -16733,6 +16791,7 @@ def _gguf_runtime_bytes(
         )
 
         probe = _probe_backend()
+        _adopt_resident_sizing(probe, resident)
         probe._model_identifier = model_identifier
         probe._kv_type_picked = bool((cache_type_kv or "").strip()) or _extra_args_set_any_flag(
             llama_extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS
@@ -16950,6 +17009,7 @@ def _gguf_runtime_bytes(
                     effective_ubatch,
                     cache_type_for_scratch,
                     layer_split = devices > 1 and not pipeline_parallel_off,
+                    rows_gpu_ids = resident.cards if resident else None,
                     flash_attn = flash_attn,
                     n_parallel = slots,
                     swa_full = swa_full,
@@ -18497,9 +18557,16 @@ def _gguf_memory_breakdown(
         and _tensor_latches_allow_a_split(gguf_path, config, cache_type_kv, llama_extra_args)
         and _manual_keeps_tensor_split(gpu_memory_mode, gpu_layers, llama_extra_args)
     )
+    resident = _resident_gguf(
+        gguf_path,
+        selected_gpu_ids,
+        _gguf_requested_gpu_layers(gpu_memory_mode, gpu_layers, llama_extra_args),
+        llama_extra_args,
+    )
     runtime = _gguf_runtime_bytes(
         gguf_path,
         n_ctx,
+        resident = resident,
         llama_extra_args = llama_extra_args,
         n_parallel = n_parallel,
         cache_type_kv = cache_type_kv,
@@ -18593,6 +18660,7 @@ def _gguf_memory_breakdown(
         config, host_drafter_bytes or gpu_drafter_bytes, extras = extras
     )
     probe = _probe_backend()
+    _adopt_resident_sizing(probe, resident)
     probe._read_gguf_metadata(gguf_path)
 
     def _small_mtp_keeps() -> bool:
@@ -18708,6 +18776,11 @@ def _gguf_memory_breakdown(
             n_ubatch = runtime.n_ubatch,
             flash_attn = bool(_draft_v_type) and _draft_v_type not in {"f16", "bf16", "f32"},
         )
+        if resident is not None:
+            # The draft context inherits the target's --flash-attn.
+            layout["flash_attn"] = runtime.flash_attn
+            if resident.draft_ubatch and runtime.n_ubatch:
+                layout["n_ubatch"] = min(resident.draft_ubatch, runtime.n_ubatch)
         # Charge the draft decode graph floor on top; the helper prices only the graph's growth past it.
         drafter_runtime_bytes = getattr(probe, "_MTP_DRAFT_COMPUTE_BYTES", 0) + (
             probe._estimate_mtp_overhead_bytes(
@@ -18721,6 +18794,7 @@ def _gguf_memory_breakdown(
                 n_parallel = runtime.n_parallel,
                 mtp_keeps_target_ctx = keeps_target_ctx,
                 target_rollback = target_rollback,
+                rows_gpu_ids = resident.cards if resident else None,
                 **layout,
             )
             or 0
