@@ -19457,7 +19457,7 @@ def _qwen4_windows_desktop_prompts(cmd: Sequence[str], env: Mapping[str, str]) -
 
 
 def _qwen4_windows_24gb_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Timed on an RTX 5090 at 22,400 and 23,564 MiB free: prompts 1.15 to 1.28x, 1,615 MiB or more stayed free."""
+    """Timed on an RTX 5090 at 22,400 and 23,564 MiB free."""
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
     return (
         model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
@@ -24375,7 +24375,7 @@ _PIN_OPT_INS = (
         when = _idle_chats_stay_on_the_card,
         host = _x86_64_windows,
         gpu_only = True,
-        # Timed at 27,000 MiB too: a step beside an idle chat of 32K tokens takes 0.82x of the time.
+        # The low end was timed at 27,000 MiB.
         free_mib = (25 * 1024, 33 * 1024),
         cuda_sms = frozenset({120}),
     ),
