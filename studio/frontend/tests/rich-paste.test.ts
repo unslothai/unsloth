@@ -89,6 +89,22 @@ test("Wikipedia display equations keep their own block and line breaks", () => {
   for (const node of [math, image, wrapper]) {
     assert.equal(htmlNodeToMarkdown(el("p", "See ", node, " next")), `See\n\n$$\n${tex}\n$$\n\nnext`);
   }
+  const row = el("tr", el("td", "A"), el("td", math), el("td", "B"));
+  assert.equal(htmlNodeToMarkdown(el("table", row)), `A\n\n$$\n${tex}\n$$\n\nB`);
+});
+
+test("a TeX array in a table keeps its column rules", () => {
+  const alt = "\\begin{array}{c|c}a&b\\end{array}";
+  const array = el("img", { class: "mwe-math-fallback-image-inline", alt });
+  const row = el("tr", el("td", "A"), el("td", array));
+  assert.equal(htmlNodeToMarkdown(el("table", row)), `A\t$${alt}$`);
+});
+
+test("adjacent formulas and literal dollars have unambiguous delimiters", () => {
+  const math = (alt: string) => el("img", { class: "mwe-math-fallback-image-inline", alt });
+  assert.equal(htmlNodeToMarkdown(el("p", math("x"), el("span", math("y")))), "$x$ $y$");
+  assert.equal(htmlNodeToMarkdown(math("\\text{cost}=\\$5")), "$$\\text{cost}=\\$5$$");
+  assert.equal(htmlNodeToMarkdown(math("5\\$")), "$$ 5\\$ $$");
 });
 
 test("unsafe or relative links paste as their text only", () => {

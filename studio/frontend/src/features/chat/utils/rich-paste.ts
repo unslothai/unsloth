@@ -12,7 +12,7 @@ export interface PasteNode {
 type Ctx = {
   space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean;
   buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
-  inCell?: boolean;
+  table?: { needsPlainRows: boolean };
 };
 
 const STRUCTURE =
@@ -68,13 +68,20 @@ function wikiMath(node: PasteNode, tag: string, ctx: Ctx): string {
   if (typeof source !== "string") return "";
   let tex = source.replace(PRIVATE, "").trim().replace(/^\\(?:display|text)style\b\s*/, "");
   if (!tex) return "";
-  if (ctx.inCell) {
+  if (ctx.table && (display || (tex.includes("|") && /\\begin\s*\{array\}/.test(tex)))) {
+    // A pipe table cannot hold a display block or an array's literal column rules.
+    ctx.table.needsPlainRows = true;
+  } else if (ctx.table) {
     // Markdown's escaped pipe is a double bar in TeX.
     tex = tex.replace(/\\?\|/g, (bar) => bar === "|" ? "\\vert " : "\\Vert ").trimEnd();
-  } else if (display) {
-    return `\n\n${FENCE_OPEN}${CODE_BLOCK}$$\n${tex}\n$$${FENCE_CLOSE}\n\n`;
   }
-  return `${FENCE_OPEN}${CODE}$${tex}$${FENCE_CLOSE}`;
+  if (display) return `\n\n${FENCE_OPEN}${CODE_BLOCK}$$\n${tex}\n$$${FENCE_CLOSE}\n\n`;
+  let delimiter = "$";
+  for (const [run] of tex.matchAll(/\$+/g)) {
+    if (run.length >= delimiter.length) delimiter = `${run}$`;
+  }
+  const pad = tex.startsWith("$") || tex.endsWith("$") ? " " : "";
+  return `${FENCE_OPEN}${CODE}${delimiter}${pad}${tex}${pad}${delimiter}${FENCE_CLOSE}`;
 }
 
 function elements(node: PasteNode): PasteNode[] {
@@ -313,14 +320,14 @@ function span(cell: PasteNode, name: string, max: number): number {
 }
 
 function table(node: PasteNode, ctx: Ctx): string {
-  const physical = tableRows(node, ctx);
+  const layout = { needsPlainRows: false };
+  const physical = tableRows(node, { ...ctx, table: layout });
   const rows: string[][] = physical.map(() => []);
   physical.forEach(([row, rowCtx], r) => {
     let c = 0;
     for (const cell of elements(row).filter((child) => /^T[DH]$/i.test(child.nodeName))) {
       while (rows[r][c] !== undefined) c++;
-      const cellCtx = { ...resolve(cell, rowCtx), inCell: true };
-      const text = flatten(clean(named(cell, cellCtx)).replaceAll(INDENT, "")).replace(/\|/g, "\\|");
+      const text = clean(named(cell, resolve(cell, rowCtx))).replaceAll(INDENT, "");
       const cols = span(cell, "colspan", 1000);
       const down = span(cell, "rowspan", physical.length - r);
       for (let dr = 0; dr < down; dr++)
@@ -331,10 +338,14 @@ function table(node: PasteNode, ctx: Ctx): string {
   const width = Math.max(0, ...rows.map((row) => row.length));
   if (rows.length === 0 || width === 0) return children(node, ctx);
   const line = (cells: string[]) =>
-    `| ${Array.from({ length: width }, (_, i) => cells[i] ?? "").join(" | ")} |`;
+    `| ${Array.from({ length: width }, (_, i) => flatten(cells[i] ?? "").replace(/\|/g, "\\|")).join(" | ")} |`;
   const [head, ...body] = rows;
   const caption = elements(node).find((child) => child.nodeName.toUpperCase() === "CAPTION");
   const title = caption ? flatten(clean(children(caption, resolve(caption, ctx)))) : "";
+  if (layout.needsPlainRows) {
+    const plain = rows.map((row) => row.join(row.some((cell) => cell.includes(`${CODE_BLOCK}$$`)) ? "\n\n" : "\t"));
+    return [title, ...plain].filter(Boolean).join("\n\n");
+  }
   return [...(title ? [title, ""] : []), line(head), `| ${Array(width).fill("---").join(" | ")} |`, ...body.map(line)].join("\n");
 }
 
@@ -449,7 +460,9 @@ function convert(node: PasteNode, parent: Ctx): string {
 const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
 
 export function htmlNodeToMarkdown(root: PasteNode): string {
-  return clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false })).replace(
+  const body = clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false }));
+  const adjacent = `$${FENCE_CLOSE}${FENCE_OPEN}${CODE}$`;
+  return body.replaceAll(adjacent, `$${FENCE_CLOSE} ${FENCE_OPEN}${CODE}$`).replace(
     FINAL,
     (mark, fenced?: string) =>
       fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",
