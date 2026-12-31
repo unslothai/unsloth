@@ -9,6 +9,7 @@ import os
 import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
 from fastapi import HTTPException
@@ -139,6 +140,58 @@ def _account_scans() -> list:
     ]
 
 
+def _running_downloads() -> list:
+    repos = []
+    for ref in download_registry.get_models_registry().active_job_refs():
+        meta = ref.metadata
+        repo_id, _, variant = ref.key.partition("::")
+        names = list(getattr(meta, "scoped_files", ()) or ())
+        if not names:
+            variant = (meta and meta.variant) or variant
+            names = [f"{variant}.gguf" if variant else "transformer/model.safetensors"]
+        files = [SimpleNamespace(file_name = name, file_path = name) for name in names]
+        repos.append(
+            SimpleNamespace(
+                repo_id = (meta and meta.repo_id) or repo_id,
+                repo_type = "model",
+                repo_path = "",
+                revisions = [SimpleNamespace(files = files)],
+            )
+        )
+    return repos
+
+
+def _stopped_downloads(scans) -> list:
+    from hub.utils.hf_cache_state import repo_cache_dir_has_incomplete_blobs
+
+    known = companion_assets.known_companion_base_ids()
+    names = ("model.gguf", "transformer/model.safetensors")
+    files = [SimpleNamespace(file_name = name, file_path = name) for name in names]
+    return [
+        SimpleNamespace(
+            repo_id = repo.repo_id,
+            repo_type = "model",
+            repo_path = "",
+            revisions = [SimpleNamespace(files = files)],
+        )
+        for repo_key, copies in _repos_by_id(scans).items()
+        if repo_key not in known
+        for repo in copies
+        if not _repo_holds_denoiser(repo)
+        and repo_cache_dir_has_incomplete_blobs(Path(repo.repo_path))
+    ]
+
+
+def stopped_download_needs(repo_id: str, scans) -> bool:
+    stopped = _stopped_downloads(scans)
+    return bool(stopped) and bool(_required(scans, stopped).get(repo_id.strip().lower()))
+
+
+def _required(scans, running, **kwargs) -> dict[str, set[str]]:
+    scans = [*scans, _SingleRepoScan(running)] if running else scans
+    return companion_assets.required_companion_bases(scans, **kwargs)
+
+
 def _repos_by_id(cache_scans) -> dict[str, list]:
     out: dict[str, list] = {}
     for scan in cache_scans or ():
@@ -215,11 +268,15 @@ def _remaining_main_gguf_variants(
         for snap, _blob, name in _repo_file_matches(repo_info, lambda name: name in package_files)
         if name not in protected
     }
+    parts = companion_assets.hosted_supporting_names(str(repo_info.repo_id))
     # deletion keys keep sibling builds with the same quant distinct
     return {
         key.lower()
         for path, key in _main_gguf_variant_keys(repo_info, preferred_path).items()
-        if path not in removed_package_paths and key and key.lower() not in skip
+        if path not in removed_package_paths
+        and key
+        and key.lower() not in skip
+        and path.name.lower() not in parts
     }
 
 
@@ -233,10 +290,13 @@ def companion_dependents(
     scans = cache_scans if cache_scans is not None else cache_inventory.all_hf_cache_scans()
     if own_files is None:
         own_files = own_model_files(scans, fresh = True).files
-    required = companion_assets.required_companion_bases(
-        scans, ignore_repo_ids = ignore_repo_ids, own_files = own_files
-    )
-    return sorted(required.get((base_repo_id or "").strip().lower(), set()))
+    key = (base_repo_id or "").strip().lower()
+    running = _running_downloads()
+    required = _required(scans, running, ignore_repo_ids = ignore_repo_ids, own_files = own_files)
+    holders = set(required.get(key, ()))
+    if not holders and running and not _required(scans, ()).get(key):
+        holders = {repo.repo_id for repo in running if _required(scans, [repo]).get(key)}
+    return sorted(holders)
 
 
 def _variant_is_a_required_companion_asset(repo_id: str, variant: str, own_files) -> bool:
@@ -367,8 +427,8 @@ def _delete_impact_blocking(
     )
     is_base = companion_assets.is_companion_base(repo_id)
     own = own_model_files(scans) if is_base or own_bases else OwnFiles()
-    required_after = companion_assets.required_companion_bases(
-        scans, ignore_repo_ids = ignore, own_files = own.files
+    required_after = _required(
+        scans, _running_downloads(), ignore_repo_ids = ignore, own_files = own.files
     )
     retained: list[dict] = []
     freeable: list[dict] = []
@@ -411,6 +471,20 @@ def _delete_impact_blocking(
                 freeable.append(entry)
 
         # The orphan list is table-only, so never advertise a base known only by a recorded link.
+    parts = companion_assets.hosted_supporting_names(stored_id) if variant else ()
+    if parts and removes_last_checkpoint:
+        left = sum(
+            _repo_blob_bytes(r, only = lambda name, _path: name.lower() in parts) for r in repos
+        )
+        left -= sum(
+            _variant_bytes(r, variant, preferred_path, freed = False)
+            for r in repos
+            if not _repo_holds_denoiser(r)
+        )
+        holders = sorted(required_after.get(stored_id.strip().lower(), ()))
+        if left and (holders or not own.unread):
+            entry = {"repo_id": stored_id, "size_bytes": left, "needed_by": holders}
+            (retained if holders else freeable).append(entry)
     target_ids = [repo_id, stored_id]
     shared = is_base and (
         variant is None or _variant_is_a_required_companion_asset(repo_id, variant, own.files)
@@ -557,7 +631,13 @@ def _orphan_companions_blocking() -> dict:
     unread = [*own.unread, *own.unread_parts]
     if own.unread:
         return {"companions": [], "total_bytes": 0, "unread_folders": unread, "withheld": True}
-    required = companion_assets.required_companion_bases(scans, own_files = own.files)
+    # A model that this account cannot see needs its files too.
+    running = _running_downloads()
+    everything = cache_inventory.all_hf_cache_scans()
+    required = _required(
+        everything, [*running, *_stopped_downloads(everything)], own_files = own.files
+    )
+    downloading = {repo.repo_id.lower() for repo in running}
     known = companion_assets.known_companion_base_ids()
     # A mirror with a GGUF in ANY root is installed; its copies elsewhere feed that GGUF.
     artifact_ggufs = cache_inventory._artifact_gguf_repo_ids(scans)
@@ -565,12 +645,17 @@ def _orphan_companions_blocking() -> dict:
     offered: list[tuple] = []
     together = _Freed()
     for base_key in sorted(known & set(by_id)):
-        if required.get(base_key) or base_key in artifact_ggufs:
+        if required.get(base_key) or base_key in artifact_ggufs or base_key in downloading:
             continue
         repos = by_id[base_key]
         # Mirrors are judged by root checkpoints only; transformer/ shards there are not installs.
         folders = not cache_inventory._hosts_artifacts(base_key)
-        repos = [r for r in repos if not _repo_holds_denoiser(r, folders = folders)]
+        repos = [
+            r
+            for r in repos
+            if not _repo_holds_denoiser(r, folders = folders)
+            and not companion_assets.leftover_is_needed(r, repos)
+        ]
         if not repos:
             continue
         # One row per cache root: a delete is scoped to a single cache.
