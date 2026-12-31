@@ -1648,13 +1648,14 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
                 if (
                     peak
                     and len(peak) == 1
-                    and dequant_cache.KEEPING[0]
+                    and (dequant_cache.KEEPING[0] or dequant_cache.WINDOWS_MAY_KEEP[0])
                     and dequant_cache._WINDOW_GGUF_ENABLED
                 ):
                     device, transient = next(iter(peak.items()))
                     room = int(0.9 * _usable_cuda_bytes(device)) - transient - need - (256 << 20)
                     if room > 0:
                         vote["provider"] = dequant_cache._WindowGGUF(device, room)
+                        dequant_cache.KEEPING[0] = True  # until this training step ends
             part, why = run_layer_major(
                 layers, fns[start:end], swapper = swapper, model = inner, **vote
             )

@@ -228,6 +228,7 @@ export const vi = {
     noResult: "Mô hình không trả về hình ảnh. Hãy thử lại.",
     loadFailed: "Không thể tải {model}. Hãy mở mô hình một lần ở trang Hình ảnh rồi thử lại.",
     cannotEdit: "{model} chỉ có thể tạo hình ảnh mới. Hãy chọn mô hình khác để chỉnh sửa hình ảnh này.",
+    pickGone: "{model} hiện không khả dụng. Hãy chọn mô hình khác cho lần chỉnh sửa này.",
     notExtended: "Không thể mở rộng hình ảnh",
     notExtendedHint: "Mô hình để trống các cạnh mới. Không có gì thay đổi.",
     notExtendedPaid: "Mô hình để trống các cạnh mới. Nhà cung cấp vẫn tính phí cho đơn đặt này. Hình ảnh sẽ xuất hiện trong thư viện của bạn sau vài phút với dấu “{mark}”.",
@@ -3613,19 +3614,20 @@ export const vi = {
         descriptionCpu:
           "Bản cài đặt nhẹ (GGUF). Không tìm thấy GPU được hỗ trợ, nên bản cài đặt đầy đủ bổ sung huấn luyện trên CPU.",
         action: "Nâng cấp lên bản cài đặt đầy đủ",
+        enableFast: "Bật tạo nhanh",
         confirmTitle: "Cần cài đặt PyTorch",
         confirmDescription:
-          "Huấn luyện, xuất, video và tạo ảnh nhanh cần PyTorch, vốn cần 5 GB dung lượng đĩa.",
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa.",
         confirmDescriptionCpu:
           "Huấn luyện trên CPU của máy tính này cần PyTorch, vốn cần 5 GB dung lượng đĩa. Cách này chậm hơn nhiều so với card đồ họa.",
         runCommand: "Thoát Unsloth, sau đó chạy lệnh này trên máy tính đã cài đặt:",
         modelTitle: "Mô hình này cần PyTorch",
         modelDescription:
-          "PyTorch chiếm 5 GB dung lượng đĩa. Bản GGUF chạy được mà không cần PyTorch.",
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa. Bản GGUF chạy được mà không cần PyTorch.",
         modelDescriptionNoGguf:
-          "PyTorch chiếm 5 GB dung lượng đĩa. Mô hình này không có bản GGUF.",
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa. Mô hình này không có bản GGUF.",
         useGguf: "Dùng GGUF",
-        installPyTorch: "Cài đặt PyTorch",
+        install: "Cài đặt",
         keywords:
           "cài đặt đầy đủ nâng cấp loại cài đặt chỉ trò chuyện huấn luyện tinh chỉnh xuất tạo ảnh full install upgrade install type chat only gguf add training train fine-tune pytorch torch export video image generation safetensors",
       },
@@ -6227,6 +6229,7 @@ export const vi = {
       dropoutTooltip: "Xác suất dropout cho các lớp LoRA để giảm quá khớp.",
       visionLayers: "Lớp thị giác",
       languageLayers: "Lớp ngôn ngữ",
+      audioLayers: "Lớp âm thanh",
       attentionModules: "Mô-đun attention",
       mlpModules: "Mô-đun MLP",
       targetModules: "Mô-đun đích",
@@ -6392,6 +6395,10 @@ export const vi = {
         preferencePromptLength: "Độ dài prompt tối đa phải ngắn hơn độ dài ngữ cảnh.",
         embeddingLearningRateRange:
           "Hãy nhập tốc độ học embedding lớn hơn 0 và nhỏ hơn 1.",
+        audioLoraTargetRequired:
+          "Không có gì để huấn luyện. Bật lớp ngôn ngữ hoặc lớp âm thanh, và mô-đun attention hoặc MLP.",
+        imageLoraTargetRequired:
+          "Không có gì để huấn luyện. Bật lớp thị giác hoặc lớp ngôn ngữ, và mô-đun attention hoặc MLP.",
         cptLoraTargetRequired:
           "Hãy chọn ít nhất một mô-đun chiếu, chẳng hạn q_proj. embed_tokens và lm_head được huấn luyện cùng LoRA, không thể tự huấn luyện riêng.",
         decisionColumnsMissing:
@@ -10051,6 +10058,10 @@ export const vi = {
       localCounting: "Đang kiểm tra các tệp thuộc mô hình này…",
       localFiles: "Tệp sẽ bị xóa: {count} ({size})",
       localKept: "Không thuộc mô hình này, vẫn ở lại trong thư mục: {names}",
+      foreign: "Thư mục này còn có các tệp không phải của Unsloth: {names}. Chúng cũng sẽ bị xóa.",
+      foreignMore: "{names} và {count} mục khác",
+      foreignFolder: "{name} (thư mục, {count} tệp)",
+      foreignFolderOne: "{name} (thư mục, 1 tệp)",
       namesPair: "{first} và {second}",
       namesMore: "{first}, {second} và {count} mục khác",
       blocked: "Đây là các tài nguyên dùng chung mà {models} vẫn cần, nên chưa thể xóa. Hãy xóa các mô hình đó trước.",
@@ -10059,8 +10070,11 @@ export const vi = {
       deleteAll: "Xóa tất cả {count}",
       folder: "Thư mục: {path}",
       reclaimed: "Giải phóng {size} dung lượng ổ đĩa.",
+      ownParts: "Bao gồm các tệp của mô hình này trong {assets} ({size}).",
       retained: "{size} tài nguyên dùng chung vẫn ở trên ổ đĩa: {assets} vẫn được {models} cần đến.",
       freeable: "Thao tác này cũng để lại {size} tài nguyên dùng chung ({assets}) không còn gì cần đến. Hãy xóa chúng bằng Giải phóng dung lượng trong thẻ Trên thiết bị.",
+      unread: "Hiện Unsloth không đọc được {path}. Một mô hình ở đó có thể cần các tệp này.",
+      ownFiles: "{names} nằm trong một thư mục của bạn. Unsloth cũng không tính tệp này nữa khi bạn gỡ thư mục đó khỏi các thư mục mô hình.",
     },
     transport: {
       title: "Chế độ truyền tải khác",

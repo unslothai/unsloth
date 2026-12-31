@@ -130,9 +130,11 @@ def _load(config: dict) -> tuple[Any, Any]:
     import torch
     import transformers
 
+    from utils.large_file_maps import install as _open_files_larger_than_ram
     from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
     _keep_torch_bmm_working()
+    _open_files_larger_than_ram()
     if str(config.get("device") or "").startswith("cuda"):
         from utils.rocm_blas_env import protect_torch_matmuls
         protect_torch_matmuls(torch)
@@ -2572,6 +2574,9 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
         from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
         install_rocm_wide_head_sdpa_guard()
+        from core._gtx10_attention import attend_in_float32_on_gtx10
+
+        attend_in_float32_on_gtx10()
         if config.get("wait_for_server"):
             config["_wait_on"] = cmd_queue
         tokenizer, model = _load(config)

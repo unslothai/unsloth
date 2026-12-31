@@ -28,6 +28,7 @@ type Hook = {
   hasIndexing: boolean;
   upload: (files: File[], scope?: ScopeOverride) => Promise<void>;
   remove: (documentId: string) => Promise<boolean>;
+  removeMany: (documentIds: string[]) => Promise<void>;
   retry: (documentId: string) => Promise<void>;
   canRetry: (documentId: string) => boolean;
   refresh: (opts?: { quiet?: boolean }) => Promise<boolean>;
@@ -985,6 +986,121 @@ test("a file removed in a chat leaves the side chat's list too", async () => {
     assert.deepEqual([documents, hasIndexing], [[], false]);
   } finally {
     for (const app of [chat, side]) app.dispose();
+  }
+});
+
+const LINKED_NOTE = "Linked-folder documents are managed by folder synchronization";
+
+function folderChat(
+  refuse: (ids: string[]) => Array<{ id: string; status: number; detail: string }> = () => [],
+) {
+  let rows = Array.from({ length: 200 }, (_, i) => ({
+    id: `doc${i}`,
+    filename: `folder/${i}.txt`,
+    status: "completed",
+  })) as RagDocument[];
+  let working = 0;
+  const requests: string[] = [];
+  const drop = (ids: string[]) => {
+    rows = rows.filter((row) => !ids.includes(row.id));
+  };
+  const gate = { current: Promise.resolve() };
+  const app = harness({
+    list: async () => {
+      requests.push("list");
+      return rows;
+    },
+    api: {
+      deleteDocument: async (id: string) => {
+        requests.push("delete");
+        drop([id]);
+      },
+      deleteDocuments: async (ids: string[]) => {
+        requests.push("delete");
+        await gate.current;
+        const refused = refuse(ids);
+        drop(ids.filter((id) => !refused.some((entry) => entry.id === id)));
+        return refused;
+      },
+      knowledgeBaseUploadCount: () => working,
+      noteKnowledgeBaseUpload(kbId: string, delta: number) {
+        working += delta;
+        window.dispatchEvent(new CustomEvent("kb-uploads", { detail: { kbId } }));
+      },
+    },
+  });
+  return { app, requests, gate, ids: rows.map(({ id }) => id) };
+}
+
+test("removing a folder asks once for all its files, not once per file", async () => {
+  const { app, requests, ids } = folderChat();
+  try {
+    app.render();
+    await flush();
+    requests.length = 0;
+    await app.render().removeMany(ids);
+    await flush();
+    assert.equal(requests.filter((name) => name === "delete").length, 1);
+    assert.ok(requests.length <= 3, `${requests.length} requests`);
+    assert.deepEqual(app.render().documents, []);
+    assert.deepEqual(app.errors, []);
+  } finally {
+    app.dispose();
+  }
+});
+
+test("a file the server keeps comes back alone, with one message", async () => {
+  const { app, ids } = folderChat(() => [
+    { id: "doc3", status: 404, detail: "Document not found" },
+    { id: "doc7", status: 409, detail: LINKED_NOTE },
+  ]);
+  try {
+    app.render();
+    await flush();
+    const removal = app.render().removeMany(ids.slice(0, 100));
+    assert.equal(app.render().documents.length, 100);
+    await removal;
+    assert.deepEqual(app.errors, ["Delete failed"]);
+    assert.deepEqual(
+      app.render().documents.map(({ id }) => id),
+      ["doc3", "doc7", ...ids.slice(100)],
+    );
+  } finally {
+    app.dispose();
+  }
+});
+
+test("a failed removal puts every file of the folder back", async () => {
+  const { app, ids } = folderChat(() => {
+    throw new Error("Server busy");
+  });
+  try {
+    app.render();
+    await flush();
+    await app.render().removeMany(ids);
+    assert.deepEqual(app.errors, ["Delete failed"]);
+    assert.deepEqual(app.render().documents.map(({ id }) => id), ids);
+  } finally {
+    app.dispose();
+  }
+});
+
+test("a list read while a folder is being removed does not bring it back", async () => {
+  const { app, gate, ids } = folderChat();
+  const running = deferred<void>();
+  try {
+    app.render();
+    await flush();
+    gate.current = running.promise;
+    const hook = app.render();
+    const removal = hook.removeMany(ids.slice(0, 150));
+    await hook.refresh({ quiet: true });
+    assert.equal(app.render().documents.length, 50);
+    running.resolve();
+    await removal;
+    assert.equal(app.render().documents.length, 50);
+  } finally {
+    app.dispose();
   }
 });
 

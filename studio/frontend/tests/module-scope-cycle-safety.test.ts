@@ -140,7 +140,7 @@ test("the model memory hook reads runtime keys from the leaf module", async () =
   const text = await readFile(MODEL_MEMORY, "utf8");
   assert.match(
     text,
-    /CHAT_GPU_MEMORY_MODE_KEY,[\s\S]*CHAT_SPECULATIVE_TYPE_KEY,[\s\S]*from "@\/features\/chat\/stores\/chat-runtime-keys"/,
+    /CHAT_SPECULATIVE_TYPE_KEY,[\s\S]*from "@\/features\/chat\/stores\/chat-runtime-keys"/,
   );
 });
 

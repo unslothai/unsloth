@@ -228,6 +228,7 @@ export const tr = {
     noResult: "Model bir görsel döndürmedi. Yeniden deneyin.",
     loadFailed: "{model} yüklenemedi. Görseller sayfasında bir kez açıp yeniden deneyin.",
     cannotEdit: "{model} yalnızca yeni görseller oluşturabilir. Bunu düzenlemek için başka bir model seçin.",
+    pickGone: "{model} şu anda kullanılamıyor. Bu düzenleme için başka bir model seçin.",
     notExtended: "Görsel genişletilemedi",
     notExtendedHint: "Model yeni kenarları boş bıraktı. Hiçbir şey değiştirilmedi.",
     notExtendedPaid: "Model yeni kenarları boş bıraktı. Sağlayıcı bu siparişi yine de ücretlendirir. Görsel birkaç dakika içinde galerinizde “{mark}” işaretiyle görünür.",
@@ -3603,17 +3604,20 @@ export const tr = {
         descriptionCpu:
           "Hafif kurulum (GGUF). Desteklenen bir GPU bulunamadı, bu nedenle tam kurulum CPU üzerinde eğitim ekler.",
         action: "Tam kuruluma yükselt",
+        enableFast: "Hızlı oluşturmayı etkinleştir",
         confirmTitle: "PyTorch’un yüklenmesi gerekiyor",
         confirmDescription:
-          "Eğitim, dışa aktarma, video ve hızlı görüntü oluşturma için 5 GB disk alanı kaplayan PyTorch gerekir.",
+          "4 kat daha hızlı video ve görüntü oluşturma, eğitim ve dışa aktarma için 5 GB disk alanı kaplayan PyTorch gerekir.",
         confirmDescriptionCpu:
           "Bu bilgisayarın CPU’sunda eğitim için 5 GB disk alanı kaplayan PyTorch gerekir. Ekran kartına göre çok daha yavaştır.",
         runCommand: "Unsloth'tan çıkın, ardından bunu yüklü olduğu bilgisayarda çalıştırın:",
         modelTitle: "Bu model PyTorch gerektiriyor",
-        modelDescription: "PyTorch 5 GB disk alanı kaplar. GGUF sürümü onsuz çalışır.",
-        modelDescriptionNoGguf: "PyTorch 5 GB disk alanı kaplar. Bu modelin GGUF sürümü yok.",
+        modelDescription:
+          "4 kat daha hızlı video ve görüntü oluşturma, eğitim ve dışa aktarma için 5 GB disk alanı kaplayan PyTorch gerekir. GGUF sürümü onsuz çalışır.",
+        modelDescriptionNoGguf:
+          "4 kat daha hızlı video ve görüntü oluşturma, eğitim ve dışa aktarma için 5 GB disk alanı kaplayan PyTorch gerekir. Bu modelin GGUF sürümü yok.",
         useGguf: "GGUF kullan",
-        installPyTorch: "PyTorch’u yükle",
+        install: "Yükle",
         keywords:
           "tam kurulum yükselt kurulum türü yalnızca sohbet gguf eğitim eğit ince ayar pytorch torch dışa aktar video görüntü üretme safetensors full install upgrade chat only training fine-tune export image generation",
       },
@@ -6227,6 +6231,7 @@ export const tr = {
         "Aşırı öğrenmeyi azaltmak için LoRA katmanlarının dropout olasılığı.",
       visionLayers: "Görüntü katmanları",
       languageLayers: "Dil katmanları",
+      audioLayers: "Ses katmanları",
       attentionModules: "Dikkat modülleri",
       mlpModules: "MLP modülleri",
       targetModules: "Hedef Modüller",
@@ -6396,6 +6401,10 @@ export const tr = {
         preferencePromptLength: "En uzun prompt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
         embeddingLearningRateRange:
           "0'dan büyük ve 1'den küçük bir gömme öğrenme oranı girin.",
+        audioLoraTargetRequired:
+          "Eğitilecek bir şey yok. Dil veya ses katmanlarını ve dikkat veya MLP modüllerini açın.",
+        imageLoraTargetRequired:
+          "Eğitilecek bir şey yok. Görüntü veya dil katmanlarını ve dikkat veya MLP modüllerini açın.",
         cptLoraTargetRequired:
           "q_proj gibi en az bir projeksiyon modülü seçin. embed_tokens ve lm_head tek başına değil, LoRA ile birlikte eğitilir.",
         decisionColumnsMissing:
@@ -10045,6 +10054,10 @@ export const tr = {
       localCounting: "Bu modele ait dosyalar kontrol ediliyor…",
       localFiles: "Silinecek dosyalar: {count} ({size})",
       localKept: "Bu modelin parçası değil, klasörde kalır: {names}",
+      foreign: "Bu klasörde Unsloth’tan gelmeyen dosyalar da var: {names}. Onlar da silinir.",
+      foreignMore: "{names} ve {count} tane daha",
+      foreignFolder: "{name} (klasör, {count} dosya)",
+      foreignFolderOne: "{name} (klasör, 1 dosya)",
       namesPair: "{first} ve {second}",
       namesMore: "{first}, {second} ve {count} tane daha",
       blocked: "Bunlar {models} için hâlâ gereken paylaşılan varlıklar, bu yüzden henüz kaldırılamaz. Önce o modelleri silin.",
@@ -10053,8 +10066,11 @@ export const tr = {
       deleteAll: "{count} modelin tümünü sil",
       folder: "Klasör: {path}",
       reclaimed: "{size} disk alanı boşaltır.",
+      ownParts: "Buna bu modelin {assets} içindeki dosyaları da dahildir ({size}).",
       retained: "{size} paylaşılan varlık diskte kalır: {assets}, {models} için hâlâ gerekli.",
       freeable: "Bu işlem ayrıca başka hiçbir şeyin ihtiyaç duymadığı {size} paylaşılan varlık ({assets}) bırakır. Bunları Cihazda sekmesindeki Alan boşalt ile kaldırın.",
+      unread: "Unsloth şu anda {path} konumunu okuyamıyor. Oradaki bir model bu dosyalara ihtiyaç duyabilir.",
+      ownFiles: "{names} kendi klasörlerinizden birinde. Bu klasörü model klasörlerinden kaldırırsanız Unsloth onu da hesaba katmaz.",
     },
     transport: {
       title: "Farklı aktarım modu",

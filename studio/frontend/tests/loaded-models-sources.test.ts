@@ -184,7 +184,7 @@ test("a row names the precision the pipeline actually loaded at", () => {
     transformer_quant: "fp8",
     device: "cuda",
   } as never);
-  assert.equal(video.detail, "wan · FP8 · cuda");
+  assert.equal(video.detail, "wan · Fast FP8 · cuda");
 });
 
 test("a bf16 video load falls back to the pipeline dtype", () => {
@@ -277,7 +277,7 @@ test("a GGUF pick the dense fast path replaced names that build instead", () => 
     dtype: "bfloat16",
     device: "cuda",
   } as never);
-  assert.equal(image.detail, "z-image \u00b7 FP8 \u00b7 cuda");
+  assert.equal(image.detail, "z-image \u00b7 Fast FP8 \u00b7 cuda");
 });
 
 // Backends set is_audio false for audio_vlm.
@@ -536,7 +536,7 @@ test("a row without a quant backend is unchanged, on old and new backends alike"
     dtype: "bfloat16",
     device: "cuda",
   } as never);
-  assert.equal(fp8.detail, "z-image · FP8 · cuda");
+  assert.equal(fp8.detail, "z-image · Fast FP8 · cuda");
   const [old] = describeDiffusionStatus({
     loaded: true,
     repo_id: "unsloth/Z-Image-Turbo",
@@ -545,7 +545,7 @@ test("a row without a quant backend is unchanged, on old and new backends alike"
     dtype: "bfloat16",
     device: "cuda",
   } as never);
-  assert.equal(old.detail, "z-image · FP8 · cuda");
+  assert.equal(old.detail, "z-image · Fast FP8 · cuda");
 });
 
 test("an nvfp4 video row names the kernel backend that served it", () => {
@@ -584,7 +584,7 @@ test("a video row without a quant backend is unchanged", () => {
     dtype: "bfloat16",
     device: "cuda",
   } as never);
-  assert.equal(row.detail, "wan2.2-t2v-a14b · FP8 · cuda");
+  assert.equal(row.detail, "wan2.2-t2v-a14b · Fast FP8 · cuda");
 });
 
 // Chat refuses a speech-only model, so its row opens the Audio page on the workflow that runs it.

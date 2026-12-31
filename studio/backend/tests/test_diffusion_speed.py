@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import sys
 import types
@@ -2534,13 +2535,20 @@ def test_family_compiles_regionally_reads_the_repeated_blocks_declaration(monkey
     assert family_compiles_regionally(None) is True
 
 
-def test_family_compiles_regionally_closes_the_dynamo_import_window_first(monkeypatch):
+def test_family_compiles_regionally_asks_diffusers_inside_the_import_window(monkeypatch):
     import utils.torch_warmup as warmup
 
     from core.inference.diffusion_speed import family_compiles_regionally
 
     events: list = []
-    monkeypatch.setattr(warmup, "close_dynamo_import_window", lambda _log: events.append("guard"))
+
+    @contextlib.contextmanager
+    def window(_log):
+        events.append("guard")
+        yield
+        events.append("after")
+
+    monkeypatch.setattr(warmup, "diffusers_import_window", window)
 
     class _Diffusers(types.ModuleType):
         def __getattr__(self, name):
@@ -2550,7 +2558,7 @@ def test_family_compiles_regionally_closes_the_dynamo_import_window_first(monkey
     monkeypatch.setitem(sys.modules, "diffusers", _Diffusers("diffusers"))
     fam = types.SimpleNamespace(transformer_class = "Lumina2Transformer2DModel")
     assert family_compiles_regionally(fam) is True
-    assert events[:2] == ["guard", "probe"]
+    assert (events[0], events[-1]) == ("guard", "after") and "probe" in events
 
 
 def test_pinned_denoiser_engages_the_int8_gemm_after_placement(monkeypatch):

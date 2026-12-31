@@ -132,15 +132,15 @@ def _first_heavy_import_line(tree: ast.Module, heavy: frozenset[str]) -> int | N
 
 def _heavy_import_lines(tree: ast.Module, heavy: frozenset[str]) -> list[int]:
     """Returns all of them, since each if/else branch may need its own stub."""
-    guarded = _guarded_by_import_error(tree)
-    lines: list[int] = []
-    for statement in tree.body:
-        for node in _reachable_import_time_nodes(statement):
-            if not isinstance(node, (ast.Import, ast.ImportFrom)) or id(node) in guarded:
-                continue
-            if _module_scope_imports(ast.Module(body = [node], type_ignores = []), "") & heavy:
-                lines.append(node.lineno)
-    return sorted(lines)
+    found = [
+        node
+        for statement in tree.body
+        for node in _reachable_import_time_nodes(statement)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        and _module_scope_imports(ast.Module(body = [node], type_ignores = []), "") & heavy
+    ]
+    guarded = _guarded_by_import_error(tree) if found else set()
+    return sorted(node.lineno for node in found if id(node) not in guarded)
 
 
 def _runtime_nodes(node: ast.AST):
