@@ -2308,6 +2308,7 @@ def _native_video_available() -> bool:
 def restyle_capability() -> dict:
     """Whether PyTorch is all Restyle lacks, or why Restyle would not run even with it. Not for polled paths."""
     from core.inference.torch_free import torch_absent
+
     if not torch_absent():
         # Said outright: the page reads a missing answer as an older server.
         return {"video_restyle_needs_pytorch": False, "video_restyle_refusal": None}
