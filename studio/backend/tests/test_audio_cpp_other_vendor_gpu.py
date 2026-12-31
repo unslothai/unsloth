@@ -98,10 +98,15 @@ def test_vulkan_on_the_nvidia_card_is_still_refused(host):
 
 
 def test_the_picker_compares_estimates_with_torchs_card_only(host):
-    assert af.gpu_estimate_applies("audiocpp_tts") is False
+    def estimates():
+        row = {"task": "tts", "size_bytes": 4 << 30, "smallest_size_bytes": 2 << 30}
+        ri._estimate_audio_rows([row])
+        return row["estimated_resident_gb"], row["smallest_estimated_resident_gb"]
+
+    assert estimates() == (0.0, 0.0)
     host.rows, host.vendors = NVIDIA_ONLY, {"nvidia"}
     srv._vulkan_rows_cache.clear()
-    assert af.gpu_estimate_applies("audiocpp_tts") is True
+    assert min(estimates()) > 2
 
 
 def test_training_on_the_nvidia_card_does_not_block_the_amd_card(host, monkeypatch):

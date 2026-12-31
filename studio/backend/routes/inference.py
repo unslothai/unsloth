@@ -63504,11 +63504,13 @@ async def audio_catalog(current_subject: str = Depends(get_current_subject)):
 def _estimate_audio_rows(rows: list[dict]) -> None:
     from core.inference.audio_cpp_failures import gpu_estimate_applies
     from core.inference.audio_cpp_models import audio_type_for_task
+    from core.inference.audio_cpp_server import runs_off_torch_gpu
 
     applies = {
         task: gpu_estimate_applies(audio_type_for_task(task))
         for task in {row.get("task") for row in rows}
     }
+    other_card = any(applies.values()) and runs_off_torch_gpu()
     for row in rows:
         if not applies[row.get("task")]:
             continue
@@ -63517,7 +63519,9 @@ def _estimate_audio_rows(rows: list[dict]) -> None:
             ("smallest_size_bytes", "smallest_estimated_resident_gb"),
         ):
             if row.get(size_key):
-                row[estimate_key] = audio_cpp_resident_gb(row[size_key], row.get("family"))
+                row[estimate_key] = (
+                    0.0 if other_card else audio_cpp_resident_gb(row[size_key], row.get("family"))
+                )
 
 
 @studio_router.get("/audio/search", response_model = AudioSearchResponse)

@@ -214,14 +214,12 @@ def _may_have_pre_ampere_nvidia_card() -> bool:
 def gpu_estimate_applies(audio_type: Optional[str]) -> bool:
     import utils.hardware as hardware
     from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES
-    from core.inference.audio_cpp_server import runs_off_torch_gpu
     from core.inference.audio_device import audio_load_runs_on_cpu
 
     return (
         audio_type in AUDIO_CPP_AUDIO_TYPES
         and hardware.get_device() in (hardware.DeviceType.CUDA, hardware.DeviceType.XPU)
         and not audio_load_runs_on_cpu(audio_type, "auto")
-        and not runs_off_torch_gpu()
     )
 
 
