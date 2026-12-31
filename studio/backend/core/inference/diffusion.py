@@ -8124,7 +8124,8 @@ class DiffusionBackend:
         if mode is None:
             return False
         speed = kwargs.get("speed_mode")
-        if speed is not None and str(speed).strip().lower() == SPEED_OFF:
+        # As the load: Speed Off turns only Auto off, a named precision is still built.
+        if auto and speed is not None and str(speed).strip().lower() == SPEED_OFF:
             return False
         if _gguf_keeps_its_weights_reason(fam, **_weights_pick(kwargs)) is not None:
             return False
@@ -8267,8 +8268,6 @@ class DiffusionBackend:
         try:
             chosen = normalize_transformer_quant(kwargs.get("transformer_quant"))
             if chosen in (None, TQ_AUTO) or precision_fallback_allowed():
-                return None
-            if str(kwargs.get("speed_mode") or "").strip().lower() == SPEED_OFF:
                 return None
             if _memory_request_forces_offload(kwargs.get("memory_mode"), kwargs.get("cpu_offload")):
                 return None
@@ -10471,6 +10470,8 @@ class DiffusionBackend:
                 ):
                     kwargs["_krea_staged_dir"] = staged
                 take_damaged_file_notice()  # one left by a failed attempt
+                if local_files_only:
+                    self._refuse_without_denoiser(fam, kind, kwargs)
                 self.load_pipeline(**kwargs)
 
             try:
@@ -19632,30 +19633,21 @@ class DiffusionBackend:
             return denoiser_prequant_cached(fam, scheme, base_repo = repo_id, cache_dir = cache)
 
         auto = transformer_quant is None or str(transformer_quant).strip().lower() in ("", "auto")
-        kept_exact = auto and str(speed_mode or "").strip().lower() == SPEED_OFF
-        # Not every hosted file takes a LoRA, nor on every card: with one, the load's own plan decides below.
-        if (
-            not kept_exact
-            and not _memory_request_forces_offload(memory_mode, cpu_offload)
-            and not _has_active_lora(loras)
-        ):
-            schemes = TQ_SCHEMES if auto else (transformer_quant,)
-            return not any(cached(scheme) for scheme in schemes)
-        if not auto and cached(TQ_INT8):
-            with diffusion_device_scope(gpu_ordinal):
-                # A float16-only card reads the hosted INT8 file for an INT8 pick under any memory setting.
-                if fp16_card_hosted_int8_planned_scheme(
-                    fam,
-                    self._target_for_ordinal(fam, gpu_ordinal),
-                    transformer_quant,
-                    kind = kind,
-                    speed_mode = speed_mode,
-                    forces_offload = True,
-                    has_lora = _has_active_lora(loras),
-                    base = repo_id,
-                    cache_dir = cache,
-                ):
-                    return False
+        if not any(cached(scheme) for scheme in (TQ_SCHEMES if auto else (transformer_quant,))):
+            return True
+        # Which hosted file a load reads depends on the card, Speed, Memory and LoRAs: its own plan decides.
+        with diffusion_device_scope(gpu_ordinal):
+            if self._fp16_card_reads_hosted_int8(
+                fam,
+                self._target_for_ordinal(fam, gpu_ordinal),
+                repo_id,
+                transformer_quant = transformer_quant,
+                speed_mode = speed_mode,
+                memory_mode = memory_mode,
+                cpu_offload = cpu_offload,
+                loras = loras,
+            ):
+                return False
         planned = self._pipeline_planned_denoiser_scheme(
             fam,
             base = repo_id,
@@ -19672,6 +19664,76 @@ class DiffusionBackend:
             hf_token = hf_token,
         )
         return planned in (None, PIPELINE_SEED_DECLINED) or not cached(planned)
+
+    @staticmethod
+    def _fp16_card_reads_hosted_int8(
+        fam: Any,
+        target: Any,
+        base: str,
+        *,
+        transformer_quant: Optional[str],
+        speed_mode: Optional[str],
+        memory_mode: Optional[str],
+        cpu_offload: bool,
+        loras: Any,
+    ) -> bool:
+        planned = fp16_card_hosted_int8_planned_scheme(
+            fam,
+            target,
+            transformer_quant,
+            kind = "pipeline",
+            speed_mode = speed_mode,
+            forces_offload = _memory_request_forces_offload(memory_mode, cpu_offload),
+            has_lora = _has_active_lora(loras),
+            base = base,
+            cache_dir = hub_cache_dir(),
+        )
+        return planned == TQ_INT8 and denoiser_prequant_cached(
+            fam, planned, base_repo = base, cache_dir = hub_cache_dir()
+        )
+
+    def _refuse_without_denoiser(self, fam: Any, kind: str, kwargs: dict) -> None:
+        """Last look before the loaded model goes: a cache-only load whose own plan found no denoiser on the disk."""
+        from .files_not_here import FilesNotHereError, only_config_here
+
+        base, quant = kwargs.get("base_repo"), kwargs.get("transformer_quant")
+        if self._state is None or kwargs.get("transformer_prequant_path"):
+            return
+        if kind == "gguf":
+            chosen = normalize_transformer_quant(quant)
+            here = (
+                chosen in (None, TQ_AUTO)
+                or precision_fallback_allowed()
+                or kwargs["_transformer_prefetched"]
+                or (
+                    not _has_active_lora(kwargs.get("loras"))
+                    and denoiser_prequant_cached(
+                        fam, chosen, base_repo = base, cache_dir = hub_cache_dir()
+                    )
+                )
+            )
+        else:
+            here = (
+                kind != "pipeline"
+                or kwargs["_pipeline_prequant_planned"] not in (None, PIPELINE_SEED_DECLINED)
+                or not only_config_here(
+                    kwargs.get("_base_local_dir") or kwargs.get("_fetch_base") or base,
+                    getattr(fam, "denoiser_attr", None) or "transformer",
+                )
+                or self._fp16_card_reads_hosted_int8(
+                    fam,
+                    self._target_for_ordinal(fam, kwargs.get("gpu_ordinal")),
+                    base,
+                    transformer_quant = quant,
+                    speed_mode = kwargs.get("speed_mode"),
+                    memory_mode = kwargs.get("memory_mode"),
+                    cpu_offload = bool(kwargs.get("cpu_offload")),
+                    loras = kwargs.get("loras"),
+                )
+            )
+        if not here:
+            name = kwargs.get("display_repo_id") or kwargs["repo_id"]
+            raise FilesNotHereError("image", name, None)
 
     def _released_transformer_on_disk(self, fetch_base: Any, base: Any, repo_id: Any) -> bool:
         repos = (fetch_base, base, repo_id, prefer_ungated_mirror(base or repo_id or ""))
