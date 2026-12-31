@@ -504,7 +504,16 @@ class TestMemoryBreakdown:
         assert rows.kv_bytes == legacy.kv_bytes
         assert price(n_parallel = 2).compute_bytes == multi.compute_bytes
         assert price(selected_gpu_ids = [1]).compute_bytes == legacy.compute_bytes
-        assert price(gpu_memory_mode = "manual", gpu_layers = 0).compute_bytes == legacy.compute_bytes
+        for layers in (0, 1):
+            partial = price(gpu_memory_mode = "manual", gpu_layers = layers)
+            live._qsa_kv_rows_ids = frozenset()
+            masked = price(gpu_memory_mode = "manual", gpu_layers = layers)
+            live._qsa_kv_rows_ids = frozenset({0})
+            assert partial.compute_bytes == masked.compute_bytes
+        every = price(gpu_memory_mode = "manual", gpu_layers = 99)
+        assert every.compute_bytes == rows.compute_bytes
+        host_kv = price(llama_extra_args = ["--no-kv-offload"])
+        assert host_kv.compute_bytes == legacy.compute_bytes
         assert price(llama_extra_args = ["--device", "none"]).compute_bytes == legacy.compute_bytes
         monkeypatch.setattr(ri, "_cached_inference_devices", lambda: [(0, 0, 0), (1, 0, 0)])
         assert price().compute_bytes == legacy.compute_bytes

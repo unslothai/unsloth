@@ -18448,7 +18448,7 @@ def _resident_qsa_rows_ids(
     extras: Optional[list[str]],
 ) -> tuple[int, ...]:
     """Reuse the launch's CUDA capability check without running a GPU probe on slider changes."""
-    from core.inference.llama_cpp import _extra_args_main_device
+    from core.inference.llama_cpp import _extra_args_main_device, _kv_offload_from_args
 
     proven = getattr(backend, "_qsa_kv_rows_ids", None)
     if (
@@ -18457,6 +18457,7 @@ def _resident_qsa_rows_ids(
         or backend.gguf_path != gguf_path
         or backend._gpu_offload_active is not True
         or not backend._flash_attn_enabled
+        or not _kv_offload_from_args(extras)
     ):
         return ()
     ids = getattr(backend, "_child_gpu_physical_ids", None)
@@ -18531,16 +18532,26 @@ def _gguf_memory_breakdown(
         and _manual_keeps_tensor_split(gpu_memory_mode, gpu_layers, llama_extra_args)
     )
     _lt_backend = get_llama_cpp_backend()
+    probe = _probe_backend()
+    probe._read_gguf_metadata(gguf_path)
     qsa_rows_ids: tuple[int, ...] = ()
-    if not tensor_parallel and n_devices == 1:
+    # llama.cpp builds the full mask again once an attention layer runs on the CPU.
+    if (
+        not tensor_parallel
+        and n_devices == 1
+        and _gguf_offloaded_layer_fraction(
+            gpu_memory_mode,
+            gpu_layers,
+            _probe_offload_layers(probe),
+            llama_extra_args,
+            device_pin_governs = device_pin_governs,
+        )
+        >= 1.0
+    ):
         qsa_rows_ids = _resident_qsa_rows_ids(
             _lt_backend, gguf_path, selected_gpu_ids, llama_extra_args
         )
-        if (
-            qsa_rows_ids
-            and _gguf_requested_gpu_layers(gpu_memory_mode, gpu_layers, llama_extra_args) == 0
-        ):
-            qsa_rows_ids = ()
+        probe._qsa_kv_rows_ids = frozenset(qsa_rows_ids)
     runtime = _gguf_runtime_bytes(
         gguf_path,
         n_ctx,
@@ -18637,10 +18648,6 @@ def _gguf_memory_breakdown(
     charged_drafter = _charged_drafter_path(
         config, host_drafter_bytes or gpu_drafter_bytes, extras = extras
     )
-    probe = _probe_backend()
-    probe._read_gguf_metadata(gguf_path)
-    if qsa_rows_ids:
-        probe._qsa_kv_rows_ids = frozenset(qsa_rows_ids)
 
     def _small_mtp_keeps() -> bool:
         from core.inference.llama_cpp import _extra_args_spec_draft_n_max, _small_mtp_stands_down
