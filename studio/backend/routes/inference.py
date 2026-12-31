@@ -17714,6 +17714,7 @@ def _count_gpu_cards(integrated: list[bool]) -> Optional[int]:
 
 
 def _gpu_card_count(gpu_ids: Optional[list[int]], *, probe: bool = False) -> Optional[int]:
+    """GPUs a load could be placed on: the picked ones, else all. None when nobody knows."""
     global _probed_gpu_card_count
     if gpu_ids:
         return len(set(gpu_ids))

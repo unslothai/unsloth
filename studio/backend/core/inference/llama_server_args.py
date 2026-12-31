@@ -1298,7 +1298,10 @@ def planned_gpu_memory_mode(
     *,
     card_count: Optional[int] = None,
 ) -> Optional[str]:
-    """Manual without a layer count is "auto" on one GPU, and stays Manual on several to use them all."""
+    """Manual without a layer count sets nothing by hand, so one GPU is planned as "auto".
+
+    On several GPUs it stays manual: that is how a user gets all of them, where "auto" takes
+    the fewest that hold the model."""
     if gpu_memory_mode != "manual" or (card_count or 0) > 1:
         return gpu_memory_mode
     if not plans_manual_auto_layers():
