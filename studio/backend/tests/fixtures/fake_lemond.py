@@ -94,7 +94,6 @@ ONNX_CATALOG = [
         "size": 1.96,
     },
     {
-        # Lemonade 2026.52 lists AMD's Ryzen AI 1.9 repos.
         "id": "Qwen3-1.7B-NPU",
         "checkpoint": "amd/Qwen3-1.7B_rai_1.9.0_npu",
         "labels": ["chat", "reasoning"],

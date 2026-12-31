@@ -62,8 +62,6 @@ MODEL_PREFIX = "lemonade:"
 PROVIDER_TYPE = "lemonade"
 FLM_RECIPE = "flm"
 # Windows on XDNA 2 only; *-Hybrid models prefill on the NPU and decode on the iGPU.
-# Up to Lemonade 2026.44: amd/<name>-onnx-ryzenai-1.7-hybrid, amd/<name>-onnx-ryzenai-npu.
-# From Ryzen AI 1.9: amd/<name>_rai_1.9.0_npu.
 ONNX_RECIPE = "ryzenai-llm"
 # AMD's *-cpu builds run on the CPU, so they are not NPU models.
 _ONNX_EXECUTION = re.compile(r"[-_](hybrid|npu)$", re.IGNORECASE)
@@ -1586,7 +1584,6 @@ class LemonadeNpuBackend:
         return (min(requested, limit) if limit else requested), None
 
     def _refuse_long_paths(self, model: NpuModel) -> None:
-        """ryzenai-server crashes on such a file, which lemond only reports as "failed to start"."""
         if sys.platform != "win32" or model.uses_flm:
             return
         repo = (model.hf_repo or "").replace("/", "--")
@@ -1610,7 +1607,6 @@ class LemonadeNpuBackend:
                 "POST",
                 "/v1/install",
                 json_body = {"recipe": ONNX_RECIPE, "backend": "npu", "stream": False},
-                # ryzenai-server 1.9 is a 1.35 GB download.
                 timeout = 2400.0,
             )
         except LemonadeUnavailable as exc:

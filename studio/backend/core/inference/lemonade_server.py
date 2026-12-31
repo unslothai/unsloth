@@ -266,8 +266,7 @@ class LemonadeServer:
             return int(s.getsockname()[1])
 
     def _pick_models_dir(self) -> Path:
-        """ryzenai-server 1.9 opens no path of 260 characters and AMD's file names have over 100,
-        so Windows gets a short folder beside the runtime's; earlier downloads move along."""
+        """Windows uses a short "oga" folder: ryzenai-server 1.9 can't open paths of 260+ characters."""
         default = self.cache_dir / "models"
         if sys.platform != "win32":
             return default
