@@ -379,16 +379,20 @@ export function EditBox({
         value={source}
         onChange={(next) => {
           if (next) replaceEditDraft(() => adoptEditSource(next));
-          else adoptEditSource(null);
+          else {
+            replacedSource.current = useAudioEditStore.getState().source ?? replacedSource.current;
+            adoptEditSource(null);
+          }
         }}
         onUploadStart={() => {
           const draft = useAudioEditStore.getState();
-          // A retry or a second pick can start while the source is already cleared.
-          if (draft.source) replacedSource.current = draft.source;
-          const previous = replacedSource.current;
+          // The source is already cleared after X, a retry or a second pick.
+          const last = draft.source ?? replacedSource.current;
+          const previous = last && (!draft.transcriptFor || draft.transcriptFor === last.id) ? last : null;
           return (next) => {
             replacedSource.current = null;
-            if (previous?.kind === next.kind && previous.id === next.id) {
+            if (!previous) return adoptEditSource(next);
+            if (previous.kind === next.kind && previous.id === next.id) {
               draft.setSource(next);
               return;
             }

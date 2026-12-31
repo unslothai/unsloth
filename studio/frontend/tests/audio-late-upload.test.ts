@@ -324,7 +324,7 @@ test("a refused file does not make a deleted clip usable again", async () => {
   view.close();
 });
 
-test("only a successful Edit upload replaces the user's words and offers Undo", async () => {
+async function editBox() {
   const { audioPage } = await import("./helpers/audio-page.ts");
   const page = await audioPage();
   const edit = page.edits.getState;
@@ -355,6 +355,12 @@ test("only a successful Edit upload replaces the user's words and offers Undo", 
     assert.equal(edit().source, null);
     assert.equal(edit().undo, null);
   };
+  const clear = () => source.clear();
+  return { page, edit, view, add, clear };
+}
+
+test("only a successful Edit upload replaces the user's words and offers Undo", async () => {
+  const { page, edit, view, add, clear } = await editBox();
   for (const corrected of [false, true]) {
     const name = corrected ? "both.wav" : "original.wav";
     page.edits.setState({ source: oldClip, transcript: "", editedTouched: false });
@@ -393,10 +399,60 @@ test("only a successful Edit upload replaces the user's words and offers Undo", 
   edit().undo();
   assert.equal(edit().source, oldClip);
   await add("cancelled.wav");
-  source.clear();
+  clear();
   await land("cancelled.wav");
   assert.equal(edit().source, null);
   assert.equal(edit().undo, null);
   assert.equal(edit().edited, "Friday");
+  view.close();
+});
+
+test("Undo after removing a recording and adding another brings both the recording and its words back", async () => {
+  const { page, edit, view, add, clear } = await editBox();
+  page.edits.setState({ source: oldClip, transcript: "", editedTouched: false });
+  await view.settle();
+  view.find("WriteField")[0].props.onChange("Tuesday");
+  clear();
+  await view.settle();
+  await add("after-removal.wav");
+  await land("after-removal.wav");
+  assert.equal(edit().source.id, "after-removal.wav");
+  edit().undo();
+  assert.deepEqual([edit().source, edit().transcript], [oldClip, "Tuesday"]);
+  view.close();
+});
+
+test("Undo never joins one recording with the words of another", async () => {
+  const { page, edit, view, add, clear } = await editBox();
+  const other = { ...oldClip, id: "other" };
+  const show = async (source: typeof other | typeof oldClip, transcript: string) => {
+    page.edits.setState({
+      source, transcript, transcriptFor: source.id, transcriptTouched: true, edited: transcript, editedTouched: false,
+    });
+    await view.settle();
+  };
+  await show(oldClip, "Tuesday");
+  await add("refused.wav");
+  uploads.find(({ name }) => name === "refused.wav")!.fail();
+  await view.settle();
+  await show(other, "Friday");
+  clear();
+  await view.settle();
+  await add("next.wav");
+  await land("next.wav");
+  edit().undo();
+  assert.deepEqual([edit().source, edit().transcript], [other, "Friday"]);
+
+  await show(oldClip, "Tuesday");
+  await add("refused-again.wav");
+  uploads.find(({ name }) => name === "refused-again.wav")!.fail();
+  await view.settle();
+  await show(other, "Friday");
+  edit().setSource(null);
+  await view.settle();
+  await add("unrelated.wav");
+  await land("unrelated.wav");
+  assert.equal(edit().source.id, "unrelated.wav");
+  assert.equal(edit().undo, null);
   view.close();
 });
