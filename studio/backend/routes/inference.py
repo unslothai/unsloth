@@ -10175,14 +10175,14 @@ def _note_replay_launch(
     budget_only: bool = False,
 ) -> None:
     from utils.openai_auto_switch_settings import (
+        get_model_override,
         model_override_load_kwargs,
         resolve_override_for_load,
     )
 
     # Saved settings are re-read on reload, so a reset one must not come back from here.
-    if request._settings_key:
-        _, override = resolve_override_for_load(request._settings_key)
-    else:
+    override = get_model_override(request._settings_key) if request._settings_key else {}
+    if not override:
         _, override = resolve_override_for_load(
             request.model_path,
             request._override_alias_id
@@ -15240,19 +15240,18 @@ async def _maybe_auto_switch_model(
                         _check_switch_precondition(fastapi_request)
                         # Order: variant-qualified keys before bare ids, load path before advertised id.
                         from utils.openai_auto_switch_settings import (
+                            get_model_override,
                             resolve_override_for_load,
                             stored_gpu_index_kind,
                         )
 
-                        # A picked file keeps the row it was launched with.
-                        settings_key = (stashed_intent or {}).get("settings_key")
-                        override = {}
-                        if settings_key and target_id.lower().endswith(".gguf"):
-                            _, override = await asyncio.to_thread(
-                                resolve_override_for_load, settings_key
-                            )
+                        # A picked file keeps the row it was launched with, if this account owns it.
+                        settings_key, override = None, {}
+                        if target_id.lower().endswith(".gguf"):
+                            settings_key = (stashed_intent or {}).get("settings_key")
+                        if settings_key:
+                            override = await asyncio.to_thread(get_model_override, settings_key)
                         if not override:
-                            settings_key = None
                             _override_key, override = await asyncio.to_thread(
                                 resolve_override_for_load, target_id, override_id, variant
                             )
