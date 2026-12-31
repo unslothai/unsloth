@@ -16,6 +16,11 @@ def new_path() -> str:
     return os.path.join(tempfile.gettempdir(), f"unsloth-dl-heartbeat-{uuid.uuid4().hex}")
 
 
+def checked_path(pid: int) -> str:
+    """Where a worker says how many bytes it has read of files that are already on this PC."""
+    return os.path.join(tempfile.gettempdir(), f"unsloth-dl-checked-{pid}")
+
+
 def read(path: Optional[str]) -> Optional[int]:
     if not path:
         return None
