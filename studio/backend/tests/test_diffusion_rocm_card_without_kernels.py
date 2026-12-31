@@ -32,7 +32,11 @@ def host(monkeypatch, tmp_path):
     ):
         monkeypatch.delenv(var, raising = False)
 
-    def build(cards, packs, rocm = "7.14.0"):
+    def build(
+        cards,
+        packs,
+        rocm = "7.14.0",
+    ):
         torch = types.ModuleType("torch")
         torch.version = types.SimpleNamespace(hip = "7.14.60850", cuda = None)
         torch.__version__ = f"2.11.0+rocm{rocm}"
@@ -146,6 +150,7 @@ def test_before_rocm_10_1_a_card_of_another_arch_is_never_picked(host, monkeypat
     assert dd.auto_cuda_ordinal_for_load() == 0
     with pytest.raises(ValueError, match = "gfx1102 kernels"):
         dd.resolve_selected_cuda_ordinals([1])
+
 
 def test_no_card_with_kernels_is_refused_with_the_fix(host):
     from core.inference.video import assert_video_precision_available
