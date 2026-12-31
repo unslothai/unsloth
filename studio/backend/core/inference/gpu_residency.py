@@ -1347,12 +1347,11 @@ def _gpus_without_parent_ids() -> list[int]:
 
 def _intel_pool() -> Optional[dict[int, dict]]:
     """The one Intel GPU PyTorch sees. Several stay unpriced: the chat engine numbers them its own way."""
-    from core.inference.torch_free import torch_absent
     from utils.hardware import DeviceType, get_device
 
-    if get_device() != DeviceType.XPU or torch_absent():
+    torch = sys.modules.get("torch")
+    if get_device() != DeviceType.XPU or torch is None:
         return None
-    import torch
     from core.inference.diffusion_memory import _is_wsl2, _xpu_memory
     from core.inference.host_pinning import xpu_is_integrated
     from utils.hardware.hardware import get_parent_visible_gpu_ids
