@@ -2173,6 +2173,7 @@ class DiffusionDatasetImagesResponse(BaseModel):
     path: str
     images: List[DiffusionDatasetImageRecord]
     caption_files: List[str] = Field(default_factory = list)
+    metadata_names: List[str] = Field(default_factory = list)
 
 
 class DiffusionCaptionUpdateRequest(BaseModel):

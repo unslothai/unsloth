@@ -669,6 +669,8 @@ def test_upload_that_keeps_captions_checks_metadata_and_an_uppercase_caption(cli
         r = _upload_keeping_captions(client, "styleset", [(name, b"{}")])
         assert r.status_code == 409, name
     assert sorted(p.name for p in folder.iterdir()) == ["b.TXT", "metadata.jsonl"]
+    listing = client.get("/api/train/diffusion/dataset/styleset/images").json()
+    assert (listing["images"], listing["metadata_names"]) == ([], ["a.png"])
 
 
 def test_upload_stores_a_caption_sidecar_of_any_case_as_its_caption(client, ds_root):

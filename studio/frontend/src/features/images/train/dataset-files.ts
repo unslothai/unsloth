@@ -211,6 +211,7 @@ export function replacedItems(files: File[], held: string[], foldCase: boolean):
 interface HeldDataset {
   images: { filename: string; caption: string | null; caption_source: string }[];
   caption_files?: string[];
+  metadata_names?: string[];
 }
 
 export async function replacedCaptions(files: File[], held: HeldDataset, foldCase: boolean): Promise<File[]> {
@@ -247,11 +248,13 @@ export async function keepingCaptions(
   const sentNames = sent.map((file) => storedName(destinationName(file)));
   const taken = new Set([...sentNames, ...(held.caption_files ?? []).map(storedName)].map(key));
   const captioned = new Set(held.images.filter((i) => i.caption_source !== "none").map((i) => key(i.filename)));
+  const inMetadata = new Set(held.metadata_names);
   const open = new Set(
     [...sentNames, ...held.images.map((i) => i.filename)].filter(
       (name) =>
         DATASET_MEDIA_EXTS.includes(extensionOf(name)) &&
         !captioned.has(key(name)) &&
+        !inMetadata.has(name) &&
         !taken.has(key(`${stem(name)}.txt`)) &&
         !taken.has(key(`${stem(name)}.caption`)),
     ),

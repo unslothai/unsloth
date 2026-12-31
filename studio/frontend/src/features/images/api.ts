@@ -1160,6 +1160,7 @@ export interface DiffusionDatasetImages {
   path: string;
   images: DiffusionDatasetImageRecord[];
   caption_files?: string[];
+  metadata_names?: string[];
 }
 
 export async function listDiffusionDatasetImages(

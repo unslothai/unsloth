@@ -103,6 +103,10 @@ test("keeping captions still captions the new pictures of a metadata.jsonl", asy
     (await datasetFiles.keepingCaptions(both, left, HELD, false)).slice(both.length - left.length).map((file) => file.name);
   assert.deepEqual(await names([metadata]), ["c.txt"]);
   assert.deepEqual(await names([captions]), ["new.txt"]);
+
+  const captionsOnly = { images: [], caption_files: ["metadata.jsonl"], metadata_names: ["new.png"] };
+  const first = await datasetFiles.keepingCaptions([...pictures, metadata], [metadata], captionsOnly, false);
+  assert.deepEqual(first.slice(pictures.length).map((file) => file.name), ["a.txt", "b.txt", "lone.txt"]);
 });
 
 test("a photo over the server's limit goes up smaller, under its own name", async () => {

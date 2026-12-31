@@ -6119,7 +6119,11 @@ async def list_diffusion_dataset_images(
             elif ext in _DIFFUSION_DATASET_TEXT_EXTS and p.is_file():
                 captions.append(p.name)
         return DiffusionDatasetImagesResponse(
-            name = folder.name, path = str(folder), images = records, caption_files = captions
+            name = folder.name,
+            path = str(folder),
+            images = records,
+            caption_files = captions,
+            metadata_names = list(meta),
         )
 
     return await asyncio.to_thread(scan)
