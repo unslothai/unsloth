@@ -131,3 +131,25 @@ def test_adjacent_headings_and_a_long_section_keep_their_markers():
     assert all(chunk.text == text[chunk.page_char_start : chunk.page_char_end] for chunk in chunks)
     assert all(chunk.token_count <= 5 for chunk in chunks)
     assert any(a.page_char_end > b.page_char_start for a, b in zip(chunks, chunks[1:]))
+
+
+def test_new_passages_keep_indentation_without_carrying_blank_lines():
+    from core.rag import tool
+
+    for filename, first, second in (
+        ("cart.py", "class Cart:\n    def total(self):\n        return self.price",
+         "    def reset(self):\n        self.price = 0"),
+        ("ci.yaml", "jobs:\n  lint:\n    name: Check formatting",
+         "  docs:\n    name: Documentation"),
+    ):
+        text = first + "\n\n  \r\n" + second + "\n"
+        chunks = chunk_pages([_page(text)], count = WORDS, max_tokens = 7, overlap = 1)
+        assert [c.text for c in chunks] == [first, second]
+        for c in chunks:
+            assert text[c.page_char_start : c.page_char_end] == c.text
+            assert c.token_count == c.whole_document_token_count == WORDS(c.text)
+        rows = [
+            dict(vars(c), id = str(i), document_id = "doc", filename = filename)
+            for i, c in enumerate(chunks)
+        ]
+        assert second in tool.render_sources(tool._sources_in_order(rows))

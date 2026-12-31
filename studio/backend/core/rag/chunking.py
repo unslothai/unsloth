@@ -145,14 +145,14 @@ def _merge(
 
     def _flush() -> None:
         raw = "".join(piece.text for piece in buf)
-        stripped = raw.strip()
-        if not stripped:
+        trimmed = raw.rstrip()
+        if not trimmed:
             return
-        lead = len(raw) - len(raw.lstrip())
-        trail = len(raw) - len(raw.rstrip())
-        start = buf_starts[0] + lead
-        end = buf_starts[0] + len(raw) - trail
-        chunks.append((stripped, start, end))
+        # Drop blank lines but keep the indentation of the first line of code or YAML.
+        first = len(trimmed) - len(trimmed.lstrip())
+        lead = max(trimmed.rfind("\n", 0, first), trimmed.rfind("\r", 0, first)) + 1
+        start = buf_starts[0]
+        chunks.append((trimmed[lead:], start + lead, start + len(trimmed)))
 
     for piece, start in zip(pieces, starts):
         # Reuse counts after the GGUF tokenizer's cache evicts earlier pieces.
