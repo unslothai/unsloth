@@ -6395,6 +6395,46 @@ def _csv_number(cell):
     return None if text in _NA_CELLS else float(text)
 
 
+def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
+    """The column that says how similar a text pair is, or a warning when a label cannot say it."""
+    names = list(dataset.column_names)
+    column = next((c for c in ("label", "labels", "score", "scores") if c in names), None)
+    if column is None or len(names) != 3:
+        return None, None
+    values = dataset.unique(column)
+    # One value for all pairs tells none apart: the pairs are matches, as without the column.
+    if len(values) < 2 or not all(isinstance(value, (bool, int, float)) for value in values):
+        return None, None
+    if column in ("label", "labels"):
+        classes = getattr(dataset.features[column], "names", None)
+        if classes:
+            # Class names say more than their numbers: "not_entailment" is 1 in some datasets.
+            similar = len(classes) == 2 and not classes[1].lower().startswith("not")
+        else:
+            similar = {-1, 0, 1}.issuperset(values) or any(value % 1 for value in values)
+        if not similar:
+            return None, (
+                f"The '{column}' column holds class numbers, not similarity scores, so every pair "
+                "is trained as a match. Keep only the matching pairs, or name the column 'score' "
+                "if a higher number means more similar texts."
+            )
+    return column, None
+
+
+def _embedding_score_loss(model, scores):
+    """Trains the cosine similarity of a pair towards its score; 0 to 5 or 0 to 100 become 0 to 1."""
+    import torch
+    from sentence_transformers.losses import CosineSimilarityLoss
+
+    highest = max(1.0, *(abs(float(score)) for score in scores))
+
+    class ScoreError(torch.nn.Module):
+        def forward(self, similarity, score):
+            return torch.nn.functional.mse_loss(similarity, score / highest)
+
+    return CosineSimilarityLoss(model, loss_fct = ScoreError())
+
+
 def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> None:
     import math
 
@@ -6807,7 +6847,21 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     ):
         return
 
-    loss = MultipleNegativesRankingLoss(model)
+    # The default loss ignores a score and pulls every pair together, also those marked as different.
+    score_column, score_warning = _embedding_score_column(dataset)
+    if score_column and eval_dataset is not None and score_column not in eval_dataset.column_names:
+        eval_dataset = None
+        score_warning = (
+            f"The evaluation data has no '{score_column}' column like the training data. "
+            "Training will continue without evaluation."
+        )
+    if score_warning:
+        event_queue.put({"type": "warning", "message": score_warning, "ts": time.time()})
+    if score_column:
+        loss = _embedding_score_loss(model, dataset.unique(score_column))
+        _send_status(event_queue, f"Training on the scores in the '{score_column}' column...")
+    else:
+        loss = MultipleNegativesRankingLoss(model)
 
     _send_status(event_queue, "Configuring training...")
     try:
@@ -6862,7 +6916,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         **_warmup_args(
             config.get("warmup_steps") or None, config.get("warmup_ratio", 0.03) or None
         ),
-        "batch_sampler": BatchSamplers.NO_DUPLICATES,
+        # A text used twice is a false negative for the default loss only.
+        "batch_sampler": BatchSamplers.BATCH_SAMPLER
+        if score_column
+        else BatchSamplers.NO_DUPLICATES,
     }
 
     if eval_dataset is not None:

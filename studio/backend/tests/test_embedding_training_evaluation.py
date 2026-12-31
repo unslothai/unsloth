@@ -18,7 +18,7 @@ import types  # noqa: E402
 from unittest.mock import MagicMock  # noqa: E402
 
 import pytest  # noqa: E402
-from datasets import Dataset, DatasetDict  # noqa: E402
+from datasets import ClassLabel, Dataset, DatasetDict  # noqa: E402
 
 try:  # noqa: E402
     from ._muon_stand_in import use_muon_stand_in
@@ -121,12 +121,21 @@ def run_embedding(monkeypatch, tmp_path):
     monkeypatch.setitem(
         sys.modules,
         "sentence_transformers.losses",
-        _module("sentence_transformers.losses", MultipleNegativesRankingLoss = MagicMock()),
+        _module(
+            "sentence_transformers.losses",
+            MultipleNegativesRankingLoss = lambda model: "matches",
+            CosineSimilarityLoss = lambda model, loss_fct: types.SimpleNamespace(error = loss_fct),
+        ),
     )
     monkeypatch.setitem(
         sys.modules,
         "sentence_transformers.training_args",
-        _module("sentence_transformers.training_args", BatchSamplers = MagicMock()),
+        _module(
+            "sentence_transformers.training_args",
+            BatchSamplers = types.SimpleNamespace(
+                BATCH_SAMPLER = "any batch", NO_DUPLICATES = "no duplicates"
+            ),
+        ),
     )
     monkeypatch.setattr(cache_safe, "load_dataset_cache_safe", load_dataset)
     monkeypatch.setattr(worker, "_model_load_security_error", lambda *a, **k: None)
@@ -399,3 +408,89 @@ def test_embedding_run_takes_the_shared_trainer_settings(run_embedding):
     assert not set(optimizer) & set(args)
     assert args["save_strategy"] == "no" and "save_steps" not in args
     assert args["num_train_epochs"] == 2 and "max_steps" not in args
+
+
+def _save(
+    tmp_path,
+    name,
+    features = None,
+    **columns,
+):
+    size = len(next(iter(columns.values())))
+    texts = {"a": [f"{name} a{i}" for i in range(size)], "b": [f"{name} b{i}" for i in range(size)]}
+    dataset = Dataset.from_dict({**texts, **columns})
+    for column, feature in (features or {}).items():
+        dataset = dataset.cast_column(column, feature)
+    dataset.save_to_disk(str(tmp_path / name))
+    return str(tmp_path / name)
+
+
+@pytest.mark.parametrize(
+    "columns, features, loss, warned",
+    [
+        ({"score": [0.1, 0.9, 0.5]}, None, "scores", False),
+        ({"score": [0, 5, 3]}, None, "scores", False),
+        ({"label": [0, 1, 1]}, None, "scores", False),
+        ({"label": [True, False, True]}, None, "scores", False),
+        ({"labels": [0.0, 2.5, 5.0]}, None, "scores", False),
+        ({"label": [0, 1, 0]}, {"label": ClassLabel(names = ["different", "same"])}, "scores", False),
+        # Every pair is a match, as in a dataset without the column.
+        ({"label": [1, 1, 1]}, None, "matches", False),
+        ({}, None, "matches", False),
+        # Class numbers: 2 is not "more similar" than 0.
+        ({"label": [0, 1, 2]}, None, "matches", True),
+        (
+            {"label": [0, 1, 0]},
+            {"label": ClassLabel(names = ["entailment", "not_entailment"])},
+            "matches",
+            True,
+        ),
+        # Triplets already name their non-match.
+        ({"c": ["x", "y", "z"], "score": [0.1, 0.9, 0.5]}, None, "matches", False),
+    ],
+)
+def test_embedding_pairs_with_a_score_are_not_all_matches(
+    run_embedding, tmp_path, columns, features, loss, warned
+):
+    columns = columns or {"b": ["p", "q", "r"]}
+    trainer, args, events = run_embedding(
+        local_datasets = [_save(tmp_path, "train", features, **columns)]
+    )
+
+    assert (trainer["loss"] == "matches") is (loss == "matches")
+    assert args["batch_sampler"] == ("any batch" if loss == "scores" else "no duplicates")
+    assert any(e["type"] == "warning" for e in events) is warned
+
+
+@pytest.mark.parametrize("scored", [True, False])
+def test_scored_embedding_run_evaluates_only_on_scored_rows(run_embedding, tmp_path, scored):
+    eval_columns = {"score": [0.2, 0.8]} if scored else {"b": ["p", "q"]}
+    trainer, args, events = run_embedding(
+        local_datasets = [_save(tmp_path, "train", score = [0.1, 0.9, 0.5])],
+        local_eval_datasets = [_save(tmp_path, "eval", **eval_columns)],
+        eval_steps = 0.5,
+    )
+
+    assert trainer["loss"] != "matches"
+    assert (trainer["eval_dataset"] is not None) is scored
+    assert ("eval_strategy" in args) is scored
+    assert any("no 'score' column" in e.get("message", "") for e in events) is not scored
+
+
+@pytest.mark.parametrize(
+    "scores, given, wanted",
+    [
+        ([0.0, 0.4, 1.0], 0.4, 0.4),
+        ([-1, 1], -1, -1.0),
+        ([0, 3, 5], 3, 0.6),
+        ([0, 50, 100], 50, 0.5),
+        ([0.0, 0.2], 0.2, 0.2),
+    ],
+)
+def test_score_is_the_cosine_similarity_to_learn(run_embedding, tmp_path, scores, given, wanted):
+    torch = pytest.importorskip("torch")
+    trainer, _, _ = run_embedding(local_datasets = [_save(tmp_path, "train", score = scores)])
+
+    error = trainer["loss"].error
+    assert error(torch.tensor([wanted]), torch.tensor([float(given)])).item() == pytest.approx(0)
+    assert error(torch.tensor([wanted + 0.5]), torch.tensor([float(given)])).item() > 0.2
