@@ -6,7 +6,13 @@ import {
   rememberedSdxlCheckpoints,
   rememberSdxlCheckpoints,
 } from "../lib/sdxl-checkpoints";
-import { imageCheckpointSelection, type ImageCheckpointFile } from "../download-manager/required-assets";
+import {
+  formatDownloadBytes,
+  imageCheckpointSelection,
+  type ImageCheckpointFile,
+} from "../download-manager/required-assets";
+import { MediaDownloadChoices } from "./media-download-choices";
+import { type DownloadOffer, offerTitle } from "@/features/media-catalog";
 import { useHubDownloadPlan, useHubQueue } from "../download-manager/use-hub-download-queue";
 import { HubPlanProgress } from "../download-manager/hub-plan-progress";
 import { useRequiredAssetsDownload, type AssetRuntime } from "./use-required-assets-download";
@@ -24,9 +30,12 @@ import type { ModelInventoryFormat } from "../inventory";
 import {
   groupForRepoId,
   IMAGE_CATALOG,
+  loadSpecFor,
+  VIDEO_CATALOG,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { bumpInventoryVersion } from "../stores/inventory-events";
 import { fetchModelSize, type ModelSizeInfo } from "../lib/dataset-size";
+import { deleteBlocker } from "../lib/delete-blocker";
 import { formatBytes } from "../lib/format";
 import { fingerprintToken } from "../lib/token-fingerprint";
 import { useHfTokenStore } from "../stores/hf-token-store";
@@ -36,12 +45,19 @@ import {
   DeleteConfirmDialog,
   DownloadActionButton,
   DownloadCard,
+  HostNote,
   ModelRunActionButton,
+  useConfigureIntent,
 } from "./download-card";
 import { QuantOptionsMenu } from "./gguf-download-card";
 import { MlxUpdateAction, useMlxRootUpdate } from "./mlx-update-action";
 import { useCardDelete } from "./use-card-delete";
-import { DeleteImpactSummary, useDeleteImpact } from "./delete-impact";
+import {
+  DeleteImpactSummary,
+  deleteConfirmGate,
+  listedDependents,
+  useDeleteImpact,
+} from "./delete-impact";
 import {
   isRepoDownloadProgress,
   useDownloadCardState,
@@ -73,8 +89,12 @@ export function SafetensorsDownloadCard({
   isLoadingThisModel,
   cachePath,
   knownBytes,
+  knownTotalBytes,
   onRun,
+  onConfigure,
+  configureIntent,
   onRunCheckpoint,
+  onRunPlanned,
   runPending = false,
   onChange,
   assetRuntime,
@@ -94,8 +114,13 @@ export function SafetensorsDownloadCard({
   isLoadingThisModel: boolean;
   cachePath?: string | null;
   knownBytes?: number | null;
+  knownTotalBytes?: number | null;
   onRun?: () => void;
+  onConfigure?: () => void;
+  configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;
+  /** Run for a model whose download plan has nothing left. */
+  onRunPlanned?: (offer?: DownloadOffer) => void;
   runPending?: boolean;
   onChange?: () => void;
   assetRuntime?: AssetRuntime;
@@ -147,24 +172,45 @@ export function SafetensorsDownloadCard({
   useEffect(() => {
     if (activeFilename) setPicked({ key: sizeKey, filename: activeFilename });
   }, [sizeKey, activeFilename]);
+  const builtIn = loadSpecFor(repoId, VIDEO_CATALOG);
   const discovering = discoverCheckpoints && online && info === undefined;
   const assets = useRequiredAssetsDownload({
     repoId,
     filename: checkpoint?.filename,
+    loadedFile: builtIn?.kind === "single_file" ? builtIn.filename : undefined,
     runtime: discovering ? undefined : assetRuntime,
     modelLabel: checkpoint?.filename,
   });
-  const installed = checkpoint ? assets.checkpointInstalled : isDownloaded;
-  const partial = !checkpoint && isPartial;
-  const run = checkpoint ? onRunCheckpoint?.bind(null, checkpoint.filename) : onRun;
+  // Image, video and audio models fetch what this computer needs, not the repository.
+  const planned = assetRuntime && !discovering ? assets.plan : null;
+  // The best build of the model for this PC, which can lie in another repository.
+  const offer = checkpoint ? undefined : assets.offer;
+  const plannedBytes = planned?.required_bytes ? planned.total_bytes : null;
+  const installed = checkpoint
+    ? assets.checkpointInstalled
+    : isDownloaded || plannedBytes === 0;
+  const partial = !checkpoint && isPartial && plannedBytes !== 0;
+  const run = checkpoint ? onRunCheckpoint?.bind(null, checkpoint.filename) : onRun ?? (plannedBytes === 0 ? onRunPlanned?.bind(null, offer) : undefined);
   const modelTotalBytes =
     knownBytes && knownBytes > 0
       ? knownBytes
       : info?.weightsBytes ?? info?.totalBytes ?? null;
   const [deleteRepoOpen, setDeleteRepoOpen] = useState(false);
+  // Without the preview, Delete stayed enabled for a base an installed image GGUF needs.
+  const deleteImpact = useDeleteImpact(
+    deleteRepoOpen && Boolean(repoId),
+    repoId ?? "",
+  );
   const { deleting, runDelete } = useCardDelete({
     action: () =>
-      deleteCachedModel(repoId, undefined, hfToken || undefined, cachePath ?? undefined),
+      deleteCachedModel(
+        repoId,
+        undefined,
+        hfToken || undefined,
+        cachePath ?? undefined,
+        false,
+        listedDependents(deleteImpact),
+      ),
     resourceName: "model",
     successMessage: () => `Deleted ${repoId}`,
     onSuccess: () => {
@@ -223,7 +269,24 @@ export function SafetensorsDownloadCard({
     partialsResumable,
   });
   const hubPlan = useHubDownloadPlan(repoId, checkpoint?.filename);
-  const displayBytes = checkpoint ? checkpoint.bytes : modelTotalBytes;
+  const repositoryBytes = info?.weightsBytes ?? null;
+  const plannedHere = (planned?.required_bytes ?? 0) - (planned?.total_bytes ?? 0);
+  const ownBytes = checkpoint
+    ? checkpoint.bytes
+    : assetRuntime && installed
+      ? knownTotalBytes || knownBytes || plannedHere
+      : modelTotalBytes;
+  const unplanned = Boolean(assetRuntime) && !discovering && !installed;
+  const formatOwn = assetRuntime && installed && !checkpoint ? formatDownloadBytes : formatBytes;
+  const ownSize = ownBytes && ownBytes > 0 ? formatOwn(ownBytes) : null;
+  // Without a plan the size of the download is not known; the repository's would be wrong.
+  const sizeLabel = unplanned && !planned
+    ? planned === null ? "Size not known" : null
+    : !installed && plannedBytes
+      ? formatDownloadBytes(plannedBytes)
+      : unplanned && !checkpoint && ownSize
+        ? `Whole repository, ${ownSize}`
+        : ownSize;
   const showDownloadAction = !hubPlan && (
     !installed || downloading || cancelling || downloadAction.starting);
   const showRunAction = !hubPlan &&
@@ -235,6 +298,10 @@ export function SafetensorsDownloadCard({
     !cancelling &&
     !downloadAction.starting &&
     !isLoadingThisModel;
+  useConfigureIntent(
+    configureIntent,
+    showRunAction && !checkpoint && onConfigure ? onConfigure : null,
+  );
   const mlxRootStale = useMlxRootUpdate(
     repoId,
     loadId,
@@ -250,25 +317,22 @@ export function SafetensorsDownloadCard({
     !isActive &&
     !isLoadingThisModel &&
     !runPending;
-  const hasCachedFiles = isDownloaded || isPartial || companionPrefetch || holdsFolders;
-  const canDelete =
-    hasCachedFiles &&
-    !downloading &&
-    !repoPeerActive &&
-    !isActive &&
-    !isLoadingThisModel &&
-    !runPending;
-
-  // Without the preview, Delete stayed enabled for a base an installed image GGUF needs.
-  const deleteImpact = useDeleteImpact(
-    deleteRepoOpen && Boolean(repoId),
-    repoId ?? "",
-  );
+  const deleteBlocked = deleteBlocker({
+    inUse: isActive,
+    loading: isLoadingThisModel || runPending,
+    downloading: downloading || repoPeerActive,
+  });
 
   return (
     <div className="flex w-full flex-col gap-2">
       <DownloadCard
-        footer={hubPlan ? <HubPlanProgress plan={hubPlan} /> : undefined}
+        footer={
+          hubPlan ? (
+            <HubPlanProgress plan={hubPlan} />
+          ) : assets.hostNote && !installed ? (
+            <HostNote text={assets.hostNote} />
+          ) : undefined
+        }
         job={job}
         progress={downloading ? progress : null}
         dialogs={
@@ -279,17 +343,13 @@ export function SafetensorsDownloadCard({
             }}
             title="Delete cached model?"
             deleting={deleting}
-            blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+            {...deleteConfirmGate(deleteImpact)}
             onConfirm={() => void runDelete()}
             description={
               <>
                 This will remove{" "}
                 <span className="font-medium text-foreground">{repoId}</span>{" "}
-                and its downloaded files
-                {modelTotalBytes && modelTotalBytes > 0
-                  ? ` (${formatBytes(modelTotalBytes)})`
-                  : ""}{" "}
-                from disk. You can re-download it later.
+                and its downloaded files from disk. You can re-download it later.
                 <DeleteImpactSummary impact={deleteImpact} />
               </>
             }
@@ -328,27 +388,21 @@ export function SafetensorsDownloadCard({
               </Tooltip>
             )}
             {!checkpoint && (
-              <DotTag tone={formatModelTone(modelFormat)} label={formatModelLabel(modelFormat)} />
+              <DotTag tone={formatModelTone(modelFormat)} label={offer && !isDownloaded ? offerTitle(offer) : formatModelLabel(modelFormat)} />
             )}
-            {displayBytes && displayBytes > 0 && (
-              <span className="tabular-nums">
-                {formatBytes(displayBytes)}
-              </span>
+            {sizeLabel && (
+              <span className="tabular-nums">{sizeLabel}</span>
             )}
           </span>
           <div className="ml-auto flex items-center gap-0.5">
-            {/* Same 3-dots menu as GGUF, at repo level (no quant); pinning is
-                omitted here. Managed HF-cache repos only. */}
-            {(isDownloaded ||
-              ((isPartial || companionPrefetch || holdsFolders) && !downloading)) &&
-              !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (
+            {!/^([/\\~.]|[A-Za-z]:)/.test(repoId) &&
+              (isDownloaded || isPartial || companionPrefetch || holdsFolders) && (
               <QuantOptionsMenu
                 repoId={repoId}
                 label={repoId}
                 downloaded={isDownloaded}
-                canDelete={canDelete}
+                deleteBlocked={deleteBlocked}
                 onDelete={() => setDeleteRepoOpen(true)}
-                showPin={false}
                 buttonClassName="ml-0.5 size-7"
                 iconClassName="size-4"
               />
@@ -381,12 +435,47 @@ export function SafetensorsDownloadCard({
             className={repoPeerActive ? "opacity-70" : undefined}
           />
         )}
+        {assetRuntime && !checkpoint && showDownloadAction && !downloading && (
+          planned === null || (plannedBytes && repositoryBytes && repositoryBytes > plannedBytes) ? (
+          <MediaDownloadChoices
+            repoId={repoId}
+            disabled={downloadAction.disabled || assets.checking}
+            needed={plannedBytes && !offer ? {
+              label: "What this PC needs",
+              hint: "The files the model runs with here",
+              bytes: plannedBytes,
+              start: () => void assets.request(downloadAction.onClick),
+            } : null}
+            readDense={offer || assetRuntime === "audio" || !plannedBytes ? null : async () => {
+              const dense = await assets.readDensePlan();
+              return dense.total_bytes > plannedBytes
+                ? {
+                    label: "16-bit files",
+                    hint: "For the model precision Off (bf16)",
+                    bytes: dense.total_bytes,
+                    start: () => void assets.request(downloadAction.onClick, true),
+                  }
+                : null;
+            }}
+            repository={{
+              label: "Whole repository",
+              hint: "Every weight file, also those Studio does not read",
+              bytes: repositoryBytes,
+              start: downloadAction.onClick,
+            }}
+          />
+          ) : (
+            // Keeps Download in place while the sizes come in.
+            <span aria-hidden="true" className="mr-1 size-7 shrink-0" />
+          )
+        )}
         {hubPlan && <span className="px-3 text-ui-12 text-muted-foreground">Downloading…</span>}
         {showRunAction && run && (
           <ModelRunActionButton
             label={`Configure and run ${checkpoint?.filename ?? repoId}`}
             onClick={run}
             loading={runPending}
+            onConfigure={checkpoint ? undefined : onConfigure}
           />
         )}
       </DownloadCard>

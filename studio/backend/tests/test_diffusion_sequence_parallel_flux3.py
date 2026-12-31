@@ -324,7 +324,7 @@ def test_the_edit_call_cuts_its_reference_tokens_and_ids_per_card():
         assert torch.equal(ids0, kw["image_cond_ids"].reshape(-1, 4)[: REF // 2])
 
 
-def test_an_edit_call_is_split_unless_its_inputs_cannot_be():
+def test_an_edit_call_is_split_unless_its_inputs_cannot_be(monkeypatch):
     model = _model()
     plain = {
         "hidden_states": torch.zeros(1, IMG, CH),
@@ -335,10 +335,13 @@ def test_an_edit_call_is_split_unless_its_inputs_cannot_be():
     assert sp.call_refusal(model, plain) is None
     assert sp.call_tokens(model, kw["hidden_states"], kw) == IMG + TXT + REF
     assert sp.call_tokens(model, plain["hidden_states"], plain) == IMG + TXT
+    assert sp.call_refusal(model, {**plain, **_edit(ref = 7)}) is None
+    monkeypatch.setenv(sp.UNEVEN_TAIL_ENV, "0")
     assert (
         sp.call_refusal(model, {**plain, **_edit(ref = 7)})
         == "odd image_cond_hidden_states token count (7)"
     )
+    monkeypatch.delenv(sp.UNEVEN_TAIL_ENV)
     short = {**kw, "image_cond_ids": kw["image_cond_ids"][:-2]}
     assert sp.call_refusal(model, short) == (
         "image_cond_ids does not hold one row per image_cond_hidden_states token"
@@ -418,6 +421,20 @@ def test_an_edit_never_builds_the_replica():
     assert torch.equal(out, ref)
     assert router.stats["sequence_splits"] == 0 and not built and router.disabled_reason is None
     assert router.stats["sequence_split_skip"] == "an edit split needs the replica built"
+
+
+def test_edits_build_a_copy_that_was_lent_to_another_model_again(monkeypatch):
+    model = _model()
+    router, built = _router(model)
+    _warm(model)
+    pipe = type("Pipe", (), {})()
+    monkeypatch.setattr(mg, "_CFG_ROUTERS", {pipe: router})
+    want = _loop(model, extra = _edit())
+    splits = router.stats["sequence_splits"]
+    router.end_render()
+    assert mg.release_idle_copy(pipe, "a chat model", lambda _index: True)
+    _assert_split_matches(_loop(model, extra = _edit()), want)
+    assert len(built) == 2 and router.stats["sequence_splits"] > splits
 
 
 def _two_references(ref = REF):
@@ -500,7 +517,8 @@ def test_an_edit_oom_reruns_whole_and_never_stops_the_text_to_image_split(monkey
     assert router.stats["sequence_split_skip"] == router.edit_split_off
 
 
-def test_an_odd_reference_token_count_stays_on_one_card():
+def test_an_odd_reference_token_count_stays_on_one_card_with_the_uneven_split_off(monkeypatch):
+    monkeypatch.setenv(sp.UNEVEN_TAIL_ENV, "0")
     extra = _edit(ref = 7)
     ref = _loop(_model(), extra = extra)
     model = _model()

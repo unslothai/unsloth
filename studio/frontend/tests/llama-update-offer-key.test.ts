@@ -18,6 +18,9 @@ const { offerKey, offerKeyMatches } = loadWithStubs<typeof HookModule>(
     "@/features/model-picker/api/llama-flags": {
       invalidateLlamaFlagCatalog() {},
     },
+    "@/hooks/use-notification-frequency": {
+      getNotificationFrequency: () => "always",
+    },
     "@/hooks/use-hardware-info": { refreshHardwareInfo: async () => {} },
     "@/lib/model-lifecycle-events": { notifyModelLifecycle() {} },
     "@/lib/llama-job-events": {
@@ -98,4 +101,16 @@ test("a suppression stored with the whisper.cpp release still matches the same o
   assert.equal(offerKeyMatches(stored, newerWhisper), true);
   const newerLlama = { ...withWhisper, llama: { ...withWhisper.llama, latest_tag: "b3" } };
   assert.equal(offerKeyMatches(stored, newerLlama), false);
+});
+
+test("skipping a withdrawn whisper.cpp release does not hide the next withdrawn one", () => {
+  const withdrawn = (installed_tag: string, latest_tag: string) =>
+    ({
+      ...status(null),
+      llama: none,
+      whisper: { ...none, update_available: true, withdrawn: true, installed_tag, latest_tag },
+    }) as unknown as HookModule.LlamaUpdateStatus;
+  const first = withdrawn("v1.9.6-unsloth.23", "v1.9.6-unsloth.22");
+  assert.ok(offerKeyMatches(offerKey(first), first));
+  assert.ok(!offerKeyMatches(offerKey(first), withdrawn("v1.9.6-unsloth.25", "v1.9.6-unsloth.24")));
 });

@@ -1,16 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in run diagnostics, free unless their variable is set.
-
-UNSLOTH_MEMORY_REPORT=1: per-device memory outside torch's allocator (CUDA context, NCCL, vLLM, other
-processes) at load, vLLM init, first forward and first optimizer step; explains OOMs max_memory_reserved cannot.
-On the CPU backend the same stages report the process RSS, its peak and the RAM still available.
-UNSLOTH_BATCH_REPORT=N (1 / true = 16): real-token and supervised-token share over the first N micro-batches.
-UNSLOTH_SYNC_REPORT=N (1 / true = 16): host-device syncs per optimizer step over the first N steps, by
-call site, from torch.cuda.set_sync_debug_mode("warn"); every .item(), nonzero, bool(tensor), D2H copy
-and stream synchronize stalls the CPU until the GPU drains, so the top sites are what to remove first.
-"""
+"""Opt-in run diagnostics: UNSLOTH_MEMORY_REPORT=1, UNSLOTH_BATCH_REPORT=N, UNSLOTH_SYNC_REPORT=N."""
 
 __all__ = [
     "memory_report_enabled",
@@ -33,6 +24,14 @@ from collections import Counter
 
 import torch
 
+if __name__.startswith("unsloth."):
+    from unsloth._cgroup_path import cgroup_path_in_mount
+else:
+
+    def cgroup_path_in_mount(root, relative):
+        return relative
+
+
 _MEMORY_ENV = "UNSLOTH_MEMORY_REPORT"
 _BATCH_ENV = "UNSLOTH_BATCH_REPORT"
 _SYNC_ENV = "UNSLOTH_SYNC_REPORT"
@@ -51,7 +50,7 @@ def memory_report_enabled():
 
 
 def _devices():
-    """CUDA / ROCm devices this process already uses: mem_get_info would open a context on any other."""
+    """Only devices already in use: mem_get_info would open a context on any other."""
     try:
         if not torch.cuda.is_available() or not torch.cuda.is_initialized():
             return []
@@ -86,8 +85,7 @@ def _read_kib(path, key):
 
 
 def _cgroup_memory(proc_cgroup = "/proc/self/cgroup", root = "/sys/fs/cgroup"):
-    """(limit, headroom) bytes from cgroup v2 for this process: the tightest memory.max over its cgroup and every
-    ancestor, and the smallest memory.max - memory.current among them. Either is None when unlimited / unreadable."""
+    """(limit, headroom) bytes: the smallest of each over this process's cgroup v2 and its ancestors."""
     limit = headroom = None
     try:
         with open(proc_cgroup, encoding = "ascii") as handle:
@@ -96,7 +94,7 @@ def _cgroup_memory(proc_cgroup = "/proc/self/cgroup", root = "/sys/fs/cgroup"):
             )
         if path is None:
             return None, None
-        parts = [part for part in path.split("/") if part]
+        parts = [part for part in cgroup_path_in_mount(root, path).split("/") if part]
         for depth in range(len(parts), -1, -1):
             folder = os.path.join(root, *parts[:depth])
             try:
@@ -173,8 +171,7 @@ def report_memory(
     owner = None,
     cpu = False,
 ):
-    """Print one line per device for `stage`; once per (stage, owner) so repeated calls stay quiet. cpu = True (the CPU
-    backend) reports host RAM instead of CUDA devices."""
+    """Prints once per (stage, owner); cpu = True reports host RAM."""
     if not memory_report_enabled():
         return None
     if owner is not None:
@@ -212,14 +209,12 @@ def report_memory(
 
 
 def install_memory_report(trainer, cpu = False):
-    """First forward through a one-shot hook, first optimizer step through a callback."""
     if not memory_report_enabled() or getattr(trainer, "_unsloth_memory_report_installed", False):
         return False
     model = getattr(trainer, "model", None)
     if not isinstance(model, torch.nn.Module):
         return False
     trainer._unsloth_memory_report_installed = True
-    # The GPU route's calls stay exactly report_memory(stage, owner).
     extra = {"cpu": True} if cpu else {}
 
     handle = None
@@ -260,8 +255,7 @@ def batch_report_size():
 
 
 def batch_token_counts(inputs):
-    """Returns [slots, real, supervised, rows, longest_row] int64 tensors on the batch device, or
-    None; supervised uses labels[..., 1:] != -100 (the loss never sees a row's first label)."""
+    """Returns int64 [slots, real, supervised, rows, longest_row]; the loss never sees a row's first label."""
     if not hasattr(inputs, "get"):
         return None
     input_ids = inputs.get("input_ids")
@@ -321,7 +315,6 @@ def format_batch_report(totals, batches, mode):
 
 
 def install_batch_report(trainer):
-    """Wrap trainer.training_step for the first N micro-batches; afterwards it only checks a flag."""
     batches = batch_report_size()
     if batches <= 0 or getattr(trainer, "_unsloth_batch_report_installed", False):
         return False
@@ -351,8 +344,7 @@ def install_batch_report(trainer):
                 _print_batch_report(trainer, state)
         return original_training_step(model, inputs, *args, **kwargs)
 
-    # Read-only (counts each micro-batch's tokens): layer-major windows may run under it, when it sits directly
-    # over the class method (not over another instance-level wrapper they would bypass).
+    # Read-only: layer-major windows may run under it when it sits directly over the class method.
     if getattr(original_training_step, "__func__", None) is type(trainer).training_step:
         training_step._unsloth_layer_major_observer = training_step
     trainer.training_step = training_step
@@ -420,9 +412,7 @@ def _is_sync_filter(entry):
 
 
 class SyncCounter:
-    """Counts CUDA sync-debug warnings by call site while active; one bucket per `step` value.
-
-    Only those warnings are swallowed; every other warning goes to the previous showwarning."""
+    """Counts CUDA sync-debug warnings by call site; other warnings go to the previous showwarning."""
 
     def __init__(self):
         self.steps = {}
@@ -511,7 +501,6 @@ def format_sync_report(counter, top = _TOP_SITES):
 
 
 def install_sync_report(trainer):
-    """Counts syncs from train begin through the first N optimizer steps, then switches off."""
     steps = sync_report_steps()
     if steps <= 0 or getattr(trainer, "_unsloth_sync_report_installed", False):
         return False
@@ -540,8 +529,7 @@ def install_sync_report(trainer):
                 print("Unsloth: UNSLOTH_SYNC_REPORT needs a CUDA device; skipped.")
 
         def on_step_begin(self, args, state, control, **kwargs):
-            # The bucket is registered when the step runs, so a step with no syncs still counts and a step that never
-            # runs (training ending inside the window) does not.
+            # Registered when the step runs, so a step that never runs is not counted.
             if counter.active:
                 counter.enter(int(state.global_step) + 1)
 
@@ -557,8 +545,7 @@ def install_sync_report(trainer):
 
     trainer.add_callback(_UnslothSyncReportCallback())
 
-    # on_train_end never runs when train() raises or is interrupted: restore the sync-debug mode and warning hooks
-    # there too, so a notebook does not keep counting into an abandoned report.
+    # on_train_end never runs when train() raises: restore the sync-debug mode and warning hooks here too.
     original_train = getattr(trainer, "train", None)
     if callable(original_train):
 

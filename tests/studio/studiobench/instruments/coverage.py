@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Exact call counts via Profiler.startPreciseCoverage. Timings are discarded: coverage skews them."""
-
 from __future__ import annotations
 
 import re
@@ -14,8 +12,6 @@ from ..analysis import CellFailure
 
 @dataclass(frozen = True)
 class FunctionCount:
-    """One function and the exact number of times it was entered."""
-
     script_id: str
     url: str
     function_name: str
@@ -35,8 +31,6 @@ class FunctionCount:
 
 @dataclass
 class CoverageSnapshot:
-    """Call counts only, with no time fields; coverage skews timings, so none are carried."""
-
     functions: list[FunctionCount] = field(default_factory = list)
     script_urls: dict[str, str] = field(default_factory = dict)
     is_delta: bool = False
@@ -99,7 +93,7 @@ def _parse(result: dict[str, Any]) -> CoverageSnapshot:
 
 
 class PreciseCoverage:
-    """takePreciseCoverage counts since coverage started, so a window is the difference of two snapshots."""
+    """takePreciseCoverage counts since start, so a window is a difference of two snapshots."""
 
     def __init__(
         self,
@@ -134,11 +128,9 @@ class PreciseCoverage:
         return _parse(self.cdp.send("Profiler.takePreciseCoverage"))
 
     def mark(self) -> None:
-        """Take the baseline that a later `window()` is measured against."""
         self._baseline = self.snapshot()
 
     def window(self) -> CoverageSnapshot:
-        """Counts accrued since `mark()`."""
         if self._baseline is None:
             raise RuntimeError("PreciseCoverage.window before mark")
         return diff(self._baseline, self.snapshot())
@@ -160,7 +152,7 @@ class PreciseCoverage:
 
 
 def diff(before: CoverageSnapshot, after: CoverageSnapshot) -> CoverageSnapshot:
-    """A count that drops means the two snapshots came from different sessions; diff raises, not clamps."""
+    """A dropping count means the snapshots came from different sessions."""
     prev = before.by_key()
     out = CoverageSnapshot(is_delta = True, script_urls = dict(after.script_urls))
     for f in after.functions:
@@ -187,8 +179,6 @@ def diff(before: CoverageSnapshot, after: CoverageSnapshot) -> CoverageSnapshot:
 
 
 def assert_integers_only(payload: dict[str, Any]) -> None:
-    """Raises on any non-integer number, so a timing from a coverage arm cannot reach a report silently."""
-
     def check(node: Any, path: str) -> None:
         if isinstance(node, bool):
             return
@@ -210,7 +200,6 @@ def assert_integers_only(payload: dict[str, Any]) -> None:
 
 
 def counts_for(snapshot: CoverageSnapshot, names: Iterable[str]) -> dict[str, int]:
-    """Sums calls over every function sharing a name; names are not unique in minified code."""
     out: dict[str, int] = {}
     for name in names:
         matches = snapshot.find(name)
@@ -222,7 +211,7 @@ def ambiguity(snapshot: CoverageSnapshot, name: str) -> int:
     return len(snapshot.find(name))
 
 
-# INTERFACES.md section 3 adapter; precise coverage disables TurboFan/Maglev, so timings_void.
+# Precise coverage disables TurboFan/Maglev, so its timings are void.
 
 import time  # noqa: E402
 
@@ -231,8 +220,6 @@ from . import register_instrument  # noqa: E402
 
 
 class CoverageInstrument:
-    """Exact invocation counts per window. Integers only, timings void."""
-
     name = "coverage"
     level = 3
 

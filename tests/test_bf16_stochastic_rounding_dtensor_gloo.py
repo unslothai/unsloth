@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""bfloat16 stochastic rounding on DTensor weights (FSDP2 / TP shards), world 2 (gloo on CPU, NCCL on 2 GPUs).
-
-Before, every DTensor weight was skipped, so FSDP2 / TP bfloat16 full finetuning silently fell back to
-round-to-nearest and lost every update below half a bfloat16 spacing. The update and the rounding are
-elementwise, so each rank now rounds its local shard. Noise: the seed also mixes in the shard's global start
-(0 for a plain weight, so the first shard draws exactly what one process draws for those elements), so
-different shards draw independent noise and replicas of one shard round identically."""
-
 import hashlib
 import importlib.util
 import os
@@ -21,7 +13,7 @@ import torch
 
 ROOT = str(Path(__file__).resolve().parents[1])
 STEPS = 8
-LR = 1e-3  # under half the bfloat16 spacing below 1.0 (2**-9): round-to-nearest never moves a 1.0 weight
+LR = 1e-3  # Under half the bf16 spacing below 1.0: round-to-nearest never moves a 1.0 weight.
 
 
 def _init(
@@ -75,7 +67,7 @@ def _digest(t):
 def _inputs(device):
     g = torch.Generator().manual_seed(1)
     half = torch.randn(32, 128, generator = g)
-    # Both row halves (the two Shard(0) shards) see the same gradient: identical inputs, so only the noise differs.
+    # Both row shards see identical inputs, so only the noise differs.
     return {
         "row": (torch.ones(64, 128), torch.cat([half, half])),
         "col": (torch.ones(64, 128), torch.randn(64, 128, generator = g)),
@@ -97,7 +89,7 @@ def _dtensor_worker(rank, world, port, out, root, device, fused, sr_env):
 
         try:
             from torch.distributed.tensor import Replicate, Shard, distribute_tensor
-        except ImportError:  # torch < 2.5
+        except ImportError:
             from torch.distributed._tensor import Replicate, Shard, distribute_tensor
         sr = _load(root)
         mesh = init_device_mesh(device, (world,))
@@ -115,23 +107,20 @@ def _dtensor_worker(rank, world, port, out, root, device, fused, sr_env):
         opt = torch.optim.AdamW(list(params.values()), lr = LR, weight_decay = 0.0)
         covered = sr.enable_bf16_stochastic_rounding(opt, seed = 7, verbose = False)
 
-        # One process, plain bfloat16 weights, same seed: what this rounding does without sharding.
         single = {k: torch.nn.Parameter(bf16(w)) for k, (w, _) in data.items()}
         single_opt = torch.optim.AdamW(list(single.values()), lr = LR, weight_decay = 0.0)
         sr.enable_bf16_stochastic_rounding(single_opt, seed = 7, verbose = False)
-        # float32 AdamW: the exact update the rounding brackets.
         exact = {k: torch.nn.Parameter(w.to(device).float()) for k, (w, _) in data.items()}
         exact_opt = torch.optim.AdamW(list(exact.values()), lr = LR, weight_decay = 0.0)
 
         result = {"covered": covered, "rank": rank}
-        # Seed index = position in the param groups (resume-stable), plus where this rank's shard starts.
+        # Seed index = position in param groups (resume-stable), plus this rank's shard start.
         order = [opt.__dict__.get("_unsloth_sr_index", {}).get(id(p)) for p in params.values()]
         result["index_order"] = order
         result["seeds"] = [sr._seed_for(opt, p, 7, 1) for p in params.values()] if covered else []
         result["single_seeds"] = (
             [sr._seed_for(single_opt, p, 7, 1) for p in single.values()] if covered else []
         )
-        # A graph saved before the step must refuse to backpropagate through the stepped weight.
         stale = (params["row"] * params["row"]).sum()
         for step in range(STEPS):
             for k in params:
@@ -166,7 +155,7 @@ def _dtensor_worker(rank, world, port, out, root, device, fused, sr_env):
                 result["first"] = first
                 result["row_local_digest"] = _digest(row_local)
         result["rep_digest"] = _digest(params["rep"]._local_tensor)
-        # Signed along the descent direction: Adam on a constant gradient moves each weight about LR per step.
+        # Signed along descent: a constant gradient makes Adam move about LR per step.
         sign = {k: -torch.sign(g).to(device) for k, (_, g) in data.items()}
 
         def descent(k, w):
@@ -194,7 +183,6 @@ def _dtensor_worker(rank, world, port, out, root, device, fused, sr_env):
 
 
 def _module_worker(rank, world, port, out, root, layout):
-    """Real FSDP2 (fully_shard) / TP (parallelize_module) on CPU: every bfloat16 weight is a DTensor."""
     try:
         os.environ.pop("UNSLOTH_BF16_STOCHASTIC_ROUNDING", None)
         dist = _init(rank, world, port)
@@ -226,13 +214,13 @@ def _module_worker(rank, world, port, out, root, layout):
         params = list(model.parameters())
         opt = torch.optim.AdamW(params, lr = LR, weight_decay = 0.0)
         covered = sr.enable_bf16_stochastic_rounding(opt, seed = 7, verbose = False)
-        g = torch.Generator().manual_seed(100)  # same data on both ranks (TP needs it)
+        g = torch.Generator().manual_seed(100)
         for step in range(STEPS):
             x = torch.randn(8, 128, generator = g).to(torch.bfloat16)
             try:
                 model(x).float().pow(2).mean().backward()
             except AttributeError as exc:
-                # Older torch's FSDP2 needs accelerator streams (no CPU support); every rank fails alike.
+                # Older torch's FSDP2 needs accelerator streams (no CPU support).
                 if step == 0 and layout == "fsdp2" and "record_event" in str(exc):
                     if rank == 0:
                         out.put({"skip": f"FSDP2 on CPU unsupported by torch {torch.__version__}"})
@@ -287,7 +275,6 @@ def test_dtensor_shards_round_stochastically(device, fused):
     ranks = _run(_dtensor_worker, device, fused, None)
     r0, r1 = ranks
     for r in ranks:
-        # Engaged on all three DTensor weights, every step (one-pass kernel or float32 route).
         assert r["covered"] == 3, r
         assert r["dtensor_rounds"] == 3 * STEPS, r
         if device == "cuda" and fused == "1":
@@ -296,26 +283,20 @@ def test_dtensor_shards_round_stochastically(device, fused):
         assert r["stale_graph_refused"], r
         for k, f in r["first"].items():
             if isinstance(f, dict):
-                # Each element is one of the two bfloat16 neighbours of the exact float32 AdamW result.
                 assert f["bracketed"], (k, f)
-                # Round-to-nearest leaves every 1.0 weight in place; rounding stochastically moves about
-                # LR / 2**-8 of them on the first step.
+                # Stochastic rounding moves about LR / 2**-8 of the 1.0 weights on the first step.
                 assert 0.15 < f["moved"] < 0.4, (k, f)
         for k, change in r["mean_change"].items():
             want = r["exact_mean_change"][k]
-            # Unbiased: the mean move tracks float32 AdamW (about STEPS * LR) as one process's does.
             assert want > 0.5 * STEPS * LR, (k, want)
             assert abs(change - want) < 0.25 * abs(want), (k, change, want)
             assert abs(r["single_mean_change"][k] - want) < 0.25 * abs(want), (
                 k,
                 r["single_mean_change"],
             )
-    # Rank 0's shard starts at element 0: it draws exactly what one process draws there.
     if device == "cpu" or fused == "0":
         if device == "cpu":
             assert r0["first"]["row_rank0_equals_single"], r0["first"]
-    # Indices follow the param groups on every rank. The shard starting at element 0 and the replicated
-    # weight seed exactly as one process does; rank 1's shards of `row` / `col` seed differently.
     assert r0["index_order"] == r1["index_order"] == [0, 1, 2], (
         r0["index_order"],
         r1["index_order"],
@@ -323,7 +304,6 @@ def test_dtensor_shards_round_stochastically(device, fused):
     assert r0["seeds"] == r0["single_seeds"], r0["seeds"]
     assert r1["seeds"][2] == r1["single_seeds"][2]
     assert r1["seeds"][0] != r0["seeds"][0] and r1["seeds"][1] != r0["seeds"][1]
-    # Two shards with identical inputs draw different noise; replicas stay bitwise equal.
     assert r0["row_local_digest"] != r1["row_local_digest"]
     assert r0["rep_digest"] == r1["rep_digest"]
 
@@ -345,5 +325,4 @@ def test_fsdp2_and_tp_modules_keep_small_updates(layout):
         assert all(r["dtensor"]), r
         assert r["covered"] == r["n_params"], r
         assert r["dtensor_rounds"] > 0, r
-        # Every weight started at 1.0 and moves by about LR per step: only stochastic rounding keeps that.
         assert all(m > 0 for m in r["moved"]), r

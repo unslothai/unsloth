@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The /api/inference/load-progress throttle: one line per 10% step, reset per load."""
-
 import pytest
 
 import routes.inference as ri
@@ -33,7 +31,7 @@ def test_new_load_first_step_logs_after_reset(cap):
     assert _percents(cap) == [100]
     ri._log_load_progress_step(1.0, "ready")
     assert _percents(cap) == [100]
-    # A new load re-arms the throttle so a cached 100% first poll still emits.
+    # A new load re-arms the throttle at 100%.
     ri._reset_load_progress_step()
     ri._log_load_progress_step(1.0, "ready")
     assert _percents(cap) == [100, 100]

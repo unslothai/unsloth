@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Concurrent image users: requests from different accounts share one batched call, each gets only its own images,
-and one member's Stop never ends another account's request."""
-
 from __future__ import annotations
 
 import asyncio
@@ -201,6 +198,19 @@ def _waiting() -> int:
     return sum(len(batch.members) for batch in batching._OPEN.values())
 
 
+async def _all_queued(sent, count) -> None:
+    try:
+        await _until(lambda: _waiting() >= count)
+    except AssertionError:
+        answers = [
+            repr(task.exception() or task.result().text) if task.done() else "no answer yet"
+            for task in sent
+        ]
+        raise AssertionError(
+            f"{_waiting()} of {count} requests queued; answers: {answers}"
+        ) from None
+
+
 def _openai(prompt: str, **extra) -> dict:
     return {"prompt": prompt, "size": "256x256", "response_format": "b64_json", **extra}
 
@@ -228,8 +238,8 @@ def _post_while_rendering(
                     )
                 )
                 count = len(sent)
-                await _until(lambda: _waiting() >= min(count, waiting))
-            await _until(lambda: _waiting() >= waiting)
+                await _all_queued(sent, min(count, waiting))
+            await _all_queued(sent, waiting)
             if then is not None:
                 await then()
             backend.rendering = False
@@ -646,8 +656,7 @@ def test_a_cancelled_waiter_leaves_the_queue_and_the_next_one_is_served():
     [((0.5, 0.75), False), ((0.5, None), False), ((0.5, 0.5), True)],
 )
 def test_a_fast_cfg_interval_is_part_of_the_batch_key(studio, intervals, shared):
-    """Fast CFG (``cfg_interval_end`` -> FLUX.3 ``guidance_stop``) is set per pipeline call: requests with different
-    intervals never share one, the same interval still does."""
+    """Fast CFG's cfg_interval_end is set per pipeline call."""
     app, backend, _saved = studio
     plain = backend.generate
 

@@ -13,10 +13,14 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import {
+  setTemperatureUnit,
+  TEMPERATURE_UNIT_STORAGE_KEY,
+  useTemperatureUnit,
+} from "@/lib/temperature-unit";
 import { useChatRuntimeStore } from "@/features/chat";
-// From the keys module, not the barrel or the store: both are in an import cycle with this file,
-// so the key was still in its temporal dead zone when the module-scope list below read it, killing
-// the module graph. The keys module imports nothing, so it is always evaluated first.
+import { forgetAlwaysAllowed } from "@/features/chat/utils/always-allow-storage";
+// both are in an import cycle with this file, so their keys would still be in the temporal dead zone.
 import { SIDEBAR_ORGANIZATION_STORAGE_KEY, SIDEBAR_SYNC_BASELINE_KEY } from "@/features/chat/stores/sidebar-organization-keys";
 import {
   LOADED_MODELS_PREFERENCE_KEYS,
@@ -50,25 +54,23 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useEffect, useRef, useState } from "react";
 import {
-  type HelperPrecacheSettings,
   loadHelperPrecacheSettings,
   updateHelperPrecacheSettings,
 } from "../api/helper-precache";
 import {
-  type PreviewSharingSettings,
   loadPreviewSharing,
   rotatePreviewLinks,
   updatePreviewSharing,
 } from "../api/preview-sharing";
 import {
   DEFAULT_UPLOAD_LIMIT_MB,
-  type UploadLimitSettings,
   loadUploadLimitSettings,
   updateUploadLimitSettings,
 } from "../api/upload-limit";
 import { loadCloseToTray, updateCloseToTray } from "../api/close-to-tray";
 import { loadKeepAwake, updateKeepAwake } from "../api/keep-awake";
 import { loadTrayIconVisible, updateTrayIconVisible } from "../api/tray-icon";
+import { loadHideFromDock, updateHideFromDock } from "../api/hide-from-dock";
 import { loadLaunchAtLogin, updateLaunchAtLogin } from "../api/launch-at-login";
 import { useIsAccountOwner } from "@/features/auth";
 import {
@@ -76,7 +78,8 @@ import {
   LIBRARY_SETTINGS_STORAGE_KEY,
   LIBRARY_VIEW_STORAGE_KEY,
 } from "@/features/library";
-import { readPending, writePending } from "../lib/client-prefs-pending";
+import { loadClientPreferences } from "../api/device-sync";
+import { readPending, RESET_PREFS, writePending } from "../lib/client-prefs-pending";
 import { DesktopInstallTypeControl } from "../components/full-install-dialog";
 import { ChangePasswordDialog } from "../components/change-password-dialog";
 import { DesktopRepairControl } from "../components/desktop-repair-control";
@@ -90,6 +93,9 @@ import {
 } from "@/features/hub";
 import { DownloadSpeedLimitRow } from "../components/download-speed-limit-row";
 import { DownloadTransportRow } from "../components/download-transport-row";
+import { DesktopPortRow } from "../components/desktop-port-row";
+import { NetworkSection } from "../components/network-section";
+import { SignedInDevicesRow } from "../components/signed-in-devices-row";
 import { HubSettingsSection } from "../components/hub-settings-section";
 import { MlWarmupSection } from "../components/ml-warmup-section";
 import { NotificationFrequencySelect } from "../components/notification-frequency-select";
@@ -99,10 +105,15 @@ import { SettingsSection } from "../components/settings-section";
 import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { StudioVersionSection } from "../components/studio-version-section";
 import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
+import { accountWatch } from "../hooks/use-device-settings-sync";
+import { useServerSetting } from "../hooks/use-server-setting";
+import { resetVoicePreferences } from "../stores/voice-settings-store";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
+import { MINI_PLAYER_KEY, useMiniPlayerStore } from "../stores/mini-player-store";
 import { SETTINGS_PANEL_PREFS_STORAGE_KEY } from "../stores/settings-panel-prefs-store";
 import { CHAT_PROJECT_ATTACHMENT_TARGET_KEY } from "@/features/chat/utils/project-attachment-target";
+import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ViewIcon, ViewOffSlashIcon } from "@hugeicons/core-free-icons";
@@ -116,7 +127,7 @@ const UPDATE_REMINDER_CHANNELS: {
   { channel: "unsloth", name: "Unsloth" },
   {
     channel: "llama",
-    name: "llama.cpp",
+    name: UNSLOTH_LLAMA_CPP_NAME,
     hintKey: "settings.general.notifications.llamaHint",
   },
   {
@@ -126,9 +137,7 @@ const UPDATE_REMINDER_CHANNELS: {
   },
 ];
 
-// Keys cleared by "Reset all local preferences". NEVER include auth/session keys here -- that
-// would log the user out (unsloth_auth_token, unsloth_auth_refresh_token, and
-// unsloth_auth_must_change_password are excluded).
+// Keys cleared by "Reset all local preferences". NEVER add auth/session keys: it would log the user out.
 const PREFS_KEYS: string[] = [
   "theme",
   "palette",
@@ -139,7 +148,6 @@ const PREFS_KEYS: string[] = [
   SPELLCHECK_STORAGE_KEY,
   TIME_FORMAT_STORAGE_KEY,
   TIME_ZONE_STORAGE_KEY,
-  // UI state
   "sidebar_pinned",
   "sidebar_width",
   "chat_settings_width",
@@ -152,12 +160,10 @@ const PREFS_KEYS: string[] = [
   "unsloth_sidebar_collapse",
   "unsloth_settings_active_tab",
   SETTINGS_PANEL_PREFS_STORAGE_KEY,
-  // Rebound chords, so a bad binding has an escape hatch.
   KEYBOARD_SHORTCUTS_STORAGE_KEY,
   // Outranks the install-wide setting, so it must be cleared too.
   TRANSPORT_MODE_STORAGE_KEY,
   DOWNLOAD_DIR_STORAGE_KEY,
-  // Chat runtime prefs
   CHAT_PROJECT_ATTACHMENT_TARGET_KEY,
   "unsloth_chat_auto_title",
   "unsloth_chat_permission_mode",
@@ -165,7 +171,7 @@ const PREFS_KEYS: string[] = [
   "unsloth_chat_full_access_saved",
   "unsloth_full_access_banner_hidden",
   "unsloth_chat_sandbox_level",
-  // Legacy confirm key: loadPermissionMode falls back to it, so clear both or a reset restores it.
+  // loadPermissionMode falls back to this legacy key, so clear both or a reset restores it.
   "unsloth_chat_confirm_tool_calls",
   "unsloth_hf_token",
   "unsloth_auto_heal_tool_calls",
@@ -183,13 +189,14 @@ const PREFS_KEYS: string[] = [
   "unsloth_chat_load_on_selection",
   "unsloth_chat_expand_quantizations",
   "unsloth_chat_show_all_quantizations",
-  // Spelled out, not CHAT_SHOW_MEMORY_BAR_KEY: chat-runtime-store is in an import cycle with this
-  // file. A test pins this literal against the store's constant.
+  // Spelled out because of an import cycle with chat-runtime-store; a test pins it.
   "unsloth_chat_show_memory_bar",
   "unsloth_chat_pills_by_model",
   "unsloth_models_fit_on_device_only",
   "unsloth_composer_picker_expand_loaded",
   "unsloth_composer_picker_monochrome_icons",
+  "unsloth_model_picker_size",
+  "unsloth_provider_custom_icons",
   "unsloth_chat_custom_presets",
   "unsloth_chat_active_preset",
   "unsloth_chat_system_prompts",
@@ -199,34 +206,44 @@ const PREFS_KEYS: string[] = [
   "unsloth_prev_max_steps",
   "unsloth_prev_save_steps",
   ...TRAINING_UI_PREFERENCE_KEYS,
+  TEMPERATURE_UNIT_STORAGE_KEY,
   "unsloth_user_profile",
   "unsloth_profile_activity_chart",
-  // Guided tour flags
   "tour:studio:v1",
-  // Update notifications
   ...NOTIFICATION_PREF_KEYS,
   "unsloth_llama_update_offer_suppression",
   "unsloth_monitor_overlay",
+  MINI_PLAYER_KEY,
   LOADED_MODELS_PREFERENCE_KEYS.show,
   LOADED_MODELS_PREFERENCE_KEYS.collapsed,
   LOADED_MODELS_PREFERENCE_KEYS.position,
   LOADED_MODELS_PREFERENCE_KEYS.dismissed,
   ...Object.values(FLOATING_PANEL_POSITION_KEYS),
-  // Voice settings
-  "unsloth_voice_settings",
   // Retired keys: installs that ran the old onboarding wizard still carry its flag.
   "unsloth_onboarding_done",
 ];
 
 // Set by resetAllPrefs so the unmount commit skips writing back the in-memory draft.
 let resetInProgress = false;
+// Bumped to cancel a reset that is still reading preferences.
+let resetRun = 0;
 
-async function resetAllPrefs() {
+async function resetAllPrefs(cancelled: () => boolean) {
+  // A failed read cannot distinguish an unrestored account from a new restore.
+  const prefs = await loadClientPreferences()
+    .catch(() => loadClientPreferences())
+    .catch((error) => {
+      if (!cancelled()) toast.error(error instanceof Error ? error.message : String(error));
+      return null;
+    });
+  if (!prefs || cancelled()) return;
+  const resetRestoreId = prefs.restoreId ?? undefined;
   if (!(await resetChatBackground())) {
     toast.error(translate("chatBackground.storageError", {}, getLocale()));
     return;
   }
   resetInProgress = true;
+  forgetAlwaysAllowed();
   for (const key of PREFS_KEYS) {
     try {
       localStorage.removeItem(key);
@@ -234,15 +251,18 @@ async function resetAllPrefs() {
       // ignore
     }
   }
+  try {
+    resetVoicePreferences();
+  } catch {
+    // Leave the original history intact if storage is unavailable.
+  }
   // Unsent, so the defaults beat the account's saved copy after the reload.
   writePending({
     ...readPending(),
-    scale: true,
-    chat: true,
-    timeFormat: true,
-    spellcheck: true,
-    material: true,
-    globalSystemPrompt: true,
+    ...RESET_PREFS,
+    promptMigration: false,
+    resetAt: Date.now(),
+    resetRestoreId,
   });
   window.location.reload();
 }
@@ -259,31 +279,49 @@ export function GeneralTab() {
   );
   const hfTokenIsPersisting = useHfTokenStore((s) => s.isPersisting);
   const showLoadedModels = useShowLoadedModels();
+  const miniPlayer = useMiniPlayerStore((state) => state.shown);
+  const setMiniPlayer = useMiniPlayerStore((state) => state.setShown);
+  const temperatureUnit = useTemperatureUnit();
   const spellCheck = useSpellCheck();
 
   const [draftToken, setDraftToken] = useState(hfToken ?? "");
   const [showToken, setShowToken] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [uploadLimit, setUploadLimit] = useState<UploadLimitSettings | null>(
-    null,
-  );
-  const [draftUploadLimit, setDraftUploadLimit] = useState(
-    String(DEFAULT_UPLOAD_LIMIT_MB),
-  );
-  const [uploadLimitError, setUploadLimitError] = useState<string | null>(null);
-  const [isSavingUploadLimit, setIsSavingUploadLimit] = useState(false);
-  const [helperPrecache, setHelperPrecache] =
-    useState<HelperPrecacheSettings | null>(null);
-  const [helperPrecacheError, setHelperPrecacheError] = useState<string | null>(
-    null,
-  );
-  const [isSavingHelperPrecache, setIsSavingHelperPrecache] = useState(false);
-  const [previewSharing, setPreviewSharing] =
-    useState<PreviewSharingSettings | null>(null);
-  const [previewSharingError, setPreviewSharingError] = useState<string | null>(
-    null,
-  );
-  const [isSavingPreviewSharing, setIsSavingPreviewSharing] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const closeReset = () => {
+    resetRun++;
+    setResetting(false);
+    setConfirmOpen(false);
+  };
+  const confirmReset = async () => {
+    const run = resetRun;
+    const switched = accountWatch();
+    setResetting(true);
+    await resetAllPrefs(() => run !== resetRun || switched());
+    if (run === resetRun) setResetting(false);
+  };
+  const uploadLimit = useServerSetting({
+    enabled: isOwner,
+    load: loadUploadLimitSettings,
+    loadError: "Failed to load upload limit.",
+    saveError: "Failed to save upload limit.",
+  });
+  const [uploadLimitEdit, setUploadLimitEdit] = useState<string | null>(null);
+  const draftUploadLimit =
+    uploadLimitEdit ??
+    String(uploadLimit.settings?.maxUploadSizeMb ?? DEFAULT_UPLOAD_LIMIT_MB);
+  const helperPrecache = useServerSetting({
+    enabled: isOwner,
+    load: loadHelperPrecacheSettings,
+    loadError: t("settings.general.helperLlm.loadError"),
+    saveError: t("settings.general.helperLlm.saveError"),
+  });
+  const previewSharing = useServerSetting({
+    enabled: isOwner,
+    load: loadPreviewSharing,
+    loadError: t("settings.general.previewSharing.loadError"),
+    saveError: t("settings.general.previewSharing.saveError"),
+  });
   const [revokePreviewOpen, setRevokePreviewOpen] = useState(false);
   const [isRevokingPreview, setIsRevokingPreview] = useState(false);
   const launchAtLoginSetting = useDesktopBooleanSetting({
@@ -314,6 +352,14 @@ export function GeneralTab() {
     loadError: t("settings.general.startup.loadError"),
     saveError: t("settings.general.startup.menuBarIconSaveError"),
   });
+  const hideFromDockSetting = useDesktopBooleanSetting({
+    enabled: isTauri,
+    load: loadHideFromDock,
+    save: updateHideFromDock,
+    loadError: t("settings.general.startup.loadError"),
+    saveError: t("settings.general.startup.hideFromDockSaveError"),
+  });
+  const hideFromDockAvailable = trayIconSetting.value === true;
 
   const draftRef = useRef(draftToken);
   const tokenEditedRef = useRef(false);
@@ -323,9 +369,9 @@ export function GeneralTab() {
     draftRef.current = draftToken;
   }, [draftToken]);
 
-  // Commit on unmount (dialog close / tab switch), skipped during reset.
   useEffect(() => {
     return () => {
+      resetRun++;
       if (resetInProgress || !tokenEditedRef.current) return;
       const credential = useHfTokenStore.getState();
       if (
@@ -389,112 +435,18 @@ export function GeneralTab() {
     setHfToken("");
   };
 
-  // Only after the validation endpoint confirms the token: a saved one may be expired or revoked.
+  // Only the validation endpoint confirms a token: a saved one may be expired or revoked.
   const tokenIsCurrent =
     draftToken.trim().length > 0 && draftToken.trim() === (hfToken ?? "");
   const tokenValidation = useHfTokenValidation(hfToken ?? "");
   const tokenValidated = tokenIsCurrent && tokenValidation.isValid === true;
 
-  useEffect(() => {
-    if (!isOwner) return;
-    let cancelled = false;
-    void loadUploadLimitSettings()
-      .then((settings) => {
-        if (cancelled) return;
-        setUploadLimit(settings);
-        setDraftUploadLimit(String(settings.maxUploadSizeMb));
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        setUploadLimitError(
-          error instanceof Error
-            ? error.message
-            : "Failed to load upload limit.",
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isOwner]);
-
-  useEffect(() => {
-    if (!isOwner) return;
-    let cancelled = false;
-    void loadHelperPrecacheSettings()
-      .then((settings) => {
-        if (cancelled) return;
-        setHelperPrecache(settings);
-        setHelperPrecacheError(null);
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        setHelperPrecacheError(
-          error instanceof Error
-            ? error.message
-            : t("settings.general.helperLlm.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t, isOwner]);
-
-  useEffect(() => {
-    if (!isOwner) return;
-    let cancelled = false;
-    void loadPreviewSharing()
-      .then((settings) => {
-        if (cancelled) return;
-        setPreviewSharing(settings);
-        setPreviewSharingError(null);
-      })
-      .catch((error) => {
-        if (cancelled) return;
-        setPreviewSharingError(
-          error instanceof Error
-            ? error.message
-            : t("settings.general.previewSharing.loadError"),
-        );
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t, isOwner]);
-
-  const saveHelperPrecache = async (enabled: boolean) => {
-    setIsSavingHelperPrecache(true);
-    setHelperPrecacheError(null);
-    try {
-      const settings = await updateHelperPrecacheSettings(enabled);
-      setHelperPrecache(settings);
-    } catch (error) {
-      setHelperPrecacheError(
-        error instanceof Error
-          ? error.message
-          : t("settings.general.helperLlm.saveError"),
-      );
-    } finally {
-      setIsSavingHelperPrecache(false);
-    }
-  };
-
   const savePreviewSharing = async (enabled: boolean) => {
-    setIsSavingPreviewSharing(true);
-    setPreviewSharingError(null);
-    try {
-      const settings = await updatePreviewSharing(enabled);
-      setPreviewSharing(settings);
-      // Sharing toggles whether /api/train/runs returns preview_sig.
-      emitTrainingRunsChanged();
-    } catch (error) {
-      setPreviewSharingError(
-        error instanceof Error
-          ? error.message
-          : t("settings.general.previewSharing.saveError"),
-      );
-    } finally {
-      setIsSavingPreviewSharing(false);
-    }
+    const saved = await previewSharing.save(() =>
+      updatePreviewSharing(enabled),
+    );
+    // Sharing toggles whether /api/train/runs returns preview_sig.
+    if (saved) emitTrainingRunsChanged();
   };
 
   const revokePreviewLinks = async () => {
@@ -518,27 +470,21 @@ export function GeneralTab() {
   const saveUploadLimit = async () => {
     const parsed = Number(draftUploadLimit);
     if (!Number.isInteger(parsed)) {
-      setUploadLimitError("Enter a whole number of MB.");
+      uploadLimit.setError("Enter a whole number of MB.");
       return;
     }
-    const min = uploadLimit?.minUploadSizeMb ?? 1;
-    const max = uploadLimit?.maxAllowedUploadSizeMb ?? 8192;
+    const min = uploadLimit.settings?.minUploadSizeMb ?? 1;
+    const max = uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192;
     if (parsed < min || parsed > max) {
-      setUploadLimitError(`Enter a value from ${min} to ${max} MB.`);
+      uploadLimit.setError(`Enter a value from ${min} to ${max} MB.`);
       return;
     }
-    setIsSavingUploadLimit(true);
-    setUploadLimitError(null);
-    try {
-      const settings = await updateUploadLimitSettings(parsed);
-      setUploadLimit(settings);
-      setDraftUploadLimit(String(settings.maxUploadSizeMb));
-    } catch (error) {
-      setUploadLimitError(
-        error instanceof Error ? error.message : "Failed to save upload limit.",
-      );
-    } finally {
-      setIsSavingUploadLimit(false);
+    const saved = await uploadLimit.save(() =>
+      updateUploadLimitSettings(parsed),
+    );
+    if (saved) {
+      // Keep a number typed while the save was in flight.
+      setUploadLimitEdit((edit) => (edit === draftUploadLimit ? null : edit));
     }
   };
 
@@ -641,9 +587,7 @@ export function GeneralTab() {
             </Button>
           </div>
         </SettingsRow>
-        {/* The desktop owner authenticates via desktop auto-auth with a generated
-            secret, so the owner password only governs remote browsers and is
-            managed in Remote access instead. Managed accounts sign in here. */}
+        {/* The desktop owner uses auto-auth; their password is managed in Remote access. */}
         {isTauri && isOwner ? null : (
           <SettingsRow
             label={t("settings.general.password")}
@@ -652,6 +596,7 @@ export function GeneralTab() {
             <ChangePasswordDialog />
           </SettingsRow>
         )}
+        <SignedInDevicesRow />
       </StudioVersionSection>
 
       <SettingsSection title={t("settings.general.display.title")}>
@@ -675,6 +620,17 @@ export function GeneralTab() {
         </SettingsRow>
         {isTauri ? <SpellCheckLanguageRow disabled={!spellCheck} /> : null}
         <SettingsRow
+          label={t("settings.general.display.fahrenheit")}
+          description={t("settings.general.display.fahrenheitDescription")}
+        >
+          <Switch
+            checked={temperatureUnit === "F"}
+            onCheckedChange={(checked) =>
+              setTemperatureUnit(checked ? "F" : "C")
+            }
+          />
+        </SettingsRow>
+        <SettingsRow
           label={t("settings.general.notifications.showLoadedModels")}
           description={t(
             "settings.general.notifications.showLoadedModelsDescription",
@@ -684,6 +640,12 @@ export function GeneralTab() {
             checked={showLoadedModels}
             onCheckedChange={setShowLoadedModels}
           />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.general.notifications.showMiniPlayer")}
+          description={t("settings.general.notifications.showMiniPlayerDescription")}
+        >
+          <Switch checked={miniPlayer} onCheckedChange={setMiniPlayer} />
         </SettingsRow>
       </SettingsSection>
 
@@ -752,6 +714,34 @@ export function GeneralTab() {
               </div>
             </SettingsRow>
           ) : null}
+          {hideFromDockSetting.supported ? (
+            <SettingsRow
+              label={t("settings.general.startup.hideFromDock")}
+              description={
+                hideFromDockAvailable
+                  ? t("settings.general.startup.hideFromDockDescription")
+                  : t("settings.general.startup.hideFromDockNeedsMenuBar")
+              }
+              below={
+                hideFromDockSetting.error ? (
+                  <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
+                    {hideFromDockSetting.error}
+                  </span>
+                ) : null
+              }
+            >
+              <Switch
+                aria-label={t("settings.general.startup.hideFromDock")}
+                checked={hideFromDockAvailable && (hideFromDockSetting.value ?? false)}
+                disabled={
+                  !hideFromDockAvailable ||
+                  hideFromDockSetting.value === null ||
+                  hideFromDockSetting.saving
+                }
+                onCheckedChange={(enabled) => void hideFromDockSetting.update(enabled)}
+              />
+            </SettingsRow>
+          ) : null}
           {keepAwakeSetting.supported || keepAwakeSetting.error ? (
             <SettingsRow
               label={t("settings.general.power.keepAwake")}
@@ -771,6 +761,7 @@ export function GeneralTab() {
               />
             </SettingsRow>
           ) : null}
+          <DesktopPortRow />
         </SettingsSection>
       ) : null}
 
@@ -818,13 +809,14 @@ export function GeneralTab() {
               label={t("settings.general.uploads.maxUploadSize")}
               description={t("settings.general.uploads.maxUploadSizeDescription", {
                 defaultSize: String(
-                  uploadLimit?.defaultUploadSizeMb ?? DEFAULT_UPLOAD_LIMIT_MB,
+                  uploadLimit.settings?.defaultUploadSizeMb ??
+                    DEFAULT_UPLOAD_LIMIT_MB,
                 ),
               })}
               below={
-                uploadLimitError ? (
+                uploadLimit.error ? (
                   <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
-                    {uploadLimitError}
+                    {uploadLimit.error}
                   </span>
                 ) : null
               }
@@ -833,12 +825,12 @@ export function GeneralTab() {
                 <div className="flex items-center gap-1.5">
                   <Input
                     type="number"
-                    min={uploadLimit?.minUploadSizeMb ?? 1}
-                    max={uploadLimit?.maxAllowedUploadSizeMb ?? 8192}
+                    min={uploadLimit.settings?.minUploadSizeMb ?? 1}
+                    max={uploadLimit.settings?.maxAllowedUploadSizeMb ?? 8192}
                     step={1}
                     value={draftUploadLimit}
                     aria-label={t("settings.general.uploads.maxUploadSize")}
-                    onChange={(event) => setDraftUploadLimit(event.target.value)}
+                    onChange={(event) => setUploadLimitEdit(event.target.value)}
                     className="h-control w-24"
                   />
                   <span className="text-xs font-medium text-muted-foreground">
@@ -848,14 +840,16 @@ export function GeneralTab() {
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={isSavingUploadLimit}
+                  disabled={uploadLimit.saving}
                   onClick={() => void saveUploadLimit()}
                 >
-                  {isSavingUploadLimit ? t("common.saving") : t("common.save")}
+                  {uploadLimit.saving ? t("common.saving") : t("common.save")}
                 </Button>
               </div>
             </SettingsRow>
           </HubSettingsSection>
+
+          <NetworkSection />
 
           <MlWarmupSection>
             <SettingsRow
@@ -864,25 +858,29 @@ export function GeneralTab() {
                 "settings.general.helperLlm.preloadOnStartupDescription",
               )}
               below={
-                helperPrecache?.disabledByEnv ? (
+                helperPrecache.settings?.disabledByEnv ? (
                   <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-muted-foreground">
                     {t("settings.general.helperLlm.disabledByEnv")}
                   </span>
-                ) : helperPrecacheError ? (
+                ) : helperPrecache.error ? (
                   <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
-                    {helperPrecacheError}
+                    {helperPrecache.error}
                   </span>
                 ) : null
               }
             >
               <Switch
-                checked={helperPrecache?.enabled ?? false}
+                checked={helperPrecache.settings?.enabled ?? false}
                 disabled={
-                  !helperPrecache ||
-                  isSavingHelperPrecache ||
-                  helperPrecache.disabledByEnv
+                  !helperPrecache.settings ||
+                  helperPrecache.saving ||
+                  helperPrecache.settings.disabledByEnv
                 }
-                onCheckedChange={(enabled) => void saveHelperPrecache(enabled)}
+                onCheckedChange={(enabled) =>
+                  void helperPrecache.save(() =>
+                    updateHelperPrecacheSettings(enabled),
+                  )
+                }
               />
             </SettingsRow>
           </MlWarmupSection>
@@ -894,16 +892,16 @@ export function GeneralTab() {
               label={t("settings.general.previewSharing.enableLabel")}
               description={t("settings.general.previewSharing.enableDescription")}
               below={
-                previewSharingError ? (
+                previewSharing.error ? (
                   <span className="max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs text-destructive">
-                    {previewSharingError}
+                    {previewSharing.error}
                   </span>
                 ) : null
               }
             >
               <Switch
-                checked={previewSharing?.enabled ?? false}
-                disabled={!previewSharing || isSavingPreviewSharing}
+                checked={previewSharing.settings?.enabled ?? false}
+                disabled={!previewSharing.settings || previewSharing.saving}
                 onCheckedChange={(enabled) => void savePreviewSharing(enabled)}
               />
             </SettingsRow>
@@ -941,13 +939,11 @@ export function GeneralTab() {
             {t("settings.general.resetPreferences.action")}
           </Button>
         </SettingsRow>
-        {/* Same section as the reset row: both rewrite state the user cannot easily put
-            back, and the desktop-only repair renders nothing on the web build, which
-            would leave a section header with no rows under it if it had its own. */}
+        {/* The desktop-only repair renders nothing on web, so its own section would be empty there. */}
         <DesktopRepairControl />
       </SettingsSection>
 
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      <Dialog open={confirmOpen} onOpenChange={closeReset}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
@@ -958,11 +954,12 @@ export function GeneralTab() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmOpen(false)}>
+            <Button variant="outline" onClick={closeReset}>
               {t("common.cancel")}
             </Button>
             <Button
-              onClick={resetAllPrefs}
+              onClick={confirmReset}
+              disabled={resetting}
               variant="destructive"
             >
               {t("settings.general.resetPreferences.confirmAction")}

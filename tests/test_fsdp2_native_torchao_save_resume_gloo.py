@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 optimizer.pt save + resume of torchao AdamW8bit / AdamW4bit state (gloo world of 2): moments
-come back packed and resumed steps equal the uninterrupted run."""
-
 import multiprocessing
 import os
 
@@ -89,8 +86,7 @@ def _case(native, dist, rank, tmp, class_name):
 
 
 def _worker(rank, world, port, out, tmp, class_name):
-    # Own compile cache: torch's AOTAutograd cache keys a DTensor without its local class, so another
-    # state class's cached step would load here.
+    # Private compile cache: torch's AOTAutograd key ignores a DTensor's local class.
     os.environ["TORCHINDUCTOR_CACHE_DIR"] = os.path.join(tmp, "inductor")
     dist = _init(rank, world, port, timeout = 120)
     try:

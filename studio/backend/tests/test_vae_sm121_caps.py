@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Blackwell sm_121 (RTX Spark / GB10) VAE strip decode and folded upsample coverage."""
-
 from __future__ import annotations
 
 import types
@@ -14,6 +12,13 @@ torch = pytest.importorskip("torch")
 import core.inference.diffusion_vae_strips as strips  # noqa: E402
 
 
+@pytest.fixture(autouse = True)
+def _fresh_card_cap():
+    strips._card_cap.cache_clear()
+    yield
+    strips._card_cap.cache_clear()
+
+
 def test_sm121_admitted_to_strip_carry_and_fold_caps_with_kill_switches(monkeypatch):
     for env in (
         strips.STRIPS_ENV,
@@ -22,7 +27,6 @@ def test_sm121_admitted_to_strip_carry_and_fold_caps_with_kill_switches(monkeypa
         strips.UPSAMPLE_FOLD_ENV,
     ):
         monkeypatch.delenv(env, raising = False)
-    strips._card_cap.cache_clear()
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_a, **_k: (12, 1))
 
     fake_cuda = torch.device("cuda", 0)
@@ -35,7 +39,6 @@ def test_sm121_admitted_to_strip_carry_and_fold_caps_with_kill_switches(monkeypa
     monkeypatch.setattr(strips, "is_rocm_torch", lambda _t: False)
     assert strips._fold_on(fake_x) is True
 
-    # Kill switches revert cleanly
     monkeypatch.setenv(strips.UPSAMPLE_FOLD_ENV, "0")
     assert strips._fold_on(fake_x) is False
     monkeypatch.setenv(strips.KL_STRIPS_ENV, "0")

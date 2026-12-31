@@ -1,9 +1,6 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# A reparse-point Unsloth home must have its physical path in the stop scan: the backend
-# resolves it, so sd-server runs under the target and a lexical prefix match never stops it.
-# Run: pwsh -NoProfile -File tests/studio/test_uninstall_reparse_stop_roots.ps1
 
 $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -19,7 +16,6 @@ $tokens = $null; $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ps1Path, [ref]$tokens, [ref]$errors)
 Check "uninstall.ps1 parses" ($null -eq $errors -or $errors.Count -eq 0)
 
-# A silently empty extraction would make this suite vacuous.
 $fn = $ast.FindAll({
         param($n)
         $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq "_ManagedPathsUnderReparseTargets"
@@ -31,7 +27,7 @@ if (-not $fn) {
 . ([scriptblock]::Create($fn.Extent.Text))
 
 $ps1Text = Get-Content -LiteralPath $ps1Path -Raw
-# The stop scan runs before the ownership gates, so it must only see owned roots.
+# Only owned roots may reach the stop scan; it runs before the ownership gates.
 Check "the stop scan is given the managed paths under the target" `
     ($ps1Text -match '_StopProcessesLockingRoots -Roots \(\$stopRoots \+ @\(_ManagedPathsUnderReparseTargets \$ownedRoots\)\)')
 Check "and that list is filtered by the ownership gate" `
@@ -58,10 +54,9 @@ Check "a partial removal puts the ownership marker back" `
 Check "the legacy sd.cpp stop root is gated the same way" `
     ($ps1Text -match '(?s)\$customSdCppToStop = @\(\)\s*\r?\n\s*foreach \(\$r in \$customRoots\) \{\s*\r?\n\s*if \(-not \(_IsStudioRoot \$r\)\) \{ continue \}')
 
-# $IsWindows exists only on PowerShell 6+, so 5.1 falls through to $true.
 $onWindows = if ($null -ne $IsWindows) { $IsWindows } else { $true }
 
-# New-Item -ItemType Junction does not throw on Linux pwsh; it makes a plain dir.
+# Linux pwsh silently makes a plain dir for -ItemType Junction.
 $kinds = if ($onWindows) { @("Junction", "SymbolicLink") } else { @("SymbolicLink") }
 
 $ran = 0

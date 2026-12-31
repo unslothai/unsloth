@@ -1,17 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU Lesser General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Unit tests for packed-attention mask helpers with sliding-window logic."""
 
@@ -496,7 +484,7 @@ def test_run_attention_xformers_passes_sliding_window(monkeypatch):
         q_len = 4,
         kv_seq_len = 4,
         n_heads = 1,
-        head_dim = 1,
+        head_dim = 8,
         requires_grad = False,
         seq_info = seq_info,
         attention_mask = None,
@@ -504,7 +492,7 @@ def test_run_attention_xformers_passes_sliding_window(monkeypatch):
         sliding_window = sliding_window,
     )
 
-    Q = torch.zeros(1, 1, 4, 1)
+    Q = torch.zeros(1, 1, 4, 8)
     K = torch.zeros_like(Q)
     V = torch.zeros_like(Q)
 
@@ -519,6 +507,50 @@ def test_run_attention_xformers_passes_sliding_window(monkeypatch):
     assert captured["window"] == sliding_window
     assert isinstance(captured["bias"], _FakeBias)
     assert captured["bias"].device == torch.device("cpu")
+
+
+def test_run_attention_xformers_unaligned_head_dim_runs_on_sdpa(monkeypatch):
+    # xformers has no fp16 / bf16 kernel for head_dim % 8 != 0, so the packed sliding-window call goes to SDPA.
+    seq_info = _make_seq_info([4])
+    sliding_window = 3
+    called = []
+
+    def _fake_builder(*args, **kwargs):
+        called.append("build_xformers_block_causal_mask")
+
+    def _fake_attention(*args, **kwargs):
+        called.append("xformers_attention")
+
+    monkeypatch.setattr(attention_dispatch, "build_xformers_block_causal_mask", _fake_builder)
+    monkeypatch.setattr(attention_dispatch, "xformers_attention", _fake_attention, raising = False)
+
+    def _run(backend):
+        config = attention_dispatch.AttentionConfig(
+            backend = backend,
+            n_kv_heads = 1,
+            n_groups = 1,
+        )
+        context = attention_dispatch.AttentionContext(
+            bsz = 1,
+            q_len = 4,
+            kv_seq_len = 4,
+            n_heads = 1,
+            head_dim = 1,
+            requires_grad = False,
+            seq_info = seq_info,
+            attention_mask = None,
+            causal_mask = None,
+            sliding_window = sliding_window,
+        )
+        return attention_dispatch.run_attention(config = config, context = context, Q = Q, K = K, V = V)
+
+    torch.manual_seed(0)
+    Q, K, V = (torch.randn(1, 1, 4, 1) for _ in range(3))
+
+    out = _run(attention_dispatch.XFORMERS)
+
+    assert called == []
+    torch.testing.assert_close(out, _run(attention_dispatch.SDPA), rtol = 0, atol = 0)
 
 
 def test_run_attention_flash_varlen_receives_window_and_softcap(monkeypatch):
@@ -707,8 +739,6 @@ def test_run_attention_sdpa_leaves_a_short_sequence_alone(monkeypatch):
 
 
 def test_mistral_hands_the_dispatcher_its_configured_window():
-    """The context Mistral builds omitted `sliding_window` entirely, so even a correct SDPA
-    window path had nothing to act on."""
     import ast
     from pathlib import Path
 
@@ -769,8 +799,7 @@ def test_run_attention_sdpa_ignores_a_zero_window(monkeypatch):
 
 
 def test_the_window_mask_is_built_once_per_shape(monkeypatch):
-    """Every layer asks for the same mask (1 GiB at 32K, two more alive while built); rebuilding it
-    per layer makes the SDPA fallback OOM where xFormers or flash would not."""
+    """Rebuilding the window mask per layer (1 GiB at 32K) makes the SDPA fallback OOM."""
     attention_dispatch._WINDOW_MASK_CACHE.clear()
     built = []
     real_arange = torch.arange
@@ -797,8 +826,7 @@ def test_the_window_mask_is_built_once_per_shape(monkeypatch):
 
 
 def test_an_inference_mode_window_mask_is_not_served_to_training():
-    """Eval under inference_mode then a training step of the same shape: the cached mask must not
-    be an inference tensor, which SDPA backends that save the mask cannot keep for backward."""
+    """A cached inference-mode mask cannot be saved for backward in training."""
     attention_dispatch._WINDOW_MASK_CACHE.clear()
     cpu = torch.device("cpu")
     with torch.inference_mode():
@@ -814,8 +842,7 @@ def test_an_inference_mode_window_mask_is_not_served_to_training():
 
 
 def test_the_outgoing_window_mask_is_freed_before_its_replacement(monkeypatch):
-    """A shape change must not hold two dense masks at once. Dynamic-length training walks
-    through shapes, and at 32K each mask is 1 GiB on top of the construction temporaries."""
+    """A shape change must not hold two dense masks at once."""
     attention_dispatch._WINDOW_MASK_CACHE.clear()
     device = torch.device("cpu")
     first = attention_dispatch._windowed_causal_mask(6, 6, 3, device)

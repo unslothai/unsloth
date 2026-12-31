@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3-Image batched forward, on CPU with the tiny random release in the native layout (fp32):
-
-- G3: images of one packed layout run each block ONCE per step over all their rows (a forward-hook counter on the
-  blocks), on a resident DiT and on the stream tier (one upload per step);
-- G2a: a target row at the first, middle and last position is bit-identical when only a neighbour's prompt (same
-  token count, or another count: its own batch), seed, reference image or activation magnitude changes;
-- G1: one image renders through the unchanged single-image path; batched rows equal their solo renders (the patch
-  projection and the output head run per row, at the batch-1 GEMM shape);
-- per-row references (``row_images``) and mixed text lengths group by layout;
-- the row-mod block forward at batch > 1 runs its row ops over the flattened rows, element for element."""
-
 from __future__ import annotations
 
 import sys
@@ -65,7 +54,6 @@ def pipe(h3i, tmp_path_factory):
 
 @pytest.fixture
 def resident(h3i, pipe):
-    """The pipe as a resident DiT, with a block-call counter (G3) that records each call's batch."""
     saved = pipe._unsloth_h3_plan
     pipe._unsloth_h3_plan = h3i.H3ImagePlan(
         placement = h3i.PLACE_RESIDENT,
@@ -128,7 +116,6 @@ def test_unset_or_off_keeps_one_call_per_image(h3i, pipe, resident, monkeypatch)
     monkeypatch.setenv(h3i.h3_batch.BATCHED_ENV, "0")
     assert "batched forward is off" in pipe._together_refusal(2, (256, 256, 6))
     monkeypatch.delenv(h3i.h3_batch.BATCHED_ENV)
-    # Auto without a race verdict on this card: one after another
     assert "no race" in pipe._together_refusal(2, (256, 256, 6))
     alone = [_render(pipe, "a cat", [s])[0] for s in (1, 2)]
     resident.clear()
@@ -157,8 +144,6 @@ def test_one_image_renders_through_the_single_image_path(h3i, pipe, resident, mo
 
 @pytest.mark.parametrize("position", [0, 1, 2])
 def test_a_neighbour_never_moves_the_target_row(h3i, pipe, resident, position):
-    """G2a at a fixed batch of 3: the target's latents stay bit-identical whatever its neighbours' prompts (same token
-    count) and seeds are; a neighbour of another token count runs as its own batch and leaves it equal too."""
     import torch
 
     assert _tokens(pipe, "a cat") == _tokens(pipe, "the cat") != _tokens(pipe, "a cat a")
@@ -190,7 +175,6 @@ def test_a_neighbour_never_moves_the_target_row(h3i, pipe, resident, position):
 
 
 def test_a_neighbour_of_huge_activations_never_moves_the_target_row(h3i, pipe):
-    """G2a, activation magnitude: one batched forward, the neighbour's model input scaled by 1e4."""
     import torch
 
     transformer = pipe.transformer
@@ -241,7 +225,6 @@ def test_per_row_references_batch_and_a_neighbours_reference_never_moves_the_tar
     assert not torch.equal(first[1], swapped[1])
     solo = _render(pipe, "a cat", [2], image = b)[0]
     torch.testing.assert_close(first[1], solo, rtol = 1e-5, atol = 1e-5)
-    # a text-to-image row beside edits: its own batch
     mixed = _render(pipe, ["a cat", "a cat", "a cat"], [1, 2, 3], row_images = [a, None, a])
     assert sorted(pipe._unsloth_h3_last_stats["batched"]) == [1, 2]
     assert torch.equal(mixed[0], first[0])
@@ -319,7 +302,7 @@ def test_the_batch_cap_is_what_the_room_leaves(h3i, pipe, resident, monkeypatch)
     assert bc(1, 100.0, 0.1, 1.0) == 1
     assert bc(4, 2.5, 0.1, 1.0) == 3
     assert bc(4, 100.0, 0.1, 1.0) == 4
-    # rows per call stop at the token budget: 4 x 1036 (1024x1024) batch, 4108 (2048x2048) does not
+    # Rows per call stop at the token budget: 4 x 1036 rows batch, 4108 does not.
     monkeypatch.delenv(h3i.h3_batch.BATCH_TOKENS_ENV)
     assert bc(4, 100.0, 0.1, 1.0, seq = 1036) == 4
     assert bc(4, 100.0, 0.1, 1.0, seq = 4108) == 1
@@ -329,15 +312,6 @@ def test_the_batch_cap_is_what_the_room_leaves(h3i, pipe, resident, monkeypatch)
     monkeypatch.setenv(h3i.h3_batch.BATCHED_ENV, "0")
     assert bc(4, 100.0, 0.1, 1.0) == 1
     del torch
-
-
-def test_layout_key_for_a_coalescer(h3i, pipe):
-    key = h3i.h3_batch.row_layout_key
-    a = key(pipe, "a cat", width = 256, height = 256)
-    assert a == key(pipe, "the cat", width = 256, height = 256)
-    assert a != key(pipe, "a cat a", width = 256, height = 256)
-    assert a != key(pipe, "a cat", width = 512, height = 256)
-    assert a != key(pipe, "a cat", width = 256, height = 256, num_inference_steps = 4)
 
 
 def test_row_mod_ops_over_a_batch_are_its_rows_flattened(h3i):

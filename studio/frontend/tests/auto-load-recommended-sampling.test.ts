@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 
@@ -13,8 +13,12 @@ localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
 register("./store-settings-resolver.mjs", import.meta.url);
 
 const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
-const { useChatRuntimeStore, chatOwnedSamplingKeys } = await import(
+const runtimeStore = await import(
   "../src/features/chat/stores/chat-runtime-store.ts"
+);
+const { useChatRuntimeStore, chatOwnedSamplingKeys } = runtimeStore;
+const { reasoningEffortOnLoad } = await import(
+  "../src/features/chat/provider-capabilities.ts"
 );
 const policy = await import("../src/features/chat/presets/preset-policy.ts");
 const { resolveQwenThinkingParams } = await import(
@@ -25,6 +29,12 @@ const queuedSettings = await import(
 );
 const { loadedContextFields } = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
+);
+const reasoningPin = await import(
+  "../src/features/model-picker/components/model-selector/reasoning-enabled-pin.ts"
+);
+const { engineParamsFrom, reasoningCapsFromLoad } = await import(
+  "../src/features/chat/lib/apply-inference-status-to-store.ts"
 );
 
 const GEMMA = "unsloth/gemma-4-E2B-it-GGUF";
@@ -83,14 +93,23 @@ const withLoadRecommendedSampling = helper
     })
   : undefined;
 
+const resolver = topLevelFunction("autoLoadReasoningEnabled");
+const autoLoadReasoningEnabled = resolver
+  ? compile(`${resolver.getText(tree)}\nreturn autoLoadReasoningEnabled;`, {
+      ...reasoningPin,
+      reasoningCapsFromLoad,
+    })
+  : undefined;
+
 const cascade = topLevelFunction("autoLoadSmallestModel");
 assert.ok(cascade, "autoLoadSmallestModel is no longer defined");
-const commits = descendants(
+const commitCalls = descendants(
   cascade,
   (node) =>
     ts.isCallExpression(node) &&
     node.expression.getText(tree) === "applyAutoLoadRuntimeState",
-).map((call) => {
+);
+const commits = commitCalls.map((call) => {
   const writes = descendants(
     call,
     (node) =>
@@ -101,11 +120,53 @@ const commits = descendants(
 });
 assert.equal(commits.length, 2, "the cached-model and bundled-default auto-loads");
 
+const thinkWrites = commitCalls.map((call) => {
+  const writes = descendants(
+    call,
+    (node) =>
+      (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+      node.name.getText(tree) === "reasoningEnabled",
+  ).map((node) => {
+    if (ts.isPropertyAssignment(node)) return node.initializer.getText(tree);
+    const decl = descendants(
+      call,
+      (d) => ts.isVariableDeclaration(d) && d.name.getText(tree) === "reasoningEnabled",
+    )[0] as ts.VariableDeclaration;
+    return decl.initializer!.getText(tree);
+  });
+  assert.ok(writes.length > 0, "each auto-load commit sets reasoningEnabled");
+  return writes;
+});
+assert.equal(thinkWrites.flat().length, 3, "the GGUF, non-GGUF and bundled-default commits");
+
 const live = useChatRuntimeStore.getState;
 
-function autoLoad(commit: string, modelId: string, response: object): void {
+function thinkOnAutoLoad(
+  index: number,
+  modelId: string,
+  response: object,
+  catalogId = modelId,
+  loadPath = modelId,
+): boolean[] {
+  return thinkWrites[index].map(
+    (expr) =>
+      compile(`return ${expr};`, {
+        loadResp: response,
+        loadedModelId: modelId,
+        modelPath: loadPath,
+        candidate: { id: catalogId },
+        DEFAULT_CHAT_MODEL_REPO: modelId,
+        options: undefined,
+        autoLoadReasoningEnabled,
+      }) as boolean,
+  );
+}
+
+function autoLoad(commit: string, modelId: string, response: object): boolean {
+  const reasoningEnabled = thinkOnAutoLoad(commits.indexOf(commit), modelId, response)[0];
   live().setCheckpoint(modelId, "UD-Q4_K_XL", { trackQueuedSettings: true });
   compile(`return ${commit};`, {
+    reasoningEnabled,
     store: live(),
     loadResp: response,
     loadedModelId: modelId,
@@ -117,14 +178,24 @@ function autoLoad(commit: string, modelId: string, response: object): void {
     localMaxTokensCeiling: policy.localMaxTokensCeiling,
     unreportedWindowMaxTokens: policy.unreportedWindowMaxTokens,
     replayMaxTokensCap: policy.replayMaxTokensCap,
+    engineParamsFrom,
+    request: { load_in_4bit: true },
     loadedContextFields,
   });
+  return reasoningEnabled;
 }
 
 function sampling() {
   const { temperature, topP, topK, minP, presencePenalty } = live().params;
   return { temperature, topP, topK, minP, presencePenalty };
 }
+
+const QWEN_LOAD = {
+  ...GEMMA_LOAD,
+  model: QWEN,
+  inference: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 },
+};
+const QWEN_NO_THINKING = { temperature: 0.7, topP: 0.8, topK: 20, minP: 0, presencePenalty: 1.5 };
 
 const GEMMA_RECOMMENDED = {
   temperature: 1,
@@ -141,6 +212,9 @@ test.before(async () => {
 });
 
 test.beforeEach(() => {
+  for (const key of [...localStorageFake.keys()]) {
+    if (key.startsWith("unsloth_model_reasoning_enabled::")) localStorageFake.delete(key);
+  }
   live().setActiveThreadId(null);
   live().applyThreadScopedSettings(null, null);
   live().clearCheckpoint();
@@ -151,6 +225,38 @@ test.beforeEach(() => {
   );
   live().setActivePreset("Default");
   live().setActivePresetSource("builtin-default");
+});
+
+test("each auto-load marks its Think mode as load-established, like a pick", () => {
+  // Otherwise the Qwen defaults migration falls back to the global Think flag.
+  const marks = commitCalls.map((call) =>
+    descendants(
+      call,
+      (node) =>
+        ts.isCallExpression(node) &&
+        node.expression.getText(tree) === "noteLoadedModelReasoningMode",
+    ).map((node) => (node as ts.CallExpression).arguments.map((arg) => arg.getText(tree))),
+  );
+  assert.deepEqual(marks, [
+    [["loadedModelId", "reasoningEnabled", "true"]],
+    [["DEFAULT_CHAT_MODEL_REPO", "reasoningEnabled", "true"]],
+  ]);
+});
+
+test("a cached snapshot inherits the catalog Think pin unless the path has its own pin", () => {
+  const snapshot = "/cache/models--unsloth--Qwen3.5-4B-GGUF/snapshots/abc";
+  const load = { ...QWEN_LOAD, model: snapshot };
+  reasoningPin.persistReasoningEnabled(QWEN, true);
+  assert.deepEqual(thinkOnAutoLoad(0, snapshot, load, QWEN), [true, true]);
+  reasoningPin.persistReasoningEnabled(snapshot, false);
+  assert.deepEqual(thinkOnAutoLoad(0, snapshot, load, QWEN), [false, false]);
+});
+
+test("the pin on the loaded path outranks one on the id the backend reports", () => {
+  const path = "/models/qwen35-4b";
+  reasoningPin.persistReasoningEnabled(QWEN, true);
+  reasoningPin.persistReasoningEnabled(path, false);
+  assert.deepEqual(thinkOnAutoLoad(0, QWEN, QWEN_LOAD, QWEN, path), [false, false]);
 });
 
 for (const [index, path] of ["a cached model", "the bundled default"].entries()) {
@@ -182,19 +288,55 @@ for (const [index, path] of ["a cached model", "the bundled default"].entries())
     assert.deepEqual(sampling(), { ...GEMMA_RECOMMENDED, topK: 7 });
   });
 
-  test(`auto-loading ${path} applies the Qwen thinking table like a pick`, () => {
-    autoLoad(commits[index], QWEN, {
-      ...GEMMA_LOAD,
-      model: QWEN,
-      inference: { temperature: 0.6, top_p: 0.95, top_k: 20, min_p: 0 },
-    });
+  function assertQwenThinking(model: string) {
+    const load = { ...QWEN_LOAD, model };
+    assert.deepEqual(thinkOnAutoLoad(index, model, load), thinkWrites[index].map(() => true));
+    autoLoad(commits[index], model, load);
     assert.deepEqual(sampling(), {
-      temperature: 0.6,
+      temperature: 1,
       topP: 0.95,
       topK: 20,
       minP: 0,
       presencePenalty: 1.5,
     });
+  }
+
+  test(`auto-loading ${path} applies the Qwen thinking table like a pick`, () => {
+    assertQwenThinking("unsloth/Qwen3.5-27B-GGUF");
+  });
+
+  test(`auto-loading ${path} starts a small Qwen3.5 with Think off like a pick`, () => {
+    assert.deepEqual(thinkOnAutoLoad(index, QWEN, QWEN_LOAD), thinkWrites[index].map(() => false));
+    autoLoad(commits[index], QWEN, QWEN_LOAD);
+    assert.deepEqual(sampling(), QWEN_NO_THINKING);
+  });
+
+  test(`auto-loading ${path} keeps Think off for a model it was turned off on`, () => {
+    const model = "unsloth/Qwen3-0.6B-GGUF";
+    localStorageFake.set(`unsloth_model_reasoning_enabled::${model}`, "false");
+    assert.deepEqual(
+      thinkOnAutoLoad(index, model, { ...QWEN_LOAD, model }),
+      thinkWrites[index].map(() => false),
+    );
+    autoLoad(commits[index], model, { ...QWEN_LOAD, model });
+    assert.deepEqual(sampling(), { ...QWEN_NO_THINKING, presencePenalty: 0 });
+  });
+
+  test(`auto-loading ${path} keeps Think on for a small Qwen3.5 it was turned on for`, () => {
+    localStorageFake.set(`unsloth_model_reasoning_enabled::${QWEN}`, "true");
+    assertQwenThinking(QWEN);
+  });
+
+  test(`auto-loading ${path} thinks by default on a model with no pin`, () => {
+    assert.deepEqual(thinkOnAutoLoad(index, GEMMA, GEMMA_LOAD), thinkWrites[index].map(() => true));
+  });
+
+  test(`auto-loading ${path} keeps Think off on a model without thinking, whatever its pin`, () => {
+    localStorageFake.set(`unsloth_model_reasoning_enabled::${GEMMA}`, "true");
+    assert.deepEqual(
+      thinkOnAutoLoad(index, GEMMA, { ...GEMMA_LOAD, supports_reasoning: false }),
+      thinkWrites[index].map(() => false),
+    );
   });
 
   test(`auto-loading ${path} samples for the loaded Qwen4 quant`, () => {
@@ -253,6 +395,7 @@ function queuedRuntimeFromStore(): { sampling?: Record<string, number> } {
       RECOMMENDED_SAMPLING_KEYS: policy.RECOMMENDED_SAMPLING_KEYS,
       recommendedValuesForPick: policy.recommendedValuesForPick,
       chatOwnedSamplingKeys,
+      loadedModelParams: runtimeStore.loadedModelParams,
     },
   ) as { sampling?: Record<string, number> };
 }
@@ -345,7 +488,7 @@ test("a queued send keeps the chat's own sampling when Default is reapplied befo
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(
     thread,
-    /snapshotQueuedChatRunSettings\(\s*chatStateAtQueueStart,\s*\{[^}]*chatOwnedSamplingKeys: chatOwnedSamplingKeys\(\)/,
+    /snapshotQueuedChatRunSettings\(\s*withChatMaxTokens\(chatStateAtQueueStart, [^)]*\),\s*\{[^}]*chatOwnedSamplingKeys: chatOwnedSamplingKeys\(\)/,
   );
 });
 
@@ -361,11 +504,10 @@ function sentForQueuedSend(
     chatOwnedSamplingKeys: chatOwnedSamplingKeys(),
   });
   beforeLoad();
-  autoLoad(commits[1], modelId, load);
-  // The load's own reasoning state, as the auto-load commit sets it.
+  const reasoningEnabled = autoLoad(commits[1], modelId, load);
   useChatRuntimeStore.setState({
     supportsReasoning: load.supports_reasoning,
-    reasoningEnabled: load.supports_reasoning,
+    reasoningEnabled,
     reasoningAlwaysOn,
   });
   assert.ok(queuedSamplingDecl?.initializer, "queuedEmptyModelSampling is no longer defined");
@@ -488,4 +630,79 @@ test("a chat edit made after queueing does not reach the queued send", () => {
   });
   assert.equal(sent.temperature, queuedTemperature);
   assert.equal(sent.topK, 64);
+});
+
+const effortResolver = topLevelFunction("autoLoadReasoningEffort");
+const autoLoadReasoningEffort = effortResolver
+  ? compile(`${effortResolver.getText(tree)}\nreturn autoLoadReasoningEffort;`, {
+      ...runtimeStore,
+      ...reasoningPin,
+      reasoningCapsFromLoad,
+      reasoningEffortOnLoad,
+    })
+  : undefined;
+
+/** The level each auto-load commit sets. */
+function effortsOnAutoLoad(modelId: string, modelDefault: string | null): unknown[] {
+  const loadResp = {
+    model: modelId,
+    reasoning_style: "enable_thinking_effort",
+    reasoning_effort_levels: ["low", "medium", "high"],
+    reasoning_effort_default: modelDefault,
+  };
+  return commitCalls.flatMap((call) =>
+    descendants(
+      call,
+      (node) => ts.isPropertyAssignment(node) && node.name.getText(tree) === "reasoningEffort",
+    ).map((node) =>
+      compile(`return ${(node as ts.PropertyAssignment).initializer.getText(tree)};`, {
+        loadResp,
+        loadedModelId: modelId,
+        modelPath: modelId,
+        candidate: { id: modelId },
+        DEFAULT_CHAT_MODEL_REPO: modelId,
+        autoLoadReasoningEffort,
+      }),
+    ),
+  );
+}
+
+test("auto-loading a model runs at the effort picked for it, else at its own default", () => {
+  const qwen38 = "unsloth/Qwen3.8-27B-GGUF";
+  const muse = "unsloth/Muse-Glimmer-1.5-30B-GGUF";
+  const all = (level: string) => [level, level, level];
+  const newChat = (id: string) => {
+    live().setActiveThreadId(id);
+    live().applyThreadScopedSettings(id, null);
+  };
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("high"), "nothing picked yet");
+  live().setCheckpoint(muse, null);
+  live().setReasoningEffort("low");
+  live().clearCheckpoint();
+  newChat("effort-1");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("high"), "Low was picked for Muse");
+  assert.deepEqual(effortsOnAutoLoad(muse, null), all("low"));
+
+  live().setActiveThreadId(null);
+  live().applyThreadScopedSettings(null, null);
+  live().setCheckpoint(qwen38, null);
+  live().setReasoningEffort("medium");
+  live().setCheckpoint(muse, null);
+  live().setReasoningEffort("low");
+  live().clearCheckpoint();
+  newChat("effort-2");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("medium"), "its own pick");
+
+  live().setActiveThreadId("effort-3");
+  live().applyThreadScopedSettings("effort-3", { reasoningEffort: "high" });
+  assert.deepEqual(effortsOnAutoLoad(muse, null), all("high"), "the chat's own level");
+
+  live().setActiveThreadId("effort-4");
+  live().applyThreadScopedSettings("effort-4", { reasoningEffort: "low" });
+  assert.equal(runtimeStore.threadScopedDefault("reasoningEffort"), "low");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("low"), "its own level equals the installation's");
+
+  newChat("effort-5");
+  live().setReasoningEffort("high");
+  assert.deepEqual(effortsOnAutoLoad(qwen38, "high"), all("high"), "picked in this chat");
 });

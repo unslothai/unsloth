@@ -27,6 +27,8 @@ from test_diffusion_cfg_batch import (  # noqa: E402
 )
 
 _NATIVE_SESSION = hasattr(torch.compiler, "_compile_session_context")
+# Later torch keeps the flag per thread and has no process-wide one.
+_PER_THREAD = _NATIVE_SESSION and not hasattr(torch.compiler, "_is_compiling_flag")
 
 
 def _torch_213_session():
@@ -48,13 +50,29 @@ def _reinstall(monkeypatch):
     except ImportError:
         return None
     monkeypatch.setitem(dc._STATE, "installed", False)
+    monkeypatch.setitem(dc._STATE, "per_thread", False)
     dc.install()
     return dc
 
 
-@pytest.fixture
-def parked_compile(monkeypatch):
-    if not _NATIVE_SESSION:
+@pytest.fixture(
+    params = [
+        "process-wide flag",
+        pytest.param(
+            "flag per thread",
+            marks = pytest.mark.skipif(not _PER_THREAD, reason = "this torch has no flag per thread"),
+        ),
+    ]
+)
+def parked_compile(monkeypatch, request):
+    """Another thread is inside a compile session, with the flag as torch 2.13 has it and as this torch has it."""
+    shared = request.param == "process-wide flag"
+    if shared and _PER_THREAD:
+        monkeypatch.setattr(torch.compiler, "_is_compiling_flag", False, raising = False)
+        monkeypatch.setattr(
+            torch.compiler, "is_compiling", lambda: torch.compiler._is_compiling_flag
+        )
+    if shared and (_PER_THREAD or not _NATIVE_SESSION):
         monkeypatch.setattr(
             torch.compiler, "_compile_session_context", _torch_213_session(), raising = False
         )
@@ -76,7 +94,7 @@ def parked_compile(monkeypatch):
     t = threading.Thread(target = run, daemon = True)
     t.start()
     assert inside.wait(30)
-    assert torch.compiler.is_compiling()
+    assert torch.compiler.is_compiling() is shared
     try:
         yield seen
     finally:
@@ -156,6 +174,17 @@ def test_an_uncounted_global_flag_is_still_trusted(monkeypatch):
     monkeypatch.setattr(torch.compiler, "_is_compiling_flag", True, raising = False)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     assert is_compiling()
+
+
+@pytest.mark.skipif(not _PER_THREAD, reason = "this torch has no flag per thread")
+def test_a_flag_per_thread_is_trusted_beside_another_threads_compile(monkeypatch, parked_compile):
+    from core.inference import diffusion_compiling as dc
+
+    if hasattr(torch.compiler, "_is_compiling_flag"):
+        pytest.skip("the process-wide flag cannot say whose session is open")
+    with torch.compiler._session_flags(torch.compiler._IS_COMPILING):
+        assert dc.is_compiling()
+    assert not dc.is_compiling()
 
 
 def test_dynamo_traces_the_check_as_true():
@@ -239,7 +268,7 @@ def test_a_real_compile_parked_in_its_backend(monkeypatch):
     t.start()
     try:
         assert inside.wait(30)
-        assert torch.compiler.is_compiling() and not dc.is_compiling()
+        assert torch.compiler.is_compiling() is not _PER_THREAD and not dc.is_compiling()
     finally:
         release.set()
         t.join(30)

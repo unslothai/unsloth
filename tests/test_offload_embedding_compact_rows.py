@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Eager host embedding lookup (offload_embedding): a repetitive batch copies each distinct row to the GPU once
-and expands it there. Output, hook-visible output and input gradients match the per-token lookup; diverse
-batches, small batches, trainable tables and CPU destinations keep the per-token path."""
 
 import ast
 import os
@@ -97,7 +94,7 @@ def test_repetitive_batch_matches_and_engages(monkeypatch, dtype, id_dtype):
 @needs_cuda
 def test_input_gradients_flow_like_the_per_token_lookup(monkeypatch):
     emb, ref = _setup("cuda")
-    # enable_input_require_grads: a forward hook that marks the output as requiring grad.
+    # Mimics the forward hook of enable_input_require_grads.
     emb.register_forward_hook(lambda m, a, out: out.requires_grad_(True))
     ref.register_forward_hook(lambda m, a, out: out.requires_grad_(True))
     ids = torch.randint(0, 64, (2, 3000)).cuda()

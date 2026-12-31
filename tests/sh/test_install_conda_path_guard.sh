@@ -1,8 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The POSIX half of #5871: a PATH entry persisted as a PREPEND lands after conda's init block,
-# so inside conda it must be appended. Functions are extracted from install.sh and setup.sh.
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -12,7 +10,6 @@ INSTALL_SH="$REPO_ROOT/install.sh"
 
 echo "=== test_install_conda_path_guard ==="
 
-# Asserted non-empty below, so a rename is loud.
 extract_function() {
     awk -v name="$1" '
         $0 == name "() {" { grab = 1 }
@@ -25,7 +22,7 @@ PATH_LINE_RE_SRC=$(grep -n "^_PATH_LINE_RE=" "$INSTALL_SH" | head -n1 | cut -d: 
 LOGIN_FN=$(extract_function _persist_login_path_dir)
 FISH_FN=$(extract_function _persist_fish_path_dir)
 CONDA_FN=$(extract_function _unsloth_conda_env_active)
-# Without it every repoint call is a `command not found` inside a conditional and cases still pass.
+# Without it each repoint call is a `command not found` and cases still pass.
 REPOINT_FN=$(extract_function _unsloth_repoint_rc_line)
 
 for _chunk_label in _PATH_LINE_RE _persist_login_path_dir _persist_fish_path_dir _unsloth_conda_env_active _unsloth_repoint_rc_line; do
@@ -63,7 +60,6 @@ run_login() {
         HOME="$WORK"
         SHELL="${4:-/bin/bash}"
         unset CONDA_PREFIX CONDA_DEFAULT_ENV
-        # $3 names which variable carries the activation: CONDA_DEFAULT_ENV alone still counts.
         if [ -n "$2" ]; then eval "${3:-CONDA_PREFIX}=\"\$2\"; export ${3:-CONDA_PREFIX}"; fi
         _persist_login_path_dir "$WORK/.local/bin" '$HOME/.local/bin' "~/.local/bin" '\.local/bin' "${RC_FILE:-$WORK/.bashrc}"
     )
@@ -78,16 +74,13 @@ run_login "" "/opt/anaconda3"
 assert_contains "active conda: writes a PATH append" "$RC_CONTENTS" 'export PATH="$PATH:$HOME/.local/bin"'
 assert_not_contains "active conda: does not prepend" "$RC_CONTENTS" 'export PATH="$HOME/.local/bin:$PATH"'
 
-# Either spelling is already-present, both directions.
 run_login 'export PATH="$PATH:$HOME/.local/bin"' ""
 assert_not_contains "append already there: no prepend added" "$RC_CONTENTS" 'export PATH="$HOME/.local/bin:$PATH"'
 assert_eq "append already there: exactly one PATH line" "1" "$(printf '%s\n' "$RC_CONTENTS" | grep -c 'local/bin')"
 
-# Seeded with the installer's marker: that comment is the ownership record.
 run_login '# Added by Unsloth installer
 export PATH="$HOME/.local/bin:$PATH"' "/opt/anaconda3"
 assert_eq "prepend already there: exactly one PATH line" "1" "$(printf '%s\n' "$RC_CONTENTS" | grep -c 'local/bin')"
-# Counting lines alone would pass whether the stale prepend was repointed or merely accepted.
 assert_contains "stale prepend inside conda: rewritten as the append" "$RC_CONTENTS" \
     'export PATH="$PATH:$HOME/.local/bin"'
 assert_not_contains "stale prepend inside conda: the prepend is gone" "$RC_CONTENTS" \
@@ -107,7 +100,6 @@ assert_contains "stale prepend outside conda: left alone" "$RC_CONTENTS" \
 assert_eq "stale prepend outside conda: still one PATH line" "1" \
     "$(printf '%s\n' "$RC_CONTENTS" | grep -c 'local/bin')"
 
-# Unwritable rc: the advice must be the conda-safe line. Chmod, so the append redirect fails.
 WORK=$(mktemp -d)
 : > "$WORK/.bashrc"
 chmod 400 "$WORK/.bashrc"
@@ -126,12 +118,10 @@ chmod 600 "$WORK/.bashrc"
 if printf '%s' "$ADVICE" | grep -q 'could not write'; then
     assert_contains "unwritable rc: advice is the append form" "$ADVICE" 'export PATH="$PATH:$HOME/.local/bin"'
 else
-    # Root can write a mode-400 file; skip loudly.
     ok "unwritable rc: skipped (this user can write a mode-400 file)"
 fi
 rm -rf "$WORK"
 
-# CONDA_DEFAULT_ENV alone, which a hook can export without CONDA_PREFIX.
 run_login "" "myenv" CONDA_DEFAULT_ENV
 assert_contains "CONDA_DEFAULT_ENV alone: writes a PATH append" "$RC_CONTENTS" 'export PATH="$PATH:$HOME/.local/bin"'
 assert_not_contains "CONDA_DEFAULT_ENV alone: does not prepend" "$RC_CONTENTS" 'export PATH="$HOME/.local/bin:$PATH"'
@@ -141,7 +131,6 @@ assert_contains "zsh rc, active conda: appends" "$RC_CONTENTS" 'export PATH="$PA
 RC_NAME=.zshrc run_login "" "" CONDA_PREFIX /bin/zsh
 assert_contains "zsh rc, no conda: prepends" "$RC_CONTENTS" 'export PATH="$HOME/.local/bin:$PATH"'
 
-# fish reads none of the POSIX rc files, and fish_add_path prepends.
 run_fish() {
     WORK=$(mktemp -d)
     mkdir -p "$WORK/.config/fish/conf.d"
@@ -177,8 +166,7 @@ run_fish "" "/opt/anaconda3"
 assert_eq "fish, active conda: no bare -a line" "0" \
     "$(printf '%s\n' "$FISH_CONTENTS" | grep -cxF "fish_add_path -a '$FISH_DIR'")"
 
-# Stale spellings are rewritten, including -a -P without -m: fish keeps an existing
-# $fish_user_paths entry in place unless --move is given.
+# fish keeps an existing $fish_user_paths entry in place unless --move is given.
 for _stale in "fish_add_path '%s/.local/bin'" "fish_add_path -a '%s/.local/bin'" \
               "fish_add_path -a -P '%s/.local/bin'"; do
     WORK=$(mktemp -d)
@@ -226,7 +214,6 @@ assert_eq "fish: append already there, no second line" "1" \
     "$(grep -c 'fish_add_path' "$WORK/.config/fish/conf.d/unsloth.fish")"
 rm -rf "$WORK"
 
-# studio/setup.sh persists the uv dir into the same rc files right after install.sh.
 SETUP_SH="$REPO_ROOT/studio/setup.sh"
 extract_setup_function() {
     awk -v name="$1" '
@@ -238,7 +225,6 @@ extract_setup_function() {
 SETUP_FN=$(extract_setup_function _setup_persist_uv_path)
 SETUP_HAS_DIR_FN=$(extract_setup_function _setup_path_has_dir)
 SETUP_CONDA_FN=$(extract_setup_function _unsloth_conda_env_active)
-# Extracted from setup.sh, not install.sh: the two copies can drift.
 SETUP_REPOINT_FN=$(extract_setup_function _unsloth_repoint_rc_line)
 if [ -z "$SETUP_FN" ] || [ -z "$SETUP_HAS_DIR_FN" ] || [ -z "$SETUP_CONDA_FN" ] \
     || [ -z "$SETUP_REPOINT_FN" ]; then
@@ -246,7 +232,6 @@ if [ -z "$SETUP_FN" ] || [ -z "$SETUP_HAS_DIR_FN" ] || [ -z "$SETUP_CONDA_FN" ] 
     exit 1
 fi
 
-# $1 CONDA_PREFIX. $SETUP_RC_SEED, when set, is a printf format given the throwaway HOME.
 run_setup() {
     WORK=$(mktemp -d)
     if [ -n "${SETUP_RC_SEED:-}" ]; then
@@ -292,8 +277,7 @@ assert_contains "setup.sh, active conda: fish appends to PATH itself" "$SETUP_FI
 assert_eq "setup.sh, active conda: no bare -a line" "0" \
     "$(printf '%s\n' "$SETUP_FISH" | grep -cxF "fish_add_path -a '$SETUP_DIR'")"
 
-# Set and unset around each call: bash keeps an assignment prefixing a FUNCTION call in the
-# environment afterwards.
+# bash keeps an assignment prefixing a function call, so set and unset it around calls.
 SETUP_RC_SEED='export PATH="%s/.local/bin:$PATH"'
 run_setup "/opt/anaconda3"
 assert_contains "setup.sh, stale literal prepend inside conda: rewritten as the append" \
@@ -309,7 +293,6 @@ assert_contains "setup.sh, stale home-relative prepend inside conda: rewritten a
     "$SETUP_RC" "export PATH=\"\$PATH:$SETUP_DIR\""
 assert_not_contains "setup.sh, stale home-relative prepend inside conda: the prepend is gone" \
     "$SETUP_RC" 'export PATH="$HOME/.local/bin:$PATH"'
-# The presence check reads the expanded dir, so it cannot see the $HOME spelling.
 assert_eq "setup.sh, stale home-relative prepend inside conda: still one PATH line" "1" \
     "$(printf '%s\n' "$SETUP_RC" | grep -c 'local/bin')"
 
@@ -319,8 +302,7 @@ assert_contains "setup.sh, stale prepend outside conda: left alone" "$SETUP_RC" 
     "export PATH=\"$SETUP_DIR:\$PATH\""
 unset SETUP_RC_SEED
 
-# The rewrite renames a staged copy onto the profile; `cp` applies the umask, so the mode
-# must be preserved explicitly. Both helper copies are checked.
+# cp applies the umask, so the profile's mode must be preserved explicitly.
 check_mode_preserved() {
     _cmp_label="$1"
     _cmp_fn="$2"

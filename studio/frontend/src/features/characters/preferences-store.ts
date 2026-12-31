@@ -2,39 +2,15 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { create } from "zustand";
-import { type StateStorage, createJSONStorage, persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { guardedLocalStorage } from "./guarded-storage";
 import { DEFAULT_LORE_BUDGET, DEFAULT_SCAN_DEPTH } from "./prompt/defaults";
 import type { CharacterPromptOptions } from "./prompt/build";
 import type { ReplyOrder } from "./types";
 
-// localStorage can throw (private browsing) and zustand's persist write is unguarded.
-const guardedLocalStorage: StateStorage = {
-  getItem: (name) => {
-    try {
-      return window.localStorage.getItem(name);
-    } catch {
-      return null;
-    }
-  },
-  setItem: (name, value) => {
-    try {
-      window.localStorage.setItem(name, value);
-    } catch {
-      // stays in memory for this session
-    }
-  },
-  removeItem: (name) => {
-    try {
-      window.localStorage.removeItem(name);
-    } catch {
-      // ignore
-    }
-  },
-};
 
 export type CardShape = "portrait" | "square";
 export type ChatAvatarStyle = "portrait" | "square" | "circle" | "hidden";
-/** What read aloud says of a reply: all of it, without *actions*, or only "quoted" speech. */
 export type NarrationMode = "all" | "skipActions" | "dialogue";
 
 export const LORE_SCAN_DEPTH_RANGE = { min: 1, max: 100 } as const;
@@ -100,7 +76,6 @@ export const useCharacterPreferences = create<CharacterPreferences>()(
   ),
 );
 
-/** What the prompt builder reads, outside React (the chat runtime builds prompts in plain functions). */
 export function characterPromptOptions(): CharacterPromptOptions {
   const prefs = useCharacterPreferences.getState();
   return {

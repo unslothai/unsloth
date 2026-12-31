@@ -115,7 +115,10 @@ def test_txt2img_returns_ids_urls_and_inline_images(monkeypatch):
         ]
     }
     content = result["content"]
-    assert json.loads(content[0]["text"]) == result["structuredContent"]
+    assert json.loads(content[0]["text"])["images"] == [
+        {key: value for key, value in image.items() if value is not None}
+        for image in result["structuredContent"]["images"]
+    ]
     assert [c["type"] for c in content[1:]] == ["image", "image", "resource_link"]
     assert base64.b64decode(content[1]["data"]) == PNG
     assert content[1]["mimeType"] == "image/png"
@@ -141,6 +144,13 @@ REFUSALS = {
     "R4": 'workflow="outpaint" needs mask_image: white marks the padded border to fill.',
     "R5": "upscale must be above 1 (up to 4); for a same-size redraw leave upscale out and set strength.",
 }
+
+
+def test_an_empty_negative_prompt_reaches_the_route(monkeypatch):
+    args = {"prompt": "x", "negative_prompt": ""}
+    result, studio = _generate(monkeypatch, args)
+    assert result["isError"] is False, result
+    assert bodies(studio, GENERATE[1])[0]["negative_prompt"] == ""
 
 
 @pytest.mark.parametrize(
@@ -178,6 +188,12 @@ def test_upscale_without_init_image_keeps_its_own_refusal(monkeypatch):
     [
         {"workflow": "reference", "init_image": PNG_URL, "reference_images": [PNG_URL]},
         {"init_image": PNG_URL, "reference_images": [PNG_URL, PNG_URL]},
+        {
+            "workflow": "reference",
+            "init_image": PNG_URL,
+            "reference_images": [PNG_URL],
+            "reference_resolution": 512,
+        },
         {"workflow": "outpaint", "init_image": PNG_URL, "mask_image": PNG_URL},
         {"init_image": PNG_URL, "mask_image": PNG_URL},
         {"workflow": "edit", "init_image": PNG_URL},
@@ -271,3 +287,38 @@ def test_edit_and_upscale_inputs_land_in_their_body_fields(monkeypatch, args, ex
     result, studio = _generate(monkeypatch, args, {("GET", f"{GALLERY}/src-1/file"): _png})
     assert result["isError"] is False
     assert bodies(studio, "/api/inference/images/generate") == [{**args, **expected}]
+
+
+def test_blank_images_from_a_chat_model_run_as_text_to_image(monkeypatch):
+    blank = {"path": "", "data_url": "", "gallery_id": "", "video_id": "", "frame": "first"}
+    args = {"prompt": "a red fox", "init_image": blank, "mask_image": blank, "workflow": ""}
+    result, studio = run_tool(monkeypatch, fake_studio(PAYLOADS), "generate_image", args)
+    assert result["isError"] is False, result
+    assert bodies(studio, "/api/inference/images/generate") == [{"prompt": "a red fox"}]
+
+
+LORAS = {
+    ("GET", "/api/inference/images/loaded-loras"): {
+        "loras": [{"id": "pixel", "name": "Pixel art", "weight": 0.8, "trigger": "pxl"}]
+    }
+}
+
+
+@pytest.mark.parametrize("weight, sent", [(None, 0.8), (1.5, 1.5), (0, 0.0)])
+def test_a_picked_lora_reaches_the_request(monkeypatch, weight, sent):
+    pick = {"id": "pixel"} if weight is None else {"id": "pixel", "weight": weight}
+    _result, studio = _generate(monkeypatch, {"prompt": "a", "loras": [pick]}, LORAS)
+    assert bodies(studio, GENERATE[1])[0].get("loras") == [{"id": "pixel", "weight": sent}]
+
+
+def test_a_lora_that_is_not_installed_is_refused_before_the_render(monkeypatch):
+    result, studio = _generate(monkeypatch, {"prompt": "a", "loras": [{"id": "org/repo"}]}, LORAS)
+    assert result["isError"] is True
+    assert "Unknown LoRA org/repo. Available: pixel." in result["content"][0]["text"]
+    assert bodies(studio, GENERATE[1]) == []
+
+
+@pytest.mark.parametrize("args", [{}, {"loras": []}])
+def test_no_pick_sends_no_loras(monkeypatch, args):
+    _result, studio = _generate(monkeypatch, {"prompt": "a", **args})
+    assert bodies(studio, GENERATE[1])[0].get("loras") is None

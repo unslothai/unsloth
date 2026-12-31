@@ -80,15 +80,16 @@ def _script(prompt: str) -> str:
     if "PYCALL" in prompt and prompt.count('"role": "tool"') < (
         2 if "PYBIG" in prompt or "PYTWO" in prompt else 1
     ):
+        # Repeating an identical Python call reuses the first result instead of filling the window.
+        turn = prompt.count('"role": "tool"')
+        code = f"print('word ' * {9000 + turn})" if "PYBIG" in prompt else "print(6*7)"
         call = {
             "index": 0,
-            "id": "call_py",
+            "id": f"call_py_{turn}" if "PYBIG" in prompt else "call_py",
             "type": "function",
             "function": {
                 "name": "python",
-                "arguments": json.dumps(
-                    {"code": "print('word ' * 9000)" if "PYBIG" in prompt else "print(6*7)"}
-                ),
+                "arguments": json.dumps({"code": code}),
             },
         }
         return (
@@ -1063,8 +1064,7 @@ def test_an_npu_load_drains_active_inference_before_unloading(monkeypatch):
 
 @pytest.mark.parametrize("blocker", ["sidecar_swap", "shutdown"])
 def test_an_npu_load_refuses_before_unloading_during_a_swap_or_shutdown(monkeypatch, blocker):
-    # The NPU branch skipped the rechecks the other load paths make, so it unloaded the resident
-    # model under a transformers install or after shutdown had torn everything down.
+    # Without rechecks, a swap or shutdown loses the model.
     import routes.inference as routes
     from core.inference import npu_backend as nb
     from models.inference import LoadRequest
@@ -1764,7 +1764,7 @@ def test_an_npu_chat_over_the_window_is_compacted_before_fastflowlm(flm, stream)
     assert status == 200
     sent = recorded[-1]["body"]["messages"]
     assert len(sent) < len(_long_chat())
-    assert sent[0]["content"].endswith("Answer briefly.")
+    assert "Answer briefly.\n\n<carried_forward>" in sent[0]["content"]
     assert sent[-1]["content"] == "latest question"
     if stream:
         [truncation] = _truncations(body)

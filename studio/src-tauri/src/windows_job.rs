@@ -95,8 +95,7 @@ unsafe fn set_kill_on_close(job: &OwnedHandle, enabled: bool) -> std::io::Result
     Ok(())
 }
 
-/// Keep the updater-launched installer alive after Tauri exits. The backend tree is already
-/// reaped; a survivor would keep the install dir open and block the next update.
+/// Lets the updater-launched installer outlive Tauri.
 #[cfg(windows)]
 pub fn suspend_for_update_installer() -> std::io::Result<()> {
     let Some(job) = APP_JOB.get().and_then(Option::as_ref) else {

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Masked SDPA backward in a compiled block: on CUDA torch < 2.14 the efficient backward keeps torch's
-alignment guard (else padded batches with seq_len % 8 != 0 fault), other SDPA ops still skip it."""
-
 import importlib.util
 import os
 import sys
@@ -28,7 +25,6 @@ def _load(name = "_block_compile"):
 
 @pytest.fixture
 def stock_lowering(monkeypatch):
-    """Hand each test torch's own sdpa_constraint, and put the lowering table back afterwards."""
     import torch._inductor.lowering as lowering
 
     table = lowering._maybe_layout_constraints
@@ -68,7 +64,6 @@ def test_efficient_backward_guard_gate(monkeypatch):
 
 @pytest.mark.parametrize("keeps", [True, False], ids = ["torch_lt_2_14", "torch_2_14"])
 def test_efficient_backward_keeps_torch_guard(monkeypatch, stock_lowering, keeps):
-    """The memory-efficient backward sees torch's guard_or_false; flash and the efficient forward do not."""
     from torch._inductor.virtualized import V
 
     M = _load()
@@ -109,9 +104,8 @@ def test_efficient_backward_keeps_torch_guard(monkeypatch, stock_lowering, keeps
     assert answers[ops["efficient_backward"]] == ("torch guard" if keeps else "static")
     assert answers[ops["efficient_forward"]] == "static"
     assert answers[ops["flash_backward"]] == "static"
-    # The override is undone after each call.
     assert "guard_or_false" in vars(sizevars) and sizevars.guard_or_false is stock_guard
-    # Graphs cached without the guard must not be served again: the cache key gets a tag, once.
+    # Graphs cached without the guard must not be served again.
     tagged = "user-tag," + M._EFFICIENT_BACKWARD_CACHE_TAG
     assert torch.compiler.config.cache_key_tag == (tagged if keeps else "user-tag")
     if keeps:
@@ -129,8 +123,6 @@ def test_align_guard_env_keeps_every_guard(monkeypatch, stock_lowering):
 
 @pytest.mark.skipif(not has_real_cuda(), reason = "compiled block needs CUDA")
 def test_padded_batches_train_in_a_compiled_block(monkeypatch, stock_lowering):
-    """Right-padded batches at every length 9 to 17 through a compiled layer with masked memory-efficient
-    SDPA: no fault, the loss and gradients match the stock layer, and no `% 8` recompile."""
     from transformers.models.qwen3 import modeling_qwen3 as modeling
     from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
 

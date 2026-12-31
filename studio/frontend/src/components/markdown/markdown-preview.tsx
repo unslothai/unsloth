@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { cjk } from "@/lib/cjk-emphasis";
+import { normalizeEscapedInlineMath } from "@/lib/escaped-inline-math";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import { markdownPluginNeeds } from "@/lib/markdown-plugins";
 import { openLink } from "@/lib/open-link";
@@ -25,6 +27,7 @@ import {
 } from "react";
 import { Streamdown } from "streamdown";
 import { INERT_MARKDOWN_COMPONENTS } from "./inert-components";
+import { dollarMath, withDollarMath } from "./dollar-math";
 import "katex/dist/katex.min.css";
 
 type MarkdownPlugins = NonNullable<
@@ -59,27 +62,52 @@ type MarkdownPreviewProps = {
   className?: string;
   plain?: boolean;
   inert?: boolean;
-  /** Parse on the next idle callback so the UI stays interactive for large documents. */
+  /** Parse on an idle callback so large documents don't block the UI. */
   defer?: boolean;
+  /** "tex" draws \(…\) and \[…\] too; in a notebook those are escaped brackets. */
+  inlineMath?: boolean | "tex";
+  pictures?: Record<string, string>;
+  remarkPlugins?: ComponentProps<typeof Streamdown>["remarkPlugins"];
 };
 
 function MarkdownPreviewImpl({
-  markdown,
+  markdown: written,
   className,
   plain = false,
   inert = false,
   defer = false,
+  inlineMath = false,
+  pictures,
+  remarkPlugins,
 }: MarkdownPreviewProps): ReactElement {
-  // Skip plugins with nothing to do or too costly on very long documents.
+  const dollars =
+    inlineMath === "tex"
+      ? /\$|\\[([]/.test(written)
+      : inlineMath && written.includes("$");
+  const markdown = useMemo(() => {
+    if (!dollars) return written;
+    return withDollarMath(inlineMath === "tex" ? normalizeEscapedInlineMath(written) : written);
+  }, [dollars, inlineMath, written]);
   const plugins = useMemo<MarkdownPlugins>(() => {
     const needs = markdownPluginNeeds(markdown);
-    const next: MarkdownPlugins = {};
+    const next: MarkdownPlugins = { cjk };
     if (needs.code) next.code = codePlugin;
-    if (needs.math) next.math = math;
+    if (dollars) next.math = dollarMath;
+    else if (needs.math) next.math = math;
     if (needs.mermaid) next.mermaid = mermaid;
     return next;
-  }, [markdown]);
-  // Derived during render: resetting from an effect is one commit late and parses twice.
+  }, [markdown, dollars]);
+  const components = useMemo(() => {
+    const base = inert || plain ? INERT_COMPONENTS : MARKDOWN_COMPONENTS;
+    if (!pictures) return base;
+    return {
+      ...base,
+      img: ({ src = "", alt = "" }: ComponentProps<"img">) => (
+        <img src={(typeof src === "string" && pictures[src]) || src} alt={alt} decoding="async" className="max-w-full" />
+      ),
+    };
+  }, [inert, plain, pictures]);
+  // Derived during render: an effect reset is one commit late and parses twice.
   const [readyMarkdown, setReadyMarkdown] = useState<string | null>(null);
   const ready = !defer || readyMarkdown === markdown;
   useEffect(() => {
@@ -104,8 +132,9 @@ function MarkdownPreviewImpl({
         <Streamdown
           mode="static"
           plugins={plugins}
+          remarkPlugins={remarkPlugins}
           rehypePlugins={REHYPE_PLUGINS}
-          components={inert || plain ? INERT_COMPONENTS : MARKDOWN_COMPONENTS}
+          components={components}
           icons={MARKDOWN_TABLE_ICONS}
           urlTransform={safeMarkdownUrl}
           controls={false}

@@ -3,6 +3,7 @@
 
 """Maps model names to chat templates and response markers for dataset processing."""
 
+# A row replaces the checkpoint's own template, so only list models whose own template is this format.
 TEMPLATE_TO_MODEL_MAPPER = {
     "phi-3.5": (
         "unsloth/Phi-3.5-mini-instruct-bnb-4bit",
@@ -47,26 +48,11 @@ TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/Mixtral-8x7B-Instruct-v0.1",
         "mistralai/Mixtral-8x7B-Instruct-v0.1",
         "unsloth/Mixtral-8x7B-Instruct-v0.1-bnb-4bit",
-        "unsloth/Mistral-Nemo-Instruct-2407-bnb-4bit",
-        "unsloth/Mistral-Nemo-Instruct-2407",
-        "mistralai/Mistral-Nemo-Instruct-2407",
         "unsloth/Mistral-Large-Instruct-2407-bnb-4bit",
         "mistralai/Mistral-Large-Instruct-2407",
         "unsloth/Mistral-Small-Instruct-2409-bnb-4bit",
         "unsloth/Mistral-Small-Instruct-2409",
         "mistralai/Mistral-Small-Instruct-2409",
-        "unsloth/Mistral-Small-24B-Instruct-2501-unsloth-bnb-4bit",
-        "unsloth/Mistral-Small-24B-Instruct-2501",
-        "mistralai/Mistral-Small-24B-Instruct-2501",
-        "unsloth/Mistral-Small-24B-Instruct-2501-bnb-4bit",
-        "unsloth/Mistral-Small-3.1-24B-Instruct-2503-unsloth-bnb-4bit",
-        "unsloth/Mistral-Small-3.1-24B-Instruct-2503",
-        "mistralai/Mistral-Small-3.1-24B-Instruct-2503",
-        "unsloth/Mistral-Small-3.1-24B-Instruct-2503-bnb-4bit",
-        "unsloth/Mistral-Small-3.2-24B-Instruct-2506-unsloth-bnb-4bit",
-        "unsloth/Mistral-Small-3.2-24B-Instruct-2506",
-        "mistralai/Mistral-Small-3.2-24B-Instruct-2506",
-        "unsloth/Mistral-Small-3.2-24B-Instruct-2506-bnb-4bit",
     ),
     "llama": (
         "meta-llama/Llama-2-13b-chat-hf",
@@ -98,23 +84,9 @@ TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/Llama-3.1-Storm-8B-bnb-4bit",
         "unsloth/Llama-3.1-Storm-8B",
         "akjindal53244/Llama-3.1-Storm-8B",
-        "unsloth/Hermes-3-Llama-3.1-8B-bnb-4bit",
-        "unsloth/Hermes-3-Llama-3.1-8B",
-        "NousResearch/Hermes-3-Llama-3.1-8B",
-        "unsloth/Hermes-3-Llama-3.1-70B-bnb-4bit",
-        "unsloth/Hermes-3-Llama-3.1-70B",
-        "NousResearch/Hermes-3-Llama-3.1-70B",
-        "unsloth/Hermes-3-Llama-3.1-405B-bnb-4bit",
-        "NousResearch/Hermes-3-Llama-3.1-405B",
         "unsloth/Llama-3.1-Nemotron-70B-Instruct-bnb-4bit",
         "unsloth/Llama-3.1-Nemotron-70B-Instruct",
         "nvidia/Llama-3.1-Nemotron-70B-Instruct-HF",
-        "unsloth/Llama-3.1-Tulu-3-8B-bnb-4bit",
-        "unsloth/Llama-3.1-Tulu-3-8B",
-        "allenai/Llama-3.1-Tulu-3-8B",
-        "unsloth/Llama-3.1-Tulu-3-70B-bnb-4bit",
-        "unsloth/Llama-3.1-Tulu-3-70B",
-        "allenai/Llama-3.1-Tulu-3-70B",
     ),
     "llama-3.2": (
         "unsloth/Llama-3.2-1B-Instruct-unsloth-bnb-4bit",
@@ -330,8 +302,6 @@ TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/Qwen3-4B-Instruct-2507-bnb-4bit",
         "unsloth/Qwen3-30B-A3B-Instruct-2507",
         "Qwen/Qwen3-30B-A3B-Instruct-2507",
-        "unsloth/Qwen3-Coder-30B-A3B-Instruct",
-        "Qwen/Qwen3-Coder-30B-A3B-Instruct",
         "unsloth/Qwen3-4B-Instruct-2507-unsloth-bnb-4bit",
         "unsloth/Qwen3-4B-Instruct-2507",
         "Qwen/Qwen3-4B-Instruct-2507",
@@ -379,6 +349,16 @@ TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/OpenHermes-2.5-Mistral-7B-bnb-4bit",
         "unsloth/OpenHermes-2.5-Mistral-7B",
         "teknium/OpenHermes-2.5-Mistral-7B",
+    ),
+    "hermes-3": (
+        "unsloth/Hermes-3-Llama-3.1-8B-bnb-4bit",
+        "unsloth/Hermes-3-Llama-3.1-8B",
+        "NousResearch/Hermes-3-Llama-3.1-8B",
+        "unsloth/Hermes-3-Llama-3.1-70B-bnb-4bit",
+        "unsloth/Hermes-3-Llama-3.1-70B",
+        "NousResearch/Hermes-3-Llama-3.1-70B",
+        "unsloth/Hermes-3-Llama-3.1-405B-bnb-4bit",
+        "NousResearch/Hermes-3-Llama-3.1-405B",
     ),
     "gpt-oss": (
         "unsloth/gpt-oss-20b-unsloth-bnb-4bit",
@@ -566,6 +546,10 @@ TEMPLATE_TO_RESPONSES_MAPPER = {
     "starling": {
         "instruction": "GPT4 Correct User:",
         "response": "GPT4 Correct Assistant:",
+    },
+    "hermes-3": {
+        "instruction": "<|im_start|>user\n",
+        "response": "<|im_start|>assistant\n",
     },
     "yi-chat": {
         "instruction": "<|im_start|>user\n",

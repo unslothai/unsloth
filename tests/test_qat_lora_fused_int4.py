@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The fused int4 tail of merged QAT-LoRA (kernels/qat_int4.py) is bitwise the eager residual, so training,
-its gradients and the torchao export are unchanged; UNSLOTH_QAT_LORA_FUSED=0 restores the eager path."""
-
 import pytest
 import torch
 import transformers
@@ -67,8 +64,6 @@ def _int4_quantizer(model):
 
 
 def _special(rows, cols, dtype, seed):
-    """Unit scale and LoRA scale weights, plus groups that are constant, zero, signed zero, tiny (subnormal in
-    16 bits), huge, and a single outlier."""
     g = torch.Generator(device = "cuda").manual_seed(seed)
     W = torch.randn(rows, cols, device = "cuda", generator = g)
     W[::3] *= 0.02
@@ -175,8 +170,6 @@ def test_other_group_sizes(group_size, dtype, monkeypatch):
 
 
 def test_engages_and_kill_switch(monkeypatch):
-    """The model's residual op runs the kernel (count > 0); UNSLOTH_QAT_LORA_FUSED=0 runs none and gives the
-    same forward and the same straight-through gradients, bit for bit."""
     results = {}
     for flag in ("1", "0"):
         monkeypatch.setenv("UNSLOTH_QAT_LORA_FUSED", flag)
@@ -220,8 +213,7 @@ def test_compiled_region_uses_the_kernel_without_graph_breaks(monkeypatch):
 
 
 def test_exported_weights_are_bitwise_the_fused_trained_weights(monkeypatch):
-    """save.py's merge, really quantized by torchao's int4 config, dequantizes to the weight the fused kernel
-    trained on: Q = the kernel's quantized output, and the kernel's residual + s B A rounds back to it."""
+    """save.py's merge, quantized by torchao, must dequantize to the weight the fused kernel trained on."""
     from torchao.quantization import quantize_
     from unsloth.kernels import qat_int4
     from unsloth.models._utils import _merged_torchao_config_for_peft_qat

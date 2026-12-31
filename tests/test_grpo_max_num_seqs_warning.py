@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO / RLOO with fast_inference warn once when one vLLM generate call has more rows than the engine's
-max_num_seqs (from_pretrained sizes the cap from free KV memory before any trainer exists)."""
-
 from __future__ import annotations
 
 import importlib.util

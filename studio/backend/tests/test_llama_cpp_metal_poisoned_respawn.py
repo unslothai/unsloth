@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A llama-server whose Metal backend is poisoned is retired, respawned once, then unloaded."""
-
 from __future__ import annotations
 
 import asyncio
@@ -24,8 +22,7 @@ from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 
 from . import _sidecar_fit_helpers as h
 
-# After a failed command buffer ggml-metal rejects every later graph until the backend is
-# recreated, so the child stays up answering "Compute error.". The reporter's lines:
+# ggml-metal rejects all graphs after a failed command buffer until recreated; the child stays up.
 METAL_OOM = "0.30.864.334 E error: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)"
 METAL_LATCHED = (
     "0.30.882.907 E ggml_metal_graph_compute: backend is in error state from a previous "
@@ -81,7 +78,7 @@ def harness(monkeypatch):
         backend._model_identifier = "unsloth/DeepSeek-V4.1-Flash-1017-GGUF"
         backend._last_load_intent = intent
         backend._speculative_type = speculative_type
-        # The child here is a stub with no HTTP server: stand in for a compute that fails.
+        # The stub child has no HTTP server, so fake a failing compute.
         backend._metal_compute_failure_confirmed = lambda: True
         loads = []
 
@@ -177,7 +174,6 @@ def test_auto_dspark_draft_oom_reloads_once_without_the_drafter_then_stops(harne
     assert loads[0].speculative_type == "off"
     assert _wait(lambda: not backend._mtp_runtime_fallback_in_progress)
 
-    # The drafter-free server runs out of Metal memory too: the second strike is terminal.
     second = backend._process
     _poison(backend, second)
     assert second.poll() is not None
@@ -190,7 +186,6 @@ def test_explicit_dspark_is_not_silently_dropped(harness):
     backend, first, loads = harness(intent, "draft-dspark")
     _poison(backend, first, draft = True)
     time.sleep(0.3)
-    # No drafter-free reload; the next request replays the user's own settings once.
     assert loads == [] and first.poll() is not None
     assert backend._respawn_if_dead() is True
     assert loads == [intent]
@@ -223,7 +218,6 @@ def test_a_terminal_second_oom_is_not_left_healthy(harness):
 
 
 def test_a_terminally_retired_server_is_not_active(harness):
-    """A second Metal OOM is terminal, so delete, Always mode and training never see loading."""
     backend, first, _loads = harness(_OFF, "none")
     _poison(backend, first)
     assert backend._respawn_if_dead() is True
@@ -247,7 +241,6 @@ def test_unload_clears_the_strikes(harness):
 
 
 def test_a_model_swap_during_retirement_is_not_charged_the_strike(harness):
-    """An explicit load must not publish another model while the dead child is reaped."""
     backend, first, _loads = harness(_OFF, "none")
     real_kill = first.kill
     blocked = {}
@@ -309,9 +302,6 @@ def test_a_retirement_thread_that_cannot_start_releases_the_poison_flag(monkeypa
     assert poison["pending"] is False
 
 
-# Confirming the poison: probe the route the server really computes on.
-
-
 def _compute_probe(
     monkeypatch,
     extras = None,
@@ -347,18 +337,17 @@ def test_the_draft_context_failure_confirms_the_poison(monkeypatch, message, con
 @pytest.mark.parametrize(
     "env, embedding, extras, route, field",
     [
-        # --rerank sets embedding mode with RANK pooling: /completion 501s before compute,
-        # and send_embedding would read n_embd_out floats out of RANK's n_cls_out.
+        # With --rerank, /completion 501s and send_embedding would over-read RANK output.
         ({}, False, ("--rerank",), "/rerank", "documents"),
         ({}, False, ("--reranking",), "/rerank", "documents"),
         ({}, False, ("--embeddings", "--pooling", "rank"), "/rerank", "documents"),
         # A later --pooling replaces --rerank's RANK, as in common/arg.cpp.
         ({}, False, ("--rerank", "--pooling", "mean"), "/embedding", "content"),
-        # /v1/embeddings 400s on NONE pooling, explicit or the model's default.
+        # /v1/embeddings 400s on NONE pooling.
         ({}, False, ("--embeddings", "--pooling", "none"), "/embedding", "content"),
         ({}, True, (), "/embedding", "content"),
         ({}, False, (), "/completion", None),
-        # --embedding restricts llama-server to embeddings: /completion never computes.
+        # With --embedding, /completion never computes.
         ({}, False, ("--embeddings",), "/embedding", None),
         # load_model pops LLAMA_ARG_POOLING / _RERANKING / _EMBEDDINGS from the child's env.
         ({"LLAMA_ARG_RERANKING": "1"}, False, (), "/completion", None),
@@ -392,8 +381,7 @@ def test_embedding_and_rerank_servers_are_probed_where_they_compute(
 
 
 def test_a_reranker_by_gguf_default_alone_is_not_probed(monkeypatch):
-    """--embeddings on a RANK-pooling GGUF: /rerank refuses (no --rerank) and /embedding would
-    over-read RANK's buffer, so nothing is sent and the server is not retired."""
+    """/rerank refuses without --rerank, and /embedding would over-read RANK's buffer."""
     monkeypatch.delenv("LLAMA_ARG_POOLING", raising = False)
     monkeypatch.delenv("LLAMA_ARG_RERANKING", raising = False)
     backend = LlamaCppBackend()
@@ -403,9 +391,6 @@ def test_a_reranker_by_gguf_default_alone_is_not_probed(monkeypatch):
     with patch.object(llama_cpp.httpx, "post", create = True) as post:
         assert backend._metal_compute_failure_confirmed() is False
     post.assert_not_called()
-
-
-# Metal OOM episodes: a strike belongs to one load; a caller's load starts a fresh one.
 
 
 def _stub_child():
@@ -491,7 +476,6 @@ def test_an_explicit_reload_clears_a_terminal_metal_oom(tmp_path, hint):
 
 
 def test_an_explicit_reload_with_changed_settings_clears_the_terminal_latch(tmp_path):
-    """A changed GPU pick on reload clears the latch; it re-arms when gpu_ids is written back."""
     backend, gguf = _loaded(tmp_path)
     committed = backend._last_load_intent
     assert committed is not None and committed.gpu_ids is None
@@ -513,7 +497,6 @@ def test_an_explicit_reload_with_changed_settings_clears_the_terminal_latch(tmp_
 
 
 def test_a_callers_load_starts_a_fresh_metal_oom_episode(tmp_path):
-    """A (one strike), then B, then A again: A's new session gets its own two strikes."""
     backend, gguf = _loaded(tmp_path)
     _strike(backend)
     assert backend._metal_oom_strikes is not None
@@ -526,7 +509,6 @@ def test_a_callers_load_starts_a_fresh_metal_oom_episode(tmp_path):
 
 
 def test_automatic_recovery_keeps_the_strike(tmp_path):
-    """The recovery marker carries the strike count, so a second OOM still stops respawning."""
     backend, gguf = _loaded(tmp_path)
     _strike(backend)
     with llama_cpp._automatic_recovery_load():
@@ -542,7 +524,6 @@ def test_the_respawn_and_drafter_free_reload_run_as_automatic_recovery():
 
 
 def test_a_diffusion_load_drops_the_chat_servers_recovery_state(tmp_path, monkeypatch):
-    """A crashed diffusion runner must not replay the chat load nor inherit its OOM latch."""
     import test_gpu_memory_mode as _gm
 
     real_init = LlamaCppBackend.__init__
@@ -562,9 +543,6 @@ def test_a_diffusion_load_drops_the_chat_servers_recovery_state(tmp_path, monkey
     assert backend._mtp_runtime_fallback_active is False
     assert backend._metal_oom_strikes is None
     assert backend._metal_oom_terminal_key is None
-
-
-# A server Studio retired on purpose is not an MTP crash: _respawn_if_dead replays it.
 
 
 def _mtp_server(harness):
@@ -600,7 +578,7 @@ def test_a_real_mtp_crash_still_reloads_without_mtp(harness):
 
 
 def test_a_reload_queued_before_the_retirement_stands_down(harness):
-    """The port closed mid-exit; the retirement lands during the queued reload's exit wait."""
+    """The retirement lands during the queued reload's exit wait."""
     backend, first, loads = _mtp_server(harness)
     assert backend._maybe_recover_from_mtp_crash(httpx.ConnectError("closed")) is True
     backend._retire_device_lost_server(first)
@@ -620,9 +598,6 @@ def test_the_retirement_is_published_before_the_kill(harness):
     first.kill = recording_kill
     backend._retire_device_lost_server(first)
     assert seen == [True]
-
-
-# A retired child takes its engine-stats poller with it.
 
 
 class _Poller:
@@ -671,9 +646,6 @@ def test_the_replacement_load_starts_its_own_poller(tmp_path, monkeypatch):
     h.placement._launch(backend, gguf, n_ctx = 4096, force_reload = True)
     assert len(started) == 2 and isinstance(backend._stats_logger, _Poller)
     assert not backend._stats_logger.stopped
-
-
-# A terminal Metal retirement is a full unload, and the routes release what it held.
 
 
 class _Fh:
@@ -771,7 +743,6 @@ def _release_primary(inf):
 
 
 def test_a_retired_kept_slot_is_dropped_and_keeps_the_primarys_residency(monkeypatch):
-    """A dead kept slot is dropped, but the chat residency stays with the primary model."""
     inf, calls = _routes(monkeypatch)
     retired, other = _kept_slot(refs = 1), _kept_slot()
     monkeypatch.setattr(model_slots, "slots", [retired, other])
@@ -779,7 +750,6 @@ def test_a_retired_kept_slot_is_dropped_and_keeps_the_primarys_residency(monkeyp
     inf._release_after_terminal_retirement(retired.llama, retired.llama._unload_epoch)
     assert model_slots.slots == [other]
     assert calls == ["kept"]
-    # Nothing dead is left for a later teardown to count as an unload.
     monkeypatch.setattr(model_slots, "slots", [])
     assert model_slots.unload_llama_slots() == 0
 
@@ -794,7 +764,7 @@ def test_a_retired_primary_clears_its_own_residency(monkeypatch):
 
 
 def _cleanup_after(monkeypatch, inf, land):
-    """The routes cleanup, run after ``land`` (a reload queued on _serial_load_lock)."""
+    """land() stands for a reload queued on _serial_load_lock."""
 
     def hook(*args):
         land()
@@ -827,8 +797,6 @@ def test_a_reload_before_the_cleanup_keeps_the_primarys_residency(harness, monke
     assert calls == []
 
 
-# A non-GGUF load that hands the GGUF primary off before the terminal cleanup.
-
 _MLX = "mlx-community/Qwen3-4B-4bit"
 
 
@@ -856,7 +824,6 @@ def test_a_standard_load_before_the_cleanup_keeps_the_primarys_residency(harness
     _standard_load_lands_first(monkeypatch, inf, backend, std)
     _two_strikes(backend, first, monkeypatch, [])
     assert calls == []
-    # Nothing was running, so nothing to wait for.
     assert waits == []
 
 
@@ -898,7 +865,6 @@ def test_the_standard_handoff_skips_the_wait_with_nothing_running(monkeypatch):
 
 
 def test_the_standard_handoff_waits_for_a_cleanup_past_its_check(monkeypatch):
-    """A locked cleanup still sees the backend retired, so the standard load waits to publish."""
     import routes.inference as inf
 
     backend = LlamaCppBackend()
@@ -945,8 +911,7 @@ def test_the_standard_handoff_waits_after_killing_a_server(harness, monkeypatch,
 
 
 def test_the_cleanup_leaves_an_occupied_primary_seat_alone(monkeypatch):
-    """No handoff ran (the epoch is still the retirement's): the non-GGUF primary still keeps
-    its sharers, and the CHAT release re-checks that the seat is idle."""
+    """With no handoff, the epoch is still the retirement's; CHAT release re-checks the seat is idle."""
     inf, calls = _routes(monkeypatch)
     monkeypatch.setattr(model_slots, "slots", [])
     for field, value in (

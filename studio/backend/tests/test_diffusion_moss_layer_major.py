@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MOSS-Image layer-major batch: one block upload per call, rows bit-identical to solo. CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -104,7 +102,6 @@ def block_uploads(moss):
 
 
 def _solo_rows(model, latents, text, mask):
-    """Each row through its own batch-1 forward at its true text length (what a solo render calls)."""
     rows = []
     for index in range(latents.shape[0]):
         length = int(mask[index].sum()) if mask is not None else text.shape[1]
@@ -120,7 +117,7 @@ def test_layer_major_rows_are_their_solo_forwards_bit_for_bit(moss, monkeypatch,
     batched = _run(model, latents, text, mask)
     assert moss.layer_major_stats()["forwards"] == 1
     assert torch.equal(batched, _solo_rows(model, latents, text, mask))
-    # the kill switch is the per-sample batch: the same rows up to the batch-B modulation GEMM's rounding
+    # The kill switch runs per sample; rows differ only by batch-B modulation GEMM rounding.
     monkeypatch.setenv(moss.LAYER_MAJOR_ENV, "0")
     serial = _run(model, latents, text, mask)
     assert moss.layer_major_stats()["serial"] == {f"{moss.LAYER_MAJOR_ENV}=0": 1}
@@ -164,7 +161,6 @@ def test_g1_n1_keeps_the_per_sample_forward(moss):
 
 @pytest.mark.parametrize("target", [0, 1, 3])
 def test_g2a_a_neighbour_never_moves_a_row(moss, target):
-    """Change one neighbour's prompt (another length), latent and text; the target row stays bit-identical."""
     model = _tiny(moss)
     lengths = [4, 9, 6, 3]
     latents, text, mask = _inputs(lengths, longest = 11)
@@ -225,14 +221,13 @@ def test_refusals_keep_the_per_sample_forward(moss, monkeypatch):
 
 
 def test_pipeline_rows_with_cfg_are_solo_renders_and_neighbour_invariant(moss, monkeypatch):
-    """Via the pipeline (CFG, skip layer, seed list): rows equal solo renders; swapping one leaves others intact."""
     model = _tiny(moss)
     scheduler = moss.MOSSImageScheduler()
     pipe = moss.MOSSImagePipeline(transformer = model, scheduler = scheduler)
     pipe.set_progress_bar_config(disable = True)
 
     def embeds(rows):
-        """One (length, seed) per row: each row's text depends on its own seed only."""
+        """Each row's text depends on its own seed only."""
         width = max(length for length, _ in rows)
         text = torch.zeros(len(rows), width, 24)
         mask = torch.zeros(len(rows), width, dtype = torch.bool)

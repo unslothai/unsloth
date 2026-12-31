@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gemma-4 GGUF loads auto-apply the bundled gemma-4.jinja template, so quants need no re-download."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -33,7 +31,6 @@ EDGE = load_bundled_chat_template("gemma-4-edge.jinja")  # E2B / E4B
 
 # Stubs let core.inference.llama_cpp import without the full studio venv.
 def _stub_modules_ctx():
-    """Stubs only heavy deps that are not importable, and removes the stubs on exit."""
     from unittest.mock import patch
 
     _loggers_stub = _types.ModuleType("loggers")
@@ -88,14 +85,14 @@ def _detect_reasoning_flags():
         ("unsloth/gemma-4-E4B-it-qat-GGUF", True),
         ("unsloth/gemma-4-12B-it-qat-GGUF", True),
         ("UNSLOTH/GEMMA-4-E2B-IT-GGUF", True),
-        ("gemma-4-E2B-it-GGUF", True),  # owner-less shorthand -> unsloth/
+        ("gemma-4-E2B-it-GGUF", True),
         ("gemma-4-31B-it-GGUF", True),
         ("unsloth/gemma-4-E2B-it", False),
         ("unsloth/gemma-3-4b-it-GGUF", False),
         ("google/gemma-4-31B-it-GGUF", False),
         ("unsloth/Qwen3.5-9B-MTP-GGUF", False),
-        ("/home/user/models/gemma-4-E2B.Q4_K_M.gguf", False),  # local path
-        ("/scan/models--unsloth--gemma-4-E2B-it-GGUF/snapshots/abc", True),  # repo snapshot
+        ("/home/user/models/gemma-4-E2B.Q4_K_M.gguf", False),
+        ("/scan/models--unsloth--gemma-4-E2B-it-GGUF/snapshots/abc", True),
         ("C:\\scan\\models--google--gemma-4-31B-it-GGUF\\snapshots\\abc", False),
         ("", False),
         (None, False),
@@ -214,14 +211,11 @@ def test_detect_reasoning_flags_on_bundled_template(tpl):
     assert flags["supports_reasoning"] is True
     assert flags["reasoning_style"] == "enable_thinking"
     assert flags["reasoning_always_on"] is False
-    # This flag drives the UI 'Preserve thinking' toggle.
     assert flags["supports_preserve_thinking"] is True
     assert flags["supports_tools"] is True
 
 
 def test_edge_template_omits_empty_thought_block_on_thinking_off():
-    """E2B/E4B omit the empty thought block when thinking is off, but the larger-model template
-    keeps it; this is the only intended difference between the two bundled templates."""
     EMPTY = "<|channel>thought\n<channel|>"
     msgs = [{"role": "user", "content": "hi"}]
     edge_off = _render_with(EDGE, msgs, enable_thinking = False)
@@ -238,7 +232,7 @@ def _render_with(tpl, messages, **kw):
     def raise_exception(msg):
         raise RuntimeError(msg)
 
-    env = Environment(loader = BaseLoader())
+    env = Environment(loader = BaseLoader(), extensions = ["jinja2.ext.loopcontrols"])
     return env.from_string(tpl).render(
         messages = messages,
         bos_token = "<bos>",
@@ -317,13 +311,27 @@ def test_completed_tool_turn_continuation_keeps_its_separator(tpl):
     assert "Let me check.\nThe answer is 42.<turn|>" in _render_with(tpl, messages)
 
 
+@pytest.mark.parametrize("tpl", [BUNDLED, EDGE])
+def test_a_long_tool_run_is_not_gone_through_again_for_each_message(tpl):
+    def passes(steps):
+        run, seen = [{"role": "user", "content": "Go."}], []
+        for k in range(steps):
+            call = {"id": f"c{k}", "function": {"name": "f", "arguments": {"x": k}}}
+            run.append({"role": "assistant", "content": "", "tool_calls": [call]})
+            run.append({"role": "tool", "tool_call_id": f"c{k}", "content": "ok"})
+        counted = lambda *span: (seen.append(i) or i for i in range(*span))
+        assert _render_with(tpl, run, range = counted).count("response:f") == steps
+        return len(seen)
+
+    assert passes(200) < 5 * passes(50)
+
+
 def test_enable_thinking_gates_think_token():
     assert "<|think|>" in _render([{"role": "user", "content": "hi"}], enable_thinking = True)
     assert "<|think|>" not in _render([{"role": "user", "content": "hi"}], enable_thinking = False)
 
 
 def test_already_in_target_state_consistent_with_bundled_override():
-    """the bundled template replaces None before dedup to prevent needless reloads"""
     LlamaCppBackend, GgufLoadIntent = _import_backend()
 
     class _FakeProcess:
@@ -361,7 +369,6 @@ def test_already_in_target_state_consistent_with_bundled_override():
     assert backend.adopt_load_intent_if_matched(
         GgufLoadIntent(chat_template_override = BUNDLED, **common)
     )
-    # Raw None would mismatch and force a needless reload.
     assert not backend.adopt_load_intent_if_matched(
         GgufLoadIntent(chat_template_override = None, **common)
     )

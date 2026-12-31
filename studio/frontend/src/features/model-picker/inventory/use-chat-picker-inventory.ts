@@ -17,6 +17,7 @@ import {
 } from "@/features/hub";
 import { useMemo } from "react";
 import { pickerLocalCacheSnapshots } from "./local-cache-snapshot";
+import { oneFileModelRepos } from "./one-file-models";
 import {
   allowedHiddenModelIdMatches,
   umbrellaFolderRowAllowed,
@@ -35,7 +36,6 @@ const PICKER_LOCAL_SOURCES: ReadonlySet<LocalSource> = new Set([
   "custom",
 ]);
 
-/** Partial snapshots stay (click opens the download); live downloads belong to the Downloads panel. */
 function isListableCachedRow(row: CachedInventoryRow): boolean {
   return !row.liveDownload;
 }
@@ -43,18 +43,18 @@ function isListableCachedRow(row: CachedInventoryRow): boolean {
 function toCachedGgufRepo(row: CachedInventoryRow): CachedGgufRepo {
   return {
     repo_id: row.repoId,
-    // Listed by repo id, loaded by the pinned id.
     load_id: row.loadId,
     size_bytes: row.bytes,
+    total_size_bytes: row.totalBytes,
     cache_path: row.cachePath ?? "",
     last_modified: epochMillisecondsToSeconds(row.lastModified),
     has_vision: row.capabilities.supportsVision,
     partial: row.partial,
-    // A restart-only partial must not be called a resume.
     partial_resumable: row.partialResumable,
     task: row.task ?? null,
     audio_type: row.audioType ?? null,
     audio_workflows: row.audioWorkflows ?? null,
+    audio_tools: row.audioTools ?? null,
     has_variant_state: row.hasVariantState ?? false,
   };
 }
@@ -63,18 +63,21 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
   return {
     repo_id: row.repoId,
     load_id: row.loadId,
-    // Without it the delete hits the active cache.
+    // Else the delete hits the active cache.
     cache_path: row.cachePath,
     size_bytes: row.bytes,
+    total_size_bytes: row.totalBytes,
     opaque: taskOpaqueArtifactSupportsFamilyOverride(row.task, row.artifact, opaqueKind),
     last_modified: epochMillisecondsToSeconds(row.lastModified),
     partial: row.partial,
     partial_resumable: row.partialResumable,
     task: row.task ?? null,
     audio_type: row.audioType ?? null,
+    audio_workflows: row.audioWorkflows ?? null,
+    audio_tools: row.audioTools ?? null,
     tags: row.tags,
     library_name: row.libraryName,
-    // Single-file checkpoints fail as pipelines; undefined would read as "full pipeline".
+    // Single-file checkpoints fail as pipelines; undefined reads as full pipeline.
     single_file: row.singleFile ?? false,
     capabilities: { requires_variant: row.capabilities.requiresVariant },
   };
@@ -92,6 +95,9 @@ function toLocalModelInfo(row: LocalInventoryRow, opaqueKind?: FamilyOverrideArt
     updated_at: epochMillisecondsToSeconds(row.updatedAt),
     task: row.task ?? null,
     audio_type: row.audioType ?? null,
+    audio_workflows: row.audioWorkflows ?? null,
+    audio_tools: row.audioTools ?? null,
+    partial: row.partial,
   };
 }
 
@@ -136,16 +142,15 @@ export function useChatPickerInventory(
     [inventory.cachedRows, options.allowedHiddenModelIds],
   );
   const cachedModels = useMemo(
-    () =>
-      inventory.cachedRows
+    () => [
+      ...inventory.cachedRows
         .filter(
           (row) =>
             row.modelFormat !== "gguf" &&
             isListableCachedRow(row) &&
-            // An sd.cpp companion mirror has no denoiser and no task, so it would look like an unclassified chat repo.
+            // sd.cpp companion mirrors look like unclassified chat repos.
             !row.companion &&
-            // Same for a base repo a GGUF image load borrowed its VAE / text encoder from: a click
-            // reads it as a torn download and fetches the full denoiser. The Hub still lists it.
+            // Borrowed GGUF base repos look torn; clicking one fetches the full denoiser.
             !row.companionPrefetch &&
             (!isHiddenModelId(row.repoId) ||
               allowedHiddenModelIdMatches(
@@ -154,7 +159,14 @@ export function useChatPickerInventory(
               )),
         )
         .map((row) => toCachedModelRepo(row, options.opaqueKind)),
-    [inventory.cachedRows, options.allowedHiddenModelIds, options.opaqueKind],
+      ...oneFileModelRepos(inventory.localRows),
+    ],
+    [
+      inventory.cachedRows,
+      inventory.localRows,
+      options.allowedHiddenModelIds,
+      options.opaqueKind,
+    ],
   );
   const cacheSnapshots = useMemo(
     () =>
@@ -172,8 +184,7 @@ export function useChatPickerInventory(
           (row) =>
             !(row.modelFormat === "gguf" && row.partial) &&
             (PICKER_LOCAL_SOURCES.has(row.source) || cacheSnapshots.has(row)) &&
-            // Skip non-chat rows (a weightless path), except generation-task rows the diffusion pickers can load.
-            // toLocalModelInfo drops capabilities, so this is the only place for the guard.
+            // toLocalModelInfo drops capabilities, so guard here.
             (row.capabilities.canChat ||
               studioPageForTask(row.task) !== undefined ||
               taskOpaqueArtifactSupportsFamilyOverride(row.task, row.artifact, options.opaqueKind)) &&

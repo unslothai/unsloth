@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Recipe strings that become path segments stay inside their folder: column names
-(`<tmp>/<record id>_<column>.py`, sanitized), processor names (`processors-files/<name>/`) and
-GitHub seed repo names (`<base>/<owner>__<name>`)."""
-
 import sys
 import types
 from pathlib import Path
@@ -64,8 +60,7 @@ def test_a_single_folder_processor_name_passes(name):
     ],
 )
 def test_a_processor_name_that_is_not_one_folder_is_refused(name):
-    # Data Designer writes processor batches under processors-files/<name>/ and previews to
-    # processors-files/<name>.parquet without creating a nested parent.
+    # Data Designer writes to processors-files/<name>.parquet without creating a nested parent.
     recipe = {"processors": [{"name": name, "processor_type": "schema_transform"}]}
     with pytest.raises(ValueError):
         service.validate_recipe_names(recipe)

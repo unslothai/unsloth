@@ -9,7 +9,7 @@ export interface ChatGateState {
   scenes: Record<string, ChatScene | null>;
 }
 
-/** Whether a thread may be a character chat (true until the index loads), so ordinary chats skip the scene fetch. */
+/** True until index loads */
 export function isCharacterChat(threadId: string | null, messagesHaveRoleplayMeta: boolean) {
   return (state: ChatGateState): boolean => {
     if (!threadId) return false;

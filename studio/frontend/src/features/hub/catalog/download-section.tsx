@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { DownloadOffer } from "@/features/media-catalog";
 import type { AssetRuntime } from "./use-required-assets-download";
 import type { MediaStudioPage } from "../hooks/use-media-companion-bytes";
 import type { ModelInventoryFormat } from "../inventory";
@@ -23,6 +24,8 @@ export function DownloadSection({
   preferredGgufFile = null,
 
   preferredGgufFileIntent = 0,
+  startQuant = null,
+  startTool = null,
   isLoadingThisModel,
   gpuGb,
   gpuCount,
@@ -31,8 +34,12 @@ export function DownloadSection({
   unifiedLoadBudgetGb,
   cachePath,
   knownBytes,
+  knownTotalBytes,
   onRun,
+  onConfigure,
+  configureIntent,
   onRunCheckpoint,
+  onRunPlanned,
   runPending = false,
   onChange,
   showMemoryBar = true,
@@ -41,6 +48,7 @@ export function DownloadSection({
   isMlx = false,
   foldersOnly = false,
   onRunPrecision,
+  onConfigurePrecision,
   loadId,
 }: {
   repoId: string;
@@ -56,6 +64,8 @@ export function DownloadSection({
   preferredGgufFile?: string | null;
 
   preferredGgufFileIntent?: number;
+  startQuant?: string | null;
+  startTool?: string | null;
   isLoadingThisModel: boolean;
   gpuGb?: number;
   gpuCount?: number;
@@ -64,18 +74,24 @@ export function DownloadSection({
   unifiedLoadBudgetGb?: number | null;
   cachePath?: string | null;
   knownBytes?: number | null;
+  knownTotalBytes?: number | null;
   onRun?: (selection: HubModelRunSelection) => void;
+  onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;
+  /** Run for a model whose download plan has nothing left. */
+  onRunPlanned?: (offer?: DownloadOffer) => void;
   runPending?: boolean;
   onChange?: () => void;
-  /** False for diffusion/audio/video GGUFs, which do not load through llama.cpp. */
+  /** False for diffusion/audio/video GGUFs, which don't load through llama.cpp. */
   showMemoryBar?: boolean;
   mediaPage?: MediaStudioPage;
   assetRuntime?: AssetRuntime;
   isMlx?: boolean;
-  /** Only precision folders are downloaded: the repo card's root checkpoint is not. */
+  /** Only precision folders download, not the repo card's root checkpoint. */
   foldersOnly?: boolean;
   onRunPrecision?: (selection: HubModelRunSelection) => void;
+  onConfigurePrecision?: (selection: HubModelRunSelection) => void;
   /** The cached copy's load id: a root update check judges that copy. */
   loadId?: string | null;
 }) {
@@ -87,6 +103,8 @@ export function DownloadSection({
         activeQuant={activeQuant}
         preferredFile={preferredGgufFile}
         preferredFileIntent={preferredGgufFileIntent}
+        startQuant={startQuant}
+        startTool={startTool}
         isLoadingThisModel={isLoadingThisModel}
         gpuGb={gpuGb}
         gpuCount={gpuCount}
@@ -96,6 +114,8 @@ export function DownloadSection({
         cachePath={cachePath}
         isPartial={isPartial}
         onRun={onRun}
+        onConfigure={onConfigure}
+        configureIntent={configureIntent}
         runPending={runPending}
         onChange={onChange}
         showMemoryBar={showMemoryBar}
@@ -118,8 +138,14 @@ export function DownloadSection({
       isLoadingThisModel={isLoadingThisModel}
       cachePath={cachePath}
       knownBytes={knownBytes}
+      knownTotalBytes={knownTotalBytes}
       onRun={onRun && !foldersOnly ? () => onRun({}) : undefined}
+      onConfigure={
+        onConfigure && !foldersOnly ? () => onConfigure({}) : undefined
+      }
+      configureIntent={configureIntent}
       onRunCheckpoint={onRunCheckpoint}
+      onRunPlanned={onRunPlanned}
       runPending={runPending}
       onChange={onChange}
       checkMlxUpdate={isMlx}
@@ -132,6 +158,8 @@ export function DownloadSection({
       <MlxPrecisionCard
         repoId={repoId}
         onRun={onRunPrecision}
+        onConfigure={onConfigurePrecision}
+        configureIntent={foldersOnly ? configureIntent : undefined}
         runPending={runPending}
         cachePath={cachePath}
         activeQuant={activeQuant}

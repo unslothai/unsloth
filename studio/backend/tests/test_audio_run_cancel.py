@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""POST /audio/cancel stops the one /audio/run sent with that cancel_id, and nothing else."""
-
 from __future__ import annotations
 
 import asyncio
@@ -39,7 +37,6 @@ use_backend = _extras.use_backend
 
 
 def _blocking_backend():
-    """Each run waits for its cancel event or ``release``; ``started`` names the runs under way."""
     started = {RUN_A: threading.Event(), RUN_B: threading.Event(), EARLY: threading.Event()}
     release = threading.Event()
 
@@ -210,7 +207,6 @@ def test_a_cancel_id_already_running_is_refused(use_backend):
             finally:
                 release.set()
             done = await asyncio.wait_for(first, 10)
-            # The id is free again once its run ends.
             again = await client.post("/api/inference/audio/run", json = body)
             return second, done, again
 

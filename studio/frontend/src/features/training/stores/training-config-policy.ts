@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { DEFAULT_HYPERPARAMS } from "@/config/training";
+import {
+  DEFAULT_GRPO_CONFIG,
+  DEFAULT_HYPERPARAMS,
+  DEFAULT_PREFERENCE_CONFIG,
+} from "@/config/training";
 import { getLocale, translate } from "@/i18n";
 import type { DatasetFormat } from "@/types/training";
+import { EMBEDDING_WARMUP_RATIO } from "../lib/embedding-warmup";
 import { isRawTextDatasetFormat } from "../lib/training-methods";
 import type {
   BrowseDatasetSelection,
@@ -99,6 +104,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   isVisionModel: false,
   isEmbeddingModel: false,
   isAudioModel: false,
+  isAudioInputModel: false,
   audioCapabilityUnknown: false,
   isLoadingModelDefaults: false,
   modelDefaultsError: null,
@@ -106,6 +112,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   advancedSettingsBaseline: null,
   trainOnCompletionsDefaultPendingFor: null,
   trainingToggleChoices: {},
+  warmupRatio: EMBEDDING_WARMUP_RATIO,
   isCheckingDataset: false,
   isDatasetImage: null,
   datasetTotalRows: null,
@@ -113,7 +120,11 @@ export const initialTrainingConfigState: TrainingConfigState = {
   datasetCheckFailed: false,
   maxPositionEmbeddings: null,
   trainingGguf: null,
+  modelLoadRepos: null,
   drafterCapability: null,
+  grpo: DEFAULT_GRPO_CONFIG,
+  preference: DEFAULT_PREFERENCE_CONFIG,
+  targetModulesTyped: false,
   ...DEFAULT_HYPERPARAMS,
 };
 export function hasSeparateStreamingEvalSplit(

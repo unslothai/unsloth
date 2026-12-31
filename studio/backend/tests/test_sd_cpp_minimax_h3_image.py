@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native (sd.cpp) MiniMax-H3-Image: the GGUF repo and its quant ladder, the assets sd-server is handed (release
-image VAE, the H3 Qwen3-VL-32B GGUF with its vision tower), the --rng the card uses, and the routing rules: a GGUF
-loads only natively (also on CPU / Apple Silicon, where the pipeline is refused), the pipeline stays on diffusers,
-and no single-file load exists on either engine."""
-
 from __future__ import annotations
 
 import pytest
@@ -88,10 +83,10 @@ def test_the_family_row_carries_the_native_assets():
     assert sd_cpp_text_encoders_for(fam, _REPO, _GGUF) == (_TE,)
     assert text_encoder_flags_for_family(fam.name) == ("--llm",)
     assert fam.sd_cpp_arch_marker == "MiniMax-H3-Image"
-    # The PDD grid is sd.cpp's own H3-Image schedule: no scheduler, shift or sigmas from Studio.
+    # sd.cpp owns the H3-Image PDD schedule: Studio passes no scheduler, shift or sigmas.
     assert fam.sd_cpp_scheduler is None and fam.sd_cpp_flow_shift is None
     assert fam.sd_cpp_sampling_method == "euler" and fam.sd_cpp_rng == "cpu"
-    # References run through the arch-gated reference call (the encoder GGUF holds the vision tower).
+    # The encoder GGUF holds the vision tower.
     assert fam.sd_cpp_reference and fam.reference_edit and fam.max_condition_images == 16
 
 
@@ -111,7 +106,6 @@ def test_the_default_quant_is_the_dynamic_q4_and_every_label_parses():
     files = [f"minimax_h3_image_pruned-{q}.gguf" for q in _LADDER]
     assert [extract_quant_label(f) for f in files] == list(_LADDER)
     assert pick_best_gguf(files) == _GGUF
-    # Sizes rise with the bits, so the size-based fit walks the ladder in quality order.
     assert list(_LADDER) == sorted(_LADDER, key = _LADDER.get)
 
 
@@ -138,7 +132,6 @@ def test_the_card_rng_reaches_both_builders():
     )
     for cmd in (server, cli):
         assert cmd[cmd.index("--rng") + 1] == "cpu"
-    # Other families keep sd.cpp's default.
     z = detect_family("unsloth/Z-Image-Turbo-GGUF")
     assert _family_rng_kwargs(z) == {}
     assert "--rng" not in build_sd_cpp_server_command("sd-server", files, host = "127.0.0.1", port = 1)
@@ -150,7 +143,6 @@ def test_the_card_rng_reaches_both_builders():
 def test_the_marker_is_the_image_model_name(tmp_path):
     fam = _h3i()
     assert sd_cpp_binary_runs_family(_binary(tmp_path, "new", marker = True), fam)
-    # A build with only the H3 video model (and P-H3-Image) cannot load the checkpoint.
     assert not sd_cpp_binary_runs_family(_binary(tmp_path, "old", marker = False), fam)
 
 
@@ -164,7 +156,6 @@ def test_a_gguf_goes_native_on_every_host(monkeypatch, tmp_path, backend):
     r.select_and_activate_engine(fam, model_kind = "gguf")
     assert r.active_engine_name() == ENGINE_SD_CPP
     if backend == "cuda":
-        # The pipeline repo stays on diffusers where it runs today.
         assert r.predict_engine(fam, model_kind = "pipeline") == ENGINE_DIFFUSERS
 
 
@@ -201,7 +192,7 @@ def _cpu_target(monkeypatch):
 def test_the_gguf_passes_validation_on_a_cpu_host(monkeypatch, tmp_path):
     from core.inference.diffusion import DiffusionBackend
 
-    # Never the in-tree pipeline module (it needs diffusers): the GGUF route has no device refusal.
+    # The GGUF route needs no diffusers and has no device refusal.
     monkeypatch.delenv("UNSLOTH_H3_IMAGE_ALLOW_ANY_DEVICE", raising = False)
     _set_device(monkeypatch, "cpu")
     _set_runnable(monkeypatch)

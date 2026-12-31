@@ -12,10 +12,12 @@ import {
   loadCorsOrigins,
   onCorsOriginsChanged,
 } from "@/features/settings/api/cors-origins";
-import { Cancel01Icon, Globe02Icon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useState } from "react";
 import { SettingsRow } from "./settings-row";
+import { SettingsSection } from "./settings-section";
+import { onceOnDoubleClick } from "@/lib/repeated-click";
 
 function OriginRow({
   origin,
@@ -105,40 +107,16 @@ export function CorsOriginsSection() {
   };
 
   return (
-    <section
-      data-settings-label="Browser access"
-      className="overflow-hidden rounded-xl border border-border/70"
+    <SettingsSection
+      title="Browser access (CORS)"
+      description="Let a web page on another address, such as one running on localhost, call Unsloth from the browser. Unsloth Desktop itself is always allowed. Command-line tools and servers don't need this."
     >
-      <div className="flex items-start justify-between gap-4 bg-muted/30 p-4">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="flex size-8 shrink-0 items-center justify-center icon-disc">
-            <HugeiconsIcon
-              icon={Globe02Icon}
-              className="size-4 text-foreground"
-            />
-          </div>
-          <div className="flex min-w-0 flex-col gap-0.5">
-            <h2 className="settings-heading text-base font-semibold font-heading">
-              Browser access (CORS)
-            </h2>
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Let a web page on another address, such as one running on
-              localhost, call Unsloth from the browser. Unsloth Desktop itself
-              is always allowed. Command-line tools and servers don&apos;t need
-              this.
-            </p>
-          </div>
-        </div>
-      </div>
-
       {error ? (
-        <p className="border-t border-border/60 px-4 py-2.5 text-xs leading-snug text-destructive">
-          {error}
-        </p>
+        <p className="py-1.5 text-xs leading-snug text-destructive">{error}</p>
       ) : null}
 
       {settings.blocked.length > 0 ? (
-        <div className="border-t border-border/60 bg-amber-500/5 px-4 py-3">
+        <div className="py-2.5">
           <p className="text-sm font-medium text-foreground">
             Blocked just now
           </p>
@@ -163,7 +141,7 @@ export function CorsOriginsSection() {
         </div>
       ) : null}
 
-      <div className="border-t border-border/60 px-4 py-3">
+      <div className="py-2.5">
         <p className="text-sm font-medium text-foreground">Allowed addresses</p>
         {settings.origins.length === 0 && settings.envOrigins.length === 0 ? (
           <p className="pt-0.5 text-xs text-muted-foreground leading-relaxed">
@@ -184,7 +162,9 @@ export function CorsOriginsSection() {
                   variant="ghost"
                   disabled={saving}
                   aria-label={`Remove ${origin}`}
-                  onClick={() => void save({ remove: [origin] })}
+                  onClick={onceOnDoubleClick(
+                    () => void save({ remove: [origin] }),
+                  )}
                 >
                   <HugeiconsIcon icon={Cancel01Icon} />
                 </Button>
@@ -220,23 +200,21 @@ export function CorsOriginsSection() {
         </form>
       </div>
 
-      <div className="border-t border-border/60 px-4 py-1">
-        <SettingsRow
-          label="Any page on this computer"
-          description={
-            settings.envAllowLoopback
-              ? "On for this launch (UNSLOTH_CORS_ALLOW_LOOPBACK)."
-              : "Allow every page served from localhost, 127.0.0.1 or [::1], on any port. Handy for dev servers; any program on this computer can serve such a page."
-          }
-        >
-          <Switch
-            checked={settings.allowLoopback || settings.envAllowLoopback}
-            disabled={saving || settings.envAllowLoopback}
-            onCheckedChange={(on) => void save({ allowLoopback: on })}
-            aria-label="Any page on this computer"
-          />
-        </SettingsRow>
-      </div>
-    </section>
+      <SettingsRow
+        label="Any page on this computer"
+        description={
+          settings.envAllowLoopback
+            ? "On for this launch (UNSLOTH_CORS_ALLOW_LOOPBACK)."
+            : "Allow every page served from localhost, 127.0.0.1 or [::1], on any port. Handy for dev servers; any program on this computer can serve such a page."
+        }
+      >
+        <Switch
+          checked={settings.allowLoopback || settings.envAllowLoopback}
+          disabled={saving || settings.envAllowLoopback}
+          onCheckedChange={(on) => void save({ allowLoopback: on })}
+          aria-label="Any page on this computer"
+        />
+      </SettingsRow>
+    </SettingsSection>
   );
 }

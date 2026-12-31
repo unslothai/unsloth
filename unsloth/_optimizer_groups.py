@@ -1,7 +1,62 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import dataclasses
+import sys
 from functools import wraps
+
+# Keyword only: the positional arguments of a user's own config subclass stay where they were.
+_KW_ONLY = {"kw_only": True} if sys.version_info >= (3, 10) else {}
+_ADDED_FIELDS = ("loraplus_lr_ratio", "embedding_learning_rate", "q_galore_config")
+
+
+def _check_loraplus_ratio(ratio):
+    if ratio is not None and not ratio > 0:
+        raise ValueError(f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}.")
+
+
+def _patch_parser_script_fields():
+    """A script dataclass with a field of the same name still parses beside a config."""
+    try:
+        from transformers import HfArgumentParser, TrainingArguments
+    except ImportError:
+        return
+    original = getattr(HfArgumentParser, "_add_dataclass_arguments", None)
+    if original is None or getattr(original, "_unsloth_script_fields", False):
+        return
+
+    @wraps(original)
+    def _add_dataclass_arguments(self, dtype, *args, **kwargs):
+        types = getattr(self, "dataclass_types", [])
+        if isinstance(dtype, type) and issubclass(dtype, TrainingArguments):
+            taken = {
+                f.name
+                for t in types
+                if not (isinstance(t, type) and issubclass(t, TrainingArguments))
+                for f in dataclasses.fields(t)
+            }.intersection(_ADDED_FIELDS)
+            if taken:
+                config = dtype
+                fields = config.__dataclass_fields__
+                # Builds the real config, but does not offer the script's fields to the parser.
+                dtype = type(
+                    config.__name__,
+                    (config,),
+                    {
+                        "__new__": lambda cls, **values: config(**values),
+                        "__dataclass_fields__": {k: v for k, v in fields.items() if k not in taken},
+                        "__doc__": config.__doc__,
+                        "__module__": config.__module__,
+                    },
+                )
+                types[:] = [dtype if t is config else t for t in types]
+        return original(self, dtype, *args, **kwargs)
+
+    _add_dataclass_arguments._unsloth_script_fields = True
+    HfArgumentParser._add_dataclass_arguments = _add_dataclass_arguments
+
+
+_patch_parser_script_fields()
 
 
 def _embedding_module_weight_ids(model):
@@ -16,6 +71,26 @@ def _embedding_module_weight_ids(model):
     }
 
 
+def _input_embedding_lora_ids(model):
+    # PEFT's Embedding.weight is frozen; the lookup trains via its LoRA factors and DoRA magnitude, which scales it.
+    from torch.nn import ModuleDict, ParameterDict
+
+    ids = set()
+    for owner in (model, getattr(model, "module", None)):
+        try:
+            module = owner.get_input_embeddings()
+        except Exception:
+            continue
+        for name in ("lora_embedding_A", "lora_embedding_B"):
+            factors = getattr(module, name, None)
+            if isinstance(factors, ParameterDict):
+                ids.update(id(p) for p in factors.values() if p.requires_grad)
+        magnitude = getattr(module, "lora_magnitude_vector", None)
+        if isinstance(magnitude, ModuleDict) and isinstance(factors, ParameterDict):
+            ids.update(id(p) for p in magnitude.parameters() if p.requires_grad)
+    return ids
+
+
 def _token_rows(module):
     """PEFT trainable_token_indices: the wrapper's row parameters (token_adapter.trainable_tokens_delta), else None."""
     rows = getattr(getattr(module, "token_adapter", None), "trainable_tokens_delta", None)
@@ -23,8 +98,7 @@ def _token_rows(module):
 
 
 def _trainable_token_row_ids(model):
-    # The wrapper's .weight is a merged tensor rebuilt on each read, so the getters' weight identity never matches
-    # the rows the optimizer steps. Tied embeddings share one parameter.
+    # The wrapper's .weight is rebuilt on each read, so its identity never matches the rows the optimizer steps.
     ids = set()
     owners = (
         model,
@@ -45,6 +119,44 @@ def _trainable_token_row_ids(model):
             if rows is not None:
                 ids.update(id(p) for p in rows.values() if p.requires_grad)
     return ids
+
+
+def _lr_group_presence(model):
+    """Pipeline parallel calls this before the split, on every rank alike."""
+    getter_ids = set()
+    owners = (
+        model,
+        getattr(model, "module", None),
+        getattr(getattr(model, "base_model", None), "model", None),
+    )
+    for owner in owners:
+        if owner is None:
+            continue
+        modules = [getattr(owner, "lm_head", None)]
+        for getter in ("get_input_embeddings", "get_output_embeddings"):
+            try:
+                modules.append(getattr(owner, getter)())
+            except Exception:
+                continue
+        for module in modules:
+            weight = getattr(module, "weight", None) if _token_rows(module) is None else None
+            if weight is not None:
+                getter_ids.add(id(weight))
+    embedding_ids = (
+        getter_ids
+        | _embedding_module_weight_ids(model)
+        | _trainable_token_row_ids(model)
+        | _input_embedding_lora_ids(model)
+    )
+    has_lora_b = has_embedding = False
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if id(param) in embedding_ids or name.endswith("modules_to_save.default.weight"):
+            has_embedding = True
+        elif ".lora_B." in name:
+            has_lora_b = True
+    return has_lora_b, has_embedding
 
 
 def _group_layout(groups):
@@ -106,11 +218,10 @@ _EMBEDDING_SPLIT_MARKER = "unsloth_embedding_split"
 _MODULE_IDENTITY_SPLIT = "module_identity"
 # Also gives trainable_token_indices rows embedding_learning_rate; older checkpoints are module_identity / None / True.
 _TOKEN_ROWS_SPLIT = "token_rows"
+_EMBEDDING_LORA_SPLIT = "embedding_lora"
 
 
 def _split_layout(params, sizes, lrs):
-    """The layout after native TP / FSDP2 split each mixed DTensor / plain group in two (split_param_groups), or
-    None when no group is mixed."""
     try:
         from torch.distributed.tensor import DTensor
     except ImportError:
@@ -272,9 +383,10 @@ def _install_legacy_resume(
             state_dict = migrated
         return state_dict
 
+    # @wraps keeps the signature _takes_move_to_device checks for move_to_device.
     @wraps(original)
-    def load_state_dict(state_dict):
-        return original(migrate(state_dict))
+    def load_state_dict(state_dict, *args, **kwargs):
+        return original(migrate(state_dict), *args, **kwargs)
 
     # portable_resume converts a backend switch itself and needs the remap without the native load.
     optimizer._unsloth_migrate_legacy_state = migrate

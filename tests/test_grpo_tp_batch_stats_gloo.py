@@ -33,21 +33,44 @@ def _advantages(
 
 
 @pytest.mark.parametrize(
-    "nproc, peer_rewards_differ",
-    [(2, False), (4, False), (2, True)],
-    ids = ["tp2", "dp2_tp2", "tp2_peer_rewards_differ"],
+    "nproc, peer_rewards_differ, explicit, custom, pp",
+    [
+        (2, False, False, False, 1),
+        (4, False, False, False, 1),
+        (2, True, False, False, 1),
+        (4, True, False, False, 2),
+        (2, False, True, False, 1),
+        (2, False, False, True, 1),
+        (4, False, False, True, 2),
+    ],
+    ids = [
+        "tp2",
+        "dp2_tp2",
+        "tp2_peer_rewards_differ",
+        "pp2_tp2_peer_rewards_differ",
+        "tp2_explicit_batch",
+        "tp2_custom",
+        "pp2_tp2_custom",
+    ],
 )
 def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(
-    tmp_path, nproc, peer_rewards_differ
+    tmp_path, nproc, peer_rewards_differ, explicit, custom, pp
 ):
+    if custom:
+        # Earlier releases can restrict rollout_func to vLLM or pass different arguments.
+        pytest.importorskip("trl", minversion = "1.20.0")
     for name in ("trl", "datasets", "torch"):
         pytest.importorskip(name, reason = f"real GRPO training needs {name}")
+    if pp > 1:
+        pytest.importorskip("torch", minversion = "2.10")
     env = dict(
         os.environ,
         CUDA_VISIBLE_DEVICES = "",
         OMP_NUM_THREADS = "1",
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "c"),
         UNSLOTH_TEST_PEER_REWARDS_DIFFER = "1" if peer_rewards_differ else "0",
+        UNSLOTH_TEST_EXPLICIT_GENERATION_BATCH = "1" if explicit else "0",
+        UNSLOTH_TEST_CUSTOM_ROLLOUT = "1" if custom else "0",
     )
     for key in (
         "UNSLOTH_PP_SIZE",
@@ -62,6 +85,8 @@ def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(
         "MASTER_PORT",
     ):
         env.pop(key, None)
+    if pp > 1:
+        env["UNSLOTH_PP_SIZE"] = str(pp)
     proc = subprocess.run(
         [
             sys.executable,
@@ -85,22 +110,28 @@ def test_grpo_rloo_tensor_parallel_batch_statistics_count_each_rollout_once(
     results = [
         json.loads((tmp_path / f"result_{rank}.json").read_text(encoding = "utf-8"))
         for rank in range(nproc)
-    ]
+    ][-nproc // pp :]  # the last pipeline stage runs the trainer
     # tp is the inner mesh dim: ranks 2k and 2k + 1 are the tp pair of dp replica k.
-    for dp in range(nproc // 2):
+    for dp in range(len(results) // 2):
         a, b = results[2 * dp], results[2 * dp + 1]
         if peer_rewards_differ:
             assert [a[k]["steps"] for k in a] == [b[k]["steps"] for k in b], (a, b)
+            assert [a[k]["trained"] for k in a] == [
+                b[k]["trained"] for k in b
+            ], "peers train other rows"
+            assert all(a[k]["trained"] for k in a)
         else:
             assert a == b, "tp ranks disagree on their rollouts"
     replicas = results[::2]
     for algo in ("grpo", "rloo"):
         steps = len(replicas[0][algo]["steps"])
-        assert steps == 2, replicas[0][algo]
+        assert steps == (1 if explicit else 2), replicas[0][algo]
         seen = 0
         for step in range(steps):
             draws = [res[algo]["draws"][step] for res in replicas]
             scores = [s for d in draws for s in d["scores"]]
+            if explicit:
+                assert len(scores) == 4
             assert len(set(scores)) == len(scores), scores
             expected = _advantages(algo, scores)
             local = len(draws[0]["scores"])

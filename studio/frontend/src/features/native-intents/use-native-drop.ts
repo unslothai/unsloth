@@ -5,6 +5,7 @@ import { registerNativeAttachmentPath, registerNativeModelPath } from "./api";
 import {
   SUPPORTED_DROP_HINT,
   classifyDropPaths,
+  nativeFileName,
 } from "./drop-paths";
 import { nativeDropTargetAt } from "./native-drop-targets";
 import { useNativeIntentStore } from "./store";
@@ -14,8 +15,7 @@ export type NativeModelDropState =
   | { status: "idle" }
   | { status: "valid"; action: "load" | "replace" | "chip" }
   | { status: "attach" }
-  // `reason` explains a refusal the file types alone do not. Absent means the
-  // files themselves are the problem.
+  // An absent reason means the files themselves are the problem.
   | { status: "invalid"; reason?: string };
 
 interface NativeModelDropOptions {
@@ -58,8 +58,6 @@ function canAutoLoadModel(options: NativeModelDropOptions): boolean {
   );
 }
 
-/** Anything this handler would otherwise act on. "none" and "unsupported"
- * already have their own answers. */
 function isActionableKind(
   dropped: ReturnType<typeof classifyDropPaths>,
 ): boolean {
@@ -122,32 +120,28 @@ interface RegisteredDrop {
   images: NativeIntent[];
   audio: NativeIntent[];
   video: NativeIntent[];
-  docsFailed: number;
-  imagesFailed: number;
-  audioFailed: number;
-  videoFailed: number;
-  error?: Error;
+  failures: string[];
 }
 
-// Per path, so one bad file does not discard siblings that already registered.
+// Per path, so one bad file keeps its siblings.
 async function registerEach(paths: string[]) {
   const settled = await Promise.allSettled(
     paths.map(registerNativeAttachmentPath),
   );
-  const intents = settled.flatMap((result) =>
-    result.status === "fulfilled" ? [result.value] : [],
-  );
-  const rejection = settled.find((result) => result.status === "rejected");
-  return {
-    intents,
-    failed: settled.length - intents.length,
-    error:
-      rejection && rejection.status === "rejected"
-        ? rejection.reason instanceof Error
-          ? rejection.reason
-          : new Error(String(rejection.reason))
-        : undefined,
-  };
+  const intents: NativeIntent[] = [];
+  const failures: string[] = [];
+  settled.forEach((result, index) => {
+    if (result.status === "fulfilled") {
+      intents.push(result.value);
+    } else {
+      const reason =
+        result.reason instanceof Error
+          ? result.reason.message
+          : String(result.reason);
+      failures.push(`${nativeFileName(paths[index])}: ${reason}`);
+    }
+  });
+  return { intents, failures };
 }
 
 async function registerDroppedAttachments(
@@ -186,24 +180,23 @@ async function registerDroppedAttachments(
     registerEach(audioPaths),
     registerEach(videoPaths),
   ]);
+  const skipped = dropped.kind === "attach" ? dropped.skipped : [];
   return {
     docs: docs.intents,
     images: images.intents,
     audio: audio.intents,
     video: video.intents,
-    docsFailed: docs.failed,
-    imagesFailed: images.failed,
-    audioFailed: audio.failed,
-    videoFailed: video.failed,
-    error:
-      docs.error ??
-      images.error ??
-      audio.error ??
-      video.error,
+    failures: [
+      ...skipped.map((name) => `${name}: Unsupported file type`),
+      ...docs.failures,
+      ...images.failures,
+      ...audio.failures,
+      ...video.failures,
+    ],
   };
 }
 
-// None of these can happen mid native drag; a click or a window switch clears a stuck overlay.
+// None of these fire mid native drag, so they safely clear a stuck overlay.
 const WINDOW_RESET_EVENTS = ["blur", "focus", "pointerdown"] as const;
 
 function sameDropState(
@@ -236,12 +229,12 @@ export function useNativeModelDrop(
     }
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    // "over" carries no paths, so keep the ones announced on "enter".
+    // "over" carries no paths, so keep those from "enter".
     let draggedPaths: string[] = [];
-    // "over" fires per cursor move; returning `prev` makes React bail out.
+    // Returning `prev` makes React bail out on each cursor move.
     const publish = (next: NativeModelDropState) =>
       setDropState((prev) => (sameDropState(prev, next) ? prev : next));
-    // A missed "leave" left the overlay stuck (#19346); a live drag brings it back on its next "over".
+    // A missed "leave" left the overlay stuck (#19346).
     const clearOverlay = () => publish({ status: "idle" });
     for (const type of WINDOW_RESET_EVENTS) {
       globalThis.window?.addEventListener(type, clearOverlay);
@@ -276,7 +269,7 @@ export function useNativeModelDrop(
             toast.error(SUPPORTED_DROP_HINT);
             return;
           }
-          // Before the model branch: this view loads nothing, so a GGUF must not replace the model.
+          // Must precede the model branch: this view must not replace the model with a GGUF.
           if (
             currentOptions.dropsUnsupportedReason &&
             isActionableKind(dropped)
@@ -332,22 +325,35 @@ export function useNativeModelDrop(
               });
               return;
             }
-            // Hold the send gate across registration, or Enter sends the text without the attachment.
+            // Hold the send gate across registration, or Enter sends without the attachment.
             const store = useNativeIntentStore.getState();
+            // Call before the finally releases the gates, so a parked send is cancelled.
+            const failRegistration = (key?: string) => {
+              if (!key) {
+                return;
+              }
+              if (needsComposerAttachments) {
+                store.failImageDropRegistration(key);
+              }
+              if (needsAudio) {
+                store.failAudioDropRegistration(key);
+              }
+              if (needsVideo) {
+                store.failVideoDropRegistration(key);
+              }
+            };
             if (needsComposerAttachments) store.beginImageDropRegistration();
             if (needsAudio) store.beginAudioDropRegistration();
             if (needsVideo) store.beginVideoDropRegistration();
             try {
               const registered = await registerDroppedAttachments(dropped);
               const latestOptions = optionsRef.current;
-              // Callbacks only enqueue by target key, so a drop outliving this listener still lands.
+              // Callbacks enqueue by target key, so a drop outliving this listener still lands.
               const attachOptions =
                 !disposed &&
                 latestOptions.attachmentScope === currentOptions.attachmentScope
                   ? latestOptions
                   : currentOptions;
-              // Documents first: a vision-less model throws on the image and
-              // aborts the batch, which would discard them.
               const composerAttachments = [
                 ...registered.docs,
                 ...registered.images,
@@ -357,53 +363,21 @@ export function useNativeModelDrop(
               } else if (registered.images.length > 0) {
                 await attachOptions.onAttachImages?.(registered.images);
               }
-              const failureKey = attachOptions.attachmentTargetKey;
-              if (registered.imagesFailed > 0 && failureKey) {
-                store.failImageDropRegistration(failureKey);
-              }
-              if (registered.audioFailed > 0 && failureKey) {
-                store.failAudioDropRegistration(failureKey);
-              }
-              if (registered.videoFailed > 0 && failureKey) {
-                store.failVideoDropRegistration(failureKey);
-              }
-              // A failed document cancels the parked send, or the draft goes out partial.
-              if (registered.docsFailed > 0 && failureKey) {
-                if (needsComposerAttachments) {
-                  store.failImageDropRegistration(failureKey);
-                }
-                if (needsAudio) store.failAudioDropRegistration(failureKey);
-                if (needsVideo) store.failVideoDropRegistration(failureKey);
-              }
               if (registered.audio.length > 0) {
                 await attachOptions.onAttachAudio?.(registered.audio);
               }
               if (registered.video.length > 0) {
                 await attachOptions.onAttachVideo?.(registered.video);
               }
-              if (
-                registered.docsFailed +
-                  registered.imagesFailed +
-                  registered.audioFailed +
-                  registered.videoFailed >
-                0
-              ) {
-                toast.error("Could not attach dropped files", {
-                  description:
-                    registered.error?.message ?? "Some files were skipped.",
+              if (registered.failures.length > 0) {
+                failRegistration(attachOptions.attachmentTargetKey);
+                toast.error("Could not attach these files", {
+                  description: registered.failures.join("\n"),
+                  classNames: { description: "max-h-[40vh] overflow-y-auto" },
                 });
               }
             } catch (error) {
-              const failureKey = currentOptions.attachmentTargetKey;
-              if (needsComposerAttachments && failureKey) {
-                store.failImageDropRegistration(failureKey);
-              }
-              if (needsAudio && failureKey) {
-                store.failAudioDropRegistration(failureKey);
-              }
-              if (needsVideo && failureKey) {
-                store.failVideoDropRegistration(failureKey);
-              }
+              failRegistration(currentOptions.attachmentTargetKey);
               toast.error("Could not attach dropped files", {
                 description:
                   error instanceof Error ? error.message : String(error),

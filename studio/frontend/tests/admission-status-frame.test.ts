@@ -36,7 +36,7 @@ test("the live stream routes admission status off the transcript", () => {
   const src = readSrc("features/chat/api/chat-api.ts");
   assert.match(
     src,
-    /parsed\.type === "admission_status"\) \{\s*yield \{ _admissionStatus: parsed \}/,
+    /chunk = normalizeChatGenerationChunkPayload\(parsed\);\s*if \(chunk !== parsed\) \{\s*yield chunk as OpenAIChatChunk;\s*continue;/,
   );
 });
 
@@ -50,6 +50,15 @@ test("the adapter explains a context wait and clears the badge on admission", ()
     src,
     /runtime\.setToolStatus\(threadKey, null, serverCancel\)/,
   );
+});
+
+test("a paused chat names the memory it waits for, live and when reopened", () => {
+  for (const file of ["api/chat-adapter.ts", "runtime-provider.tsx"]) {
+    assert.match(
+      readSrc(`features/chat/${file}`),
+      /admissionStatus\.reason === "context_full"\s*\? translate\("settings\.chat\.admissionContextFull"\)/,
+    );
+  }
 });
 
 test("reopening a queued chat replays and applies admission status", () => {

@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5's request guard prices the denoise phase from G4 measurements once the connector, prompt-row and VAE
-encoder levers are all engaged: 768x512x49 (and the two 6k-token shapes) are admitted on a 6 GiB card, 1280x704x121
-(OOM there) is still refused, and nothing the base overhead admitted is refused."""
-
 from __future__ import annotations
 
 import types
@@ -17,10 +13,10 @@ from core.inference import video as V  # noqa: E402
 from core.inference import video_ltx2 as L  # noqa: E402
 from core.inference import video_ltx25 as v25  # noqa: E402
 
-# Colab G4, 6 GiB free after the ballast, all three levers: what the request guard read
+# Request guard readings in MiB at 6 GiB free.
 FLOOR_6GIB, DECODE_FLOOR_6GIB, AVAILABLE_6GIB = 3_329, 1_124, 5_356
 ENCODER_MIB = 612
-# (width, height, frames) -> rendered at 6 GiB (guards bypassed by a probe)
+# (width, height, frames) -> rendered at 6 GiB with guards bypassed
 CELLS = {
     (768, 512, 49): True,
     (768, 512, 121): True,
@@ -106,7 +102,6 @@ def _guard(shape, denoise_mib):
 def test_6gib_admits_exactly_the_shapes_that_rendered_there(shape):
     state = _state()
     assert (_guard(shape, _price(state, shape)) is None) == CELLS[shape]
-    # the base overhead refuses every one of them
     assert _guard(shape, None) is not None
 
 
@@ -120,7 +115,7 @@ def test_price_covers_the_measured_peaks_plus_what_grew_outside_torch():
     }
     for shape, over_floor in measured.items():
         assert _price(state, shape) >= over_floor + 564
-    # the connector phase (424 MiB over the floor, any shape) is covered even for a tiny clip
+    # 424 MiB is the connector phase's peak over the floor, at any shape.
     assert _price(state, (256, 256, 9)) >= 424 + 564
 
 
@@ -200,8 +195,6 @@ def test_without_a_price_the_guard_is_unchanged():
     ids = ["distilled_cfg1", "distilled_cfg3", "dev_cfg3", "dev_cfg1"],
 )
 def test_only_the_measured_distilled_two_stage_render_without_cfg_is_priced(dev, cfg, priced):
-    """CFG batches the negative rows beside the positive ones and the dev checkpoint renders in one stage outside the
-    connector reuse: neither releases the prompt rows, so both keep the base overhead (refused at 6 GiB, as before)."""
     state = _state()
     state.pipe._unsloth_ltx25_dev = dev
     shape = (768, 512, 49)
@@ -220,7 +213,6 @@ def test_the_measured_peak_key_names_the_engaged_levers(monkeypatch):
     assert V._memory_levers_key(state) == {"memory_levers": "lean_connectors,parked_vae_encoder"}
     monkeypatch.setenv(L.LTX2_PARK_VAE_ENCODER_ENV, "0")
     state.pipe.connectors = types.SimpleNamespace()
-    # nothing engaged: no entry, so the key (and its peaks) is the one a load without the levers always had
     assert V._memory_levers_key(state) == {}
 
 
@@ -235,7 +227,6 @@ def no_release_binding(monkeypatch):
 def test_without_the_storage_binding_nothing_is_released_and_nothing_is_discounted(
     no_release_binding,
 ):
-    """torch 2.4 / 2.6 lack ``_storage_Use_Count``: the rows stay allocated, so the measured price must not apply."""
     assert not v25.prompt_rows_release_supported()
     rows = torch.zeros(4, 8)
     assert (
@@ -287,7 +278,6 @@ def test_the_peak_key_names_released_rows_only_where_they_are_released(why, monk
     "fps, priced", [(None, True), (24, True), (30, True), (12, False), (1, False)]
 )
 def test_a_frame_rate_below_the_measured_one_keeps_the_base_overhead(fps, priced):
-    """LTX-2.5's audio latent length is frames / fps: a 121-frame clip at 1 fps carries 24x the audio tokens of the
-    measured 24 fps render, so only the measured rate and above get the measured price."""
+    """Audio latent length is frames / fps, so a lower fps carries more audio tokens."""
     shape = (768, 512, 49)
     assert (_price(_state(), shape, fps = fps) is not None) == priced

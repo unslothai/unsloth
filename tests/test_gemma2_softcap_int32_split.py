@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Gemma2 softcap attention keeps each compiled call under 2**31 score elements, else int32 wraps."""
-
 import types
 
 import pytest
@@ -106,7 +104,7 @@ def _raising_compiled(monkeypatch, error):
         calls["compiled"] += 1
         raise error
 
-    def eager(Q, K, V, causal_mask, self, bsz, q_len):
+    def eager(Q, *_):
         calls["eager"] += 1
         return Q[:, 0]
 

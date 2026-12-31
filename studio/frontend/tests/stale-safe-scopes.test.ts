@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// #10288: a leaf still mounted from the outgoing thread re-renders before React unmounts it and
-// reads the incoming thread through its old index. assistant-ui 0.12 threw there and took down the app.
+// #10288: outgoing-thread leaves read the incoming thread by old index; must not throw.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -23,7 +22,6 @@ function lookup<T>(items: readonly T[], index: number): T {
   return items[index];
 }
 
-/** A message client whose `part({ index })` throws exactly as assistant-ui's tapClientLookup does. */
 function message(name: string, parts: string[] = ["text"]) {
   return {
     name,
@@ -52,14 +50,12 @@ test("New chat: the outgoing reply row keeps its message instead of throwing on 
     resolve(thread([message("user"), message("assistant")])).name,
     "assistant",
   );
-  // switchToNewThread() installs an empty thread while the row at index 1 is still mounted.
   const empty = thread([]);
   assert.throws(
     () => empty.message({ index: 1 }),
     /Index 1 out of bounds \(length: 0\)/,
   );
   assert.equal(resolve(empty).name, "assistant");
-  // Opening a saved chat that is shorter, or still loading, is the same window.
   assert.equal(resolve(thread([message("other user")])).name, "assistant");
 });
 
@@ -84,7 +80,6 @@ test("a part leaf past the incoming message's parts keeps its last part instead 
     resolve(thread([message("u"), streaming])).part({ index: 1 }),
     "streaming.text",
   );
-  // The chat opened mid-reply has one part at that message index.
   const saved = message("saved", ["text"]);
   assert.throws(
     () => saved.part({ index: 1 }),
@@ -95,13 +90,11 @@ test("a part leaf past the incoming message's parts keeps its last part instead 
   assert.equal(row.part({ index: 1 }), "streaming.text");
   assert.equal(row.part({ index: 0 }), "saved.text");
   assert.equal(row.part({ toolCallId: "call_0" }), "saved.tool");
-  // One wrapper per message client, so the scope's identity is stable across reads.
   assert.equal(resolve(thread([message("u"), saved])), row);
 });
 
 test("wrapping a real assistant-ui client proxy reads through it without tripping Proxy invariants", () => {
-  // Shaped like @assistant-ui/store's ClientProxyHandler: an empty target, and a
-  // getOwnPropertyDescriptor (BaseProxyHandler) that reports every key as non-configurable.
+  // Mimics assistant-ui's ClientProxyHandler: empty target, all keys reported non-configurable.
   const OUTPUT = Symbol("assistant-ui.store.getValue");
   const impl: Record<PropertyKey, unknown> = {
     ...message("assistant", ["text"]),

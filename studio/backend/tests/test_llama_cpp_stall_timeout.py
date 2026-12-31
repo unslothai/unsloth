@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""httpcore snapshots the read timeout at body start, so the stall timeout must be re-read per call."""
+"""httpcore snapshots the read timeout at body start, so re-read it per call."""
 
 from __future__ import annotations
 
@@ -37,7 +37,6 @@ class _Obj:
 
 
 def _install(response, clock, silent_stream):
-    """Wire fake client/pool so _install_cancel_aware_read finds the stream; return the wrapped stream.read."""
     inner = _Obj()
     inner._network_stream = silent_stream
     connection = _Obj()
@@ -54,7 +53,7 @@ def _install(response, clock, silent_stream):
     if "response" in sig.parameters:
         LlamaCppBackend._install_cancel_aware_read(client, cancel_event, response)
     else:
-        # Pre-fix signature: the stall assertion then fails, proving the bug.
+        # The pre-fix signature makes the stall assertion fail.
         LlamaCppBackend._install_cancel_aware_read(client, cancel_event)
     return silent_stream.read
 
@@ -77,7 +76,7 @@ def test_stall_timeout_honored_after_first_token(monkeypatch):
 
     wrapped_read = _install(response, clock, stream)
 
-    # httpcore still passes the stale prefill timeout it snapshotted at body start.
+    # httpcore still passes the stale prefill timeout.
     with pytest.raises(httpcore.ReadTimeout):
         wrapped_read(65536, timeout = _PREFILL_TIMEOUT)
 
@@ -136,8 +135,6 @@ def _progress_event(processed: int) -> str:
 
 
 def _run(events, clock):
-    """Drain _iter_text_cancellable over ``events``, 200s of fake time apart."""
-
     class Response:
         request = _types.SimpleNamespace(extensions = {"timeout": {"read": _PREFILL_TIMEOUT}})
 
@@ -161,7 +158,7 @@ def _run(events, clock):
 
 
 def test_advancing_prefill_progress_extends_the_first_token_deadline(monkeypatch):
-    """A prompt that keeps prefilling past the window is not a hang (#9037)."""
+    """#9037"""
     clock = {"t": 0.0}
     monkeypatch.setattr(llama_cpp_mod.time, "monotonic", lambda: clock["t"])
 
@@ -172,7 +169,6 @@ def test_advancing_prefill_progress_extends_the_first_token_deadline(monkeypatch
 
 
 def test_repeated_prefill_progress_still_times_out(monkeypatch):
-    """A server replaying one progress value is stuck, not prefilling."""
     clock = {"t": 0.0}
     monkeypatch.setattr(llama_cpp_mod.time, "monotonic", lambda: clock["t"])
 
@@ -181,7 +177,6 @@ def test_repeated_prefill_progress_still_times_out(monkeypatch):
 
 
 def test_prefill_without_progress_events_still_times_out(monkeypatch):
-    """Content-free events alone are not proof of life: the window still applies."""
     clock = {"t": 0.0}
     monkeypatch.setattr(llama_cpp_mod.time, "monotonic", lambda: clock["t"])
 
@@ -191,7 +186,6 @@ def test_prefill_without_progress_events_still_times_out(monkeypatch):
 
 
 def test_prefill_timeout_used_when_no_live_override(monkeypatch):
-    """Without a lowered live timeout, the wrapper honors the passed prefill timeout, so the normal first-token wait is unchanged."""
     clock = {"t": 0.0}
     monkeypatch.setattr(llama_cpp_mod.time, "monotonic", lambda: clock["t"])
 

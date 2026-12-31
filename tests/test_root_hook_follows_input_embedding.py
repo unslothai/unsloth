@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The root dispatch hook runs where the input embedding lives, not on the first device in
-the map, so attention_mask follows input_ids."""
 
 from types import SimpleNamespace
 
@@ -87,8 +85,7 @@ def test_model_without_embedding_accessor_is_untouched():
 
 
 def test_native_and_multimodal_models_are_untouched():
-    """Native code moves the mask itself; the root hook moves every input, so a vision or
-    audio tower would get its tensors on the text card."""
+    """Native code moves the mask itself; moving every input would put tower tensors on the text card."""
     align = _helper()
     split = {"model.layers.1": 2, "model.embeddings": 1, "lm_head": 2, "model.layers.0": 0}
     native = _model(split, 0, torch.device("cuda", 1), cls = SimpleNamespace)
@@ -102,7 +99,7 @@ def test_native_and_multimodal_models_are_untouched():
 
 
 def test_omni_config_with_nested_towers_is_untouched():
-    """Omni checkpoints keep vision / audio under thinker_config; they are still multimodal."""
+    """Omni checkpoints keep vision / audio under thinker_config."""
     align = _helper()
     split = {"model.layers.1": 2, "model.embeddings": 1, "lm_head": 2, "model.layers.0": 0}
     config = SimpleNamespace(thinker_config = SimpleNamespace(vision_config = SimpleNamespace()))
@@ -115,7 +112,6 @@ def test_omni_config_with_nested_towers_is_untouched():
     "tower", ["vision_encoder_config", "audio_encoder_config", "encoder_config"]
 )
 def test_encoder_spelled_tower_configs_are_untouched(tower):
-    """The same spellings _uses_flash_attention_for_generation already treats as non-language."""
     align = _helper()
     split = {"model.layers.1": 2, "model.embeddings": 1, "lm_head": 2, "model.layers.0": 0}
     multimodal = _model(

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A gallery video as an input: one frame as PNG, or its audio track as an audio input."""
-
 from __future__ import annotations
 
 import io
@@ -65,7 +63,7 @@ def test_frames_pick_first_last_and_a_time():
 
 
 def test_frame_times_count_from_a_stream_that_does_not_start_at_zero(tmp_path):
-    # Frame i is grey (i * 30) at 8 fps, with timestamps starting at 1 s: 0.5 s is still frame 4.
+    # Frame i is grey (i * 30) at 8 fps, and timestamps start at 1 s.
     av = pytest.importorskip("av")
     np = pytest.importorskip("numpy")
     path = tmp_path / "offset.mp4"
@@ -82,7 +80,7 @@ def test_frame_times_count_from_a_stream_that_does_not_start_at_zero(tmp_path):
         for packet in stream.encode():
             out.mux(packet)
     with av.open(str(path)) as src:
-        assert src.streams.video[0].start_time  # the fixture really is offset
+        assert src.streams.video[0].start_time
     for at, grey in (("first", 0), ("0.5", 120), ("0", 0), ("last", 210)):
         assert abs(_grey(video_gallery.frame_png(path, at)) - grey) <= 12, at
 
@@ -146,8 +144,19 @@ def test_a_silent_video_has_no_audio_track_to_extract():
     assert list(run_as(ALICE, audio_inputs.inputs_dir).iterdir()) == []
 
 
+def test_a_clip_with_a_damaged_header_gets_the_same_plain_error():
+    data = bytearray(_real_mp4_bytes(frames = 4, size = (64, 48), rate = 4))
+    data[data.index(b"hdlr") - 4] = 0xFF
+    url = f"/api/inference/video/gallery/{_clip(bytes(data))}/frame"
+    with _client(ALICE) as client:
+        for at in ("first", "last", "0.5"):
+            broken = client.get(url, params = {"at": at})
+            assert broken.status_code == 400
+            assert broken.json()["detail"] == "This clip could not be decoded."
+
+
 def test_a_frame_png_keeps_pillows_default_encoding(monkeypatch, tmp_path):
-    # MCP gates on these bytes (INLINE_CAP, MAX_IMAGE_BYTES): a larger encoding could flip an inline preview to a link.
+    # MCP gates on PNG byte size, so a larger encoding could turn an inline preview into a link.
     from core.inference import image_gallery
 
     av = pytest.importorskip("av")

@@ -148,7 +148,7 @@ MOCK
     chmod +x "$_FAKE_ROCM_DIR/bin/hipconfig"
 }
 
-# install.sh queries three package names in ONE rpm call, so the mock answers per argument.
+# install.sh queries three packages in one rpm call, so the mock answers per argument.
 add_rpm_package() {
     printf '%s\n' "$1" > "$_MOCK_DIR/.rpm-pkg"
     printf '%s\n' "$2" > "$_MOCK_DIR/.rpm-ver"
@@ -222,8 +222,7 @@ _BASE="https://download.pytorch.org/whl"
 
 echo "=== test_rocm_no_version_arch_route ==="
 
-# get_torch_index_url runs in a command substitution, so it returns cpu and defers to the
-# parent-shell reroute.
+# get_torch_index_url runs in a substitution, so it returns cpu; the parent reroutes.
 reset_host gfx1201
 assert_eq "no version + mapped arch still returns cpu from the function" \
     "$_BASE/cpu" "$(run_index)"
@@ -247,7 +246,6 @@ add_rocm_bin_hipconfig "6.4.43483-0"
 assert_eq "supported version still picks the versioned leaf" \
     "$_BASE/rocm6.4" "$(run_index)"
 
-# gfx906 has only generic rocmX.Y leaves, so without a version there is nothing to route to.
 reset_host gfx906
 assert_eq "unmapped arch with no version stays cpu" "$_BASE/cpu" "$(run_index)"
 _w=$(run_warnings)
@@ -280,7 +278,7 @@ _gate=$(grep -c '_amd_no_rocm_version_reroute' "$INSTALL_SH")
 assert_eq "install.sh wires the no-version reroute state" "yes" \
     "$([ "$_gate" -ge 4 ] && echo yes || echo "no ($_gate refs)")"
 
-# Probes enumerate in kernel order, so taking the first token can pick the APU's arch.
+# Probes enumerate in kernel order, so the first token can be the APU's arch.
 assert_eq "duplicate agents agree on a family"     "gfx120X-all" "$(run_family 'gfx1201
 gfx1201')"
 assert_eq "two cards in one family agree on it"     "gfx120X-all" "$(run_family 'gfx1201
@@ -291,7 +289,7 @@ assert_eq "an unmappable agent rejects the whole host"     "REJECTED" "$(run_fam
 gfx906')"
 assert_eq "an empty probe is rejected" "REJECTED" "$(run_family '')"
 
-# setup.sh prefers this arch over its own visibility-aware pick, so only answer for one card.
+# setup.sh prefers this arch over its own pick, so only answer for one card.
 assert_eq "duplicate agents are one device and name it"     "gfx1201" "$(run_sole_arch 'gfx1201
 gfx1201')"
 assert_eq "two cards in one family name neither"     "REJECTED" "$(run_sole_arch 'gfx1201
@@ -313,13 +311,12 @@ assert_contains "same-family pair names the family, not a card" "gfx120X-all" "$
 assert_eq "the export is guarded on a single named card" "yes"     "$(grep -q 'export UNSLOTH_ROCM_GFX_ARCH="\$_linux_inferred_gfx"' "$INSTALL_SH" &&        grep -c 'if \[ -n "\$_linux_inferred_gfx" \]; then' "$INSTALL_SH" >/dev/null &&        echo yes || echo no)"
 assert_eq "the torch constraint is chosen off the family" "yes"     "$(grep -q 'gfx120X-all|gfx1151|gfx1150|gfx1152|gfx103X-all|gfx110X-all)' "$INSTALL_SH" && echo yes || echo no)"
 
-# HIP reports gfx1201:sramecc+:xnack-; anything downstream that does not strip the suffix
-# strands the host on CPU.
+# HIP adds suffixes like :sramecc+:xnack-; unstripped, the host is stranded on CPU.
 assert_eq "a gcnArchName suffix normalises to the bare arch" "gfx1201"     "$(run_sole_arch 'gfx1201:sramecc+:xnack-')"
 assert_eq "the suffixed arch would not map on its own" "REJECTED"     "$(PATH="$_MOCK_DIR:$_TOOLS_DIR" bash -c ". '$_FUNC_FILE'; _amd_arch_index_family_for_gfx 'gfx1201:sramecc+:xnack-' || echo REJECTED" 2>/dev/null)"
 assert_eq "the override reroute normalises before the case table" "yes"     "$(grep -q '_linux_inferred_gfx=\$(_amd_sole_index_arch "\$_linux_inferred_gfx")' "$INSTALL_SH" && echo yes || echo no)"
 
-# The EXIT trap rm -rf's the memo path, so an inherited value must be cleared first.
+# The EXIT trap rm -rf's the memo path, so clear an inherited value first.
 _reset_block=$(sed -n '/^# Clear inherited cleanup targets before installing traps\./,/^trap _on_install_exit EXIT/p' "$INSTALL_SH")
 assert_contains "the memo dir is cleared before the traps" '_ROCM_TAG_MEMO_DIR=""' "$_reset_block"
 assert_contains "the memo path is cleared before the traps" '_ROCM_TAG_MEMO=""' "$_reset_block"

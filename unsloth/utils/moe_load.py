@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Opt-in UNSLOTH_LOG_MOE_LOAD=N: log hard top-k MoE routing load every N optimizer steps.
-
-Hooks the outer model's router logits, so a checkpoint recompute (which reruns layers, never the
-outer forward) counts each micro batch once. Besides the max / mean expert load it logs what expert
-parallel would see at ep = 2 / 4 / 8: the busiest rank over the mean rank for Unsloth's contiguous
-placement and for a load-aware (greedy) one, and the experts that got no token. With
-UNSLOTH_LOG_MOE_LOAD_DUMP=path each logged window's raw per layer counts are appended to path as one
-JSON line (path.rank<r> under torch.distributed). No collective is run: under data parallel every
-rank reports the routing of its own share of the batch."""
+"""Opt-in UNSLOTH_LOG_MOE_LOAD=N: log MoE routing load every N optimizer steps, each rank for its own batch."""
 
 __all__ = [
     "MoERoutingLoad",

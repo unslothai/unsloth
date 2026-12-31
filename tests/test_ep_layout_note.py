@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""ep_size_for / ep_layout_note (models/ep_native.py) over the routed expert counts of the MoE families expert
-parallel shards: the picked ep divides the world and the experts with at least 2 per rank and is the largest such;
-the rank-0 warning fires exactly when a rank would hold only zero padding experts, and names a layout that
-spreads the rows over every rank. CPU only, no model."""
 
 import os
 import sys
@@ -15,7 +11,6 @@ from unsloth_models_loader import load_models_module  # noqa: E402
 
 epn = load_models_module("ep_native")
 
-# Routed experts per MoE block of real checkpoints of the families tests/test_ep_moe_families_gloo.py covers.
 FAMILY_EXPERTS = {
     "mixtral (8x7B, 8x22B)": 8,
     "llama4 (Scout)": 16,
@@ -84,15 +79,13 @@ def test_mixtral_ep8_names_ep4_with_the_same_bytes():
 
 
 def test_uneven_but_no_idle_rank_is_quiet():
-    # Qwen1.5-MoE's 60 at ep=8: 8 per rank, the last rank has 4 real + 4 padding experts, none idle.
     assert epn.ep_layout_note(60, 8, 8) is None
     assert epn.ep_size_for(60, 8) == 4
 
 
 def test_per_expert_lists_use_their_own_layout():
-    # transformers 4.x ModuleList: ceil(E / ep) per rank, no minimum of 2, so 8 experts at ep=8 keep 1 each.
+    # transformers 4.x ModuleList: no minimum of 2 experts per rank.
     assert epn.ep_layout_note(8, 8, 8, per_rank = 1) is None
-    # 6 at ep=4 keep 2 each: ranks 0-2 hold them, rank 3 none.
     note = epn.ep_layout_note(6, 4, 4, per_rank = 2)
     assert note is not None and "1 of 4 ranks" in note, note
 

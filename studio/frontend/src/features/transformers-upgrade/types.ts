@@ -5,9 +5,7 @@ export interface TransformersUpgradeInfo {
   model_type: string;
   pypi_version?: string | null;
   supported_in_pypi?: boolean;
-  /** transformers main ships it; installable from main after consent when main_version is set. */
   supported_in_main?: boolean;
-  /** transformers main version (a .devN string) at check time. */
   main_version?: string | null;
 }
 
@@ -18,15 +16,11 @@ export interface TransformersUpgradeCheck {
   requiresTrustRemoteCode: boolean;
   customCodeFallback?: boolean;
   latestTierActive: boolean;
-  /** The latest sidecar forces 16-bit. */
   forces16Bit: boolean;
-  /** The latest sidecar still loads this model in bnb 4-bit, so installing it keeps QLoRA. */
   sidecarKeeps4Bit?: boolean;
-  /** The checkpoint resumes only in 4-bit, which installing would remove. Set only for resumes. */
   installBreaksExactResume: boolean;
 }
 
-/** Same four fields the remote-code scan takes, so both read the same config.json. */
 export interface ModelCachePin {
   preferLocalCache?: boolean;
   modelLocalPath?: string | null;

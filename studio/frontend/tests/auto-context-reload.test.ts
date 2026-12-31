@@ -109,15 +109,20 @@ test("Manual with fixed layers keeps the resident context only on a same-model A
   // Both the load and the config page resolve an unset per-model mode before asking.
   assert.match(
     RUNTIME,
-    /loadCustomContextLength =\s*fixedLayerContextPin\(\{\s*isGguf: isGguf && !switchingModelOrVariant,\s*gpuMemoryMode: loadGpuMemoryMode,\s*gpuLayers: loadGpuLayers,\s*customContextLength: loadCustomContextLength,\s*activeLoadedContext: loadContextLength,\s*\}\) \?\? loadCustomContextLength;/,
+    /loadCustomContextLength =\s*fixedLayerContextPin\(\{\s*isGguf:\s*isGguf &&\s*!switchingModelOrVariant &&\s*!ggufOnManagedEngine\(true, loadEngineFields\.engine\),\s*gpuMemoryMode: loadGpuMemoryMode,\s*gpuLayers: loadGpuLayers,\s*customContextLength: loadCustomContextLength,\s*activeLoadedContext: loadContextLength,\s*\}\) \?\? loadCustomContextLength;/,
   );
   assert.match(
     RUNTIME,
-    /const loadGpuMemoryMode =\s*pendingLoadConfig\?\.gpuMemoryMode \?\? stateBeforeUnload\.gpuMemoryMode;/,
+    /const loadGpuMemoryMode = pendingLoadConfig\s*\? \(pendingLoadConfig\.gpuMemoryMode \?\? "auto"\)\s*: loadSwitchesModelOrVariant\s*\? "auto"\s*: stateBeforeUnload\.gpuMemoryMode;/,
   );
   assert.equal(
-    CONFIG_PAGE.match(/gpuMemoryMode: (?:loadableConfig|effectiveConfig)\.gpuMemoryMode \?\? gpuMemoryModeFallback,/g)?.length,
+    CONFIG_PAGE.match(/gpuMemoryMode: (?:loadableConfig|effectiveConfig)\.gpuMemoryMode \?\? "auto",/g)?.length,
     2,
+  );
+  assert.match(CONFIG_PAGE, /isGguf: target\.isGguf === true && !onManagedEngine,\s*gpuMemoryMode: loadableConfig/);
+  assert.match(
+    CONFIG_PAGE,
+    /target\.isGguf === true && !ggufOnManagedEngine\(true, effectiveConfig\.engine\),\s*gpuMemoryMode: effectiveConfig/,
   );
 });
 

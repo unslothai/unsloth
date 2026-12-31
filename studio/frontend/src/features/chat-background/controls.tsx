@@ -2,7 +2,6 @@
 import { useRef, useState } from "react";
 import { Upload01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
@@ -14,6 +13,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
+import { useSliderDraft } from "@/hooks/use-slider-draft";
 import { useT, type TranslationKey } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { MenuTickIcon } from "@/lib/tick-icon";
@@ -120,11 +120,6 @@ export function GlassControls() {
 	return (
 		<SettingsSection
 			title={t("chatBackground.glassTheme")}
-			badge={
-				<Badge variant="accent" className="pt-px pb-0 leading-none">
-					{t("shell.beta")}
-				</Badge>
-			}
 			action={
 				<Switch
 					aria-label={t("chatBackground.glassTheme")}
@@ -258,6 +253,43 @@ const SLIDERS: {
 	{ key: "conversation", label: "chatBackground.conversationVisibility", min: 0, max: 100, unit: "%" },
 	{ key: "blur", label: "chatBackground.blur", min: 0, max: 20, unit: "px" },
 ];
+function WallpaperSlider({
+	label,
+	min,
+	max,
+	unit,
+	value,
+	disabled,
+	onCommit,
+}: {
+	label: string;
+	min: number;
+	max: number;
+	unit: string;
+	value: number;
+	disabled: boolean;
+	onCommit: (value: number) => void;
+}) {
+	const { draft, sliderProps } = useSliderDraft(value, onCommit, undefined, {
+		preview: true,
+	});
+	return (
+		<div className="flex w-52 items-center gap-3">
+			<Slider
+				{...sliderProps}
+				disabled={disabled}
+				aria-label={label}
+				min={min}
+				max={max}
+				step={1}
+			/>
+			<span className="w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+				{draft ?? value}
+				{unit}
+			</span>
+		</div>
+	);
+}
 const errors = {
 	storage: "chatBackground.storageError",
 	file: "chatBackground.fileError",
@@ -276,11 +308,6 @@ export function ChatBackgroundControls() {
 	return (
 		<SettingsSection
 			title={t("chatBackground.title")}
-			badge={
-				<Badge variant="accent" className="pt-px pb-0 leading-none">
-					{t("shell.navigation.newBadge")}
-				</Badge>
-			}
 			action={
 				// With an image: one-word, icon-free actions; empty keeps the icon Upload.
 				<div className="flex max-w-full flex-wrap items-center justify-end gap-2">
@@ -488,21 +515,15 @@ export function ChatBackgroundControls() {
 								: slider;
 						return (
 							<SettingsRow key={slider} className="items-start" label={t(label)}>
-							<div className="flex w-52 items-center gap-3">
-								<Slider
+								<WallpaperSlider
 									disabled={!value || busy}
-									aria-label={t(label)}
+									label={t(label)}
 									min={min}
 									max={max}
-									step={1}
-									value={[adjustments[key]]}
-									onValueChange={([v]) => patchBackground({ [key]: v })}
+									unit={unit}
+									value={adjustments[key]}
+									onCommit={(v) => patchBackground({ [key]: v })}
 								/>
-								<span className="w-12 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-									{adjustments[key]}
-									{unit}
-								</span>
-							</div>
 							</SettingsRow>
 						);
 					})}

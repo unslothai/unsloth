@@ -1,15 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-"""Access to unsloth_zoo.disk_utils that survives an older zoo: the disk guard becomes a no-op, not
-an ImportError, and the Kaggle check still answers correctly."""
+"""Survives an older unsloth_zoo: the disk guard becomes a no-op, not an ImportError."""
 
 import os
 
@@ -25,7 +16,33 @@ __all__ = [
     "estimate_gguf_export_bytes",
     "kaggle_tmp_redirect",
     "HAS_ZOO_DISK_UTILS",
+    "gguf_folder_name",
 ]
+
+_WINDOWS_DEVICES = ("CON", "PRN", "AUX", "NUL") + tuple(
+    f"{port}{number}" for port in ("COM", "LPT") for number in range(1, 10)
+)
+
+
+def gguf_folder_name(name):
+    import re
+
+    base = re.sub(
+        r'[\x00-\x1f<>:"|?*]', "-", str(name).replace("\\", "/").rstrip("/").split("/")[-1]
+    )
+    # Windows paths end at 260 characters, other systems' names (plus "_gguf") at 255 bytes.
+    base = (
+        base[:50]
+        if os.name == "nt"
+        else base.encode("utf-8", "ignore")[:200].decode("utf-8", "ignore")
+    )
+    base = base.strip().rstrip(". ")
+    if not base:
+        base = "model"
+    if base.split(".")[0].rstrip().upper() in _WINDOWS_DEVICES:
+        base = f"{base.split('.')[0].rstrip()}-model"
+    return base
+
 
 try:
     from unsloth_zoo.disk_utils import (
@@ -50,7 +67,7 @@ except ImportError:
     _TRUE = ("1", "true", "yes", "on")
 
     def is_kaggle_environment():
-        # Kept in step with unsloth_zoo.disk_utils: KAGGLE_USERNAME etc. are also set by CLI users locally.
+        # Keep in step with unsloth_zoo.disk_utils: CLI users also set KAGGLE_USERNAME locally.
         override = os.environ.get("UNSLOTH_IS_KAGGLE", None)
         if override is not None:
             return str(override).strip().lower() in _TRUE
@@ -85,7 +102,7 @@ except ImportError:
             return None
 
     def logical_numel(param, name = ""):
-        # Packed storage cannot be unpacked without the zoo, so report numel(); barely reachable.
+        # Packed storage cannot be unpacked without unsloth_zoo, so report numel().
         try:
             return int(param.numel())
         except Exception:

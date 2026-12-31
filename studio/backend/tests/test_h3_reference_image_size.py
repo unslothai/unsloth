@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 ref2va reference images reach the VAE and the vision tower at the size Studio fitted.
-
-The Diffusers half runs the real modular blocks (no weights): the Ref2VA setup step, the vision
-features the text-encoder step builds, and the reference VAE encode step with its encoder stubbed
-to record the pixels it is handed.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -28,7 +21,7 @@ Image = pytest.importorskip("PIL.Image")
 
 
 def _spec_size(w: int, h: int, gen_w: int, gen_h: int, policy: str) -> tuple[int, int]:
-    """The reference sizing rule, written out independently of Studio's implementation."""
+    """The sizing rule is written independently of Studio's implementation."""
     if policy == H3_REF_SIZE_MATCH:
         scale = min(1.0, math.sqrt((gen_w * gen_h) / (w * h)))
     else:
@@ -58,16 +51,16 @@ def _image(
 
 
 SOURCES = [
-    (6000, 4000),  # 3:2
-    (4000, 5000),  # 4:5
-    (3000, 3000),  # 1:1
-    (4096, 2304),  # 16:9
-    (2304, 4096),  # 9:16
-    (800, 600),  # smaller than the generation area: never upscaled
+    (6000, 4000),
+    (4000, 5000),
+    (3000, 3000),
+    (4096, 2304),
+    (2304, 4096),
+    (800, 600),
     (640, 360),
-    (1500, 1000),  # short edge under 2048: "max" keeps it
+    (1500, 1000),
     (2048, 2048),
-    (5120, 1280),  # 4:1
+    (5120, 1280),
 ]
 GENERATIONS = [(960, 544), (544, 960), (1344, 768), (832, 480)]
 
@@ -78,7 +71,7 @@ GENERATIONS = [(960, 544), (544, 960), (1344, 768), (832, 480)]
 def test_fit_follows_the_sizing_rule_and_never_upscales(source, gen, policy):
     calls = []
 
-    class Source:  # only the size matters here; test_fit_uses_lanczos covers the pixels
+    class Source:
         size = source
 
         def resize(
@@ -107,8 +100,6 @@ def test_fit_uses_lanczos():
     expected = source.resize(fitted.size, Image.LANCZOS)
     assert fitted.tobytes() == expected.tobytes()
 
-
-# ---- Diffusers: the live Ref2VA blocks ---------------------------------------------------------
 
 blocks_mod = pytest.importorskip("diffusers.modular_pipelines.minimax_h3")
 
@@ -147,7 +138,7 @@ def _run_setup(pipe, images, gen):
 
 
 def _vision_token_counts(pipe, normalized):
-    """Token counts the text-encoder step derives, through the hosted checkpoint's processor config."""
+    """Token counts are derived through the hosted checkpoint's processor config."""
     transformers = pytest.importorskip("transformers")
     processor = types.SimpleNamespace(
         image_processor = transformers.Qwen2VLImageProcessor(
@@ -165,7 +156,6 @@ def _vision_token_counts(pipe, normalized):
 
 
 def _vae_input_sizes(pipe, normalized, monkeypatch):
-    """(width, height) of every image the reference encode step hands the video VAE."""
     torch = pytest.importorskip("torch")
     from diffusers.modular_pipelines import PipelineState
     from diffusers.modular_pipelines.minimax_h3 import encoders
@@ -227,8 +217,62 @@ def test_vae_and_vision_tower_see_the_fitted_images(policy, monkeypatch):
     assert "resize" not in vars(pipe.image_processor)
 
 
+@pytest.mark.parametrize("policy", ["match", "max"])
+def test_ref2va_grid_snap_preserves_valid_boundary_images(monkeypatch, policy):
+    import base64
+    import io
+
+    from core.inference import video
+    from models.inference import VideoGenerateRequest
+
+    pipe = _pipeline()
+    assert keep_h3_reference_image_sizes(pipe) == 1
+    family = video.detect_video_family("", "minimax-h3")
+    gen = (1344, 768)
+
+    def resolve(sources, engine = "diffusers"):
+        images = []
+        for image in sources:
+            buffer = io.BytesIO()
+            image.save(buffer, format = "PNG")
+            images.append("data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode())
+        req = VideoGenerateRequest(
+            prompt = "Animate <Picture 1>", reference_images = images, reference_image_size = policy
+        )
+        return video.VideoBackend._resolve_references(
+            family,
+            "ref2va",
+            engine,
+            req.reference_images,
+            None,
+            None,
+            req.reference_image_size,
+            *gen,
+        ).images
+
+    sources = [_image(1080, 270), _image(270, 1070), _image(640, 360)]
+    monkeypatch.setenv("UNSLOTH_H3_REF_ASPECT_GUARD", "0")
+    old = resolve(sources)
+    with pytest.raises(ValueError, match = "1:4 and 4:1"):
+        _run_setup(pipe, old, gen)
+    monkeypatch.delenv("UNSLOTH_H3_REF_ASPECT_GUARD")
+    normalized = _run_setup(pipe, resolve(sources), gen)
+    sizes = [(1024, 256), (256, 1024), (640, 352)]
+    assert [ref.image.size for ref in normalized] == sizes
+    for source, ref, size in zip(sources, normalized, sizes):
+        assert ref.image.tobytes() == source.resize(size, Image.LANCZOS).tobytes()
+    assert _vae_input_sizes(pipe, normalized, monkeypatch) == sizes
+    with pytest.raises(ValueError, match = "1:4 and 4:1"):
+        _run_setup(pipe, resolve([_image(1120, 256)]), gen)
+    if policy == "match":
+        native = resolve(sources, "sd_cpp")
+        assert [im.tobytes() for im in native] == [im.tobytes() for im in old]
+        gen = (960, 544)
+        (scaled,) = _run_setup(pipe, resolve([_image(2048, 512)]), gen)
+        assert scaled.image.size == (1408, 352)
+
+
 def test_stock_diffusers_rescales_every_image_to_2048(monkeypatch):
-    """What the switch prevents: a "match" reference comes back at the 2048 short edge."""
     gen = (960, 544)
     pipe = _pipeline()
     fitted = [
@@ -240,7 +284,7 @@ def test_stock_diffusers_rescales_every_image_to_2048(monkeypatch):
 
 
 def test_max_on_large_sources_equals_diffusers_alone():
-    """For sources with a short edge of at least 2048, "max" is the released 2048 encode exactly."""
+    """ "max" is exactly the released 2048 encode when the source short edge is at least 2048."""
     gen = (960, 544)
     sources = [_image(6000, 4000, seed = 1), _image(2304, 4096, seed = 2), _image(2048, 2048, seed = 4)]
     stock = _run_setup(_pipeline(), sources, gen)
@@ -259,7 +303,6 @@ def test_switch_is_idempotent_and_scoped_to_the_pipeline():
     switched = type(_find(pipe, "MiniMaxH3Ref2VASetupStep"))
     assert keep_h3_reference_image_sizes(pipe) == 1
     assert type(_find(pipe, "MiniMaxH3Ref2VASetupStep")) is switched
-    # Another pipeline built from the same blocks class keeps the stock step.
     other = _pipeline()
     assert type(_find(other, "MiniMaxH3Ref2VASetupStep")).__name__ == "MiniMaxH3Ref2VASetupStep"
 
@@ -314,11 +357,8 @@ def test_resize_is_restored_when_the_step_raises():
     assert "resize" not in vars(pipe.image_processor)
 
 
-# ---- sd.cpp -------------------------------------------------------------------------------------
-
-
 def test_sd_cpp_max_is_a_no_op_on_fitted_images_and_match_is_not():
-    """Why sd.cpp gets its "max" mode: re-applying its "match" rule to a fitted image resizes it again."""
+    """sd.cpp gets "max" mode because re-applying its "match" rule to a fitted image resizes it again."""
     resized_again = 0
     for gen in GENERATIONS:
         for w in range(256, 6001, 37):

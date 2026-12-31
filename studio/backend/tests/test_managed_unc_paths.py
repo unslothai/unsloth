@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's path checks refuse a UNC or device path before touching the disk."""
-
 import errno
 import os
 from pathlib import Path
@@ -135,7 +133,8 @@ def test_a_folder_scan_refuses_a_unc_path_before_resolving_it(studio_home, unc_c
 
 
 @pytest.mark.parametrize(
-    "field", ["model_path", "transformer_prequant_path", "text_encoder_file", "vae_file"]
+    "field",
+    ["model_path", "pinned_path", "transformer_prequant_path", "text_encoder_file", "vae_file"],
 )
 def test_media_references_refuse_a_unc_path_before_resolving_it(studio_home, unc_calls, field):
     from types import SimpleNamespace

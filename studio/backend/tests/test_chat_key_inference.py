@@ -6,6 +6,7 @@
 import sys
 from pathlib import Path
 
+import pytest
 from datasets import Dataset
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -107,3 +108,83 @@ def test_alias_lines_in_text_do_not_outvote_lower_cardinality_roles():
     result = standardize_chat_format(dataset, num_proc = 1)
     roles = [m["role"] for m in result[0]["messages"]]
     assert roles == ["customer", "agent", "customer", "agent"], roles
+
+
+@pytest.mark.parametrize(
+    ("role_key", "content_key", "user_role", "assistant_role"),
+    [("from", "value", "human", "gpt"), ("role", "content", "user", "assistant")],
+)
+def test_structured_values_keep_the_content_key_and_metadata(
+    role_key, content_key, user_role, assistant_role
+):
+    parts = [{"type": "text", "text": "A question"}]
+    dataset = Dataset.from_list(
+        [
+            {
+                "conversations": [
+                    {role_key: user_role, content_key: parts, "source": "corpus"},
+                    {
+                        role_key: assistant_role,
+                        content_key: [{"type": "text", "text": "An answer"}],
+                        "source": "corpus",
+                    },
+                ]
+            }
+        ]
+    ).to_iterable_dataset()
+    result = next(iter(standardize_chat_format(dataset)))
+    assert result["conversations"][0] == {"role": "user", "content": parts, "source": "corpus"}
+    assert result["conversations"][1]["content"] == [{"type": "text", "text": "An answer"}]
+
+
+def test_null_sharegpt_keys_do_not_override_canonical_chatml():
+    dataset = Dataset.from_list(
+        [{"messages": [{"role": "assistant", "content": "reply", "from": "human", "value": None}]}]
+    )
+    (message,) = standardize_chat_format(dataset, num_proc = 1)[0]["messages"]
+    assert message["role"] == "assistant"
+    assert message["content"] == "reply"
+    assert message.get("from") is None
+    assert message.get("value") is None
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_role", "expected_content"),
+    [
+        (
+            {
+                "role": "assistant",
+                "content": "real reply",
+                "from": "human",
+                "value": [{"type": "text", "text": "metadata"}],
+            },
+            "assistant",
+            "real reply",
+        ),
+        (
+            {
+                "from": "gpt",
+                "value": "real reply",
+                "role": "user",
+                "content": [{"type": "text", "text": "metadata"}],
+            },
+            "assistant",
+            "real reply",
+        ),
+        (
+            {
+                "from": "gpt",
+                "value": "real reply",
+                "role": "user",
+                "content": "metadata",
+            },
+            "assistant",
+            "real reply",
+        ),
+    ],
+)
+def test_known_string_pairs_keep_precedence_over_metadata(message, expected_role, expected_content):
+    dataset = Dataset.from_list([{"messages": [message]}])
+    (result,) = standardize_chat_format(dataset, num_proc = 1)[0]["messages"]
+    assert result["role"] == expected_role
+    assert result["content"] == expected_content

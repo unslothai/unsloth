@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Llama-4 static-cache generate on transformers 5.17 (`block_sequence_ids` to chunked mask)."""
-
 import functools
 import inspect
 import sys
@@ -55,13 +53,7 @@ def _generate(model, cache_implementation):
 
 
 def _wrapper_chain(live):
-    """Every wrapper conftest's `import unsloth` may have stacked, outermost first, then the stock function.
-
-    Unsloth's fix sets `__wrapped__`. unsloth_zoo's patch_transformers_masks wraps whatever it finds
-    (usually Unsloth's fix) without `__wrapped__`, keeping it on `_unsloth_original_create_chunked_causal_mask`,
-    and since unsloth-zoo#1656 it copies that function's signature. The mask mapping still points at
-    the inner Unsloth wrapper, so unwrapping only the outermost layer leaves the fix live.
-    """
+    """Unsloth and unsloth_zoo wrappers may stack; unwrapping only the outer one leaves the fix live."""
     chain = [live]
     stashed = getattr(masking_utils, "_unsloth_original_create_chunked_causal_mask", None)
     if (
@@ -77,7 +69,6 @@ def _wrapper_chain(live):
 
 
 def _point_references_at(monkeypatch, wrappers, original):
-    # The same places _swap_function_references rewrites, through monkeypatch so teardown restores each one.
     def is_wrapper(value):
         return any(value is wrapper for wrapper in wrappers)
 
@@ -123,8 +114,7 @@ def unpatched(monkeypatch):
         _point_references_at(monkeypatch, wrappers, original)
     assert masking_utils.create_chunked_causal_mask is original
     yield original
-    # monkeypatch only restores what existed at setup, so a module first imported during the test
-    # (e.g. modeling_llama4) must be given what a normal import would bind, not this test's wrapper.
+    # Modules first imported during the test must get a normal import's binding, not this test's wrapper.
     for name, namespace in _mask_importer_namespaces().items():
         if name in already_imported:
             continue
@@ -154,7 +144,7 @@ def test_static_cache_generate_matches_dynamic(unpatched):
     try:
         static = _generate(model, "static")
     except AttributeError as e:
-        # 5.9 - 5.10: StaticSlidingWindowLayer lacks max_batch_size, past the mask this fix repairs.
+        # transformers 5.9 - 5.10: StaticSlidingWindowLayer lacks max_batch_size.
         if "max_batch_size" not in str(e):
             raise
         pytest.skip(f"static-cache Llama-4 generate broken upstream here: {e}")

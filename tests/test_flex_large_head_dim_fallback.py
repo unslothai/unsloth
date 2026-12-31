@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The large-head-dim flex routing: decoder-only scoping, opt-outs, config-driven detection,
-and when Unsloth's mask wrapper skips the causal mask."""
 
 import pytest
 
@@ -124,7 +122,6 @@ def test_small_head_dim_is_left_on_sdpa_by_default(_no_env):
 
 
 def test_head_dim_derived_from_hidden_size_when_absent(_no_env):
-    # older configs omit head_dim; hidden_size / num_attention_heads is the same quantity
     assert (
         u._prefers_flex_for_head_dim(
             _Cfg(model_type = "fake", hidden_size = 2048, num_attention_heads = 8)
@@ -197,7 +194,7 @@ def test_env_var_nonzero_forces_flex(monkeypatch, value):
 
 
 def test_empty_env_var_falls_back_to_the_config(monkeypatch):
-    # an exported-but-empty variable is the shell's "unset", not a request to disable
+    # An exported-but-empty variable is the shell's unset, not a request to disable.
     monkeypatch.setenv(u._FLEX_LARGE_HEAD_DIM_ENV_VAR, "")
     assert u._prefers_flex_for_head_dim(_text_only()) is True
     assert (
@@ -251,8 +248,7 @@ def test_forcing_the_env_var_cannot_override_an_architecture_opt_out(monkeypatch
     assert u._enable_flex_attention_support(cls, "t5gemma2") is False
 
 
-# `_ignore_causal_mask_sdpa` returns False while tracing, so a compiled create_causal_mask always
-# builds a mask; unsloth-zoo#1575 restores upstream's unpadded skip by running eagerly.
+# While tracing, _ignore_causal_mask_sdpa returns False, so a compiled create_causal_mask builds a mask.
 
 
 def _mask_for(
@@ -278,7 +274,7 @@ def _mask_for(
         vocab_size = 128,
     )
     cfg._attn_implementation = "sdpa"
-    # Upstream signature, not the wrapper's: <= 5.1 `input_embeds` + `cache_position`, 5.9 no cache.
+    # Upstream's signature: <= 5.1 has `input_embeds` and `cache_position`, 5.9 has no cache.
     original = getattr(
         masking_utils, "_unsloth_original_create_causal_mask", masking_utils.create_causal_mask
     )
@@ -323,7 +319,6 @@ def _uncompiled_create_causal_mask():
 
 
 def _wrapper_skips_unpadded_masks():
-    """Whether the installed unsloth_zoo has the unpadded causal-mask skip (unsloth-zoo#1575)."""
     try:
         from unsloth_zoo.temporary_patches import misc
     except Exception:
@@ -374,7 +369,6 @@ def _mask_wrapper_is_compiled():
 
 
 def test_compiled_wrapper_skips_the_mask_for_an_unpadded_batch(_skip_on):
-    """An unpadded, cache-free SDPA batch gets no mask, so SDPA can take its is_causal kernels."""
     import torch
     from transformers import masking_utils
 
@@ -421,7 +415,6 @@ def test_kill_switch_keeps_the_mask_for_an_unpadded_batch(monkeypatch):
 
 
 def test_an_uncompiled_wrapper_keeps_the_upstream_skip(_skip_on):
-    """Uncompiled, the mask wrapper skips exactly when upstream does, on padded and unpadded batches."""
     import torch
     from transformers import masking_utils
 

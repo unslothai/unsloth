@@ -25,6 +25,7 @@ _NON_FP8 = {
     "modelopt_nvfp4": _NVFP4,
     "modelopt_nested_nvfp4": {"quant_method": "modelopt", "quantization": {"quant_algo": "NVFP4"}},
     "modelopt_mixed": {"quant_method": "modelopt", "quant_algo": "MIXED_PRECISION"},
+    "modelopt_0_33_nvfp4": {"quant_algo": "NVFP4"},
     "mxfp4": {"quant_method": "mxfp4"},
     "compressed_tensors_nvfp4": {
         "quant_method": "compressed-tensors",
@@ -47,6 +48,7 @@ _FP8 = {
     "fp8_block": {"quant_method": "fp8", "weight_block_size": [128, 128]},
     "fbgemm_fp8": {"quant_method": "fbgemm_fp8"},
     "modelopt_fp8": {"quant_method": "modelopt", "quant_algo": "FP8"},
+    "modelopt_0_33_fp8": {"quant_algo": "FP8"},
     "compressed_tensors_fp8": {
         "quant_method": "compressed-tensors",
         "config_groups": {"group_0": {"weights": {"type": "float", "num_bits": 8}}},
@@ -151,6 +153,21 @@ def test_without_load_in_fp8_a_non_fp8_checkpoint_is_untouched(
     _isolate(monkeypatch)
     out = _load(capsys, entry, _checkpoint(tmp_path, _NVFP4))
     assert _WARNING not in out
+
+
+@pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
+@pytest.mark.parametrize("algo, warnings", [("FP8", 0), ("NVFP4", 1)])
+def test_format_declared_only_in_hf_quant_config(
+    monkeypatch, tmp_path, capsys, entry, algo, warnings
+):
+    _isolate(monkeypatch)
+    (tmp_path / "config.json").write_text(json.dumps(_TINY_LLAMA))
+    block = {"quant_algo": algo, "kv_cache_quant_algo": "FP8", "exclude_modules": ["lm_head"]}
+    (tmp_path / "hf_quant_config.json").write_text(
+        json.dumps({"producer": {"name": "modelopt", "version": "0.27.0"}, "quantization": block})
+    )
+    out = _load(capsys, entry, str(tmp_path), load_in_fp8 = True)
+    assert out.count(_WARNING) == warnings, out
 
 
 def test_fp8_classifier():

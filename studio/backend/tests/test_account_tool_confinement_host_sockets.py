@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's tools cannot connect to the host's pathname Unix sockets (docker.sock, the
-session D-Bus, ssh-agent): Landlock below ABI 9 does not mediate that connect()."""
+"""Landlock below ABI 9 does not mediate connect() to pathname Unix sockets."""
 
 import os
 import shutil
@@ -57,7 +56,7 @@ def _probe(account, host_socket, **kwargs) -> str:
 
 @pytest.fixture
 def host_socket():
-    # Short and outside every root the account is granted (sun_path caps a path at 108 bytes).
+    # Outside every granted root, and short: sun_path caps a path at 108 bytes.
     base = "/dev/shm" if os.path.isdir("/dev/shm") else None
     folder = tempfile.mkdtemp(prefix = "uhs", dir = base)
     path = os.path.join(folder, "s")
@@ -84,7 +83,6 @@ def test_managed_tool_cannot_reach_a_host_unix_socket(host_socket):
     out = _probe(BOB, host_socket)
     assert "RESULT:connected" not in out, out
     assert "RESULT:refused" in out, out
-    # socketpair (multiprocessing, asyncio) keeps working.
     assert "PAIR:k" in out, out
     assert "DGRAM:refused" in out, out
     assert "RAW:refused" in out, out

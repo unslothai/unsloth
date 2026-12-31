@@ -129,6 +129,14 @@ test("replies saved before the stamp fall back to their response details and con
   );
 });
 
+test("a reply rebuilt from its server run keeps its connection", () => {
+  const responseDetails = { modelId: "org/model", providerId: "abc" };
+  assert.equal(
+    messageModelStamp({ id: "a", role: "assistant", metadata: { custom: { responseDetails } } })?.modelId,
+    "external::abc::org%2Fmodel",
+  );
+});
+
 test("each reply is stamped from its first streamed chunk, and the caption sits over user messages", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(adapter, /const liveCustom = \(\) => \(\{\s*modelStamp,/);

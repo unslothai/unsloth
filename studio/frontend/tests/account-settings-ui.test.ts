@@ -125,6 +125,7 @@ function tab(
       cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
     },
     "@/components/ui/spinner": { Spinner: "Spinner" },
+    "@/components/ui/switch": { Switch: "Switch" },
     "../components/managed-provider-urls-section": {
       ManagedProviderUrlsSection: "ManagedProviderUrlsSection",
     },
@@ -171,6 +172,15 @@ function tab(
       ].map((name) => [name, name]),
     ),
     "../api/accounts": {
+      ACCOUNT_PERMISSIONS: ["mcp", "training", "export"],
+      setAccountPermissions: async (
+        accountId: string,
+        permissions: Record<string, boolean>,
+      ) => {
+        calls.push(`permissions:${accountId}:${JSON.stringify(permissions)}`);
+        accounts[1].permissions = { ...(accounts[1].permissions as object), ...permissions };
+        return accounts[1];
+      },
       fetchAccounts: async () => {
         calls.push("list");
         if (options.stallRefresh && calls.filter((c) => c === "list").length > 1) {
@@ -518,8 +528,7 @@ test("accounts show creation dates and username search ignores case and surround
 });
 
 test("a one-time setup code can always be dismissed, even while its refresh is still in flight", async () => {
-  // `perform` stays busy through the post-mutation refresh while the code is shown, so dismissal
-  // must not be gated on busy.
+  // Dismissal must not be gated on busy.
   const ui = tab(true, null, { stallRefresh: true });
   let tree = await ui.initialize();
   await click(tree, "Create account");
@@ -647,6 +656,46 @@ test("model access edits one account's allowlist and an empty list restores ever
     ],
   );
   assert.ok(!content(view.render()).includes(en.settings.accounts.modelAccessLimited));
+});
+
+test("permissions toggle one account's switches and a turned-off one is shown on the row", async () => {
+  const view = tab();
+  let tree = await view.initialize();
+  assert.ok(!content(tree).includes(en.settings.accounts.permissionsLimited));
+  await click(tree, en.settings.accounts.permissions);
+  tree = view.render();
+  assert.ok(
+    content(tree).includes(
+      translate("settings.accounts.permissionsTitle", { username: "alice" }),
+    ),
+  );
+  const switches = () => nodes(view.render()).filter((node) => node.type === "Switch");
+  assert.deepEqual(
+    switches().map((node) => [node.props.id, node.props.checked]),
+    [
+      ["account-permission-mcp", true],
+      ["account-permission-training", true],
+      ["account-permission-export", true],
+    ],
+  );
+  (switches()[0].props.onCheckedChange as (value: boolean) => void)(false);
+  const form = nodes(view.render()).find(
+    (node) =>
+      node.type === "form" &&
+      nodes(node.props.children).some((child) => child.type === "Switch"),
+  );
+  assert.ok(form);
+  (form.props.onSubmit as (event: unknown) => void)({ preventDefault() {} });
+  await tick();
+  await tick();
+  assert.deepEqual(
+    view.calls.filter((call) => call.startsWith("permissions:")),
+    ['permissions:alice-id:{"mcp":false}'],
+  );
+  tree = view.render();
+  assert.ok(content(tree).includes(en.settings.accounts.permissionsLimited));
+  await click(tree, en.settings.accounts.permissions);
+  assert.equal(switches()[0].props.checked, false);
 });
 
 test("rename edits one account's sign-in name and keeps the dialog open on a refusal", async () => {

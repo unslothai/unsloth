@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO: skip the old-policy forward under the vLLM IS correction when generation is aligned."""
-
 from __future__ import annotations
 
 import ast
@@ -68,12 +66,12 @@ def _trainer(
 @pytest.mark.parametrize(
     "ga, spg, num_iterations, aligned",
     [
-        (4, 4, 1, True),  # TRL default: steps_per_generation = gradient_accumulation_steps
-        (4, 2, 1, True),  # two generations per optimizer step, both on the same weights
-        (4, 2, 2, True),  # both iterations inside one optimizer step
+        (4, 4, 1, True),
+        (4, 2, 1, True),
+        (4, 2, 2, True),
         (1, 1, 1, True),
         (4, 4, 2, False),  # second iteration after an optimizer step: pi_old is stale
-        (2, 4, 1, False),  # one generation spans two optimizer steps
+        (2, 4, 1, False),
         (4, 3, 1, False),
         (1, 1, 2, False),
     ],
@@ -86,7 +84,7 @@ def test_skip_exactly_when_trl_calls_generation_aligned(
     decide = _helpers()["_unsloth_grpo_old_logps_from_new"]
     trainer = _trainer(ga, spg, num_iterations)
     assert decide(trainer) is aligned
-    # TRL's own test, verbatim: aligned exactly when it would leave old_per_token_logps None without IS.
+    # TRL's own alignment test, verbatim.
     assert aligned == (ga % (spg * num_iterations) == 0)
 
 
@@ -206,9 +204,9 @@ def test_aligned_vllm_is_batch_skips_the_forward_and_is_marked(monkeypatch, sour
 @pytest.mark.parametrize(
     "env, kwargs, scored",
     [
-        ("0", {}, True),  # kill switch: TRL's forward
+        ("0", {}, True),
         (None, dict(num_iterations = 2), True),  # misaligned: pi_old is stale, scored
-        (None, dict(correction = False), False),  # IS off and aligned: TRL already skips
+        (None, dict(correction = False), False),
         (None, dict(correction = False, num_iterations = 2), True),
     ],
 )
@@ -262,7 +260,7 @@ def test_installed_trl_gets_the_skip():
     assert patched.index("self._get_per_token_logps_and_entropies(", skip.end()) > skip.end()
     assert 'output["unsloth_old_logps_from_new"] = torch.ones(' in patched
     assert "if self.use_vllm and self.vllm_importance_sampling_correction:" not in patched
-    # Every TRL scores pi_old under the vLLM IS correction unless Unsloth opts out (TRL >= 1.20 needs it put back).
+    # Every TRL must score pi_old under vLLM IS unless Unsloth opts out; 1.20+ needs it re-added.
     condition = patched[skip.end() : patched.index(":\n", skip.end())]
     assert re.search(
         r"self\.use_vllm and (?:self\.|getattr\(self, ')vllm_importance_sampling_correction",

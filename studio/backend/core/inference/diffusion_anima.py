@@ -12,6 +12,9 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
+from .diffusion_load_stop import raise_if_load_stopped
+from .stop_pacing import StopRequested, quiet_modular_stop
+
 logger = get_logger(__name__)
 
 ANIMA_FAMILY_NAME = "anima"
@@ -109,6 +112,7 @@ def _assign_on_meta(cls: Any, config: dict, state: dict, dtype) -> Any:
     with init_empty_weights():
         model = cls.from_config(config)
     for key, value in list(state.items()):
+        raise_if_load_stopped()
         want = torch.float32 if any(m in key.split(".") for m in keep) else dtype
         if value.is_floating_point() and value.dtype != want:
             charge_cast(value, want)
@@ -188,10 +192,7 @@ def batch_rows_disabled() -> bool:
 
 
 def prompt_length_runs(pipe: Any, jobs: list) -> list:
-    """``jobs`` split into consecutive runs whose prompts condition to the same length: the rows ``_row_groups`` fuses
-    into one call. The engine chunks each run on its own, so every batched call keeps its own encode, denoise and
-    decode phase (a chunk holding two calls would reload the text encoder for the second and never release it).
-    Unmeasurable or switched off: one job per run, as before batching."""
+    """Splits jobs into consecutive equal-prompt-length runs, each chunked alone so the text encoder is released."""
     alone = [[job] for job in jobs]
     if len(jobs) < 2 or batch_rows_disabled():
         return alone
@@ -419,6 +420,7 @@ class _AnimaPipelineMixin:
         import diffusers
 
         if self._modular is None:
+            quiet_modular_stop(_AnimaInterrupted)
             self._modular = getattr(diffusers, ANIMA_BLOCKS)().init_pipeline()
             try:
                 _bridge_row_steps(self._modular)
@@ -648,6 +650,8 @@ class _AnimaPipelineMixin:
                             close = getattr(bar, "close", None)
                             if callable(close):
                                 close()
+                        except StopRequested:
+                            raise
                         except Exception:  # noqa: BLE001 -- a phase label must never fail a render
                             pass
 

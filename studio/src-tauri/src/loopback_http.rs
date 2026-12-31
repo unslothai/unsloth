@@ -5,9 +5,7 @@ use std::time::Duration;
 /// Past this many distinct timeouts, clients are built per call.
 const MAX_CACHED_CLIENTS: usize = 16;
 
-/// Redirects refused: this client posts `.desktop_secret`, and reqwest strips headers, not bodies,
-/// on cross-host redirects, so a 307 would carry the secret off-host.
-/// Shared per timeout: a build loads TLS roots. No idle pool: no connection outlives a restart.
+/// No redirects: a 307 would carry the posted .desktop_secret off-host.
 pub(crate) fn client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
     static CLIENTS: OnceLock<Mutex<HashMap<Duration, reqwest::Client>>> = OnceLock::new();
     let clients = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -36,8 +34,7 @@ fn build_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
         .build()
 }
 
-/// `read_timeout`, not `timeout`: a long clip outlasts any total deadline. Redirects are refused
-/// so a loopback URL cannot be bounced off-host after the check.
+/// read_timeout: long clips outlast a total deadline. No redirects off-host.
 pub(crate) fn streaming_client(
     connect_timeout: Duration,
     read_timeout: Duration,

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF export with an EAGLE-3 drafter runs convert_hf_to_gguf.py a second time on the checkpoint's
-eagle3/ folder. That run must sit under the same remote-code decision as the first one: with remote code
-not approved, HF_MODULES_CACHE points where no module can be imported."""
+"""The eagle3/ converter run needs the first remote-code decision."""
 
 import ast
 import inspect

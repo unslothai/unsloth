@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A malformed response must be skipped, not fatal, since the dispatcher is the sole queue consumer."""
-
 from __future__ import annotations
 
 import ast
@@ -39,7 +37,7 @@ def _dispatcher():
     o._mailboxes = {}
     o._direct_mailboxes = {}
     o._request_cancel_events = {}
-    o._proc = None  # no worker, so no routed response retires anything
+    o._proc = None
     return o
 
 
@@ -48,8 +46,6 @@ def test_dispatcher_survives_malformed_response_and_routes_next():
     rid = "req-1"
     mbox = queue.Queue()
     o._mailboxes = {rid: mbox}
-    # A non-dict response (resp.get -> AttributeError) must not kill the loop;
-    # the following valid response must still reach its mailbox.
     o._resp_queue = _ScriptedQueue([12345, {"request_id": rid, "type": "token", "text": "hi"}])
 
     t = threading.Thread(target = o._dispatcher_loop, daemon = True)
@@ -94,7 +90,7 @@ def test_dispatcher_survives_mailbox_put_error():
 
 
 def _is_local_async_client(func) -> bool:
-    # gated_async_client (#14546) wraps httpx.AsyncClient so archive embedding pauses for the request.
+    # gated_async_client (#14546) wraps httpx.AsyncClient.
     if isinstance(func, ast.Attribute):
         return (
             func.attr == "AsyncClient"
@@ -105,7 +101,6 @@ def _is_local_async_client(func) -> bool:
 
 
 def test_route_llama_streaming_async_clients_disable_proxy_env():
-    """Local llama-server streaming proxies must ignore ambient HTTP_PROXY."""
     backend = Path(__file__).resolve().parent.parent
     source = (backend / "routes" / "inference.py").read_text(encoding = "utf-8")
     calls = [
@@ -114,7 +109,6 @@ def test_route_llama_streaming_async_clients_disable_proxy_env():
         if isinstance(node, ast.Call) and _is_local_async_client(node.func)
     ]
 
-    # One factory per kind of llama-server client: streamed, and cancellable non-streaming.
     assert len(calls) == 2
     for call in calls:
         assert any(
@@ -122,7 +116,6 @@ def test_route_llama_streaming_async_clients_disable_proxy_env():
             for kw in call.keywords
         ), f"the local AsyncClient at line {call.lineno} must set trust_env=False"
 
-    # The wrapper must hand trust_env (all its kwargs) to the httpx client it builds.
     gate = ast.parse(
         (backend / "core" / "inference" / "inference_gate.py").read_text(encoding = "utf-8")
     )
@@ -150,7 +143,6 @@ def test_route_llama_streaming_async_clients_disable_proxy_env():
 
 
 def _direct_reader_host():
-    """Orchestrator with only what _direct_reader and the ownership helpers touch."""
     o = InferenceOrchestrator.__new__(InferenceOrchestrator)
     o._stop_ledger = None
     o._pending_teardowns = None
@@ -162,13 +154,12 @@ def _direct_reader_host():
     o._active_cancel_events = []
     o._executing_cancel_events = []
     o._dispatcher_thread = None
-    o._proc = None  # no worker, so no read retires anything
+    o._proc = None
     return o
 
 
 def test_rerouting_a_foreign_response_moves_worker_ownership():
-    # A _gen_lock reader can beat the compare dispatcher; it must promote the request,
-    # or Stop targets the wrong generation.
+    # A _gen_lock reader can beat the dispatcher; it must promote, or Stop hits the wrong generation.
     o = _direct_reader_host()
     mine, theirs = threading.Event(), threading.Event()
     o._request_cancel_events = {"mine": mine, "theirs": theirs}
@@ -189,7 +180,6 @@ def test_rerouting_a_foreign_response_moves_worker_ownership():
 
 
 def test_rerouting_a_foreign_gen_done_retires_that_request():
-    # Once its last response is routed the request no longer owns the worker.
     o = _direct_reader_host()
     mine, theirs = threading.Event(), threading.Event()
     o._request_cancel_events = {"mine": mine, "theirs": theirs}
@@ -212,7 +202,6 @@ def _direct_reader_calls(
     request_id,
     cancel_event = None,
 ):
-    """_direct_reader wired to a scripted _read_resp (o._scripted, popped in order)."""
     o._read_resp = lambda timeout = 1.0, observe = True: (o._scripted.pop(0) if o._scripted else None)
     return o._direct_reader(request_id, cancel_event)
 
@@ -221,7 +210,7 @@ def _direct_reader_calls(
     "response_type", ["token", "gen_done", "gen_error", "audio_done", "audio_error"]
 )
 def test_direct_reader_discards_responses_from_released_requests(response_type):
-    # Consumers dispatch on type alone: a released request's late frame becomes this one's answer.
+    # Consumers dispatch on type alone, so a late frame would become this request's answer.
     o = _direct_reader_host()
     current = {"request_id": "current", "type": "token", "text": "current answer"}
     o._scripted = [
@@ -237,7 +226,7 @@ def test_direct_reader_discards_responses_from_released_requests(response_type):
 
 
 def test_direct_reader_discards_only_what_is_addressed_to_someone_else():
-    # Dropping the `rid and` half would swallow the worker's unaddressed crash error and hang the chat.
+    # Dropping `rid and` would swallow the worker's unaddressed crash error and hang chat.
     o = _direct_reader_host()
     worker_error = {"type": "error", "error": "Command 'generate' failed: out of memory"}
     o._scripted = [worker_error, {"request_id": "", "type": "gen_done"}]
@@ -250,7 +239,6 @@ def test_direct_reader_discards_only_what_is_addressed_to_someone_else():
 
 
 def test_discarding_a_released_response_leaves_worker_ownership_alone():
-    # Ownership must not move on a discarded frame, or the live chat's Stop hits the wrong generation.
     o = _direct_reader_host()
     mine, theirs = threading.Event(), threading.Event()
     o._request_cancel_events = {"current": mine, "cancelled": theirs}
@@ -268,7 +256,7 @@ def test_discarding_a_released_response_leaves_worker_ownership_alone():
 
 
 def test_direct_reader_drain_waits_for_its_own_terminal_response():
-    # Ending the drain on an orphan terminal hands the next request a worker that never stopped.
+    # An orphan terminal ending the drain hands the next request a still-running worker.
     o = _direct_reader_host()
     o._scripted = [
         {"request_id": "cancelled", "type": "gen_done"},

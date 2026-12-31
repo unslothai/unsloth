@@ -1,0 +1,231 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Train from a flat token file (native byte order, no header) plus num_documents + 1 offsets."""
+
+import hashlib
+import json
+import os
+import tempfile
+
+__all__ = [
+    "load_pretokenized_dataset",
+]
+
+# Bump when the on-disk layout or row semantics change so stale caches are not reused.
+_FORMAT_VERSION = 1
+_SUPPORTED_DTYPES = {"uint16": 2, "uint32": 4}
+_DEFAULT_CHUNK_TOKENS = 1 << 24
+# Arrow `list<int32>` offsets are int32, so one record batch (and one document) must stay below this.
+_MAX_BATCH_TOKENS = (1 << 31) - 1
+
+
+def _normalize_dtype(dtype):
+    import numpy as np
+
+    if dtype is None:
+        return None
+    name = np.dtype(dtype).name
+    if name not in _SUPPORTED_DTYPES:
+        raise ValueError(f"Unsloth: pretokenized `dtype` must be uint16 or uint32, got {dtype!r}.")
+    return name
+
+
+def _load_offsets(offsets_path):
+    import numpy as np
+
+    offsets = np.load(offsets_path, mmap_mode = "r", allow_pickle = False)
+    if offsets.ndim != 1 or offsets.shape[0] < 1:
+        raise ValueError(
+            f"Unsloth: `{offsets_path}` must be a 1-D array of num_documents + 1 offsets, got shape {offsets.shape}."
+        )
+    if offsets.dtype.kind not in "iu":
+        raise ValueError(
+            f"Unsloth: `{offsets_path}` must hold integers, got dtype {offsets.dtype}."
+        )
+    offsets = np.asarray(offsets, dtype = np.int64)
+    if offsets[0] < 0:
+        raise ValueError(
+            f"Unsloth: `{offsets_path}` starts at a negative offset {int(offsets[0])}."
+        )
+    if offsets.shape[0] > 1 and bool((np.diff(offsets) < 0).any()):
+        bad = int(np.argmax(np.diff(offsets) < 0))
+        raise ValueError(
+            f"Unsloth: `{offsets_path}` must be non-decreasing, but offsets[{bad}] = {int(offsets[bad])} > "
+            f"offsets[{bad + 1}] = {int(offsets[bad + 1])}."
+        )
+    return offsets
+
+
+def _resolve_dtype(tokens_path, file_size, offsets, dtype):
+    end = int(offsets[-1])
+    if dtype is None:
+        if end == 0:
+            dtype = "uint32"
+        elif file_size % end == 0 and file_size // end in (2, 4):
+            dtype = "uint16" if file_size // end == 2 else "uint32"
+        else:
+            raise ValueError(
+                f"Unsloth: cannot infer the token dtype of `{tokens_path}`: it has {file_size} bytes but the offsets "
+                f"end at token {end}. Pass dtype = 'uint16' or 'uint32'."
+            )
+    itemsize = _SUPPORTED_DTYPES[dtype]
+    if file_size % itemsize != 0:
+        raise ValueError(
+            f"Unsloth: `{tokens_path}` has {file_size} bytes, not a multiple of {dtype}'s {itemsize}."
+        )
+    num_tokens = file_size // itemsize
+    if end != num_tokens:
+        raise ValueError(
+            f"Unsloth: the last offset ({end}) must equal the number of {dtype} tokens in `{tokens_path}` "
+            f"({num_tokens}). Document i is tokens[offsets[i]:offsets[i + 1]], so the offsets need "
+            f"num_documents + 1 entries ending at the total token count."
+        )
+    return dtype
+
+
+def _cache_key(tokens_path, offsets_path, dtype, skip_empty_documents):
+    parts = {"version": _FORMAT_VERSION, "dtype": dtype, "skip_empty": bool(skip_empty_documents)}
+    for name, path in (("tokens", tokens_path), ("offsets", offsets_path)):
+        stat = os.stat(path)
+        parts[name] = [os.path.realpath(path), stat.st_size, stat.st_mtime_ns]
+    return hashlib.sha256(json.dumps(parts, sort_keys = True).encode()).hexdigest()[:32]
+
+
+def _default_cache_dir():
+    try:
+        from datasets import config as datasets_config
+        root = str(datasets_config.HF_DATASETS_CACHE)
+    except Exception:
+        root = os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "datasets")
+    return os.path.join(root, "unsloth_pretokenized")
+
+
+def _iter_batches(offsets, chunk_tokens):
+    """Yield (first_doc, last_doc_exclusive) ranges of at most `chunk_tokens` tokens (one document minimum)."""
+    num_documents = offsets.shape[0] - 1
+    start = 0
+    while start < num_documents:
+        limit = offsets[start] + chunk_tokens
+        stop = int(offsets.searchsorted(limit, side = "right")) - 1
+        stop = min(max(stop, start + 1), num_documents)
+        yield start, stop
+        start = stop
+
+
+def _write_arrow(tokens_path, offsets, dtype, out_path, skip_empty_documents, chunk_tokens):
+    import numpy as np
+    import pyarrow as pa
+    from datasets.arrow_writer import ArrowWriter
+
+    lengths = np.diff(offsets)
+    longest = int(lengths.max()) if lengths.shape[0] else 0
+    if longest > _MAX_BATCH_TOKENS:
+        raise ValueError(
+            f"Unsloth: a document has {longest} tokens; at most {_MAX_BATCH_TOKENS} are supported."
+        )
+    chunk_tokens = max(1, min(int(chunk_tokens), _MAX_BATCH_TOKENS))
+    np_dtype = np.dtype(dtype)
+    itemsize = np_dtype.itemsize
+    schema = pa.schema([pa.field("input_ids", pa.list_(pa.int32()))])
+
+    num_rows = 0
+    writer = ArrowWriter(schema = schema, path = out_path)
+    try:
+        with open(tokens_path, "rb", buffering = 0) as handle:
+            for first, stop in _iter_batches(offsets, chunk_tokens):
+                doc_offsets = offsets[first : stop + 1]
+                begin, end = int(doc_offsets[0]), int(doc_offsets[-1])
+                # Not np.memmap: mapped pages stay resident for the whole conversion.
+                values = np.empty(end - begin, dtype = np_dtype)
+                if end > begin:
+                    handle.seek(begin * itemsize)
+                    view = memoryview(values).cast("B")
+                    read = 0
+                    while read < view.nbytes:
+                        got = handle.readinto(view[read:])
+                        if not got:
+                            raise ValueError(
+                                f"Unsloth: `{tokens_path}` ended early while reading token {begin}."
+                            )
+                        read += got
+                if np_dtype == np.uint32:
+                    values = values.view(np.int32)
+                    if values.shape[0] and int(values.min()) < 0:
+                        raise ValueError(
+                            "Unsloth: token ids must be below 2**31 to be stored as int32 input_ids."
+                        )
+                else:
+                    values = values.astype(np.int32)
+                row_offsets = (doc_offsets - begin).astype(np.int32)
+                if skip_empty_documents:
+                    row_lengths = np.diff(row_offsets)
+                    if bool((row_lengths == 0).any()):
+                        row_offsets = np.concatenate(
+                            [row_offsets[:1], row_offsets[1:][row_lengths != 0]]
+                        )
+                if row_offsets.shape[0] <= 1:
+                    continue
+                column = pa.ListArray.from_arrays(pa.array(row_offsets), pa.array(values))
+                writer.write_table(pa.Table.from_arrays([column], schema = schema))
+                num_rows += row_offsets.shape[0] - 1
+        if num_rows == 0:
+            # An empty Arrow stream still needs its schema so `Dataset.from_file` can open it.
+            writer.write_table(schema.empty_table())
+        writer.finalize()
+    finally:
+        writer.close()
+    return num_rows
+
+
+def load_pretokenized_dataset(
+    tokens_path,
+    offsets_path = None,
+    dtype = None,
+    cache_dir = None,
+    skip_empty_documents = True,
+    chunk_tokens = _DEFAULT_CHUNK_TOKENS,
+):
+    """Load a pretokenized token file as a Dataset; include any BOS / EOS tokens in the file."""
+    from datasets import Dataset
+
+    tokens_path = os.fspath(tokens_path)
+    if offsets_path is None:
+        offsets_path = os.path.join(
+            os.path.dirname(os.path.abspath(tokens_path)), "document_offsets.npy"
+        )
+    offsets_path = os.fspath(offsets_path)
+    for path in (tokens_path, offsets_path):
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"Unsloth: pretokenized file `{path}` does not exist.")
+
+    offsets = _load_offsets(offsets_path)
+    dtype = _resolve_dtype(
+        tokens_path, os.path.getsize(tokens_path), offsets, _normalize_dtype(dtype)
+    )
+
+    cache_dir = os.path.abspath(
+        os.fspath(cache_dir) if cache_dir is not None else _default_cache_dir()
+    )
+    key = _cache_key(tokens_path, offsets_path, dtype, skip_empty_documents)
+    out_dir = os.path.join(cache_dir, key)
+    out_path = os.path.join(out_dir, "input_ids.arrow")
+    if not os.path.isfile(out_path):
+        os.makedirs(out_dir, exist_ok = True)
+        # Temp name + rename: an interrupted conversion never leaves a truncated cache.
+        fd, tmp_path = tempfile.mkstemp(prefix = "input_ids.", suffix = ".arrow.tmp", dir = out_dir)
+        os.close(fd)
+        try:
+            _write_arrow(tokens_path, offsets, dtype, tmp_path, skip_empty_documents, chunk_tokens)
+            try:
+                os.replace(tmp_path, out_path)
+            except PermissionError:
+                # Windows: another process mapped the finished file of a concurrent conversion.
+                if not os.path.isfile(out_path):
+                    raise
+                os.remove(tmp_path)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise
+    return Dataset.from_file(out_path)

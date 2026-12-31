@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Moving between adjacent icon buttons must show the label of the icon under the pointer (#13644).
+"""Adjacent icon buttons show the label of the icon under the pointer (#13644).
 
-Run after npm ci and Playwright browser installation:
+After npm ci and browser install:
     python tests/studio/playwright_tooltip_switch.py chromium firefox webkit
-
-Hovers each icon of the assistant action bar, moves to a neighbour, and reads the open tooltip.
 """
 
 from __future__ import annotations
@@ -21,7 +19,6 @@ from _playwright_robust import start_vite, stop_process, wait_for_smoke_page
 
 NAV_TIMEOUT_MS = 90_000
 PAGE = "smoke-tooltip-switch.html"
-# Points inside the round button; its bounding-box corners are not on the button.
 OFFSETS = [(dx, dy) for dx in (-0.3, 0, 0.3) for dy in (-0.3, 0, 0.3)]
 
 OPEN_LABELS = """() => [...document.querySelectorAll('[data-slot="tooltip-content"]')]

@@ -21,7 +21,7 @@ export const MINIMUM_APP_WINDOW_SIZE: LogicalWindowSize = {
   height: 480,
 };
 
-/** Separate from the resize floor: shrinking the floor must not shrink the opened window. */
+/** Separate from the resize floor: shrinking it must not shrink the opened window. */
 export const NOMINAL_APP_WINDOW_SIZE: LogicalWindowSize = {
   width: 900,
   height: 600,
@@ -32,7 +32,6 @@ export const PREFERRED_SETUP_WINDOW_SIZE: LogicalWindowSize = {
   height: 560,
 };
 
-// Preserve the nominal fallback when no monitor can be read.
 export const DEFAULT_APP_WINDOW_SIZE_BOUNDS: WindowSizeBounds = {
   minimum: MINIMUM_APP_WINDOW_SIZE,
 };
@@ -47,7 +46,7 @@ function relaxMinimum(preferred: number, maximum: number): number {
   return Math.max(1, Math.floor(maximum * RELAXED_MINIMUM_RATIO));
 }
 
-/** `logicalPerCssPx` keeps the floor in CSS pixels under Windows text scaling. */
+/** logicalPerCssPx keeps the floor in CSS pixels under Windows text scaling. */
 export function calculateWindowSizeBounds(
   workAreaSize: LogicalWindowSize,
   logicalPerCssPx = 1,
@@ -86,7 +85,6 @@ export function calculateFirstAppWindowSize(
 ): LogicalWindowSize {
   if (!maximum) return NOMINAL_APP_WINDOW_SIZE;
 
-  // A first window floors at the nominal size, relaxed (never below the floor) on small work areas.
   const nominal = {
     width: Math.max(
       minimum.width,
@@ -131,10 +129,10 @@ export function constrainWindowSize(
   );
 }
 
-// Windows' invisible resize borders (scaled by DPI) put a snapped window's outer rect off screen.
+// Windows' invisible DPI-scaled resize borders put snapped windows off screen.
 const OFF_SCREEN_TOLERANCE_PX = 16;
 
-// Overlapping monitors (mirrored outputs) must not count the same pixels twice, so test the union.
+// Test the union: mirrored monitors must not count pixels twice.
 function isCoveredBy(
   rect: PhysicalWindowRect,
   screens: PhysicalWindowRect[],
@@ -172,7 +170,6 @@ function isCoveredBy(
   return true;
 }
 
-/** Outer rect shrunk and moved into the work area if part is off every screen (#19590), else null. */
 export function calculateOnScreenRect(
   window: PhysicalWindowRect,
   screens: PhysicalWindowRect[],

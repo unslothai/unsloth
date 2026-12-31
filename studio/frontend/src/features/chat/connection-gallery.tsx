@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -15,8 +16,10 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useMemo, useState } from "react";
 import { SettingsSection } from "@/features/settings/components/settings-section";
 import { ApiProviderLogo } from "./api-provider-logo";
+import { ClaudeExperimentalBadge } from "./claude-agent-status";
 import type { ProviderRegistryEntry } from "./api/providers-api";
 import {
+  CLAUDE_AGENT_PROVIDER_TYPE,
   CUSTOM_PROVIDER_DISPLAY_NAME,
   CUSTOM_PROVIDER_PRESETS,
   LEGACY_CUSTOM_PROVIDER_TYPE,
@@ -38,7 +41,6 @@ const POPULAR_PROVIDER_TYPES = [
 
 const LEADING_PRESET_PROVIDER_TYPES = new Set([REMOTE_UNSLOTH_PROVIDER_TYPE]);
 
-// Niche or setup-heavy providers, folded away until asked for or searched.
 const EVEN_MORE_PROVIDER_TYPES = new Set([
   "cohere",
   "perplexity",
@@ -54,7 +56,7 @@ export interface ConnectionGalleryItem {
 }
 
 export interface ConnectionGalleryGroup {
-  id: "popular" | "local" | "more" | "even-more";
+  id: "popular" | "more" | "even-more";
   label: string;
   items: ConnectionGalleryItem[];
 }
@@ -103,9 +105,12 @@ export function buildConnectionGallery(
   const decision = registry.filter((entry) =>
     isDecisionConnection({ providerType: entry.provider_type }),
   );
-  // Cloud platforms sit with the other hosted providers, ahead of the decision-only ones.
-  const hosted = [
-    ...chat.map(fromRegistry),
+  const afterZai =
+    chat.findIndex((entry) => entry.provider_type === "zai") + 1 || chat.length;
+  const more = [
+    ...chat.slice(0, afterZai).map(fromRegistry),
+    ...local,
+    ...chat.slice(afterZai).map(fromRegistry),
     ...presets.filter((item) => isCloudPresetProviderType(item.providerType)),
     ...decision.map(fromRegistry),
   ];
@@ -119,16 +124,15 @@ export function buildConnectionGallery(
     EVEN_MORE_PROVIDER_TYPES.has(item.providerType);
   const groups: ConnectionGalleryGroup[] = [
     { id: "popular", label: "Popular", items: popular.filter(matches) },
-    { id: "local", label: "Local", items: local.filter(matches) },
     {
       id: "more",
       label: "More providers",
-      items: hosted.filter((item) => !folded(item) && matches(item)),
+      items: more.filter((item) => !folded(item) && matches(item)),
     },
     {
       id: "even-more",
       label: "Even more",
-      items: hosted.filter((item) => folded(item) && matches(item)),
+      items: more.filter((item) => folded(item) && matches(item)),
     },
   ];
   return groups.filter((group) => group.items.length > 0);
@@ -153,9 +157,10 @@ export function ConnectionGallery({
   );
   return (
     <SettingsSection
-      title="Add a connection"
+      title="Connect"
       action={
-        <div className="relative w-80 max-sm:w-44">
+        <div className="flex min-w-0 items-center gap-2">
+        <div className="relative w-80 min-w-0 max-sm:w-44">
           <HugeiconsIcon
             icon={Search01Icon}
             className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
@@ -169,6 +174,18 @@ export function ConnectionGallery({
             className="h-control pl-9"
           />
         </div>
+        <Button
+          type="button"
+          variant="dark"
+          onClick={() => onPick(LEGACY_CUSTOM_PROVIDER_TYPE)}
+          aria-label="Add custom provider"
+          title="Add custom provider"
+          className="h-control shrink-0 gap-1.5 rounded-full"
+        >
+          <HugeiconsIcon icon={PlusSignIcon} className="size-4" strokeWidth={2} />
+          Add
+        </Button>
+        </div>
       }
     >
       {groups.length === 0 ? (
@@ -180,7 +197,6 @@ export function ConnectionGallery({
       ) : (
         <div className="-mx-3 flex flex-col gap-4 pt-3">
           {groups.map((group) => {
-            // A search shows its matches wherever they live.
             const collapsed =
               group.id === "even-more" && !showEvenMore && !query.trim();
             return (
@@ -202,7 +218,6 @@ export function ConnectionGallery({
                     />
                   </button>
                 ) : group.id === "popular" ? null : (
-                  // The leading group needs no heading.
                   <span className="px-3 pb-1 text-ui-11 font-medium text-muted-foreground/80">
                     {group.label}
                   </span>
@@ -234,10 +249,13 @@ export function ConnectionGallery({
                               }
                             />
                           </span>
-                          <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="flex min-w-0 flex-1 items-center gap-2">
                             <span className="truncate text-sm font-medium text-foreground">
                               {item.name}
                             </span>
+                            {item.providerType === CLAUDE_AGENT_PROVIDER_TYPE ? (
+                              <ClaudeExperimentalBadge />
+                            ) : null}
                           </span>
                           <span
                             className={cn(

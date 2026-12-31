@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""`has_internet` must not leave `socket.setdefaulttimeout` behind: that capped every later
-socket in the process (urllib, ModelScope, user code) at the probe's 3 s. Sliced with `ast`:
-importing `_utils` needs a GPU. Probes a loopback listener, so no outside network.
-"""
+"""Sliced with ast because importing _utils needs a GPU."""
 
 import ast
 import functools

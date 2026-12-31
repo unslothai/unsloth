@@ -57,8 +57,7 @@ _abandoned_downloads: list[threading.Thread] = []
 
 
 def end_abandoned_download(event_queue: Any) -> None:
-    # Shutdown joins the hub executor threads, so the worker would keep downloading and refuse the next run.
-    # Only a worker process owns its exit; the in-process MLX adapter passes a plain queue from a thread.
+    # Worker processes only (not in-process MLX): shutdown joins hub threads, so the download would continue.
     owns_process = (
         hasattr(event_queue, "join_thread")
         and threading.current_thread() is threading.main_thread()
@@ -140,12 +139,16 @@ def _from_arrow(rows, warn: Callable[[str], None]) -> list[dict]:
 
 
 def _local_files(paths: list[str], splits: tuple[str, ...] = ("train",)) -> list[Path]:
+    from utils.datasets.saved import saved_split_folder
     from utils.paths import dataset_files_in_dir, datasets_root
 
     files: list[Path] = []
     for entry in paths:
         path = Path(entry if os.path.isabs(entry) else os.path.join(str(datasets_root()), entry))
-        files.extend(dataset_files_in_dir(path, splits) if path.is_dir() else [path])
+        if saved := saved_split_folder(path, splits):
+            files.append(saved)
+        else:
+            files.extend(dataset_files_in_dir(path, splits) if path.is_dir() else [path])
     return files
 
 
@@ -161,12 +164,16 @@ def _read_local_rows(
     splits: tuple[str, ...] = ("train",),
 ) -> list[dict]:
     from utils.datasets.cells import csv_as_text_kwargs
+    from utils.datasets.saved import load_saved_dataset
 
     files = _local_files(paths, splits)
     if not files:
         raise ValueError("No local dataset files found")
     rows: list[dict] = []
     for path in files:
+        if path.is_dir():
+            rows.extend(_from_arrow(load_saved_dataset(path), warn))
+            continue
         suffix = path.suffix.lower()
         if suffix in (".json", ".jsonl"):
             # Read directly: Arrow would merge every question's criteria keys into one struct.
@@ -583,9 +590,12 @@ def run_decision_training(event_queue: Any, stop_queue: Any, config: dict) -> No
 
 def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> None:
     from core.import_guards import ensure_real_packages
+    from utils.security.dataset_media import restore_after_unsloth_import
 
     ensure_real_packages("unsloth_zoo", "unsloth")
     from unsloth import DecisionTrainer, FastDecisionModel, is_bfloat16_supported
+
+    restore_after_unsloth_import()
 
     import torch
     from huggingface_hub.errors import LocalEntryNotFoundError
@@ -598,8 +608,10 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
     from core.training.trainer import (
         _drop_hf_stdout_callbacks,
         _hf_stdout_progress_disabled,
+        _set_wandb_env,
         normalize_gradient_checkpointing,
     )
+    from core.training.training import _optimizer_overrides
     from core.training.worker import (
         _create_embedding_progress_callback,
         _download_decision_checkpoint,
@@ -782,8 +794,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         arguments["max_steps"] = max_steps
     else:
         arguments["num_train_epochs"] = epochs
-    if config["max_grad_norm"] is not None:
-        arguments["max_grad_norm"] = config["max_grad_norm"]
+    arguments.update(_optimizer_overrides(config))
     if eval_items:
         if evaluation_enabled(config["eval_steps"]):
             arguments.update(eval_strategy = "steps", eval_steps = float(config["eval_steps"]))
@@ -802,9 +813,8 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         try:
             import wandb
 
-            if config.get("wandb_token"):
-                os.environ["WANDB_API_KEY"] = config["wandb_token"]
-            wandb.init(project = config.get("wandb_project") or "unsloth-training")
+            _set_wandb_env(config)
+            wandb.init(project = os.environ["WANDB_PROJECT"])
             report_to.append("wandb")
         except Exception as exc:
             warn(f"Weights & Biases logging is off: {exc}")

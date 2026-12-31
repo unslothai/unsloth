@@ -54,7 +54,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { FolderAddIcon, FolderExportIcon, FolderOpenIcon, FolderSearchIcon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { setDownloadDir, useDownloadDir } from "../download-manager";
 
 type Pending = "add" | `remove:${number}` | `recursive:${number}` | null;
@@ -73,7 +73,7 @@ function modelCountLabel(count: number): string {
   return count === 1 ? "1 model" : `${count} models`;
 }
 
-export function OnDeviceFoldersDialog({
+export const OnDeviceFoldersDialog = memo(function OnDeviceFoldersDialog({
   open,
   onOpenChange,
   onInventoryChange,
@@ -147,8 +147,7 @@ export function OnDeviceFoldersDialog({
     };
   }, [open]);
 
-  // updateHuggingFaceCacheSettings bumps the inventory version, which re-fetches every source;
-  // refreshing here too would scan twice under two keys that cannot be deduplicated.
+  // The settings update already re-fetches; don't refresh here.
   const saveDownloadLocation = useCallback(async (nextPath: string | null) => {
     setDownloadSaving(true);
     try {
@@ -599,7 +598,7 @@ export function OnDeviceFoldersDialog({
       />
     </>
   );
-}
+});
 
 function FolderRow({
   folder,

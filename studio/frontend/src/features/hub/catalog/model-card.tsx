@@ -262,7 +262,9 @@ export const ModelCard = memo(function ModelCard({
   const partial = row.isAvailableOnDevice && row.isPartialOnDevice;
   const downloading = partial && row.isDownloadingOnDevice === true;
   const onDevice = row.isAvailableOnDevice && !row.isPartialOnDevice;
-  const topCapability = row.capabilities[0] ?? null;
+  const topCapability =
+    row.capabilities.find((capability) => capability.key !== "conversational") ??
+    null;
   const sizeLabel = formatModelParamLabel(row.repo, row.result.totalParams);
   const hasSize = sizeLabel !== "N/A";
   const tip = buildRowStatusTooltip({
@@ -351,10 +353,12 @@ export const ModelCard = memo(function ModelCard({
       </div>
       <div className="mt-auto flex items-end justify-between gap-2 pt-2.5">
         <div className="hub-trending-stats flex min-w-0 items-center gap-2.5 pb-[calc(3px*var(--ui-space-scale,1))]">
-          <StatChip
-            icon={Download01Icon}
-            value={formatCompact(row.result.downloads)}
-          />
+          {row.result.downloads > 0 && (
+            <StatChip
+              icon={Download01Icon}
+              value={formatCompact(row.result.downloads)}
+            />
+          )}
           <StatChip
             icon={FavouriteIcon}
             value={formatCompact(row.result.likes)}

@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inkling 2 LoRA GGUF export: the adapter copy handed to llama.cpp's convert_lora_to_gguf.py carries the names its
-Inkling2 converter maps, and per-expert factors whose llama.cpp product (b[e] @ a[e] * alpha / rank) is PEFT's own
-delta. Runs on CPU with real PEFT on a stand-in module tree, without `import unsloth` (which wants a GPU)."""
 
 import importlib.util
 import json
@@ -165,7 +162,7 @@ def test_names_are_the_ones_the_inkling2_converter_maps(tmp_path):
     for i in range(2):
         for leaf in ("wq_du", "wk_dv", "wv_dv", "wo_ud", "gate_attn"):
             want.add(f"model.layers.{i}.attn.{leaf}.weight")
-        want.add(f"model.layers.{i}.self_attn.sink_proj.weight")  # already a converter name
+        want.add(f"model.layers.{i}.self_attn.sink_proj.weight")
         want.add(f"model.layers.{i}.mlp.experts.gate_up_proj.weight")
         want.add(f"model.layers.{i}.mlp.experts.down_proj.weight")
     assert names == want
@@ -176,7 +173,7 @@ def test_expert_factors_are_per_expert_3d(tmp_path):
     model, adapter = _peft_model(tmp_path)
     tensors, _, _ = _rewrite(model, adapter)
     prefix = "base_model.model.model.language_model.layers.0.mlp.experts"
-    # llama.cpp's layout whatever PEFT trained: a (E, r, in), b (E, out, r) of the (E, out, in) stack.
+    # llama.cpp's layout whatever PEFT trained: a (E, r, in), b (E, out, r).
     assert tuple(tensors[f"{prefix}.gate_up_proj.lora_A.weight"].shape) == (E, R, H)
     assert tuple(tensors[f"{prefix}.gate_up_proj.lora_B.weight"].shape) == (E, 2 * I, R)
     assert tuple(tensors[f"{prefix}.down_proj.lora_A.weight"].shape) == (E, R, I)
@@ -197,7 +194,6 @@ def test_llama_cpp_product_is_the_peft_delta(tmp_path, config):
                 path = path[: -len(leaf)] + checkpoint_leaf
         got = _gguf_delta(tensors, path, alpha, R)
         if name.endswith(("gate_up_proj", "down_proj")):
-            # PEFT's ParamWrapper delta for an (experts, out, in) parameter is (experts, out, in).
             assert tuple(got.shape) == tuple(delta.shape)
         torch.testing.assert_close(got, delta.double(), rtol = 1e-5, atol = 1e-5)
         checked += 1

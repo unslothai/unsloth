@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Lets the router skip route entries whose literal path prefix rules a request out (Match.NONE, no
-regex); Host routes, matches overrides and root_path requests keep the original path."""
+"""Skips routes by literal path prefix; Host routes, matches overrides and root_path requests are exempt."""
 
 from __future__ import annotations
 
@@ -34,7 +33,6 @@ def _stock_path_route(route: Any) -> bool:
 
 
 def _included_router_parts(entry: Any):
-    """(prefix, original_router) for FastAPI's lazy included-router entry, else None."""
     cls = type(entry)
     if cls.__name__ != "_IncludedRouter" or cls.__module__ != "fastapi.routing":
         return None
@@ -81,7 +79,7 @@ def _guard_prefix(entry: Any, shared_leaf_ids: set) -> Optional[str]:
         return _literal_prefix(prefix)
     if not _stock_path_route(entry):
         return None
-    # Also reachable via an included router: matched there on its prefixed path through this method.
+    # Included routers also match this leaf by its prefixed path through this method.
     if id(entry) in shared_leaf_ids:
         return None
     return _literal_prefix(getattr(entry, "path", None))
@@ -100,7 +98,6 @@ def _guarded(matches: Callable, prefix: str) -> Callable:
 
 
 def install_route_prefix_guards(routes: list) -> int:
-    """Guard each eligible top-level entry; returns how many are guarded. Idempotent."""
     shared: set = set()
     for entry in routes:
         included = _included_router_parts(entry)

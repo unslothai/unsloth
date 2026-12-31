@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_CPU_OPTIMIZER_STEP=1: AdamW of the large bfloat16 CUDA weights runs on the CPU during backward.
-
-Weights of at least 4096 elements keep a pinned bfloat16 master and float32 moments on the host. Each gradient is stepped there
-(zoo's stochastically rounded AdamW) once final, then the weight is copied back. Final gradients reach the host through
-one pinned ring shared by every weight (UNSLOTH_CPU_OPTIMIZER_STEP_GRAD_RING=0: a pinned buffer per weight instead). Noise hashes (seed, step, weight
-index, chunk), so a resumed run draws the same noise. Clipping: the global-norm estimate of optimizers/auto_fit.py.
-
-Gradient accumulation (gradient_accumulation_steps > 1): every micro-batch's gradient of an owned weight is copied to
-the host as soon as it is accumulated and added into a pinned accumulator (bfloat16, the rounding of standard GPU
-accumulation; float32 on request), and the GPU gradient is freed. The last micro-batch steps from the accumulator, so the GPU never holds the
-owned weights' gradients. It is engaged by UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD=1, or (unset) by the auto-fit
-planner when keeping the gradients on the GPU until the last micro-batch is predicted not to fit; =0 never.
-
-Moments (UNSLOTH_CPU_OPTIMIZER_STEP_MOMENTS): float32 when they fit in RAM, else 8-bit blockwise. 4bit falls back to
-8-bit for weights whose size is not a whole number of its 128-element blocks."""
+"""UNSLOTH_CPU_OPTIMIZER_STEP=1: AdamW of large bfloat16 CUDA weights runs on the CPU during backward."""
 
 import collections
 import math
@@ -59,9 +45,7 @@ _GA_FLAG = "_unsloth_cpu_step_ga_offload"  # set on the trainer by the auto-fit 
 
 
 def ga_offload_mode():
-    """UNSLOTH_CPU_OPTIMIZER_STEP_GA_OFFLOAD: 'on' (1), 'off' (0), or 'auto' (unset): offload only when the auto-fit
-    planner predicts that keeping the micro-batch gradients on the GPU would not fit. Offloading frees the owned
-    weights' gradients on the GPU but adds a host copy and add per micro-batch (slower where host memory is slow)."""
+    """auto offloads only when the auto-fit planner predicts the gradients would not fit on the GPU."""
     value = os.environ.get(_ENV + "_GA_OFFLOAD", "").strip().lower()
     if value in _ON:
         return "on"
@@ -92,9 +76,7 @@ def _host_available():
 
 
 def ga_accumulator_dtype(numel = 0):
-    """The host accumulator: bfloat16 (the rounding of standard accumulation on the GPU, bitwise in the same order),
-    or float32 with UNSLOTH_CPU_OPTIMIZER_STEP_GA_DTYPE=float32 (rounded once, at the step; 4 more bytes of host RAM
-    per weight and a slower add), unless float32 accumulators for numel elements would not leave 4 GiB of RAM."""
+    """bfloat16 matches the rounding of GPU accumulation; float32 is opt-in and needs 4 GiB of RAM left over."""
     value = os.environ.get(_ENV + "_GA_DTYPE", "").strip().lower()
     if value not in ("fp32", "float32"):
         return torch.bfloat16
@@ -114,10 +96,7 @@ def _ring_numel(
     at_most_total = False,
     sliced = False,
 ):
-    """An eighth of the owned elements (at most 256M), at least two of the largest weight; _GA_STAGE_MB overrides.
-    at_most_total: one region per weight is all a step uses (one or two owned weights would otherwise pin more).
-    sliced: a bfloat16 accumulator streams a larger gradient through the ring in pieces, so a size asked for is kept
-    as is instead of growing to the largest weight."""
+    """sliced: a bfloat16 accumulator streams larger gradients in pieces, so _GA_STAGE_MB may be below the largest."""
     sizes = [int(n) for n in sizes] or [MIN_NUMEL]
     if stage_numel is None:
         stage_numel = _stage_numel()
@@ -164,8 +143,7 @@ _Q4_KEYS = ("m_codes", "m_scale", "v_codes", "v_scale", "v_col")
 
 
 def _moment_dtype(sr, numel = 0):
-    """float32 moments if zoo's step takes them and RAM allows (12 bytes per element), else 8-bit blockwise.
-    bf16 and 4-bit are opt-in: round-to-nearest bf16 moments freeze at beta2 = 0.999; 4-bit can damp like a smaller lr."""
+    """Round-to-nearest bf16 moments freeze at beta2 = 0.999 and 4-bit can damp the step, so both are opt-in."""
     asked = os.environ.get(_ENV + "_MOMENTS", "").strip().lower()
     if asked in ("bfloat16", "bf16"):
         return torch.bfloat16
@@ -333,11 +311,15 @@ def float_moments(
     return out
 
 
+def _adam_eps(group):
+    """The eps packed Adam moments were made with. Adafactor's is a pair, and it has no such moments."""
+    eps = group.get("eps", 1e-8)
+    return 1e-8 if eps is None or isinstance(eps, (tuple, list)) else float(eps)
+
+
 def _optimizer_eps(optimizer, p):
-    return float(
-        next((g for g in optimizer.param_groups if any(q is p for q in g["params"])), {}).get(
-            "eps", 1e-8
-        )
+    return _adam_eps(
+        next((g for g in optimizer.param_groups if any(q is p for q in g["params"])), {})
     )
 
 
@@ -349,13 +331,12 @@ def float_moments_of(
     dense_8bit = False,
 ):
     meta = {
-        key: (tuple(p.shape), float(saved.get("eps", 1e-8)))
+        key: (tuple(p.shape), _adam_eps(saved))
         for live, saved in zip(optimizer.param_groups, state_dict.get("param_groups") or [])
         for p, key in zip(live["params"], saved.get("params", []))
     }
     state = state_dict["state"] if state is None else state
-    # keep_4bit: AdamW4bit loads its packed codes itself (dense moments would take ~8 bytes per element)
-    # dense_8bit: blockwise 8-bit state (AdamW4bit's embeddings) for a torch Adam, which reads exp_avg only
+    # dense_8bit is for a torch Adam, which reads exp_avg only; dense 4-bit moments take ~8 bytes per element.
     return {
         i: _q8_blockwise_dense(v, meta.get(i, (None,))[0])
         if dense_8bit and _is_q8_blockwise_entry(v)
@@ -364,6 +345,28 @@ def float_moments_of(
         else float_moments(v, *meta.get(i, (None, 1e-8)))
         for i, v in state.items()
     }
+
+
+_BNB_WRAPPED = "__bnb_optimizer_quant_state__"  # Optimizer8bit._FSDP_WRAPPED_QUANT_STATE_KEY
+_BNB_MOMENTS = {"state1": "exp_avg", "state2": "exp_avg_sq"}
+
+
+def _from_other_adam(entry):
+    if not isinstance(entry, dict):
+        return entry
+    from ..models.portable_resume import _dense
+
+    if isinstance(entry.get(_BNB_WRAPPED), dict):
+        entry = {**{k: v for k, v in entry.items() if k != _BNB_WRAPPED}, **entry[_BNB_WRAPPED]}
+    if _BNB_MOMENTS.keys() <= entry.keys() and not _is_q8_blockwise_entry(entry):
+        entry = {_BNB_MOMENTS.get(k, k): v for k, v in entry.items()}
+    out = {
+        k: _dense(v) if k in _MOMENTS and type(v) is not torch.Tensor else v
+        for k, v in entry.items()
+    }
+    if isinstance(out.get("step"), int):  # bitsandbytes; torch's foreach step needs a tensor
+        out["step"] = torch.tensor(float(out["step"]), dtype = torch.float32)
+    return out
 
 
 _Q8_BLOCKWISE_KEYS = ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2")
@@ -562,8 +565,7 @@ def _thread_override():
 
 
 def cpu_step_fraction():
-    """Share in (0, 1] of the eligible elements stepped on the CPU; the first weights (last to get gradients) stay on
-    the GPU optimizer, shortening a CPU step that trails backward at the cost of their moments in VRAM."""
+    """Share in (0, 1] of eligible elements stepped on the CPU; the first weights stay on the GPU optimizer."""
     value = os.environ.get(_ENV + "_FRACTION", "").strip()
     if not value:
         return 1.0
@@ -710,9 +712,7 @@ def _host_zeros(shape, dtype):
 
 
 class _Ring:
-    """A pinned bfloat16 arena handed out first in, first out: the micro-batch gradients on their way to the host.
-    take() blocks until enough of the oldest regions were given back; a region given back early (an error before its
-    job was queued) is reclaimed once every older one is."""
+    """Pinned bfloat16 FIFO arena: take() blocks until enough of the oldest regions were given back."""
 
     def __init__(self, numel):
         self.size = max(1, int(numel))
@@ -792,8 +792,7 @@ class CpuStepHandle:
 
 
 class CpuStepEngine:
-    """Host-side stochastically rounded AdamW for bfloat16 CUDA weights, with one worker thread.
-    step_async() takes final gradients; a weight is not handed in again until its previous step finished."""
+    """step_async() takes final gradients; a weight is not handed in again until its previous step finished."""
 
     def __init__(
         self,
@@ -910,8 +909,7 @@ class CpuStepEngine:
         stage_numel = None,
         sizes = None,
     ):
-        """Micro-batch gradients go through accumulate_async() into a host accumulator per weight. sizes: element
-        counts of slots made later (default: existing slots)."""
+        """sizes: element counts of slots made later (default: existing slots)."""
         if dtype not in (torch.float32, torch.bfloat16):
             raise ValueError("Unsloth: the gradient accumulator is float32 or bfloat16.")
         self._wait()
@@ -1135,9 +1133,7 @@ class CpuStepEngine:
         policy = None,
         key = None,
     ):
-        """Copy one micro-batch's gradient of p to the host and add it into p's accumulator (in order). final: the
-        last micro-batch, after which the worker steps, with the clip coefficient policy(key, squared norm) gives
-        (None: unclipped, _DEFER: keep it for step_accumulated_async)."""
+        """final: the last micro-batch, after which the worker steps, unless policy returns _DEFER."""
         if self._ring is None:
             raise RuntimeError("Unsloth: accumulate_async needs enable_accumulation() first.")
         s = self.slot(p)
@@ -1178,8 +1174,7 @@ class CpuStepEngine:
         self._queue.put(("acc", s, start, n, bool(final), hparams, policy, key, copied, ready))
 
     def _accumulate_sliced(self, s, p, grad, final, hparams, policy, key):
-        """A bfloat16 accumulator's gradient larger than the staging ring: pieces of half the ring (one copies while the
-        worker adds the other), each queued before the next take(); only the last one counts the micro-batch."""
+        """Pieces are half the ring, so one copies while the worker adds the other; only the last counts the micro-batch."""
         n = s.master.numel()
         piece = max(1, self._ring.size // 2)
         flat = grad.view(-1)
@@ -1485,8 +1480,9 @@ class CpuStepEngine:
     def _step_grad(self, s, grad, hp, c, native):
         scale = None
         if c is not None:
-            if c < 1.0 / torch.finfo(torch.float32).max:
-                grad.mul_(c)  # 1 / c overflows for a zero coefficient: scale directly
+            if not c >= 1.0 / torch.finfo(torch.float32).max:
+                # 1 / c overflows for a zero c and the 4-bit step ignores scale, so zero and NaN are applied directly.
+                grad.mul_(c)
             elif c != 1.0:
                 scale = torch.tensor(1.0 / c, dtype = torch.float32, device = "cpu")
         group = dict(
@@ -1896,8 +1892,7 @@ class CpuOptimizerStep:
         p.grad = None
 
     def _acc_policy(self, key, square):
-        """Worker thread, last micro-batch of an accumulated weight: its clip coefficient from this step's squares so
-        far and the previous step's share (the estimate of the in-backward path), or _DEFER on the first step."""
+        """Runs on the worker thread; estimates the global norm from the previous step's share of squares."""
         self._acc_cur_sq[key] = square
         self._acc_seen += square
         limit = self.max_grad_norm
@@ -1912,7 +1907,8 @@ class CpuOptimizerStep:
             ratio = prev_total / max(self._acc_prev_seen, 1e-30)
             if math.isfinite(ratio):
                 estimate = max(seen, seen * ratio)
-        return min(1.0, limit / (math.sqrt(estimate) + 1e-6))
+        # min(x, 1.0) keeps a NaN x (a NaN gradient norm), as torch.clamp in _coef; min(1.0, x) would drop it.
+        return min(limit / (math.sqrt(estimate) + 1e-6), 1.0)
 
     def _flush_accumulated(self, limit, clip):
         engine = self.engine
@@ -1954,7 +1950,8 @@ class CpuOptimizerStep:
         total = self._acc_seen
         if small:
             total += float(torch.stack([n * n for n in _norms([p.grad for p in small])]).sum())
-        coef = min(1.0, limit / (math.sqrt(total) + 1e-6)) if clip else None
+        # min(x, 1.0) keeps a NaN norm's coefficient, as _acc_policy.
+        coef = min(limit / (math.sqrt(total) + 1e-6), 1.0) if clip else None
         for p in pending:
             engine.step_accumulated_async(p, hyperparameters(self.optimizer, self._group(p)), coef)
             self._dispatched.add(id(p))
@@ -2141,6 +2138,7 @@ class CpuOptimizerStep:
         mine = {ids[k]: k for k in self.owned if k in ids}
         state = dict(state_dict.get("state", {}))
         taken = {i: state.pop(i) for i in list(state) if i in mine}
+        state = {i: _from_other_adam(v) for i, v in state.items()}
         state = float_moments_of(
             self.optimizer,
             state_dict,
@@ -2157,7 +2155,12 @@ class CpuOptimizerStep:
         for saved_id, key in mine.items():
             p = self.owned[key]
             s = self.engine.slot(p)
-            saved = self.engine.detach_state(s, taken[saved_id]) if saved_id in taken else None
+            # Decoded one weight at a time: torchao's moments grow 4x as float32.
+            saved = (
+                self.engine.detach_state(s, _from_other_adam(taken.pop(saved_id)))
+                if saved_id in taken
+                else None
+            )
             self.engine.resync_master(p)
             self.engine.reset_state(s)
             if saved is not None:

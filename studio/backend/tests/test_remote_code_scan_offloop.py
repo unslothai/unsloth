@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The remote-code scan must not run on the event loop, and a managed account that may not
-use remote code must not make Studio download and scan a repo's Python first."""
+"""Managed accounts barred from remote code must not trigger a download and scan of repo Python."""
 
 import asyncio
-import time
 
 import pytest
 from fastapi import HTTPException
@@ -14,25 +12,21 @@ import routes.models as models_routes
 import utils.security as security
 import utils.security.consent as consent
 
+from ._loop_probe import LoopProbe
+
 
 def test_a_slow_scan_does_not_freeze_the_event_loop(monkeypatch, tmp_path):
+    probe = LoopProbe()
+
     def slow_target(*_args, **_kwargs):
-        time.sleep(1.0)
+        probe.block()
         raise HTTPException(status_code = 418, detail = "stop here")
 
     monkeypatch.setattr(security, "load_scan_target", slow_target)
     monkeypatch.setattr(models_routes.account_access, "managed_account", lambda: None)
 
     async def scenario():
-        ticks = 0
-
-        async def ticker():
-            nonlocal ticks
-            while True:
-                await asyncio.sleep(0.01)
-                ticks += 1
-
-        tick_task = asyncio.create_task(ticker())
+        tick_task = asyncio.create_task(probe.tick())
         await asyncio.sleep(0)
         with pytest.raises(HTTPException) as raised:
             await models_routes.scan_model_remote_code(
@@ -46,11 +40,10 @@ def test_a_slow_scan_does_not_freeze_the_event_loop(monkeypatch, tmp_path):
                 current_subject = "unsloth",
             )
         tick_task.cancel()
-        return ticks, raised.value.status_code
+        return raised.value.status_code
 
-    ticks, status = asyncio.run(scenario())
-    assert status == 418
-    assert ticks >= 20, ticks
+    assert asyncio.run(scenario()) == 418
+    assert probe.loop_stayed_free
 
 
 def test_a_refused_managed_account_skips_the_code_download(monkeypatch):

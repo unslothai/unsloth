@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Guards against showing an unpublished release, or generated body sections as the announcement."""
-
 from __future__ import annotations
 
 import http.server
@@ -52,7 +50,7 @@ _IMPORTANT = re.compile(r"^!|!$")
 
 
 def _split_variants(token: str) -> tuple[tuple[str, ...], str]:
-    """Splits at colons outside brackets, since an arbitrary Tailwind value may hold its own colon."""
+    """Arbitrary Tailwind values may hold their own colon, so split only outside brackets."""
     parts: list[str] = []
     current: list[str] = []
     depth = 0
@@ -72,12 +70,10 @@ def _split_variants(token: str) -> tuple[tuple[str, ...], str]:
 
 
 def _tokens(source: str) -> list[tuple[tuple[str, ...], str]]:
-    """Every class token in `source`, as (variants, utility)."""
     return [_split_variants(token) for token in re.findall(r"""[^\s"'`]+""", source)]
 
 
 def _applies(source: str, utility: str, *variants: str) -> bool:
-    """Token-wise, not substring: a longer utility ending in this one does not match."""
     for token_variants, token_utility in _tokens(source):
         if token_utility == utility and set(variants) <= set(token_variants):
             return True
@@ -85,7 +81,6 @@ def _applies(source: str, utility: str, *variants: str) -> bool:
 
 
 def _only_under(source: str, utility: str, *variants: str) -> bool:
-    """Written at least once, and every occurrence sits under exactly these variants."""
     found = False
     for token_variants, token_utility in _tokens(source):
         if token_utility != utility:
@@ -97,7 +92,7 @@ def _only_under(source: str, utility: str, *variants: str) -> bool:
 
 
 def _class_const(source: str, name: str) -> str:
-    """Comments are stripped first, so a commented-out old declaration cannot answer for the live one."""
+    """Comments are stripped so a commented-out old declaration cannot answer for the live one."""
     match = re.search(
         rf'export const {re.escape(name)}\s*=\s*\n?\s*"([^"]*)"', _without_comments(source)
     )
@@ -117,14 +112,12 @@ from jsx_tags import (  # noqa: E402
 
 
 def _class_on_testid(source: str, testid: str) -> str:
-    """Anchored on the data-testid, not on classes, so reordering or inserting a class cannot break it."""
     clean = _without_comments(source)
     start, end = _opening_tag(clean, clean.index(f'data-testid="{testid}"'))
     return _class_value(clean[start:end], testid)
 
 
 def _class_value(tag: str, what: str) -> str:
-    """Reads className whether it is a literal or a cn() call, which renders the same classes."""
     key = "className="
     assert key in tag, f"{what} carries no className"
     at = tag.index(key) + len(key)
@@ -135,7 +128,6 @@ def _class_value(tag: str, what: str) -> str:
 
 
 def _arguments(call: str) -> list[str]:
-    """The arguments of a call, split on its top-level commas."""
     at = call.index("(")
     parts: list[str] = []
     current: list[str] = []
@@ -169,7 +161,6 @@ def _arguments(call: str) -> list[str]:
 
 
 def _always_rendered(expression: str) -> str:
-    """Only a bare literal counts; a conditional class such as cn(open && ...) is not always rendered."""
     text = expression.strip()
     if text[:1] in _QUOTES and _skip_literal(text, 0) == len(text):
         return text[1:-1]
@@ -181,13 +172,11 @@ def _always_rendered(expression: str) -> str:
         if part[:1] in _QUOTES and _skip_literal(part, 0) == len(part):
             literals.append(part[1:-1])
         elif _CALL.match(part) and _balanced(part, part.index("(")) == len(part):
-            # A nested `cn()` renders the same classes, so it must read the same.
             literals.append(_always_rendered(part))
     return " ".join(literals)
 
 
 def _balanced(source: str, at: int) -> int:
-    """The index just past the bracket group opening at `at`."""
     depth = 0
     index = at
     while index < len(source):
@@ -206,7 +195,6 @@ def _balanced(source: str, at: int) -> int:
 
 
 def _assert_classes(class_string: str, *rules: str) -> None:
-    """Every one of `rules` is its own class in `class_string`."""
     present = set(class_string.split())
     missing = [rule for rule in rules if rule not in present]
     assert not missing, f"{missing} missing from {class_string!r}"
@@ -264,15 +252,12 @@ curl -fsSL https://unsloth.ai/install.sh | sh
 
 @dataclass(frozen = True)
 class Section:
-    """A heading and the lines under it, to the next heading of any level."""
-
     version: str
     heading: str
     body: str
 
 
 def sections(module, text: str) -> list[Section]:
-    """Groups the shipped scanner's events under each heading; it alone decides what is a heading."""
     found: list[Section] = []
     bodies: list[list[str]] = []
     for event in module.scan_blocks(text):
@@ -292,7 +277,6 @@ def sections(module, text: str) -> list[Section]:
 
 
 def parse_sections(module, text: str) -> list[Section]:
-    """`sections`, keeping only those whose heading starts with a version."""
     return [entry for entry in sections(module, text) if module._parse_version(entry.version)]
 
 
@@ -308,7 +292,6 @@ def find_section(module, text: str, version: str) -> Section | None:
 
 
 def releases_payload(*entries: dict) -> str:
-    """A GitHub releases response, with the fields the selector reads."""
     defaults = {
         "draft": False,
         "prerelease": False,
@@ -333,7 +316,6 @@ def notes_module():
 
 @pytest.fixture
 def serve_releases(notes_module, monkeypatch):
-    """Serve a releases payload locally, and point the module at it."""
     monkeypatch.delenv(notes_module.DISABLE_ENV_VAR, raising = False)
     servers: list[http.server.HTTPServer] = []
 
@@ -379,7 +361,6 @@ def serve_releases(notes_module, monkeypatch):
 
 @pytest.fixture
 def isolated_releases(notes_module, monkeypatch):
-    """Keep the module away from the network entirely."""
     monkeypatch.setenv(notes_module.DISABLE_ENV_VAR, "1")
     notes_module.reset_release_notes_cache()
     yield notes_module
@@ -412,7 +393,6 @@ def test_the_announcement_survives_and_the_generated_sections_do_not(notes_modul
 
 
 def test_response_reports_no_notes_without_markdown(isolated_releases):
-    """Update checks are off, so there is no release and nothing to show."""
     payload = isolated_releases.get_release_notes("2026.7.7")
     assert payload["matched"] is False
     assert payload["markdown"] is None
@@ -421,7 +401,6 @@ def test_response_reports_no_notes_without_markdown(isolated_releases):
 
 
 def test_the_offered_version_is_echoed_not_looked_up(notes_module, serve_releases):
-    """No tag matches the offered version, so it is echoed back untouched for the UI to check."""
     serve_releases(
         releases_payload(
             {
@@ -504,7 +483,7 @@ def test_a_payload_without_releases_is_an_error_not_a_crash(notes_module, serve_
 
 
 def test_a_release_with_no_announcement_shows_none(notes_module, serve_releases):
-    """v0.1.527-beta is only a generated list, so stripping empties it; the popup links out."""
+    """v0.1.527-beta is only a generated list, so stripping empties it."""
     serve_releases(
         releases_payload(
             {
@@ -529,8 +508,6 @@ def test_a_release_with_no_announcement_shows_none(notes_module, serve_releases)
 
 
 def test_longer_outer_fence_does_not_leak_a_fake_section(notes_module):
-    """A ``` sample inside a ```` block must not close the block and let the
-    sample's heading be indexed as a real release."""
     text = "## 1.0\n\n````md\n```\n## 9.9.9\n```\n````\n\n- real note\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0"]
     assert find_section(notes_module, text, "9.9.9") is None
@@ -542,7 +519,6 @@ def test_tilde_fence_is_not_closed_by_backticks(notes_module):
 
 
 def test_utf8_bom_does_not_hide_the_first_section(notes_module):
-    """Editors on Windows can leave a BOM on the first line."""
     assert [e.version for e in parse_sections(notes_module, "\ufeff## 1.0\n\n- x\n")] == ["1.0"]
 
 
@@ -555,7 +531,6 @@ def test_non_unix_line_endings(notes_module, newline):
 
 
 def test_closing_fence_must_carry_nothing_after_it(notes_module):
-    """Closer is the delimiter plus whitespace only; trailing text on a ```` line is content."""
     text = "## 1.0\n\n````md\n```` not a closer\n## 9.9.9\n````\n\n- real\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0"]
     info = "## 1.0\n\n```python\n## 9.9.9\n```\n\n- real\n"
@@ -570,13 +545,11 @@ def test_closing_fence_must_carry_nothing_after_it(notes_module):
     ],
 )
 def test_commented_out_sections_are_not_releases(notes_module, text):
-    """Markdown does not render them, so they are not published notes."""
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0"]
     assert find_section(notes_module, text, "9.9.9") is None
 
 
 def test_no_changelog_file_is_packaged_or_read():
-    """Releases are the only source; a changelog in packaging would be a second, stale copy."""
     assert not (REPO / "CHANGELOG.md").exists()
     assert not (REPO / "_changelog_build.py").exists()
     for name in ("pyproject.toml", "build.sh", ".gitignore"):
@@ -586,7 +559,6 @@ def test_no_changelog_file_is_packaged_or_read():
 
 
 def test_preview_keeps_identifier_underscores():
-    """UNSLOTH_DISABLE_UPDATE_CHECK must not render as UNSLOTHDISABLEUPDATECHECK."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "BOLD_UNDERSCORE" in src and "ITALIC_UNDERSCORE" in src
     assert "parkCodeSpans" in src, "code spans are parked so their underscores survive"
@@ -594,13 +566,11 @@ def test_preview_keeps_identifier_underscores():
 
 
 def test_panel_prefers_the_page_the_notes_came_from():
-    """The page the notes came from wins over the caller's URL and the changelog."""
     src = PANEL.read_text(encoding = "utf-8")
     assert "notes?.htmlUrl ?? releaseNotesUrl ?? notes?.releaseNotesUrl" in src
 
 
 def test_remote_failure_is_reported_so_the_ui_can_retry(notes_module, monkeypatch):
-    """An unreachable GitHub is retryable; "no notes published" is not."""
     monkeypatch.delenv(notes_module.DISABLE_ENV_VAR, raising = False)
     # Port 9 (discard) refuses fast, standing in for an unreachable host.
     monkeypatch.setenv(notes_module.RELEASES_URL_ENV_VAR, "http://127.0.0.1:9/releases")
@@ -614,13 +584,11 @@ def test_remote_failure_is_reported_so_the_ui_can_retry(notes_module, monkeypatc
 
 
 def test_preview_keeps_comparison_operators():
-    """The tag strip must keep the operators in "Support Python <3.15 and >3.9"."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "/<\\/?[a-zA-Z][^>]*>/g" in src, "tag strip must require a name character"
 
 
 def test_preview_hides_commented_out_notes():
-    """Unpublished notes inside <!-- --> are not rendered, so not previewed."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "stripCommentSpans" in src and "COMMENT_OPEN" in src
 
@@ -631,7 +599,6 @@ def test_hook_treats_a_reported_failure_as_retryable():
 
 
 def test_comment_delimiter_in_inline_code_is_literal(notes_module):
-    """A note documenting `<!--` used to swallow every release below it."""
     text = "## 2.0\n\n- Type `<!--` to begin a comment\n\n## 1.0\n\n- older\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["2.0", "1.0"]
     assert find_section(notes_module, text, "1.0") is not None
@@ -639,7 +606,6 @@ def test_comment_delimiter_in_inline_code_is_literal(notes_module):
 
 
 def test_refresh_retries_a_cached_remote_failure(notes_module, serve_releases):
-    """Retry must reach the network again rather than replay the cached failure."""
     hits = serve_releases("", status = 500)
     notes_module.get_release_notes("2.0")
     notes_module.get_release_notes("2.0")
@@ -649,7 +615,6 @@ def test_refresh_retries_a_cached_remote_failure(notes_module, serve_releases):
 
 
 def test_a_rate_limit_is_not_retried_until_it_resets(notes_module, serve_releases):
-    """A spent shared-IP quota gains nothing by retrying; each refusal only delays the reset."""
     reset = str(int(time.time()) + 900)
     hits = serve_releases(
         '{"message": "API rate limit exceeded"}',
@@ -663,9 +628,6 @@ def test_a_rate_limit_is_not_retried_until_it_resets(notes_module, serve_release
 
 
 def test_a_rate_limit_deadline_is_bounded_not_just_its_first_wait(notes_module):
-    """GitHub says not to request again before X-RateLimit-Reset, so the reset
-    wins over the back-off. Only the first wait used to be bounded, so the fetch
-    after it answered from the raw header and a skewed value parked the popup."""
     import email.message
     import urllib.error
 
@@ -687,9 +649,6 @@ def test_a_rate_limit_deadline_is_bounded_not_just_its_first_wait(notes_module):
 
 
 def test_every_refusal_records_a_deadline_retry_has_to_wait_out(notes_module):
-    """A secondary limit answers 403 or 429 with no `X-RateLimit-Remaining: 0`,
-    and at most a `Retry-After`. Only the primary path recorded a deadline, so
-    Retry dropped the cached failure and requested straight back into it."""
     import email.message
     import urllib.error
 
@@ -702,7 +661,6 @@ def test_every_refusal_records_a_deadline_retry_has_to_wait_out(notes_module):
     ceiling = notes_module.RELEASES_RATE_LIMIT_MAX_SECONDS
     cases = [
         (refused(429), notes_module.RELEASES_RATE_LIMITED_TTL_SECONDS),
-        # Retry-After wins, being how a secondary limit states its wait.
         (refused(403, **{"Retry-After": "120"}), 120),
         (
             refused(403, **{"Retry-After": "45", "X-RateLimit-Remaining": "0"}),
@@ -717,7 +675,7 @@ def test_every_refusal_records_a_deadline_retry_has_to_wait_out(notes_module):
 
 
 def test_the_page_asked_for_fits_under_the_read_cap(notes_module, serve_releases):
-    """Entries carry whole bodies, so per_page max 100 nears 4 MiB against the 2 MiB byte cap."""
+    """per_page max 100 nears 4 MiB of whole bodies, against the 2 MiB byte cap."""
     import urllib.parse
 
     query = urllib.parse.urlparse(notes_module.RELEASES_API_URL).query
@@ -741,7 +699,7 @@ def test_the_page_asked_for_fits_under_the_read_cap(notes_module, serve_releases
 
 
 def test_a_full_page_downloads_within_the_budget_on_a_slow_link(notes_module):
-    """#17661: 30 real entries were ~2 MiB, past the 3 s budget below ~6 Mbit/s, so the notes never loaded."""
+    """#17661: a page of 30 entries exceeded the fetch time budget on slow links."""
     import urllib.parse
 
     query = urllib.parse.urlparse(notes_module.RELEASES_API_URL).query
@@ -753,7 +711,6 @@ def test_a_full_page_downloads_within_the_budget_on_a_slow_link(notes_module):
 
 
 def test_a_slow_page_still_loads(notes_module, monkeypatch):
-    """A page arriving over a few seconds is shown, not reported as timed out."""
     payload = releases_payload(
         {
             "tag_name": "v0.1.9-beta",
@@ -795,7 +752,6 @@ def test_a_slow_page_still_loads(notes_module, monkeypatch):
     ["### macOS, Linux, WSL:", "### macOS / Linux / WSL", "### macOS/Linux/WSL"],
 )
 def test_platform_headings_split_on_a_slash_as_well_as_a_comma(notes_module, heading):
-    """Commands split across per-platform headings whose separator is a comma or a slash."""
     body = (
         "The announcement.\n\n"
         "### To update Unsloth or install a new Unsloth Studio, you must use:\n\n"
@@ -808,7 +764,6 @@ def test_platform_headings_split_on_a_slash_as_well_as_a_comma(notes_module, hea
 
 
 def test_a_cached_release_answers_an_unchanged_response(notes_module, serve_releases):
-    """A 304 with no body means the cached release still stands, not a failure."""
     serve_releases(
         releases_payload(
             {
@@ -828,7 +783,6 @@ def test_a_cached_release_answers_an_unchanged_response(notes_module, serve_rele
 
 
 def test_hook_never_returns_another_versions_notes():
-    """State still describes the previous version until the effect runs."""
     src = NOTES_HOOK.read_text(encoding = "utf-8")
     assert "notes.version === version" in src
     assert "load(version, true)" in src, "retry must ask the backend to bypass its cache"
@@ -836,7 +790,6 @@ def test_hook_never_returns_another_versions_notes():
 
 @pytest.mark.parametrize("indent", ["", " ", "  ", "   "])
 def test_headings_and_fences_allow_commonmark_indentation(notes_module, indent):
-    """Markdown renders up to three leading spaces, so the parser must agree."""
     text = f"## 1.0\n\nOne.\n\n{indent}## 2.0\n\nTwo.\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0", "2.0"]
     fenced = f"## 1.0\n\n{indent}```\n{indent}## 9.9.9\n{indent}```\n\n- real\n"
@@ -844,7 +797,6 @@ def test_headings_and_fences_allow_commonmark_indentation(notes_module, indent):
 
 
 def test_four_space_indentation_is_code_not_structure(notes_module):
-    """At four spaces Markdown switches to indented code, for both forms."""
     assert [
         e.version for e in parse_sections(notes_module, "    ## 9.9.9\n\n## 1.0\n\n- real\n")
     ] == ["1.0"]
@@ -855,7 +807,6 @@ def test_four_space_indentation_is_code_not_structure(notes_module):
 
 
 def test_desktop_notes_link_to_the_release_page_on_every_platform():
-    """manualReleaseUrl is Linux-package only; the rest need the release page."""
     hook = (FRONTEND / "hooks/use-tauri-update.ts").read_text(encoding = "utf-8")
     assert "const releasePageUrl = info ?" in hook
     banner = TAURI_BANNER.read_text(encoding = "utf-8")
@@ -865,7 +816,6 @@ def test_desktop_notes_link_to_the_release_page_on_every_platform():
 
 
 def test_preview_matches_how_markdown_renders_prose_and_links():
-    """Guards against wrapped paragraphs split, autolinks eaten as tags, and leads cut short."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "collector.paragraph = collector.paragraph" in src
     assert "AUTOLINK" in src
@@ -873,7 +823,6 @@ def test_preview_matches_how_markdown_renders_prose_and_links():
 
 
 def test_preview_treats_code_as_literal():
-    """Code spans and indented code render literally, so the preview must not transform them."""
     src = PREVIEW.read_text(encoding = "utf-8")
     park = src.index("parkCodeSpans(markdown")
     assert park < src.index("stripHtmlTags(\n    parked")
@@ -881,7 +830,6 @@ def test_preview_treats_code_as_literal():
 
 
 def test_desktop_updater_metadata_maps_published_field_names():
-    """Manual Linux path must read latest.json notes/pub_date, as body/date leave notes empty."""
     rust = (REPO / "studio/src-tauri/src/desktop_update_policy.rs").read_text(encoding = "utf-8")
     assert 'alias = "body"' in rust and "notes: Option<String>" in rust
     assert 'alias = "date"' in rust and "pub_date: Option<String>" in rust
@@ -909,8 +857,7 @@ def test_notes_surface_is_borderless_and_lifts_in_dark_mode():
     src = PANEL.read_text(encoding = "utf-8")
     layout = NOTES_LAYOUT.read_text(encoding = "utf-8")
     assert "border border-border" not in src, "the notes box is a fill, not a bordered box"
-    # Lighter than the card behind it: 0.06 white scaled by --contrast-wash-gain. The class must
-    # match whole, since a suffix, variant or `hover:` prefix makes Tailwind read another candidate.
+    # 0.06 white, scaled by --contrast-wash-gain; match whole or Tailwind reads another class.
     assert re.search(
         r"(?:(?<=[\s\"'`])|^)"
         r"dark:bg-(?:white/\[0\.06\]"
@@ -931,9 +878,8 @@ def test_hook_discards_notes_for_a_different_version():
 
 
 def test_collapsed_panel_previews_the_top_bullets():
-    """Collapsed popups show the headline changes without an extra click."""
     preview = PREVIEW.read_text(encoding = "utf-8")
-    assert "RELEASE_NOTES_PREVIEW_ITEMS = 4" in preview
+    assert "RELEASE_NOTES_PREVIEW_ITEMS = 6" in preview
     assert "collectBullets" in preview and "flush" in preview
     assert "NESTED_INDENT_TOLERANCE" in preview
     # Tag stripping repeats: one pass turns `<<b>b>` back into a live tag.
@@ -946,7 +892,6 @@ def test_collapsed_panel_previews_the_top_bullets():
 
 
 def test_preview_highlights_the_leading_sentence():
-    """Each bullet leads with its headline sentence, emphasised over the rest."""
     preview = PREVIEW.read_text(encoding = "utf-8")
     assert "splitLeadSentence" in preview
     assert "SENTENCE_BREAK" in preview and "(?=" in preview
@@ -959,7 +904,6 @@ def test_preview_highlights_the_leading_sentence():
 
 
 def _max_widths(source: str) -> set[str]:
-    """Reads each max-w length at the default UI scale, unwrapping the calc() that scales it."""
     return {_SCALED_PX.sub(r"\1", width) for width in re.findall(r"max-w-\[([^\]\s\"]+)\]", source)}
 
 
@@ -970,7 +914,6 @@ _NOTES_WIDTH_SCALED = "max-w-[calc(448px*var(--ui-space-scale,1))]"
 
 @pytest.mark.parametrize("banner", [WEB_BANNER, TAURI_BANNER])
 def test_update_popups_share_the_notes_width(banner):
-    """Every update popup uses the same width for its notes and action rows."""
     source = banner.read_text(encoding = "utf-8")
     assert "448px" in _max_widths(source)
     assert (
@@ -987,7 +930,6 @@ def test_update_popups_share_the_notes_width(banner):
 
 
 def _shown_at(src: str, label: str) -> int:
-    """Where a banner renders `label`: as literal English, or as a t("key") call en.ts maps to it."""
     if label in src:
         return src.index(label)
     for call in re.finditer(r"""\bt\(\s*["']([\w.]+)["']\s*\)""", src):
@@ -1024,7 +966,6 @@ def test_banners_toggle_inline_release_notes(banner):
     ],
 )
 def test_notes_toggle_shares_the_action_row(banner, toggle, action):
-    """The toggle sits in the same row as the actions, not on its own line."""
     src = banner.read_text(encoding = "utf-8")
     row = src.index("mt-4 flex")
     assert row < src.index(toggle) < _shown_at(src, action)
@@ -1034,7 +975,6 @@ def test_notes_toggle_shares_the_action_row(banner, toggle, action):
 
 
 def test_headings_inside_a_raw_html_block_are_not_releases(notes_module):
-    """<pre> content is literal, so a sample heading in it is not a section."""
     text = "## 1.0\n\n<pre>\n## 9.9.9\n</pre>\n\n- real note\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0"]
     assert "real note" in find_section(notes_module, text, "1.0").body
@@ -1042,13 +982,11 @@ def test_headings_inside_a_raw_html_block_are_not_releases(notes_module):
 
 
 def test_details_blocks_still_contain_markdown(notes_module):
-    """<details> is a type 6 block, so headings inside it still count."""
     text = "## 2.0\n\n<details>\n<summary>More</summary>\n\n- note\n\n</details>\n\n## 1.0\n\n- older\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["2.0", "1.0"]
 
 
 def test_inline_raw_html_tag_does_not_open_a_block(notes_module):
-    """A block opens only at the start of a line; a tag mid-sentence is inline."""
     text = "## 2.0\n\n- Warn when a <script> tag is pasted\n\n## 1.0\n\n- older\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["2.0", "1.0"]
 
@@ -1060,7 +998,6 @@ def test_preview_skips_raw_html_blocks():
 
 
 def test_fence_inside_a_raw_html_block_is_literal(notes_module):
-    """A stray ``` in a <pre> sample is literal; as a fence it hid later releases."""
     text = "## 2.0\n\n<pre>\n```\n</pre>\n\n## 1.0\n\n- older\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["2.0", "1.0"]
 
@@ -1073,7 +1010,6 @@ def test_raw_html_block_closes_on_any_of_the_four_tags(notes_module):
 
 @pytest.mark.parametrize("tag", ["details", "div", "table"])
 def test_type_6_blocks_run_until_a_blank_line(notes_module, tag):
-    """`<details>` holds Markdown only after a blank line closes the block."""
     packed = f"## 1.0\n\n<{tag}>\n## 9.9.9\n</{tag}>\n\n- note\n"
     assert [e.version for e in parse_sections(notes_module, packed)] == ["1.0"]
     spaced = f"## 1.0\n\n<{tag}>\n\n## 2.0\n\n- note\n"
@@ -1081,41 +1017,35 @@ def test_type_6_blocks_run_until_a_blank_line(notes_module, tag):
 
 
 def test_a_tag_only_line_cannot_interrupt_a_paragraph(notes_module):
-    """Type 7 blocks do not interrupt a paragraph."""
     text = "## 2.0\n\nSome prose.\n<span>\n\n## 1.0\n\n- older\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["2.0", "1.0"]
 
 
 def test_preview_joins_an_indented_continuation_line():
-    """Four spaces only start code outside a paragraph; inside one it is a wrap."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "!insideBlock && line.indent - line.column >= INDENTED_CODE_INDENT" in src
     assert "opensDeepFence" in src
 
 
 def test_preview_code_spans_need_a_matching_closer():
-    """A closer is a run of the same length, so the inner backticks survive."""
     src = CODE_SPANS.read_text(encoding = "utf-8")
     assert "candidate === ticks" in src, "a closer is a run of the same length"
     assert "stripPadding" in src, "one space of padding is dropped, as in Markdown"
 
 
 def test_preview_skips_thematic_breaks():
-    """`- - -` renders as a rule, so it must not take a preview slot."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "THEMATIC_BREAK" in src
     assert "THEMATIC_BREAK.test(visible)" in src
 
 
 def test_preview_keeps_quoted_examples_out_of_the_headlines():
-    """A quoted list is example output, not a change."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "quoted: boolean" in src
     assert "if (!line.quoted)" in src, "quoted bullets never become headlines"
 
 
 def test_notes_panel_keeps_the_link_when_the_lookup_fails():
-    """The release page can be reachable when the backend lookup is not."""
     src = PANEL.read_text(encoding = "utf-8")
     error_branch = src[src.index('if (state === "error")') :]
     retry = error_branch.index("update-release-notes-retry")
@@ -1123,13 +1053,11 @@ def test_notes_panel_keeps_the_link_when_the_lookup_fails():
 
 
 def test_hook_waits_for_the_desktop_auth_token():
-    """A token not installed yet must not be recorded as a failed lookup."""
     src = NOTES_HOOK.read_text(encoding = "utf-8")
     assert "hasAuthToken()" in src and "AUTH_POLL_LIMIT" in src
 
 
 def test_a_body_staged_as_a_comment_reads_as_unpublished(notes_module, serve_releases):
-    """A release drafted inside <!-- --> renders as nothing, so it is unpublished."""
     serve_releases(
         releases_payload(
             {
@@ -1167,14 +1095,12 @@ def test_visibility_check_only_hides_comments(notes_module, body, visible):
     ],
 )
 def test_processing_instructions_and_declarations_are_literal(notes_module, block):
-    """Raw block types 3 to 5 render literally, so a heading in one is a sample."""
     text = f"## 1.0\n\n{block}\n\n- real note\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0"]
     assert "real note" in find_section(notes_module, text, "1.0").body
 
 
 def test_headings_need_a_space_or_tab_after_the_hashes(notes_module):
-    """A non-breaking space after the hashes renders as text, not a heading."""
     text = "## 1.0\n\n- real note\n\n## 9.9.9\n\n- not a release\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0"]
     assert find_section(notes_module, text, "9.9.9") is None
@@ -1183,7 +1109,6 @@ def test_headings_need_a_space_or_tab_after_the_hashes(notes_module):
 
 
 def test_preview_skips_every_raw_block_form():
-    """The extractor tracks the same block forms as the parser."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "RAW_BLOCKS" in src
     assert "CDATA" in src and "[A-Za-z]" in src
@@ -1191,7 +1116,6 @@ def test_preview_skips_every_raw_block_form():
 
 @pytest.mark.parametrize("banner", [WEB_BANNER, TAURI_BANNER])
 def test_expanded_popup_fits_a_short_viewport(banner):
-    """A window under roughly 430px used to push the card's title off screen."""
     panel = PANEL.read_text(encoding = "utf-8")
     assert "min-h-0 flex-1" in panel, "notes height must follow the viewport"
     src = banner.read_text(encoding = "utf-8")
@@ -1199,7 +1123,6 @@ def test_expanded_popup_fits_a_short_viewport(banner):
 
 
 def test_relative_release_body_links_point_at_the_repository():
-    """Repository-relative links would resolve against Unsloth's own origin."""
     src = LINKS.read_text(encoding = "utf-8")
     assert "https://github.com/unslothai/unsloth/blob/main/" in src
     assert "https://raw.githubusercontent.com/unslothai/unsloth/main/" in src
@@ -1210,7 +1133,6 @@ def test_relative_release_body_links_point_at_the_repository():
 
 @pytest.mark.parametrize("query", ["latest", "main", "not-a-version", "abc"])
 def test_unparseable_versions_are_rejected(notes_module, query):
-    """A query that cannot parse is a bad request, not an empty result."""
     assert notes_module.is_supported_version_query(query) is False
 
 
@@ -1220,20 +1142,17 @@ def test_real_versions_are_still_accepted(notes_module, query):
 
 
 def test_reference_style_images_resolve_to_the_raw_host():
-    """An image needs the raw file: the blob URL is an HTML page."""
     src = LINKS.read_text(encoding = "utf-8")
     assert "IMAGE_REFERENCE" in src
     assert "imageLabels" in src
 
 
 def test_collapsed_notes_surface_is_hidden_when_nothing_previews():
-    """Notes that preview as nothing leave an empty strip, worse than none."""
     src = PANEL.read_text(encoding = "utf-8")
     assert "preview?.items.length === 0" in src
 
 
 def test_a_fence_closer_accepts_only_spaces_and_tabs(notes_module):
-    """A delimiter followed by a non-breaking space is content, not a closer."""
     text = "## 1.0\n\n```\n```\u00a0\n## 9.9.9\n```\n\n- real note\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0"]
     plain = "## 1.0\n\n```\nx\n```\t\n\n## 2.0\n\n- two\n"
@@ -1243,7 +1162,6 @@ def test_a_fence_closer_accepts_only_spaces_and_tabs(notes_module):
 
 
 def test_code_spans_close_on_a_run_of_equal_length():
-    """`a``b [x](y.md)` is one code span, so the link inside it is literal."""
     src = CODE_SPANS.read_text(encoding = "utf-8")
     assert "candidate === ticks" in src, "closer length must match the opener"
     assert "markdown-code-spans" in PREVIEW.read_text(encoding = "utf-8")
@@ -1251,7 +1169,6 @@ def test_code_spans_close_on_a_run_of_equal_length():
 
 
 def test_preview_decodes_entities_like_the_renderer():
-    """Streamdown renders `AT&amp;T` as AT&T, so the raw entity must not show."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "NAMED_ENTITIES" in src and "decodeEntity" in src
     # Decoded before code spans are restored, so code keeps the literal text.
@@ -1259,34 +1176,29 @@ def test_preview_decodes_entities_like_the_renderer():
 
 
 def test_release_notes_request_refreshes_an_expired_token():
-    """A direct fetch cannot recover from a 401; authFetch refreshes first."""
     src = NOTES_HOOK.read_text(encoding = "utf-8")
     assert "authFetch(" in src
     assert "getAuthToken" not in src
 
 
 def test_preview_handles_the_desktop_updater_line_endings():
-    """CRLF used to hide fences and promote a code sample to a headline."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "LINE_ENDINGS" in src
     assert "LINE_ENDINGS" in LINKS.read_text(encoding = "utf-8")
 
 
 def test_preview_renders_reference_links_as_text():
-    """`[text][label]` renders as a link, so its raw markup must not show."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "LINK_REFERENCE" in src and "IMAGE_REFERENCE" in src
     assert "DEFINITION" in src
 
 
 def test_preview_treats_escaped_punctuation_as_literal():
-    """`\\*not italic\\*` keeps its stars, and an escaped backtick opens no span."""
     assert "ESCAPE" in PREVIEW.read_text(encoding = "utf-8")
     assert "escaped(" in CODE_SPANS.read_text(encoding = "utf-8")
 
 
 def test_link_resolver_skips_every_code_form():
-    """Indented code and cross-line code spans render as code, so leave them."""
     src = LINKS.read_text(encoding = "utf-8")
     assert "INDENTED_CODE" in src
     assert "codeSpans(masked)" in src
@@ -1294,17 +1206,14 @@ def test_link_resolver_skips_every_code_form():
 
 
 def test_badge_links_resolve_both_targets():
-    """`[![alt](img)](link)`: the outer link needs a nested label to resolve."""
     assert "NESTED_LABEL" in LINKS.read_text(encoding = "utf-8")
 
 
 def test_in_flight_requests_are_identified_not_just_versioned():
-    """Two requests for one version could resolve out of order."""
     assert "requestIdRef" in NOTES_HOOK.read_text(encoding = "utf-8")
 
 
 def test_notes_repair_the_shared_previews_width_reset():
-    """MarkdownPreview clears max-width on descendants, so wide content escapes."""
     src = PANEL.read_text(encoding = "utf-8")
     assert "[&_img]:max-w-full" in src
     assert "[&_[data-streamdown=link-safety-modal]>*]:max-w-md" in src
@@ -1312,12 +1221,10 @@ def test_notes_repair_the_shared_previews_width_reset():
 
 @pytest.mark.parametrize("banner", [WEB_BANNER, TAURI_BANNER])
 def test_only_the_notes_region_scrolls(banner):
-    """The dismiss control sits inside the card, so the card must not scroll."""
     src = banner.read_text(encoding = "utf-8")
     surface = _card_surface(src)
     _assert_classes(surface, "flex", CARD_CAP[banner], "flex-col")
-    # Asserted as the absence of scrolling overflow, not presence of overflow-hidden: the
-    # browser card clips nothing at all.
+    # The browser card clips nothing, so assert no scrolling overflow, not overflow-hidden.
     assert not re.search(
         r"(?<![\w-])overflow-(?:y-)?(?:auto|scroll)(?![\w-])", surface
     ), "the card scrolls, so its dismiss control can leave the viewport"
@@ -1342,12 +1249,11 @@ def test_only_the_notes_region_scrolls(banner):
     assert "UPDATE_NOTES_EXPANDED_SCROLL_CLASS" in panel
     _assert_classes(
         _class_const(layout, "UPDATE_NOTES_EXPANDED_SCROLL_CLASS"),
-        "max-h-64",
+        "max-h-80",
         "min-h-0",
         "flex-1",
         "overflow-y-auto",
     )
-    # Without its own scroll, the collapsed bullets painted over the buttons in a small slot.
     _assert_classes(
         _class_on_testid(panel, "update-release-notes-summary"),
         "min-h-0",
@@ -1358,7 +1264,6 @@ def test_only_the_notes_region_scrolls(banner):
 
 
 def test_a_comment_marker_in_prose_cannot_swallow_later_releases(notes_module):
-    """A <!-- in prose must not open a comment that hides every release below it."""
     text = (
         "## 2026.8.0\n\n- Unsloth strips <!-- markers from pasted prompts.\n\n"
         "## 2026.7.5\n\n- SECRET: an older release\n"
@@ -1371,7 +1276,6 @@ def test_a_comment_marker_in_prose_cannot_swallow_later_releases(notes_module):
 
 
 def test_unmatched_backtick_runs_stay_linear(notes_module):
-    """Per-opener suffix rescans were quadratic; notes are reparsed on every popup request."""
     line = "".join("`" * (i + 1) + "x" for i in range(800))
     assert len(line) > 300_000
     started = time.monotonic()
@@ -1380,8 +1284,6 @@ def test_unmatched_backtick_runs_stay_linear(notes_module):
 
 
 def test_a_base_exception_releases_the_single_flight_flag(notes_module, monkeypatch):
-    """The flag was cleared only after `except Exception`, so a BaseException
-    stranded it and every later caller waited out the full deadline."""
     notes_module.reset_release_notes_cache()
 
     def explode():
@@ -1396,8 +1298,6 @@ def test_a_base_exception_releases_the_single_flight_flag(notes_module, monkeypa
 
 @pytest.mark.parametrize("marker", ["<!-->", "<!--->"])
 def test_an_empty_comment_does_not_swallow_later_releases(notes_module, marker):
-    """`<!-->` and `<!--->` are complete comments: the closer overlaps the
-    opener, so searching past it hid every release below."""
     text = f"## 2.0\n\n- new stuff\n\n{marker}\n\n## 1.0\n\n- old stuff\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["2.0", "1.0"]
     assert find_section(notes_module, text, "1.0") is not None
@@ -1406,13 +1306,11 @@ def test_an_empty_comment_does_not_swallow_later_releases(notes_module, marker):
 
 
 def test_an_unterminated_comment_still_hides_the_rest(notes_module):
-    """The fix must not turn every `<!--` line into a no-op block."""
     text = "## 2.0\n\n<!-- never closed\n\n## 1.0\n\n- old stuff\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["2.0"]
 
 
 def test_a_closing_delimiter_takes_its_whole_line(notes_module):
-    """The closing line stays in the block, so a heading glued after it is not."""
     for text in (
         "## 1.0\n\n<!-- hidden -->## 9.9.9\n\n- note\n",
         "## 1.0\n\n<pre>\nx\n</pre>## 9.9.9\n\n- note\n",
@@ -1421,7 +1319,6 @@ def test_a_closing_delimiter_takes_its_whole_line(notes_module):
 
 
 def test_an_exact_heading_is_never_shadowed(notes_module):
-    """PEP 440 says 1.0 == 1.0.0, so the normalised match used to beat exact."""
     text = "## 1.0.0\n\n- padded\n\n## 1.0\n\n- exact\n"
     assert find_section(notes_module, text, "1.0").body == "- exact"
     assert find_section(notes_module, text, "1.0.0").body == "- padded"
@@ -1429,7 +1326,6 @@ def test_an_exact_heading_is_never_shadowed(notes_module):
 
 
 def test_setext_headings_are_release_boundaries(notes_module):
-    """A version over a line of dashes is the same heading in setext form."""
     text = "2.0\n---\n\n- new\n\n1.0\n---\n\n- old\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["2.0", "1.0"]
     assert find_section(notes_module, text, "2.0").body == "- new"
@@ -1439,18 +1335,16 @@ def test_setext_headings_are_release_boundaries(notes_module):
 
 
 def test_a_long_backtick_run_does_not_stall_the_parser(notes_module):
-    """Parser time must grow linearly with a long backtick run; backtracking on it is superlinear."""
     assert_linear(
         lambda text: parse_sections(notes_module, text),
         lambda n: "## 1.0\n\n- " + "`" * n + " <!--\n",
         "backtick run",
-        # 5_000, so the big leg is the 20k previously measured. See assert_linear.
+        # 5_000 makes assert_linear's big leg 20k.
         5_000,
     )
 
 
 def test_the_remote_fetch_has_a_total_deadline(notes_module):
-    """The socket timeout resets per read, so a trickle could hold a worker."""
     source = MODULE.read_text(encoding = "utf-8")
     assert "deadline = time.monotonic() + RELEASES_TIMEOUT_SECONDS" in source
     # read1 returns after one socket read, so the deadline is actually checked.
@@ -1459,7 +1353,6 @@ def test_the_remote_fetch_has_a_total_deadline(notes_module):
 
 
 def test_truncated_notes_close_their_fence(notes_module):
-    """A blind slice could end inside a code block and break the rendering."""
     body = "```\n" + "x\n" * 20_000 + "```\n"
     payload = notes_module._notes_response(version = "1.0", markdown = body, source = "local")
     assert payload["truncated"] is True
@@ -1467,13 +1360,11 @@ def test_truncated_notes_close_their_fence(notes_module):
 
 
 def test_the_opt_out_beats_the_developer_override():
-    """The documented kill switch beats the dev switch, and the value must parse."""
     source = (BACKEND / "utils/update_status.py").read_text(encoding = "utf-8")
     assert "forced_version and not disabled and _is_version(forced_version)" in source
 
 
 def test_a_list_item_over_dashes_is_not_a_setext_heading(notes_module):
-    """`- first` over `---` is a list and a rule, not a setext heading."""
     text = "## 1.0\n\n- first\n---\n\n- second\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0"]
     body = find_section(notes_module, text, "1.0").body
@@ -1483,7 +1374,6 @@ def test_a_list_item_over_dashes_is_not_a_setext_heading(notes_module):
 
 
 def test_a_backtick_in_a_fence_info_string_is_not_a_fence(notes_module):
-    """A backtick fence's info string may hold no backtick, so that line is prose."""
     text = "## 2.0\n\n```bad`info\n\n## 1.0\n\n- old\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["2.0", "1.0"]
     assert [
@@ -1495,8 +1385,6 @@ def test_a_backtick_in_a_fence_info_string_is_not_a_fence(notes_module):
 
 
 def test_preview_follows_commonmark_paragraph_rules():
-    """Only an ordered list starting at 1 may interrupt a paragraph, an
-    unresolved reference keeps its brackets, and a quote owns its own."""
     src = " ".join(PREVIEW.read_text(encoding = "utf-8").split())
     assert "const interrupts = collector.current === null" in src
     assert "!collector.quotedParagraph;" in src
@@ -1512,9 +1400,8 @@ def test_link_resolver_leaves_raw_blocks_and_escapes_alone():
 
 
 def test_code_span_closers_ignore_backslashes():
-    """Escapes are not processed inside a code span, so a run after one closes."""
     src = CODE_SPANS.read_text(encoding = "utf-8")
-    # Counted over the whole module: the scanner has moved above `codeSpans` once already.
+    # Counted over the whole module, since the scanner may move out of `codeSpans`.
     calls = [
         " ".join(line.split())
         for line in src.splitlines()
@@ -1525,8 +1412,6 @@ def test_code_span_closers_ignore_backslashes():
 
 
 def test_backend_code_span_closers_ignore_backslashes(notes_module):
-    """The backend twin of the rule above. A Windows path ending in a backslash closes its own span
-    instead of reaching the next one, and an escaped first tick still lets the rest of its run open."""
     line = "Install to `C:\\Unsloth\\` then run `unsloth`."
     assert notes_module._code_span_ranges(line) == [(11, 24), (34, 43)]
     assert notes_module._code_span_ranges("\\``x`") == [(2, 5)]
@@ -1538,7 +1423,7 @@ def test_backend_code_span_closers_ignore_backslashes(notes_module):
     assert titles == ["Use `x\\` and `<!--` here."]
 
 
-# Generated sections main hides, written under nested list items; they must stay hidden.
+# Generated sections under nested list items must stay hidden.
 _STILL_HIDDEN = [
     "- - item\n    ~~~\n      code\nWhat's Changed\n---\n\ngenerated",
     "- - item\n\n    ~~~\n      code\nWhat's Changed\n---\n\ngenerated",
@@ -1557,12 +1442,10 @@ def test_nested_items_keep_generated_sections_hidden(notes_module, run_scanner, 
 
 
 def test_a_fence_in_an_item_does_not_hide_the_prose_after_it(notes_module):
-    """The closer is as indented as its opener, so `What's Changed` is item text, not a heading."""
     body = "- item\n    ~~~\n    code\n    ~~~\n    prose\nWhat's Changed\n---\n\nannouncement"
     assert notes_module.strip_release_body(body) == body
 
 
-# Lines the backend and frontend scanners once read differently; they must classify alike.
 _PARITY_SPAN_LINES = [
     "Install to `C:\\Unsloth\\` then run `unsloth`.",
     "`\\`",
@@ -1590,7 +1473,6 @@ _PARITY_LIST_LINES = [
 
 
 def test_backend_code_spans_match_the_frontend(notes_module, run_scanner):
-    """`markdown-code-spans.ts` is the reference; the backend reads every line the same way."""
     expected = run_scanner("codeSpans", json.dumps(_PARITY_SPAN_LINES))
     actual = [
         [list(span) for span in notes_module._code_span_ranges(line)] for line in _PARITY_SPAN_LINES
@@ -1599,7 +1481,6 @@ def test_backend_code_spans_match_the_frontend(notes_module, run_scanner):
 
 
 def test_backend_list_columns_match_the_frontend(notes_module, run_scanner):
-    """`markdown-list-columns.ts` ports `_open_lists`, so both open the same items on these lines."""
     expected = run_scanner("openLists", json.dumps(_PARITY_LIST_LINES))
     empty = notes_module._ListState()
     actual = [
@@ -1609,7 +1490,7 @@ def test_backend_list_columns_match_the_frontend(notes_module, run_scanner):
     assert actual == expected
 
 
-# Desktop card's height is a fixed part plus a font-scaled part; the action row wraps at 20px.
+# Fixed plus font-scaled card height; the action row wraps at 20px.
 _SCALED_FLOOR_TAURI = "min-h-[calc(117px+93px*var(--ui-font-scale,1))]"
 _NARROW_FLOOR_TAURI = "min-h-[calc(24px+224px*var(--ui-font-scale,1))]"
 _NARROW = "max-[383px]"
@@ -1621,7 +1502,6 @@ _BANNER_ROOT = re.compile(r'data-testid="(?:web|tauri)-update-banner"')
 
 
 def _unpositioned_branch(text: str) -> str:
-    """The rail-facing arm of the ternary, split at the depth-zero colon, counting nested ternaries."""
     index = text.index("?", text.index("positioned")) + 1
     pending = 1
     depth = 0
@@ -1645,7 +1525,6 @@ def _unpositioned_branch(text: str) -> str:
 
 
 def _card_slot(source: str) -> str:
-    """The card root, found by its data-testid rather than a class, with comments stripped first."""
     clean = _without_comments(source)
     match = _BANNER_ROOT.search(clean)
     assert match, "the update card has lost its data-testid"
@@ -1653,12 +1532,11 @@ def _card_slot(source: str) -> str:
     key = "className={cn("
     tag = clean[start:end]
     assert key in tag, "the card's root no longer builds its classes with cn()"
-    # Always-rendered classes only: a floor behind a constant is in the file but reaches no DOM.
+    # Always-rendered classes only: a floor behind a constant reaches no DOM.
     return _always_rendered(_unpositioned_branch(clean[start + tag.index(key) : end]))
 
 
 def _card_surface(source: str) -> str:
-    """The first child's class string, bounded there so a later className cannot be read instead."""
     clean = _without_comments(source)
     match = _BANNER_ROOT.search(clean)
     assert match, "the update card has lost its data-testid"
@@ -1672,10 +1550,8 @@ def _card_surface(source: str) -> str:
 
 
 def _assert_floored(source: str, scaled: str, narrow: str, card: str) -> None:
-    """The card keeps room for its header and buttons, in both of its states."""
-    # Read off the rail-facing root, so a floor on an inner box does not count.
     root = _card_slot(source)
-    # Gated floor stops applying over part of its range; an ungated twin reserves empty height.
+    # A partly gated floor stops applying; an ungated one reserves empty height.
     assert _only_under(
         root, scaled, _NOTES_GATE
     ), f"the {card} card's floor is fixed, ungated, or gated more than its notes"
@@ -1692,7 +1568,7 @@ def _assert_floored(source: str, scaled: str, narrow: str, card: str) -> None:
 
 
 def _assert_floors_itself(source: str, card: str) -> None:
-    """The floor is measured, not written, but only holds while min-h-0 and overflow-hidden are absent."""
+    """The measured floor holds only while min-h-0 and overflow-hidden are absent."""
     root = _card_slot(source)
     surface = _card_surface(source)
     for zeroes_the_floor in ("min-h-0", "overflow-hidden"):
@@ -1715,12 +1591,10 @@ RAIL_TESTID = "overlay-rail"
 
 
 def _corner_rails(provider: str) -> list[str]:
-    """Finds rails by data-testid, not by classes, so moving a rail's corner cannot make it unfindable."""
     return [_class_value(tag, RAIL_TESTID) for tag in _rail_openings(provider)]
 
 
 def _rail_openings(provider: str) -> list[str]:
-    """The opening tag of each rail, comments already blanked."""
     clean = _without_comments(provider)
     tags = []
     at = clean.find(f'data-testid="{RAIL_TESTID}"')
@@ -1731,13 +1605,12 @@ def _rail_openings(provider: str) -> list[str]:
     return tags
 
 
-# Both Tailwind padding spellings, including the `[padding:` arbitrary form; the required `-`
-# keeps pointer-events-none, peer-* and place-items-* out.
+# The required `-` keeps pointer-events-none, peer-* and place-items-* out.
 _PADS = re.compile(r"p[xytblrse]?-|\[padding[-:]")
 
 
 def _rail_class_tokens(tag: str) -> list[str]:
-    """Every literal, conditionals included: a prohibition must see overrides that render only sometimes."""
+    """Includes conditional literals: a prohibition must see overrides that only sometimes render."""
     key = "className="
     at = tag.index(key) + len(key)
     if tag[at] == '"':
@@ -1758,7 +1631,6 @@ def _rail_class_tokens(tag: str) -> list[str]:
 
 
 def _rail_padding(tag: str) -> dict[str, str]:
-    """Maps each padding side to the constant it is set from, so a wrong-constant binding is caught."""
     return {
         prop: const
         for prop, const in re.findall(r"\b(padding(?:Top|Bottom|Left|Right)): (\w+)", tag)
@@ -1766,22 +1638,18 @@ def _rail_padding(tag: str) -> dict[str, str]:
 
 
 def _rail_style_px(provider: str, name: str) -> int:
-    """The px value of one of the rail's spacing constants, read from its definition."""
     found = re.search(rf"^const {name} = (\d+);", provider, re.MULTILINE)
     assert found, f"{name} is gone from provider.tsx, so the rail's spacing is unreadable"
     return int(found.group(1))
 
 
 def _capped_rails(provider: str) -> int:
-    """Counts rails capped to the full viewport; their gutters are inline style, not the class."""
-    # `md:max-h-[100dvh]` contains the utility but leaves smaller viewports uncapped.
-    # The desktop rail stops below the window chrome; there is none in the browser.
+    # `md:max-h-[100dvh]` leaves small viewports uncapped; desktop stops below window chrome.
     caps = ("max-h-[100dvh]", "max-h-[calc(100dvh-var(--studio-window-chrome-top,0px))]")
     return sum(1 for rail in _corner_rails(provider) if any(_only_under(rail, c) for c in caps))
 
 
 def test_the_class_matchers_tell_a_gated_rule_from_an_ungated_one():
-    """The matchers must tell a gated rule from an ungated one, since the floor checks rely on them."""
     gated = "max-[383px]:has-[[data-slot=update-release-notes]]:min-h-[calc(1px+2px)]"
     assert _split_variants(gated) == (
         ("max-[383px]", "has-[[data-slot=update-release-notes]]"),
@@ -1804,8 +1672,6 @@ def test_the_class_matchers_tell_a_gated_rule_from_an_ungated_one():
 
 
 def test_the_class_anchors_do_not_depend_on_any_order():
-    """Anchors must not depend on any attribute order or branch; both are read structurally."""
-    # An arrow function's `>` does not end the opening tag, and comparisons are not elements.
     for tag in (
         '<ul className="a b" data-testid="x" onClick={() => go()}>',
         '<ul onClick={() => go()} data-testid="x" className="a b">',
@@ -1815,28 +1681,25 @@ def test_the_class_anchors_do_not_depend_on_any_order():
         assert _class_on_testid(tag, "x") == "a b", tag
     branch = _unpositioned_branch('positioned ? "fixed dark:bg-card" : cn("rail shrink-0")')
     assert "rail" in branch and "fixed" not in branch
-    # Only classes rendered in every state count; a constant guard leaves text but renders nothing.
     assert _class_value('<div className="a b">', "x") == "a b"
     assert _class_value('<div className={cn("a b")}>', "x") == "a b"
     assert _class_value('<div className={cn("a b", open && "c")}>', "x").split() == ["a", "b"]
     assert _class_value('<div className={cn(false && "a", "b")}>', "x").split() == ["b"]
     assert _class_value('<div className={cn(open ? "a" : "z", "b")}>', "x").split() == ["b"]
-    # Comments can hold an apostrophe or unmatched brace, and the banners' comment names `shrink-0`.
     for comment in ("// notes don't shrink", "/* an unmatched } is prose */"):
         tag = f'<ul {comment}\n className="a b" data-testid="x">'
         assert _class_on_testid(tag, "x") == "a b", comment
     blanked = _without_comments("/* shrink-0 */ flex")
     assert blanked.split() == ["flex"], "a class named in prose still reads as a class"
     assert len(blanked) == len("/* shrink-0 */ flex"), "blanking a comment moved every later index"
-    # A `//` inside a literal is a URL, not a comment.
     url = '"bg-[url(https://example.com/a.svg)] flex" // gone'
     assert _without_comments(url).rstrip() == '"bg-[url(https://example.com/a.svg)] flex"'
 
 
 def test_the_overlay_stack_fits_the_viewport():
-    """A static cap, not a measured one: a cap computed from other overlays moves it off its corner."""
+    """The cap is static: one computed from other overlays moves the rail off its corner."""
     provider = (FRONTEND / "app/provider.tsx").read_text(encoding = "utf-8")
-    # Counted by layer, not literal z-index: the overlay rail reads its depth from Z_LAYER.
+    # Counted by layer: the overlay rail reads its z-index from Z_LAYER.
     stacks = provider.count("zIndex: Z_LAYER.OVERLAY_STACK")
     assert stacks, "the bottom-right overlay stack is gone"
     assert len(_corner_rails(provider)) == stacks, "a rail left its bottom-right corner"
@@ -1845,20 +1708,17 @@ def test_the_overlay_stack_fits_the_viewport():
         encoding = "utf-8"
     )
     assert "flex min-h-0" in panel
-    # The update card's header and buttons are fixed and only its notes yield, so it floors.
     _assert_floors_itself(WEB_BANNER.read_text(encoding = "utf-8"), "browser")
     # The floors can exceed the cap at large type sizes, so the rail must scroll.
     assert provider.count("overflow-y-auto") >= stacks, "a capped stack spills its cards"
 
 
 def test_both_rails_are_still_pinned_to_the_bottom_right_corner():
-    """Corner is asserted here: finding rails by testid alone would return one that had wandered."""
     provider = (FRONTEND / "app/provider.tsx").read_text(encoding = "utf-8")
     rails = _corner_rails(provider)
     assert len(rails) == 2, f"expected the browser and desktop rails, found {len(rails)}"
     for rail in rails:
-        # _only_under, not _applies: a gated md:fixed would leave the rail out of the corner;
-        # transparent gutters must not swallow clicks; cards opt back in with pointer-events-auto.
+        # _only_under, since a gated md:fixed would leave the rail out of the corner.
         assert _only_under(
             rail, "pointer-events-none"
         ), f"the rail stopped passing clicks through: {rail!r}"
@@ -1868,7 +1728,6 @@ def test_both_rails_are_still_pinned_to_the_bottom_right_corner():
 
 
 def test_the_rail_gutters_come_out_of_the_cap_and_not_the_cards():
-    """Gutters are inline px, not rem utilities, so the rail stays in its corner at any type size."""
     provider = (FRONTEND / "app/provider.tsx").read_text(encoding = "utf-8")
     top = _rail_style_px(provider, "STACK_SHADOW_GUTTER_TOP")
     bottom = _rail_style_px(provider, "STACK_SHADOW_GUTTER_BOTTOM")
@@ -1896,7 +1755,6 @@ def test_the_rail_gutters_come_out_of_the_cap_and_not_the_cards():
     openings = _rail_openings(provider)
     assert len(openings) == 2, f"expected the browser and desktop rails, found {len(openings)}"
     for tag in openings:
-        # The exact binding per rail: a count of STACK_ names would accept the wrong constant.
         assert (
             _rail_padding(tag) == expected
         ), f"a rail's padding is not bound to its own constant: {_rail_padding(tag)}"
@@ -1911,7 +1769,6 @@ def test_the_rail_gutters_come_out_of_the_cap_and_not_the_cards():
 
 
 def test_the_desktop_stack_is_capped_like_the_browser_one():
-    """The download panel shares the desktop stack, left uncapped before now."""
     provider = (FRONTEND / "app/provider.tsx").read_text(encoding = "utf-8")
     assert len(_corner_rails(provider)) == 2, "both rails sit in the bottom-right corner"
     assert _capped_rails(provider) == 2, "both stacks are capped"
@@ -1920,7 +1777,6 @@ def test_the_desktop_stack_is_capped_like_the_browser_one():
 
 
 def test_the_rail_offset_is_not_computed():
-    """Offset and cap must not be computed in JS, or the rail drifts when the composer grows."""
     provider = (FRONTEND / "app/provider.tsx").read_text(encoding = "utf-8")
     for banned in ("useStackGeometry", "stackGeometry", "stack.bottom", "stack.maxHeight"):
         assert banned not in provider, f"the rail is placed from JS again ({banned})"
@@ -1931,7 +1787,7 @@ def test_the_rail_offset_is_not_computed():
 
 
 def test_desktop_notes_are_not_keyed_by_the_pinned_backend_version():
-    """Keyed by the offered Unsloth version; pypi_version in latest.json is the backend pin."""
+    """pypi_version in latest.json is the backend pin, not the offered Unsloth version."""
     banner = TAURI_BANNER.read_text(encoding = "utf-8")
     assert "info?.version?.replace(LEADING_V" in banner
     assert "pypiVersion" not in banner, "notes are no longer keyed by the backend release"
@@ -1944,14 +1800,12 @@ def test_desktop_notes_are_not_keyed_by_the_pinned_backend_version():
 
 
 def test_one_slow_read_cannot_outlast_the_fetch_budget(notes_module):
-    """The socket timeout is per operation, so two slow reads doubled the wait."""
     source = MODULE.read_text(encoding = "utf-8")
     assert "_limit_read(response, remaining)" in source
     assert "sock.settimeout(max(remaining, _RELEASES_MIN_READ_SECONDS))" in source
 
 
 def test_a_heading_indented_into_a_list_item_is_not_a_release(notes_module):
-    """A heading at the item's content column stays inside the item (CommonMark, markdown-it)."""
     text = "## 1.0\n\n- Example:\n  ## 9.9.9\n\n- after\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0"]
     body = find_section(notes_module, text, "1.0").body
@@ -1961,8 +1815,6 @@ def test_a_heading_indented_into_a_list_item_is_not_a_release(notes_module):
 
 
 def test_a_closed_list_stops_holding_headings(notes_module):
-    """Only an open item nests a heading, so a dedented block hands it back."""
-
     def versions(text):
         return [e.version for e in parse_sections(notes_module, text)]
 
@@ -1974,17 +1826,14 @@ def test_a_closed_list_stops_holding_headings(notes_module):
 
 
 def test_a_version_line_is_not_an_ordered_list_marker(notes_module):
-    """`2.` needs whitespace after it, or every setext version reads as an item."""
     text = "2.0\n---\n\n- new\n\n1.0\n---\n\n- old\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["2.0", "1.0"]
-    # An ordered item interrupts a paragraph only when it starts at 1.
     assert [
         e.version for e in parse_sections(notes_module, "## 1.0\n\nText.\n9) one\n   ## 2.0\n")
     ] == ["1.0", "2.0"]
 
 
 def test_a_wrapped_setext_heading_is_still_a_release(notes_module):
-    """A wrapped setext heading keeps its version in the first token, not the last line."""
     text = "2026.7.5 - Release\nJuly 25\n---\n\n- note\n"
     entries = parse_sections(notes_module, text)
     assert [e.version for e in entries] == ["2026.7.5"]
@@ -1993,7 +1842,6 @@ def test_a_wrapped_setext_heading_is_still_a_release(notes_module):
 
 
 def test_a_lowercase_declaration_is_not_a_raw_block(notes_module):
-    """Only `<!` plus an uppercase letter opens one, so `<!note` is prose."""
     assert [e.version for e in parse_sections(notes_module, "<!note\n\n## 1.0\n\n- real\n")] == [
         "1.0"
     ]
@@ -2004,7 +1852,6 @@ def test_a_lowercase_declaration_is_not_a_raw_block(notes_module):
 
 
 def test_link_resolver_reads_html_containers_the_way_the_others_do():
-    """The link resolver must share the parser's HTML block rules, or links in containers go unresolved."""
     links = LINKS.read_text(encoding = "utf-8")
     for source in (PREVIEW, LINKS):
         text = source.read_text(encoding = "utf-8")
@@ -2015,7 +1862,6 @@ def test_link_resolver_reads_html_containers_the_way_the_others_do():
 
 
 def test_an_escaped_mark_makes_an_image_a_link():
-    """`\\![alt](path)` renders as a link, so it resolves to the blob host."""
     links = LINKS.read_text(encoding = "utf-8")
     assert 'const image = bang === "!" && !isEscaped(line, offset);' in links
     assert "isEscaped(line, match.index)" in links
@@ -2036,9 +1882,8 @@ def test_only_markdown_line_endings_split_the_changelog(notes_module):
 
 
 def test_link_resolver_reads_comments_before_fences():
-    """Fence and comment openers only count outside each other; read order matters both ways."""
     links = LINKS.read_text(encoding = "utf-8")
-    # Fence state is read before comments are masked, the order the collapsed preview uses.
+    # Fence state is read before comments are masked, as in the collapsed preview.
     assert "const fenceSource = inComment\n      ? null\n      : FENCE.exec(" in links
     fence_return = links.index("// Fenced content is literal")
     assert links.index("const [line, stillInComment, stillRunOn] = maskComments(") > fence_return
@@ -2046,11 +1891,7 @@ def test_link_resolver_reads_comments_before_fences():
 
 
 def test_preview_heading_and_quote_markers_follow_the_backend_rule():
-    """An ATX heading needs an ASCII space, tab or line end after the marker;
-    `\\s` also matches a non-breaking space, so prose was read as a heading and
-    dropped. A blockquote marker takes at most three leading spaces, or an
-    indented sample holding "> - sample output" sheds its indent into the
-    summary."""
+    """ATX markers need ASCII space, tab or line end; blockquotes allow at most three leading spaces."""
     src = PREVIEW.read_text(encoding = "utf-8")
     assert "const HEADING = /^#{1,6}(?:[ \\t]|$)/;" in src
     assert "const HEADING_LINE = /^ {0,3}#{1,6}(?:[ \\t]|$)/;" in src
@@ -2060,8 +1901,6 @@ def test_preview_heading_and_quote_markers_follow_the_backend_rule():
 
 
 def test_preview_collects_labels_only_from_real_definitions():
-    """Definition-shaped lines in indented code or deep fences are literal, so the label pre-scan
-    skips the code the collector skips; real definitions indent at most three spaces."""
     src = PREVIEW.read_text(encoding = "utf-8")
     scan = src.index("const labels = new Set<string>();")
     collect = src.index("let deepFence: string | null = null;")
@@ -2072,9 +1911,7 @@ def test_preview_collects_labels_only_from_real_definitions():
 
 
 def test_an_html_block_to_the_left_of_a_list_item_closes_it(notes_module):
-    """Types 1 to 6 interrupt a paragraph, so an unindented <div> after "- item"
-    closes the item and a shallowly indented "## 2.0" below it is a real heading.
-    Read as a lazy continuation, the item stayed open and swallowed it."""
+    """HTML block types 1 to 6 interrupt a paragraph, so an unindented <div> closes the item."""
     text = "## 3.0\n\n- item\n<div>\nhidden\n</div>\n\n  ## 2.0\n\n- two\n\n## 1.0\n\n- one\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["3.0", "2.0", "1.0"]
     nested = "## 3.0\n\n- item\n\n  ## 2.0\n\n- two\n\n## 1.0\n\n- one\n"
@@ -2084,7 +1921,7 @@ def test_an_html_block_to_the_left_of_a_list_item_closes_it(notes_module):
 
 
 def test_the_download_panel_can_shrink_inside_the_capped_stack():
-    """Capped shared stacks need min-h-0 on the wrapper; flex items default to min-height:auto."""
+    """Flex items default to min-height:auto, so the wrapper needs min-h-0 in a capped stack."""
     panel = (FRONTEND / "features/hub/download-manager/download-manager-panel.tsx").read_text(
         encoding = "utf-8"
     )
@@ -2096,7 +1933,7 @@ def test_the_download_panel_can_shrink_inside_the_capped_stack():
 
 @pytest.fixture(scope = "module")
 def run_scanner(tmp_path_factory):
-    """Only real node runs show how CommonMark classifies lines; @/lib is rewritten for node."""
+    """@/ imports are rewritten so node can run the TypeScript scanners."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is needed to run the TypeScript scanners")
@@ -2135,7 +1972,6 @@ def test_a_link_indented_under_a_bullet_still_resolves(run_scanner):
 
 
 def test_an_indented_fence_does_not_swallow_the_bullets_below_it(run_scanner):
-    """A top-level bullet ends indented code; a list fence would swallow the bullets below it."""
     swallowed = "Example:\n\n    ```\n\n- Added the exporter\n- Fixed the crash\n"
     assert preview_leads(run_scanner("preview", swallowed)) == [
         "Added the exporter",
@@ -2149,21 +1985,16 @@ def test_an_indented_fence_does_not_swallow_the_bullets_below_it(run_scanner):
 
 
 def test_a_table_only_release_previews_as_nothing(run_scanner):
-    """A GFM table renders as a grid, so it previews as nothing and the panel
-    stays collapsed. Falling through to the prose collector put the raw
-    "| Change | Detail | | --- | --- |" delimiters in the popup instead."""
     table = "| Change | Detail |\n| --- | --- |\n| Exporter | Added GGUF |\n"
     assert run_scanner("preview", table)["items"] == []
     assert preview_leads(run_scanner("preview", f"Some prose.\n\n{table}")) == ["Some prose."]
     assert preview_leads(run_scanner("preview", f"{table}- Added tests\n")) == ["Added tests"]
-    # Mismatched header and delimiter widths are not a table on GitHub, so both lines are prose.
+    # Mismatched header and delimiter widths are not a table on GitHub.
     assert preview_leads(run_scanner("preview", "| a | b |\n| --- |\n")) == ["| a | b | | --- |"]
 
 
 def test_a_fence_inside_a_list_item_ends_with_the_item(notes_module):
-    """A fence is scoped to its container (spec 0.31.2 section 4.5), so with no
-    closer it ends with the item and a dedented "## 2.0" is a real heading.
-    Document-wide state kept the block open and hid every release below it."""
+    """A fence ends with its container (CommonMark 0.31.2 section 4.5)."""
     text = "## 1.0\n\n- item\n  ```\n\n## 2.0\n\n- two\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0", "2.0"]
     top = "## 1.0\n\n```\n\n## 2.0\n\n- two\n"
@@ -2174,8 +2005,8 @@ def test_a_fence_inside_a_list_item_ends_with_the_item(notes_module):
 
 
 def test_stripping_comments_stays_linear_in_the_code_spans(notes_module):
-    """Per-opener code-span restarts are quadratic; notes reparse per request, so stay linear."""
-    # A quarter of the budget form's size: the big leg is the 16_000 it was checked at.
+    """Per-opener code-span restarts are quadratic; notes are reparsed per request."""
+    # The big leg is 16_000 spans, within RELEASES_MAX_BYTES.
     spans = 4_000
     assert len("`a` <!--x--> " * (spans * 4)) < notes_module.RELEASES_MAX_BYTES
     visible, in_comment = assert_linear(
@@ -2189,7 +2020,6 @@ def test_stripping_comments_stays_linear_in_the_code_spans(notes_module):
 
 
 def test_the_three_scanners_share_one_list_column_rule():
-    """Scanners share one list-column rule; openLists is ported from _open_lists."""
     shared = LIST_COLUMNS.read_text(encoding = "utf-8")
     assert "export function openLists(" in shared
     assert "_open_lists" in shared, "the backend function this mirrors"
@@ -2205,10 +2035,8 @@ def test_the_three_scanners_share_one_list_column_rule():
 
 
 def test_a_failed_fetch_keeps_retry_reachable():
-    """Only the error state is retryable; rendering there would replace the Retry button."""
     src = " ".join(PANEL.read_text(encoding = "utf-8").split())
     assert "const source = notes?.matched ? notes.markdown : null;" in src
-    # Only NotesStatus renders retry, in the else of the markdown branch: an error has no markdown.
     assert "{markdown ? (" in src
     assert "retry={retry}" in src
 
@@ -2221,7 +2049,6 @@ def test_a_failed_fetch_keeps_retry_reachable():
 
 
 def test_an_unclosed_comment_in_prose_cannot_hide_later_links(run_scanner):
-    """Mid-sentence an unclosed comment opener is inline, so it must not hide later links."""
     repo = "https://github.com/unslothai/unsloth/blob/main/docs/a.md"
     item = run_scanner("links", "- Type <!-- to begin a comment\n- See [docs](docs/a.md)\n")
     assert repo in item
@@ -2236,7 +2063,7 @@ def test_an_unclosed_comment_in_prose_cannot_hide_later_links(run_scanner):
 
 
 def test_a_bare_level_two_marker_ends_the_release(notes_module, run_scanner):
-    """A bare ## is an empty ATX heading (CommonMark 4.2) ending the release; no space needed."""
+    """A bare ## is an empty ATX heading (CommonMark 4.2) that ends the release."""
     text = "## 2.0\n\n- new thing\n\n##\n\n- SECRET: not part of 2.0\n"
     entry = find_section(notes_module, text, "2.0")
     assert "new thing" in entry.body
@@ -2249,7 +2076,6 @@ def test_a_bare_level_two_marker_ends_the_release(notes_module, run_scanner):
 
 
 def test_a_comment_between_bullets_closes_the_list(notes_module, run_scanner):
-    """Margin comments are HTML blocks (CommonMark 4.6) that close the list, not blank lines."""
     text = "## 1.0\n\n- old item\n<!-- separator -->\n  ## 2.0\n\n- new item\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0", "2.0"]
     assert "new item" not in find_section(notes_module, text, "1.0").body
@@ -2268,9 +2094,7 @@ def test_a_comment_between_bullets_closes_the_list(notes_module, run_scanner):
 
 
 def test_a_parenthesised_link_destination_still_resolves(run_scanner):
-    """A destination may hold parentheses while they balance (spec 0.31.2 section
-    6.3), so `[x]((draft).md)` points at `(draft).md`. Stopping at the first
-    paren matched an empty destination and left the link relative."""
+    """A link destination may hold balanced parentheses (CommonMark 0.31.2 section 6.3)."""
     leading = run_scanner("links", "[details]((draft).md)\n")
     assert "https://github.com/unslothai/unsloth/blob/main/(draft).md" in leading
     image = run_scanner("links", "![shield]((badge).png)\n")
@@ -2291,7 +2115,6 @@ def test_a_parenthesised_link_destination_still_resolves(run_scanner):
 
 
 def test_a_fence_inside_a_container_still_hides_its_sample(run_scanner):
-    """Fences measure from their container (CommonMark 4.5), so quoted or nested fences open."""
     quoted = run_scanner("links", "> ~~~\n> [guide](docs/a.md)\n> ~~~\n")
     assert "[guide](docs/a.md)" in quoted and "github.com" not in quoted
     nested = run_scanner("links", "- a\n  - b\n    ~~~\n    [x](docs/x.md)\n    ~~~\n")
@@ -2309,7 +2132,6 @@ def test_a_fence_inside_a_container_still_hides_its_sample(run_scanner):
 
 
 def test_an_html_block_inside_a_container_is_literal_too(run_scanner):
-    """Type 1 and 6 HTML blocks (details, pre) inside containers are verbatim, not rewritten."""
     nested = run_scanner("links", "- a\n  - b\n    <details>\n    [x](docs/x.md)\n    </details>\n")
     assert "[x](docs/x.md)" in nested and "github.com" not in nested
     quoted = run_scanner("links", "> <pre>\n> [x](docs/x.md)\n> </pre>\n")
@@ -2321,9 +2143,7 @@ def test_an_html_block_inside_a_container_is_literal_too(run_scanner):
 
 
 def test_an_underline_left_of_an_item_is_lazy_text_of_it(notes_module, run_scanner):
-    """A setext underline may never be a lazy continuation (spec 0.31.2 section
-    4.3), so `===` left of an open item is more of the item's paragraph.
-    Rejecting it ended the list and promoted the nested "## 2.0" to a release."""
+    """A setext underline is never a lazy continuation (CommonMark 0.31.2 section 4.3)."""
     nested = "## 1.0\n- old note\n===\n  ## 2.0\n- new\n"
     assert [e.version for e in parse_sections(notes_module, nested)] == ["1.0"]
     # A row of dashes is a thematic break, which closes the item.
@@ -2336,9 +2156,7 @@ def test_an_underline_left_of_an_item_is_lazy_text_of_it(notes_module, run_scann
 
 
 def test_a_quote_keeps_its_paragraph_to_itself(notes_module, run_scanner):
-    """A marker outside a blockquote is not in the quote's paragraph, so `2. item` opens a list
-    though an ordered marker past 1 cannot interrupt one (CommonMark 5.2); lending the paragraph
-    to the document left the list closed and the heading exposed."""
+    """A quote's paragraph is its own, so `2. item` after it opens a list (CommonMark 5.2)."""
     quoted = "## 1.0\n> quote\n2. item\n   ## 2.0\n- new\n"
     assert [e.version for e in parse_sections(notes_module, quoted)] == ["1.0"]
     heading = "## 1.0\n> # inner\n2. item\n   ## 2.0\n"
@@ -2351,7 +2169,6 @@ def test_a_quote_keeps_its_paragraph_to_itself(notes_module, run_scanner):
 
 
 def test_indented_code_before_an_ordered_marker_still_opens_a_list(notes_module):
-    """With no paragraph open, `2. item` opens a list at any number; the heading stays inside."""
     joined = "## 1.0\n\n    code\n2. item\n   ## 2.0\n- new\n"
     assert [e.version for e in parse_sections(notes_module, joined)] == ["1.0"]
     apart = "## 1.0\n\n    code\n\n2. item\n   ## 2.0\n- new\n"
@@ -2361,7 +2178,6 @@ def test_indented_code_before_an_ordered_marker_still_opens_a_list(notes_module)
 
 
 def test_a_fence_written_as_an_item_first_content_opens_in_that_item(run_scanner):
-    """A fence after a list marker opens in that item, measured from where the block starts."""
     sample = run_scanner("links", "- ```md\n  [example](docs/a.md)\n  ```\n")
     assert "[example](docs/a.md)" in sample and "github.com" not in sample
     ordered = run_scanner("links", "1. ~~~\n   [example](docs/a.md)\n   ~~~\n")
@@ -2375,7 +2191,6 @@ def test_a_fence_written_as_an_item_first_content_opens_in_that_item(run_scanner
 
 
 def test_an_html_block_ends_with_the_item_it_was_written_in(notes_module, run_scanner):
-    """An HTML block ends with its item (no lazy continuation) or it swallows the next release."""
     text = "## 1.0\n\n- item\n\n  <div>\n## 2.0\n\n- new thing\n"
     assert [e.version for e in parse_sections(notes_module, text)] == ["1.0", "2.0"]
     assert "new thing" in find_section(notes_module, text, "2.0").body
@@ -2390,7 +2205,6 @@ def test_an_html_block_ends_with_the_item_it_was_written_in(notes_module, run_sc
 
 
 def test_a_comment_may_close_on_a_later_line_of_its_paragraph(run_scanner):
-    """A mid-sentence comment may close on a later line, or backticks pair up and hide a link."""
     carried = run_scanner("links", "Note <!-- ` open\nstill --> see [d](docs/a.md) and `x`\n")
     assert "https://github.com/unslothai/unsloth/blob/main/docs/a.md" in carried
     inside = run_scanner("links", "Note <!-- see [c](docs/c.md)\nmore --> end\n")
@@ -2407,9 +2221,7 @@ def test_a_comment_may_close_on_a_later_line_of_its_paragraph(run_scanner):
 
 
 def test_only_punctuation_is_escapable_in_a_link_destination(run_scanner):
-    """CommonMark escapes ASCII punctuation and nothing else (spec 0.31.2 section
-    2.4), so the backslash in `docs\\alpha.md` is a character of the path.
-    Dropping it rewrote a Windows or namespaced path to the wrong file."""
+    """CommonMark escapes only ASCII punctuation (0.31.2 section 2.4)."""
     kept = run_scanner("links", "[guide](docs\\alpha.md)\n")
     assert "https://github.com/unslothai/unsloth/blob/main/docs%5Calpha.md" in kept
     escaped = run_scanner("links", "[guide](docs\\\\alpha.md)\n")
@@ -2421,7 +2233,6 @@ def test_only_punctuation_is_escapable_in_a_link_destination(run_scanner):
 
 
 def test_one_definition_does_not_hide_the_next(run_scanner):
-    """Consecutive link definitions are not prose (CommonMark 4.7), as the backend reads them."""
     text = (
         "- AMD support is here, see [the AMD guide][amd] and the\n"
         "  [Intel notes][xpu].\n\n"
@@ -2439,7 +2250,6 @@ def test_one_definition_does_not_hide_the_next(run_scanner):
 
 
 def test_a_comment_closed_on_its_own_line_still_closes(run_scanner):
-    """A comment closed alone on its line still closes; a wrapped line may open with emphasis."""
     closer = run_scanner(
         "preview",
         "- DoRA training is available in Unsloth. <!-- TODO confirm the exact\n"
@@ -2463,7 +2273,6 @@ def test_a_comment_closed_on_its_own_line_still_closes(run_scanner):
 
 
 def test_a_comment_written_as_an_item_first_content_is_a_block(notes_module, run_scanner):
-    """An item's first-content comment is an HTML block (CommonMark 4.6) found past its marker."""
     item = run_scanner("links", "- <!-- new --> AMD support, see [the guide](docs/amd.md)\n")
     assert item == "- <!-- new --> AMD support, see [the guide](docs/amd.md)\n"
     for text in (
@@ -2533,7 +2342,7 @@ def test_a_comment_written_as_an_item_first_content_is_a_block(notes_module, run
             ],
         ),
         (
-            # All level 3; the install block is introduced by a paragraph, not a heading.
+            # The install block is introduced by a paragraph, not a heading.
             "v0.1.471-beta",
             ["### Better context length algorithm", "### Training & General Fixes"],
             [
@@ -2557,15 +2366,12 @@ def test_real_release_bodies_keep_their_announcement(notes_module, tag, kept, dr
 
 
 def test_the_build_provenance_the_workflow_appends_is_dropped(notes_module):
-    """release-desktop.yml appends this block, so it arrives under announcements."""
     body = "The announcement.\n\n### Build provenance\n\n- workflow run 123\n"
     stripped = notes_module.strip_release_body(body)
     assert stripped == "The announcement."
 
 
 def test_a_generated_heading_inside_a_sample_is_not_one(notes_module):
-    """A release documenting the notes format writes `## What's Changed` in a
-    fence, and reading it as the footer would cut the announcement there."""
     body = (
         "The announcement.\n\n"
         "```md\n## What's Changed\n```\n\n"
@@ -2578,7 +2384,6 @@ def test_a_generated_heading_inside_a_sample_is_not_one(notes_module):
 
 
 def test_a_heading_that_only_reads_like_boilerplate_is_kept(notes_module):
-    """A reviewed list, not a substring sweep: these titles only share words."""
     for title in (
         "## What changed in Gemma 4",
         "## Updating models is now 2x faster",
@@ -2589,7 +2394,6 @@ def test_a_heading_that_only_reads_like_boilerplate_is_kept(notes_module):
 
 
 def test_an_install_block_introduced_by_a_paragraph_is_dropped(notes_module):
-    """A paragraph has no level, so its install block runs to the next non-platform heading."""
     body = (
         "The announcement.\n\n"
         "To update Unsloth or install a new Unsloth Studio, you must use the below.\n"
@@ -2605,7 +2409,6 @@ def test_an_install_block_introduced_by_a_paragraph_is_dropped(notes_module):
 
 
 def test_a_paragraph_install_block_keeps_its_platform_headings(notes_module):
-    """Platform headings go with the block whether it opened as heading or prose."""
     body = (
         "Intro.\n\n"
         "To update Unsloth, use the commands below:\n\n"
@@ -2618,7 +2421,6 @@ def test_a_paragraph_install_block_keeps_its_platform_headings(notes_module):
 
 
 def test_a_platform_heading_opens_an_install_block_on_its_own(notes_module):
-    """A bare platform heading opens an install block, with no Updating line needed."""
     body = (
         "Intro.\n\n"
         "#### macOS, Linux, WSL:\n```\ncurl -fsSL https://unsloth.ai/install.sh | sh\n```\n\n"
@@ -2630,9 +2432,6 @@ def test_a_platform_heading_opens_an_install_block_on_its_own(notes_module):
 
 
 def test_only_a_paragraph_of_its_own_opens_an_install_block(notes_module):
-    """The same words inside the announcement are prose, not instructions:
-    `v0.1.39-beta` says "call `curl ...` to update" mid-sentence, and generated
-    entries are `* Update ...` lines. Neither opens a document-level paragraph."""
     continuation = (
         "Unsloth Studio 2026.5.2 is out.\n"
         "To update Unsloth, run the installer.\n\n"
@@ -2649,8 +2448,6 @@ def test_only_a_paragraph_of_its_own_opens_an_install_block(notes_module):
 
 
 def test_a_paragraph_install_block_does_not_swallow_deeper_headings(notes_module):
-    """A heading section drops its subheadings, but a paragraph has no level, so
-    the next heading resumes the announcement whatever its depth."""
     body = (
         "Intro.\n\n"
         "To update Unsloth, use the command below:\n"

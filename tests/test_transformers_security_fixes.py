@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Each CVE fix blocks its exploit on affected transformers and installs nothing on a fixed one."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -37,7 +35,6 @@ VOCAB_PATH_AFFECTED = TF_VERSION < Version("5.17.0")
 
 
 def _load_import_fixes():
-    # UNSLOTH_IMPORT_FIXES lets a base-vs-head run point these tests at another revision.
     path = os.environ.get("UNSLOTH_IMPORT_FIXES", str(REPO / "unsloth" / "import_fixes.py"))
     spec = importlib.util.spec_from_file_location("unsloth_import_fixes_security", path)
     module = importlib.util.module_from_spec(spec)
@@ -192,7 +189,7 @@ def _escaped_files(root):
 
 
 def _bert_repo(path, words):
-    # vocab.txt only: with a tokenizer.json alongside, the vocab_file would not be read at all.
+    # With a tokenizer.json alongside, the vocab_file would not be read.
     path.mkdir(parents = True)
     (path / "vocab.txt").write_text("\n".join(["[PAD]", "[UNK]", *words]) + "\n")
     (path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "BertTokenizer"}))
@@ -200,7 +197,6 @@ def _bert_repo(path, words):
 
 
 def _crafted_vocab_path_repo(tmp_path):
-    # A file outside the repo that the repo's tokenizer_config.json names as its vocabulary.
     outside = tmp_path / "outside" / "OUTSIDE.txt"
     outside.parent.mkdir()
     outside.write_text("first outside line\nsecond outside line\n")
@@ -447,7 +443,7 @@ def test_fixed_transformers_is_left_untouched(unpatched):
 
 @pytest.mark.skipif(TF_VERSION < Version("4.54.0"), reason = "LightGlue was added in 4.54.0")
 def test_lightglue_class_ignores_a_disguised_model_type(patched, tmp_path):
-    # The file can claim any model_type; LightGlueConfig.from_pretrained still builds LightGlue.
+    # LightGlueConfig.from_pretrained builds LightGlue whatever model_type the file claims.
     from transformers import LightGlueConfig
 
     repo, marker = _crafted_lightglue_repo(tmp_path)
