@@ -14,7 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
-from .diffusion_native_quant import int_mm_in_taken_sizes
+from .diffusion_native_quant import int_mm
 from .diffusion_te_embed_host import merge_tied_token_tables
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
@@ -917,7 +917,7 @@ def _int8_linear_class():
             rows = None,
         ):
             xq, xs = self._int8_rows(x) if rows is None else rows
-            acc = int_mm_in_taken_sizes(xq, self.qweight.t())
+            acc = int_mm(xq, self.qweight.t())
             y = torch.mul(acc, xs).mul_(self.scale.reshape(1, -1).to(torch.float32))
             if self.bias is not None:
                 y.add_(self.bias.to(torch.float32))

@@ -64,8 +64,8 @@ def short_token_half(x: Any) -> int:
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Keeps the compiled linear's peak memory (6 B per element) within eager's.
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
-# card -> the largest product (rows x wider side) its cuBLAS is asked for, set where it refused a larger one.
-_INT_MM_TAKES: dict = {}
+# Cards whose cuBLAS refused an int8 product: a GTX 1660 Ti takes only multiples of 32 rows, of any size.
+_INT_MM_IN_32S: set = set()
 # Rotated fp16 + int8 codes: 3 bytes per input feature per row.
 _CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
 _CUT16_ROW_BYTES_PER_IN = 3
@@ -344,55 +344,61 @@ def product_refused(exc: BaseException) -> bool:
     return "CUBLAS_STATUS_NOT_SUPPORTED" in str(exc)
 
 
-def rows_per_product(elems: int, width: int, device: Any) -> int:
-    return min(elems, _INT_MM_TAKES.get(device, elems)) // width
+def _missing_rows(rows: int) -> int:
+    return -rows % 32
 
 
-def smaller_products_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
-    """A GTX 1660 Ti refuses an int8 product of 2096 x 10240 that a T4 takes: halve the rows until the card takes it."""
+def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
+    """The same bits in parts of 32, 64, 96, ... rows, the last one filled up with zeros."""
 
     @functools.wraps(forward)
     def run(self: Any, x: Any) -> Any:
-        if _thread_compiling():
+        few = x.numel() < _INT_MM_MIN_ROWS * self.in_features
+        if few or _thread_compiling():
             return forward(self, x)
-        while True:
+        if x.device not in _INT_MM_IN_32S:
             try:
                 return forward(self, x)
             except RuntimeError as exc:
-                width = max(self.in_features, self.out_features)
-                rows = x.numel() // max(1, self.in_features)
-                chunk = rows_per_product(_INT_MM_CHUNK_ELEMS, width, x.device)
-                if not _ask_for_less(exc, rows, chunk, width, x.device):
+                if not product_refused(exc):
                     raise
+            _INT_MM_IN_32S.add(x.device)
+        import torch
+
+        x2 = x.reshape(-1, self.in_features)
+        step = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
+        step = max(32, step // 32 * 32)
+        out = None
+        for start in range(0, x2.shape[0], step):
+            part = x2[start : start + step]
+            rows = part.shape[0]
+            if _missing_rows(rows):
+                part = torch.nn.functional.pad(part, (0, 0, 0, _missing_rows(rows)))
+            got = forward(self, part)
+            if got is None:
+                return None
+            if out is None:
+                out = got.new_empty((x2.shape[0], self.out_features))
+            out[start : start + rows] = got[:rows]
+        return out.reshape(*x.shape[:-1], self.out_features)
 
     return run
 
 
-def _ask_for_less(exc: BaseException, rows: int, chunk: int, width: int, device: Any) -> bool:
-    asked = -(-rows // max(1, -(-rows // max(1, chunk))))
-    if not product_refused(exc) or asked // 2 < 2 * _INT_MM_MIN_ROWS:
-        return False
-    _INT_MM_TAKES[device] = asked // 2 * width
-    return True
-
-
-def int_mm_in_taken_sizes(codes: Any, weight_t: Any) -> Any:
-    """torch._int_mm, in parts on a card that refuses the whole product."""
+def int_mm(codes: Any, weight_t: Any) -> Any:
+    """torch._int_mm also where cuBLAS wants multiples of 32 rows."""
     import torch
 
-    if _thread_compiling():
-        return torch._int_mm(codes, weight_t)
-    rows, width = codes.shape[0], max(weight_t.shape)
-    while True:
-        chunk = rows_per_product(rows * width, width, codes.device)
+    if _thread_compiling() or codes.device not in _INT_MM_IN_32S:
         try:
-            if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
-                return torch._int_mm(codes, weight_t)
-            parts = torch.tensor_split(codes, -(-rows // chunk))
-            return torch.cat([torch._int_mm(part, weight_t) for part in parts])
+            return torch._int_mm(codes, weight_t)
         except RuntimeError as exc:
-            if not _ask_for_less(exc, rows, chunk, width, codes.device):
+            if not product_refused(exc):
                 raise
+        _INT_MM_IN_32S.add(codes.device)
+    rows = codes.shape[0]
+    codes = torch.nn.functional.pad(codes, (0, 0, 0, _missing_rows(rows)))
+    return torch._int_mm(codes, weight_t)[:rows]
 
 
 def int8_fused_disabled() -> bool:
@@ -1083,14 +1089,12 @@ def native_linear_class():
                 x.numel() // max(1, self.in_features)
             )
 
-        @smaller_products_where_refused
+        @rows_of_32_where_refused
         def _forward_int_mm(self, x: Any) -> Any:
             x2 = x.reshape(-1, self.in_features)
             rows = x2.shape[0]
             # Eager materialises fp32 [rows, features] temporaries: cap them per chunk.
-            chunk = rows_per_product(
-                _INT_MM_CHUNK_ELEMS, max(self.in_features, self.out_features), x.device
-            )
+            chunk = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
             if _thread_compiling() or rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
                 out = self._int_mm_rows(x2).to(x.dtype)
             else:
@@ -1200,9 +1204,7 @@ def native_linear_class():
                 except Exception:  # noqa: BLE001 - the same maths in eager below
                     _cut._NATIVE_PLAN.clear()
             # This fallback makes an int32 [M, N] product: cap its rows.
-            acc_rows = rows_per_product(
-                _INT_MM_FUSED_CHUNK_ELEMS, max(self.in_features, self.out_features), xq.device
-            )
+            acc_rows = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
             n = -(-xq.shape[0] // max(acc_rows, 2 * _INT_MM_MIN_ROWS))
             if n == 1:
                 acc = torch._int_mm(xq, self.weight_q.t())
@@ -1212,7 +1214,7 @@ def native_linear_class():
                 o.copy_(torch.mul(torch._int_mm(q, self.weight_q.t()), s).mul_(ws))
             return out
 
-        @smaller_products_where_refused
+        @rows_of_32_where_refused
         def _forward_fused(self, x: Any) -> Any:
             in_f = self.in_features
             rows = x.numel() // max(1, in_f)
@@ -1238,9 +1240,7 @@ def native_linear_class():
             out = self._forward_rotq75(x2, rows, bias)
             if out is not None:
                 return out.reshape(*x.shape[:-1], self.out_features)
-            chunk = rows_per_product(
-                _INT_MM_FUSED_CHUNK_ELEMS, max(in_f, self.out_features), x.device
-            )
+            chunk = _INT_MM_FUSED_CHUNK_ELEMS // max(in_f, self.out_features)
             try:
                 if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
                     out = fn(x2, rot_h, self.weight_q, self.weight_scale, bias)

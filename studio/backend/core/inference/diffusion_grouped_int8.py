@@ -552,7 +552,7 @@ def grouped_linear_class():
     from torch.nn import functional as F
 
     from .diffusion_convrot import build_convrot_hadamard
-    from .diffusion_native_quant import short_token_half, smaller_products_where_refused
+    from .diffusion_native_quant import short_token_half, rows_of_32_where_refused
 
     class GroupedInt8Linear(nn.Module):
         """Codes are integer buffers so ``.to(dtype)`` never casts them; the rotation follows the compute dtype."""
@@ -797,7 +797,7 @@ def grouped_linear_class():
                     routes.append(("int8r", self._int8r))
             return tuple(routes)
 
-        @smaller_products_where_refused
+        @rows_of_32_where_refused
         def _int8(self, x: Any) -> Any:
             from .diffusion_native_quant import (
                 _INT_MM_CHUNK_ELEMS,
@@ -805,7 +805,6 @@ def grouped_linear_class():
                 _fused_w8a8_failed,
                 _w8a8_rows,
                 product_refused,
-                rows_per_product,
             )
 
             x2 = x.reshape(-1, self.in_features)
@@ -834,9 +833,7 @@ def grouped_linear_class():
 
             rows = x2.shape[0]
             # the int32 accumulator and float32 epilogue are [rows, N]: chunk rows as the native int8 Linear does
-            chunk = rows_per_product(
-                _INT_MM_CHUNK_ELEMS, max(self.in_features, self.out_features), x.device
-            )
+            chunk = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
             if _thread_compiling() or rows <= chunk or chunk < 2 * _MIN_ROWS:
                 out = run(x2)
             else:

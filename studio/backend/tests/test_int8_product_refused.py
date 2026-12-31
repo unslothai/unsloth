@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GTX 16 refuses int8 products that other cards take: the same numbers come from smaller ones."""
+"""A GTX 16 takes int8 products of 32, 64, 96, ... rows only: the same numbers come from such parts."""
 
 import pytest
 
@@ -15,7 +15,7 @@ INT_MM = torch._int_mm
 
 @pytest.fixture(autouse = True)
 def no_card_has_refused(monkeypatch):
-    monkeypatch.setattr(nq, "_INT_MM_TAKES", {})
+    monkeypatch.setattr(nq, "_INT_MM_IN_32S", set())
 
 
 REFUSED = (
@@ -25,12 +25,12 @@ REFUSED = (
 
 @pytest.fixture
 def refusing(monkeypatch):
-    """A card that takes int8 products of up to 4,000 output values."""
+    """What a GTX 1660 Ti does: it took 1024, 1632, 2080 and 4192 rows, and refused 1048, 1104, 2064 and 2096."""
     asked = []
 
     def int_mm(a, b):
         asked.append(a.shape[0])
-        if a.shape[0] * b.shape[1] > 4000:
+        if a.shape[0] % 32:
             raise RuntimeError(REFUSED)
         return INT_MM(a, b)
 
@@ -46,11 +46,27 @@ def _int8_layer(bias = True, rot = 0):
 
 @pytest.mark.parametrize("bias, rot", [(True, 0), (False, 0), (True, 16), (False, 16)])
 @pytest.mark.parametrize("route", ["eager", "compiled"])
-def test_a_refused_product_is_asked_in_parts_and_gives_the_same_bits(
-    monkeypatch, refusing, route, bias, rot
+@pytest.mark.parametrize(
+    "rows, at_once, first, then",
+    [
+        (200, 1000, [200], [224]),  # one part, filled up
+        (192, 180, [96], [96, 96]),  # both halves are taken
+        (
+            224,
+            150,
+            [112],
+            [128, 96],
+        ),  # a taken size cut into refused halves, as 4192 rows into 2 x 2096
+        (230, 100, [77], [96, 96, 64]),
+    ],
+)
+def test_a_refused_product_comes_in_32s_and_gives_the_same_bits(
+    monkeypatch, refusing, route, bias, rot, rows, at_once, first, then
 ):
+    monkeypatch.setattr(nq, "_INT_MM_CHUNK_ELEMS", at_once * 64)
+    monkeypatch.setattr(nq, "_INT_MM_FUSED_CHUNK_ELEMS", at_once * 64)
     layer = _int8_layer(bias, rot)
-    x = torch.randn(1, 200, 32)
+    x = torch.randn(2, rows // 2, 32)
     run = layer._forward_int_mm if route == "eager" else layer._forward_fused
     if route == "compiled":
         monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
@@ -63,13 +79,23 @@ def test_a_refused_product_is_asked_in_parts_and_gives_the_same_bits(
             whole.setattr(torch, "_int_mm", INT_MM)
             want = run(x)
         got = run(x)
-        assert torch.equal(got, want)
-        assert refusing == [200, 100, 50, 50, 50, 50]
-        assert nq._INT_MM_TAKES == {CPU: 50 * 64}
+        assert torch.equal(got, want) and got.shape == (2, rows // 2, 64)
+        if first[0] % 32:
+            assert refusing == first + then
+            assert nq._INT_MM_IN_32S == {CPU}
+        else:
+            assert refusing == then and not nq._INT_MM_IN_32S
         refusing.clear()
-        assert torch.equal(run(x), want)  # the next picture knows the size
-    assert refusing == [50] * 4
+        assert torch.equal(run(x), want)  # the next picture asks for nothing that is refused
+    assert refusing == then
     assert nq._FUSED_STATE.get("devices", {}).get(CPU) is None  # the compiled route stays
+
+
+def test_a_few_rows_keep_their_own_way(monkeypatch, refusing):
+    nq._INT_MM_IN_32S.add(CPU)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    assert _int8_layer()._forward_fused(torch.randn(1, 16, 32)) is None
+    assert refusing == []
 
 
 def test_a_grouped_layer_asks_for_less_too(monkeypatch, refusing):
@@ -89,15 +115,15 @@ def test_a_grouped_layer_asks_for_less_too(monkeypatch, refusing):
         whole.setattr(torch, "_int_mm", INT_MM)
         want = run(Layer(), x)
     assert torch.equal(run(Layer(), x), want)
-    assert refusing == [200, 100, 50, 50, 50, 50]
+    assert refusing == [200, 224]
 
 
-def test_the_refused_size_of_a_layer_read_on_a_small_pc(refusing):
+def test_a_layer_read_on_a_small_pc_does_the_same(refusing):
     a = torch.randint(-9, 9, (200, 32), dtype = torch.int8)
     w = torch.randint(-9, 9, (64, 32), dtype = torch.int8)
-    got = nq.int_mm_in_taken_sizes(a, w.t())
-    assert torch.equal(got, a.int() @ w.int().t())
-    assert nq._INT_MM_TAKES == {CPU: 50 * 64}
+    for _ in range(2):
+        assert torch.equal(nq.int_mm(a, w.t()), a.int() @ w.int().t())
+    assert refusing == [200, 224, 224]
 
 
 @pytest.mark.parametrize("text", ["CUDA error: an illegal memory access was encountered", REFUSED])
@@ -114,4 +140,4 @@ def test_a_card_that_takes_the_product_is_asked_once(monkeypatch):
     asked = []
     monkeypatch.setattr(torch, "_int_mm", lambda a, b: (asked.append(a.shape[0]), INT_MM(a, b))[1])
     _int8_layer()._forward_int_mm(torch.randn(1, 200, 32))
-    assert asked == [200] and nq._INT_MM_TAKES == {}
+    assert asked == [200] and not nq._INT_MM_IN_32S
