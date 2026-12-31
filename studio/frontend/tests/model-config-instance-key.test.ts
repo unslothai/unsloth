@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { modelConfigInstanceKey } from "../src/features/model-picker/model-config/config-signature.ts";
+import {
+  gpuFieldsSignature,
+  modelConfigInstanceKey,
+} from "../src/features/model-picker/model-config/config-signature.ts";
 import type { PerModelConfig } from "../src/features/model-picker/model-config/per-model-config.ts";
 
 const MODEL = "unsloth/Qwen3-8B-GGUF";
@@ -148,5 +151,26 @@ test("the arguments the model is running with key the editor", () => {
   assert.equal(
     modelConfigInstanceKey(MODEL, VARIANT, { ...LIVE, llamaExtraArgs: [...running.llamaExtraArgs] }),
     base,
+  );
+});
+
+test("on one GPU, Manual without a layer count is the same setting as Default", () => {
+  const placed = (config: Partial<typeof LIVE>) =>
+    gpuFieldsSignature({ ...LIVE, selectedGpuIds: null, ...config });
+  const auto = placed({ gpuMemoryMode: "auto", gpuLayers: -1 });
+  assert.equal(placed({ gpuMemoryMode: "manual", gpuLayers: -1 }), auto);
+  assert.equal(
+    placed({ gpuMemoryMode: "manual", gpuLayers: -1, llamaExtraArgs: ["-ngl", "auto"] }),
+    auto,
+  );
+  const both = { selectedGpuIds: [0, 1], gpuLayers: -1 };
+  assert.notEqual(
+    placed({ ...both, gpuMemoryMode: "manual" }),
+    placed({ ...both, gpuMemoryMode: "auto" }),
+  );
+  assert.notEqual(placed({ gpuMemoryMode: "manual", gpuLayers: 0 }), auto);
+  assert.notEqual(
+    placed({ gpuMemoryMode: "manual", gpuLayers: -1, llamaExtraArgs: ["-ngl", "20"] }),
+    auto,
   );
 });

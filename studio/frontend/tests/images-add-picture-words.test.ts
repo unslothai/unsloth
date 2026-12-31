@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { PICTURE_TOOLS, toolForPicture } from "../src/features/images/workflows.ts";
+import { PICTURE_TOOLS, toolForModel, toolForPicture } from "../src/features/images/workflows.ts";
 import { effect, handler, passed } from "./helpers/page-code.ts";
 
 const OLD = "turn it into a pencil drawing";
@@ -203,7 +203,7 @@ test("a viewer edit follows the picture into the supported workflow and offers g
 });
 
 test("a picture and its words follow to a tool that the loaded model has", () => {
-  const run = (workflow: string, initImage: string | null, supported: string[]) => {
+  const run = (workflow: string, initImage: string | null, supported: string[], autoPicked = false) => {
     let tool = workflow;
     let words: Words = { create: "", edit: "wear a hat", reference: OLD };
     effect("features/images/images-page.tsx", "if (supported.includes(workflow)) return;", {
@@ -211,14 +211,18 @@ test("a picture and its words follow to a tool that the loaded model has", () =>
       initImage,
       supported,
       pageMode: "create",
+      autoPicked,
+      toolForModel,
       toolForPicture,
-      setWorkflow: (next: string) => (tool = next),
+      autoPickWorkflow: (next: string) => (tool = next),
       setPrompts: (next: (now: Words) => Words) => (words = next(words)),
     })();
     return [tool, words.edit, words.reference];
   };
   assert.deepEqual(run("edit", "photo", ["create", "inpaint", "reference"]), ["reference", "", "wear a hat"]);
-  assert.deepEqual(run("edit", null, ["create", "reference"]), ["create", "wear a hat", OLD]);
-  assert.deepEqual(run("upscale", "photo", ["create", "reference"]), ["create", "wear a hat", OLD]);
+  assert.deepEqual(run("edit", null, ["create", "reference"]), ["edit", "wear a hat", OLD]);
+  assert.deepEqual(run("upscale", "photo", ["create", "reference"]), ["upscale", "wear a hat", OLD]);
+  assert.deepEqual(run("edit", null, ["create", "reference"], true), ["create", "wear a hat", OLD]);
+  assert.deepEqual(run("create", null, ["edit"]), ["edit", "wear a hat", OLD]);
   assert.deepEqual(run("edit", "photo", ["create", "edit"]), ["edit", "wear a hat", OLD]);
 });

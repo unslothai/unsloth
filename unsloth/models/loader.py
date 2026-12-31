@@ -275,6 +275,7 @@ from ._utils import (
     _nested_qwen3_5_key_mapping,
     _qwen3_5_split_experts,
     _convert_qwen3_asr_package_config,
+    _add_qwen3_asr_assistant_turns,
     _rebase_user_quantization_config,
     _drop_text_only_key_mapping,
     _adapter_fits_text_model,
@@ -3396,7 +3397,10 @@ class FastLanguageModel(FastLlamaModel):
         check_int8_lora_model_gpus(model, fp8_lora)
         if fp8_lora is None and fp8_request in (None, False):
             fp8_lora = int8_lora_from_env(
-                model, qat_scheme = qat_scheme, fast_inference = fast_inference
+                model,
+                qat_scheme = qat_scheme,
+                fast_inference = fast_inference,
+                fp8_to_16bit = fp8_kept_for_int8,
             )
         if fp8_kept_for_int8:
             model = fp8_checkpoint_kept_for_int8(model, fp8_lora)
@@ -4059,22 +4063,21 @@ class FastModel(FastBaseModel):
             or quantization_config_is_bnb_4bit(getattr(model_config, "quantization_config", None))
             or quantization_config_is_bnb_4bit(quantization_config)
         )
-        _gpt_oss_fused = False
+        _gpt_oss_fused = _gpt_oss_split = False
         if "gpt_oss" in model_types_all:
             try:
-                _gpt_oss_fused = bool(
-                    gpt_oss_checkpoint_has_fused_experts(
-                        model_config,
-                        model_name,
-                        token = token,
-                        revision = base_revision,
-                        subfolder = kwargs.get("subfolder"),
-                        cache_dir = kwargs.get("cache_dir"),
-                        local_files_only = local_files_only,
-                        variant = kwargs.get("variant"),
-                        use_safetensors = kwargs.get("use_safetensors"),
-                    )
+                _gpt_oss_fused = gpt_oss_checkpoint_has_fused_experts(
+                    model_config,
+                    model_name,
+                    token = token,
+                    revision = base_revision,
+                    subfolder = kwargs.get("subfolder"),
+                    cache_dir = kwargs.get("cache_dir"),
+                    local_files_only = local_files_only,
+                    variant = kwargs.get("variant"),
+                    use_safetensors = kwargs.get("use_safetensors"),
                 )
+                _gpt_oss_split = ALLOW_BITSANDBYTES and _gpt_oss_fused is False
             except GptOssUnknownExpertLayoutError:
                 # Only fatal where the layout decides the expert classes or the float16 refusal.
                 if (load_in_4bit and _bnb_compatible_quant) or (
@@ -4084,6 +4087,16 @@ class FastModel(FastBaseModel):
                     )
                 ):
                     raise
+        if (
+            _gpt_oss_split
+            and _gpt_oss_bnb_4bit
+            and quantization_config is None
+            and not (load_in_4bit or load_in_8bit or load_in_16bit or load_in_fp8)
+            and not (full_finetuning or fp8_lora)
+        ):
+            # Its experts are one 4-bit Linear each, which only the 4-bit classes can load.
+            print(f"Unsloth: `{model_name}` is stored in 4-bit, so it loads in 4-bit.")
+            load_in_4bit = True
         if _gpt_oss_fused and _gpt_oss_bnb_4bit:
             refuse_gpt_oss_fused_4bit_float16(dtype, SUPPORTS_BFLOAT16)
         if load_in_4bit and _bnb_compatible_quant and not _gpt_oss_fused:
@@ -4183,10 +4196,16 @@ class FastModel(FastBaseModel):
             # Granite-4 rms norms are stored as 16 bit, but norms are upcast to float32 anyway.
             os.environ["UNSLOTH_HIGH_PRECISION_LAYERNORM"] = "1"
             os.environ["UNSLOTH_DISABLE_STATIC_GENERATION"] = "1"
+            from ._model_repairs import repair_granite4_without_mamba
+
+            repair_granite4_without_mamba()
         elif "olmo2" in model_types_all and transformers_version < Version("4.50.0.dev0"):
             raise RuntimeError("Unsloth: OLMo-2 only works on transformers >= 4.50.0." + NIGHTLY)
         elif "olmo3" in model_types_all and transformers_version < Version("4.57.0.dev0"):
             raise RuntimeError("Unsloth: OLMo-3 only works on transformers >= 4.57.0." + LATEST)
+        elif "olmo3" in model_types_all:
+            from ._model_repairs import repair_olmo3_sliding_rope
+            repair_olmo3_sliding_rope()
         elif "falcon_h1" in model_types_all:
             # Mamba kernels error below float32, so Falcon-H1 needs TRITON_F32_DEFAULT = 'ieee'.
             register_custom_dtype(
@@ -4443,6 +4462,10 @@ class FastModel(FastBaseModel):
                     f"Unsloth: {old_model_name} uses the qwen-asr package layout; "
                     "converting it to transformers' Qwen3-ASR format while loading."
                 )
+        # Folders saved before the template was completed are in the native layout.
+        _is_qwen3_asr = getattr(model_config, "model_type", None) == "qwen3_asr" and not getattr(
+            model_config, "thinker_config", None
+        )
         # Read the repo's own config before text_only replaces it; vLLM reads the files itself.
         _nested_key_mapping, _split_experts = None, contextlib.nullcontext()
         if not fast_inference:
@@ -4805,6 +4828,8 @@ class FastModel(FastBaseModel):
         _drop_text_only_key_mapping(model, _text_key_mapping)
         # Saves write the native layout, matching the converted config.
         _drop_text_only_key_mapping(model, _qwen3_asr_key_mapping)
+        if _is_qwen3_asr:
+            _add_qwen3_asr_assistant_turns(tokenizer)
         _drop_text_only_key_mapping(model, _nested_key_mapping)
         _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
         _record_hub_location(
@@ -5059,6 +5084,7 @@ class FastModel(FastBaseModel):
                 full_finetuning = full_finetuning,
                 qat_scheme = qat_scheme,
                 fast_inference = fast_inference,
+                fp8_to_16bit = fp8_kept_for_int8,
             )
         if fp8_kept_for_int8:
             model = fp8_checkpoint_kept_for_int8(model, fp8_lora)

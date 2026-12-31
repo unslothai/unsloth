@@ -263,6 +263,11 @@ export function dedupeSameSourceHubCacheRows({
     const key = repoFormatKey(row.repoId, row.modelFormat);
     return !(row.partial && key && completeHfCacheLocalKeys.has(key));
   });
+  const partsByRepo = new Map<string, LocalInventoryRow>();
+  for (const row of localRows) {
+    const repo = repoKey(row.repoId);
+    if (repo && row.partOf) partsByRepo.set(repo, row);
+  }
   const retainedCachedKeys = new Set(
     filteredCachedRows.flatMap((row) => {
       const key = repoFormatKey(row.repoId, row.modelFormat);
@@ -270,8 +275,15 @@ export function dedupeSameSourceHubCacheRows({
     }),
   );
 
+  const borrowedRepos = new Set(
+    filteredCachedRows.filter((row) => row.companionPrefetch).map((row) => repoKey(row.repoId)),
+  );
+
   return {
-    cachedRows: filteredCachedRows,
+    cachedRows: filteredCachedRows.map((row) => {
+      const parts = row.partial ? partsByRepo.get(repoKey(row.repoId) ?? "") : undefined;
+      return parts ? { ...row, partOf: parts.partOf, missingParts: parts.missingParts } : row;
+    }),
     localRows: localRows.filter((row) => {
       if (row.source !== "hf_cache") {
         return true;
@@ -281,6 +293,12 @@ export function dedupeSameSourceHubCacheRows({
         return false;
       }
       const repo = repoKey(row.repoId);
+      if (row.partOf && repo && partialFormatFamilies.has(repo)) {
+        return false;
+      }
+      if (row.companionPrefetch && row.modelFormat === "unknown" && borrowedRepos.has(repo)) {
+        return false;
+      }
       if (
         row.partial &&
         row.modelFormat === "unknown" &&

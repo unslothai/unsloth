@@ -146,6 +146,7 @@ _MEDIA_INPUT_KEYS = (
 # 0 / 1 mask of tokens the router aux loss counts when no attention_mask says so; never passed to the model.
 _REAL_TOKENS = "_unsloth_pp_real_tokens"
 _STEP_KWARGS = ("attention_mask", "position_ids", _REAL_TOKENS)
+_CP_STEP_KWARGS = (*_STEP_KWARGS, "shift_labels")
 _STAGE_IDS = "_unsloth_pp_input_ids"  # the batch's token ids, for stages after the first
 _MULTI_STAGE_DP = (
     "Unsloth: native FSDP2 data parallel over a pipeline with several stages per rank is not supported "
@@ -949,18 +950,54 @@ def _is_unsloth_function(fn):
     )
 
 
+_MEAN_LOSS = "_unsloth_pp_mean_loss"
+
+
+def _token_share_of_mean_loss(out, loss, kwargs, num_items_in_batch, masked):
+    logits = out[1] if isinstance(out, (tuple, list)) else out.logits
+    shifted = kwargs.get("shift_labels")
+    if (
+        shifted is not None
+    ):  # context parallel shifts, then cuts the rows: this forward shifted its shard only
+        summed = torch.nn.functional.cross_entropy(
+            logits.flatten(0, 1).float(),
+            shifted.flatten().to(logits.device),
+            reduction = "sum",
+        )
+        return summed / num_items_in_batch
+    kept = kwargs["labels"][:, 1:] != -100
+    mask = kwargs.get("attention_mask") if masked else None
+    if isinstance(mask, torch.Tensor) and mask.dim() == 2:
+        kept = kept & (mask[:, -kept.shape[1] :].to(kept.device) != 0)
+    tokens = int(kept.sum())
+    if not tokens:  # a filler micro-batch: its mean is NaN
+        return logits[:, :1].float().sum() * 0
+    return loss * (tokens / num_items_in_batch)
+
+
+def _own_source(fn):
+    """inspect.getsource(fn) shows the wrapped function of a functools.wraps wrapper."""
+    try:
+        return inspect.getsource(getattr(fn, "__code__", fn))
+    except (OSError, TypeError):
+        return ""
+
+
 def _check_loss_normalization(inner):
     """Micro-batch losses are summed, so a forward that drops num_items_in_batch gives n_microbatches times the loss."""
+    inner.__dict__.pop(_MEAN_LOSS, None)
     candidates = _forward_candidates(inner)
     for fn in candidates:
-        try:
-            source = inspect.getsource(fn)
-        except (OSError, TypeError):
-            source = ""
+        source = _own_source(fn)
         passes_kwargs = re.search(r"loss_function\([^()]*(?:\([^()]*\)[^()]*)*\*\*\s*\w+", source)
         if "num_items_in_batch" in source or passes_kwargs:
             return
-        if _is_unsloth_function(fn):
+        shifted = "shift_labels" in source and "CrossEntropyLoss()" in source
+        if shifted or re.search(r"self\.loss_function\(\s*logits\s*=[^*]*?labels\s*=", source):
+            # Gemma 4 on Transformers 5.5, Gemma 3, Qwen3-VL and Qwen3.5 before 5.17, unless a GPU load rewrote them
+            inner.__dict__[_MEAN_LOSS] = "shift_attention_mask" in source
+            return
+        if _is_unsloth_function(fn) and not hasattr(fn, "__wrapped__"):
             return
     names = ", ".join(
         f"{getattr(fn, '__qualname__', type(fn).__name__)}"
@@ -1113,7 +1150,14 @@ def _load_balancing_from_statistics(stats, num_experts):
 class _CarriedRouterAux:
     """Whole-batch router aux loss, not the micro-batch sum; GPipe only: all forwards must precede any backward."""
 
-    def __init__(self, n_microbatches, real_microbatches, num_experts):
+    def __init__(
+        self,
+        n_microbatches,
+        real_microbatches,
+        num_experts,
+        shards = None,
+    ):
+        self.shards = shards
         self.m = int(n_microbatches)
         self.real = int(real_microbatches)
         self.num_experts = int(num_experts)
@@ -1122,11 +1166,21 @@ class _CarriedRouterAux:
         self.weights = []
         self.additive = True
         self._grad = None
+        self._total = None
 
     def total(self):
-        if not self.stats:
-            return None
-        return torch.stack([s.float() for s in self.stats]).sum(dim = 0)
+        if self._total is None and self.stats:
+            stats = torch.stack([s.float() for s in self.stats]).sum(dim = 0)
+            weight = self.weight()
+            if self.shards is not None:
+                import torch.distributed as dist
+
+                weight = torch.as_tensor(weight, device = stats.device, dtype = stats.dtype)
+                both = torch.cat([stats, weight.reshape(1)])
+                dist.all_reduce(both, group = self.shards)
+                stats, weight = both[:-1], both[-1]
+            self._total = stats, weight
+        return self._total
 
     def weight(self):
         if not self.weights:
@@ -1135,8 +1189,10 @@ class _CarriedRouterAux:
 
     def value(self):
         """Router aux loss over the whole batch, without its coefficient, or None."""
-        stats = self.total()
-        return None if stats is None else _load_balancing_from_statistics(stats, self.num_experts)
+        total = self.total()
+        return (
+            None if total is None else _load_balancing_from_statistics(total[0], self.num_experts)
+        )
 
     def grad(self, like):
         if self.seen != self.m:
@@ -1145,12 +1201,11 @@ class _CarriedRouterAux:
                 f"the first backward (GPipe), but a backward ran after {self.seen} of {self.m} forwards."
             )
         if self._grad is None:
-            stats = self.total()
+            stats, weight = self.total()
             E = self.num_experts
             grad = torch.zeros_like(stats)
             rows = stats[-1].clamp_min(1)
-            weight = self.weight()
-            if torch.is_tensor(weight):
+            if torch.is_tensor(weight):  # a number stays one: float32 would round weight * E
                 weight = weight.to(device = stats.device, dtype = stats.dtype)
             # Without the mean count, as in _load_balancing_from_statistics.
             grad[E : 2 * E] = weight * E * (stats[:E] - stats[:E].mean()) / (rows * rows)
@@ -2071,6 +2126,7 @@ class _StageContext:
         # Real rows of the step's batch when the aux loss must cover the whole batch; None: per micro-batch.
         self.aux_batch_rows = None
         self.aux_replicas = 1
+        self.shards = None
         self.carried_aux = None  # _CarriedRouterAux of the running step (more than one micro-batch)
         # Per-step request (None: config decides); pp_env._router_aux_request.
         self.output_router_logits = None
@@ -2618,6 +2674,9 @@ class _PPStageModule(nn.Module):
             loss = out[0]
         if not isinstance(loss, torch.Tensor) or loss.dim() != 0:
             raise RuntimeError("Unsloth: the last pipeline stage needs labels to return a loss.")
+        masked = _unwrap(self.model).__dict__.get(_MEAN_LOSS)
+        if masked is not None and ctx.num_items_in_batch is not None:
+            loss = _token_share_of_mean_loss(out, loss, kwargs, ctx.num_items_in_batch, masked)
         if moe is not None:
             stats = self._router_statistics(
                 captured,
@@ -2629,6 +2688,9 @@ class _PPStageModule(nn.Module):
                 loss = self._carried_router_aux(loss, stats, kwargs)
             elif stats is not None:
                 # transformers' CausalLM forward: loss += router_aux_loss_coef * load_balancing_loss.
+                if ctx.shards is not None:
+                    from ..context_parallel import _SumOverGroup
+                    stats = _SumOverGroup.apply(stats, ctx.shards)
                 aux = _load_balancing_from_statistics(stats, moe.num_experts)
                 ctx.aux_losses.append(aux.detach())
                 if ctx.trainer_aux is not None:
@@ -2905,6 +2967,8 @@ class PipelineParallel:
         # DDP-style dp: the loss is normalised over all replicas' tokens; the caller averages gradients.
         self.ddp_mesh = None
         self.shared_experts = False
+        self.cp = None
+        self.sync_mesh = None
         self._kept = (
             None  # PPConfig.keep_replica: [(container, key, module, stub)] of the other stages
         )
@@ -2954,6 +3018,8 @@ class PipelineParallel:
             meshes["dp"] = self.ddp_mesh
         if self.tp_mesh is not None:
             meshes["tp"] = self.tp_mesh
+        if self.cp is not None:
+            meshes["cp"] = self.cp.mesh
         return meshes
 
     def _check_composed(self):
@@ -3189,7 +3255,7 @@ class PipelineParallel:
             or self.ddp_mesh is not None
         ):
             raise ValueError(_ADAPTER_COMPOSED.format(type(self.parts.inner).__name__))
-        unknown = sorted(set(kwargs) - set(_STEP_KWARGS))
+        unknown = sorted(set(kwargs) - set(_STEP_KWARGS if self.cp is None else _CP_STEP_KWARGS))
         if unknown:
             raise ValueError(
                 f"Unsloth: PipelineParallel.step takes input_ids, labels, attention_mask, position_ids; got "
@@ -3234,6 +3300,22 @@ class PipelineParallel:
                 num_items_in_batch
             )  # a non-tensor kwarg is replicated per micro-batch
         num_items_in_batch = max(num_items_in_batch, 1)
+        if self.cp is not None:
+            from ..context_parallel import get_cp_manager
+
+            if get_cp_manager() is not self.cp:
+                batch = {"input_ids": input_ids, "labels": labels, **kwargs}
+                real = _REAL_TOKENS if self._router_aux_on() else None
+                with self.cp.stage_batch(batch, bsz // m, real):
+                    return self.step(
+                        num_items_in_batch = num_items_in_batch,
+                        scaler = scaler,
+                        n_microbatches = m,
+                        loss_scale = loss_scale,
+                        **batch,
+                    )
+            dp_mesh = self.sync_mesh
+            dp_group = dp_mesh.get_group()
         # Gradients are averaged over dp, so scale by dp x (this replica's loss sum / global tokens).
         self._loss_multiplier = (dp_mesh.size() if dp_mesh is not None else 1) * float(loss_scale)
         fresh = not self._built(self._shape_key(bsz // m, seq, m, True))
@@ -3321,6 +3403,15 @@ class PipelineParallel:
         except AttributeError:
             return True
 
+    def _router_aux_on(self):
+        moe = self.ctx.moe
+        if moe is None or not _router_aux_requested(self.ctx, moe.config):
+            return False
+        try:
+            return bool(_router_aux_coef(moe))
+        except AttributeError:
+            return True
+
     def _built(self, key):
         return key in self._shapes and not isinstance(self._shapes[key], _DroppedSchedule)
 
@@ -3335,7 +3426,10 @@ class PipelineParallel:
         rows = int(self.ctx.aux_batch_rows)
         per = bsz // m
         self.ctx.carried_aux = _CarriedRouterAux(
-            m, min(m, -(-rows // per)), self.ctx.moe.num_experts
+            m,
+            min(m, -(-rows // per)),
+            self.ctx.moe.num_experts,
+            None if self.cp is None else self.cp.group,
         )
 
     def _in_flight(self, m):
@@ -3474,7 +3568,7 @@ class PipelineParallel:
             dist.all_reduce(total, group = dp_group)  # each replica's sum / global tokens
         if self.ctx.moe is not None:
             # Summed over micro-batches, without router_aux_loss_coef; the returned loss already includes coef x this.
-            self.last_aux_loss = total[1]
+            self.last_aux_loss = total[1] if self.cp is None else total[1] / self.cp.size
         return total[0]
 
     @torch.no_grad()
@@ -3492,7 +3586,7 @@ class PipelineParallel:
             release_replica(self)
         self._check_composed()
         _refuse_media_inputs(kwargs, "eval_loss")
-        unknown = sorted(set(kwargs) - set(_STEP_KWARGS))
+        unknown = sorted(set(kwargs) - set(_STEP_KWARGS if self.cp is None else _CP_STEP_KWARGS))
         if unknown:
             raise ValueError(f"Unsloth: PipelineParallel.eval_loss takes no {unknown}.")
         bsz, seq = input_ids.shape
@@ -3504,6 +3598,15 @@ class PipelineParallel:
         device = self.device
         if num_items_in_batch is None:
             num_items_in_batch = int((labels[:, 1:] != -100).sum())
+        if self.cp is not None:
+            from ..context_parallel import get_cp_manager
+            if get_cp_manager() is not self.cp:
+                batch = {"input_ids": input_ids, "labels": labels, **kwargs}
+                real = _REAL_TOKENS if self._router_aux_on() else None
+                with self.cp.stage_batch(batch, bsz // m, real):
+                    return self.eval_loss(
+                        num_items_in_batch = num_items_in_batch, n_microbatches = m, **batch
+                    )
         step_kwargs = _batch_kwargs(kwargs, bsz, device, "eval_loss")
         self._refuse_packed_rows(kwargs.get("position_ids"), kwargs.get("attention_mask"))
         step_kwargs["labels"] = labels.to(device)
@@ -3521,6 +3624,7 @@ class PipelineParallel:
         self.ctx.num_items_in_batch = max(int(num_items_in_batch), 1)
         # Forward only: the whole-batch value needs no schedule order.
         self._start_carried_router_aux(bsz, m)
+        self.ctx.aux_replicas = 1 if self.cp is None else self.cp.size
         try:
             schedule.step(*args, target = target, return_outputs = False, **step_kwargs)
         except BaseException:
@@ -3533,9 +3637,10 @@ class PipelineParallel:
             for st in getattr(schedule, "_stages", None) or (schedule._stage,):
                 st.clear_runtime_states()
         try:
-            return self._batch_loss(m, device, None)
+            return self._batch_loss(m, device, None if self.cp is None else self.cp.group)
         finally:
             self.ctx.carried_aux = None
+            self.ctx.aux_replicas = 1
 
     def _average_replicated_grads(self):
         """The schedule runs backwards with gradient sync off, so FSDP2-replicated grads are averaged over dp here."""

@@ -189,6 +189,119 @@ def test_exact_direct_snapshots_produce_complete_resumable_provenance(tmp_path):
     assert resource_provenance_allows_resume(persisted) is True
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_cpu_qlora_run_that_loaded_16bit_weights_can_be_resumed(tmp_path, wrapped):
+    """Without a GPU, QLoRA loads 16-bit weights when they fit in RAM: History had no Resume button."""
+    path = _model_snapshot(tmp_path, "org/model", "model-commit")
+    config = {
+        "model_name": "org/model",
+        "load_in_4bit": True,
+        "device_backend": "cpu",
+        "model_snapshot_path": str(path),
+    }
+    model = SimpleNamespace(_unsloth_cpu_4bit_skipped = "fits_in_ram")
+    event = build_worker_provenance_event(
+        config,
+        SimpleNamespace(base_model = SimpleNamespace(model = model)) if wrapped else model,
+        model_load_target = str(path),
+        model_load_in_4bit = True,
+        dataset_loaded_from_exact_snapshot = False,
+    )
+    assert event["model"]["load_mode"] == "unquantized"
+
+    persisted = {**config, **normalize_worker_provenance_event(event, config)}
+    assert resource_provenance_allows_resume(persisted) is True
+    # The resume loads the same 16-bit weights, also with less free RAM.
+    assert persisted["load_in_4bit"] is False
+
+
+@pytest.mark.parametrize(
+    "model, device, load_mode",
+    [
+        # A CPU run that kept 4-bit weights stays one.
+        (
+            SimpleNamespace(_unsloth_cpu_4bit_skipped = None, is_loaded_in_4bit = True),
+            "cpu",
+            "runtime_4bit",
+        ),
+        # Nothing says what this one loaded.
+        (SimpleNamespace(), "cpu", None),
+        # A GPU never loads 16-bit weights instead.
+        (SimpleNamespace(_unsloth_cpu_4bit_skipped = "fits_in_ram"), "cuda", None),
+    ],
+)
+def test_other_4bit_requests_keep_their_load_mode(tmp_path, model, device, load_mode):
+    path = _model_snapshot(tmp_path, "org/model", "model-commit")
+    config = {
+        "model_name": "org/model",
+        "load_in_4bit": True,
+        "device_backend": device,
+        "model_snapshot_path": str(path),
+    }
+    event = build_worker_provenance_event(
+        config,
+        model,
+        model_load_target = str(path),
+        model_load_in_4bit = True,
+        dataset_loaded_from_exact_snapshot = False,
+    )
+    persisted = {**config, **normalize_worker_provenance_event(event, config)}
+    assert persisted["load_in_4bit"] is True
+    assert persisted[RESOURCE_PROVENANCE_KEY]["model_load_mode"] == load_mode
+    assert resource_provenance_allows_resume(persisted) is (load_mode is not None)
+
+
+def test_a_cpu_load_that_does_not_say_it_skipped_4bit_stays_refused(tmp_path):
+    """An embedding worker or the latest Transformers also reports 16-bit weights for a 4-bit request."""
+    path = _model_snapshot(tmp_path, "org/model", "model-commit")
+    config = {
+        "model_name": "org/model",
+        "load_in_4bit": True,
+        "device_backend": "cpu",
+        "model_snapshot_path": str(path),
+    }
+    event = build_worker_provenance_event(
+        config,
+        SimpleNamespace(),
+        model_load_target = str(path),
+        model_load_in_4bit = False,
+        dataset_loaded_from_exact_snapshot = False,
+    )
+    assert event["model"] == {
+        "status": "attested",
+        "repo_id": "org/model",
+        "snapshot_path": str(path),
+        "load_mode": "unquantized",
+    }
+    persisted = {**config, **normalize_worker_provenance_event(event, config)}
+    assert persisted["load_in_4bit"] is True
+    assert resource_provenance_allows_resume(persisted) is False
+
+
+def test_an_embedding_run_started_as_qlora_can_be_resumed(tmp_path):
+    """Its worker loads no model in 4-bit, so a recorded 4-bit load contradicted what it attested."""
+    from core.training.training import _build_training_worker_config
+
+    model = _model_snapshot(tmp_path, "org/encoder", "model-commit")
+    values = {
+        "model_name": "org/encoder",
+        "model_snapshot_path": str(model),
+        "actual_model_repo_id": "org/encoder",
+        "is_embedding": True,
+        "load_in_4bit": True,
+    }
+    config = _build_training_worker_config(values)
+    event = build_worker_provenance_event(
+        config,
+        SimpleNamespace(),
+        model_load_target = str(model),
+        model_load_in_4bit = False,
+        dataset_loaded_from_exact_snapshot = False,
+    )
+    persisted = {**config, **normalize_worker_provenance_event(event, config)}
+    assert resource_provenance_allows_resume(persisted) is True
+
+
 def test_a_4bit_run_declares_that_the_latest_sidecar_would_strand_it(tmp_path):
     """The upgrade gate must decide from stored config, since a sidecar install cannot be undone."""
     config, event, model, _dataset = _complete_event(tmp_path, load_in_4bit = True)

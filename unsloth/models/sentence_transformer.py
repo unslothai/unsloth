@@ -531,8 +531,9 @@ def _upload_sentence_model(
     """`write(folder)` saves the whole sentence model, which is then uploaded from a temporary folder."""
     from ..save import (
         _keep_hub_model_card,
+        _names_in,
         _refuse_private_push_to_public_repo,
-        _say_if_a_lora_stays_on_the_hub,
+        _say_what_stays_on_the_hub,
         _temporary_merge_parent,
     )
 
@@ -550,7 +551,8 @@ def _upload_sentence_model(
         prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
     ) as temp_dir:
         write(temp_dir)
-        api.upload_folder(
+        written = _names_in(_encoder_dir(self, temp_dir))
+        commit = api.upload_folder(
             folder_path = temp_dir,
             repo_id = repo_id,
             commit_message = commit_message,
@@ -561,7 +563,8 @@ def _upload_sentence_model(
                 ["README.md"] if _keep_hub_model_card(api, repo_id, revision) else None
             ),
         )
-    _say_if_a_lora_stays_on_the_hub(repo_id, token, _encoder_dir(self, ""))
+    revision = getattr(commit, "pr_revision", None) or revision
+    _say_what_stays_on_the_hub(repo_id, written, token, _encoder_dir(self, ""), revision)
     print(f"Unsloth: Pushed to https://huggingface.co/{repo_id}")
 
 
@@ -969,6 +972,15 @@ def _save_pretrained_gguf(
     inner_model = self[0].auto_model
     if hasattr(inner_model, "_orig_mod"):
         inner_model = inner_model._orig_mod
+    architectures = getattr(getattr(inner_model, "config", None), "architectures", None) or ()
+    if (
+        getattr(self, "_unsloth_fast_encoder", False)
+        and hasattr(inner_model, "merge_and_unload")
+        and any(name.endswith("ForMaskedLM") for name in architectures)
+    ):
+        # The saver's merge copies the base's config: llama.cpp converts RobertaModel, not RobertaForMaskedLM.
+        dtype = self._dtype if isinstance(self._dtype, torch.dtype) else torch.float16
+        inner_model = _copy_sentence_encoder_for_merge(inner_model, dtype)
     # The GGUF saver reads the load's remote-code consent off the model it converts.
     if getattr(self, "_unsloth_trust_remote_code", False) is True:
         try:

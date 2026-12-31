@@ -4,7 +4,7 @@
 """Pydantic Hub inventory schemas, kept independent of upstream models/models.py by design."""
 
 from pydantic import Field, PrivateAttr, model_validator
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Literal, Optional, Tuple
 
 from core.inference.audio_workflows import inventory_audio_workflows
 from utils.lazy_model import BaseModel
@@ -274,10 +274,13 @@ class LocalModelInfo(BaseModel):
     is_strata_ple: bool = False
     _scan_root: Optional[str] = PrivateAttr(None)
     _scan_model_id: Optional[str] = PrivateAttr(None)
+    _scan_holds_parts: bool = PrivateAttr(False)
     _scan_native_context_length: Optional[int] = PrivateAttr(None)
     # {quant: capabilities}, keyed None for a standalone file
     _scan_chat_capabilities: dict[Optional[str], dict] = PrivateAttr(default_factory = dict)
     _scan_unfinished: bool = PrivateAttr(False)
+    _scan_gguf_unfinished: bool = PrivateAttr(False)
+    _scan_one_file_of: Optional[str] = PrivateAttr(None)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(
@@ -394,6 +397,15 @@ class LocalModelInfo(BaseModel):
             "Pipeline repo holding only what a GGUF load borrowed (VAE, text encoder): partial "
             "for loading, not an unfinished download."
         ),
+    )
+    part_of: Optional[str] = Field(
+        None,
+        description = "The model whose files this repository holds, such as its FP8 weights, when "
+        "the rest of that model is not here",
+    )
+    missing_parts: List[Literal["model", "text_encoder", "vae", "settings"]] = Field(
+        default_factory = list,
+        description = "What part_of still needs before it can run",
     )
 
     @model_validator(mode = "after")
@@ -570,12 +582,17 @@ class LocalDeletePlanResponse(BaseModel):
     kept: List[str] = Field(default_factory = list, description = "The first few files that stay")
     kept_count: int = 0
     refusal: Optional[str] = Field(None, description = "Why the delete would be refused")
+    foreign: List[Tuple[str, Optional[int]]] = []
+    foreign_count: int = 0
 
 
 class DeleteCachedModelResponse(BaseModel):
     status: str
     repo_id: str
     variant: Optional[str] = None
+    also_deleted: Optional[List[str]] = Field(
+        None, description = "Repositories with this model's own files that went with it"
+    )
 
 
 class DeleteEngramTableResponse(BaseModel):
@@ -630,9 +647,22 @@ class DeleteImpactResponse(BaseModel):
         default_factory = list,
         description = "Shared assets that become orphaned by this delete and can then be removed",
     )
+    own_parts: List[CachedCopyInfo] = Field(
+        default_factory = list,
+        description = "Repositories with this model's own files, such as its FP8 weights, that go "
+        "with it; their bytes are in reclaimed_bytes",
+    )
     blocked_by: List[str] = Field(
         default_factory = list,
         description = "Installed models that make this delete impossible (shared-asset guard)",
+    )
+    own_files_blocking: List[str] = Field(
+        default_factory = list,
+        description = "The entries of blocked_by that are files in the user's own folders",
+    )
+    unread_folders: List[str] = Field(
+        default_factory = list,
+        description = "Model folders that cannot be read now; a model there may need these files",
     )
     delete_with: List[CachedCopyInfo] = Field(
         default_factory = list,
@@ -643,6 +673,14 @@ class DeleteImpactResponse(BaseModel):
 class OrphanCompanionsResponse(BaseModel):
     companions: List[CachedCopyInfo] = Field(default_factory = list)
     total_bytes: int = 0
+    unread_folders: List[str] = Field(
+        default_factory = list,
+        description = "Model folders that cannot be read now, so their models are not counted",
+    )
+    withheld: bool = Field(
+        False,
+        description = "Nothing is offered, because a whole folder of unread_folders cannot be read",
+    )
 
 
 class ModelsFolderResponse(BaseModel):

@@ -1984,6 +1984,32 @@ def trains_on_cpu(reason: Optional[str]) -> bool:
     return reason is not None and reason == _CPU_TRAINING_REASON
 
 
+def use_cpu_backend_without_a_gpu(*, keep_allow_cpu: bool = False) -> None:
+    """For a worker process, after detection and before `import unsloth`."""
+    if trains_on_cpu(CHAT_ONLY_REASON):
+        # Wins over the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1 and zoo's own CPU refusals.
+        os.environ["UNSLOTH_FORCE_CPU"] = "1"
+        # The Docker image exports it without a GPU; unsloth then ignores FORCE_CPU and expects CUDA.
+        if not keep_allow_cpu:
+            os.environ.pop("UNSLOTH_ALLOW_CPU", None)
+
+
+def a_gpu_is_broken_or_hidden(studio_device: Optional[str]) -> bool:
+    """A card Studio itself uses and this worker cannot, one behind an empty mask, or a silent NVIDIA driver."""
+    if studio_device not in (None, DeviceType.CPU.value):
+        return True
+    inventory = get_physical_gpu_inventory()
+    hidden = _vendors_masked_off(block_inventory = True)
+    if any(device.get("vendor") in hidden for device in inventory.get("devices") or ()):
+        return True
+    from . import nvidia
+
+    return (
+        "nvidia" in (inventory.get("unanswered") or ())
+        and not nvidia.linux_has_no_nvidia_pci_device()
+    )
+
+
 def current_chat_only_verdict() -> tuple[Optional[str], Optional[str]]:
     reason, detail = CHAT_ONLY_REASON, CHAT_ONLY_DETAIL
     frozen_but_measurable = reason == "detection_failed" and TORCH_IMPORT_ERROR is not None
@@ -2303,6 +2329,22 @@ def _native_video_available() -> bool:
     except Exception as exc:  # noqa: BLE001 -- the gate must answer even when the engine probe cannot
         logger.debug("video_capability: native engine probe failed (%s)", exc)
         return False
+
+
+def restyle_capability() -> dict:
+    """Whether PyTorch is all Restyle lacks, or why Restyle would not run even with it. Not for polled paths."""
+    from core.inference.torch_free import torch_absent
+
+    if not torch_absent():
+        # Said outright: the page reads a missing answer as an older server.
+        return {"video_restyle_needs_pytorch": False, "video_restyle_refusal": None}
+    refusal = None
+    try:
+        from core.inference.video_restyle_setup import gpu_plan, metal_working_set
+        refusal = gpu_plan(working_set = metal_working_set(allow_import = False))["refusal"]
+    except Exception as exc:  # noqa: BLE001 -- unknown is not a refusal
+        logger.debug("restyle_capability: GPU check failed (%s)", exc)
+    return {"video_restyle_needs_pytorch": refusal is None, "video_restyle_refusal": refusal}
 
 
 def _video_capability_verdict() -> dict:
@@ -3025,7 +3067,10 @@ def get_gpu_memory_info() -> Dict[str, Any]:
             reserved = torch.xpu.memory_reserved(idx)
 
             try:
-                free, _driver_total = trusted_mem_get_info(idx, module = torch.xpu)
+                from core.inference.diffusion_memory import credit_page_cache
+                free, _driver_total = credit_page_cache(
+                    *trusted_mem_get_info(idx, module = torch.xpu), f"xpu:{idx}"
+                )
             except Exception as e:
                 logger.debug("xpu mem_get_info probe failed; free VRAM from reserved: %s", e)
                 free = max(0, total - reserved)
@@ -3478,6 +3523,11 @@ def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]
             if hasattr(mod, "mem_get_info"):
                 try:
                     free_bytes, total_bytes = cuda_memory.get(ordinal) or mod.mem_get_info(ordinal)
+                    if device == DeviceType.XPU:
+                        from core.inference.diffusion_memory import credit_page_cache
+                        free_bytes, total_bytes = credit_page_cache(
+                            free_bytes, total_bytes, f"xpu:{ordinal}"
+                        )
                     used_bytes = total_bytes - free_bytes
                 except Exception as e:
                     if device != DeviceType.XPU:

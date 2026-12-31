@@ -228,6 +228,7 @@ export const nl = {
     noResult: "Het model gaf geen afbeelding terug. Probeer het opnieuw.",
     loadFailed: "Kan {model} niet laden. Open het één keer op de pagina Afbeeldingen en probeer het opnieuw.",
     cannotEdit: "{model} kan alleen nieuwe afbeeldingen maken. Kies een ander model om deze te bewerken.",
+    pickGone: "{model} is nu niet beschikbaar. Kies een ander model voor deze bewerking.",
     notExtended: "Afbeelding kon niet worden uitgebreid",
     notExtendedHint: "Het model liet de nieuwe randen leeg. Er is niets gewijzigd.",
     notExtendedPaid: "Het model liet de nieuwe randen leeg. De aanbieder rekent deze bestelling toch. De afbeelding verschijnt over een paar minuten in je galerij, gemarkeerd als ‘{mark}’.",
@@ -3646,18 +3647,20 @@ export const nl = {
         descriptionCpu:
           "Lichte installatie (GGUF). Er is geen ondersteunde GPU gevonden, dus de volledige installatie voegt training op de CPU toe.",
         action: "Upgraden naar volledige installatie",
+        enableFast: "Snelle generatie inschakelen",
         confirmTitle: "PyTorch moet worden geïnstalleerd",
         confirmDescription:
-          "Training, export, video en snelle beeldgeneratie hebben PyTorch nodig, dat 5 GB schijfruimte inneemt.",
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt.",
         confirmDescriptionCpu:
           "Training op de CPU van deze computer heeft PyTorch nodig, dat 5 GB schijfruimte inneemt. Het is veel trager dan op een grafische kaart.",
         runCommand: "Sluit Unsloth af en voer dit uit op de computer waarop het is geïnstalleerd:",
         modelTitle: "Dit model heeft PyTorch nodig",
-        modelDescription: "PyTorch neemt 5 GB schijfruimte in. De GGUF-versie werkt zonder.",
+        modelDescription:
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt. De GGUF-versie werkt zonder.",
         modelDescriptionNoGguf:
-          "PyTorch neemt 5 GB schijfruimte in. Dit model heeft geen GGUF-versie.",
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt. Dit model heeft geen GGUF-versie.",
         useGguf: "GGUF gebruiken",
-        installPyTorch: "PyTorch installeren",
+        install: "Installeren",
         keywords:
           "volledige installatie upgraden installeren installatietype alleen chat gguf training trainen finetunen fine-tune pytorch torch export exporteren video afbeeldingen genereren safetensors",
       },
@@ -6277,6 +6280,7 @@ export const nl = {
         "Dropout-kans voor LoRA-lagen om overfitting te verminderen.",
       visionLayers: "Visielagen",
       languageLayers: "Taallagen",
+      audioLayers: "Audiolagen",
       attentionModules: "Attention-modules",
       mlpModules: "MLP-modules",
       targetModules: "Doelmodules",
@@ -6444,6 +6448,10 @@ export const nl = {
         preferencePromptLength: "De maximale promptlengte moet korter zijn dan de contextlengte.",
         embeddingLearningRateRange:
           "Voer een embedding-leersnelheid groter dan 0 en kleiner dan 1 in.",
+        audioLoraTargetRequired:
+          "Niets om te trainen. Zet taal- of audiolagen aan, en attention- of MLP-modules.",
+        imageLoraTargetRequired:
+          "Niets om te trainen. Zet visie- of taallagen aan, en attention- of MLP-modules.",
         cptLoraTargetRequired:
           "Selecteer minstens één projectiemodule, zoals q_proj. embed_tokens en lm_head trainen samen met LoRA, niet op zichzelf.",
         decisionColumnsMissing:
@@ -8015,6 +8023,7 @@ export const nl = {
         "{count} wordt toegevoegd zodra een model is geladen dat ze kan lezen.",
       openFilesFailed: "Kan de bestanden niet openen",
       editImageFailed: "Kan de afbeelding niet openen om te bewerken",
+      notChatModel: "{name} is geen chatmodel",
       speechModel: "{name} is een spraakmodel",
       speechModelDescription: "Kies het in het modelmenu op de pagina Audio.",
       noMediaLink:
@@ -10124,6 +10133,10 @@ export const nl = {
       localCounting: "Controleren welke bestanden bij dit model horen…",
       localFiles: "Bestanden die worden verwijderd: {count} ({size})",
       localKept: "Hoort niet bij dit model en blijft in de map: {names}",
+      foreign: "Deze map bevat ook bestanden die niet van Unsloth komen: {names}. Die worden ook verwijderd.",
+      foreignMore: "{names} en nog {count}",
+      foreignFolder: "{name} (map, {count} bestanden)",
+      foreignFolderOne: "{name} (map, 1 bestand)",
       namesPair: "{first} en {second}",
       namesMore: "{first}, {second} en {count} meer",
       blocked: "Dit zijn gedeelde onderdelen die {models} nog nodig heeft, dus ze kunnen nog niet worden verwijderd. Verwijder eerst die modellen.",
@@ -10132,8 +10145,11 @@ export const nl = {
       deleteAll: "Alle {count} verwijderen",
       folder: "Map: {path}",
       reclaimed: "Maakt {size} schijfruimte vrij.",
+      ownParts: "Dit is inclusief de bestanden van dit model in {assets} ({size}).",
       retained: "{size} aan gedeelde onderdelen blijft op schijf: {assets} is nog nodig voor {models}.",
       freeable: "Hierdoor blijft ook {size} aan gedeelde onderdelen ({assets}) achter die nergens anders voor nodig zijn. Verwijder ze met Ruimte vrijmaken op het tabblad Op apparaat.",
+      unread: "Unsloth kan {path} nu niet lezen. Een model daar heeft deze bestanden misschien nodig.",
+      ownFiles: "{names} staat in een van je eigen mappen. Unsloth telt het ook niet meer mee als je die map uit de modelmappen verwijdert.",
     },
     transport: {
       title: "Andere overdrachtsmodus",

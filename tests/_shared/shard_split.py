@@ -73,7 +73,8 @@ def parts(
 
 
 def select(config: Any, items: list) -> None:
-    spec = parse(os.environ.get(ENV))
+    # Taken out of the environment: a pytest that a test starts must run all of its tests.
+    spec = parse(os.environ.pop(ENV, None))
     if spec is None:
         return
     k, n = spec

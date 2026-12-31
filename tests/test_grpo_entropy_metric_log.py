@@ -128,4 +128,4 @@ def test_no_entropy_logged_when_the_loss_scored_none():
     _compute_loss(4.0)(trainer, trainer.model, _inputs())
     trainer.log({})
     assert "entropy" not in trainer._metrics["train"]
-    assert trainer._metrics["train"]["kl"] == [0.25]
+    assert "kl" not in trainer._metrics["train"]

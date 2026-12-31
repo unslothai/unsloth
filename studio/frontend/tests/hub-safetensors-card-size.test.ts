@@ -6,6 +6,7 @@ import { register } from "node:module";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { type DownloadOffer, offerTitle } from "../src/features/media-catalog/download-offers.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { type StubElement, loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -23,8 +24,8 @@ const noop = () => undefined;
 
 type Plan = { required_bytes: number; total_bytes: number } | null | undefined;
 
-function card(props: Record<string, unknown>, plan: Plan) {
-  const seen: { choices?: StubElement["props"]; run?: () => void; whole: number; asked?: string } = { whole: 0 };
+function card(props: Record<string, unknown>, plan: Plan, offer?: Partial<DownloadOffer>) {
+  const seen: { choices?: StubElement["props"]; run?: () => void; whole: number; asked?: string; picked?: string } = { whole: 0 };
   let states = 0;
   const { SafetensorsDownloadCard } = loadWithStubs<{ SafetensorsDownloadCard: (props: object) => never }>(
     new URL("../src/features/hub/catalog/safetensors-download-card.tsx", import.meta.url),
@@ -53,11 +54,13 @@ function card(props: Record<string, unknown>, plan: Plan) {
       "../download-manager/use-hub-download-queue": { useHubDownloadPlan: () => undefined, useHubQueue: noop },
       "../download-manager/hub-plan-progress": parts,
       "./use-required-assets-download": {
-        useRequiredAssetsDownload: ({ filename }: { filename?: string }) => {
-          seen.asked = filename;
-          return { plan, checking: false, checkpointInstalled: false, dialog: null };
+        useRequiredAssetsDownload: ({ filename, loadedFile }: { filename?: string; loadedFile?: string }) => {
+          seen.asked = loadedFile;
+          seen.picked = filename;
+          return { plan, offer, checking: false, checkpointInstalled: false, dialog: null };
         },
       },
+      "@/features/media-catalog": { offerTitle },
       "@/lib/hf-endpoint": { useHfEndpoint: () => "hf" },
       "@/components/ui/tooltip": parts,
       "../download-manager": {
@@ -126,6 +129,18 @@ test("a picture model's card shows what Download fetches, and offers the whole r
   assert.equal(seen.whole, 1);
 });
 
+test("the card shows the best build for this PC, and the 16-bit files are a choice of its window", () => {
+  const offer = { kind: "gguf", title: "GGUF", quant: "Q4_K_M", repoId: "org/model-GGUF" } as const;
+  const { text, seen } = card({ assetRuntime: "images" }, { required_bytes: 11.2e9, total_bytes: 11.2e9 }, offer);
+  assert.equal(text, "GGUF (Q4_K_M) 11.2 GB Download");
+  const { needed, readDense, repository } = seen.choices as Record<string, { bytes: number }>;
+  assert.deepEqual([needed, readDense, repository.bytes], [null, null, REPOSITORY]);
+  let ran: unknown;
+  const here = card({ assetRuntime: "images", onRunPlanned: (of: unknown) => { ran = of; } }, { required_bytes: 11.2e9, total_bytes: 0 }, offer);
+  here.seen.run?.();
+  assert.equal(ran, offer);
+});
+
 test("files that are already here are taken off the size", () => {
   assert.match(card({ assetRuntime: "video" }, { required_bytes: 53.2e9, total_bytes: 5.2e9 }).text, / 5\.2 GB /);
 });
@@ -158,7 +173,7 @@ test("a model with nothing left to download runs, also when the inventory does n
   assert.match(card({ assetRuntime: "images", onRunPlanned }, null).text, /Size not known Download$/);
   assert.match(
     readSrc("features/hub/catalog/model-inspector.tsx"),
-    /routableToMediaPage\(model\.kind, model\.localSource\)\s*\? \(\) => onRun\(\{\}, mediaRunPage\)/,
+    /routableToMediaPage\(model\.kind, model\.localSource\)\s*\? \(offer\?: DownloadOffer\) =>\s*onRun\(/,
   );
 });
 
@@ -201,5 +216,7 @@ test("the plan of LTX-2.3 and LTX-2.5 is asked for the one file of the repositor
   assert.equal(asked("Lightricks/LTX-2.3", "video"), "ltx-2.3-22b-distilled.safetensors");
   assert.equal(asked("Lightricks/LTX-2.5", "video"), "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors");
   for (const repoId of ["unsloth/LTX-2.3-FP8", "Lightricks/LTX-2", "unsloth/MiniMax-H3"]) assert.equal(asked(repoId, "video"), undefined);
+  // Nobody picked the file: as a pick it would start at once, without the window.
+  assert.equal(card({ repoId: "Lightricks/LTX-2.5", assetRuntime: "video" }, plan).seen.picked, undefined);
   assert.match(card({ repoId: "Lightricks/LTX-2.3", assetRuntime: "video", isPartial: true, onRunPlanned: () => undefined }, plan).text, /^On device Safetensors 61\.4 GB Run$/);
 });

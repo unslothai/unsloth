@@ -21,6 +21,8 @@ if str(STUDIO_BACKEND) not in sys.path:
     sys.path.insert(0, str(STUDIO_BACKEND))
 
 pytest.importorskip("torch", reason = "the studio backend imports torch at module scope")
+for _needed in ("unsloth_zoo", "trl"):
+    pytest.importorskip(_needed, reason = "importing the inference backend imports unsloth")
 
 # Import before any fake torch, or the test measures the spoof.
 from core.inference.inference import runtime_context_length  # noqa: E402

@@ -276,6 +276,37 @@ def args_kv_unified(args, env: Optional[Mapping[str, str]] = None) -> Optional[b
     return value
 
 
+def full_cache_replays(
+    args,
+    *,
+    supported: bool,
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    env = os.environ if env is None else env
+    if args_kv_unified(args, env) is False:
+        return True
+    if not supported or args_kv_unified(args, env) is None:
+        return False
+    if extra_args_preempt_ram(args, env):
+        return True
+
+    def toggle(flag: str) -> Optional[bool]:
+        value = last_toggle(args, (f"--{flag}",), (f"--no-{flag}",))
+        if value is not None:
+            return value
+        name = flag.upper().replace("-", "_")
+        if env.get(f"LLAMA_ARG_NO_{name}") is not None:
+            return False  # llama-server reads only whether it is there.
+        raw = str(env.get(f"LLAMA_ARG_{name}") or "").strip().lower()
+        return raw in _ON_VALUES if raw else None
+
+    asked = toggle("kv-unified-preempt")
+    if asked is not None:
+        return asked
+    # With context shift llama-server ends a request unless the pause was asked for by name.
+    return not toggle("context-shift")
+
+
 def extra_args_preempt_ram(extra_args, env: Optional[Mapping[str, str]] = None) -> Optional[int]:
     """LLAMA_ARG_PREEMPT_RAM is read only when env is given."""
     named = _last_int_arg(extra_args, "--preempt-ram")
