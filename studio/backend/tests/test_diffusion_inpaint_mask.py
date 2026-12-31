@@ -409,7 +409,91 @@ def test_mask_blur_pastes_the_render_back_through_the_soft_mask(
     assert render[1] > edge[1] > source[1] and source[0] > edge[0] > render[0]
     assert out["mask_blur"] == 4
     plain = _inpaint(backend)["images"][0]
-    assert plain.getpixel((2, 2)) == render
+    assert (plain.getpixel((15, 32)), plain.getpixel((16, 32))) == (source, render)
+
+
+def _picture_job(size, hole):
+    """A noisy picture and a mask that is white inside ``hole``."""
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    noise = np.random.default_rng(3).integers(0, 256, (size[1], size[0], 3), dtype = np.uint8)
+    picture, mask = Image.fromarray(noise), Image.new("L", size, 0)
+    mask.paste(255, hole)
+
+    def b64(image):
+        buf = io.BytesIO()
+        image.save(buf, format = "PNG")
+        return base64.b64encode(buf.getvalue()).decode()
+
+    job = dict(prompt = "x", steps = 4, guidance = 0.0, seed = 5, strength = 1.0)
+    return dict(job, init_image = b64(picture), mask_image = b64(mask)), noise, np.asarray(mask)
+
+
+@pytest.mark.parametrize("size", [(64, 64), (75, 50)])
+@pytest.mark.parametrize("only_masked", [None, True])
+def test_everything_outside_the_mask_stays_as_it_was(
+    fake_runtime, tmp_path, monkeypatch, size, only_masked
+):
+    import diffusers
+    import numpy as np
+
+    pipeline = _PilCropInpaintPipeline if only_masked else _PilInpaintPipeline
+    monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", pipeline, raising = False)
+    backend = _loaded_backend(tmp_path)
+    job, picture, mask = _picture_job(size, (20, 10, 40, 30))
+    out = backend.generate(**job, inpaint_only_masked = only_masked)
+    image = out["images"][0]
+    # Rounding the size to 16 for the model must not resample the picture.
+    assert image.size == size and out["mask_blur"] is None
+    assert np.array_equal(np.asarray(image)[mask == 0], picture[mask == 0])
+    assert (np.asarray(image)[mask == 255] == (0, 200, 0)).all()
+
+
+def test_extend_fades_only_inside_the_new_area(fake_runtime, tmp_path, monkeypatch):
+    import diffusers
+    import numpy as np
+
+    monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", _PilInpaintPipeline, raising = False)
+    backend = _loaded_backend(tmp_path)
+    job, picture, mask = _picture_job((480, 320), (320, 0, 480, 320))
+    image = np.asarray(backend.generate(**job, extending = True)["images"][0]).astype(int)
+    assert np.array_equal(image[mask == 0], picture[mask == 0])
+    # 2 % of the kept side: the strip that Extend redraws although it still holds the picture.
+    assert (image[:, 327:] == (0, 200, 0)).all()
+    off = np.abs(image - (0, 200, 0)).sum((0, 2))[320:327]
+    assert off[0] > off[2] > off[4] > 0
+    hard = np.asarray(backend.generate(**job, extending = True, mask_blur = 0)["images"][0])
+    assert (hard[:, 320:] == (0, 200, 0)).all()
+
+
+def test_the_detailer_gets_its_crop_as_drawn(fake_runtime, tmp_path, monkeypatch):
+    import diffusers
+    from core.inference import diffusion_bg_compile
+
+    # It feathers across its own mask: a crop put back hard would leave a step there.
+    monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", _PilInpaintPipeline, raising = False)
+    backend = _loaded_backend(tmp_path)
+    with diffusion_bg_compile.auxiliary_pass():
+        assert _inpaint(backend)["images"][0].getpixel((2, 2)) == (0, 200, 0)
+
+
+def test_extend_fade_leaves_the_kept_picture_alone():
+    import numpy as np
+    from PIL import Image
+
+    mask = Image.new("L", (300, 260), 255)
+    mask.paste(0, (50, 40, 250, 220))
+    before, after = np.asarray(mask), np.asarray(diffusion_mask.extend_fade(mask))
+    assert not after[before == 0].any()
+    assert (after[before == 255] > 0).all() and after[130, 40] == 255
+    assert list(after[130, 45:50]) == sorted(after[130, 45:50], reverse = True)
+    small = Image.new("L", (32, 32), 255)
+    small.paste(0, (0, 0, 16, 32))
+    assert diffusion_mask.extend_fade(small) is small
 
 
 def test_only_masked_with_blur_is_not_overlaid_twice(fake_runtime, tmp_path, monkeypatch):

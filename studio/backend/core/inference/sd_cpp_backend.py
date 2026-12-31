@@ -43,6 +43,7 @@ from core.inference.diffusion_multigpu import (
 )
 from core.inference.sd_cpp_multigpu import split_for_load
 from core.inference import (
+    diffusion_bg_compile,
     finished_images,
     hub_replay,
     media_load_ids,
@@ -3191,6 +3192,9 @@ class _NativeRedraw:
     strength: float
     mask_blur: Optional[int] = None
     sigmas: Optional[list[float]] = None
+    # The picture and its mask at their own size, to put back outside the mask.
+    kept: Any = None
+    kept_mask: Any = None
 
     @property
     def size(self) -> tuple[int, int]:
@@ -3204,18 +3208,12 @@ class _NativeRedraw:
         }
 
     def finish(self, image: Any) -> Any:
-        if self.mask is None:
+        if self.kept is None:
             return image
         from core.inference.diffusion_mask import blur_mask, overlay_with_mask
-        return overlay_with_mask(image, self.source, blur_mask(self.mask, self.mask_blur))
 
-
-def _extend_blur(mask: Any) -> int:
-    from PIL import ImageOps
-
-    kept = ImageOps.invert(mask).getbbox()
-    short = min(kept[2] - kept[0], kept[3] - kept[1]) if kept else 0
-    return min(64, round(short * 0.05))
+        mask = blur_mask(self.mask, self.mask_blur) if self.mask_blur else self.kept_mask
+        return overlay_with_mask(image, self.kept, mask)
 
 
 _REDRAW_STRENGTH = {"img2img": 0.75, "inpaint": 1.0, "upscale": 0.35}
@@ -3267,6 +3265,7 @@ def _native_redraw(
     mask_blur: Optional[int],
     width: Optional[int],
     height: Optional[int],
+    extending: bool = False,
 ) -> _NativeRedraw:
     from PIL import Image
 
@@ -3277,6 +3276,7 @@ def _native_redraw(
         decode_b64_image,
     )
     from core.inference.diffusion_conditioning import check_output_size
+    from core.inference.diffusion_mask import extend_fade
     from core.inference.image_color import condition_srgb
 
     source = condition_srgb(decode_b64_image(init_image, mode = "RGB"), in_place = True)
@@ -3301,6 +3301,12 @@ def _native_redraw(
         source = _fit_within(
             source, min(max_side, width or max_side), min(max_side, height or max_side)
         )
+    kept = kept_mask = None
+    if mask is not None:
+        kept = source
+        kept_mask = mask if mask.size == kept.size else mask.resize(kept.size, Image.NEAREST)
+        if extending and mask_blur is None:
+            kept_mask = extend_fade(kept_mask)
     source = _snap_to_multiple(source, multiple)
     check_output_size(fam, *source.size)
     if mask is not None and mask.size != source.size:
@@ -3311,6 +3317,8 @@ def _native_redraw(
         mask = mask,
         strength = _REDRAW_STRENGTH[workflow] if strength is None else float(strength),
         mask_blur = mask_blur,
+        kept = kept,
+        kept_mask = kept_mask,
     )
 
 
@@ -6956,9 +6964,11 @@ class SdCppDiffusionBackend:
                         mask_blur,
                         width,
                         height,
+                        extending,
                     )
-                    if extending and redraw.mask is not None and mask_blur is None:
-                        redraw = replace(redraw, mask_blur = _extend_blur(redraw.mask))
+                    if diffusion_bg_compile.auxiliary():
+                        # The Detailer feathers its crops itself.
+                        redraw = replace(redraw, kept = None)
                     width, height = redraw.size
                     if redraw.workflow == "upscale" and not state.sample_sigmas:
                         shift = _request_flow_shift(state, width, height)

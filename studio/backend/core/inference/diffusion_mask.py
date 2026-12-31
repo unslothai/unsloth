@@ -20,19 +20,47 @@ def blur_mask(mask: Any, radius: Optional[int]) -> Any:
     return mask.filter(ImageFilter.GaussianBlur(int(radius)))
 
 
+def extend_fade(mask: Any) -> Any:
+    """Fades a join inside the mask only: the strip Extend redraws is as wide, and still holds the picture."""
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    box = ImageOps.invert(mask).getbbox()
+    reach = round(min(box[2] - box[0], box[3] - box[1]) * 0.02) // 2 if box else 0
+    if reach < 1:
+        return mask
+
+    def window(values: Any, axis: int) -> Any:
+        ends = [(0, 0), (0, 0)]
+        ends[axis] = (reach, reach)
+        total = np.cumsum(np.pad(values, ends, mode = "edge"), axis = axis, dtype = np.float64)
+        ends[axis] = (1, 0)
+        total = np.pad(total, ends)
+        size = values.shape[axis]
+        return np.take(total, range(2 * reach + 1, 2 * reach + 1 + size), axis) - np.take(
+            total, range(size), axis
+        )
+
+    weight = np.asarray(mask)
+    near = window(window(weight == 0, 0) > 0, 1) > 0
+    kept = window(window(near, 0), 1) / (2 * reach + 1) ** 2
+    fade = np.rint((1.0 - kept) * 255).clip(0, 255).astype(np.uint8)
+    return Image.fromarray(np.minimum(weight, fade))
+
+
 def mask_is_empty(mask: Any) -> bool:
     return mask.convert("L").getbbox() is None
 
 
 def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
-    """Inpaint pipelines binarize the mask, so blurring only their input moves the hard edge."""
+    """A redraw decodes the whole picture, so the source is put back where the mask is black."""
     from PIL import Image
 
     if not isinstance(image, Image.Image):
         return image
-    size = image.size
-    if source.size != size:
-        source = source.resize(size, Image.LANCZOS)
+    size = source.size
+    if image.size != size:
+        image = image.resize(size, Image.LANCZOS)
     if mask.size != size:
         mask = mask.resize(size, Image.BILINEAR)
     mode = image.mode

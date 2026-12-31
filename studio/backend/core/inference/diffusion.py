@@ -673,6 +673,7 @@ from .diffusion_flow_shift import (
 from .diffusion_mask import (
     ONLY_MASKED_UNSUPPORTED_MSG,
     blur_mask,
+    extend_fade,
     fix_crop_overlay_scale,
     inpaint_class_accepts_padding_mask_crop,
     klein_crop_inputs,
@@ -22503,6 +22504,7 @@ class DiffusionBackend:
         mask_blur: Optional[int] = None,
         inpaint_only_masked: Optional[bool] = None,
         inpaint_padding: Optional[int] = None,
+        extending: bool = False,
         # Upscale workflow: a model upscaler id replaces the Lanczos resize.
         upscale_model: Optional[str] = None,
         cfg_interval_end: Optional[float] = None,
@@ -22727,7 +22729,7 @@ class DiffusionBackend:
 
                 pipe = state.pipe
                 fam = state.family
-                init_pil = mask_pil = None
+                init_pil = mask_pil = kept_pil = None
                 advice_size: dict = {}
                 control_pil = None
                 cn_scale = cn_gstart = cn_gend = cn_mode = None
@@ -22974,7 +22976,8 @@ class DiffusionBackend:
                         # Fit to the requested size so Resolution caps output; img2img only, as shrinking inpaint breaks its mask.
                         init_pil = _fit_within(init_pil, min(2048, width), min(2048, height))
                     elif workflow == "inpaint":
-                        init_pil = _clamp_max_side(init_pil, 2048)
+                        init_pil = kept_pil = _clamp_max_side(init_pil, 2048)
+                        kept_mask = mask_pil
                     init_pil = _snap_to_multiple(init_pil, 16)
                     if mask_pil is not None and mask_pil.size != init_pil.size:
                         from PIL import Image as _PILImage
@@ -23012,8 +23015,15 @@ class DiffusionBackend:
                         inpaint_padding_applied = None
                     if mask_blur:
                         # The pipeline binarizes the mask, so an overlay carries the blur; padding_mask_crop already does its own.
-                        if inpaint_padding_applied is None and init_pil is not None:
-                            soft_overlay = (init_pil, mask_pil)
+                        if inpaint_padding_applied is None and kept_pil is not None:
+                            soft_overlay = (kept_pil, mask_pil)
+                    elif kept_pil is not None and not aux_pass:
+                        # The Detailer feathers its crops itself.
+                        if kept_mask.size != kept_pil.size:
+                            kept_mask = kept_mask.resize(kept_pil.size, Image.NEAREST)
+                        if extending and mask_blur is None:
+                            kept_mask = extend_fade(kept_mask)
+                        soft_overlay = (kept_pil, kept_mask)
 
                 if (
                     workflow in ("img2img", "inpaint", "upscale")
