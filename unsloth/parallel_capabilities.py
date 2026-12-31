@@ -2469,7 +2469,7 @@ _PP_MOE_LAYOUT_CELLS = tuple(
 _MOE_FULL = "tests/test_moe_full_finetuning_*_gloo.py::test_two_cards_match_one_process"
 _MOE_FULL_CELLS = tuple(
     Cell(
-        f"MoE x {axis}, full finetuning, two cards, {compiled}{', router loss' if aux else ''}",
+        f"{axis} on MoE models, full finetuning, two cards, {compiled}{', router loss' if aux else ''}",
         {
             **_MOE_COMMON,
             **_MOE_MODES[axis],

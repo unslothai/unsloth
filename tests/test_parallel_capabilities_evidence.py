@@ -247,7 +247,7 @@ def test_unsloth_checkpoint_is_seen_and_covered_by_the_cells_that_measured_it(mo
         ),
         (
             dict(family = "qwen3_moe", moe = True, mode = "full", compile = "block"),
-            "MoE x cp, full finetuning, two cards, block",
+            "cp on MoE models, full finetuning, two cards, block",
         ),
     ):
         query = caps.Query(
