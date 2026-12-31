@@ -283,7 +283,6 @@ class TestMemoization:
 
 # Safe only because it installs nothing; TestScratchPrefetch holds it to that.
 SCRATCH_PREFETCHERS = {"_prefetch_diffusers_main"}
-# Safe only because they install nothing; test_the_planners_only_build_dry_runs holds them to that.
 DRY_RUN_PLANNERS = {"_specs_that_hold_torch", "plan"}
 
 

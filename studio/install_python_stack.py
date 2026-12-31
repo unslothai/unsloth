@@ -11020,7 +11020,7 @@ def _rerun_replaced_installer() -> int:
 
 
 def _specs_that_hold_torch(*wanted: str) -> "list[str]":
-    """Pins that keep a working torch when newer xformers would swap it; empty if a later step moves torch anyway."""
+    """xformers 0.0.35 and newer need torch 2.10, so uv would swap an older torch that works."""
     if (
         not USE_UV
         or _TORCH_FREEZE_ACTIVE
