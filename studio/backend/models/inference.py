@@ -2759,6 +2759,21 @@ class LlamaFlagCatalogResponse(BaseModel):
     )
 
 
+class PictureMemory(BaseModel):
+    missing_mib: int = Field(
+        0,
+        description = "Graphics memory the last picture lacked, so the CPU read it; 0 = read on the card.",
+    )
+    cause: Optional[Literal["other", "own", "no_room"]] = Field(
+        None,
+        description = "other / own: another program / another Unsloth model took that memory after the start; "
+        "no_room: nothing shows that.",
+    )
+    server: Optional[int] = Field(
+        None, description = "The running server; another one after each load."
+    )
+
+
 class InferenceStatusResponse(_InferenceRuntimeFields):
     """Current inference backend status"""
 
@@ -2817,6 +2832,11 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         None,
         description = "Non-blocking advisory about the active load, or null: the "
         "memory_warning its load response carried, kept while that model is running.",
+    )
+    picture_memory: Optional[PictureMemory] = Field(
+        None,
+        description = "Whether pictures find room on the graphics card where the vision projector waits in system "
+        "RAM; null for every other model.",
     )
     gpu_memory_squeezed: Optional[bool] = Field(
         None,

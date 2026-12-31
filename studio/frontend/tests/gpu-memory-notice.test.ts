@@ -191,3 +191,54 @@ test("the reload is offered only when the chat's model is the slow one", () => {
     assert.equal(reloadsTheSlowModel({ ...local, ...other }), false);
   }
 });
+
+test("slow pictures are told once per start of the server, with the missing memory", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let running = false;
+  let picture: SqueezeStatus["picture_memory"] = { missing_mib: 0 };
+  let listener: Listener = () => {};
+  const told: string[] = [];
+  watchGpuMemory(
+    {
+      getState: () => ({ runningByThreadId: { a: running } }),
+      subscribe: (next) => {
+        listener = next;
+        return () => {};
+      },
+    },
+    async () => ({ active_model: "m", gpu_memory_squeezed: null, picture_memory: picture }),
+    () => told.push("squeezed"),
+    (cause, mib) => told.push(`${cause} ${mib}`),
+  );
+  const reply = async () => {
+    for (running of [true, false]) {
+      listener({ runningByThreadId: { a: running } });
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    }
+  };
+  await reply();
+  assert.deepEqual(told, []);
+  picture = { missing_mib: 13, cause: "other", server: 7 };
+  await reply();
+  await reply();
+  assert.deepEqual(told, ["other 13"]);
+  picture = { missing_mib: 0 };
+  await reply();
+  picture = { missing_mib: 20, cause: "other", server: 7 };
+  await reply();
+  assert.deepEqual(told, ["other 13"]);
+  picture = { missing_mib: 13, server: 8 };
+  await reply();
+  assert.deepEqual(told, ["other 13", "no_room 13"]);
+});
+
+test("each picture text names the missing memory", () => {
+  for (const text of [
+    en.gpuMemoryNotice.pictureDescription,
+    en.gpuMemoryNotice.pictureOwnDescription,
+    en.gpuMemoryNotice.pictureNoRoomDescription,
+  ]) {
+    assert.match(text, /\{mib\} MiB/);
+  }
+  assert.doesNotMatch(en.gpuMemoryNotice.pictureNoRoomDescription, /program/);
+});

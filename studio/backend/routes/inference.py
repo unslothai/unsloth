@@ -28376,6 +28376,7 @@ async def _slot_status(current_subject: str):
                 memory_warning = _status_load_warning(llama_backend),
                 gpu_memory_squeezed = _slot_memory_squeezed(),
                 gpu_memory_squeeze_cause = _slot_memory_squeeze_cause(),
+                picture_memory = getattr(llama_backend, "picture_memory", None),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])

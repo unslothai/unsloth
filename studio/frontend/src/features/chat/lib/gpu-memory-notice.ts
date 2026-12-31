@@ -15,11 +15,20 @@ export type RunningStore = {
 
 export type SqueezeCause = "other" | "own" | "left_over";
 
+export type PictureCause = "other" | "own" | "no_room";
+
+export type PictureMemory = {
+  missing_mib: number;
+  cause?: PictureCause | null;
+  server?: number | null;
+};
+
 export type SqueezeStatus = {
   active_model?: string | null;
   gguf_variant?: string | null;
   gpu_memory_squeezed?: boolean | null;
   gpu_memory_squeeze_cause?: SqueezeCause | null;
+  picture_memory?: PictureMemory | null;
 };
 
 // The notice does not name the model, so the chat's model must be the only one it can mean.
@@ -37,6 +46,7 @@ export function watchGpuMemory(
   store: RunningStore,
   readStatus: () => Promise<SqueezeStatus>,
   notify: (cause: SqueezeCause) => void,
+  notifyPictures: (cause: PictureCause, missingMib: number) => void = () => {},
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let turn = 0;
@@ -44,6 +54,7 @@ export function watchGpuMemory(
   let watched = true;
   let toldFor: string | null = null;
   let toldCause: SqueezeCause = "other";
+  let toldPicturesFor: number | null = null;
 
   const check = async (own: number) => {
     let status: SqueezeStatus | null = null;
@@ -54,7 +65,13 @@ export function watchGpuMemory(
     }
     if (own !== turn) return;
     if (status) {
-      watched = typeof status.gpu_memory_squeezed === "boolean";
+      const pictures = status.picture_memory;
+      watched = typeof status.gpu_memory_squeezed === "boolean" || Boolean(pictures);
+      // Once per start of the server.
+      if (pictures && pictures.missing_mib > 0 && toldPicturesFor !== (pictures.server ?? 0)) {
+        toldPicturesFor = pictures.server ?? 0;
+        notifyPictures(pictures.cause ?? "no_room", pictures.missing_mib);
+      }
       const model = `${status.active_model ?? ""}:${status.gguf_variant ?? ""}`;
       const cause = status.gpu_memory_squeeze_cause ?? "other";
       // The text for "own" already names the reload.
