@@ -524,6 +524,8 @@ def _expert_cache_room(model, rows, prompt_len, new_tokens, floor):
 def _beside_floor(swapper, rows):
     """Recording and compiling the decode step take memory after the cache of experts filled the card, so the first
     generate keeps the larger floor; later ones keep what an earlier one took."""
+    if getattr(swapper, "_disk_tier", None) is not None:
+        return _FLOOR_BYTES
     taken = swapper.__dict__.get(_BESIDE, {}).get(rows)
     if taken is not None:
         return max(_HOST_FLOOR_BYTES, taken + _BESIDE_SPARE)
@@ -541,7 +543,7 @@ class _Beside:
     def __init__(self, experts, device, spare):
         self.experts, self.device, self.room = experts, device, spare
         self.free = self.low = None
-        self.forwards = 0
+        self.cache = self.forwards = 0
 
     def spare(self, device):
         if device == self.device:
@@ -554,18 +556,20 @@ class _Beside:
         if self.free is None:
             return
         free = _card_free(self.device)
-        self.low = free if self.low is None else min(self.low, free)
+        if self.low is None:
+            # Not after the generate: the reader's `rest` empties a cache of borrowed stacks.
+            self.low, experts = free, self.experts
+            spill = getattr(experts.first, "spill", None) or ()
+            self.cache = experts.slots.get(self.device, 0) * experts.per_slot.get(self.device, 0)
+            self.cache += sum(t.numel() * t.itemsize for t in spill)
+        self.low = min(self.low, free)
         self.forwards += 1
 
     def keep(self, swapper, rows, kv):
-        experts = self.experts
         if self.low is None or self.forwards < _BESIDE_FORWARDS:
             return
-        cache = experts.slots.get(self.device, 0) * experts.per_slot.get(self.device, 0)
-        spill = getattr(experts.first, "spill", None) or ()
-        cache += sum(t.numel() * t.itemsize for t in spill)
         table = swapper.__dict__.setdefault(_BESIDE, {})
-        table[rows] = max(table.get(rows, 0), self.free - cache - self.low - kv)
+        table[rows] = max(table.get(rows, 0), self.free - self.cache - self.low - kv)
 
 
 def _print_experts_once(swapper, layers):
@@ -649,9 +653,9 @@ def _drop_graphs(model):
     model.__dict__.pop("_unsloth_generic_call_cache", None)
 
 
-def _eager_redos():
-    from . import _decode_graphs as G, _generic_decode_graphs as generic
-    return G.EAGER_REDOS + generic.EAGER_REDOS
+def _eager_redos(generic = True):
+    from . import _decode_graphs as G, _generic_decode_graphs as other
+    return G.EAGER_REDOS + (other.EAGER_REDOS if generic else 0)
 
 
 def _demote_on_train(model):
@@ -832,7 +836,9 @@ def generate_with_decode_promote(generate, for_training = None):
         rng = _rng_state(device) if promoted else None
         hook = self.register_forward_hook(record)
         out_of_memory = False
-        redos = _eager_redos()
+        # Elsewhere a redo of the generic graphs must not end the promotion for the process.
+        generic = experts is not None and getattr(swapper, "_disk_tier", None) is None
+        redos = _eager_redos(generic)
         # The first plan of the cache can only guess what recording and compiling take: it may fail once.
         again = (
             experts is not None
@@ -900,11 +906,11 @@ def generate_with_decode_promote(generate, for_training = None):
             return generate(self, *args, **kwargs)
         if waits is not None:
             returned["waited"] += time.perf_counter() - waits
-        if promoted and _eager_redos() > redos:
+        if promoted and _eager_redos(generic) > redos:
             # The decode graphs' own fallback repeated this generate, without them.
             _after_out_of_memory(swapper)
         if experts is not None:
-            if _eager_redos() == redos:
+            if _eager_redos(generic) == redos:
                 length = _output_len(output)
                 beside.keep(
                     swapper,
