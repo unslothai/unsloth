@@ -26,7 +26,7 @@ backend_path = Path(__file__).parent.parent.parent
 if str(backend_path) not in sys.path:
     sys.path.insert(0, str(backend_path))
 
-from auth.authentication import authenticated_via_api_key, get_current_subject
+from auth.authentication import authenticated_via_api_key, get_current_credential, get_current_subject
 from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from core.training.account_jobs import _has_managed_accounts
 from utils.account_context import AccountContext, current_account
@@ -421,9 +421,11 @@ def _studio_base_url(http_request: Request) -> Optional[str]:
 async def run_benchmark(
     request: BenchmarkRunRequest,
     http_request: Request,
-    current_subject: str = Depends(get_current_subject),
+    credential: tuple = Depends(get_current_credential),
 ):
     """Run a benchmark on the specified model using lm_eval."""
+    current_subject, generation = credential
+    account = current_account()
     backend = get_benchmark_backend()
 
     api_key_id: int | None = None
@@ -459,9 +461,8 @@ async def run_benchmark(
                 detail = "The model picked for this eval is not the one loaded. Load it and try again.",
             )
 
-        # Claimed before the first await: checking here and claiming later on
+        # Claim synchronously: checking here and claiming later on
         # the executor thread let two concurrent requests both start a run.
-        account = current_account()
         run_seq = backend.try_begin(account, request.run_token)
         if run_seq is None:
             raise HTTPException(
@@ -520,15 +521,23 @@ async def run_benchmark(
 
         if lm_eval_kwargs.get("model") == "unsloth-studio-gguf":
             from datetime import datetime, timedelta, timezone
-            from auth.storage import create_api_key
+            from auth.storage import CredentialRotated, create_api_key
 
+            # Admission can outlast the session or even the account that requested the run.
+            if generation is None:
+                raise HTTPException(status_code = 401, detail = "Invalid or expired token")
             expires_at = (datetime.now(timezone.utc) + timedelta(days = 3)).isoformat()
-            raw_key, row = create_api_key(
-                username = current_subject,
-                name = "benchmark-run",
-                expires_at = expires_at,
-                internal = True,
-            )
+            try:
+                raw_key, row = create_api_key(
+                    username = current_subject,
+                    name = "benchmark-run",
+                    expires_at = expires_at,
+                    internal = True,
+                    expect_gen = generation,
+                    account_id = None if account.is_owner else account.account_id,
+                )
+            except CredentialRotated as exc:
+                raise HTTPException(status_code = 401, detail = "Invalid or expired token") from exc
             api_key_id = row["id"]
             lm_eval_kwargs["_api_key"] = raw_key
             logger.info("Minted ephemeral API key for benchmark run")

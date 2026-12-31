@@ -595,7 +595,7 @@ def test_concurrent_run_requests_get_one_slot(monkeypatch):
     async def main():
         async def call():
             try:
-                return await benchmark_routes.run_benchmark(req, http, current_subject = "u")
+                return await benchmark_routes.run_benchmark(req, http, credential = ("u", "generation"))
             except benchmark_routes.HTTPException as exc:
                 return exc.status_code
 
@@ -747,7 +747,7 @@ def test_a_run_without_a_gguf_loaded_is_refused_up_front(monkeypatch):
     )
     http = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(server_port = 1)))
     with pytest.raises(benchmark_routes.HTTPException) as exc:
-        asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+        asyncio.run(benchmark_routes.run_benchmark(req, http, credential = ("u", "generation")))
     assert exc.value.status_code == 400 and "GGUF" in exc.value.detail
     assert not backend.is_active()
     llama.is_loaded = True
@@ -755,14 +755,14 @@ def test_a_run_without_a_gguf_loaded_is_refused_up_front(monkeypatch):
     llama.hf_variant = "Q4_K_M"
     # A GGUF is loaded, but not the one the run names: its scores would go under the wrong label.
     with pytest.raises(benchmark_routes.HTTPException) as exc:
-        asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+        asyncio.run(benchmark_routes.run_benchmark(req, http, credential = ("u", "generation")))
     assert exc.value.status_code == 409 and not backend.is_active()
     wrong_quant = req.model_copy(update = {"checkpoint_path": "unsloth/Qwen3-4B-GGUF:Q8_0"})
     with pytest.raises(benchmark_routes.HTTPException) as exc:
-        asyncio.run(benchmark_routes.run_benchmark(wrong_quant, http, current_subject = "u"))
+        asyncio.run(benchmark_routes.run_benchmark(wrong_quant, http, credential = ("u", "generation")))
     assert exc.value.status_code == 409
     resident = req.model_copy(update = {"checkpoint_path": "unsloth/Qwen3-4B-GGUF:Q4_K_M"})
-    asyncio.run(benchmark_routes.run_benchmark(resident, http, current_subject = "u"))
+    asyncio.run(benchmark_routes.run_benchmark(resident, http, credential = ("u", "generation")))
 
 
 MC2_RESULTS = {
@@ -876,7 +876,7 @@ def test_an_eval_and_a_sweep_never_share_the_server(monkeypatch):
     # A sweep holds the server: the Eval is refused and frees its slot.
     client.post("/api/benchmarks/lease", json = sweep)
     with pytest.raises(benchmark_routes.HTTPException) as exc:
-        asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+        asyncio.run(benchmark_routes.run_benchmark(req, http, credential = ("u", "generation")))
     assert exc.value.status_code == 409 and not backend.is_active()
     # The lease holder's own loads go through, others don't.
     own = client.post("/api/inference/load", headers = {"X-Unsloth-Bench-Lease": sweep["holder"]})
@@ -885,7 +885,7 @@ def test_an_eval_and_a_sweep_never_share_the_server(monkeypatch):
     client.delete("/api/benchmarks/lease", params = {"holder": sweep["holder"]})
 
     # An Eval holds the lease for its whole run, however long, and lets go after.
-    asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+    asyncio.run(benchmark_routes.run_benchmark(req, http, credential = ("u", "generation")))
     assert seen["lease"]["kind"] == "evals"
     assert seen["forged"] == 409
     assert lease_routes._lease is None
@@ -963,7 +963,9 @@ def test_a_stopped_eval_keeps_the_lease_until_its_worker_returns(monkeypatch):
     req = benchmark_routes.BenchmarkRunRequest(checkpoint_path = "m.gguf", task = "arc_easy")
     http = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(server_port = 1)))
     route = threading.Thread(
-        target = lambda: asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+        target = lambda: asyncio.run(
+            benchmark_routes.run_benchmark(req, http, credential = ("u", "generation"))
+        )
     )
     route.start()
     deadline = time.monotonic() + 5
@@ -1249,9 +1251,40 @@ def _runnable(monkeypatch, task):
         req = benchmark_routes.BenchmarkRunRequest(
             checkpoint_path = model, task = name, run_token = "tab-1"
         )
-        return asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
+        return asyncio.run(benchmark_routes.run_benchmark(req, http, credential = ("u", "generation")))
 
     return backend, call
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_eval_key_is_bound_to_the_account_that_started_admission(monkeypatch, rotated, tmp_path):
+    from auth import storage
+
+    calls, revoked = [], []
+    backend, call = _runnable(monkeypatch, lambda params: calls.append(params) or {})
+    account = AccountContext("original-id", "u", credential_gen = "generation")
+    monkeypatch.setattr(benchmark_routes, "outputs_root", lambda: tmp_path)
+    monkeypatch.setattr(benchmark_routes, "current_account", lambda: account)
+    monkeypatch.setattr(benchmark_routes, "resolve_model_details", resolve_model_details)
+    monkeypatch.setattr(storage, "revoke_internal_api_key", revoked.append)
+
+    def mint(*, username, internal, expect_gen, account_id, **kwargs):
+        assert (username, internal, expect_gen, account_id) == ("u", True, "generation", "original-id")
+        if rotated:
+            raise storage.CredentialRotated("revoked during admission")
+        return "test-only", {"id": 17}
+
+    monkeypatch.setattr(storage, "create_api_key", mint)
+    if rotated:
+        with pytest.raises(benchmark_routes.HTTPException) as exc:
+            call()
+        assert exc.value.status_code == 401
+        assert calls == revoked == []
+    else:
+        call()
+        assert len(calls) == 1 and calls[0]["_api_key"] == "test-only"
+        assert revoked == [17]
+    assert not backend.is_active()
 
 
 def test_only_registered_task_names_run(monkeypatch, tmp_path):
