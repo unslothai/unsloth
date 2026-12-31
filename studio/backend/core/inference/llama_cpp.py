@@ -27628,6 +27628,7 @@ class LlamaCppBackend:
 
     # Held across a whole teardown so a lifecycle cannot reopen mid-kill; taken before _spawn_lock.
     _teardown_lock = threading.Lock()
+    _slot_files_held: Optional[tuple[object, dict[int, dict]]] = None
 
     def __init__(self, *, manages_processes: bool = True):
         """manages_processes=False is an inert probe: no /proc orphan reaping, no atexit handler."""
@@ -27931,7 +27932,6 @@ class LlamaCppBackend:
         self._prompt_speeds: dict[Any, float] = {}
         # /slots does not report restored tokens until the next message, so they are kept here.
         self._slots_restored: Optional[tuple[object, dict[int, int]]] = None
-        self._slot_files_held: Optional[tuple[object, dict[int, dict]]] = None
         # Saves that got no answer: the server may still write them until it exits.
         self._unfinished_slot_files: list[Path] = []
         self._prompt_cache_disabled: bool = False
