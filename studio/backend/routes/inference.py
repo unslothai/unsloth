@@ -2290,10 +2290,13 @@ def _openai_llama_admission_output_allowance(
     context_window: Optional[int] = None,
     share: Optional[int] = None,
 ) -> int:
-    """Cap at or above the window means unstated; charging the window serialises the queue, so cost at most the fair share when one is known."""
+    """Cap at or above the window means unstated. A request is held near the fair share when one is known, as charging a large cap in full serialises the queue."""
     window = context_window or budget
     if cap is not None and cap < window:
-        return cap
+        if share is None or prompt_tokens + cap <= share:
+            return cap
+        # A client default such as Claude Code's 32000 is a ceiling, not a forecast (#28668).
+        return min(cap, max(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, share - prompt_tokens))
     # Clamped to the window: a request cannot occupy more KV than its slot holds.
     allowance = min(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, max(0, window - prompt_tokens))
     if share is not None and share > prompt_tokens:
@@ -2616,7 +2619,7 @@ def _openai_llama_admission_tokens(
     )
     # Keyed on tool_loop, not payload.tools: Unsloth's loops run without client tools.
     if tool_loop:
-        # Not clamped to the share: a first round may use its full output before any re-cost.
+        # Not clamped to the share: a prompt past it still needs its own room.
         share = max(1, budget // max(1, capacity))
         return max(1, min(budget, max(share, prompt_tokens + output_tokens)))
     # Clamped so an oversized request is admitted alone and llama-server refuses it clearly.
@@ -3929,6 +3932,8 @@ from models.inference import (
     PeerImageModelsResponse,
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
+    ImageModelToolsRequest,
+    ImageModelToolsResponse,
     DiffusionLoadProgressResponse,
     GalleryCopyRequest,
     GalleryFlagsPatch,
@@ -63985,6 +63990,18 @@ async def diffusion_inference_info(current_subject: str = Depends(get_current_su
     is cheap and safe to fetch before anything is loaded."""
     from core.inference.diffusion_inference_info import family_inference_infos
     return DiffusionInferenceInfoResponse(families = family_inference_infos())
+
+
+@studio_router.post("/images/model-tools", response_model = ImageModelToolsResponse)
+async def image_model_tools(
+    body: ImageModelToolsRequest, current_subject: str = Depends(get_current_subject)
+):
+    from core.inference.diffusion import possible_workflows
+    def read() -> dict[str, list[str]]:
+        found = {repo_id: possible_workflows(repo_id) for repo_id in body.repo_ids}
+        return {repo_id: workflows for repo_id, workflows in found.items() if workflows}
+
+    return ImageModelToolsResponse(models = await asyncio.to_thread(read))
 
 
 IMAGE_LOAD_IN_FLIGHT_MSG = "An image model is loading. Generate again once the load finishes."

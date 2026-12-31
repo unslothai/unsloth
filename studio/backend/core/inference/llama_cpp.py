@@ -6636,7 +6636,7 @@ class _FileCheck:
 
     def close(self) -> None:
         self._closed = True
-        self.pending = False
+        self.pending = self.awaited = False
 
 
 def _with_gguf_load_marker(load: Callable):
@@ -9286,6 +9286,14 @@ def _mtp_slot_pick(
     return cands[-1][0]
 
 
+def _mtp_slots_beside_rocm(total_mib: float) -> int:
+    """How many more chats a 32 GB Radeon card holds in what the plan leaves free, without a shorter context."""
+    if _moe_switch(_MTP_SLOT_NEAR_ROCM_ENV) == "off" or not _x86_64_linux() or _is_wsl():
+        return 0
+    least, most = _MTP_SLOTS_BESIDE_ROCM_CARD_MIB
+    return _MTP_SLOTS_BESIDE_ROCM if least <= total_mib <= most else 0
+
+
 def _mtp_slot_near_admit(
     cands: Sequence[tuple[int, int, int, int]],
     near: Sequence[tuple[int, int, int, int]],
@@ -9542,6 +9550,14 @@ _MTP_SLOT_CTX_TRIM = 0.10
 # Near-slot trim is Qwen3.8 only: Gemma-4 lost single-stream speed with 2 slots.
 _MTP_SLOT_NEAR_ENV = "UNSLOTH_MTP_SLOT_NEAR"
 _MTP_SLOT_NEAR_CTX_SHARE = 0.05
+# off: one chat at a time with ROCm on 32 GB.
+_MTP_SLOT_NEAR_ROCM_ENV = "UNSLOTH_MTP_SLOT_NEAR_ROCM"
+# R9700 (32 GB) with a full context, a picture and all chats: 396 MiB stay free with 3 chats, 717 with one. Each chat
+# takes 160 MiB, nearly all of it recurrent state. Not measured on 24 and 48 GB cards, so they keep the usual rule.
+_MTP_SLOTS_BESIDE_ROCM = 2
+# A W6800 (30,704 MiB) stays out: 3 chats wrote 1.86x and kept 441 MiB free, but one chat measured 0.987x.
+_MTP_SLOTS_BESIDE_ROCM_CARD_MIB = (31 * 1024, 34 * 1024)
+_MTP_SLOT_BESIDE_MIB = 170
 _EMBEDDED_MTP_CTX_LOSS_MAX = 0.15
 _DRAFTER_TRIM_CTX_FLOOR = 32768
 
@@ -19069,6 +19085,8 @@ class _PromptFreeFloor(NamedTuple):
     sets: tuple = ()
     low_rest: bool = False
     min_fit_target: int = 0
+    # (free MiB, tokens per MiB above it): from this context on no expert cache fits
+    cacheless_ctx: Optional[tuple] = None
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -19095,6 +19113,18 @@ def _model_in_row(path: Optional[str], row: _PromptFreeFloor) -> bool:
         for name in names
         if name
     )
+
+
+def _no_expert_cache_fits(
+    cmd: Sequence[str], env: Mapping[str, str], row: _PromptFreeFloor, free_mib: int
+) -> bool:
+    if row.cacheless_ctx is None:
+        return True
+    if not _kv_offload_from_args(cmd, env):
+        return False
+    base, per_mib = row.cacheless_ctx
+    have = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) or ""
+    return have.isdigit() and int(have) >= (free_mib - base) * per_mib
 
 
 def _launch_in_row(launch: tuple, row: _PromptFreeFloor) -> bool:
@@ -21632,6 +21662,24 @@ _PROMPT_FREE_FLOORS = (
         )
     ),
     # Rows match in order, so these come last. No staging copies: they added 386 MiB to a first 30K prompt.
+    # At 5,000 MiB and 59,392 tokens no expert cache fits, and 912 moved 5 whole layers to the CPU (0.77x).
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[0],
+        (0, 5056),
+        240,
+        416,
+        fit_target = 760,
+        hip_archs = _QWEN4_SMALL_RADEON_ARCHS,
+        kv = "q8_0",
+        no_drafter = True,
+        sets = (
+            (_LM_WHOLE_MAX_ENV, "0"),
+            (_MOE_CACHE_DEVICE_ENV, "1"),
+            (_LM_GROW_ENV, "112"),
+        ),
+        cacheless_ctx = (4220, 76),
+    ),
     *(
         _PromptFreeFloor(
             _QWEN4_ARCHS,
@@ -21653,8 +21701,10 @@ _PROMPT_FREE_FLOORS = (
             ((0, 13 * 1024), "f16", True, True, 864, 320, ()),
             ((0, 13 * 1024), "f16", True, False, 960, 320, ()),
             ((0, 13 * 1024), "f16", False, False, 1024, 384, ()),
-            # At 7,795 MiB 912 reads prompts faster; here it takes too much from the expert cache.
-            ((5632, 7 * 1024), None, False, True, 848, 240, ((_LM_GROW_ENV, "32"),)),
+            # Four micro-batches of a prompt in one graph need up to 113 MiB, two 32 to 49: with 32 most ran alone.
+            ((0, 7 * 1024), None, False, True, 896, 240, ((_LM_GROW_ENV, "112"),)),
+            # Above 8 GB a chat that grew to 32K tokens lost 13%.
+            ((7 * 1024, 8 * 1024), None, False, True, 912, 240, ((_LM_GROW_ENV, "112"),)),
             ((0, 1 << 20), None, False, False, 912, 240, ((_LM_GROW_ENV, "32"),)),
         )
     ),
@@ -21764,6 +21814,7 @@ def _prompt_free_floor_argv(
             and (switch == "on" or row.free_mib[0] < free_mib[0] <= row.free_mib[1])
             and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
             and (not row.low_rest or env.get(_CUDA_GRAPH_RESERVE_ENV) == str(row.graph_reserve_mib))
+            and _no_expert_cache_fits(cmd, env, row, free_mib[0])
             and _prompt_free_floor_launch(cmd, env, row = row)
         ):
             out = list(cmd)
@@ -54010,6 +54061,7 @@ class LlamaCppBackend:
                 _mtp_slots_asked: Optional[int] = None
                 _mtp_slots_target_ctx: Optional[int] = None
                 _mtp_slot_near_slots: Optional[int] = None
+                _mtp_slots_beside_mib = 0.0
                 # The default slot count before the small-card host-RAM cut, None if not cut.
                 _host_ram_slots_asked: Optional[int] = None
                 # (slots set by hand, slots the card surely holds): a part of the model may run from RAM for them.
@@ -54889,7 +54941,10 @@ class LlamaCppBackend:
 
                     def _pool_budget_mib(subset, frac):
                         # Per-GPU sum, so an unknown-total GPU cannot add free with no cushion.
-                        return sum(max(0.0, _gpu_usable(g, frac)) for g in subset)
+                        return (
+                            sum(max(0.0, _gpu_usable(g, frac)) for g in subset)
+                            + _mtp_slots_beside_mib
+                        )
 
                     # 0 is a sentinel: llama-server uses the model's native length.
                     if requested_ctx > 0:
@@ -57015,6 +57070,21 @@ class LlamaCppBackend:
                                 return None
                             return _ctx_wo
 
+                        _slots_beside = 0
+                        if (
+                            not explicit_ctx
+                            # A typed 1 starts Auto's launch where that has one chat too, else a worse one for the default count.
+                            and _extra_args_n_parallel(intent.extra_args, env = {}) != 1
+                            and len(gpus) == 1
+                            and gpus[0][0] not in _shared_gpu_ids
+                            # Measured with the default share of the card, and not after an out-of-memory error.
+                            and not _oom_headroom_mib
+                            and _vram_frac == _CTX_FIT_VRAM_FRACTION
+                            and _moe_switch(_MTP_SLOT_NEAR_ENV) != "off"
+                            and self._is_qwen38_gqa6_model(model_path)
+                            and self._mtp_draft_gpu_backend(binary) == "rocm"
+                        ):
+                            _slots_beside = _mtp_slots_beside_rocm(total_by_idx.get(gpus[0][0], 0))
                         _slots_reducible = (
                             n_parallel > 1
                             and _slots_from_default
@@ -57038,6 +57108,10 @@ class LlamaCppBackend:
                                 + _cc_bytes(ctx, n, s)
                                 + _mtp_bytes(ctx, s, ub)
                             ) / (1024 * 1024)
+
+                        def _mib_beside(n: int, ctx: int, s: int) -> float:
+                            more = _mtp_foot_mib(n, ctx, s) - _mtp_foot_mib(n, ctx, 1)
+                            return more if 0 < more <= (s - 1) * _MTP_SLOT_BESIDE_MIB else 0.0
 
                         def _ctx_with_drafter(
                             n: int, ctx: int, budget: float, s: int, ckpts: int
@@ -57303,18 +57377,22 @@ class LlamaCppBackend:
                         ):
                             _mtp_slots = _mtp_slots_ctx = 0
                             _slot_cands = []
-                            _slot_near_on = (
+                            _slot_near_on = _slots_beside > 0 or (
                                 not explicit_ctx
                                 and _moe_switch(_MTP_SLOT_NEAR_ENV) != "off"
                                 and self._is_qwen38_gqa6_model(model_path)
                                 and self._mtp_draft_gpu_backend(binary) == "cuda"
                             )
+                            _slot_share = 0.0 if _slots_beside else _MTP_SLOT_NEAR_CTX_SHARE
                             _slot_near = []
                             for _s in range(n_parallel - 1, _slots_floor - 1, -1):
                                 _keep = 1 - (
                                     _MTP_SLOT_CTX_TRIM if _s == 1 and not explicit_ctx else 0
                                 )
                                 for _n, _ctx_c, _budget_c, _ckpts_c in _target_placements:
+                                    if 1 < _s <= 1 + _slots_beside:
+                                        _one = _ctx_with_drafter(_n, _ctx_c, _budget_c, 1, _ckpts_c)
+                                        _budget_c += _mib_beside(_n, _one, _s) if _one > 0 else 0.0
                                     _c = _ctx_with_drafter(_n, _ctx_c, _budget_c, _s, _ckpts_c)
                                     if _c <= 0:
                                         continue
@@ -57374,7 +57452,9 @@ class LlamaCppBackend:
                                     ]
                             _slot_strict_cands = list(_slot_cands)
                             if _slot_near_on:
-                                _slot_cands = _mtp_slot_near_admit(_slot_cands, _slot_near)
+                                _slot_cands = _mtp_slot_near_admit(
+                                    _slot_cands, _slot_near, _slot_share
+                                )
                             if _slot_cands:
                                 _slot_goal = (
                                     0
@@ -57393,7 +57473,7 @@ class LlamaCppBackend:
                                         for _s, _c, _t, _r in _slot_cands
                                     ],
                                     _slot_goal,
-                                    _MTP_SLOT_NEAR_CTX_SHARE if _slot_near_on else 0.0,
+                                    _slot_share if _slot_near_on else 0.0,
                                 )
                                 for _s, _c, _t, _r in _slot_cands:
                                     if _s == _slot_pick:
@@ -57416,7 +57496,7 @@ class LlamaCppBackend:
                                             "to keep the old pick).",
                                             _mtp_slots,
                                             _mtp_slots_ctx,
-                                            _MTP_SLOT_NEAR_CTX_SHARE * 100,
+                                            _slot_share * 100,
                                             _slot_strict_pick,
                                             _MTP_SLOT_NEAR_ENV,
                                         )
@@ -57433,6 +57513,10 @@ class LlamaCppBackend:
                                 )
                                 _mtp_slots_asked = n_parallel
                                 n_parallel = _mtp_slots  # allow-slot-clamp: the drafter fits in VRAM only at fewer slots
+                                if 1 < _mtp_slots <= 1 + _slots_beside:
+                                    _mtp_slots_beside_mib = _mib_beside(
+                                        1, _mtp_slots_ctx, _mtp_slots
+                                    )
                                 _effective_ubatch = _ubatch_for_slots(n_parallel)
                                 _compute_buffer_pipeline = _layer_compute_buffer(n_parallel)
                                 if mtp_overhead_fn is not None:
@@ -65613,6 +65697,7 @@ class LlamaCppBackend:
                         n_parallel = _mtp_slots_asked
                         _mtp_slots_asked = _mtp_slots_target_ctx = None
                         _mtp_slot_near_slots = None
+                        _mtp_slots_beside_mib = 0.0
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
                         _compute_buffer_pipeline = _layer_compute_buffer(n_parallel)
                         _spec_dropped_no_vram = True
@@ -72168,6 +72253,7 @@ class LlamaCppBackend:
                                 continue
                         if (
                             _startup_crashed
+                            and not _capability_crash
                             and _cuda_pins_mapped_experts()
                             and _MOE_CACHE_DEVICE_ENV not in env
                             and _moe_cache_on(run_cmd, env)
@@ -77989,11 +78075,12 @@ class LlamaCppBackend:
         except DamagedModelFile:
             self._kill_process()
             raise
-        if not healthy:
-            return False
+        # Before a failed start is returned: its caller would start the server again or report an error.
         if cancelled() or self._spawn_is_stale():
             logger.info("Load cancelled while its files were checked")
             self._health_wait_cancelled = True
+            return False
+        if not healthy:
             return False
         check.log_times(began, ended)
         return not waited or (self._process is not None and self._process.poll() is None)
