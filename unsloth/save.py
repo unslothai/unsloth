@@ -1708,6 +1708,42 @@ def _has_expert_lora(model):
     return False
 
 
+def _outside_the_text_decoder(model):
+    """Whether a layer belongs to a vision or audio tower, asked of the model itself: Granite Speech calls its one `encoder`."""
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    text = []
+    try:
+        # A model of text alone has no tower, and the encoder of an encoder-decoder model (T5) is text as well.
+        if base.config.get_text_config() is not base.config and not getattr(
+            base.config, "is_encoder_decoder", False
+        ):
+            names = {id(module): name for name, module in base.named_modules()}
+            decoder = names.get(id(base.get_decoder()))
+            table, head = (
+                names.get(id(base.get_input_embeddings())),
+                names.get(id(base.get_output_embeddings())),
+            )
+            if not decoder and table:
+                # Transformers 4 answers with the whole model here: take what holds both the token table and the head.
+                parts = [name.split(".")[:-1] for name in (table, head) if name]
+                decoder = head = ".".join(os.path.commonprefix(parts))
+            if decoder:
+                text = [decoder, head or decoder]
+    except Exception:
+        pass  # no decoder of its own: the names below decide
+
+    def outside(name):
+        name = name.removeprefix("base_model.model.")
+        if text and not any(name == part or name.startswith(part + ".") for part in text):
+            return True
+        return bool(
+            re.search(r"vision|visual|image|audio|multi_modal_projector|mm_projector", name)
+            and not re.search(r"language_model|text_model", name)
+        )
+
+    return outside
+
+
 def _trains_only_projector_parts(model):
     """LoRA on vision / audio layers alone: a GGUF export keeps all of it in the mmproj file."""
     if not isinstance(model, PeftModel) or any(
@@ -1725,11 +1761,7 @@ def _trains_only_projector_parts(model):
             )
         )
     ]
-    return bool(trained) and all(
-        re.search(r"vision|visual|image|audio|multi_modal_projector|mm_projector", name)
-        and not re.search(r"language_model|text_model", name)
-        for name in trained
-    )
+    return bool(trained) and all(map(_outside_the_text_decoder(model), trained))
 
 
 def _gpt_oss_mxfp4_method(
@@ -8857,6 +8889,13 @@ def _unsloth_save_lora_gguf(
 
             env = os.environ.copy()
             _apply_token_to_child_env(env, token, explicit = token_is_explicit)
+            outside = _outside_the_text_decoder(model)
+            env["UNSLOTH_LORA_GGUF_TOWERS"] = os.path.join(scratch_root, "towers.json")
+            with open(env["UNSLOTH_LORA_GGUF_TOWERS"], "w", encoding = "utf-8") as f:
+                names = [
+                    name.removeprefix("base_model.model.") for name, _ in model.named_modules()
+                ]
+                json.dump([name for name in names if name and outside(name)], f)
 
             print(f"Unsloth: Converting LoRA adapter at '{lora_dir}' to GGUF -> '{out_gguf}'")
             output_tail = collections.deque(maxlen = 40)
