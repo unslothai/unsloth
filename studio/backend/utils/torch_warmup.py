@@ -306,6 +306,10 @@ def ensure_dynamo_imported(
             return True
         try:
             import torch  # noqa: PLC0415
+
+            from utils.large_file_maps import install as _open_files_larger_than_ram  # noqa: PLC0415
+
+            _open_files_larger_than_ram(log)
             import torch._dynamo  # noqa: PLC0415
             import torch._dynamo.utils  # noqa: F401, PLC0415
 
