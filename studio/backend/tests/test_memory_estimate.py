@@ -509,6 +509,11 @@ class TestMemoryBreakdown:
         caps["supports_spec_draft_n_ubatch"] = True
         live._extra_args = ["--spec-draft-n-ubatch", "1024"]
         assert price(llama_extra_args = live._extra_args)[1] > loaded[1]
+        live._extra_args = ["--spec-type", "draft-mtp"]
+        owned = price(llama_extra_args = live._extra_args)[1]
+        named = [*live._extra_args, "--spec-draft-n-ubatch", "2048"]
+        live._extra_args = named
+        assert owned == price(llama_extra_args = named)[1] > loaded[1]
         live._extra_args = None
         # An edit that can move the model is priced as a new load.
         moves = (
@@ -568,6 +573,34 @@ class TestMemoryBreakdown:
         live._requested_spec_mode = "auto"
         live._healthy = False
         assert priced("auto") == {"auto"}
+
+    def test_a_loaded_small_model_drops_its_head_when_an_edit_outgrows_it(
+        self, tmp_path, monkeypatch
+    ):
+        fields = {**_kv_mod.TestQwen4IndexerKV._FIELDS, "nextn_predict_layers": 1}
+        path = _write_gguf(tmp_path, "qwen4exp", fields)
+        config = SimpleNamespace(identifier = "local/qwen4-1B", gguf_file = path, is_gguf = True)
+        live = ri.LlamaCppBackend(manages_processes = False)
+        live._process = SimpleNamespace(poll = lambda: None)
+        live._healthy = True
+        live._gguf_path = path
+        live._requested_spec_mode = "auto"
+        live._speculative_type = "draft-mtp"
+        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: live)
+        monkeypatch.setattr(ri.LlamaCppBackend, "probe_server_capabilities", lambda *a: {})
+        monkeypatch.setattr(ri.LlamaCppBackend, "_small_mtp_pays", lambda *a, **kw: True)
+        monkeypatch.setattr(
+            ri.LlamaCppBackend,
+            "_small_mtp_fits",
+            lambda self, path, mmproj, ctx, *a, **kw: ctx <= 8192,
+        )
+
+        def drafter(ctx):
+            b = ri._gguf_memory_breakdown(config, path, n_ctx = ctx, speculative_type = "auto")
+            return b.drafter_runtime_bytes
+
+        assert drafter(8192) > 0
+        assert drafter(16384) == 0
 
     def test_weights_do_not_move_with_context(self, config, gqa_gguf):
         small = ri._gguf_memory_breakdown(config, gqa_gguf, n_ctx = 2048)

@@ -16651,13 +16651,15 @@ def _launch_draft_n_ubatch(
         _block_draft_n_ubatch,
         _capped_draft_n_ubatch,
         _child_spec_env,
+        _extra_args_set_spec_type,
         _gemma_shared_mtp_n_ubatch,
     )
 
     named = _capped_draft_n_ubatch(
         extras, _child_spec_env(extras), runtime.n_ctx, n_batch, n_ubatch
     )
-    if named or not runtime.n_ubatch:
+    # load_model pins nothing when the extras own --spec-type.
+    if named or not runtime.n_ubatch or _extra_args_set_spec_type(extras):
         return named or runtime.n_ubatch
     caps = LlamaCppBackend.probe_server_capabilities() or {}
     if drafter_path:
@@ -18620,6 +18622,7 @@ def _gguf_memory_breakdown(
         selected_gpu_ids = selected_gpu_ids,
         disable_vision = disable_vision,
     )
+    asked_spec_type = speculative_type
     speculative_type = _resident_spec_mode(resident, speculative_type)
     tensor_parallel = (
         _effective_tensor_parallel(llama_extra_args, tensor_parallel)
@@ -18753,7 +18756,8 @@ def _gguf_memory_breakdown(
     mtp_engages = _embedded_mtp_engages(
         probe,
         config,
-        speculative_type,
+        # Auto keeps a small model's head only while it fits, so an edit is checked again.
+        asked_spec_type,
         extras,
         gguf_path = gguf_path,
         small_mtp_keeps = _small_mtp_keeps,
