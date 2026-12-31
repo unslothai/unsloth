@@ -1834,7 +1834,8 @@ def resident_room_gb(device: Any) -> Optional[float]:
             free, total = mem_get_info(dev)
             cached = torch.cuda.memory_reserved(dev) - torch.cuda.memory_allocated(dev)
             reserve = max(STREAM_RESERVE_GB, STREAM_RESERVE_FRACTION * total / 1e9)
-            return max(0.0, (free + max(0, cached)) / 1e9 - reserve)
+            room = (free + max(0, cached)) / 1e9 - reserve - other_programs_gb(dev)
+            return max(0.0, room)
         if dev.type == "cpu":
             return _host_available_gb()
     except Exception:  # noqa: BLE001 - unpriced: the images render one after another
@@ -2008,7 +2009,18 @@ def _choose_layout(
     )
 
 
-def plan_placement(
+def plan_placement(*, others_gb: float = 0.0, **kwargs: Any) -> H3ImagePlan:
+    """``others_gb``: card memory of other programs, which moves more of the model to RAM but refuses nothing."""
+    vram_gb = kwargs.get("vram_gb")
+    if others_gb > 0 and vram_gb is not None:
+        try:
+            return _plan_placement(**dict(kwargs, vram_gb = max(0.0, vram_gb - others_gb)))
+        except RuntimeError:
+            pass
+    return _plan_placement(**kwargs)
+
+
+def _plan_placement(
     *,
     vram_gb: Optional[float],
     host_gb: Optional[float],
@@ -5156,6 +5168,18 @@ def device_budgets(device: Any) -> tuple[Optional[float], Optional[float]]:
     return vram, host
 
 
+def other_programs_gb(device: Any) -> float:
+    """What ``device_budgets`` misses: card memory of other programs under WDDM."""
+    import torch
+
+    from .diffusion_memory import cuda_media_plan, other_programs_mib
+
+    dev = torch.device(device)
+    if dev.type != "cuda" or os.environ.get(VRAM_BUDGET_ENV) or cuda_media_plan():
+        return 0.0
+    return other_programs_mib(dev) * 2**20 / 1e9
+
+
 def explicit_scheme_refusal(
     scheme: str,
     device: Any,
@@ -7987,6 +8011,7 @@ def stage_minimax_h3_image_downloads(
     )
     plan_args = {
         "vram_gb": vram if dev.type == "cuda" else None,
+        "others_gb": other_programs_gb(dev),
         "host_gb": host,
         "dit_gb": dit_gb_for(scheme, table),
         "width": plan_width,
@@ -8348,6 +8373,7 @@ def load_minimax_h3_image_pipeline(
     h2d, block_tops = link_measurements(device, scheme) if device.type == "cuda" else (None, None)
     plan_args = {
         "vram_gb": vram if device.type == "cuda" else None,
+        "others_gb": other_programs_gb(device),
         "host_gb": host,
         "dit_gb": dit_gb_for(scheme, table),
         "width": plan_width,

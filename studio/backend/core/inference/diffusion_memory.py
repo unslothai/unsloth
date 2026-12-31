@@ -2254,6 +2254,14 @@ def cuda_mem_get_info(device: Any = None) -> tuple[int, int]:
     return credit_page_cache(free, total, device)
 
 
+def cuda_mem_get_info_beside_others(device: Any = None) -> tuple[int, int]:
+    """``cuda_mem_get_info`` less what other programs hold where WDDM hides it. To place weights, never to refuse."""
+    free, total = cuda_mem_get_info(device)
+    # A plan's reading is the whole card's already, and asking PyTorch would open the card.
+    others = 0 if cuda_media_plan() else other_programs_mib(device)
+    return max(0, int(free) - (others << 20)), int(total)
+
+
 def _available_system_memory_mib() -> Optional[int]:
     from utils import host_memory
     try:
@@ -6835,7 +6843,7 @@ def pin_denoiser_for_call(
             for t in _resident_tensors(group):
                 unique.setdefault(id(t), t)
         need = sum(sum(_storage_nbytes(t)) for t in unique.values())
-        free, total = (int(x) for x in cuda_mem_get_info(onload))
+        free, total = (int(x) for x in cuda_mem_get_info_beside_others(onload))
         free -= user_budget_reserve_bytes(onload, total)
         cached = max(
             0,
@@ -8639,7 +8647,7 @@ def release_for_decode(
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
         need = decode_need_mib(lend, width = width, height = height, batch_size = batch_size)
-        free, total = (int(x) for x in cuda_mem_get_info(dev))
+        free, total = (int(x) for x in cuda_mem_get_info_beside_others(dev))
         free -= user_budget_reserve_bytes(dev, total)
         cached = _decode_usable_cache_bytes(dev.index)
         if cached is None:
@@ -8710,7 +8718,7 @@ def _release_cache_for_repin(need_mib: int, device: Any, logger: Any) -> bool:
         return False
     import torch
 
-    free, total = (int(x) for x in cuda_mem_get_info(device))
+    free, total = (int(x) for x in cuda_mem_get_info_beside_others(device))
     free -= user_budget_reserve_bytes(device, total)
     if (free >> 20) >= need_mib + _DECODE_SLACK_MIB:
         return False
@@ -9173,7 +9181,7 @@ def encode_available_mib(device: Any = None) -> Optional[int]:
             return None
         if dev.index is None:
             dev = torch.device("cuda", torch.cuda.current_device())
-        free, total = (int(x) for x in cuda_mem_get_info(dev))
+        free, total = (int(x) for x in cuda_mem_get_info_beside_others(dev))
         free -= user_budget_reserve_bytes(dev, total)
         cached = max(
             0,

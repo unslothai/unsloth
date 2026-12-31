@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+import functools
 import re
 import shutil
 import socket
@@ -19,7 +20,12 @@ from typing import Any, Callable, Optional
 import httpx
 
 from core.inference.port_owner import listener_is_ours
-from core.inference.sd_cpp_args import SdCppModelFiles, build_sd_cpp_server_command
+from core.inference.sd_cpp_args import (
+    GRAPH_CUT_MIN_BUDGET_BYTES,
+    SdCppModelFiles,
+    build_sd_cpp_server_command,
+    explicit_vram_budget_enabled,
+)
 from core.inference.sd_cpp_engine import (
     NATIVE_GENERATION_TIMEOUT_S,
     SdCppCancelled,
@@ -71,6 +77,14 @@ _TOTAL_PARAMS_VRAM_RE = re.compile(
 _AUTO_FIT_DEVICE_FREE_RE = re.compile(
     r"^\[I\]\s+(\S+)\s.*\bfree\s+([0-9]+)\s*MiB,\s*budget\s+[0-9]+\s*MiB\b"
 )
+
+# What sd.cpp keeps of the free memory it reads. Its buffers come to about this much more than its budget (RTX 5090).
+_ENGINE_KEEPS_MIB = 512
+# Short by up to this much is the desktop and a browser (up to about 1.5 GB held): sd.cpp plans alone, as before.
+_DESKTOP_SHORT_MIB = 1200
+# Between two orders, a smaller change of the free memory is not worth reading the weights again.
+_ROOM_CHANGED_MIB = 2048
+_ROOM_SETTLE_S = 0.25
 
 # Auto-fit line per module: "... -> compute MTL0, params MTL0" (or cpu, disk).
 _AUTO_FIT_MODULE_RE = re.compile(r"-> compute (\S+), params (\S+)")
@@ -157,6 +171,14 @@ class SdCppServer:
         self._process: Optional[subprocess.Popen] = None
         self._resident_params_vram_gb: Optional[float] = None
         self._planned_free_vram_mib: dict[str, int] = {}
+        # Windows: False starts sd.cpp without a limit for what other programs hold.
+        self.limit_to_room = True
+        # The --max-vram that this start got for other programs.
+        self.room_cap: Optional[str] = None
+        self._budgets_in_use: Optional[dict[str, int]] = None
+        self._room_mib: dict[str, int] = {}
+        self._idle_free_mib: dict[str, int] = {}
+        self._card_mask: Optional[str] = None
         self._weights_on_device: Optional[bool] = None
         self.model_dropped = False
         self._rendered = False
@@ -264,127 +286,245 @@ class SdCppServer:
         metal_vae_conv_direct: bool = False,
     ) -> None:
         """extra_args go last so they win, which pins the CPU-backend restart off the GPU."""
+        launch = functools.partial(
+            self._launch_locked,
+            files,
+            vae_format = vae_format,
+            offload = offload,
+            native_speed = native_speed,
+            threads = threads,
+            env = env,
+            startup_timeout = startup_timeout,
+            rng = rng,
+            metal_vae_conv_direct = metal_vae_conv_direct,
+        )
         with self._lifecycle_lock:
-            # A stop() that raced in before the lock already closed the client; do not leak a process.
-            if self._stopped or self._abort.is_set():
-                raise SdCppCancelled("sd-server start was cancelled before launch.")
-            self._abort.clear()
-            port = self._find_free_port()
-            self._scratch_dir = tempfile.mkdtemp(prefix = "sdcpp_dirs_")
-            cmd = build_sd_cpp_server_command(
-                self.binary,
-                files,
-                host = self.host,
-                port = port,
-                vae_format = vae_format,
-                offload = list(offload or []),
-                native_speed = native_speed,
-                threads = threads,
-                scratch_dir = self._scratch_dir,
-                verbose = True,  # sd-server prints the per-step sampling lines we parse
-                extra_args = list(extra_args or []),
-                accelerator = binary_accelerator(self.binary),
-                rng = rng,
-                metal_vae_conv_direct = metal_vae_conv_direct,
-            )
-            run_env = runtime_env(self.binary, child_env_without_native_path_secret())
-            if files.clip_l:
-                # FLUX.1 CLIP-L leaves a null encoder param; sd.cpp's LoRA cond-cache check segfaults on it.
-                run_env.setdefault("SD_COND_CACHE_STRICT", "1")
-            if env:
-                run_env.update(env)
-            if _verbose_native_logs():
-                logger.info("starting sd-server: %s", " ".join(_sd_cpp_command_for_log(cmd)))
-            else:
-                logger.info(
-                    "starting sd-server: %s",
-                    _sd_cpp_command_summary(cmd, default_mode = "server"),
-                )
-            # Clear in place: reassigning [] would drop the maxlen bound.
-            self._tail.clear()
-            self._engine_log = EngineLog("sd-server")
-            self._resident_params_vram_gb = None
-            self._planned_free_vram_mib = {}
-            self._weights_on_device = None
-            self.model_dropped = False
-            self._rendered = False
-            self._spawn_error: Optional[Exception] = None
-            spawned = threading.Event()
-
-            # Spawn in the drain thread: PR_SET_PDEATHSIG is bound to the creating thread on Linux.
-            def _own_process() -> None:
-                # Nothing in _graceful_shutdown unloads this engine, so gate every spawn on shutdown.
-                if is_process_shutting_down():
-                    self._spawn_error = RuntimeError(
-                        "Unsloth is shutting down; not starting sd-server"
-                    )
-                    spawned.set()
-                    return
-                try:
-                    proc = subprocess.Popen(
-                        cmd,
-                        stdout = subprocess.PIPE,
-                        stderr = subprocess.STDOUT,
-                        text = True,
-                        encoding = "utf-8",
-                        errors = "replace",
-                        env = run_env,
-                        **windows_hidden_subprocess_kwargs(),
-                        **child_popen_kwargs(),
-                    )
-                except Exception as exc:  # noqa: BLE001 -- surface the spawn failure to start()
-                    self._spawn_error = exc
-                    spawned.set()
-                    return
-                self._process = proc
-                self.port = port
-                full_speed_without_window(proc)
-                adopt_pid(proc.pid)
-                if is_process_shutting_down():
-                    logger.info("shutdown began during the spawn; killing the new sd-server")
-                    try:
-                        proc.kill()
-                        proc.wait(timeout = 5)
-                    except Exception:  # noqa: BLE001 - the reap is best-effort
-                        pass
-                    # Keep the record if kill/wait raised: it is the last thing that could reap the child.
-                    if proc.poll() is not None:
-                        forget_pid(proc.pid)
-                    else:
-                        logger.warning(
-                            "sd-server pid %s survived the shutdown kill; leaving it adopted",
-                            proc.pid,
-                        )
-                    self._process = None
-                    self._spawn_error = RuntimeError(
-                        "Unsloth is shutting down; not starting sd-server"
-                    )
-                    spawned.set()
-                    return
-                spawned.set()
-                self._drain_stdout(proc)
-                try:
-                    proc.wait(timeout = 5)
-                except Exception:  # noqa: BLE001
-                    pass
-                self.lora_copies.close()
-
-            self._stdout_thread = threading.Thread(
-                target = _own_process, daemon = True, name = "sd-server-owner"
-            )
-            self._stdout_thread.start()
-            spawned.wait()
-            if self._spawn_error is not None:
-                self._dispose()
-                raise RuntimeError(f"failed to spawn sd-server: {self._spawn_error}")
-            if not self._wait_ready(startup_timeout):
-                tail = _diagnostic_tail(self._tail, keep = 30)
-                aborted = self._abort.is_set()
+            self.room_cap, self._budgets_in_use = None, None
+            self._room_mib, self._idle_free_mib = {}, {}
+            self._card_mask = (env or {}).get("CUDA_VISIBLE_DEVICES")
+            launch(extra_args = extra_args)
+            cap = self._cap_for_other_programs([*(offload or []), *(extra_args or [])])
+            if cap is not None:
+                # No weights are read yet: they come with the first render.
                 self._kill_locked()
-                self._dispose()
-                if aborted:
-                    raise SdCppCancelled("sd-server startup was cancelled.")
-                raise RuntimeError("sd-server failed to become ready. Last output:\n" + tail[:2000])
+                launch(extra_args = [*(extra_args or []), "--max-vram", cap])
+                self.room_cap = cap
+
+    def _read_free_mib(self) -> dict[str, int]:
+        """Free MiB on the whole card, by sd.cpp's device name; empty when unknown or not needed."""
+        from utils.hardware.nvidia import wddm_engine_free_mib
+
+        free = {}
+        for name in self._planned_free_vram_mib:
+            if name.startswith("CUDA"):
+                value = wddm_engine_free_mib(name, self._card_mask)
+                if value is None:
+                    return {}
+                free[name] = value
+        return free
+
+    def _room_budgets(self, room: dict[str, int]) -> Optional[dict[str, int]]:
+        """MiB per card that sd.cpp may plan with, or None where its own plan fits."""
+        planned = self._planned_free_vram_mib
+        if all(free >= planned[name] - _DESKTOP_SHORT_MIB for name, free in room.items()):
+            return None
+        floor = GRAPH_CUT_MIN_BUDGET_BYTES >> 20
+        return {
+            name: max(floor, min(free, planned[name]) - _ENGINE_KEEPS_MIB)
+            for name, free in room.items()
+        }
+
+    def _cap_for_other_programs(self, flags: list[str]) -> Optional[str]:
+        """``--max-vram`` where other programs hold card memory that sd.cpp does not see (NVIDIA under WDDM)."""
+        if not self.limit_to_room or "--max-vram" in flags or not explicit_vram_budget_enabled():
+            return None
+        try:
+            room = self._read_free_mib()
+            budgets = self._room_budgets(room)
+            if budgets is not None:
+                # A model that just left the card may still be counted.
+                time.sleep(_ROOM_SETTLE_S)
+                again = self._read_free_mib()
+                room = {name: max(free, again.get(name, 0)) for name, free in room.items()}
+                budgets = self._room_budgets(room)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable card keeps sd.cpp's own plan
+            logger.debug("sd_cpp.other_programs: %s", exc)
+            return None
+        self._room_mib = room
+        self._idle_free_mib = dict(room)
+        self._budgets_in_use = budgets
+        if budgets is None:
+            return None
+        gib = {name: f"{int(mib / 1024 * 100) / 100:.2f}" for name, mib in budgets.items()}
+        if len(gib) > 1:
+            cap = ",".join(f"{name}={value}" for name, value in gib.items())
+        else:
+            cap = next(iter(gib.values()))
+        logger.info(
+            "sd_cpp.other_programs: --max-vram %s (free on the card, in MiB: %s; sd.cpp reads %s)",
+            cap,
+            room,
+            self._planned_free_vram_mib,
+        )
+        return cap
+
+    def note_idle(self) -> None:
+        """Between two orders sd.cpp's own memory stays the same: a later change is another program's."""
+        if self._room_mib:
+            try:
+                self._idle_free_mib = self._read_free_mib() or self._idle_free_mib
+            except Exception:  # noqa: BLE001 - the next order goes by the older reading
+                pass
+
+    def room_changed(self) -> bool:
+        """Whether other programs took or gave back so much since the last order that a new start pays."""
+        if not self._room_mib or not self.limit_to_room:
+            return False
+        try:
+            now = self._read_free_mib()
+        except Exception:  # noqa: BLE001
+            return False
+        if now.keys() != self._room_mib.keys():
+            return False
+        room = {
+            name: free + now[name] - self._idle_free_mib[name]
+            for name, free in self._room_mib.items()
+        }
+        self._room_mib, self._idle_free_mib = room, now
+        alone = {n: self._planned_free_vram_mib[n] - _ENGINE_KEEPS_MIB for n in room}
+        budgets, used = self._room_budgets(room) or alone, self._budgets_in_use or alone
+        return any(abs(budgets[name] - used[name]) >= _ROOM_CHANGED_MIB for name in budgets)
+
+    def _launch_locked(
+        self,
+        files: SdCppModelFiles,
+        *,
+        vae_format: Optional[str],
+        offload: Optional[list[str]],
+        native_speed: Optional[str],
+        threads: Optional[int],
+        env: Optional[dict[str, str]],
+        startup_timeout: float,
+        extra_args: Optional[list[str]],
+        rng: Optional[str],
+        metal_vae_conv_direct: bool,
+    ) -> None:
+        # A stop() that raced in before the lock already closed the client; do not leak a process.
+        if self._stopped or self._abort.is_set():
+            raise SdCppCancelled("sd-server start was cancelled before launch.")
+        self._abort.clear()
+        port = self._find_free_port()
+        self._scratch_dir = self._scratch_dir or tempfile.mkdtemp(prefix = "sdcpp_dirs_")
+        cmd = build_sd_cpp_server_command(
+            self.binary,
+            files,
+            host = self.host,
+            port = port,
+            vae_format = vae_format,
+            offload = list(offload or []),
+            native_speed = native_speed,
+            threads = threads,
+            scratch_dir = self._scratch_dir,
+            verbose = True,  # sd-server prints the per-step sampling lines we parse
+            extra_args = list(extra_args or []),
+            accelerator = binary_accelerator(self.binary),
+            rng = rng,
+            metal_vae_conv_direct = metal_vae_conv_direct,
+        )
+        run_env = runtime_env(self.binary, child_env_without_native_path_secret())
+        if files.clip_l:
+            # FLUX.1 CLIP-L leaves a null encoder param; sd.cpp's LoRA cond-cache check segfaults on it.
+            run_env.setdefault("SD_COND_CACHE_STRICT", "1")
+        if env:
+            run_env.update(env)
+        if _verbose_native_logs():
+            logger.info("starting sd-server: %s", " ".join(_sd_cpp_command_for_log(cmd)))
+        else:
+            logger.info(
+                "starting sd-server: %s",
+                _sd_cpp_command_summary(cmd, default_mode = "server"),
+            )
+        # Clear in place: reassigning [] would drop the maxlen bound.
+        self._tail.clear()
+        self._engine_log = EngineLog("sd-server")
+        self._resident_params_vram_gb = None
+        self._planned_free_vram_mib = {}
+        self._weights_on_device = None
+        self.model_dropped = False
+        self._rendered = False
+        self._spawn_error: Optional[Exception] = None
+        spawned = threading.Event()
+
+        # Spawn in the drain thread: PR_SET_PDEATHSIG is bound to the creating thread on Linux.
+        def _own_process() -> None:
+            # Nothing in _graceful_shutdown unloads this engine, so gate every spawn on shutdown.
+            if is_process_shutting_down():
+                self._spawn_error = RuntimeError("Unsloth is shutting down; not starting sd-server")
+                spawned.set()
+                return
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout = subprocess.PIPE,
+                    stderr = subprocess.STDOUT,
+                    text = True,
+                    encoding = "utf-8",
+                    errors = "replace",
+                    env = run_env,
+                    **windows_hidden_subprocess_kwargs(),
+                    **child_popen_kwargs(),
+                )
+            except Exception as exc:  # noqa: BLE001 -- surface the spawn failure to start()
+                self._spawn_error = exc
+                spawned.set()
+                return
+            self._process = proc
+            self.port = port
+            full_speed_without_window(proc)
+            adopt_pid(proc.pid)
+            if is_process_shutting_down():
+                logger.info("shutdown began during the spawn; killing the new sd-server")
+                try:
+                    proc.kill()
+                    proc.wait(timeout = 5)
+                except Exception:  # noqa: BLE001 - the reap is best-effort
+                    pass
+                # Keep the record if kill/wait raised: it is the last thing that could reap the child.
+                if proc.poll() is not None:
+                    forget_pid(proc.pid)
+                else:
+                    logger.warning(
+                        "sd-server pid %s survived the shutdown kill; leaving it adopted",
+                        proc.pid,
+                    )
+                self._process = None
+                self._spawn_error = RuntimeError("Unsloth is shutting down; not starting sd-server")
+                spawned.set()
+                return
+            spawned.set()
+            self._drain_stdout(proc)
+            try:
+                proc.wait(timeout = 5)
+            except Exception:  # noqa: BLE001
+                pass
+            self.lora_copies.close()
+
+        self._stdout_thread = threading.Thread(
+            target = _own_process, daemon = True, name = "sd-server-owner"
+        )
+        self._stdout_thread.start()
+        spawned.wait()
+        if self._spawn_error is not None:
+            self._dispose()
+            raise RuntimeError(f"failed to spawn sd-server: {self._spawn_error}")
+        if not self._wait_ready(startup_timeout):
+            tail = _diagnostic_tail(self._tail, keep = 30)
+            aborted = self._abort.is_set()
+            self._kill_locked()
+            self._dispose()
+            if aborted:
+                raise SdCppCancelled("sd-server startup was cancelled.")
+            raise RuntimeError("sd-server failed to become ready. Last output:\n" + tail[:2000])
 
     def _wait_ready(
         self,
@@ -548,18 +688,21 @@ class SdCppServer:
         submit_timeout: float = 60.0,
         total_timeout: float = NATIVE_GENERATION_TIMEOUT_S,
     ) -> list[bytes]:
-        return self._run_job(
-            "img_gen",
-            _IMG_GEN_PATH,
-            payload,
-            self._decode_images,
-            on_step = on_step,
-            on_preview = on_preview,
-            cancel_event = cancel_event,
-            poll_interval = poll_interval,
-            submit_timeout = submit_timeout,
-            total_timeout = total_timeout,
-        )
+        try:
+            return self._run_job(
+                "img_gen",
+                _IMG_GEN_PATH,
+                payload,
+                self._decode_images,
+                on_step = on_step,
+                on_preview = on_preview,
+                cancel_event = cancel_event,
+                poll_interval = poll_interval,
+                submit_timeout = submit_timeout,
+                total_timeout = total_timeout,
+            )
+        finally:
+            self.note_idle()
 
     def img_gen_latents(
         self,

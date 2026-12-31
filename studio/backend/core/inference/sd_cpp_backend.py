@@ -3701,6 +3701,8 @@ class _SdState:
     # The VRAM Budget this load began with, and the --max-vram it gives this server when lowered.
     vram_fraction: Optional[float] = None
     vram_cap: Optional[str] = None
+    # False once sd.cpp refused a picture under the limit for other programs' memory: Windows then pages.
+    limit_to_room: bool = True
     threads: Optional[int] = None
     sampling_method: Optional[str] = None
     flow_shift: Optional[float] = None
@@ -3912,6 +3914,14 @@ def _shared_gpu_vram_cap(binary: Optional[str], flags: Sequence[str]) -> Optiona
 
 
 def _without_shared_gpu_cap(state: Any, error_text: str) -> Any:
+    room_cap = getattr(state.server, "room_cap", None)
+    if room_cap and not state.vram_budget and sd_cpp_args_mod.is_vram_refusal_text(error_text):
+        logger.warning(
+            "sd_cpp.other_programs: the picture does not fit in --max-vram %s; retrying without the limit. Details: %s",
+            room_cap,
+            error_text[:300],
+        )
+        return replace(state, limit_to_room = False)
     if state.device != "vulkan" or not state.vram_cap or state.vram_budget:
         return None
     if not sd_cpp_args_mod.is_vram_refusal_text(error_text):
@@ -6930,6 +6940,8 @@ class SdCppDiffusionBackend:
                 redraw: Optional[_NativeRedraw] = None
                 if server_gone:
                     state = self._restart_after_stop(state, cancel)
+                elif self._other_programs_changed(state):
+                    state = self._restart_after_stop(state, cancel)
                 ref_pngs: list[bytes] = []
                 edit_only = bool(getattr(state.family, "edit", False))
                 if edit_only and not conditioned:
@@ -7514,7 +7526,11 @@ class SdCppDiffusionBackend:
                                 state, str(exc), cancel
                             )
                             if server is not None:
-                                state = replace(state, vram_cap = None)
+                                state = replace(
+                                    state,
+                                    vram_cap = None,
+                                    limit_to_room = server.limit_to_room,
+                                )
                         if server is None and not vram_restarted:
                             server, vram_budget = self._restart_server_with_vram_headroom(
                                 state, str(exc), cancel
@@ -7656,6 +7672,7 @@ class SdCppDiffusionBackend:
         watcher = threading.Thread(target = _watch, name = "sd-server-replacement-cancel", daemon = True)
         watcher.start()
         failed = False
+        server.limit_to_room = state.limit_to_room
         try:
             server.start(state.files, **start_kwargs, **_family_start_kwargs(state.family))
             _server_previews(server)
@@ -7789,10 +7806,22 @@ class SdCppDiffusionBackend:
         """Studio ended the server to stop a render: load stays, next request restarts it."""
         return getattr(state.server, "ended_for_job", False) is True
 
+    def _other_programs_changed(self, state: _SdState) -> bool:
+        if state.mode != "server" or self._cpu_backend_forced or self._replicas is not None:
+            return False
+        changed = getattr(state.server, "room_changed", None)
+        return changed is not None and changed() is True
+
     def _restart_after_stop(self, state: _SdState, cancel: threading.Event) -> _SdState:
         if self._begin_replacement(state):
-            logger.info("sd-server was ended to stop a render; starting it again")
             old_server = state.server
+            if self._ended_for_job(state):
+                logger.info("sd-server was ended to stop a render; starting it again")
+            else:
+                logger.info(
+                    "Other programs use the graphics card differently now; starting sd-server again"
+                )
+                old_server.stop()
             server = SdCppServer(old_server.binary)
             with self._lock:
                 self._pending_server = server
@@ -8600,6 +8629,14 @@ class _SdCppReplicaLane(SdCppDiffusionBackend):
         self, *_args: Any, **_kwargs: Any
     ) -> Optional[SdCppServer]:
         return None
+
+    def _restart_server_without_shared_gpu_cap(
+        self, *_args: Any, **_kwargs: Any
+    ) -> Optional[SdCppServer]:
+        return None
+
+    def _other_programs_changed(self, state: _SdState) -> bool:
+        return False
 
     def _chat_made_room(self, *_args: Any, **_kwargs: Any) -> bool:
         return False
