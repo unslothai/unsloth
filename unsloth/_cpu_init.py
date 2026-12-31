@@ -212,6 +212,8 @@ from .import_fixes import (
     patch_peft_lora_only_bias,
     patch_peft_normed_embeddings,
     patch_peft_numbered_expert_adapters,
+    patch_peft_adapter_updates_must_fit,
+    fix_transformers_load_adapter_of_renamed_models,
     patch_peft_slow_adapter_filter,
     patch_peft_token_rows_head_bias,
 )
@@ -222,7 +224,10 @@ patch_peft_normed_embeddings()
 patch_peft_token_rows_head_bias()
 patch_peft_slow_adapter_filter()
 patch_peft_numbered_expert_adapters()
-del patch_peft_numbered_expert_adapters
+patch_peft_adapter_updates_must_fit()
+fix_transformers_load_adapter_of_renamed_models()
+del patch_peft_numbered_expert_adapters, patch_peft_adapter_updates_must_fit
+del fix_transformers_load_adapter_of_renamed_models
 del patch_peft_lora_only_bias, patch_peft_normed_embeddings, patch_peft_token_rows_head_bias
 del patch_peft_slow_adapter_filter, patch_peft_float8_adapter_upcast
 
@@ -232,9 +237,13 @@ try:
 except (ImportError, AttributeError):
     pass
 else:
-    from .import_fixes import _patch_peft_moe_keep_linear_targets
+    from .import_fixes import _patch_peft_moe_keep_linear_targets, _patch_peft_weight_converter_init
+
     _patch_peft_moe_keep_linear_targets(_twc, preserve_parameter_targets = True)
-    del _patch_peft_moe_keep_linear_targets, _twc
+    if hasattr(_twc, "build_peft_weight_mapping"):
+        # PEFT 0.19 passes arguments that newer Transformers dropped
+        _patch_peft_weight_converter_init(_twc)
+    del _patch_peft_moe_keep_linear_targets, _patch_peft_weight_converter_init, _twc
 
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
@@ -1137,6 +1146,8 @@ def _cpu_from_pretrained(
         checks.adapter_must_fit(kwargs.get("model_name", args[0] if args else None)),
     ):
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
+    if getattr(model, "_unsloth_per_expert_checkpoint", False):
+        _import_without_triton("models.packed_expert_loader").restore_expert_merges(model)
     if _cpu_requested_float32(args, kwargs):
         # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
         model._unsloth_user_float32 = True

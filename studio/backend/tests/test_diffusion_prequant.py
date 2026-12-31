@@ -19,6 +19,10 @@ from core.inference.diffusion_prequant import (
     resolve_prequant_source,
 )
 
+with contextlib.suppress(ImportError):
+    # Its classes need the real torch, and a load under the stub imports it.
+    import core.inference.diffusion_adaln_precompute  # noqa: F401
+
 
 def _prequant_source(**overrides):
     return PrequantSource(

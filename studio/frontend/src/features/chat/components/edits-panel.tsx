@@ -113,6 +113,7 @@ import {
 } from "./git-common";
 import { type CommitChoice, GitDock } from "./git-dock";
 import { GitHistory } from "./git-history";
+import { isImeKey } from "@/lib/ime-key";
 
 const MAX_INLINE_LINES = 400;
 const MAX_SOURCE_BYTES = 1024 * 1024;
@@ -660,7 +661,7 @@ const FileList = memo(function FileList({
             }
             if (
               event.key === "Enter" &&
-              !event.nativeEvent.isComposing &&
+              !isImeKey(event.nativeEvent) &&
               found[0]
             )
               on.current.jumpTo(found[0]);

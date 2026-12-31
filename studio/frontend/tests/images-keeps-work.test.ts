@@ -11,6 +11,7 @@ import { fullRecipeOf } from "../src/features/images/lib/draft-recipe.ts";
 import { draftEnhancement, draftSettings } from "../src/features/images/lib/quality-tiers.ts";
 import { lorasFromRecipe } from "../src/features/images/lib/recipe-loras.ts";
 import { DEFAULT_SIZE_LIMITS } from "../src/features/images/image-size.ts";
+import { recipeModelToReload } from "../src/lib/recipe-precision.ts";
 import { runGgufRepoPick } from "../src/lib/diffusion-gguf-pick.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { effect, handler } from "./helpers/page-code.ts";
@@ -86,7 +87,7 @@ const DRAFT = {
   draft: { width: 1024, height: 1024, steps: 28 },
 };
 
-async function enhance(loaded: string) {
+async function enhance(loaded: string, draft: object = DRAFT, file?: string) {
   let queued: Record<string, unknown> = {};
   const touched: string[] = [];
   const touch = (name: string) => () => touched.push(name);
@@ -98,7 +99,9 @@ async function enhance(loaded: string) {
     fetchGalleryBlob: async () => new Blob(),
     blobToDataUrl: async () => "data:draft",
     fitImageDataUrl: async (url: string) => url,
-    status: { loaded: true, repo_id: loaded },
+    status: { loaded: true, repo_id: loaded, model_kind: file && "single_file", gguf_filename: file },
+    recipeModelToReload,
+    ggufQuantLabel: (name: string) => name,
     lorasFromRecipe,
     loraReloadFor: () => null,
     exactCaption: { current: null },
@@ -109,7 +112,7 @@ async function enhance(loaded: string) {
     setGuidance: touch("guidance"),
     setUpscaleModel: touch("upscaler"),
     setCount: touch("count"),
-  })(DRAFT);
+  })(draft);
   return { queued, touched };
 }
 
@@ -121,6 +124,12 @@ test("Enhance runs on a form of its own, so uploads and settings stay", async ()
 
   const other = await enhance("org/turbo");
   assert.deepEqual(["steps" in other.queued, "guidance" in other.queued, "loras" in other.queued], [false, false, false]);
+
+  const local = { ...DRAFT, model: "/models", model_kind: "single_file", gguf_filename: "flux1-schnell.safetensors" };
+  for (const [file, steps] of [["flux1-schnell.safetensors", 28], ["flux1-dev.safetensors", undefined]] as const) {
+    const { queued } = await enhance("/models", local, file);
+    assert.deepEqual([queued.steps, "guidance" in queued, "loras" in queued], [steps, steps === 28, steps === 28]);
+  }
 
   let sent: unknown;
   effect(PAGE, "...generateForm, ...enhanceQueued", {

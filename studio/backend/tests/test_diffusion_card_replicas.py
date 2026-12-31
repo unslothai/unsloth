@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import tempfile
 import threading
 import time
+from pathlib import Path
 import types
 
 import pytest
@@ -552,7 +554,8 @@ class _FakeChildBackend:
         self.accounts: list = []
 
     def begin_load(self, **kw):
-        self.loaded_with = kw
+        from utils.hf_cache_settings import active_hf_hub_cache
+        self.loaded_with, self.read_from = kw, active_hf_hub_cache()
         self._state = object()
 
     def status(self):
@@ -674,7 +677,10 @@ def test_replica_process_protocol_end_to_end(monkeypatch):
 
     monkeypatch.setattr(cr.subprocess, "Popen", FakePopen)
     server = cr.ReplicaProcess(1)
-    info = server.start(cr.child_load_kwargs({**KLEIN, "gpu_ordinal": 0}), lambda: False)
+    folder = Path(tempfile.gettempdir()) / "other drive" / "hub"
+    with cr.media_hub_cache(folder):
+        info = server.start(cr.child_load_kwargs({**KLEIN, "gpu_ordinal": 0}), lambda: False)
+    assert child.read_from == str(folder) != seen_env["HF_HUB_CACHE"]
     assert prepared == ["refused", "4-bit", "backend"]
     assert info["repo_id"] == KLEIN["repo_id"] and child.loaded_with["local_files_only"] is True
     assert (
