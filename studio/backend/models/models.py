@@ -198,6 +198,9 @@ class LoRAInfo(BaseModel):
         False,
         description = "A Decision API model (Clef or Laya), served from Settings > API, not a chat model",
     )
+    is_embedding: bool = Field(
+        False, description = "A Sentence Transformers run or export in safetensors, not a chat model"
+    )
     gguf_base: Optional[str] = Field(
         None,
         description = "Set when adapter_path is a LoRA adapter GGUF whose base GGUF was found: "

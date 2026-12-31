@@ -102,6 +102,9 @@ import {
   IdeasButton,
   IdeasLine,
   useModelSettings,
+  useTrainNeedsPyTorch,
+  useTrainUnchecked,
+  useVideoTrainBlocked,
   CREATE_PANEL_BODY,
   ComposerPrompt,
   ComposerSlot,
@@ -164,7 +167,7 @@ import {
   requestToSend,
   sendClip,
 } from "./clip-order";
-import { isSecondClick } from "@/lib/second-click";
+import { isSecondClick, submitsOnEnter } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
 import { JoinBeforeMenuItem } from "./join-clips-menu-item";
 import { useConnectedVideoModels } from "./use-connected-video-models";
@@ -187,7 +190,10 @@ import {
   type StarterEntry,
   type StarterOption,
   type DownloadOffer,
+  type OfferPlan,
   offerPickMeta,
+  offersInstead,
+  refusalOf,
   useDownloadOffers,
   useVideoCatalog,
 } from "@/features/media-catalog";
@@ -1290,6 +1296,8 @@ export function VideoPage({
       localRefusal={refused ? refusal : null}
       cpuExperimental={hardware.videoCpuExperimental}
       nativeOnly={hardware.videoNativeOnly}
+      restyleNeedsPyTorch={hardware.videoRestyleNeedsPyTorch}
+      restyleRefusal={hardware.videoRestyleRefusal}
     />
   );
 }
@@ -1317,6 +1325,8 @@ function VideoGenerator({
   onInitialReady,
   cpuExperimental = false,
   nativeOnly = false,
+  restyleNeedsPyTorch = false,
+  restyleRefusal = null,
   connectedModels,
   localRefusal,
 }: {
@@ -1325,6 +1335,8 @@ function VideoGenerator({
   onInitialReady?: () => void;
   cpuExperimental?: boolean;
   nativeOnly?: boolean;
+  restyleNeedsPyTorch?: boolean;
+  restyleRefusal?: string | null;
   connectedModels: ConnectedVideoModel[];
   localRefusal: string | null;
 }) {
@@ -1565,6 +1577,9 @@ function VideoGenerator({
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const navigateToImages = useNavigate();
   const canTrain = !nativeOnly && localRefusal === null;
+  const trainBlocked = useVideoTrainBlocked(localRefusal);
+  const trainNeedsPyTorch = useTrainNeedsPyTorch("video");
+  const trainUnchecked = useTrainUnchecked("video");
   const tourSteps = useMemo(
     () => buildVideoTourSteps({ pageMode: pageMode === "train" ? "train" : "create", canTrain }),
     [pageMode, canTrain],
@@ -3328,13 +3343,66 @@ function VideoGenerator({
           // A LoRA bakes into the dense denoiser: the plan must not stage a hosted quantized one.
           ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras, true) ? { loras: videoLoraSpecs(opts.loras, true) } : {}),
         });
-        const plan = await planFor(opts.displayRepoId ?? repoId, opts, advanced);
+        const h3Task = opts.h3Task ?? h3TaskOfFile(opts.filename);
+        const buildsOf = () =>
+          offersOf(
+            { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
+            async (offer) => {
+              const target = { kind: offer.loadKind, filename: offer.filename, h3Task };
+              const { precision } = offer;
+              const found = await planFor(offer.repoId, target, {
+                ...currentLoadAdvanced(offer.repoId, target, familyOverrideRequired),
+                ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
+              });
+              return { plan: found, entries: diffusionStagingEntries(found.entries, offer.repoId, target) };
+            },
+            h3Task,
+          );
+        const take = (choice: OfferPlan & { offer: DownloadOffer }) => {
+          agreedOffer.current = JSON.stringify(choice.entries);
+          takeOfferRef.current(choice.offer);
+          // Still ours: the offer was refused, as while a clip runs.
+          return !owns();
+        };
+        const listed = !opts.displayRepoId && !opts.baseRepo && source === "hub";
+        let thrown: unknown;
+        const plan = await planFor(opts.displayRepoId ?? repoId, opts, advanced).catch((error: unknown) => {
+          const refusal = refusalOf(error);
+          if (!refusal) throw error;
+          thrown = error;
+          return refusal.plan;
+        });
         // Report started so this superseded pick's `.then` spares the newer label.
         if (pick !== pickSeq.current || !owns()) {
           pickToast.dismiss(pickToastId);
           revertIfPageLeft();
           return true;
         }
+        // A reload keeps the message: it is about the setting that was changed, not about the build.
+        if (plan.incompatible_reason && listed && !opts.loras?.length && hold.notice === SWITCHING_MODELS) {
+          const consent = new AbortController();
+          pendingConsent.current = consent;
+          const instead = await offersInstead({ plan, entries: diffusionStagingEntries(plan.entries, repoId, opts) }, await buildsOf());
+          const gone = () => consent.signal.aborted || pick !== pickSeq.current || !owns();
+          if (instead && !gone()) {
+            pickToast.dismiss(pickToastId);
+            const choice = await requestConsent({
+              model: askedModelName(repoId, opts, source),
+              plan: instead.known.plan,
+              entries: instead.known.entries,
+              offers: instead.offers,
+              noun: "videos",
+              signal: consent.signal,
+            });
+            if (!gone()) return choice?.offer ? take({ ...choice, offer: choice.offer }) : false;
+          }
+          if (gone()) {
+            pickToast.dismiss(pickToastId);
+            revertIfPageLeft();
+            return true;
+          }
+        }
+        if (thrown) throw thrown;
         setPlannedPrecisionOptions({
           gpu: gpuSelectionKey(advanced.gpu_ids),
           options: plan.precision_options ?? null,
@@ -3360,22 +3428,7 @@ function VideoGenerator({
           const agreed = agreedOffer.current;
           agreedOffer.current = null;
           const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
-          const h3Task = opts.h3Task ?? h3TaskOfFile(opts.filename);
-          const offers = opts.displayRepoId || opts.baseRepo || companionsOnly || source !== "hub"
-            ? null
-            : await offersOf(
-                { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
-                async (offer) => {
-                  const target = { kind: offer.loadKind, filename: offer.filename, h3Task };
-                  const { precision } = offer;
-                  const found = await planFor(offer.repoId, target, {
-                    ...currentLoadAdvanced(offer.repoId, target, familyOverrideRequired),
-                    ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
-                  });
-                  return { plan: found, entries: diffusionStagingEntries(found.entries, offer.repoId, target) };
-                },
-                h3Task,
-              );
+          const offers = listed && !companionsOnly ? await buildsOf() : null;
           const choice = agreed === JSON.stringify(entries) ? { plan, entries, upgrade: false } : await requestConsent({
             model: askedModelName(repoId, opts, source),
             plan,
@@ -3392,12 +3445,8 @@ function VideoGenerator({
             setPlannedPrecisionOptions(null);
             return false;
           }
-          if ("offer" in choice && choice.offer && offers && choice.offer.kind !== offers.picked) {
-            agreedOffer.current = JSON.stringify(choice.entries);
-            takeOfferRef.current(choice.offer);
-            // Still ours: the offer was refused, as while a clip runs.
-            return !owns();
-          }
+          if ("offer" in choice && choice.offer && offers && choice.offer.kind !== offers.picked)
+            return take({ ...choice, offer: choice.offer });
           pickToastId = showPickToast();
           pendingStagedLoad.current = {
             repoId,
@@ -4024,14 +4073,14 @@ function VideoGenerator({
   }, [active, deployRequest, handleDeployVideoAdapter]);
 
   const [stoppingLoad, setStoppingLoad] = useState(false);
-  const handleUnload = useCallback((): Promise<boolean> => {
+  const handleUnload = useCallback((expectedLoadId?: string | null): Promise<boolean> => {
     if (pendingUnload.current) return pendingUnload.current;
     dropResidentState();
     loadTrackingRestored.current = false;
     setBusy("unloading");
     const unload = async (): Promise<boolean> => {
       try {
-        setStatusIfNewest(++statusTicket.current, await unloadVideoModel());
+        setStatusIfNewest(++statusTicket.current, await unloadVideoModel(expectedLoadId));
         setQuant(null);
         // Wait for an in-flight load start, or the older handler skips its compensating unload and
         // leaves a large load running with no cancel.
@@ -4061,7 +4110,12 @@ function VideoGenerator({
   }, [refreshStatus, dropResidentState, setStatusIfNewest]);
 
   const ejecting = useRef(false);
-  const handleEject = useCallback(() => ejectWithToast(ejecting, handleUnload), [handleUnload]);
+  // Another device may have loaded another model since. While this page loads one, eject stops that load too.
+  const shownLoadId = busy === "loading" ? null : status?.resident_load_id;
+  const handleEject = useCallback(
+    () => ejectWithToast(ejecting, () => handleUnload(shownLoadId)),
+    [handleUnload, shownLoadId],
+  );
 
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
@@ -4753,13 +4807,16 @@ function VideoGenerator({
   const hasStart = Boolean(heldStart || (supportsFirstFrame && firstFrame) || (supportsLastFrame && lastFrame));
   const tools = {
     label: "Tools",
+    page: "/video" as const,
     apart: {
       ...TRAIN_TOOL,
-      blocked: canTrain ? undefined : "Training a video model needs the full install.",
-      needsPyTorch: nativeOnly,
+      blocked: canTrain ? undefined : trainBlocked,
+      needsPyTorch: trainNeedsPyTorch,
+      unchecked: !canTrain && trainUnchecked,
       onOpen: () => setPageMode("train"),
     },
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
+    making: generating,
     onPick: (id: string) => {
       if (id === "restyle") setPageMode(id);
       else if (id === "animate" || id === "continue") setPicking(id);
@@ -4780,12 +4837,11 @@ function VideoGenerator({
         label: "Restyle",
         icon: MagicWand01Icon,
         hint: "Redraw a clip in another style",
-        needsPyTorch: nativeOnly,
-        blocked: nativeOnly
-          ? "Restyling a video needs the full install."
-          : localRefusal !== null
-            ? "Restyling a video is not available here."
-            : undefined,
+        needsPyTorch: restyleNeedsPyTorch,
+        unchecked: restyleNeedsPyTorch && trainUnchecked,
+        blocked: restyleNeedsPyTorch
+          ? "Restyling a video needs PyTorch."
+          : (restyleRefusal ?? (localRefusal === null ? undefined : "Restyling a video is not available here.")),
       },
     ],
   };
@@ -5351,8 +5407,7 @@ function VideoGenerator({
                     onValueChange={setPrompt}
                     onKeyDown={(e) => {
                       if (recallPrompt(e)) return;
-                      if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-                      e.preventDefault();
+                      if (!submitsOnEnter(e)) return;
                       const typed = e.currentTarget.value;
                       flushSync(() => setPrompt(typed));
                       setSubmitAsk((n) => n + 1);
@@ -6025,7 +6080,7 @@ function VideoGenerator({
                 {supportsNegative && (
                   <NegativePromptField
                     value={shownNegative(negativeChoice, modelNegative)}
-                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative))}
+                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative, familyNegative))}
                     open={negativeOpen}
                     onOpenChange={setNegativeOpen}
                     hint={

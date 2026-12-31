@@ -141,6 +141,21 @@ def test_a_load_asks_the_cards_itself_when_the_page_has_not(monkeypatch, listed,
     assert _planned(request).gpu_memory_mode == planned
 
 
+@pytest.mark.parametrize("count, mode", [(0, "auto"), (1, "auto"), (2, "manual")])
+def test_the_first_estimate_counts_the_cards_without_a_probe(monkeypatch, count, mode):
+    """Two GPUs: the first price was that of a tensor split the load drops."""
+
+    def no_probe(**_kw):
+        pytest.fail("the estimate asked the driver for free memory")
+
+    monkeypatch.setattr(LlamaCppBackend, "_get_gpu_memory", staticmethod(no_probe))
+    monkeypatch.setattr(LlamaCppBackend, "_effective_gpu_count", staticmethod(lambda: count))
+    request = _request(EstimateMemoryRequest, gpu_memory_mode = "manual", tensor_parallel = True)
+    priced = asyncio.run(route._plan_manual_auto_layers(request, probe = False))
+    assert priced.gpu_memory_mode == mode
+    assert route._gpu_card_count(None) is None
+
+
 def test_a_failing_probe_leaves_the_request_alone(monkeypatch):
     def failing(binary = None, **_kw):
         raise OSError("no driver")
@@ -249,3 +264,56 @@ def test_the_status_count_is_the_rules_and_never_probes(monkeypatch):
         "                    if plans_manual_auto_layers()"
         in open(route.__file__, encoding = "utf-8").read()
     )
+
+
+FLAGS = ["-ngl", "0", "--n-cpu-moe", "4", "--threads", "3"]
+
+
+@pytest.fixture
+def running_on_the_cpu(monkeypatch):
+    backend = LlamaCppBackend()
+    backend._extra_args = list(FLAGS)
+    backend._requested_extra_args = list(FLAGS)
+    backend._extra_args_source = (REPO, "UD-Q4_K_XL")
+    backend._hf_repo = REPO
+    backend._hf_variant = "UD-Q4_K_XL"
+    monkeypatch.setattr(route, "get_llama_cpp_backend", lambda: backend)
+    return backend
+
+
+@pytest.mark.parametrize("request_type", (LoadRequest, ValidateModelRequest))
+@pytest.mark.parametrize(
+    "cards, sent, kept",
+    [
+        (1, {"gpu_memory_mode": "manual"}, ["--threads", "3"]),
+        (1, {"gpu_memory_mode": "manual", "gpu_layers": -1}, ["--threads", "3"]),
+        (2, {"gpu_memory_mode": "manual"}, ["--threads", "3"]),
+        (1, {"gpu_memory_mode": "auto"}, FLAGS),
+        (1, {}, FLAGS),
+        (1, {"gpu_memory_mode": "manual", "llama_extra_args": ["-ngl", "auto"]}, ["-ngl", "auto"]),
+    ],
+)
+def test_manual_drops_the_offload_flags_of_the_running_model(
+    monkeypatch, running_on_the_cpu, request_type, cards, sent, kept
+):
+    _inventory(monkeypatch, [CARD] * cards)
+    request = _planned(_request(request_type, gguf_variant = "UD-Q4_K_XL", **sent))
+    config = types.SimpleNamespace(is_gguf = True, gguf_variant = "UD-Q4_K_XL")
+    assert (
+        route._resolve_inherited_extra_args(request, config, REPO, request.llama_extra_args) == kept
+    )
+
+
+@pytest.mark.parametrize("mode, stays", [("manual", False), ("auto", True)])
+def test_the_running_model_is_not_kept_when_its_offload_flags_go(running_on_the_cpu, mode, stays):
+    request = _planned(_request(LoadRequest, gpu_memory_mode = mode))
+    intent = route._active_gguf_intent(
+        request,
+        running_on_the_cpu,
+        model_identifier = REPO,
+        chat_template_override = None,
+        n_parallel = 1,
+        native_grant_backed = False,
+    )
+    assert intent.extra_args == tuple(FLAGS if stays else ["--threads", "3"])
+    assert intent.extra_args_inherited is stays

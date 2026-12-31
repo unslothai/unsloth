@@ -43,7 +43,7 @@ export function adoptEditSource(next: AudioSourceSelection | null) {
     next?.id === store.source?.id && next?.kind === store.source?.kind;
   store.setSource(next);
   if (same || !next) return;
-  useAudioEditStore.setState({ editedTouched: false });
+  useAudioEditStore.setState({ editedTouched: false, recipeText: null });
   store.setTranscript(
     next.transcript?.trim() ?? "",
     next.transcript ? next.id : null,
@@ -88,7 +88,7 @@ export function useEditGeneration({
     onText: (next, from) => {
       const store = useAudioEditStore.getState();
       // The recording may have changed while this one was transcribed.
-      if (store.source?.id === from.id) store.setTranscript(next, from.id);
+      if (store.source?.id === from.id) store.setTranscript(next, from.id, true);
     },
   });
 

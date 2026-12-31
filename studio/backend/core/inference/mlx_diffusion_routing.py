@@ -333,7 +333,13 @@ def fallback_shift_control(family: Any, status: dict[str, Any]) -> Optional[dict
     return shift_control(node, pipe.scheduler)
 
 
-_GUIDANCE_KEYS = ("supports_guidance", "supports_negative_prompt", "negative_prompt_min_guidance")
+_GUIDANCE_KEYS = (
+    "supports_guidance",
+    "supports_negative_prompt",
+    "negative_prompt_min_guidance",
+    "default_negative_prompt",
+    "default_negative_prompt_workflows",
+)
 
 
 def _parameters(fn: Any) -> dict[str, inspect.Parameter]:

@@ -311,6 +311,8 @@ from .diffusion_transformer_quant import (
     normalize_transformer_quant,
     quantize_transformer,
     mark_source_precision,
+    stored_text_encoder_precision,
+    stored_transformer_precision,
     explicit_scheme_cached_ok,
     select_transformer_quant_scheme,
     stored_denoiser_precision,
@@ -390,6 +392,7 @@ from .diffusion_precision_offers import (
 )
 from .family_name_match import model_identity
 from .video_families import (
+    default_negative_prompt_for,
     VIDEO_CANCELLED_MSG,
     VIDEO_GENERATION_BUSY_MSG,
     VIDEO_MODEL_CHANGED_MSG,
@@ -1246,7 +1249,9 @@ def _default_negative_prompt(state: Any) -> Optional[str]:
     fam = state.family
     if not fam.supports_cfg or state_dmd_timesteps(state) is not None:
         return None
-    return getattr(fam, "default_negative_prompt", None)
+    return default_negative_prompt_for(
+        fam, state.gguf_filename, state.display_repo_id, state.repo_id, state.base_repo
+    )
 
 
 def _h3_turbo_recipe(fam: Any, pipe: Any) -> Any:
@@ -17338,11 +17343,12 @@ class VideoBackend:
             if kind == "gguf":
                 from .diffusion_gguf_exact import install_exact_dequant
                 from .diffusion_gguf_lowbit import install_lowbit_iq
-                from .diffusion_gguf_mmap import install_gguf_mmap
+                from .diffusion_gguf_mmap import install_gguf_mmap, refuse_cast_without_ram
 
                 install_lowbit_iq(logger)
                 install_exact_dequant(logger)
                 install_gguf_mmap(logger)
+                refuse_cast_without_ram(checkpoint_path, dtype)
                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                     compute_dtype = dtype
                 )
@@ -25476,6 +25482,8 @@ class VideoBackend:
                 else None
             ),
             "transformer_quant": state.transformer_quant,
+            "transformer_stored_precision": stored_transformer_precision(state.pipe),
+            "text_encoder_stored_precision": stored_text_encoder_precision(state.pipe),
             "precision_options": precision_options(
                 fam.name,
                 state.base_repo,
