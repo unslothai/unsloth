@@ -19,6 +19,7 @@ import json, re, sys
 import torch
 import unsloth
 from unsloth import FastLanguageModel
+from peft import PeftModel
 from peft.tuners.lora.layer import ParamWrapper
 result = {"device_type": unsloth.DEVICE_TYPE, "cases": {}}
 cases = json.loads(sys.argv[2])
@@ -34,6 +35,13 @@ for name, kwargs in cases.items():
             experts[re.sub(r"(\.base_layer)+", "", n) + "." + m.parameter_name] = int(m.lora_A["default"].weight.shape[0])
         elif hasattr(m, "base_layer") and len(getattr(m, "lora_A", {})):
             linears.append(n)
+    folder = f"{sys.argv[1]}-{name}"
+    model.save_pretrained(folder)
+    base, _ = FastLanguageModel.from_pretrained(sys.argv[1], max_seq_length = 32, dtype = torch.float32,
+                                                load_in_4bit = False)
+    opened, saved = PeftModel.from_pretrained(base, folder).state_dict(), model.state_dict()
+    lora = [k for k in saved if ".lora_" in k]
+    assert lora and all(torch.equal(saved[k], opened[k]) for k in lora), f"{name}: another LoRA after opening it"
     result["cases"][name] = {"linears": sorted(linears), "experts": experts}
 print("PROBE " + json.dumps(result))
 """
@@ -148,3 +156,24 @@ def test_resolved_expert_parameters_keep_layer_scope_and_rank(tmp_path):
     # One rank-r adapter per stack: gate_up_proj is not doubled by a second fused-target conversion.
     ranks = {rank for case in cases.values() for rank in case["experts"].values()}
     assert len(ranks) == 1, cases
+
+
+@pytest.mark.parametrize("target", ["all-linear", r".*\.self_attn\.(q_proj|v_proj)"])
+def test_a_pattern_is_not_split_into_characters(target):
+    pytest.importorskip("peft")
+    from types import SimpleNamespace
+
+    from unsloth.import_fixes import _patch_peft_moe_keep_linear_targets
+
+    def convert(
+        peft_config,
+        model,
+        conversions = None,
+    ):  # as PEFT 0.19 does
+        peft_config.target_modules = set(peft_config.target_modules)
+
+    conversion = SimpleNamespace(convert_peft_config_for_transformers = convert)
+    _patch_peft_moe_keep_linear_targets(conversion, preserve_parameter_targets = True)
+    config = SimpleNamespace(target_modules = target, target_parameters = None)
+    conversion.convert_peft_config_for_transformers(config, SimpleNamespace())
+    assert config.target_modules == target

@@ -1886,6 +1886,12 @@ TE_VISION_GB = 1.2
 TE_MAPPED_HOST_GB = TE_TOP_GB
 
 
+class HostRamShort(RuntimeError):
+    def __init__(self, message: str, need_gb: float) -> None:
+        super().__init__(message)
+        self.need_gb = need_gb
+
+
 def plan_te_host_gb(plan: "H3ImagePlan") -> float:
     return TE_MAPPED_HOST_GB if plan.te_mapped else float(plan.te_gb)
 
@@ -1894,6 +1900,7 @@ def plan_te_host_gb(plan: "H3ImagePlan") -> float:
 LAYOUT_TODAY = "today"
 LAYOUT_PARKED = "parked"
 LAYOUT_PARKED_VAE = "parked+vae"
+LAYOUTS = (LAYOUT_TODAY, LAYOUT_PARKED, LAYOUT_PARKED_VAE)
 # Multiply-adds of one DiT block per token (attention + feed-forward).
 BLOCK_PARAMS = 385e6
 # Priced / measured block time at the int8 GEMM rate.
@@ -2021,6 +2028,7 @@ def plan_placement(
     park: Optional[bool] = None,
     te_mapped: bool = False,
     te_card_gb: Optional[float] = None,
+    layout: Optional[str] = None,
 ) -> H3ImagePlan:
     """Pure planner: budgets in GB, None = unknown/CPU; ``inflight`` = streamed members on the device at once."""
     reasons = []
@@ -2123,7 +2131,9 @@ def plan_placement(
             (LAYOUT_PARKED, parked_spare, _kept(parked_spare), DIT_REFINER_GB, 0.0),
             (LAYOUT_PARKED_VAE, vae_spare, _kept(vae_spare), DIT_REFINER_GB + vae_gb, ungraphed),
         ]
-        candidates = [c + (_keep(c[0], c[2]),) for c in candidates]
+        candidates = [
+            c + (_keep(c[0], c[2]),) for c in candidates if layout is None or c[0] == layout
+        ]
         priced = None
         if h2d_gib_s and block_tops:
             priced = dict(
@@ -2194,10 +2204,11 @@ def plan_placement(
                 if plan.te_mapped
                 else f"the {te_gb:.1f} GB text encoder while it loads"
             )
-            raise RuntimeError(
+            raise HostRamShort(
                 f"MiniMax-H3-Image needs about {peak:.1f} GB of free system memory on this GPU "
                 f"({choice} placement: {dit_host:.1f} GB of DiT blocks on the host plus {held}), and "
-                f"{host_gb:.1f} GB is available. Close other applications or use a machine with more memory."
+                f"{host_gb:.1f} GB is available. Close other applications or use a machine with more memory.",
+                peak,
             )
         if plan.te_mapped and not beside:
             reasons.append(
@@ -2210,6 +2221,75 @@ def plan_placement(
             )
     plan.reasons = reasons
     return plan
+
+
+def ram_refusal(
+    target: Any,
+    *,
+    transformer_quant: Optional[str] = None,
+    text_encoder_quant: Optional[str] = None,
+    local_encoder: bool = False,
+) -> Optional[str]:
+    """Why no layout of the load fits this computer, even with all its RAM and the whole card free."""
+    import torch
+
+    from .diffusion_memory import snapshot_device_memory
+    from .diffusion_small_host import host_ram_mib
+
+    dev = torch.device(target.device)
+    if dev.type != "cuda":
+        return None
+    card = snapshot_device_memory(target)
+    total_mib = host_ram_mib()[0]
+    if card.is_unified or not card.total_mib or not total_mib:
+        return None
+    vram = float(os.environ.get(VRAM_BUDGET_ENV) or card.total_mib * 2**20 / 1e9)
+    host = float(os.environ.get(HOST_BUDGET_ENV) or total_mib * 2**20 / 1e9)
+
+    def least_gb(dit: Optional[str], te: Optional[str]) -> Optional[float]:
+        """None when a layout fits, or when the card is what is too small."""
+        te_scheme = h3_image_te_scheme(te)
+        args = {
+            "vram_gb": vram,
+            "host_gb": host,
+            "dit_gb": dit_gb_for(planned_dit_scheme(dit, dev, te), adaln_table_enabled()),
+            "te_gb": te_gb_for(te_scheme),
+            "forced": (os.environ.get(PLACEMENT_ENV) or "").strip().lower() or None,
+            "inflight": stream_inflight(),
+            "park": park_setting(),
+            "te_mapped": te_mapped_for(te_scheme, supplied = False, local_encoder = local_encoder),
+        }
+        needs = []
+        for layout in LAYOUTS:
+            try:
+                plan_placement(**args, layout = layout)
+                return None
+            except HostRamShort as exc:
+                needs.append(exc.need_gb)
+            except RuntimeError:
+                continue
+        return min(needs, default = None)
+
+    need = least_gb(transformer_quant, text_encoder_quant)
+    if need is None:
+        return None
+    asked = [
+        label
+        for value, label in (
+            (transformer_quant, "Precision to Auto"),
+            (text_encoder_quant, "Text encoder precision to Default"),
+        )
+        if (value or "auto").strip().lower() != "auto"
+    ]
+    advice = (
+        f"Set {' and '.join(asked)}"
+        if asked and least_gb(None, None) is None
+        else "Choose the GGUF instead"
+    )
+    return (
+        f"Not enough system RAM to load this model: MiniMax-H3-Image needs at least {need * 1e9 / 2**30:.1f} GB "
+        f"with this graphics card, and this computer has {total_mib / 1024:.1f} GB. {advice}."
+    )
 
 
 def replan_for_encoder(

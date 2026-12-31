@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { type ChatModelLoadedInput, chatModelLoaded } from "./chat-model-loaded.ts";
+
 export const FIRST_CHECK_MS = 30_000;
 export const NEXT_CHECK_MS = 15_000;
 
@@ -19,6 +21,17 @@ export type SqueezeStatus = {
   gpu_memory_squeezed?: boolean | null;
   gpu_memory_squeeze_cause?: SqueezeCause | null;
 };
+
+// The notice does not name the model, so the chat's model must be the only one it can mean.
+export function reloadsTheSlowModel(
+  state: ChatModelLoadedInput & { loadedModels: readonly unknown[] },
+): boolean {
+  return (
+    !state.isExternalModel &&
+    state.loadedModels.length <= 1 &&
+    chatModelLoaded(state)
+  );
+}
 
 export function watchGpuMemory(
   store: RunningStore,

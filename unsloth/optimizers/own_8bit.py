@@ -806,6 +806,23 @@ def _flush_pending_clip(optimizer):
         _stand_in().flush_pending_clip(optimizer)
 
 
+def _launch_fits(device):
+    return device is None or (
+        (not _rocm() or _rocm_arch_ok(device)) and match_installed_decay_order(device)
+    )
+
+
+def multi_tensor_launch(device):
+    """The one launch for all Adam weights of bitsandbytes' optimizers on `device`; None: bitsandbytes steps them."""
+    if not own_8bit_enabled() or torch.compiler.is_compiling() or not _launch_fits(device):
+        return None
+    from bitsandbytes.optim.optimizer import Optimizer2State, Optimizer8bit
+
+    return functools.partial(
+        _stand_in()._multi_tensor_launch, base2 = Optimizer2State, base8 = Optimizer8bit
+    )
+
+
 def _route_step(base2, base8):
     # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, dropping this wrapper.
     def step(self, closure = None):
@@ -838,10 +855,9 @@ def _route_step(base2, base8):
                 ),
                 None,
             )
-            if (
-                device is None
-                or ((not _rocm() or _rocm_arch_ok(device)) and match_installed_decay_order(device))
-            ) and _stand_in()._multi_tensor_step(self, base2 = base2, base8 = base8):
+            if _launch_fits(device) and _stand_in()._multi_tensor_step(
+                self, base2 = base2, base8 = base8
+            ):
                 ROUTED["multi_tensor"] += 1
                 launched = self.__dict__.get("_unsloth_multi_tensor_device")
                 if launched is not None and getattr(self, "is_paged", False):
