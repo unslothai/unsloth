@@ -314,6 +314,9 @@ def test_small_products_of_few_rows_stay_float16(on_the_cpu):
         assert (a @ b).shape == (rows, columns)
         assert (S.CALLS["float32"] > before["float32"]) == wide, (rows, inner, columns)
         assert (S.CALLS["stock"] > before["stock"]) != wide
+    before = S.CALLS["float32"]
+    torch.bmm(torch.zeros(8, 2, 64).half(), torch.zeros(8, 64, 4096).half())
+    assert S.CALLS["float32"] == before
 
 
 def test_the_copies_of_a_part_are_gone_before_the_next(monkeypatch, on_the_cpu):

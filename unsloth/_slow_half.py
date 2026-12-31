@@ -27,7 +27,8 @@ _LEAD = 1.5
 # No float32 copy of an operand or a result is larger.
 PART_BYTES = 16 << 20
 # A single row or column is quick in float16. From two rows on the time grows with the other operand: with 3 million
-# values 0.84 ms against 0.27, with few of them the float32 copies cost more than they save.
+# values 0.84 ms against 0.27, with few of them the float32 copies cost more than they save. A batch of such products,
+# the attention of a generated token, stays in float16.
 FEW_ROWS = 2
 SMALL_ROWS, SMALL_VALUES = 16, 1 << 20
 HALF, FULL = torch.float16, torch.float32
@@ -115,7 +116,7 @@ def _wanted(out, start, a, b, out_dtype) -> bool:
         and start.dtype in right
         and a.device.index in SLOW
         and few >= FEW_ROWS
-        and (few >= SMALL_ROWS or batch * inner * many >= SMALL_VALUES)
+        and (few >= SMALL_ROWS or (batch == 1 and inner * many >= SMALL_VALUES))
         and batch * inner > 0
     )
 
@@ -169,8 +170,8 @@ def _mm(
         CALLS["stock"] += 1  # a generated token: hundreds of them, so the shortest way
         out = a.new_empty((1, 1, b.shape[1]))
         return _multiply(out, a[None], b[None], 0, 1, out)[0]
-    out = a.new_empty(_checked(a, b, 2, "mm"), dtype = out_dtype)
-    return _mm_out(a, b, out_dtype, out = out)
+    out = a.new_empty((1, *_checked(a, b, 2, "mm")), dtype = out_dtype)
+    return _any(out, out, a[None], b[None], 0, 1, out_dtype)[0]
 
 
 def _bmm_out(
@@ -191,7 +192,7 @@ def _bmm(
     out_dtype = None,
 ):
     out = a.new_empty(_checked(a, b, 3, "bmm"), dtype = out_dtype)
-    return _bmm_out(a, b, out_dtype, out = out)
+    return _any(out, out, a, b, 0, 1, out_dtype)
 
 
 def _addmm_out(
