@@ -273,8 +273,10 @@ impl<R: tauri::Runtime> DesktopPaths for tauri::path::PathResolver<R> {
 }
 
 /// The page's storage holds paths too, such as the chosen download folder. The server moves those in the
-/// data folder (`_follow_move` in portable.py), and cannot reach these. A path starts an entry, the end of
-/// its name or a JSON string, whose nesting decides how often a backslash is doubled.
+/// data folder (`_follow_move` in portable.py), and cannot reach these. Only the entries that hold model ids
+/// or folders are changed, never what the user wrote. A path starts the entry, the end of its name or a JSON
+/// string, whose nesting decides how often a backslash is doubled. The saved run settings are looked up by
+/// what `normalizeModelIdentity` makes of a path, which is `id` here.
 const FOLLOW_MOVE_SCRIPT: &str = r#"
 window.__UNSLOTH_PORTABLE__ = true;
 try {
@@ -282,13 +284,21 @@ try {
   if (was && was !== root) {
     const parts = (path) => path.replace(/[\\/]+$/, "").split(/[\\/]/);
     const old = parts(was).map((part) => part.replace(/[.*+?^${}()|[\]]/g, "\\$&")).join("[\\\\/]+");
-    const start = new RegExp(`(^|"|::)${old}(?=([\\\\/]+)|"|$)`, was.includes("\\") ? "gi" : "g");
-    const move = (text) => text.replace(start, (found, before, after) =>
-      before + parts(root).join(after ?? found.match(/[\\/]+/)?.[0] ?? "/"));
+    const windows = /^([a-z]:|\\|\/mnt\/[a-z](\/|$))/i;
+    const id = (path) => windows.test(path) ? path.replace(/\\/g, "/").toLowerCase() : path;
+    const start = new RegExp(`(^|::|[[{:,]\\\\?")${old}(?=\\\\?"|$|([\\\\/]+))`, windows.test(was) ? "gi" : "g");
+    const move = (text, to = root) => text.replace(start, (found, before, after) =>
+      before + parts(to).join(after || found.slice(before.length).match(/[\\/]+/)?.[0] || "/"));
+    const moveIds = (map) => JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(map)).map(
+      ([model, saved]) => [move(model, id(root)), JSON.parse(move(JSON.stringify(saved)))])));
+    const paths = new RegExp("^unsloth(_(local_)?model_|_(pinned_models|embedding_pins|pins_synced|chat_pills_by_model"
+      + "|folder_browser_recent|composer_picker_quants_open|image_edit_model|speech_model_loads|audio_model_options"
+      + "|audio_workspace)|:images:(last-model|pending-load|component-files|.*-by-model$)|:audio:last-stt-model"
+      + "|[.](studio[.]download|last-local-model|model-load))");
     for (const name of Object.keys(localStorage)) {
-      // What the user wrote stays as it is.
-      if (name.startsWith("chat-draft")) continue;
-      const value = localStorage.getItem(name), to = [move(name), move(value)];
+      if (!paths.test(name)) continue;
+      const value = localStorage.getItem(name);
+      const to = [move(name), (name.includes("_run_settings") ? moveIds : move)(value)];
       if (to[0] === name && to[1] === value) continue;
       localStorage.removeItem(name);
       localStorage.setItem(...to);

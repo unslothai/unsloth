@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
+import { normalizeModelIdentity } from "../src/features/hub/lib/model-identity.ts";
 import { readText } from "./helpers/kit.ts";
 
 const script = readText("../../src-tauri/src/portable.rs")
@@ -26,7 +27,8 @@ function open(stored: Record<string, string>, root: string) {
 for (const [was, root, sep] of [
   ["/media/a (1)/unsloth", "/media/b $&/unsloth", "/"],
   ["E:\\unsloth", "F:\\tools\\unsloth", "\\"],
-  ["E:\\", "F:\\tools", "\\"],
+  ["E:\\", "F:\\Tools", "\\"],
+  ["/mnt/d/Unsloth", "/mnt/d/Tools/Unsloth", "/"],
 ]) {
   test(`saved paths follow ${was}`, () => {
     const at = (folder: string) => {
@@ -36,13 +38,19 @@ for (const [was, root, sep] of [
         unsloth_pinned_models: JSON.stringify([`${model}::Q4_K_M`, "unsloth/Qwen3"]),
         unsloth_model_configs: JSON.stringify({ [`v2:${JSON.stringify([model, "q4"])}`]: { ctx: 1 } }),
         [`unsloth_model_reasoning_enabled::${model}`]: "false",
-        slashes: model.replaceAll("\\", "/"),
+        unsloth_folder_browser_recent: JSON.stringify([model.replaceAll("\\", "/")]),
+        unsloth_model_saved_run_settings: JSON.stringify({
+          [normalizeModelIdentity(model)]: [{ name: "Fast", config: { specDraftModel: model } }],
+        }),
+        unsloth_model_pinned_run_settings: JSON.stringify({
+          [JSON.stringify([normalizeModelIdentity(model), "q4"])]: "Fast",
+        }),
       };
     };
     const other = {
       "chat-draft:latest": `${was}${sep}report.txt`,
-      longer: `${was.replace(/\\$/, "")}-old${sep}models`,
-      text: JSON.stringify(`see ${was}${sep}models`),
+      unsloth_global_system_prompt: JSON.stringify({ text: `${was}${sep}secrets.txt`, on: true }),
+      "unsloth:images:last-model": JSON.stringify({ repoId: `${was.replace(/\\$/, "")}-old${sep}m` }),
       theme: "dark",
     };
     const stored: Record<string, string> = { ...at(was), ...other };
