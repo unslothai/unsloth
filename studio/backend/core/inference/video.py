@@ -17348,7 +17348,11 @@ class VideoBackend:
                 install_lowbit_iq(logger)
                 install_exact_dequant(logger)
                 install_gguf_mmap(logger)
-                refuse_cast_without_ram(checkpoint_path, dtype)
+                from .video_ltx25_lowram import gguf_dit_dtype
+
+                refuse_cast_without_ram(
+                    checkpoint_path, gguf_dit_dtype(kind, dtype, lowram_target is not None)
+                )
                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                     compute_dtype = dtype
                 )
