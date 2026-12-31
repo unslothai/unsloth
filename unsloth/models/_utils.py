@@ -15633,9 +15633,7 @@ class _AutoCheckpointSkip:
         params = self.__dict__.get("_trainable")
         if params is None:
             params = self._trainable = [p for p in self.model.parameters() if p.requires_grad]
-        return {
-            id(p): (g, None if g is None else g._version) for p, g in ((p, p.grad) for p in params)
-        }
+        return _grad_marks(params)
 
     def checkpoint_all(self):
         """After a second failure nothing is kept. True while layers will be kept again."""
@@ -16251,8 +16249,15 @@ def _gguf_int8_can_leave(trainer):
     )
 
 
+_OOM_SEEN = "_unsloth_ran_out_of_memory"
+
+
 def _set_grads_aside(trainer, marks):
-    if marks == {} or _step_runs_once(trainer) or not _gguf_int8_can_leave(trainer):
+    if marks == {} or _step_runs_once(trainer):
+        return None
+    # After one full card, another failure may come in the backward, where only held gradients can be undone.
+    again = _OOM_SEEN in trainer.__dict__ and _holds_graph_pool()
+    if not again and not _gguf_int8_can_leave(trainer):
         return None
     held = [(p, p.grad) for p in trainer.model.parameters() if p.requires_grad]
     for p, _ in held:
@@ -16267,6 +16272,25 @@ def _add_grads_back(held, finished):
                 p.grad = grad.add_(p.grad) if finished and p.grad is not None else grad
             elif not finished:
                 p.grad = None
+
+
+def _holds_graph_pool():
+    import sys
+    blocks = sys.modules.get("unsloth.models._block_compile")
+    return blocks is not None and blocks.holds_graph_pool()
+
+
+def _graph_pool_after_oom(trainer, marks):
+    """The last resort: a recorded CUDA graph never gives memory back, also not in smaller steps."""
+    if (
+        marks is None
+        or not _holds_graph_pool()
+        or _step_runs_once(trainer)
+        or not _drop_partial_grads(trainer.model, marks)
+    ):
+        return None
+    _checkpoint_calls_start_over(recount = True)
+    return "graphs"
 
 
 def _gguf_int8_after_oom(trainer, marks):
@@ -16346,7 +16370,11 @@ def _oom_retry_covers(trainer):
 def _before_oom_retry(trainer, state, freed):
     import gc
 
+    trainer.__dict__[_OOM_SEEN] = True
     gc.collect()
+    if freed != "graphs" and os.environ.get("X_GRAPHS_FIRST") == "1" and _holds_graph_pool():
+        from ._block_compile import free_graph_pool
+        free_graph_pool("they hold memory that this step needs")
     torch.cuda.empty_cache()
     _restore_step_state(trainer, state)
     if freed == "rows":
@@ -16366,6 +16394,13 @@ def _before_oom_retry(trainer, state, freed):
             "Running this step again on the packed blocks, and training on that way: less memory, slower steps. "
             "UNSLOTH_GGUF_LORA_INT8 = 0 always trains on the packed blocks, = 1 always on int8."
         )
+    elif freed == "graphs":
+        from ._block_compile import free_graph_pool
+        free_graph_pool("they hold memory that this step needs")
+        note = (
+            "Out of memory while CUDA graphs of the decoder layers held a part of it. Running this step again without "
+            "them, and training on that way: same results, less memory. UNSLOTH_BLOCK_CUDAGRAPHS = 0 never uses them."
+        )
     elif freed == "cached":
         note = (
             "Out of memory while decoded 4-bit weights were cached in free GPU memory. Retrying this step without "
@@ -16379,6 +16414,18 @@ def _before_oom_retry(trainer, state, freed):
             + "UNSLOTH_GC_KEEP_LAYERS = 0 always recomputes them."
         )
     print("Unsloth: " + note)
+
+
+def _held_grad_marks(trainer, planner):
+    """The gradients that a repeated micro-batch must not change; None if nothing could be freed for a repeat."""
+    marks = None if planner is None else planner.grad_marks()
+    if marks is None and _holds_graph_pool():
+        marks = _grad_marks(p for p in trainer.model.parameters() if p.requires_grad)
+    return marks
+
+
+def _grad_marks(params):
+    return {id(p): (g, None if g is None else g._version) for p, g in ((p, p.grad) for p in params)}
 
 
 def _retry_step_on_oom(training_step):
@@ -16402,7 +16449,7 @@ def _retry_step_on_oom(training_step):
             self.__dict__["_unsloth_last_micro_step"] = step
             marks = {}
         else:
-            marks = None if planner is None else planner.grad_marks()
+            marks = _held_grad_marks(self, planner)
         state, freed = _step_state(self), None
         varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
         if varlen_pack is not None:
@@ -16425,6 +16472,7 @@ def _retry_step_on_oom(training_step):
                     freed = None if freed else _give_back_after_oom(self, planner, marks)
                     freed = freed or _gguf_int8_after_oom(self, marks)
                     freed = freed or _rows_alone_after_oom(self, marks, state)
+                    freed = freed or _graph_pool_after_oom(self, marks)
                     if freed is None:
                         raise
                 # Outside the handler: the traceback, and with it the aborted graph, is gone.

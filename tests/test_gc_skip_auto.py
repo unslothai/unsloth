@@ -43,6 +43,11 @@ NAMES = (
     "_set_grads_aside",
     "_add_grads_back",
     "_rows_alone_after_oom",
+    "_OOM_SEEN",
+    "_holds_graph_pool",
+    "_graph_pool_after_oom",
+    "_held_grad_marks",
+    "_grad_marks",
     "_checkpoint_calls_start_over",
     "_step_draws_random",
     "_before_oom_retry",
@@ -1270,6 +1275,43 @@ def test_oom_that_a_retry_cannot_help_is_raised(case, steps):
     with pytest.raises(torch.cuda.OutOfMemoryError):
         step(ids)
     assert trainer.steps == steps
+
+
+@pytest.mark.parametrize("where", ["forward", "backward"])
+@pytest.mark.parametrize("plan", ["kept", "nothing kept", "no planner"])
+@pytest.mark.parametrize("held", [False, True])
+def test_oom_gives_the_cuda_graph_pool_back_last(monkeypatch, capsys, where, plan, held):
+    import sys, types
+
+    ns, found = _load()
+    blocks = types.ModuleType("unsloth.models._block_compile")
+    pool, given = [True], []
+    blocks.holds_graph_pool = lambda: pool[0]
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", blocks)
+    ns["__package__"] = "unsloth.models"
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    model, planner, trainer, step = _oom_case(
+        ns, where, kept = 6 if plan == "kept" else 0, always = True
+    )
+    if plan == "no planner":
+        del model._unsloth_auto_skip
+
+    def free_graph_pool(why):
+        given.append((why, trainer.steps))
+        pool[0] = trainer.always = False
+
+    blocks.free_graph_pool = free_graph_pool
+    if held:
+        model(input_ids = ids, labels = ids).loss.backward()
+        # Known since an earlier failure: a backward may add to held gradients only if they are set aside.
+        trainer.__dict__[ns["_OOM_SEEN"]] = True
+    loss = step(ids)
+    assert len(given) == 1 and given[0][1] == trainer.steps - 1 == (2 if plan == "kept" else 1)
+    assert "CUDA graphs of the decoder layers" in capsys.readouterr().out
+    _assert_same_step(
+        (loss, {n: p.grad for n, p in model.named_parameters()}),
+        _reference_grads(ids, 2 if held else 1),
+    )
 
 
 @pytest.mark.parametrize("case", ["adamw_torch", "galore_adamw_layerwise", "lomo", "in_backward"])

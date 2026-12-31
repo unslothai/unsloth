@@ -1824,6 +1824,12 @@ def _release_graph_pool():
     )
 
 
+def holds_graph_pool():
+    """Whether recorded block graphs keep GPU memory that turning them off can give back."""
+    state = _CUDAGRAPH_STATE
+    return state["off"] is None and bool(state["managers"])
+
+
 def free_graph_pool(why):
     """False when there is no pool or it cannot be released."""
     state = _CUDAGRAPH_STATE
