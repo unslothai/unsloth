@@ -209,7 +209,6 @@ def test_an_explicit_context_f16_holds_across_two_cards_is_not_stepped(tmp_path)
 def test_autos_own_context_set_by_hand_on_two_cards_keeps_autos_launch(
     tmp_path, monkeypatch, platform
 ):
-    # Only this module's view: the fake start itself runs on the real system.
     here = types.SimpleNamespace(**{**vars(sys), "platform": platform})
     monkeypatch.setattr(lc, "sys", here)
     two = dict(memory = [(0, 48_000, 49_152), (1, 48_000, 49_152)])

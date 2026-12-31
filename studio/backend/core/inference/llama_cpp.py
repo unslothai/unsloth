@@ -7549,7 +7549,7 @@ class _LaunchFacts(NamedTuple):
         )
 
     def switches(self) -> dict[str, str]:
-        """Without the keep-alive that Windows turns off for two cards or more: Auto's one card needs no such thing."""
+        """Windows turns the keep-alive off ("0") for two or more cards, so that value is no switch."""
         env = dict(self.launch[1:2] and self.launch[1])
         if env.get(_CUDA_KEEPALIVE_ENV) == "0":
             del env[_CUDA_KEEPALIVE_ENV]
