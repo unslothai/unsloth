@@ -8616,6 +8616,7 @@ class DiffusionBackend:
             or kwargs.get("transformer_prequant_path")
             or _has_active_lora(kwargs.get("loras"))
             or not kwargs.get("memory_verdict", True)
+            or not small_host_download_first()
         ):
             return None
         ordinal = kwargs.get("gpu_ordinal")
@@ -8639,6 +8640,10 @@ class DiffusionBackend:
         # The family table first: only a model that is too large by it costs a look at its files.
         mib = int(table[0] * 1000.0**3 / 2**20)
         if refusal({"transformer": StoredComponent("transformer", mib, "bfloat16")}) is None:
+            return None
+        # A hosted INT8 file is read as it is.
+        hosted = {**kwargs, "base_repo": base}
+        if self._fp16_hosted_int8_source(fam, kwargs.get("hf_token"), hosted) is not None:
             return None
         planned = kwargs.get("_pipeline_prequant_planned", "")
         if planned == "":
@@ -11859,13 +11864,9 @@ class DiffusionBackend:
             logger.warning("diffusion.rocm_hosted_int8_plan_failed: %s", exc)
             return None
 
-    def _fp16_hosted_int8_plan_entry(
-        self,
-        fam: Any,
-        hf_token: Optional[str],
-        kwargs: dict[str, Any],
-        failures_out: Optional[list] = None,
-    ) -> Optional[tuple[str, str, int]]:
+    def _fp16_hosted_int8_source(
+        self, fam: Any, hf_token: Optional[str], kwargs: dict[str, Any]
+    ) -> Any:
         try:
             with diffusion_device_scope(kwargs.get("gpu_ordinal")):
                 target = self._target_for_ordinal(fam, kwargs.get("gpu_ordinal"))
@@ -11892,7 +11893,7 @@ class DiffusionBackend:
                     is None
                 ):
                     return None
-                source = fp16_card_hosted_int8_plan_source(
+                return fp16_card_hosted_int8_plan_source(
                     fam,
                     native_scheme,
                     target,
@@ -11901,8 +11902,21 @@ class DiffusionBackend:
                     cache_dir = hub_cache_dir(),
                     local_files_only = bool(kwargs.get("local_files_only")),
                 )
-            if source is None:
-                return None
+        except Exception as exc:  # noqa: BLE001 - unanswerable keeps the dense shards in the plan
+            logger.warning("diffusion.fp16_hosted_int8_plan_failed: %s", exc)
+            return None
+
+    def _fp16_hosted_int8_plan_entry(
+        self,
+        fam: Any,
+        hf_token: Optional[str],
+        kwargs: dict[str, Any],
+        failures_out: Optional[list] = None,
+    ) -> Optional[tuple[str, str, int]]:
+        source = self._fp16_hosted_int8_source(fam, hf_token, kwargs)
+        if source is None:
+            return None
+        try:
             return self._prequant_source_hub_entry(source, hf_token, failures_out, scheme = TQ_INT8)
         except Exception as exc:  # noqa: BLE001 - unanswerable keeps the dense shards in the plan
             logger.warning("diffusion.fp16_hosted_int8_plan_failed: %s", exc)

@@ -13,6 +13,7 @@ torch = pytest.importorskip("torch")
 
 from core.inference import diffusion, diffusion_component_sizes, diffusion_memory
 from core.inference import diffusion_small_host as small_host
+from core.inference import diffusion_transformer_quant as transformer_quant
 from core.inference.diffusion_families import detect_family
 from utils import host_memory
 
@@ -23,7 +24,11 @@ GB = 1000**3
 @pytest.fixture
 def pc(monkeypatch):
     """What an image load answers before the download on a PC of so much RAM. Windows has no scratch file for the weights."""
-    for name in (small_host.SMALL_HOST_ENV, small_host.HOST_RAM_CHECK_ENV):
+    for name in (
+        small_host.SMALL_HOST_ENV,
+        small_host.HOST_RAM_CHECK_ENV,
+        small_host.DOWNLOAD_FIRST_ENV,
+    ):
         monkeypatch.delenv(name, raising = False)
     looked = []
 
@@ -60,6 +65,12 @@ def pc(monkeypatch):
             return diffusion_component_sizes.ComponentSizes({"transformer": size})
 
         monkeypatch.setattr(diffusion_component_sizes, "component_sizes", sizes)
+        monkeypatch.setattr(
+            diffusion, "fp16_card_hosted_int8_plan_source", lambda *_a, **_k: "the hosted file"
+        )
+        monkeypatch.setattr(transformer_quant, "torch_is_rocm", lambda: False)
+        monkeypatch.setattr(transformer_quant, "is_stubbed", lambda _name: False)
+        monkeypatch.setattr(transformer_quant, "_capability", lambda _ordinal = None: (7, 5))
         return backend._pipeline_int8_ram_refusal(
             detect_family(base), {"repo_id": base, **settings}
         )
@@ -118,3 +129,19 @@ def test_ram_for_a_load():
     assert room(16384) == 13312 == room(16384, 8192)
     assert room(16384, 15000) == 15000
     assert room(16384, 40000) == 16384
+
+
+@pytest.mark.parametrize(
+    "base", ["Qwen/Qwen-Image-2.1", "black-forest-labs/FLUX.2-klein-4B", "Tongyi-MAI/Z-Image-Turbo"]
+)
+def test_a_card_that_reads_the_hosted_int8_file_is_not_refused(pc, base):
+    assert pc(8, base = base) is None
+    assert pc.looked == []
+    # Speed off and low-memory mode convert the 16-bit files.
+    assert pc(8, base = base, speed_mode = "off") is not None
+    assert pc(8, base = base, memory_mode = "low_vram") is not None
+
+
+def test_a_load_that_does_not_ask_the_rule_is_not_refused(pc, monkeypatch):
+    monkeypatch.setenv(small_host.DOWNLOAD_FIRST_ENV, "0")
+    assert pc(16) is None
