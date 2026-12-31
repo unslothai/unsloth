@@ -708,6 +708,10 @@ def finalize_packed_experts(model) -> int:
             _fill(item, shards)
     # The merge converters were dropped above: a 16-bit export needs them back.
     model._unsloth_per_expert_checkpoint = True
+    if any(p.device.type == "cuda" for item in plan for p in item["module"].parameters()):
+        restore_expert_merges(
+            model
+        )  # the CPU loader does it once it has checked the load's own conversions
     names = {
         "nvfp4": "NVFP4",
         "nvfp4_modelopt": "ModelOpt NVFP4",
@@ -719,10 +723,22 @@ def finalize_packed_experts(model) -> int:
         print(f"Unsloth: decoded {2 * len(plan)} {kind} routed-expert stacks to 16 bit.")
     elif packed_experts_enabled():
         print(
-            f"Unsloth: kept {2 * len(plan)} {kind} routed-expert stacks packed ({PACKED_EXPERTS_ENV}=0 dequantizes "
-            "them to 16 bit)."
+            f"Unsloth: kept {2 * len(plan)} {kind} routed-expert stacks packed"
+            + (f": {plan[0]['why']}" if "why" in plan[0] else "")
+            + f" ({PACKED_EXPERTS_ENV}=0 dequantizes them to 16 bit)."
         )
     return len(plan)
+
+
+def restore_expert_merges(model) -> None:
+    """save_pretrained undoes a merge rule: every way to save writes one tensor per expert again, as in the checkpoint."""
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    conversions = vars(base).get("_weight_conversions")
+    if conversions is None or not getattr(base, "_unsloth_per_expert_checkpoint", False):
+        return
+    from .quantized_base_export import with_expert_merges
+
+    base._weight_conversions = with_expert_merges(base, conversions)
 
 
 def _offloads(device_map, names) -> bool:
@@ -813,26 +829,83 @@ def _transformers_release() -> tuple:
 
 # RTX 5060 Ti, 128 experts per layer: packed FP8 trained as fast as 16 bit or up to 19% faster. Mixtral's 8 large experts: 2 to 11% slower.
 _FP8_ROWS_MIN_EXPERTS = 64
+_FREE_AFTER_LOADING = 0.2  # of the free memory, for training; the device map planner's own share
+
+
+def _target_cards(device_map) -> list:
+    """The cards of a load; empty when a part of the model goes elsewhere."""
+    if isinstance(device_map, str):
+        return list(range(torch.cuda.device_count()))
+    cards = set()
+    for place in device_map.values() if isinstance(device_map, dict) else ():
+        try:
+            device = torch.device("cuda", place) if isinstance(place, int) else torch.device(place)
+        except (RuntimeError, TypeError, ValueError):
+            return []
+        if device.type != "cuda":
+            return []
+        cards.add(torch.cuda.current_device() if device.index is None else device.index)
+    return sorted(cards)
+
+
+def _sizes_in_16bit_and_packed(plan, model) -> tuple:
+    """Bytes of the loaded model with 16-bit experts and with packed FP8 experts (one float32 scale per row)."""
+    dense = sum(p.numel() * max(p.element_size(), 2) for p in model.parameters())
+    packed = dense
+    for item in plan:
+        for stack in item["stacks"]:
+            p = item["module"]._parameters[stack]
+            rows = p.shape[2] if item["transposed"] else p.shape[1]
+            packed += p.numel() + 4 * p.shape[0] * rows - p.numel() * max(p.element_size(), 2)
+    return dense, packed
 
 
 def _fp8_rows_stay_packed(plan, model, device_map) -> bool:
-    """Transformers would load these experts in 16 bit, which takes twice the memory."""
-    places = {str(v) for v in device_map.values()} if isinstance(device_map, dict) else set()
+    """transformers would load these experts in 16 bit: faster where a layer has few of them, but twice the memory."""
     if (
         not torch.cuda.is_available()
-        or places & {"cpu", "disk", "meta"}
         or not packed_experts_enabled()
         or not _runs_row_scaled_fp8()
         or not all(item["runs_packed"] for item in plan)
     ):
         return False
+    places = {str(v) for v in device_map.values()} if isinstance(device_map, dict) else set()
     if os.environ.get(PACKED_EXPERTS_ENV, "").strip():
-        return True  # asked for by the user
-    experts = min(len({idx for idx, _, _ in item["entries"]}) for item in plan)
-    return (
-        experts >= _FP8_ROWS_MIN_EXPERTS
-        and _fp8_experts_keep_16bit_reason(_zoo(), model, torch.device("cuda")) is None
+        return not places & {"cpu", "disk", "meta"}  # asked for by the user
+    from ._utils import usable_cuda_bytes
+
+    cards = _target_cards(device_map)
+    if not cards or not all(_runs_fused_fp8(card) for card in cards):
+        return False
+    reasons = {
+        _fp8_experts_keep_16bit_reason(_zoo(), model, torch.device("cuda", c)) for c in cards
+    }
+    many = (
+        min(len({idx for idx, _, _ in item["entries"]}) for item in plan) >= _FP8_ROWS_MIN_EXPERTS
     )
+    free = sum(usable_cuda_bytes(card) for card in cards)
+    dense, packed = _sizes_in_16bit_and_packed(plan, model)
+    room = free * (1 - _FREE_AFTER_LOADING)
+    sizes = f"{packed / 2**30:.1f} GiB instead of {dense / 2**30:.1f}, {free / 2**30:.1f} free"
+    # A device map that is not made yet could move packed experts off the card: transformers does that its own way.
+    if isinstance(device_map, str) and packed > room:
+        return False
+    if (many and reasons == {None}) or dense > room:
+        plan[0]["why"] = f"the model needs {sizes}"
+        return True
+    print(
+        "Unsloth: loading the FP8 routed experts in 16 bit, which fits and is the faster choice here. "
+        f"{PACKED_EXPERTS_ENV}=1 keeps them packed (the model needs {sizes})."
+    )
+    return False
+
+
+def _runs_fused_fp8(card) -> bool:
+    try:
+        from unsloth_zoo.temporary_patches.moe_fp8_grouped import fp8_fused_enabled
+    except ImportError:
+        return False
+    return torch.version.hip is None and bool(fp8_fused_enabled(torch.device("cuda", card)))
 
 
 def _before_loading(

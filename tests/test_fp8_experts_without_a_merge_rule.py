@@ -175,31 +175,55 @@ def test_gemma4_fp8_experts_are_the_checkpoints(tmp_path, monkeypatch, packed):
     assert torch.isfinite(logits).all()
 
 
+def _plan_of(experts):
+    stacks = {"gate_up_proj": (experts, 64, 64), "down_proj": (experts, 64, 32)}
+    module = torch.nn.Module()
+    for name, shape in stacks.items():
+        weight = torch.empty(shape, dtype = torch.bfloat16, device = "meta")
+        module.register_parameter(name, torch.nn.Parameter(weight))
+    item = {"runs_packed": True, "stacks": tuple(stacks), "module": module, "transposed": False}
+    item["entries"] = {(e, "up_proj", "weight"): None for e in range(experts)}
+    return [item], module
+
+
+@pytest.mark.parametrize("room", ["for 16 bit", "for packed", "for neither"])
 @pytest.mark.parametrize(
-    "capability,experts,packed",
-    [((8, 6), 128, False), ((8, 9), 128, True), ((12, 0), 128, True), ((8, 9), 8, False)],
+    "capability,experts", [((8, 6), 128), ((8, 9), 128), ((12, 0), 128), ((8, 9), 8), ((7, 5), 8)]
 )
-def test_experts_transformers_can_join_stay_packed_where_that_is_not_slower(
-    monkeypatch, capability, experts, packed
+def test_experts_transformers_can_join_stay_packed_where_that_is_better(
+    monkeypatch, capability, experts, room
 ):
     from unsloth_zoo.temporary_patches import moe_fp8_grouped
 
+    from unsloth.models import _utils
+
+    plan, model = _plan_of(experts)
+    dense, packed = loader._sizes_in_16bit_and_packed(plan, model)
+    assert dense == 2 * experts * 64 * 96 and packed == experts * (64 * 96 + 4 * 128)
+    free = {"for 16 bit": 1.3 * dense, "for packed": 1.3 * packed, "for neither": packed}[room]
     monkeypatch.delenv(loader.PACKED_EXPERTS_ENV, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
-    monkeypatch.setattr(moe_fp8_grouped, "fp8_fused_enabled", lambda device: True)
+    monkeypatch.setattr(moe_fp8_grouped, "fp8_fused_enabled", lambda device: capability >= (8, 0))
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
-    entries = {(e, "up_proj", "weight"): None for e in range(experts)}
-    plan = [{"runs_packed": True, "entries": entries}]
-    assert loader._fp8_rows_stay_packed(plan, None, {"": 0}) == packed
-    assert loader._fp8_rows_stay_packed(plan, None, None) == packed
-    for device_map in ({"": "cpu"}, {"model.layers.0": 0, "model.layers.1": "disk"}):
-        assert not loader._fp8_rows_stay_packed(plan, None, device_map)
-    assert not loader._fp8_rows_stay_packed([dict(plan[0], runs_packed = False)], None, None)
+    monkeypatch.setattr(_utils, "usable_cuda_bytes", lambda device: int(free))
+    stay = lambda device_map, plan = plan: loader._fp8_rows_stay_packed(plan, model, device_map)
+
+    faster = experts == 128 and capability in ((8, 9), (12, 0))
+    runs = capability >= (8, 0)
+    assert stay({"": 0}) == stay({"": "cuda:0"}) == (runs and (faster or room != "for 16 bit"))
+    assert stay("sequential") == (
+        runs and room != "for neither" and (faster or room == "for packed")
+    )
+    elsewhere = (None, {"": "cpu"}, {"": "mps"}, {"model.layers.0": 0, "model.layers.1": "disk"})
+    assert not any(stay(device_map) for device_map in elsewhere)
+    assert not stay({"": 0}, [dict(plan[0], runs_packed = False)])
     monkeypatch.setenv(loader.PACKED_EXPERTS_ENV, "1")
-    assert loader._fp8_rows_stay_packed(plan, None, None)
+    assert stay({"": 0}) and stay("sequential")
     monkeypatch.setenv(loader.PACKED_EXPERTS_ENV, "0")
-    assert not loader._fp8_rows_stay_packed(plan, None, None)
+    assert not stay({"": 0}) and not stay("sequential")
 
 
 @pytest.mark.parametrize("stay", [True, False])
@@ -220,6 +244,38 @@ def test_packed_and_joined_experts_hold_the_same_values(tmp_path, monkeypatch, b
         assert (got.dtype == torch.uint8) == stay, name
         got = got.dequantize(torch.bfloat16) if stay else got
         assert torch.allclose(got.float(), values.float(), rtol = 1e-2, atol = 1e-6), name
+
+
+@pytest.mark.parametrize("packed", ["1", "0"])
+@pytest.mark.parametrize("build", ["_qwen3", "_mixtral"])
+def test_saved_experts_have_the_names_of_the_checkpoint(tmp_path, monkeypatch, build, packed):
+    from unsloth.models.quantized_base_export import dense_state_dict, saved_as_dense
+
+    monkeypatch.setenv(loader.PACKED_EXPERTS_ENV, packed)
+    monkeypatch.setattr(loader, "_fp8_rows_stay_packed", lambda *args: True)
+    source = globals()[build]()
+    path, saved = str(tmp_path / "fp8"), str(tmp_path / "saved")
+    os.mkdir(path)
+    _write(source, path)
+    if build == "_mixtral":
+        _names_of_mixtral(path)
+    model, _ = _load(type(source), path)
+    loader.restore_expert_merges(model)
+    state = dense_state_dict(model) if packed == "1" else None
+    with saved_as_dense(model, state):
+        model.save_pretrained(saved, state_dict = state)
+    got = load_file(os.path.join(saved, "model.safetensors"))
+    want = load_file(os.path.join(path, "model.safetensors"))
+    scales = {k: want.pop(k) for k in list(want) if k.endswith("weight_scale")}
+    if (
+        build == "_mixtral"
+    ):  # it writes the names of its own checkpoints, with one w1 / w2 / w3 per expert
+        assert any(".block_sparse_moe.experts.0.w1.weight" in name for name in got)
+    assert got.keys() == want.keys()
+    for name, value in want.items():
+        scale = scales.get(f"{name}_scale")
+        value = value.float() * scale.float() if scale is not None else value.float()
+        assert torch.allclose(got[name].float(), value, rtol = 1e-2, atol = 1e-6), name
 
 
 def test_experts_transformers_can_join_have_their_scales(tmp_path, monkeypatch):

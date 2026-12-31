@@ -406,33 +406,44 @@ def dense_state_dict(
     return _dense_state_dict(state_dict, _quantization_config(model), dtype)
 
 
+def _targets(conversion):
+    patterns = getattr(conversion, "_original_target_patterns", None)
+    patterns = patterns or getattr(conversion, "target_patterns", None)
+    return tuple(str(p).rstrip("$") for p in patterns or ())
+
+
+def with_expert_merges(model, conversions):
+    """The conversions plus transformers' own expert merges: saved, a joined stack becomes one tensor per expert again."""
+    return _with_released(model, conversions, set(), True)
+
+
+def _with_released(model, conversions, wanted, merges):
+    from transformers.conversion_mapping import get_model_conversion_mapping
+
+    kept = list(conversions or ())
+    present = {_targets(c) for c in kept}
+    for conversion in get_model_conversion_mapping(model, None, None):
+        names = _targets(conversion)
+        merge = merges and any(n.endswith(_EXPERT_STACKS) for n in names)
+        if names and names not in present and (merge or names in wanted):
+            kept.append(conversion)
+    return kept
+
+
 def _release_conversions(model):
     """Load conversions without the expert merge or the quantizer's decode, which save_pretrained cannot undo."""
     conversions = vars(model).get("_weight_conversions")
-
-    def targets(conversion):
-        patterns = getattr(conversion, "_original_target_patterns", None)
-        patterns = patterns or getattr(conversion, "target_patterns", None)
-        return tuple(str(p).rstrip("$") for p in patterns or ())
 
     def decodes(conversion):
         ops = getattr(conversion, "operations", None) or ()
         return any(type(op).__name__.endswith(_DECODE_OPS) for op in ops)
 
-    wanted = {targets(c) for c in conversions or () if decodes(c)}
+    wanted = {_targets(c) for c in conversions or () if decodes(c)}
     per_expert = getattr(model, "_unsloth_per_expert_checkpoint", False)
     if not wanted and not per_expert:
         return conversions
-    from transformers.conversion_mapping import get_model_conversion_mapping
-
     kept = [c for c in conversions or () if not decodes(c)]
-    present = {targets(c) for c in kept}
-    for conversion in get_model_conversion_mapping(model, None, None):
-        names = targets(conversion)
-        merges = per_expert and any(n.endswith(_EXPERT_STACKS) for n in names)
-        if names and names not in present and (merges or names in wanted):
-            kept.append(conversion)
-    return kept
+    return _with_released(model, kept, wanted, per_expert)
 
 
 def _nested_configs(config):
