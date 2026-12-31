@@ -103,11 +103,11 @@ def _traced_weight(weight, quant_state, dtype):
 
 
 def _traced_float32_add(delta, x, weight, quant_state):
-    """delta + x @ W.T in float32 and rounded once to x's dtype: autocast would round x and the weight to bf16."""
+    """delta + x @ W.T, multiplied in float32 (autocast would round x and the weight) and rounded once."""
     with torch.autocast(x.device.type, enabled = False):
         W = _traced_weight(weight, quant_state, torch.float32)
-        # Not addmm: that would write delta as float32 first. This sum is fused with what follows.
-        return (x.float() @ W.t() + delta).to(x.dtype)
+        # Not addmm: it would write delta as float32 first. The backward pass keeps the 16-bit sum.
+        return (x.float() @ W.t() + delta).to(delta.dtype).to(x.dtype)
 
 
 def _traced_linear(x, weight, quant_state, bias):

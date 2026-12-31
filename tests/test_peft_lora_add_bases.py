@@ -171,7 +171,7 @@ def test_a_compiled_4bit_layer_saves_no_decoded_weight(tensors, monkeypatch, dty
 def test_a_compiled_4bit_layer_loaded_in_float32_multiplies_in_float32(
     tensors, monkeypatch, x_dtype
 ):
-    """Autocast to bf16 rounds neither the weight nor x; the output keeps x's dtype."""
+    """Autocast rounds neither the weight nor x, only the sum; the output keeps x's dtype."""
     delta = tensors[2]
     x, dy = (t.float() * 1.0001 for t in (tensors[1], tensors[4]))
     x, dy = x.to(x_dtype), dy.to(x_dtype)
@@ -182,7 +182,7 @@ def test_a_compiled_4bit_layer_loaded_in_float32_multiplies_in_float32(
     want = delta.float() + x.detach().float() @ w.t()
     dx = torch.autograd.grad(y, x, dy)[0]
     assert y.dtype is x_dtype and dx.dtype is x_dtype
-    torch.testing.assert_close(y.detach(), want.to(x_dtype))
+    assert torch.equal(y.detach(), want.to(BF16).to(x_dtype))
     exact = dy.float() @ w  # torch runs the compiled backward under autocast: bf16
     assert (dx.float() - exact).norm() < 0.01 * exact.norm()
     if x_dtype is BF16:
@@ -318,7 +318,7 @@ def test_a_compiled_tensor_parallel_4bit_layer_loaded_in_float32(tensors, monkey
     with torch.autocast("cpu", BF16):
         y = run(layer, x)
     assert y.dtype is torch.float32
-    torch.testing.assert_close(y.detach(), x @ w.t())
+    assert torch.equal(y.detach(), (x.view(-1, K) @ w.t()).to(BF16).float().view(2, M // 2, N))
 
 
 def test_fp8_from_load_in_fp8(tensors, monkeypatch):
