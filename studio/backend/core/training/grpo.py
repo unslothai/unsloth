@@ -645,8 +645,8 @@ class _RootExpression:
         value = self.factor()
         if self.take("^"):
             braced = self.take("{")
-            # e^{-1/2} and (1/e)^{1/e} need the whole exponent, not an integer.
-            if braced and self.has_euler and value > 0:
+            # 2^{1/2}, e^{-1/2} and (1/e)^{1/e} need the whole exponent, not an integer.
+            if braced and value > 0:
                 exponent = self.group("}")
             else:
                 sign = -1 if self.take("-") else 1
@@ -655,8 +655,8 @@ class _RootExpression:
                 if braced:
                     self.need("}")
             powered = math.exp(exponent) if value == math.e else value**exponent
-            # e^{-9999} underflows, it is not 0.
-            return math.nan if self.has_euler and value and not powered else powered
+            # e^{-9999} and 2^{-99999/2} underflow, they are not 0.
+            return math.nan if value and not powered else powered
         return value
 
     def group(self, close: str) -> float:
@@ -710,6 +710,8 @@ class _RootExpression:
         return math.sqrt(inside) if index == 2 else inside ** (1 / index)
 
 
+# "2^{1/2}" or "8^{0.5}": an exponent that is not an integer.
+_FRACTIONAL_POWER = _re.compile(r"\^\s*\{\s*[+-]?\s*(?:\d+\s*/|\d*\.\d|\\[dt]?frac)")
 # A bare log may mean ln or log10, so it is not read by value.
 _LOG_WORD = _re.compile(r"(?<![a-z])(?:ln|ℓn|log(?:arithm)?)(?![a-z])", _re.I)
 
@@ -725,6 +727,7 @@ def _root_or_pi_number(
         not log_in_both
         and not any(mark in text for mark in markers)
         and not ("e" in text and _EULER.search(text))
+        and not ("^" in text and _FRACTIONAL_POWER.search(text))
     ):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
@@ -748,7 +751,12 @@ def _root_or_pi_number(
     answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
     answer = answer.strip("*` ").rstrip(".,")
     has_log = log_in_both and _LOG_WORD.search(answer)
-    if not has_log and not any(mark in answer for mark in markers) and not _EULER.search(answer):
+    if (
+        not has_log
+        and not any(mark in answer for mark in markers)
+        and not _EULER.search(answer)
+        and not _FRACTIONAL_POWER.search(answer)
+    ):
         return parse_number(text)
     too_long = len(answer) > 256
     two_answers = not too_long and _EULER_OR_AND.search(answer)
