@@ -2544,6 +2544,11 @@ def _read_last_local_model(subject: str) -> "dict | None":
 _LAST_LOCAL_MODEL_CLOCK_SLACK_MS = 5 * 60 * 1000
 
 
+def _last_local_model_restore_id() -> Optional[str]:
+    value = get_client_preferences().get("restoreId")
+    return value if isinstance(value, str) else None
+
+
 class LastLocalModelPayload(BaseModel):
     id: str = Field(..., min_length = 1, max_length = MAX_MODEL_OVERRIDE_KEY_LEN)
     kind: Literal["gguf", "model"]
@@ -2551,6 +2556,7 @@ class LastLocalModelPayload(BaseModel):
     loaded_at: Optional[int] = Field(default = None, ge = 0)
     # Client clock at send, used to map loaded_at to server time; not persisted.
     client_now: Optional[int] = Field(default = None, ge = 0)
+    restoreId: Optional[str] = Field(default = None, exclude = True)
 
 
 class LastLocalModelResponse(BaseModel):
@@ -2559,6 +2565,7 @@ class LastLocalModelResponse(BaseModel):
     gguf_variant: Optional[str] = None
     loaded_at: Optional[int] = None
     server_now: Optional[int] = None
+    restoreId: Optional[str] = None
 
 
 @_account_settings_router.get("/last-local-model", response_model = LastLocalModelResponse)
@@ -2567,13 +2574,16 @@ def get_last_local_model(
 ) -> LastLocalModelResponse:
     stored = _read_last_local_model(current_subject)
     _now = int(time.time() * 1000)
+    restore_id = _last_local_model_restore_id()
     if stored is None:
-        return LastLocalModelResponse(server_now = _now)
+        return LastLocalModelResponse(server_now = _now, restoreId = restore_id)
     try:
         payload = LastLocalModelPayload(**stored)
     except Exception:
-        return LastLocalModelResponse(server_now = _now)
-    return LastLocalModelResponse(**payload.model_dump(exclude = {"client_now"}), server_now = _now)
+        return LastLocalModelResponse(server_now = _now, restoreId = restore_id)
+    return LastLocalModelResponse(
+        **payload.model_dump(exclude = {"client_now"}), server_now = _now, restoreId = restore_id
+    )
 
 
 @_account_settings_router.put("/last-local-model", response_model = LastLocalModelResponse)
@@ -2586,6 +2596,10 @@ def update_last_local_model(
     _server_now = int(time.time() * 1000)
     _key = _last_local_model_key(current_subject)
     with _LAST_LOCAL_MODEL_LOCK:
+        restore_id = _last_local_model_restore_id()
+        # A delayed sync from before a restore can have a newer timestamp than the backup.
+        if "restoreId" in payload.model_fields_set and payload.restoreId != restore_id:
+            return get_last_local_model(current_subject)
         if payload.loaded_at is not None:
             if payload.client_now is not None:
                 _shifted = payload.loaded_at + (_server_now - payload.client_now)
@@ -2605,11 +2619,15 @@ def update_last_local_model(
                     and payload.loaded_at < current.loaded_at
                 ):
                     return LastLocalModelResponse(
-                        **current.model_dump(exclude = {"client_now"}), server_now = _server_now
+                        **current.model_dump(exclude = {"client_now"}),
+                        server_now = _server_now,
+                        restoreId = restore_id,
                     )
         upsert_app_settings({_key: payload.model_dump(exclude = {"client_now"})})
     return LastLocalModelResponse(
-        **payload.model_dump(exclude = {"client_now"}), server_now = _server_now
+        **payload.model_dump(exclude = {"client_now"}),
+        server_now = _server_now,
+        restoreId = restore_id,
     )
 
 
