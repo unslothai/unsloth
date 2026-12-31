@@ -10,6 +10,7 @@ from tests import pp_gloo_train
 from tests.pp_gloo_train import moe_layer_modes, ran_compiled, train
 
 pytest.importorskip("trl")
+pytestmark = pytest.mark.timeout(900)
 
 GRPO = dict(
     num_generations = 4, max_completion_length = 12, max_prompt_length = 64, temperature = 1.0, learning_rate = 1e-3,

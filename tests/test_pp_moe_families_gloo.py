@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pp_gloo_train import MOE, moe_layer_modes  # noqa: E402
 from test_pp_moe_checkpoint_gloo import CASES, _checkpoint, _close, _train  # noqa: E402
 
+pytestmark = pytest.mark.timeout(900)
 FAMILIES = (
     "qwen3_5_moe",
     "qwen4_exp",

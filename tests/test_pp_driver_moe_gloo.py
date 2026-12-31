@@ -12,6 +12,8 @@ from tests.pp_gloo_train import (
     train,
 )
 
+pytestmark = pytest.mark.timeout(900)
+
 
 @pytest.mark.parametrize(
     "trainer,family",

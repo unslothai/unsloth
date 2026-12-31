@@ -22,9 +22,12 @@ from _rendezvous_port import free_port  # noqa: E402
 from pp_gloo_train import moe_layer_modes, ran_compiled  # noqa: E402
 
 _ROOT = Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS"
-)
+pytestmark = [
+    pytest.mark.timeout(900),
+    pytest.mark.skipif(
+        sys.platform == "win32", reason = "gloo over torchrun variables, Linux / macOS"
+    ),
+]
 
 _PROBE = r"""
 import json, os, sys
