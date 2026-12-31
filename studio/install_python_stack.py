@@ -10976,9 +10976,7 @@ def _rerun_replaced_installer() -> int:
 
 
 def _specs_that_hold_torch(*wanted: str) -> "list[str]":
-    """Extra requirements for the core update when it would move a torch that works: xformers 0.0.35 and newer need
-    torch 2.10, so uv swapped a 2.9.1 for PyPI's CUDA build. Not when a step below is about to move torch anyway: the
-    xformers for the old one would be removed after it."""
+    """Pins that keep a working torch when newer xformers would swap it; empty if a later step moves torch anyway."""
     if (
         not USE_UV
         or _TORCH_FREEZE_ACTIVE
@@ -11026,7 +11024,7 @@ def _specs_that_hold_torch(*wanted: str) -> "list[str]":
         and (_explicit_cpu_torch_index_url() or _rocm_miscomputing_host())
     ):
         return []
-    # The same unsloth as without: uv could settle a conflict with an old release instead.
+    # Hold the unsloth versions the update picks, else uv may settle a conflict with an old release.
     for name in ("unsloth", "unsloth-zoo"):
         new = re.search(rf"^ *\+ {name}==(\S+)", planned, re.M)
         version = new[1] if new else _installed_distribution_version(name)

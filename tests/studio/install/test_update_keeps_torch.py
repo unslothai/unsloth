@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""`unsloth studio update` does not swap a torch that works for the one that the newest xformers asks for."""
-
 import os
 import shutil
 import subprocess
@@ -17,7 +15,6 @@ from studio import install_python_stack as ips
 UV = shutil.which("uv")
 needs_uv = pytest.mark.skipif(UV is None, reason = "needs uv")
 
-# name, version, requirements. The order in unsloth matters: uv takes the newest xformers before it looks at torch.
 INDEX = [
     ("torch", "2.3.0", []),
     ("torch", "2.8.1", []),
@@ -28,7 +25,7 @@ INDEX = [
     ("cuda-toolkit", "13.2", []),
     ("xformers", "0.0.33", ["torch==2.9.1"]),
     ("xformers", "0.0.36", ["torch>=2.10"]),
-    # Old enough to know nothing of xformers: the way out that uv must not take.
+    # Too old to know xformers: the way out that uv must not take.
     ("unsloth", "0.5", []),
     ("unsloth", "1.0", ["unsloth-zoo", "xformers", "torch>=2.4,<2.17"]),
     ("unsloth", "2.0", ["unsloth-zoo", "xformers", "torch>=2.4,<2.17"]),
@@ -168,7 +165,6 @@ def test_a_torch_that_fits_runs_the_same_command_as_before(update):
     "torch", ["2.3.0", "2.8.1"], ids = ["below the floor of unsloth", "no xformers"]
 )
 def test_a_torch_that_nothing_fits_moves_as_before(update, torch):
-    # Never by way of an unsloth so old that it asks for neither.
     specs, after = update(f"torch=={torch}", "unsloth==1.0")
     assert specs == [] and after["torch"] == "2.16.0" and after["unsloth"] == "2.0"
 
@@ -182,7 +178,6 @@ def test_a_torch_that_does_not_import_moves_as_before(update):
 @needs_uv
 @pytest.mark.parametrize("step", MOVES_TORCH)
 def test_a_pass_that_moves_torch_anyway_resolves_as_before(update, monkeypatch, step):
-    # As after a change of the card: the xformers for the old torch would have to go again.
     monkeypatch.setattr(ips, step, lambda: "https://download.pytorch.org/whl/cpu")
     specs, after = update("torch==2.9.1+rocm6.4", "unsloth==1.0")
     assert specs == [] and after["xformers"] == "0.0.36"
