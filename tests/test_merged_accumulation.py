@@ -912,6 +912,63 @@ def test_the_batch_that_fitted_before_the_move_runs_again(returning, tmp_path, m
     _same_logs(t0, t1)
 
 
+class _Shrinking(_Returning):
+    def shrink(self, layers, less):
+        self.back.append(list(less))
+        self.indices = [i for i in self.indices if i not in less]
+        return less
+
+    def demote_host_promotions(self):
+        self.back.append("to RAM")
+        self.__dict__.pop("_host_promoted")
+
+
+@pytest.mark.parametrize("lost,out", [(0, True), (0.4, True), (1, False)])
+@pytest.mark.parametrize("smaller", [False, True])
+def test_a_failed_batch_leaves_the_swap_as_it_was_before_the_move(
+    returning, tmp_path, monkeypatch, capsys, smaller, lost, out
+):
+    """Layers that only returned as copies stayed in the swap: more slots, no kept activations, 10% slower steps."""
+    model, _, need = returning()
+    swap = _Shrinking()
+    if not smaller:
+        need[2] = 200
+    monkeypatch.setattr(
+        merge,
+        "_usable",
+        lambda *args: {
+            torch.device("cpu"): (96 + 2 * len(swap.indices) - (lost if failed else 0)) * GIB
+        },
+    )
+    run_group, failed, seen = merge._run_group, [], []
+
+    def run(trainer, inner, model, group, *args):
+        if len(group) == 4:
+            failed.append(len(swap.indices))
+            swap.__dict__["_host_promoted"] = [0]
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return run_group(trainer, inner, model, group, *args)
+
+    monkeypatch.setattr(merge, "_run_group", run)
+    plan = {"tokens": 4 * 64, "done": True, "after": 2, "seen": 64}
+    monkeypatch.setattr(merge, "_int8_again", lambda model, bases: seen.append(bases))
+    monkeypatch.setattr(merge, "_int8_bases", lambda layers, picks: ["a base"])
+    layers = model.get_base_model().model.layers
+    layers[0].__dict__["_unsloth_skip_checkpoint"] = True
+    swap.__dict__[merge._MEASURED_PLAN] = plan
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, steps = 4)
+    w1, t1, calls, _ = _train(tmp_path, True, monkeypatch, model = model, swap = swap, steps = 4)
+    _close(w0, w1)
+    _same_logs(t0, t1)
+    assert failed == [3] and [c[0] for c in calls][-1] == (2 if smaller else 1)
+    assert swap.back[0] == "to RAM" and len(swap.back) == 2
+    assert swap.back[1] == [0] if out else isinstance(swap.back[1], float)  # as copies in the swap
+    assert swap.indices == ([1, 2] if out else [0, 1, 2])
+    assert ("_unsloth_skip_checkpoint" in layers[0].__dict__) == out
+    assert seen == ([["a base"]] if out else [])
+    assert ("moved 1 layers back to the GPU" in capsys.readouterr().out) == out
+
+
 def test_the_measured_room_follows_the_smaller_batch(returning, monkeypatch):
     _, swap, _ = returning()
     plan = {"tokens": 400, "done": True, "after": 3, "seen": 400}

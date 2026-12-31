@@ -20,11 +20,13 @@ __all__ = ["patch_merged_accumulation", "merge_micro_batches"]
 _ENV = "UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES"
 _STATE = "_unsloth_merged_accumulation"
 _PROMOTION_KEEP = "_unsloth_host_promotion_keep"
+_MEASURED_PLAN = "_unsloth_measured_promotion"
 _MOVED = "_unsloth_moved_for_a_larger_batch"
 _FIT_MARGIN = 1024**3
 _FIT_MARGIN_SHARE = 16
 _LEAST_ROOM = 640 * 1024**2
 _LEAST_SPARE = 256 * 1024**2
+_SAME_ROOM = 512 * 1024**2
 # Each micro-batch a join saves is worth up to this many padding tokens: a round of copies costs more.
 _PAD_TOKENS = 1024
 _TIMED = 2
@@ -490,6 +492,9 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
     state["moved"] = True
     swapper.__dict__[_MOVED] = dict(
         layers = list(moved),
+        free = min(free.values()),
+        kept = [i for i in moved if layers[i].__dict__.get("_unsloth_skip_checkpoint")],
+        int8 = int8,
         held = held,
         more = more,
         pool = pool,
@@ -549,11 +554,48 @@ def _optimizer_bytes(trainer):
     )
 
 
+def _out_of_the_swap_again(trainer, state, moved):
+    """The run goes on as if no layer had moved, if the memory that was free before the move is free again."""
+    swapper, layers = state["swapper"], state["layers"]
+    # A second run: its plan already counted on the room they left.
+    if "moved" not in state or not hasattr(swapper, "shrink"):
+        return False
+    try:
+        if swapper.__dict__.get("_host_promoted"):
+            swapper.demote_host_promotions()
+            swapper.__dict__.pop("_unsloth_host_promoted_now", None)
+        _empty_cache()
+        free = min(_usable(trainer.model, layers).values()) + _optimizer_bytes(trainer)
+        if free - (moved["more"] - moved["pool"]) < moved["free"] - _SAME_ROOM:
+            return False
+        if not swapper.shrink(layers, moved["layers"]):
+            return False
+    except Exception as error:
+        _say(f"offload_layers keeps {len(moved['layers'])} more layers in its swap ({error}).")
+        return False
+    for i in moved["kept"]:
+        layers[i].__dict__["_unsloth_skip_checkpoint"] = True
+    _int8_again(trainer.model, moved["int8"])
+    plan = swapper.__dict__.get(_MEASURED_PLAN)
+    if plan is not None:
+        # The next two steps show how many layers the memory still holds, as they do in a run that never moved any.
+        plan.update(done = False, after = None, seen = 0)
+        for device in _cards(state):
+            torch.cuda.reset_peak_memory_stats(device)
+    _say(
+        f"offload_layers = 'auto' moved {len(moved['layers'])} layers back to the GPU: the larger batch did not run. "
+        f"{len(swapper.indices)} of {len(layers)} layers stay in RAM."
+    )
+    return True
+
+
 def _moved_layers_back(trainer, state):
     """Without the larger batch, the layers that made room for it return to the GPU, where the plan had them."""
     swapper = state.get("swapper")
     moved = None if swapper is None else swapper.__dict__.pop(_MOVED, None)
     if moved is None:
+        return
+    if _out_of_the_swap_again(trainer, state, moved):
         return
     _empty_cache()
     try:
@@ -671,7 +713,7 @@ def _start(trainer, samples, items):
     pad = getattr(getattr(model, "config", None), "pad_token_id", None) if pad is None else pad
     state["pad"] = pad if isinstance(pad, int) else 0
     # Layers go back to the card by the second step's measured need, grown to the longest batch: that is this one.
-    plan = swapper.__dict__.get("_unsloth_measured_promotion")
+    plan = swapper.__dict__.get(_MEASURED_PLAN)
     if isinstance(plan, dict) and isinstance(plan.get("tokens"), int) and not plan.get("done"):
         plan["tokens"] *= size
         state["planned"] = (plan, size)
