@@ -311,6 +311,39 @@ def test_a_move_is_tried_again_and_a_damaged_database_is_skipped(
     assert "Could not update the paths in" in capsys.readouterr().err
 
 
+def test_the_saved_folders_of_the_desktop_app_follow_a_copy(build, tmp_path, monkeypatch):
+    kept, outside = build.data / "kept é", tmp_path / "outside"
+    kept.mkdir(parents = True)
+    portable.prepare_data()
+    outside.mkdir()
+    (kept / "a.pdf").write_text("a")
+    desktop = build.data / "desktop"
+    desktop.mkdir(exist_ok = True)
+
+    def saved(folder, elsewhere):
+        return {
+            "browser-download-folder.json": {"path": str(folder)},
+            "browser-downloads.json": [
+                {"id": "a" * 32, "path": str(folder / "a.pdf")},
+                {"id": "b" * 32, "path": str(elsewhere / "b.pdf")},
+            ],
+        }
+
+    for name, value in saved(kept, outside).items():
+        (desktop / name).write_text(json.dumps(value), encoding = "utf-8")
+    (desktop / "last-save-dir.txt").write_text(str(kept), encoding = "utf-8")
+
+    copied = tmp_path / "copy"
+    shutil.copytree(build.root, copied)
+    after = portable.read_build(copied / "app" / build.app.name)
+    monkeypatch.setattr(portable, "portable_build", lambda: after)
+    portable.prepare_data()
+    for name, value in saved(after.data / "kept é", outside).items():
+        assert json.loads((after.data / "desktop" / name).read_text(encoding = "utf-8")) == value
+    last = (after.data / "desktop" / "last-save-dir.txt").read_text(encoding = "utf-8")
+    assert last == str(after.data / "kept é")
+
+
 @pytest.mark.parametrize("same_path", [False, True])
 def test_a_copy_keeps_its_chosen_folders(build, tmp_path, monkeypatch, same_path):
     """A copy has new inodes, as after a move to another disk or computer."""
@@ -537,6 +570,7 @@ def test_the_newest_release_with_this_archive_is_found(build):
         release("0.1.9", draft = True),
         release("0.1.8", name = "Unsloth-Desktop-Windows.exe"),
         release("0.1.7", digest = ""),
+        release("0.1.11-beta") | {"prerelease": True},
         release("0.1.10-beta"),
         release("0.1.6"),
         {"tag_name": "nightly"},

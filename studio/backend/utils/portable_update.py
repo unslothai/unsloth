@@ -84,7 +84,7 @@ def find_release(build: PortableBuild, releases: Any) -> Optional[dict[str, Any]
     """The newest published release that has this build's archive."""
     found = []
     for release in releases if isinstance(releases, list) else []:
-        if not isinstance(release, dict) or release.get("draft"):
+        if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
             continue
         tag = str(release.get("tag_name") or "")
         key = _version_key(tag)

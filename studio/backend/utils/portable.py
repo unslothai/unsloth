@@ -281,6 +281,8 @@ def databases(data: Path) -> list[Path]:
 _PATH_NAME = re.compile(r"(path|dir|folder|model|repo|id)$", re.IGNORECASE)
 # Settings, those of one chat, and the folders of a project. Messages stay as they were written.
 _JSON_COLUMNS = {"value_json", "settings_json", "working_folders"}
+# Paths that the desktop app saves: browser_downloads.rs and native_file_dialogs.rs.
+_DESKTOP_FILES = ("browser-download-folder.json", "browser-downloads.json", "last-save-dir.txt")
 _QUANT = re.compile(r"::?[\w.-]+$")
 
 
@@ -326,8 +328,9 @@ def _follow_move(
     new: str,
     folders: Any = None,
 ) -> None:
-    """The databases hold absolute paths. A value changes only if it names something that is in the
-    new place, so text that mentions the old folder stays as it was written."""
+    """The databases and the desktop app's files hold absolute paths. A value changes only if it
+    names something that is in the new place, so text that mentions the old folder stays as it was
+    written."""
 
     def move(value: str) -> str:
         moved = _moved(value, old, new)
@@ -375,6 +378,15 @@ def _follow_move(
         except sqlite3.DatabaseError as exc:
             # Damaged before the move, which the rest of Unsloth tolerates.
             print(f"Could not update the paths in {database}: {exc}", file = sys.stderr)
+    for name in _DESKTOP_FILES:
+        path = data / "desktop" / name
+        try:
+            text = path.read_text(encoding = "utf-8")
+        except (OSError, ValueError):
+            continue
+        fresh = move_json(text) if path.suffix == ".json" else move(text.strip())
+        if fresh != text:
+            _write_atomic(path, fresh)
 
 
 def _renew_install_id(data: Path, old: str, new: str) -> None:
