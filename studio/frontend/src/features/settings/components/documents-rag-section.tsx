@@ -124,12 +124,17 @@ export function DocumentsRagSection(): ReactElement {
         .map((repo) => repo.repo_id);
       setCachedRepos(new Set(repos));
       // Custom folders can hold Hub downloads too, and can be slow to list.
-      for (const row of (await listLocalModels()).models) {
-        if (row.source === "hf_cache" && !row.partial && row.model_id) {
-          repos.push(row.model_id);
-        }
-      }
-      setCachedRepos(new Set(repos));
+      void listLocalModels().then(
+        ({ models: local }) => {
+          for (const row of local) {
+            if (row.source === "hf_cache" && !row.partial && row.model_id) {
+              repos.push(row.model_id);
+            }
+          }
+          setCachedRepos(new Set(repos));
+        },
+        () => {},
+      );
     } catch {
     }
   }, [hfToken]);
