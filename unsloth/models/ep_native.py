@@ -2022,8 +2022,12 @@ def _gather_expert(
             return None
     if byte_dtype is not None:
         parts = [t.view(byte_dtype) for t in parts]
-    per_rank = E_pad // ep
-    pieces = [t.unflatten(dim, (groups, per_rank, per)) for t in parts]
+    return _join_shards(parts, getattr(p, _EP))
+
+
+def _join_shards(parts, layout):
+    dim, groups, per, E, E_pad, ep = layout
+    pieces = [t.unflatten(dim, (groups, E_pad // ep, per)) for t in parts]
     full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
     return _tpn()._trim_expert_pad(full, dim, groups, E, E_pad, per)
 

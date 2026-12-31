@@ -233,6 +233,82 @@ def _case_state_of_the_moment(rank, world, inference):
     )
 
 
+def _case_kept_experts(rank, world, event):
+    s = _Setup(rank, world)
+    from unsloth.models import _decode_graphs
+
+    s.rollout._keeps = lambda *a: True  # the memory rule needs a card
+    names = {id(p): n for n, p in s.model.named_parameters()}
+    for i, (p, _) in enumerate(s.items):
+        p.requires_grad_(i % 2 == 0)
+    whole = dict(s.ref.named_parameters())
+    leaves = {id(m): m for _, owners in s.items for m, _ in owners}
+
+    def cache(module, args, output):
+        for name, p in module._parameters.items():
+            if p is not None and "_unsloth_table_" + name not in module.__dict__:
+                module.__dict__["_unsloth_table_" + name] = [p.data.reshape(-1)]
+
+    def tables():
+        return {
+            (i, k): v[0].untyped_storage().data_ptr()
+            for i, m in enumerate(leaves.values())
+            for k, v in m.__dict__.items()
+            if k.startswith("_unsloth_table_")
+        }
+
+    hooks = [m.register_forward_hook(cache) for m in leaves.values()]
+    places, release, released = [], _decode_graphs.release, []
+    _decode_graphs.release = lambda *a, **k: released.append(len(places)) or release(*a, **k)
+    call, same, errors, trains = s.rollout._call, [], [], []
+
+    def spy(prior, args, kwargs, whole):
+        out = call(prior, args, kwargs, whole)
+        if whole and len(places) == len(same) + len(errors):  # generate enters twice
+            places.append(([m._parameters[n].data_ptr() for m, n, _ in s.shards], tables()))
+        return out
+
+    s.rollout._call = spy
+    for step in range(4):
+        if step == 2:
+            if event == "lost" and rank == 1:
+                s.blocks[0].__dict__[s.rollout._KEPT].entries.clear()
+            elif event == "written":
+                for p, _ in s.items:
+                    with torch.no_grad():
+                        p.mul_(0.5)
+                        whole[names[id(p)]].mul_(0.5)
+            elif event == "raises" and rank == 1:
+                s.epn._join_shards, join = None, s.epn._join_shards
+            elif event == "export":
+                s.rollout.drop_kept(s.model)
+        want = s.generate(s.ref)
+        try:
+            same.append(torch.equal(s.generate(), want))
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {exc}")
+        if event == "raises" and rank == 1 and step == 2:
+            s.epn._join_shards = join
+        with torch.no_grad():
+            s.model(input_ids = s.prompt[:, :3])
+            trains.append(tables())
+            for p, _ in s.items:
+                if p.requires_grad:
+                    p.mul_(1.5 + step)
+                    whole[names[id(p)]].mul_(1.5 + step)
+    for h in hooks:
+        h.remove()
+    s.rollout.drop_kept(s.model)
+    return s.report(
+        same = same,
+        errors = errors,
+        places = [a[0] == b[0] and a[1] == b[1] for a, b in zip(places, places[1:])],
+        tables = len(places[0][1]),
+        trains = all(t == trains[0] for t in trains) and len(trains[0]) > 0,
+        released = released,
+    )
+
+
 def _worker(rank, world, tmp, case, kwargs):
     os.environ.update(
         RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank), LOCAL_WORLD_SIZE = str(world)
@@ -278,12 +354,12 @@ def _spawn(
 
 def test_a_rank_without_memory_for_the_gather_keeps_every_rank_split():
     for r in _spawn("_case_gather_out_of_memory"):
-        assert r["same"] and r["stats"] == {"whole": 0, "split": 1}, r
+        assert r["same"] and r["stats"] == {"whole": 0, "split": 1, "kept": 0}, r
 
 
 def test_out_of_memory_in_generate_repeats_it_split_on_every_rank():
     for r in _spawn("_case_generate_fails", kind = "memory"):
-        assert r["same"] and r["again"] and r["stats"] == {"whole": 0, "split": 2}, r
+        assert r["same"] and r["again"] and r["stats"] == {"whole": 0, "split": 2, "kept": 0}, r
 
 
 @pytest.mark.parametrize("kind", ["error", "once"])
@@ -296,13 +372,57 @@ def test_an_error_in_generate_reaches_every_rank(kind):
 @pytest.mark.parametrize("why", ["replica", "cache", "offload"])
 def test_every_replica_takes_the_same_way(why):
     for r in _spawn("_case_votes", world = 4, why = why):
-        assert r["same"] and r["stats"] == {"whole": 0, "split": 1}, r
+        assert r["same"] and r["stats"] == {"whole": 0, "split": 1, "kept": 0}, r
 
 
 @pytest.mark.parametrize("inference", [False, True])
 def test_each_generation_reads_the_experts_of_the_moment(inference):
     for r in _spawn("_case_state_of_the_moment", inference = inference):
-        assert r["same"] and r["inner"] and r["stats"] == {"whole": 3, "split": 0}, r
+        assert r["same"] and r["inner"] and r["stats"] == {"whole": 3, "split": 0, "kept": 0}, r
         assert r["alive"] == r["tables"] == [0, 0, 0], r
         assert r["released"] == [True] * 3, r
         assert r["exchanged"] == 0, r
+
+
+@pytest.mark.parametrize("event", [None, "lost", "written", "export", "raises"])
+def test_the_next_rollout_uses_the_experts_of_the_last_one(event):
+    for r in _spawn("_case_kept_experts", event = event):
+        assert r["tables"] > 0 and r["trains"], r
+        if event is None:
+            assert r["same"] == [True] * 4 and not r["errors"], r
+            assert r["stats"] == {"whole": 4, "split": 0, "kept": 3}, r
+            assert r["places"] == [True] * 3, r
+        elif event == "raises":  # every rank gets the error, and the next rollout gathers again
+            assert r["same"] == [True] * 3 and len(r["errors"]) == 1, r
+            assert r["stats"]["whole"] == 3, r
+        else:
+            assert r["same"] == [True] * 4 and not r["errors"], r
+            assert r["stats"] == {"whole": 4, "split": 0, "kept": 2}, r
+            assert 2 in r["released"], r  # graphs that read the old tables are gone
+
+
+def test_a_rank_keeps_the_experts_only_where_training_leaves_room(monkeypatch):
+    import types
+
+    from unsloth.models import _decode_graphs, ep_rollout
+
+    block, frozen = torch.nn.Module(), torch.nn.Parameter(torch.zeros(8), requires_grad = False)
+    owner = types.SimpleNamespace(_parameters = {"weight": torch.zeros(1 << 20)})
+    items, swaps = [(frozen, [(owner, "weight")])], [(owner, "weight", frozen)]
+    monkeypatch.setattr(ep_rollout, "_blocks", lambda model: [block])
+    memory = dict(free = 12 * GiB, reserved = 0, peak = 0)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda d: (memory["free"], 12 * GiB))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda d: memory["reserved"])
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda d: memory["peak"])
+
+    def keeps():
+        return ep_rollout._keeps(None, items, swaps, torch.device("cuda"))
+
+    monkeypatch.setattr(_decode_graphs, "rl_generating", lambda: False)
+    assert [keeps(), keeps()] == [False, False]  # no training steps follow
+    monkeypatch.setattr(_decode_graphs, "rl_generating", lambda: True)
+    assert [keeps(), keeps()] == [False, True]  # the first rollout knows no training peak yet
+    memory.update(free = 4 * GiB, reserved = 8 * GiB, peak = 9 * GiB)
+    assert keeps()
+    memory.update(peak = 10 * GiB)
+    assert not keeps()
