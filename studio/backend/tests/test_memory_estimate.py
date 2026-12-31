@@ -517,6 +517,13 @@ class TestMemoryBreakdown:
         assert loaded[0] < mask / 4
         live._launched_argv = ["llama-server"]
         assert price()[1] > loaded[1]
+        # A retry that moved the KV cache to RAM brings the full mask back.
+        live._launched_argv = ["llama-server", "--no-kv-offload"]
+        assert price()[0] >= mask
+        in_ram = ri._gguf_memory_breakdown(
+            config, path, n_ctx = ctx, n_batch = 2048, n_ubatch = 2048, speculative_type = "auto"
+        )
+        assert not in_ram.kv_on_gpu
         # The batch that caps it may come from the environment, so not from the command line.
         live._launched_argv = ["llama-server", "--spec-draft-n-ubatch", "2048"]
         live._launched_batch_sizes = (512, 512)

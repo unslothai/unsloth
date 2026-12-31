@@ -16634,7 +16634,8 @@ def _resident_gguf(
         len(cards) != 1
         or not backend.offloaded_layers
         or backend.offloaded_layers != backend.offload_total_layers
-        or not _kv_offload_from_args(extras)
+        # A retry can move the KV cache to RAM without changing the requested extras.
+        or not _kv_offload_from_args(backend._launched_argv)
     ):
         cards = ()
     if asked_spec == "auto":
@@ -19281,7 +19282,8 @@ def _gguf_memory_breakdown(
         runtime.kv_bytes + compute_bytes + drafter_runtime_bytes + projector_runtime_bytes
     )
 
-    kv_on_gpu = _kv_offload_from_args(llama_extra_args) and gpu_fraction > 0.0
+    launched = resident.backend._launched_argv if resident else llama_extra_args
+    kv_on_gpu = _kv_offload_from_args(launched) and gpu_fraction > 0.0
     # Context checkpoints are host heap (--cache-ram); excluded from the GPU figure.
     gpu_kv_bytes = max(0, runtime.kv_bytes - runtime.kv_checkpoint_bytes)
     per_gpu = None
