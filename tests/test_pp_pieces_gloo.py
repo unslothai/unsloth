@@ -302,7 +302,6 @@ def _forms(
     pieces,
     alone = True,
 ):
-    """Which batches of one run pack; `alone`: a batch is a tensor of rows, else a window of single rows."""
     from unsloth.models import pp_env
 
     monkeypatch.setattr(pp_env, "_packs_documents", lambda stage: True)

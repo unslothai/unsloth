@@ -1612,7 +1612,7 @@ def _window_rows(
     pack = True,
     alone = False,
 ):
-    """Every dp replica must run the same schedule steps, so the plan is shared. `alone`: else one padded step."""
+    """Every dp replica must run the same schedule steps, so the plan is shared."""
     import torch.distributed as dist
 
     rows = []
@@ -1707,10 +1707,10 @@ def _window_rows(
 
 
 def _pack_pays(stage, packed, lengths, per_mb, plan, one_step, m0, seq):
-    """Short rows also pack on a tie: a run with two forms compiles its layers twice. `seq`: a lone batch's width."""
+    """Short rows also pack on a tie: a run with two forms compiles its layers twice."""
     p, launch = stage.num_stages, launch_tokens(stage)
     cost = _fold_cost(plan, lengths, per_mb, p, launch)
-    # Batches without padding pack only once the run has packed one.
+    # Batches without padding count as one form only once the run has packed one.
     started = stage.__dict__.get("_unsloth_fold_stats", {}).get("packed")
     one_form = (
         (one_step or launch > 0)
