@@ -7,7 +7,8 @@ import { GPU_LAYERS_AUTO, plannedGpuMemoryMode } from "../../chat/lib/gpu-placem
 import { parseGpuLayersOverride } from "../../chat/lib/llama-extra-args-normalize.ts";
 import type { PerModelConfig } from "./per-model-config";
 
-function plannedMode(config: PerModelConfig): "auto" | "manual" {
+/** The mode the server loads with; a typed -ngl counts. */
+export function plannedMode(config: PerModelConfig): "auto" | "manual" {
   const mode = config.gpuMemoryMode ?? "auto";
   const typed = parseGpuLayersOverride(config.llamaExtraArgs);
   if (typed.kind === "invalid") return mode;

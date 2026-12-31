@@ -218,7 +218,7 @@ import {
   setModelConfigDraftSavedRemember,
   subscribeModelConfigDraft,
 } from "../model-config/model-config-draft";
-import { loadedConfigSignature } from "../model-config/config-signature";
+import { loadedConfigSignature, plannedMode } from "../model-config/config-signature";
 import { ggufQuantLabel } from "../model-config/model-identity";
 import {
   CACHE_RAM_LLAMA_DEFAULT,
@@ -3121,16 +3121,18 @@ function ExtraArgsRow({
     };
   }, []);
 
+  const { tokens } = parseExtraArgs(text);
   const diagnostics = diagnoseExtraArgs(text, catalog, {
     gpuSelectionActive: config.selectedGpuIds != null,
-    manualGpuMemory: config.gpuMemoryMode === "manual",
+    // On one GPU, Manual with Auto layers loads as Default, which keeps the offload flags.
+    manualGpuMemory: plannedMode({ ...config, llamaExtraArgs: tokens }) === "manual",
     gpuLayers: config.gpuLayers,
     // A clamping build serves one slot, so Slots must not raise the floor.
     batchFloor: effectiveBatchFloor(config.nParallel, catalog),
     keepResident: modelMemory?.keepResident ?? false,
     noRamReserve: modelMemory?.noRamReserve ?? false,
   });
-  const tokenCount = parseExtraArgs(text).tokens.length;
+  const tokenCount = tokens.length;
 
   const loadable = extraArgsAreLoadable(diagnostics);
   useEffect(() => {
