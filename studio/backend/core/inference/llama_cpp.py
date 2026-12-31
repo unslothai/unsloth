@@ -9774,6 +9774,48 @@ def _apple_auto_ctx_cap(qwen4_measured: bool) -> int:
     return _APPLE_AUTO_CTX
 
 
+# UNSLOTH_METAL_LONG_CTX=0 keeps every Mac at 65,536 tokens for all chats together.
+_METAL_LONG_CTX = os.environ.get("UNSLOTH_METAL_LONG_CTX") != "0"
+
+# (architecture, layers, drafter): smallest Mac in GiB for 131,072 and for 262,144 tokens (0: never), then in MiB what every
+# further 65,536 tokens take on Metal (KV cache and work memory of both models) and the work memory at 65,536 that the price of
+# the load leaves out. Each one was filled once on an M5 Max.
+_APPLE_LONG_CTX = {
+    ("gemma4", 30, "mtp"): (48, 64, 3712, 3072),
+    ("nemochonk", 40, "none"): (64, 64, 896, 0),
+}
+
+
+def _apple_long_ctx(
+    profile: tuple,
+    ceiling: int,
+    price: Callable[[int], float],
+    *,
+    total: int,
+    available: int,
+    budget: int,
+    host: float,
+    pressure: Optional[int],
+) -> int:
+    """The context for all chats of an Auto load: 65,536 tokens, or two or four times that where the Mac has the room. In MiB."""
+    first, four, step, unpriced = _APPLE_LONG_CTX.get(profile, (0, 0, 0, 0))
+    # A level above 1 means that macOS is short of memory now. Used swap does not: macOS leaves old pages there for days.
+    if not first or total < first * 1024 or pressure != 1 or min(available, budget) <= 0:
+        return _APPLE_AUTO_CTX
+    base = price(_APPLE_AUTO_CTX)
+    for scale in (4, 2):
+        ctx = scale * _APPLE_AUTO_CTX
+        if ctx > ceiling or (scale == 4 and not 0 < four * 1024 <= total):
+            continue
+        growth = price(ctx) - base
+        if base <= 0 or growth <= 0:
+            continue
+        peak = base + unpriced + max(growth, step * (scale - 1)) + 2048
+        if peak <= 0.85 * budget and peak + host <= available - max(8192, 0.2 * total):
+            return ctx
+    return _APPLE_AUTO_CTX
+
+
 # q4_0 is never picked automatically because it decodes much slower at depth; a user-set q4_0 stays.
 _KV_STEP_TYPES = ("q8_0",)
 
@@ -61485,6 +61527,128 @@ class LlamaCppBackend:
                             ):
                                 max_available_ctx = _vram_fit_ctx
                                 effective_ctx = min(effective_ctx, _vram_fit_ctx)
+                        # Only a load with no setting of its own, and only one whose whole memory Studio has priced.
+                        if (
+                            _METAL_LONG_CTX
+                            and effective_ctx == _APPLE_AUTO_CTX
+                            and _score_table_plan is None
+                            and not explicit_ctx
+                            and intent.n_ctx == 0
+                            and ctx_override is None
+                            and not extra_args
+                            and not any(k.startswith("LLAMA_ARG_") for k in os.environ)
+                            and not intent.gguf_lora_path
+                            and _vram_fit_ctx
+                            and _apple_measured_ceiling
+                            and _apple_wired
+                            and use_fit
+                            and gpu_memory_mode == "auto"
+                            and not _arch_gate_forced_cpu
+                            and not _placement_unpriced
+                            and self._metal_placement_unset(
+                                extra_args, os.environ, layers_fixed = _caller_owns_budget
+                            )
+                            and n_parallel == intent.n_parallel == 4
+                            and intent.n_parallel_from_default
+                            and planned_kv_unified
+                            and planned_flash_attn
+                            and not swa_full
+                            and not _user_named_batch
+                            and intent.n_batch is None
+                            and intent.n_ubatch is None
+                            and (_effective_ubatch or self._DEFAULT_N_UBATCH) <= 1120
+                            and not load_mode
+                            and cache_ram is None
+                            and _auto_ckpt_count()
+                            and not cache_type_kv
+                            and not intent.spec_draft_cache_type
+                            and not intent.spec_draft_n_max
+                            and intent.speculative_type in (None, "auto")
+                            and _spec_canon_requested == "auto"
+                            and not _flat_mtp_reserve
+                            and not _draft_share_unknown
+                            and not _spec_dropped_no_vram
+                            and not _spec_dropped_moe_spill
+                        ):
+                            try:
+                                _long_draft = "none"
+                                if _mtp_will_engage or _mtp_reserves_gpu:
+                                    _long_draft = "mtp" if _engaged_is_mtp else _mtp_effective
+                                    if not _mtp_reserves_gpu or _mtp_bytes(effective_ctx) <= 0:
+                                        _long_draft = None
+                                _long_profile = (self._architecture, self._n_layers, _long_draft)
+                                if _long_profile in _APPLE_LONG_CTX:
+                                    import psutil
+                                    from utils.hardware.hardware import (
+                                        _metal_recommended_working_set_bytes,
+                                    )
+
+                                    _mib = 1024**2
+                                    _long_vm = psutil.virtual_memory()
+                                    _long_avail = (
+                                        min(
+                                            _long_vm.available // _mib,
+                                            self._host_ram_budget_mib() or 0,
+                                        )
+                                        - _metal_media_unallocated_mib
+                                        - math.ceil(_apple_idle_models_bytes() / _mib)
+                                    )
+                                    _long_saved = (
+                                        self._ctx_checkpoint_bytes(
+                                            cache_type_kv,
+                                            swa_full = swa_full,
+                                            flash_attn = planned_flash_attn,
+                                        )
+                                        * n_parallel
+                                        * _ctx_checkpoints_for_final_slots()
+                                    )
+                                    _long_budget = min(
+                                        _apple_resident_budget_mib,
+                                        _apple_wired_left_mib(_apple_wired_headroom_bytes() or 0),
+                                        int(
+                                            _APPLE_UNIFIED_MEMORY_FRACTION
+                                            * min(
+                                                _metal_recommended_working_set_bytes() // _mib,
+                                                _long_avail,
+                                            )
+                                        ),
+                                    )
+                                    effective_ctx = (
+                                        _apple_long_ctx(
+                                            _long_profile,
+                                            min(
+                                                _vram_fit_ctx,
+                                                max_available_ctx,
+                                                native_ctx_for_cap,
+                                                _pooled_auto_cap or max_available_ctx,
+                                                _as_auto_cap or max_available_ctx,
+                                            ),
+                                            lambda c: _apple_footprint_mib(c, _fit_ctx_checkpoints),
+                                            total = _long_vm.total // _mib,
+                                            available = _long_avail,
+                                            budget = _long_budget,
+                                            host = (
+                                                _LLAMA_CACHE_RAM_DEFAULT_MIB
+                                                + _LLAMA_SERVER_HOST_MIB
+                                                + (_apple_host_embd + _long_saved) / _mib
+                                            ),
+                                            pressure = _apple_sysctl(
+                                                "kern.memorystatus_vm_pressure_level"
+                                            ),
+                                        )
+                                        if _long_saved > 0
+                                        else effective_ctx
+                                    )
+                                    if effective_ctx > _APPLE_AUTO_CTX:
+                                        logger.info(
+                                            "Auto context: %d tokens for all chats together, %d MiB of memory are free",
+                                            effective_ctx,
+                                            _long_avail,
+                                        )
+                            except Exception:
+                                logger.debug(
+                                    "Free memory not read, the Auto context stays", exc_info = True
+                                )
                         _metal_full_offload_pinned = bool(
                             _apple_measured_ceiling is not None
                             and (
