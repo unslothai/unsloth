@@ -3586,6 +3586,16 @@ def _offline_quantize_to_fp8(
         ):
             text_config = candidate
             is_vlm = False
+    if is_vlm:
+        from ._utils import resolve_model_class
+
+        # A vision_config may have only a causal-LM class mapped (DeepSeek-V4.1), as in the plain load.
+        hub_kwargs = dict(revision = revision, token = token, trust_remote_code = trust_remote_code)
+        if (
+            resolve_model_class(AutoModelForImageTextToText, config, **hub_kwargs) is None
+            and resolve_model_class(AutoModelForCausalLM, config, **hub_kwargs) is not None
+        ):
+            is_vlm = False
 
     temp_dir = _private_fp8_cache_dir()
     if text_config is not None:

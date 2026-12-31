@@ -432,3 +432,32 @@ def test_a_missing_head_does_not_hide_another_missing_weight(on_cpu, tmp_path):
     with pytest.raises(Exception, match = "input_layernorm"):
         loader_utils._offline_quantize_to_fp8(str(tmp_path / "source"), "row")
     assert not [name for name in os.listdir(tmp_path) if "fp8" in name]
+
+
+def test_a_vision_config_with_only_a_text_class_is_converted(on_cpu, tmp_path):
+    import transformers
+
+    class TextOnlyConfig(transformers.LlamaConfig):
+        model_type = "unsloth_test_text_class_only"
+
+        def __init__(
+            self,
+            vision_config = None,
+            **kwargs,
+        ):
+            self.vision_config = vision_config
+            super().__init__(**kwargs)
+
+    class TextOnlyForCausalLM(transformers.LlamaForCausalLM):
+        config_class = TextOnlyConfig
+
+    transformers.AutoConfig.register(TextOnlyConfig.model_type, TextOnlyConfig, exist_ok = True)
+    transformers.AutoModelForCausalLM.register(TextOnlyConfig, TextOnlyForCausalLM, exist_ok = True)
+    source = tmp_path / "source"
+    TextOnlyForCausalLM(TextOnlyConfig(vision_config = VISION, **TEXT)).to(
+        torch.bfloat16
+    ).save_pretrained(source)
+    copy = loader_utils._offline_quantize_to_fp8(str(source), "row")
+    model = transformers.AutoModelForCausalLM.from_pretrained(copy)
+    assert type(model) is TextOnlyForCausalLM
+    assert isinstance(model.model.layers[0].mlp.down_proj.weight, kernel_utils.Float8Tensor)
