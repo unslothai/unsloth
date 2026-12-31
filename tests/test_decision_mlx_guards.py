@@ -149,10 +149,19 @@ def test_a_mac_keeps_soft_gold_and_says_what_it_cannot_use(
 ):
     zoo, pipeline, _ = _d1_zoo(tmp_path)
     zoo.clef_option_keys = lambda pipeline, question: ["outage", "billing"]
-    zoo.d1_training_item = lambda *a: {"slots": [], "input_ids": [0] * 8}
+
+    def fits(state, encoded):
+        if state == "too long":
+            raise ValueError(state)
+        return encoded
+
+    zoo.d1_training_item = lambda pipeline, state, *a: fits(
+        state, {"slots": [], "input_ids": [0] * 8}
+    )
     monkeypatch.setattr(decision_mlx, "_decision_zoo", lambda: zoo)
     common = types.SimpleNamespace(
-        build_sequence = lambda *a: ([0] * 8, [1, 2]), QTYPES = {"choice": 0}
+        build_sequence = lambda tokenizer, state, *a: fits(state, ([0] * 8, [1, 2])),
+        QTYPES = {"choice": 0},
     )
     monkeypatch.setattr(decision_mlx, "_laya", lambda: types.SimpleNamespace(common = common))
     monkeypatch.setattr(
@@ -167,10 +176,10 @@ def test_a_mac_keeps_soft_gold_and_says_what_it_cannot_use(
         "criteria": {"outage": "Down", "billing": "Money"},
     }
 
-    def build(*maps):
+    def build(*maps, state = "text"):
         rows = [
             {
-                "state": "text",
+                "state": state,
                 "questions": {"team": question},
                 "gold": {"team": {"label": "billing", "probabilities": probabilities}},
             }
@@ -188,6 +197,8 @@ def test_a_mac_keeps_soft_gold_and_says_what_it_cannot_use(
     assert targets == [[0.75, 0.25], [0.0, 1.0], [0.0, 1.0]]
     assert said.count("\n") == 1
     assert 'probabilities of 2 decisions could not be used (row 2: "team")' in said
+    # A skipped decision does not train on its label either.
+    assert build({"outage": "high"}, state = "too long") == ([], "")
 
 
 @pytest.mark.parametrize("d1, apart", [(False, [1, 1, 0, 0, 0]), (True, [1, 1, 1, 0, 0])])

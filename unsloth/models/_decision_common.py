@@ -472,13 +472,16 @@ def _target_for(
         gold = {"label": gold}
     label = _label(kind, gold.get("label"))
     probabilities = gold.get("probabilities")
+    if isinstance(probabilities, dict) and None in probabilities.values():
+        # An Arrow struct gives every row the options of all rows, as None.
+        probabilities = {k: v for k, v in probabilities.items() if v is not None} or None
+    given = probabilities
     if kind == "noul" and not isinstance(probabilities, dict):
         noul = gold.get("noul")
         probabilities = {"true": noul} if isinstance(noul, (int, float)) else None
     if isinstance(probabilities, dict):
         try:
-            # An Arrow struct gives every row the options of all rows, as None.
-            values = {str(key): float(v) for key, v in probabilities.items() if v is not None}
+            values = {str(key): float(value) for key, value in probabilities.items()}
         except (TypeError, ValueError):
             values = {}
         if not all(math.isfinite(value) for value in values.values()):
@@ -492,29 +495,24 @@ def _target_for(
             target = [value / total for value in target]
             return target, keys.index(label) if label in keys else target.index(max(target))
     if label in keys:
-        if (
-            unused
-            and isinstance(probabilities, dict)
-            and any(v is not None for v in probabilities.values())
-        ):
+        if unused and isinstance(given, (dict, list)) and given:
             unused()
         return [1.0 if key == label else 0.0 for key in keys], keys.index(label)
     raise DecisionDataError("gold has no usable label or probabilities")
 
 
 def _count_unused(report: dict, index: int, name) -> Callable:
-    def unused():
-        report.setdefault("unused", [0, f'row {index + 1}: "{name}"'])[0] += 1
-
-    return unused
+    return lambda: report.setdefault("unused", {}).update({(index, str(name)): None})
 
 
 def _tell_unused(report: dict) -> None:
-    count, example = report.pop("unused", (0, None))
-    if count:
+    unused = report.pop("unused", None)
+    if unused:
+        index, name = next(iter(unused))
         print(
-            f"Unsloth: the probabilities of {count:,} decisions could not be used ({example}), so they "
-            "train on their label alone. Give the question's own options numbers, at least one above 0."
+            f"Unsloth: the probabilities of {len(unused):,} decisions could not be used "
+            f'(row {index + 1}: "{name}"), so they train on their label alone. '
+            "Give the question's own options numbers, at least one above 0."
         )
 
 

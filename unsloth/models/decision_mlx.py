@@ -182,6 +182,7 @@ def _decision_dataset(
         name = None,
     ):
         report["skipped"] += 1
+        report.get("unused", {}).pop((index, str(name)), None)
         where = f"row {index + 1}" if name is None else f'row {index + 1}: "{name}"'
         skips.setdefault(reason, [0, f"{where} {reason}"])[0] += 1
 

@@ -208,6 +208,8 @@ def test_gold_labels_and_probabilities():
     assert _target(team, {"probabilities": padded}) == ([0.75, 0.25], 0)
     half = {"probabilities": {"true": 0.3, "false": None}}
     assert _target(noul, half) == ([pytest.approx(0.7), 0.3], 0)
+    empty = {"noul": 0.8, "label": "true", "probabilities": {"true": None, "false": None}}
+    assert _target(noul, empty) == ([pytest.approx(0.2), 0.8], 1)
     assert _target(team, {"probabilities": {"outage": 0, "billing": 1}}) == ([0.0, 1.0], 1)
     for label in (True, "TRUE", "True", " true"):
         assert _target(noul, label) == ([0.0, 1.0], 1)
@@ -239,8 +241,8 @@ def test_probabilities_that_cannot_be_used_are_counted():
     for fine in ({"outage": 1, "login": None}, {"outage": None}, {}, None):
         target(fine)
     assert unused == []
-    bad = [{"outage": "high"}, {"outage": 0, "billing": 0}, {"login": 1.0}]
-    assert [target(probabilities) for probabilities in bad] == [([0.0, 1.0], 1)] * 3
+    bad = [{"outage": "high"}, {"outage": 0, "billing": 0}, {"login": 1.0}, [0.9, 0.1]]
+    assert [target(probabilities) for probabilities in bad] == [([0.0, 1.0], 1)] * 4
     assert unused == bad
 
 
