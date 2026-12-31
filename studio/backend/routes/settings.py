@@ -4126,7 +4126,6 @@ def _offline_st_scan_target(model: str) -> str:
     from utils.paths import is_local_path
     from utils.security.file_security import is_scannable_cache_snapshot
 
-    # A local folder with a Hub-like name must not be judged by a cached Hub repo.
     source = None if is_local_path(model) else _cached_st_source(model)
     # Security: the gate skips a path it cannot tie to a cached repo, so scan that one by name.
     if source is None or not is_scannable_cache_snapshot(source[1]):
@@ -4529,7 +4528,6 @@ def update_embedding_model(
                     )
                 )
             )
-        # Offline the gate reads the disk, so give it the copy the loader opens.
         if evaluate_file_security(
             _offline_st_scan_target(verify_target) if local_only_load else verify_target,
             hf_token = scan_token,

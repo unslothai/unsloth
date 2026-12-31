@@ -616,7 +616,6 @@ def _is_loadable_st_snapshot(snapshot: Path, repo_id: str) -> bool:
             return False
     except OSError:
         return False
-    # An alias lookup could validate another cache root's copy, not the one loaded.
     return snapshot_is_loadable(snapshot, repo_id)
 
 

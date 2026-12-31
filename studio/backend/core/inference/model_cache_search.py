@@ -218,9 +218,6 @@ def search_other_locations(
     probe: Callable[[_C], Optional[_T]],
     active: Optional[Path] = None,
 ) -> Optional[_T]:
-    """Every location but ``active``, the cache the caller has probed already.
-
-    A location whose memoised listing names no candidate is skipped without touching the disk."""
     if active is None:
         from core.inference.stt_sidecar import _active_hf_hub_cache
         active = Path(_active_hf_hub_cache())
