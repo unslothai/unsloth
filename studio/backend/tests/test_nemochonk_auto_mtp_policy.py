@@ -115,42 +115,50 @@ def test_auto_reads_the_rollback_line_from_libllama(monkeypatch, tmp_path, has_l
     assert _spec(backend) == ("draft-mtp" if has_line else "ngram-mod")
 
 
-def _chip(
+_FILE = "/m/NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf"
+
+
+def _on(
     monkeypatch,
-    name,
+    chip,
     platform = "darwin",
+    file = _FILE,
+    **kw,
 ):
+    monkeypatch.setattr(lc, "_llama_lib_has_nemochonk_rollback", lambda _binary: True)
+    backend = _resolver(monkeypatch, **kw)
+    backend._gguf_path = file
     monkeypatch.setattr(lc.sys, "platform", platform)
-    monkeypatch.setattr(lc, "_apple_sysctl", lambda *_a, **_k: name)
+    monkeypatch.setattr(lc, "_apple_sysctl", lambda *_a, **_k: chip)
+    return backend
 
 
 @pytest.mark.parametrize("chip", ["Apple M5", "Apple M5 Pro", "Apple M5 Max"])
 def test_auto_leaves_the_drafter_out_on_an_m5(monkeypatch, chip):
     monkeypatch.delenv("UNSLOTH_NEMOCHONK_AUTO_MTP", raising = False)
     _install(monkeypatch, _FIXED, fixed_lib = True)
-    monkeypatch.setattr(lc, "_llama_lib_has_nemochonk_rollback", lambda _binary: True)
-    backend = _resolver(monkeypatch)
-    _chip(monkeypatch, chip)
+    backend = _on(monkeypatch, chip)
     assert _spec(backend) == "ngram-mod"
     assert backend.spec_fallback_reason == "mla_mtp_disabled"
-    assert _spec(_resolver(monkeypatch), "mtp") == "draft-mtp"
+    assert _spec(_on(monkeypatch, chip), "mtp") == "draft-mtp"
     monkeypatch.setenv("UNSLOTH_NEMOCHONK_AUTO_MTP", "1")
-    assert _spec(_resolver(monkeypatch)) == "draft-mtp"
+    assert _spec(_on(monkeypatch, chip)) == "draft-mtp"
 
 
 @pytest.mark.parametrize(
-    ("chip", "platform", "arch"),
+    ("chip", "kw"),
     [
-        ("Apple M4 Max", "darwin", "nemochonk"),
-        ("Apple M50", "darwin", "nemochonk"),
-        (None, "darwin", "nemochonk"),
-        ("Apple M5 Max", "linux", "nemochonk"),
-        ("Apple M5 Max", "darwin", "qwen4exp"),
+        ("Apple M4 Max", {}),
+        ("Apple M3 Ultra", {}),
+        ("Apple M50", {}),
+        (None, {}),
+        ("Apple M5 Max", {"platform": "linux"}),
+        ("Apple M5 Max", {"arch": "qwen4exp"}),
+        ("Apple M5 Max", {"file": _FILE.replace("UD-IQ2_XXS", "UD-Q4_K_XL")}),
+        ("Apple M5 Max", {"file": None}),
     ],
 )
-def test_other_chips_and_models_keep_the_drafter(monkeypatch, chip, platform, arch):
+def test_other_chips_models_and_files_keep_the_drafter(monkeypatch, chip, kw):
     monkeypatch.delenv("UNSLOTH_NEMOCHONK_AUTO_MTP", raising = False)
-    monkeypatch.setattr(lc, "_llama_lib_has_nemochonk_rollback", lambda _binary: True)
-    backend = _resolver(monkeypatch, arch = arch)
-    _chip(monkeypatch, chip, platform)
+    backend = _on(monkeypatch, chip, **kw)
     assert backend._auto_mtp_slower_than_ngram("/fake/llama-server") is False

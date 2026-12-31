@@ -30379,13 +30379,16 @@ class LlamaCppBackend:
                 cls._build_number_cache[cache_key] = build
         return build
 
+    def _nemochonk_drafter_slows_an_m5(self) -> bool:
+        """M5 Max: checking two drafted tokens takes twice as long as writing one. Without the drafter: 1.08x."""
+        return "ud-iq2_xxs" in _model_file_name(getattr(self, "_gguf_path", None)) and _apple_m5()
+
     def _auto_mtp_slower_than_ngram(self, binary: Optional[str] = None) -> bool:
         if getattr(self, "_architecture", None) not in _SLOW_AUTO_MTP_ARCHS:
             return False
         if _slow_arch_mtp_auto_enabled():
             return False
-        # M5 Max: checking two drafted tokens takes twice as long as writing one. Without the drafter: 1.08x.
-        if _apple_m5():
+        if self._nemochonk_drafter_slows_an_m5():
             return True
         try:
             binary = self._exec_path_for_launch(binary or self._find_llama_server_binary())
