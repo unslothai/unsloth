@@ -3,7 +3,7 @@
 
 import { validateHfToken } from "@/features/hf-auth";
 import { useIsCustomHfEndpoint } from "@/lib/hf-endpoint";
-import { isCompleteHfTokenShape } from "@/lib/hf-token-shape";
+import { hfTokenError, isCompleteHfTokenShape } from "@/lib/hf-token-shape";
 import { useEffect, useRef, useState } from "react";
 import { useDebouncedValue } from "./use-debounced-value";
 
@@ -95,13 +95,8 @@ export function useHfTokenValidation(token: string): HfTokenValidationState {
     );
   }, [debouncedToken, shouldValidate]);
 
-  if (normalizedToken && !normalizedToken.startsWith("hf_") && !customEndpoint) {
-    return {
-      isValid: false,
-      error: "Token must start with hf_, unless you set a custom Hugging Face endpoint.",
-      isChecking: false,
-    };
-  }
+  const formatError = normalizedToken ? hfTokenError(normalizedToken, customEndpoint) : null;
+  if (formatError) return { isValid: false, error: formatError, isChecking: false };
   if (!isCompleteHfTokenShape(normalizedToken)) return INITIAL;
   if (completed.token !== normalizedToken) {
     return { isValid: null, error: null, isChecking: true };

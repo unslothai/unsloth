@@ -15,6 +15,7 @@ const { hubFetch, resetHubRateLimits } = await import("../src/lib/hub-fetch.ts")
 const { listDatasets, listFiles, listModels, modelInfo } = await import(
   "../src/lib/hf-hub-client.ts"
 );
+const { hfTokenError } = await import("../src/lib/hf-token-shape.ts");
 const { hfApiToken } = await import("../src/features/hub/stores/hf-token-store.ts");
 
 const TOKEN = "hgr_0123456789abcdef";
@@ -61,6 +62,17 @@ test("a token without hf_ is usable only on a custom endpoint", () => {
   setHfEndpoints(RELAY, null, "modelscope");
   assert.equal(hfApiToken(TOKEN), undefined);
   assert.equal(hfApiToken(HF_TOKEN), HF_TOKEN);
+});
+
+test("the token field accepts any clean token on a custom endpoint only", () => {
+  assert.match(hfTokenError(TOKEN, false) ?? "", /must start with hf_/);
+  assert.equal(hfTokenError(HF_TOKEN, false), null);
+  assert.equal(hfTokenError(TOKEN, true), null);
+  setHfEndpoints(MIRROR);
+  for (const pasted of [`\u201c${TOKEN}\u201d`, `${TOKEN}\n${TOKEN}`, "two words"]) {
+    assert.ok(hfTokenError(pasted, true));
+    assert.equal(hfApiToken(pasted), undefined);
+  }
 });
 
 test("every SDK listing sends the custom token to the custom endpoint", async () => {
