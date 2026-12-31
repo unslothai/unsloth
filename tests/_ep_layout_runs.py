@@ -103,7 +103,7 @@ trainer = trl.SFTTrainer(
         per_device_train_batch_size = 2, gradient_accumulation_steps = accumulate, max_length = 64,
         dataset_num_proc = 1, learning_rate = 1e-2 if fixture == "qwen3_moe" and "qlora" not in mode else 1e-3, report_to = "none", logging_steps = 1, disable_tqdm = True,
         max_grad_norm = 0.0 if "noclip" in mode else 1.0,
-        adam_epsilon = 1e-4 if "fp32" in mode else 1e-8,  # 1e-8 blows rounding of near-zero gradients up to full steps
+        adam_epsilon = 1e-4 if "fp32" in mode or "fp8" in mode else 1e-8,  # 1e-8 blows rounding of near-zero gradients up to full steps
         save_strategy = "no" if resume != "-" else "steps", save_steps = 2, seed = 425,
         **(dict(router_aux_loss_coef = None if fixture == "gemma4" or "noaux" in mode else 0.05) if hasattr(trl.SFTConfig, "router_aux_loss_coef") else {}),
     ),
@@ -308,7 +308,8 @@ def _launch(out, name, world, layout, args):
     )
     if "keep" in args[3]:
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
-    if "bf16" in args[3]:
+    # A CPU without bfloat16 loads float32 otherwise; Unsloth reads this once, while it is imported.
+    if any(name in args[3] for name in ("bf16", "fp8", "int8")):
         env["UNSLOTH_CPU_BF16"] = "1"
     if "fp32" in args[3]:  # 4-bit experts compute in bfloat16 otherwise
         env["UNSLOTH_CPU_BF16"] = "0"
