@@ -185,7 +185,6 @@ def mask_is_empty(mask: Any) -> bool:
     return mask.convert("L").getbbox() is None
 
 
-# How much of a soft edge beyond the mark a pixel takes, by its alpha: all when opaque, none below 224.
 _SOLID = [min(255, max(0, (alpha - 223) * 8)) for alpha in range(256)]
 
 
@@ -195,9 +194,7 @@ def overlay_with_mask(
     mask: Any,
     marked: Any = None,
 ) -> Any:
-    """A redraw decodes the whole picture, so the source is put back where the mask is black.
-
-    ``marked``: the mask as it was drawn, when ``mask`` has a soft edge that goes beyond it."""
+    """Puts the source back where ``mask`` is black; ``marked`` is the mask as drawn, before its soft edge."""
     from PIL import Image, ImageChops
 
     if not isinstance(image, Image.Image):

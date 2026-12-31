@@ -555,7 +555,6 @@ def test_a_transparent_picture_stays_transparent_outside_the_mask(
     assert _FakeInpaintPipe.last_kwargs["image"].mode == "RGB"
     out = np.asarray(image)
     assert image.mode == "RGBA" and tuple(out[120, 110]) == (0, 200, 0, 255)
-    # Also right beside the mask: no soft edge reaches into what is not opaque.
     assert np.array_equal(out[mask == 0], picture[mask == 0])
     opaque = _picture_job((64, 64), (0, 0, 32, 32))[0]
     assert backend.generate(**opaque)["images"][0].mode == "RGB"
@@ -590,7 +589,6 @@ def _cut_out(rim = 128, solid = 255):
     ImageDraw.Draw(alpha).ellipse((41, 41, 215, 215), fill = solid)
     source = Image.new("RGBA", alpha.size, (20, 50, 80, 0))
     source.putalpha(alpha)
-    # The model draws the subject in another colour, on the white it was shown.
     drawn = Image.new("RGB", alpha.size, "white")
     drawn.paste((180, 10, 30), mask = alpha)
     return source, drawn
@@ -633,11 +631,9 @@ def test_a_mark_near_the_edge_of_a_cut_out_shows_no_backdrop_beside_it(way, left
     for _ in range(3):
         out = edit(out)
         assert np.array_equal(np.asarray(out)[clear], was[clear])
-    # On the subject the edit still fades out beyond the mark.
     row = np.asarray(out)[:, 128]
     assert tuple(row[128]) == (180, 10, 30, 255)
     assert 20 < row[156, 0] < 180 and tuple(row[190]) == tuple(was[190, 128])
-    # What was marked on the clear part is drawn, as before.
     if left < 40 and way == "strip":
         assert np.asarray(out)[128, 38, 3] == 255
 
