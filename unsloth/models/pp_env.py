@@ -1697,8 +1697,12 @@ def _window_rows(
     ):
         # Planned from dp-shared lengths: a replica's i-th longest row is at most the shared i-th, so its rows fit.
         best = _pack_plan(plan_lengths, per_mb, p, floor, cap, launch, width)
+        # Rounded up to a whole bucket a packed row may cost a little more than padded ones: a run that changes between
+        # the two forms compiles every layer again.
         if best is not None and (
-            over or best[0] < _fold_cost(plan, plan_lengths, per_mb, p, launch)
+            over
+            or best[0] - (max(best[1], floor) + p - 1) * _PACK_BUCKET
+            <= _fold_cost(plan, plan_lengths, per_mb, p, launch)
         ):
             packed = (best[1], best[2], best[3][: len(rows)], floor)
     return rows, per_mb, plan, packed
