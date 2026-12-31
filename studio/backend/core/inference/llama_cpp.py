@@ -6636,7 +6636,7 @@ class _FileCheck:
 
     def close(self) -> None:
         self._closed = True
-        self.pending = False
+        self.pending = self.awaited = False
 
 
 def _with_gguf_load_marker(load: Callable):
@@ -78039,11 +78039,12 @@ class LlamaCppBackend:
         except DamagedModelFile:
             self._kill_process()
             raise
-        if not healthy:
-            return False
+        # Before a failed start is returned: its caller would start the server again or report an error.
         if cancelled() or self._spawn_is_stale():
             logger.info("Load cancelled while its files were checked")
             self._health_wait_cancelled = True
+            return False
+        if not healthy:
             return False
         check.log_times(began, ended)
         return not waited or (self._process is not None and self._process.poll() is None)
