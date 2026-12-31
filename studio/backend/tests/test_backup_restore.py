@@ -1572,6 +1572,24 @@ def test_rewind_uses_the_restored_chat_folder(root, tmp_path, monkeypatch, desti
         assert undo.recreated == ["trip.txt"] and restored.read_bytes() == b"saved"
 
 
+def test_rechecking_restored_files_does_not_spend_the_capture_budget(root, tmp_path, monkeypatch):
+    from core.inference import file_history
+
+    original = _chat_makes("chat", {})
+    _tracked_creation(root, original)
+    _tracked_creation(root, original, "later.txt", turn = "later")
+    made = _back_up(root)
+    home = _other_computer(tmp_path, monkeypatch)
+    restore.stage(made)
+    assert _restart()["ok"]
+    monkeypatch.setattr(file_history, "CALL_BUDGET_BYTES", len(b"saved"))
+    history = file_history.FileHistory(str(home / "file_history"))
+    with closing(history._db):
+        args = ("chat", ["question", "later"], tools._history_walk)
+        assert sorted(history.rewind(*args, dry_run = True).deleted) == ["later.txt", "trip.txt"]
+        assert sorted(history.rewind(*args).deleted) == ["later.txt", "trip.txt"]
+
+
 @pytest.mark.parametrize("case", ["custom", "legacy", "collision"])
 def test_restore_never_guesses_or_merges_chat_history(root, tmp_path, monkeypatch, case):
     original = _chat_makes("chat", {})
