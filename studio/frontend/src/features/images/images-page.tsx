@@ -2134,6 +2134,8 @@ export function ImagesPage({
   const [hires, setHires] = useState<HiresChoice>(HIRES_OFF);
   // "" holds a cleared reference slot so the others do not renumber.
   const [referenceImages, setReferenceImages] = useState<string[]>([]);
+  const latestReferences = useRef(referenceImages);
+  latestReferences.current = referenceImages;
   const [referenceResolution, setReferenceResolution] = useState<number | null>(null);
   const [keepReferenceDetail, setKeepReferenceDetail] = useState(false);
   const [editSizing, setEditSizing] = useState<EditSizing>("source");
@@ -4767,25 +4769,38 @@ export function ImagesPage({
     [pickVersion],
   );
   const applyEditSource = useCallback(
-    (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction?: string) => {
+    (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction = "", references?: string[]) => {
       if (tool && !isWorkflowEnabled(tool, supported)) {
         toast.info("The loaded model cannot do this. Pick another model.");
         return false;
       }
       const target = tool ?? PICTURE_TOOLS.find((id) => isWorkflowEnabled(id, supported));
       if (target) setWorkflow(target);
-      if (instruction?.trim()) {
-        const next = target ?? "edit";
-        const before = latestPrompts.current[next];
-        setPromptFor(next, instruction);
-        if (before.trim() && before !== instruction) {
-          toast("Your text was replaced", {
-            action: {
-              label: "Undo",
-              onClick: () => setPromptFor(next, (now) => now === instruction ? before : now),
-            },
-          });
+      const next = target ?? "edit";
+      const before = latestPrompts.current[next];
+      const hasText = instruction.trim() !== "";
+      const replaceText = hasText && before !== instruction;
+      const previous = latestReferences.current;
+      const takePictures = references && (hasText || references.length > 0) && (!tool || tool === "reference");
+      const replacePictures = takePictures &&
+        (previous.length !== references.length || references.some((url, i) => url !== previous[i]));
+      if (takePictures) {
+        for (const slot of arriving.slots) {
+          if (slot !== "control") dropArriving(slot);
         }
+      }
+      if (replaceText) setPromptFor(next, instruction);
+      if (replacePictures) setReferenceImages(references);
+      if ((replaceText && before.trim()) || (replacePictures && previous.some(Boolean))) {
+        toast(replacePictures ? "Your image edit was replaced" : "Your text was replaced", {
+          action: {
+            label: "Undo",
+            onClick: () => {
+              if (replaceText) setPromptFor(next, (now) => now === instruction ? before : now);
+              if (replacePictures) setReferenceImages((now) => now === references ? previous : now);
+            },
+          },
+        });
       }
       handleInitChange(dataUrl, galleryId);
       showSource(galleryId, tool === "upscale" ? (image) => setPromptFor("upscale", image.prompt) : undefined);
@@ -4800,7 +4815,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [supported, setWorkflow, setPromptFor, handleInitChange, showSource],
+    [supported, setWorkflow, setPromptFor, handleInitChange, showSource, arriving.slots, dropArriving],
   );
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
   // Held until workflows are known, or a later snap to Create drops the source.
@@ -4812,7 +4827,7 @@ export function ImagesPage({
     const source = useImageEditHandoffStore.getState().take();
     if (!source) return;
     editRequest.current += 1;
-    if (applyEditSource(source.dataUrl, source.galleryId, source.tool, source.prompt)) setViewing(null);
+    if (applyEditSource(source.dataUrl, source.galleryId, source.tool, source.prompt, source.references)) setViewing(null);
   }, [pendingLibraryEdit, capabilitiesKnown, applyEditSource, setViewing]);
   const handleStarter = (entry: StarterEntry, option: StarterOption) => {
     if (busy !== null) return;
