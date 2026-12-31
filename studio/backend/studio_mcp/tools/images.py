@@ -184,7 +184,10 @@ async def _installed_loras(caller: Caller, picks: list[LoraPick]) -> list[dict[s
 
 async def generate_image(
     prompt: str,
-    negative_prompt: Optional[str] = None,
+    negative_prompt: Annotated[
+        Optional[str],
+        Field(description = "What to avoid; left out, the model's own text, empty for none."),
+    ] = None,
     width: Optional[int] = None,
     height: Optional[int] = None,
     steps: Optional[int] = None,

@@ -7004,6 +7004,12 @@ class SdCppDiffusionBackend:
                 cfg_scale, flux_guidance = _map_guidance(state.family, guidance)
                 if cfg_scale <= 1.0:
                     negative_prompt = None
+                elif negative_prompt is None:
+                    from core.inference.diffusion import _default_negative_prompt
+                    ran = workflow if conditioned else redraw.workflow if redraw else "txt2img"
+                    negative_prompt = _default_negative_prompt(
+                        state, workflow = "hires" if hires_plan is not None else ran
+                    )
                 lora_resolved: list = []
                 active_loras = [(i, w) for (i, w) in (loras or []) if w != 0]
                 if active_loras:
@@ -8452,7 +8458,7 @@ class SdCppDiffusionBackend:
                 "For transparent output on the native engine, raise Guidance above 1 (upstream uses 6)."
             )
         conditioning["notes"] = notes
-        from core.inference.diffusion import _generation_defaults_for
+        from core.inference.diffusion import _default_negative_prompt, _generation_defaults_for
 
         lora_reason = diffusion_lora.lora_unavailable_reason(
             engine = "sd_cpp", family = state.family.name, model_kind = "gguf", transformer_quant = None
@@ -8496,6 +8502,10 @@ class SdCppDiffusionBackend:
             "supports_controlnet": False,
             "supports_negative_prompt": state.family.name not in _EMBEDDED_GUIDANCE_FAMILIES,
             "negative_prompt_min_guidance": _negative_prompt_guidance_threshold(state.family),
+            "default_negative_prompt": _default_negative_prompt(state),
+            "default_negative_prompt_workflows": list(
+                state.family.default_negative_prompt_workflows
+            ),
             "supports_guidance": True,
             "supports_live_preview": bool(
                 state.server is not None

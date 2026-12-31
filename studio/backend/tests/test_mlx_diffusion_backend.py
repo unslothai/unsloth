@@ -246,6 +246,24 @@ def test_status_reports_the_guidance_controls(env, monkeypatch, guided, threshol
     assert status.supports_live_preview is False
 
 
+def test_a_guided_request_gets_the_models_text_unless_it_names_one(env, monkeypatch):
+    from dataclasses import replace
+
+    backend, runtime, _calls = env
+    monkeypatch.setattr(runtime, "supports_guidance", lambda model: True)
+    _load(backend)
+    backend._state.family = replace(backend._state.family, default_negative_prompt = "smudges")
+    assert backend.status()["default_negative_prompt"] == "smudges"
+    size = dict(prompt = "x", width = 256, height = 256, steps = 1, seed = 1)
+    for asked, kept in (
+        (dict(guidance = 4.0), "smudges"),
+        (dict(guidance = 4.0, negative_prompt = "rain"), "rain"),
+        (dict(guidance = 4.0, negative_prompt = ""), None),
+        (dict(guidance = 1.0), None),
+    ):
+        assert backend.generate(**size, **asked)["negative_prompt"] == kept
+
+
 def test_conversion_is_cached_across_loads(env):
     backend, runtime, calls = env
     _load(backend)
