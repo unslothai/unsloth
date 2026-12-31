@@ -267,9 +267,7 @@ def test_saved_experts_have_the_names_of_the_checkpoint(tmp_path, monkeypatch, b
     got = load_file(os.path.join(saved, "model.safetensors"))
     want = load_file(os.path.join(path, "model.safetensors"))
     scales = {k: want.pop(k) for k in list(want) if k.endswith("weight_scale")}
-    if (
-        build == "_mixtral"
-    ):  # it writes the names of its own checkpoints, with one w1 / w2 / w3 per expert
+    if build == "_mixtral":
         assert any(".block_sparse_moe.experts.0.w1.weight" in name for name in got)
     assert got.keys() == want.keys()
     for name, value in want.items():

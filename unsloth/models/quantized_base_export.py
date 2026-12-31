@@ -413,7 +413,6 @@ def _targets(conversion):
 
 
 def with_expert_merges(model, conversions):
-    """The conversions plus transformers' own expert merges: saved, a joined stack becomes one tensor per expert again."""
     return _with_released(model, conversions, set(), True)
 
 
@@ -436,7 +435,6 @@ def _decodes(conversion):
 
 
 def _experts_were_decoded(model):
-    """transformers decoded and joined compressed-tensors experts; it raises when save_pretrained undoes that."""
     return quantized_base_format(model) != "fp8" and any(
         _decodes(c) and any(f".{name}".endswith(_EXPERT_STACKS) for name in _targets(c))
         for c in vars(model).get("_weight_conversions") or ()
@@ -444,7 +442,7 @@ def _experts_were_decoded(model):
 
 
 def _release_conversions(model):
-    """Load conversions without the expert merge or the quantizer's decode, which save_pretrained cannot undo."""
+    """Load conversions without the quantizer's decode, which save_pretrained cannot undo."""
     conversions = vars(model).get("_weight_conversions")
     wanted = {_targets(c) for c in conversions or () if _decodes(c)}
     per_expert = getattr(model, "_unsloth_per_expert_checkpoint", False)
