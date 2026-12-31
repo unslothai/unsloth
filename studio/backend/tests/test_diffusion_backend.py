@@ -9432,6 +9432,7 @@ def _two_cuda_cards(monkeypatch, capabilities):
         "get_device_capability": lambda device = None: capabilities[index(device)],
     }.items():
         monkeypatch.setattr(torch.cuda, name, value, raising = False)
+    monkeypatch.setattr(torch.accelerator, "set_device_index", set_device)
     monkeypatch.setattr(torch.version, "hip", None, raising = False)
     monkeypatch.setattr(
         "utils.hardware.hardware._context_free_cuda_memory_info", lambda i, total: total - (2 << 30)
