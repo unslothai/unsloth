@@ -1871,7 +1871,8 @@ def test_a_backup_with_damaged_client_preferences_restores_with_defaults(root, d
     from utils import device_sync_settings as sync
 
     _setting("before")
-    with sqlite3.connect(root / "studio.db") as conn:
+    # Closed before the restore: Windows cannot replace an open file.
+    with closing(sqlite3.connect(root / "studio.db")) as conn, conn:
         conn.execute(
             "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)",
             (sync.CLIENT_PREFERENCES_KEY, damaged),
