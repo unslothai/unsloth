@@ -171,6 +171,29 @@ def test_the_setting_returns_after_an_error(tmp_path):
     assert "prepare_data_loader" not in vars(trainer.accelerator)
 
 
+def test_a_subclass_with_its_own_loader_method(tmp_path):
+    class Own(Trainer):
+        def get_train_dataloader(self):
+            return super().get_train_dataloader()
+
+    trainer = make(DataCollatorForVisionThings(), tmp_path)
+    trainer.__class__ = Own
+    assert len(read(trainer.get_train_dataloader())[0]["pixel_values"]) == 2 * PATCHES + 1
+
+
+def test_an_accelerator_without_the_setting_is_left_alone():
+    class Older:
+        accelerator, data_collator = object(), DataCollatorForVisionThings()
+
+        def get_train_dataloader(self):
+            return "loader"
+
+        get_eval_dataloader = get_train_dataloader
+
+    streamed_pictures.keep_streamed_pictures_whole(Older)
+    assert Older().get_train_dataloader() == Older().get_eval_dataloader() == "loader"
+
+
 @pytest.mark.parametrize("workers", [0, 2])
 def test_resume_continues_with_the_next_rows(tmp_path, workers):
     def run(**resume):
