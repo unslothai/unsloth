@@ -944,11 +944,10 @@ def _no_sandbox_mover_outlives_its_test(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _no_token_count_outlives_its_test(monkeypatch):
-    """A finished call books its tokens on a thread, which would write into the next test's database."""
     yield
     usage_cap = sys.modules.get("core.inference.usage_cap")
     if usage_cap is not None:
-        # Twice: a call cancelled while it opens books its refund from this same thread.
+        # Twice: a call cancelled while it opens books its refund from the ledger thread.
         for _ in range(2):
             usage_cap._ledger.submit(lambda: None).result(timeout = 30)
 
