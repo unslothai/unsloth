@@ -573,6 +573,23 @@ def test_the_opener_id_is_looked_up_once_and_only_for_an_lfm_template(monkeypatc
     assert len(_FakeTokenizeClient.calls) == 1
 
 
+def test_only_single_token_openers_of_the_template_are_banned(monkeypatch):
+    from core.inference import llama_cpp
+
+    backend, _payloads = _backend_and_payloads(monkeypatch, [])
+    _FakeTokenizeClient.calls = []
+    monkeypatch.setattr(llama_cpp.httpx, "Client", _FakeTokenizeClient)
+    backend._chat_template = "{{ '<|im_start|>' }}"
+    assert backend.tool_call_opener_ids() == []
+    assert _FakeTokenizeClient.calls == []
+    # The fake splits every opener but LFM's into two tokens.
+    backend._chat_template = "{{ '<tool_call>' }}{{ '<|tool_call_start|>[' }}"
+    assert backend.tool_call_opener_ids() == [10]
+    assert backend.tool_call_opener_ids() == [10]
+    assert [body["content"] for _url, body in _FakeTokenizeClient.calls] == ["<tool_call>", START]
+    assert backend._final_pass_call_opener_id() == 10
+
+
 @pytest.mark.parametrize(
     "user_bias, expected",
     [
