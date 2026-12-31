@@ -45,6 +45,8 @@ export interface MediaGenerationPresetsOptions<Params extends object> {
   kind: MediaGenerationKind;
   defaultParams: Params;
   currentParams: Params;
+  /** What a reopened page gets, when that differs from what the form shows. */
+  keptParams?: Params;
   applyParams: (params: Params) => Params;
   normalizeParams?: (params: Params) => unknown;
   // false: reopening loads the active named preset, not unsaved edits.
@@ -58,6 +60,7 @@ export function useMediaGenerationPresets<Params extends object>({
   kind,
   defaultParams,
   currentParams,
+  keptParams = currentParams,
   applyParams,
   normalizeParams,
   restoreWorkingParams = true,
@@ -265,10 +268,10 @@ export function useMediaGenerationPresets<Params extends object>({
 
   const settings = useMemo<MediaGenerationPresetState<Params>>(
     () => ({
-      currentParams,
+      currentParams: keptParams,
       activePreset,
     }),
-    [activePreset, currentParams],
+    [activePreset, keptParams],
   );
   useLayoutEffect(() => {
     // The unload flush must use the same snapshot as the timed save.

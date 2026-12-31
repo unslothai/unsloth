@@ -477,8 +477,8 @@ import {
   matchSizeChoosable,
   matchSizeOmitted,
   maxAdditionalImages,
-  raiseToEditResolution,
-  type ReferenceRaise,
+  ownCanvas,
+  type SizeChange,
   editOutputSize,
   snapbackRequest,
   resolveEditSize,
@@ -486,7 +486,7 @@ import {
   processorEditNote,
   seedMatchResolution,
   seedReferenceResolution,
-  sizeAfterReference,
+  sizeForModel,
   smallEditStart,
   withLocalizedHint,
   withTransparencyPrompt,
@@ -1896,6 +1896,7 @@ type PickRevert = {
     aspect: string;
     portrait: boolean;
     page: PageSize | null;
+    change?: SizeChange | null;
     chosen: boolean;
     applied: { width: number; height: number };
   };
@@ -2055,23 +2056,27 @@ export function ImagesPage({
   const pickAwaitsSize = useRef(false);
   const pageSize = useRef<PageSize | null>({ ...DEFAULT_RESOLUTION, fromLoad: false });
   const quantRevert = useRef<PickRevert | null>(null);
-  const formSize = useRef({ width, height, aspect, portrait });
+  const [sizeChange, setSizeChange] = useState<SizeChange | null>(null);
+  const formSize = useRef({ width, height, aspect, portrait, change: sizeChange });
   useLayoutEffect(() => {
-    formSize.current = { width, height, aspect, portrait };
-    if (!sameSize(pageSize.current, formSize.current)) pageSize.current = null;
+    formSize.current = { width, height, aspect, portrait, change: sizeChange };
+    if (!sameSize(pageSize.current, ownCanvas(formSize.current, sizeChange))) pageSize.current = null;
     const pick = quantRevert.current;
     if (pick?.canvas && !sameSize(pick.canvas.applied, formSize.current)) pick.canvas = undefined;
-  }, [width, height, aspect, portrait]);
+  }, [width, height, aspect, portrait, sizeChange]);
   // Picking the shown size changes no state, so the effect above misses it.
   const sizeChosen = useRef(false);
   const chooseSize = useCallback(() => {
     if (quantRevert.current) quantRevert.current.canvas = undefined;
     pageSize.current = null;
     sizeChosen.current = true;
+    const byHand = useImageWorkflowStore.getState().workflow === "reference";
+    setSizeChange((cur) => ({ key: cur?.key ?? null, byHand }));
   }, []);
   const setPageSize = useCallback((size: PageSize | null) => {
     pageSize.current = size;
     sizeChosen.current = false;
+    setSizeChange((cur) => cur && { key: cur.key });
   }, []);
   const restoredRecipe = useRef<(RestoredRecipe<GalleryImage> & { shown: RecipeForm }) | null>(null);
   const restoredFrom = useRef<GalleryImage | null>(null);
@@ -2103,6 +2108,7 @@ export function ImagesPage({
         setHeight(r.canvas.height);
         setAspect(r.canvas.aspect);
         setPortrait(r.canvas.portrait);
+        setSizeChange(r.canvas.change ?? null);
       }
     }
     pickRecipeSuperseded.current = null;
@@ -2176,9 +2182,10 @@ export function ImagesPage({
   latestReferences.current = referenceImages;
   const [referenceResolution, setReferenceResolution] = useState<number | null>(null);
   const [keepReferenceDetail, setKeepReferenceDetail] = useState(false);
+  const [chosenDetail, setChosenDetail] = useState<number | null>(null);
   const [editSizing, setEditSizing] = useState<EditSizing>("source");
   const [matchResolution, setMatchResolution] = useState(1024);
-  const [referenceRaise, setReferenceRaise] = useState<ReferenceRaise | null>(null);
+  const [chosenMatch, setChosenMatch] = useState<number | null>(null);
   const [pickedLocalizedMode, setLocalizedMode] = useState<LocalizedEditMode | null>(null);
   const [localizedLayer, setLocalizedLayer] = useState<PaintedLayer | null>(null);
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
@@ -2647,6 +2654,7 @@ export function ImagesPage({
     setAspect(matched.key);
     setPortrait(matched.portrait);
   }, []);
+  const ownSize = ownCanvas({ width, height, aspect, portrait }, sizeChange);
   const localRecipe = useRef<{ steps: number; guidance: number; width: number; height: number } | null>(null);
   const pickExternal = useCallback(
     (id: string | null, models = connectedImageModels) => {
@@ -2655,15 +2663,18 @@ export function ImagesPage({
         computer: defaults,
         leavesComputer: Boolean(remote || lost),
         kept: localRecipe.current,
-        now: { steps, guidance, width, height },
+        now: { steps, guidance, width: ownSize.width, height: ownSize.height },
         local: localDefaultRecipe,
       });
       localRecipe.current = kept;
-      if (apply) applyRecipe(apply);
+      if (apply) {
+        applyRecipe(apply);
+        setSizeChange(null);
+      }
       cloudBeforePick.current = null;
       setExternalModelId(id);
     },
-    [applyRecipe, connectedImageModels, localDefaultRecipe, lost, remote, setExternalModelId, steps, guidance, width, height],
+    [applyRecipe, connectedImageModels, localDefaultRecipe, lost, remote, setExternalModelId, steps, guidance, ownSize.width, ownSize.height],
   );
   useEffect(() => {
     if (externalModelId === null) localRecipe.current = null;
@@ -2747,11 +2758,17 @@ export function ImagesPage({
     }),
     [familyNegative],
   );
+  // The page reopens in Create, so it keeps the size from before Reference raised it.
+  const keptParams = useMemo(
+    () => ({ ...imagePresetParams, width: ownSize.width, height: ownSize.height }),
+    [imagePresetParams, ownSize.width, ownSize.height],
+  );
   const imagePresets = useMediaGenerationPresets({
     deferRecipeSave,
     kind: "image",
     defaultParams: imageDefaultRecipe,
     currentParams: imagePresetParams,
+    keptParams,
     applyParams: applyImagePresetParams,
     normalizeParams: normalizeImagePresetParams,
   });
@@ -2814,11 +2831,13 @@ export function ImagesPage({
       setGuidance(applied.guidance);
       // Only settings saved for this model replace a size chosen by hand.
       const keepsSize = sizeChosen.current && !(saved?.width && saved.height);
+      const page = pageSize.current;
+      const lastModelsSize = page && !page.fromLoad && !sameSize(page, DEFAULT_RESOLUTION);
       const nativeSize = keepsSize
         ? null
         : published?.width && published.height
           ? { width: published.width, height: published.height }
-          : defaultSizeFor(recipeKey);
+          : (defaultSizeFor(recipeKey) ?? (lastModelsSize ? DEFAULT_RESOLUTION : null));
       if (nativeSize) {
         // Re-picks share one rollback to the size before the first pick.
         const beforeSize = revert?.canvas ?? {
@@ -2840,6 +2859,7 @@ export function ImagesPage({
         revert.appliedGuidance = applied.guidance;
       }
       const before = formSettings.current;
+      const { change } = formSize.current;
       const after = { ...before, ...applied, ...nativeSize };
       if (sameSettings(before, after) || sameSettings(before, UNTOUCHED_SETTINGS)) return;
       announceModelSettings("image", model, after, () => {
@@ -2848,6 +2868,7 @@ export function ImagesPage({
         heldLoraRecipe.current = null;
         chooseSize();
         applyRecipe(before);
+        setSizeChange(change);
       });
     },
     [applyRecipe, claimImageRecipe, chooseSize, familyOverride, imageFormClaimId, modelSelectionAction, setPageSize],
@@ -3546,9 +3567,10 @@ export function ImagesPage({
     }
     if (typeof image.reference_resolution === "number") {
       setReferenceResolution(image.reference_resolution);
+      setChosenDetail(null);
     }
     // The recorded size is the picture's own, so opening Reference must not raise it.
-    if (reopened === "reference") setReferenceRaise({ key: buildKeyOf(status) ?? "" });
+    setSizeChange((cur) => ({ key: reopened === "reference" ? (buildKeyOf(status) ?? "") : (cur?.key ?? null) }));
     if (reopened === "edit") showSnapback(typeof image.snapback === "boolean");
     if (shown.editSizing) setEditSizing(shown.editSizing);
     const control = controlnetFromRecipe(image.controlnet);
@@ -3905,7 +3927,7 @@ export function ImagesPage({
       setEnhanceOverrideState((cur) => cur && { ...cur, family: loaded.family ?? "" });
     }
     setKeepReferenceDetail(typeof recipe.reference_resolution === "number");
-    if (recipeWorkflowTab(recipe.workflow) === "reference") setReferenceRaise({ key: buildKeyOf(loaded) ?? "" });
+    if (recipeWorkflowTab(recipe.workflow) === "reference") setSizeChange({ key: buildKeyOf(loaded) ?? "" });
     const own = recipeForm(recipe, sizeLimitsFrom(loaded.conditioning), loaded.hires);
     setHires((cur) => (cur === shown.hires ? own.hires : cur));
     setEditSizing((cur) => (own.editSizing && cur === shown.editSizing ? own.editSizing : cur));
@@ -4419,7 +4441,9 @@ export function ImagesPage({
     if (!residentSeeded.current) {
       residentSeeded.current = true;
       if (imagePresets.storedRecipe) {
-        if (loadStartSize && !sameSize(formSize.current, loadStartSize)) chooseSize();
+        const { width, height } = loadStartSize ?? localDefaultRecipe;
+        if (!sameSize(formSize.current, { width, height })) chooseSize();
+        else setPageSize({ width, height, fromLoad: loadStartSize !== null && !ownStartSize });
         if (!storedRecipeIsChosen(formSettings.current)) {
           setSteps(localDefaultRecipe.steps);
           setGuidance(localDefaultRecipe.guidance);
@@ -4428,6 +4452,11 @@ export function ImagesPage({
       }
     }
     setPendingModelDefaults(null);
+    if (sizeChosen.current && !ownStartSize) {
+      setSteps(localDefaultRecipe.steps);
+      setGuidance(localDefaultRecipe.guidance);
+      return;
+    }
     // Its canvas is read from the engaged build, so a declined quant request keeps 1024.
     setPageSize({
       width: localDefaultRecipe.width,
@@ -4435,7 +4464,7 @@ export function ImagesPage({
       fromLoad: loadStartSize !== null && !ownStartSize,
     });
     applyRecipe(localDefaultRecipe);
-    setReferenceRaise(null);
+    setSizeChange(null);
   }, [
     applyRecipe,
     localDefaultRecipe,
@@ -6192,69 +6221,43 @@ export function ImagesPage({
       }).width;
       const allowed = status.conditioning?.reference_resolutions ?? [];
       if (!keepReferenceDetail || referenceResolution === null || !allowed.includes(referenceResolution)) {
-        setReferenceResolution(seedReferenceResolution(allowed, tier));
+        setReferenceResolution(
+          chosenDetail !== null && allowed.includes(chosenDetail) ? chosenDetail : seedReferenceResolution(allowed, tier),
+        );
       }
+      const { maxSide } = sizeLimitsFrom(status.conditioning ?? null);
       setMatchResolution(
-        seedMatchResolution(
-          smallEditStart(status) ?? tier,
-          status.conditioning?.edit_output_resolution,
-          sizeLimitsFrom(status.conditioning ?? null).maxSide,
-        ),
+        chosenMatch !== null && chosenMatch <= maxSide
+          ? chosenMatch
+          : seedMatchResolution(smallEditStart(status) ?? tier, status.conditioning?.edit_output_resolution, maxSide),
       );
     }
   }
 
   if (keepReferenceDetail) setKeepReferenceDetail(false);
 
-  // Fit before the Reference raise so it starts from the fitted size.
   const limitsKey =
     external || status?.loaded ? `${sizeLimits.multiple}|${sizeLimits.maxSide}|${sizeLimits.maxPixels}` : null;
   const [fittedLimits, setFittedLimits] = useState(limitsKey);
-  let fittedWidth = width;
-  let fittedHeight = height;
-  if (limitsKey !== null && limitsKey !== fittedLimits) {
-    setFittedLimits(limitsKey);
-    const fitted = fitSize(width, height, sizeLimits);
-    if (fitted.width !== width) setWidth(fitted.width);
-    if (fitted.height !== height) setHeight(fitted.height);
-    if (fitted.width !== width || fitted.height !== height) {
-      const shape = matchAspect(fitted.width, fitted.height);
+  const refit = limitsKey !== null && limitsKey !== fittedLimits;
+  if (refit) setFittedLimits(limitsKey);
+  // Every tool shares Width and Height: what Reference or a model's limits changed goes back on leaving them.
+  const openModel = external ? `connected:${externalModelId}` : buildKey;
+  const resized = sizeForModel({ width, height, aspect, portrait }, sizeChange, {
+    key: workflow === "reference" ? openModel : null,
+    refit,
+    editOutputResolution: conditioning?.edit_output_resolution,
+    limits: sizeLimits,
+  });
+  if (resized) {
+    const { size, change } = resized;
+    setSizeChange(change);
+    if (size.width !== width || size.height !== height) {
+      const shape = "aspect" in size ? { key: size.aspect, portrait: size.portrait } : matchAspect(size.width, size.height);
+      setWidth(size.width);
+      setHeight(size.height);
       setAspect(shape.key);
       setPortrait(shape.portrait);
-    }
-    fittedWidth = fitted.width;
-    fittedHeight = fitted.height;
-  }
-
-  // Create shares Width / Height, so leaving Reference restores them unless changed.
-  const referenceKey = workflow === "reference" && buildKey ? buildKey : null;
-  if (referenceKey !== null && referenceKey !== referenceRaise?.key) {
-    const raised = raiseToEditResolution(
-      fittedWidth,
-      fittedHeight,
-      status?.conditioning?.edit_output_resolution,
-      sizeLimits,
-    );
-    setReferenceRaise({
-      key: referenceKey,
-      raised: raised ?? undefined,
-      from: raised ? { width: fittedWidth, height: fittedHeight, aspect, portrait } : undefined,
-    });
-    if (raised) {
-      setWidth(raised.width);
-      setHeight(raised.height);
-      const m = matchAspect(raised.width, raised.height);
-      setAspect(m.key);
-      setPortrait(m.portrait);
-    }
-  } else if (referenceKey === null && referenceRaise?.from) {
-    const restore = sizeAfterReference(width, height, referenceRaise);
-    setReferenceRaise(restore ? null : { key: referenceRaise.key });
-    if (restore) {
-      setWidth(restore.width);
-      setHeight(restore.height);
-      setAspect(restore.aspect);
-      setPortrait(restore.portrait);
     }
   }
 
@@ -6419,7 +6422,10 @@ export function ImagesPage({
       >
         <Select
           value={String(referenceResolution)}
-          onValueChange={(v) => setReferenceResolution(Number(v))}
+          onValueChange={(v) => {
+            setReferenceResolution(Number(v));
+            setChosenDetail(Number(v));
+          }}
         >
           <SelectTrigger aria-label="Reference detail">
             <SelectValue />
@@ -9502,7 +9508,10 @@ export function ImagesPage({
                       {editSizing === "source" && matchSizeChoosable(loadedFamily) && (
                         <Select
                           value={String(matchResolution)}
-                          onValueChange={(v) => setMatchResolution(Number(v))}
+                          onValueChange={(v) => {
+                            setMatchResolution(Number(v));
+                            setChosenMatch(Number(v));
+                          }}
                         >
                           <SelectTrigger aria-label="Match size" className="w-[calc(120px*var(--ui-space-scale,1))]">
                             <SelectValue />
