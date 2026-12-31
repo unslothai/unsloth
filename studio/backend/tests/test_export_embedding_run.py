@@ -12,7 +12,7 @@ import types
 import pytest
 
 import routes.models as models_routes
-from core.export import embedding
+from core.export import embedding, fp32_decay
 
 try:
     from .test_export_adapter_only import _backend
@@ -78,6 +78,7 @@ def exporter(monkeypatch, tmp_path):
         backend = _backend(monkeypatch, None)
         module = sys.modules["test_core_export_backend_adapter_only"]
         monkeypatch.setattr(module, "_IS_CPU_BACKEND", False)
+        monkeypatch.setitem(sys.modules, "core.export.fp32_decay", fp32_decay)
         monkeypatch.setattr(module, "_export_runtime_available", lambda: True)
         model = _SentenceModel(model_type, adapter)
 
