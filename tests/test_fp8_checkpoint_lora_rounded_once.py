@@ -13,6 +13,7 @@ peft = pytest.importorskip("peft")
 
 import unsloth  # noqa: E402, F401
 from peft.tuners.lora.layer import Linear as LoraLinear  # noqa: E402
+from real_accelerator import has_real_cuda  # noqa: E402
 from unsloth.kernels import fp8  # noqa: E402
 from unsloth_zoo.compiler import patch_lora_forwards  # noqa: E402
 
@@ -21,7 +22,7 @@ if fp8.FP8Linear is None:
 
 BF16 = torch.bfloat16
 R = 16
-DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+DEVICES = ["cpu"] + (["cuda"] if has_real_cuda() else [])
 
 
 @pytest.fixture(autouse = True)
@@ -179,7 +180,7 @@ def test_a_forward_replaced_after_the_load_runs_once(where, monkeypatch):
     assert len(ran) == 1 and out.float().mean() > 900
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "the FP8 kernels need CUDA")
+@pytest.mark.skipif(not has_real_cuda(), reason = "the FP8 kernels need CUDA")
 @pytest.mark.parametrize("rows", [17, 64, 100, 1000])
 @pytest.mark.parametrize("N,K", [(512, 2048), (1024, 3072)])
 def test_the_kernel_adds_before_it_rounds(rows, N, K, monkeypatch):
