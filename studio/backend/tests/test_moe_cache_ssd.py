@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The expert cache with the experts on the drive, where RAM holds neither all of them nor the mapped load."""
-
 from __future__ import annotations
 
 import sys
@@ -15,7 +13,7 @@ if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
 import test_llama_cpp_placement as placement  # noqa: E402
-from test_llama_cpp_placement import (  # noqa: F401, E402 -- fixtures by name
+from test_llama_cpp_placement import (  # noqa: F401, E402
     _discrete_linux_host,
     _moe_cache_host,
 )
@@ -24,7 +22,6 @@ from test_spilled_moe_auto_context import _flag  # noqa: E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
 
-# UD-Q4_K_XL: 20.4 GB of routed experts, a 10.7 GB lookup table.
 _QWEN4_Q4 = {**_QWEN4_IQ3, "size_gib": 34, "expert_gib": 20.4}
 
 
@@ -49,7 +46,6 @@ def _launch(
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setattr(lc, "_is_wsl", lambda: wsl)
     monkeypatch.delenv(lc._MOE_CACHE_LOWRAM_FIXED_ENV, raising = False)
-    # Windows keeps one answer per binary for the whole run, and every test launches the same fake one.
     monkeypatch.setattr(lc.LlamaCppBackend, "_SYSMEM_FALLBACK_RISK", {})
     monkeypatch.setattr(lc, "_llama_lib_guards_mapped_experts", lambda _binary: guard)
     make = placement._moe_backend
@@ -86,7 +82,6 @@ def test_q4_on_a_16gb_pc_gets_the_cache(
     value, cmd = _launch(tmp_path, monkeypatch, avail_gib = avail_gib, total_gib = total_gib)
     assert value == "auto", cmd
     assert _launch.backend._moe_cache_ssd
-    # An earlier chat stays in RAM.
     assert _flag(cmd, "--cache-ram") == "1024", cmd
 
 
@@ -150,7 +145,6 @@ def test_iq3_keeps_todays_plan(tmp_path, _moe_cache_host, monkeypatch, avail_gib
 
 
 def test_a_fixed_cache_that_fits_ram_goes_first(tmp_path, _moe_cache_host, monkeypatch):
-    # UD-IQ3_XXS with 13 GB available: auto ran the PC out of RAM, the fixed cache does not.
     pc = {"model": _QWEN4_IQ3, "avail_gib": 12, "total_gib": 15}
     card = {"sm": 120, "vram_mib": 15_800, "vram_total_mib": 16_304}
     before, cmd = _launch(tmp_path, monkeypatch, switch = "off", **pc, **card)
@@ -203,7 +197,6 @@ def test_the_guard_is_set_only_for_the_auto_launch_of_this_case(monkeypatch, ram
     [({}, "1024"), ({"switch": "off"}, None), ({"extra_args": ["--ubatch-size", "512"]}, "512")],
 )
 def test_prompts_use_the_measured_micro_batch(tmp_path, _moe_cache_host, monkeypatch, case, want):
-    # A Tesla T4 keeps the default in the spill raise, which prices the plan without this cache.
     monkeypatch.setattr(lc, "_moe_spill_raise_keeps_experts", lambda *a, **k: False)
     monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT", 2.0)
     monkeypatch.setattr(lc, "_MOE_SPILL_CACHE_MIN_KEPT_LEGACY", 2.0)

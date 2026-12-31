@@ -15841,25 +15841,18 @@ def _thin_cache_takes_cpu_share(
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # A memory-mapped auto cache keeps every routed expert on the host, so short RAM pages from disk (#23584).
 _MOE_CACHE_LOWRAM_FIXED_ENV = "UNSLOTH_MOE_CACHE_LOWRAM_FIXED"
-# Where RAM cannot hold the routed experts, a CUDA build that copies the ones that fit into host memory and reads the
-# others from the drive with direct I/O takes --moe-cache-mib auto. By itself only in the measured case: Qwen4-35B-A3B
-# UD-Q4_K_XL, one 16 GB card, a PC with 16 GB of RAM or less and 10 GB of it available. Tesla T4 with a slow cloud disk:
-# 8K prompt 643 -> 158 s, 32K 2,023 -> 560 s, decode 3.8 -> 5.4 tok/s against the --fit split.
-# "on" drops the model, card and RAM limits, "off" keeps the --fit split.
+# Measured on a Tesla T4, slow cloud disk: 8K prompt 643 -> 158 s, 32K 2,023 -> 560 s. The limits below are that case.
 _MOE_CACHE_SSD_ENV = "UNSLOTH_MOE_CACHE_SSD"
 _MOE_CACHE_SSD_MODELS = ("qwen4-35b-a3b-ud-q4_k_xl",)
 _MOE_CACHE_SSD_MAX_RAM_MIB = 17 * 1024
 _MOE_CACHE_SSD_MIN_FREE_RAM_MIB = 10 * 1024
 # 16 GB cards only: a bigger card drafts today, and the cache would drop the drafter.
 _MOE_CACHE_SSD_CARD_MIB = (14_500, 17 * 1024)
-# The measured runs had nearly the whole card.
 _MOE_CACHE_SSD_MIN_FREE_CARD_MIB = 13_000
-_MOE_CACHE_SSD_CARD_SMS = (75,)  # Tesla T4, Quadro RTX 5000
-# Each micro-batch of a prompt reads the experts that RAM does not hold from the drive again. 2,048 was slower (222 s) and
-# left 64 MiB of the card free.
+_MOE_CACHE_SSD_CARD_SMS = (75,)
+# Not 2,048: it was slower (222 s) and left 64 MiB of the card free.
 _MOE_CACHE_SSD_N_UBATCH = 1024
-# llama.cpp leaves 4 GiB of RAM beside the experts it copies: room for a small prompt cache, so that an earlier chat is not
-# read again from the start.
+# A 1 GiB prompt cache fits the 4 GiB llama.cpp leaves beside the copied experts, so an earlier chat is not re-read.
 _MOE_CACHE_SSD_CACHE_RAM_MIB = 1024
 _MOE_CACHE_MAP_FIT_ENV = "LLAMA_MOE_CACHE_MAP_FIT"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
@@ -15874,7 +15867,6 @@ _MOE_CACHE_LOWRAM_AUTO_SHORT_FRAC = 0.10
 
 
 def _llama_lib_guards_mapped_experts(binary: Optional[str]) -> bool:
-    """Whether libllama page-locks memory-mapped experts only where they fit the free RAM; fails closed."""
     if _moe_switch("UNSLOTH_MOE_CACHE_MAP_FIT") == "off":
         return False
     if os.environ.get(_MOE_CACHE_MAP_FIT_ENV, "1").strip() != "1":
@@ -19577,8 +19569,6 @@ def _moe_cache_on_mapped(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _moe_cache_ssd_case(model_path: Optional[str]) -> bool:
-    """Whether UNSLOTH_MOE_CACHE_SSD, or without it the measured model on a PC with 16 GB of RAM or less, takes the
-    expert cache with the experts on the drive."""
     switch = _moe_switch(_MOE_CACHE_SSD_ENV)
     if switch != "auto":
         return switch == "on"
@@ -19594,7 +19584,6 @@ def _moe_cache_ssd_room(
     available_mib: int,
     card_sm: Callable[[], Optional[int]],
 ) -> bool:
-    """One measured 16 GB card and the available RAM of the measured PCs; UNSLOTH_MOE_CACHE_SSD=on skips this."""
     if _moe_switch(_MOE_CACHE_SSD_ENV) == "on":
         return True
     return (
@@ -19609,7 +19598,6 @@ def _moe_cache_ssd_room(
 
 
 def _moe_cache_ssd_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """A memory-mapped launch of the SSD case whose last --moe-cache-mib is auto."""
     model = _last_flag_value(cmd, frozenset({"-m", "--model"}))
     if not _moe_cache_ssd_case(model) or not _moe_cache_on_mapped(cmd, env):
         return False
@@ -22856,8 +22844,7 @@ _PIN_OPT_INS = (
         # CUDA only: the in-graph cache ops are not built under GGML_USE_HIP.
         when = _moe_cache_on_mapped,
     ),
-    # Copies only the experts RAM holds beside the server; the others are read from the drive. Not for a fixed cache
-    # on mmap, which was measured without it.
+    # Not for a fixed cache on mmap, which was measured without it.
     _PinOptIn(
         _MOE_CACHE_MAP_FIT_ENV,
         "UNSLOTH_MOE_CACHE_MAP_FIT",
@@ -51831,7 +51818,6 @@ class LlamaCppBackend:
             and _moe_switch(_MOE_CACHE_SSD_ENV) != "on"
             and _moe_cache_ssd_launch(cmd, _env)
         ):
-            # A typed --moe-cache-mib auto on a card or PC that was not measured starts as before.
             rows = tuple(
                 r for r in rows if r.env != _MOE_CACHE_MAP_FIT_ENV or _moe_switch(r.switch) == "on"
             )
@@ -65420,8 +65406,7 @@ class LlamaCppBackend:
                             and _llama_lib_guards_mapped_experts(
                                 binary or LlamaCppBackend._find_llama_server_binary()
                             )
-                            # A fixed cache that fits RAM went first above: with UD-IQ3_XXS and its drafter auto ran
-                            # this PC out of RAM, 3 tok/s. A small shortfall keeps the light paging of auto.
+                            # Fixed cache that fits RAM goes first: auto ran this PC out of RAM, 3 tok/s (UD-IQ3_XXS).
                             and (_ssd_avail := self._host_ram_budget_mib()) is not None
                             and _moe_cache_ssd_room(
                                 [total_by_idx.get(idx, 0) for idx, _free in _detected_gpus],
@@ -65447,7 +65432,6 @@ class LlamaCppBackend:
                                 n_ubatch = _MOE_CACHE_SSD_N_UBATCH
                                 _effective_ubatch = _ubatch_for_slots(n_parallel)
                                 self._moe_spill_batch_restore = (None, None)
-                            # Every drafted token reads more experts from the drive: the paging rule judges MTP.
                             _moe_cache_refused_need = _moe_expert_bytes + int(
                                 _fit_load_mode_kwargs.get("host_only_bytes") or 0
                             )
