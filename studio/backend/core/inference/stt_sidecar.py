@@ -1416,37 +1416,37 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
     return decoded
 
 
-def _sounding_blocks(samples) -> Iterator[int]:
-    """The 10 ms blocks that are not digital silence. No NumPy: dictation of a WAV starts without it."""
+def pcm_blocks(samples) -> Iterator[bytes]:
+    """10 ms at a time, without NumPy: dictation of a WAV starts without it."""
     data = memoryview(samples)
     size = _TARGET_SAMPLE_RATE // 100 * data.itemsize
-    data, silence = data.cast("B"), bytes(size)
-    for index, start in enumerate(range(0, len(data), size)):
-        block = bytes(data[start : start + size])
-        if block != silence[: len(block)]:
-            yield index
+    data = data.cast("B")
+    for start in range(0, len(data), size):
+        yield bytes(data[start : start + size])
 
 
 def is_silent(samples) -> bool:
     """Digital silence only: speech models write words for it, but the quietest recording is not zero."""
-    return next(_sounding_blocks(samples), None) is None
+    return not any(block.strip(b"\0") for block in pcm_blocks(samples))
 
 
-def sounding_parts(samples) -> list[tuple[int, int]]:
+def sounding_parts(blocks: Iterable[bytes], rate: int, total: int) -> list[tuple[int, int]]:
     """The spans of samples between long digital silences, and none for a silent recording."""
-    step, parts = _TARGET_SAMPLE_RATE // 100, []
+    step, long = rate // 100, _LONG_SILENCE_SECONDS * 100
+    parts = []
     first = last = None
-    for block in _sounding_blocks(samples):
+    for index, block in enumerate(blocks):
+        if not block.strip(b"\0"):
+            continue
         if last is None:
-            first = 0 if block < _LONG_SILENCE_SECONDS * 100 else block
-        elif block - last > _LONG_SILENCE_SECONDS * 100:
+            first = 0 if index < long else index
+        elif index - last > long:
             parts.append((first * step, (last + 1) * step))
-            first = block
-        last = block
+            first = index
+        last = index
     if last is not None:
         end = (last + 1) * step
-        cut = len(samples) - end >= _LONG_SILENCE_SECONDS * _TARGET_SAMPLE_RATE
-        parts.append((first * step, end if cut else len(samples)))
+        parts.append((first * step, end if total - end >= long * step else total))
     return parts
 
 

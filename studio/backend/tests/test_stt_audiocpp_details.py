@@ -9,6 +9,7 @@ import wave
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from core.inference import audio_cpp_backend
@@ -866,4 +867,32 @@ def test_a_silent_recording_is_not_sent_to_the_model(fake, side, tmp_path):
         clip.writeframes(bytes(5 * 32000))
     result = side.transcribe_path(path, MOSS, "en", timestamps = True)
     assert (result["text"], result["duration"], result["language"]) == ("", 5.0, "en")
-    assert not (fake.root / "requests.jsonl").exists()
+    assert not side._server
+
+
+def test_a_long_silence_is_cut_out_and_the_times_stay_those_of_the_file(fake, side, tmp_path):
+    path = tmp_path / "late.wav"
+    pcm = np.zeros(60 * 16000, dtype = np.int16)
+    pcm[40 * 16000 : 41 * 16000] = pcm[55 * 16000 : 56 * 16000] = 100
+    with wave.open(str(path), "wb") as clip:
+        clip.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        clip.writeframes(pcm.tobytes())
+    sent = []
+    post = side._post_details
+
+    def spy(audio, *args, **kwargs):
+        with wave.open(str(audio)) as clip:
+            sent.append(np.frombuffer(clip.readframes(clip.getnframes()), dtype = np.int16))
+        return post(audio, *args, **kwargs)
+
+    side._post_details = spy
+    result = side.transcribe_path(path, MOSS, None, timestamps = True)
+    # The fake server answers with 0.12 to 1.0 s and 1.1 to 2.0 s.
+    assert [(s["start"], s["end"]) for s in result["segments"]] == [(40.12, 41.0), (41.1, 42.0)]
+    assert result["text"] == "Hello there. General Kenobi." and result["duration"] == 60.0
+    spans = {"words": [{"start": 2.0, "end": 2.5}]}
+    stt._back_on_the_clock(spans, [(40 * 16000, 41 * 16000), (55 * 16000, 56 * 16000)], 16000)
+    assert spans["words"] == [{"start": 55.0, "end": 55.5}]
+    (heard,) = sent
+    assert len(heard) == 3 * 16000 and heard[:16000].all() and heard[32000:].all()
+    assert not heard[16000:32000].any() and not list(stt._stt_tmp_dir().glob("stt-*"))

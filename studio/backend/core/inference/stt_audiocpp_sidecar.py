@@ -67,6 +67,7 @@ from core.inference.stt_sidecar import (
     _SttDownloadState,
     _training_active,
     normalize_whisper_language,
+    sounding_parts,
 )
 from utils.native_parts import is_installed
 from loggers import get_logger
@@ -233,12 +234,46 @@ def _wav_rate_and_duration(path: Path) -> tuple[int, Optional[float]]:
     return rate, (round(frames / rate, 3) if frames else None)
 
 
-def _is_silent_wav(path: Path) -> bool:
+def _wav_sounding_parts(path: Path) -> list[tuple[int, int]]:
     with wave.open(str(path), "rb") as w:
-        while data := w.readframes(1 << 16):
-            if any(data):
-                return False
-    return True
+        rate, size = w.getframerate(), w.getframerate() // 100 * w.getsampwidth() * w.getnchannels()
+
+        def blocks():
+            while second := w.readframes(rate // 100 * 100):
+                yield from (second[i : i + size] for i in range(0, len(second), size))
+
+        return sounding_parts(blocks(), rate, w.getnframes())
+
+
+def _without_long_silence(source: Path, parts: list[tuple[int, int]], target: Path) -> None:
+    """The parts of a WAV with a second between them, so words of two parts never form one line."""
+    with wave.open(str(source), "rb") as w, wave.open(str(target), "wb") as out:
+        out.setparams(w.getparams())
+        for index, (start, end) in enumerate(parts):
+            if index:
+                out.writeframesraw(bytes(w.getframerate() * w.getsampwidth() * w.getnchannels()))
+            w.setpos(start)
+            while start < end:
+                count = min(1 << 16, end - start)
+                out.writeframesraw(w.readframes(count))
+                start += count
+
+
+def _back_on_the_clock(result: dict, parts: list[tuple[int, int]], rate: int) -> None:
+    """Moves the times of the shortened recording back to those of the whole one."""
+    begin, moves = 0.0, []
+    for start, end in parts:
+        moves.append((begin, start / rate - begin))
+        begin += (end - start) / rate + 1
+
+    def moved(time: float, end: bool = False) -> float:
+        # An end on the first moment of a part closes the part before it.
+        shift = [by for at, by in moves if at < time or (at == time and not end)] or [moves[0][1]]
+        return round(time + shift[-1], 3)
+
+    for key in ("segments", "words", "speaker_turns"):
+        for span in result.get(key) or ():
+            span["start"], span["end"] = moved(span["start"]), moved(span["end"], end = True)
 
 
 def _notify(on_phase: Optional[Callable[[str], None]], phase: str) -> None:
@@ -978,13 +1013,31 @@ class AudioCppSttSidecar:
         if not audio_cpp_files.is_downloaded(entry):
             self._ensure_model_downloaded(entry)
         rate, duration = _wav_rate_and_duration(Path(path))
-        if _is_silent_wav(path):
+        parts = _wav_sounding_parts(path)
+        if not parts:
             return {
                 "text": "",
                 "language": lang,
                 "duration": duration,
                 "model": _reported_name(model, entry),
             }
+        if sum(end - start for start, end in parts) < round(duration * rate) - rate:
+            # MOSS writes until its token limit on silence.
+            with _temp_wav(b"") as short:
+                _without_long_silence(path, parts, short)
+                result = self.transcribe_path(
+                    short,
+                    model,
+                    language,
+                    timestamps = timestamps,
+                    cancel_event = cancel_event,
+                    on_phase = on_phase,
+                    prompt = prompt,
+                    options = options,
+                    preloaded = preloaded,
+                )
+            _back_on_the_clock(result, parts, rate)
+            return {**result, "duration": duration}
         options = dict(options or {})
         if entry.family not in PROMPT_HINT_FAMILIES:
             prompt = None

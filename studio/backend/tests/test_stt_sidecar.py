@@ -2119,7 +2119,8 @@ def test_whisper_hears_no_window_of_digital_silence(monkeypatch):
 def test_only_long_digital_silence_splits_a_recording(dtype):
     def parts(*spans, seconds):
         samples = _spoken(*spans, seconds = seconds, dtype = dtype)
-        found = stt_sidecar_module.sounding_parts(memoryview(samples))
+        blocks = stt_sidecar_module.pcm_blocks(samples)
+        found = stt_sidecar_module.sounding_parts(blocks, 16000, len(samples))
         assert stt_sidecar_module.is_silent(samples) is (not found)
         return [(round(start / 16000, 1), round(end / 16000, 1)) for start, end in found]
 

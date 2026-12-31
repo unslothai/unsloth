@@ -68,6 +68,7 @@ from core.inference.stt_sidecar import (
     _training_active,
     _write_revision_record,
     normalize_whisper_language,
+    pcm_blocks,
     sounding_parts,
 )
 from utils import gpu_stop
@@ -944,7 +945,7 @@ class GgmlSttSidecar:
         decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
-        parts = sounding_parts(decoded_audio)
+        parts = sounding_parts(pcm_blocks(decoded_audio), _TARGET_SAMPLE_RATE, len(decoded_audio))
         payloads = []
         with self._lock:
             try:
