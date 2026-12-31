@@ -468,6 +468,7 @@ _INERT_ON_SAVE = {
     "UnslothMFUCallback",
     "_RecordTier",
     "EvalLossEarlyStopping",
+    "_ProgressCallback",
     "_AsyncCheckpointDrain",
 }
 

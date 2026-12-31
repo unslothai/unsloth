@@ -170,13 +170,12 @@ def test_refused_where_core_saves_synchronously(kwargs, refused):
         assert detail["code"] == "async_checkpoint_unsupported" and detail["alternative"]
 
 
-@pytest.mark.parametrize("gguf_file, reads", [(None, False), ("/models/base.gguf", True)])
-def test_progress_callback_overrides_on_save_only_for_gguf(gguf_file, reads):
-    pytest.importorskip("unsloth_zoo")
-    from transformers import TrainerCallback
+@pytest.mark.parametrize("gguf_file", [None, "/models/base.gguf"])
+def test_progress_callback_leaves_background_saves_on(gguf_file):
+    core = pytest.importorskip("unsloth.models._async_checkpoint")
 
     from core.training.trainer import UnslothTrainer
 
     stub = type("Stub", (), {"gguf_file": gguf_file})()
     callback = UnslothTrainer._create_progress_callback(stub)
-    assert (type(callback).on_save is not TrainerCallback.on_save) is reads
+    assert core._reads_checkpoint(callback) is False
