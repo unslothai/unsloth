@@ -88,6 +88,21 @@ def test_a_text_lora_is_converted_without_a_word(tmp_path, weights):
     assert done.stdout.split() == ["CONVERTED", "Plain", "plain"], done.stderr
 
 
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("class LoraModel(model_class)", "class LoraModel(model_class, object)"),
+        ("model_arch = model_class.model_arch", "model_arch = getattr(model_class, 'model_arch')"),
+        ("hparams = ", "config = "),
+    ],
+)
+def test_a_converter_with_other_lines_runs_as_it_is(tmp_path, monkeypatch, old, new):
+    assert _CONVERTER.count(old) == 1
+    monkeypatch.setitem(globals(), "_CONVERTER", _CONVERTER.replace(old, new))
+    done = _run(tmp_path, _TEXT)
+    assert done.stdout.split() == ["CONVERTED", "Plain", "plain"], done.stderr
+
+
 def test_the_vision_layers_that_stay_out_are_counted(tmp_path):
     done = _run(tmp_path, _TEXT + _VISION)
     warning, converted = done.stdout.splitlines()

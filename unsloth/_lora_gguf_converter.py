@@ -54,8 +54,10 @@ def keep_loras_apart(gguf):
     for tensors in gguf.MODEL_TENSORS.values():
         tensors[:] = [t for t in tensors if gguf.TENSOR_NAMES.get(t, "").rpartition(".")[2] not in JOINED]
 source = re.sub(r"(?m)^import gguf$", "import gguf; keep_loras_apart(gguf)", source, count = 1)
-source = source.replace("class LoraModel(model_class)", "class LoraModel(lora_class(model_class, hparams))", 1)
-source = source.replace("model_arch = model_class.model_arch", "model_arch = lora_class(model_class, hparams).model_arch", 1)
+parent, arch = "class LoraModel(model_class)", "model_arch = model_class.model_arch"
+if parent in source and arch in source and "hparams = " in source:
+    source = source.replace(parent, "class LoraModel(lora_class(model_class, hparams))", 1)
+    source = source.replace(arch, "model_arch = lora_class(model_class, hparams).model_arch", 1)
 if len(sys.argv) > 1:
     say_what_is_left_out(sys.argv[1])
 exec(compile(source, path, "exec"))
