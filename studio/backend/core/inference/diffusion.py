@@ -110,6 +110,7 @@ from .diffusion_families import (
     comfy_flow_shift_for,
     comfy_shift_node_for,
     default_generation_params,
+    fast_build_steps,
     generation_params_with_grid,
     names_another_family,
     detect_family,
@@ -666,7 +667,9 @@ from .diffusion_fp16_variant import (
     twin_of,
 )
 from .diffusion_file_recipe import (
+    apply_few_step_grid,
     apply_file_recipe,
+    few_step_lora_scheduler,
     gguf_is_released_model,
     loaded_model,
     named_base,
@@ -3232,6 +3235,17 @@ def _default_negative_prompt(
     )
 
 
+def _recipe_ids(
+    repo_id: Optional[str], gguf_filename: Optional[str], base_repo: Optional[str], family: Any
+) -> tuple[Optional[str], ...]:
+    return _family_default_ids(family, gguf_filename, repo_id) + (
+        gguf_filename,
+        content_variant_hint(repo_id, gguf_filename),
+        repo_id,
+        base_repo,
+    )
+
+
 def _generation_defaults_for(
     repo_id: Optional[str],
     gguf_filename: Optional[str],
@@ -3242,15 +3256,9 @@ def _generation_defaults_for(
 ) -> Optional[dict[str, float]]:
     """(steps, guidance) the OpenAI route renders with; header variant goes before base (FLUX.1's base is schnell)."""
     try:
-        identifiers = _family_default_ids(family, gguf_filename, repo_id) + (
-            gguf_filename,
-            content_variant_hint(repo_id, gguf_filename),
-            repo_id,
-            base_repo,
-        )
         steps, guidance = generation_params_with_grid(
             grid,
-            *identifiers,
+            *_recipe_ids(repo_id, gguf_filename, base_repo, family),
             family = recipe_family(family, gguf_filename, repo_id),
             loaded = loaded,
         )
@@ -17472,9 +17480,19 @@ class DiffusionBackend:
                         if compile_ctx is not None and getattr(target, "device", None) == "cuda":
                             bg_compile.start_deferred_prewarm(logger)
 
-                    if kind in ("single_file", "gguf"):
-                        apply_file_recipe(
-                            pipe, fam, base, gguf_filename, display_repo_id, repo_id, logger = logger
+                    if kind not in ("single_file", "gguf") or not apply_file_recipe(
+                        pipe, fam, base, gguf_filename, display_repo_id, repo_id, logger = logger
+                    ):
+                        apply_few_step_grid(
+                            pipe,
+                            fam,
+                            fast_build_steps(
+                                *_recipe_ids(repo_id, gguf_filename, base, fam),
+                                family = recipe_family(fam, gguf_filename, repo_id),
+                                loaded = loaded,
+                            ),
+                            gguf_filename,
+                            logger,
                         )
                     self._raise_if_load_cancelled(_load_token)
                     # A shipped grid was tuned on the shipped scheduler: no ComfyUI shift.
@@ -23134,6 +23152,10 @@ class DiffusionBackend:
                     schedule_type,
                     flow_solvers = _state_flow_solvers(state),
                 )
+                if swapped is None:
+                    # Workflow pipes do not carry the LoRA list.
+                    loras = getattr(state.pipe, "_unsloth_loras", ())
+                    swapped = few_step_lora_scheduler(pipe, state.family, steps, guidance, loras)
                 if swapped is not None:
                     restore_scheduler = (pipe, pipe.scheduler)
                     pipe.scheduler = swapped
@@ -23158,7 +23180,7 @@ class DiffusionBackend:
                     if mask_blur:
                         # The pipeline binarizes the mask, so an overlay carries the blur.
                         if kept_pil is not None:
-                            soft_overlay = (kept_pil, mask_pil)
+                            soft_overlay = (kept_pil, mask_pil, kept_mask)
                             put_back = (
                                 overlay_with_mask
                                 if inpaint_padding_applied is None
