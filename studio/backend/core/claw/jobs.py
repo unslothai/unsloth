@@ -328,12 +328,14 @@ def _model(value: Any, find: Optional[Callable[[str], Optional[str]]]) -> Option
 
 def confirmation(job: dict, verb: str) -> str:
     from core.claw.schedule_text import describe_schedule
+    on = job["enabled"]
     return (
         f"Job '{job['slug']}' {verb}: {describe_schedule(job['schedule'])} ({job['timezone']}), "
-        f"next run {_local(job['nextRunAt'], job['timezone'])}, delivers {job['deliver']}"
+        + (f"next run {_local(job['nextRunAt'], job['timezone'])}, " if on else "")
+        + f"delivers {job['deliver']}"
         + (f", up to {round(job['timeoutS'] / 60)} min a run" if job["timeoutS"] else "")
         + (f", runs on {_model_name(job['model'])}" if job.get("model") else "")
-        + ("" if job["enabled"] else ", paused")
+        + ("" if on or verb == "paused" else ", paused")
         + "."
     )
 

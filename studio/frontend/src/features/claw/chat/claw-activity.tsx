@@ -272,11 +272,11 @@ export function ClawActivityPane({
     const run = job.last_run;
     if (task.state === "working") return t("claw.jobs.outcome.running");
     const broken = job.enabled && job.model_problem && t("claw.jobs.modelMissing");
+    const paused = !job.enabled && !job.completed && t("scheduledTasks.paused");
     if (!run) {
-      return parts(broken, job.next_run_at !== null && `${t("scheduledTasks.columns.nextRun")} ${when(job.next_run_at)}`);
+      return parts(broken, paused, job.next_run_at !== null && `${t("scheduledTasks.columns.nextRun")} ${when(job.next_run_at)}`);
     }
     const told = run.status === "succeeded" ? oneLine(run.message) : "";
-    const paused = !job.enabled && !job.completed && t("scheduledTasks.paused");
     return parts(broken, paused, when(runAt(run)), told || outcomeLabel(run, t, when));
   };
   const row = (task: Task) => {

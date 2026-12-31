@@ -337,8 +337,11 @@ def test_jobs_are_run_and_stopped_from_the_window(api):
     api("POST", "jobs", NEWS, status = 201)
     path = "jobs/morning-news"
     for action, enabled in (("pause", False), ("resume", True)):
-        api("POST", f"{path}/{action}")
-        assert [job["enabled"] for job in api("GET", "jobs")["jobs"]] == [enabled]
+        said = api("POST", f"{path}/{action}")["message"]
+        (job,) = api("GET", "jobs")["jobs"]
+        # A paused job has no next run to announce.
+        assert (job["enabled"], job["next_run_at"] is not None) == (enabled, enabled)
+        assert ("next run" in said) is enabled and said.count("paused") == (0 if enabled else 1)
     for action, status in (("run", "queued"), ("stop", "stopped")):
         api("POST", f"{path}/{action}")
         (run,) = api("GET", f"{path}/runs")["runs"]

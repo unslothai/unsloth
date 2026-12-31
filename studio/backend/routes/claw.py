@@ -843,7 +843,7 @@ def _jobs_view(service, slug: Optional[str] = None) -> dict:
             "created_at": job["createdAt"],
             "deliver": job["deliver"],
             "timeout_minutes": -(-int(job["timeoutS"] or 0) // 60),
-            "next_run_at": job["nextRunAt"],
+            "next_run_at": job["nextRunAt"] if job["enabled"] else None,
             "failures": job["consecutiveFailures"],
             "running": {"thread_id": live[0], "run_id": live[1]} if live else None,
             "last_run": _run_view(recent) if recent else None,
