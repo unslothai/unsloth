@@ -3963,8 +3963,6 @@ def _pipeline_enroll(stage):
 @_DISABLE_DYNAMO
 def pipeline_step_begins(stage, trainer = None):
     """Collective: every stage calls it each step, before its rows are padded."""
-    if trainer is not None:
-        _TRAINER[0] = weakref.ref(trainer)
     world = _auto_world()
     if (
         _CUDAGRAPH_MODE != "auto"
@@ -3975,6 +3973,8 @@ def pipeline_step_begins(stage, trainer = None):
         or getattr(getattr(stage, "spec", None), "multi", False)
     ):
         return
+    if trainer is not None:
+        _TRAINER[0] = weakref.ref(trainer)
     session = _AUTO_DDP_SESSIONS.get(stage)
     auto = _CUDAGRAPH_STATE["auto"]
     if session is None:
