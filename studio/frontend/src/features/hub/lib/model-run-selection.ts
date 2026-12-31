@@ -20,6 +20,8 @@ import { routableToMediaPage } from "./local-path.ts";
 import { isOwnFileModel } from "./own-media-model.ts";
 
 export interface HubModelRunSelection {
+  /** Another repository of the model, which holds the build for this PC. */
+  repoId?: string;
   checkpointFilename?: string;
   ggufVariant?: string;
   ggufFilename?: string;

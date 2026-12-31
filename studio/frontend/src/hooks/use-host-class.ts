@@ -8,7 +8,8 @@ import {
 } from "@/features/model-picker/components/model-selector/host-artifact-policy";
 import { type SlowMediaRows, normalizeSlowMediaRows } from "@/lib/slow-media-rows";
 import { gpuOnCard } from "@/lib/media-load-cards";
-import { useMemo } from "react";
+import type { MediaOffers } from "@/lib/media-offers";
+import { useMemo, useState } from "react";
 import { useGpuInfo } from "./use-gpu-info";
 import { useHardwareInfo } from "./use-hardware-info";
 
@@ -54,4 +55,27 @@ export function useDenseQuantSchemes(card?: number | null): readonly string[] {
 
 export function useSlowMediaRows(card?: number | null): SlowMediaRows {
   return normalizeSlowMediaRows(gpuOnCard(useGpuInfo(), card).slowMediaRows);
+}
+
+export interface MediaHost {
+  hostClass: HostClass;
+  denseQuantSchemes: readonly string[];
+  slowRows: SlowMediaRows;
+  mediaOffers: MediaOffers | null;
+}
+
+/** What a model list is sorted and named by. Studio measures the PC after its start: `hold` keeps an open list as it is. */
+export function useMediaHost(card?: number | null, hold = false): MediaHost {
+  const hostClass = useHostClass(card);
+  const denseQuantSchemes = useDenseQuantSchemes(card);
+  const slowRows = useSlowMediaRows(card);
+  const mediaOffers = gpuOnCard(useGpuInfo(), card).mediaOffers ?? null;
+  const now = useMemo(
+    () => ({ hostClass, denseQuantSchemes, slowRows, mediaOffers }),
+    [hostClass, denseQuantSchemes, slowRows, mediaOffers],
+  );
+  const [shown, setShown] = useState(now);
+  const keep = hold && shown.hostClass !== "unknown";
+  if (!keep && shown !== now) setShown(now);
+  return keep ? shown : now;
 }

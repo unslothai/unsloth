@@ -172,8 +172,10 @@ export function ProgressSection({
   const eta = data.etaSeconds ?? derivedEta;
 
   const stepsPerSecond =
-    etaStepsPerSecond(data.currentStep, data.totalSteps, data.etaSeconds) ??
-    sessionStepsPerSecond(data.currentStep, sessionStartStep, elapsed);
+    isHistorical && data.sessionStartStep == null
+      ? null
+      : etaStepsPerSecond(data.currentStep, data.totalSteps, data.etaSeconds) ??
+        sessionStepsPerSecond(data.currentStep, sessionStartStep, elapsed);
   const showHalfwayHint =
     data.phase === "training" && pct >= 50 && pct < 100;
   const showCompletedHint = data.phase === "completed" && !data.isDecision;
@@ -476,7 +478,8 @@ export function ProgressSection({
                       value: stepsPerSecond.toFixed(2),
                     })}
                 </span>
-                {data.currentNumTokens != null && (
+                {/* 0 is no count: runs saved by older versions stored it. */}
+                {!!data.currentNumTokens && (
                   <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
                 )}
               </>

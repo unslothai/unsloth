@@ -223,6 +223,85 @@ def test_unknown_mixed_algorithm_is_not_rewritten():
     assert not mo.is_modelopt_nvfp4_config(fp8_only)
 
 
+def test_prediction_layers_may_be_stored_in_any_format(tmp_path):
+    """nvidia/Qwen3.8-Flash-Next-NVFP4: only the MTP layer, which transformers does not build, is block FP8."""
+    _write(tmp_path)
+    file = tmp_path / "config.json"
+    raw = json.loads(file.read_text())
+    quant = raw["quantization_config"]
+    quant["quantized_layers"]["mtp.layers.0.mlp.experts"] = {
+        "quant_algo": "FP8_PB_WO",
+        "group_size": 128,
+    }
+    block = {"dynamic": False, "num_bits": 8, "type": "float", "group_size": 128}
+    quant.setdefault("config_groups", {})["mtp"] = {
+        "weights": block,
+        "targets": ["mtp.layers.0.mlp.experts"],
+    }
+    file.write_text(json.dumps(raw))
+    model, info = _load(str(tmp_path))
+    assert not info["missing_keys"] and not info["unexpected_keys"], info
+    assert not any(name.startswith("_unsloth_modelopt") for name in model.config.to_dict())
+    quant["config_groups"]["mtp"]["targets"] = ["model.layers.0.mlp.experts"]
+    file.write_text(json.dumps(raw))
+    config = transformers.AutoConfig.from_pretrained(tmp_path)
+    assert mo.modelopt_nvfp4_plan(config) is None
+
+
+def _csf(scale):
+    raw = scale.view(torch.uint8).long()
+    rows, cols = raw.shape
+    base = raw.amin(1, keepdim = True).clamp(max = 240)
+    code = raw - base
+    out = [(r * cols + c) + (int(raw[r, c]) << 24) for r, c in (code > 15).nonzero().tolist()]
+    code = torch.where(code > 15, torch.zeros_like(code), code)
+    code = (code[:, 0::2] + 16 * code[:, 1::2]).to(torch.uint8)
+    slabs = zip(base.to(torch.uint8).reshape(-1, 16), code.reshape(-1, 16 * (cols // 2)))
+    fixed = torch.stack([torch.cat(slab) for slab in slabs])
+    return fixed, torch.tensor(out, dtype = torch.int64).to(torch.uint32)
+
+
+@pytest.mark.parametrize("packed", ["1", "0"])
+def test_compressed_scales_are_the_plain_ones(tmp_path, monkeypatch, packed):
+    from safetensors.torch import load_file
+
+    monkeypatch.setenv("UNSLOTH_PACKED_EXPERTS", packed)
+    want_dir, got_dir = tmp_path / "plain", tmp_path / "csf"
+    _write(want_dir)
+    _write(got_dir)
+    state = load_file(got_dir / "model.safetensors")
+    exceptions = 0
+    for key in [k for k in state if ".experts." in k and k.endswith(".weight_scale")]:
+        scale = state.pop(key).view(torch.uint8).clone()
+        scale[::4, 0] = 3
+        fixed, rest = _csf(scale)
+        exceptions += len(rest)
+        state[f"{key}.nvfp4_csf_fixed"], state[f"{key}.nvfp4_csf_exceptions"] = fixed, rest
+        plain = load_file(want_dir / "model.safetensors")
+        plain[key] = scale.view(torch.float8_e4m3fn)
+        save_file(plain, want_dir / "model.safetensors", metadata = {"format": "pt"})
+    assert exceptions
+    save_file(state, got_dir / "model.safetensors", metadata = {"format": "pt"})
+    (want, _), (got, info) = _load(str(want_dir)), _load(str(got_dir))
+    assert not info["missing_keys"] and not info["unexpected_keys"], info
+    want, got = want.state_dict(), got.state_dict()
+    assert want.keys() == got.keys()
+    for name, value in want.items():
+        assert torch.equal(value, got[name]), name
+
+
+@pytest.mark.parametrize("listed", ["mtp", "mtp.experts.0.gate_proj"])
+def test_a_model_that_builds_an_unread_prediction_layer_stops(listed):
+    model = torch.nn.Module()
+    model.config = transformers.LlamaConfig()
+    model.mtp = torch.nn.Module()
+    model.mtp.experts = torch.nn.Module()
+    model.mtp.experts.gate_up_proj = torch.nn.Parameter(torch.zeros(2, 4, 4))
+    model.config._unsloth_modelopt_not_read = [listed]
+    with pytest.raises(RuntimeError, match = "in a format that cannot be read"):
+        mo._before_loading(model, [])
+
+
 def test_mixed_precision_loads_packed_experts_and_scaled_fp8_table(ckpt):
     path, ref, dense = ckpt
     model, info = _load(path)
@@ -550,7 +629,10 @@ def test_a_quantized_saved_base_reloads_the_fp8_table_scaled(
 
 @pytest.mark.parametrize("table_mode", ["gpu", "ram"])
 def test_nvfp4_embedding_table_is_refused(tmp_path, monkeypatch, table_mode):
-    # There is no NVFP4 embedding decode, so an NVFP4 n-gram table is refused.
+    from unsloth_zoo.frozen_table_store import UnslothFrozenTableEmbedding
+
+    if table_mode == "ram" and getattr(UnslothFrozenTableEmbedding, "reads_block_scales", False):
+        pytest.skip("this unsloth_zoo decodes the rows of an NVFP4 table as it reads them")
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", table_mode)
     _, table_name = _qwen4_checkpoint(str(tmp_path))
     cfg_path = os.path.join(str(tmp_path), "config.json")

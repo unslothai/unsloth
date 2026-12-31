@@ -276,28 +276,33 @@ test("a reply with math streams near the cost of one without", () => {
   const reply = buildReply(300);
   assert.ok(reply.length > 20_000, `fixture too small: ${reply.length}`);
   const plain = plainVariant(reply);
-  const mathTimes: number[] = [];
-  const plainTimes: number[] = [];
+  let mathMs = 0;
+  let plainMs = 0;
+
+  // CPU time, since a busy host skews wall time; totals, since Windows counts it in steps of about 16 ms.
+  const cpuMs = (): number => {
+    const { user, system } = process.cpuUsage();
+    return (user + system) / 1000;
+  };
 
   streamReply(reply, 24);
   streamReply(plain, 24);
 
   for (let repeat = 0; repeat < 5; repeat += 1) {
-    let started = performance.now();
+    let started = cpuMs();
     const math = streamReply(reply, 24);
-    mathTimes.push(performance.now() - started);
-    started = performance.now();
+    mathMs += cpuMs() - started;
+    started = cpuMs();
     streamReply(plain, 24);
-    plainTimes.push(performance.now() - started);
+    plainMs += cpuMs() - started;
     assert.ok(math.retained > reply.length * 0.8);
   }
 
-  const fastest = (values: number[]): number => Math.min(...values);
-  const ratio = fastest(mathTimes) / fastest(plainTimes);
+  const ratio = mathMs / plainMs;
   // The loose ratio bound leaves room for a loaded host.
   assert.ok(
     ratio < 4,
     `math reply cost ${ratio.toFixed(1)}x the plain reply ` +
-      `(math ${fastest(mathTimes).toFixed(0)} ms, plain ${fastest(plainTimes).toFixed(0)} ms)`,
+      `(math ${mathMs.toFixed(0)} ms, plain ${plainMs.toFixed(0)} ms of CPU)`,
   );
 });

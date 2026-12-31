@@ -583,6 +583,7 @@ PROFILES["i24171_off"] = {
     **PROFILES["i24171"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT": "off"},
 }
+PROFILES.update({f"vk_kv_{k.split('_')[0]}": {"kv": k} for k in ("f16", "q8_0", "q4_0")})
 PROFILES["gfx1151_vk"] = {
     "igpu": True,
     "card": "AMD Radeon(TM) 8060S Graphics",
@@ -617,6 +618,23 @@ PROFILES["gfx1151_torch_pk_off"] = {
     **PROFILES["gfx1151_torch_pk"],
     "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
 }
+PROFILES["gfx1151_release"] = {k: v for k, v in PROFILES["gfx1151_torch"].items() if k != "hc_lib"}
+# Built-in graphics that nobody measured, with ROCm PyTorch and as --list-devices alone names them.
+_SHARED_RAM = {"ram_mib": 64000, "avail_mib": 56000, "total_mib": 16384, "free_mib": 16000}
+PROFILES["radeon890m_torch"] = {
+    **_SHARED_RAM,
+    "card": "AMD Radeon(TM) 890M Graphics",
+    "rocm_torch": "gfx1150",
+    "apu_pool_mib": (16000, 16384),
+}
+PROFILES["radeon890m_hip"] = {**_SHARED_RAM, "card": "AMD Radeon(TM) 890M Graphics"}
+PROFILES["radeon780m_torch"] = {
+    **_SHARED_RAM,
+    "card": "AMD Radeon 780M Graphics",
+    "rocm_torch": "gfx1103",  # older ROCm takes it for a card
+}
+PROFILES["radeon780m_hip"] = {**_SHARED_RAM, "card": "AMD Radeon 780M Graphics"}
+PROFILES["radeon780m_hip_bare_name"] = {**_SHARED_RAM, "card": "AMD Radeon(TM) Graphics"}
 PROFILES["gfx1151_torch_span"] = {**PROFILES["gfx1151_torch"], "ckpt_span_lib": True}
 PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
@@ -697,6 +715,8 @@ _RTX3090 = {
     "total_mib": 24576,
 }
 PROFILES["muse_3090"] = _RTX3090
+PROFILES["rtx3090"] = {**_RTX3090, "free_mib": 24092}
+PROFILES["rtx3090_np1"] = {**PROFILES["rtx3090"], "n_parallel": 1}
 PROFILES["muse_3090_text"] = {**_RTX3090, "extra_args": ("--no-mmproj-auto",)}
 PROFILES["muse_3090_off"] = {**_RTX3090, "env": {"UNSLOTH_MUSE_DFLASH_TREE": "off"}}
 
@@ -1083,6 +1103,8 @@ def cells(full = None):
     add("cuda-linux", "muse_glimmer_q4kxl", 12, 4, 64, "rtx3080ti_few_cores")
     add("cuda-linux", "muse_glimmer_q4kxl", 8, 4, 64, "rtx3070_few_cores")
     add("cuda-linux", "gemma4_26b_a4b_q4kxl", 24, 4, 64, "mtp_q8proj")
+    for gen, profile in ((4, "rtx3090"), (4, "rtx3090_np1"), (3, "rtx3090")):
+        add("cuda-linux", "qwen4_35b_a3b_q4kxl_v35", 24, gen, 64, profile)
     for vram in (12, 16, 24, 32, 48):
         for profile in ("px_lib", "px_lib_off", "px_lib_user", "px_lib_txt"):
             add("cuda-linux", "muse_glimmer_q4kxl", vram, 4, 64, profile)
@@ -1103,6 +1125,16 @@ def cells(full = None):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
     for profile in ("i24171", "i24171_off"):
         add("vulkan-linux", "inkling2_mini_q4kxl", 32, 4, 64, profile)
+    for model, vram in (
+        ("qwen4_35b_a3b_q4kxl", 8),
+        ("qwen4_35b_a3b_q4kxl", 24),
+        ("inkling2_mini_q4kxl", 24),
+        ("inkling2_mini_q4kxl", 32),
+        ("gemma4_26b_a4b_q4kxl", 12),
+        ("qwen36_35b_a3b_q4kxl", 8),
+    ):
+        for profile in ("vk_kv_f16", "vk_kv_q8", "vk_kv_q4"):
+            add("vulkan-linux", model, vram, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen4_35b_a3b_q4kxl", vram, 4, 24)
@@ -1233,6 +1265,15 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen36_35b_a3b_mtp_q4kxl", vram, 4, 32)
+    for group in ("cuda-linux", "cuda-win", "rocm-linux", "vulkan-linux"):
+        for vram in (6, 8, 12):
+            add(group, "qwen35_2b_mtp_q4kxl", vram, 4, 32)
+    add("vulkan-linux", "qwen35_2b_mtp_q4kxl", 32, 4, 32, "vk_nvidia")
+    add("cpu-linux", "qwen35_2b_mtp_q4kxl", 0, 0, 32)
+    add("rocm-linux", "qwen35_2b_mtp_q4kxl", 100, 4, 128, "gfx1151_release")
+    for profile in ("radeon890m_torch", "radeon890m_hip", "radeon780m_torch", "radeon780m_hip"):
+        add("rocm-linux", "qwen35_2b_mtp_q4kxl", 16, 4, 64, profile)
+    add("rocm-linux", "qwen35_2b_mtp_q4kxl", 16, 4, 64, "radeon780m_hip_bare_name")
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
@@ -2372,6 +2413,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         # (available, limit) MiB of Windows commit.
         HM.windows_commit_mib = lambda *x, **k: tuple(commit)
         L._windows_host_commit_headroom_mib = lambda *x, **k: commit[0]
+        if PROFILES[cell["profile"]].get("commit_unread_in_cut"):
+            L._windows_host_commit_headroom_mib = lambda *x, **k: (
+                None if getattr(L._commit_cut(), "mib", 0) else commit[0]
+            )
     if "commit_over_mib" in PROFILES[cell["profile"]]:
         L._WINDOWS_COMMIT_CLEARLY_OVER_MIB = PROFILES[cell["profile"]]["commit_over_mib"]
     NV._nvidia_smi_executable = lambda: "nvidia-smi"
@@ -2444,9 +2489,21 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     growth = PROFILES[cell["profile"]].get("pagefile_growth")
     if growth is not None:
+        held = PROFILES[cell["profile"]].get("pagefile_held", 0)
+        below = PROFILES[cell["profile"]].get("pagefile_below", 0)
         L._windows_pagefile_state = lambda: L._WindowsPagefile(
-            "system" if growth else "none", growth
+            "system" if growth else "none",
+            growth,
+            False,
+            held,
+            "C:",
+            below,
+            PROFILES[cell["profile"]].get("pagefile_lock_held", 0),
+            PROFILES[cell["profile"]].get("pagefile_lock_below", 0),
         )
+    build = PROFILES[cell["profile"]].get("windows_build")
+    if build is not None:
+        L._windows_build = lambda: build
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
         import utils.hardware.hardware as hw
@@ -2728,6 +2785,9 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         L._linux_x86_cpu_vendor = lambda *a, **k: "AuthenticAMD"
         L._x86_64_linux_or_windows = lambda: True
         L._cpu_has_avx512_vnni = lambda: True
+    if prof.get("keep_resident"):
+        import utils.model_memory_settings as _memory
+        _memory.get_keep_resident = lambda: True
     if prof.get("hybrid_keep_lib") and hasattr(L, "_HYBRID_KEEP_ENV"):
         _hk_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(

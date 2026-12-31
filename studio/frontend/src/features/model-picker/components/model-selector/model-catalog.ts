@@ -19,6 +19,7 @@ import {
   ggufVariantFitSizeBytes,
 } from "../../../../lib/gguf-fit.ts";
 import {
+  FAST_FP8,
   type HostClass,
   curatedArtifactIsOfferable,
   curatedArtifactNeedsPyTorch,
@@ -26,9 +27,11 @@ import {
   h3PerfSuffix,
   hostIsAccelerated,
   hostRunsDenseQuant,
+  offerKindOf,
   videoDensePerfSuffix,
   slowRowSuffix,
 } from "./host-artifact-policy.ts";
+import { type MediaOffers, offersInGroup, offersOf } from "../../../../lib/media-offers.ts";
 import type { SlowMediaRows } from "../../../../lib/slow-media-rows.ts";
 import type { ModelCapabilities } from "./model-capabilities";
 import type { ModelOption } from "./types";
@@ -1021,6 +1024,11 @@ export function groupForRepoId(
   return index.byId.get(lowered) ?? index.byKey.get(canonicalKeyFor(lowered)) ?? null;
 }
 
+/** Only for an id the catalog names; another owner's copy of a model has no group. */
+export function listedGroupFor(repoId: string, catalog: CatalogGroup[]): CatalogGroup | null {
+  return indexFor(catalog).byId.get(repoId.trim().toLowerCase()) ?? null;
+}
+
 export function artifactForRepoId(
   repoId: string,
   catalog: CatalogGroup[],
@@ -1087,15 +1095,16 @@ export function curatedDisplayNameFor(
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
   slowRows?: SlowMediaRows,
+  mediaOffers?: MediaOffers | null,
 ): string | null {
   const hit = artifactForRepoId(repoId, catalog);
   if (!hit) return null;
   if (
-    curatedPerfSuffix(hit, host, denseQuantSchemes, slowRows) ||
+    curatedPerfSuffix(hit, host, denseQuantSchemes, slowRows, mediaOffers) ||
     (hit.artifact.format === "gguf" && hit.group.scope !== "audio" && hostIsAccelerated(host))
   ) {
     return (
-      curatedRowLabelFor(repoId, catalog, host, denseQuantSchemes, slowRows)?.name ??
+      curatedRowLabelFor(repoId, catalog, host, denseQuantSchemes, slowRows, mediaOffers)?.name ??
       hit.group.displayName
     );
   }
@@ -1147,15 +1156,19 @@ function curatedPerfSuffix(
   host: HostClass,
   denseQuantSchemes: readonly string[],
   slowRows?: SlowMediaRows,
+  mediaOffers?: MediaOffers | null,
 ): string | null {
   if (
     (hit.artifact.format === "gguf" || hit.artifact.format === "bnb-4bit") &&
     (hit.group.scope === "image" || hit.group.scope === "video")
   ) {
+    if (hit.artifact.format === "gguf" && offersOf(mediaOffers, hit.artifact.repoId)?.offers[0] === "gguf") return null;
     return slowRowSuffix(hit.artifact, host, hit.group.artifacts.length > 1, slowRows);
   }
   // Listed without PyTorch as it will run with it; which format this card takes is not known yet.
   const runsOn = host === "torch-free" ? "dense-quant" : host;
+  const model = host === "torch-free" ? null : offersInGroup(mediaOffers, hit.group, hit.artifact.repoId);
+  if (model) return offerKindOf(hit.artifact, model.offers) === "fast_fp8" ? FAST_FP8 : null;
   if (artifactUsesDenseQuant(hit.group, hit.artifact, runsOn)) {
     return densePerfSuffix(denseQuantSchemes);
   }
@@ -1190,6 +1203,42 @@ export function ggufFirst<T>(rows: readonly T[], isGguf: (row: T) => boolean): T
   return [...rows.filter(isGguf), ...rows.filter((row) => !isGguf(row))];
 }
 
+/** The builds of one model, best for this PC first; those outside its offers keep to the end. */
+export function inOfferOrder<T extends { repoId: string }>(
+  rows: readonly T[],
+  group: CatalogGroup,
+  mediaOffers: MediaOffers | null | undefined,
+): T[] {
+  const rankOf = ({ repoId }: T) => {
+    const artifact = group.artifacts.find((a) => a.repoId.toLowerCase() === repoId.toLowerCase());
+    const model = offersInGroup(mediaOffers, group, repoId);
+    const kind = artifact && model && offerKindOf(artifact, model.offers);
+    const at = kind ? model.offers.indexOf(kind) : -1;
+    return at < 0 ? Number.MAX_SAFE_INTEGER : at;
+  };
+  return mediaOffers ? [...rows].sort((a, b) => Math.sign(rankOf(a) - rankOf(b))) : [...rows];
+}
+
+/** `inOfferOrder` for the rows of every model of a list; each model keeps its places. */
+export function rowsInOfferOrder<T extends { id: string }>(
+  rows: readonly T[],
+  catalog: CatalogGroup[],
+  mediaOffers: MediaOffers | null | undefined,
+): T[] {
+  const out = [...rows];
+  if (!mediaOffers) return out;
+  const byGroup = new Map<CatalogGroup, { row: T; place: number; repoId: string }[]>();
+  rows.forEach((row, place) => {
+    const group = listedGroupFor(row.id, catalog);
+    if (group) byGroup.set(group, [...(byGroup.get(group) ?? []), { row, place, repoId: row.id }]);
+  });
+  for (const [group, listed] of byGroup)
+    inOfferOrder(listed, group, mediaOffers).forEach(({ row }, i) => {
+      out[listed[i].place] = row;
+    });
+  return out;
+}
+
 export function pinnedGroupsFor(
   catalog: readonly CatalogGroup[],
   host: HostClass,
@@ -1207,13 +1256,14 @@ export function videoRecommendedTierFor(
   catalog: CatalogGroup[] | undefined,
   host: HostClass,
   denseQuantSchemes: readonly string[] = [],
+  mediaOffers?: MediaOffers | null,
 ): ((row: { id: string; isGguf?: boolean }) => "lead" | "trail" | undefined) | undefined {
   if (!catalog?.length || !catalog.every((g) => g.scope === "video")) return undefined;
   if (!hostIsAccelerated(host)) return undefined;
   return (row) => {
     const hit = artifactForRepoId(row.id, catalog);
     if (row.isGguf || hit?.artifact.format === "gguf") return "trail";
-    return hit && curatedPerfSuffix(hit, host, denseQuantSchemes)?.startsWith("Fast")
+    return hit && curatedPerfSuffix(hit, host, denseQuantSchemes, undefined, mediaOffers)?.startsWith("Fast")
       ? "lead"
       : undefined;
   };
@@ -1225,10 +1275,11 @@ export function curatedRowLabelFor(
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
   slowRows?: SlowMediaRows,
+  mediaOffers?: MediaOffers | null,
 ): { name: string; tags: string[] } | null {
   const hit = artifactForRepoId(repoId, catalog);
   if (!hit) return null;
-  const perf = curatedPerfSuffix(hit, host, denseQuantSchemes, slowRows);
+  const perf = curatedPerfSuffix(hit, host, denseQuantSchemes, slowRows, mediaOffers);
   const perfWord = perf?.split(" ")[0];
   const qualify = (name: string) =>
     perf && perfWord && !new RegExp(`\\b${perfWord}\\b`, "i").test(name)
@@ -1278,17 +1329,18 @@ export function catalogToModelOptions(
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
   slowRows?: SlowMediaRows,
+  mediaOffers?: MediaOffers | null,
   withPyTorchRows = false,
 ): ModelOption[] {
   const options: ModelOption[] = [];
   for (const group of catalog) {
     for (const artifact of group.artifacts) {
       if (
-        !curatedArtifactIsOfferable(artifact.repoId, host, group) &&
+        !curatedArtifactIsOfferable(artifact.repoId, host, group, mediaOffers) &&
         !(withPyTorchRows && curatedArtifactNeedsPyTorch(artifact.repoId, host, group))
       ) continue;
       const name =
-        curatedDisplayNameFor(artifact.repoId, catalog, host, denseQuantSchemes, slowRows) ??
+        curatedDisplayNameFor(artifact.repoId, catalog, host, denseQuantSchemes, slowRows, mediaOffers) ??
         group.displayName;
       options.push({
         id: artifact.repoId,

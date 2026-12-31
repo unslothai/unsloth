@@ -19,12 +19,15 @@ from typing import Optional, Tuple, List
 
 # unsloth imports torch, so --no-torch installs raise here; stay importable and return a clean PyTorch is not installed error
 try:
+    import unsloth
     from unsloth import FastLanguageModel, FastVisionModel, _IS_MLX
+
+    _IS_CPU_BACKEND = getattr(unsloth, "_IS_CPU_BACKEND", False)
     _UNSLOTH_IMPORT_ERROR = None
 except Exception as _unsloth_exc:
     FastLanguageModel = None
     FastVisionModel = None
-    _IS_MLX = False
+    _IS_MLX = _IS_CPU_BACKEND = False
     _UNSLOTH_IMPORT_ERROR = _unsloth_exc
 
 try:
@@ -1646,6 +1649,9 @@ class ExportBackend:
                         model_id, hf_token = probe_token, local_files_only = local_files_only
                     )
                 )
+                if _IS_CPU_BACKEND and self.is_vision:
+                    # Trained there on the text part only.
+                    self.is_vision, self._audio_type = False, None
                 if self.diffusion_lm_profile:
                     # DiffusionGemma ships a vision tower, but it loads as text diffusion.
                     self.is_vision = False
