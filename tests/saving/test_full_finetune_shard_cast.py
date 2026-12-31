@@ -27,7 +27,8 @@ _WANTED = {
     "_refuse_unsaveable_text_core",
     "_cast_state_dict_16bit",
     "_requests_float32",
-    "_stamp_saved_config_float32",
+    "_stamp_saved_config_dtype",
+    "_dtype_to_load_a_save_in",
     "_collect_garbage",
     "unsloth_generic_save",
     "_planned_save_dtypes",
@@ -163,6 +164,9 @@ def test_cast_per_shard_writes_what_the_eager_cast_wrote(tmp_path, model_dtype, 
     for key, value in written.items():
         assert value.dtype == expected[key].dtype, key
         assert torch.equal(value, expected[key]), key
+    # dtype = "auto", the default of Transformers 5, loads in the dtype that the config names.
+    auto = transformers.AutoModelForCausalLM.from_pretrained(tmp_path, dtype = "auto")
+    assert {p.dtype for p in auto.parameters()} == {expected["model.embed_tokens.weight"].dtype}
     index = json.loads((tmp_path / "model.safetensors.index.json").read_text())
     assert set(index["weight_map"]) == set(written)
     assert index["metadata"]["total_size"] == sum(
@@ -209,6 +213,37 @@ def test_the_eager_cast_is_still_one_env_var_away(tmp_path, monkeypatch):
     model.save_pretrained = save_pretrained
     generic_save(model, None, save_directory = str(tmp_path), save_method = "merged_16bit")
     assert all(v.dtype != torch.float32 for v in handed.values())
+    assert transformers.AutoConfig.from_pretrained(tmp_path).dtype != torch.float32
+
+
+@pytest.mark.parametrize(
+    "case, target, named",
+    [
+        ("plain", torch.float16, "float16"),
+        ("plain", torch.bfloat16, "bfloat16"),
+        ("_unsloth_forced_float32", torch.float16, "float32"),
+        ("_unsloth_user_float32", torch.float16, "float32"),
+        ("_unsloth_user_float32", torch.bfloat16, "bfloat16"),
+        ("_keep_in_fp32_modules", torch.float16, "float16"),
+        ("_keep_in_fp32_modules_strict", torch.bfloat16, "bfloat16"),
+        ("A_log", torch.bfloat16, "float32"),
+    ],
+)
+def test_the_config_names_the_dtype_to_load_in(tmp_path, monkeypatch, case, target, named):
+    generic_save, namespace = _generic_save()
+    monkeypatch.setitem(namespace, "_device_supports_bf16", lambda: target == torch.bfloat16)
+    model = _model(torch.float32, False)
+    model.config.vision_config = {"dtype": "float32", "depth": 2}
+    if case.startswith("_keep"):
+        setattr(model, case, ["q_proj"])
+    elif case == "A_log":  # Transformers would load it in 16 bits
+        model.model.layers[0].A_log = torch.nn.Parameter(torch.ones(4))
+    elif case != "plain":
+        setattr(model, case, True)
+    generic_save(model, None, save_directory = str(tmp_path), save_method = "merged_16bit")
+    config = json.loads((tmp_path / "config.json").read_text())
+    assert config.get("dtype", config.get("torch_dtype")) == named
+    assert config["vision_config"] == {"dtype": named, "depth": 2}
 
 
 def test_mixed_cast_ratios_never_plan_past_max_shard_size(monkeypatch):
