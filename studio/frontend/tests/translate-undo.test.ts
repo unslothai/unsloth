@@ -232,6 +232,45 @@ const subtitleName = async () => {
 
 const srt = (text: string) => `1\n00:00:01,000 --> 00:00:01,900\n${text}\n`;
 
+test("a History download does not take the open video's name", async () => {
+  const film = { ...entry(srt("Welcome")), output: srt("Bonjour") };
+  await page.set(MINE, [film]);
+  await page.openFile("science.srt", srt("Lab"));
+  await page.click("Welcome");
+  page.view.find("Button", { "aria-label": "translate.downloadSubtitles" })[0].props.onClick();
+  await page.view.settle();
+  assert.deepEqual(page.downloads, ["subtitles.fr.srt"]);
+  await page.undo();
+  assert.equal(await subtitleName(), "science.es.srt");
+});
+
+test("clearing a file and pasting captions starts an unnamed track", async () => {
+  await page.openFile("science.srt", srt("Lab"));
+  page.state().clear();
+  page.state().setSource(srt("Welcome"), false, "insertFromPaste");
+  assert.equal(await subtitleName(), "subtitles.es.srt");
+});
+
+test("only replacing the whole file drops its name, and native Undo and Redo follow the text", async () => {
+  const original = srt("Lab");
+  const edited = srt("Lab session");
+  const pasted = srt("Museum");
+  await page.openFile("science.srt", original.replaceAll("\n", "\r\n"));
+  page.state().setSource(edited, false, "insertFromPaste", false, false);
+  assert.equal(page.state().sourceFile, "science.srt");
+  page.state().setSource(pasted, false, "insertFromPaste", false, true);
+  assert.equal(page.state().sourceFile, null);
+  page.state().setSource(edited, false, "historyUndo");
+  assert.equal(page.state().sourceFile, "science.srt");
+  page.state().setSource(pasted, false, "historyRedo");
+  assert.equal(page.state().sourceFile, null);
+  page.state().setSource(edited, false, "historyUndo");
+  page.state().setSource("", false, "deleteByCut");
+  assert.equal(page.state().sourceFile, null);
+  page.state().setSource(edited, false, "historyUndo");
+  assert.equal(page.state().sourceFile, "science.srt");
+});
+
 test("undoing an Undo brings the edited file back under its own name", async () => {
   await page.openFile("a.srt", srt("Hello"));
   await page.openFile("b.srt", srt("Goodbye"));
