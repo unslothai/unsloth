@@ -445,7 +445,7 @@ test("Default with nothing loaded is that of the model Generate loads again", ()
     useMemo: (read: () => unknown) => read(),
     useEffect: () => {}, useRef: () => ({}),
     loadedModelRef: (s: { loaded: boolean; repo_id: string }) => s.loaded ? { repoId: s.repo_id } : null,
-    useModelSettings: (kind: "image", model: { repoId: string } | null, reported: Parameters<typeof recipeFor>[3]) =>
+    useModelSettings: (kind: "image", model: { repoId: string; filename?: string } | null, reported: Parameters<typeof recipeFor>[3]) =>
       model ? { start: recipeFor(kind, model.repoId, model, reported) } : null,
   };
   const { withEngagedFamily, preset } = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
