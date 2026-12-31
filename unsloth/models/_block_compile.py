@@ -3842,12 +3842,12 @@ def _pipeline_enroll(stage):
 @_DISABLE_DYNAMO
 def pipeline_step_begins(stage):
     """Before a stage lays out its batch: the stages agree whether their blocks replay graphs (one card's rules)."""
+    world = _auto_world()
     if (
         _CUDAGRAPH_MODE != "auto"
         or not _AUTO_DDP
-        or _auto_world()
-        != stage.num_stages  # replicas, tensor, context or expert parallel beside it
-        or stage.num_stages < 2
+        or world < 2
+        or world != stage.num_stages  # replicas, tensor, context or expert parallel beside it
         or getattr(getattr(stage, "spec", None), "multi", False)
     ):
         return
@@ -4132,6 +4132,9 @@ def _auto_observe(layer, hidden_states, args, kwargs):
 
 def _auto_decide(auto, device):
     host, gpu = sum(auto["host"]), sum(auto["gpu"])
+    if _pipeline_session():
+        # One timed call that compiles would hide the launches: DPO compiles in several of its first passes.
+        host, gpu = (len(auto[k]) * statistics.median(auto[k]) for k in ("host", "gpu"))
     ratio = host / max(gpu, 1e-9)
     detail = f"block launch {host * 1e3 / len(auto['host']):.2f} ms vs GPU {gpu * 1e3 / len(auto['gpu']):.2f} ms"
     auto["ratio"] = ratio
