@@ -102,6 +102,9 @@ import {
   IdeasButton,
   IdeasLine,
   useModelSettings,
+  useTrainNeedsPyTorch,
+  useTrainUnchecked,
+  useVideoTrainBlocked,
   CREATE_PANEL_BODY,
   ComposerPrompt,
   ComposerSlot,
@@ -1293,6 +1296,8 @@ export function VideoPage({
       localRefusal={refused ? refusal : null}
       cpuExperimental={hardware.videoCpuExperimental}
       nativeOnly={hardware.videoNativeOnly}
+      restyleNeedsPyTorch={hardware.videoRestyleNeedsPyTorch}
+      restyleRefusal={hardware.videoRestyleRefusal}
     />
   );
 }
@@ -1320,6 +1325,8 @@ function VideoGenerator({
   onInitialReady,
   cpuExperimental = false,
   nativeOnly = false,
+  restyleNeedsPyTorch = false,
+  restyleRefusal = null,
   connectedModels,
   localRefusal,
 }: {
@@ -1328,6 +1335,8 @@ function VideoGenerator({
   onInitialReady?: () => void;
   cpuExperimental?: boolean;
   nativeOnly?: boolean;
+  restyleNeedsPyTorch?: boolean;
+  restyleRefusal?: string | null;
   connectedModels: ConnectedVideoModel[];
   localRefusal: string | null;
 }) {
@@ -1568,6 +1577,9 @@ function VideoGenerator({
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const navigateToImages = useNavigate();
   const canTrain = !nativeOnly && localRefusal === null;
+  const trainBlocked = useVideoTrainBlocked(localRefusal);
+  const trainNeedsPyTorch = useTrainNeedsPyTorch("video");
+  const trainUnchecked = useTrainUnchecked("video");
   const tourSteps = useMemo(
     () => buildVideoTourSteps({ pageMode: pageMode === "train" ? "train" : "create", canTrain }),
     [pageMode, canTrain],
@@ -4790,13 +4802,16 @@ function VideoGenerator({
   const hasStart = Boolean(heldStart || (supportsFirstFrame && firstFrame) || (supportsLastFrame && lastFrame));
   const tools = {
     label: "Tools",
+    page: "/video" as const,
     apart: {
       ...TRAIN_TOOL,
-      blocked: canTrain ? undefined : "Training a video model needs the full install.",
-      needsPyTorch: nativeOnly,
+      blocked: canTrain ? undefined : trainBlocked,
+      needsPyTorch: trainNeedsPyTorch,
+      unchecked: !canTrain && trainUnchecked,
       onOpen: () => setPageMode("train"),
     },
     value: picking ?? (continuationClip ? "continue" : hasStart ? startFrom : "create"),
+    making: generating,
     onPick: (id: string) => {
       if (id === "restyle") setPageMode(id);
       else if (id === "animate" || id === "continue") setPicking(id);
@@ -4817,12 +4832,11 @@ function VideoGenerator({
         label: "Restyle",
         icon: MagicWand01Icon,
         hint: "Redraw a clip in another style",
-        needsPyTorch: nativeOnly,
-        blocked: nativeOnly
-          ? "Restyling a video needs the full install."
-          : localRefusal !== null
-            ? "Restyling a video is not available here."
-            : undefined,
+        needsPyTorch: restyleNeedsPyTorch,
+        unchecked: restyleNeedsPyTorch && trainUnchecked,
+        blocked: restyleNeedsPyTorch
+          ? "Restyling a video needs PyTorch."
+          : (restyleRefusal ?? (localRefusal === null ? undefined : "Restyling a video is not available here.")),
       },
     ],
   };
@@ -6062,7 +6076,7 @@ function VideoGenerator({
                 {supportsNegative && (
                   <NegativePromptField
                     value={shownNegative(negativeChoice, modelNegative)}
-                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative))}
+                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative, familyNegative))}
                     open={negativeOpen}
                     onOpenChange={setNegativeOpen}
                     hint={

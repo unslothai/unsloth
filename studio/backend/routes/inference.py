@@ -2282,6 +2282,62 @@ def _openai_llama_admission_context_window(llama_backend) -> Optional[int]:
     return _positive_int_or_none(getattr(llama_backend, "context_length", None))
 
 
+_ADMISSION_REPLAY_GUARD = os.environ.get("UNSLOTH_LLAMA_ADMISSION_REPLAY_GUARD", "1") != "0"
+
+
+def _openai_llama_admission_server_replays(llama_backend, loop_tools = None) -> bool:
+    if not _ADMISSION_REPLAY_GUARD:
+        return True
+    # A tool may bring a picture later, and a held lease can wait for room only if idle slots are cleared.
+    if (
+        loop_tools
+        and getattr(llama_backend, "is_vision", False)
+        and not getattr(llama_backend, "idle_slot_clearing_active", False)
+        and any(map(_tool_may_return_a_picture, loop_tools))
+    ):
+        return False
+    return getattr(llama_backend, "full_cache_replay_active", False) is True
+
+
+def _tool_may_return_a_picture(tool) -> bool:
+    function = tool.get("function", tool) if isinstance(tool, dict) else None
+    name = function.get("name") if isinstance(function, dict) else None
+    return isinstance(name, str) and is_image_tool(name)
+
+
+def _openai_llama_admission_request_replays(payload, messages) -> bool:
+    """llama-server replays only plain text with one completion (server_slot_sched can_preempt)."""
+    if not _ADMISSION_REPLAY_GUARD:
+        return True
+    if (_positive_int_or_none(getattr(payload, "n", None)) or 1) > 1:
+        return False
+    if any(
+        getattr(payload, name, None) for name in ("image_base64", "video_base64", "audio_base64")
+    ):
+        return False
+    if _messages_mention_mcp_images(messages):
+        return False
+    media = (
+        *_ADMISSION_IMAGE_PART_TYPES,
+        *_ADMISSION_VIDEO_PART_TYPES,
+        "input_image",
+        "input_audio",
+    )
+
+    def field(item, name):
+        return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+    for message in messages or ():
+        content = field(message, "content")
+        for part in content if isinstance(content, list) else ():
+            if field(part, "type") in media:
+                return False
+            nested = field(part, "content")
+            if isinstance(nested, list) and any(field(block, "type") in media for block in nested):
+                return False
+    return True
+
+
 def _openai_llama_admission_output_allowance(
     cap: Optional[int],
     *,
@@ -2289,11 +2345,12 @@ def _openai_llama_admission_output_allowance(
     prompt_tokens: int,
     context_window: Optional[int] = None,
     share: Optional[int] = None,
+    replayable: bool = True,
 ) -> int:
     """Cap at or above the window means unstated. A request is held near the fair share when one is known, as charging a large cap in full serialises the queue."""
     window = context_window or budget
     if cap is not None and cap < window:
-        if share is None or prompt_tokens + cap <= share:
+        if not replayable or share is None or prompt_tokens + cap <= share:
             return cap
         # A client default such as Claude Code's 32000 is a ceiling, not a forecast (#28668).
         return min(cap, max(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, share - prompt_tokens))
@@ -2574,6 +2631,7 @@ def _openai_llama_admission_tokens(
     vision: bool = True,
     messages_override = None,
     server_parks: bool = False,
+    server_replays: bool = True,
 ) -> Optional[int]:
     """None where llama-server parks: a slot only, no share of the KV budget."""
     if not budget or server_parks:
@@ -2616,6 +2674,7 @@ def _openai_llama_admission_tokens(
         prompt_tokens = prompt_tokens,
         context_window = context_window,
         share = max(1, budget // max(1, capacity)),
+        replayable = server_replays and _openai_llama_admission_request_replays(payload, messages),
     )
     # Keyed on tool_loop, not payload.tools: Unsloth's loops run without client tools.
     if tool_loop:
@@ -2648,6 +2707,9 @@ def _openai_llama_admission_estimate(
         context_window = _openai_llama_admission_context_window(llama_backend),
         vision = bool(getattr(llama_backend, "is_vision", False)),
         messages_override = messages_override,
+        server_replays = _openai_llama_admission_server_replays(
+            llama_backend, injected_tools if tool_loop else None
+        ),
         server_parks = _openai_llama_admission_server_parks(llama_backend),
     )
 
@@ -2674,6 +2736,10 @@ def _openai_llama_admission_reserve(
         tokens = _openai_llama_admission_tokens(
             payload,
             counted_prompt_tokens = counted_prompt_tokens,
+            server_replays = _openai_llama_admission_server_replays(
+                llama_backend, injected_tools if tool_loop else None
+            ),
+            messages_override = messages_override,
             budget = budget,
             capacity = capacity,
             tool_loop = tool_loop,
@@ -2870,6 +2936,7 @@ async def _reserve_counted_gguf_chat(
         tool_loop = tool_loop,
         injected_tools = injected_tools,
         counted_prompt_tokens = counted,
+        messages_override = messages,
     )
 
 
@@ -2999,6 +3066,8 @@ def _openai_llama_admission_recost(
             prompt_tokens = prompt_tokens,
             context_window = _openai_llama_admission_context_window(llama_backend),
             share = share,
+            replayable = _openai_llama_admission_server_replays(llama_backend, injected_tools)
+            and _openai_llama_admission_request_replays(payload, conversation),
         )
         want = max(1, min(budget, max(share, prompt_tokens + max(0, output_tokens))))
         lease.recost_waiting(
@@ -17757,6 +17826,9 @@ async def _plan_manual_auto_layers(request, *, probe: bool = True):
     gpu_ids = getattr(request, "gpu_ids", None) or getattr(request, "selected_gpu_ids", None)
     try:
         cards = await asyncio.to_thread(_gpu_card_count, gpu_ids, probe = probe)
+        if cards is None and not probe:
+            # Priced before anything listed the GPUs: the count its tensor split is priced with.
+            cards = await asyncio.to_thread(LlamaCppBackend._effective_gpu_count)
     except Exception as exc:  # noqa: BLE001 -- the load itself reports a failing probe
         logger.debug("GPU count for Manual with Auto layers failed: %s", exc)
         return request
@@ -64796,6 +64868,17 @@ def _run_detailer(
         )
         return enhancement.encoded(typed)
 
+    negative = request.negative_prompt
+    if negative is None:
+        # The picture's text; at base CFG off it has none, but Detailer CFG may use the one its workflow gets.
+        workflow = "hires" if result.get("hires") else result.get("workflow")
+        offered = workflow in (status.get("default_negative_prompt_workflows") or ())
+        negative = (
+            result.get("negative_prompt")
+            or (offered and status.get("default_negative_prompt"))
+            or ""
+        )
+
     sd_controls = SimpleNamespace(
         prompt_weighting = getattr(request, "prompt_weighting", None),
         clip_skip = getattr(request, "clip_skip", None),
@@ -64806,8 +64889,7 @@ def _run_detailer(
         result,
         settings,
         prompt_for = _prompt_for,
-        # The submitted negative prompt: the render drops it at base CFG off, but Detailer CFG may use it.
-        negative_prompt = request.negative_prompt,
+        negative_prompt = negative,
         account = account_access.tracked_generation_account(),
         steps = request.steps,
         guidance = request.guidance,
@@ -65597,7 +65679,9 @@ async def _coalesced_image_generate(
             "repo_id": status.get("repo_id"),
             "model_kind": status.get("model_kind"),
             "gguf_filename": status.get("gguf_filename"),
-            "negative_prompt": generate_kwargs.get("negative_prompt") or None,
+            "negative_prompt": finished.get("negative_prompt")
+            or generate_kwargs.get("negative_prompt")
+            or None,
             "workflow": "txt2img",
         }
 

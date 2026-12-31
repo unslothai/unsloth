@@ -8,7 +8,9 @@ export function shownNegative(choice: NegativeChoice, modelText: string): string
   return choice ?? modelText;
 }
 
-export function editedNegative(value: string, modelText: string): NegativeChoice {
+/** modelText: what the field shows now. familyText: what it shows once guidance is on again. */
+export function editedNegative(value: string, modelText: string, familyText = modelText): NegativeChoice {
+  if (!value && familyText) return "";
   return value === modelText ? null : value;
 }
 

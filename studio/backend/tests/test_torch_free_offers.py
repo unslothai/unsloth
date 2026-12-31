@@ -100,6 +100,103 @@ def test_restyle_setup_says_so_before_its_download(monkeypatch, absent):
     assert _is_the_common_refusal(refusal) if absent else refusal is None
 
 
+@pytest.mark.parametrize(
+    "devices, said", [([], "NVIDIA GPU"), ([("", False, 24 << 30, "card")], "at least 31 GB")]
+)
+def test_restyle_does_not_ask_for_pytorch_where_the_gpu_could_not_run_it(
+    monkeypatch, devices, said
+):
+    from core.inference import video_restyle_setup as setup
+
+    monkeypatch.setattr(setup, "torch_absent", lambda: True)
+    refusal = setup.hardware_plan(platform = "linux", devices = devices)["refusal"]
+    assert said in refusal and "PyTorch" not in refusal
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("gib, refused", [(48, None), (24, "at least 31 GB")])
+def test_the_page_learns_whether_pytorch_is_all_restyle_lacks(monkeypatch, native, gib, refused):
+    from utils.hardware import hardware as hw, nvidia
+
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    # Restyle installs its own engine, so a missing llama.cpp says nothing about it.
+    monkeypatch.setattr(hw, "_native_video_available", lambda: native)
+    monkeypatch.setattr(hw, "is_apple_silicon", lambda: False)
+    monkeypatch.setattr(torch_free.sys, "platform", "linux")
+    monkeypatch.setattr(nvidia, "get_cuda_device_info", lambda: [("", False, gib << 30, "card")])
+    said = hw.restyle_capability()
+    assert said["video_restyle_needs_pytorch"] is (refused is None)
+    assert (
+        said["video_restyle_refusal"] is None
+        if refused is None
+        else refused in said["video_restyle_refusal"]
+    )
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: False)
+    assert hw.restyle_capability() == {
+        "video_restyle_needs_pytorch": False,
+        "video_restyle_refusal": None,
+    }
+
+
+@pytest.mark.parametrize("ram_gib, refused", [(96, None), (36, "can use 24.0 GB")])
+def test_an_unreadable_metal_memory_is_estimated_from_ram_like_the_setup(
+    monkeypatch, ram_gib, refused
+):
+    from core.inference import mlx_diffusion_backend, video_restyle_setup as setup
+    import utils.hardware as hardware
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    monkeypatch.setattr(hardware, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(torch_free.sys, "platform", "darwin")
+    monkeypatch.setattr(hw, "_metal_recommended_working_set_bytes", lambda *, allow_import = True: 0)
+    monkeypatch.setattr(mlx_diffusion_backend, "_total_ram_bytes", lambda: ram_gib << 30)
+    said = hw.restyle_capability()
+    assert said["video_restyle_needs_pytorch"] is (refused is None)
+    assert said["video_restyle_refusal"] == setup.gpu_plan()["refusal"]
+    assert (
+        said["video_restyle_refusal"] is None
+        if refused is None
+        else refused in said["video_restyle_refusal"]
+    )
+
+
+def test_the_restyle_answer_never_imports_mlx(monkeypatch):
+    import utils.hardware as hardware
+    from utils.hardware import hardware as hw
+
+    asked = []
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    monkeypatch.setattr(hardware, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(torch_free.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        hw,
+        "_metal_recommended_working_set_bytes",
+        lambda *, allow_import = True: asked.append(allow_import) or 60 << 30,
+    )
+    assert hw.restyle_capability() == {
+        "video_restyle_needs_pytorch": True,
+        "video_restyle_refusal": None,
+    }
+    assert asked == [False]
+
+
+@pytest.mark.parametrize("absent", [True, False])
+def test_the_restyle_status_imports_mlx_only_with_pytorch(monkeypatch, absent):
+    from core.inference import video_restyle_setup as setup
+
+    asked = []
+    monkeypatch.setattr(setup, "torch_absent", lambda: absent)
+    monkeypatch.setattr(
+        setup,
+        "metal_working_set",
+        lambda *, allow_import = True: asked.append(allow_import) or 60 << 30,
+    )
+    refusal = setup.hardware_plan(platform = "darwin")["refusal"]
+    assert _is_the_common_refusal(refusal) if absent else refusal is None
+    assert asked == [not absent]
+
+
 def test_a_torch_that_is_installed_but_broken_counts_as_installed(monkeypatch):
     monkeypatch.setitem(torch_free.sys.modules, "torch", None)
     monkeypatch.setattr(torch_free, "_torch_spec", object)
