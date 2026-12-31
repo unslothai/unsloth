@@ -233,7 +233,7 @@ extern "C" __global__ void packed_experts_rows(const int* __restrict__ counts, i
 // Up to S rows of one expert share a block. A lane takes 4 of every 16 of K and one row of each of WN groups of 8 of N.
 extern "C" __global__ void __launch_bounds__(SPLIT * 32) packed_experts(
     const u16* __restrict__ X, const u8* __restrict__ W, const signed char* __restrict__ grid, const int4* __restrict__ rows, const u16* __restrict__ add,
-    u16* __restrict__ Y, int M, int N, int K, int apart, int wide) {
+    u16* __restrict__ Y, int M, int N, int K) {
   __shared__ float part[SPLIT * 4][WN * 8][S];
 #if LUT
   __shared__ Codes lut[256];
@@ -330,8 +330,9 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) packed_experts(
 }
 """
 _SOURCE = C.MATRIX_OPS + E.HELPERS + G._DECODE + _BODY
+_GAPS = _SOURCE.replace("int M, int N, int K) {", "int M, int N, int K, int apart, int wide) {")
 _ROWS = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 2
-_MAIN = [ctypes.c_void_p] * 6 + [ctypes.c_int] * 5
+_MAIN = [ctypes.c_void_p] * 6 + [ctypes.c_int] * 3
 
 
 def _config(rows, K, kind, capability):
@@ -436,11 +437,9 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
     values, size = TYPES[kind]
     # A half of a gate and up stack is read where it lies, between the rows of the other half. A kernel of its own: with
     # both steps as arguments, whole stacks took up to 14% longer.
-    gaps, apart, wide = not packed.is_contiguous(), 0, 0
-    if gaps:
-        apart, wide = packed.stride()[:2]
-        if (apart | wide) & 15 or apart >= 1 << 31:
-            return False
+    steps = () if packed.is_contiguous() else packed.stride()[:2]
+    if steps and ((steps[0] | steps[1]) & 15 or steps[0] >= 1 << 31):
+        return False
     wn, split, share = config or _config(M, K, kind, C.arch(x.device.index))
     index = x.device.index
     defines = {
@@ -453,10 +452,11 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
         "SPLIT": split,
         "S": share,
         "ACT": 1,
-        "GAPS": gaps,
+        "GAPS": len(steps) > 0,
     }
-    first = E._ready(index, "packed_experts_rows", defines, _ROWS, 256, _SOURCE)
-    main = E._ready(index, "packed_experts", defines, _MAIN, 32 * split, _SOURCE)
+    source, kinds = (_GAPS, _MAIN + [ctypes.c_int] * 2) if steps else (_SOURCE, _MAIN)
+    first = E._ready(index, "packed_experts_rows", defines, _ROWS, 256, source)
+    main = E._ready(index, "packed_experts", defines, kinds, 32 * split, source)
     if first is None or main is None:
         return False
     rows = torch.empty((M, 4), dtype = torch.int32, device = x.device)
@@ -473,8 +473,7 @@ def _run(x, packed, kind, shape, counts, addend, out, config):
             M,
             N,
             K,
-            apart,
-            wide,
+            *steps,
         ),
         -(N // -(8 * wn)),
         M,
