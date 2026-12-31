@@ -91,6 +91,39 @@ def test_where_it_runs_nothing_is_said(pc, monkeypatch):
     assert _ask(monkeypatch) is not None
 
 
+@pytest.mark.parametrize("quant", ["int8", "fp8"])
+def test_only_int8_chosen_for_a_gguf_makes_the_copies(pc, monkeypatch, quant):
+    from core.inference import diffusion as dmod
+    from core.inference.diffusion_auto_policy import estimate_dense_quant
+
+    pc(9_800)
+    fam = _fake_card(monkeypatch, QWEN, 12_282)
+    monkeypatch.setattr(dm, "snapshot_device_memory", dmod.snapshot_device_memory)
+    monkeypatch.setattr(
+        dmod,
+        "resolve_dense_quant_candidate",
+        lambda **k: estimate_dense_quant(
+            fam, k["requested"], base_repo = QWEN, prequant_available = True
+        ),
+    )
+    for name, value in {
+        "_hosted_prequant_reachable": True,
+        "_gguf_offload_prequant_placement": ("cpu", None),
+    }.items():
+        monkeypatch.setattr(DiffusionBackend, name, lambda *a, _value = value, **k: _value)
+    said = DiffusionBackend().precision_refusal_before_unload(
+        fam,
+        "unsloth/Qwen-Image-2512-GGUF",
+        kind = "gguf",
+        base_repo = QWEN,
+        gguf_filename = "qwen-image-2512-Q4_K_M.gguf",
+        hf_token = None,
+        transformer_quant = quant,
+    )
+    assert bool(said) is (quant == "int8")
+    assert said is None or said.endswith("Set Precision to Off to run the GGUF as it is.")
+
+
 def test_the_card_that_is_asked_for_decides(pc, monkeypatch):
     from core.inference import diffusion as dmod
 

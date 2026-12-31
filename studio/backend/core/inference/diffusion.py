@@ -8377,7 +8377,8 @@ class DiffusionBackend:
             reclaimable_host_mib = self._outgoing_host_mib(),
         )
         if placement is not None:
-            short = self._int8_ram_refusal(fam) if candidate.prequant else None
+            copies = candidate.prequant and candidate.scheme == TQ_INT8
+            short = self._int8_ram_refusal(fam) if copies else None
             return short and f"{short} Set Precision to Off to run the GGUF as it is."
         return precision_refusal_message(
             "transformer_quant",
