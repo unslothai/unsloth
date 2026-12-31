@@ -136,8 +136,18 @@ def test_windows_packaged_launch_goes_through_the_app_alias(tmp_path, monkeypatc
     assert env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] == "90"
 
 
-@pytest.mark.parametrize("scenario", ["missing", "transient", "cold", "running", "unknown"])
-def test_windows_alias_waits_for_a_stable_process(monkeypatch, scenario):
+@pytest.mark.parametrize(
+    "scenario, elapsed",
+    [
+        ("running", 1),
+        ("cold", 8),
+        ("flaky", 2),
+        ("missing", 20),
+        ("transient", 20),
+        ("unknown", 20),
+    ],
+)
+def test_windows_alias_waits_for_a_stable_process(monkeypatch, scenario, elapsed):
     now = [0.0]
 
     def sleep(seconds):
@@ -145,23 +155,17 @@ def test_windows_alias_waits_for_a_stable_process(monkeypatch, scenario):
 
     def observe(timeout):
         assert 0 < timeout <= 20 - now[0]
-        if scenario == "unknown":
+        if scenario == "unknown" or (scenario == "flaky" and now[0] == 1):
             raise OSError("Cannot check processes")
         if scenario == "transient":
             return [int(now[0]) + 1]
-        if scenario == "running" or (scenario == "cold" and now[0] >= 7):
-            return [42]
-        return []
+        return [] if scenario == "missing" or (scenario == "cold" and now[0] < 7) else [42]
 
     monkeypatch.setattr(desktop, "time", SimpleNamespace(monotonic = lambda: now[0], sleep = sleep))
     monkeypatch.setattr(desktop, "pids", observe)
-    if scenario in ("running", "cold"):
+    with pytest.raises(OSError, match = "confirm") if elapsed == 20 else nullcontext():
         desktop._wait_for_windows_app()
-        assert now[0] == (1 if scenario == "running" else 8)
-    else:
-        with pytest.raises(OSError, match = "Cannot check" if scenario == "unknown" else "confirm"):
-            desktop._wait_for_windows_app()
-        assert now[0] == (0 if scenario == "unknown" else 20)
+    assert now[0] == elapsed
 
 
 def test_connect_writes_a_profile_that_points_at_studio(library):

@@ -338,21 +338,17 @@ def _open_windows_app(settings: dict) -> None:
 
 
 def _wait_for_windows_app() -> None:
-    # WMI confirms cmd.exe started, even when its alias fails. Allow cold starts
-    # and require a matching desktop process to survive a second observation.
+    # WMI only confirms that cmd.exe started. Seeing one PID twice rules out a crash at startup.
     deadline = time.monotonic() + 20
     previous = set()
     while (remaining := deadline - time.monotonic()) > 0:
-        try:
+        # A failed check is retried: giving up would revoke the key of an app that did open.
+        with contextlib.suppress(OSError):
             running = set(pids(timeout = remaining))
-        except OSError:
-            if time.monotonic() >= deadline:
-                break
-            raise
-        if previous & running:
-            return
-        previous = running
-        time.sleep(min(1.0 if running else 0.5, max(0, deadline - time.monotonic())))
+            if previous & running:
+                return
+            previous = running
+        time.sleep(1)
     raise OSError("Could not confirm Claude Desktop started within 20 seconds. Please retry.")
 
 
