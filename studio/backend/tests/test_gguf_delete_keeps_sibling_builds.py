@@ -1044,3 +1044,18 @@ def test_builds_under_quant_named_directories_stay_apart(tmp_path):
     _delete_gguf_variant_from_repos(repo.repo_id, "Q4_K_M", [repo], None, root = tmp_path)
     assert not (snap / "alpha-Q4_K_M/model.gguf").is_symlink()
     assert (snap / "beta-Q4_K_M/model.gguf").is_symlink()
+
+
+def test_deleting_a_bare_quant_never_takes_the_tagged_build(tmp_path):
+    from hub.services.models.deletion import (
+        _delete_gguf_variant_from_repos,
+        _variant_keys_to_delete,
+    )
+
+    paired = "Q4_K_M-Paired/model-Q4_K_M-Paired"
+    repo, snapshot = _cache_repo(tmp_path, [f"{paired}.gguf", "Q8_0/model-Q8_0.gguf"])
+    assert _variant_keys_to_delete(repo, "Q4_K_M") == {"q4_k_m"}
+
+    # With no download record; an emptied folder left behind lists Q4_K_M as partial.
+    _delete_gguf_variant_from_repos(repo.repo_id, paired, [repo], None, root = tmp_path)
+    assert [entry.name for entry in snapshot.iterdir()] == ["Q8_0"]

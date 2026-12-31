@@ -183,10 +183,21 @@ def _read_state_payload(path: Path) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+def _records_tagged_build(payload: Optional[dict]) -> bool:
+    """Q4_K_M records written before Q4_K_M-Paired had its own key can list the Paired files."""
+    from hub.utils.gguf import _gguf_stem
+    from utils.gguf_names import in_tagged_quant_folder
+
+    if payload is None or "/" in (_payload_text(payload.get("variant")) or "/"):
+        return False
+    paths = [file.path for file in _payload_expected_files(payload.get("expected_files")) or ()]
+    return any(in_tagged_quant_folder(path, _gguf_stem(path)) for path in paths)
+
+
 def _manifest_from_payload(
     data: Optional[dict], repo_type: RepoType, repo_id: str
 ) -> Optional[Manifest]:
-    if data is None:
+    if data is None or _records_tagged_build(data):
         return None
     version = data.get("version")
     if (
@@ -1379,6 +1390,8 @@ def _state_file_records(
     except OSError:
         return ()
     payload = _read_state_payload(entry)
+    if not fail_closed and _records_tagged_build(payload):
+        return ()
     lower_stem, separator = stem.lower(), "--variant--"
     matches: list[tuple[tuple[RepoType, str], str]] = []
     offset = lower_stem.find(separator)
@@ -1614,6 +1627,8 @@ def _iter_variant_state_files(
             fallback = stem[len(prefix) :]
             if fallback:
                 payload = _read_state_payload(entry)
+                if not cancel_markers and _records_tagged_build(payload):
+                    continue
                 payload_identity = _state_payload_identity(payload)
                 variant_payload = payload
                 if payload_identity is not None:

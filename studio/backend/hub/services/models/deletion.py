@@ -65,6 +65,7 @@ from hub.services.models.common import (
     _is_main_gguf_filename,
     _is_mmproj_filename,
 )
+from utils.gguf_names import in_tagged_quant_folder
 from utils.paths.path_utils import is_appledouble_metadata
 
 logger = get_logger(__name__)
@@ -259,7 +260,7 @@ def _remove_empty_variant_dirs(
                     folder_quant = quant_token_with_bpw(sub.name)
                     matches = (
                         folder_quant is not None and folder_quant.lower() == variant_key
-                    ) or sub.name.lower() == variant.lower()
+                    ) or sub.name.lower() in (variant.lower(), variant.lower().rpartition("/")[0])
                     if not matches or any(sub.iterdir()):
                         continue
                 except OSError:
@@ -378,7 +379,14 @@ def _variant_keys_to_delete(
     if wanted in keys:
         return {wanted}
     # H3 bare quants span partitions, so don't use is_qualified_gguf_variant_key here.
-    aliased = {key for key in keys if "/" in key and bare_quant_alias(key).lower() == wanted}
+    aliased = {
+        key
+        for key in keys
+        if "/" in key
+        and bare_quant_alias(key).lower() == wanted
+        # Deleting Q4_K_M must not take the Q4_K_M-Paired build.
+        and not in_tagged_quant_folder(key, key.rsplit("/", 1)[-1])
+    }
     return aliased if len(aliased) == 1 else {wanted}
 
 
@@ -541,7 +549,9 @@ def _delete_gguf_variant_from_repos(
     ):
         exact_family = next(iter(selected_families)) if len(selected_families) == 1 else None
         cleanup_variant = (
-            exact_family if exact_family is not None and exact_family != variant.lower() else None
+            exact_family
+            if exact_family is not None and (manifest is None or exact_family != variant.lower())
+            else None
         )
         if manifest is not None and manifest.commit_hash:
             protected_revisions.add(manifest.commit_hash)

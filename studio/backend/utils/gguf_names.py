@@ -22,6 +22,24 @@ GGUF_QUANT_RE = re.compile(
 )
 
 
+_BPW_RE = re.compile(r"-[0-9]+(?:[.][0-9]+)?bpw", re.IGNORECASE)
+
+
+def in_tagged_quant_folder(path: str, stem: str) -> bool:
+    return any(is_tagged_quant_folder(folder, stem) for folder in path.split("/")[:-1])
+
+
+def is_tagged_quant_folder(folder: str, stem: str) -> bool:
+    """Q4_K_M-Paired/model-Q4_K_M-Paired is another build than Q4_K_M/model-Q4_K_M.
+
+    Judged on one path: a cache holding only one of the two must name it as the Hub listing does.
+    """
+    quant = GGUF_QUANT_RE.match(folder)
+    if quant is None or not stem.lower().endswith(folder.lower()):
+        return False
+    return _BPW_RE.sub("", folder[quant.end() :], count = 1)[:1] in ("-", "_")
+
+
 def is_mmproj_filename(filename: str) -> bool:
     return "mmproj" in filename.lower()
 

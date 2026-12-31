@@ -680,3 +680,26 @@ def test_a_root_that_cannot_even_be_stat_ed_is_unknown(monkeypatch, tmp_path):
     assert errors and isinstance(
         errors[0], OSError
     ), "a root we could not stat is not evidence that the cache was deleted"
+
+
+@pytest.mark.parametrize("folder,kept", [("Q4_K_M", True), ("Q4_K_M-Paired", False)])
+def test_a_bare_record_of_a_tagged_build_is_ignored(monkeypatch, tmp_path, folder, kept):
+    hub_cache = tmp_path / "hub"
+    hub_cache.mkdir()
+    _shared_setup_1(monkeypatch, hub_cache, tmp_path)
+    payload = _manifest_payload("Org/Model", "Q4_K_M", str(hub_cache))
+    payload["expected_files"] = [
+        {"path": "mmproj-BF16.gguf", "size": 4},
+        {"path": f"{folder}/model-{folder}-00001-of-00002.gguf", "size": 4},
+    ]
+    key = ("model", "Org/Model")
+    path = state_dir.manifest_path(*key, "Q4_K_M", hub_cache = hub_cache)
+    _write_manifest(path, payload)
+
+    record = download_manifest.read_manifest(*key, "Q4_K_M", hub_cache = hub_cache)
+    listed = list(download_manifest.iter_variant_manifests(*key, hub_cache = hub_cache))
+    index = download_manifest.build_variant_state_index(
+        [(*key, hub_cache)], active_hub_cache = hub_cache
+    )
+    indexed = list(index.for_repo(*key, hub_cache = hub_cache).manifests())
+    assert [record is not None, bool(listed), bool(indexed)] == [kept] * 3

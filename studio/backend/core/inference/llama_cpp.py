@@ -5690,6 +5690,22 @@ def _cached_gguf_snapshots(repo_id: str):
             logger.debug("Cached snapshots of %s not read: %s", repo_id, e)
 
 
+def _cached_variant_matches(
+    repo_id: str, hf_variant: str
+) -> list[tuple[Path, list[str], list[str]]]:
+    """(snapshot, files, variant files); one holding only Q4_K_M-Paired goes after a Q4_K_M one."""
+    from utils.models.model_config import _gguf_variant_key
+
+    found = []
+    for snap in _cached_gguf_snapshots(repo_id):
+        files = _gguf_snapshot_files(snap)
+        matches = _gguf_files_for_variant(files, hf_variant)
+        if matches:
+            found.append((snap, files, matches))
+    wanted = hf_variant.strip().lower()
+    return sorted(found, key = lambda item: _gguf_variant_key(item[2][0]).lower() != wanted)
+
+
 def _cached_colocated_split_main(
     repo_id: str, main_filename: str, shards: Iterable[str], expected_sizes: dict[str, int]
 ) -> Optional[str]:
@@ -5730,9 +5746,8 @@ def _cached_engram_split_resolution(
     from core.inference.engram_tables import table_shard_skipped
 
     try:
-        for snap in _cached_gguf_snapshots(repo_id):
-            matches = _gguf_files_for_variant(_gguf_snapshot_files(snap), hf_variant)
-            split = _SHARD_FULL_RE.match(matches[0]) if matches else None
+        for snap, _files, matches in _cached_variant_matches(repo_id, hf_variant):
+            split = _SHARD_FULL_RE.match(matches[0])
             if split is None:
                 continue
             names = [
@@ -5762,11 +5777,7 @@ def _cached_variant_candidates(
         )
 
         pending_downloads = []
-        for snap in _cached_gguf_snapshots(repo_id):
-            cached_files = _gguf_snapshot_files(snap)
-            matches = _gguf_files_for_variant(cached_files, hf_variant)
-            if not matches:
-                continue
+        for snap, cached_files, matches in _cached_variant_matches(repo_id, hf_variant):
             main = matches[0]
             shards = _gguf_extra_shards(matches, main)
             split = _SHARD_FULL_RE.match(main)

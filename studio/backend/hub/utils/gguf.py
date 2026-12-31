@@ -242,7 +242,10 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
     if not gguf_files:
         return None
     by_quant: dict[str, str] = {}
-    for name in gguf_files:
+    # "Q4_K_M-Paired/" sorts ahead of "Q4_K_M/".
+    for name in sorted(
+        gguf_files, key = lambda f: _gguf_names.in_tagged_quant_folder(f, _gguf_stem(f))
+    ):
         by_quant.setdefault(extract_quant_label(name).upper(), name)
     for quant in GGUF_QUANT_PREFERENCE:
         filename = by_quant.get(quant.upper())
@@ -916,6 +919,8 @@ def gguf_variant_key(filename: str) -> str:
     parents = path.rpartition("/")[0]
     if any(segment and not _is_quant_directory(segment) for segment in parents.split("/")):
         return _unknown_gguf_variant_key(path)
+    if _gguf_names.in_tagged_quant_folder(path, _gguf_stem(path)):
+        return _unknown_gguf_variant_key(path)
     return quant
 
 
@@ -988,8 +993,11 @@ def _apply_gguf_display_labels(
             )
         elif variant.quant.lower() != (_plain_key(variant) or "").lower():
             collides = scopes.get(_variant_scope_label(variant.filename).lower(), 0) > 1
+            scope = _variant_scope_label(variant.filename, with_stem = collides)
             variant.display_label = (
-                f"{token} · {_variant_scope_label(variant.filename, with_stem = collides)}"
+                scope
+                if _gguf_names.is_tagged_quant_folder(scope, _gguf_stem(variant.filename))
+                else f"{token} · {scope}"
             )
         elif root_label and "/" not in variant.filename.replace("\\", "/"):
             variant.display_label = f"{variant.quant} · {root_label}"

@@ -18,6 +18,7 @@ from hub.utils.gguf import (
     group_gguf_variant_files,
     is_qualified_gguf_variant_key,
     list_local_gguf_variants,
+    pick_best_gguf,
 )
 from hub.utils.gguf_plan import build_gguf_variant_plans, is_main_gguf_variant_path
 from hub.utils.inventory_scan import complete_snapshot_variants
@@ -985,3 +986,52 @@ def test_the_remote_load_path_auto_selects_the_root_checkpoint():
     assert "identifier," in source
     # The filter reads the advertised identity, the one the lister assigns each row.
     assert "key = lambda v: _qualified_variant_name(v.filename, v.quant)" in source
+
+
+PLAIN = [f"Q4_K_M/model-Q4_K_M-0000{i}-of-00002.gguf" for i in (1, 2)]
+PAIRED = [f"Q4_K_M-Paired/model-Q4_K_M-Paired-0000{i}-of-00002.gguf" for i in (1, 2)]
+PAIRED_KEY = "Q4_K_M-Paired/model-Q4_K_M-Paired"
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        (PLAIN[1], "Q4_K_M"),
+        (PAIRED[1], PAIRED_KEY),
+        ("Q4_K_M/Q4_K_M_v2/model-Q4_K_M_v2.gguf", "Q4_K_M/Q4_K_M_v2/model-Q4_K_M_v2"),
+        # The folder's suffix is not in the file name, or is only its size: one build.
+        ("Q4_K_M-GGUF/model-Q4_K_M.gguf", "Q4_K_M"),
+        ("Q4_K_M-4.83bpw/model-Q4_K_M-4.83bpw.gguf", "Q4_K_M-4.83bpw"),
+        ("Q4_K_M-Paired/model-Q4_K_M.gguf", "Q4_K_M"),
+        ("model-Q4_K_M-Paired.gguf", "Q4_K_M"),
+    ],
+)
+def test_a_tagged_quant_folder_is_its_own_build(path, expected):
+    assert gguf_variant_key(path) == _gguf_variant_key(path) == expected
+
+
+def test_a_tagged_build_lists_plans_and_loads_only_its_own_files():
+    names = sorted(PAIRED + PLAIN)
+    rows = group_gguf_variant_files([(name, 10) for name in names])
+    variants = [GgufVariantInfo(row[0], key, 10) for key, row in rows.items()]
+    _apply_gguf_display_labels(variants, "org/repo")
+    assert {v.quant: v.display_label for v in variants} == {
+        "Q4_K_M": None,
+        PAIRED_KEY: "Q4_K_M-Paired",
+    }
+    plans = build_gguf_variant_plans([_Sibling(name, 10) for name in names])
+    for key, files in (("Q4_K_M", PLAIN), (PAIRED_KEY, PAIRED)):
+        assert plans[key.lower()].main_filenames == frozenset(files)
+        assert _gguf_files_for_variant(names, key) == files
+    assert pick_best_gguf(names) == PLAIN[0]
+
+
+def test_a_saved_bare_name_still_finds_a_lone_tagged_build():
+    from core.inference.local_model_resolver import _legacy_variant_aliases
+
+    paired = GgufVariantInfo(PAIRED[0], PAIRED_KEY, 10)
+    plain = GgufVariantInfo(PLAIN[0], "Q4_K_M", 10)
+    other = GgufVariantInfo("Q4_K_M-X/m-Q4_K_M-X.gguf", "Q4_K_M-X/m-Q4_K_M-X", 10)
+    assert dict(_legacy_variant_aliases([paired]))["q4_k_m"] == PAIRED_KEY
+    assert "q4_k_m" not in dict(_legacy_variant_aliases([paired, plain]))
+    assert "q4_k_m" not in dict(_legacy_variant_aliases([paired, other]))
