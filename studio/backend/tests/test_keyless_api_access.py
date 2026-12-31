@@ -1152,7 +1152,14 @@ def test_protected_side_effect_guards_remain_wired():
         )
     )
     assert "request_admitted_without_credential" in inspect.getsource(
-        inference.openai_image_generations
+        inference._validate_openai_image_request
+    )
+    assert all(
+        "_validate_openai_image_request" in inspect.getsource(handler)
+        for handler in (
+            inference.openai_image_generations,
+            inference.openai_image_edits,
+        )
     )
     assert all(
         "no_credential" in inspect.getsource(handler)
