@@ -23,6 +23,8 @@ from hub.services.models import catalog_classification, local_inventory
 from utils.models import gguf_metadata
 from utils.scan_memo import scan_memo
 
+from ._sparse_file import extend_sparse
+
 DIT_KEYS = ("layers.0.attention.to_q.weight", "cap_embedder.0.weight", "x_embedder.weight")
 FLUX_KEYS = (
     "transformer_blocks.0.attn.to_q.weight",
@@ -166,7 +168,8 @@ def test_a_picture_model_whose_name_says_nothing_is_listed_and_still_found(drive
     folder, online, opened = drive
     for name in ("mine", "another"):
         _safetensors(folder / f"{name}.safetensors", FLUX_KEYS)
-        os.truncate(folder / f"{name}.safetensors", 1 << 30)
+        with open(folder / f"{name}.safetensors", "r+b") as handle:
+            extend_sparse(handle, 1 << 30)
         online.add(str(folder / f"{name}.safetensors"))
     monkeypatch.setattr(
         "routes.models.collect_local_models",
