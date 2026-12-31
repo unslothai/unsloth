@@ -4770,10 +4770,17 @@ export function ImagesPage({
       if (target) setWorkflow(target);
       const next = target ?? "edit";
       const before = latestPrompts.current[next];
-      const replaceText = instruction.trim() !== "" && before !== instruction;
+      const hasText = instruction.trim() !== "";
+      const replaceText = hasText && before !== instruction;
       const previous = latestReferences.current;
-      const replacePictures = references && (instruction.trim() !== "" || references.length > 0) && (!tool || tool === "reference") &&
+      const takePictures = references && (hasText || references.length > 0) && (!tool || tool === "reference");
+      const replacePictures = takePictures &&
         (previous.length !== references.length || references.some((url, i) => url !== previous[i]));
+      if (takePictures) {
+        for (const slot of arriving.slots) {
+          if (slot !== "control") dropArriving(slot);
+        }
+      }
       if (replaceText) setPromptFor(next, instruction);
       if (replacePictures) setReferenceImages(references);
       if ((replaceText && before.trim()) || (replacePictures && previous.some(Boolean))) {
@@ -4800,7 +4807,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [supported, setWorkflow, setPromptFor, handleInitChange, showSource],
+    [supported, setWorkflow, setPromptFor, handleInitChange, showSource, arriving.slots, dropArriving],
   );
   const pendingLibraryEdit = useImageEditHandoffStore((s) => s.pending);
   // Held until workflows are known, or a later snap to Create drops the source.

@@ -19,7 +19,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ArrowUpIcon } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState } from "react";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { holdMessage, placeEdit } from "@/components/image-viewer";
@@ -395,10 +395,8 @@ export default function ImageEditBar({
   const { models, model, known, gone, pick } = useEditModels(job !== null);
   const [text, setText] = useState("");
   const [references, setReferences] = useState<{ id: number; url: string }[]>([]);
-  useImperativeHandle(draftRef, () => ({
-    prompt: text,
-    references: references.map((reference) => reference.url),
-  }), [text, references]);
+  const urls = useMemo(() => references.map(({ url }) => url), [references]);
+  useImperativeHandle(draftRef, () => ({ prompt: text, references: urls }), [text, urls]);
   const download = useEditDownload((state) => state.now);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [waiting, setWaiting] = useState<{ needs: string; run: (model: EditModel) => void } | null>(null);
@@ -533,7 +531,7 @@ export default function ImageEditBar({
             image,
             width: picture.width,
             height: picture.height,
-            references: references.map((reference) => reference.url),
+            references: urls,
             from: marked ? from : { ...from, original: undefined },
             marked,
           }),
