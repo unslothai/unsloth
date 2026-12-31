@@ -25031,6 +25031,20 @@ def _spill_mtp_cache_all_wanted(
     )
 
 
+def _spill_mtp_cache_12gb_card(
+    architecture: Optional[str], detected_gpus, total_by_idx: Optional[Mapping[int, float]]
+) -> bool:
+    if (
+        architecture not in _SPILL_MTP_CACHE_DEFAULT_ARCHS
+        or len(detected_gpus or ()) != 1
+        or not _x86_64_linux()
+        or _is_wsl()
+    ):
+        return False
+    lo, hi = _SPILL_MTP_CACHE_12GB_VRAM_MIB
+    return lo <= ((total_by_idx or {}).get(detected_gpus[0][0]) or 0) <= hi
+
+
 def _spill_mtp_cache_12gb_scope(
     architecture: Optional[str],
     detected_gpus,
@@ -25039,17 +25053,9 @@ def _spill_mtp_cache_12gb_scope(
     avail_mib: Optional[float],
 ) -> bool:
     """The measured 12 GB launch: Linux, and enough RAM to load the experts instead of mapping them."""
-    if (
-        architecture not in _SPILL_MTP_CACHE_DEFAULT_ARCHS
-        or len(detected_gpus or ()) != 1
-        or not _x86_64_linux()
-        or _is_wsl()
-        or not 0 < file_bytes <= _SPILL_MTP_CACHE_12GB_MAX_BYTES
-    ):
-        return False
-    lo, hi = _SPILL_MTP_CACHE_12GB_VRAM_MIB
     return (
-        lo <= ((total_by_idx or {}).get(detected_gpus[0][0]) or 0) <= hi
+        _spill_mtp_cache_12gb_card(architecture, detected_gpus, total_by_idx)
+        and 0 < file_bytes <= _SPILL_MTP_CACHE_12GB_MAX_BYTES
         and (avail_mib or 0) * _PINNED_HOST_SAFE_FRAC * 1024**2 >= file_bytes
     )
 
@@ -61329,6 +61335,7 @@ class LlamaCppBackend:
                                     # A typed micro-batch or drafter is kept, and only the ones of Auto were timed.
                                     file_bytes = 0
                                     if _user_named_batch
+                                    or _moe_switch(_MOE_SPILL_UBATCH_ENV) == "off"
                                     or (os.environ.get("LLAMA_ARG_SPEC_TYPE") or "").strip()
                                     else gguf_size,
                                     avail_mib = self._available_system_memory_mib(),
@@ -61386,8 +61393,10 @@ class LlamaCppBackend:
                         _gm_card12 = (
                             _gm_all_moe
                             and not _user_named_batch
-                            and ((total_by_idx or {}).get(_detected_gpus[0][0]) or 0)
-                            <= _SPILL_MTP_CACHE_12GB_VRAM_MIB[1]
+                            and _moe_switch(_MOE_SPILL_UBATCH_ENV) != "off"
+                            and _spill_mtp_cache_12gb_card(
+                                self._architecture, _detected_gpus, total_by_idx
+                            )
                         )
                         if _gm_all_moe:
                             _gm_floor = self._moe_cache_all_min_share(model_path)

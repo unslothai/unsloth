@@ -240,3 +240,25 @@ def test_a_12gb_card_keeps_the_drafter_where_the_cache_would_be_too_small(tmp_pa
     )
     for cell in cells:
         assert "--model-draft" in today[cell][2] and cached[cell][2] == today[cell][2], cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_the_12gb_rules_leave_the_switch_alone_on_a_10gb_card(tmp_path):
+    """Switch on: the 12 GB launch's least cache size once kept the drafter here, at 32,768 tokens."""
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v10|g4|r64|f9300"
+    profiles = {
+        "f9300": {
+            "cuda_card": ("NVIDIA GeForce RTX 3080", "8.6"),
+            "total_mib": 10240,
+            "free_mib": 9300,
+            "ram_mib": 65024,
+            "avail_mib": 57221,
+        }
+    }
+    env = {lc._SPILL_MTP_CACHE_ALL_ENV: "1"}
+    (plan,) = H.plan_variants(
+        tmp_path, [([cell], env, {"LAUNCH_PLAN_RELEASE": "1"})], profiles = profiles
+    )
+    argv = plan[cell][2]
+    assert "--model-draft" not in argv
+    assert int(H.flag(argv, "-c", "--ctx-size")) > 150_000
