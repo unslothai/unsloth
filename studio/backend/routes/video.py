@@ -614,6 +614,29 @@ async def load_video_model_gated(
             request.hf_token,
             not user_initiated,
         )
+        may_download = (
+            user_initiated and not request.local_files_only and not hub_reachability.offline_mode()
+        )
+        await asyncio.to_thread(
+            files_not_here.refuse_too_large,
+            lambda: backend.memory_refusal_before_unload(
+                fam,
+                request.model_path,
+                kind = kind,
+                base_repo = request.base_repo,
+                gguf_filename = request.gguf_filename,
+                transformer_quant = request.transformer_quant,
+                text_encoder_quant = request.text_encoder_quant,
+                speed_mode = request.speed_mode,
+                memory_mode = request.memory_mode,
+                loras = request.loras,
+                gpu_ordinal = gpu_ordinal,
+                hf_token = request.hf_token,
+                plan = lambda: _plan_video_files(request, backend, kind, gpu_ordinal)
+                if may_download
+                else {},
+            ),
+        )
         from core.inference.same_media_load import load_key, same_load
 
         def _lacks_files() -> bool:
@@ -642,9 +665,7 @@ async def load_video_model_gated(
             _lacks_files,
             lambda: _plan_video_files(request, backend, kind, gpu_ordinal),
             ask = files_not_here.hub_question(request.model_path, request.hf_token)
-            if user_initiated
-            and not request.local_files_only
-            and not hub_reachability.offline_mode()
+            if may_download
             else None,
         )
         # CPU loads take no GPU from chat; they only release stale VIDEO ownership, owner-guarded.
