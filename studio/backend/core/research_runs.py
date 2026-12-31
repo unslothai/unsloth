@@ -2240,7 +2240,6 @@ class ResearchSupervisor:
                 await asyncio.to_thread(run_as, account, db.release_worker_leases, self.worker_id)
 
     def wake(self) -> None:
-        # Routes call this from worker threads.
         if self._wake_loop is not None:
             with contextlib.suppress(RuntimeError):  # The loop is closed: the server is stopping.
                 self._wake_loop.call_soon_threadsafe(self._wake.set)

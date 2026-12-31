@@ -5134,7 +5134,6 @@ def test_a_late_live_handoff_stop_cannot_target_an_adopted_retry(research_home):
 
 
 def _claims(monkeypatch, poll_seconds, act):
-    """Runs the supervisor loop on the real storage; returns the run ids it took up and its claim attempts."""
     from core import research_runs as worker
 
     app = SimpleNamespace(state = SimpleNamespace(server_port = 1))

@@ -1125,7 +1125,7 @@ def reconcile_runs(
     conn = _connect()
     settled: list[str] = []
     try:
-        # The sweep finds nothing nearly every minute, so look before taking the writer lock.
+        # Usually nothing to settle: look before taking the writer lock.
         if (
             stale_after_ms is not None
             and conn.execute(

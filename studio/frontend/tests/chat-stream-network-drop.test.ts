@@ -394,7 +394,6 @@ test("entries the server calls unchanged come from the last answer", async () =>
   answers[0]({ ...rest, entries: [], entries_token: "t1", entries_unchanged: true });
   assert.deepEqual((await early).entries, entries);
 
-  // A server without tokens always sends the list.
   nextResponse = () => Response.json({ ...rest, entries: [] });
   assert.deepEqual((await getApiMonitor()).entries, []);
 });

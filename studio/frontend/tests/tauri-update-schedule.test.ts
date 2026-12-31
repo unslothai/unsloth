@@ -531,7 +531,6 @@ test("a double click on Retry asks and updates once", async (t) => {
   await Promise.all([hook.controller.retryUpdate(), hook.controller.retryUpdate()]);
   assert.equal(asked - before, 1);
   assert.equal(hook.backendUpdates(), 2);
-  // The guard is free again after the failure.
   await hook.controller.retryUpdate();
   assert.equal(hook.backendUpdates(), 3);
 });
@@ -550,7 +549,6 @@ test("a double click on Skip and restart starts the server once", async (t) => {
   await Promise.all([hook.controller.skipAndRestart(), hook.controller.skipAndRestart()]);
   assert.equal(starts, 1);
   assert.equal(hook.statusUpdates.at(-1), "idle");
-  // A failed start leaves the button working.
   fail = true;
   await hook.controller.skipAndRestart();
   await hook.controller.skipAndRestart();
