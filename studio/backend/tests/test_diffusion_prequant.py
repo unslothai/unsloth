@@ -573,6 +573,9 @@ def _stub_torch_accelerate(
     *,
     load_raises = False,
 ):
+    with contextlib.suppress(ImportError):
+        # Its classes need the real torch, and a load imports it.
+        import core.inference.diffusion_adaln_precompute  # noqa: F401
     torch = types.ModuleType("torch")
     # registration is gated on torch 2.6+, so the stub needs a version
     torch.__version__ = "2.9.1+cu128"
