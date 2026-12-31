@@ -38,6 +38,14 @@ let anyJobRunning = false;
 let answer: (value?: unknown) => void = () => undefined;
 const held = () => new Promise((resolve) => (answer = resolve));
 const loadedModels: string[] = [];
+const requests: string[] = [];
+let rejectJob = false;
+const { buildRecipePayload } = await import(
+  "../src/features/recipe-studio/utils/payload/build-payload.ts"
+);
+const { buildDefaultSchemaTransform } = await import(
+  "../src/features/recipe-studio/utils/processors.ts"
+);
 
 const save = (record: RecipeExecutionRecord) => {
   const runs = saved.get(record.recipeId) ?? new Map();
@@ -83,9 +91,17 @@ const { useRecipeExecutions } = loadWithStubs<typeof HookModule>(
     react: React,
     "zustand/react/shallow": shallow,
     "../api": {
-      validateRecipe: () => Promise.resolve({ valid: true, errors: [] }),
+      validateRecipe: () => {
+        requests.push("validate");
+        return Promise.resolve({ valid: true, errors: [] });
+      },
       confirmImportedCommands: () => Promise.resolve(true),
-      createRecipeJob: () => Promise.resolve({ job_id: "job-1" }),
+      createRecipeJob: () => {
+        requests.push("job");
+        return rejectJob
+          ? Promise.reject(new Error("test job boundary"))
+          : Promise.resolve({ job_id: "job-1" });
+      },
       isRecipeJobRunning: () => Promise.resolve(anyJobRunning),
       cancelRecipeJob: held,
       getRecipeJobDataset: held,
@@ -106,7 +122,10 @@ const record = (recipeId: string, patch: Partial<RecipeExecutionRecord> = {}) =>
 });
 const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 20)));
 
-function studio(recipe: Record<string, unknown> = {}) {
+function studio(
+  recipe: Record<string, unknown> = {},
+  result?: Parameters<typeof HookModule.useRecipeExecutions>[0]["payloadResult"],
+) {
   const root = createRoot(createContainer() as unknown as Element);
   const payloadResult = { errors: [], payload: { recipe, run: {}, ui: {} } };
   let current: Hook;
@@ -114,7 +133,7 @@ function studio(recipe: Record<string, unknown> = {}) {
     current = useRecipeExecutions({
       recipeId,
       currentSignature: "sig",
-      payloadResult: payloadResult as never,
+      payloadResult: result ?? (payloadResult as never),
     });
     return null;
   }
@@ -137,6 +156,8 @@ function resetJob() {
   jobStatus = "active";
   anyJobRunning = false;
   loadedModels.length = 0;
+  requests.length = 0;
+  rejectJob = false;
   deps.calls = [];
   deps.getRecipeJobStatus = (() => Promise.resolve({ job_id: "job-1", status: jobStatus })) as never;
   deps.getRecipeJobDataset = (() => Promise.resolve({ dataset: [], total: 0 })) as never;
@@ -403,4 +424,46 @@ test("a new log line keeps the table columns, a new dataset rebuilds them", asyn
   run = { ...run, dataset: [{ a: 1, b: "x", c: 2 }] };
   assert.deepEqual((await columns()).map(({ header }) => header), ["a", "b", "c"]);
   view.close();
+});
+
+const gaussian = {
+  id: "a", kind: "sampler", sampler_type: "gaussian",
+  name: "answer", mean: "10", std: "2.5",
+} as const;
+const gaussianNode = { id: "a", type: "sampler", position: { x: 0, y: 0 }, data: {} } as never;
+
+test("preview and full run stop at preflight for an empty transform", async () => {
+  for (const template of ["", "  \n "]) {
+    resetJob();
+    const result = buildRecipePayload(
+      { a: gaussian }, [gaussianNode], [],
+      [{ ...buildDefaultSchemaTransform(), name: "out", template }],
+    );
+    rejectJob = true;
+    const page = studio({}, result);
+    await page.open("preflight");
+    await act(async () => page.hook.setFullRunName("run"));
+    await act(async () => {
+      assert.equal(await page.hook.runPreview(), false);
+      assert.equal(await page.hook.runFull(), false);
+    });
+    assert.deepEqual(requests, []);
+    assert.match(page.hook.runErrors.join(), /out.*required/);
+    await page.close();
+  }
+});
+
+test("a disabled transform permits preview and full run requests", async () => {
+  resetJob();
+  rejectJob = true;
+  const result = buildRecipePayload({ a: gaussian }, [gaussianNode], [], []);
+  const page = studio({}, result);
+  await page.open("disabled-transform");
+  await act(async () => page.hook.setFullRunName("run"));
+  await act(async () => {
+    await page.hook.runPreview();
+    await page.hook.runFull();
+  });
+  assert.deepEqual(requests, ["validate", "job", "validate", "job"]);
+  await page.close();
 });

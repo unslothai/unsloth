@@ -34,6 +34,10 @@ export function buildProcessors(
       errors.push("Schema transform: name is required.");
       continue;
     }
+    if (!processor.template?.trim()) {
+      errors.push(`Schema transform ${name} template: required.`);
+      continue;
+    }
     const template = parseJsonObject(
       processor.template,
       `Schema transform ${name} template`,

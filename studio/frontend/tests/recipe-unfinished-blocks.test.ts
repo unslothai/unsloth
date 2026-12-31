@@ -187,7 +187,7 @@ for (const [name, add, edit] of STATES) {
 }
 
 test("an unfinished schema transform keeps its text", () => {
-  for (const edit of [{ template: '{"text": ' }, { template: "[]" }, { name: "" }]) {
+  for (const edit of [{ template: "" }, { template: "  \n " }, { template: '{"text": ' }, { template: "[]" }, { name: "" }]) {
     store().resetRecipe();
     store().setProcessors([
       { id: "p1", processor_type: "schema_transform", name: "shape", template: "{}", ...edit },
