@@ -222,6 +222,15 @@ def test_run_reconnects_past_the_last_event_seen_and_ends_when_the_claw_stopped(
     assert len(studio.asked("stop")) == 1
 
 
+def test_a_restarted_studio_whose_claw_is_stopped_ends_the_run(studio):
+    restarted = {"type": "ping", "running": False, "seq": 0}
+    studio.streams = [[_event(5, "inbound", "first")], [restarted], [restarted], [restarted]]
+    result = _invoke()
+    assert result.exit_code == 1
+    _shows(result, "The claw stopped.")
+    assert len(studio.asked("events")) == 2
+
+
 def test_a_second_claw_neither_runs_nor_swaps_the_model_nor_sets_up(studio, telegram):
     studio.start_answers = [(409, {"detail": "Another claw is running (started 5 min ago)."})]
     result = _invoke()

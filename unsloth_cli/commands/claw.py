@@ -769,7 +769,11 @@ def _follow_events(
                 with response:
                     for event in _iter_sse(response):
                         seq = event.get("seq")
-                        if isinstance(seq, int):
+                        if event.get("type") == "ping":
+                            # A ping carries the server's count: lower means Studio restarted at zero.
+                            if isinstance(seq, int) and seq < last_seq:
+                                last_seq = seq
+                        elif isinstance(seq, int):
                             if seq <= last_seq:
                                 continue
                             last_seq = seq
