@@ -20,7 +20,6 @@ def _gfx11():
         return False
 
 
-# The product that crashed: 131,072 rows, rank 16, 8 experts, tile 32 x 64 x 16, two stages.
 _SCRIPT = """
 import unsloth, torch
 from unsloth_zoo.temporary_patches.moe_grouped_fp16 import grouped_gemm

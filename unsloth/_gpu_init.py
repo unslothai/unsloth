@@ -851,7 +851,7 @@ else:
     TRITON_IMPORT_ERROR = None
     _TRITON_MISSING = False
     if DEVICE_TYPE == "hip":
-        # Before the first kernel compiles; torch.compile's Triton kernels go through the same backend.
+        # Must run before the first kernel compiles.
         from ._triton_dual_issue import install as _repair_dual_instructions
         _repair_dual_instructions()
         del _repair_dual_instructions

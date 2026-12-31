@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Radeon gfx110x / gfx115x: a dual instruction can read an old register value, so Triton kernels crash or return wrong numbers.
+"""Radeon gfx110x / gfx115x: a v_dual_* pair can read a stale register, so Triton kernels crash or return wrong numbers.
 
-When the two halves of a v_dual_* instruction read different vector registers of the same parity (both even or both
-odd) in the same operand slot, the chip may not wait for a value that was written just before. Newer LLVM no longer
-forms such pairs. Here the machine code of older ones is repaired: such a pair becomes two instructions.
-UNSLOTH_TRITON_DUAL_ISSUE_FIX=0 turns this off."""
+Unsafe: both halves read different vector registers of one parity in the same operand slot. Newer LLVM does not form
+such pairs; here each becomes two instructions. UNSLOTH_TRITON_DUAL_ISSUE_FIX=0 turns this off."""
 
 import functools
 import inspect
@@ -17,7 +15,7 @@ __all__ = ["affected_arch", "enabled", "install", "split_unsafe_pairs"]
 
 _PAIR = re.compile(r"^(\s*)v_dual_(\w+)\s+([^:;]*?)\s*::\s*v_dual_(\w+)\s+([^:;]*?)\s*(;.*)?$")
 _VGPR = re.compile(r"^v(\d+)$")
-# A full wait for all vector register writes: always correct, slower than a split.
+# Full wait for all vector register writes; used when a pair cannot be split.
 _WAIT = "s_waitcnt_depctr 0xfff"
 _E32 = {
     "mov_b32",
@@ -79,7 +77,6 @@ def _single(name, text):
 
 
 def split_unsafe_pairs(asm):
-    """Returns (assembly, pairs split, pairs that got a wait instead)."""
     if "v_dual_" not in asm:
         return asm, 0, 0
     lines, split, waits = asm.split("\n"), 0, 0
@@ -98,7 +95,7 @@ def split_unsafe_pairs(asm):
             lines[i] = f"{indent}{_WAIT}\n{line}"
             waits += 1
         else:
-            # Both halves read the old values, so the half whose result the other one reads goes last.
+            # Both halves read old values: the one whose result the other reads goes last.
             first, last = (y, x) if ops_x[0] in reads_y else (x, y)
             lines[i] = f"{indent}{first}\n{indent}{last}"
             split += 1
@@ -106,13 +103,11 @@ def split_unsafe_pairs(asm):
 
 
 def _names(code):
-    """All names a function uses, also those in its inner functions."""
     inner = (c for c in code.co_consts if inspect.iscode(c))
     return set(code.co_names).union(*map(_names, inner))
 
 
 def _say_not_repaired(why):
-    """One line, and only for a computer with an affected card."""
     try:
         import torch
         cards = range(torch.cuda.device_count())
@@ -129,7 +124,7 @@ def _say_not_repaired(why):
 
 
 def install(backend = None):
-    """Patches Triton's AMD backend. Its cache key changes too, so kernels compiled before are not reused."""
+    """On affected chips the cache key changes too, so kernels compiled before are not reused."""
     if not enabled():
         return False
     try:

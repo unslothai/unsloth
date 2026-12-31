@@ -16,7 +16,6 @@ _SPEC.loader.exec_module(D)
 @pytest.mark.parametrize(
     "pair, repaired",
     [
-        # Different registers of one parity in a slot: two instructions.
         (
             "v_dual_mov_b32 v6, v4 :: v_dual_mov_b32 v7, v2",
             ["v_mov_b32_e32 v6, v4", "v_mov_b32_e32 v7, v2"],
@@ -25,12 +24,10 @@ _SPEC.loader.exec_module(D)
             "v_dual_add_f32 v1, 1.0, v3 :: v_dual_cndmask_b32 v2, v8, v5",
             ["v_add_f32_e32 v1, 1.0, v3", "v_cndmask_b32_e32 v2, v8, v5, vcc_lo"],
         ),
-        # The second operand of fmamk comes after its literal; literals have no _e32 form.
         (
             "v_dual_fmamk_f32 v1, 2.0, 0x40000000, v3 :: v_dual_mul_f32 v4, 4.0, v5",
             ["v_fmamk_f32 v1, 2.0, 0x40000000, v3", "v_mul_f32_e32 v4, 4.0, v5"],
         ),
-        # Both halves read the old values, so the reader goes first.
         (
             "v_dual_mov_b32 v3, v5 :: v_dual_mov_b32 v2, v3",
             ["v_mov_b32_e32 v2, v3", "v_mov_b32_e32 v3, v5"],
@@ -51,11 +48,11 @@ def test_an_unsafe_pair_becomes_two_instructions(pair, repaired):
 @pytest.mark.parametrize(
     "pair",
     [
-        "v_dual_mov_b32 v6, v4 :: v_dual_mov_b32 v7, v3",  # other parity
-        "v_dual_mov_b32 v6, v4 :: v_dual_mov_b32 v7, v4",  # one register
-        "v_dual_mov_b32 v1, 0 :: v_dual_mov_b32 v2, s4",  # no vector register
+        "v_dual_mov_b32 v6, v4 :: v_dual_mov_b32 v7, v3",
+        "v_dual_mov_b32 v6, v4 :: v_dual_mov_b32 v7, v4",
+        "v_dual_mov_b32 v1, 0 :: v_dual_mov_b32 v2, s4",
         "v_dual_cndmask_b32 v2, 0, v2 :: v_dual_add_nc_u32 v1, v1, v5",
-        "v_dual_add_f32 v2, v1, v4 :: v_dual_add_f32 v1, v4, v1",  # one parity across slots only
+        "v_dual_add_f32 v2, v1, v4 :: v_dual_add_f32 v1, v4, v1",  # same parity only across slots: safe
     ],
 )
 def test_a_safe_pair_stays(pair):
@@ -66,7 +63,7 @@ def test_a_safe_pair_stays(pair):
     "pair",
     [
         "v_dual_mov_b32 v2, v5 :: v_dual_add_nc_u32 v5, v7, v2",  # each half reads the other's result
-        "v_dual_new_f32 v2, v5 :: v_dual_mov_b32 v3, v7",  # an instruction this file does not know
+        "v_dual_new_f32 v2, v5 :: v_dual_mov_b32 v3, v7",
     ],
 )
 def test_a_pair_that_cannot_be_split_gets_a_wait(pair):

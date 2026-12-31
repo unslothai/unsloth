@@ -229,7 +229,7 @@ def function(kernels, key, index, name, source, defines):
                 *(f"-D{macro}={int(value)}" for macro, value in defines.items()),
             ]
             if enabled() and affected_arch(name_of_arch):
-                # The chip can read an old register in a dual instruction (see _triton_dual_issue).
+                # Disables dual issue, which can read stale registers here (see _triton_dual_issue).
                 options += ["-mllvm", "-amdgpu-enable-vopd=0"]
             data = _build(source, options)
             module, found = ctypes.c_void_p(), ctypes.c_void_p()
