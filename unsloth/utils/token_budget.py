@@ -1144,6 +1144,8 @@ def _loss_uses_step_count(trainer):
     if not getattr(trainer, "model_accepts_loss_kwargs", False):
         return False
     smoother = getattr(trainer, "label_smoother", None)
+    if getattr(smoother, "ignore_index", -100) != -100:
+        return False  # fused_label_smoothing._over_the_step: each micro-batch keeps its own mean
     # transformers < 5 LabelSmoother returns a per-call mean.
     return smoother is None or _accepts_num_items(smoother.__call__)
 
