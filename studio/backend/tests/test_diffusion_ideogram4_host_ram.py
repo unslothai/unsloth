@@ -440,3 +440,68 @@ def test_the_model_being_replaced_counts_as_free(monkeypatch):
 def test_the_host_ram_switch_still_lets_the_download_start(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "0")
     assert _pick(monkeypatch, _FP8, 16, 11)[1]()["incompatible_reason"] is None
+
+
+def test_a_lora_beside_the_stored_layers_renders_as_beside_the_widened_ones(tmp_path, monkeypatch):
+    pytest.importorskip("peft")
+    import types
+
+    import diffusers
+
+    import test_diffusion_lora_ideogram4 as adapters
+    from core.inference import diffusion as mod
+    from core.inference import diffusion_lora_files as lora_files
+    from core.inference import diffusion_lora_fuse as lora_fuse
+
+    for key, value in dict(
+        in_channels = 4,
+        num_layers = adapters.LAYERS,
+        attention_head_dim = 8,
+        num_attention_heads = 2,
+        intermediate_size = adapters.FFN,
+        adaln_dim = 8,
+        llm_features_dim = 8,
+        mrope_section = (2, 1, 1),
+    ).items():
+        monkeypatch.setitem(_TINY, key, value)
+    repo = _vendor_fp8_repo(tmp_path)
+    file = tmp_path / "lora.safetensors"
+    st.save_file(adapters._folded(adapters._adapter(), "diffusion_model."), str(file))
+
+    def render(pipe):
+        generator = torch.Generator().manual_seed(1)
+        indicator = torch.full((1, 12), 2)
+        indicator[:, :4] = 3
+        inputs = dict(
+            hidden_states = torch.randn(1, 12, 4, generator = generator).bfloat16(),
+            encoder_hidden_states = torch.randn(1, 12, 8, generator = generator).bfloat16(),
+            timestep = torch.tensor([0.5], dtype = torch.bfloat16),
+            position_ids = torch.arange(12)[None, :, None].expand(1, 12, 3),
+            segment_ids = torch.ones(1, 12, dtype = torch.long),
+            indicator = indicator,
+        )
+        with torch.no_grad():
+            return pipe.transformer(**inputs, return_dict = False)[0]
+
+    seen = []
+    for stored in (False, True):
+        model = ide.load_ideogram4_transformer(
+            repo, "transformer", torch.bfloat16, fp8_storage = stored
+        )
+        pipe = diffusers.Ideogram4Pipeline(
+            **dict.fromkeys(
+                ("scheduler", "vae", "text_encoder", "tokenizer", "unconditional_transformer")
+            ),
+            transformer = model,
+        )
+        assert mod._lora_load_block_reason(pipe) is None
+        plain = render(pipe)
+        lora_files.load_adapter(pipe, str(file), "x", adapters.FAMILY)
+        lora_files.set_adapter_weights(pipe, ["x"], [0.5])
+        with_lora = render(pipe)
+        if stored:
+            assert not lora_fuse.fuse(pipe, [model], types.SimpleNamespace(info = print))
+        lora_files.unload_adapters(pipe)
+        assert torch.equal(render(pipe), plain) and not torch.equal(with_lora, plain)
+        seen.append(with_lora)
+    assert torch.equal(*seen)

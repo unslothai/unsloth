@@ -735,6 +735,7 @@ from .diffusion_comfy_quant import (
     comfy_torchao_quantized,
     fp8_storage_wanted,
     fp8_widen_chosen,
+    FP8_STORED_TAKES_LORA_ATTR,
     fp8_stored_layers,
     pipe_fp8_stored_layers,
     load_comfy_quant_transformer,
@@ -26175,7 +26176,8 @@ def _lora_load_block_reason(pipe: Any) -> Optional[str]:
             f"widened per layer (no native runtime on this GPU), which cannot carry adapters. Set {PACKED_BLOCK_ENV}=0, "
             "or name the LoRA in the API load request (Unsloth then dequantizes those layers at load)."
         )
-    if fp8_stored_layers(getattr(pipe, "transformer", None)):
+    denoiser = getattr(pipe, "transformer", None)
+    if fp8_stored_layers(denoiser) and not getattr(denoiser, FP8_STORED_TAKES_LORA_ATTR, False):
         return (
             "LoRA is not available on this load: the file's fp8 layers are stored as fp8 and widened per layer "
             "(this GPU has no fp8 GEMM), which cannot carry adapters. Set UNSLOTH_DIFFUSION_FP8_STORAGE=0, or name "

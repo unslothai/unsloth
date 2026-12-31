@@ -690,7 +690,7 @@ def load_ideogram4_transformer(
         )
     check_cancelled()
     if stored:
-        from .diffusion_comfy_quant import FP8_STORED_ATTR
+        from .diffusion_comfy_quant import FP8_STORED_ATTR, FP8_STORED_TAKES_LORA_ATTR
         from .diffusion_native_quant import NATIVE_FP8, native_linear_class
 
         cls = native_linear_class()
@@ -724,6 +724,7 @@ def load_ideogram4_transformer(
         _round_position_table(model, table)  # Ideogram 4.6 restores its exact table instead
     if stored:
         setattr(model, FP8_STORED_ATTR, len(stored))
+        setattr(model, FP8_STORED_TAKES_LORA_ATTR, True)
         logger.info(
             "diffusion.ideogram4: %s/%s keeps %d fp8 Linears as stored codes, widened per call to %s",
             repo_id,
