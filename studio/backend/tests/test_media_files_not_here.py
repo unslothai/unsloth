@@ -101,6 +101,27 @@ def test_a_named_precision_needs_its_own_file_or_the_16_bit_weights(cache):
     assert _image_lacks(transformer_quant = "none")
 
 
+@pytest.mark.parametrize("quant", [None, "int8"])
+@pytest.mark.parametrize("planned, lacks", [("int8", False), (None, True), ("fp8", True)])
+def test_with_a_lora_the_loads_own_plan_decides(cache, monkeypatch, quant, planned, lacks):
+    root, hosted = cache
+    _snapshot(root, KLEIN)
+    hosted.append("int8")
+    asked = []
+    monkeypatch.setattr(
+        diffusion_module.DiffusionBackend,
+        "_pipeline_planned_denoiser_scheme",
+        lambda self, fam, **kw: asked.append((kw["loras"], kw["local_files_only"])) or planned,
+    )
+    monkeypatch.setattr(
+        diffusion_module, "fp16_card_hosted_int8_planned_scheme", lambda *_a, **_kw: None
+    )
+    assert _image_lacks(transformer_quant = quant, loras = [("sketch", 1.0)]) is lacks
+    assert asked == [([("sketch", 1.0)], True)]
+    assert not _image_lacks(transformer_quant = quant, loras = [("sketch", 0.0)])
+    assert len(asked) == 1
+
+
 def test_a_float16_card_reads_the_int8_file_for_an_int8_pick_under_any_memory_setting(
     cache, monkeypatch
 ):

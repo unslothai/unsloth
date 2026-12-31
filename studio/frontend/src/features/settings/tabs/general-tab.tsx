@@ -105,6 +105,7 @@ import { SettingsSection } from "../components/settings-section";
 import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { StudioVersionSection } from "../components/studio-version-section";
 import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
+import { accountWatch } from "../hooks/use-device-settings-sync";
 import { useServerSetting } from "../hooks/use-server-setting";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
@@ -224,13 +225,20 @@ const PREFS_KEYS: string[] = [
 
 // Set by resetAllPrefs so the unmount commit skips writing back the in-memory draft.
 let resetInProgress = false;
+// Bumped to cancel a reset that is still reading preferences.
+let resetRun = 0;
 
-async function resetAllPrefs() {
-  const [backgroundReset, resetRestoreId] = await Promise.all([
-    resetChatBackground(),
-    loadClientPreferences().then((prefs) => prefs.restoreId ?? undefined, () => undefined),
-  ]);
-  if (!backgroundReset) {
+async function resetAllPrefs(cancelled: () => boolean) {
+  // A failed read cannot distinguish an unrestored account from a new restore.
+  const prefs = await loadClientPreferences()
+    .catch(() => loadClientPreferences())
+    .catch((error) => {
+      if (!cancelled()) toast.error(error instanceof Error ? error.message : String(error));
+      return null;
+    });
+  if (!prefs || cancelled()) return;
+  const resetRestoreId = prefs.restoreId ?? undefined;
+  if (!(await resetChatBackground())) {
     toast.error(translate("chatBackground.storageError", {}, getLocale()));
     return;
   }
@@ -274,6 +282,19 @@ export function GeneralTab() {
   const [draftToken, setDraftToken] = useState(hfToken ?? "");
   const [showToken, setShowToken] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const closeReset = () => {
+    resetRun++;
+    setResetting(false);
+    setConfirmOpen(false);
+  };
+  const confirmReset = async () => {
+    const run = resetRun;
+    const switched = accountWatch();
+    setResetting(true);
+    await resetAllPrefs(() => run !== resetRun || switched());
+    if (run === resetRun) setResetting(false);
+  };
   const uploadLimit = useServerSetting({
     enabled: isOwner,
     load: loadUploadLimitSettings,
@@ -345,6 +366,7 @@ export function GeneralTab() {
 
   useEffect(() => {
     return () => {
+      resetRun++;
       if (resetInProgress || !tokenEditedRef.current) return;
       const credential = useHfTokenStore.getState();
       if (
@@ -916,7 +938,7 @@ export function GeneralTab() {
         <DesktopRepairControl />
       </SettingsSection>
 
-      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+      <Dialog open={confirmOpen} onOpenChange={closeReset}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
@@ -927,11 +949,12 @@ export function GeneralTab() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setConfirmOpen(false)}>
+            <Button variant="outline" onClick={closeReset}>
               {t("common.cancel")}
             </Button>
             <Button
-              onClick={resetAllPrefs}
+              onClick={confirmReset}
+              disabled={resetting}
               variant="destructive"
             >
               {t("settings.general.resetPreferences.confirmAction")}

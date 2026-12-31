@@ -305,7 +305,7 @@ import {
   recipeModelToReload,
   restoredModelLanded,
 } from "@/lib/recipe-precision";
-import { ggufQuantLabel } from "@/features/model-picker";
+import { ggufQuantLabel, h3TaskOfFile } from "@/features/model-picker";
 import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
 import { loraFuseLabel } from "@/features/images/lib/lora-fuse";
 import { reseedAction } from "@/lib/failed-load-reseed";
@@ -1162,6 +1162,9 @@ type PickRevert = {
   familySeeded?: boolean;
   size?: { former: [number, number]; applied: [number, number]; showFormer: () => void };
 };
+// Compared by identity, so each load releases only its own.
+type LoadHold = { notice: string };
+const SWITCHING_MODELS = "Switching models";
 type VideoLoadAdvanced = Pick<
   VideoLoadRequest,
   | "memory_mode"
@@ -1331,6 +1334,14 @@ function VideoGenerator({
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
   const restoredClip = useRef<RestoredRecipe<VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">> | null>(null);
   const [pickOnTrial, setPickOnTrial] = useState(false);
+  // A local load before `busy`: looked up, planned or downloaded. pickOnTrial misses Reapply and Load anyway.
+  const [pendingLoad, setPendingLoad] = useState<LoadHold | null>(null);
+  const holdForLoad = useCallback((notice: string): LoadHold => {
+    const hold = { notice };
+    setPendingLoad(hold);
+    return hold;
+  }, []);
+  const releaseLoad = useCallback((hold: LoadHold | undefined) => setPendingLoad((cur) => (cur === hold ? null : cur)), []);
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
     setPickOnTrial(false);
@@ -1606,6 +1617,7 @@ function VideoGenerator({
     // Cancel, not release, or a resolving pick reloads what was just ejected.
     pickGuard.cancel();
     pickToast.dismissAll();
+    setPendingLoad(null);
     cancelSeq.current += 1;
     if (pollTimer.current) clearTimeout(pollTimer.current);
     pollTimer.current = null;
@@ -3193,6 +3205,7 @@ function VideoGenerator({
     advanced: VideoLoadAdvanced;
     token: number;
     toastId?: string;
+    hold: LoadHold;
   } | null>(null);
   const handleLoadRef = useRef(handleLoad);
   useEffect(() => {
@@ -3204,6 +3217,8 @@ function VideoGenerator({
   const runStagedLoad = useCallback(
     (pending: NonNullable<typeof pendingStagedLoad.current>) => {
       if (pendingStagedLoad.current === pending) pendingStagedLoad.current = null;
+      // From here `busy` holds Generate, or a newer pick has replaced this one.
+      releaseLoad(pending.hold);
       if (!pickGuard.isLatest(pending.token)) {
         pickToast.dismiss(pending.toastId);
         return;
@@ -3218,7 +3233,7 @@ function VideoGenerator({
         if (stagedQuantRevert.current === owned) stagedQuantRevert.current = null;
       });
     },
-    [pickGuard, revertPick, pickToast],
+    [pickGuard, releaseLoad, revertPick, pickToast],
   );
   const { stage } = useStagedDownload({
     scopeId: "diffusion",
@@ -3233,6 +3248,7 @@ function VideoGenerator({
     },
     onCancelled: () => {
       pickToast.dismiss(pendingStagedLoad.current?.toastId);
+      releaseLoad(pendingStagedLoad.current?.hold);
       pendingStagedLoad.current = null;
       stagedLoadDeferred.current = false;
       setPlannedPrecisionOptions(null);
@@ -3241,6 +3257,14 @@ function VideoGenerator({
         quantRevert.current = null;
       }
       stagedQuantRevert.current = null;
+    },
+    // Signing in again in another tab forgets the downloads.
+    onReset: () => {
+      const staged = pendingStagedLoad.current;
+      if (!staged || !pickGuard.isLatest(staged.token)) return;
+      beginPick();
+      abandonPick();
+      setPlannedPrecisionOptions(null);
     },
   });
 
@@ -3251,13 +3275,14 @@ function VideoGenerator({
     if (pending) runStagedLoad(pending);
   }, [active, runStagedLoad]);
 
-  const loadOrStage = useCallback(
+  const planLoad = useCallback(
     async (
+      hold: LoadHold,
       repoId: string,
       opts: VideoLoadOptions,
-      source: ModelSelectorChangeMeta["source"] = "hub",
-      token?: number,
-      familyOverrideRequired = false,
+      source: ModelSelectorChangeMeta["source"],
+      token: number,
+      familyOverrideRequired: boolean,
     ): Promise<boolean> => {
       // Bumped before the non-hub return so a local pick invalidates one in flight.
       const pick = ++pickSeq.current;
@@ -3268,8 +3293,8 @@ function VideoGenerator({
       stagedQuantRevert.current = null;
       pickToast.dismissAll();
       pendingConsent.current?.abort();
-      const owns = () => token === undefined || pickGuard.holds(token);
-      if (!owns()) return true;
+      const owns = () => pickGuard.holds(token);
+      if (!owns()) return false;
       let advanced = currentLoadAdvanced(repoId, opts, familyOverrideRequired);
       if (source !== "hub" && (source !== "local" || opts.kind === "pipeline")) {
         return handleLoadRef.current(repoId, opts, advanced);
@@ -3340,12 +3365,13 @@ function VideoGenerator({
           const agreed = agreedOffer.current;
           agreedOffer.current = null;
           const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
+          const h3Task = opts.h3Task ?? h3TaskOfFile(opts.filename);
           const offers = opts.displayRepoId || opts.baseRepo || companionsOnly || source !== "hub"
             ? null
             : await offersOf(
                 { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
                 async (offer) => {
-                  const target = { kind: offer.loadKind, filename: offer.filename };
+                  const target = { kind: offer.loadKind, filename: offer.filename, h3Task };
                   const { precision } = offer;
                   const found = await planFor(offer.repoId, target, {
                     ...currentLoadAdvanced(offer.repoId, target, familyOverrideRequired),
@@ -3353,6 +3379,7 @@ function VideoGenerator({
                   });
                   return { plan: found, entries: diffusionStagingEntries(found.entries, offer.repoId, target) };
                 },
+                h3Task,
               );
           const choice = agreed === JSON.stringify(entries) ? { plan, entries, upgrade: false } : await requestConsent({
             model: askedModelName(repoId, opts, source),
@@ -3373,15 +3400,17 @@ function VideoGenerator({
           if ("offer" in choice && choice.offer && offers && choice.offer.kind !== offers.picked) {
             agreedOffer.current = JSON.stringify(choice.entries);
             takeOfferRef.current(choice.offer);
-            return true;
+            // Still ours: the offer was refused, as while a clip runs.
+            return !owns();
           }
           pickToastId = showPickToast();
           pendingStagedLoad.current = {
             repoId,
             opts,
             advanced,
-            token: token ?? pickGuard.claim(),
+            token,
             toastId: pickToastId,
+            hold,
           };
           stagedQuantRevert.current = ownRevert;
           stage(entries);
@@ -3408,7 +3437,7 @@ function VideoGenerator({
           offerLoadAnyway(incompatible, retryWhileCurrent(() => pick === pickSeq.current, () => {
             oversizedLoadOnce.current = true;
             try {
-              void loadOrStageRef.current(repoId, opts, source, undefined, familyOverrideRequired);
+              void loadOrStageRef.current(repoId, opts, source, undefined, familyOverrideRequired, hold.notice);
             } finally {
               oversizedLoadOnce.current = false;
             }
@@ -3421,6 +3450,26 @@ function VideoGenerator({
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
     [stage, pickGuard, currentLoadAdvanced, pickToast, offerLoadAnyway, dismissLoadAnyway, requestConsent, revertPick, offersOf],
+  );
+  const loadOrStage = useCallback(
+    async (
+      repoId: string,
+      opts: VideoLoadOptions,
+      source: ModelSelectorChangeMeta["source"] = "hub",
+      // Reapply and Load anyway bring none: they claim the page too, so an eject or a newer pick ends them.
+      token = pickGuard.claim(),
+      familyOverrideRequired = false,
+      notice = SWITCHING_MODELS,
+    ): Promise<boolean> => {
+      const hold = holdForLoad(notice);
+      try {
+        return await planLoad(hold, repoId, opts, source, token, familyOverrideRequired);
+      } finally {
+        // A staged download keeps the hold until its load starts or it is cancelled.
+        if (pendingStagedLoad.current?.hold !== hold) releaseLoad(hold);
+      }
+    },
+    [holdForLoad, pickGuard, planLoad, releaseLoad],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -3438,9 +3487,16 @@ function VideoGenerator({
       effectiveFamilyOverride = familyOverride,
     ): Promise<boolean> => {
       const token = pickGuard.claim();
+      const hold = holdForLoad(SWITCHING_MODELS);
       const isCurrent = () => isMounted.current && pickGuard.holds(token);
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
-      return runGgufRepoPick({
+      const giveBack = () => {
+        if (quantRevert.current === revert) {
+          revertPick(revert);
+          quantRevert.current = null;
+        }
+      };
+      const started = await runGgufRepoPick({
         isCurrent,
         resolve: () =>
           resolveDiffusionGgufFilename(repoId, {
@@ -3456,36 +3512,46 @@ function VideoGenerator({
           // The LTX variant is in the checkpoint name, not the repo id.
           applyVideoModelDefaults(`${repoId}/${filename}`, effectiveFamilyOverride);
         },
-        onNotStarted: () => {
-          if (quantRevert.current === revert) {
-            revertPick(revert);
-            quantRevert.current = null;
-          }
-        },
+        onNotStarted: giveBack,
         load: (filename) =>
           loadOrStage(repoId, { kind: "gguf", filename }, source, token),
-      });
+      }).finally(() => releaseLoad(hold));
+      // Leaving the page ends isCurrent, not the pick: an unstarted one still has to be taken back.
+      if (!started && pickGuard.isLatest(token)) giveBack();
+      return started;
     },
-    [applyVideoModelDefaults, loadOrStage, pickGuard, quant, revertPick],
+    [applyVideoModelDefaults, guidance, holdForLoad, loadOrStage, pickGuard, quant, releaseLoad, revertPick, steps],
   );
 
   const abandonPick = useCallback(() => {
+    setPendingLoad(null);
     if (quantRevert.current) {
       revertPick(quantRevert.current);
       quantRevert.current = null;
     }
   }, [revertPick]);
 
+  const releaseHiddenPick = useCallback(() => {
+    pickGuard.release();
+    // A download not replaced since goes on without the page; a lookup or a plan cannot.
+    const staged = pendingStagedLoad.current;
+    if (staged && pickGuard.isLatest(staged.token)) return;
+    pickToast.dismissAll();
+    // pendingStart: a load that began since the last render. It keeps what its failure restores.
+    if (busy !== null || pendingStart.current !== null) setPendingLoad(null);
+    else abandonPick();
+  }, [abandonPick, busy, pickGuard, pickToast]);
+
   // A hidden page owns nothing: both stay mounted, so a resolution started here must not load after the user switched.
   useEffect(() => {
     if (!active) {
-      pickGuard.release();
+      releaseHiddenPick();
       setPendingH3Load((pending) => {
         if (pending) abandonPick();
         return null;
       });
     }
-  }, [abandonPick, active, pickGuard]);
+  }, [abandonPick, active, releaseHiddenPick]);
 
   // A diffusion model picked from the chat picker arrives as ?model= on this route. This route's
   // own match, never `strict: false`: that resolves to the ROOT match, whose search is
@@ -3553,7 +3619,7 @@ function VideoGenerator({
       return;
     }
     void loadOrStage(pick.repoId, pick.opts, "hub", token).then((started) => {
-      if (!started && pickGuard.holds(token) && quantRevert.current === revert) {
+      if (!started && pickGuard.isLatest(token) && quantRevert.current === revert) {
         revertPick(revert);
         quantRevert.current = null;
       }
@@ -3603,7 +3669,7 @@ function VideoGenerator({
         pending.token,
         pending.familyOverrideRequired,
       ).then((started) => {
-        if (!started && revert && quantRevert.current === revert && pickGuard.holds(pending.token)) {
+        if (!started && revert && quantRevert.current === revert && pickGuard.isLatest(pending.token)) {
           revertPick(revert);
           quantRevert.current = null;
         }
@@ -3623,7 +3689,9 @@ function VideoGenerator({
   const handleReapply = useCallback(() => {
     const l = videoReapplyTarget(status);
     if (l) {
-      if (!quantRevert.current) pickRecipeSuperseded.current = null;
+      // The reload replaces a pick still being looked up or downloaded.
+      abandonPick();
+      pickRecipeSuperseded.current = null;
       void loadOrStage(l.repoId, {
         kind: l.kind,
         filename: l.filename,
@@ -3635,9 +3703,9 @@ function VideoGenerator({
           videoLoraKind(l.kind)
             ? videoLoraSpecs(loraSelection, videoLoraStrengthOnly(loraSelection, status))
             : undefined,
-      }, looksLikeLocalPath(l.repoId) ? "local" : "hub", undefined, true);
+      }, looksLikeLocalPath(l.repoId) ? "local" : "hub", undefined, true, "Reloading the model");
     }
-  }, [loadOrStage, loraSelection, status]);
+  }, [abandonPick, loadOrStage, loraSelection, status]);
 
   // Another model's restored precision is not a pending change.
   const reloadPending = usePendingReload({
@@ -3663,6 +3731,7 @@ function VideoGenerator({
 
   const beginPick = useCallback(() => {
     pickSeq.current += 1;
+    setPendingLoad(null);
     pendingStagedLoad.current = null;
     stagedLoadDeferred.current = false;
     stagedQuantRevert.current = null;
@@ -3722,7 +3791,7 @@ function VideoGenerator({
           pipelineTarget.source,
           token,
         ).then((started) => {
-            if (!started && pickGuard.holds(token)) {
+            if (!started && pickGuard.isLatest(token)) {
               revertPick(revert);
               quantRevert.current = null;
             }
@@ -3740,7 +3809,7 @@ function VideoGenerator({
           meta.source,
           token,
         ).then((started) => {
-          if (!started && pickGuard.holds(token)) {
+          if (!started && pickGuard.isLatest(token)) {
             revertPick(revert);
             quantRevert.current = null;
           }
@@ -3768,7 +3837,7 @@ function VideoGenerator({
         applyVideoModelDefaults(id, nextFamilyOverride);
         const opts = { kind: "gguf", filename } as const;
         void loadOrStage(dir, opts, meta.source, token).then((started) => {
-          if (!started && pickGuard.holds(token)) {
+          if (!started && pickGuard.isLatest(token)) {
             revertPick(revert);
             quantRevert.current = null;
           }
@@ -3787,7 +3856,7 @@ function VideoGenerator({
         applyVideoModelDefaults(id, nextFamilyOverride);
         const opts = { kind: "single_file", filename } as const;
         void loadOrStage(dir, opts, meta.source, token).then((started) => {
-          if (!started && pickGuard.holds(token)) {
+          if (!started && pickGuard.isLatest(token)) {
             revertPick(revert);
             quantRevert.current = null;
           }
@@ -3824,7 +3893,7 @@ function VideoGenerator({
         return;
       }
       void loadOrStage(pipelineTarget.repoId, { kind: "pipeline", displayRepoId }, pipelineTarget.source, token, familyOverrideRequired).then((started) => {
-        if (!started && pickGuard.holds(token)) {
+        if (!started && pickGuard.isLatest(token)) {
           revertPick(revert);
           quantRevert.current = null;
         }
@@ -3836,12 +3905,14 @@ function VideoGenerator({
       beginPick,
       busy,
       clipHere,
+      guidance,
       familyOverride,
       loadGgufRepoPick,
       loadOrStage,
       pickGuard,
       quant,
       revertPick,
+      steps,
     ],
   );
 
@@ -3928,7 +3999,7 @@ function VideoGenerator({
         return;
       }
       void loadOrStage(args.baseRepo, opts, "hub", token).then((started) => {
-        if (!started && pickGuard.holds(token)) {
+        if (!started && pickGuard.isLatest(token)) {
           setLoraSelection(bakedLoraSpecs);
           revertPick(revert);
           quantRevert.current = null;
@@ -4405,7 +4476,10 @@ function VideoGenerator({
     );
   const readyToGenerate =
     hosted !== null || (status?.loaded === true && statusKnown && pendingPresetFps == null);
-  const runHeld = recoveringVideo || addingRuns || (!hosted && busy !== null) || !readyToGenerate;
+  // A pick changes steps and guidance before its load, and any load would stop a clip of the old model.
+  const switchingModel = !hosted && (pickOnTrial || pendingLoad !== null);
+  const runHeld =
+    recoveringVideo || addingRuns || switchingModel || (!hosted && busy !== null) || !readyToGenerate;
   const canRun = !runHeld && pressed === null && Boolean(prompt.trim());
   const pressModel = hosted ? generator : `${status?.model_ref}|${status?.h3_task}`;
   const runOrRemember = () => {
@@ -5330,6 +5404,9 @@ function VideoGenerator({
                   <ArrivingNote note={arriving.note} onCancel={() => arriving.drop()} />
                   {heldStart && !supportsFirstFrame && modelKnown && (
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
+                  )}
+                  {switchingModel && busy === null && !needsModel && (
+                    <p role="status" data-testid="video-generate-notice" className={COMPOSER_NOTE}>{pendingLoad?.notice ?? SWITCHING_MODELS}</p>
                   )}
                   {modelPicker}
                   <div className={cn(COMPOSER_RUN, opening ? NARROW_HIDDEN : needsModel && !generating && RUN_AWAY)}>

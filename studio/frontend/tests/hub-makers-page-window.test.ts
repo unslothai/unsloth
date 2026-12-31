@@ -29,7 +29,7 @@ type Body = { model_path: string; gguf_filename?: string; model_kind?: string };
 type Pending = { offers: { offers: DownloadOffer[]; picked: string } | null; offer?: DownloadOffer; entries: { repoId: string }[] };
 
 /** Presses Download on the Hub card of `REPO`. `here`: the maker's file and all it needs are on this PC. */
-async function press({ filename, loadedFile, here = false, listed = true }: { filename?: string; loadedFile?: string; here?: boolean; listed?: boolean }) {
+async function press({ filename, loadedFile, here = false, refused = false, listed = true }: { filename?: string; loadedFile?: string; here?: boolean; refused?: boolean; listed?: boolean }) {
   const asked: Body[] = [];
   const queued: unknown[] = [];
   const said: string[] = [];
@@ -42,7 +42,7 @@ async function press({ filename, loadedFile, here = false, listed = true }: { fi
     const bytes = own ? 40e9 : 16e9;
     const entry = { repo_id: body.model_path, files: [body.gguf_filename ?? "x"], bytes, gguf_filename: body.gguf_filename ?? null, checkpoint: true };
     return own && here
-      ? { entries: [], total_bytes: 0, required_bytes: bytes }
+      ? { entries: [], total_bytes: 0, required_bytes: bytes, incompatible_reason: refused ? "Not enough system RAM" : undefined }
       : { entries: [entry], total_bytes: bytes, required_bytes: bytes };
   };
   const { useRequiredAssetsDownload: cardDownload } = loadWithStubs<{
@@ -95,6 +95,11 @@ test("Download on the maker's page of a one-file model opens the window with the
 test("a maker's file that is on this PC with all it needs is not offered again", async () => {
   const { pending, queued, said, whole } = await press({ loadedFile: FILE, here: true });
   assert.deepEqual([pending, queued.length, whole, said], [null, 0, 0, ["Nothing left to download"]]);
+});
+
+test("a maker's file that is here but cannot run on this PC still offers the build that can", async () => {
+  const { pending, said } = await press({ loadedFile: FILE, here: true, refused: true });
+  assert.deepEqual([pending?.offers?.picked, pending?.offer?.filename, said], ["gguf", GGUF, []]);
 });
 
 test("without builds for this PC the file that Studio loads is fetched, not the repository", async () => {
