@@ -35,7 +35,7 @@ let probes = 0;
 async function requestFor(
   candidate: { id: string; loadId?: string; kind: "gguf" | "model"; ggufVariant: string | null },
   saved: Record<string, unknown>,
-  modes: { store: string; standing: string } = { store: "auto", standing: "auto" },
+  lastMode = "auto",
 ): Promise<Request> {
   let sent: Request | undefined;
   probes = 0;
@@ -53,8 +53,7 @@ async function requestFor(
     hfToken: null,
     trustRemoteCode: false,
     specSettings: { speculativeType: "auto", specDraftNMax: null },
-    useChatRuntimeStore: { getState: () => ({ gpuMemoryMode: modes.store }) },
-    readPersistedGpuMemoryMode: () => modes.standing,
+    useChatRuntimeStore: { getState: () => ({ gpuMemoryMode: lastMode }) },
     usePlatformStore: { getState: () => ({}) },
     failureLabelFor: () => candidate.id,
     resolveInitialConfig: () => ({ config }),
@@ -161,12 +160,9 @@ test("a GGUF never auto-loads on vLLM or SGLang, which cannot read it", async ()
   }
 });
 
-test("an auto-load follows the standing GPU memory mode, not the last model's own Manual", async () => {
-  const leftover = { store: "manual", standing: "auto" };
-  assert.equal((await requestFor(QWEN4, {}, leftover)).gpu_memory_mode, "auto");
-  const standing = { store: "auto", standing: "manual" };
-  assert.equal((await requestFor(QWEN4, {}, standing)).gpu_memory_mode, "manual");
-  const own = await requestFor(QWEN4, { gpuMemoryMode: "manual" });
+test("an auto-load follows the model's own GPU memory mode, not the last model's Manual", async () => {
+  assert.equal((await requestFor(QWEN4, {}, "manual")).gpu_memory_mode, "auto");
+  const own = await requestFor(QWEN4, { gpuMemoryMode: "manual", gpuLayers: 20 });
   assert.equal(own.gpu_memory_mode, "manual");
 });
 

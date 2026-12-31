@@ -410,8 +410,6 @@ import {
   GPU_LAYERS_AUTO,
   reconcilePersistedGpuIds,
   resolveSpeculativeSettingsForLoad,
-  persistGpuMemoryModeOnLoad,
-  readPersistedGpuMemoryMode,
   localPreserveThinkingField,
   resolvePreserveThinkingOnLoad,
   resolveToolsEnabledOnLoad,
@@ -4323,9 +4321,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       pinnedMaxSeqLength: config.maxSeqLength,
       defaultMaxSeqLength: candidate.maxSeqLength,
     });
-    // The store may still hold the last model's own Manual; a model without one follows the preference.
-    const effectiveGpuMemoryMode =
-      config.gpuMemoryMode ?? readPersistedGpuMemoryMode();
+    const effectiveGpuMemoryMode = config.gpuMemoryMode ?? "auto";
     const effectiveGpuLayers = config.gpuLayers ?? GPU_LAYERS_AUTO;
     const effectiveNCpuMoe = config.nCpuMoe ?? 0;
     if (config.selectedGpuIds != null) {
@@ -4527,9 +4523,6 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       // Save only a global setting, or a remembered model rewrites the default.
       if (config.speculativeType == null && !candidateIsMlx) {
         saveSpeculativeType(effectiveSpeculativeType);
-      }
-      if (config.gpuMemoryMode !== "manual") {
-        persistGpuMemoryModeOnLoad(loadResp, effectiveGpuMemoryMode);
       }
       const loadedModelId = loadResp.model || requestPath;
       const reasoningEnabled = autoLoadReasoningEnabled(
@@ -4912,7 +4905,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
         spec_draft_n_max: specSettings.specDraftNMax,
         reasoning_budget: -1,
         reasoning_budget_message: "",
-        gpu_memory_mode: readPersistedGpuMemoryMode(),
+        gpu_memory_mode: "auto",
         gpu_layers: GPU_LAYERS_AUTO,
         n_cpu_moe: 0,
         gpu_ids: defaultGpuIds ?? undefined,
