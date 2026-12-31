@@ -29,6 +29,11 @@ QWEN = "Qwen/Qwen-Image-2.1-Turbo"
 
 
 @pytest.fixture
+def real_fast_pin():
+    return dm._fast_pin_supported
+
+
+@pytest.fixture
 def host(monkeypatch):
     """``available`` is free RAM in MiB."""
     state = {"available": 10_500, "total": RAM_16GB}
@@ -119,6 +124,7 @@ def test_blocks_the_host_cannot_pin_still_decline(host, monkeypatch):
 
 def test_a_family_with_no_measured_peak_keeps_the_whole_pin_rule(host, monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_STAGED_TORCHAO_STREAM", "0")
+    monkeypatch.delitem(dm._MEASURED_IMAGE_PEAK_MIB, "krea-2")
     assert _planned(monkeypatch, "krea/Krea-2-Turbo", 12_282) == PIPELINE_SEED_DECLINED
 
 
@@ -457,3 +463,19 @@ def test_a_16_bit_denoiser_first_still_locks_its_top_level_weights(host, monkeyp
     dit.transformer_blocks = torch.nn.ModuleList(_NoMove(4, 4) for _ in range(2))
     pins = _pins(monkeypatch, host, tier, 10_633, 12_672, 4_116, planned = False, dit = dit)
     assert pins == (10_633 - 4_096, 0, 0)
+
+
+@needs_torchao
+@pytest.mark.parametrize("tier", ["group", "streaming"])
+@pytest.mark.parametrize("system", ["win32", "WSL2"])
+def test_windows_locks_not_one_mib_more_than_before(real_fast_pin, host, monkeypatch, tier, system):
+    """Page-locked RAM counts against the Windows commit limit, so no share of the denoiser is added there."""
+    if system == "win32":
+        monkeypatch.setattr(dm.sys, "platform", "win32")
+        assert not real_fast_pin("cuda")
+        monkeypatch.setattr(dm.sys, "platform", "linux")  # the rest of the load path runs here
+    monkeypatch.setattr(dm, "_fast_pin_supported", lambda device = None: False)
+    now = _pins(monkeypatch, host, tier, 10_633, 12_672, 4_116)
+    monkeypatch.setenv(dm.DENOISER_PINS_FIRST_ENV, "0")
+    assert now == _pins(monkeypatch, host, tier, 10_633, 12_672, 4_116)
+    assert now[:2] == (0, 4_116)

@@ -11658,16 +11658,12 @@ def _late_image_encoder_pin_enabled(small_host: bool) -> bool:
 DENOISER_PINS_FIRST_ENV = "UNSLOTH_DIFFUSION_DENOISER_PINS_FIRST"
 
 
-def _denoiser_pins_first(
-    plan: tuple[bool, bool], dits: Iterable[Any], device: Any, small_host: bool
-) -> bool:
-    """RAM holds the encoder but not the denoiser: the late pins give the denoiser its prefix, then the encoder."""
+def _denoiser_pins_first(dits: Iterable[Any], device: Any, switch: str) -> bool:
+    """Every step reads the denoiser, a new prompt the encoder once: late pins may lock the denoiser's share first."""
     dits = list(dits)
     return (
-        tuple(plan) == (False, True)
-        and bool(dits)
-        and not _env_off(DENOISER_PINS_FIRST_ENV)
-        and _late_image_encoder_pin_enabled(small_host)
+        bool(dits)
+        and not _env_off(switch)
         and all(_late_denoiser_pin_enabled(m, True, device) for m in dits)
     )
 
@@ -13504,13 +13500,12 @@ def _apply_group_offload(
             )
             pins_first = (
                 encoder_prefixes
+                and tuple(pin_streamed) == (False, True)
                 and all(_encoder_defers(m) for m in streamed_encoders.values())
-                and _denoiser_pins_first(
-                    pin_streamed,
-                    streamed.values(),
-                    onload,
-                    bool(getattr(pipe, "_unsloth_small_host", None)),
+                and _late_image_encoder_pin_enabled(
+                    bool(getattr(pipe, "_unsloth_small_host", None))
                 )
+                and _denoiser_pins_first(streamed.values(), onload, DENOISER_PINS_FIRST_ENV)
             )
             if pins_first:
                 pin_streamed = (False, False)
@@ -14634,7 +14629,9 @@ def _apply_streaming_offload(
             and all(
                 _encoder_defers(n, m, t) for n, (m, t) in streamed.items() if t != "block_level"
             )
-            and _denoiser_pins_first((pin_dits, pin_encoders), dits, onload, small_host)
+            and (pin_dits, pin_encoders) == (False, True)
+            and _late_image_encoder_pin_enabled(small_host)
+            and _denoiser_pins_first(dits, onload, DENOISER_PINS_FIRST_ENV)
         )
         if pins_first:
             pin_encoders = False
