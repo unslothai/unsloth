@@ -3660,9 +3660,12 @@ class ExportBackend:
             errors = "replace",
         )
         if result.returncode != 0:
+            output = (result.stderr or result.stdout or "").strip()
+            refusal = re.search(r"^RuntimeError: (This LoRA .*)\Z", output, re.M)
             raise RuntimeError(
-                f"LoRA -> GGUF conversion failed (exit {result.returncode}): "
-                + (result.stderr or result.stdout or "").strip()[-2000:]
+                refusal[1]
+                if refusal
+                else f"LoRA -> GGUF conversion failed (exit {result.returncode}): {output[-2000:]}"
             )
         for line in (result.stdout or "").splitlines():
             if line.startswith("Unsloth: Warning: "):
