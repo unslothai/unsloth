@@ -70,7 +70,6 @@ def test_tp_completion_table_keeps_each_replica_once(copies, cap, cp):
     from collections import deque
 
     edit = _rl_replacements_function("grpo_trainer_tp_rollout_statistics")
-    # Two data replicas of two shards each, or four independent workers.
     source = """def log(self, rows):
     self._logs["completion"].extend(rows)
     self._logs["rewards"][name].extend(rows)
@@ -98,7 +97,6 @@ def test_tp_completion_table_keeps_each_replica_once(copies, cap, cp):
         _context_parallel_manager = object() if cp else None,
     )
     scope["log"](trainer, [0] * 8)
-    # Equal texts in the same rank are distinct draws. A peer's extras may differ.
     rows = [1, 1, 2, 2, 3, 4, 5, 6]
     scope["log"](trainer, rows)
     for col in (logs["completion"], logs["rewards"]["score"], logs["extra"]["note"]):
