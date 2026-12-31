@@ -520,6 +520,7 @@ def _expert_cache_room(model, rows, prompt_len, new_tokens, floor):
 
 
 def _beside_floor(swapper, rows):
+    """Recording and compiling the decode step take memory only after the cache of experts filled the card."""
     if getattr(swapper, "_disk_tier", None) is not None:
         return _FLOOR_BYTES
     taken = swapper.__dict__.get(_BESIDE, {}).get(rows)
@@ -828,6 +829,7 @@ def generate_with_decode_promote(generate, for_training = None):
         rng = _rng_state(device) if promoted else None
         hook = self.register_forward_hook(record)
         out_of_memory = False
+        # Elsewhere a redo of the generic graphs must not end the promotion for the process.
         generic = experts is not None and getattr(swapper, "_disk_tier", None) is None
         redos = _eager_redos(generic)
         again = (

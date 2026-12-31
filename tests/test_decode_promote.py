@@ -1303,6 +1303,75 @@ def test_a_repeated_generate_samples_the_same_tokens_and_keeps_nothing(mod, monk
     assert _decode_graphs.MORE_ROOM == [False]
 
 
+@pytest.mark.parametrize("rows", [2, 4], ids = ["own", "borrowed"])
+def test_every_layer_of_a_chain_keeps_its_cached_experts_in_later_rounds(mod, monkeypatch, rows):
+    offloaded = pytest.importorskip("unsloth_zoo.offloaded_experts")
+    if not hasattr(offloaded.OffloadedExperts, "rest"):
+        pytest.skip("this unsloth_zoo borrows no layers")
+    import numpy as np
+
+    # The real reader in host RAM, with every size 1,024 times smaller.
+    for name in ("_FLOOR_BYTES", "_HOST_FLOOR_BYTES", "_BESIDE_SPARE"):
+        monkeypatch.setattr(mod, name, getattr(mod, name) // 1024)
+    monkeypatch.setattr(mod, "_kv_bytes", lambda *args: 0)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 0)
+    cpu, card, taken, rounds = torch.device("cpu"), 4 * GIB // 1024, [0], []
+
+    def reader():
+        experts = offloaded.OffloadedExperts.__new__(offloaded.OffloadedExperts)
+        experts.__dict__.update(
+            np = np, blocks = [], stacks = [], lent = [], streams = {}, whole_bytes = {}, views = [],
+            tables = {}, scratch_stacks = {}, borrowed = False, cached = False, top_k = 0,
+            prompt_peak = 0, slots = {cpu: 0}, layers = [], stats = {"bytes": 0},
+        )  # fmt: skip
+        for _ in range(12):
+            e = offloaded._Layer()
+            e.module, e.experts, e.row_bytes, e.home = torch.nn.Identity(), 256, [2048], cpu
+            e.lent, e.slot, e.cache, e.spill = False, np.full(256, -1), [], []
+            e.owner = np.full(0, -1)
+            experts.layers.append([e])
+        experts.first = experts.layers[0][0]
+        experts._placed_tables = lambda routes: []
+        return experts
+
+    class Swapper(_ExpertSwapper):
+        def lift_experts(
+            self,
+            budgets,
+            lend = False,
+        ):
+            if self._experts is None:
+                self._experts = reader()
+            return len(self.card)
+
+    def free(*args):
+        held = [t for (e,) in sw._experts.layers for t in e.cache] if sw._experts else []
+        return card - sum(t.numel() * t.itemsize for t in held) - taken[0]
+
+    monkeypatch.setattr(mod, "_card_free", free)
+    monkeypatch.setattr(mod, "_usable_bytes", free)
+
+    def generate(self, input_ids, **kwargs):
+        taken[0] = 0
+        sw._experts.make_cache(routes = 32)
+        assert sw._experts.borrowed is (rows == 4)
+        for i in range(32):
+            taken[0] = min(i, 16) * 2**16
+            self(torch.zeros(1, 2))
+        rounds.append([len(e.owner) for (e,) in sw._experts.layers])
+        taken[0] = 0
+        return torch.zeros(rows, 10 + 32)
+
+    sw = Swapper(layers = 12)
+    model = _Model(sw)
+    gen = mod.generate_with_decode_promote(generate)
+    for _ in range(3):
+        gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = 64)
+        model.train()
+    assert min(rounds[0]) > 64 and min(rounds[1]) >= min(rounds[0]) and rounds[2] == rounds[1]
+
+
 def test_layers_on_disk_always_keep_the_large_reserve(mod):
     sw = _ExpertSwapper(layers = 12)
     sw._disk_tier = object()
