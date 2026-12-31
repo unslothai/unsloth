@@ -334,13 +334,14 @@ def _preview(folder, is_vlm = True):
     return check_format_response(request).preview_samples
 
 
-def test_the_preview_shows_the_pictures_that_training_uses(run, monkeypatch):
+@pytest.fixture
+def home(run, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(run.parent / "studio"))
     from utils.paths import recipe_datasets_root
+    return shutil.copytree(run, recipe_datasets_root() / "recipe_photos")
 
-    home = recipe_datasets_root() / "recipe_photos"
-    home.parent.mkdir(parents = True, exist_ok = True)
-    shutil.copytree(run, home)
+
+def test_the_preview_shows_the_pictures_that_training_uses(home):
     shown = {}
     for row in _preview(home):
         picture = Image.open(io.BytesIO(base64.b64decode(row["photo"][0]["data"])))
@@ -352,3 +353,10 @@ def test_the_preview_shows_the_pictures_that_training_uses(run, monkeypatch):
     ]
     _write(home, [{"subject": "x", "photo": ["images/../../secret.png", "images/photo/no.png"]}])
     assert _preview(home)[0]["photo"] == ["images/../../secret.png", "images/photo/no.png"]
+
+
+def test_the_preview_keeps_a_text_that_is_the_name_of_a_picture(home):
+    name = "images/photo/mug.png"
+    _write(home, [{"image": name, "text": name}])
+    (row,) = _preview(home)
+    assert row["image"]["type"] == "image" and row["text"] == name

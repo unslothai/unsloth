@@ -245,15 +245,22 @@ def _grpo_warning(rows) -> Optional[str]:
         return None
 
 
-def _serialize_preview_rows(rows, pictures = None):
-    def cell(value):
-        if pictures is None:
+def _serialize_preview_rows(
+    rows,
+    pictures = None,
+    picture_column = None,
+    text_column = None,
+):
+    """Without a ``picture_column`` the user picks it, so any other column than the text can be it."""
+
+    def cell(column, value):
+        if pictures is None or column == text_column or picture_column not in (None, column):
             return _serialize_preview_value(value)
         if isinstance(value, list):
             return [_own_picture_preview(item, pictures) for item in value]
         return _own_picture_preview(value, pictures)
 
-    return [{str(key): cell(value) for key, value in dict(row).items()} for row in rows]
+    return [{str(key): cell(key, value) for key, value in dict(row).items()} for row in rows]
 
 
 def _own_picture_preview(value, pictures):
@@ -866,20 +873,25 @@ def check_format_response(
             f"Format check result: requires_mapping={result['requires_manual_mapping']}, format={result['detected_format']}, is_image={result.get('is_image', False)}"
         )
 
+        shown = (
+            pictures,
+            result.get("detected_image_column"),
+            result.get("detected_text_column"),
+        )
         preview_samples = None
         if not result["requires_manual_mapping"]:
             if result.get("suggested_mapping"):
                 # Heuristic-detected: show raw data so columns match the response (stripping happens at training).
-                preview_samples = _serialize_preview_rows(preview_slice, pictures)
+                preview_samples = _serialize_preview_rows(preview_slice, *shown)
             else:
                 try:
                     processed = format_dataset_preview(preview_slice)
-                    preview_samples = _serialize_preview_rows(processed, pictures)
+                    preview_samples = _serialize_preview_rows(processed, *shown)
                 except Exception as e:
                     logger.warning(f"Processed preview generation failed (non-fatal): {e}")
-                    preview_samples = _serialize_preview_rows(preview_slice, pictures)
+                    preview_samples = _serialize_preview_rows(preview_slice, *shown)
         else:
-            preview_samples = _serialize_preview_rows(preview_slice, pictures)
+            preview_samples = _serialize_preview_rows(preview_slice, *shown)
 
         warning = result.get("warning")
         image_col = result.get("detected_image_column")
