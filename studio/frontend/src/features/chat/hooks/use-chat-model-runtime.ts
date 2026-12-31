@@ -2750,7 +2750,7 @@ export function useChatModelRuntime() {
             if (!(keepSpeculative || targetIsMlx)) {
               saveSpeculativeType(loadSpeculativeType);
             }
-            if (pendingLoadConfig?.gpuMemoryMode !== "manual") {
+            if (loadGpuMemoryMode !== "manual") {
               persistGpuMemoryModeOnLoad(loadResponse, loadGpuMemoryMode);
             }
 

@@ -306,6 +306,8 @@ import {
   reconcilePersistedGpuIds,
   resolveToolsEnabledOnLoad,
   persistGpuMemoryModeOnLoad,
+  readPersistedGpuMemoryMode,
+  GPU_LAYERS_AUTO,
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
   codeToolsOn,
@@ -1639,11 +1641,14 @@ export function SharedComposer({
         return;
       }
       // Snapshot at Send: the first load's echo rewrites the live store before model 2 loads.
+      // The store may hold the loaded model's own Manual, which is not the other pane's.
+      const standingGpuMemoryMode = readPersistedGpuMemoryMode();
+      const standingManual = standingGpuMemoryMode === "manual";
       const compareLoadKnobs = {
-        gpuMemoryMode: store.gpuMemoryMode,
-        gpuLayers: store.gpuLayers,
-        nCpuMoe: store.nCpuMoe,
-        splitRatio: store.splitRatio,
+        gpuMemoryMode: standingGpuMemoryMode,
+        gpuLayers: standingManual ? store.gpuLayers : GPU_LAYERS_AUTO,
+        nCpuMoe: standingManual ? store.nCpuMoe : 0,
+        splitRatio: standingManual ? store.splitRatio : null,
         selectedGpuIds: store.selectedGpuIds,
         selectedGpuIndexKind: store.selectedGpuIndexKind,
       };

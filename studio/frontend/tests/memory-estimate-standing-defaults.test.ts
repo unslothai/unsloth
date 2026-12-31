@@ -38,18 +38,41 @@ test("the GPU Memory select shows the standing mode when the model has none", ()
 });
 
 test("a model's own Manual is never saved as the standing preference", () => {
-  for (const [source, config] of [
-    [RUNTIME, "pendingLoadConfig\\?"],
-    [ADAPTER, "config"],
-    [COMPOSER, "ownConfig"],
+  for (const [source, mode] of [
+    [RUNTIME, "loadGpuMemoryMode"],
+    [ADAPTER, "config\\.gpuMemoryMode"],
+    [COMPOSER, "ownConfig\\.gpuMemoryMode"],
   ]) {
     const saves = source.match(/^\s*persistGpuMemoryModeOnLoad\(/gm) ?? [];
     const guarded = new RegExp(
-      `if \\(${config}\\.gpuMemoryMode !== "manual"\\) \\{\\s*persistGpuMemoryModeOnLoad\\(`,
+      `if \\(${mode} !== "manual"\\) \\{\\s*persistGpuMemoryModeOnLoad\\(`,
     );
     assert.equal(saves.length, 1);
     assert.match(source, guarded);
   }
+});
+
+test("a compare pane without its own settings never inherits the loaded model's Manual", () => {
+  const start = COMPOSER.indexOf("const standingGpuMemoryMode =");
+  const block = COMPOSER.slice(start, COMPOSER.indexOf("};", start) + 2);
+  const knobs = new Function(
+    "store",
+    "readPersistedGpuMemoryMode",
+    "GPU_LAYERS_AUTO",
+    `${block}\nreturn compareLoadKnobs;`,
+  );
+  const store = { gpuMemoryMode: "manual", gpuLayers: 12, nCpuMoe: 7, splitRatio: [3, 1] };
+  const placement = (standing: string) => {
+    const { gpuMemoryMode, gpuLayers, nCpuMoe, splitRatio } = knobs(store, () => standing, -1);
+    return { gpuMemoryMode, gpuLayers, nCpuMoe, splitRatio };
+  };
+  assert.deepEqual(placement("auto"), {
+    gpuMemoryMode: "auto",
+    gpuLayers: -1,
+    nCpuMoe: 0,
+    splitRatio: null,
+  });
+  assert.deepEqual(placement("manual"), store);
 });
 
 test("the panel resolves the same absence the same way", () => {
