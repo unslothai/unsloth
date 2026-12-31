@@ -26,6 +26,8 @@ export interface VideoResolvedControl {
 export interface VideoGenerationDefaults {
   steps: number;
   guidance: number;
+  /** What a guided clip gets when its request names no negative prompt. */
+  negative_prompt?: string | null;
   /** Every clip runs at steps and guidance above, whatever is asked. */
   fixed_recipe?: boolean;
   from_lora?: boolean;
@@ -108,6 +110,8 @@ export interface VideoStatus {
   prompt_hint?: string | null;
   resolved?: Record<string, VideoResolvedControl> | null;
   load_notice?: string | null;
+  slower_notice?: string | null;
+  slower_command?: string | null;
   processor_notice?: string | null;
   engine_build?: { name: string; reason: string } | null;
   baked_loras?: string[];
@@ -558,7 +562,8 @@ export async function fetchGalleryVideoExport(
   format: "webm" | "gif",
 ): Promise<Blob> {
   const res = await authFetch(
-    `/api/inference/video/gallery/${id}/export?format=${format}`,
+    // The browser keeps an export for a year: raise v when exports of the same clip change.
+    `/api/inference/video/gallery/${id}/export?format=${format}&v=2`,
   );
   if (!res.ok) throw new Error(await readFastApiError(res));
   return res.blob();

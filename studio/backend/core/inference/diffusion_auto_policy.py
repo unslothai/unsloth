@@ -393,13 +393,13 @@ def precision_refusal_message(
     requested: str,
     reason: str,
     *,
-    off_label: str,
+    off_label: Optional[str],
     auto_available: bool = True,
 ) -> str:
-    """text_encoder_quant has no auto mode, so never suggest Auto for it."""
+    """text_encoder_quant has no auto mode, so never suggest Auto for it. No ``off_label``: Off may not run either."""
     remedy = (
-        "Set Precision (Advanced settings) to Auto to let the backend pick the fastest one this host can run, "
-        f"or {off_label}."
+        "Set Precision (Advanced settings) to Auto to let the backend pick the fastest one this host can run"
+        + (f", or {off_label}." if off_label else ".")
         if auto_available
         else f"{off_label[:1].upper()}{off_label[1:]}."
     )

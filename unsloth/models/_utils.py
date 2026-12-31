@@ -3327,7 +3327,6 @@ def _get_text_only_key_mapping(parent_config, text_config):
 
 
 _TEXT_ONLY_PARENT_MODEL_TYPES = {}
-# Per-thread, set only during one text-only `get_model_conversion_mapping` call.
 _TEXT_ONLY_LOOKUP_OVERRIDES = threading.local()
 _TEXT_ONLY_PREFIX_RENAME = r"^language_model\.model\."
 
@@ -3350,6 +3349,23 @@ def _parent_conversions_for_text_only(parent_model_type):
     return kept
 
 
+def _install_conversion_lookup_overrides(conversion_mapping):
+    # Installed once, never swapped per call: concurrent loads would race on the module global.
+    lookup = conversion_mapping.get_checkpoint_conversion_mapping
+    if getattr(lookup, "_unsloth_text_only_carry", False):
+        return
+
+    @functools.wraps(lookup)
+    def get_checkpoint_conversion_mapping(model_type, *args, **kwargs):
+        overrides = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
+        if overrides and model_type in overrides:
+            return copy.deepcopy(overrides[model_type])
+        return lookup(model_type, *args, **kwargs)
+
+    get_checkpoint_conversion_mapping._unsloth_text_only_carry = True
+    conversion_mapping.get_checkpoint_conversion_mapping = get_checkpoint_conversion_mapping
+
+
 def _install_text_only_conversion_carry():
     """Give text-only VLM loads (Unsloth key_mapping, no own conversions) the VLM's conversions."""
     try:
@@ -3362,18 +3378,7 @@ def _install_text_only_conversion_carry():
     if original is None or getattr(original, "_unsloth_text_only_carry", False):
         return
 
-    # Installed once, never swapped per call: concurrent loads would race on the module global.
-    if not getattr(lookup, "_unsloth_text_only_carry", False):
-
-        @functools.wraps(lookup)
-        def get_checkpoint_conversion_mapping(model_type, *args, **kwargs):
-            overrides = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
-            if overrides and model_type in overrides:
-                return copy.deepcopy(overrides[model_type])
-            return lookup(model_type, *args, **kwargs)
-
-        get_checkpoint_conversion_mapping._unsloth_text_only_carry = True
-        conversion_mapping.get_checkpoint_conversion_mapping = get_checkpoint_conversion_mapping
+    _install_conversion_lookup_overrides(conversion_mapping)
 
     @functools.wraps(original)
     def get_model_conversion_mapping(
@@ -3941,6 +3946,49 @@ def _nested_qwen3_5_key_mapping(
     return dict(_NESTED_QWEN3_5_KEY_MAPPING)
 
 
+def _has_split_qwen3_5_experts(config, model_name, **where):
+    """Whether the decoder has one tensor per expert (stacked checkpoints split only `mtp.`); None when unreadable."""
+    if getattr(config, "model_type", None) not in ("qwen3_5_moe", "qwen3_5_moe_text"):
+        return False
+    names = _checkpoint_weight_names(model_name, **where)
+    if names is None:
+        names = _checkpoint_weight_names(model_name, **{**where, "local_files_only": True})
+    if names is None:
+        return None
+    return any(".mlp.experts.0.gate_proj.weight" in n and "mtp." not in n for n in names)
+
+
+@contextlib.contextmanager
+def _qwen3_5_split_experts(config, model_name, **where):
+    """Lend Transformers 5.5.2-5.6.0 the per-expert Qwen3.5 MoE rule on this thread while loading: it also reverses saves."""
+    key, rules = "qwen3_5_moe_text", None
+    try:
+        if getattr(config, "model_type", None) in ("qwen3_5_moe", key):
+            from transformers import conversion_mapping as cm
+
+            known = cm.get_checkpoint_conversion_mapping
+            rule = known("qwen2_moe")
+            if rule and not any(
+                type(c).__name__ == "WeightConverter"
+                for name in ("qwen3_5_moe", key)
+                for c in known(name) or []
+            ):
+                if _has_split_qwen3_5_experts(config, model_name, **where):
+                    _install_conversion_lookup_overrides(cm)
+                    rules = (known(key) or []) + rule
+    except Exception as error:
+        logger.info(f"Unsloth: Could not lend Transformers the Qwen3.5 MoE expert rule ({error})")
+    if rules is None:
+        yield
+        return
+    previous = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
+    _TEXT_ONLY_LOOKUP_OVERRIDES.value = {**(previous or {}), key: rules}
+    try:
+        yield
+    finally:
+        _TEXT_ONLY_LOOKUP_OVERRIDES.value = previous
+
+
 def _merge_key_mapping(kwargs, mapping):
     user_mapping = kwargs.get("key_mapping", None)
     kwargs["key_mapping"] = {**mapping, **user_mapping} if user_mapping else mapping
@@ -4216,14 +4264,21 @@ def resolve_encoder_attention_implementation(
 TEMPORARY_PATCH_OUTCOMES = {}
 
 
-def _run_temporary_patches(phase):
+def _run_temporary_patches(phase, patches = None):
     import inspect
 
     # Nothing here may raise: this loop runs inside import unsloth.
-    completed = []
-    raised = []
-    TEMPORARY_PATCH_OUTCOMES[phase] = {"completed": completed, "raised": raised}
-    for temporary_patch in TEMPORARY_PATCHES:
+    if patches is None:
+        TEMPORARY_PATCH_OUTCOMES[phase] = {"completed": [], "raised": []}
+        try:
+            from unsloth_zoo.model_patches_on_import import is_waiting, run_with
+            run_with(lambda patch: _run_temporary_patches("model import", [patch]))
+            patches = [patch for patch in TEMPORARY_PATCHES if not is_waiting(patch)]
+        except ImportError:
+            patches = TEMPORARY_PATCHES
+    outcome = TEMPORARY_PATCH_OUTCOMES.setdefault(phase, {"completed": [], "raised": []})
+    completed, raised = outcome["completed"], outcome["raised"]
+    for temporary_patch in patches:
         # Only the signature probe is guarded; a raising patch is logged, never re-run or fatal.
         try:
             accepts_phase = "phase" in inspect.signature(temporary_patch).parameters
@@ -5063,7 +5118,7 @@ except:
     pass
 
 try:
-    from transformers.models.gemma4.modeling_gemma4 import logger as gemma4_logger
+    gemma4_logger = logging.getLogger("transformers.models.gemma4.modeling_gemma4")
     gemma4_logger.addFilter(HideLoggingMessage("strongly recommended"))
     del gemma4_logger
 except:
@@ -5179,14 +5234,16 @@ def _all_missing_keys_are_position_ids(record_str):
 
 
 class _RaiseUninitialized(logging.Handler):
-    def __init__(self):
+    def __init__(self, unused = True):
         super().__init__()
+        self.unused = unused
 
     def emit(self, record):
         record_str = str(record)
         record_lower = record_str.lower()
         if (
             ("some weights of" in record_lower)
+            and (self.unused or "were not used when" not in record_lower)
             and ("score.weight" not in record_lower)
             and ("classifier.weight" not in record_lower)
             and ("cls.predictions" not in record_lower)
@@ -5203,12 +5260,13 @@ class _RaiseUninitialized(logging.Handler):
 
 
 class RaiseUninitialized:
-    def __init__(self):
+    def __init__(self, unused = True):
+        """`unused = False`: on Transformers 4, tensors that the model does not use are no reason to stop."""
         import sys
 
         from ._missing_weights import missing_weight_check
 
-        self.error_handler = _RaiseUninitialized()
+        self.error_handler = _RaiseUninitialized(unused)
         transformers_logger.addHandler(self.error_handler)
         # transformers 5 no longer logs that text: its loading report is read instead.
         self.report_check = missing_weight_check().start(sys._getframe(1))
@@ -5816,7 +5874,9 @@ try:
         xformers._set_use_fa3(False)
     del _xformers_build
 
-    xformers_attention = xformers.memory_efficient_attention
+    from .._gtx10_attention import xformers_for_these_cards
+
+    xformers_attention = xformers_for_these_cards(xformers.memory_efficient_attention)
 except ModuleNotFoundError:
     xformers = None
     xformers_attention = None
@@ -7207,7 +7267,10 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
         # Trainer shifts only MODEL_FOR_CAUSAL_LM_MAPPING_NAMES: causal VLMs would score tokens against themselves.
         from .fused_label_smoothing import shift_missed_label_smoothing
         return shift_missed_label_smoothing(
-            self, model, lambda: self._old_compute_loss(model, inputs, *args, **kwargs)
+            self,
+            model,
+            lambda: self._old_compute_loss(model, inputs, *args, **kwargs),
+            args[1] if len(args) > 1 else num_items_in_batch,
         )
     outputs = self._old_compute_loss(model, inputs, *args, **kwargs)
     return outputs
@@ -9120,7 +9183,12 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     from ..parallel_capabilities import check_layout, settle_pipeline_moe_defaults
 
     cp = env_cp_size()
-    if cp > 1 and not getattr(type(trainer), "__unsloth_context_parallel__", False):
+    # Over pipeline stages the stages cut the rows (pp_env._attach_context_parallel), whatever the trainer.
+    if (
+        cp > 1
+        and not pp_env_set
+        and not getattr(type(trainer), "__unsloth_context_parallel__", False)
+    ):
         raise NotImplementedError(_cp_trainer_refusal(type(trainer), cp))
     from .tp_env import env_layout
 
@@ -18336,8 +18404,26 @@ def replan_auto_offload_for_trainer(trainer):
     fits_itself = getattr(args, "unsloth_grpo_mini_batch", 0) is None and any(
         c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__
     )
+    # DDP holds the gradients from the first step to the last. The load's plan has them only in the backward pass,
+    # which a small LoRA can bear (the same limit as _LARGE_LORA_GRAD_BYTES of _ddp_defaults).
+    # Its adapters stay float32, and the experts' grouped products keep a bf16 copy of theirs until the backward pass.
+    buckets = copies = 0
+    if ddp:
+        for name, p in model.named_parameters():
+            if p.requires_grad:
+                buckets += p.nbytes
+                copies += p.nbytes // 2 if ".experts." in name and p.element_size() == 4 else 0
+    large = False
+    if buckets >= 2**30 and not fits_itself:
+        from ._ddp_defaults import _cut_by_a_layout
+        large = not _cut_by_a_layout(
+            model
+        )  # layout_offload.py marks its "auto" plans like DDP ones
+    if not large:
+        copies = 0
     if optim_only and not (
         (grows and not fits_itself and _outgrows_load_plan(model, rows, seq_len))
+        or (grows and large)
         or head_decoded
         or _optimizer_outgrows_load_plan(model, optim, args, options)
         or _load_plan_left_out_expert_lora(model)
@@ -18345,9 +18431,12 @@ def replan_auto_offload_for_trainer(trainer):
         return swapper
     priced = dict(optim = optim, args = args, options = options)
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
-    # DDP's buckets hold a second copy of the gradients.
-    buckets = sum(p.nbytes for p in model.parameters() if p.requires_grad) if ddp else 0
-    reserve += buckets
+
+    def held():
+        # Short rows peak in the optimizer step, after the copies are gone.
+        return buckets + int(copies * min(1, max(rows * seq_len, 512) / 2048))
+
+    reserve += held()
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
     picks = home = step = None
@@ -18364,7 +18453,7 @@ def replan_auto_offload_for_trainer(trainer):
         if longest < seq_len:
             seq_len = longest
             shorter, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
-            reserve = min(reserve, shorter + buckets)
+            reserve = min(reserve, shorter + held())
         # A dataset shorter than the batch is one smaller batch.
         count = getattr(getattr(trainer, "train_dataset", None), "num_rows", None) or batch_size
         train_rows = min(train_rows, count * (train_rows // batch_size))

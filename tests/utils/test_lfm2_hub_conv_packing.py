@@ -211,7 +211,9 @@ kind, model_type, has_kernels = sys.argv[2], sys.argv[3], sys.argv[4] == "kernel
 if not has_kernels:
     find_spec = importlib.machinery.PathFinder.find_spec
     importlib.machinery.PathFinder.find_spec = staticmethod(
-        lambda name, *args: None if name.partition(".")[0] == "kernels" else find_spec(name, *args)
+        lambda name, *args, **kwargs: (
+            None if name.partition(".")[0] == "kernels" else find_spec(name, *args, **kwargs)
+        )
     )
 import unsloth, torch
 import test_lfm2_hub_conv_packing as shared

@@ -112,7 +112,7 @@ def test_mxfp4_and_unreadable_keep_the_config_rule(tmp_path):
     )
     empty = tmp_path / "empty"
     empty.mkdir()
-    assert _fused(SimpleNamespace(quantization_config = BNB_QC), str(empty)) is False
+    assert _fused(SimpleNamespace(quantization_config = BNB_QC), str(empty)) is None
     assert _fused(SimpleNamespace(quantization_config = BNB_QC), None) is False
     assert (
         loader_utils._gpt_oss_bnb_checkpoint_expert_layout({f"{P}.self_attn.q_proj.weight": "U8"})
@@ -434,8 +434,8 @@ def test_hub_lone_bin_fails_closed(monkeypatch, tmp_path):
     with pytest.raises(loader_utils.GptOssUnknownExpertLayoutError):
         _fused(cfg, "someone/gpt-oss-bin")
     assert _fused(cfg, "unsloth/gpt-oss-20b-unsloth-bnb-4bit") is False
-    _hub(monkeypatch, {})  # nothing readable and no bin: unknown keeps the config rule
-    assert _fused(cfg, "someone/gpt-oss-none") is False
+    _hub(monkeypatch, {})  # nothing readable and no bin: unknown
+    assert _fused(cfg, "someone/gpt-oss-none") is None
 
 
 def _fused_bnb_tiny(tmp_path):
@@ -707,3 +707,98 @@ def test_online_probe_ignores_a_stale_cached_single_file(monkeypatch, tmp_path):
         )
         is False
     )
+
+
+STORED_IN_4BIT = "is stored in 4-bit, so it loads in 4-bit"
+
+
+def _asked_4bit(
+    path,
+    quantization_config,
+    monkeypatch,
+    load_in_4bit = False,
+    bitsandbytes = True,
+    **asked,
+):
+    """If the 4-bit expert classes are chosen. Any later stop installs them for all following tests."""
+    from transformers import AutoConfig
+
+    from unsloth import FastLanguageModel
+    from unsloth.models import loader
+
+    class Loading(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Loading(os.environ["UNSLOTH_MODEL_NAME"])
+
+    config = AutoConfig.from_pretrained("trl-internal-testing/tiny-GptOssForCausalLM")
+    if quantization_config is not None:
+        config.quantization_config = dict(quantization_config)
+        if quantization_config.get("load_in_4bit"):
+            config.quantization_config["bnb_4bit_compute_dtype"] = "bfloat16"
+    config.save_pretrained(path)
+    monkeypatch.setattr(loader, "ALLOW_BITSANDBYTES", bitsandbytes)
+    monkeypatch.setattr(loader, "is_bfloat16_supported", lambda *args, **kwargs: True)
+    monkeypatch.setattr(loader, "resolve_fp8_lora", lambda recipe, **kwargs: recipe)
+    monkeypatch.setattr(loader, "patch_loss_functions", stop)
+    with pytest.raises(Loading) as loading:
+        FastLanguageModel.from_pretrained(
+            path, max_seq_length = 64, load_in_4bit = load_in_4bit, **asked
+        )
+    name = loading.value.args[0]
+    assert "gpt_oss" in name
+    return "_load_in_4bit_" in name
+
+
+ROUTER_ONLY = [f"{P}.router.weight"]
+
+
+@pytest.mark.parametrize(
+    "names, asked, loads_in_4bit",
+    [
+        (SPLIT, {}, True),
+        (SPLIT, {"dtype": torch.float32}, True),
+        (SPLIT, {"load_in_8bit": True}, False),
+        (SPLIT, {"load_in_16bit": True}, False),
+        (SPLIT, {"full_finetuning": True}, False),
+        (SPLIT, {"load_in_fp8": True}, False),
+        (SPLIT, {"float8_training": "fp8_lora"}, False),
+        (FUSED_QS, {"dtype": torch.bfloat16}, False),
+        (ROUTER_ONLY, {}, False),
+    ],
+)
+def test_one_4bit_linear_per_expert_loads_in_4bit_without_the_flag(
+    tmp_path, monkeypatch, capsys, names, asked, loads_in_4bit
+):
+    """Only Unsloth's 4-bit expert classes can read these tensors."""
+    path = _single(tmp_path, names)
+    assert _asked_4bit(path, BNB_QC, monkeypatch, **asked) is loads_in_4bit
+    assert (STORED_IN_4BIT in capsys.readouterr().out) is loads_in_4bit
+
+
+def test_unreadable_names_do_not_load_in_4bit(tmp_path, monkeypatch, capsys):
+    """A fused file whose names could not be read would get random split experts."""
+    monkeypatch.setattr(loader_utils, "_checkpoint_tensor_dtypes", lambda *args, **kwargs: None)
+    assert _asked_4bit(_single(tmp_path, FUSED_QS), BNB_QC, monkeypatch) is False
+    assert STORED_IN_4BIT not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("load_in_4bit", [False, True])
+def test_unusable_bitsandbytes_stays_off(tmp_path, monkeypatch, capsys, load_in_4bit):
+    path = _single(tmp_path, SPLIT)
+    asked = dict(load_in_4bit = load_in_4bit, bitsandbytes = False)
+    assert _asked_4bit(path, BNB_QC, monkeypatch, **asked) is False
+    assert STORED_IN_4BIT not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "quantization_config",
+    [None, MXFP4_QC, {"quant_method": "bitsandbytes", "load_in_8bit": True}],
+)
+def test_other_gpt_oss_files_do_not_load_in_4bit(
+    tmp_path, monkeypatch, capsys, quantization_config
+):
+    path = _single(tmp_path, SPLIT)
+    assert _asked_4bit(path, quantization_config, monkeypatch) is False
+    assert STORED_IN_4BIT not in capsys.readouterr().out

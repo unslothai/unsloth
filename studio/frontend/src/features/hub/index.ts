@@ -181,6 +181,7 @@ export {
 } from "./catalog/download-card";
 export {
   DeleteImpactSummary,
+  ForeignFilesNote,
   LocalDeletePlanSummary,
   deleteConfirmGate,
   listedDependents,

@@ -388,7 +388,7 @@ class LoadRequest(BaseModel):
             "Speculative decoding mode for GGUF models. Canonical values: "
             "'auto' (platform-aware: DSpark when the model ships a sidecar, "
             "else DFlash when it ships one, else MTP on MTP GGUFs, ngram-mod "
-            "fallback for sub-3B), "
+            "fallback for sub-3B models without a Radeon GPU (ROCm) that holds the head too), "
             "'mtp' (force draft-mtp only on both GPU and CPU), "
             "'dspark' (force a draft-dspark sidecar), "
             "'dflash' (force a draft-dflash sidecar), "
@@ -587,8 +587,9 @@ class LoadRequest(BaseModel):
             "selects GPUs and caps context to fit VRAM. 'manual': you own the "
             "offload. Leave gpu_layers at -1 (Auto) to hand memory management to "
             "llama.cpp's --fit (no device masking, no context auto-reduce, no "
-            "gpu-layer/tensor-split planning); set gpu_layers >= 0 to pin layers "
-            "and n_cpu_moe yourself (--fit off), with tensor_parallel still "
+            "gpu-layer/tensor-split planning), which uses every GPU; with one GPU, or "
+            "one picked, such a load is planned as 'auto'. Set gpu_layers >= 0 to pin "
+            "layers and n_cpu_moe yourself (--fit off), with tensor_parallel still "
             "applying (split by free VRAM unless tensor_split is set, no planner). "
             "Ignored for non-GGUF."
         ),
@@ -600,7 +601,8 @@ class LoadRequest(BaseModel):
             "Manual mode only: number of layers to offload to the GPU "
             "(--gpu-layers, with --fit off). A value >= the model's layer count "
             "offloads all of them. -1 = Auto: hand layer + context sizing to "
-            "llama.cpp's --fit. Ignored unless gpu_memory_mode is 'manual'."
+            "llama.cpp's --fit, or with one GPU plan as gpu_memory_mode 'auto'. "
+            "Ignored unless gpu_memory_mode is 'manual'."
         ),
     )
     cpu_fallback: bool = Field(
@@ -893,7 +895,8 @@ class ValidateModelRequest(BaseModel):
         description = (
             "GGUF GPU-memory strategy intended for the follow-up load. Manual "
             "placement bypasses the training coexistence estimate: Auto layers "
-            "delegate fitting to llama.cpp, while explicit layers are user-owned."
+            "delegate fitting to llama.cpp, while explicit layers are user-owned. With "
+            "one GPU, Auto layers are planned as 'auto' and get its estimate."
         ),
     )
     gpu_layers: int = Field(
@@ -2350,6 +2353,10 @@ class _InferenceRuntimeFields(BaseModel):
             "repo labels it; None when it runs with the table its quant ships with."
         ),
     )
+    vision_needs_gpu: bool = Field(
+        False,
+        description = "Whether only the text part of a vision model is loaded because there is no GPU.",
+    )
     vision_disabled_by_user: bool = Field(
         False,
         description = (
@@ -2651,7 +2658,8 @@ class LoadProgressResponse(BaseModel):
         description = (
             "Load phase: 'fit' (llama-server's --fit is searching for a layer "
             "placement and reads no weights yet), 'mmap' (weights paging into "
-            "RAM via mmap), 'downloading' (a managed engine such as Strata is "
+            "RAM via mmap), 'check' (llama-server is up and the rest of the files is "
+            "still compared with their checksums), 'downloading' (a managed engine such as Strata is "
             "downloading the model itself, or the load is fetching the projector "
             "or drafter named in 'file'; bytes are of that download), 'ready' "
             "(llama-server reported healthy), or null "
@@ -2928,6 +2936,15 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
             "every GGUF request to manual / zero layers / no split / no MoE before the "
             "duplicate-load comparators run. Placement cannot tell two requests apart "
             "here. None on a backend too old to report it."
+        ),
+    )
+    gpu_card_count: Optional[int] = Field(
+        None,
+        description = (
+            "GPUs a load with these gpu_ids could be placed on, not the ones it uses: the "
+            "picked ones, else all, without an integrated GPU beside a discrete one. With "
+            "one, manual without gpu_layers is planned as 'auto'. None when unknown, or "
+            "when UNSLOTH_PLAN_MANUAL_AUTO_LAYERS turns that off."
         ),
     )
     audio_probe_pending: bool = Field(
@@ -3576,6 +3593,10 @@ class ChatCompletionRequest(BaseModel):
     )
     image_generator: Optional[str] = Field(
         None, min_length = 1, description = "Downloaded image generator for this local chat request."
+    )
+    image_generator_build: Optional[Literal["full", "diffusers", "sd_cpp"]] = Field(
+        None,
+        description = "Build of image_generator to load: the 16-bit model, or its GGUF on one engine. Unset: Auto.",
     )
     confirm_paid_images: Optional[bool] = Field(
         None,
@@ -7132,6 +7153,9 @@ class DiffusionDownloadPlanResponse(BaseModel):
         "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
         "PyTorch and this install has none; null otherwise.",
     )
+    engine: Optional[Literal["diffusers", "sd_cpp", "mlx"]] = Field(
+        None, description = "Engine the files are planned for; null when no family was resolved."
+    )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,
         description = "Explicit transformer precision (int8, fp8, nvfp4, mxfp8) -> why a request for it would be "
@@ -7708,6 +7732,14 @@ class DiffusionStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    slower_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs uncompiled and slower, and what to install (null when it does not)",
+    )
+    slower_command: Optional[str] = Field(
+        None,
+        description = "The install command in slower_notice (null when it has none)",
     )
     processor_notice: Optional[str] = Field(
         None,
@@ -8634,7 +8666,9 @@ class VideoJobCreateRequest(BaseModel):
         "it on the job.",
     )
     negative_prompt: Optional[str] = Field(
-        None, description = "What the video should avoid, on models that take a negative prompt."
+        None,
+        description = "What the video should avoid, on models that take a negative prompt. Omitted: the text the "
+        "model's makers recommend, if there is one. An empty string: none.",
     )
     steps: Optional[int] = Field(
         None, ge = 1, le = 100, description = "Number of denoising steps (default per model)."
@@ -9039,7 +9073,9 @@ class VideoGenerateRequest(BaseModel):
 
     prompt: str = Field(..., min_length = 1, description = "Text prompt")
     negative_prompt: Optional[str] = Field(
-        None, description = "What to avoid (if the model supports it)"
+        None,
+        description = "What to avoid (if the model supports it). Omitted: the model's own text "
+        "(defaults.negative_prompt of GET /video/status), if it has one. An empty string: none.",
     )
     generator: Optional[str] = Field(
         None,
@@ -9558,6 +9594,10 @@ class VideoGenerationDefaults(BaseModel):
 
     steps: int = Field(..., description = "Default denoising steps")
     guidance: float = Field(..., description = "Default guidance scale")
+    negative_prompt: Optional[str] = Field(
+        None,
+        description = "The negative prompt a guided request gets when it names none, or null for no text",
+    )
     fixed_recipe: bool = Field(
         False,
         description = "Whether every clip runs at these steps and guidance, whatever a request asks",
@@ -9893,6 +9933,14 @@ class VideoStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    slower_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs uncompiled and slower, and what to install (null when it does not)",
+    )
+    slower_command: Optional[str] = Field(
+        None,
+        description = "The install command in slower_notice (null when it has none)",
     )
     processor_notice: Optional[str] = Field(
         None,

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 
@@ -609,11 +610,12 @@ def _group_layout(
     names,
     with_keys = False,
     conflicts = None,
+    param_groups = None,
 ):
     """Collective: [(hyperparameters, names in 1-GPU order, exact)]; exact: a positional 1-GPU state maps onto it."""
     keys = _tree_keys(model)
     mine = []
-    for group in inner.param_groups:
+    for group in inner.param_groups if param_groups is None else param_groups:
         group_names = [names[id(p)] for p in group["params"] if id(p) in names]
         hyper = {k: v for k, v in group.items() if k != "params"}
         mine.append((hyper, group_names, {n: keys.get(n, ((2, 0),)) for n in group_names}))
@@ -923,6 +925,83 @@ def portable_load_weights(
     return len(targets) + len(buffers)
 
 
+def _scores_against_adapter(trainer):
+    return (
+        getattr(trainer, "_unsloth_base_reference", None) is False
+        and getattr(trainer, "ref_model", None) is None
+        and "ref" in (getattr(trainer.model, "peft_config", None) or {})
+    )
+
+
+@contextlib.contextmanager
+def rescored_reference(trainer):
+    """Collective. Computes precompute_ref_log_probs again when the load inside changed the "ref" adapter."""
+    if not (
+        getattr(trainer.args, "precompute_ref_log_probs", False)
+        and _scores_against_adapter(trainer)
+    ):
+        yield
+        return
+    from .rl import _reference_digest, _rescore_base_reference
+
+    before = _reference_digest(trainer.model)
+    yield
+    after = _reference_digest(trainer.model)
+    if after != before:
+        _rescore_base_reference(trainer, "-unsloth-saved-ref-" + after)
+
+
+def restore_reference_adapter(trainer, checkpoint):
+    """Collective. A rank's own state holds trainables only, and the constructor copied "ref" from the loaded policy:
+    read the frozen adapter DPO / KTO score against from the checkpoint's 1-GPU files."""
+    model = trainer.model
+    if not _scores_against_adapter(trainer):
+        return
+    from .fsdp2_native import (
+        _adapter_owner,
+        _has_checkpoint_weights,
+        _peft_save_keys,
+        _peft_saved_key,
+        _peft_trained_layout,
+        _read_checkpoint_weights,
+    )
+
+    folder = os.path.join(checkpoint, "ref")
+    seen = _all_gather_object(_has_checkpoint_weights(folder))
+    if not any(seen):
+        return
+    saved = error = None
+    values, targets = {}, []
+    try:
+        if seen[_rank()]:
+            saved = _read_checkpoint_weights(folder)[0]
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"
+    if not all(seen):  # node-local storage: the writer's node has the only copy
+        parts = _all_gather_object(saved if _rank() == seen.index(True) else None)
+        saved = parts[seen.index(True)]
+    try:
+        if saved is not None:
+            saved = _peft_trained_layout(model, saved, "ref")
+            owner, keys = _adapter_owner(model, ("ref",)), _peft_save_keys(model, "ref")
+            targets = [(n, p) for n, p in model.named_parameters() if owner(n) == "ref"]
+            values = {n: saved[keys.get(n, _peft_saved_key(n, "ref"))] for n, _ in targets}
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"
+    # Every rank stops before the slice maps' collectives if one cannot read its part.
+    error = next((e for e in _all_gather_object(error) if e is not None), None)
+    if error is not None:
+        raise RuntimeError(
+            f"Unsloth: could not load the reference adapter this run was trained against from {folder} ({error}). "
+            "Start from the adapter the first run started from, then resume."
+        )
+    layouts = _layouts_of(model)
+    with rescored_reference(trainer), torch.no_grad():
+        for n, p in targets:
+            local = _local(p)
+            local.copy_(_to_local(n, values[n], _slice_map(model, p, layouts), local))
+
+
 def _regroup(groups, sizes, keys):
     """Merge the adjacent groups tensor parallel / native FSDP2 split back to the saved sizes; None if unmatched."""
 
@@ -988,10 +1067,15 @@ def _named_from_positional(model, inner, state_dict):
         state = {name_of[i]: e for i, e in (state_dict.get("state") or {}).items() if i in name_of}
         return {"state": state, "param_groups": param_groups}
     names = {id(p): n for n, p in _named_parameters(model)}
-    groups, keys = _group_layout(model, inner, names, with_keys = True)
     sizes = [len(g.get("params") or []) for g in saved]
-    if groups is not None and [len(g[1]) for g in groups] != sizes:
-        groups = _regroup(groups, sizes, keys)
+    # A pipeline stage cannot tell an older Muon routing by its own groups: compare the whole model's.
+    older = getattr(inner, "older_param_groups", list)()
+    for param_groups in (None, *older):
+        groups, keys = _group_layout(model, inner, names, with_keys = True, param_groups = param_groups)
+        if groups is not None and [len(g[1]) for g in groups] != sizes:
+            groups = _regroup(groups, sizes, keys)
+        if groups is not None:
+            break
     if groups is None:
         raise RuntimeError(
             "Unsloth: this checkpoint's optimizer.pt was written by one GPU with parameter groups of sizes "
@@ -1364,6 +1448,29 @@ def _swap_left_pairs(model, moments, moved, pairs, full_shape):
     return moved
 
 
+def saved_muon_groups(model, inner, state):
+    """Loads a Muon checkpoint from before convolutions and one-row gates moved to AdamW: those moments start over."""
+    routed = getattr(inner, "routed_as_saved", None)
+    if routed is None:
+        return contextlib.nullcontext()
+    saved = [
+        {**g, "params": [_clean_name(n) if isinstance(n, str) else n for n in g["params"]]}
+        for g in state.get("param_groups") or []
+    ]
+    names = {id(p): n for n, p in _named_parameters(model)} if model is not None else None
+    return routed(saved, names)
+
+
+def _with_saved_muon_groups(load):
+    @functools.wraps(load)
+    def wrapped(model, optimizer, state, *args, **kwargs):
+        with saved_muon_groups(model, _inner(optimizer), state):
+            return load(model, optimizer, state, *args, **kwargs)
+
+    return wrapped
+
+
+@_with_saved_muon_groups
 def _load_named(
     model,
     inner,
@@ -1513,6 +1620,18 @@ def remap_scheduler_state(optimizer, state):
     return _scheduler_lr_types(inner, state)
 
 
+def load_entropy_control(trainer, checkpoint):
+    """GRPO's adaptive entropy state, which TRL reads in the optimizer loader that the parallel loaders replace."""
+    path = os.path.join(checkpoint, "entropy_ctrl_state.json")
+    if getattr(trainer, "use_adaptive_entropy", False) and os.path.isfile(path):
+        import json
+
+        with open(path, encoding = "utf-8") as file:
+            state = json.load(file)
+        trainer.entropy_coef = state["entropy_coef"]
+        trainer._last_world_entropy = state["last_world_entropy"]
+
+
 _SCHEDULER_LR_KEYS = ("base_lrs", "_last_lr", "min_lrs", "max_lrs")
 
 
@@ -1552,6 +1671,7 @@ def _remap_scheduler(state, origin, saved):
     return out
 
 
+@_with_saved_muon_groups
 def portable_load_optimizer(model, optimizer, state_dict):
     """Collective: load a 1-GPU optimizer state, each rank keeping its slices."""
     inner = _inner(optimizer)

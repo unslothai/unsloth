@@ -17,12 +17,12 @@ import { loadSpecFor } from "@/features/model-picker/components/model-selector/m
 import { useHostClass } from "@/hooks/use-host-class";
 import { useT } from "@/i18n";
 import { type MediaName, mediaModelName } from "@/lib/loaded-media-name";
-import { canChooseImageEncoder, diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
+import { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
 import { type DiffusionDownloadPlan, type DiffusionLoadRequest, getDiffusionDownloadPlan } from "../api";
 import foxWatercolor from "../examples/fox-watercolor.webp";
 import fox from "../examples/fox.webp";
 import { modelEdits } from "../lib/model-note";
-import type { EditModelOffer } from "./edit-download";
+import { type EditModelOffer, plannedBody } from "./edit-download";
 import type { EditModel } from "./edit-models";
 import "./edit-offer.css";
 
@@ -44,11 +44,7 @@ export function offerFrom(option: StarterOption, body: DiffusionLoadRequest, pla
     id: `local:${option.id}:${option.meta.ggufFilename ?? ""}`,
     label: name,
     detail: quant,
-    body: {
-      ...body,
-      planned_te_bf16_auto: plan.planned_te_bf16_auto,
-      ...(canChooseImageEncoder(plan) ? { text_encoder_quant: "fp8", require_cached_text_encoder: "fp8" } : {}),
-    },
+    body: plannedBody(body, plan),
     entries: diffusionStagingEntries(plan.entries, option.id, { filename: body.gguf_filename }),
   };
 }

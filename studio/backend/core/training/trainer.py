@@ -55,6 +55,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Callable, Union
 from datasets import Dataset
+from core.training.audio_lora import audio_lora_kwargs
 from core.training.eval_dataset import STREAMING_EVAL_MAX_SAMPLES, evaluation_enabled
 from core.training import parallel_launch as _parallel_launch
 from core.training.offload_default import default_offload_layers
@@ -150,6 +151,7 @@ from .grpo import (
     GRPO_EVAL_MAX_PROMPTS,
     hold_out_problems,
     total_grpo_steps,
+    unseen_options,
 )
 from .preference import (
     PreferenceConfigError,
@@ -817,6 +819,14 @@ def _preference_trainer_classes(method: str):
     raise ImportError(f"The installed TRL has no {trainer_name}.")
 
 
+def _restore_trl_token_count(trainer, state) -> None:
+    """TRL's DPO and KTO trainers keep their token total only in memory, so a resumed run would count from 0."""
+    if getattr(trainer, "_total_train_tokens", None) != 0:
+        return
+    logged = (entry.get("num_tokens") for entry in reversed(state.log_history or []))
+    trainer._total_train_tokens = int(next(filter(None, logged), 0))
+
+
 class UnslothTrainer:
     def __new__(cls, *args, **kwargs):
         if cls is UnslothTrainer and should_use_mlx_training_backend():
@@ -1476,6 +1486,7 @@ class UnslothTrainer:
             # Throttled republish: without HF's tqdm bar a long eval looks stalled after the last step log.
             _eval_seen = 0
             _eval_last_report = 0.0
+            _num_tokens = None
 
             def on_train_begin(self, args, state, control, **kwargs):
                 restore_substep_hook(self)
@@ -1484,6 +1495,7 @@ class UnslothTrainer:
                 trainer_ref._session_eta.reset()
                 if state.global_step > 0:
                     trainer_ref.training_start_time = time.time()
+                    _restore_trl_token_count(getattr(trainer_ref, "trainer", None), state)
                 if trainer_ref.should_stop:
                     return
                 trainer_ref._update_progress(status_message = startup.begin(args, state))
@@ -1585,7 +1597,10 @@ class UnslothTrainer:
                     trainer_ref.training_progress.total_steps,
                 )
 
-                num_tokens = getattr(state, "num_input_tokens_seen", None)
+                # Transformers' count is 0 unless enabled; summary logs omit num_tokens, so the last value is kept.
+                counted = getattr(state, "num_input_tokens_seen", None) or logs.get("num_tokens")
+                if isinstance(counted, (int, float)) and 0 < counted < math.inf:
+                    self._num_tokens = int(counted)
                 rl_metrics = merged_rl_metrics(logs)
                 if is_preference_log(logs):
                     # DPO / ORPO / KTO log rewards/chosen and friends, not GRPO's reward.
@@ -1602,7 +1617,7 @@ class UnslothTrainer:
                     eta_seconds = eta_seconds,
                     session_start_step = trainer_ref.session_start_step,
                     grad_norm = grad_norm,
-                    num_tokens = num_tokens,
+                    num_tokens = self._num_tokens,
                     eval_loss = logs.get("eval_loss", None),
                     rl_metrics = rl_metrics,
                     is_run_summary = is_run_summary,
@@ -2582,6 +2597,7 @@ class UnslothTrainer:
         random_state: int = 3407,
         use_pissa: bool = False,
         auto_vision_targets: bool | None = None,
+        finetune_audio_layers: bool | None = None,
     ) -> bool:
         try:
             if self.model is None:
@@ -2664,6 +2680,22 @@ class UnslothTrainer:
 
             if auto_vision_targets is None:
                 auto_vision_targets = not target_modules
+            # None = a request from before this switch: the target modules decide, as they did.
+            audio_switches = None
+            if finetune_audio_layers is not None and target_modules not in (
+                "all-linear",
+                ["all-linear"],
+            ):
+                audio_switches = dict(
+                    vision = finetune_vision_layers,
+                    language = finetune_language_layers,
+                    audio = finetune_audio_layers,
+                    attention = finetune_attention_modules,
+                    mlp = finetune_mlp_modules,
+                )
+                if target_modules and all(audio_switches.values()):
+                    audio_switches = None
+            switches_choose = not target_modules
             if isinstance(target_modules, list) and "all-linear" in target_modules:
                 if len(target_modules) == 1:
                     target_modules = "all-linear"
@@ -2713,6 +2745,8 @@ class UnslothTrainer:
                     logger.info(f"  - Finetune language layers: {finetune_language_layers}")
                     logger.info(f"  - Finetune attention modules: {finetune_attention_modules}")
                     logger.info(f"  - Finetune MLP modules: {finetune_mlp_modules}")
+                    if finetune_audio_layers is not None:
+                        logger.info(f"  - Finetune audio layers: {finetune_audio_layers}")
 
                 peft_kwargs = dict(
                     r = lora_r,
@@ -2728,7 +2762,15 @@ class UnslothTrainer:
                     **_loftq_peft_kwargs(use_loftq, use_pissa),
                     **self._offload_peft_kwargs(),
                 )
-                if self.is_audio_vlm:
+                if self.is_audio_vlm and audio_switches:
+                    peft_kwargs.update(
+                        audio_lora_kwargs(
+                            self.model,
+                            None if switches_choose else target_modules,
+                            **audio_switches,
+                        )
+                    )
+                elif self.is_audio_vlm:
                     peft_kwargs.update(
                         finetune_vision_layers = finetune_vision_layers,
                         finetune_language_layers = finetune_language_layers,
@@ -3624,11 +3666,11 @@ class UnslothTrainer:
         return Path(str(resolve_dataset_path(dataset_file)))
 
     @staticmethod
-    def _load_saved_dataset(file_paths: list):
+    def _load_saved_dataset(file_paths: list, splits: tuple[str, ...] = ("train",)):
         if len(file_paths) != 1:
             return None
         from utils.datasets.saved import load_saved_dataset
-        return load_saved_dataset(UnslothTrainer._resolve_local_path(file_paths[0]))
+        return load_saved_dataset(UnslothTrainer._resolve_local_path(file_paths[0]), splits)
 
     @staticmethod
     def _resolve_local_files(file_paths: list, splits: tuple[str, ...] = ("train",)) -> list[str]:
@@ -3806,7 +3848,7 @@ class UnslothTrainer:
                     logger.info(f"[DEBUG] Dataset cache_files: {dataset.cache_files}\n")
 
                 if local_eval_datasets and eval_enabled:
-                    eval_saved = self._load_saved_dataset(local_eval_datasets)
+                    eval_saved = self._load_saved_dataset(local_eval_datasets, EVAL_SPLITS)
                     eval_all_files = (
                         []
                         if eval_saved is not None
@@ -5038,6 +5080,7 @@ class UnslothTrainer:
 
             data_collator = None
             audio_response_masker = None
+            own_prompts = False
             if is_deepseek_ocr:
                 logger.info("Detected DeepSeek OCR model\n")
                 if not _ensure_deepseek_ocr_installed():
@@ -5722,7 +5765,9 @@ class UnslothTrainer:
             else:
                 if train_on_responses_enabled and is_deepseek_ocr:
                     logger.info("Train on responses handled by DeepSeek OCR collator\n")
-                elif train_on_responses_enabled and audio_response_masker is not None:
+                elif train_on_responses_enabled and (
+                    audio_response_masker is not None or own_prompts
+                ):
                     logger.info("Train on responses handled by audio VLM collator\n")
                 else:
                     logger.info("Training on full sequences (including prompts)\n")
@@ -5824,6 +5869,10 @@ class UnslothTrainer:
             return None
         if missing:
             self._record_warning(missing)
+        if not grpo.get("prompt_column"):
+            hidden = unseen_options(dataset, prompt_col, answer_col)
+            if hidden:
+                self._record_warning(hidden)
         if self.should_stop:
             return None
         skipped = len(dataset) - len(mapped)
@@ -6092,8 +6141,9 @@ class UnslothTrainer:
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 
+            # The trainer's own rows: TRL drops those whose prompt fills max_length.
             total_steps = total_preference_steps(
-                len(train_dataset),
+                len(self.trainer.train_dataset),
                 self.batch_size,
                 self.gradient_accumulation_steps,
                 training_args.get("num_epochs", 3),

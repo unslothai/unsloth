@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { enText } from "./helpers/en-text.ts";
-import { atDefaultUiScale } from "./helpers/kit.ts";
+import { atDefaultUiScale, readSrc } from "./helpers/kit.ts";
 
 function read(path: string): string {
   // Lengths are compared in px, so read them at the default UI font size.
@@ -16,6 +16,7 @@ function read(path: string): string {
   );
 }
 
+const MEDIA_FIT = readSrc("features/model-picker/components/model-selector/leading-gguf.ts");
 const PICKERS = read(
   "../src/features/model-picker/components/model-selector/pickers.tsx",
 );
@@ -222,7 +223,7 @@ test("chat and the Hub answer the fit question with one formula", () => {
     PICKERS,
     /if \(!anyBudgetGb \|\| diffusionLoad\) \{\n\s*return mediaGgufFit\(/,
   );
-  assert.match(PICKERS, /return classifyMediaGgufFit\(sizeBytes, gpuGb, mediaRamBudgetGb\(/);
+  assert.match(MEDIA_FIT, /return classifyMediaGgufFit\(sizeBytes, gpuGb, mediaRamBudgetGb\(/);
   // Audio GGUFs run under llama.cpp or whisper, so only diffusion tasks use the media rule.
   assert.ok(PICKERS.includes("const DIFFUSION_TASKS: ReadonlySet<string>"));
   assert.match(PICKERS, /\.\.\.IMAGE_GEN_TASKS,\n\s*\.\.\.VIDEO_GEN_TASKS,/);
@@ -283,9 +284,9 @@ test("chat and the Hub answer the fit question with one formula", () => {
   assert.equal(PICKERS.split("diffusionLoad={expander.diffusionLoad}").length - 1, 2);
   assert.match(PICKERS, /useMemo<DeviceRowExpanderProps>\(\s*\(\) => \(\{\s*diffusionLoad,/);
   // A host pool drops the RAM tier, else APU memory counts twice.
-  assert.ok(PICKERS.includes("function mediaRamBudgetGb("));
+  assert.ok(MEDIA_FIT.includes("function mediaRamBudgetGb("));
   assert.ok(
-    PICKERS.includes("return hostPooled ? 0 : systemRamGb;"),
+    MEDIA_FIT.includes("return hostPooled ? 0 : systemRamGb;"),
     "no RAM budget beside a host pool",
   );
   assert.ok(

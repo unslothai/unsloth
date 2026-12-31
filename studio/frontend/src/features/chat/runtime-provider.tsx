@@ -582,6 +582,7 @@ class VisionImageAdapter implements AttachmentAdapter {
           modelLoaded,
           loadError: state.lastModelLoadError,
           visionDisabledByUser: state.loadedVisionDisabledByUser,
+          visionNeedsGpu: state.loadedVisionNeedsGpu,
           mmprojFallbackReason: state.mmprojFallbackReason,
         });
     const mcpToolOnlyState = await mcpToolOnlyEnabled();

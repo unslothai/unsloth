@@ -7,14 +7,16 @@ import {
   type CatalogGroup,
   type LoadKind,
   ggufFirst,
+  inOfferOrder,
   pinnedGroupsFor,
 } from "../model-picker/components/model-selector/model-catalog.ts";
+import type { MediaOffers } from "../../lib/media-offers.ts";
 import type { HostClass } from "../model-picker/components/model-selector/host-artifact-policy.ts";
 import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
   normalizeMcpUrl,
 } from "./mcp-server-url.ts";
-import { generatorName } from "./stores/create-image-store.ts";
+import { type GeneratorBuild, generatorName } from "./stores/create-image-store.ts";
 import type { ChatImageModel } from "../images/api";
 
 export function findUnslothToolsServer(
@@ -95,13 +97,14 @@ export function withLocalCreateImage<
     enable_tools?: boolean | null;
     enabled_tools?: string[] | null;
     image_generator?: string;
+    image_generator_build?: GeneratorBuild;
     confirm_paid_images?: boolean;
   },
->(payload: T, generator: string, askBeforePaid = true): T {
+>(payload: T, generator: string, askBeforePaid = true, build?: GeneratorBuild | null): T {
   if (payload.enable_tools !== true || !payload.enabled_tools?.includes("generate_image"))
     return payload;
   const paidWithoutAsking = !askBeforePaid && isExternalModelId(generator);
-  return { ...payload, image_generator: generator, ...(paidWithoutAsking && { confirm_paid_images: false }) };
+  return { ...payload, image_generator: generator, ...(build && { image_generator_build: build }), ...(paidWithoutAsking && { confirm_paid_images: false }) };
 }
 
 export type ImageModelChoice = {
@@ -152,6 +155,7 @@ export function imageModelChoices(
   label: (repoId: string) => { name: string; tags: string[] } | null,
   host: HostClass = "unknown",
   smallSharedGpu = false,
+  mediaOffers: MediaOffers | null = null,
 ): ImageModelChoice[] {
   const pinned = pinnedGroupsFor(catalog, host, smallSharedGpu);
   const groups = [...pinned, ...catalog.filter((g) => !pinned.includes(g))];
@@ -162,7 +166,9 @@ export function imageModelChoices(
       !group.description.startsWith("Text-to-image")
     )
       continue;
-    const artifacts = smallSharedGpu ? ggufFirst(group.artifacts, (a) => a.format === "gguf") : group.artifacts;
+    const artifacts = smallSharedGpu
+      ? ggufFirst(group.artifacts, (a) => a.format === "gguf")
+      : inOfferOrder(group.artifacts, group, mediaOffers);
     for (const artifact of artifacts) {
       if (!offerable.has(artifact.repoId)) continue;
       const row = label(artifact.repoId);

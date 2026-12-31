@@ -1798,6 +1798,67 @@ def test_the_status_says_when_steps_come_from_a_speed_lora(fake_runtime, tmp_pat
     assert (defaults["steps"], defaults["guidance"], defaults["from_lora"]) == (4, 1.0, True)
 
 
+@pytest.mark.parametrize(
+    "available, card, stays",
+    [(1, "float16", None), (10859, "float16", True), (13500, "float16", True)]
+    + [(20000, "float16", False), (1, "bfloat16", False)],
+)
+def test_a_wan_gguf_on_an_fp16_card_never_copies_its_encoder_into_short_ram(
+    fake_runtime, tmp_path, monkeypatch, available, card, stays
+):
+    import core.inference.diffusion_small_host as sh
+    import core.inference.video as video_mod
+    import core.inference.video_small_host as vsh
+    from core.inference.diffusion_device import DiffusionDeviceTarget
+
+    torch = sys.modules["torch"]
+    write_whole(tmp_path / "Wan2.2-TI2V-5B-Q4_K_M.gguf")
+    monkeypatch.setattr(
+        "core.inference.diffusion_prequant_cache._local_file",
+        lambda source, name, *a, **k: str(tmp_path / name),
+    )
+    target = DiffusionDeviceTarget(
+        device = "cuda",
+        dtype = getattr(torch, card),
+        backend = "cuda",
+        vendor = "nvidia",
+        supports_model_cpu_offload = True,
+        supports_default_torch_compile = False,
+        supports_pinned_transfer = False,
+    )
+    monkeypatch.setattr(video_mod, "resolve_diffusion_device_target", lambda **kw: target)
+    _stub_apply_memory_plan(monkeypatch, video_mod, policy = "group")
+    encoder = sh.StoredComponent("text_encoder", 10835, "bfloat16", 1920, "transformers")
+    monkeypatch.setattr(sh, "stored_components", lambda snapshot: {"text_encoder": encoder})
+    monkeypatch.setattr(sh, "host_ram_mib", lambda *a: (16000, available))
+    monkeypatch.setattr(sh, "host_commit_mib", lambda: None)
+    cast = []
+    monkeypatch.setattr(
+        vsh,
+        "cast_mapped_encoders_",
+        lambda pipe, decision, dtype, **kw: cast.append((list(decision.storage_dtypes), dtype)),
+        raising = False,
+    )
+
+    def load():
+        return VideoBackend().load_pipeline(
+            str(tmp_path),
+            gguf_filename = "Wan2.2-TI2V-5B-Q4_K_M.gguf",
+            base_repo = "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+            family_override = "wan2.2-ti2v-5b",
+        )
+
+    if stays is None:
+        with pytest.raises(RuntimeError, match = "Not enough system RAM"):
+            load()
+        return
+    load()
+    dtypes = _FakeWanPipelineSingle.last["torch_dtype"]
+    assert dtypes["vae"] is torch.float32 and dtypes["default"] is target.dtype
+    assert dtypes.get("text_encoder") is (torch.bfloat16 if stays else None)
+    assert cast == ([(["text_encoder"], torch.float16)] if stays else [])
+
+
 def test_the_full_ltx23_model_renders_its_own_recipe(fake_runtime, tmp_path):
     write_whole(tmp_path / "ltx-2.3-22b-dev-Q4_K_M.gguf")
     backend = VideoBackend()
@@ -2345,6 +2406,22 @@ def test_video_step_cache_auto_stays_off_below_max(fake_runtime, speed_mode):
     backend.unload()
 
 
+def test_status_says_what_to_install_for_faster_videos(fake_runtime, monkeypatch):
+    from core import _triton_guard
+    from models.inference import VideoStatusResponse
+
+    monkeypatch.setattr(_triton_guard, "_NOTICE", "Install it: pip install triton")
+    monkeypatch.setattr(_triton_guard, "_COMMAND", "pip install triton")
+    backend = VideoBackend()
+    backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
+    status = VideoStatusResponse(**backend.status())
+    assert status.slower_notice == "Install it: pip install triton"
+    assert status.slower_command == "pip install triton"
+    backend._state = dataclasses.replace(backend._state, engine = "sd_cpp")
+    status = VideoStatusResponse(**backend.status())
+    assert status.slower_notice is None and status.slower_command is None
+
+
 def test_video_explicit_step_cache_is_honoured_on_the_default_tier(fake_runtime):
     backend = VideoBackend()
     status = backend.load_pipeline(
@@ -2507,6 +2584,34 @@ def test_wan_ti2v_defaults_applied(fake_runtime):
     call = backend._state.pipe.last_kwargs
     assert call["num_inference_steps"] == 20
     assert call["guidance_scale"] == 5.0
+
+
+def test_wan_runs_its_recommended_negative_prompt_unless_a_request_names_one(fake_runtime):
+    backend = VideoBackend()
+    backend.load_pipeline("Wan-AI/Wan2.2-TI2V-5B-Diffusers", model_kind = "pipeline")
+    default = backend.status()["defaults"]["negative_prompt"]
+    assert default.startswith("色调艳丽，过曝，静态") and default.endswith("背景人很多，倒着走")
+
+    def run(**asked):
+        clip = backend.generate(prompt = "a sloth", **asked)
+        return clip["negative_prompt"], backend._state.pipe.last_kwargs["negative_prompt"]
+
+    assert run() == (default, default)
+    assert run(negative_prompt = "rain") == ("rain", "rain")
+    # Empty means none: the text is not put back, and the record says so.
+    recorded, sent = run(negative_prompt = "")
+    assert recorded == "" and not sent
+    # At guidance 1 no negative prompt runs, so none is recorded.
+    assert run(guidance = 1.0) == (None, None)
+
+
+def test_a_family_without_a_recommended_text_sends_none(fake_runtime):
+    backend = VideoBackend()
+    backend.load_pipeline(
+        "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v", model_kind = "pipeline"
+    )
+    assert backend.status()["defaults"]["negative_prompt"] is None
+    assert backend.generate(prompt = "a sloth")["negative_prompt"] is None
 
 
 def test_wan_ti2v_does_not_thread_cfg2(fake_runtime):
@@ -2800,7 +2905,7 @@ def test_explicit_dense_quant_refuses_under_offload(fake_runtime, monkeypatch):
             transformer_quant = "fp8",
         )
     assert "transformer_quant='fp8' could not be used" in str(excinfo.value)
-    assert "resident memory mode" in str(excinfo.value)
+    assert "stay on the graphics card" in str(excinfo.value)
     assert backend.status()["loaded"] is False
 
 

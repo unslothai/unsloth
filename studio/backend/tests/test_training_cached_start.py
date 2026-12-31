@@ -2245,6 +2245,7 @@ def test_resume_resource_provenance_restores_model_structure():
         finetune_language_layers = True,
         finetune_attention_modules = False,
         finetune_mlp_modules = True,
+        finetune_audio_layers = False,
     )
     source_structure = {
         "load_in_4bit": True,
@@ -2279,6 +2280,12 @@ def test_resume_resource_provenance_restores_model_structure():
 
     for field, expected in source_structure.items():
         assert getattr(request, field) == expected
+    # The run is from before this switch, so its target modules choose the layers again.
+    assert request.finetune_audio_layers is None
+
+    resume_run["config_json"]["finetune_audio_layers"] = False
+    route._prepare_resume_resource_provenance(request, resume_run)
+    assert request.finetune_audio_layers is False
 
 
 @pytest.mark.parametrize(

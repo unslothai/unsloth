@@ -43,6 +43,7 @@ def test_dense_quant_reprobe_is_throttled(monkeypatch):
     monkeypatch.setattr(main, "_refresh_dense_quant_capability", lambda: calls.append(1) or True)
     monkeypatch.setattr(main, "_dense_quant_capability", True)
     monkeypatch.setattr(main, "_dense_quant_probed_at", None)
+    monkeypatch.setattr(main, "_media_offers", None)
     clock = iter([100.0, 101.0, 104.9, 105.1])
     patch_own_clock(monkeypatch, main.time, "monotonic", lambda: next(clock))
     for _ in range(4):

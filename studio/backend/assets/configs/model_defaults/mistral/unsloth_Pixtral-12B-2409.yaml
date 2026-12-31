@@ -28,7 +28,7 @@ lora:
   use_dora: false
   finetune_vision_layers: true
   finetune_language_layers: true
-  finetune_attention_modules: false
+  finetune_attention_modules: true
   finetune_mlp_modules: true
 
 logging:

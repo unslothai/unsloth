@@ -6,6 +6,7 @@ import {
   mcpServerFromProvenance,
   mcpToolFromProvenance,
 } from "./mcp-tool-name.ts";
+import { numberedSourceMarks } from "../../../components/assistant-ui/citation-refs.ts";
 
 export type ConversationMarkdownMessage = {
   readonly role: string;
@@ -457,9 +458,15 @@ export function contentBlocksToMarkdownBlocks(
   normalizeToolResult: (result: unknown, toolName?: string) => unknown = (
     result,
   ) => result,
+  role?: unknown,
 ): ConversationMarkdownBlock[] {
+  // Only replies cite; what the user wrote or attached stays as it is.
+  const exportText = (text: string) => {
+    const kept = withoutGeneratedAudioBytes(text);
+    return role === "assistant" ? numberedSourceMarks(kept) : kept;
+  };
   if (typeof content === "string") {
-    return [{ kind: "text", text: withoutGeneratedAudioBytes(content) }];
+    return [{ kind: "text", text: exportText(content) }];
   }
   if (content == null) {
     return [];
@@ -473,7 +480,7 @@ export function contentBlocksToMarkdownBlocks(
     if (!part || typeof part !== "object") continue;
     const p = part as Record<string, unknown>;
     if (p.type === "text" && typeof p.text === "string") {
-      blocks.push({ kind: "text", text: withoutGeneratedAudioBytes(p.text) });
+      blocks.push({ kind: "text", text: exportText(p.text) });
     } else if (p.type === "reasoning" || p.type === "thinking") {
       const thinkText =
         typeof p.thinking === "string"

@@ -2118,7 +2118,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     # From the tencent/HunyuanImage-2.1 README.
     ("hunyuanimage-2.1-distilled", 8, 3.25),
     ("hunyuanimage2.1-distilled", 8, 3.25),
-    ("hunyuanimage", 50, 3.25),
+    ("hunyuanimage", 50, 3.5),
     ("hidream-i1-dev", 28, 0.0),
     ("hidream-i1-fast", 16, 0.0),
     ("hidream", 50, 5.0),
@@ -2362,7 +2362,8 @@ def family_prequant_repo(
         for entry_base, entry_scheme, repo_id in fam.prequant_variant_repos:
             if entry_base == base and entry_scheme == scheme:
                 return repo_id
-        if base in (getattr(fam, "prequant_excluded_bases", ()) or ()):
+        # A named variant has weights of its own: the family's file is never right for it.
+        if named or base in (getattr(fam, "prequant_excluded_bases", ()) or ()):
             return None
     for entry_scheme, repo_id in fam.prequant_repos:
         if entry_scheme == scheme:

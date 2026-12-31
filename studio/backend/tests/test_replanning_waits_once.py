@@ -11,6 +11,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _launch_plan_harness as H  # noqa: E402
+from own_thread_sleep import own_thread_sleep  # noqa: E402
 
 from core.inference import llama_cpp as L  # noqa: E402
 from utils import gpu_memory_events  # noqa: E402
@@ -212,8 +213,11 @@ def _host(monkeypatch, name):
         ([[]], False),
     ],
 )
-def test_only_two_readings_that_agree_count_as_settled(monkeypatch, readings, settled):
+def test_only_two_readings_that_agree_count_as_settled(monkeypatch, clock, readings, settled):
     _host(monkeypatch, "nvidia-linux")
+    monkeypatch.setattr(
+        L.time, "sleep", own_thread_sleep(lambda s: clock.__setitem__(0, clock[0] + s))
+    )
     left = list(readings)
     monkeypatch.setattr(
         L.LlamaCppBackend,
