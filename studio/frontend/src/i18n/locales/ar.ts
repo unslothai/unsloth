@@ -7588,6 +7588,7 @@ export const ar = {
       chatFilesWaiting: "ستُرفق عند تحميل نموذج يمكنه قراءتها: {count}.",
       openFilesFailed: "تعذّر فتح الملفات",
       editImageFailed: "تعذّر فتح الصورة لتعديلها",
+      notChatModel: "{name} ليس نموذج دردشة",
       speechModel: "{name} نموذج كلام",
       speechModelDescription: "اختره من قائمة النماذج في صفحة الصوت.",
       noMediaLink: "لم يُرجع الخادم أي رابط لتشغيل هذا الملف.",

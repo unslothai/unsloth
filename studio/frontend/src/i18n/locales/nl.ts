@@ -8021,6 +8021,7 @@ export const nl = {
         "{count} wordt toegevoegd zodra een model is geladen dat ze kan lezen.",
       openFilesFailed: "Kan de bestanden niet openen",
       editImageFailed: "Kan de afbeelding niet openen om te bewerken",
+      notChatModel: "{name} is geen chatmodel",
       speechModel: "{name} is een spraakmodel",
       speechModelDescription: "Kies het in het modelmenu op de pagina Audio.",
       noMediaLink:

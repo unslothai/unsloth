@@ -7458,6 +7458,7 @@ export const zhCN = {
       chatFilesWaiting: "{count} 个文件将在加载可读取它们的模型后附加。",
       openFilesFailed: "无法打开这些文件",
       editImageFailed: "无法打开图片进行编辑",
+      notChatModel: "{name} 不是聊天模型",
       speechModel: "{name} 是语音模型",
       speechModelDescription: "请在音频页面的模型菜单中选择它。",
       noMediaLink: "服务器未返回用于播放此文件的链接。",

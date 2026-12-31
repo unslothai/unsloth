@@ -7991,6 +7991,7 @@ export const cs = {
         "Připojí se po načtení modelu, který je umí číst: {count}.",
       openFilesFailed: "Soubory se nepodařilo otevřít",
       editImageFailed: "Obrázek se nepodařilo otevřít k úpravám",
+      notChatModel: "{name} není chatovací model",
       speechModel: "{name} je řečový model",
       speechModelDescription: "Vyberte ho v nabídce modelů na stránce Zvuk.",
       noMediaLink: "Server nevrátil žádný odkaz pro přehrání tohoto souboru.",

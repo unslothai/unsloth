@@ -7634,6 +7634,7 @@ export const zhTW = {
       chatFilesWaiting: "載入可讀取這些檔案的模型後，將附加 {count} 個檔案。",
       openFilesFailed: "無法開啟這些檔案",
       editImageFailed: "無法開啟圖片進行編輯",
+      notChatModel: "{name} 不是聊天模型",
       speechModel: "{name} 是語音模型",
       speechModelDescription: "請從「音訊」頁面的模型選單中選擇它。",
       noMediaLink: "伺服器未傳回可播放此檔案的連結。",

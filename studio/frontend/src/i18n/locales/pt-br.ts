@@ -7625,6 +7625,7 @@ export const ptBR = {
       chatFilesWaiting: "{count} serão anexados assim que um modelo capaz de lê-los for carregado.",
       openFilesFailed: "Não foi possível abrir os arquivos",
       editImageFailed: "Não foi possível abrir a imagem para edição",
+      notChatModel: "{name} não é um modelo de chat",
       speechModel: "{name} é um modelo de fala",
       speechModelDescription: "Escolha-o no menu de modelos da página Áudio.",
       noMediaLink: "O servidor não retornou nenhum link para reproduzir este arquivo.",

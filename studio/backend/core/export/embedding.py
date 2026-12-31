@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""What the export of an embedding (Sentence Transformers) run can write."""
+
+import os
+from typing import Optional
+
+# model_type values that Studio trains and llama.cpp's converter does not know.
+_NOT_IN_LLAMA_CPP = {
+    "mpnet": "MPNet",
+    "albert": "ALBERT",
+    "electra": "ELECTRA",
+    "deberta": "DeBERTa",
+    "deberta-v2": "DeBERTa",
+}
+
+MERGED_REFUSAL = "An embedding model exports as a merged model in 16-bit only. Choose 16-bit."
+GGUF_ADAPTER_REFUSAL = (
+    "A GGUF adapter is not available for an embedding model. Export the merged model to GGUF, or "
+    "the adapter as safetensors."
+)
+
+
+def is_embedding_folder(path) -> bool:
+    return bool(path) and os.path.isfile(
+        os.path.join(os.path.expanduser(str(path)), "modules.json")
+    )
+
+
+def gguf_refusal(model_type: Optional[str]) -> Optional[str]:
+    family = _NOT_IN_LLAMA_CPP.get(model_type or "")
+    if family is None:
+        return None
+    return (
+        f"llama.cpp cannot convert {family} embedding models to GGUF. Export the merged model "
+        "in 16-bit instead."
+    )
+
+
+def embedding_export_limits(checkpoint_path: str) -> Optional[dict]:
+    """The methods this run cannot use, for the export page. Reads local and cached files only."""
+    if not is_embedding_folder(checkpoint_path):
+        return None
+    from utils.models.diffusion_lm import _local_adapter_base
+    from utils.models.model_config import _read_raw_config_json
+
+    source = _local_adapter_base(checkpoint_path) or checkpoint_path
+    config = _read_raw_config_json(source, None, True, None) or {}
+    refusal = gguf_refusal(config.get("model_type"))
+    if refusal is None:
+        return None
+    return {"profile": "embedding", "disabled_methods": ["gguf"], "reason": refusal}

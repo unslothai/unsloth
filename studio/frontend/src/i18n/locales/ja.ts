@@ -7515,6 +7515,7 @@ export const ja = {
       chatFilesWaiting: "{count} 個は、読み取れるモデルが読み込まれると添付されます。",
       openFilesFailed: "ファイルを開けませんでした",
       editImageFailed: "編集のために画像を開けませんでした",
+      notChatModel: "{name} はチャットモデルではありません",
       speechModel: "{name} は音声モデルです",
       speechModelDescription: "音声ページのモデルメニューから選択してください。",
       noMediaLink: "サーバーからこのファイルを再生するためのリンクが返されませんでした。",

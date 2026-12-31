@@ -7942,6 +7942,7 @@ export const fa = {
         "{count} مورد پس از بارگذاری مدلی که بتواند آن‌ها را بخواند پیوست می‌شود.",
       openFilesFailed: "باز کردن فایل‌ها ممکن نشد",
       editImageFailed: "باز کردن تصویر برای ویرایش ممکن نشد",
+      notChatModel: "{name} مدل گفتگو نیست",
       speechModel: "{name} یک مدل گفتار است",
       speechModelDescription: "آن را از منوی مدل در صفحهٔ صدا انتخاب کنید.",
       noMediaLink: "سرور هیچ پیوندی برای پخش این فایل برنگرداند.",

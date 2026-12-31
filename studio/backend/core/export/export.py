@@ -42,6 +42,12 @@ from huggingface_hub import HfApi, ModelCard
 from hub.utils.hf_tokens import HfTokenArg, apply_token_to_child_env, is_anonymous, normalize_token
 from utils.hardware import clear_gpu_cache
 
+from core.export.embedding import (
+    GGUF_ADAPTER_REFUSAL,
+    MERGED_REFUSAL,
+    gguf_refusal,
+    is_embedding_folder,
+)
 from utils.models import is_vision_model, audio_vlm_multimodal_lm_checked, get_base_model_from_lora
 from utils.models.model_identity import restore_hf_cache_repo_identity
 from utils.models.model_config import (
@@ -1386,6 +1392,7 @@ class ExportBackend:
         self._checkpoint_local_files_only = False
         self.current_model = None
         self.current_tokenizer = None
+        self.is_embedding = False
         self.is_vision = False
         self.is_peft = False
         self._audio_type = None
@@ -1536,6 +1543,7 @@ class ExportBackend:
             self._gguf_base = None
             self._qat_export_applied = False
             self._merge_refusal = None
+            self.is_embedding = False
             self.adapter_only = False
 
             # Must precede the base, audio and vision probes: a decision run never reaches the chat loaders.
@@ -1661,10 +1669,15 @@ class ExportBackend:
             if refusal:
                 return False, refusal
 
+            # A causal LM fits none of an embedding run's LoRA and drops its pooling.
+            sentence_model = None
+            is_sentence_model = not _IS_MLX and is_embedding_folder(checkpoint_path)
+
             base_weights = contextlib.nullcontext()
             if (
                 adapter_only
                 and base_model
+                and not is_sentence_model
                 and not _IS_MLX
                 and (self.is_vision or not self._audio_type)
                 and not self.diffusion_lm_profile
@@ -1705,7 +1718,26 @@ class ExportBackend:
                             weight_bytes, free_vram + (other_programs_mib() << 20), free_ram
                         )
 
-            if self._audio_type == "csm":
+            if is_sentence_model:
+                if _IS_CPU_BACKEND:
+                    return False, "Exporting an embedding model needs a GPU."
+                from unsloth import FastSentenceTransformer
+
+                logger.info("Loading as embedding model...")
+                self.is_vision, self._audio_type = False, None
+                # The encoder goes to one card, and the scan does not cover the code modules.json names.
+                _device_map_kw, trust_remote_code = {}, False
+                sentence_model = FastSentenceTransformer.from_pretrained(
+                    model_name = checkpoint_path,
+                    token = token,
+                    trust_remote_code = False,
+                    local_files_only = local_files_only,
+                )
+                model, tokenizer = sentence_model[0].auto_model, sentence_model.tokenizer
+                # The export reads it off the model it saves.
+                sentence_model.config = model.config
+
+            elif self._audio_type == "csm":
                 from unsloth import FastModel
                 from transformers import CsmForConditionalGeneration
 
@@ -1914,7 +1946,8 @@ class ExportBackend:
 
             # The MLX GGUF LoRA converter honors the approved load decision.
             self.trust_remote_code = bool(trust_remote_code)
-            self.current_model = model
+            self.current_model = model if sentence_model is None else sentence_model
+            self.is_embedding = is_sentence_model
             self.current_tokenizer = tokenizer
             self.current_checkpoint = checkpoint_path
             self._checkpoint_token = token
@@ -1937,6 +1970,8 @@ class ExportBackend:
                 model_type = f"Text-diffusion ({self.diffusion_lm_profile})"
             elif self.is_vision:
                 model_type = "Vision"
+            elif is_sentence_model:
+                model_type = "Embedding"
             else:
                 model_type = "Text"
             peft_info = " (PEFT Adapter)" if self.is_peft else " (Merged Model)"
@@ -2301,6 +2336,8 @@ class ExportBackend:
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
         refusal = self._diffusion_refusal("merged") or self._peft_merge_refusal()
+        if not refusal and self.is_embedding and (compressed_method or "16-bit" not in format_type):
+            refusal = MERGED_REFUSAL
         if refusal:
             return False, refusal, None
         if compressed_method == QAT_EXPORT_METHOD:
@@ -2858,6 +2895,8 @@ class ExportBackend:
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
         refusal = self._diffusion_refusal("gguf") or self._peft_merge_refusal()
+        if not refusal and self.is_embedding:
+            refusal = gguf_refusal(getattr(self.current_model.config, "model_type", None))
         if refusal:
             return False, refusal, None
 
@@ -3609,6 +3648,8 @@ class ExportBackend:
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
         refusal = self._diffusion_refusal("gguf") if gguf else None
+        if gguf and self.is_embedding:
+            refusal = GGUF_ADAPTER_REFUSAL
         if refusal:
             return False, refusal, None
 
@@ -3827,7 +3868,7 @@ class ExportBackend:
                             repo_id = repo_id,
                             repo_type = "model",
                         )
-                elif precision:
+                elif precision or self.is_embedding:
                     with tempfile.TemporaryDirectory() as upload_dir:
                         save_peft_adapter(upload_dir)
                         repo_id = _open_hub_repo(hf_api, repo_id, private)

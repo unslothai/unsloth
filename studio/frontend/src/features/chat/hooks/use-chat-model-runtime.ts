@@ -751,7 +751,7 @@ export async function syncInferenceStatusToStore(options?: {
               if (!signal?.aborted && !loraSuperseded()) {
                 setLoras(
                   lorasRes.loras
-                    .filter((lora) => !lora.is_decision)
+                    .filter((lora) => !lora.is_decision && !lora.is_embedding)
                     .map(toLoraSummary),
                 );
               }

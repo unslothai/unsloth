@@ -7665,6 +7665,7 @@ export const it = {
       chatFilesWaiting: "{count} verranno allegati appena sarà caricato un modello in grado di leggerli.",
       openFilesFailed: "Impossibile aprire i file",
       editImageFailed: "Impossibile aprire l'immagine per la modifica",
+      notChatModel: "{name} non è un modello di chat",
       speechModel: "{name} è un modello vocale",
       speechModelDescription: "Sceglilo dal menu dei modelli nella pagina Audio.",
       noMediaLink: "Il server non ha restituito alcun link per riprodurre questo file.",

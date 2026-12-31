@@ -7648,6 +7648,7 @@ export const en = {
       chatFilesWaiting: "{count} will be attached once a model that reads them is loaded.",
       openFilesFailed: "Could not open the files",
       editImageFailed: "Could not open the image for editing",
+      notChatModel: "{name} is not a chat model",
       speechModel: "{name} is a speech model",
       speechModelDescription: "Pick it from the model menu on the Audio page.",
       noMediaLink: "The server returned no link to play this file.",
