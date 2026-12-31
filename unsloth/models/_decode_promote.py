@@ -49,6 +49,8 @@ _RETURN = "_unsloth_layers_return"
 _BESIDE = "_unsloth_beside_expert_cache"
 # A generate that stops earlier may not have recorded its graphs yet: its bytes plan nothing.
 _BESIDE_FORWARDS = 16
+# On top of those bytes: a few more experts on the card save less than one repeated generate costs.
+_BESIDE_SPARE = 1 << 28
 # Reading experts wastes ~40% of a small generate, so a return waits for this multiple of its cost.
 _RETURN_PAYBACK = 5
 
@@ -524,7 +526,7 @@ def _beside_floor(swapper, rows):
     generate keeps the larger floor; later ones keep what an earlier one took."""
     taken = swapper.__dict__.get(_BESIDE, {}).get(rows)
     if taken is not None:
-        return max(_HOST_FLOOR_BYTES, taken)
+        return max(_HOST_FLOOR_BYTES, taken + _BESIDE_SPARE)
     return _FLOOR_BYTES * (2 if "_unsloth_decode_floor" in swapper.__dict__ else 1)
 
 

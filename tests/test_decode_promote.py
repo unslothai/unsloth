@@ -1198,8 +1198,12 @@ def test_a_generate_that_runs_out_of_memory_beside_the_experts_keeps_fewer_of_th
 
 @pytest.mark.parametrize(
     "tokens, takes, kept",
-    [(32, 1.5, 1.5), (32, 0.1, None), (4, 1.5, 1.25)],
-    ids = ["what it took", "never under the small reserve", "too few tokens to tell"],
+    [(32, 1.5, 1.75), (32, 0.1, None), (4, 1.5, 1.25)],
+    ids = [
+        "what it took and a little more",
+        "never under the small reserve",
+        "too few tokens to tell",
+    ],
 )
 def test_the_next_generate_leaves_free_what_the_last_one_took_beside_the_experts(
     mod, monkeypatch, tokens, takes, kept
