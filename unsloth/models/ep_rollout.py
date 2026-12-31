@@ -15,9 +15,7 @@ from ..out_of_memory import is_out_of_memory
 __all__ = ["generate"]
 
 STATS = {"whole": 0, "split": 0}
-_SHORT = (
-    "_unsloth_ep_no_room"  # on the first block of every rank, once all experts ran out of memory
-)
+_SHORT = "_unsloth_ep_no_room"
 _OK, _NO_ROOM, _FAILED = range(3)
 
 
