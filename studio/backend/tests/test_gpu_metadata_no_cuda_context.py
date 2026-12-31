@@ -368,3 +368,21 @@ def test_the_free_figure_is_the_free_half(monkeypatch):
     assert nvidia.get_cuda_free_mib() == [6 * 1024, None]
     _child(monkeypatch, 3)
     assert nvidia.get_cuda_free_mib() is None
+
+
+@pytest.mark.parametrize(
+    "stdout, sms",
+    [
+        (f"{6 * GIB} {8 * GIB} 24\n", 24),
+        (f"{6 * GIB} {8 * GIB} 0\n", None),
+        (f"{6 * GIB} {8 * GIB}\n", None),
+        (f"{6 * GIB} {8 * GIB} 24\n{6 * GIB} {8 * GIB} 24\n", None),
+        ("ERR\n", None),
+    ],
+)
+def test_the_child_reads_the_size_of_a_lone_chip(monkeypatch, stdout, sms):
+    monkeypatch.setattr(nvidia, "get_cuda_memory", _REAL_GET_CUDA_MEMORY)
+    monkeypatch.setattr(nvidia, "_cuda_sm_counts", [])
+    _child(monkeypatch, 0, stdout)
+    assert nvidia.get_cuda_free_mib()[0] == (None if "ERR" in stdout else 6 * 1024)
+    assert nvidia.lone_cuda_sm_count() == sms

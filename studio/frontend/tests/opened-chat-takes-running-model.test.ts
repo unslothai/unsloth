@@ -119,7 +119,6 @@ async function select(t: TestContext, options: Options = {}) {
     takesOnlyNewReasoningBudget,
     normalizeSpeculativeType: runtime.normalizeSpeculativeType,
     readPersistedSpeculativeType: () => "auto",
-    readPersistedGpuMemoryMode: () => "auto",
     isGgufEngine: () => false,
     isServedByMlx: () => false,
     ggufOnManagedEngine: () => false,

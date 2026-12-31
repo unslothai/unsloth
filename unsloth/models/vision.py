@@ -204,6 +204,12 @@ from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
 from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
 from ._lora_scale_warning import warn_low_rank_lora_alpha
+from ._same_lora_call import (
+    lora_call_signature,
+    remember_lora_call,
+    remember_renamed_lora,
+    same_lora_call,
+)
 from ._utils import (
     __version__,
     importlib_version,
@@ -7512,6 +7518,21 @@ class FastBaseModel:
         checkpoint_skip_layers = 0,
         **kwargs,
     ):
+        _call = dict(locals())
+        # A call without a random_state arrives here with a new one each time.
+        del _call["model"], _call["random_state"]
+        from ._utils import LORA_CALL
+
+        _call["lora_dtype"] = (LORA_CALL.get() or {}).get("dtype")
+        _call = lora_call_signature(_call)
+        if same_lora_call(model, _call):
+            # A notebook cell that runs again, as FastLanguageModel accepts it for Llama and Qwen3.
+            logger.warning("Unsloth: Already have LoRA adapters! We shall skip this step.")
+            if random_state is not None:
+                transformers_set_seed(random_state)
+            # for_inference() in between turned both off.
+            FastBaseModel.for_training(model, use_gradient_checkpointing)
+            return model
         refuse_training_all_cpu_load(model)
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
@@ -7614,7 +7635,10 @@ class FastBaseModel:
             raise TypeError(f"Unsloth: Rank of {str(r)} must be larger than 0.")
 
         if isinstance(model, PeftModel):
-            raise RuntimeError("Unsloth: You already added LoRA adapters to your model!")
+            raise RuntimeError(
+                "Unsloth: You already added LoRA adapters to your model! Train it as it is, without "
+                "`get_peft_model`. For a LoRA with other settings, load the base model again."
+            )
         if task_type == TaskType.CAUSAL_LM and _is_seq2seq_lm_config(
             getattr(model, "config", None)
         ):
@@ -8093,7 +8117,7 @@ class FastBaseModel:
             _LoraModel._create_and_replace = _patched_car
 
         from .lora_init import fast_lora_init, record_fast_pissa
-        from ._utils import LORA_CALL, block_swap_shaped
+        from ._utils import block_swap_shaped
         from .loader_utils import _patch_peft_for_native_fp8
         from ._accelerate_onload import adapters_on_execution_device
         from ..optimizers.bf16_stochastic_rounding import resolve_lora_dtype
@@ -8201,6 +8225,7 @@ class FastBaseModel:
         model = _exclude_rope_inv_freq_from_ddp(model)
         # Not at load: the frozen set matches across ranks only after PEFT; custom loops skip Trainer.
         _ignore_block_swap_params_for_ddp(model)
+        remember_lora_call(model, _call)
         return model
 
     @staticmethod
@@ -8599,7 +8624,7 @@ try:
         wrap_loader_for_grouped_moe(FastBaseModel.from_pretrained)
     )
     FastBaseModel.get_peft_model = staticmethod(
-        wrap_loader_for_grouped_moe(FastBaseModel.get_peft_model)
+        remember_renamed_lora(wrap_loader_for_grouped_moe(FastBaseModel.get_peft_model))
     )
 except Exception:
     pass

@@ -518,7 +518,12 @@ def test_the_lists_name_files_that_exist():
 
 def test_unsloth_files_the_backend_names_by_path_run_every_shard(tmp_path, monkeypatch):
     found = plan.loaded_by_the_backend()
-    by_path = {"unsloth/import_fixes.py", "unsloth/nccl_env.py", "unsloth/torch_native_fallback.py"}
+    by_path = {
+        "unsloth/import_fixes.py",
+        "unsloth/models/_large_file_maps.py",
+        "unsloth/nccl_env.py",
+        "unsloth/torch_native_fallback.py",
+    }
     assert by_path <= found - plan.LOADED_THROUGH_OTHERS, "the scan is wrong"
     assert all(plan.areas([path]) is None for path in found)
     for name in (
@@ -530,7 +535,8 @@ def test_unsloth_files_the_backend_names_by_path_run_every_shard(tmp_path, monke
         (tmp_path / name).parent.mkdir(parents = True, exist_ok = True)
         (tmp_path / name).touch()
     (tmp_path / "backend/utils/new.py").write_text(
-        'find_spec("unsloth")\nos.path.join(root, "new.py")\n"gone.py"'
+        'find_spec("unsloth")\nos.path.join(root, "new.py")\n"gone.py"\n'
+        'os.path.join(root, "models", "deep.py")\nroot / "unsloth" / "models" / "slash.py"'
     )
     (tmp_path / "backend/tests/test_a.py").write_text('find_spec("unsloth")\n"other.py"')
     monkeypatch.setattr(plan, "REPO", tmp_path)
@@ -538,6 +544,8 @@ def test_unsloth_files_the_backend_names_by_path_run_every_shard(tmp_path, monke
     assert plan.loaded_by_the_backend() - plan.LOADED_THROUGH_OTHERS == {
         "unsloth/new.py",
         "unsloth/gone.py",
+        "unsloth/models/deep.py",
+        "unsloth/models/slash.py",
     }
     assert plan.areas(["unsloth/new.py"]) is None and plan.areas(["unsloth/gone.py"]) is None
     assert plan.areas(["unsloth/other.py"]) == {"unsloth"}

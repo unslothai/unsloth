@@ -4264,14 +4264,21 @@ def resolve_encoder_attention_implementation(
 TEMPORARY_PATCH_OUTCOMES = {}
 
 
-def _run_temporary_patches(phase):
+def _run_temporary_patches(phase, patches = None):
     import inspect
 
     # Nothing here may raise: this loop runs inside import unsloth.
-    completed = []
-    raised = []
-    TEMPORARY_PATCH_OUTCOMES[phase] = {"completed": completed, "raised": raised}
-    for temporary_patch in TEMPORARY_PATCHES:
+    if patches is None:
+        TEMPORARY_PATCH_OUTCOMES[phase] = {"completed": [], "raised": []}
+        try:
+            from unsloth_zoo.model_patches_on_import import is_waiting, run_with
+            run_with(lambda patch: _run_temporary_patches("model import", [patch]))
+            patches = [patch for patch in TEMPORARY_PATCHES if not is_waiting(patch)]
+        except ImportError:
+            patches = TEMPORARY_PATCHES
+    outcome = TEMPORARY_PATCH_OUTCOMES.setdefault(phase, {"completed": [], "raised": []})
+    completed, raised = outcome["completed"], outcome["raised"]
+    for temporary_patch in patches:
         # Only the signature probe is guarded; a raising patch is logged, never re-run or fatal.
         try:
             accepts_phase = "phase" in inspect.signature(temporary_patch).parameters
@@ -5111,7 +5118,7 @@ except:
     pass
 
 try:
-    from transformers.models.gemma4.modeling_gemma4 import logger as gemma4_logger
+    gemma4_logger = logging.getLogger("transformers.models.gemma4.modeling_gemma4")
     gemma4_logger.addFilter(HideLoggingMessage("strongly recommended"))
     del gemma4_logger
 except:
@@ -9176,7 +9183,12 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     from ..parallel_capabilities import check_layout, settle_pipeline_moe_defaults
 
     cp = env_cp_size()
-    if cp > 1 and not getattr(type(trainer), "__unsloth_context_parallel__", False):
+    # Over pipeline stages the stages cut the rows (pp_env._attach_context_parallel), whatever the trainer.
+    if (
+        cp > 1
+        and not pp_env_set
+        and not getattr(type(trainer), "__unsloth_context_parallel__", False)
+    ):
         raise NotImplementedError(_cp_trainer_refusal(type(trainer), cp))
     from .tp_env import env_layout
 
@@ -18392,8 +18404,26 @@ def replan_auto_offload_for_trainer(trainer):
     fits_itself = getattr(args, "unsloth_grpo_mini_batch", 0) is None and any(
         c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__
     )
+    # DDP holds the gradients from the first step to the last. The load's plan has them only in the backward pass,
+    # which a small LoRA can bear (the same limit as _LARGE_LORA_GRAD_BYTES of _ddp_defaults).
+    # Its adapters stay float32, and the experts' grouped products keep a bf16 copy of theirs until the backward pass.
+    buckets = copies = 0
+    if ddp:
+        for name, p in model.named_parameters():
+            if p.requires_grad:
+                buckets += p.nbytes
+                copies += p.nbytes // 2 if ".experts." in name and p.element_size() == 4 else 0
+    large = False
+    if buckets >= 2**30 and not fits_itself:
+        from ._ddp_defaults import _cut_by_a_layout
+        large = not _cut_by_a_layout(
+            model
+        )  # layout_offload.py marks its "auto" plans like DDP ones
+    if not large:
+        copies = 0
     if optim_only and not (
         (grows and not fits_itself and _outgrows_load_plan(model, rows, seq_len))
+        or (grows and large)
         or head_decoded
         or _optimizer_outgrows_load_plan(model, optim, args, options)
         or _load_plan_left_out_expert_lora(model)
@@ -18401,9 +18431,12 @@ def replan_auto_offload_for_trainer(trainer):
         return swapper
     priced = dict(optim = optim, args = args, options = options)
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
-    # DDP's buckets hold a second copy of the gradients.
-    buckets = sum(p.nbytes for p in model.parameters() if p.requires_grad) if ddp else 0
-    reserve += buckets
+
+    def held():
+        # Short rows peak in the optimizer step, after the copies are gone.
+        return buckets + int(copies * min(1, max(rows * seq_len, 512) / 2048))
+
+    reserve += held()
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
     picks = home = step = None
@@ -18420,7 +18453,7 @@ def replan_auto_offload_for_trainer(trainer):
         if longest < seq_len:
             seq_len = longest
             shorter, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
-            reserve = min(reserve, shorter + buckets)
+            reserve = min(reserve, shorter + held())
         # A dataset shorter than the batch is one smaller batch.
         count = getattr(getattr(trainer, "train_dataset", None), "num_rows", None) or batch_size
         train_rows = min(train_rows, count * (train_rows // batch_size))

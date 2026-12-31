@@ -39,6 +39,7 @@ function page(kind: "loaded" | "connected") {
     "../connection-cancel": {},
     "../connection-run": { followOrder: (result: unknown) => ({ result }) },
     "./edit-download": { useEditDownload: create(() => ({ now: null })), patchEditDownload: () => undefined },
+    "@/lib/diffusion-pipeline-load-target": {},
     "./edit-unfinished": { unfinishedKey: () => "key", rememberEdit: () => undefined, forgetEdit: () => undefined },
     "./edit-models": {},
   });

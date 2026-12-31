@@ -15,6 +15,7 @@ import { pickReleasedWhileNewest } from "../src/features/images/lib/generate-gat
 import type { DownloadOffer } from "../src/features/media-catalog/download-offers.ts";
 import { createPickGuard } from "../src/lib/diffusion-gguf-pick.ts";
 import {
+  askedModelName,
   canChooseImageEncoder,
   diffusionStagingEntries,
   needsOnlyAssets,
@@ -95,6 +96,7 @@ function setup(
     pendingConsent: { current: null },
     pickSeq: { current: 0 },
     pendingStagedLoad,
+    dropDeploy: noOp,
     pendingLoadEntries: { current: null },
     stagedLoadDeferred: { current: false },
     stagedQuantRevert: { current: null },
@@ -140,8 +142,11 @@ function setup(
       prompts.push(request);
       return options.choose ? options.choose(request) : { ...request, upgrade: false };
     },
+    askedModelName,
     canChooseImageEncoder,
     needsOnlyAssets,
+    refusalOf: () => null,
+    offersInstead: async () => null,
     agreedOffer,
     takeOfferRef: { current: (offer: DownloadOffer) => { taken.push(offer); } },
     offersOf: (pick: { kind?: string }, planOf: NonNullable<Consent["offers"]>["planOf"]) => ({
@@ -239,6 +244,17 @@ test("another build taken in the window is picked instead, and its own files are
   const other = setup({ entries: [dense, companion] }, { agreed });
   await other.run(FAST.repoId, { kind: "pipeline" });
   assert.equal(other.prompts.length, 1);
+});
+
+test("a load that bakes LoRAs in offers no other build, which would load without them", async () => {
+  const loras = [{ id: "trained", weight: 1 }];
+  const flow = setup({ entries: [checkpoint, companion] });
+  await flow.run(repo, { kind: "pipeline" }, "hub", undefined, false, undefined, true, { loras });
+  assert.equal(flow.prompts[0].offers, null);
+  assert.deepEqual(flow.pendingStagedLoad.current?.advanced.loras, loras);
+  const plain = setup({ entries: [checkpoint, companion] });
+  await plain.run(repo, { kind: "pipeline" });
+  assert.ok(plain.prompts[0].offers);
 });
 
 test("a model that is here and lacks only its helpers has no other build to choose", async () => {
@@ -547,6 +563,15 @@ test("a reload whose files are not here asks for them, and Cancel shows the load
   assert.deepEqual(accepted.controls, { busy: null });
 });
 
+test("Reapply with a named precision plans the files for the Speed it is sent with, before any load", async () => {
+  const settings = { transformer_quant: "int8", speed_mode: "off" };
+  const cancelled = reloadFlow(filesNotHere, false);
+  assert.equal(await cancelled.load("org/model-GGUF", { kind: "gguf" }, settings, undefined, true), false);
+  const { flow } = cancelled;
+  assert.deepEqual([flow.plans[0].transformer_quant, flow.plans[0].speed_mode], ["int8", "off"]);
+  assert.deepEqual([flow.prompts.length, flow.staged.length, flow.loads.length, cancelled.requests.length], [1, 0, 0, 0]);
+});
+
 test("only a reload refused for its files asks: other loads and other refusals show their error", async () => {
   const first = reloadFlow(filesNotHere, true);
   assert.equal(await first.load("org/model", { kind: "pipeline" }, { speed_mode: "off", local_files_only: true }), false);
@@ -582,19 +607,20 @@ test("Auto carries a planned BF16 encoder through both staged and already cached
 test("another build taken in the window loads with the precisions it was planned with", () => {
   for (const file of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
     const body = readSrc(file).match(/takeOfferRef\.current = \(offer\) => \{([\s\S]*?)\n    \};/)![1];
-    const shownFor = (kind: string, transformerQuant: string, textEncoderQuant: string) => {
+    const shownFor = (kind: string, transformerQuant: string, textEncoderQuant: string, precision?: string) => {
       const shown: object[] = [];
       new Function("offer", "precisionFor", "showPrecisionOf", "handleModelSelect", "offerPickMeta", body)(
-        { kind, repoId: "org/m", loadKind: "pipeline" },
+        { kind, repoId: "org/m", loadKind: "pipeline", precision },
         () => ({ transformerQuant, textEncoderQuant }),
-        (_of: object, precision: object) => shown.push(precision),
+        (_of: object, now: object) => shown.push(now),
         () => undefined,
         () => undefined,
       );
       return shown;
     };
-    assert.deepEqual(shownFor("full", "none", "int8"), [{ transformerQuant: "none", textEncoderQuant: "none" }]);
+    assert.deepEqual(shownFor("full", "none", "int8", "none"), [{ transformerQuant: "none", textEncoderQuant: "none" }]);
     assert.deepEqual(shownFor("fast_fp8", "auto", "none"), [{ transformerQuant: "auto", textEncoderQuant: "auto" }]);
-    assert.deepEqual(shownFor("full", "none", "none"), []);
+    assert.deepEqual(shownFor("full", "none", "none", "none"), []);
+    assert.deepEqual(shownFor("full", "auto", "auto"), []);
   }
 });

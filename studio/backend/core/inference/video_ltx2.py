@@ -2256,6 +2256,8 @@ def _uncached_bytes(
 
     if not sys.platform.startswith("linux"):
         return 0
+    from utils.large_file_maps import private_view
+
     size = os.path.getsize(path)
     if size == 0:
         return 0
@@ -2263,7 +2265,7 @@ def _uncached_bytes(
     window = max(page, window - window % page)
     stride = max(window, stride - stride % page)
     with open(path, "rb") as handle:
-        mapped = mmap.mmap(handle.fileno(), size, access = mmap.ACCESS_COPY)
+        mapped = private_view(handle.fileno(), size)
     try:
         anchor = ctypes.c_char.from_buffer(mapped)
         try:

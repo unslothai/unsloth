@@ -389,6 +389,9 @@ def _switch_off(reason: str) -> None:
             space["triton"] = None
         if "_HAVE_TRITON" in space:
             space["_HAVE_TRITON"] = False
+        # Transformers 4 keeps the answer in a variable; in core.* the name is a function.
+        if space.get("_triton_available") is True:
+            space["_triton_available"] = False
         for key, value in list(space.items()):
             clear = getattr(value, "cache_clear", None)
             if callable(clear) and (

@@ -151,7 +151,7 @@ def pipeline_parallel_env_apply(model, layout):
     if layout.dp > 1 and not layout.fsdp2:
         from .tp_env import _broadcast_trainable
 
-        dp_mesh = layout.dp_mesh
+        dp_mesh = layout.data_mesh
         _broadcast_trainable(model, dp_mesh)  # DDP's start: dp rank 0's adapter on every replica
         stage.ddp_mesh = dp_mesh
         from .ep_native import ep_env_apply, ep_env_size
@@ -163,7 +163,43 @@ def pipeline_parallel_env_apply(model, layout):
             split = [None] * dist.get_world_size()
             dist.all_gather_object(split, stage.expert_parallel > 1)
             stage.shared_experts = any(split)
+    if layout.cp > 1:
+        _attach_context_parallel(stage, layout)
     return stage
+
+
+def _attach_context_parallel(stage, layout):
+    import torch.distributed as dist
+
+    from ..context_parallel import (
+        ContextParallelManager,
+        _check_cp_model,
+        resolve_cp_backend,
+    )
+    from ..nccl_env import apply_ulysses_graph_register_env
+    from .tp_env import _broadcast_trainable
+
+    backend = resolve_cp_backend(layout.cp_backend or "auto", layout.cp, stage.model, tp = layout.tp)
+    if backend != "ulysses" or layout.fsdp2:
+        raise NotImplementedError(
+            f"Unsloth: {layout.env_vars}: context parallel inside pipeline stages runs the ulysses backend with "
+            f"replicated data parallel ranks (UNSLOTH_FSDP2=0).{_hint()}"
+        )
+    error = None
+    try:
+        _check_cp_model(stage.model, layout.cp, backend, tp = layout.tp, stage = True)
+    except NotImplementedError as exc:
+        error = str(exc)
+    # One stage may hold a layer the others do not: every rank stops, or none.
+    errors = [None] * dist.get_world_size()
+    dist.all_gather_object(errors, error)
+    for error in filter(None, errors):
+        raise NotImplementedError(error)
+    apply_ulysses_graph_register_env(ulysses = True)
+    manager = ContextParallelManager(layout.cp, backend, layout = layout)
+    manager.attach_attention_hooks(stage.model)
+    _broadcast_trainable(stage.model, layout.cp_mesh)
+    stage.cp, stage.sync_mesh, stage.ctx.shards = manager, layout.dp_mesh, manager.group
 
 
 @functools.lru_cache(maxsize = None)
@@ -1264,8 +1300,11 @@ def _first_stage_batch(stage, input_ids, labels, extra, count):
     if getattr(stage, "num_stages", 1) <= 1 or not dist.is_available() or not dist.is_initialized():
         return input_ids, labels, extra, count
     tp_mesh = getattr(stage, "tp_mesh", None)
-    if tp_mesh is not None and tp_mesh.size() > 1:
-        group = tp_mesh.get_group()
+    cp = getattr(stage, "cp", None)
+    for mesh in (tp_mesh, None if cp is None else cp.mesh):
+        if mesh is None or mesh.size() <= 1:
+            continue
+        group = mesh.get_group()
         src = dist.get_process_group_ranks(group)[0]
         input_ids, labels, extra, count = _broadcast_batch(
             stage, src, group, input_ids, labels, extra, count
@@ -1766,7 +1805,8 @@ def _packs_documents(stage):
     cached = stage.__dict__.get("_unsloth_pp_packs")
     if cached is None:
         try:
-            cached = bool(_attention_keeps_documents(stage))
+            # Under cp documents stay rows of their own: the schedule does not carry the lengths to split packed rows.
+            cached = stage.cp is None and bool(_attention_keeps_documents(stage))
         except Exception:
             cached = False
         import torch.distributed as dist
@@ -2544,8 +2584,9 @@ def pp_trainer_setup(trainer):
     accelerator.__dict__["_unsloth_pp_stage"] = stage
     accelerator.__dict__["gather"] = _dp_gather(accelerator, stage)
     accelerator.__dict__["clip_grad_norm_"] = _pp_clip(accelerator, stage)
-    if stage.ddp_mesh is not None and accelerator.__dict__.get(_DP_SYNC) is None:
-        accelerator.__dict__[_DP_SYNC] = {"mesh": stage.ddp_mesh, "synced": False}
+    sync_mesh = stage.ddp_mesh if stage.sync_mesh is None else stage.sync_mesh
+    if sync_mesh is not None and accelerator.__dict__.get(_DP_SYNC) is None:
+        accelerator.__dict__[_DP_SYNC] = {"mesh": sync_mesh, "synced": False}
         if stage.expert_parallel > 1:
             from .ep_native import _reset_keep_state
 
@@ -2573,7 +2614,8 @@ def pp_trainer_setup(trainer):
     from .tp_native import _SCALE_DIVISOR
 
     # Read by _utils._parallel_forced_scaler.
-    accelerator.__dict__[_SCALE_DIVISOR] = dp
+    divisor = dp if stage.sync_mesh is None else stage.sync_mesh.size()
+    accelerator.__dict__[_SCALE_DIVISOR] = divisor
     try:
         scaled = _scaler_for_native(trainer)
     except Exception:
@@ -2583,8 +2625,8 @@ def pp_trainer_setup(trainer):
         user = handler.to_kwargs() if handler is not None and hasattr(handler, "to_kwargs") else {}
         if "init_scale" not in user:
             accelerator.scaler._init_scale = (
-                2.0**16 / dp
-            )  # the loss scale grows with dp, never with pp
+                2.0**16 / divisor
+            )  # the loss scale grows with dp and cp, never with pp
     if stage.parts.tied and not trainer.__dict__.get("_unsloth_pp_tied_hooked"):
         make_optimizer = trainer.create_optimizer
 
@@ -2608,6 +2650,9 @@ def pp_trainer_setup(trainer):
     if sync is not None:
         _add_dp_sync(trainer, sync)
     needs = driver_reason(type(trainer), trainer.args, getattr(trainer, "compute_loss_func", None))
+    if needs is None and getattr(trainer, "model_accepts_loss_kwargs", True) is False:
+        # The model's forward takes no token count; the last stage does, so count accumulated batches by tokens.
+        trainer.model_accepts_loss_kwargs = True
     if needs is not None:
         from .pp_driver import install
         install(trainer, stage)

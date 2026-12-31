@@ -228,6 +228,7 @@ export const cs = {
     noResult: "Model nevrátil žádný obrázek. Zkuste to znovu.",
     loadFailed: "{model} se nepodařilo načíst. Otevřete ho jednou na stránce Obrázky a zkuste to znovu.",
     cannotEdit: "{model} umí jen vytvářet nové obrázky. K úpravě tohoto vyberte jiný model.",
+    pickGone: "{model} teď není k dispozici. Vyberte pro tuto úpravu jiný model.",
     notExtended: "Obrázek se nepodařilo rozšířit",
     notExtendedHint: "Model nechal nové okraje prázdné. Nic se nezměnilo.",
     notExtendedPaid: "Model nechal nové okraje prázdné. Poskytovatel tuto objednávku přesto účtuje. Obrázek se za několik minut objeví v galerii s označením „{mark}“.",
@@ -3626,18 +3627,20 @@ export const cs = {
         descriptionCpu:
           "Lehká instalace (GGUF). Nebyla nalezena podporovaná GPU, takže úplná instalace přidává trénování na CPU.",
         action: "Upgradovat na úplnou instalaci",
+        enableFast: "Zapnout rychlé generování",
         confirmTitle: "Je potřeba nainstalovat PyTorch",
         confirmDescription:
-          "Trénování, export, video a rychlé generování obrázků potřebují PyTorch, který zabere 5 GB místa na disku.",
+          "4x rychlejší generování videa a obrázků, trénování a export potřebují PyTorch, který zabere 5 GB místa na disku.",
         confirmDescriptionCpu:
           "Trénování na procesoru tohoto počítače potřebuje PyTorch, který zabere 5 GB místa na disku. Je mnohem pomalejší než na grafické kartě.",
         runCommand: "Ukončete Unsloth a pak na počítači, kde je nainstalovaný, spusťte:",
         modelTitle: "Tento model potřebuje PyTorch",
-        modelDescription: "PyTorch zabere 5 GB místa na disku. Verze GGUF funguje bez něj.",
+        modelDescription:
+          "4x rychlejší generování videa a obrázků, trénování a export potřebují PyTorch, který zabere 5 GB místa na disku. Verze GGUF funguje bez něj.",
         modelDescriptionNoGguf:
-          "PyTorch zabere 5 GB místa na disku. Tento model nemá verzi GGUF.",
+          "4x rychlejší generování videa a obrázků, trénování a export potřebují PyTorch, který zabere 5 GB místa na disku. Tento model nemá verzi GGUF.",
         useGguf: "Použít GGUF",
-        installPyTorch: "Nainstalovat PyTorch",
+        install: "Nainstalovat",
         keywords:
           "úplná instalace upgrade typ instalace pouze chat gguf přidat trénování trénovat doladění fine-tune pytorch torch export video generování obrázků safetensors full install training",
       },
@@ -6246,6 +6249,7 @@ export const cs = {
         "Pravděpodobnost dropoutu pro vrstvy LoRA ke snížení přeučení.",
       visionLayers: "Obrazové vrstvy",
       languageLayers: "Jazykové vrstvy",
+      audioLayers: "Zvukové vrstvy",
       attentionModules: "Moduly attention",
       mlpModules: "Moduly MLP",
       targetModules: "Cílové moduly",
@@ -6412,6 +6416,10 @@ export const cs = {
         preferencePromptLength: "Maximální délka promptu musí být kratší než délka kontextu.",
         embeddingLearningRateRange:
           "Zadejte rychlost učení embeddingů větší než 0 a menší než 1.",
+        audioLoraTargetRequired:
+          "Není co trénovat. Zapněte jazykové nebo zvukové vrstvy a moduly attention nebo MLP.",
+        imageLoraTargetRequired:
+          "Není co trénovat. Zapněte obrazové nebo jazykové vrstvy a moduly attention nebo MLP.",
         cptLoraTargetRequired:
           "Vyberte alespoň jeden projekční modul, například q_proj. embed_tokens a lm_head se trénují spolu s LoRA, ne samostatně.",
         decisionColumnsMissing:
@@ -7985,6 +7993,7 @@ export const cs = {
         "Připojí se po načtení modelu, který je umí číst: {count}.",
       openFilesFailed: "Soubory se nepodařilo otevřít",
       editImageFailed: "Obrázek se nepodařilo otevřít k úpravám",
+      notChatModel: "{name} není chatovací model",
       speechModel: "{name} je řečový model",
       speechModelDescription: "Vyberte ho v nabídce modelů na stránce Zvuk.",
       noMediaLink: "Server nevrátil žádný odkaz pro přehrání tohoto souboru.",
@@ -10085,6 +10094,8 @@ export const cs = {
       ownParts: "Zahrnuje to soubory tohoto modelu v {assets} ({size}).",
       retained: "{size} sdílených prostředků zůstane na disku: {assets} stále potřebuje {models}.",
       freeable: "Tím také zůstane {size} sdílených prostředků ({assets}), které nic jiného nepotřebuje. Odstraníte je pomocí Uvolnit místo na kartě V zařízení.",
+      unread: "Unsloth teď nemůže přečíst {path}. Model v tomto umístění může tyto soubory potřebovat.",
+      ownFiles: "{names} leží v jedné z vašich vlastních složek. Unsloth ho přestane počítat i tehdy, když tuto složku odeberete ze složek modelů.",
     },
     transport: {
       title: "Jiný režim přenosu",

@@ -116,6 +116,7 @@ def test_text_columns_named_like_video_stay_text():
 def _mlx_adapter():
     # worker.py pulls the whole CUDA/MLX import chain; the adapter itself is self-contained.
     import ast
+    import gc
     from pathlib import Path
 
     source = (Path(__file__).parents[1] / "core" / "training" / "worker.py").read_text(
@@ -128,11 +129,28 @@ def _mlx_adapter():
         and n.name in ("_adapt_for_mlx_vlm", "_own_mlx_video_values")
     ]
     namespace = {
+        "gc": gc,
         "_resize_mlx_vlm_image": lambda image, *a, **k: image,
         "_resize_mlx_vlm_images": lambda images, *a, **k: images,
     }
     exec(compile(ast.Module(nodes, []), "worker.py", "exec"), namespace)
-    return namespace["_adapt_for_mlx_vlm"]
+
+    def adapt(items, **options):
+        """With and without fit: the same rows, or the same error at the same row."""
+        results, error = [], None
+        for fit in (None, lambda read: read()):
+            rows = list(items) if type(items) is list else items
+            try:
+                results.append(namespace["_adapt_for_mlx_vlm"](rows, fit = fit, **options))
+            except Exception as raised:
+                error = raised
+                results.append((type(raised), str(raised)))
+        assert results[0] == results[1]
+        if error is not None:
+            raise error
+        return results[0]
+
+    return adapt
 
 
 def test_mlx_adapter_keeps_video_instead_of_dropping_it():
@@ -677,6 +695,33 @@ def test_mlx_adapter_checks_inline_clips_the_formatter_never_saw():
     }
     with pytest.raises(ValueError, match = "Remote video URLs"):
         _mlx_adapter()([row])
+
+
+def test_mlx_adapter_refuses_a_clip_of_another_account_in_any_row(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from utils.account_context import AccountContext, run_as
+    from utils.paths import workspace_root
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    account = AccountContext("alice-video-account", "alice")
+    own = Path(run_as(account, workspace_root)) / "own.mp4"
+    foreign = tmp_path / "foreign.mp4"
+    for clip in (own, foreign):
+        clip.parent.mkdir(parents = True, exist_ok = True)
+        clip.write_bytes(b"clip")
+
+    def row(clip):
+        return {
+            "messages": [{"role": "user", "content": [{"type": "video", "video": str(clip)}]}],
+        }
+
+    def adapt(*clips):
+        return run_as(account, _mlx_adapter(), [row(clip) for clip in clips])
+
+    assert [out["videos"] for out in adapt(own, own)] == [str(own)] * 2
+    with pytest.raises(Exception, match = "foreign.mp4|workspace"):
+        adapt(own, own, foreign)
 
 
 def test_mlx_old_zoo_refuses_clips_in_any_forwarded_split():

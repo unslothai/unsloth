@@ -59,7 +59,7 @@ for (const [page, source] of [
 
   test(`${page}: a preset's negative prompt is revealed, not applied behind a closed field`, () => {
     const apply = source.slice(source.indexOf("PresetParams = useCallback("));
-    const setter = apply.indexOf("setNegativePrompt(params.negativePrompt);");
+    const setter = apply.search(/setNegative(Prompt\(params\.negativePrompt|Choice\(negativeFromStored\(params\))\);/);
     assert.ok(setter > 0);
     assert.match(
       apply.slice(setter, setter + 400),

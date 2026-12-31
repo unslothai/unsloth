@@ -13,6 +13,7 @@ import { DEFAULT_SIZE_LIMITS } from "../src/features/images/image-size.ts";
 import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
 import * as workflows from "../src/features/images/workflows.ts";
 import { recipeModelToReload } from "../src/lib/recipe-precision.ts";
+import { negativeFromRecord } from "../src/lib/negative-prompt-choice.ts";
 import { isWorkflowEnabled } from "../src/features/images/stores/image-workflow-store.ts";
 
 function restoreSettingsWith(negativeCapable: boolean, supported: string[] | null = null, externalModelId: string | null = null) {
@@ -45,6 +46,8 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
   const known: Record<string, unknown> = {
     useCallback: (fn: unknown) => fn,
     negativeCapable,
+    negativeFromRecord,
+    hiresRecordUsedNegative: () => false,
     sizeLimits: DEFAULT_SIZE_LIMITS,
     MIN_DIM: 256,
     recipeForm,
@@ -106,7 +109,16 @@ test("restoring an image keeps its negative prompt while a model that ignores on
     height: 1024,
     workflow: "create",
   });
-  assert.equal(state.setNegativePrompt, "blurry, text");
+  assert.equal(state.setNegativeChoice, "blurry, text");
+});
+
+test("a guided picture without a recorded text restores an empty field, not the model's own text", () => {
+  const image = { prompt: "a lighthouse", steps: 30, seed: 7, width: 1024, height: 1024, workflow: "create" };
+  const { restore, state } = restoreSettingsWith(true);
+  restore({ ...image, guidance: 5 });
+  assert.equal(state.setNegativeChoice, "");
+  restore({ ...image, guidance: 1 });
+  assert.equal(state.setNegativeChoice, null);
 });
 
 test("restoring an enhanced FLUX.3 image sets the Enhance prompt toggle from its outcome", () => {
