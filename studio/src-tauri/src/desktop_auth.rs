@@ -164,6 +164,28 @@ async fn current_backend_port(
     state: &BackendState,
     window_port: Option<u16>,
 ) -> Result<BackendPort, String> {
+    if let Some(adopted) =
+        crate::process::owned_backend_snapshot(state)?.filter(|snapshot| snapshot.is_adopted)
+    {
+        // It can be gone too, and this app has no child process to tell it by.
+        let probe = crate::desktop_backend_owner::probe_owned_backend_state_with_timeout(
+            adopted.owner,
+            adopted.port,
+            false,
+            SIGN_IN_TIMEOUT,
+        )
+        .await;
+        return match probe {
+            crate::desktop_backend_owner::OwnedBackendProbe::Verified(verified) => {
+                Ok(BackendPort {
+                    port: verified.port,
+                    source: PortSource::Cached,
+                })
+            }
+            _ => Err("Backend is not ready".to_string()),
+        };
+    }
+
     let (cached_port, known_port) = {
         let proc = state.lock().map_err(|e| e.to_string())?;
         if let Some(port) = proc.owned_backend_port() {
@@ -453,7 +475,7 @@ async fn desktop_auth_inner(
             diagnostics::record_attached_external_backend(diagnostics, backend.port);
         }
         if let Some(tokens) = tokens {
-            if let Ok(mut refused) = REFUSED_SECRET.lock() {
+            if let Ok(mut refused) = PATH_KEY_REFUSED_AT.lock() {
                 *refused = None;
             }
             return Ok(tokens);
@@ -471,8 +493,10 @@ struct PathKeyResponse {
     key: String,
 }
 
-// Asking again with a secret the server refused would use up the sign-in attempts it allows.
-static REFUSED_SECRET: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+// The window asks every few seconds, and each refusal counts against the sign-in attempts the server allows.
+const PATH_KEY_RETRY: Duration = Duration::from_secs(5 * 60);
+static PATH_KEY_REFUSED_AT: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
 
 /// The key the live server checks file and folder grants with. One this process started was given
 /// `own_key`; any other is asked each time, so a restarted server is never signed for with its old key.
@@ -496,40 +520,66 @@ pub(crate) async fn path_lease_key(
     if started_here(state)? {
         return Ok(own_key.to_vec());
     }
-    let secret = read_secret_if_exists(&desktop_secret_path()?)?
-        .ok_or_else(|| "Sign in to use local files.".to_string())?;
-    request_path_key(backend.port, &secret).await
+    if PATH_KEY_REFUSED_AT
+        .lock()
+        .is_ok_and(|at| at.is_some_and(|at| at.elapsed() < PATH_KEY_RETRY))
+    {
+        return Err(path_key_error("sign in again"));
+    }
+    let key = path_key_from(backend.port).await?;
+    if key.is_none() {
+        if let Ok(mut refused) = PATH_KEY_REFUSED_AT.lock() {
+            *refused = Some(std::time::Instant::now());
+        }
+    }
+    key.ok_or_else(|| path_key_error("sign in again"))
 }
 
-async fn request_path_key(port: u16, secret: &str) -> Result<Vec<u8>, String> {
-    let failed =
-        |reason: String| format!("The running Unsloth server did not allow local files: {reason}");
-    if REFUSED_SECRET
-        .lock()
-        .is_ok_and(|refused| refused.as_deref() == Some(secret))
-    {
-        return Err(failed("sign in again".to_string()));
+fn path_key_error(reason: impl std::fmt::Display) -> String {
+    format!("The running Unsloth server did not allow local files: {reason}")
+}
+
+/// `None`: refused even with a new secret. A password change retires the secret, and a password sign-in makes no new one.
+async fn path_key_from(port: u16) -> Result<Option<Vec<u8>>, String> {
+    for attempt in 0..2 {
+        if attempt == 1 {
+            info!("Desktop auth: provisioning local desktop secret for file access");
+            if let Err(error) = provision_desktop_auth().await {
+                warn!("{error}");
+                return Ok(None);
+            }
+        }
+        let Some(secret) = read_secret_if_exists(&desktop_secret_path()?)? else {
+            continue;
+        };
+        if let Some(key) = request_path_key(port, &secret).await? {
+            return Ok(Some(key));
+        }
     }
+    Ok(None)
+}
+
+/// `None`: the server refused the secret.
+async fn request_path_key(port: u16, secret: &str) -> Result<Option<Vec<u8>>, String> {
     let response = desktop_auth_client()
-        .map_err(|e| failed(e.to_string()))?
+        .map_err(path_key_error)?
         .post(auth_url(port, "desktop-path-key"))
         .json(&DesktopAuthRequest {
             secret: secret.to_string(),
         })
         .send()
         .await
-        .map_err(|e| failed(e.to_string()))?;
+        .map_err(path_key_error)?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        if let Ok(mut refused) = REFUSED_SECRET.lock() {
-            *refused = Some(secret.to_string());
-        }
+        return Ok(None);
     }
     if !response.status().is_success() {
-        return Err(failed(response.status().to_string()));
+        return Err(path_key_error(response.status()));
     }
-    let body: PathKeyResponse = response.json().await.map_err(|e| failed(e.to_string()))?;
+    let body: PathKeyResponse = response.json().await.map_err(path_key_error)?;
     crate::native_backend_lease::decode_secret(&body.key)
-        .ok_or_else(|| failed("invalid key".to_string()))
+        .map(Some)
+        .ok_or_else(|| path_key_error("invalid key"))
 }
 
 #[cfg(test)]
@@ -739,6 +789,27 @@ mod tests {
         const NAME: &str =
             "desktop_auth::tests::a_server_started_elsewhere_is_asked_for_its_key_each_time";
         with_install_home(NAME, |home| {
+            use std::os::unix::fs::PermissionsExt;
+            // Stands in for the managed CLI: writes the secret named in `next-secret`, or fails.
+            let bin = home.join(".unsloth/studio/unsloth_studio/bin/unsloth");
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            std::fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\necho x >> '{0}/calls'\ncp '{0}/next-secret' '{1}'\n",
+                    home.display(),
+                    auth_secret_path(home, ".desktop_secret").display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let provisioned = || {
+                std::fs::read_to_string(home.join("calls"))
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+            };
+
             tokio::runtime::Runtime::new().unwrap().block_on(async {
                 let own_key = [7u8; 32];
                 let state = crate::process::new_backend_state();
@@ -753,15 +824,21 @@ mod tests {
                 state.lock().unwrap().port = Some(port);
                 let asked = std::sync::Arc::new(AtomicUsize::new(0));
                 let counted = asked.clone();
+                let owner_token = std::sync::Arc::new(std::sync::Mutex::new("owner-token"));
+                let served_token = owner_token.clone();
                 tokio::spawn(async move {
                     loop {
                         let (mut stream, _) = listener.accept().await.unwrap();
                         let mut buffer = [0; 2048];
                         let n = stream.read(&mut buffer).await.unwrap();
+                        let token = crate::desktop_backend_owner::token_sha256(*served_token.lock().unwrap());
                         let request = String::from_utf8_lossy(&buffer[..n]).to_string();
-                        let (status, body) = if request.starts_with("GET /api/health ") {
+                        let owner = format!(r#","desktop_owner":{{"kind":"tauri","token_sha256":"{token}"}}"#);
+                        let liveness = request.starts_with("GET /api/liveness ");
+                        let owner = if liveness { owner.as_str() } else { "" };
+                        let (status, body) = if liveness || request.starts_with("GET /api/health ") {
                             ("200 OK", format!(
-                                r#"{{"status":"healthy","service":"Unsloth UI Backend","desktop_protocol_version":1,"desktop_manageability_version":2,"supports_desktop_auth":true,"supports_desktop_backend_ownership":true,"studio_root_id":"{ROOT_ID}"}}"#
+                                r#"{{"status":"healthy","service":"Unsloth UI Backend","desktop_protocol_version":1,"desktop_manageability_version":2,"supports_desktop_auth":true,"supports_desktop_backend_ownership":true,"studio_root_id":"{ROOT_ID}"{owner}}}"#
                             ))
                         } else if request.starts_with("POST /api/auth/desktop-path-key ") {
                             let count = counted.fetch_add(1, Ordering::SeqCst) as u8;
@@ -783,7 +860,6 @@ mod tests {
                 });
                 let ask = || path_lease_key(&state, &own_key, Some(port));
 
-                assert!(ask().await.is_err(), "no desktop secret on disk yet");
                 let secret = auth_secret_path(home, ".desktop_secret");
                 std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
                 std::fs::write(&secret, "good-secret").unwrap();
@@ -803,18 +879,31 @@ mod tests {
                     crate::process::OwnedBackendHandle::adopted(owner, port, 2, 3),
                 );
                 assert_eq!(ask().await.unwrap(), [2u8; 32]);
+                *owner_token.lock().unwrap() = "another-server";
+                assert!(ask().await.is_err(), "another server took the adopted port");
+                assert_eq!(asked.load(Ordering::SeqCst), 3);
                 state.lock().unwrap().owned = None;
+                assert_eq!(provisioned(), 0);
 
-                // The readiness poll must not spend the sign-in attempts on a refused secret.
+                // A password change retired the secret: one new one is made.
                 std::fs::write(&secret, "stale-secret").unwrap();
-                assert!(ask().await.is_err());
-                assert!(ask().await.is_err());
-                assert_eq!(asked.load(Ordering::SeqCst), 4);
+                std::fs::write(home.join("next-secret"), "good-secret").unwrap();
+                assert_eq!(ask().await.unwrap(), [4u8; 32]);
+                assert_eq!((asked.load(Ordering::SeqCst), provisioned()), (5, 1));
 
+                // Refused even then: the readiness poll must not spend the sign-in attempts.
+                std::fs::write(&secret, "stale-secret").unwrap();
+                std::fs::write(home.join("next-secret"), "stale-secret").unwrap();
+                for _ in 0..3 {
+                    assert!(ask().await.is_err());
+                }
+                assert_eq!((asked.load(Ordering::SeqCst), provisioned()), (7, 2));
+
+                *PATH_KEY_REFUSED_AT.lock().unwrap() = None;
                 std::fs::write(&secret, "good-secret").unwrap();
                 std::fs::write(install_id_path(home), OTHER_ID).unwrap();
                 assert!(ask().await.is_err(), "another install's server");
-                assert_eq!(asked.load(Ordering::SeqCst), 4);
+                assert_eq!(asked.load(Ordering::SeqCst), 7);
             });
         });
     }
