@@ -121,6 +121,90 @@ def test_a_short_limit_is_kept_and_the_encoder_leaves_the_card_first(place, fami
     assert place(family, card, 0)[:2] == (0, 0)
 
 
+def test_a_flat_resident_part_leaves_the_card_too(place, monkeypatch):
+    """The small-host route hands over a plan that already keeps some blocks."""
+    dit, encoder, _window = MODELS["z-image"]
+    place("z-image", 8, AMPLE)
+    memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", 7_288, 8_188)
+    plan = dm.MemoryPlan(
+        requested_mode = dm.MEMORY_MODE_AUTO,
+        offload_policy = dm.OFFLOAD_GROUP,
+        vae_tiling = True,
+        vae_slicing = True,
+        device_memory = memory,
+        estimates = {"safe_device_budget_mib": 6_500, "base_overhead_mib": 1_024},
+        reasons = (),
+        stream_text_encoders = True,
+        resident_transformer_mib = 1_500,
+    )
+    for room in (0, 3_000):
+        monkeypatch.setattr(fast_load, "_commit_room_mib", lambda room = room: room)
+        new = dm.refine_plan_from_loaded_weights(
+            Pipe(), plan, family = "z-image", speed_mode = "default"
+        )
+        assert not new.resident_transformer_mib and not new.resident_text_encoder_mib
+
+
+@pytest.mark.parametrize("steps", [None, 4])
+def test_whole_module_offload_does_not_undo_the_cut(place, monkeypatch, steps):
+    dit, encoder = 7_393, 7_672
+    sizes = {
+        "transformer": (dit, "dit"),
+        "text_encoder": (encoder, "text_encoder"),
+        "vae": (VAE, "other"),
+    }
+    monkeypatch.setattr(dm, "_loaded_component_mib", lambda _p: dict(sizes))
+    monkeypatch.setattr(dm, "_denoiser_is_dense_bf16", lambda _p: True)
+    monkeypatch.setattr(dm, "_offload_cost_measurements", lambda: (6.0, 400.0))
+    monkeypatch.setattr(dm, "_whole_module_offload_costs", lambda *a, **k: (1.0, 2.0))
+    memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", 11_388, 12_288)
+    plan = dm.MemoryPlan(
+        requested_mode = dm.MEMORY_MODE_AUTO,
+        offload_policy = dm.OFFLOAD_GROUP,
+        vae_tiling = True,
+        vae_slicing = True,
+        device_memory = memory,
+        estimates = {
+            "model_dense_mib": dit + encoder + VAE,
+            "companion_dense_mib": encoder + VAE,
+            "text_encoder_dense_mib": encoder,
+            "group_floor_streamed_te_mib": 9_000,
+        },
+        reasons = (),
+        stream_text_encoders = True,
+    )
+    pipe = Pipe()
+    setattr(pipe, dm._CARD_BESIDE_BLOCKS_ATTR, 3_000)
+
+    def policy(room):
+        monkeypatch.setattr(fast_load, "_commit_room_mib", lambda: room)
+        return dm.prefer_whole_module_offload(pipe, plan, steps = steps).offload_policy
+
+    need = encoder + 3_000 + dm._COMMIT_SPARE_MIB  # the larger of the two modules
+    assert policy(need - 1) == dm.OFFLOAD_GROUP
+    assert policy(need) == dm.OFFLOAD_MODEL
+    assert dm._PLANNED_CARD[0][1] == max(dit, encoder) + 3_000
+
+
+def test_a_whole_denoiser_is_noted_without_a_refined_estimate(place):
+    dit, _encoder, _window = MODELS["z-image"]
+    place("z-image", 16, AMPLE)
+    pipe = Pipe()
+    setattr(pipe, dm._CARD_BESIDE_BLOCKS_ATTR, 3_000)
+    dm._note_planned_card(
+        pipe,
+        types.SimpleNamespace(
+            estimates = {},
+            offload_policy = dm.OFFLOAD_GROUP,
+            stream_transformer = False,
+            stream_text_encoders = True,
+            resident_transformer_mib = None,
+            resident_text_encoder_mib = None,
+        ),
+    )
+    assert dm._PLANNED_CARD[0][1] == dit + 3_000
+
+
 def test_most_of_what_the_limit_allows_is_used(place):
     dit, encoders, need = place("flux.2-klein", 16, AMPLE)
     now = place("flux.2-klein", 16, need - 2_000)

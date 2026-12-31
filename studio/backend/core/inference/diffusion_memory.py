@@ -6654,6 +6654,9 @@ def prefer_whole_module_offload(
         dit = sum(m for m, r in sizes.values() if r == "dit") or transformer
         if not calibrated and int(getattr(refined, "resident_transformer_mib", None) or 0) >= dit:
             return refined
+        beside = getattr(pipe, _CARD_BESIDE_BLOCKS_ATTR, None)
+        if beside is not None and _windows_commit_short_mib(max(dit, te) + int(beside)) > 0:
+            return refined
         pageable = (
             None
             if switch in ("1", "on", "true", "yes", "always")
@@ -6736,7 +6739,7 @@ def prefer_whole_module_offload(
                     )
         except Exception:
             pass
-        return replace(
+        placed = replace(
             refined,
             offload_policy = OFFLOAD_MODEL,
             stream_text_encoders = False,
@@ -6748,6 +6751,8 @@ def prefer_whole_module_offload(
             reasons = refined.reasons + (reason,),
             estimates = {**kept, "whole_module_kept_below_floor_mib": floor, **priced},
         )
+        _note_planned_card(pipe, placed)
+        return placed
     except Exception as exc:  # noqa: BLE001 - keep the streamed refinement
         if logger is not None:
             logger.debug("diffusion.memory: whole-module comparison skipped (%s)", exc)
@@ -6918,15 +6923,18 @@ def _note_planned_card(pipe: Any, plan: MemoryPlan) -> None:
     beside = getattr(pipe, _CARD_BESIDE_BLOCKS_ATTR, None)
     if beside is None or sys.platform != "win32":
         return
-    est = plan.estimates
+    sizes = _loaded_component_mib(pipe) or {}
     dit, encoders = (
-        int(est.get(key) or 0) for key in ("loaded_transformer_mib", "loaded_text_encoder_mib")
+        sum(m for m, r in sizes.values() if r == role) for role in ("dit", "text_encoder")
     )
-    blocks = dit if not plan.stream_transformer else int(plan.resident_transformer_mib or 0)
-    if plan.offload_policy == OFFLOAD_GROUP and not plan.stream_text_encoders:
-        blocks += encoders
+    if plan.offload_policy == OFFLOAD_MODEL:
+        blocks = max(dit, encoders)
     else:
-        blocks += int(plan.resident_text_encoder_mib or 0)
+        blocks = dit if not plan.stream_transformer else int(plan.resident_transformer_mib or 0)
+        if plan.offload_policy == OFFLOAD_GROUP and not plan.stream_text_encoders:
+            blocks += encoders
+        else:
+            blocks += int(plan.resident_text_encoder_mib or 0)
     with contextlib.suppress(
         TypeError
     ):  # a pipe without weak references: locks are sized as before
@@ -6971,9 +6979,10 @@ def _refine_plan_from_loaded_weights(
     new = _refine_for_the_card(pipe, plan, lacks = lacks, logger = logger, **labels)
     if not lacks:
         return new
-    starts = [plan]
+    # a small-host plan arrives with a flat resident part, which a refinement without room would keep
+    starts = [replace(plan, resident_transformer_mib = None, resident_text_encoder_mib = None)]
     if not bool(getattr(plan, "stream_transformer", True)):
-        starts.append(replace(plan, stream_transformer = True))
+        starts.append(replace(starts[0], stream_transformer = True))
     if plan.offload_policy == OFFLOAD_GROUP and not bool(plan.stream_text_encoders):
         starts.append(replace(starts[-1], stream_text_encoders = True))
     short = lacks[0]
@@ -7436,7 +7445,9 @@ def _refine_for_the_card(
                 te_room = wide_te
         if te_yields and te_room > 0:
             estimates["te_yields_to_edit"] = True
-        dit_on_card = dit_room if bool(getattr(plan, "stream_transformer", True)) else dit
+        dit_on_card = dit
+        if bool(getattr(plan, "stream_transformer", True)):
+            dit_on_card = dit_room or int(plan.resident_transformer_mib or 0)
         te_on_card = encoders if policy == OFFLOAD_GROUP and not stream_te else te_room
         # a streamed block crosses a window of RAM and lies in one on the card
         window = 0 if dit_on_card >= dit else 2 * max(0, _stream_window_mib(pipe))
