@@ -201,6 +201,13 @@ export function existingStemClash(files: File[], existing: string[]): DatasetCol
   return null;
 }
 
+/** `foldCase`: the server's disk holds one file for `a.jpg` and `A.JPG`. */
+export function replacedItems(files: File[], held: string[], foldCase: boolean): string[] {
+  const key = (name: string) => (foldCase ? name.toLowerCase() : name);
+  const taken = new Map(held.map((name) => [key(name), name]));
+  return files.flatMap((file) => taken.get(key(destinationName(file))) ?? []);
+}
+
 export function existingDatasetName(name: string, datasets: { name: string }[]): string | null {
   const folded = name.trim().toLowerCase();
   return datasets.find((d) => d.name.toLowerCase() === folded)?.name ?? null;

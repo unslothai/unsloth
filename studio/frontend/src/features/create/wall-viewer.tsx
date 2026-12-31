@@ -7,7 +7,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useContext, useEffect, useMemo, useRef } from "react";
 
 import { ViewerPill } from "@/components/media-viewer";
-import { ViewerEditPrompt } from "@/components/media-viewer-place";
+import { ViewerDraft } from "@/components/media-viewer-place";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,7 +41,7 @@ function ToolsMenu({
   children,
 }: { item: LibraryItem; children?: ReactNode }) {
   const navigate = useNavigate();
-  const editPrompt = useContext(ViewerEditPrompt);
+  const editDraft = useContext(ViewerDraft);
   const picture = wallMedia(item.id) === "image";
   return (
     <DropdownMenu>
@@ -71,8 +71,9 @@ function ToolsMenu({
                       item,
                       id === "edit" ? undefined : id,
                       id === "edit" || id === "transform" || id === "reference"
-                        ? (editPrompt?.current ?? undefined)
+                        ? editDraft?.current?.prompt
                         : undefined,
+                      id === "edit" || id === "reference" ? editDraft?.current?.references : undefined,
                     )
                   }
                 >

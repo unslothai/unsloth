@@ -48,10 +48,11 @@ from core.inference.cloud_compaction import (
 )
 from core.inference.http_stream import aiter_sse_lines
 from core.inference.provider_model_capabilities import provider_model_capabilities
-from core.inference.providers import is_server_builtin_call
+from core.inference.providers import is_deepseek_api, is_server_builtin_call
 from core.inference import usage_cap
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from core.inference.steady_http import SteadyAsyncClient, transport_error_text
+from utils.reasoning_levels import closest_effort
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -63,6 +64,7 @@ from core.inference.openai_realtime_speech import (
     uses_openai_realtime_speech,
 )
 from models.providers import (
+    custom_effort_levels,
     normalize_provider_extra_headers,
     normalize_provider_reasoning_config,
     render_provider_extra_headers,
@@ -1221,6 +1223,18 @@ def _vllm_reasoning_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     return out
 
 
+def _deepseek_tool_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """DeepSeek 400s on a replayed tool call with no reasoning_content; an empty string is accepted."""
+    return [
+        {**message, "reasoning_content": ""}
+        if message.get("role") == "assistant"
+        and message.get("tool_calls")
+        and not message.get("reasoning_content")
+        else message
+        for message in messages
+    ]
+
+
 def _apply_deepseek_reasoning_controls(
     body: dict[str, Any], enable_thinking: Optional[bool], reasoning_effort: Optional[str]
 ) -> None:
@@ -1967,14 +1981,18 @@ def custom_reasoning_fields(
     if not config or not config["enabled"]:
         return {}
     off = enable_thinking is False or reasoning_effort == "none"
+    own = custom_effort_levels(config)
     # Explicit off must still reach the server when a previous model left a wider effort level.
     if (
         not off
+        and not own
         and reasoning_effort is not None
         and reasoning_effort not in {"low", "medium", "high", *published_efforts}
     ):
         return {}
     effort = "none" if off else (reasoning_effort or "medium")
+    if own and not off:
+        effort = own[closest_effort(effort, own)]
     style = config["style"]
     if style == "reasoning_effort":
         return {"reasoning_effort": effort}
@@ -2623,13 +2641,17 @@ class ExternalProviderClient:
             and (self.provider_type in CONTINUATION_FLAG_PROVIDERS or self._served_as)
             else {}
         )
+        if served_kind == "vllm":
+            messages = _vllm_reasoning_turns(messages)
+        elif is_deepseek_api(self.provider_type, self.base_url):
+            messages = _deepseek_tool_turns(messages)
         provider_info = self._info()
         max_temperature = provider_info.get("max_temperature")
         if max_temperature is not None and temperature is not None:
             temperature = min(temperature, max_temperature)
         body: dict[str, Any] = {
             "model": model,
-            "messages": _vllm_reasoning_turns(messages) if served_kind == "vllm" else messages,
+            "messages": messages,
             "stream": stream,
             "presence_penalty": presence_penalty,
             **_continue_body,
@@ -8563,6 +8585,7 @@ class ExternalProviderClient:
             not config
             or not config["enabled"]
             or config["style"] not in ("reasoning_effort", "reasoning")
+            or config.get("effort_levels")
             or enable_thinking is False
             or reasoning_effort not in ("minimal", "xhigh", "max")
         ):

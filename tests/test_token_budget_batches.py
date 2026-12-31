@@ -366,6 +366,10 @@ class _CountLabelSmoother:
         raise AssertionError("not called")
 
 
+class _OwnIndexLabelSmoother(_CountLabelSmoother):
+    ignore_index = 60
+
+
 def _moe_model(coef):
     config = SimpleNamespace(output_router_logits = True, router_aux_loss_coef = coef)
     return SimpleNamespace(config = config)
@@ -377,6 +381,7 @@ def _moe_model(coef):
         ({}, True),
         ({"label_smoother": _CountLabelSmoother()}, True),
         ({"label_smoother": _MeanLabelSmoother()}, False),
+        ({"label_smoother": _OwnIndexLabelSmoother()}, False),
         ({"model_accepts_loss_kwargs": False}, False),
         ({"aux_loss_enabled": True}, False),
         ({"model": _moe_model(0.01)}, False),
@@ -473,6 +478,7 @@ def test_balance_keeps_every_step_including_the_even_batches_tail(monkeypatch, n
     [
         {"model_accepts_loss_kwargs": False},
         {"label_smoother": _MeanLabelSmoother()},
+        {"label_smoother": _OwnIndexLabelSmoother()},
         {"aux_loss_enabled": True},
     ],
 )

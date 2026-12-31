@@ -915,7 +915,11 @@ def launch_to_replay(backend = None):
     if not backend.is_loaded or launch is None:
         return None
     intent = getattr(backend, "last_load_intent", None)
-    return {"kwargs": launch, "cpu_fallback": bool(getattr(intent, "cpu_fallback", False))}
+    return {
+        "kwargs": launch,
+        "cpu_fallback": bool(getattr(intent, "cpu_fallback", False)),
+        "settings_key": getattr(backend, "replay_settings_key", None),
+    }
 
 
 def stash_for_reload(identity, launch = None) -> None:

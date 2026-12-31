@@ -2829,6 +2829,34 @@ def test_a_connection_task_names_its_level_and_a_local_one_resolves_it():
     ) == {"reasoning_effort": "medium"}
 
 
+@pytest.mark.parametrize(
+    "enabled, effort, level",
+    [
+        (True, "lowest", "medium"),
+        (True, "highest", "max"),
+        (True, "off", "none"),
+        (False, "highest", "high"),
+    ],
+)
+def test_a_connection_task_uses_the_levels_set_on_the_connection(
+    monkeypatch, enabled, effort, level
+):
+    from storage import providers_db
+
+    own = {"max": "m", "medium": "n", "xhigh": "o"}
+    config = {
+        "id": "conn-1",
+        "is_enabled": 1,
+        "display_name": "C",
+        "provider_type": "custom",
+        "reasoning_config": {"enabled": enabled, "style": "reasoning", "effort_levels": own},
+    }
+    monkeypatch.setattr(providers_db, "get_provider", lambda provider_id: config)
+    producer = FakeProducer(completion("Fine."))
+    generate(monkeypatch, producer, make_task(model = "external::conn-1::m", reasoningEffort = effort))
+    assert producer.payload.reasoning_effort == level
+
+
 def test_a_chosen_model_that_is_not_loaded_fails_rather_than_switching(monkeypatch):
     from utils import openai_auto_switch_settings
 
@@ -5842,3 +5870,28 @@ def test_scheduled_chat_keeps_reported_usage_separate_from_active_context(monkey
     assert compute_profile_stats()["totals"]["totalTokens"] == 100
     _, row = export_usage_csv().splitlines()
     assert row.endswith(f",chat,{answer.model},95,5,100,30")
+
+
+def test_scheduled_chat_counts_the_prompts_of_earlier_tool_passes(monkeypatch):
+    from storage.profile_stats_db import compute_profile_stats
+
+    _serving_llama(monkeypatch, reasoning = False)
+    usage = {
+        "prompt_tokens": 140,
+        "completion_tokens": 40,
+        "total_tokens": 180,
+        "context_tokens": 150,
+        "prompt_tokens_details": {"cached_tokens": 20},
+        "prior_tool_prompts": {"input": 100, "cached": 50},
+    }
+    task, run = claim_manual_run()
+    final = {"choices": [], "usage": usage}
+    stream = _local_stream(
+        _delta("Done."), "data: " + json.dumps(final) + "\n\n", "data: [DONE]\n\n"
+    )
+    answer = generate(monkeypatch, FakeProducer(stream), task)
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+    saved = studio_db.list_chat_messages(thread_id)[1]["metadata"]["contextUsage"]
+    assert (saved["promptTokens"], saved["contextTokens"]) == (140, 150)
+    totals = compute_profile_stats()["totals"]
+    assert (totals["totalTokens"], totals["promptTokens"]) == (280, 240)

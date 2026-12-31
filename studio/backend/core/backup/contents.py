@@ -19,7 +19,9 @@ from utils.account_context import OWNER, AccountContext, run_as
 
 logger = get_logger(__name__)
 
-FILES = ("studio.db", "AGENTS.md", "skill-overrides.json")
+PRONUNCIATIONS = "pronunciations.json"
+VOICE_DICTIONARY = "audio/voices/" + PRONUNCIATIONS
+FILES = ("studio.db", "AGENTS.md", "skill-overrides.json", PRONUNCIATIONS)
 FOLDERS = (
     "rag",
     "library",
@@ -66,6 +68,7 @@ class Source:
     database: bool = False
     executable: bool = False
     fingerprint: Optional[str] = None
+    chat_workdir: Optional[tuple[str, str]] = None
 
 
 def is_skill(name: str) -> bool:
@@ -252,7 +255,7 @@ def _walk(
             )
 
 
-def is_junction(entry: os.DirEntry) -> bool:
+def is_junction(entry: os.DirEntry | Path) -> bool:
     check = getattr(entry, "is_junction", None)
     return bool(check and check())
 
@@ -288,10 +291,11 @@ def chat_file_filter(include_media: bool) -> Callable[[Path, str], bool]:
 
 def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
     from core import library
-    from core.inference.tools import managed_workdir
+    from core.inference import tools
 
     include = chat_file_filter(include_media)
     folders = {}
+    managed = {}
     for item in library._sandbox_items():
         _, chat, relative = item["id"].split(":", 2)
         if item["threadId"] is None:
@@ -301,7 +305,13 @@ def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
             continue
         try:
             if chat not in folders:
-                folders[chat] = Path(os.path.realpath(managed_workdir(item["threadId"])))
+                thread = item["threadId"]
+                workdir = os.path.realpath(tools.managed_workdir(thread))
+                folders[chat] = Path(workdir)
+                if tools._contained_in_root(
+                    workdir, tools.sandbox_root()
+                ) and tools._owned_by_session(workdir, thread):
+                    managed[chat] = (thread, workdir)
             path = folders[chat] / relative
             if not include(folders[chat], relative):
                 continue
@@ -315,6 +325,7 @@ def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
             info.st_mtime_ns,
             executable = is_executable(inner, info.st_mode),
             fingerprint = library._fingerprint(info),
+            chat_workdir = managed.get(chat),
         )
 
 
@@ -326,6 +337,19 @@ def chat_files(root: Path, account_ids: list[str], include_media: bool) -> Itera
             yield from run_as(account_context(account_id), list, found)
 
 
+def voice_dictionary(audio: Optional[Path]) -> Optional[Path]:
+    if audio is None:
+        return None
+    path = audio / "voices" / PRONUNCIATIONS
+    if not path.is_file() or any(_is_link(p) for p in (audio, path.parent, path)):
+        return None
+    return path
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or is_junction(path)
+
+
 def sources(
     root: Path,
     account_ids: list[str],
@@ -333,6 +357,7 @@ def sources(
     *,
     include_skills: bool = True,
 ) -> Iterator[Source]:
+    from utils.paths import relocations
     from utils.paths.path_utils import is_path_within
 
     moved = owner_folders(include_media)
@@ -346,12 +371,28 @@ def sources(
         workspace = root / prefix
         for name in names:
             path = workspace / name
+            if name == PRONUNCIATIONS and _is_link(path):
+                continue
+            if name == PRONUNCIATIONS and not include_media and not path.is_file():
+                audio = workspace / "audio"
+                if account_id is None and run_as(OWNER, relocations.chosen, "audio"):
+                    try:
+                        audio = run_as(OWNER, relocations.location_dir, "audio", audio)
+                    except relocations.LocationUnavailable:
+                        continue
+                path = voice_dictionary(audio)
+                if path is None:
+                    continue
             if account_id is None:
                 path = moved.get(name, path)
             elif not is_path_within(path, workspace):
                 continue
             if name not in FILES:
-                yield from _walk(path, prefix + name, skill = name == "skills")
+                files = _walk(path, prefix + name, skill = name == "skills")
+                if name == "audio" and (workspace / PRONUNCIATIONS).is_file():
+                    legacy = prefix + VOICE_DICTIONARY
+                    files = (source for source in files if source.name != legacy)
+                yield from files
                 continue
             try:
                 info = os.stat(path)
