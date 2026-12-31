@@ -121,7 +121,6 @@ def test_an_unsettled_race_is_timed_again_at_the_next_start(studio, halves, coun
 
 @pytest.mark.parametrize("first, count", [(83.0, 50), (87.0, 0)])
 def test_a_close_race_gives_every_start_the_same_side(studio, first, count):
-    """Within 5% of the limit (0.85 x 100)."""
     studio.halves = itertools.repeat({"native": 100.0, "int8": first})
     assert studio.load() == (count, True)
     studio.halves = itertools.repeat({"native": 100.0, "int8": 170.0 - first})

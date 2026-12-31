@@ -238,7 +238,6 @@ def test_int8_gemm_latency_probe_records_on_each_card(fake_torch):
 def test_one_lucky_round_on_a_shared_card_is_no_settled_result(fake_torch, monkeypatch):
     from core.inference import diffusion_int8_gemm as g8
 
-    # ms of (Studio's kernel, PyTorch's) on an RTX 3090 beside another program; alone it is 4.41 against 4.94
     times = [ms for _ in range(g8._LATENCY_ROUNDS) for ms in (9.43, 9.95)]
     times[5] = 8.01
     events = iter(times)

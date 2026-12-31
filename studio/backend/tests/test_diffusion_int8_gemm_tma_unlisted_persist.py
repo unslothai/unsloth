@@ -172,7 +172,6 @@ def test_unlisted_failed_latency_run_is_not_stored(monkeypatch, card):
     assert _load(monkeypatch, card)[3] == 1
 
 
-# (Triton, cuBLAS) us of eleven starts of one RTX 3060
 _ONE_CARD = (
     (5978, 6106),
     (6232, 6136),
@@ -218,7 +217,6 @@ def test_the_first_measured_side_stays(monkeypatch, card, fused, wins):
     assert [_load(monkeypatch, card)[0] for _ in range(9)] == [first] * 9
 
 
-# best and median us of an RTX 3090: beside another program, then alone
 _SHARED = {"fused": 9280.0, "stock": 8010.0, "fused_mid": 9430.0, "stock_mid": 9950.0}
 _ALONE = {"fused": 4410.0, "stock": 4940.0, "fused_mid": 4720.0, "stock_mid": 5250.0}
 

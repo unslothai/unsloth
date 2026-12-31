@@ -3460,7 +3460,6 @@ def _graph_latency(
     shapes: tuple = _UNLISTED_LATENCY_SHAPES,
     hold_s: float = 0.0,
 ) -> dict:
-    """{name: us} per CUDA-graph arm: best and ``<name>_mid`` median of interleaved rounds, or held ``hold_s`` then timed ``hold_s``."""
     import torch
     from .diffusion_cuda_graph import _capturing, card_graph, synchronize_outside_capture
     from .diffusion_triton_build import stop_point
@@ -3947,7 +3946,6 @@ def _stored_latency(index: int, slot: str) -> Optional[tuple]:
     return None
 
 
-# The two sides round differently, so a seed draws another picture on each: a near tie always goes to cuBLAS.
 # Noise on one RTX 3060 was up to 2.1 %; cards that always win were at least 4.7 % ahead.
 _LATENCY_LEAD = 0.03
 
@@ -3967,7 +3965,7 @@ def _latency_won(timing: dict) -> bool:
 
 
 def _latency_settled(timing: dict) -> bool:
-    """Another program on the card moves the best or the median, rarely both: a kept result needs them to agree."""
+    """Another program moves the best or the median, rarely both: a kept result must agree on a side, or lie within the lead."""
     best, mid = _latency_ratios(timing)
     limit = 1.0 - _LATENCY_LEAD
     return (best <= limit) == (mid <= limit) or abs(best - mid) < _LATENCY_LEAD

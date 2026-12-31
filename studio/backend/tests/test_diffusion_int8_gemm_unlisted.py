@@ -141,8 +141,8 @@ def test_kill_switches(monkeypatch, env):
         (
             {"fused": 19.06, "stock": 20.0},
             True,
-        ),  # the smallest lead of an RTX 3060 that always wins
-        ({"fused": 19.5, "stock": 20.0}, False),  # a near tie: every such card runs cuBLAS
+        ),
+        ({"fused": 19.5, "stock": 20.0}, False),
         ({"fused": 20.0, "stock": 20.0}, False),
         ({"fused": 30.0, "stock": 20.0}, False),
         ({"fused": 0.0, "stock": 0.0}, False),

@@ -727,7 +727,6 @@ def install_gfx1151_video_auto(
                     ms, steady = _video_race_ms(arms)
                     arms = None
                     _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
-                    # a close race is kept too: the two sides draw different clips from one seed
                     stored = steady and _VIDEO_RACE_STORE.put(
                         index, _video_race_slot(key, dtype), ms
                     )

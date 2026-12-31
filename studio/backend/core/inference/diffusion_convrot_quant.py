@@ -1840,7 +1840,6 @@ def _unlisted_verdict(index: int) -> Optional[dict]:
 
 
 def _unlisted_slower(index: int, stock_quant: Any) -> bool:
-    """A stored loss of the latency check, against the same stock side."""
     return _verdict_entry(index).get("unlisted_slower") == ("quant" if stock_quant else "rotation")
 
 
