@@ -282,7 +282,9 @@ def test_mlx_training_gets_the_tool_calls():
     schemas = [{"type": "function", "function": {"name": "zoom", "parameters": {}}}]
     row = _tool_row(_zoom("call00001"), tools = schemas, marker = "")
     body = ast.Module(body = _format_block("is_vlm").body, type_ignores = [])
-    scope = dict(vars(worker), config = {}, hf_dataset = None, model_name = "vlm", tokenizer = None)
+    scope = dict(
+        vars(worker), config = {}, hf_dataset = None, model_name = "vlm", model = None, tokenizer = None
+    )
     scope.update(custom_format_mapping = None, mlx_max_train_rows_seed = 1, vision_image_size = None)
     scope.update(dataset = [row], eval_dataset = [row], _fmt_progress = None, _send = lambda *a, **k: None)
     scope.update(format_and_template_dataset = format_and_template_dataset)

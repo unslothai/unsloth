@@ -460,6 +460,35 @@ def test_only_a_png_is_opened():
     assert remote_unsloth_images._read_picture(postscript.encode()) is None
 
 
+@pytest.mark.parametrize("asked, restored", [(None, True), (True, True), (False, False)])
+def test_an_edit_there_is_restored_once_and_remembers_it(studios, monkeypatch, asked, restored):
+    from core.inference import image_snapback
+
+    source = Image.new("RGB", (256, 256), (90, 140, 200))
+    edited = Image.eval(source, lambda v: v + 6)
+    edited.paste((230, 40, 40), (20, 20, 80, 80))
+    draw, apply, restores = studios.engine.generate, image_snapback.apply, []
+    studios.engine.generate = lambda **kw: {
+        **draw(**kw),
+        "images": [edited.copy()],
+        "restores_unchanged_areas": True,
+    }
+    monkeypatch.setattr(image_snapback, "apply", lambda *pair: restores.append(1) or apply(*pair))
+    raw = io.BytesIO()
+    source.save(raw, "PNG")
+    body = {"workflow": "edit", "init_image": base64.b64encode(raw.getvalue()).decode()}
+    if asked is not None:
+        body["snapback"] = asked
+    answer = _generate(studios, **body)
+    assert answer.status_code == 200, answer.text
+    record = answer.json()["images"][0]
+    assert len(restores) == restored
+    assert record.get("snapback") is (True if restored else None)
+    (picture,) = _files(studios, False)
+    with Image.open(picture) as kept:
+        assert (kept.convert("RGB").getpixel((240, 240)) == (90, 140, 200)) is restored
+
+
 def test_a_newer_unsloth_with_more_to_offer_still_draws(studios):
     newer = {"localized_edit_modes": ["mask", "lasso"], "max_condition_images": 40}
     studios.engine.model = {**LOADED, "conditioning": {**LOADED["conditioning"], **newer}}

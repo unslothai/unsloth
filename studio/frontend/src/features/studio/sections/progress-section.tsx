@@ -26,6 +26,7 @@ import { setTrainingCompareHandoff } from "@/features/chat";
 import { tryFineTuneInDecisionApi } from "@/features/settings";
 import {
   getTrainingMethodLabel,
+  shownWarmupSteps,
   type TrainingViewData,
   useDuplicateTrainingRun,
   useTrainingActions,
@@ -121,7 +122,7 @@ export function ProgressSection({
       learningRate: state.learningRate,
       maxSteps: state.maxSteps,
       contextLength: state.contextLength,
-      warmupSteps: state.warmupSteps,
+      warmupSteps: shownWarmupSteps(state),
       optimizerType: state.optimizerType,
       loraRank: state.loraRank,
       loraAlpha: state.loraAlpha,

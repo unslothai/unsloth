@@ -3438,19 +3438,20 @@ export const en = {
         descriptionCpu:
           "Light install (GGUF). No supported GPU was found, so the full install adds training on the CPU.",
         action: "Upgrade to full install",
+        enableFast: "Enable Fast Generation",
         confirmTitle: "PyTorch needs to be installed",
         confirmDescription:
-          "Training, exporting, video and fast image generation need PyTorch, which needs 5 GB of disk space.",
+          "4x faster video and image generation, training and exporting need PyTorch, which takes 5 GB of disk space.",
         confirmDescriptionCpu:
           "Training on this computer's CPU needs PyTorch, which needs 5 GB of disk space. It is much slower than on a graphics card.",
         runCommand: "Quit Unsloth, then run this on the computer it is installed on:",
         modelTitle: "This model needs PyTorch",
         modelDescription:
-          "PyTorch takes 5 GB of disk space. The GGUF version works without it.",
+          "4x faster video and image generation, training and exporting need PyTorch, which takes 5 GB of disk space. The GGUF version works without it.",
         modelDescriptionNoGguf:
-          "PyTorch takes 5 GB of disk space. This model has no GGUF version.",
+          "4x faster video and image generation, training and exporting need PyTorch, which takes 5 GB of disk space. This model has no GGUF version.",
         useGguf: "Use GGUF",
-        installPyTorch: "Install PyTorch",
+        install: "Install",
         keywords:
           "full install upgrade install type light install chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors",
       },
@@ -5941,6 +5942,7 @@ export const en = {
         "Dropout probability for LoRA layers to reduce overfitting.",
       visionLayers: "Vision layers",
       languageLayers: "Language layers",
+      audioLayers: "Audio layers",
       attentionModules: "Attention modules",
       mlpModules: "MLP modules",
       targetModules: "Target Modules",
@@ -6100,6 +6102,8 @@ export const en = {
         preferencePromptLength: "The max prompt length must be shorter than the context length.",
         embeddingLearningRateRange:
           "Enter an embedding learning rate greater than 0 and less than 1.",
+        audioLoraTargetRequired:
+          "Nothing to train. Turn on language or audio layers, and attention or MLP modules.",
         imageLoraTargetRequired:
           "Nothing to train. Turn on vision or language layers, and attention or MLP modules.",
         cptLoraTargetRequired:

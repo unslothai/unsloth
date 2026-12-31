@@ -1821,6 +1821,7 @@ _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     "finetune_language_layers",
     "finetune_attention_modules",
     "finetune_mlp_modules",
+    "finetune_audio_layers",
     "optim",
     "lr_scheduler_type",
     "embedding_learning_rate",
@@ -1924,6 +1925,9 @@ def _prepare_resume_resource_provenance(
             continue
         value = stored[field]
         setattr(request, field, list(value) if isinstance(value, list) else value)
+    if "finetune_audio_layers" not in stored:
+        # A run from before the switch: its target modules chose the layers.
+        request.finetune_audio_layers = None
     if "rl_method" not in stored:
         # Runs without a stored rl_method predate GRPO and resume as supervised.
         request.rl_method = None
@@ -3103,6 +3107,7 @@ async def _admit_training_request(
         "finetune_language_layers": request.finetune_language_layers,
         "finetune_attention_modules": request.finetune_attention_modules,
         "finetune_mlp_modules": request.finetune_mlp_modules,
+        "finetune_audio_layers": request.finetune_audio_layers,
         "is_dataset_image": request.is_dataset_image,
         "is_dataset_audio": request.is_dataset_audio,
         "is_embedding": request.is_embedding,
@@ -3137,6 +3142,11 @@ async def _admit_training_request(
     if training_kwargs["gguf_file"]:
         # gguf_packed trains on the GGUF's own packed blocks, which have no 4-bit load.
         training_kwargs["load_in_4bit"] = False
+    from core.training.training import embedding_ignores_4bit
+
+    if embedding_ignores_4bit(training_kwargs):
+        training_kwargs["load_in_4bit"] = False
+        training_kwargs["load_in_4bit_forced_16bit"] = True
 
     # Latest-sidecar models train 16-bit (4-bit is disabled), so VRAM checks must not underestimate.
     from core.training.provenance import (

@@ -3202,19 +3202,20 @@ export const it = {
         descriptionCpu:
           "Installazione leggera (GGUF). Non è stata trovata una GPU supportata, quindi l'installazione completa aggiunge l'addestramento sulla CPU.",
         action: "Passa all'installazione completa",
+        enableFast: "Attiva generazione rapida",
         confirmTitle: "PyTorch deve essere installato",
         confirmDescription:
-          "Addestramento, esportazione, video e generazione rapida di immagini richiedono PyTorch, che occupa 5 GB di spazio su disco.",
+          "Generazione di video e immagini 4 volte più veloce, addestramento ed esportazione richiedono PyTorch, che occupa 5 GB di spazio su disco.",
         confirmDescriptionCpu:
           "L’addestramento sulla CPU di questo computer richiede PyTorch, che occupa 5 GB di spazio su disco. È molto più lento che su una scheda grafica.",
         runCommand: "Chiudi Unsloth, poi esegui questo comando sul computer in cui è installato:",
         modelTitle: "Questo modello richiede PyTorch",
         modelDescription:
-          "PyTorch occupa 5 GB di spazio su disco. La versione GGUF funziona senza.",
+          "Generazione di video e immagini 4 volte più veloce, addestramento ed esportazione richiedono PyTorch, che occupa 5 GB di spazio su disco. La versione GGUF funziona senza.",
         modelDescriptionNoGguf:
-          "PyTorch occupa 5 GB di spazio su disco. Questo modello non ha una versione GGUF.",
+          "Generazione di video e immagini 4 volte più veloce, addestramento ed esportazione richiedono PyTorch, che occupa 5 GB di spazio su disco. Questo modello non ha una versione GGUF.",
         useGguf: "Usa GGUF",
-        installPyTorch: "Installa PyTorch",
+        install: "Installa",
         keywords:
           "full install upgrade tipo di installazione installazione completa aggiorna solo chat chat only gguf add training addestramento addestrare train fine-tune pytorch torch esportazione video generazione di immagini safetensors",
       },
@@ -5983,6 +5984,7 @@ export const it = {
         "Probabilità di dropout dei livelli LoRA, per ridurre l'overfitting.",
       visionLayers: "Livelli visivi",
       languageLayers: "Livelli linguistici",
+      audioLayers: "Livelli audio",
       attentionModules: "Moduli di attenzione",
       mlpModules: "Moduli MLP",
       targetModules: "Moduli target",
@@ -6135,6 +6137,8 @@ export const it = {
         preferencePromptLength: "La lunghezza massima del prompt deve essere inferiore alla lunghezza del contesto.",
         embeddingLearningRateRange:
           "Inserisci un tasso di apprendimento degli embedding maggiore di 0 e minore di 1.",
+        audioLoraTargetRequired:
+          "Nulla da addestrare. Attiva i livelli linguistici o audio e i moduli di attenzione o MLP.",
         imageLoraTargetRequired:
           "Nulla da addestrare. Attiva i livelli visivi o linguistici e i moduli di attenzione o MLP.",
         cptLoraTargetRequired:

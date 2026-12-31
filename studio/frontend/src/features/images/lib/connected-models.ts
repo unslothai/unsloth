@@ -19,6 +19,8 @@ export interface RemoteImageModel {
   conditioning: DiffusionConditioning;
   supports_negative_prompt: boolean;
   negative_prompt_min_guidance: number | null;
+  default_negative_prompt?: string | null;
+  default_negative_prompt_workflows?: string[];
   supports_guidance: boolean;
   supports_inpaint_only_masked: boolean;
   prompt_hint?: string | null;

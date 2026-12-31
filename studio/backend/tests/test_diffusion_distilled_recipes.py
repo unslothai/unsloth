@@ -49,11 +49,11 @@ def test_hunyuanimage_distilled_runs_tencents_8_step_recipe(repo, gguf, base):
 
 def test_hunyuanimage_base_keeps_its_recipe():
     base = "hunyuanvideo-community/HunyuanImage-2.1-Diffusers"
-    assert _status_recipe(base, None, None, "hunyuanimage-2.1") == (50, 3.25)
+    assert _status_recipe(base, None, None, "hunyuanimage-2.1") == (50, 3.5)
     assert df.default_generation_params(
         "split_files/diffusion_models/hunyuanimage2.1_bf16.safetensors",
         "Comfy-Org/Hunyuan-Image-2.1",
-    ) == (50, 3.25)
+    ) == (50, 3.5)
 
 
 @pytest.mark.parametrize("repo, gguf", _ANIMA_TURBO)
