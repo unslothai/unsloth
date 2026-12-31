@@ -5018,14 +5018,14 @@ html[data-chat-font] .aui-root {
 		border-radius: 9999px;
 	}
 
-	/* WebKit sizes a width:auto SVG with no intrinsic width to 0, which blanked the fullscreen viewer. */
+	/* Some WebKit versions give a width:auto SVG zero width in the fullscreen viewer. */
 	[data-streamdown="mermaid"] [role="img"] > svg[width="100%"] {
 		width: 100%;
 	}
 
-	/* The fullscreen diagram viewer: its close button must clear the desktop title bar. */
+	/* A border moves the fullscreen diagram viewer's content below the desktop title bar, not its backdrop. */
 	body > [role="button"]:has(> [role="presentation"]) {
-		top: var(--studio-window-chrome-top, 0px);
+		border-top: var(--studio-window-chrome-top, 0px) solid transparent;
 	}
 
 	.aui-md-table-actions > button:disabled {

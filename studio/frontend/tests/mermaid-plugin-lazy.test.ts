@@ -108,36 +108,41 @@ test("a failed load is retried by the next diagram", async () => {
   assert.equal(loads(), 2);
 });
 
-test("Escape closes the fullscreen viewer from inside it, and only then", async () => {
+test("Escape in the fullscreen viewer's content closes it, and is left alone elsewhere", async () => {
   const scope = globalThis as Record<string, unknown>;
-  const saved = { addEventListener: scope.addEventListener, Element: scope.Element };
+  const saved = { document: scope.document, Element: scope.Element };
   let onKey: ((event: unknown) => void) | undefined;
   let closed = 0;
-  let stopped = 0;
+  const closeButton = { click: () => (closed += 1) };
+  const viewer = { querySelector: (selector: string) => (selector === ":scope > button" ? closeButton : null) };
   class FakeElement {
-    viewer: unknown;
-    constructor(viewer: unknown) {
-      this.viewer = viewer;
+    inContent: boolean;
+    constructor(inContent: boolean) {
+      this.inContent = inContent;
     }
-    closest() {
-      return this.viewer;
+    closest(selector: string) {
+      const matches = this.inContent && selector === 'body > [role="button"] > [role="presentation"]';
+      return matches ? { parentElement: viewer } : null;
     }
   }
   scope.Element = FakeElement;
-  scope.addEventListener = (type: string, listener: (event: unknown) => void, capture: boolean) => {
-    assert.deepEqual([type, capture], ["keydown", true]);
-    onKey = listener;
+  scope.document = {
+    addEventListener: (type: string, listener: (event: unknown) => void, capture: boolean) => {
+      assert.deepEqual([type, capture], ["keydown", true]);
+      onKey = listener;
+    },
+  };
+  const press = (key: string, inContent: boolean) => {
+    let stopped = false;
+    closed = 0;
+    onKey?.({ key, target: new FakeElement(inContent), stopPropagation: () => (stopped = true) });
+    return { closed, stopped };
   };
   try {
     await harness().mermaid.getMermaid().render("a", "graph TD");
-    const viewer = { querySelector: () => ({ click: () => (closed += 1) }) };
-    const press = (key: string, inside: boolean) =>
-      onKey?.({ key, target: new FakeElement(inside ? viewer : null), stopPropagation: () => (stopped += 1) });
-    press("Enter", true);
-    press("Escape", false);
-    assert.deepEqual([closed, stopped], [0, 0]);
-    press("Escape", true);
-    assert.deepEqual([closed, stopped], [1, 1]);
+    assert.deepEqual(press("Escape", true), { closed: 1, stopped: true });
+    assert.deepEqual(press("Enter", true), { closed: 0, stopped: false });
+    assert.deepEqual(press("Escape", false), { closed: 0, stopped: false });
   } finally {
     Object.assign(scope, saved);
   }
