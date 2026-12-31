@@ -13853,8 +13853,12 @@ _SCORE_TABLE_ARCHS = frozenset({"nemochonk"})
 _SCORE_TABLE_ENV = "UNSLOTH_SHARED_MEMORY_MASKS"
 _SCORE_TABLE_MIN_CTX = 131072
 _SCORE_TABLE_TRIES = 5
-# Without a GPU Auto gives up to this share of the context for the saved states that an edit of the last message needs.
-_CPU_STATES_ENV = "UNSLOTH_CPU_STATES_FOR_EDITS"
+# Where RAM allows, the prompt cache makes room for the saved states that an edit of the last message needs: at most this
+# share of the RAM, and the prompt cache keeps half of its size and at least this much.
+_STATES_FOR_EDITS_ENV = "UNSLOTH_STATES_FOR_EDITS"
+_STATES_FOR_EDITS_RAM_SHARE = 1 / 8
+_STATES_FOR_EDITS_MIN_CACHE_MIB = 1024
+# Without a GPU Auto also gives up to this share of the context for them.
 _CPU_STATES_CTX_KEPT = 0.7
 # Where the GPU works in the computer's own RAM, Windows charges each saved state of a chat to the same commit as the
 # model. Auto saves fewer of them, so that Windows can still give this much to all programs.
@@ -51918,6 +51922,51 @@ class LlamaCppBackend:
         )
         return kept if moved else None
 
+    def _states_for_edits(
+        self,
+        cmd: list[str],
+        *,
+        n_parallel: int,
+        checkpoint_mib: float,
+        checkpoint_flags: Sequence[str],
+        beside_default_cache: bool,
+    ) -> Optional[int]:
+        """Raises the saved states of each chat to what an edit of the last message needs; the prompt cache gives the RAM.
+        Edits cmd in place; returns the new count or None. checkpoint_mib: one state of one chat."""
+        kept = int(checkpoint_flags[1]) if len(checkpoint_flags) == 2 else 0
+        if (
+            not 0 < kept < CTX_CHECKPOINTS_FOR_EDITS
+            or checkpoint_mib <= 0
+            or _moe_switch(_STATES_FOR_EDITS_ENV) == "off"
+        ):
+            return None
+        need = math.ceil((CTX_CHECKPOINTS_FOR_EDITS - kept) * checkpoint_mib * max(1, n_parallel))
+        if need > (self._host_memory_capacity_mib() or 0) * _STATES_FOR_EDITS_RAM_SHARE:
+            return None
+        sized = list(self._sized_cache_ram_flags or ())
+        at = None
+        if len(sized) == 2 and sized[1].isdigit() and sized[0] in cmd:
+            at = len(cmd) - cmd[::-1].index(sized[0])
+            cache_mib = int(sized[1])
+            if cache_mib - need < max(_STATES_FOR_EDITS_MIN_CACHE_MIB, cache_mib // 2):
+                return None
+        # Another size in cmd is one that Studio chose for want of RAM.
+        elif sized or not beside_default_cache or _extra_args_set_any_flag(cmd, _CACHE_RAM_FLAGS):
+            return None
+        cmd[len(cmd) - cmd[::-1].index(checkpoint_flags[0])] = str(CTX_CHECKPOINTS_FOR_EDITS)
+        if at is not None:
+            cmd[at] = str(cache_mib - need)
+            self._sized_cache_ram_flags = [sized[0], cmd[at]]
+        logger.info(
+            "Saved states: %d -> %d per chat, so that an edit of the last message does not read the whole chat "
+            "again; the prompt cache gives the %d MiB (%s=0 skips it).",
+            kept,
+            CTX_CHECKPOINTS_FOR_EDITS,
+            need,
+            _STATES_FOR_EDITS_ENV,
+        )
+        return CTX_CHECKPOINTS_FOR_EDITS
+
     def _card_class_free_mib(self) -> Optional[tuple[int, ...]]:
         free = getattr(self, "_detected_gpu_free_mib", None)
         others = getattr(self, "_amd_others_ctx_mib", 0)
@@ -61957,7 +62006,7 @@ class LlamaCppBackend:
                             _cpu_ram_only
                             and _auto_ckpt_count()
                             and _ctx_checkpoints_for_final_slots() > 0
-                            and _moe_switch(_CPU_STATES_ENV) != "off"
+                            and _moe_switch(_STATES_FOR_EDITS_ENV) != "off"
                         ):
                             _ckpts_at_least = CTX_CHECKPOINTS_FOR_EDITS
                             _cpu_ctx_edits = _cpu_ctx_with_checkpoints()
@@ -71419,6 +71468,29 @@ class LlamaCppBackend:
                     for _note in _drive_notes:
                         logger.warning(_note)
                         self._last_load_warning = f"{self._last_load_warning or ''} {_note}".strip()
+
+                if (
+                    _HYBRID_KEEP_ENV not in env
+                    and sys.platform != "darwin"
+                    and not _cache_ram_named
+                    and intent.cache_ram is None
+                    and not _extra_args_set_any_flag(intent.extra_args, _CACHE_RAM_FLAGS)
+                    and bool(server_caps.get("supports_cache_ram"))
+                ):
+                    _states_kept = self._states_for_edits(
+                        cmd,
+                        n_parallel = _extra_args_n_parallel(cmd, env) or n_parallel,
+                        checkpoint_mib = self._ctx_checkpoint_bytes(
+                            cache_type_kv, swa_full = swa_full, flash_attn = planned_flash_attn
+                        )
+                        / 1024**2,
+                        checkpoint_flags = _auto_ckpt_emitted,
+                        # llama-server's own prompt cache gives way when RAM runs short.
+                        beside_default_cache = not _shared_gpu_ids,
+                    )
+                    if _states_kept is not None:
+                        _auto_ctx_checkpoints = _states_kept
+                        _auto_ckpt_emitted = [_auto_ckpt_emitted[0], str(_states_kept)]
 
                 if is_vulkan_backend and _vulkan_qsa_view_off(
                     cmd,

@@ -93,7 +93,7 @@ def test_without_a_gpu_a_chat_keeps_the_states_of_its_last_message(tmp_path):
     old, new = H.plan_variants(
         tmp_path,
         [
-            (list(cells.values()), {"UNSLOTH_CPU_STATES_FOR_EDITS": "0"}, release),
+            (list(cells.values()), {"UNSLOTH_STATES_FOR_EDITS": "0"}, release),
             (list(cells.values()), {}, release),
         ],
         profiles,
@@ -104,3 +104,48 @@ def test_without_a_gpu_a_chat_keeps_the_states_of_its_last_message(tmp_path):
         return int(H.flag(plan[2], "-c")), int(H.flag(plan[2], "--ctx-checkpoints"))
 
     assert {k: (facts(old[c]), facts(new[c])) for k, c in cells.items()} == want
+
+
+@pytest.mark.parametrize(
+    "states, step_mib, chats, cache, ram_gb, want",
+    [
+        (2, 160, 4, 14040, 32, (5, 12120)),  # Inkling 2, 4 chats
+        (4, 200, 2, 5506, 32, (5, 5106)),
+        (2, 160, 4, None, 32, (5, None)),  # llama-server's own size gives way by itself
+        (2, 160, 4, None, 8, (2, None)),  # over an eighth of the RAM
+        (2, 160, 4, 3477, 16, (2, 3477)),  # the prompt cache would lose more than half
+        (3, 200, 2, 1319, 25, (3, 1319)),  # and would keep less than 1 GiB
+        (3, 200, 2, 0, 64, (3, 0)),  # no prompt cache to take from
+        (5, 160, 4, 14040, 32, (5, 14040)),
+    ],
+)
+def test_the_prompt_cache_makes_room_for_the_states_of_the_last_message(
+    monkeypatch, states, step_mib, chats, cache, ram_gb, want
+):
+    def run(sized = True):
+        backend = LlamaCppBackend()
+        monkeypatch.setattr(backend, "_host_memory_capacity_mib", lambda: ram_gb * 1024)
+        flags = [] if cache is None else ["--cache-ram", str(cache)]
+        backend._sized_cache_ram_flags = list(flags) if sized else []
+        cmd = ["llama-server", *flags, "--ctx-checkpoints", str(states), "--port", "1"]
+        kept = backend._states_for_edits(
+            cmd,
+            n_parallel = chats,
+            checkpoint_mib = step_mib,
+            checkpoint_flags = ["--ctx-checkpoints", str(states)],
+            beside_default_cache = True,
+        )
+        now = int(H.flag(cmd, "--ctx-checkpoints")), H.flag(cmd, "--cache-ram")
+        assert kept == (now[0] if now[0] != states else None)
+        if sized and cache is not None:
+            assert backend._sized_cache_ram_flags == ["--cache-ram", now[1]]
+        return now[0], None if now[1] is None else int(now[1])
+
+    assert run() == want
+    if cache is not None:
+        assert run(sized = False) == (
+            states,
+            cache,
+        )  # a size that Studio did not choose for the free RAM
+    monkeypatch.setenv(lc._STATES_FOR_EDITS_ENV, "off")
+    assert run() == (states, cache)
