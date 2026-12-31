@@ -478,3 +478,53 @@ async def test_a_scheduled_job_leaves_a_model_the_owner_just_loaded(claw, monkey
     else:
         await borrowing
         assert loaded == ["org/m-GGUF"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closing", [False, True])
+async def test_a_load_that_the_agents_stop_ends_gives_the_earlier_model_back(
+    claw, monkeypatch, closing
+):
+    from core.inference import llama_keepwarm
+
+    service, script, _ = claw
+    _own_job("org/other-GGUF:Q4_K_M")
+    loading, ended, restored = asyncio.Event(), [], []
+
+    async def planned(*_):
+        return SimpleNamespace(attended = llama_keepwarm.attended_stamp(), model = "m", task_id = "x")
+
+    async def restore(given, app):
+        restored.append(service.running)
+
+    async def load(
+        model,
+        cancel = None,
+        **_,
+    ):
+        loading.set()
+        try:
+            while not cancel.is_set():
+                await asyncio.sleep(0.02)
+            # The load takes a moment to end.
+            await asyncio.sleep(0.2)
+            ended.append("by itself")
+        except asyncio.CancelledError:
+            ended.append("torn down")
+            raise
+        return False, "cancelled"
+
+    monkeypatch.setattr(llama_keepwarm, "idle_for", lambda seconds: True)
+    monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: False)
+    monkeypatch.setattr(scheduler, "_plan_swap", planned)
+    monkeypatch.setattr(scheduler, "_restore_after_swap", restore)
+    monkeypatch.setattr(service.models, "load_model", load)
+    _run_job(service, "own")
+    await asyncio.wait_for(loading.wait(), 10)
+    await (service.shut_down() if closing else service.stop())
+    assert ended == ["by itself"] and script.calls == []
+    if closing:
+        await asyncio.sleep(0.1)
+        assert restored == []
+    else:
+        assert await _until(lambda: restored == [False] and not service.runner.cut_short)

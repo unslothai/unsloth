@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 JOB_POLL_S = 15.0
+LOAD_END_S = 15.0
 MIN_NUDGE_S = 5.0
 RETRY_DELAYS_S = (60, 300, 900)
 AWAY_POLL_S = 120
@@ -42,6 +43,9 @@ class JobRunner:
         self.cancels: dict[str, threading.Event] = {}
         self.stopping: set[str] = set()
         self.swaps: list[Any] = []
+        # Swaps whose load the agent's stop ended: the job's model is not there, nor maybe the earlier one.
+        self.cut_short: list[Any] = []
+        self.borrowing: set[str] = set()
         self._giving_back = asyncio.Lock()
 
     def reset(self) -> None:
@@ -54,7 +58,7 @@ class JobRunner:
 
     def waits_for_model(self, job: dict) -> bool:
         model = self.own_model(job) or self.claw.config.get("model")
-        return bool(self.swaps) and not is_connection(model)
+        return bool(self.swaps or self.cut_short) and not is_connection(model)
 
     async def give_back_models(self) -> None:
         # A restart can come while the stopped agent is still giving a model back.
@@ -64,12 +68,22 @@ class JobRunner:
                     continue
                 if await self.claw.models.give_back(swap):
                     self.swaps.remove(swap)
+            for swap in list(self.cut_short):
+                if await self.claw.models.give_back(swap, loaded = False):
+                    self.cut_short.remove(swap)
+
+    async def end_loads(self) -> None:
+        """Before the jobs are cancelled: a load ends by its event, and only then is it known what is loaded."""
+        for job_id in self.borrowing & self.cancels.keys():
+            self.cancels[job_id].set()
+        if tasks := [self.tasks[job_id] for job_id in self.borrowing & self.tasks.keys()]:
+            await asyncio.wait(tasks, timeout = LOAD_END_S)
 
     async def give_back_after_stop(self) -> None:
         """The job loop gives models back, and it ended with the agent."""
-        while self.swaps and not self.claw.running:
+        while (self.swaps or self.cut_short) and not self.claw.running:
             await self.give_back_models()
-            if self.swaps:
+            if self.swaps or self.cut_short:
                 await asyncio.sleep(JOB_POLL_S)
 
     async def loop(self) -> None:
@@ -455,7 +469,13 @@ class JobRunner:
             return {"ready": True, "vision": vision, "context": None, "model": own}
         if own:
             if not await asyncio.to_thread(_model_is_loaded, own):
-                swap = await self.claw.models.borrow(job, own, run["source"] == "schedule", cancel)
+                self.borrowing.add(job["id"])
+                try:
+                    swap = await self.claw.models.borrow(
+                        job, own, run["source"] == "schedule", cancel
+                    )
+                finally:
+                    self.borrowing.discard(job["id"])
                 self.swaps.append(swap)
             return await self.claw.models.model_state(own)
         return await self.claw.models.ensure_model(cancel, notify = False, wait_s = 15 * 60)

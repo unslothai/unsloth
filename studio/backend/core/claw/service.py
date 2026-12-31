@@ -471,6 +471,7 @@ class ClawService:
             if self.lane.cancel is not None:
                 self.lane.cancel.set()
             await self.broker.expire_all()
+            await self.runner.end_loads()
             tasks = self._tasks + self._telegram_tasks + list(self.runner.tasks.values())
             tasks += list(self._background)
             self._tasks, self._telegram_tasks = [], []
@@ -494,7 +495,7 @@ class ClawService:
                 self._home_lock.release()
                 self._home_lock = None
             self.emit("status", f"{workspace.identity_name() or 'Slothy'} {reason}.", running = False)
-            if give_back and self.runner.swaps:
+            if give_back and (self.runner.swaps or self.runner.cut_short):
                 self._giving_back = asyncio.create_task(
                     self.runner.give_back_after_stop(), name = "claw-give-back"
                 )

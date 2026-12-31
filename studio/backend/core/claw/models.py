@@ -563,16 +563,28 @@ class ModelKeeper:
                 refused.append(True)
                 raise
 
-        with unattended_activity():
-            ok, detail = await self.load_model(
-                model, cancel, attended = False, may_replace = still_away if unattended else None
-            )
-        if ok:
-            return swap
-        if refused:
-            raise TurnFailed(WAITING, in_use)
-        # A failed load can have unloaded the model it was replacing: put that back, as scheduled tasks do.
-        await _restore_after_swap(swap, self.claw.app)
+        try:
+            with unattended_activity():
+                ok, detail = await self.load_model(
+                    model,
+                    cancel,
+                    attended = False,
+                    may_replace = still_away if unattended else None,
+                )
+            if ok:
+                return swap
+            if refused:
+                raise TurnFailed(WAITING, in_use)
+            if not self.claw.running:
+                raise asyncio.CancelledError
+            # A failed load can have unloaded the model it was replacing: put that back, as scheduled tasks do.
+            await _restore_after_swap(swap, self.claw.app)
+        except asyncio.CancelledError:
+            # The agent stops: ClawService.stop gives models back, and Studio's own end loads none.
+            if cancel is not None:
+                cancel.set()
+            self.claw.runner.cut_short.append(swap)
+            raise
         if cancel is not None and cancel.is_set():
             raise TurnFailed("cancelled")
         if ok is None:
@@ -582,7 +594,11 @@ class ModelKeeper:
             f"{model_label(model)} could not load: {_reason(detail)}. Choose another model",
         )
 
-    async def give_back(self, swap: Any) -> bool:
+    async def give_back(
+        self,
+        swap: Any,
+        loaded: bool = True,
+    ) -> bool:
         from core.inference.llama_keepwarm import attended_stamp, idle_for
         from core.scheduled_tasks.scheduler import _model_is_loaded, _restore_after_swap
 
@@ -590,7 +606,7 @@ class ModelKeeper:
             return True
         if not idle_for(0):
             return False
-        if await asyncio.to_thread(_model_is_loaded, swap.model):
+        if not loaded or await asyncio.to_thread(_model_is_loaded, swap.model):
             await _restore_after_swap(swap, self.claw.app)
         return True
 
