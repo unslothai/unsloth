@@ -6937,11 +6937,13 @@ class _MoeEdgePlan(Exception):
         today: Optional[_one_card.Plan] = None,
         off: bool = True,
         ubatch: int = 0,
+        longer: int = 0,
     ):
         super().__init__(today)
         self.today = today
         self.off = off
         self.ubatch = ubatch
+        self.longer = longer
 
     @property
     def slots(self) -> int:
@@ -6953,21 +6955,34 @@ class _MoeEdgePlan(Exception):
         uncached_spill: bool = False,
         max_ctx: Optional[int] = None,
         ubatch: int = 0,
+        spilled: bool = False,
+        smaller: bool = True,
     ) -> None:
-        """``ubatch``: the micro-batch where a smaller one gives today's plan back, else 0."""
         if self.today is None:
             # The rule looked before the KV step, which can lift today's plan over the limit.
-            raise _MoeEdgePlan(plan, off = plan.ctx > (max_ctx or _MOE_EDGE_MAX_CTX), ubatch = ubatch)
-        if not self.off and not (
-            not uncached_spill
-            and plan.ctx >= self.today.ctx
-            and plan.slots >= self.today.slots
-            and plan.drafter >= self.today.drafter
-            and ubatch >= self.ubatch
+            # Over the limit a whole model on the card stands; with its experts in RAM a better plan may still win.
+            off = not spilled and plan.ctx > (max_ctx or _MOE_EDGE_MAX_CTX)
+            raise _MoeEdgePlan(plan, off = off, ubatch = ubatch)
+        if self.off:
+            return
+        if (
+            uncached_spill
+            or plan.ctx < self.today.ctx
+            or plan.slots < self.today.slots
+            or plan.drafter < self.today.drafter
+            or (self.today.ctx >= _KV_STEP_AUTO_TARGET_CTX and plan.full_kv < self.today.full_kv)
         ):
             raise _MoeEdgePlan(self.today)
+        if ubatch < self.ubatch:
+            raise _MoeEdgePlan(
+                self.today,
+                longer = plan.ctx if smaller and ubatch >= _MOE_EDGE_LEAST_UBATCH else 0,
+            )
 
 
+# With 1536 prompts read at 0.82x, with 2048 and three quarters of that plan's context at 0.99x (RTX 3090, 2026-12-30).
+_MOE_EDGE_LEAST_UBATCH = 1536
+_MOE_EDGE_LONGER_SHARE = 0.75
 _MOE_EDGE_PLAN = threading.local()
 
 
@@ -7240,6 +7255,8 @@ class _LeastCtxPlan(Exception):
         on: bool = True,
         cards: int = 1,
         kv_type: Optional[str] = None,
+        ubatch: int = 0,
+        spilled: bool = False,
     ):
         super().__init__(today)
         self.today = today
@@ -7248,6 +7265,8 @@ class _LeastCtxPlan(Exception):
         self.cards = cards
         # Auto's step for ``today``: planned as typed, 16-bit K/V would take the memory of the experts.
         self.kv_type = kv_type
+        self.ubatch = ubatch
+        self.spilled = spilled
 
     def settle(
         self,
@@ -7255,13 +7274,18 @@ class _LeastCtxPlan(Exception):
         experts: Optional[float],
         cached: bool = False,
         cards: int = 1,
+        ubatch: int = 0,
     ) -> None:
         """``experts``: the share on the card; ``cached``: the others are read through the expert cache."""
         if not self.on:
             return
         if (
-            experts is None
-            or experts < _LEAST_CTX_EXPERTS[cached]
+            (
+                not cached
+                if self.spilled
+                else experts is None or experts < _LEAST_CTX_EXPERTS[cached]
+            )
+            or ubatch < self.ubatch
             or plan.ctx < self.goal
             or plan.slots < self.today.slots
             or plan.drafter < self.today.drafter
@@ -7269,8 +7293,8 @@ class _LeastCtxPlan(Exception):
         ):
             raise _LeastCtxPlan(self.today, self.goal, on = False)
         logger.info(
-            "Auto: %d tokens of context with some experts in system RAM, instead of %d with the whole model in "
-            "VRAM. For the shorter context, set Context Length, or %s=0.",
+            "Auto: %d tokens of context instead of %d, with more experts in system RAM. For the shorter "
+            "context, set Context Length, or %s=0.",
             plan.ctx,
             self.today.ctx,
             _LEAST_CTX_ENV,
@@ -7601,6 +7625,7 @@ class _AsAutoTry(NamedTuple):
     all_auto: bool = False
     only_load: bool = False
     studio_slots: bool = False
+    fewer_chats: bool = False
     keep_batch: int = 0
     keep_depth: int = 0
     keep_kv_type: str = ""
@@ -7807,6 +7832,13 @@ class _AsAutoPlan(Exception):
             if same and same_kv and auto.costs_nothing(own) and auto[:10] > own[:10]:
                 return
             raise self.again(tries = rest)
+        if (
+            self.now.auto_slots
+            and not self.now.fewer_chats
+            and max(own.slots, _MOE_SPILL_DEFAULT_SLOTS) < auto.slots
+            and not auto.resident
+        ):
+            rest = (self.now._replace(fewer_chats = True), *rest)
         if any(
             (
                 self.now.auto_slots,
@@ -21709,6 +21741,19 @@ _PROMPT_FREE_FLOORS = (
         320,
         no_drafter = True,
         min_fit_target = 512,
+    ),
+    # The longer context _LeastCtxPlan gives Qwen4 on 24 and 32 GB: 244 MiB were left with it, 400 with these.
+    *(
+        _PromptFreeFloor(
+            _QWEN4_ARCHS,
+            quant,
+            (_KV_LEND_FREE_MIB_16[1], 32 * 1024),
+            320,
+            320,
+            launch = ((98304, 170000), 2048, "q8_0", "draft-dflash"),
+            min_fit_target = 1152,
+        )
+        for quant in _QWEN4_LONG_CTX_QUANTS
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -52269,6 +52314,7 @@ class LlamaCppBackend:
         _projector_plan = getattr(_PROJECTOR_IN_RAM_PLAN, "plan", None)
         _least_ctx_plan = getattr(_LEAST_CTX_PLAN, "plan", None)
         _least_ctx_on = _least_ctx_plan is not None and _least_ctx_plan.on
+        _least_ctx_longer = _least_ctx_on and _least_ctx_plan.spilled
         if _least_ctx_on:
             n_ctx = _least_ctx_plan.goal
             if 0 < _least_ctx_plan.today.slots < n_parallel:
@@ -53606,6 +53652,7 @@ class LlamaCppBackend:
             try:
                 self._qsa_compact = bool(
                     self._architecture == "qwen4exp"
+                    and not _least_ctx_longer
                     and "cuda" in self._installed_ggml_backends(binary)
                     and not self._llama_server_runs_on_rocm(binary)
                     and _qsa_compact_indexer(binary)
@@ -56884,6 +56931,17 @@ class LlamaCppBackend:
                     )
                     _moe_edge_qwen4 = _moe_edge_gpu in ("rocm", "cuda") and self._is_qwen4_model(
                         model_path
+                    )
+                    _moe_edge_qwen4_cuda = _moe_edge_qwen4 and _moe_edge_gpu == "cuda"
+                    _moe_edge_more = (
+                        _moe_edge_qwen4_cuda
+                        and not (_as_auto_trial and _as_auto_try.fewer_chats)
+                        # A load mode set by hand can leave no expert cache, and prompts then get parts of 1024.
+                        and _normalized_load_mode(intent.load_mode) is None
+                        and not extra_args_select_load_mode(intent.extra_args)
+                        and _kv_offload_from_args(intent.extra_args)
+                        and not intent.n_ubatch
+                        and not _extra_args_set_any_flag(intent.extra_args, _UBATCH_FLAGS)
                     )
                     _moe_edge = bool(
                         _moe_switch(_MOE_EDGE_CTX_ENV) != "off"
@@ -66376,7 +66434,7 @@ class LlamaCppBackend:
                         _regrowth_of[1],
                     )
                 _spill_edge_extra_mib = 0.0
-                if _spill_edge_asked and _placed_by_fitter:
+                if (_spill_edge_asked or _least_ctx_longer) and _placed_by_fitter:
                     _spill_edge_extra_mib = _SPILL_EDGE_RESERVE_MIB
                     if self._mtp_draft_gpu_backend(binary) == "cuda":
                         _spill_edge_extra_mib += max(
@@ -66775,7 +66833,10 @@ class LlamaCppBackend:
                         _spill_edge_plan.settle(_this_plan, _spill_edge_cache_ctx, _kv_step_chosen)
                     elif _spill_edge_hits:
                         raise _SpillEdgePlan(
-                            _this_plan, ubatch = n_ubatch or 0, kv_type = _kv_step_chosen
+                            _this_plan,
+                            ubatch = n_ubatch
+                            or (_MOE_EDGE_LEAST_UBATCH if _moe_edge_more and not use_fit else 0),
+                            kv_type = _kv_step_chosen,
                         )
                     if _moe_edge_plan is not None:
                         _moe_edge_plan.settle(
@@ -66789,8 +66850,10 @@ class LlamaCppBackend:
                             ),
                             max_ctx = _moe_edge_max_ctx,
                             ubatch = int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH)
-                            if _moe_edge_qwen4 and _moe_edge_gpu == "cuda"
+                            if _moe_edge_qwen4_cuda
                             else 0,
+                            spilled = bool(use_fit) and _moe_edge_more and n_parallel > 1,
+                            smaller = _moe_edge_more,
                         )
                     elif _moe_edge_spilled or _moe_edge_early:
                         raise _MoeEdgePlan()
@@ -66878,9 +66941,17 @@ class LlamaCppBackend:
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             cache_mib = _cache_mib,
                         )
-                    _least_ctx_goal = _least_ctx_goal_of(
-                        getattr(self, "_architecture", None), self._n_layers
+                    _least_ctx_goal = (
+                        0
+                        if use_fit
+                        else _least_ctx_goal_of(
+                            getattr(self, "_architecture", None), self._n_layers
+                        )
                     )
+                    if use_fit and _moe_edge_plan is not None:
+                        _least_ctx_goal = (
+                            int(_moe_edge_plan.longer * _MOE_EDGE_LONGER_SHARE) // 256 * 256
+                        )
                     _least_ctx_cards = len(gpu_indices or _detected_gpus or ())
                     if _least_ctx_plan is not None:
                         _least_ctx_plan.settle(
@@ -66896,10 +66967,10 @@ class LlamaCppBackend:
                                 and not _moe_cache_on_mmap
                             ),
                             _least_ctx_cards,
+                            int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                         )
                     elif (
-                        not use_fit
-                        and not explicit_ctx
+                        not explicit_ctx
                         and 0 < _this_plan.ctx * _LEAST_CTX_GAIN <= _least_ctx_goal
                         and _least_ctx_goal <= (self._context_length or 0)
                         and _moe_edge_gpu == "cuda"
@@ -66918,6 +66989,8 @@ class LlamaCppBackend:
                             _least_ctx_goal,
                             cards = _least_ctx_cards,
                             kv_type = _kv_step_chosen,
+                            ubatch = int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH) if use_fit else 0,
+                            spilled = bool(use_fit),
                         )
                     if (
                         _moe_resident_share_now is not None
@@ -81438,6 +81511,7 @@ class LlamaCppBackend:
             yield from _initial_search_events()
 
         _accumulated_completion_tokens = 0
+        _prior_tool_input = _prior_tool_cache = 0
         _loop_reasoning: list[str] = []
         _prior_passes: list[dict] = []
         _stop_sequence = None
@@ -81574,6 +81648,15 @@ class LlamaCppBackend:
             span = _lead_think_span(text)
             return text[:span] + _streaming_stripper.strip(text[span:])
 
+        def _end_pass(usage, timings):
+            nonlocal _prior_tool_input, _prior_tool_cache
+            _prior_passes.append(timings or {})
+            spent = _context_usage_event(usage, timings)
+            if spent:
+                _prior_tool_input += spent["prompt_tokens"]
+                _prior_tool_cache += spent["cached_tokens"]
+            return spent
+
         def _build_metadata_event(
             usage,
             timings,
@@ -81607,7 +81690,7 @@ class LlamaCppBackend:
                 ) + counted_tokens
             if _fu.get("prompt_tokens_details"):
                 _usage["prompt_tokens_details"] = _fu["prompt_tokens_details"]
-            return {
+            metadata = {
                 "type": "metadata",
                 "usage": _with_reasoning_tokens(
                     _usage, self.reasoning_tokens("".join(_loop_reasoning), _tc)
@@ -81616,6 +81699,13 @@ class LlamaCppBackend:
                 "finish_reason": finish_reason,
                 "stop_sequence": _stop_sequence,
             }
+            # Usage's prompt_tokens and the context meter cover only the final pass.
+            if _prior_tool_input:
+                metadata["prior_tool_prompts"] = {
+                    "input": _prior_tool_input,
+                    "cached": _prior_tool_cache,
+                }
+            return metadata
 
         _going_on_at = None  # Where a round's text goes on without llama-server's parser
 
@@ -82903,8 +82993,7 @@ class LlamaCppBackend:
                                     promote_reasoning_only = False
                                 if chunk_data.get("type") == _CALLS_TAKEN_BACK:
                                     _accumulated_completion_tokens += chunk_data["spent"]
-                                    _it_b = _iter_timings or {}
-                                    _prior_passes.append(_it_b)
+                                    _end_pass(_iter_usage, _iter_timings)
                                     _iter_timings = _iter_usage = None
                                     if has_structured_tc or detect_state != _S_DRAINING:
                                         if content_buffer and not _buffer_in_display:
@@ -83642,8 +83731,7 @@ class LlamaCppBackend:
                                         "completion_tokens", 0
                                     )
                                     _cut_reply_tokens += _spent_c
-                                    _it_c = _iter_timings or {}
-                                    _prior_passes.append(_it_c)
+                                    _end_pass(_iter_usage, _iter_timings)
                                     _continuation_credits += 1
                                     yield {"type": "status", "text": ""}
                                     yield {
@@ -83758,8 +83846,7 @@ class LlamaCppBackend:
                                 if _cap_left_l is not None:
                                     _continuation_max_tokens = _cap_left_l
                                 _accumulated_completion_tokens += _fu_l.get("completion_tokens", 0)
-                                _it_l = _iter_timings or {}
-                                _prior_passes.append(_it_l)
+                                _end_pass(_iter_usage, _iter_timings)
                                 # Blank status first so the route resets its text cursor.
                                 _continuation_credits += 1
                                 yield {"type": "status", "text": ""}
@@ -83870,8 +83957,7 @@ class LlamaCppBackend:
                             )
                             _fu_r = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
                             _accumulated_completion_tokens += _fu_r.get("completion_tokens", 0)
-                            _it_r = _iter_timings or {}
-                            _prior_passes.append(_it_r)
+                            _end_pass(_iter_usage, _iter_timings)
                             yield {"type": "status", "text": ""}
                             yield {"type": "status", "text": _NUDGE_TOOL_CALLS_STATUS}
                             continue
@@ -84200,8 +84286,7 @@ class LlamaCppBackend:
                             _continuation_max_tokens = left
                             _continuation_credits += 1
                             _accumulated_completion_tokens += spent
-                            timings = _iter_timings or {}
-                            _prior_passes.append(timings)
+                            _end_pass(_iter_usage, _iter_timings)
                             if opened:
                                 yield {"type": "status", "text": ""}
                             yield {"type": "status", "text": status}
@@ -84263,7 +84348,7 @@ class LlamaCppBackend:
                         yield {"type": "status", "text": ""}
                     _spent_on_sign = _backfill_usage_from_timings(_iter_usage, _iter_timings) or {}
                     _accumulated_completion_tokens += _spent_on_sign.get("completion_tokens", 0)
-                    _prior_passes.append(_iter_timings or {})
+                    _end_pass(_iter_usage, _iter_timings)
                     continue
 
                 _over_cap: list = []
@@ -84366,9 +84451,7 @@ class LlamaCppBackend:
                 ).get("completion_tokens", 0)
                 _reply_room.replied(_replied_tokens)
                 _accumulated_completion_tokens += _replied_tokens
-                _it = _iter_timings or {}
-                _prior_passes.append(_it)
-                _pending_context_usage = _context_usage_event(_iter_usage, _iter_timings)
+                _pending_context_usage = _end_pass(_iter_usage, _iter_timings)
 
                 assistant_msg: dict = {"role": "assistant", "content": content_text}
                 if reasoning_accum.strip():
@@ -85765,6 +85848,10 @@ class LlamaCppBackend:
                     while _model_note_events:
                         yield _model_note_events.pop(0)
                     # This pass is already in the accumulators; count it once.
+                    asked = _context_usage_event(_iter_usage, _iter_timings)
+                    if asked:
+                        _prior_tool_input -= asked["prompt_tokens"]
+                        _prior_tool_cache -= asked["cached_tokens"]
                     _meta = _build_metadata_event(
                         {**(_iter_usage or {}), "completion_tokens": 0},
                         {
@@ -86519,8 +86606,7 @@ class LlamaCppBackend:
                                 or {}
                             )
                             _accumulated_completion_tokens += _fu_f.get("completion_tokens", 0)
-                            _it_f = _metadata_timings or {}
-                            _prior_passes.append(_it_f)
+                            _end_pass(_metadata_usage, _metadata_timings)
                             _stream_done = False
                             _metadata_finish_reason = None
                             _metadata_usage = None
@@ -86623,8 +86709,7 @@ class LlamaCppBackend:
                                     or {}
                                 )
                                 _accumulated_completion_tokens += _fu_r.get("completion_tokens", 0)
-                                _it_r = _metadata_timings or {}
-                                _prior_passes.append(_it_r)
+                                _end_pass(_metadata_usage, _metadata_timings)
                                 _stream_done = False
                                 _metadata_finish_reason = None
                                 _metadata_usage = None
@@ -86728,8 +86813,7 @@ class LlamaCppBackend:
                             _backfill_usage_from_timings(_metadata_usage, _metadata_timings) or {}
                         )
                         _accumulated_completion_tokens += _fu_t.get("completion_tokens", 0)
-                        _it_t = _metadata_timings or {}
-                        _prior_passes.append(_it_t)
+                        _end_pass(_metadata_usage, _metadata_timings)
                         _stream_done = False
                         _metadata_finish_reason = None
                         _metadata_usage = None

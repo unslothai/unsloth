@@ -296,6 +296,25 @@ def test_drafter_sizing_on_the_fused_target(monkeypatch, packs):
     assert weight_bytes > 0 and plan
 
 
+@pytest.mark.parametrize("settled", [(), (True,), (False,)])
+def test_drafter_sizing_passes_fast_verify_and_the_checkpoint_format(monkeypatch, packs, settled):
+    from core.inference import mlx_memory
+    from unsloth_zoo.mlx import speculative
+
+    _serve(monkeypatch, True)
+    config = json.loads((packs / "vlm" / "config.json").read_text())
+    built, native = [], speculative.native_mtp_drafter
+
+    def record(path, target, **kwargs):
+        built.append((target._config, kwargs))
+        return native(path, target, **kwargs)
+
+    monkeypatch.setattr(speculative, "native_mtp_drafter", record)
+    mlx_memory._drafter_sizing(config, mx.float32, (str(packs / "vlm"), True, *settled))
+    decision = {"fast_verify": settled[0]} if settled else {}
+    assert built == [(config, {"lazy": True, **decision})]
+
+
 @pytest.mark.parametrize("fused", [True, False])
 def test_drafter_sizing_materializes_no_target_weights(monkeypatch, packs, fused):
     """The fused runtime's async_eval would materialize the target outside weightless_forward."""

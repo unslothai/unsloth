@@ -7109,6 +7109,7 @@ export const id = {
       descriptionPlaceholder: "{{char}} adalah penjaga mercusuar pensiunan yang...",
       greetings: "Sapaan",
       greetingsHint: "Cara chat baru dibuka.",
+      greetingsOpenWith: "Chat baru dibuka dengan “{greeting}”. Panah di bawahnya beralih ke sapaan lain.",
       mainGreeting: "Utama",
       alternateGreeting: "Alt {number}",
       addGreeting: "Tambahkan sapaan",

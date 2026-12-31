@@ -7129,6 +7129,7 @@ export const cs = {
       descriptionPlaceholder: "{{char}} je bývalý strážce majáku, který...",
       greetings: "Pozdravy",
       greetingsHint: "Jak začíná nový chat.",
+      greetingsOpenWith: "Nové chaty začínají pozdravem „{greeting}“. Šipkami pod ním přepnete na ostatní.",
       mainGreeting: "Hlavní",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Přidat pozdrav",

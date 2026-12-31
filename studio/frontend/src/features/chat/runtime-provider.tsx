@@ -369,7 +369,7 @@ import {
   createRunCheckpointScheduler,
 } from "./utils/run-checkpoint-scheduler";
 import { NEW_CHAT_DRAFT_ID, composerDraftKey, isQueryDraftId } from "./utils/composer-draft";
-import { draftFileNow, keepDraftFiles, replaceDraftFile } from "./utils/draft-files";
+import { draftFileNow, keepDraftFiles, onDraftFilesNotSaved, replaceDraftFile } from "./utils/draft-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
@@ -5083,6 +5083,12 @@ export function ChatRuntimeProvider({
 
   const aui = useAui({});
   useEffect(endLeftTemporaryChats, []);
+  useEffect(() => onDraftFilesNotSaved((names) => {
+    toast.warning("Could not save these attachments with your draft", {
+      id: "draft-files-not-saved",
+      description: names.join(", "),
+    });
+  }), []);
   useEffect(() => {
     if (!initialThreadId && !newThreadNonce) {
       const { incognito, draftEpoch } = useChatRuntimeStore.getState();

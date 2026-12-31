@@ -6982,6 +6982,7 @@ export const sv = {
       descriptionPlaceholder: "{{char}} är en pensionerad fyrvaktare som …",
       greetings: "Hälsningar",
       greetingsHint: "Hur en ny chatt börjar.",
+      greetingsOpenWith: "Nya chattar börjar med ”{greeting}”. Pilarna under den växlar till de andra.",
       mainGreeting: "Huvud",
       alternateGreeting: "Alt {number}",
       addGreeting: "Lägg till en hälsning",

@@ -373,3 +373,10 @@ def test_a_file_whose_weights_are_converted_needs_ram_for_them(tmp_path, monkeyp
     monkeypatch.delenv(gm.GGUF_MMAP_ENV)
     for free["room"] in ((12, 0), (6, 6), None):  # swap counts; not Linux or unreadable: as before
         gm.refuse_cast_without_ram(f16, torch.bfloat16)
+    # float32 takes twice the file
+    free["room"] = (23, 0)
+    for path in (f16, bf16):
+        with pytest.raises(HostMemoryLoadError, match = "Q8_0"):
+            gm.refuse_cast_without_ram(path, torch.float32)
+    free["room"] = (24, 0)
+    gm.refuse_cast_without_ram(bf16, torch.float32)
