@@ -11702,6 +11702,9 @@ def _late_image_encoder_pin_enabled(small_host: bool) -> bool:
 DENOISER_PINS_FIRST_ENV = "UNSLOTH_DIFFUSION_DENOISER_PINS_FIRST"
 
 
+_DENOISER_FIRST_LOG = "diffusion.memory: the denoiser's blocks are page-locked first, the text encoder gets what is left"
+
+
 def _denoiser_pins_first(dits: Iterable[Any], device: Any, switch: str) -> bool:
     """Every step reads the denoiser, a new prompt the encoder once: late pins may lock the denoiser's share first."""
     dits = list(dits)
@@ -13553,6 +13556,8 @@ def _apply_group_offload(
             )
             if pins_first:
                 pin_streamed = (False, False)
+                if logger is not None:
+                    logger.info(_DENOISER_FIRST_LOG)
             if partial_dits:
                 # an encoder pinned whole has no cap, so it also needs room for the first picture
                 room = pin_streamed[0] or not _first_render_reserve_mib(pipe)
@@ -14679,6 +14684,8 @@ def _apply_streaming_offload(
         )
         if pins_first:
             pin_encoders = False
+            if logger is not None:
+                logger.info(_DENOISER_FIRST_LOG)
         if partial_dits:
             # an encoder pinned whole has no cap, so it needs room for the first picture
             pin_encoders = pin_encoders and (pin_dits or not _first_render_reserve_mib(pipe))
