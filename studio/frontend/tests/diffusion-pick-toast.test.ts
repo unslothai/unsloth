@@ -20,8 +20,7 @@ type Raise = {
 function make() {
   calls.length = 0;
   return createPickToast({
-    describe: (phase, progress) =>
-      progress ? `${phase} ${progress.downloadedBytes}/${progress.totalBytes}` : phase,
+    describe: (phase) => phase,
   });
 }
 
@@ -38,27 +37,22 @@ test("a pick raises its toast at once, before any plan or download", () => {
   );
 });
 
-test("each pick keeps its model name through phase and progress updates", () => {
+test("each pick keeps its model name through its phases", () => {
   calls.length = 0;
-  const pick = createPickToast({
-    describe: (phase, progress, modelName) => ({ phase, progress, modelName }),
-  });
+  const pick = createPickToast({ describe: (phase, modelName) => ({ phase, modelName }) });
   const id = pick.show("unsloth/flux-3-image-klein-FP8");
-  pick.setPhase(id, "downloading", 1);
-  pick.progress({ downloadedBytes: 10, totalBytes: 17, plan: 1 });
+  pick.setPhase(id, "downloading");
   pick.setPhase(id, "waiting");
-  for (const call of shown()) {
-    assert.equal(
-      (call.options?.description as { modelName: string }).modelName,
-      "unsloth/flux-3-image-klein-FP8",
-    );
-  }
+  assert.deepEqual(
+    shown().filter((c) => c.kind !== "dismiss").map((c) => c.options?.description),
+    ["preparing", "waiting"].map((phase) => ({ phase, modelName: "unsloth/flux-3-image-klein-FP8" })),
+  );
   const next = pick.show("another/model");
   calls.length = 0;
   pick.setPhase(id, "ready");
-  pick.setPhase(next, "downloading", 2);
+  pick.setPhase(next, "queued");
   assert.deepEqual(shown().map((c) => c.options?.description), [
-    { phase: "downloading", progress: null, modelName: "another/model" },
+    { phase: "queued", modelName: "another/model" },
   ]);
 });
 
@@ -71,41 +65,26 @@ test("a newer pick replaces the older toast, and the stale pick cannot touch it"
 
   calls.length = 0;
   pick.dismiss(older);
-  pick.setPhase(older, "downloading", 1);
+  pick.setPhase(older, "queued");
   assert.deepEqual(shown(), []);
   assert.equal(pick.take(older), undefined);
 });
 
-test("progress shows only while downloading, and each phase starts from its own plan", () => {
+test("a download shows only in the Downloads box, and what comes after it gets a new toast", () => {
   const pick = make();
   const id = pick.show();
   calls.length = 0;
-  pick.progress({ downloadedBytes: 5, totalBytes: 10, plan: 1 });
-  assert.deepEqual(shown(), [], "a queued or preparing pick showed another plan's bytes");
+  pick.setPhase(id, "downloading");
+  assert.deepEqual(shown(), [{ kind: "dismiss", id }]);
+  pick.setPhase(id, "downloading");
+  assert.equal(shown().length, 1);
 
-  pick.setPhase(id, "downloading", 2);
-  pick.progress({ downloadedBytes: 1, totalBytes: 10, plan: 2 });
-  pick.progress({ downloadedBytes: 1, totalBytes: 10, plan: 2 });
-  pick.progress({ downloadedBytes: 4, totalBytes: 10, plan: 2 });
-  assert.deepEqual(
-    shown().map((c) => c.options?.description),
-    ["downloading", "downloading 1/10", "downloading 4/10"],
-  );
-});
-
-test("a download-only plan staged after the pick's own never shows in its toast", () => {
-  const pick = make();
-  const id = pick.show();
-  pick.setPhase(id, "downloading", 3);
-  pick.progress({ downloadedBytes: 10, totalBytes: 10, plan: 3 });
   calls.length = 0;
-
-  pick.progress({ downloadedBytes: 2, totalBytes: 50, plan: 4 });
-  assert.deepEqual(shown(), [], "another plan's bytes reached the pick's toast");
-
   pick.setPhase(id, "waiting");
-  pick.progress({ downloadedBytes: 20, totalBytes: 50, plan: 4 });
-  assert.deepEqual(shown().map((c) => c.options?.description), ["waiting"]);
+  const later = shown().at(-1)?.options;
+  assert.equal(later?.description, "waiting");
+  assert.notEqual(later?.id, id);
+  assert.equal(pick.take(id), later?.id);
 });
 
 test("the Images and Video toasts never share an id", () => {
@@ -118,33 +97,35 @@ test("the Images and Video toasts never share an id", () => {
   calls.length = 0;
   images.dismissAll();
   assert.deepEqual(shown(), [{ kind: "dismiss", id: imagesId }]);
-  video.setPhase(videoId, "downloading", 1);
+  video.setPhase(videoId, "queued");
   assert.equal(shown().at(-1)?.options?.id, videoId, "the Video toast went with the Images one");
 });
 
-test("the load takes the toast over in place and later ticks leave it alone", () => {
+test("the load takes the toast over in place, and a downloaded one starts its own", () => {
   const pick = make();
   const id = pick.show();
-  pick.setPhase(id, "downloading", 1);
   assert.equal(pick.take(id), id);
 
   calls.length = 0;
-  pick.progress({ downloadedBytes: 9, totalBytes: 10, plan: 1 });
   pick.dismissAll();
   assert.deepEqual(shown(), [], "the pick kept writing to the load's toast");
   assert.equal(pick.take(id), undefined, "one toast was handed over twice");
+
+  const next = pick.show();
+  pick.setPhase(next, "downloading");
+  assert.equal(pick.take(next), undefined);
 });
 
-test("a toast the user closed is not raised again by the next tick", () => {
+test("a toast the user closed is not raised again by a later phase", () => {
   const pick = make();
   const id = pick.show();
-  pick.setPhase(id, "downloading", 1);
   const closed = shown().at(-1)?.options?.onDismiss;
   assert.ok(closed);
   closed();
 
   calls.length = 0;
-  pick.progress({ downloadedBytes: 3, totalBytes: 10, plan: 1 });
+  pick.setPhase(id, "downloading");
+  pick.setPhase(id, "waiting");
   assert.deepEqual(shown(), []);
   assert.equal(pick.take(id), undefined);
 });

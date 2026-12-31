@@ -365,7 +365,7 @@ def test_qwen35_mark_regex_survives_qwen2_tokenizer_load(tmp_path):
         assert tok.decode(_ids(tok, QWEN_PROBE)) == QWEN_PROBE
         assert tok.convert_tokens_to_ids("<|im_end|>") == 2
         tok.save_pretrained(str(tmp_path / "saved"))
-        saved = json.loads((tmp_path / "saved" / "tokenizer.json").read_text())
+        saved = json.loads((tmp_path / "saved" / "tokenizer.json").read_text(encoding = "utf-8"))
         assert saved["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"] == QWEN35_REGEX
 
 

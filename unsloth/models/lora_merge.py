@@ -1,13 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import contextlib
 import contextvars
 import functools
 import math
+import sys
 import types
 
 import torch
 import torch.nn as nn
+
+try:
+    from ..out_of_memory import is_out_of_memory
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
 
 __all__ = ["merge_nf4_stack", "patch_peft_lora_merge"]
 
@@ -20,6 +30,74 @@ _MODEL_DTYPE = contextvars.ContextVar("_unsloth_lora_merge_dtype", default = Non
 _HALF = (torch.float16, torch.bfloat16)
 
 
+@contextlib.contextmanager
+def onloaded_tensors(base):
+    """compressed-tensors >= 0.19 hands out copies of an offloaded layer's tensors. Inside, `base` holds one set of
+    copies; changes to them reach the layer only through the store this yields (None: not such a layer)."""
+    # Not imported: without it there are no such layers.
+    cache = sys.modules.get("compressed_tensors.offload.cache.base")
+    store = base._parameters
+    if cache is None or not isinstance(store, cache.OffloadCache):
+        yield None
+        return
+    base._parameters = {name: store[name] for name in store}
+    try:
+        yield store
+    finally:
+        base._parameters = store
+
+
+@contextlib.contextmanager
+def _writes_offloaded_tensors(layer):
+    base, before = layer.get_base_layer(), list(getattr(layer, "merged_adapters", ()))
+    with onloaded_tensors(base) as store:
+        try:
+            yield
+        finally:  # an error in a second adapter leaves the first one merged
+            if store is not None and list(getattr(layer, "merged_adapters", ())) != before:
+                _store_tensors(store, base._parameters)
+
+
+def _store_tensors(store, tensors):
+    kept = store.offloaded_values
+    for name in [name for name in store if name not in tensors]:
+        del (kept if kept[name] is None else store)[name]  # a None has no file to remove
+    for name, tensor in tensors.items():
+        old = kept.get(name)
+        if old is not None and tensor is not None and old.dtype != tensor.dtype:
+            del store[name]  # an update keeps the old dtype
+        store[name] = tensor
+
+
+def _write_back(call):
+    @functools.wraps(call)
+    def wrapper(self, *args, **kwargs):
+        with _writes_offloaded_tensors(self):
+            return call(self, *args, **kwargs)
+
+    wrapper._unsloth_writes_back = True
+    return wrapper
+
+
+def _patch_onload_layer():
+    """PEFT merges and unmerges the layers of every tuner (VeRA, LoHa, IA3, ...) inside onload_layer."""
+    from peft.tuners import tuners_utils
+
+    original = tuners_utils.onload_layer
+
+    @contextlib.contextmanager
+    @functools.wraps(original)
+    def onload_layer(layer):
+        other_tuner = isinstance(layer, tuners_utils.BaseTunerLayer) and not hasattr(
+            type(layer).merge, "_unsloth_writes_back"
+        )
+        with original(layer):
+            with _writes_offloaded_tensors(layer) if other_tuner else contextlib.nullcontext():
+                yield
+
+    tuners_utils.onload_layer = onload_layer
+
+
 def _fp8():
     from ..kernels import fp8
     return fp8
@@ -29,7 +107,8 @@ def _no_room(error):
     # The CPU allocator raises a plain RuntimeError; `..kernels` cannot be imported there without Triton.
     text = str(error)
     return (
-        isinstance(error, (torch.OutOfMemoryError, MemoryError))
+        is_out_of_memory(error)
+        or isinstance(error, MemoryError)
         or "can't allocate memory" in text
         or "not enough memory" in text
     )
@@ -450,13 +529,14 @@ def _patch_param_wrapper():
             _restore_fp8_stack(self.get_base_layer(), self.parameter_name)
         return result
 
-    _PARAM_WRAPPER_MERGE["merge"] = merge
-    ParamWrapper.merge, ParamWrapper.unmerge = merge, unmerge
+    ParamWrapper.merge, ParamWrapper.unmerge = _write_back(merge), _write_back(unmerge)
+    _PARAM_WRAPPER_MERGE["merge"] = ParamWrapper.merge
 
 
 def patch_peft_lora_merge() -> bool:
     try:
-        from peft.tuners.lora.layer import Linear as LoraLinear, LoraLayer
+        from peft.tuners.lora.layer import Embedding, Linear as LoraLinear, LoraLayer, _ConvNd
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
         from peft.tuners.tuners_utils import BaseTuner
     except Exception:
         return False
@@ -590,8 +670,10 @@ def patch_peft_lora_merge() -> bool:
         fn._unsloth_lora_merge_patched = True
     _patch_bnb_merge()
     _patch_param_wrapper()
-    LoraLinear.merge = merge
-    LoraLinear.unmerge = unmerge
+    LoraLinear.merge, LoraLinear.unmerge = _write_back(merge), _write_back(unmerge)
+    for cls in (Embedding, _ConvNd, TrainableTokensLayer):
+        cls.merge, cls.unmerge = _write_back(cls.merge), _write_back(cls.unmerge)
+    _patch_onload_layer()
     BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge
     BaseTuner.merge_adapter = merge_adapter
     return True

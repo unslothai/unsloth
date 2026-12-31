@@ -7,31 +7,33 @@ from __future__ import annotations
 
 import asyncio
 import os
-import shutil
 from pathlib import Path
 
 from fastapi import HTTPException
 from loggers import get_logger
 
-from hub.schemas.inventory import LocalModelInfo
+from hub.schemas.inventory import LocalDeletePlanResponse, LocalModelInfo
 from hub.services.models import account_access, deletion, local_inventory, ollama
 from hub.services.models import common as model_common
+from hub.services.models import local_model_files
 from hub.utils.host_paths import scrub_paths
 
 logger = get_logger(__name__)
 
 LOCAL_SOURCES = model_common.LOCAL_DELETE_SOURCES
+_FOREIGN_SECONDS = 0.5
 
 
 def _identity(raw: str | os.PathLike) -> str:
     return os.path.normcase(os.path.realpath(os.path.expanduser(str(raw))))
 
 
-async def _listed_row(
+async def _listed_rows(
     path: str,
     sources: frozenset[str],
     row_id: str | None = None,
-) -> LocalModelInfo:
+) -> tuple[list[LocalModelInfo], list[LocalModelInfo]]:
+    """The rows asked for, then every other row of the listing."""
     if not path or not path.strip():
         raise HTTPException(status_code = 400, detail = "path is required")
     wanted = _identity(path)
@@ -42,16 +44,24 @@ async def _listed_row(
         if row.source in sources
         and row.path
         and _identity(row.path) == wanted
-        # Ollama tags aliasing one blob share a path; the row id tells them apart.
-        and (row_id is None or row_id in (row.id, row.load_id))
+        # Ollama tags over one blob share a path; the formats of one folder share path and id, not inventory_id.
+        and (row_id is None or row_id in (row.id, row.load_id, row.inventory_id))
     ]
-    # Only Ollama tags over one blob differ; mixed-format rows of one dir act alike.
     targets = {(row.load_id or row.id) if row.source == "ollama" else None for row in matches}
     if len(targets) > 1:
         raise HTTPException(status_code = 400, detail = "Several models share this path; pass its id")
     if not matches:
         raise HTTPException(status_code = 404, detail = "Model not found on device")
-    return matches[0]
+    asked = {id(row) for row in matches}
+    return matches, [row for row in listing.models if id(row) not in asked]
+
+
+async def _listed_row(
+    path: str,
+    sources: frozenset[str],
+    row_id: str | None = None,
+) -> LocalModelInfo:
+    return (await _listed_rows(path, sources, row_id))[0][0]
 
 
 def _hf_cache_roots() -> set[str]:
@@ -70,10 +80,20 @@ def _protected_roots(custom_folders: list[dict]) -> set[str]:
         *sources.omlx_dirs,
         *(str(folder.get("path") or "") for folder in custom_folders),
     ]
-    return {_identity(root) for root in roots if str(root)} | _hf_cache_roots()
+    protected = {_identity(root) for root in roots if str(root)} | _hf_cache_roots()
+    from hub.utils.comfy_models import comfy_role_dirs
+
+    # Emptied, these folders stay: without them the parent is no longer recognised as a model folder.
+    for root in (Path("./models"), *(str(folder.get("path") or "") for folder in custom_folders)):
+        if str(root):
+            protected |= comfy_role_dirs(Path(os.path.expanduser(str(root))))
+    return protected
 
 
-def _delete_blocking(target: Path, protected: set[str]) -> None:
+def _checked_plan(
+    rows: list[LocalModelInfo], others: list[LocalModelInfo], protected: set[str]
+) -> local_model_files.DeletePlan:
+    target = Path(rows[0].path)
     is_link = target.is_symlink()
     # A symlink is judged by where it sits: only the alias is removed.
     resolved = (
@@ -95,17 +115,25 @@ def _delete_blocking(target: Path, protected: set[str]) -> None:
                 status_code = 400,
                 detail = "This model is a scanned folder itself; remove the folder instead",
             )
-    if target.is_dir() and not is_link:
-        shutil.rmtree(target)
-    elif is_link or target.exists():
-        from utils.models.model_config import colocated_split_shards
-
-        # A split GGUF row names its first shard only.
-        shards, _ = colocated_split_shards(target)
-        for shard in shards or [target]:
-            shard.unlink(missing_ok = True)
-    else:
+    if not is_link and not target.exists():
         raise HTTPException(status_code = 404, detail = "Model not found on device")
+    here = _identity(target)
+    return local_model_files.plan_delete(
+        target,
+        {row.model_format for row in rows},
+        other_formats = {
+            row.model_format for row in others if row.path and _identity(row.path) == here
+        },
+        listed = [Path(row.path) for row in others if row.path],
+    )
+
+
+def _delete_blocking(target: Path, plan: local_model_files.DeletePlan, protected: set[str]) -> None:
+    if plan.refusal:
+        raise HTTPException(status_code = 409, detail = plan.refusal)
+    local_model_files.carry_out(plan)
+    if os.path.lexists(target):
+        return
     parent = Path(os.path.realpath(target.parent))
     while _identity(parent) not in protected and parent != parent.parent:
         try:
@@ -200,9 +228,67 @@ async def reveal_local_model_response(path: str, row_id: str | None = None) -> d
     return {"status": "ok"}
 
 
+async def _protected_roots_or_503() -> set[str]:
+    # _load_custom_folders reads failure as "no folders", which would unprotect scan roots.
+    try:
+        custom_folders = await asyncio.to_thread(local_inventory.list_scan_folders)
+    except Exception as e:  # noqa: BLE001 -- fail closed on any read error
+        logger.warning("Could not read scan folders for a local delete: %s", scrub_paths(e))
+        raise HTTPException(status_code = 503, detail = "Could not read the scanned folders; try again")
+    return await asyncio.to_thread(_protected_roots, custom_folders)
+
+
+async def local_delete_plan_response(
+    path: str, row_id: str | None = None
+) -> LocalDeletePlanResponse:
+    """For the question before the delete below."""
+    account_access.require_installation_owner()
+    rows, others = await _listed_rows(path, LOCAL_SOURCES, row_id)
+    if rows[0].source == "ollama":
+        # Ollama's manifests decide which layers go; its tags own no folder.
+        return LocalDeletePlanResponse()
+    protected = await _protected_roots_or_503()
+    try:
+        plan = await asyncio.to_thread(_checked_plan, rows, others, protected)
+    except HTTPException as e:
+        return LocalDeletePlanResponse(refusal = str(e.detail))
+    except OSError as e:
+        logger.warning("Could not read a model before a delete: %s", scrub_paths(e))
+        return LocalDeletePlanResponse(refusal = "Studio could not read this folder; try again")
+    return LocalDeletePlanResponse(
+        file_count = len(plan.files),
+        size_bytes = plan.size_bytes,
+        kept = plan.kept[:3],
+        kept_count = len(plan.kept),
+        refusal = plan.refusal,
+    )
+
+
+def _foreign_in_trained(path: str) -> dict:
+    from utils.paths.storage_roots import exports_root, outputs_root
+
+    folder = Path(os.path.realpath(path))
+    roots = {Path(os.path.realpath(root)) for root in (outputs_root(), exports_root())}
+    # Of a link only the link goes.
+    if os.path.islink(path) or roots.isdisjoint(folder.parents):
+        return {}
+    return local_model_files.foreign_files(folder)
+
+
+async def trained_delete_plan_response(path: str) -> LocalDeletePlanResponse:
+    """Roots are the asking account's. A failed or slow read leaves the question as it is."""
+    try:
+        reading = asyncio.to_thread(_foreign_in_trained, path)
+        found = await asyncio.wait_for(reading, _FOREIGN_SECONDS)
+    except (OSError, RuntimeError, ValueError, asyncio.TimeoutError):
+        found = {}
+    return LocalDeletePlanResponse(foreign = list(found.items())[:3], foreign_count = len(found))
+
+
 async def delete_local_model_response(path: str, row_id: str | None = None) -> dict:
     account_access.require_installation_owner()
-    row = await _listed_row(path, LOCAL_SOURCES, row_id)
+    rows, others = await _listed_rows(path, LOCAL_SOURCES, row_id)
+    row = rows[0]
     target = Path(row.path)
     ollama_ref = await asyncio.to_thread(_ollama_ref, row) if row.source == "ollama" else None
     spellings = [row.path, os.path.realpath(row.path)]
@@ -221,18 +307,14 @@ async def delete_local_model_response(path: str, row_id: str | None = None) -> d
     if blocks:
         raise HTTPException(status_code = 400, detail = blocks)
 
-    # _load_custom_folders reads failure as "no folders", which would unprotect scan roots.
-    try:
-        custom_folders = await asyncio.to_thread(local_inventory.list_scan_folders)
-    except Exception as e:  # noqa: BLE001 -- fail closed on any read error
-        logger.warning("Could not read scan folders for a local delete: %s", scrub_paths(e))
-        raise HTTPException(status_code = 503, detail = "Could not read the scanned folders; try again")
-    protected = await asyncio.to_thread(_protected_roots, custom_folders)
+    protected = await _protected_roots_or_503()
+    plan = None
     try:
         if ollama_ref:
             await asyncio.to_thread(ollama.delete_ollama_model_ref, ollama_ref)
         else:
-            await asyncio.to_thread(_delete_blocking, target, protected)
+            plan = await asyncio.to_thread(_checked_plan, rows, others, protected)
+            await asyncio.to_thread(_delete_blocking, target, plan, protected)
             await asyncio.to_thread(_remove_mlx_copies, target)
     except HTTPException:
         raise
@@ -249,4 +331,12 @@ async def delete_local_model_response(path: str, row_id: str | None = None) -> d
 
         cache_inventory.invalidate_hf_cache_scans()
         invalidate_index()
-    return {"status": "deleted"}
+    if plan is None:
+        return {"status": "deleted"}
+    # Made after the question's plan: a file that arrived in between is in here.
+    return {
+        "status": "deleted",
+        "file_count": len(plan.files),
+        "kept": plan.kept[:3],
+        "kept_count": len(plan.kept),
+    }

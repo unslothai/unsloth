@@ -111,6 +111,7 @@ def _stream_along(module: Any, groups: list, base: dict, new: list) -> None:
         pinner = getattr(group, _BG_PIN_ATTR, None)
         if pinner is not None:
             pinner.wait(group)
+        waits = pinner is not None and pinner.pace.paused
         copies = _host_copies(group)
         for t in _group_tensors(group):
             if id(t) in base:
@@ -118,7 +119,7 @@ def _stream_along(module: Any, groups: list, base: dict, new: list) -> None:
             outside.pop(id(t), None)
             t.data = t.data.to(group.offload_device)
             for copy in copies:
-                if next(iter(copy.values())).is_pinned():
+                if waits or next(iter(copy.values())).is_pinned():
                     t.data = _pin_or_pageable(t.data)
                 copy[t] = (
                     t.data

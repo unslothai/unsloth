@@ -144,7 +144,6 @@ def _default_target(
     if account is not None:
         from core.training.account_jobs import run_account_child
         from utils.native_path_leases import run_without_native_path_secret
-
         run_without_native_path_secret(
             run_account_child,
             account = account,
@@ -155,16 +154,19 @@ def _default_target(
             config = config,
             **({"download_phase": download_phase} if download_phase is not None else {}),
         )
-        return
-    from utils.native_path_leases import run_without_native_path_secret
-
-    run_without_native_path_secret(
-        _run_diffusion_child,
-        event_queue = event_queue,
-        stop_queue = stop_queue,
-        config = config,
-        **({"download_phase": download_phase} if download_phase is not None else {}),
-    )
+    else:
+        from utils.native_path_leases import run_without_native_path_secret
+        run_without_native_path_secret(
+            _run_diffusion_child,
+            event_queue = event_queue,
+            stop_queue = stop_queue,
+            config = config,
+            **({"download_phase": download_phase} if download_phase is not None else {}),
+        )
+    # The service counts the run as active until this process is gone.
+    if mp.parent_process() is not None:
+        from utils.gpu_exit_drain import end_child_on_windows_rocm
+        end_child_on_windows_rocm()
 
 
 _METRIC_CAP = 4000

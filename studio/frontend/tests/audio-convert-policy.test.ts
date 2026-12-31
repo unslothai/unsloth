@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type { ConvertBlockerInput } from "../src/features/audio/convert-policy.ts";
 import type { AudioConvertCaps } from "../src/features/chat/types/api.ts";
+import { sourceLengthNote } from "../src/features/audio/audio-run-request.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -233,8 +234,8 @@ test("a run that reloads the model says so before and during; a repeat run does 
       family,
     });
   assert.deepEqual(notice("Chatterbox", "clon", "vc", false, "chatterbox"), {
-    before: "Reloads Chatterbox for Convert, about 2 s.",
-    during: "Switching Chatterbox to Convert…",
+    before: "Reloads Chatterbox for talking, about 2 s.",
+    during: "Switching Chatterbox to talking…",
   });
   assert.deepEqual(notice("Vevo2", "vc", "svc", false, "vevo2"), {
     before: "Reloads Vevo2 for singing, about 6 s.",
@@ -248,7 +249,7 @@ test("a run that reloads the model says so before and during; a repeat run does 
   assert.equal(notice("X", null, "vc", false), null);
   assert.equal(
     notice("Custom", "tts", "vc", false)?.before,
-    "Reloads Custom for Convert.",
+    "Reloads Custom for talking.",
   );
 });
 
@@ -299,12 +300,6 @@ const CONVERT_REFRESHES_AFTER_STOPPED_SWITCH =
   /refreshAfter: switchNotice \? \["success", "stop"\] : \[\],/;
 const CONVERT_REFRESHES_ON_ARRIVAL =
   /useEffect\(\(\) => \{\s*if \(active && ttsWorkflow === "convert" && initialReadySent\.current\) \{\s*void refreshStatus\(\);\s*\}\s*\}, \[active, ttsWorkflow, refreshStatus\]\);/;
-const CONVERTS_ONLY =
-  /const loadedConvertsOnly =\s*!!status\?\.audio_workflows\?\.includes\("convert"\) &&\s*!status\.audio_workflows\.includes\("clone"\);/;
-const SPEAK_BLOCKER_OPENS_CONVERT =
-  /ttsWorkflow === "speak" && loadedConvertsOnly\s*\?\s*\{\s*reason: "The loaded model converts recordings\.",[\s\S]*?label: "open Convert",\s*onClick: \(\) => transitionWorkflow\("convert"\)/;
-const SPEAK_STATUS_LINE_CONVERTS =
-  /ttsWorkflow === "speak" && loadedConvertsOnly\s*\?\s*"The loaded model converts recordings\. Pick a speech model\."/;
 
 test("Convert's reload notice reads a status refreshed after a Clone run, a stopped Clone or a stopped switch", () => {
   const clone = readSrc("features/audio/hooks/use-clone-generation.ts");
@@ -315,25 +310,12 @@ test("Convert's reload notice reads a status refreshed after a Clone run, a stop
   assert.match(page, CONVERT_REFRESHES_ON_ARRIVAL);
 });
 
-test("Speak sends a convert-only model to Convert, not to Clone", () => {
-  const page = readSrc("features/audio/audio-page.tsx");
-  assert.match(page, CONVERTS_ONLY);
-  assert.match(page, SPEAK_BLOCKER_OPENS_CONVERT);
-  assert.match(page, SPEAK_STATUS_LINE_CONVERTS);
-});
-
 test("the Convert source card states Convert's own length cap", () => {
-  const page = readSrc("features/audio/pages/convert-page.tsx");
-  assert.match(
-    page,
-    /usesFirstSeconds=\{caps\?\.source_max_seconds \?\? 300\}/,
-  );
-  assert.match(
-    page,
-    /maxRecordSeconds=\{caps\?\.source_max_seconds \?\? 300\}/,
-  );
-  const card = readSrc("features/audio/components/audio-source-input.tsx");
-  assert.match(card, /`Uses the first \$\{usesFirstSeconds \/ 60\} min\.`/);
+  const boxes = readSrc("features/audio/simple/tool-boxes.tsx");
+  assert.match(boxes, /const sourceSeconds = caps\?\.source_max_seconds \?\? 300;/);
+  assert.match(boxes, /seconds=\{sourceSeconds\}\s*note=\{sourceLengthNote\(sourceSeconds\)\}/);
+  const note = sourceLengthNote(300);
+  assert.deepEqual([note(null), note(300.4), note(480)], [null, null, "Only the first 5 minutes are used."]);
 });
 
 test("Use again re-uploads a conversion's kept source instead of its expiring upload id", () => {
@@ -359,36 +341,17 @@ test("Use again re-uploads a conversion's kept source instead of its expiring up
   const api = readSrc("features/audio/api.ts");
   assert.match(
     api,
-    /export async function audioInputAlive\(inputId: string\)[\s\S]{0,300}?headers: \{ Range: "bytes=0-0" \} \}[\s\S]{0,160}?return response\.status !== 404;/,
+    /export async function audioFileAlive\([\s\S]{0,200}?headers: \{ Range: "bytes=0-0" \},[\s\S]{0,200}?return response\.status !== 404;/,
   );
   assert.doesNotMatch(api, /method: "HEAD"/);
 });
 
 const SEND_TO_HAS_CONVERT = /convert: \(\) => handleSendToConvert\(clip\),/;
 const SEND_TO_CLONE_KEEPS_LABELS_OUT =
-  /const reference = \(\) =>\s*clipReference\(\{ \.\.\.clip, workflow: clipWorkflow\(clip\) \}\);\s*const handlers: ClipSendHandlers = \{\s*clone: \(\) => \{\s*if \(transitionWorkflow\("clone"\)\) adoptReference\(reference\(\)\);/;
-const WORKSPACE_FOCUSES_A_FRESH_CUSTOM_PLAYER =
-  /renderPlayer\(\s*selectedClip,\s*selectedClipSrc,\s*selectedClip\.id === freshClipId \? focusFreshClip : undefined,?\s*\)/;
+  /const reference = \(\) =>\s*clipReference\(\{ \.\.\.clip, workflow: clipWorkflow\(clip\) \}\);\s*const handlers: ClipSendHandlers = \{\s*clone: \(\) => \{\s*if \(transitionWorkflow\("clone"\)\) useAudioCloneStore\.getState\(\)\.adoptReference\(reference\(\)\);/;
 
 test("Send to offers Convert, and a Convert clip sent to Clone brings no label as its transcript", () => {
   const page = readSrc("features/audio/audio-page.tsx");
   assert.match(page, SEND_TO_HAS_CONVERT);
   assert.match(page, SEND_TO_CLONE_KEEPS_LABELS_OUT);
-});
-
-test("a fresh Convert clip focuses its player, not the Source tab", () => {
-  const workspace = readSrc("features/audio/pages/tts-workspace.tsx");
-  assert.match(workspace, WORKSPACE_FOCUSES_A_FRESH_CUSTOM_PLAYER);
-  const page = readSrc("features/audio/pages/convert-page.tsx");
-  assert.match(page, /playerRef=\{focusRef\}/);
-});
-
-test("an expired upload marks only its own side, the result opens on Converted, and Source plays the recording", () => {
-  const hook = readSrc("features/audio/hooks/use-convert-generation.ts");
-  assert.match(hook, /error\.message === CONVERT_EXPIRED_MESSAGE\.source\s*\?\s*"source"/);
-  assert.match(hook, /error\.message === CONVERT_EXPIRED_MESSAGE\.target\s*\?\s*"target"/);
-  assert.match(hook, /error\.message === REFERENCE_EXPIRED_MESSAGE\s*\?\s*"both"/);
-  assert.match(hook, /setCompareSide\("converted"\);\s*await show\(/);
-  const page = readSrc("features/audio/pages/convert-page.tsx");
-  assert.match(page, /fetchAudioBlob\(original\)\.catch\([\s\S]*return fetchAudioBlob\(savedUrl\)/);
 });

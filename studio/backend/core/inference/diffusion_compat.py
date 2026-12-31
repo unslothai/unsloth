@@ -34,6 +34,8 @@ from core.inference.diffusion_families import (
     gguf_flux2_inner_dim_from_header,
     resolve_local_gguf_child,
 )
+from utils.paths.path_utils import left_unread_in_a_list
+from utils.utils import hf_env_offline
 
 _GGUF_HEADER_BYTES = 256 * 1024
 _HEADER_TIMEOUT_SECONDS = 15
@@ -244,6 +246,8 @@ def _read_gguf_header(
         from huggingface_hub.utils import build_hf_headers, get_session
     except Exception:  # noqa: BLE001 — an unexpected hub layout leaves today's behaviour
         return b""
+    if hf_env_offline():
+        return b""
     max_bytes = _GGUF_HEADER_BYTES if max_bytes is None else max_bytes
     timeout_seconds = _HEADER_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
     buffer = bytearray()
@@ -332,8 +336,9 @@ def klein_base_for_pick(
     if got in (None, want):
         return base
     fits = [b for b in (fam.base_repo, *fam.named_variant_bases) if flux2_base_inner_dim(b) == got]
-    leaf = Path(str(gguf_filename)).name.lower()
-    undistilled = "klein-base" in (base or "").lower() or "base" in re.split(r"[^a-z0-9]+", leaf)
+    from .diffusion_file_recipe import named_base
+
+    undistilled = "klein-base" in (base or "").lower() or named_base(gguf_filename)
     return next((b for b in fits if ("klein-base" in b.lower()) == undistilled), base)
 
 
@@ -352,7 +357,7 @@ def flux2_inner_dim_for_pick(
     with _CACHE_LOCK:
         if key in _INNER_DIM_CACHE:
             return _INNER_DIM_CACHE[key]
-    if local is None and not allow_network:
+    if (local is None and not allow_network) or (local and left_unread_in_a_list(local)):
         return None
     if gguf_filename.lower().endswith(".safetensors"):
         inner_dim = _safetensors_flux2_inner_dim(repo_id, gguf_filename, token, local)
@@ -500,7 +505,7 @@ def _speech_probe_architecture(
             if expires_at is None or time.monotonic() < expires_at:
                 return arch
             del _SPEECH_ARCH_CACHE[key]
-    if local is None and not allow_network:
+    if (local is None and not allow_network) or (local and left_unread_in_a_list(local)):
         return None
     prefix = (
         _read_local_header(local)

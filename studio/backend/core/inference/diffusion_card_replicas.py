@@ -733,9 +733,11 @@ class ReplicaProcess:
     ) -> Any:
         from utils.account_context import current_account
 
+        from .diffusion_lora import _CACHE_ONLY
+
         account = dataclasses.asdict(current_account())
         with self._io_lock:
-            self.conn.send(("generate", dict(kwargs), account))
+            self.conn.send(("generate", dict(kwargs), account, _CACHE_ONLY.get()))
         reply = self._wait_reply(cancel, None, closed)
         kind = reply[0]
         if kind == "ok":
@@ -862,11 +864,13 @@ class _PrimaryOwner:
                     ", ".join(moved),
                     lane.ordinal,
                 )
+        short = 0
         try:
             need = pool.plan.need_mib
             if need is not None:
                 limit = replica_card_limit_mib(lane.ordinal)
                 if limit is None or int(need) > int(limit):
+                    short = int(need) - int(limit or 0)
                     raise RuntimeError(
                         f"cuda:{lane.ordinal}: {limit} MiB free after the reserve, the copy needs {need} MiB"
                     )
@@ -881,6 +885,8 @@ class _PrimaryOwner:
         except BaseException:
             if moved:
                 self._restore_after_failed_start(pool, lane, server, moved)
+            if short:
+                pool.short[lane.ordinal] = (short, replica_card_limit_mib(lane.ordinal) or 0)
             raise
         pool.note_started(lane.ordinal, time.monotonic() - started, info)
         return ReplicaLaneBackend(
@@ -970,6 +976,8 @@ class ImageReplicaPool(ReplicaPool):
         )
         self.started: dict[int, dict[str, Any]] = {}
         self.collapsed: dict[int, list[str]] = {}
+        # card -> (MiB the copy missed, MiB free after the reserve with the model's own parts back)
+        self.short: dict[int, tuple[int, int]] = {}
 
     def _pinned_load_lora_signature(self) -> tuple[tuple[str, float], ...]:
         from core.inference.diffusion import _load_lora_specs
@@ -977,6 +985,11 @@ class ImageReplicaPool(ReplicaPool):
         return load_lora_signature(
             _load_lora_specs(getattr(getattr(self, "state", None), "pipe", None))
         )
+
+    def _default_lora_signature(self) -> tuple[tuple[str, float], ...]:
+        from core.inference.diffusion import _default_lora_specs
+        from core.inference.diffusion_families import load_lora_signature
+        return load_lora_signature(_default_lora_specs(getattr(self.state, "pipe", None)))
 
     def _served_lora_signature(self) -> tuple[tuple[str, float], ...]:
         # Speed=Auto compiles a dense load adapter-free, so only adapter-free requests may use a replica.
@@ -1018,10 +1031,7 @@ class ImageReplicaPool(ReplicaPool):
         if expected is not None and expected != loaded_id:
             raise DiffusionModelReplacedError(expected, loaded_id)
         expected_loras = kwargs.get("expected_load_loras")
-        if (
-            expected_loras is not None
-            and tuple(expected_loras) != self._pinned_load_lora_signature()
-        ):
+        if expected_loras is not None and tuple(expected_loras) != self._default_lora_signature():
             raise DiffusionModelReplacedError(expected or loaded_id, loaded_id)
         require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
 
@@ -1066,10 +1076,12 @@ class ImageReplicaPool(ReplicaPool):
             self.started[int(ordinal)] = {"load_s": round(float(seconds), 1), **dict(info or {})}
 
     def run_request(self, kwargs: dict[str, Any]) -> Any:
-        return self.run(
-            kwargs,
-            primary_only = not replica_serves(kwargs, self._served_lora_signature()),
+        served = self._served_lora_signature()
+        # The load's own LoRAs too, while the first card holds those of one request.
+        on_copy = replica_serves(kwargs, served) or (
+            bool(served) and replica_serves(kwargs, self._default_lora_signature())
         )
+        return self.run(kwargs, primary_only = not on_copy)
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         from .diffusion_lora import LoraReloadRequiredError
@@ -1085,9 +1097,26 @@ class ImageReplicaPool(ReplicaPool):
         # Another copy would refuse for the same reason.
         return isinstance(exc, LoraReloadRequiredError)
 
+    def _room_is_back(self, lane: Any) -> bool:
+        limit = replica_card_limit_mib(lane.ordinal) or 0
+        if lane.ordinal in self.started:  # its start moved the model's own parts off the card
+            return limit >= (self.plan.need_mib or 0)
+        short, then = self.short.get(lane.ordinal, (0, 0))
+        return not short or limit - then >= short
+
     def _price_lane(self, lane: Any, host_room: Optional[int]) -> ReplicaPrice:
         card = f"cuda:{lane.ordinal}"
         need = self.plan.need_mib
+        from .diffusion_layer_split_plan import applied_layer_split
+
+        split = applied_layer_split(getattr(self.state, "pipe", None))
+        if split is not None and lane.ordinal in split.cards:
+            # Freeing the card would undo the split and leave its blocks there, so every primary render would fail.
+            return ReplicaPrice(
+                lane.ordinal,
+                False,
+                reason = f"the model is split layer by layer and needs {card}",
+            )
         # The card may still hold Automatic's companions; its memory is checked once they left (_start_replica).
         if need is not None and replica_card_limit_mib(lane.ordinal) is None:
             return ReplicaPrice(lane.ordinal, False, reason = f"free memory of {card} is unknown")

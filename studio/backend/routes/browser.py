@@ -24,7 +24,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from core.inference.tools import (
@@ -37,6 +37,7 @@ from core.inference.tools import (
 from core.inference.web_access_policy import normalize_domain
 from loggers import get_logger
 from utils.account_context import current_account
+from utils.lazy_model import BaseModel
 from routes.browser_cookies import (
     clear_cookies,
     cookie_header,

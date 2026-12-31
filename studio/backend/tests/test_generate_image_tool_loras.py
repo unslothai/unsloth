@@ -353,6 +353,12 @@ def _install_adapter(stem: str, keys) -> None:
     save_file({k: torch.zeros(2, 2) for k in keys}, str(path))
 
 
+def _install_klein(stem: str, keys, **meta) -> None:
+    _install_adapter(stem, keys)
+    path = diffusion_lora.loras_dir() / f"{stem}.json"
+    path.write_text(json.dumps({"families": ["flux.2-klein"], **meta}), encoding = "utf-8")
+
+
 TP_INT8 = {**LORA_STATUS, "transformer_quant": "int8", "tp_lora": True}
 _PLAIN = (
     "transformer.blocks.0.attn.to_q.lora_A.weight",
@@ -421,6 +427,134 @@ def test_a_swapped_out_generator_still_offers_its_loras(swapped):
     assert _offered_ids() == ["home-renovator"]
     swapped["engine"] = "sd_cpp"
     assert set(_offered_ids()) == {"home-renovator", "gguf-style"}
+
+
+class _Planner:
+    def __init__(self, with_lora):
+        self.with_lora, self.asked, self.online = with_lora, [], True
+
+    def download_plan(
+        self,
+        repo_id,
+        *,
+        loras = None,
+        transformer_quant = None,
+        **_kwargs,
+    ):
+        self.asked.append((transformer_quant, loras))
+        if not self.online:
+            return {"total_bytes": 0, "entries": [], "plan_failed": True}
+        missing = self.with_lora if loras else 0
+        if transformer_quant not in (None, "int8"):
+            missing = 7_751_109_744
+        return {"total_bytes": missing, "entries": [{"repo_id": repo_id}] if missing else []}
+
+
+@pytest.fixture
+def first_offer(swapped, monkeypatch):
+    from core.inference import media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    repo = "black-forest-labs/FLUX.2-klein-4B"
+    planner = _Planner(with_lora = 0)
+    swapped.update(missing = True, pick = MediaModelPick(repo, repo, None, "pipeline"))
+    monkeypatch.setattr(tool, "_LORA_LOADS", {}, raising = False)
+    monkeypatch.setattr(media_locality, "_SEARCHES", {})
+    monkeypatch.setattr(media_locality, "planners_for", lambda *a, **k: [planner])
+    monkeypatch.setattr(media_locality, "plan_gpu_ordinal", lambda *a, **k: None)
+    return planner
+
+
+def test_the_first_download_of_a_model_offers_the_users_own_lora(first_offer):
+    from core.inference import chat_media_swap as swap
+
+    _install_klein("sketch", _PLAIN, weight_default = 0.7)
+    _install("for-another-model")
+    assert _offered_ids() == ["sketch"]
+    assert (None, [("sketch", 0.7)]) in first_offer.asked
+    asked = len(first_offer.asked)
+    assert _offered_ids() == ["sketch"] and len(first_offer.asked) == asked
+    pick = swap.resolve_swap_pick("z")
+    assert swap._downloaded_build(pick, [{"id": "sketch", "weight": 0.7}]) == {}
+
+
+def _refusal(lora_id: str) -> str:
+    offers, about = tool._swap_loras("z")
+    with pytest.raises(ValueError) as refused:
+        tool._lora_selection([{"id": lora_id}], about, offers)
+    return str(refused.value)
+
+
+def test_a_lora_that_needs_a_download_is_refused_with_its_size(first_offer):
+    from core.inference import chat_media_swap as swap
+
+    first_offer.with_lora = 7_751_109_744
+    _install_klein("sketch", _PLAIN)
+    _install("for-another-model")
+    assert _offered_ids() == []
+    why = _refusal("sketch")
+    assert "full-size transformer" in why and "7.8 GB" in why and "Images page" in why
+    assert "install" not in why
+    assert "is built for z-image, not flux.2-klein" in _refusal("for-another-model")
+    assert "install and pick adapters" in _refusal("nobody-has-this")
+    with pytest.raises(swap.SwapUnavailable, match = "full-size transformer.*7.8 GB"):
+        swap._downloaded_build(swap.resolve_swap_pick("z"), [{"id": "sketch", "weight": 1.0}])
+
+
+def test_a_lora_on_joined_layers_does_not_hide_the_other_one(first_offer, monkeypatch):
+    joined = "transformer.single_transformer_blocks.0.attn.to_qkv.lokr_w1"
+    plan = first_offer.download_plan
+
+    def by_kind(
+        repo_id,
+        *,
+        loras = None,
+        **kwargs,
+    ):
+        first_offer.with_lora = 7_751_109_744 if loras and loras[0][0] == "joined" else 0
+        return plan(repo_id, loras = loras, **kwargs)
+
+    monkeypatch.setattr(first_offer, "download_plan", by_kind)
+    _install_klein("joined", (joined,))
+    _install_klein("sketch", _PLAIN)
+    assert _offered_ids() == ["sketch"]
+    assert "7.8 GB" in _refusal("joined")
+
+
+@pytest.mark.parametrize("scheme, offered", [("int8", ["sketch"]), (None, [])])
+def test_without_the_hub_the_file_on_disk_decides(
+    first_offer, swapped, monkeypatch, tmp_path, scheme, offered
+):
+    from contextlib import nullcontext
+
+    from core.inference import diffusion, diffusion_denoiser_prequant as seeds, media_locality
+    from core.inference.media_model_index import MediaModelPick
+
+    first_offer.online = False
+    planned = []
+    backend = SimpleNamespace(
+        _pipeline_planned_denoiser_scheme = lambda fam, **k: planned.append(k) or scheme,
+        _rocm_native_read_scope = lambda *_a: nullcontext(),
+    )
+    monkeypatch.setattr(diffusion, "get_diffusion_backend", lambda: backend)
+    monkeypatch.setattr(seeds, "denoiser_prequant_cached", lambda fam, s, **k: s == "int8")
+    _install_klein("sketch", _PLAIN)
+    assert _offered_ids() == offered
+    monkeypatch.setattr(media_locality, "snapshot_load_repo", lambda *_a: "org/klein")
+    (tmp_path / "model_index.json").write_text(
+        json.dumps({"_class_name": "Flux2KleinPipeline", "transformer": ["diffusers", "X"]})
+    )
+    swapped["pick"] = MediaModelPick(swapped["pick"].model_id, str(tmp_path), None, "pipeline")
+    assert _offered_ids() == offered
+    assert planned[-1]["base"] == planned[-1]["repo_id"] == "org/klein"
+    assert planned[0]["local_files_only"] and planned[0]["loras"] == [("sketch", 1.0)]
+
+
+def test_an_installed_lora_the_loaded_int8_model_lacks_is_not_called_missing(engine):
+    _install("sketch")
+    status = {**LORA_STATUS, "transformer_quant": "int8"}
+    with pytest.raises(ValueError, match = "is installed, but the loaded INT8 model"):
+        tool._lora_selection([{"id": "sketch"}], status)
 
 
 def test_a_swap_that_cannot_load_a_lora_offers_none(swapped, monkeypatch):

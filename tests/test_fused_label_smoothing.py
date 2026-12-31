@@ -2,9 +2,11 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import importlib.util
+import inspect
 import os
 import pathlib
 import re
+import types
 
 import pytest
 import torch
@@ -15,6 +17,7 @@ if not hasattr(zoo_ce, "unsloth_label_smoothing_override"):
     pytest.skip("unsloth_zoo without unsloth_label_smoothing_override", allow_module_level = True)
 
 from transformers import Trainer, TrainingArguments
+from transformers.trainer_pt_utils import LabelSmoother
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location(
@@ -136,6 +139,170 @@ def test_matches_stock_label_smoother(eps, num_items, tmp_path):
     for g, r in zip(grads, ref_grads):
         torch.testing.assert_close(g, r, rtol = 1e-6, atol = 1e-8)
     assert type(trainer.label_smoother).__name__ == "LabelSmoother"
+
+
+@pytest.mark.parametrize("way", ["fused", "stock_smoother", "plain_trainer", "switched_off"])
+def test_the_loss_is_averaged_over_the_whole_step(way, tmp_path, monkeypatch):
+    if way == "switched_off":
+        monkeypatch.setenv("UNSLOTH_LABEL_SMOOTHING_STEP_COUNT", "0")
+    if way == "stock_smoother":
+        monkeypatch.setenv("UNSLOTH_FUSED_LABEL_SMOOTHING", "0")
+    model = LlamaForCausalLM()
+    plain = way in ("plain_trainer", "switched_off")
+    trainer = _trainer(Trainer if plain else _FusedTrainer, model, 0.1, tmp_path)
+    trainer.model_accepts_loss_kwargs = True
+    if plain:
+        stock = trainer.compute_loss
+        trainer.compute_loss = lambda *args, **kwargs: fls.shift_missed_label_smoothing(
+            trainer, args[0], lambda: stock(*args, **kwargs), kwargs["num_items_in_batch"]
+        )
+    active = int((_batch()["labels"][:, 1:] != -100).sum())
+    mean, grads = _loss_and_grads(trainer, model, active)
+    step, step_grads = _loss_and_grads(trainer, model, torch.tensor(2 * active))
+    old = "num_items_in_batch" not in inspect.signature(LabelSmoother.__call__).parameters
+    share = 1.0 if way == "switched_off" and old else 0.5
+    torch.testing.assert_close(step, share * mean, rtol = 1e-6, atol = 1e-6)
+    for g, half in zip(grads, step_grads):
+        torch.testing.assert_close(half, share * g, rtol = 1e-5, atol = 1e-8)
+    assert type(trainer.label_smoother) is LabelSmoother
+
+
+def _repaired(
+    trainer,
+    model,
+    num_items,
+    batch = None,
+):
+    batch = _batch() if batch is None else batch
+    call = lambda: Trainer.compute_loss(trainer, model, dict(batch), False, num_items)
+    return fls.shift_missed_label_smoothing(trainer, model, call, num_items)
+
+
+@pytest.mark.parametrize("ignore", [VOCAB - 1, -1])
+def test_another_ignore_index_keeps_the_mean_of_each_micro_batch(ignore, tmp_path):
+    model = LlamaForCausalLM()
+    trainer = _trainer(Trainer, model, 0.1, tmp_path, average_tokens_across_devices = True)
+    trainer.model_accepts_loss_kwargs = True
+    trainer.label_smoother = LabelSmoother(epsilon = 0.1, ignore_index = ignore)
+    batch = _batch()
+    labels = batch["labels"].clamp(max = VOCAB - 2)
+    batch["labels"] = labels.masked_fill(_batch()["labels"] == -100, ignore)
+    shifted = batch["labels"][:, 1:].reshape(-1)
+    logits = model(batch["input_ids"], batch["attention_mask"])["logits"][:, :-1]
+    mean = torch.nn.functional.cross_entropy(
+        logits.reshape(-1, logits.shape[-1]), shifted, ignore_index = ignore, label_smoothing = 0.1
+    )
+    count = (batch["labels"] != -100).sum()
+    torch.testing.assert_close(_repaired(trainer, model, count, batch), mean)
+    trainer.args.gradient_accumulation_steps = 4
+    torch.testing.assert_close(_repaired(trainer, model, 4 * count, batch), mean / 4)
+    with torch.no_grad():
+        torch.testing.assert_close(_repaired(trainer, model, count, batch), mean)
+    batch["labels"].fill_(ignore)
+    assert _repaired(trainer, model, count, batch).item() == 0
+
+
+@pytest.mark.parametrize("tp_size", [None, 1, 2])
+@pytest.mark.parametrize("n_gpu", [1, 2])
+def test_another_ignore_index_undoes_the_factor_of_the_trainer(n_gpu, tp_size, tmp_path):
+    model = LlamaForCausalLM()
+    trainer = _trainer(Trainer, model, 0.1, tmp_path, average_tokens_across_devices = True)
+    trainer.model_accepts_loss_kwargs = True
+    batch = _batch()
+    batch["labels"] = batch["labels"].masked_fill(batch["labels"] == -100, -1)
+    trainer.label_smoother = LabelSmoother(epsilon = 0.1, ignore_index = -1)
+    mean = _repaired(trainer, model, torch.tensor(27), batch)
+    layout = tp_size and types.SimpleNamespace(
+        tp_size = tp_size, cp_size = 1, sp_size = 1, sp_backend = None, sp_enabled = False
+    )
+    trainer.args._n_gpu = n_gpu
+    trainer.accelerator = types.SimpleNamespace(
+        num_processes = 4, parallelism_config = layout, unwrap_model = lambda model, **kwargs: model
+    )
+    torch.testing.assert_close(_repaired(trainer, model, torch.tensor(27), batch), mean)
+    with torch.no_grad():
+        torch.testing.assert_close(_repaired(trainer, model, torch.tensor(27), batch), mean)
+
+
+def _loss_with_its_own_index(
+    outputs,
+    labels,
+    num_items_in_batch = None,
+    ignore_index = 7,
+):
+    return None
+
+
+def _loss_without_one(
+    outputs,
+    labels,
+    num_items_in_batch = None,
+):
+    return None
+
+
+def test_added_labels_take_the_index_the_loss_skips():
+    plain, masked = torch.tensor([[1, 2]]), torch.tensor([[-100, 2]])
+
+    def index(labels = plain, **trainer):
+        return fls.ignore_index_in_force(types.SimpleNamespace(**trainer), labels)
+
+    smoother = LabelSmoother(epsilon = 0.1, ignore_index = 60)
+    assert index() == index(label_smoother = None, compute_loss_func = None) == -100
+    assert index(label_smoother = LabelSmoother(epsilon = 0.1)) == -100
+    assert index(label_smoother = smoother) == 60
+    assert index(label_smoother = smoother, compute_loss_func = "non-None value") == 60
+    assert index(label_smoother = smoother, compute_loss_func = _loss_with_its_own_index) == 7
+    assert index(compute_loss_func = _loss_without_one) is None
+    assert index(masked, compute_loss_func = _loss_without_one) == -100
+    collator = types.SimpleNamespace(label_pad_token_id = 5)
+    assert index(compute_loss_func = _loss_without_one, data_collator = collator) == 5
+
+
+def test_a_smoother_subclass_runs_on_every_transformers(tmp_path):
+    class Doubled(LabelSmoother):
+        def __call__(
+            self,
+            model_output,
+            labels,
+            shift_labels = False,
+            **kwargs,
+        ):
+            return 2 * super().__call__(model_output, labels, shift_labels, **kwargs)
+
+    model = LlamaForCausalLM()
+    trainer = _trainer(Trainer, model, 0.1, tmp_path)
+    trainer.model_accepts_loss_kwargs = True
+    count = torch.tensor(30)
+    stock = _repaired(trainer, model, count)
+    trainer.label_smoother = Doubled(epsilon = 0.1)
+    torch.testing.assert_close(_repaired(trainer, model, count), 2 * stock)
+
+
+def test_a_micro_batch_without_targets_adds_nothing(tmp_path):
+    model = LlamaForCausalLM()
+    trainer = _trainer(Trainer, model, 0.1, tmp_path)
+    trainer.model_accepts_loss_kwargs = True
+    batch = _batch()
+    batch["labels"] = torch.full_like(batch["labels"], -100)
+    loss = _repaired(trainer, model, torch.tensor(5), batch)
+    loss.backward()
+    assert loss.item() == 0
+    assert all(not p.grad.any() for p in model.parameters() if p.grad is not None)
+
+
+def test_evaluation_averages_over_the_predicted_tokens(tmp_path):
+    model = LlamaForCausalLM()
+    trainer = _trainer(Trainer, model, 0.1, tmp_path)
+    trainer.model_accepts_loss_kwargs = True
+    batch = _batch()
+    batch["labels"] = batch["input_ids"].clone()
+    with torch.no_grad():
+        mean = Trainer.compute_loss(trainer, model, dict(batch))
+        count = torch.tensor(batch["labels"].numel())
+        got = _repaired(trainer, model, count, batch)
+    old = "num_items_in_batch" not in inspect.signature(LabelSmoother.__call__).parameters
+    torch.testing.assert_close(got, mean if old else mean * 8 / 9)
 
 
 def test_fallback_when_forward_skips_fused_ce(tmp_path):

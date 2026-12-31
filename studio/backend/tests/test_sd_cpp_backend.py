@@ -644,7 +644,8 @@ def test_download_plan_refuses_a_pick_native_cannot_serve():
         )
 
 
-def test_asset_specs_flux2_klein_selects_encoder_by_variant():
+def test_asset_specs_flux2_klein_selects_encoder_by_variant(monkeypatch):
+    monkeypatch.setattr("core.inference.sd_cpp_args.apple_silicon_machine", lambda: False)
     b = SdCppDiffusionBackend(engine = _FakeEngine())
     fam = detect_family("flux.2-klein")
 
@@ -2607,7 +2608,7 @@ class _RedrawServer(_FakeServer):
         import base64
 
         self.payloads.append(payload)
-        _kw["on_step"]("  7/13 - 1.00s/it")
+        _kw["on_step"]("  7/12 - 1.00s/it")
         if on_preview is not None:
             on_preview({"step": 1, "pass": 0, "b64_json": "QUJD"})
             self.seen = self.backend.generate_progress()
@@ -2623,6 +2624,15 @@ def _redraw_backend(family = "z-image"):
     return b, server
 
 
+def _server_redraw_steps(payload):
+    import numpy as np
+
+    steps, strength = payload["sample_params"]["sample_steps"], np.float32(payload["strength"])
+    if strength >= 1:
+        return steps
+    return min(int(np.float32(steps) * strength), steps - 1) + 1
+
+
 def test_native_redraw_workflows_follow_the_family_and_the_server():
     redraw = ["img2img", "upscale", "inpaint", "outpaint"]
     b, server = _redraw_backend()
@@ -2636,13 +2646,97 @@ def test_native_transform_takes_the_source_shape_and_the_strength():
     b, server = _redraw_backend()
     out = b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, strength = 0.4)
     sent = server.payloads[-1]
-    assert (sent["width"], sent["height"], sent["strength"]) == (512, 384, 0.4)
+    assert (sent["width"], sent["height"]) == (512, 384)
+    assert _server_redraw_steps(sent) == 2
     assert sent["init_image"].startswith("data:image/png;base64,") and "mask_image" not in sent
     assert out["workflow"] == "img2img"
     b.generate(prompt = "x", steps = 20, seed = 1, init_image = _RED, strength = 0.6)
-    assert (server.seen["step"], server.seen["total_steps"]) == (7, 13)
+    assert (server.seen["step"], server.seen["total_steps"]) == (7, 12)
     b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, upscale = 2.0)
     assert (server.payloads[-1]["width"], server.payloads[-1]["height"]) == (1024, 768)
+
+
+def test_native_transform_at_four_steps_still_sees_the_source():
+    b, server = _redraw_backend("flux.1")
+    b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, strength = 0.75)
+    assert _server_redraw_steps(server.payloads[-1]) == 3
+
+
+@pytest.mark.parametrize("steps", [1, 4, 8, 9, 16, 20, 25, 50])
+def test_native_strength_runs_the_steps_that_diffusers_runs(steps):
+    from core.inference.diffusion_hires import RULE_FLOW, steps_run
+    b, server = _redraw_backend()
+    for strength in (n / 20 for n in range(1, 21)):
+        b.generate(prompt = "x", steps = steps, seed = 1, init_image = _RED, strength = strength)
+        ran = _server_redraw_steps(server.payloads[-1])
+        assert ran == steps_run(steps, strength, RULE_FLOW), strength
+        assert server.seen["total_steps"] == ran
+
+
+def _start(shift, share):
+    return shift * share / (1 + (shift - 1) * share)
+
+
+def test_the_prompt_enhancer_makes_room_for_the_size_that_is_drawn(monkeypatch):
+    from core.inference import diffusion_hires, flux3_prompt_upsampler as pup
+
+    asked = []
+    monkeypatch.setattr(pup, "make_room_for_render", lambda pixels, _cancel: asked.append(pixels))
+    b, server = _redraw_backend("flux.3-klein")
+    b.generate(prompt = "x", steps = 4, seed = 1, init_image = _RED, upscale = 2.0)
+    sent = server.payloads[-1]
+    assert asked == [sent["width"] * sent["height"]]
+    # Hires fix draws the target, not the requested base.
+    plan = types.SimpleNamespace(target = (1536, 1536), refine_steps = 4)
+    monkeypatch.setattr(diffusion_hires, "plan_sd_cpp", lambda *_a, **_k: plan)
+
+    def _drawn(*_a, **_k):
+        raise RuntimeError("drawn")
+
+    monkeypatch.setattr(b, "_generate_server", _drawn)
+    with pytest.raises(RuntimeError, match = "drawn"):
+        b.generate(prompt = "x", steps = 4, seed = 1, width = 1024, height = 1024, hires = object())
+    assert asked[1:] == [1536 * 1536]
+
+
+@pytest.mark.parametrize("steps", [1, 4, 8, 16, 28, 50])
+def test_native_upscale_with_flux3_klein_starts_where_z_image_starts(steps):
+    b, server = _redraw_backend("flux.3-klein")
+    job = dict(prompt = "x", steps = steps, seed = 1, init_image = _RED, upscale = 2.0)
+    before = [0.0]
+    for strength in (n / 20 for n in range(2, 20)):
+        out = b.generate(**job, strength = strength)
+        sent = server.payloads[-1]
+        levels = sent["sample_params"]["custom_sigmas"]
+        assert sent["strength"] == 1.0 and out["workflow"] == "upscale"
+        assert levels[0] == pytest.approx(_start(3, strength)) and levels[-1] == 0.0
+        assert levels == sorted(levels, reverse = True)
+        # One step into the model's own schedule, then as many as it spends below that level.
+        own = [_start(16, 1 - i / steps) for i in range(steps)]
+        assert len(levels) - 1 == 1 + sum(level < levels[0] - 1e-9 for level in own)
+        assert len(levels) - 1 <= bk._redraw_steps(steps, strength)
+        assert sent["sample_params"]["sample_steps"] == len(levels) - 1
+        assert server.seen["total_steps"] == len(levels) - 1
+        assert levels[0] > before[0] and len(levels) >= len(before)
+        before = levels
+    b.generate(**job, strength = 1.0)
+    full = server.payloads[-1]
+    assert (full["strength"], full["sample_params"]["sample_steps"]) == (1.0, steps)
+    assert "custom_sigmas" not in full["sample_params"]
+
+
+def test_native_upscale_levels_are_for_flux3_klein_upscale_only():
+    b, server = _redraw_backend("flux.3-klein")
+    b.generate(prompt = "x", steps = 16, seed = 1, init_image = _RED, strength = 0.6)
+    assert "custom_sigmas" not in server.payloads[-1]["sample_params"]
+    b.generate(prompt = "x", steps = 16, seed = 1, init_image = _RED, upscale = 2.0)
+    levels = server.payloads[-1]["sample_params"]["custom_sigmas"]
+    assert levels == pytest.approx([0.6176, 0.4347, 0.0], abs = 1e-4)
+    for family in ("z-image", "qwen-image", "flux.1"):
+        b, server = _redraw_backend(family)
+        b.generate(prompt = "x", steps = 16, seed = 1, init_image = _RED, upscale = 2.0)
+        assert "custom_sigmas" not in server.payloads[-1]["sample_params"]
+        assert _server_redraw_steps(server.payloads[-1]) == 6
 
 
 def test_native_inpaint_restores_everything_outside_the_mask():
@@ -2683,6 +2777,21 @@ def test_native_live_preview_reaches_progress_and_can_be_turned_off():
 def test_status_native_reports_supports_controlnet_false():
     b = _loaded_backend()
     assert b.status()["supports_controlnet"] is False
+
+
+def test_the_native_engine_gets_the_models_text_unless_a_request_names_one():
+    engine = _FakeEngine()
+    backend = _loaded_backend("chroma", engine = engine)
+    default = backend.status()["default_negative_prompt"]
+    assert default.startswith("This low quality greyscale")
+    for asked, sent in (
+        (dict(guidance = 3.5), default),
+        (dict(guidance = 3.5, negative_prompt = "rain"), "rain"),
+        (dict(guidance = 3.5, negative_prompt = ""), None),
+        (dict(guidance = 1.0), None),
+    ):
+        out = backend.generate(prompt = "a sloth", seed = 7, **asked)
+        assert (engine.calls[-1][1].negative_prompt, out["negative_prompt"]) == (sent, sent)
 
 
 def test_native_negative_prompt_reaches_sd_cli_only_when_cfg_runs():
@@ -3551,13 +3660,23 @@ def test_a_lost_vulkan_device_moves_the_prompt_and_the_decode_off_the_card(monke
     assert b._cpu_backend_forced is False and not persisted
 
 
-@pytest.mark.parametrize("step, moves", [(0, True), (2, False), (4, True)])
-def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatch, step, moves):
+@pytest.mark.parametrize(
+    "gen, moves",
+    [
+        (dict(total_steps = 4, step = 0), True),
+        (dict(total_steps = 4, step = 2), False),
+        (dict(total_steps = 4, step = 4), True),
+        (dict(total_steps = 8, step = 4, passes = (4, 4)), True),
+        (dict(total_steps = 8, step = 6, passes = (4, 4), pass_index = 1, pass_offset = 4), False),
+        (dict(total_steps = 8, step = 8, passes = (4, 4), pass_index = 1, pass_offset = 4), True),
+    ],
+)
+def test_a_device_lost_between_the_steps_keeps_the_decode_on_the_card(monkeypatch, gen, moves):
     b, events, _persisted = _repeated_device_loss_backend(monkeypatch, losses = 1)
     monkeypatch.setattr(bk, "_cpu_vae_tile_size", lambda *_a: 768)
     flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024")
     object.__setattr__(b._state, "offload_flags", flags)
-    b._gen = bk._SdGen(total_steps = 4, step = step)
+    b._gen = bk._SdGen(**gen)
     forgotten = []
     monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     images, _seeds = b._generate_server(b._state, **_gen_kwargs())

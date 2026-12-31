@@ -7,6 +7,7 @@ from contextlib import closing
 import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
+from starlette.datastructures import State
 
 from auth import policy
 from storage import studio_db
@@ -37,6 +38,27 @@ ACTORS = ("owner", "right", "wrong", "unauthenticated", "deactivated")
 def _accounts_may_run_git(monkeypatch):
     """A runner with an old kernel cannot confine git, and would refuse an account its own history."""
     monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_UNCONFINED_TOOLS", "1")
+
+
+@pytest.fixture(autouse = True)
+def _own_image_queue(monkeypatch):
+    """The seeded jobs never run, and a later test in this process would find them."""
+    monkeypatch.setattr("routes.inference._image_queue", None)
+
+
+_APPS = {}
+
+
+def _app_for(router):
+    if id(router) not in _APPS:
+        app = FastAPI()
+        app.include_router(router, prefix = "/matrix")
+        # Holding the router stops its id from being reused by a new object.
+        _APPS[id(router)] = (router, app)
+    app = _APPS[id(router)][1]
+    app.state = State()
+    assert not app.dependency_overrides and not app.user_middleware
+    return app
 
 
 def matrix_parameters():
@@ -93,9 +115,7 @@ def test_object_route_account_matrix(case, actor, request):
             conn.commit()
         policy.invalidate_account_cache()
 
-    app = FastAPI()
-    app.include_router(case.router, prefix = "/matrix")
-    with TestClient(app, raise_server_exceptions = False) as client:
+    with TestClient(_app_for(case.router), raise_server_exceptions = False) as client:
         response = client.request(
             case.method,
             "/matrix" + format_path(case.path, params),
@@ -127,9 +147,7 @@ def test_owner_can_still_use_own_resource(case, accounts):
     initialize_workspaces(accounts)
     factory = FACTORIES[case.key]
     params = seed_resource(factory, accounts["unsloth"])
-    app = FastAPI()
-    app.include_router(case.router, prefix = "/matrix")
-    with TestClient(app, raise_server_exceptions = False) as client:
+    with TestClient(_app_for(case.router), raise_server_exceptions = False) as client:
         response = client.request(
             case.method,
             "/matrix" + format_path(case.path, params),

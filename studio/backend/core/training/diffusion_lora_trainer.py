@@ -1028,12 +1028,16 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
     try:
         cfg = _config_from_dict(config).normalized()
         trainer = get_trainer(cfg.resolved_family)
+        from utils.large_file_maps import install as _open_files_larger_than_ram
         from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
         _keep_torch_bmm_working()
+        _open_files_larger_than_ram()
+        from core._gtx10_attention import attend_in_float32_on_gtx10
         from core._triton_guard import ensure_triton_builds
 
         ensure_triton_builds()
+        attend_in_float32_on_gtx10()
         if cfg.num_gpus > 1 and getattr(trainer, "__name__", "") != "run_dit_lora_training":
             on_event(
                 {
@@ -1051,13 +1055,18 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
             trainer(cfg, on_event = report, should_stop = should_stop)
     except Exception as exc:  # noqa: BLE001 -- surfaced to the parent as an error event
         import traceback
+        from utils.code_integrity import failed_import_message
 
+        said = str(exc)
+        # diffusers and transformers raise a RuntimeError from the ImportError.
+        if isinstance(exc, ImportError) or isinstance(exc.__cause__, ImportError):
+            said = failed_import_message(exc, "Training", said)
         # The diffusion service reads ``message``, the generic worker reads ``error``.
         event_queue.put(
             {
                 "type": "error",
-                "message": str(exc),
-                "error": str(exc),
+                "message": said,
+                "error": said,
                 "stack": traceback.format_exc(limit = -20),
                 "ts": time.time(),
             }

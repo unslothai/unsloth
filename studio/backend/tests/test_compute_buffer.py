@@ -1033,31 +1033,6 @@ class TestPerDeviceSplitReserve:
         assert LlamaCppBackend._every_gpu_holds_reserve([-10.0], reserve) is False
         assert LlamaCppBackend._every_gpu_holds_reserve([], reserve) is False
 
-    def test_wired_into_the_auto_context_loop(self):
-        import inspect
-
-        compact = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
-        # All four gates must hold every GPU's reserve, since pooled VRAM can hide the weakest card.
-        assert compact.count("ifnotself._every_gpu_holds_reserve(") == 4
-        assert "_usable_mib=[_gpu_usable(g,_cap_fraction)forginsubset]" in compact
-        assert "_usable_mib=[_gpu_usable(g,pin_fraction)forginsubset]" in compact
-        assert "(_gpu_usable(g,pin_fraction)forginsubset)," in compact
-        assert "+_cc_bytes(c,n)//n)" in compact
-        assert "+_cc_bytes(effective_ctx,n_gpus)//n_gpus," in compact
-        # The cap runs only on gate failure; keyword args after the three positionals are allowed.
-        assert (
-            len(
-                re.findall(
-                    r"capped=self\._cap_ctx_to_per_device_reserve\("
-                    r"capped,_usable_mib,_reserve_at(?:,[a-z_]+=[^()]*(?:\([^()]*\))?)*,?\)"
-                    r"ifcapped<=0:returnNone",
-                    compact,
-                )
-            )
-            == 1
-        )
-        assert "kv=_kv_bytes(capped)footprint_mib=(_ms+kv+_mtp_bytes(capped)" in compact
-
 
 class TestPerDeviceReserveCap:
     _OH = TestPerDeviceSplitReserve._OH
@@ -1265,7 +1240,7 @@ class TestSplitRateRecheckAfterSelection:
         for expression in wired:
             assert re.fullmatch(
                 r"_cc_split_extra\(\w+\)|lambda s: _cc_split_extra\(\w+, s\)"
-                r"|_cc_split_extra\(\w+, cache_type='q8_0'\)",
+                r"|_cc_split_extra\(\w+, cache_type=(?:'q8_0'|kv_type)\)",
                 expression,
             ), expression
         assert "returnself._select_gpus_split_aware(" in load

@@ -101,10 +101,14 @@ def test_the_version_is_read_once_per_minute_not_per_turn():
 
 def test_llama_server_reads_its_template_not_the_vllm_version():
     ep_mod._served_templates.clear()
+    ep_mod._published_efforts.clear()
     [body], reads = _send("0.31.0", provider_type = "llama_cpp", reasoning_effort = "xhigh")
-    # /props here names no template, so the level falls back to low | medium | high (#22192).
+    # Neither /props nor /models names a level here, so it falls back to low | medium | high (#22192).
     assert body["reasoning_effort"] == "high"
-    assert [read.split("?")[0] for read in reads] == ["http://127.0.0.1:8000/props"]
+    assert [read.split("?")[0] for read in reads] == [
+        "http://127.0.0.1:8000/props",
+        "http://127.0.0.1:8000/v1/models",
+    ]
 
 
 def test_preserve_thinking_rides_beside_enable_thinking():

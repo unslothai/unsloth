@@ -8,6 +8,14 @@ import weakref
 
 import torch
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 __all__ = [
     "own_8bit_enabled",
     "patch_bitsandbytes_optimizers",
@@ -127,7 +135,7 @@ def _installed_decay_order(device):
             s1, s2 = torch.zeros(1, **f32), torch.zeros(1, **f32)
             update("adam", g, p, s1, 0.9, 1e-8, 1, 0.5, state2 = s2, beta2 = 0.999, weight_decay = 0.5)
             value = p.item()
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         return "retry"
     except Exception:
         return "retry" if _tracing() else "unknown"
@@ -190,7 +198,7 @@ def _installed_lion_decay(device):
             update("lion", g, p, s1, 0.9, 0.0, 1, 0.5, None, 0.99, weight_decay = 0.5)
             value = p.item()
             return "decoupled" if value == 0.75 else ("l2" if value == 0.5 else "unknown")
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         return "retry"
     except Exception:
         return "unknown"
@@ -619,7 +627,7 @@ def _paged_alias(t, device):
         try:
             with torch.cuda.device(device):
                 raw = torch.as_tensor(_ManagedMapping(t), device = device)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception:
             raw = None
@@ -798,6 +806,23 @@ def _flush_pending_clip(optimizer):
         _stand_in().flush_pending_clip(optimizer)
 
 
+def _launch_fits(device):
+    return device is None or (
+        (not _rocm() or _rocm_arch_ok(device)) and match_installed_decay_order(device)
+    )
+
+
+def multi_tensor_launch(device):
+    """The one launch for all Adam weights of bitsandbytes' optimizers on `device`; None: bitsandbytes steps them."""
+    if not own_8bit_enabled() or torch.compiler.is_compiling() or not _launch_fits(device):
+        return None
+    from bitsandbytes.optim.optimizer import Optimizer2State, Optimizer8bit
+
+    return functools.partial(
+        _stand_in()._multi_tensor_launch, base2 = Optimizer2State, base8 = Optimizer8bit
+    )
+
+
 def _route_step(base2, base8):
     # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, dropping this wrapper.
     def step(self, closure = None):
@@ -830,10 +855,9 @@ def _route_step(base2, base8):
                 ),
                 None,
             )
-            if (
-                device is None
-                or ((not _rocm() or _rocm_arch_ok(device)) and match_installed_decay_order(device))
-            ) and _stand_in()._multi_tensor_step(self, base2 = base2, base8 = base8):
+            if _launch_fits(device) and _stand_in()._multi_tensor_step(
+                self, base2 = base2, base8 = base8
+            ):
                 ROUTED["multi_tensor"] += 1
                 launched = self.__dict__.get("_unsloth_multi_tensor_device")
                 if launched is not None and getattr(self, "is_paged", False):

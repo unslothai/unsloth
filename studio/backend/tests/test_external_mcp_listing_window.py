@@ -40,6 +40,7 @@ def _route(
     api_type = "chat_completions",
     engine = None,
     template = None,
+    saved = {},
     **overrides,
 ):
     """Runs the external route for a saved custom connection until it selects tools or enters the loop."""
@@ -88,6 +89,7 @@ def _route(
             "api_type": api_type,
             "display_name": "Saved connection",
             "is_enabled": True,
+            **saved,
         },
     )
     monkeypatch.setattr(inf, "resolve_provider_api_key_or_400", lambda *a, **k: "k")
@@ -188,6 +190,55 @@ def test_only_supported_engines_keep_a_stable_listing_between_matches(
         thread_id = "chat",
     )
     assert run.mcp_match_exchange == ({} if stable else None)
+
+
+@pytest.mark.parametrize(
+    "provider_type, api_type, hold, stable",
+    [
+        ("custom", "chat_completions", True, True),
+        ("vllm", "chat_completions", True, True),
+        ("ollama", "chat_completions", True, True),
+        ("custom", "chat_completions", False, False),
+        ("custom", "responses", True, False),
+        ("mistral", "chat_completions", True, False),
+    ],
+)
+def test_a_saved_connection_can_ask_for_a_stable_listing(
+    tmp_path, monkeypatch, provider_type, api_type, hold, stable
+):
+    from auth import storage as auth_storage
+    from models.providers import ProviderCreate, ProviderUpdate
+    from routes import providers
+    from storage import providers_db
+
+    async def select(*args, **kwargs):
+        return [_SEARCH_SPEC]
+
+    monkeypatch.setattr(auth_storage, "DB_PATH", tmp_path / "auth.db")
+    monkeypatch.setattr(providers_db, "studio_db_path", lambda: tmp_path / "studio.db")
+    monkeypatch.setattr(providers_db, "_schema_ready", set())
+    signed_in = dict(credential = ("alice", None), via_api_key = False)
+    new = ProviderCreate(
+        provider_type = provider_type,
+        display_name = "Mine",
+        base_url = "http://127.0.0.1:8080/v1",
+        api_type = api_type,
+        hold_mcp_tools = hold,
+    )
+    created = _drive(providers.create_provider_config(new, **signed_in))
+    renamed = ProviderUpdate(display_name = "Renamed")
+    _drive(providers.update_provider_config(created.id, renamed, **signed_in))
+    saved = providers_db.get_provider(created.id)
+    monkeypatch.setattr(tools_mod, "mcp_match_exchange", lambda messages, tools: None)
+    run = _route(
+        monkeypatch,
+        65_536,
+        select = select,
+        api_type = api_type,
+        saved = saved,
+        thread_id = "chat",
+    )
+    assert run.mcp_match_exchange == ({"may_drop_calls": True} if stable else None)
 
 
 _OPENS_NO_THOUGHT_AFTER_TOOLS = """{%- for m in messages %}<{{ m.role }}>{{ m.content }}

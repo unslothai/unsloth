@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference import load_tuning  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("qwen4_4090_ubatch")
@@ -31,6 +32,8 @@ def keeps(monkeypatch):
         backend = "cuda",
         link = 31.5,
         env = None,
+        architecture = "qwen4exp",
+        picked_q8 = False,
         **kw,
     ):
         monkeypatch.setattr(lc, "_x86_64_linux", lambda: linux)
@@ -43,20 +46,31 @@ def keeps(monkeypatch):
             LlamaCppBackend, "_planned_gpus_host_link", classmethod(lambda c, g: link)
         )
         plan = dict(
-            architecture = "qwen4exp",
             model_path = Q4,
             detected_gpus = [(0, free_mib)],
             gpu_indices = None,
             tensor_parallel = False,
             binary = "llama-server",
         )
-        return LlamaCppBackend()._qwen4_4090_keeps_ubatch_2048(**{**plan, **kw}, env = env or {})
+        backend_under_test = LlamaCppBackend()
+        backend_under_test._architecture = architecture
+        setup = load_tuning.QWEN4_PICKED_Q8 if picked_q8 else load_tuning.QWEN4_4090
+        return backend_under_test._timed_on(setup, **{**plan, **kw}, env = env or {})
 
     return ask
 
 
 def test_the_timed_sizes(keeps):
     assert keeps(23200) and keeps(23500) and keeps(23500, gpu_indices = [0])
+
+
+def test_picked_8_bit_kv_keeps_it_on_an_empty_card(keeps):
+    assert keeps(24100, picked_q8 = True) and not keeps(24100)
+    assert not keeps(23200, picked_q8 = True)
+    assert not keeps(24201, picked_q8 = True)
+    assert keeps(24126, picked_q8 = True, card = "NVIDIA GeForce RTX 3090")
+    assert not keeps(24100, picked_q8 = True, card = "NVIDIA RTX A5000")
+    assert not keeps(24100, picked_q8 = True, env = {SWITCH: "0"})
 
 
 @pytest.mark.parametrize(
@@ -96,7 +110,16 @@ def plans(tmp_path_factory):
         "f23200": _card("GeForce RTX 4090", "8.9", 24564, 23200),
         "f23500": _card("GeForce RTX 4090", "8.9", 24564, 23500),
         "r3090": _card("GeForce RTX 3090", "8.6", 24576, 23200),
+        "r3090_f22700": _card("GeForce RTX 3090", "8.6", 24576, 22700),
+        "f22700": _card("GeForce RTX 4090", "8.9", 24564, 22700),
         "ada4500": _card("RTX 4500 Ada Generation", "8.9", 24570, 23200),
+        "q8": _card("GeForce RTX 4090", "8.9", 24564, 24100, kv = "q8_0"),
+        "q8_4chats": _card("GeForce RTX 4090", "8.9", 24564, 24180, kv = "q8_0"),
+        "q8_3090": _card("GeForce RTX 3090", "8.6", 24576, 24126, kv = "q8_0"),
+        "q4": _card("GeForce RTX 4090", "8.9", 24564, 24100, kv = "q4_0"),
+        "auto": _card("GeForce RTX 4090", "8.9", 24564, 24100),
+        "q8_f23200": _card("GeForce RTX 4090", "8.9", 24564, 23200, kv = "q8_0"),
+        "q8_2048": _card("GeForce RTX 4090", "8.9", 24564, 24100, kv = "q8_0", n_ubatch = 2048),
     }
     cell = "cuda-{}|qwen4_35b_a3b_q4kxl|v24|g4|r64|{}"
     ids = {k: cell.format("linux", k) for k in profiles}
@@ -121,10 +144,74 @@ def test_a_4090_with_a_desktop_keeps_the_launch_of_a_fuller_card(plans, free, ct
     assert new[0]["env_added"] == fuller[0]["env_added"]
 
 
-@pytest.mark.parametrize("cell", ["f22900", "r3090", "ada4500", "win"])
+def test_picked_8_bit_kv_keeps_the_micro_batch_of_an_rtx_3090(plans):
+    new, old = plans["q8_3090"]
+    assert [H.flag(r[2], "--ubatch-size") for r in (new, old)] == ["2048", "1536"]
+    assert int(H.flag(new[2], "-c")) >= int(H.flag(old[2], "-c"))
+    env = new[0]["env_added"]
+    assert env["LLAMA_MOE_PROMPT_CHAIN"] == "1"
+    assert not any(k.startswith("LLAMA_KV_LEND") for k in env)
+
+
+@pytest.mark.parametrize("cell", ["r3090_f22700", "f22700"])
+def test_8_bit_kv_that_auto_takes_keeps_the_prompt_chain_without_lending(plans, cell):
+    row = plans[cell][0]
+    assert [H.flag(row[2], f) for f in ("--cache-type-k", "--ubatch-size")] == ["q8_0", "2048"]
+    env = row[0]["env_added"]
+    assert env["LLAMA_MOE_PROMPT_CHAIN"] == "1" and "LLAMA_KV_LEND" not in env
+
+
+def test_picked_8_bit_kv_keeps_every_setting_of_the_default_launch(plans):
+    (new, old), (auto, _), (typed, _) = (plans[k] for k in ("q8", "auto", "q8_2048"))
+    assert [H.flag(r[2], "--ubatch-size") for r in (auto, new, old)] == ["2048", "2048", "1536"]
+    assert H.flag(new[2], "-c") == H.flag(old[2], "-c") == "233728"
+    assert H.flag(new[2], "--cache-type-k") == "q8_0"
+    env = new[0]["env_added"]
+    # This switch belongs to 8-bit K/V; Auto takes 16-bit K/V on this card.
+    assert env == {**auto[0]["env_added"], "LLAMA_QSA_PROMPT_RANGE": "1"} != old[0]["env_added"]
+    assert "LLAMA_MOE_PROMPT_CHAIN" in env
+    assert typed[2] == new[2] and typed[0]["env_added"] == new[0]["env_added"]
+
+
+def test_picked_8_bit_kv_on_a_fuller_card_is_what_auto_picks_there(plans):
+    (picked, _), (auto, _) = plans["q8_f23200"], plans["f23200"]
+    assert picked[2] == auto[2] and picked[0]["env_added"] == auto[0]["env_added"]
+
+
+@pytest.mark.parametrize("cell", ["f22900", "r3090", "ada4500", "win", "q8_4chats", "q4"])
 def test_other_launches_do_not_move(plans, cell):
     new, old = plans[cell]
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]
+
+
+def test_the_untimed_cell_starts_four_chats(plans):
+    assert H.flag(plans["q8_4chats"][0][2], "--parallel") == "4"
+
+
+@pytest.fixture(scope = "module")
+def flaky(tmp_path_factory):
+    """8-bit K/V picked on an x8 link, which is read again each time, with one link reading failing."""
+    H.needs_fork()
+    q8 = {**_card("GeForce RTX 4090", "8.9", 24564, 24100, kv = "q8_0"), "width": 8}
+    profiles = {f"read{n}": {**q8, "link_reads_fail": [n]} for n in range(7)}
+    ids = {k: f"cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r64|{k}" for k in profiles}
+    (rows,) = H.plan_variants(
+        tmp_path_factory.mktemp("flaky"),
+        [(list(ids.values()), {}, {"LAUNCH_PLAN_RELEASE": "1"})],
+        profiles,
+    )
+    return {k: rows[i] for k, i in ids.items()}
+
+
+def test_a_failed_link_reading_does_not_undo_picked_8_bit_kv(flaky):
+    # Readings count from 1, so none fails in read0. The first one is what allows 2048.
+    settled = flaky["read0"]
+    assert H.flag(settled[2], "--ubatch-size") == "2048"
+    assert "LLAMA_MOE_PROMPT_CHAIN" in settled[0]["env_added"]
+    assert H.flag(flaky["read1"][2], "--ubatch-size") == "1536"
+    for n in range(2, 7):
+        row = flaky[f"read{n}"]
+        assert row[2] == settled[2] and row[0]["env_added"] == settled[0]["env_added"], n
 
 
 @pytest.fixture(scope = "module")

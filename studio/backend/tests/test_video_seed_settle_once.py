@@ -6,6 +6,7 @@ import time
 import types
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 torch = pytest.importorskip("torch")
 
@@ -26,7 +27,7 @@ class _Card:
         self.free_mib = free_mib
         self.total_mib = total_mib
         monkeypatch.setattr(dm, "snapshot_device_memory", self._read)
-        monkeypatch.setattr(time, "sleep", self._sleep)
+        monkeypatch.setattr(time, "sleep", own_thread_sleep(self._sleep))
 
     def _read(self, _target):
         self.reads += 1

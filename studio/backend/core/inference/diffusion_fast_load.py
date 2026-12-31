@@ -15,6 +15,7 @@ import time
 from typing import Any, Iterable, Iterator, Optional, Sequence
 
 from . import card_room_ahead, page_read_ahead
+from .diffusion_load_stop import raise_if_load_stopped
 
 PREFETCH_ENV = "UNSLOTH_DIFFUSION_PREFETCH"
 # "0" also reads chunks already in the page cache.
@@ -140,9 +141,9 @@ def _residency_map(path: str) -> Any:
     if not sys.platform.startswith("linux") or not _switch_on(PREFETCH_SKIP_CACHED_ENV):
         return None
     try:
-        import mmap
+        from utils.large_file_maps import private_view
         with open(path, "rb") as handle:
-            return mmap.mmap(handle.fileno(), 0, access = mmap.ACCESS_COPY)
+            return private_view(handle.fileno(), os.path.getsize(path))
     except Exception:  # noqa: BLE001
         return None
 
@@ -878,7 +879,9 @@ def mapped_tensors_to_device(tensors: Sequence[Any], device: Any) -> Optional[li
         ring = iter(_ring_copy([t for t, ok in zip(tensors, held) if not ok], device))
         return [t.to(device) if ok else next(ring) for t, ok in zip(tensors, held)]
     except Exception:  # noqa: BLE001
-        return None
+        pass
+    raise_if_load_stopped()
+    return None
 
 
 def _commit_room_mib() -> Optional[int]:
@@ -898,6 +901,7 @@ def _host_room_for(nbytes: int, device: Any = None) -> tuple[bool, str]:
     """Windows counts the ring's device copies on an integrated GPU against RAM plus page file."""
     from utils.hardware import rocm_windows_apu_own_free_bytes
 
+    from .llama_cpp import _windows_pagefile_state
     from .safetensors_pread import pressure_decision
     from .windows_free_pages import _RESERVE_MIB
 
@@ -906,6 +910,10 @@ def _host_room_for(nbytes: int, device: Any = None) -> tuple[bool, str]:
         commit = _commit_room_mib()
         if commit is not None and commit - (nbytes >> 20) >= _RESERVE_MIB:
             return True, f"{own / 1024**3:.1f} GiB of the GPU's own memory are free"
+        pagefile = _windows_pagefile_state()
+        # A page file that was not read may still grow.
+        if commit is not None and pagefile is not None and not pagefile.partly_unread:
+            return False, f"Windows can only promise {commit / 1024:.1f} GiB more"
     pressure, reason = pressure_decision(nbytes)
     return not pressure, reason
 
@@ -968,6 +976,7 @@ def _ring_copy(
                 for index, (src8, dst8, offset, size) in enumerate(jobs):
                     slot = index % buffers
                     pending.pop(index).result()
+                    raise_if_load_stopped()
                     dst8[offset : offset + size].copy_(staging[slot][:size], non_blocking = True)
                     event = torch.cuda.Event()
                     event.record(stream)
@@ -1040,12 +1049,14 @@ def upload_mapped(
             )
         return {id(src): dst for src, dst in zip(mapped, copies)}
     except Exception as exc:  # noqa: BLE001 - each group still copies its own weights
-        if logger is not None:
-            logger.warning("diffusion.fast_upload: groups copy one by one (%s)", exc)
-        return {}
+        failure = str(exc)
     finally:
         if reader is not None:
             reader.close()
+    raise_if_load_stopped()
+    if logger is not None:
+        logger.warning("diffusion.fast_upload: groups copy one by one (%s)", failure)
+    return {}
 
 
 def _same_device(a: Any, b: Any) -> bool:
@@ -1061,6 +1072,25 @@ def _same_device(a: Any, b: Any) -> bool:
     return index_a == index_b
 
 
+def _file_views(modules: Sequence[Any], device: Any) -> Any:
+    try:
+        if _windows_rocm_igpu_ring(device):
+            from utils.hardware import rocm_windows_apu_own_free_bytes
+
+            from .mapped_file_read import mapped_file_read_enabled, read_only_file_views
+
+            own = rocm_windows_apu_own_free_bytes(device)
+            if own is not None and mapped_file_read_enabled():
+                total = sum(
+                    t.numel() * t.element_size() for t in _upload_candidates(modules, device)
+                )
+                if total <= own:
+                    return read_only_file_views(modules)
+    except Exception:  # noqa: BLE001
+        pass
+    return contextlib.nullcontext(0)
+
+
 @contextlib.contextmanager
 def fast_upload(
     modules: Sequence[Any],
@@ -1068,6 +1098,12 @@ def fast_upload(
     *,
     logger: Any = None,
 ) -> Iterator[int]:
+    with _file_views(modules, device), _upload(modules, device, logger) as staged:
+        yield staged
+
+
+@contextlib.contextmanager
+def _upload(modules: Sequence[Any], device: Any, logger: Any) -> Iterator[int]:
     staged: dict[int, tuple[Any, Any]] = {}
     mode = copies = None
     failed = False
@@ -1154,9 +1190,7 @@ def fast_upload(
                             else "",
                         )
     except Exception as exc:  # noqa: BLE001 - the stock .to() still runs inside the block
-        if logger is not None:
-            logger.warning("diffusion.fast_upload: falling back to the stock copy (%s)", exc)
-        failed = True
+        failure, failed = str(exc), True
     if failed:
         # Out here the traceback no longer holds the partial device copies.
         staged, mode, copies = {}, None, None
@@ -1165,6 +1199,9 @@ def fast_upload(
             torch.cuda.empty_cache()
         except Exception:  # noqa: BLE001
             pass
+        raise_if_load_stopped()
+        if logger is not None:
+            logger.warning("diffusion.fast_upload: falling back to the stock copy (%s)", failure)
     if mode is None:
         yield 0
         if ahead:

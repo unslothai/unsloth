@@ -334,12 +334,7 @@ def canonical_request(
     request_payload: dict[str, Any],
     roleplay: Optional[dict[str, Any]] = None,
 ) -> tuple[str, str]:
-    request_json = json.dumps(
-        request_payload,
-        sort_keys = True,
-        separators = (",", ":"),
-        ensure_ascii = False,
-    )
+    request_json = json.dumps(request_payload, separators = (",", ":"), ensure_ascii = False)
     identity = {
         "threadId": thread_id,
         "userMessageId": user_message_id,
@@ -523,6 +518,7 @@ def _sync_assistant_status_locked(
     status: str,
     quote_cut: bool = False,
     repeating: bool = False,
+    token_limit: bool = False,
 ) -> None:
     row = conn.execute(
         """SELECT r.assistant_message_id, r.finish_reason, m.metadata_json
@@ -548,7 +544,9 @@ def _sync_assistant_status_locked(
     elif status == "failed":
         metadata["incomplete"] = {"reason": "interrupted"}
     elif status == "completed":
-        if repeating:
+        if token_limit:
+            metadata["incomplete"] = {"reason": "token_limit"}
+        elif repeating:
             metadata["incomplete"] = {"reason": "repeating"}
         elif row["finish_reason"] == "length":
             metadata["incomplete"] = {"reason": "length"}
@@ -571,6 +569,7 @@ def create_run(
     assistant_message_id: str,
     request_payload: dict[str, Any],
     roleplay: Optional[dict[str, Any]] = None,
+    claude_parent: Optional[str] = None,
 ) -> tuple[dict[str, Any], bool]:
     request_json, request_hash = canonical_request(
         thread_id = thread_id,
@@ -626,6 +625,7 @@ def create_run(
 
         metadata = {
             **({"roleplay": roleplay} if roleplay else {}),
+            **({"claudeParent": claude_parent} if claude_parent else {}),
             "generationRunId": run_id,
             "generationSeq": 0,
             "generationStatus": "queued",
@@ -991,6 +991,7 @@ def finish_run(
     pending_events: Iterable[ChatGenerationEventInput] = (),
     quote_cut: bool = False,
     repeating: bool = False,
+    token_limit: bool = False,
 ) -> dict[str, Any] | None:
     if status not in TERMINAL_STATUSES:
         raise ValueError(f"Invalid terminal status: {status}")
@@ -1026,7 +1027,7 @@ def finish_run(
                WHERE id=?""",
             (status, finish_reason, error, completed, completed, run_id),
         )
-        _sync_assistant_status_locked(conn, run_id, status, quote_cut, repeating)
+        _sync_assistant_status_locked(conn, run_id, status, quote_cut, repeating, token_limit)
         updated = conn.execute(
             f"{_SELECT_RUN} WHERE id=?",
             (run_id,),

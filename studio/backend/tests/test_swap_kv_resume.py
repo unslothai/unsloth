@@ -27,6 +27,7 @@ if _TESTS_DIR not in sys.path:
 
 from test_active_generations import _route_gate, _stub_unload_backends  # noqa: E402
 from test_diffusion_routes import client  # noqa: E402,F401
+from test_video_routes import _ample_cpu_host_ram  # noqa: E402,F401 -- fixture
 
 
 class _FakeLlama:
@@ -466,8 +467,9 @@ def _video_client(monkeypatch):
     import core.inference.video as video_module
     from auth.authentication import authenticated_via_api_key, get_current_subject
     from routes.video import router as video_router
-    from test_video_routes import _FakeBackend
+    from test_video_routes import _FakeBackend, host_with_enough_ram
 
+    host_with_enough_ram(monkeypatch)
     backend = _FakeBackend()
     monkeypatch.setattr(video_module, "get_video_backend", lambda: backend)
     app = FastAPI()
@@ -1068,7 +1070,9 @@ def test_a_save_that_lands_as_the_unload_times_out_is_deleted(env, monkeypatch):
 @pytest.fixture
 def three_byte_cap(monkeypatch):
     import core.inference.llama_cpp as llama_cpp
+
     monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_MAX_BYTES", 3)
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", 0, raising = False)
     monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
 
 

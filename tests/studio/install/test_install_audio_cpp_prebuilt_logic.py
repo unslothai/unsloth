@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[3]
 MODULE_PATH = PACKAGE_ROOT / "studio" / "install_audio_cpp_prebuilt.py"
@@ -1813,7 +1814,7 @@ def _windows_refuses_the_new_tree(monkeypatch, times):
 
     for module in (M, M.core):
         monkeypatch.setattr(module, "os", FakeOs())
-    monkeypatch.setattr(M.core.time, "sleep", waits.append)
+    monkeypatch.setattr(M.core.time, "sleep", own_thread_sleep(waits.append))
     return waits
 
 
@@ -1872,7 +1873,7 @@ def test_ctrl_c_while_waiting_puts_the_old_runtime_back(monkeypatch, tmp_path):
     def ctrl_c(_delay):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(M.core.time, "sleep", ctrl_c)
+    monkeypatch.setattr(M.core.time, "sleep", own_thread_sleep(ctrl_c))
     with pytest.raises(KeyboardInterrupt):
         _main_install(monkeypatch, tmp_path, _release(tmp_path, CPU_ZIP), "--force")
     assert _tree_digest(root) == before
@@ -3503,3 +3504,27 @@ def test_windows_wheels_without_cufft_install_only_llamas_wheels(monkeypatch, tm
     installs = _windows_chat_only_host(monkeypatch, tmp_path, (), pip_adds = LLAMA_CU13)
     assert M._windows_runtime_from_wheels(13, cufft = False) is True
     assert installs == [("nvidia-cuda-runtime", "nvidia-cublas")]
+
+
+@pytest.mark.parametrize(
+    "driver, repo, expected",
+    [
+        ((12, 2), M.DEFAULT_REPO, "cpu"),
+        ((12, 3), M.DEFAULT_REPO, "cpu"),
+        ((12, 4), M.DEFAULT_REPO, "cuda"),
+        ((13, 0), M.DEFAULT_REPO, "cuda"),
+        # Another publisher may build its kernels in the old format.
+        ((12, 2), "somebody/audio.cpp", "cuda"),
+    ],
+)
+def test_an_nvidia_driver_older_than_550_gets_the_cpu_build(monkeypatch, driver, repo, expected):
+    monkeypatch.setattr(M.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(M, "nvidia_driver_cuda_version", lambda: driver)
+    monkeypatch.setattr(M, "_nvidia_has_prebuilt_arch", lambda: True)
+    monkeypatch.setattr(M, "_nvidia_gpu_present", lambda: True)
+    monkeypatch.setattr(M, "_repo", lambda: repo)
+    assert M.detect_accelerator() == expected
+    if expected == "cpu":
+        hint = M._nvidia_driver_hint()
+        assert hint.startswith(M.CPU_FALLBACK_LINE)
+        assert f"CUDA {driver[0]}.{driver[1]}" in hint and "550 or newer" in hint

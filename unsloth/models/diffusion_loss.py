@@ -8,6 +8,7 @@ import os
 import torch
 import torch.nn.functional as F
 
+from ..kernels.fast_lora import tokens_mm
 from ._compute_device import compute_device
 
 __all__ = [
@@ -214,7 +215,7 @@ class _ChunkedCrossEntropy(torch.autograd.Function):
             if need_h:
                 grad_hidden[start : start + take] = (dz @ weight)[:take]
             if need_w:
-                grad_w += (dz.t() @ h).float()
+                grad_w += tokens_mm(dz.t(), h).float()
             if grad_b is not None:
                 grad_b += dz.sum(0).float()
         if grad_w is not None:

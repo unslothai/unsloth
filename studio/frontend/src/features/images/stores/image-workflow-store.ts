@@ -16,11 +16,11 @@ export interface AdapterDeployRequest {
 /** `supported` null = nothing loaded: all selectable. */
 interface ImageWorkflowState {
   workflow: WorkflowId;
+  autoPicked: boolean;
   pageMode: "create" | "train";
   supported: WorkflowId[] | null;
-  navExpanded: boolean;
-  setNavExpanded: (expanded: boolean) => void;
   setWorkflow: (id: WorkflowId) => void;
+  autoPickWorkflow: (id: WorkflowId) => void;
   setPageMode: (mode: "create" | "train") => void;
   setSupported: (ids: WorkflowId[] | null) => void;
   pendingDeploy: AdapterDeployRequest | null;
@@ -32,11 +32,11 @@ interface ImageWorkflowState {
 
 export const useImageWorkflowStore = create<ImageWorkflowState>((set, get) => ({
   workflow: "create",
+  autoPicked: false,
   pageMode: "create",
   supported: null,
-  navExpanded: false,
-  setNavExpanded: (navExpanded) => set({ navExpanded }),
-  setWorkflow: (workflow) => set({ workflow, pageMode: "create" }),
+  setWorkflow: (workflow) => set({ workflow, pageMode: "create", autoPicked: false }),
+  autoPickWorkflow: (workflow) => set({ workflow, pageMode: "create", autoPicked: true }),
   setPageMode: (pageMode) => set({ pageMode }),
   setSupported: (supported) => set({ supported }),
   pendingDeploy: null,

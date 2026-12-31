@@ -81,32 +81,33 @@ async def scene(
 
     await context.route(f"{BASE_URL}/api/**", api)
     page = await context.new_page()
-    pending = set()
-    page.on("request", lambda request: pending.add(request.url))
-    page.on("requestfinished", lambda request: pending.discard(request.url))
-    page.on("requestfailed", lambda request: pending.discard(request.url))
     page.on("pageerror", lambda error: print(f"Browser error: {error}", flush = True))
     page.on(
         "console",
         lambda message: print(message.text, flush = True) if message.type == "error" else None,
     )
-    await page.goto(URL, wait_until = "domcontentloaded", timeout = 90_000)
-    print("Page loaded", flush = True)
-    try:
-        await page.wait_for_selector("button", timeout = 60_000)
-    except Exception:
-        print(f"Pending requests: {sorted(pending)}", flush = True)
-        print(await page.locator("body").inner_text(), flush = True)
-        raise
+    async with (
+        page.expect_request_finished(
+            lambda r: r.url.endswith("/api/rag/server-source-folders"), timeout = 60_000
+        ),
+        page.expect_request_finished(lambda r: "/api/rag/linked-folders?" in r.url, timeout = 60_000),
+    ):
+        await page.goto(URL, wait_until = "domcontentloaded", timeout = 90_000)
+    await expect(page.get_by_role("main")).to_be_visible()
     add = page.get_by_role("button", name = "Add folder", exact = True)
     if not available:
-        await expect(add).to_be_disabled()
+        await expect(add).to_have_count(0)
+        await expect(page.get_by_role("heading", name = "Source folders")).to_have_count(0)
     else:
         await expect(add).to_be_enabled()
         await add.click()
         dialog = page.get_by_role("dialog", name = "Link a server folder")
         await expect(dialog).to_be_visible()
-        assert await dialog.evaluate("el => el.getBoundingClientRect().right <= innerWidth")
+        right, screen = await dialog.evaluate(
+            "async el => { await Promise.all(el.getAnimations().map(a => a.finished));"
+            " return [el.getBoundingClientRect().right, innerWidth]; }"
+        )
+        assert right <= screen, (right, screen)
         await page.screenshot(path = str(output / f"{width}-picker.png"), animations = "disabled")
         await dialog.get_by_role("button", name = "Manuals").click()
         await expect(dialog).not_to_be_visible()

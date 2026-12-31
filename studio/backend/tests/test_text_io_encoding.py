@@ -25,7 +25,7 @@ def _shared_setup_1(__file__):
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 
 # Shipped plugins under plugins/*/src are runtime source, so only builds are skipped.
-_SKIPPED_DIRS = ("node_modules", "build", "tests", "__pycache__")
+_SKIPPED_DIRS = ("node_modules", "build", "tests", "__pycache__", "unsloth_compiled_cache")
 
 # Vendored packages are byte-identical to their wheel and get UTF-8 open via their loader.
 _UTF8_BY_LOADER = {"vendor/laya": "core/systemone/laya_runtime.py"}

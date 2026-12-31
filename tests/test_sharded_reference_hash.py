@@ -15,9 +15,12 @@ if _CHILD:
     os.environ.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)
 
 import ast  # noqa: E402
+import contextlib  # noqa: E402
 import hashlib  # noqa: E402
 import importlib.util  # noqa: E402
 import sys  # noqa: E402
+import types  # noqa: E402
+import weakref  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -158,6 +161,75 @@ def test_plain_models_hash_as_in_trl_without_whole_copies(monkeypatch):
         assert rl._sharded_reference_hash(_trl_hash_module, model) == expected
     assert max(sizes) == 16 << 20 < 4 * model.table.numel()
     assert 0 < max(copies) <= 1 << 22
+
+
+class _DiskLayer(torch.nn.Module):
+    """A layer whose weights live on disk, as offload_layers keeps it when RAM is short."""
+
+    deferring = False
+
+    def __init__(self, seed, live):
+        super().__init__()
+        self.seed, self.live, self.reads = seed, live, 0
+        self.register_buffer("scale", torch.ones(2))
+
+    def _save_to_state_dict(self, state, prefix, keep_vars):
+        super()._save_to_state_dict(state, prefix, keep_vars)
+        if self.deferring:
+            weights = [torch.empty(256, 4, dtype = torch.bfloat16, device = "meta")] * 2
+        else:
+            self.reads += 1
+            table = torch.randn(2048, generator = torch.Generator().manual_seed(self.seed))
+            table = table.bfloat16()
+            self.live.append(weakref.ref(table.untyped_storage()))
+            self.most[0] = max(self.most[0], sum(ref() is not None for ref in self.live))
+            weights = table.view(2, 256, 4)
+        for name, weight in zip(("a", "z"), weights):
+            state[f"{prefix}{name}.weight"] = weight
+
+
+def test_layers_on_disk_are_read_one_at_a_time(monkeypatch):
+    from unsloth.models import gguf_packed, rl
+
+    live = []
+    _DiskLayer.most = [0]
+    model = _plain_model()
+    model.layers = torch.nn.ModuleList([_DiskLayer(i, live) for i in range(12)])
+    model.also = model.layers[3]
+    model._unsloth_block_swap = types.SimpleNamespace(
+        blocks = [types.SimpleNamespace(modules = (layer,)) for layer in model.layers]
+    )
+
+    @contextlib.contextmanager
+    def deferred():
+        monkeypatch.setattr(_DiskLayer, "deferring", True)
+        yield
+        monkeypatch.setattr(_DiskLayer, "deferring", False)
+
+    monkeypatch.setattr(gguf_packed, "_deferred_swapped_reads", deferred)
+    expected = _trl_hash_module(model)
+
+    def run():
+        live.clear()
+        _DiskLayer.most[0] = 0
+        for layer in model.layers:
+            layer.reads = 0
+        assert rl._sharded_reference_hash(_trl_hash_module, model) == expected
+        return _DiskLayer.most[0], [layer.reads for layer in model.layers]
+
+    assert run() == (1, [1, 1, 1, 2] + [1] * 8)
+    monkeypatch.setenv("UNSLOTH_STREAM_REF_HASH", "0")
+    assert run()[0] == 13
+    monkeypatch.delenv("UNSLOTH_STREAM_REF_HASH")
+
+    # Names that only a hook of the whole model makes: TRL's own function takes over.
+    def rename(module, state, prefix, metadata):
+        for key in [key for key in state if key.startswith("layers.5.")]:
+            state["moved." + key] = state.pop(key)
+
+    model.register_state_dict_post_hook(rename)
+    expected = _trl_hash_module(model)
+    assert run()[0] == 13
 
 
 def _worker(rank, world, port, queue):

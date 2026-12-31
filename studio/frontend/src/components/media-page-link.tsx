@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import {
-  FlimSlateIcon,
-  ImageIcon,
-  LibrariesIcon,
-} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
@@ -16,12 +11,11 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import type { LibraryTab } from "@/features/library";
-import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ArrowRightIcon } from "lucide-react";
 
 export const HEADER_ICON_BUTTON =
-  "flex size-[calc(30px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:text-white";
+  "flex size-[calc(30px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:hover:text-white";
 
 export function MediaPageLink({
   to,
@@ -129,48 +123,5 @@ export function MediaPageLink({
         </TooltipContent>
       </Tooltip>
     </>
-  );
-}
-
-export function LibraryPageLink({
-  tab,
-  labelClassName,
-  arrowClassName,
-  iconOnly,
-}: {
-  tab: LibraryTab;
-  labelClassName?: string;
-  arrowClassName?: string;
-  iconOnly?: boolean;
-}) {
-  const t = useT();
-  return (
-    <MediaPageLink
-      to="/library"
-      libraryTab={tab}
-      label={t("shell.navigation.library")}
-      tooltip={t("studio.goToLibrary")}
-      icon={LibrariesIcon}
-      labelClassName={labelClassName}
-      arrowClassName={arrowClassName}
-      iconOnly={iconOnly}
-    />
-  );
-}
-
-export function SiblingMediaPageLink({ to }: { to: "/images" | "/video" }) {
-  const t = useT();
-  const label = t(
-    to === "/images" ? "shell.navigation.images" : "shell.navigation.video",
-  );
-  return (
-    <MediaPageLink
-      to={to}
-      label={label}
-      icon={to === "/images" ? ImageIcon : FlimSlateIcon}
-      tooltip={label}
-      iconOnly={true}
-      iconArrow={true}
-    />
   );
 }

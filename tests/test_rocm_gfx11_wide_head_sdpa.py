@@ -3,6 +3,7 @@
 
 """Linux ROCm gfx11 (#25195): newer wheels compute fused heads wider than 256 wrong."""
 
+import contextlib
 import sys
 import types
 
@@ -65,6 +66,7 @@ def linux_rocm(monkeypatch, tmp_path):
             "get_device_properties",
             lambda d: types.SimpleNamespace(gcnArchName = archs[torch.device(d).index]),
         )
+        monkeypatch.setattr(torch.cuda, "device", contextlib.nullcontext)
         empty = torch.empty
         monkeypatch.setattr(
             torch, "empty", lambda *a, device = None, **k: queries.append(device) or empty(*a, **k)
@@ -149,6 +151,29 @@ def test_mixed_cards_are_judged_one_by_one(linux_rocm, sdpa_log):
         q = _on_card(index)
         F.scaled_dot_product_attention(q, q, q)
     assert [s == MATH_ONLY for s in sdpa_log] == [False, True, False]
+
+
+def test_a_card_is_judged_while_another_one_is_current(linux_rocm, sdpa_log, monkeypatch):
+    linux_rocm([GFX1201, GFX1151], ["gfx1036", "gfx1151"])
+    current = [0]
+
+    @contextlib.contextmanager
+    def device(card):
+        before, current[0] = current[0], torch.device(card).index
+        yield
+        current[0] = before
+
+    monkeypatch.setattr(torch.cuda, "device", device)
+    for kernel in ("flash", "efficient"):
+        monkeypatch.setattr(
+            torch.backends.cuda,
+            f"can_use_{kernel}_attention",
+            lambda params, debug: current[0] == 1,
+        )
+    assert fixes.fix_rocm_wide_head_sdpa() is True
+    q = _on_card(1)
+    F.scaled_dot_product_attention(q, q, q)
+    assert [s == MATH_ONLY for s in sdpa_log] == [True] and current == [0]
 
 
 def test_an_override_to_gfx11_counts(linux_rocm, monkeypatch):

@@ -9,6 +9,7 @@ export {
 export { LinkedFoldersManager } from "./components/linked-folders-manager";
 export { RetrievalSettingsSection } from "./components/retrieval-settings-section";
 export { ThreadDocumentsBar } from "./components/thread-documents-bar";
+export type { RagDocumentScope } from "./components/use-rag-documents";
 export {
   deleteDocument,
   getDocumentFileUrl,
@@ -17,6 +18,7 @@ export {
 } from "./api/rag-api";
 export {
   failedIngestions,
+  filesOutsideProject,
   saveMarkdownAsProjectSource,
 } from "./api/save-markdown-source";
 export {

@@ -514,6 +514,7 @@ def enumerate_dep_usage(head_pkg: dict, head_lock: dict) -> dict[str, list]:
         "type_pkg_kept": [],
         "type_pkg_orphan": [],
     }
+    read_rows_once(sorted(name for name in decl if not name.startswith("@types/")))
     for name in sorted(decl):
         if name.startswith("@types/"):
             target = name[len("@types/") :]
@@ -601,9 +602,29 @@ def find_imports_without_decl(head_pkg: dict) -> list[tuple[str, int, str]]:
     return missing
 
 
+_rows_with_name: dict[str, list[tuple[str, int, str]]] = {}
+
+
+def read_rows_once(names: list[str]) -> None:
+    out = _grep("|".join(re.escape(name) for name in names))
+    # grep stops at a file's first undecodable match, so a shared walk could hide rows from another name.
+    if not out or "binary file matches" in out.lower():
+        return
+    # Split at "\n" only: _rows() also cuts at form feeds, which can part a row from the name in it.
+    lines = [(line.split(":", 2)[-1], _rows(line)) for line in out.split("\n") if line]
+    for name in names:
+        _rows_with_name[name] = [row for text, rows in lines if name in text for row in rows]
+
+
+def _grep(pat: str) -> str:
+    return run(["grep", "-rnE", pat] + GREP_INCLUDES + GREP_EXCLUDES + ["."])
+
+
 def grep_repo(pat: str) -> list[tuple[str, int, str]]:
-    args = ["grep", "-rnE", pat] + GREP_INCLUDES + GREP_EXCLUDES + ["."]
-    out = run(args)
+    return _rows(_grep(pat))
+
+
+def _rows(out: str) -> list[tuple[str, int, str]]:
     rows = []
     for line in out.splitlines():
         m = re.match(r"^(\./)?([^:]+):(\d+):(.*)$", line)
@@ -625,7 +646,9 @@ def _read_file(path: str) -> list[str]:
 
 
 def find_usage(pkg: str) -> list[Hit]:
-    rows = grep_repo(re.escape(pkg))
+    rows = _rows_with_name.get(pkg)
+    if rows is None:
+        rows = grep_repo(re.escape(pkg))
     hits = []
     seen_keys: set[tuple[str, str]] = set()
     for file, lineno, content in rows:

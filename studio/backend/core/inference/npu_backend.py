@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -63,22 +64,28 @@ FLM_RECIPE = "flm"
 # Windows on XDNA 2 only; *-Hybrid models prefill on the NPU and decode on the iGPU.
 ONNX_RECIPE = "ryzenai-llm"
 # AMD's *-cpu builds run on the CPU, so they are not NPU models.
-_ONNX_EXECUTION = (("-hybrid", "hybrid"), ("-npu", "npu"))
-_ONNX_REPO = re.compile(r"^amd/[^/:]+-onnx-ryzenai-[^/:]*$", re.IGNORECASE)
-_ONNX_NAME = re.compile(r"^[^/:]+-onnx-ryzenai-[^/:]*-(?:hybrid|npu)$", re.IGNORECASE)
+_ONNX_EXECUTION = re.compile(r"[-_](hybrid|npu)$", re.IGNORECASE)
+_ONNX_REPO = re.compile(r"^amd/[^/:]+(?:-onnx-ryzenai-|_rai_)[^/:]*$", re.IGNORECASE)
+_ONNX_NAME = re.compile(
+    r"^[^/:]+(?:-onnx-ryzenai-[^/:]*-|_rai_[^/:]*_)(?:hybrid|npu)$", re.IGNORECASE
+)
+_WINDOWS_PATH_LIMIT = 260
 _REPO_OWNER = "fastflowlm/"
 _DISPLAY_NAME_SUFFIX = re.compile(r"-npu\d*$", re.IGNORECASE)
 # Names the lemond install whose NPU passed `flm validate`, so a restart needs no new Enable.
 _VALIDATED_MARKER = "npu_validated.json"
 
-# Unservable: embeddings/transcription (no chat), single-turn, decision models (refuse plain `flm serve`).
-_EXCLUDED_LABELS = frozenset({"embeddings", "transcription", "single-turn", "decision"})
+# Not servable: no chat endpoint, or plain `flm serve` refuses them.
+_EXCLUDED_LABELS = frozenset(
+    {"embeddings", "transcription", "reranking", "single-turn", "decision"}
+)
 # FastFlowLM 1.0.13 *-oga-hipep models run on the GPU, not the NPU.
 _GPU_FAMILY_SUFFIX = "-oga-hipep"
-# From FastFlowLM v1.0.12 / v1.0.16 model cards and ROCm/FastFlowLM#1001; recheck on pin bumps.
+# From FastFlowLM v1.0.12 / v1.0.17 model cards; recheck on pin bumps. The 27B pair holds 16384
+# rows and its last 8-row pass must still fit, hence 16377 (8192 before 1.0.13, FastFlowLM#1001).
 _FLM_CONTEXT_LIMITS = {
-    "qwen3.8-mtp:27b": 8192,
-    "qwen3.8-dflash2:27b": 8192,
+    "qwen3.8-mtp:27b": 16377,
+    "qwen3.8-dflash2:27b": 16377,
     **dict.fromkeys(
         (
             "qwen3:0.6b",
@@ -314,8 +321,8 @@ def is_npu_model_path(model_path: Optional[str]) -> bool:
 
 
 def onnx_execution(checkpoint: str) -> Optional[str]:
-    text = checkpoint.strip().lower()
-    return next((execution for suffix, execution in _ONNX_EXECUTION if text.endswith(suffix)), None)
+    match = _ONNX_EXECUTION.search(checkpoint.strip())
+    return match.group(1).lower() if match else None
 
 
 def looks_like_npu_display_name(name: Optional[str]) -> bool:
@@ -1259,6 +1266,7 @@ class LemonadeNpuBackend:
             raise NpuError(str(model.local["problem"]))
         if not model.downloaded:
             raise NpuError(f"{model.id} is not downloaded yet.")
+        self._refuse_long_paths(model)
         return model
 
     def download(
@@ -1489,6 +1497,7 @@ class LemonadeNpuBackend:
                     raise NpuError(str(model.local["problem"]))
                 if not model.downloaded:
                     raise NpuError(f"{model.id} is not downloaded yet.")
+                self._refuse_long_paths(model)
                 if local is not None:
                     files = self._local_files(local)
                 elif model.uses_flm:
@@ -1574,6 +1583,22 @@ class LemonadeNpuBackend:
         limit = model.max_context_length
         return (min(requested, limit) if limit else requested), None
 
+    def _refuse_long_paths(self, model: NpuModel) -> None:
+        if sys.platform != "win32" or model.uses_flm:
+            return
+        repo = (model.hf_repo or "").replace("/", "--")
+        folder = self._ensure_running().models_dir / f"models--{repo}"
+        longest = max(
+            (len(os.path.join(base, name)) for base, _, names in os.walk(folder) for name in names),
+            default = 0,
+        )
+        if longest >= _WINDOWS_PATH_LIMIT:
+            raise NpuError(
+                f"{model.id} cannot load from {folder}: its longest file path has {longest} "
+                f"characters, and AMD's NPU server opens at most {_WINDOWS_PATH_LIMIT - 1}. Set "
+                "UNSLOTH_STUDIO_HOME to a shorter folder and download the model there."
+            )
+
     def _install_onnx_runtime(self, server: LemonadeServer, model_id: str) -> None:
         """Install ryzenai-server first: inside /v1/load, lemond's download of it would look like a hung load."""
         previous, self._state = self._state, "installing_onnx"
@@ -1582,7 +1607,7 @@ class LemonadeNpuBackend:
                 "POST",
                 "/v1/install",
                 json_body = {"recipe": ONNX_RECIPE, "backend": "npu", "stream": False},
-                timeout = 900.0,
+                timeout = 2400.0,
             )
         except LemonadeUnavailable as exc:
             self._raise_if_load_cancelled(model_id)

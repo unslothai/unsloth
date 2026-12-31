@@ -114,6 +114,7 @@ except ImportError:
     from utils.paths import is_local_path, normalize_path, resolve_dataset_path
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
+from auth.policy import require_permission
 from hub.dependencies import get_hf_token, get_request_hf_token
 from hub.utils.host_paths import redact_host_paths
 from hub.utils.hf_tokens import HfTokenArg, cached_read_refused, hf_token_arg
@@ -161,10 +162,10 @@ from models.training import (
 )
 from models.responses import TrainingStopResponse, TrainingMetricsResponse
 from pydantic import (
-    BaseModel as PydanticBaseModel,
     Field as PydanticField,
     ValidationError,
 )
+from utils.lazy_model import BaseModel as PydanticBaseModel
 from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
 
 
@@ -481,6 +482,11 @@ def _has_trainable_local_weights(path: Path, model_name: Optional[str] = None) -
         return False
 
 
+def _reranker_error() -> HTTPException:
+    from utils.models.rerankers import REFUSAL
+    return _training_start_error(400, "training_reranker_unsupported", REFUSAL)
+
+
 def _has_adapter_metadata(path: Path) -> bool:
     return path.is_dir() and (path / "adapter_config.json").is_file()
 
@@ -657,6 +663,10 @@ def _remote_untrainable_model_format(
     has_trainable_weights = any(name in root_files for name, _ in _MODEL_WEIGHT_CANDIDATES)
     if has_gguf and not has_trainable_weights:
         return "gguf"
+    if is_embedding:
+        from utils.models.rerankers import is_reranker_repo
+        if is_reranker_repo(info):
+            return "reranker"
     return None
 
 
@@ -1327,6 +1337,11 @@ def _reject_untrainable_model_request(
             path = Path(snapshot)
             cached_model_pin = (snapshot_repo, snapshot)
         else:
+            if remote_format == "reranker":
+                # A run that an older release started may still finish.
+                if not request.resume_from_checkpoint:
+                    raise _reranker_error()
+                remote_format = None
             if remote_format is None:
                 if _is_decision_checkpoint(request) and not is_decision_model(
                     request.model_name, hf_token, subfolder = request.model_subfolder
@@ -1389,6 +1404,10 @@ def _reject_untrainable_model_request(
         path, request.model_name
     )
     if has_trainable_weights:
+        if request.is_embedding and not request.resume_from_checkpoint:
+            from utils.models.rerankers import is_reranker_folder
+            if is_reranker_folder(path):
+                raise _reranker_error()
         if managed_account() and _has_adapter_metadata(path):
             # The loader still follows adapter_config.json to its base, so check and pin it.
             adapter_base = _authorize_adapter_base(str(path), hf_token)
@@ -1458,18 +1477,20 @@ def _reject_untrainable_model_request(
     )
 
 
+def _refuse_training_without_torch() -> None:
+    """The CPU backend (unsloth/_cpu_init.py) imports PyTorch too, so a host without a GPU is no exception."""
+    from core.inference.torch_free import torch_absent, torch_required_for
+    from utils.hardware import hardware
+
+    # A Mac goes by its install record: there a missing PyTorch can be an MLX repair still running.
+    absent = hardware.chat_only_mac_install() if hardware.is_apple_silicon() else torch_absent()
+    if absent:
+        raise HTTPException(status_code = 400, detail = torch_required_for("Training"))
+
+
 def _validate_training_platform(request: TrainingStartRequest) -> None:
     from utils.hardware import hardware
 
-    if hardware.chat_only_mac_install():
-        raise HTTPException(
-            status_code = 400,
-            detail = (
-                "This install was set up without the training stack (Chat only), so training is "
-                "disabled. Reinstall Unsloth Studio without --no-torch, or use Upgrade to full "
-                "install in Settings, to enable training."
-            ),
-        )
     if hardware.DEVICE == hardware.DeviceType.CPU and hardware.trains_on_cpu(
         hardware.current_chat_only_verdict()[0]
     ):
@@ -1818,6 +1839,7 @@ _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     "finetune_language_layers",
     "finetune_attention_modules",
     "finetune_mlp_modules",
+    "finetune_audio_layers",
     "optim",
     "lr_scheduler_type",
     "embedding_learning_rate",
@@ -1921,6 +1943,9 @@ def _prepare_resume_resource_provenance(
             continue
         value = stored[field]
         setattr(request, field, list(value) if isinstance(value, list) else value)
+    if "finetune_audio_layers" not in stored:
+        # A run from before the switch: its target modules chose the layers.
+        request.finetune_audio_layers = None
     if "rl_method" not in stored:
         # Runs without a stored rl_method predate GRPO and resume as supervised.
         request.rl_method = None
@@ -1969,6 +1994,10 @@ def _prepare_resume_resource_provenance(
     for field in TrainingStartRequest.model_fields:
         setattr(request, field, getattr(validated_request, field))
     overrides: dict[str, Any] = {}
+    if stored.get("auto_vision_targets") is True:
+        overrides["auto_vision_targets"] = True
+    if stored.get("audio_holdout") is True:
+        overrides["audio_holdout"] = True
     stream_revision = streamed_dataset_revision(stored)
     if stream_revision is not None:
         # Replay the streamed commit, not the moving branch, even if the run never attested.
@@ -2489,6 +2518,10 @@ def _background_video_generation_active() -> bool:
 
 
 async def _prepare_training_request(request: TrainingStartRequest, via_api_key: bool) -> None:
+    await asyncio.to_thread(_refuse_training_without_torch)
+    from utils.hardware import hardware
+
+    await asyncio.to_thread(hardware.confirm_torch)
     await asyncio.to_thread(_validate_decision_request, request, via_api_key)
     _validate_grpo_request(request)
     _validate_preference_request(request)
@@ -3094,6 +3127,7 @@ async def _admit_training_request(
         "finetune_language_layers": request.finetune_language_layers,
         "finetune_attention_modules": request.finetune_attention_modules,
         "finetune_mlp_modules": request.finetune_mlp_modules,
+        "finetune_audio_layers": request.finetune_audio_layers,
         "is_dataset_image": request.is_dataset_image,
         "is_dataset_audio": request.is_dataset_audio,
         "is_embedding": request.is_embedding,
@@ -3128,6 +3162,11 @@ async def _admit_training_request(
     if training_kwargs["gguf_file"]:
         # gguf_packed trains on the GGUF's own packed blocks, which have no 4-bit load.
         training_kwargs["load_in_4bit"] = False
+    from core.training.training import embedding_ignores_4bit
+
+    if embedding_ignores_4bit(training_kwargs):
+        training_kwargs["load_in_4bit"] = False
+        training_kwargs["load_in_4bit_forced_16bit"] = True
 
     # Latest-sidecar models train 16-bit (4-bit is disabled), so VRAM checks must not underestimate.
     from core.training.provenance import (
@@ -3203,6 +3242,7 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
     keys = (
         "model_name",
         "training_type",
+        "rl_method",
         "load_in_4bit",
         "batch_size",
         "max_seq_length",
@@ -3224,6 +3264,7 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
         "gguf_file",
     )
     values = {key: training_kwargs.get(key) for key in keys}
+    values["use_vllm"] = bool((training_kwargs.get("grpo") or {}).get("use_vllm"))
     values["batch_members"] = _PENDING_BATCH.get() is not None
     values["parallel_mode"] = request.parallel_mode
     values["parallel_spec"] = request.parallel_spec
@@ -3319,7 +3360,11 @@ async def _plan_parallel_training(request, training_kwargs: dict, hf_token) -> N
     )
 
 
-@router.post("/start", responses = _TRAINING_START_ERROR_RESPONSES)
+@router.post(
+    "/start",
+    responses = _TRAINING_START_ERROR_RESPONSES,
+    dependencies = [Depends(require_permission("training"))],
+)
 async def start_training(
     request: TrainingStartRequest,
     current_subject: str = Depends(get_current_subject),
@@ -3383,12 +3428,18 @@ async def start_training(
 
         if request.s3_config is not None and not request.resume_from_checkpoint:
             from core.training.s3_dataset import boto3_available
-            from utils.s3_runtime import S3DependencyUnavailable, ensure_boto3
+            from utils.s3_runtime import (
+                S3_INSTALLING_MESSAGE,
+                S3DependencyUnavailable,
+                ensure_boto3,
+            )
             if not boto3_available():
+                backend.note_start_request(reserved_start_request_id, S3_INSTALLING_MESSAGE)
                 try:
                     await asyncio.to_thread(ensure_boto3)
                 except S3DependencyUnavailable as exc:
                     raise HTTPException(status_code = 501, detail = str(exc)) from exc
+                backend.note_start_request(reserved_start_request_id)
 
         await _await_finished_worker_exit(backend)
         if await asyncio.to_thread(backend.is_training_active):
@@ -4200,13 +4251,15 @@ async def stream_training_progress(
             elapsed_seconds = getattr(progress, "elapsed_seconds", None) if progress else None
             eta_seconds = getattr(progress, "eta_seconds", None) if progress else None
             session_start_step = getattr(progress, "session_start_step", None) if progress else None
+            # The snapshot's metrics belong to its own step: a replayed step without a value gets none.
+            snapshot = progress if getattr(progress, "step", None) == step else None
             grad_norm = grad_norm_override
-            if grad_norm is None and progress:
-                grad_norm = getattr(progress, "grad_norm", None)
+            if grad_norm is None:
+                grad_norm = getattr(snapshot, "grad_norm", None)
             num_tokens = getattr(progress, "num_tokens", None) if progress else None
             eval_loss = eval_loss_override
-            if eval_loss is None and progress:
-                eval_loss = getattr(progress, "eval_loss", None)
+            if eval_loss is None:
+                eval_loss = getattr(snapshot, "eval_loss", None)
 
             return TrainingProgress(
                 job_id = job_id,
@@ -4225,7 +4278,7 @@ async def stream_training_progress(
                 memory_peaks = getattr(progress, "memory_peaks", None) if progress else None,
                 rl_metrics = rl_metrics_override
                 if rl_metrics_override is not None
-                else (getattr(progress, "rl_metrics", None) if progress else None),
+                else getattr(snapshot, "rl_metrics", None),
             )
 
         def format_sse(
@@ -4258,6 +4311,12 @@ async def stream_training_progress(
                     getattr(backend, "grad_norm_history", []),
                 )
             }
+            eval_loss_by_step = dict(
+                zip(
+                    getattr(backend, "eval_step_history", []),
+                    getattr(backend, "eval_loss_history", []),
+                )
+            )
             rl_by_step = {
                 record.get("step"): {k: v for k, v in record.items() if k != "step"}
                 for record in getattr(backend, "rl_metric_history", [])
@@ -4283,6 +4342,7 @@ async def stream_training_progress(
                         epoch_replay,
                         progress = tp_replay,
                         grad_norm_override = grad_norm_by_step.get(step_val),
+                        eval_loss_override = eval_loss_by_step.get(step_val),
                         rl_metrics_override = rl_by_step.get(step_val),
                     )
                     if not is_current_job():
@@ -4794,13 +4854,41 @@ def _preflight_diffusion_resume(
         config["resume_from_checkpoint"] = path
 
 
-@router.post("/diffusion/start", response_model = DiffusionTrainingStartResponse)
+def _diffusion_start_refusal(cfg) -> Optional[str]:
+    from core.training.diffusion_block_swap import block_swap_start_error
+    from core.training.diffusion_train_common import (
+        h3_train_unsupported_reason,
+        training_pipeline_import_error,
+        training_precision_preflight_error,
+    )
+    return (
+        h3_train_unsupported_reason(cfg)
+        or training_precision_preflight_error(cfg.resolved_family, cfg.base_precision, cfg = cfg)
+        or block_swap_start_error(cfg)
+        # The trainer child uses this interpreter: refuse a broken import before GPU teardown.
+        or training_pipeline_import_error(cfg.resolved_family)
+    )
+
+
+@router.post(
+    "/diffusion/start",
+    response_model = DiffusionTrainingStartResponse,
+    dependencies = [Depends(require_permission("training"))],
+)
 async def start_diffusion_training(
     body: DiffusionTrainingStartRequest,
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Start an SDXL LoRA training job from an image + caption dataset."""
+    from core.inference.torch_free import torch_absent, torch_required_for
+
+    # Not _refuse_training_without_torch: this trainer has no MLX path, so a Mac needs PyTorch too.
+    if torch_absent():
+        raise HTTPException(
+            status_code = 400, detail = torch_required_for("Training an image or video LoRA")
+        )
+
     from core.training.diffusion_training_service import get_diffusion_training_service
 
     if via_api_key is True:
@@ -4915,32 +5003,9 @@ async def start_diffusion_training(
         default_cache = default_cond_cache_dir()
         config["cond_cache_dir"] = str(default_cache) if default_cache is not None else "off"
 
-    from core.training.diffusion_train_common import h3_train_unsupported_reason
-
-    _h3_reason = h3_train_unsupported_reason(normalized_cfg)
-    if _h3_reason:
-        raise HTTPException(status_code = 400, detail = _h3_reason)
-
-    from core.training.diffusion_train_common import training_precision_preflight_error
-
-    _precision_reason = training_precision_preflight_error(
-        normalized_cfg.resolved_family, normalized_cfg.base_precision, cfg = normalized_cfg
-    )
-    if _precision_reason:
-        raise HTTPException(status_code = 400, detail = _precision_reason)
-
-    from core.training.diffusion_block_swap import block_swap_start_error
-
-    _swap_reason = block_swap_start_error(normalized_cfg)
-    if _swap_reason:
-        raise HTTPException(status_code = 400, detail = _swap_reason)
-
-    # The trainer child uses this interpreter, so refuse a broken pipeline import before GPU teardown.
-    from core.training.diffusion_train_common import training_pipeline_import_error
-
-    _pipeline_reason = training_pipeline_import_error(normalized_cfg.resolved_family)
-    if _pipeline_reason:
-        raise HTTPException(status_code = 400, detail = _pipeline_reason)
+    _refusal = await asyncio.to_thread(_diffusion_start_refusal, normalized_cfg)
+    if _refusal:
+        raise HTTPException(status_code = 400, detail = _refusal)
 
     from core.training.diffusion_checkpoint import (
         ResumeError,
@@ -4951,7 +5016,9 @@ async def start_diffusion_training(
 
     resuming = bool(normalized_cfg.resume_from_checkpoint)
     # Resume only: identity_for_config scans the local Hub cache.
-    resume_identity = identity_for_config(normalized_cfg) if resuming else None
+    resume_identity = (
+        await asyncio.to_thread(identity_for_config, normalized_cfg) if resuming else None
+    )
     if resuming:
         try:
             # Resolve a relative resume path here, not against the trainer subprocess cwd.
@@ -4978,7 +5045,8 @@ async def start_diffusion_training(
 
     try:
         # A local MiniMax-H3 pipeline is modular (modular_model_index.json, no model_index.json).
-        _assert_trusted_base_model(
+        await asyncio.to_thread(
+            _assert_trusted_base_model,
             config.get("base_model", ""),
             allow_modular = normalized_cfg.resolved_family in MODULAR_BASE_FAMILIES,
             family = normalized_cfg.resolved_family,
@@ -5497,10 +5565,13 @@ async def upload_diffusion_dataset(
     name: str = Form(...),
     files: list[UploadFile] = File(...),
     create_only: bool = Form(False),
+    replace_captions: bool = Form(True),
     current_subject: str = Depends(get_current_subject),
     _interlock: None = Depends(diffusion_dataset_interlock),
 ):
-    """repeat uploads accumulate in one Unsloth dataset folder; pass its name as ``data_dir`` to /diffusion/start."""
+    """repeat uploads accumulate in one Unsloth dataset folder; pass its name as ``data_dir`` to /diffusion/start.
+
+    With ``replace_captions=false`` a caption file that would overwrite a different one is refused with 409."""
     _require_diffusion_dataset_mutable()
     cleaned = _clean_diffusion_dataset_name(name)
     if cleaned.casefold() in _reserved_diffusion_dataset_names():
@@ -5520,7 +5591,13 @@ async def upload_diffusion_dataset(
             ),
         )
     return await _run_holding_import_lock(
-        _lock, _store_diffusion_dataset_upload, folder, cleaned, files, create_only
+        _lock,
+        _store_diffusion_dataset_upload,
+        folder,
+        cleaned,
+        files,
+        create_only,
+        replace_captions,
     )
 
 
@@ -5562,11 +5639,41 @@ def _read_upload_chunk(f: UploadFile, cancelled: "threading.Event") -> bytes:
     return f.file.read(1024 * 1024)
 
 
+def _caption_text(path: Path) -> Optional[str]:
+    try:
+        return path.read_text(encoding = "utf-8-sig").strip()
+    except (OSError, UnicodeError):
+        return None
+
+
+def _overwritten_captions(folder: Path, staged: list[tuple[Path, Path]]) -> list[str]:
+    if not any(dest.suffix in _DIFFUSION_DATASET_TEXT_EXTS for _tmp, dest in staged):
+        return []
+    folds_case = _dataset_folder_is_case_insensitive(folder)
+
+    def key(name: str) -> str:
+        name = canonical_caption_file_name(name)
+        return name.casefold() if folds_case else name
+
+    held: dict[str, Path] = {}
+    for p in folder.iterdir():
+        if p.suffix.lower() in _DIFFUSION_DATASET_TEXT_EXTS and p.is_file():
+            if key(p.name) not in held or p.name == canonical_caption_file_name(p.name):
+                held[key(p.name)] = p
+    out = []
+    for tmp, dest in staged:
+        old = held.get(key(dest.name))
+        if old is not None and ((text := _caption_text(old)) is None or text != _caption_text(tmp)):
+            out.append(old.name)
+    return out
+
+
 def _store_diffusion_dataset_upload(
     folder: Path,
     cleaned: str,
     files: list[UploadFile],
     create_only: bool,
+    replace_captions: bool,
     _lock: "threading.Lock",
     cancelled: "threading.Event",
 ) -> "DiffusionDatasetUploadResponse":
@@ -5730,6 +5837,17 @@ def _store_diffusion_dataset_upload(
                 if Path(filename).suffix.lower() in _DIFFUSION_DATASET_IMAGE_EXTS:
                     _validate_uploaded_training_image(tmp, filename)
                 uploaded += 1
+            overwritten = [] if replace_captions else _overwritten_captions(folder, staged)
+            if overwritten:
+                more = f" and {len(overwritten) - 3} more" if len(overwritten) > 3 else ""
+                raise HTTPException(
+                    status_code = 409,
+                    detail = (
+                        f"'{folder.name}' already has another caption in "
+                        f"{', '.join(overwritten[:3])}{more}. Nothing was uploaded. Leave these "
+                        "files out to keep the captions, or send replace_captions=true to overwrite them."
+                    ),
+                )
             # Re-check: /diffusion/start may have reserved the slot while we streamed.
             _require_diffusion_dataset_mutable()
             backups: list[tuple[Path, Optional[Path]]] = []
@@ -5995,10 +6113,20 @@ async def list_diffusion_dataset_images(
         meta = _load_metadata_captions(folder)
         sidecars = caption_sidecar_index(folder)
         records: list[DiffusionDatasetImageRecord] = []
+        captions: list[str] = []
         for p in drop_appledouble_metadata(sorted(folder.iterdir())):
-            if p.is_file() and p.suffix.lower() in _DIFFUSION_DATASET_MEDIA_EXTS:
+            ext = p.suffix.lower()
+            if ext in _DIFFUSION_DATASET_MEDIA_EXTS and p.is_file():
                 records.append(_image_record(folder, p, meta, sidecars))
-        return DiffusionDatasetImagesResponse(name = folder.name, path = str(folder), images = records)
+            elif ext in _DIFFUSION_DATASET_TEXT_EXTS and p.is_file():
+                captions.append(p.name)
+        return DiffusionDatasetImagesResponse(
+            name = folder.name,
+            path = str(folder),
+            images = records,
+            caption_files = captions,
+            metadata_names = list(meta),
+        )
 
     return await asyncio.to_thread(scan)
 
@@ -6274,6 +6402,8 @@ def _detect_caption_column(entry: dict, columns: list[str]) -> Optional[str]:
 def _materialize_hf_dataset(entry: dict, dest: Path, cap: int) -> int:
     from datasets import load_dataset
 
+    from core.inference.mcp_images import flattened_rgb
+
     kwargs = {"split": "train"}
     if entry.get("no_checks"):
         kwargs["verification_mode"] = "no_checks"
@@ -6306,7 +6436,7 @@ def _materialize_hf_dataset(entry: dict, dest: Path, cap: int) -> int:
         img = row[image_col]
         if img is None:
             continue
-        img = img.convert("RGB")
+        img = flattened_rgb(img, background = (255, 255, 255))
         stem = f"img_{written:04d}"
         img.save(dest / f"{stem}.png", format = "PNG")
         if caption_col:

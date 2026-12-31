@@ -24,6 +24,56 @@ export const COLORS = {
   warm: "var(--chart-4)",
 } as const;
 
+const MODEL_COLORS = [
+  COLORS.primary,
+  COLORS.tertiary,
+  COLORS.secondary,
+  COLORS.warm,
+  "var(--chart-2)",
+];
+
+export function modelColors(
+  names: readonly string[],
+): ReadonlyMap<string, string> {
+  return new Map(
+    names.map((name, i) => [
+      name,
+      MODEL_COLORS[i] ??
+        `oklch(0.7 0.15 ${(260 + (i - MODEL_COLORS.length) * 137.508) % 360})`,
+    ]),
+  );
+}
+
+export function PrecisionBadge({
+  value,
+}: { value: string | null }): ReactElement {
+  return value ? (
+    <span
+      className="inline-flex max-w-36 shrink-0 items-center rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-ui-11 leading-tight text-foreground/85"
+      title={`Precision · ${value}`}
+    >
+      <span className="sr-only">Precision </span>
+      <span className="truncate">{value}</span>
+    </span>
+  ) : (
+    <span className="text-muted-foreground" title="Precision unavailable">
+      –
+    </span>
+  );
+}
+
+export function ModelSwatch({
+  color,
+}: { color?: string }): ReactElement | null {
+  return color ? (
+    <span
+      aria-hidden="true"
+      className="inline-block size-2 shrink-0 rounded-full"
+      style={{ backgroundColor: color }}
+    />
+  ) : null;
+}
+
 export function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
@@ -37,6 +87,38 @@ export function formatClock(t: number, seconds = true): string {
         : { hour: "numeric", minute: "2-digit" },
     ),
   );
+}
+
+export function formatChartTime(t: number, windowMs: number): string {
+  if (windowMs < 86_400_000) {
+    return formatClock(t);
+  }
+  return new Date(t).toLocaleString(
+    [],
+    withTimeFormat({
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }),
+  );
+}
+
+export function peakSeries(
+  color: string,
+  values: readonly (number | null | undefined)[],
+): ChartSeries[] {
+  return values.some((value) => value !== undefined)
+    ? [
+        {
+          label: "Peak",
+          color: `color-mix(in oklab, ${color} 45%, transparent)`,
+          values: values.map((value) => value ?? null),
+          fill: false,
+          beside: true,
+        },
+      ]
+    : [];
 }
 
 export function formatTokPerSec(
@@ -112,6 +194,7 @@ export function LiveDot({
 export function MetricCard({
   icon,
   title,
+  titleHint,
   badge,
   value,
   unit,
@@ -123,6 +206,7 @@ export function MetricCard({
 }: {
   icon: IconSvgElement;
   title: string;
+  titleHint?: string;
   badge?: ReactNode;
   value?: string;
   unit?: string;
@@ -145,7 +229,10 @@ export function MetricCard({
     >
       <div className="flex items-center gap-2.5 px-4 pt-4 @max-5xl/monitor:gap-2 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-3">
         <IconChip icon={icon} tint={COLORS.primary} />
-        <h2 className="min-w-0 truncate text-ui-13 font-medium text-foreground">
+        <h2
+          className="min-w-0 truncate text-ui-13 font-medium text-foreground"
+          title={titleHint}
+        >
           {title}
         </h2>
         {badge && (
@@ -185,7 +272,9 @@ export function MetricCard({
         )}
       </div>
       {children && (
-        <div className="flex flex-col gap-2.5 px-4 pt-3.5 @max-5xl/monitor:gap-2 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-2">{children}</div>
+        <div className="flex flex-col gap-2.5 px-4 pt-3.5 @max-5xl/monitor:gap-2 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-2">
+          {children}
+        </div>
       )}
       {chart ? (
         <div className="mt-auto flex min-h-14 flex-1 flex-col pt-3 @max-5xl/monitor:min-h-8 @max-5xl/monitor:pt-2">
@@ -250,11 +339,12 @@ export function CardChart({
       ariaLabel={label}
       className="min-h-14 w-full flex-1 @max-5xl/monitor:min-h-8"
       times={samples.map((sample) => sample.t)}
+      gaps={samples.map((sample) => sample.gap)}
       series={series}
       windowMs={windowMs}
       max={max}
       formatValue={formatValue}
-      formatTime={(t) => formatClock(t)}
+      formatTime={(t) => formatChartTime(t, windowMs)}
     />
   );
 }

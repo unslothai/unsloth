@@ -74,7 +74,7 @@ export function useLibraryStorage(): LibraryStorage {
   }, []);
   useEffect(() => {
     let cancelled = false;
-    getLibrary().then(
+    getLibrary({ whole: true }).then(
       ({ items, disk, unlistedBytes }) =>
         !cancelled &&
         setSnapshot({ status: "ready", items, disk: disk ?? null, unlisted: unlistedBytes ?? {} }),

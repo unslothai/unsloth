@@ -48,6 +48,8 @@ class FamilyProfile:
     int8_exclude_tokens: tuple[str, ...] = ()
     int8_runtime_quant_tokens: tuple[str, ...] = ()
     int8_streamed_weight_only_tokens: tuple[str, ...] = ()
+    # RAM the 8-bit copies of the runtime_quant layers take when the card does not hold the denoiser.
+    int8_ram_copies_mib: int = 0
     quant_exclude_tokens: tuple[str, ...] = ()
     fp8_exclude_tokens: tuple[str, ...] = ()
     # Dequantised to bf16 at load, not excluded, so hosted fp8 files still validate.

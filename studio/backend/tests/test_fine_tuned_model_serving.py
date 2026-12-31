@@ -147,7 +147,7 @@ def test_switch_by_request_never_fetches_a_checkpoint_name_from_the_hub(monkeypa
     monkeypatch.setattr(settings, "get_openai_auto_switch_enabled", lambda: True)
     monkeypatch.setattr(resolver, "resolve_local_gguf_for_switch", lambda *_a, **_kw: None)
     monkeypatch.setattr(resolver, "resolve_trusted_cached_local_gguf", lambda *_a, **_kw: None)
-    monkeypatch.setattr(inference_route, "_audio_cpp_switch_target", lambda _m: None)
+    monkeypatch.setattr(inference_route, "_audio_cpp_switch_target", lambda *_a: None)
     monkeypatch.setattr(inference_route, "_maybe_auto_download_model", _download)
     monkeypatch.setattr(inference_route, "_keyless_caller_held_back", _never_held_back)
 

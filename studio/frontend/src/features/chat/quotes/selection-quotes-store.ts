@@ -3,6 +3,8 @@
 
 import { create } from "zustand";
 
+import { composerDraftClosed, isTemporaryDraft, readQuoteDraft, saveQuoteDraft } from "../utils/composer-draft.ts";
+import { isThreadIncognito } from "../utils/incognito-threads.ts";
 import type { QuoteParts } from "./quote-prompt";
 
 export type SelectionQuote = QuoteParts & { id: string };
@@ -93,3 +95,32 @@ export const useSelectionQuotes = create<SelectionQuotesState>((set) => ({
     }),
   openEditor: (editing) => set({ editing }),
 }));
+
+// Persist only the editable quote records. DOM ranges belong to the old page.
+export function bindQuoteDraft(threadId: string, key: string): () => void {
+  if (isTemporaryDraft(threadId) || isThreadIncognito(threadId) || composerDraftClosed(threadId)) return () => {};
+  const { byThread } = useSelectionQuotes.getState();
+  if (byThread[key]?.length) {
+    // A temporary chat's quotes were never stored, so store them once it is saved.
+    saveQuoteDraft(threadId, JSON.stringify(byThread[key]));
+  } else if (!byThread[key]) {
+    const saved = readQuoteDraft(threadId);
+    if (saved) {
+      try {
+        const quotes: unknown = JSON.parse(saved);
+        if (Array.isArray(quotes) && quotes.every((q) =>
+          typeof q?.id === "string" && typeof q.text === "string" && typeof q.comment === "string"
+        )) {
+          useSelectionQuotes.setState({ byThread: { ...byThread, [key]: quotes } });
+        }
+      } catch {
+        // An unreadable draft must not prevent opening this chat.
+      }
+    }
+  }
+  return useSelectionQuotes.subscribe(({ byThread }, previous) => {
+    const quotes = byThread[key];
+    if (quotes === previous.byThread[key]) return;
+    saveQuoteDraft(threadId, quotes?.length ? JSON.stringify(quotes) : null);
+  });
+}

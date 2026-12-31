@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -120,4 +121,7 @@ def test_only_token_targets_are_ignored():
         [-100] * 3,
     ]
     assert tokens.eq(1).all()
+    trainer = types.SimpleNamespace(label_smoother = types.SimpleNamespace(ignore_index = 60))
+    kept = score_kept_eval_rows({"labels": tokens}, 1, 2, trainer)["labels"]
+    assert kept.tolist() == [[1] * 3, [60] * 3]
     assert score_kept_eval_rows({"labels": multi_label}, 1, 2)["labels"] is multi_label

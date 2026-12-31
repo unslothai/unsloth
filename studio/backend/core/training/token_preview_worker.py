@@ -412,6 +412,7 @@ def run_token_preview_process(*, cmd_queue: Any, resp_queue: Any, config: dict) 
 
     from utils.security.hub_data_files import install as guard_hub_data_files
     from utils.security.dataset_media import install as guard_dataset_media
+    from utils.security.dataset_media import restore_after_unsloth_import
 
     guard_hub_data_files()
     guard_dataset_media()
@@ -436,11 +437,17 @@ def run_token_preview_process(*, cmd_queue: Any, resp_queue: Any, config: dict) 
         load_error = f"Could not load the tokenizer for {config['model_name']}: {exc}"
     if tokenizer is not None:
         try:
+            from utils.datasets.chat_templates import with_loader_repairs
+
+            tokenizer = with_loader_repairs(tokenizer)
+            _skip_fingerprint_hashing()
+            # Last: a Mac without torch cannot import these.
             import unsloth.chat_templates  # noqa: F401
             import unsloth_zoo.dataset_utils  # noqa: F401
-            _skip_fingerprint_hashing()
         except Exception:  # noqa: BLE001 - the request that needs them reports the failure
             pass
+        finally:
+            restore_after_unsloth_import()
 
     while True:
         try:

@@ -320,3 +320,31 @@ def test_a_trace_that_takes_another_path_falls_back_to_eager():
         assert "SpeculationLogDivergence" in net._unsloth_compile_guard.error
     # an assertion of the model itself still reaches the user
     assert not ds.is_compile_failure(AssertionError("shape"))
+
+
+def test_past_the_recompile_limit_a_block_runs_eager_instead_of_failing():
+    if not hasattr(torch._dynamo.exc, "FailOnRecompileLimitHit"):
+        pytest.skip("this torch only warns at the limit")
+
+    class Block(torch.nn.Module):
+        def forward(self, x):
+            return x + x.shape[0]
+
+    name = (
+        "recompile_limit"
+        if hasattr(torch._dynamo.config, "recompile_limit")
+        else "cache_size_limit"
+    )
+    before = getattr(torch._dynamo.config, name)
+    torch._dynamo.reset()
+    setattr(torch._dynamo.config, name, 2)
+    try:
+        net = torch.nn.Sequential(Block())
+        net[0].compile(backend = "eager", fullgraph = True, dynamic = False)
+        assert ds.guard_compiled_blocks(net) == 1
+        for size in (2, 3, 4, 5):
+            assert torch.equal(net(torch.zeros(size)), torch.full((size,), float(size)))
+        assert "FailOnRecompileLimitHit" in net._unsloth_compile_guard.error
+    finally:
+        setattr(torch._dynamo.config, name, before)
+        torch._dynamo.reset()

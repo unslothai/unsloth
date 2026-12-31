@@ -8,6 +8,7 @@ import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { previewRuntime } from "../../../vite-preview-runtime.ts";
 
 const frontendRoot = path.resolve(__dirname, "../../..");
 const sourceFrontend = path.resolve(
@@ -18,7 +19,8 @@ const sourceFrontend = path.resolve(
 export default defineConfig({
   root: __dirname,
   publicDir: path.resolve(frontendRoot, "public"),
-  plugins: [react(), tailwindcss()],
+  // Without previewRuntime the dependency scan fails, and Vite bundles packages during the first load, then reloads.
+  plugins: [react(), tailwindcss(), previewRuntime()],
   css: { postcss: { plugins: [] } },
   server: {
     host: "127.0.0.1",

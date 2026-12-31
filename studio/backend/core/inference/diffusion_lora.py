@@ -17,6 +17,7 @@ import struct
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
@@ -26,8 +27,14 @@ from .diffusion_content import ROLE_LORA, inspect_checkpoint
 from .diffusion_families import DIFFUSION_CANCELLED_MSG
 from .sd_cpp_args import strip_lora_tags
 from .sd_cpp_lora_copies import KeptLoraCopies, file_identity
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import (
+    file_contents_available_locally,
+    is_appledouble_metadata,
+    left_unread_in_a_list,
+    names_own_place,
+)
 from utils.scan_listing import is_unlisted
+from utils.scan_memo import in_scan_memo
 
 _ALL_EXTS = (".safetensors", ".gguf")
 # Sidecar kind marking the weight beside it as an image LoRA, not model weights.
@@ -317,6 +324,33 @@ def _account_allows():
     return allows
 
 
+HIDDEN_LORA = "another account's LoRA"
+
+
+def may_use(lora_id: str) -> bool:
+    from hub.services.models import account_access
+
+    if not account_access.managed_account():
+        return True
+    pick = SimpleNamespace(loras = [SimpleNamespace(id = lora_id)])
+    try:
+        for reference in account_access.media_adapter_references(pick):
+            account_access.require_model_access(reference, offline = True)
+    except Exception:  # noqa: BLE001 - a refusal or an unreadable folder must not fail a status or a recipe
+        return False
+    return True
+
+
+def hidden_loras(brought: Any) -> set[str]:
+    from hub.services.models import account_access
+    from utils.account_context import current_account_id
+
+    if not account_access.managed_account():
+        return set()
+    me = current_account_id()
+    return {i for i, account in set(brought) if account != me and not may_use(i)}
+
+
 def _open_pinned(path: Path):
     """Check the handle is the resolved file, so a swapped link cannot redirect."""
     f = open(path, "rb")
@@ -340,6 +374,12 @@ def _pinned_sidecar(weight_path: Path) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+def _scan_folder_id(path: Path, real: str) -> str:
+    # Keyed on the path, not scan order, so saved recipes never drift to another folder's same-named file.
+    return f"{path.stem}-{hashlib.sha1(os.fsencode(real)).hexdigest()[:8]}"
+
+
+@in_scan_memo
 def _scan_local() -> list[LoraCatalogEntry]:
     root_dir = loras_dir()
     allows = _account_allows()
@@ -357,8 +397,7 @@ def _scan_local() -> list[LoraCatalogEntry]:
             if key in seen or not is_image_lora_file(p) or not allows(p):
                 continue
             seen.add(key)
-            # Keyed on the path, not scan order, so saved recipes never drift to another folder's same-named file.
-            entry_id = f"{p.stem}-{hashlib.sha1(os.fsencode(key)).hexdigest()[:8]}"
+            entry_id = _scan_folder_id(p, key)
             if entry_id in used:
                 continue
             used.add(entry_id)
@@ -406,6 +445,8 @@ def _same_ends(
     b: Path,
     n: int = 1 << 16,
 ) -> bool:
+    if left_unread_in_a_list(a) or left_unread_in_a_list(b):
+        return False
     try:
         with _open_pinned(a) as fa, _open_pinned(b) as fb:
             if fa.read(n) != fb.read(n):
@@ -469,12 +510,24 @@ def _read_lora_sidecar(weight_path: Path) -> tuple[tuple[str, ...], float]:
 
 
 def list_loras(
-    *, family: Optional[str] = None, include_copies: bool = False
+    *,
+    family: Optional[str] = None,
+    include_copies: bool = False,
+    task: Optional[str] = None,
 ) -> list[LoraCatalogEntry]:
+    from .lora_repo_files import made_for_another
+
     merged = [e for e in list(_CURATED) + _scan_local() if include_copies or not e.copy_of]
     if family:
         fam = family.strip().lower()
         merged = [e for e in merged if not e.families or fam in {f.lower() for f in e.families}]
+    if task:
+        merged = [
+            e
+            for e in merged
+            if e.source == "local"
+            or not made_for_another(e.repo_id or "", e.weight_name or "", task)
+        ]
     merged.sort(key = lambda e: (e.source != "local", e.display_name.lower()))
     return merged
 
@@ -493,6 +546,22 @@ def two_expert_family(family: Optional[str]) -> bool:
 
 def _catalog_by_id() -> dict[str, LoraCatalogEntry]:
     return {e.id: e for e in (list(_CURATED) + _scan_local())}
+
+
+def unlisted_local_lora(lora_id: str) -> Optional[LoraCatalogEntry]:
+    """A chosen LoRA that is only online, so no list could tell what it is: reads that one file."""
+    allows = _account_allows()
+    for root in _scan_folder_roots():
+        for p in _weight_files(root):
+            if (
+                lora_id.startswith(p.stem)
+                and not file_contents_available_locally(p)
+                and _scan_folder_id(p, os.path.normcase(os.path.realpath(p))) == lora_id
+                and allows(p)
+                and is_image_lora_file(p)
+            ):
+                return next((e for e in _scan_local() if e.id == lora_id), None)
+    return None
 
 
 def recommended_scheduler(lora_ids: Any) -> tuple[tuple[str, Any], ...]:
@@ -526,6 +595,7 @@ def export_local_lora(lora_id: str, dest_dir: Path) -> Path:
     import shutil
 
     entry = next((e for e in _scan_local() if e.id == lora_id), None)
+    entry = entry or unlisted_local_lora(lora_id)
     if entry is None or not entry.local_path:
         raise FileNotFoundError(f"no local image LoRA named '{lora_id}'")
     src = Path(entry.local_path)
@@ -643,6 +713,8 @@ def _lora_source(
 ) -> LoraCatalogEntry:
     """Select the same adapter files for a preview and a load, without fetching weights."""
     entry = catalog.get(spec_id)
+    if entry is None and "/" not in spec_id:
+        entry = unlisted_local_lora(spec_id)
     if entry is not None:
         req_fam = (family or "").strip().lower()
         if entry.families and req_fam and req_fam not in {f.lower() for f in entry.families}:
@@ -665,7 +737,7 @@ def _lora_source(
                 ".." in weight_name
                 or weight_name.startswith(("/", "\\", "~"))
                 or "\\" in weight_name
-                or os.path.isabs(weight_name)
+                or names_own_place(weight_name)
             ):
                 raise ValueError(f"invalid LoRA weight file path '{weight_name}'")
         if weight_name is None:
@@ -780,10 +852,12 @@ def lora_file_shapes(
                 )
             except Exception:  # noqa: BLE001 - not cached either
                 raise hub_error
-    from safetensors import safe_open
-
-    with safe_open(str(source), framework = "pt", device = "cpu") as f:
-        return {key: f.get_slice(key).get_shape() for key in f.keys()}
+    try:
+        header_len, header = _read_safetensors_header(str(source))
+        _tensor_data_end(header, os.path.getsize(source) - 8 - header_len)
+        return {key: list(info["shape"]) for key, info in header.items() if key != "__metadata__"}
+    except _BAD_HEADER_ERRORS as exc:
+        raise ValueError(f"{Path(source).name} is not a complete .safetensors file.") from exc
 
 
 def lora_refusal(exc: BaseException) -> Optional[LoraSelectionError]:
@@ -1012,8 +1086,10 @@ _FLUX1_SPLIT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("layers", ("proj.q", "proj.k", "proj.v")),
 )
 _FLUX1_SPLIT_KEY_RE = re.compile(
-    r"^(?P<block>(?:transformer\.|diffusion_model\.)?(?P<kind>single_transformer_blocks|transformer_blocks|layers)\.\d+\.)"
-    r"(?P<mod>attn\.to_[qkv]|attn\.add_[qkv]_proj|proj_mlp|proj\.[qkv])\.lora_(?P<ab>[AB])\.weight$"
+    r"^(?P<block>(?:transformer\.|diffusion_model\.|lora_unet_|lycoris_)?"
+    r"(?P<kind>single_transformer_blocks|transformer_blocks|layers)[._]\d+[._])"
+    r"(?P<mod>attn[._]to_[qkv]|attn[._]add_[qkv]_proj|proj_mlp|proj\.[qkv])"
+    r"\.(?:lora_(?P<ab>[AB])(?:\.default)?|lora[._](?P<side>down|up))\.weight$"
 )
 _SAFETENSORS_DTYPE_BYTES = {
     "F64": 8, "F32": 4, "F16": 2, "BF16": 2, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1,
@@ -1045,7 +1121,9 @@ def flux1_missing_split_pieces(header: dict) -> dict[str, tuple[str, list[int]]]
         m = _FLUX1_SPLIT_KEY_RE.match(name)
         if m is None or not isinstance(info, dict):
             continue
-        present.setdefault((m.group("block"), m.group("mod")), {})[m.group("ab")] = info
+        part = m.group("ab") or {"down": "A", "up": "B"}[m.group("side")]
+        mod = m.group("mod").replace("attn_", "attn.")
+        present.setdefault((m.group("block"), mod), {})[part] = info
         kinds[m.group("block")] = m.group("kind")
     out: dict[str, tuple[str, list[int]]] = {}
     for block in sorted(kinds):
@@ -1068,8 +1146,9 @@ def flux1_missing_split_pieces(header: dict) -> dict[str, tuple[str, list[int]]]
                 if "A" in pair and "B" in pair:
                     continue
                 out_dim = hidden * _FLUX1_MLP_RATIO if mod == "proj_mlp" else hidden
-                out[f"{block}{mod}.lora_A.weight"] = (dtype, [1, hidden])
-                out[f"{block}{mod}.lora_B.weight"] = (dtype, [out_dim, 1])
+                stem = block + (mod.replace(".", "_") if block.endswith("_") else mod)
+                out[f"{stem}.lora_A.weight"] = (dtype, [1, hidden])
+                out[f"{stem}.lora_B.weight"] = (dtype, [out_dim, 1])
     return out
 
 
@@ -1129,12 +1208,65 @@ _KOHYA_LAYER_NAMES = {
         r"|(?:all_)?final_layer|to_[qkv]|to_out|norm_[qk]|[qk]_norm)"
     ),
 }
+# Names the engine splits wrongly. Of a lycoris_ file it finds only the transformer blocks.
+_LYCORIS_LOST = r"^lycoris_(?!(?:single_)?transformer_blocks_)|"
+_KOHYA_SPLIT_BY_ENGINE = {
+    "flux.1": re.compile(
+        _LYCORIS_LOST
+        + r"(?:^|_)(?:time_text_embed|context_embedder|norm_out|norm_added_k|norm_[qk])(?:_|$)"
+    ),
+    "qwen-image": re.compile(
+        _LYCORIS_LOST
+        + r"(?:^|_)(?:(?:img|txt)_in|txt_norm|norm_out|time_text_embed|norm_added_k|norm_[qk])(?:_|$)"
+    ),
+    "krea-2": re.compile(
+        _LYCORIS_LOST
+        + r"(?:^|_)(?:to_gate|img_in|txt_in|norm_[qk]|final_layer|time_embed|time_mod_proj)(?:_|$)"
+    ),
+}
+_KOHYA_SPLIT_LAYER_NAMES = {
+    "flux.1": re.compile(
+        r"(single_transformer_blocks|transformer_blocks|(?:double|single)_blocks|(?:img|txt)_(?:attn|mlp|mod|in)"
+        r"|to_[qkv]|to_out|to_add_out|add_[qkv]_proj|norm_added_[qk]|norm_[qk](?=_|$)|(?:query|key)_norm"
+        r"|ff_context|norm1_context|proj_mlp|(?:time|vector|guidance)_in|(?:in|out)_layer|final_layer"
+        r"|adaLN_modulation|time_text_embed|(?:x|context|timestep|guidance|text)_embedder|linear_[12]"
+        r"|norm_out|proj_out)"
+    ),
+    "qwen-image": re.compile(
+        r"(transformer_blocks|to_[qkv]|to_out|add_[qkv]_proj|to_add_out|norm_added_[qk]|norm_[qk]"
+        r"|(?:img|txt)_(?:mlp|mod|in|norm)|time_text_embed|timestep_embedder|linear_[12]|norm_out|proj_out)"
+    ),
+    "krea-2": re.compile(
+        r"(transformer_blocks|text_fusion|(?:layerwise|refiner)_blocks|to_[qkv]|to_out|to_gate|norm_[qk]"
+        r"|(?:img|txt)_in|final_layer|time_embed|time_mod_proj|linear_[12])"
+    ),
+}
 # Krea 2 names these scale / lin, not weight; published files leave that name out.
 _KREA2_UNNAMED_PARAM_RE = re.compile(
     r"(\.qnorm|\.knorm|\.prenorm|\.postnorm|txtmlp\.0|last\.norm|\.mod|last\.modulation)(?=\.(?:lora[._]|(?:alpha|scale|diff)$))"
 )
+# XLabs' lora1 is the picture's layer, lora2 the prompt's (PyTorch's _convert_xlabs_flux_lora_to_diffusers).
+_XLABS_KEY_RE = re.compile(
+    r"double_blocks\.(\d+)\.processor\.(qkv|proj)_lora([12])\.(down|up)\.weight"
+)
+# sd.cpp does not split these underscores for FLUX.1.
+_FLUX1_KOHYA_LAYERS = {
+    name.replace(".", "_"): name
+    for name in (
+        "img_in",
+        "txt_in",
+        *(f"{part}_in.{layer}_layer" for part in ("time", "vector", "guidance") for layer in ("in", "out")),
+        "final_layer.linear",
+        "final_layer.adaLN_modulation.1",
+    )
+}  # fmt: skip
 # A file adapting none of these layers would render the plain model without an error.
 _NATIVE_LORA_LAYER_RE = {
+    "flux.1": re.compile(
+        r"(?:lora_unet_|lycoris_)?(?:(?:(?:double|single)_blocks|(?:single_)?transformer_blocks)[._]\d+[._]"
+        r"(?!processor)|img_in|txt_in|time_in|vector_in|guidance_in|final_layer|(?:x|context)_embedder"
+        r"|time_text_embed|norm_out|proj_out)"
+    ),
     "flux.2": re.compile(
         r"(?:double_blocks|single_blocks|transformer_blocks\.[0-7]\.attn|(?:double|single)_stream_modulation\w*|img_in|txt_in"
         r"|time_in|guidance_in|final_layer)\."
@@ -1166,7 +1298,13 @@ _NATIVE_LORA_LAYER_RE = {
         r"|time_in|ref_time_in|early_stream_modulations|single_stream_modulations|final_layer)\."
     ),
 }
-_NATIVE_LORA_WIDTH = {"qwen-image": 3072, "qwen-image-2.1": 4096, "krea-2": 6144}
+_NATIVE_LORA_WIDTH = {"flux.1": 3072, "qwen-image": 3072, "qwen-image-2.1": 4096, "krea-2": 6144}
+_FLUX1_BLOCK_RE = re.compile(
+    r"(?:lora_unet_|lycoris_)?(?:(single)_(?:transformer_)?|double_|transformer_)blocks[._](\d+)[._](.+)"
+)
+_FLUX1_ATTENTION_RE = re.compile(
+    r"(?:img|txt)_attn[._]qkv|linear1|attn[._](?:to_[qkv]|add_[qkv]_proj)"
+)
 _ATTENTION_INPUT_RE = re.compile(
     r"(?:lora_unet_|lycoris_)?(?:transformer_)?blocks[._]\d+[._]attn[._](?:to_|w)[qkv]"
 )
@@ -1180,10 +1318,10 @@ _BLOCK_KEY_RE = re.compile(
 _ADAPTER_KEY_RE = re.compile(r"\.(?:lora[._]|(?:lokr|hada|loha|oft)_)")
 _TEXT_ENCODER_KEY_RE = re.compile(r"(?:lora_te|text_encoder|te\d?\.)")
 _FULL_WEIGHT_KEY_RE = re.compile(
-    r"^(?!.*\.(?:lora[._]|(?:lokr|hada|loha|oft)_)).*\.(?:weight|bias)$"
+    r"^(?!.*\.(?:lora[._]|(?:lokr|hada|loha|oft)_|processor\.)).*\.(?:weight|bias)$"
 )
 # Older diffusers files write lora.down / lora.up.
-_LORA_DOWN_KEY_RE = re.compile(r"^(.+)\.(?:lora_(?:A|down)(?:\.default)?|lora\.down)\.weight$")
+_LORA_DOWN_KEY_RE = re.compile(r"^(.+)\.(?:lora_(?:[Aa]|down)(?:\.default)?|lora\.down)\.weight$")
 
 
 def _native_lora_family(family: Optional[str]) -> str:
@@ -1193,11 +1331,50 @@ def _native_lora_family(family: Optional[str]) -> str:
     return next((base for base in ("flux.1", "flux.2", "flux.3") if fam.startswith(base)), fam)
 
 
-def _dotted_kohya_name(name: str, fam: str) -> str:
+_FLUX3_QKV_RE = re.compile(r"^(.+\.)qkv(\..+)$")
+
+
+def _flux3_split_names(key: str) -> list[str]:
+    fused = _FLUX3_QKV_RE.match(key)
+    return [f"{fused[1]}{c}_proj{fused[2]}" for c in "qkv"] if fused else [key]
+
+
+def _flux3_split_qkv_header(header: dict) -> dict:
+    """The engine has no qkv layer. The three names share A's bytes, which sd.cpp reads and strict safetensors refuses."""
+    out: dict = {}
+    for key, info in header.items():
+        names = _flux3_split_names(key)
+        parts = [info] * len(names)
+        if len(names) == 3 and re.search(r"\.(?:lora_B|lora_up)\.", key):
+            rows, *rest = info["shape"]
+            start, end = info["data_offsets"]
+            size = (end - start) // 3
+            if rows % 3 or size * 3 != end - start:
+                raise ValueError("a qkv layer that is not three equal parts")
+            parts = [
+                {
+                    **info,
+                    "shape": [rows // 3, *rest],
+                    "data_offsets": [start + i * size, start + (i + 1) * size],
+                }
+                for i in range(3)
+            ]
+        for name, part in zip(names, parts):
+            if name in out or (len(names) == 3 and name in header):
+                raise ValueError("two tensors name the same layer")
+            out[name] = part
+    return out
+
+
+def _dotted_kohya_name(
+    name: str,
+    fam: str,
+    layer_names: dict = _KOHYA_LAYER_NAMES,
+) -> str:
     for prefix in _KOHYA_LORA_PREFIXES:
         if name.startswith(prefix):
             stem, dot, part = name[len(prefix) :].lstrip("_").partition(".")
-            pieces = _KOHYA_LAYER_NAMES[fam].split(stem)
+            pieces = layer_names[fam].split(stem)
             pieces[::2] = [piece.replace("_", ".") for piece in pieces[::2]]
             return "".join(pieces) + dot + part
     return name
@@ -1219,6 +1396,7 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
     from .diffusion_lora_files import _strip
 
     fam = _native_lora_family(family)
+    key = re.sub(r"\.lora_([ab])(?=\.)", lambda m: f".lora_{m[1].upper()}", key)
     if fam in ("moss-image", "flux.3"):
         key = key.replace(".lora.down.", ".lora_A.").replace(".lora.up.", ".lora_B.")
     if fam == "moss-image":
@@ -1244,8 +1422,20 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
         return f"transformer.{name}" if _NATIVE_LORA_LAYER_RE[fam].match(name) else key
     elif fam in _NATIVE_LORA_LAYER_RE:
         key = key.removeprefix("base_model.model.")
+        if fam == "flux.1":
+            key = key.removeprefix("unet.")
+        xlabs = fam == "flux.1" and _XLABS_KEY_RE.fullmatch(_strip(key))
+        if xlabs:
+            block, layer, stream, part = xlabs.groups()
+            stream = "img" if stream == "1" else "txt"
+            return f"transformer.double_blocks.{block}.{stream}_attn.{layer}.lora_{part}.weight"
         if key.startswith(_KOHYA_LORA_PREFIXES):
-            return key  # sd.cpp reads the underscores itself
+            stem, dot, part = key.removeprefix("lora_unet_").partition(".")
+            if fam == "flux.1" and stem in _FLUX1_KOHYA_LAYERS:
+                return f"transformer.{_FLUX1_KOHYA_LAYERS[stem]}{dot}{part}"
+            if _KOHYA_SPLIT_BY_ENGINE[fam].search(stem):
+                return f"transformer.{_dotted_kohya_name(key, fam, _KOHYA_SPLIT_LAYER_NAMES)}"
+            return key  # sd.cpp reads the other underscores itself
         if fam == "krea-2":
             key = re.sub(r"(txtfusion\.(?:layerwise|refiner))\.blocks\.", r"\1_blocks.", key)
             key = _KREA2_UNNAMED_PARAM_RE.sub(
@@ -1256,10 +1446,30 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
     return f"transformer.{key}" if _NATIVE_LORA_LAYER_RE[fam].match(key) else key
 
 
+def _is_not_a_flux1_layer(key: str, info: dict) -> bool:
+    """Qwen-Image, SD3 and FLUX.2 share FLUX.1's block names, with more blocks or other sizes."""
+    from .diffusion_lora_files import _strip
+
+    name = _strip(native_lora_key(key, "flux.1"))
+    block = _FLUX1_BLOCK_RE.match(name)
+    if not block:
+        return False
+    if int(block[2]) >= (38 if block[1] else 19) or "to_qkv_mlp_proj" in name:
+        return True
+    down, width = _LORA_DOWN_KEY_RE.match(block[3]), _NATIVE_LORA_WIDTH.get("flux.1")
+    if not down or not width:
+        return False
+    if block[1] and down[1] == "linear2":
+        return info["shape"][1] != 5 * width
+    return bool(_FLUX1_ATTENTION_RE.fullmatch(down[1])) and info["shape"][1] != width
+
+
 def _is_for_another_model(header: dict, family: Optional[str]) -> bool:
     from .diffusion_lora_files import _strip
 
     fam = _native_lora_family(family)
+    if fam == "flux.1":
+        return any(_is_not_a_flux1_layer(key, info) for key, info in header.items())
     width = _NATIVE_LORA_WIDTH.get(fam)
     if width is None and fam not in _KOHYA_LAYER_NAMES:
         return False
@@ -1275,6 +1485,30 @@ def _is_for_another_model(header: dict, family: Optional[str]) -> bool:
         if down and _ATTENTION_INPUT_RE.fullmatch(down[1]) and info["shape"][1] != width:
             return True
     return False
+
+
+def _check_flux1_lora(header: dict, stems: list[str], family: Optional[str], name: str) -> None:
+    if any(re.search(r"single_blocks\.\d+\.processor\.", key) for key in header):
+        raise LoraSelectionError(
+            f"{name} names FLUX.1's single blocks as XLabs does, which the native sd.cpp engine cannot apply."
+        )
+    picture = (_LORA_DOWN_KEY_RE.match(key) for key in stems)
+    # FLUX.1 reads 64 values per patch: a depth or edge LoRA adds a second picture, FLUX.2 reads 128.
+    if any(
+        down and down[1].endswith(("img_in", "x_embedder")) and header[down[0]]["shape"][1] == 128
+        for down in picture
+    ):
+        if any(
+            re.search(r"img_mod[._]|norm1[._]linear|single_\w+[._]\d+[._]attn[._]to_[qkv]\.", key)
+            for key in stems
+        ):
+            raise LoraSelectionError(
+                f"{name} needs a depth or edge picture as a second input, which the native sd.cpp engine"
+                f" cannot give to {family}."
+            )
+        raise LoraSelectionError(
+            f"{name} was made for another model than {family}. Remove it or pick a LoRA for this model."
+        )
 
 
 def _check_flux2_size(header: dict, family: Optional[str], name: str, inner_dim: int) -> None:
@@ -1307,23 +1541,28 @@ def _check_native_lora(
     family: Optional[str],
     name: str,
     flux2_inner_dim: Optional[int] = None,
+    engine: str = "native sd.cpp",
 ) -> None:
-    """Refuse a LoRA that sd.cpp would skip with only a log line, leaving the plain or half-applied model."""
     from .diffusion_lora_files import _strip
 
     layers = _NATIVE_LORA_LAYER_RE[_native_lora_family(family)]
     dora = (".dora_scale", ".lora_magnitude_vector", ".magnitude")
     if any(mark in key for key in header for mark in dora):
         raise LoraSelectionError(
-            f"{name} is a DoRA adapter, which the native sd.cpp engine cannot apply to {family}."
+            f"{name} is a DoRA adapter, which the {engine} engine cannot apply to {family}."
         )
     stems = [key for key in header if layers.match(_strip(native_lora_key(key, family)))]
+    flux1 = _native_lora_family(family) == "flux.1"
+    if flux1 and all(_TEXT_ENCODER_KEY_RE.match(key) for key in header if key != "__metadata__"):
+        return
     if not stems:
         raise LoraSelectionError(f"{name} holds no LoRA weights for {family}.")
     if _is_for_another_model(header, family):
         raise LoraSelectionError(
             f"{name} was made for another model than {family}. Remove it or pick a LoRA for this model."
         )
+    if flux1:
+        _check_flux1_lora(header, stems, family, name)
     if family == "flux.2-dev":
         flux2_inner_dim = 6144
     if flux2_inner_dim and _native_lora_family(family) == "flux.2":
@@ -1338,10 +1577,16 @@ def _check_native_lora(
         raise LoraSelectionError(
             f"{name} adapts Krea 2's q, k and v as one layer, which the native sd.cpp engine cannot apply."
         )
+    if _native_lora_family(family) == "flux.3" and any(
+        re.search(r"\.qkv\.(?:lokr|hada)_", key) for key in stems
+    ):
+        raise LoraSelectionError(
+            f"{name} adapts q, k and v as one layer with a LoKr / LoHa, which the {engine} engine cannot apply to {family}."
+        )
     full = next((key for key in stems if _FULL_WEIGHT_KEY_RE.search(key)), None)
     if full:
         raise LoraSelectionError(
-            f"{name} also replaces a whole layer ({full}), which the native sd.cpp engine cannot apply to {family}."
+            f"{name} also replaces a whole layer ({full}), which the {engine} engine cannot apply to {family}."
         )
 
 
@@ -1350,6 +1595,7 @@ def native_lora_refusal(
     family: Optional[str],
     hf_token: Optional[str] = None,
     flux2_inner_dim: Optional[int] = None,
+    engine: str = "native sd.cpp",
 ) -> Optional[str]:
     if _native_lora_family(family) not in _NATIVE_LORA_LAYER_RE:
         return None
@@ -1366,7 +1612,7 @@ def native_lora_refusal(
     try:
         for name, shapes in files:
             header = {key: {"shape": shape} for key, shape in shapes.items()}
-            _check_native_lora(header, family, name, flux2_inner_dim)
+            _check_native_lora(header, family, name, flux2_inner_dim, engine)
     except LoraSelectionError as exc:
         return str(exc)
     except _BAD_HEADER_ERRORS:
@@ -1440,6 +1686,41 @@ _BAD_HEADER_ERRORS = (
 )  # fmt: skip
 
 
+def file_stamp(path: Any) -> Optional[tuple[int, int]]:
+    """Size and mtime, not inode or ctime: network drives renumber inodes, and a new hard link moves ctime."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def replaced_files(read: Optional[dict], paths: Iterable[str]) -> set[str]:
+    changed = set()
+    for path in dict.fromkeys(paths):
+        then, now = (read or {}).get(path), file_stamp(path)
+        if then is None or now is None or tuple(then) == now:
+            continue
+        try:
+            header_len, header = _read_safetensors_header(path)
+            _tensor_data_end(header, os.path.getsize(path) - 8 - header_len)
+        except (OSError, *_BAD_HEADER_ERRORS) as exc:
+            raise LoraSelectionError(
+                f"The file of the LoRA {Path(path).stem} changed and is incomplete. If it is still being written, "
+                "generate again when that is done."
+            ) from exc
+        changed.add(path)
+    return changed
+
+
+def refuse_rewritten(read: Optional[dict]) -> None:
+    for path, then in (read or {}).items():
+        if file_stamp(path) not in (None, tuple(then)):
+            raise LoraSelectionError(
+                f"The file of the LoRA {Path(path).stem} was written while Studio read it. Generate again."
+            )
+
+
 def write_native_lora_copy(
     src: str,
     dst: Path,
@@ -1452,18 +1733,30 @@ def write_native_lora_copy(
     name = name or Path(src).name
     source = _kept_source(src, family)
     before = file_identity(src)
-    strict = _native_lora_family(family) in _NATIVE_LORA_LAYER_RE
+    known = _native_lora_family(family) in _NATIVE_LORA_LAYER_RE
+    strict = (
+        known and _native_lora_family(family) != "flux.1"
+    )  # sd.cpp reports a damaged FLUX.1 file itself
     try:
         header_len, original = _read_safetensors_header(src)
         data_end = _tensor_data_end(original, os.path.getsize(src) - 8 - header_len)
         header = {native_lora_key(key, family): info for key, info in original.items()}
         if len(header) != len(original):
             raise ValueError("two tensors name the same layer")
-        if strict:
+        if known:
             _check_native_lora(original, family, name, flux2_inner_dim)
+        flux3 = _native_lora_family(family) == "flux.3"
+        if flux3:
+            header = _flux3_split_qkv_header(header)
         extra = flux1_missing_split_pieces(header) if family in _FLUX1_SPLIT_FAMILIES else {}
         scales = {
-            **{native_lora_key(k, family): v for k, v in _metadata_scales(original).items()},
+            **{
+                key: v
+                for k, v in _metadata_scales(original).items()
+                for key in (_flux3_split_names if flux3 else lambda k: [k])(
+                    native_lora_key(k, family)
+                )
+            },
             **_rank_one_scales(src, 8 + header_len, header),
         }
         scale_bytes = struct.pack(f"<{len(scales)}f", *scales.values())
@@ -1485,7 +1778,7 @@ def write_native_lora_copy(
         info["data_offsets"]
         for key, info in original.items()
         if _native_lora_family(family) in ("flux.1", "flux.2", "flux.3")
-        and re.search(r"norm_out[._]linear\.lora(?:_B|[._]up)", key)
+        and re.search(r"norm_out[._]linear\.lora(?:_[Bb]|[._]up)", key)
     ]
     if not extra and not scales and not swapped and header.keys() == original.keys():
         return False
@@ -1693,7 +1986,6 @@ def lora_unavailable_reason(
     family: Optional[str],
     model_kind: Optional[str],
     transformer_quant: Optional[str],
-    compiled: bool = False,
     base_repo: Optional[str] = None,
 ) -> Optional[str]:
     fam = (family or "").lower()
@@ -1706,6 +1998,11 @@ def lora_unavailable_reason(
     if engine == "sd_cpp":
         if fam in NATIVE_LORA_FAMILIES or any(tok in fam for tok in _NATIVE_LORA_FAMILY_TOKENS):
             return None
+        from .torch_free import torch_absent, torch_required_for
+
+        if torch_absent() and diffusers_lora_family_supported(fam):
+            # The page finds this refusal by the engine sentence, so it stays in front.
+            return f"The native sd.cpp engine cannot apply LoRAs to {name}. {torch_required_for('That')}"
         if fam == "minimax-h3-image":
             return (
                 f"The native sd.cpp engine cannot apply LoRAs to {name}. LoRAs need the diffusers engine: load "
@@ -1726,8 +2023,6 @@ def lora_unavailable_reason(
             f"LoRAs are not applied to a whole-pipeline {whole} GGUF. "
             "Load the .safetensors checkpoint to use LoRAs."
         )
-    if compiled:
-        return "Speed compiled this model, so LoRAs are off. Reload it with Speed set to Off or Eager to use LoRAs."
     return None
 
 
@@ -1737,7 +2032,6 @@ def supports_lora(
     family: Optional[str],
     model_kind: Optional[str],
     transformer_quant: Optional[str],
-    compiled: bool = False,
     base_repo: Optional[str] = None,
 ) -> bool:
     return (
@@ -1746,7 +2040,6 @@ def supports_lora(
             family = family,
             model_kind = model_kind,
             transformer_quant = transformer_quant,
-            compiled = compiled,
             base_repo = base_repo,
         )
         is None

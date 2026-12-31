@@ -80,7 +80,7 @@ test("a repair already in flight is not started again", () => {
 
 test("the repair body itself is unchanged in what it invokes", () => {
   const body = section("async function runRepair(", "async function startServer()");
-  assert.match(body, /invoke\("start_managed_repair", \{ forceInstaller \}\)/);
+  assert.match(body, /invoke\("start_managed_repair", \{ forceInstaller, fullInstall \}\)/);
   assert.match(body, /forcedRepairRef\.current = forceInstaller;/);
   const native = body.indexOf('invoke("start_managed_repair"');
   const release = body.indexOf("releaseRepair();");

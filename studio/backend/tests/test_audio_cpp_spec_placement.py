@@ -104,7 +104,7 @@ PLACEMENTS = [
     ("new_tts_legacy", {"tasks": ["tts", "clone"]}, {"speak", "clone"}),
     ("mira_tts", {"tasks": ["tts", "clone"], "options": _req("seed")}, {"clone"}),
     ("sopro_tts", SOPRO, {"clone"}),
-    ("new_lfm2", {"tasks": ["asr", "tts", "s2s"]}, {"speak"}),
+    ("new_lfm2", {"tasks": ["asr", "tts", "s2s"]}, {"speak", "transcribe"}),
     ("chatterbox", {"tasks": ["clone", "vc"]}, {"clone", "convert"}),
     ("rvc", {"tasks": ["vc"]}, {"convert"}),
     *((f, {"tasks": ["sep"]}, {"separate"}) for f in ("htdemucs", "htdemucs_6stems")),
@@ -199,7 +199,7 @@ def test_a_multi_file_package_spec_loads_only_when_the_repo_has_every_file(hub):
     assert acm.recommended_gguf_files(LFM2)[0] == "LFM2.5-Audio-1.5B-Q8_0.gguf"
     acm.forget()
     whole = _resolve(hub, "lfm2_audio", LFM2, files = tuple(LFM2["packages"][0]["files"]))
-    assert whole.unsupported is None and list(whole.workflows) == ["speak"]
+    assert whole.unsupported is None and list(whole.workflows) == ["speak", "transcribe"]
     # The fixture names no precision, so the package id keys the variant.
     assert [v.key for v in whole.variants] == ["lfm2_audio_1_5b_q8_0"]
     assert whole.variant.primary == "LFM2.5-Audio-1.5B-Q8_0.gguf" and len(whole.variant.files) == 4

@@ -288,8 +288,11 @@ def test_g1_a_single_image_job_takes_the_slot_without_waiting(monkeypatch):
     monkeypatch.setattr(image_routes, "_engine_rendering", lambda: False)
     sleeps: list = []
     real_sleep = asyncio.sleep
+    owner = threading.get_ident()
 
     async def _sleep(delay, *args, **kwargs):
+        if threading.get_ident() != owner:
+            return await real_sleep(delay, *args, **kwargs)
         if delay:
             sleeps.append(delay)
         return await real_sleep(0)

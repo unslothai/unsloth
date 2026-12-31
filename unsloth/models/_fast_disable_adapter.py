@@ -13,6 +13,7 @@ import torch
 
 from .._module_walk import walk_modules
 from . import _initial_lora_reference as _initial
+from ._on_policy_distillation import neftune_off
 
 __all__ = ["patch_peft_disable_adapter"]
 
@@ -222,9 +223,8 @@ def patch_peft_disable_adapter():
     if getattr(original, "_unsloth_fast", False):
         return True
 
-    @functools.wraps(original)
     @contextlib.contextmanager
-    def disable_adapter(self):
+    def adapter_off(self):
         plan = _replay_plan(self)
         if plan is None:
             STATS["peft"] += 1
@@ -273,6 +273,12 @@ def patch_peft_disable_adapter():
                 self._adapters_disabled = was_disabled
             if not untouched:
                 _snapshot(self)
+
+    @functools.wraps(original)
+    @contextlib.contextmanager
+    def disable_adapter(self):
+        with adapter_off(self), neftune_off(self):
+            yield
 
     disable_adapter._unsloth_fast = True
     disable_adapter._unsloth_original = original

@@ -203,7 +203,11 @@ def test_a_base_url_carrying_a_credential_cannot_be_shared():
         assert moved.status_code == 400
         unshared = client.put(
             f"/providers/{provider_id}",
-            json = {"base_url": "https://gw.example.com/v1?key=s", "shared": False},
+            json = {
+                "base_url": "https://gw.example.com/v1?key=s",
+                "shared": False,
+                "clear_api_key": True,
+            },
         )
         assert unshared.status_code == 200
     assert listed(ALICE) == []

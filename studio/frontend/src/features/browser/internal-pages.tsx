@@ -35,7 +35,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { DateRange } from "react-day-picker";
 import { hostOf } from "./address";
 import { BookmarkEditPopover, bookmarkTitle, removeBookmarkWithUndo } from "./bookmarks";
@@ -860,7 +860,11 @@ function DownloadsPage() {
   );
 }
 
-function BookmarkRow({ bookmark, tabId, time }: { bookmark: Bookmark; tabId: string; time: string }) {
+const BookmarkRow = memo(function BookmarkRow({
+  bookmark,
+  tabId,
+  time,
+}: { bookmark: Bookmark; tabId: string; time: string }) {
   const t = useT();
   const [editing, setEditing] = useState(false);
   const editChosen = useRef(false);
@@ -887,31 +891,32 @@ function BookmarkRow({ bookmark, tabId, time }: { bookmark: Bookmark; tabId: str
               icon={Edit03Icon}
               onSelect={() => {
                 editChosen.current = true;
-                setEditing(true);
               }}
             >
               {t("browser.bookmarks.edit")}
             </MenuRow>
           ),
           onCloseAutoFocus: (event) => {
-            // Focus stays in the editor the menu opened.
+            // Opened only now: the closing menu takes the focus back, which would close the editor.
             if (!editChosen.current) return;
             editChosen.current = false;
             event.preventDefault();
+            setEditing(true);
           },
         }}
         anchor={<PopoverAnchor className="pointer-events-none absolute inset-x-3 bottom-0 h-0" />}
       />
     </BookmarkEditPopover>
   );
-}
+});
 
 function BookmarksPage({ tabId }: { tabId: string }) {
   const t = useT();
   const locale = useLocale();
   const bookmarks = useBrowserBookmarksStore((state) => state.bookmarks);
   const [query, setQuery] = useState("");
-  const terms = useMemo(() => searchTerms(query), [query]);
+  const searched = useDeferredValue(query);
+  const terms = useMemo(() => searchTerms(searched), [searched]);
   const needle = terms.length > 0;
   const groups = useMemo(() => {
     const matches = needle
@@ -943,14 +948,14 @@ function BookmarksPage({ tabId }: { tabId: string }) {
   );
 }
 
-function EditorPage({ tabId }: { tabId: string }) {
+function EditorPage({ tabId, active }: { tabId: string; active: boolean }) {
   const chat = useBrowserStore((state) => state.tabs.find((tab) => tab.id === tabId)?.chat ?? "");
-  return <EditorPreviewPanel threadId={threadOfChatKey(chat)} />;
+  return <EditorPreviewPanel threadId={threadOfChatKey(chat)} shown={active} />;
 }
 
-export function InternalPageView({ page, tabId }: { page: InternalPage; tabId: string }) {
+export function InternalPageView({ page, tabId, active }: { page: InternalPage; tabId: string; active: boolean }) {
   if (page === "history") return <HistoryPage tabId={tabId} />;
   if (page === "bookmarks") return <BookmarksPage tabId={tabId} />;
-  if (page === "editor") return <EditorPage tabId={tabId} />;
+  if (page === "editor") return <EditorPage tabId={tabId} active={active} />;
   return <DownloadsPage />;
 }

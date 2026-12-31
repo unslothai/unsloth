@@ -17,7 +17,7 @@ import {
   listDiffusionLoras,
 } from "@/features/images/api";
 import { matchCatalogId } from "@/features/images/train/diffusion-train-deploy";
-import { ImageAdd02Icon } from "@hugeicons/core-free-icons";
+import { ImageAdd01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useState } from "react";
 import { exportDiffusionLora } from "../api/export-api";
 import { savedLabel } from "../constants";
@@ -96,7 +96,7 @@ export function ImageLoraExportCard({ preselect }: { preselect?: string }) {
 
   return (
     <SectionBox
-      icon={ImageAdd02Icon}
+      icon={ImageAdd01Icon}
       chipTint="var(--chart-1)"
       title="Export an image LoRA"
       description="Save a copy of an image generation LoRA you trained (or added) on the Images page: the .safetensors adapter plus its .json metadata. Any Unsloth install lists it again from a custom models folder."

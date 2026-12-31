@@ -13,7 +13,7 @@ else:
 
 
 _ENV = "CUDA_BINARY_LOADER_THREAD_COUNT"
-_REBUILD_ENV = "CUDA_SELECTIVE_DEVICE_CODE_RECOMPILE"
+# CUDA_SELECTIVE_DEVICE_CODE_RECOMPILE stays unset: DISABLED starts an RTX 50 sooner but slows 4-bit answers.
 _MAX_THREADS = 8
 
 
@@ -88,12 +88,3 @@ def build_gpu_code_on_several_threads(environ = None):
         return None
     environ[_ENV] = str(threads)
     return threads
-
-
-def patch_gpu_code_instead_of_rebuilding(environ = None):
-    """Lets NVIDIA's driver patch GPU code from an older CUDA, not rebuild it; any value already set wins."""
-    environ = os.environ if environ is None else environ
-    if sys.platform == "darwin" or environ.get(_REBUILD_ENV, "").strip():
-        return False
-    environ[_REBUILD_ENV] = "DISABLED"
-    return True

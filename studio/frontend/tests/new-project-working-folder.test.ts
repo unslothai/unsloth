@@ -18,7 +18,7 @@ test("a retried create reuses the draft's project id", () => {
   assert.match(DIALOG, /const projectId = useRef\(crypto\.randomUUID\(\)\);/);
   assert.match(
     TRY,
-    /createChatProject\(trimmed, token \?\? undefined, projectId\.current, \{\s*memoryMode,\s*\}\)/,
+    /createChatProject\(trimmed, token \?\? undefined, projectId\.current, \{\s*memoryMode,\s*serverPath: serverFolder\?\.serverPath,\s*\}\)/,
   );
   assert.match(DIALOG, /projectId\.current = crypto\.randomUUID\(\);/);
 });
@@ -31,7 +31,7 @@ test("every submit reconciles the saved folder with the current choice", () => {
   assert.ok(create > 0 && create < put && put < clear && clear < links);
   // Outside the create branch, so reused projects reconcile too.
   assert.match(TRY, /\}\n\s*\/\/[^\n]*\n\s*if \(token && appliedLease\.current !== token\) \{/);
-  assert.match(TRY, /\} else if \(!token && project\.workingFolder\) \{/);
+  assert.match(TRY, /\} else if \(!token && !serverFolder && project\.workingFolder\) \{/);
   assert.match(TRY, /if \(token && project\.workingFolder\) appliedLease\.current = token;/);
 });
 
@@ -64,11 +64,8 @@ test("a failed folder save re-enables the picker", () => {
   );
 });
 
-test("a rejected browser-picked folder unlocks the picker for another choice", () => {
-  const step = TRY.slice(TRY.indexOf("if (serverFolder) {"));
-  const put = step.indexOf("await setChatProjectWorkingFolderPath(");
-  const reselect = step.indexOf("setNeedsReselect(true)");
-  assert.ok(put > 0 && put < reselect && reselect < step.indexOf("throw pathError;"));
+test("a folder picked by path goes in the create itself, so a refused one leaves no project", () => {
+  assert.doesNotMatch(DIALOG, /setChatProjectWorkingFolderPath|deleteChatProject/);
 });
 
 test("a browser folder drop holds Create until its files are staged", async () => {
