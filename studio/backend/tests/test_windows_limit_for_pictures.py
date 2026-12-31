@@ -56,6 +56,7 @@ def pc(host, monkeypatch):  # noqa: F811
             (diffusion_windows_room, "_own_mib", own),
         ):
             monkeypatch.setattr(module, name, lambda answer = answer: answer)
+        monkeypatch.setattr(diffusion_windows_room.time, "sleep", lambda _s: None)
 
     return make
 
@@ -192,6 +193,46 @@ def test_a_smaller_build_is_named_only_where_it_was_seen_to_draw(
     pc(16_000, pagefile = 9_000, others = others)
     said = _load_time(monkeypatch, build)
     assert said.endswith(smaller or "Virtual memory).")
+
+
+def test_memory_of_a_model_that_just_left_is_not_taken_for_other_programs(pc, monkeypatch):
+    pc(16_000, pagefile = 9_000, others = 9_000)
+    assert _load_time(monkeypatch) is not None
+    waits = []
+
+    def given_back(_seconds):
+        waits.append(1)
+        if len(waits) == 3:
+            pc(16_000, pagefile = 9_000, others = 1_000)
+
+    monkeypatch.setattr(diffusion_windows_room.time, "sleep", given_back)
+    assert _load_time(monkeypatch) is None and len(waits) == 3
+
+
+def test_own_memory_counts_the_card_and_a_child_that_cannot_be_read_refuses_nothing(
+    pc, monkeypatch
+):
+    import psutil
+
+    real_own = diffusion_windows_room._own_mib
+
+    def program(private, error = None):
+        def memory_info():
+            if error is not None:
+                raise error
+            return types.SimpleNamespace(rss = 1 << 20, private = private << 20)
+
+        return types.SimpleNamespace(memory_info = memory_info, children = lambda recursive: kids)
+
+    kids = [program(6_000), program(0, psutil.NoSuchProcess(2))]
+    monkeypatch.setattr(psutil, "Process", lambda: program(2_500))
+    assert real_own() == 8_500
+    pc(16_000, pagefile = 9_000, others = 9_000)
+    monkeypatch.setattr(diffusion_windows_room, "_own_mib", real_own)
+    kids[:] = [program(0)]
+    assert _load_time(monkeypatch) is not None
+    kids[:] = [program(0, psutil.AccessDenied(2))]
+    assert _load_time(monkeypatch) is None
 
 
 def test_an_answer_that_fails_stops_no_load(pc, monkeypatch):

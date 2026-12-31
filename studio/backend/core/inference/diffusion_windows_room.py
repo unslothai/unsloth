@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import re
 import sys
+import time
 from typing import Any, NamedTuple, Optional
 
 _CARD_12_GB = 12_800
@@ -99,16 +100,30 @@ def _limit_mib() -> Optional[tuple[int, int, int]]:
 
 
 def _own_mib() -> int:
+    """Private bytes: on Windows they include the card's memory and page-locked RAM. An unreadable child raises."""
     import psutil
 
     me, mib = psutil.Process(), 0
     for process in (me, *me.children(recursive = True)):
         try:
             held = process.memory_info()
-        except psutil.Error:
+        except psutil.NoSuchProcess:
             continue
-        mib += int(getattr(held, "private", held.rss)) >> 20
+        mib += int(held.private) >> 20
     return mib
+
+
+def _others_mib(total: int, free: int, ends: int) -> int:
+    """What other programs hold. Read again before a refusal: Windows gives back a model that just left with a delay."""
+    others = max(0, total - free - _own_mib())
+    for _ in range(6):
+        if total - others > ends or total <= ends:
+            break
+        time.sleep(0.5)
+        if (limit := _limit_mib()) is None:
+            return 0
+        others = min(others, max(0, limit[0] - limit[2] - _own_mib()))
+    return others
 
 
 def _gb(mib: float) -> str:
@@ -130,7 +145,7 @@ def answer(
     if limit is None:
         return None, None
     total, pagefile, free = limit
-    others = max(0, total - free - _own_mib()) if now else 0
+    others = _others_mib(total, free, row.ends) if now else 0
     room = total - others
     if room >= row.draws:
         return None, None
