@@ -5880,6 +5880,7 @@ export const ko = {
         "과적합을 줄이기 위한 LoRA 레이어의 드롭아웃 확률입니다.",
       visionLayers: "비전 레이어",
       languageLayers: "언어 레이어",
+      audioLayers: "오디오 레이어",
       attentionModules: "어텐션 모듈",
       mlpModules: "MLP 모듈",
       targetModules: "대상 모듈",
@@ -6066,6 +6067,8 @@ export const ko = {
         preferencePromptLength: "최대 프롬프트 길이는 컨텍스트 길이보다 짧아야 합니다.",
         embeddingLearningRateRange:
           "0보다 크고 1보다 작은 임베딩 학습률을 입력하세요.",
+        audioLoraTargetRequired:
+          "학습할 대상이 없습니다. 언어 또는 오디오 레이어와 어텐션 또는 MLP 모듈을 켜세요.",
         imageLoraTargetRequired:
           "학습할 대상이 없습니다. 비전 또는 언어 레이어와 어텐션 또는 MLP 모듈을 켜세요.",
         cptLoraTargetRequired:

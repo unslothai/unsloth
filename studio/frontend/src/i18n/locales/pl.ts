@@ -6281,6 +6281,7 @@ export const pl = {
         "Prawdopodobieństwo dropoutu warstw LoRA w celu ograniczenia przeuczenia.",
       visionLayers: "Warstwy wizyjne",
       languageLayers: "Warstwy językowe",
+      audioLayers: "Warstwy audio",
       attentionModules: "Moduły uwagi",
       mlpModules: "Moduły MLP",
       targetModules: "Moduły docelowe",
@@ -6446,6 +6447,8 @@ export const pl = {
         preferencePromptLength: "Maksymalna długość promptu musi być mniejsza niż długość kontekstu.",
         embeddingLearningRateRange:
           "Wpisz współczynnik uczenia osadzeń większy od 0 i mniejszy od 1.",
+        audioLoraTargetRequired:
+          "Nie ma czego trenować. Włącz warstwy językowe lub audio oraz moduły uwagi lub MLP.",
         imageLoraTargetRequired:
           "Nie ma czego trenować. Włącz warstwy wizyjne lub językowe oraz moduły uwagi lub MLP.",
         cptLoraTargetRequired:

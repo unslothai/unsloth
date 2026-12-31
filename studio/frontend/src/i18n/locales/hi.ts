@@ -5931,6 +5931,7 @@ export const hi = {
         "ओवरफ़िटिंग कम करने के लिए LoRA लेयर्स के लिए dropout प्रायिकता।",
       visionLayers: "विज़न लेयर्स",
       languageLayers: "लैंग्वेज लेयर्स",
+      audioLayers: "ऑडियो लेयर्स",
       attentionModules: "अटेंशन मॉड्यूल",
       mlpModules: "MLP मॉड्यूल",
       targetModules: "लक्ष्य मॉड्यूल",
@@ -6106,6 +6107,8 @@ export const hi = {
         preferencePromptLength: "अधिकतम प्रॉम्प्ट लंबाई कॉन्टेक्स्ट लंबाई से कम होनी चाहिए।",
         embeddingLearningRateRange:
           "0 से अधिक और 1 से कम एम्बेडिंग लर्निंग रेट दर्ज करें।",
+        audioLoraTargetRequired:
+          "ट्रेन करने के लिए कुछ नहीं है। लैंग्वेज या ऑडियो लेयर्स, और अटेंशन या MLP मॉड्यूल चालू करें।",
         imageLoraTargetRequired:
           "ट्रेन करने के लिए कुछ नहीं है। विज़न या लैंग्वेज लेयर्स, और अटेंशन या MLP मॉड्यूल चालू करें।",
         cptLoraTargetRequired:

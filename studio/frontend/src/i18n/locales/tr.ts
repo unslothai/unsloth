@@ -6228,6 +6228,7 @@ export const tr = {
         "Aşırı öğrenmeyi azaltmak için LoRA katmanlarının dropout olasılığı.",
       visionLayers: "Görüntü katmanları",
       languageLayers: "Dil katmanları",
+      audioLayers: "Ses katmanları",
       attentionModules: "Dikkat modülleri",
       mlpModules: "MLP modülleri",
       targetModules: "Hedef Modüller",
@@ -6397,6 +6398,8 @@ export const tr = {
         preferencePromptLength: "En uzun prompt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
         embeddingLearningRateRange:
           "0'dan büyük ve 1'den küçük bir gömme öğrenme oranı girin.",
+        audioLoraTargetRequired:
+          "Eğitilecek bir şey yok. Dil veya ses katmanlarını ve dikkat veya MLP modüllerini açın.",
         imageLoraTargetRequired:
           "Eğitilecek bir şey yok. Görüntü veya dil katmanlarını ve dikkat veya MLP modüllerini açın.",
         cptLoraTargetRequired:
