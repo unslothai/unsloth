@@ -412,6 +412,7 @@ import {
 } from "@/lib/native-files";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
+import { remainingSeed } from "@/lib/remaining-seed";
 import { showSlowerNotice } from "@/lib/slower-notice-toast";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
@@ -2805,8 +2806,13 @@ function VideoGenerator({
     }
   }, []);
 
+  // After a pause of the tab the clips report in any order.
+  const sessionSeedAt = useRef("");
   const showNewClip = useCallback((clip: GalleryVideo) => {
-    if (typeof clip.seed === "number") setSessionSeed(clip.seed);
+    if (typeof clip.seed === "number" && clip.created_at >= sessionSeedAt.current) {
+      sessionSeedAt.current = clip.created_at;
+      setSessionSeed(clip.seed);
+    }
     notifyGalleryChanged("videos");
   }, []);
   const { clips: moreClips, add: addMoreClip, keepLate: keepLateClip, takeNext: takeNextClip, cancel: cancelMoreClip, cancelAll: cancelAllMoreClips, tryAgain: tryClipAgain } = useMoreClips({
@@ -4483,7 +4489,10 @@ function VideoGenerator({
     if (!adding) runsStopped.current = false;
     const showRefusal = (err: unknown, taken = 0) => {
       const rest = partlyTaken(runs, taken);
-      if (rest) setRuns(runs - taken);
+      if (rest) {
+        setRuns(runs - taken);
+        if (!hosted || hosted.supports_seed) setSeed((now) => remainingSeed(now, seed, seeds[taken]));
+      }
       if (isUnanswered(err)) {
         toast.error("Studio did not answer, so this clip may or may not have started", {
           description: [
