@@ -34,6 +34,17 @@ def _quiet_bar_kwargs() -> dict:
         return {}
 
 
+class _RowProblem(ValueError):
+    """Its text names no path and quotes no row, so the page may show it."""
+
+
+def _page_reason(error):
+    if isinstance(error, _RowProblem):
+        return f" First failure: {error}"
+    what = "An image" if isinstance(error, OSError) else "The row"
+    return f" First failure: {what} could not be read ({type(error).__name__}, details in the server log)"
+
+
 def _own_image_path(path, account):
     """account is captured at conversion start: the URL thread pool does not carry it."""
     from utils.account_context import run_as
@@ -851,7 +862,7 @@ def convert_to_vlm_format(
     system_column = None,
     left_out = None,
 ):
-    """Returns a list, not a Dataset, so PIL Images are preserved; `left_out` takes a sentence about skipped rows."""
+    """Returns a list, not a Dataset, so PIL Images are preserved; `left_out` takes a warning for the page."""
     from utils.account_context import current_account
     from .format_detection import first_cell
     from .vlm_processing import empty_question_instruction, generate_smart_vlm_instruction
@@ -910,7 +921,7 @@ def convert_to_vlm_format(
                 return _fetch_repo_image(image_data)
             return open_training_picture(_own_image_path(image_data, account))
         if image_data is None:
-            raise ValueError("Row has no image")
+            raise _RowProblem("The row has no image")
         return image_data
 
     def _load_images(cell):
@@ -926,7 +937,7 @@ def convert_to_vlm_format(
         if is_image_list:
             images = fetched if fetched is not None else _load_images(image_data)
             if not images:
-                raise ValueError("Row has no image")
+                raise _RowProblem("The row has no image")
         else:
             images = [fetched if fetched is not None else _load_image(image_data)]
         if not has_urls:
@@ -952,7 +963,7 @@ def convert_to_vlm_format(
 
         marker_count = current_instruction.count("<image>") if is_image_list else 0
         if marker_count not in (0, len(images)):
-            raise ValueError(
+            raise _RowProblem(
                 f"Image list has {len(images)} images but the question has "
                 f"{marker_count} <image> placeholders"
             )
@@ -970,7 +981,8 @@ def convert_to_vlm_format(
 
         return {"messages": _with_system_column(messages, sample.get(system_column))}
 
-    total = len(dataset)
+    given = total = len(dataset)
+    page_reason = ""
     first_image = first_cell(dataset, image_column)
     image_lists = isinstance(first_image, list)
     if image_lists:
@@ -985,6 +997,7 @@ def convert_to_vlm_format(
         )
         if len(with_image) < total:
             logger.info(f"Skipping {total - len(with_image)}/{total} rows without an image")
+            page_reason = " First failure: The row has no image"
             dataset = dataset.select(with_image)
             total = len(with_image)
 
@@ -992,6 +1005,7 @@ def convert_to_vlm_format(
     with_text = _non_null_rows(dataset, text_column)
     if len(with_text) < total:
         logger.info(f"Skipping {total - len(with_text)}/{total} rows without text")
+        page_reason = page_reason or " First failure: The row has no text"
         dataset = dataset.select(with_text)
         total = len(with_text)
     first_text = first_cell(dataset, text_column)
@@ -1126,6 +1140,7 @@ def convert_to_vlm_format(
                         failed_count += 1
                         if failed_count == 1:
                             first_failure = f" First failure: {str(e)[:300]}"
+                            page_reason = page_reason or _page_reason(e)
                             logger.info(f"First VLM conversion failure: {type(e).__name__}: {e}")
 
             converted_list.extend(r for r in batch_results if r is not None)
@@ -1150,7 +1165,7 @@ def convert_to_vlm_format(
         )
 
         def _record(row, future = None):
-            nonlocal failed_count, first_failure
+            nonlocal failed_count, first_failure, page_reason
             index, sample = row
             try:
                 fetched = future.result() if future is not None else None
@@ -1159,6 +1174,7 @@ def convert_to_vlm_format(
                 failed_count += 1
                 if failed_count == 1:
                     first_failure = f" First failure: {str(e)[:300]}"
+                    page_reason = page_reason or _page_reason(e)
                     logger.info(f"First VLM conversion failure: {type(e).__name__}: {e}")
             pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
@@ -1245,8 +1261,8 @@ def convert_to_vlm_format(
             + first_failure
         )
 
-    if failed_count > 0 and left_out is not None:
-        left_out.append(f"Left out {failed_count:,} of {total:,} rows.{first_failure}")
+    if len(converted_list) < given and left_out is not None:
+        left_out.append(f"Left out {given - len(converted_list):,} of {given:,} rows.{page_reason}")
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
     _notify(f"Converted {len(converted_list):,}/{total:,} images successfully")
@@ -1687,6 +1703,28 @@ def _marker_text(msg):
     return text
 
 
+# <image_1>, <|image|>, <img>, <video> and the like, but not HTML's <img src="a.png">.
+_MEDIA_MARK = re.compile(
+    r"<\|?(?:image|img|video|audio|vision)(?:[ _-]?(?:\d+|pad|start|token|placeholder|here))?\s*/?\|?>",
+    re.IGNORECASE,
+)
+_MEDIA_COLUMN_WORDS = ("image", "images", "img", "picture", "video", "videos", "audio", "audios")
+# Below this share of marked picture chats, a chat without picture and mark may have lost its picture.
+_MARKED_SHARE = 0.9
+
+
+def _names_media(row, skip):
+    from .format_detection import _is_image_value, _is_video_value, _keyword_in_column
+    for column, cell in row.items():
+        if column in skip:
+            continue
+        named = any(_keyword_in_column(word, column) for word in _MEDIA_COLUMN_WORDS)
+        for value in cell if isinstance(cell, list) else [cell]:
+            if named and value or _is_image_value(value) or _is_video_value(value):
+                return True
+    return False
+
+
 def convert_sharegpt_with_images_to_vlm_format(
     dataset,
     image_column = "image",
@@ -1721,18 +1759,12 @@ def convert_sharegpt_with_images_to_vlm_format(
 
     total = len(dataset)
     first_image = None
-    marks_images = False
     for sample in dataset:
         image_data = sample.get(image_column)
         if isinstance(image_data, list):
             image_data = next((image for image in image_data if image not in (None, "")), None)
         if image_data not in (None, ""):
             first_image = image_data
-            turns = sample[messages_column]
-            if isinstance(turns, list) and all(isinstance(msg, dict) for msg in turns):
-                marks_images = any(
-                    "<image>" in str(_marker_text(msg)) for msg in _chat_turns(turns)
-                )
             break
 
     _image_lookup = _repo_image_lookup(
@@ -1744,6 +1776,8 @@ def convert_sharegpt_with_images_to_vlm_format(
     def _resolve_image(image_data):
         if hasattr(image_data, "size") and hasattr(image_data, "mode"):
             return image_data
+        if image_data in (None, ""):
+            raise _RowProblem("The row has no image")
         if isinstance(image_data, (bytes, bytearray)):
             image_data = {"bytes": image_data}
         if isinstance(image_data, str):
@@ -1770,33 +1804,42 @@ def convert_sharegpt_with_images_to_vlm_format(
                 return open_training_picture(BytesIO(image_data["bytes"]))
             if image_data.get("path"):
                 return open_training_picture(_own_image_path(image_data["path"], account))
-        if image_data in (None, ""):
-            raise ValueError("The row has no image")
         raise ValueError(f"Cannot resolve image: {type(image_data)}")
 
     _reader = cell_reader(dataset, image_column, _resolve_image)
+    empty_list_is_text = (messages_column, image_column) == ("messages", "images")  # TRL's columns
+    marked = []  # for each chat with a picture, whether its text has <image>
 
     def _convert_single_sample(index, sample):
         image_data = [] if first_image is None else sample[image_column]
-        if marks_images and image_data in (None, ""):
+        trl_text = empty_list_is_text and image_data == []
+        if image_data in (None, ""):
             image_data = []
         conversation = _chat_turns(sample[messages_column])
         texts = [_marker_text(msg) for msg in conversation]
         marker_count = sum(text.count("<image>") for text in texts if isinstance(text, str))
         is_image_list = isinstance(image_data, list)
         if is_image_list:
-            missing = not image_data and first_image is not None
-            if missing and (
-                marks_images or (messages_column, image_column) == ("messages", "images")
-            ):
-                # No picture is missing: the dataset marks them with <image>, or has TRL's columns and an empty list.
-                missing = not is_text_chat(conversation) or not any(
+            if not image_data and first_image is not None:
+                if (
+                    not is_text_chat(conversation)
+                    or not trl_text
+                    and (
+                        any(_MEDIA_MARK.search(str(text)) for text in texts)
+                        or _names_media(sample, (image_column, messages_column))
+                    )
+                ):
+                    raise _RowProblem(
+                        "The chat refers to an image or a clip, but the row has no image"
+                    )
+                if not any(
                     _chatml_role(turn.get("from") or turn.get("role")) == "assistant"
                     and str(text or "").strip()
                     for turn, text in zip(conversation, texts)
-                )
-            if missing or marker_count not in (0, len(image_data)):
-                raise ValueError(
+                ):
+                    raise _RowProblem("The chat has no image and no answer")
+            if marker_count not in (0, len(image_data)):
+                raise _RowProblem(
                     f"Image list has {len(image_data)} images but conversation has "
                     f"{marker_count} <image> placeholders"
                 )
@@ -1805,6 +1848,8 @@ def convert_sharegpt_with_images_to_vlm_format(
             pil_images = [_resolve_image(image_data)]
         for k, image in enumerate(pil_images):
             _reader.mark(image, index, k, image_data)
+        if pil_images:
+            marked.append(marker_count > 0)
 
         new_messages = []
         next_images = iter(pil_images) if is_image_list else repeat(pil_images[0])
@@ -1828,11 +1873,11 @@ def convert_sharegpt_with_images_to_vlm_format(
             default = 0,
         )
         if not marker_count and placed not in (0, len(pil_images)):
-            raise ValueError(f"The row has {len(pil_images)} images but its text places {placed}")
+            raise _RowProblem(f"The row has {len(pil_images)} images but its text places {placed}")
         if not marker_count and not placed:
             roles = [turn["role"] for turn in new_messages]
             if "user" not in roles:
-                raise ValueError("The chat has no user turn to put the image in")
+                raise _RowProblem("The chat has no user turn to put the image in")
             new_messages[roles.index("user")]["content"][:0] = [
                 {"type": "image", "image": image} for image in pil_images
             ]
@@ -1857,19 +1902,26 @@ def convert_sharegpt_with_images_to_vlm_format(
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = PictureKeeper()
     failed_count = text_count = 0
-    first_failure = ""
+    first_failure = page_reason = ""
+    unmarked_texts = []  # positions of the chats that are text chats only if the others mark their pictures
 
     def _record(row, future):
-        nonlocal failed_count, first_failure, text_count
+        nonlocal failed_count, first_failure, page_reason, text_count
         try:
             converted_list.add(
                 future.result() if future is not None else _convert_single_sample(*row)
             )
-            text_count += first_image is not None and row[1][image_column] in (None, "", [])
+            if first_image is not None:
+                cell = row[1][image_column]
+                if empty_list_is_text and cell == []:
+                    text_count += 1
+                elif cell in (None, "", []):
+                    unmarked_texts.append(len(converted_list) - 1)
         except Exception as e:
             failed_count += 1
             if failed_count == 1:
                 first_failure = f" First failure: {str(e)[:300]}"
+                page_reason = _page_reason(e)
                 logger.info(f"⚠️ First conversion failure: {type(e).__name__}: {e}")
         pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
@@ -1901,6 +1953,15 @@ def convert_sharegpt_with_images_to_vlm_format(
     finally:
         pbar.close()
 
+    if unmarked_texts and sum(marked) < _MARKED_SHARE * max(len(marked), 1):
+        lost = set(unmarked_texts)
+        converted_list.rows = [row for i, row in enumerate(converted_list.rows) if i not in lost]
+        failed_count += len(lost)
+        first_failure = first_failure or " First failure: The row has no image"
+        page_reason = page_reason or first_failure
+        unmarked_texts = []
+    text_count += len(unmarked_texts)
+
     if failed_count > 0:
         logger.info(f"⚠️ Skipped {failed_count}/{total} ({failed_count*100//total}%) samples")
 
@@ -1919,8 +1980,16 @@ def convert_sharegpt_with_images_to_vlm_format(
             f"only text chats are left.{first_failure}"
         )
 
-    if failed_count > 0 and left_out is not None:
-        left_out.append(f"Left out {failed_count:,} of {total:,} rows.{first_failure}")
+    if left_out is not None:
+        notes = []
+        if failed_count:
+            notes.append(f"Left out {failed_count:,} of {total:,} rows.{page_reason}")
+        if unmarked_texts:
+            notes.append(
+                f"Trained as text chats, as they have no image and no <image> mark: {len(unmarked_texts):,} of {total:,} rows"
+            )
+        if notes:
+            left_out.append(". ".join(notes))
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
     _notify(f"Converted {len(converted_list):,}/{total:,} samples successfully")

@@ -6,10 +6,14 @@
 import json
 
 import pytest
-from datasets import load_dataset
+from datasets import Dataset, load_dataset
 from PIL import Image
 
 from utils.datasets import format_and_template_dataset
+from utils.datasets.format_conversion import (
+    convert_sharegpt_with_images_to_vlm_format,
+    convert_to_vlm_format,
+)
 
 
 @pytest.fixture
@@ -72,20 +76,57 @@ def test_openai_turns_with_one_picture_column_keep_their_text_chats(convert):
     assert convert([chat(SEEN), chat(TEXT)]) == ["PICTURE|Color?|Black.", "1 + 1?|2"]
 
 
+LEFT_OUT = "Left out 1 of 3 rows. First failure: "
+NOTICE = "Trained as text chats, as they have no image and no <image> mark: 1 of 3 rows"
+LOST = "The chat refers to an image or a clip, but the row has no image"
+
+
 @pytest.mark.parametrize(
-    "missing",
+    "missing, reason",
     [
-        _llava("<image>Color?", "Red.", image = None),
-        _llava("<|image_pad|>Color?", "Red.", image = None),
-        _llava("Color?", "", image = None),
+        *(
+            (_llava(f"{mark}Color?", "Red.", image = None), LOST)
+            for mark in ("<image>", "<image_1>", "<|image|>", "<|image_pad|>", "<img>", "<video>")
+        ),
+        (_llava("Color?", "Red.", videos = ["clip.mp4"]), LOST),
+        (_llava("Color?", "Red.", picture = "b.png"), LOST),
+        (_llava("Color?", "", image = None), "The chat has no image and no answer"),
     ],
 )
-def test_a_marked_or_unanswered_chat_without_its_picture_is_left_out(convert, missing):
+def test_a_chat_that_lost_its_picture_is_left_out(convert, missing, reason):
     assert convert([SEEN, missing, TEXT]) == ["PICTURE|Color?|Black.", "1 + 1?|2"]
-    assert convert.warning.startswith("Left out 1 of 3 rows. First failure: ")
+    assert convert.warning == f"{LEFT_OUT}{reason}. {NOTICE}"
 
 
 def test_without_marks_a_missing_picture_is_still_left_out(convert):
     seen, unseen = _llava("Color?", "Black.", image = True), _llava("Color?", "Red.", image = None)
     assert convert([seen, unseen]) == ["PICTURE|Color?|Black."]
     assert convert.warning == "Left out 1 of 2 rows. First failure: The row has no image"
+
+
+def test_all_picture_chats_decide_whether_the_dataset_marks_them(convert):
+    unmarked = _llava("Color?", "Black.", image = True)
+    assert len(convert([unmarked, *[SEEN] * 10, TEXT])) == 12
+    assert len(convert([SEEN, *[unmarked] * 10, TEXT])) == 11
+    assert convert.warning == "Left out 1 of 12 rows. First failure: The row has no image"
+
+
+def test_the_warning_names_no_path(convert, tmp_path):
+    gone = {**SEEN, "image": None, "picture": None}
+    data = Dataset.from_list(
+        [{**SEEN, "image": str(tmp_path / name)} for name in ("a.png", "private.png")] + [gone]
+    )
+    left_out = []
+    assert len(convert_sharegpt_with_images_to_vlm_format(data, left_out = left_out)) == 1
+    assert left_out == [
+        "Left out 2 of 3 rows. First failure: An image could not be read "
+        "(FileNotFoundError, details in the server log)"
+    ]
+
+
+def test_captions_count_every_row_that_is_left_out():
+    picture = Image.new("RGB", (4, 4))
+    data = Dataset.from_dict({"image": [picture, None, picture], "text": ["black", "none", None]})
+    left_out = []
+    assert len(convert_to_vlm_format(data, instruction = "Describe.", left_out = left_out)) == 1
+    assert left_out == ["Left out 2 of 3 rows. First failure: The row has no text"]
