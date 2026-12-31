@@ -1120,7 +1120,7 @@ def test_recompile_limit_reached_mid_step_keeps_the_recompute_on_the_forward_gra
     assert len(graphs) == 2
 
 
-def test_the_pieces_of_a_split_block_compile_once_for_all_lengths(monkeypatch):
+def test_the_pieces_of_a_split_block_compile_once_for_all_sizes(monkeypatch):
     M = _load()
     real_compile, graphs = torch.compile, []
 
@@ -1154,8 +1154,8 @@ def test_the_pieces_of_a_split_block_compile_once_for_all_lengths(monkeypatch):
     layer = SplitDecoderLayer().train()
     try:
         built = []
-        for length in (5, 7, 9):
-            x = torch.randn(2, length, 8, requires_grad = True)
+        for batch, length in ((4, 5), (4, 7), (3, 9)):
+            x = torch.randn(batch, length, 8, requires_grad = True)
             torch.testing.assert_close(layer(x), original(layer, x))
             built.append(len(graphs))
         assert built[0] >= 2 and built == built[:1] * 3

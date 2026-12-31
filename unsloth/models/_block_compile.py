@@ -328,7 +328,7 @@ def _forward_ran_compiled(piece):
 
 
 def _mark_piece_dynamic(frame):
-    """A graph break splits a block, and Dynamo compiles each later piece for the first length, then for all.
+    """A graph break splits a block, and Dynamo compiles each later piece for the first size, then for all.
 
     Its inputs come out of graphs or eager calls without the marks of the block's own inputs. Runs only when a piece
     is about to compile."""
@@ -336,7 +336,10 @@ def _mark_piece_dynamic(frame):
         return
     try:
         batch, seq_len = _RUNNING_SIZE[0]
-        _mark_seq_dynamic(seq_len, list(frame.f_locals.values()), batch)
+        inputs = list(frame.f_locals.values())
+        _mark_seq_dynamic(seq_len, inputs, batch)
+        if _DYNAMIC_BATCH and batch > 1:
+            _mark_batch_dynamic(batch, inputs)
     except Exception:
         pass  # the piece compiles as before
 
