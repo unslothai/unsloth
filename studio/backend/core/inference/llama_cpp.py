@@ -54137,6 +54137,8 @@ class LlamaCppBackend:
                 _sidecar_reserve_logged: list = []
                 _sidecar_reserve_reprice: Optional[Callable[..., int]] = None
                 _sidecar_kind_for_fit = None
+                # Read after the block, also when planning stops early.
+                _mm_may_go_to_ram = False
                 # The fit and launch must use the same Model Memory snapshot.
                 from utils.model_memory_settings import capture_model_memory_settings
 
