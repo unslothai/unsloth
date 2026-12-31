@@ -11,6 +11,7 @@ import functools
 import os
 import statistics
 import time
+import traceback
 from collections.abc import Mapping
 
 import torch
@@ -29,6 +30,7 @@ _PAD_TOKENS = 1024
 _TIMED = 2
 _CONTROL_MIN_STEPS = 50
 _ROW_KEYS = {"input_ids": 0, "labels": -100, "attention_mask": 0, "token_type_ids": 0}
+_ROUTER_LOSS = "load_balancing_loss_func"
 _DOC_KEYS = ("packed_seq_lengths", "cu_seq_lens_q", "cu_seq_lens_k", "seq_idx")
 
 
@@ -180,6 +182,73 @@ def _groups(samples, size):
     return out
 
 
+def _router_loss_on(trainer, model, samples):
+    from . import _layer_major_ga as ga
+    return bool(
+        ga._requests_router_logits(trainer, samples)
+        or getattr(ga._text_config(model), "output_router_logits", False)
+    )
+
+
+def _router_loss_scope(model):
+    """The globals from which the model's forward takes its router loss, or None."""
+    try:
+        from ..context_parallel import _forward_globals
+        from .moe_router_aux import _router_loss_owner, _takes_standard_arguments
+
+        owner = _router_loss_owner(model)
+        scope = _forward_globals(owner) if owner is not None else None
+        if scope is not None and _takes_standard_arguments(scope[_ROUTER_LOSS]):
+            return scope
+    except Exception:
+        pass
+    return None
+
+
+def _router_loss_per_micro_batch(original, group, calls):
+    """The router loss multiplies two means over the batch: only the sum over the micro-batches is the same loss."""
+    from .moe_router_aux import packed_real_prefix
+
+    rows = [s["input_ids"].shape[0] for s in group]
+    tokens = [_tokens(s) for s in group]
+
+    @functools.wraps(original)
+    def load_balancing_loss_func(
+        gate_logits,
+        num_experts = None,
+        top_k = 2,
+        attention_mask = None,
+    ):
+        if not isinstance(gate_logits, tuple) or not gate_logits:
+            raise NotMergeable("router logits in an unknown form")
+        gates = tuple(g.reshape(-1, g.shape[-1]) for g in gate_logits)
+        if attention_mask is None:
+            gates, parts = (
+                packed_real_prefix(gate_logits if gate_logits[0].dim() == 2 else gates),
+                tokens,
+            )
+        elif (
+            isinstance(attention_mask, torch.Tensor)
+            and attention_mask.dim() == 2
+            and attention_mask.shape[0] == sum(rows)
+        ):
+            parts = [n * attention_mask.shape[1] for n in rows]
+            attention_mask = attention_mask.reshape(-1)
+        else:
+            raise NotMergeable("a router loss with an unknown attention mask")
+        if any(g.shape[0] != sum(parts) for g in gates):
+            raise NotMergeable("router logits that do not match the micro-batches")
+        calls.append(len(group))
+        total, at = 0, 0
+        for n, own in zip(parts, rows):
+            mask = None if attention_mask is None else attention_mask[at : at + n].view(own, -1)
+            total = total + original(tuple(g[at : at + n] for g in gates), num_experts, top_k, mask)
+            at += n
+        return total
+
+    return load_balancing_loss_func
+
+
 def _blocker(trainer, model, samples, items):
     """Why this run's micro-batches must stay apart, or None."""
     from . import _layer_major_ga as ga
@@ -218,9 +287,7 @@ def _blocker(trainer, model, samples, items):
     if ga._random_draws_expected(trainer, model) is not None:
         return ga._random_draws_expected(trainer, model)
     config = ga._text_config(model)
-    if ga._requests_router_logits(trainer, samples) or getattr(
-        config, "output_router_logits", False
-    ):
+    if _router_loss_on(trainer, model, samples) and _router_loss_scope(model) is None:
         return "a router loss"
     for key in ("router_jitter_noise", "jitter_noise"):
         if getattr(config, key, 0):
@@ -432,7 +499,7 @@ def _int8_rows(samples):
 
 
 def _apart_again(trainer, state, model):
-    """After an out of memory: what the failed batch left behind must not reach the user's own setting."""
+    """What a failed batch left behind must not reach the user's own setting."""
     for p in model.parameters():
         if p.requires_grad:
             p.grad = None
@@ -455,11 +522,31 @@ def _run_group(trainer, inner, model, group, state, items, args, kwargs):
     from ..kernels import int8_lora
 
     merged = merge_micro_batches(group, state["pad"])
+    scope = _router_loss_scope(model) if _router_loss_on(trainer, model, group) else None
+    calls = []
     before, int8_lora.JOINED[0] = int8_lora.JOINED[0], _int8_rows(group)
+    if scope is not None:
+        original = scope[_ROUTER_LOSS]
+        scope[_ROUTER_LOSS] = _router_loss_per_micro_batch(original, group, calls)
     try:
-        return inner(trainer, model, merged, items, *args, **kwargs)
+        loss = inner(trainer, model, merged, items, *args, **kwargs)
     finally:
         int8_lora.JOINED[0] = before
+        if scope is not None:
+            scope[_ROUTER_LOSS] = original
+    if scope is not None:
+        if len(calls) != 1:
+            raise NotMergeable("a router loss this model computes elsewhere")
+        _spread_router_metric(trainer, len(group))
+    return loss
+
+
+def _spread_router_metric(trainer, n):
+    """TRL logs the mean of one value per micro-batch; the joined batch left their sum."""
+    metrics = getattr(trainer, "_metrics", None)
+    values = metrics["train"].get("aux_loss") if metrics else None
+    if values:
+        values[-1:] = [values[-1] / n] * n
 
 
 def _step(trainer, inner, model, inputs, items, args, kwargs):
@@ -494,14 +581,19 @@ def _step(trainer, inner, model, inputs, items, args, kwargs):
             try:
                 loss = _run_group(trainer, inner, model, group, state, items, args, kwargs)
             except out_of_memory_errors() as error:
-                import traceback
-
                 # The frames hold the failed batch's tensors.
                 traceback.clear_frames(error.__traceback__)
                 loss = None
+                why = f"offload_layers ran out of GPU memory with {len(group)} micro-batches as one batch"
+            except NotMergeable as error:
+                traceback.clear_frames(error.__traceback__)
+                loss, why = (
+                    None,
+                    f"offload_layers cannot run these micro-batches as one batch ({error})",
+                )
             if loss is None:
-                return _after_out_of_memory(
-                    trainer, inner, model, step, state, at, items, args, kwargs
+                return _start_again(
+                    trainer, inner, model, step, state, at, items, args, kwargs, why
                 )
             _look_at_room(state, peaks)
         step["loss"] = loss
@@ -510,13 +602,12 @@ def _step(trainer, inner, model, inputs, items, args, kwargs):
     return loss
 
 
-def _after_out_of_memory(trainer, inner, model, step, state, at, items, args, kwargs):
+def _start_again(trainer, inner, model, step, state, at, items, args, kwargs, why):
     state["step"], state["size"] = step, 0
     _apart_again(trainer, state, model)
     state["step"] = None
     _say(
-        f"offload_layers ran out of GPU memory with {len(_group_at(step, at)[0])} micro-batches as one batch: this step "
-        "starts again with your own batch size and accumulation, which stay for the rest of the run."
+        f"{why}: this step starts again with your own batch size and accumulation, which stay for the rest of the run."
     )
     # Their losses are already with the trainer; only their gradients are needed again.
     for sample in step["samples"][:at]:

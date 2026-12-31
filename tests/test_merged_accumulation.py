@@ -315,13 +315,85 @@ def test_what_keeps_them_apart(room, tmp_path, monkeypatch, capsys, kw, reason):
     assert not calls and "micro-batches of each step apart" in out and reason in out
 
 
-def test_a_router_loss_keeps_them_apart(room, tmp_path, monkeypatch, capsys):
+def _router_model():
     model = _model(moe = True)
     model.config.output_router_logits = True
-    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, model = model)
+    model.get_base_model().router_aux_loss_coef = 300.0
+    return model
+
+
+def test_the_router_loss_is_summed_over_the_micro_batches(room, tmp_path, monkeypatch, capsys):
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _router_model())
+    w1, t1, calls, _ = _train(tmp_path, True, monkeypatch, model = _router_model())
+    assert [c[0] for c in calls] == [4] * 4
+    _close(w0, w1)
+    _same_logs(t0, t1)
+    # Taken over the whole batch it is another loss: this test would see it.
+    monkeypatch.setattr(
+        merge,
+        "_router_loss_per_micro_batch",
+        lambda original, group, calls: lambda *a: calls.append(1) or original(*a) * len(group),
+    )
+    w2, _, _, _ = _train(tmp_path, True, monkeypatch, model = _router_model())
+    with pytest.raises(AssertionError):
+        _close(w0, w2)
+
+
+@pytest.mark.parametrize("masked", [True, False])
+def test_the_router_loss_of_a_joined_batch(masked):
+    from transformers.models.qwen3_moe.modeling_qwen3_moe import load_balancing_loss_func as fn
+
+    g = torch.Generator().manual_seed(0)
+    rows = [_Data()[i]["input_ids"] for i in range(6)]
+    group = [_collate([{"input_ids": r} for r in rows[i : i + 2]]) for i in (0, 2, 4)]
+    gates = [
+        tuple(torch.randn(s["input_ids"].numel(), 8, generator = g) for _ in range(3)) for s in group
+    ]
+    masks = [s["attention_mask"] if masked else None for s in group]
+    want = sum(fn(x, 8, 2, m) for x, m in zip(gates, masks))
+    if masked:
+        joined = merge.merge_micro_batches(group)
+        width = joined["input_ids"].shape[1] + 5  # a compiled model pads the joined batch further
+        mask = torch.nn.functional.pad(joined["attention_mask"], (0, 5))
+        gate = tuple(
+            torch.cat(
+                [
+                    torch.nn.functional.pad(
+                        x[k].view(2, -1, 8), (0, 0, 0, width - s["input_ids"].shape[1]), value = 3.0
+                    ).reshape(-1, 8)
+                    for x, s in zip(gates, group)
+                ]
+            )
+            for k in range(3)
+        )
+    else:
+        mask, gate = None, tuple(torch.cat([x[k] for x in gates]) for k in range(3))
+    calls = []
+    got = merge._router_loss_per_micro_batch(fn, group, calls)(gate, 8, 2, mask)
+    torch.testing.assert_close(got, want)
+    assert calls == [3]
+    with pytest.raises(merge.NotMergeable):
+        merge._router_loss_per_micro_batch(fn, group[:2], [])(gate, 8, 2, mask)
+
+
+def test_the_router_metric_keeps_its_mean():
+    trainer = type("T", (), {"_metrics": {"train": {"aux_loss": [2.0, 9.0]}}})()
+    merge._spread_router_metric(trainer, 3)
+    assert trainer._metrics["train"]["aux_loss"] == [2.0, 3.0, 3.0, 3.0]
+
+
+def test_a_router_loss_out_of_reach_keeps_them_apart(room, tmp_path, monkeypatch, capsys):
+    w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _router_model())
+    # The model takes its loss from another place than the one that was found: the step starts again.
+    monkeypatch.setattr(merge, "_router_loss_scope", lambda model: {merge._ROUTER_LOSS: None})
+    w1, t1, calls, _ = _train(tmp_path, True, monkeypatch, model = _router_model())
+    assert [c[0] for c in calls] == [4] + [1] * 16
+    assert "computes elsewhere): this step starts again" in capsys.readouterr().out
+    _close(w0, w1, rtol = 0)
+    _same_logs(t0, t1)
+    monkeypatch.setattr(merge, "_router_loss_scope", lambda model: None)
+    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, model = _router_model())
     assert [c[0] for c in calls] == [1] * 4 and "a router loss" in capsys.readouterr().out
-    _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 1, model = _model(moe = True))
-    assert [c[0] for c in calls] == [4]
 
 
 def test_only_with_layers_in_ram(room, tmp_path, monkeypatch, capsys):
