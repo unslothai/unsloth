@@ -897,7 +897,6 @@ SHARE_CMD = [*QWEN4_CMD, "--moe-cache-cpu-share", "0.75"]
 
 @pytest.fixture
 def _linux(monkeypatch):
-    """Studio only turns the CPU pool on there."""
     monkeypatch.setattr(lc.sys, "platform", "linux")
 
 
