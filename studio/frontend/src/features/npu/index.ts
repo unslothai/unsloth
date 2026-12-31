@@ -37,7 +37,12 @@ export {
   npuDisplayNameOf,
   npuRepoLabel,
 } from "./display-name";
-export { refreshNpuModels, useNpuCatalogStore } from "./npu-catalog-store";
+export {
+  cancelNpuDownload,
+  followNpuDownload,
+  refreshNpuModels,
+  useNpuCatalogStore,
+} from "./npu-catalog-store";
 export { NpuSetupNotice } from "./npu-setup-notice";
 export { npuEngineVersions, npuVersionTag } from "./runtime-versions";
 export {
@@ -51,4 +56,4 @@ export {
   useNpuDisplayNames,
 } from "./use-npu-display-name";
 export { useNpuCompat } from "./use-npu-compat";
-export { useNpuStatus } from "./use-npu-status";
+export { refreshNpuStatus, useNpuStatus } from "./use-npu-status";

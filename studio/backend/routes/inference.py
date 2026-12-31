@@ -22222,6 +22222,7 @@ async def load_model_gated(
     if is_decision_api_model(request.model_path):
         raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
     # Sidecar swaps are rechecked under the gate: an install can reserve while this request queues.
+    from core.inference import npu_tts
     from core.inference.gpu_arbiter import (
         GpuOwnerBusyError,
         MultiModelAlwaysRefusal,
@@ -22300,6 +22301,8 @@ async def load_model_gated(
                 await asyncio.to_thread(_require_idle_for_load, attempt)
                 # Media can claim the GPU outside the chat gate, up to the instant of handoff.
                 impl_kwargs = {**(impl_kwargs or {}), "allow_gpu_owner_eviction": False}
+            if (npu_speech_model := npu_tts.resolve(request.model_path)) is not None:
+                return await _load_npu_tts_model(npu_speech_model, attempt.cancel_event)
             # Chosen under the gate, so two loads cannot both claim an empty primary.
             extra = await _select_load_slot(request)
             model_slots.mark_used(extra)
@@ -23650,6 +23653,42 @@ async def _load_npu_model(
     account_access.publish_resident("chat", request.model_path)
     api_monitor.record_lifecycle(event = "load", model = request.model_path)
     return _npu_load_response(resident, "loaded", resident.flm_args)
+
+
+def _npu_tts_fields(model: str) -> dict:
+    from core.inference import npu_tts
+    return {"is_npu": True, "inference": {}, **npu_tts.model_info(model)}
+
+
+async def _load_npu_tts_model(model: str, load_cancel_event: threading.Event) -> LoadResponse:
+    """Beside whatever is loaded: it takes no GPU memory, and the NPU chat model stays."""
+    from core.inference import npu_tts
+    from core.inference.npu_backend import NpuBusy, NpuError
+
+    if account_access.managed_account():
+        raise HTTPException(
+            status_code = 403,
+            detail = "The AMD NPU runtime is available to this installation's owner only.",
+        )
+    already = await asyncio.to_thread(npu_tts.loaded_model) == model
+    try:
+        if not already:
+            await asyncio.to_thread(npu_tts.load, model)
+        if load_cancel_event.is_set():
+            await asyncio.to_thread(npu_tts.unload)
+            raise HTTPException(status_code = 409, detail = "Model load cancelled")
+    except NpuBusy as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from None
+    except NpuError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    if not already:
+        api_monitor.record_lifecycle(event = "load", model = model)
+    return LoadResponse(
+        status = "already_loaded" if already else "loaded",
+        model = model,
+        display_name = npu_tts.NPU_TTS_MODELS[model].name,
+        **_npu_tts_fields(model),
+    )
 
 
 @_records_replaced_unloads
@@ -26630,7 +26669,36 @@ async def unload_model(request: UnloadRequest, current_subject: str = Depends(ge
     )
 
 
+async def _unload_npu_tts_model(
+    model: str, request: UnloadRequest, current_subject: str
+) -> UnloadResponse:
+    from core.inference import npu_tts
+    from core.inference.npu_backend import NpuBusy, NpuError
+
+    if account_access.managed_account():
+        raise HTTPException(status_code = 404, detail = "Model not found")
+    unloaded = UnloadResponse(status = "unloaded", model = request.model_path)
+    if request.cancel_load_request_id is not None:
+        # FastFlowLM's start cannot be interrupted, so the load drops the model once it is up.
+        _cancel_scoped_load_attempt(request, current_subject)
+        return unloaded
+    if await asyncio.to_thread(npu_tts.loaded_model) != model:
+        return unloaded
+    try:
+        await asyncio.to_thread(npu_tts.unload, cancel_running = request.force_cancel_active)
+    except NpuBusy as exc:
+        raise HTTPException(status_code = 409, detail = str(exc)) from None
+    except NpuError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    api_monitor.record_lifecycle(event = "unload", model = model, reason = "manual")
+    return unloaded
+
+
 async def _unload_model_impl(request: UnloadRequest, current_subject: str):
+    from core.inference import npu_tts
+
+    if (npu_speech_model := npu_tts.resolve(request.model_path)) is not None:
+        return await _unload_npu_tts_model(npu_speech_model, request, current_subject)
     extra = (
         await _route_to_extra_slot(request.model_path, touch = False)
         if request.cancel_load_request_id is None
@@ -27760,8 +27828,38 @@ async def inference_status(
     )
 
 
+def _with_npu_tts(
+    response: InferenceStatusResponse, model: str, *, active: bool
+) -> InferenceStatusResponse:
+    """Lists it beside the active model. ``active`` describes it instead, as does having nothing else loaded."""
+    lists = {
+        "loaded": [*response.loaded, model],
+        "serving": [*response.serving, model],
+        "serving_checkpoints": [*response.serving_checkpoints, model],
+        "serving_quants": [*response.serving_quants, None],
+    }
+    if not active and (response.active_model or response.serving):
+        return response.model_copy(update = lists)
+    return InferenceStatusResponse(
+        active_model = model,
+        model_identifier = model,
+        model_ref = _opaque_model_ref("npu_tts", model),
+        loading = response.loading,
+        load_in_flight = response.load_in_flight,
+        multi_model_mode = response.multi_model_mode,
+        **_npu_tts_fields(model),
+        **lists,
+    )
+
+
 async def get_status(current_subject: str, model: Optional[str] = None):
-    slot = await _route_to_extra_slot(model, touch = False)
+    from core.inference import npu_tts
+
+    npu_speech_model = (
+        None if account_access.managed_account() else await asyncio.to_thread(npu_tts.loaded_model)
+    )
+    names_npu_speech = npu_speech_model is not None and npu_tts.resolve(model) == npu_speech_model
+    slot = await _route_to_extra_slot(None if names_npu_speech else model, touch = False)
     response = await _slot_status(current_subject)
     if isinstance(response, InferenceStatusResponse) and response.is_gguf:
         (
@@ -27806,6 +27904,8 @@ async def get_status(current_subject: str, model: Optional[str] = None):
         response.serving_quants = [q for _, q in served]
         if active and response.model_identifier:
             response.model_identifier = response.serving_checkpoints[0]
+        if npu_speech_model is not None and (model is None or names_npu_speech):
+            response = _with_npu_tts(response, npu_speech_model, active = names_npu_speech)
     return response
 
 
@@ -28464,7 +28564,7 @@ def _audio_request_problem(
                 return "Type what's said in the reference clip."
     elif (
         workflows is not None
-        and audio_type == "audiocpp_tts"
+        and audio_type in ("audiocpp_tts", "npu_tts")
         and "speak" not in workflows
         and "clone" in workflows
     ):
@@ -28529,6 +28629,94 @@ def _chat_model_reads_aloud(info: dict) -> bool:
     )
 
 
+def _npu_tts_model_for(requested_model: str, workflow: str) -> Optional[str]:
+    """The NPU speech model that answers this request: the one named, or the one loaded when no other speaks."""
+    from core.inference import npu_tts
+
+    named = npu_tts.resolve(requested_model)
+    if named is None and requested_model != _RELOAD_ONLY_MODEL:
+        return None
+    if account_access.managed_account():
+        return None
+    loaded = npu_tts.loaded_model()
+    if named is not None:
+        if named != loaded:
+            raise HTTPException(
+                status_code = 404,
+                detail = f"The model '{requested_model}' is not loaded. Load it in Unsloth Studio, "
+                "or with POST /api/inference/load, then retry.",
+                headers = problem_headers("not_loaded", kind = "audio"),
+            )
+        return named
+    if (
+        loaded is None
+        or workflow not in ("speak", "clone")
+        or any(
+            model_slots.in_slot(slot, lambda: _serves_audio_workflow(workflow))
+            for slot in (None, *model_slots.visible())
+        )
+    ):
+        return None
+    return loaded
+
+
+async def _generate_npu_tts_wav(
+    model: str,
+    text: str,
+    payload: ChatCompletionRequest,
+    request: Request,
+    *,
+    run_inputs: Optional[dict],
+    stats_holder: Optional[dict],
+    voice: Optional[str],
+    max_tokens: Optional[int],
+) -> tuple[bytes, int, str, Optional[str]]:
+    from core.inference import npu_speech, npu_tts
+    from core.inference.npu_backend import NpuBusy, NpuError
+
+    expected = _EXPECTED_AUDIO_MODEL.get()
+    if expected is not None and expected != _opaque_model_ref("npu_tts", model):
+        raise HTTPException(status_code = 409, detail = model_changed_msg("audio"))
+    info = npu_tts.model_info(model)
+    _apply_builtin_voice(payload, voice, info["audio_options"])
+    problem = _audio_request_problem(info, model, info["audio_type"], payload, run_inputs)
+    if problem:
+        raise HTTPException(status_code = 400, detail = problem)
+    inputs = run_inputs or {}
+    options = {name: v for name, v in _client_sampling(payload).items() if v is not None}
+    options |= {"speed": inputs.get("speed"), **(payload.audio_options or {})}
+    cancel = _audio_run_event()
+    generate = functools.partial(
+        npu_tts.synthesize,
+        model,
+        text,
+        instructions = payload.audio_instructions,
+        language = payload.audio_language,
+        options = options,
+        seed = payload.seed,
+        max_tokens = max_tokens,
+        reference = (inputs.get("audio_inputs") or {}).get("reference"),
+        reference_text = inputs.get("reference_text"),
+        cancel_event = cancel,
+        stats = stats_holder,
+    )
+    with _TrackedCancel(
+        cancel, thread_id = getattr(payload, "thread_id", None), model = model, kind = "audio"
+    ):
+        watcher = asyncio.create_task(_await_disconnect_then_cancel(request, cancel))
+        try:
+            wav_bytes, sample_rate = await asyncio.to_thread(generate)
+        except npu_speech.SpeechCancelled:
+            raise HTTPException(status_code = 499, detail = "Audio generation cancelled") from None
+        except NpuBusy as exc:
+            raise HTTPException(status_code = 503, detail = str(exc)) from None
+        except NpuError as exc:
+            raise HTTPException(status_code = 400, detail = str(exc)) from None
+        finally:
+            await _stop_local_disconnect_cancel_watcher(watcher)
+    return wav_bytes, sample_rate, model, info["audio_type"]
+
+
 async def _generate_tts_wav(
     text: str,
     payload: ChatCompletionRequest,
@@ -28546,6 +28734,18 @@ async def _generate_tts_wav(
     if workflow == "speak" and (run_inputs or {}).get("audio_inputs"):
         # Speaking in a saved voice is cloning, as _audio_request_problem reads it.
         workflow = "clone"
+    npu_model = await asyncio.to_thread(_npu_tts_model_for, requested_model, workflow or "speak")
+    if npu_model is not None:
+        return await _generate_npu_tts_wav(
+            npu_model,
+            text,
+            payload,
+            request,
+            run_inputs = run_inputs,
+            stats_holder = stats_holder,
+            voice = voice,
+            max_tokens = None if speech_api_default_max_tokens else _effective_max_tokens(payload),
+        )
     # Named or kept speech models are budgeted after routing, against their own context.
     if requested_model == _RELOAD_ONLY_MODEL and await asyncio.to_thread(
         _serves_audio_workflow, workflow or "speak"
@@ -46097,6 +46297,37 @@ def _add_audio_voices(
             entry["audio_family"] = family
 
 
+def _npu_tts_object(model: str, created: int) -> dict:
+    from core.inference import npu_tts
+
+    info = npu_tts.model_info(model)
+    entry = {
+        "id": model,
+        "object": "model",
+        "created": created,
+        "owned_by": _OWNED_BY,
+        "display_name": npu_tts.NPU_TTS_MODELS[model].name,
+        "device": "npu",
+        "task": _TTS_MODEL_TASK,
+        "audio_workflows": info["audio_workflows"],
+    }
+    _add_audio_voices(entry, info["audio_options"], info["audio_family"])
+    return entry
+
+
+def _npu_tts_model_objects(created: int) -> list[dict]:
+    from core.inference import npu_tts
+
+    if account_access.managed_account():
+        return []
+    try:
+        listed = npu_tts.listed_models()
+    except Exception as exc:  # noqa: BLE001 - optional rows must not break the listing
+        logger.debug("NPU speech models unavailable for /v1/models: %s", exc)
+        return []
+    return [_npu_tts_object(row["id"], created) for row in listed if row["downloaded"]]
+
+
 def _serves_gguf_speech(llama_backend) -> bool:
     """_audio_type also matches whisper and audio_vlm, so check _is_audio too."""
     return bool(getattr(llama_backend, "_is_audio", False)) and (
@@ -46169,6 +46400,10 @@ def _slot_model_objects() -> list[dict]:
             vision = _npu_model.vision,
         )
         models.append(_npu_entry)
+    if _npu is not None and routed_slot.get() is None and not account_access.managed_account():
+        from core.inference import npu_tts
+        if (_npu_speech := npu_tts.loaded_model()) is not None:
+            models.append(_npu_tts_object(_npu_speech, _created))
 
     llama_backend = get_llama_cpp_backend()
     # A re-pulled Ollama tag must not displace the scanned row holding its weights.
@@ -47029,6 +47264,7 @@ async def _openai_catalog_objects(quant_pins: bool = False, stale_ok: bool = Fal
             _media_model_objects(catalog, _created, catalog_at)
             + _stt_model_objects(_created, catalog_at)
             + _audio_cpp_speech_model_objects(_created)
+            + _npu_tts_model_objects(_created)
         )
     )
     for obj in media:
