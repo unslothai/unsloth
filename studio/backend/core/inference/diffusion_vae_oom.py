@@ -1034,9 +1034,12 @@ def install(
             kwargs: dict,
             tiled: bool,
             name: str = "",
+            failed_with: Optional[float] = None,
         ) -> Any:
             if name == _STRIPS:
                 free = split._free_mib(z)
+                # The driver can report memory late that the failed tries gave back.
+                free = max((f for f in (free, failed_with) if f is not None), default = None)
                 out = _strip_decode(vae, z, args, kwargs)
                 key, floor = strip_memo[0]
                 if free is not None and (key != _strip_key(z) or free > floor):
@@ -1093,6 +1096,9 @@ def install(
             steps = _ladder_steps(tiled_now, can_tile, one_tile = one_tile)
             recovered = holder.get("recovered")
             known = recovered is None and one_tile and _strips_known(z)
+            free_before = (
+                split._free_mib(z) if one_tile and recovered is None and not known else None
+            )
             if known:
                 recovered = _STRIPS
             if recovered is not None:
@@ -1154,8 +1160,8 @@ def install(
             session = holder.get("session")
             if session is None:
                 session = holder["session"] = DecodeSession(vae, _device_of(z), logger)
-            ok, out, name = _climb(vae, session, steps, lambda tiled, eager, name: _attempt(z, args, kwargs, tiled, name),
-                                   stats, z, logger)  # fmt: skip
+            ok, out, name = _climb(vae, session, steps, lambda tiled, eager, name: _attempt(z, args, kwargs, tiled, name,
+                                   free_before), stats, z, logger)  # fmt: skip
             if ok:
                 stats["recovered"] += 1
                 stats["recovered_by"] = name

@@ -67,6 +67,7 @@ from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_rocm_discrete import (
+    ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES,
     rocm_discrete_streams_int8,
     rocm_hosted_int8_placement,
 )
@@ -16963,6 +16964,7 @@ class DiffusionBackend:
                     int8_compiles_later = (
                         speed_mode is None
                         and pipeline_seed_scheme == TQ_INT8
+                        and getattr(fam, "name", None) in ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES
                         and transformer_quant_engaged is not None
                         and not dense_transformer_supported(target)
                         and not plan_keeps_transformer_resident(plan)

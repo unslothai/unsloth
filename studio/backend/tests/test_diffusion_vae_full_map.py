@@ -751,6 +751,29 @@ def test_known_strips_free_the_card_again_when_the_pipeline_is_back_on_it(short_
     assert len(asked) == tries
 
 
+def test_memory_that_the_driver_reports_late_does_not_make_the_strips_forgotten(
+    short_card, monkeypatch
+):
+    """8 GB Radeon: 6.0 GiB free before a decode, 4.5 read right after the failed tries, so every picture tried again."""
+    free = [6000.0]
+    z = _latent(side = 32)
+    vae = _flux2()
+    asked = short_card(vae)
+    monkeypatch.setattr(vt, "_free_mib", lambda *_a: (free[0], 1.0))
+    vae.decoder.register_forward_pre_hook(lambda *_a: free.__setitem__(0, 4500.0), prepend = True)
+    with torch.no_grad():
+        first = vae.decode(z).sample
+        tries = len(asked)
+        assert tries
+        for before in (6000.0, 6200.0):
+            free[0] = before
+            assert torch.equal(vae.decode(z).sample, first)
+        assert len(asked) == tries
+        free[0] = 9000.0  # other programs left the card
+        vae.decode(z)
+    assert len(asked) > tries
+
+
 def test_known_strips_that_fail_climb_the_whole_ladder(short_card, monkeypatch):
     from core.inference import diffusion_vae_oom as oom
 
