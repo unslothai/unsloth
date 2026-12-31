@@ -309,34 +309,37 @@ WARM_THREAD = "unsloth-miopen-warm"
 _WARM: dict = {"started": False, "thread": None}
 # The signed copy is a 75 to 115 MB download, once. A slow one must not hold up the first image.
 SIGN_WAIT_S = 30.0
-_SIGN: dict = {"thread": None}
+_SIGNING: dict = {}  # by arch: the page warms GPU 0, the load may pick another card
 
 
-def _sign_conv_library(device: Any = None) -> None:
+def _sign_conv_library(device: Any = None) -> Optional[threading.Thread]:
     """MIOpen itself loads MIOpenCKGroupedConv at the first conv, where our import hook cannot swap a refused file.
     Without it Windows shows a notice and half-precision convs are 2.5 to 6 times slower."""
-    if sys.platform != "win32" or _SIGN["thread"] is not None:
-        return
+    if sys.platform != "win32":
+        return None
     try:
         import torch
         from utils.code_integrity import smart_app_control_is_on
         from utils.wheel_utils import use_signed_copies
 
         if not is_rocm_torch(torch) or not smart_app_control_is_on():
-            return
+            return None
         arch = _arch(device)
+        if arch is None:
+            return None
         with _LOCK:
-            if arch is None or _SIGN["thread"] is not None:
-                return
-            _SIGN["thread"] = threading.Thread(
-                target = use_signed_copies,
-                args = (sys.executable, f"rocm_sdk_device_{arch}"),
-                name = "unsloth-miopen-sign",
-                daemon = True,
-            )
-            _SIGN["thread"].start()
+            if arch not in _SIGNING:
+                thread = threading.Thread(
+                    target = use_signed_copies,
+                    args = (sys.executable, f"rocm_sdk_device_{arch}"),
+                    name = "unsloth-miopen-sign",
+                    daemon = True,
+                )
+                thread.start()
+                _SIGNING[arch] = thread
+            return _SIGNING[arch]
     except Exception:  # noqa: BLE001 - MIOpen then works without the library
-        pass
+        return None
 
 
 def _warm_conv(device: Any) -> None:
@@ -379,7 +382,7 @@ def warm_ahead(device: Any = None, logger: Any = None) -> bool:
 
 
 def start_conv_warmup(device: Any = None, logger: Any = None) -> bool:
-    _sign_conv_library(device)
+    signing = _sign_conv_library(device)
     try:
         if sys.platform != "win32" or (os.environ.get(WARM_ENV) or "").strip().lower() in (
             "0",
@@ -399,8 +402,8 @@ def start_conv_warmup(device: Any = None, logger: Any = None) -> bool:
         def _run() -> None:
             import time
 
-            if _SIGN["thread"] is not None:
-                _SIGN["thread"].join(SIGN_WAIT_S)
+            if signing is not None:
+                signing.join(SIGN_WAIT_S)
             t0 = time.perf_counter()
             try:
                 _warm_conv(dev)
