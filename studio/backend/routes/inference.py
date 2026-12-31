@@ -2282,6 +2282,52 @@ def _openai_llama_admission_context_window(llama_backend) -> Optional[int]:
     return _positive_int_or_none(getattr(llama_backend, "context_length", None))
 
 
+_ADMISSION_REPLAY_GUARD = os.environ.get("UNSLOTH_LLAMA_ADMISSION_REPLAY_GUARD", "1") != "0"
+
+
+def _openai_llama_admission_server_replays(llama_backend) -> bool:
+    """Whether a full shared cache pauses a text request instead of ending one."""
+    if not _ADMISSION_REPLAY_GUARD:
+        return True
+    return getattr(llama_backend, "full_cache_replay_active", False) is True
+
+
+def _openai_llama_admission_request_replays(payload, messages) -> bool:
+    """llama-server replays plain text only: no media and no parallel completions (server_slot_sched can_preempt)."""
+    if not _ADMISSION_REPLAY_GUARD:
+        return True
+    if (_positive_int_or_none(getattr(payload, "n", None)) or 1) > 1:
+        return False
+    if any(
+        getattr(payload, name, None) for name in ("image_base64", "video_base64", "audio_base64")
+    ):
+        return False
+    media = (
+        *_ADMISSION_IMAGE_PART_TYPES,
+        *_ADMISSION_VIDEO_PART_TYPES,
+        "input_image",
+        "input_audio",
+    )
+
+    def field(item, name):
+        return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+    for message in messages or ():
+        content = field(message, "content")
+        if isinstance(content, str):
+            # Pictures a tool returned travel in its text until they are promoted.
+            if field(message, "role") == "tool" and split_mcp_images(content)[1]:
+                return False
+            continue
+        for part in content if isinstance(content, list) else ():
+            if field(part, "type") in media:
+                return False
+            nested = field(part, "content")
+            if isinstance(nested, list) and any(field(block, "type") in media for block in nested):
+                return False
+    return True
+
+
 def _openai_llama_admission_output_allowance(
     cap: Optional[int],
     *,
@@ -2289,13 +2335,15 @@ def _openai_llama_admission_output_allowance(
     prompt_tokens: int,
     context_window: Optional[int] = None,
     share: Optional[int] = None,
+    replayable: bool = True,
 ) -> int:
     """Cap at or above the window means unstated. A request is held near the fair share when one is known, as charging a large cap in full serialises the queue."""
     window = context_window or budget
     if cap is not None and cap < window:
-        if share is None or prompt_tokens + cap <= share:
+        if not replayable or share is None or prompt_tokens + cap <= share:
             return cap
-        # A client default such as Claude Code's 32000 is a ceiling, not a forecast (#28668).
+        # A client default such as Claude Code's 32000 is a ceiling, not a forecast (#28668). Without a
+        # replay the full cache would end a request, so there it is charged in full.
         return min(cap, max(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, share - prompt_tokens))
     # Clamped to the window: a request cannot occupy more KV than its slot holds.
     allowance = min(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, max(0, window - prompt_tokens))
@@ -2574,6 +2622,7 @@ def _openai_llama_admission_tokens(
     vision: bool = True,
     messages_override = None,
     server_parks: bool = False,
+    server_replays: bool = True,
 ) -> Optional[int]:
     """None where llama-server parks: a slot only, no share of the KV budget."""
     if not budget or server_parks:
@@ -2616,6 +2665,7 @@ def _openai_llama_admission_tokens(
         prompt_tokens = prompt_tokens,
         context_window = context_window,
         share = max(1, budget // max(1, capacity)),
+        replayable = server_replays and _openai_llama_admission_request_replays(payload, messages),
     )
     # Keyed on tool_loop, not payload.tools: Unsloth's loops run without client tools.
     if tool_loop:
@@ -2648,6 +2698,7 @@ def _openai_llama_admission_estimate(
         context_window = _openai_llama_admission_context_window(llama_backend),
         vision = bool(getattr(llama_backend, "is_vision", False)),
         messages_override = messages_override,
+        server_replays = _openai_llama_admission_server_replays(llama_backend),
         server_parks = _openai_llama_admission_server_parks(llama_backend),
     )
 
@@ -2674,6 +2725,8 @@ def _openai_llama_admission_reserve(
         tokens = _openai_llama_admission_tokens(
             payload,
             counted_prompt_tokens = counted_prompt_tokens,
+            server_replays = _openai_llama_admission_server_replays(llama_backend),
+            messages_override = messages_override,
             budget = budget,
             capacity = capacity,
             tool_loop = tool_loop,
@@ -2870,6 +2923,7 @@ async def _reserve_counted_gguf_chat(
         tool_loop = tool_loop,
         injected_tools = injected_tools,
         counted_prompt_tokens = counted,
+        messages_override = messages,
     )
 
 
@@ -2999,6 +3053,8 @@ def _openai_llama_admission_recost(
             prompt_tokens = prompt_tokens,
             context_window = _openai_llama_admission_context_window(llama_backend),
             share = share,
+            replayable = _openai_llama_admission_server_replays(llama_backend)
+            and _openai_llama_admission_request_replays(payload, conversation),
         )
         want = max(1, min(budget, max(share, prompt_tokens + max(0, output_tokens))))
         lease.recost_waiting(

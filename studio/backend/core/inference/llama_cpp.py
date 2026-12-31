@@ -27335,6 +27335,7 @@ class LlamaCppBackend:
         self._requested_ctx_checkpoints: Optional[int] = None
         self._requested_cache_ram: Optional[int] = None
         self._idle_slot_clearing_active: bool = False
+        self._full_cache_replay_active: bool = False
         self._chat_template: Optional[str] = None
         self.passthrough_tool_format = None
         self._markup_tokens: list = []
@@ -28160,6 +28161,11 @@ class LlamaCppBackend:
         return self._idle_slot_clearing_active
 
     @property
+    def full_cache_replay_active(self) -> bool:
+        """A full shared cache pauses a text request and replays it later; False means it ends one."""
+        return self._full_cache_replay_active
+
+    @property
     def max_context_length(self) -> Optional[int]:
         """UI safe-zone threshold: the VRAM-fit cap, or 4096 when weights exceed 90% of every subset."""
         return self._max_context_length or self._context_length
@@ -28199,6 +28205,7 @@ class LlamaCppBackend:
         self._requested_ctx_checkpoints = None
         self._requested_cache_ram = None
         self._idle_slot_clearing_active = False
+        self._full_cache_replay_active = False
 
     @staticmethod
     def _read_rss_bytes(pid: int) -> Optional[int]:
@@ -30099,6 +30106,7 @@ class LlamaCppBackend:
                 "spec_draft_n_max_flag": None,
                 "spec_draft_n_max_default": None,
                 "supports_kv_unified": False,
+                "supports_kv_unified_preempt": False,
                 "supports_split_mode_tensor": False,
                 "supports_spec_draft_sampling": False,
                 "supports_spec_draft_p_min": False,
@@ -30178,6 +30186,7 @@ class LlamaCppBackend:
         spec_draft_n_max_flag: Optional[str] = None
         spec_draft_n_max_default: Optional[int] = None
         supports_kv_unified = False
+        supports_kv_unified_preempt = False
         supports_split_mode_tensor = False
         supports_spec_draft_sampling = False
         supports_spec_draft_p_min = False
@@ -30368,6 +30377,7 @@ class LlamaCppBackend:
                     spec_draft_n_max_default = int(_n_max_default.group(1))
 
             supports_kv_unified = _is_real("--kv-unified")
+            supports_kv_unified_preempt = _is_real("--kv-unified-preempt")
             supports_split_mode_tensor = bool(
                 probe_ok
                 and _is_real("--split-mode")
@@ -30535,6 +30545,7 @@ class LlamaCppBackend:
             "spec_draft_n_max_flag": spec_draft_n_max_flag,
             "spec_draft_n_max_default": spec_draft_n_max_default,
             "supports_kv_unified": supports_kv_unified,
+            "supports_kv_unified_preempt": supports_kv_unified_preempt,
             "supports_split_mode_tensor": supports_split_mode_tensor,
             "supports_spec_draft_sampling": supports_spec_draft_sampling,
             "supports_spec_draft_p_min": supports_spec_draft_p_min,
@@ -46644,6 +46655,7 @@ class LlamaCppBackend:
         self._requested_ctx_checkpoints = None
         self._requested_cache_ram = None
         self._idle_slot_clearing_active = False
+        self._full_cache_replay_active = False
         self._flash_attn_enabled = True
         self._effective_cache_types = ("f16", "f16")
         self._requested_cache_types = ("f16", "f16")
@@ -71942,6 +71954,11 @@ class LlamaCppBackend:
                         self._idle_slot_clearing_active = _idle_slot_clearing_active(
                             run_cmd,
                             supports_cache_ram = bool(server_caps.get("supports_cache_ram")),
+                        )
+                        self._full_cache_replay_active = _preempt.full_cache_replays(
+                            run_cmd,
+                            supported = bool(server_caps.get("supports_kv_unified_preempt")),
+                            env = _attempt_env,
                         )
                         # Check and publish under one lock, across Popen only, never the wait.
                         with self._spawn_lock:

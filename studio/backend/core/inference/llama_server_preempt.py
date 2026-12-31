@@ -276,6 +276,33 @@ def args_kv_unified(args, env: Optional[Mapping[str, str]] = None) -> Optional[b
     return value
 
 
+def full_cache_replays(
+    args,
+    *,
+    supported: bool,
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Whether the spawned server pauses a text request when its shared cache is full, rather than ending one."""
+    env = os.environ if env is None else env
+    if args_kv_unified(args, env) is False:
+        return True  # Every slot has its own cells, so none can fill another's.
+    if not supported or args_kv_unified(args, env) is None:
+        return False
+    if extra_args_preempt_ram(args, env):
+        return True  # Parked in RAM instead.
+
+    def toggle(flag: str, name: str) -> Optional[bool]:
+        value = last_toggle(args, (f"--{flag}",), (f"--no-{flag}",))
+        raw = str(env.get(name) or "").strip().lower()
+        return value if value is not None or not raw else raw in _ON_VALUES
+
+    asked = toggle("kv-unified-preempt", "LLAMA_ARG_KV_UNIFIED_PREEMPT")
+    if asked is not None:
+        return asked
+    # With context shift llama-server ends a request unless the pause was asked for by name.
+    return not toggle("context-shift", "LLAMA_ARG_CONTEXT_SHIFT")
+
+
 def extra_args_preempt_ram(extra_args, env: Optional[Mapping[str, str]] = None) -> Optional[int]:
     """LLAMA_ARG_PREEMPT_RAM is read only when env is given."""
     named = _last_int_arg(extra_args, "--preempt-ram")
