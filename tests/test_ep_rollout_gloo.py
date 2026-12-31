@@ -281,7 +281,7 @@ def _case_kept_experts(rank, world, event):
     places, release, released = [], _decode_graphs.release, []
     _decode_graphs.release = lambda *a, **k: released.append(len(places)) or release(*a, **k)
     equal = s.spy_on_the_stacks()
-    call, same, errors, trains = s.rollout._call, [], [], []
+    call, same, errors, trains, hidden = s.rollout._call, [], [], [], []
 
     def spy(prior, args, kwargs, whole):
         out = call(prior, args, kwargs, whole)
@@ -315,6 +315,7 @@ def _case_kept_experts(rank, world, event):
             s.epn._join_shards = join
         if event == "checksum" and rank == 1 and step == 3:
             s.replica._prints = prints
+        hidden.append(len(s.blocks[0].__dict__[s.replica._SEEN].whole))
         with torch.no_grad():
             s.model(input_ids = s.prompt[:, :3])
             trains.append(tables())
@@ -333,6 +334,7 @@ def _case_kept_experts(rank, world, event):
         trains = all(t == trains[0] for t in trains) and len(trains[0]) > 0,
         released = released,
         equal = equal,
+        hidden = hidden,
     )
 
 
@@ -445,7 +447,7 @@ def test_each_generation_reads_the_experts_of_the_moment(inference):
 )
 def test_the_next_rollout_uses_the_experts_of_the_last_one(event, world):
     for r in _spawn("_case_kept_experts", world = world, event = event):
-        assert r["tables"] > 0 and r["trains"], r
+        assert r["tables"] > 0 and r["trains"] and r["hidden"] == [0] * 5, r
         assert len(r["equal"]) >= 4 and all(r["equal"]), r
         if event in (None, "inference"):
             assert r["same"] == [True] * 5 and not r["errors"], r

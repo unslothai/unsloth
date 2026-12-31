@@ -150,11 +150,15 @@ def _keeps(first, items, fresh, swaps, out, device):
         whole = news,
         held = sum(ep_export._local_bytes(new) for new in news.values()),
     )
-    if len(news) != len(items) or not tp_replica._keep(first, rollout):
+    if len(news) != len(items):
         return None
-    seen = first.__dict__[tp_replica._SEEN]
-    seen.whole = {}
-    return seen.prints
+    try:
+        keep = tp_replica._keep(first, rollout)
+    finally:  # _Kept holds them: a second reference would outlive a failed checksum
+        seen = first.__dict__.get(tp_replica._SEEN)
+        if seen is not None:
+            seen.whole = {}
+    return seen.prints if keep else None
 
 
 def _worst(*codes):
