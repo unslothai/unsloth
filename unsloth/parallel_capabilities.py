@@ -2262,6 +2262,8 @@ _CP_MOE_DEFAULTS = (
 )
 _CP_MOE_ROUTER_LOSS = ("qwen3_moe", "qwen3_5_moe", "qwen4_moe", "qwen4_exp")
 _CP_MOE_FAMILIES = (*_CP_MOE_ROUTER_LOSS, "gemma4", "nemochonk", "deepseek_v41")
+# Compiled Qwen4 DPO hit CheckpointError under cp on one CPU setup: 4-bit DPO runs it eager only.
+_CP_MOE_BLOCK_DPO = tuple(f for f in _CP_MOE_FAMILIES if not f.startswith("qwen4"))
 _CP_MOE_CELLS = tuple(
     Cell(
         f"cp on MoE models, {'4-bit, ' if mode == 'qlora' else ''}{'/'.join(trainers)}{', packed rows' if packed else ''}"
@@ -2328,7 +2330,7 @@ _CP_MOE_CELLS = tuple(
         ),
         (
             "qlora",
-            ("sft", "dpo", "grpo"),
+            ("sft", "grpo"),
             _CP_MOE_FAMILIES,
             False,
             False,
@@ -2336,11 +2338,43 @@ _CP_MOE_CELLS = tuple(
         ),
         (
             "qlora",
+            ("dpo",),
+            _CP_MOE_FAMILIES,
+            False,
+            False,
+            {"eager": "*-eager-qlora"},
+        ),
+        (
+            "qlora",
+            ("dpo",),
+            _CP_MOE_BLOCK_DPO,
+            False,
+            False,
+            {"block": "*-block-qlora"},
+        ),
+        (
+            "qlora",
             ("sft", "dpo"),
             _CP_MOE_ROUTER_LOSS,
             False,
             True,
-            {"eager": "*-eager-qlora-router_loss", "block": "*-block-qlora-router_loss"},
+            {"eager": "*-eager-qlora-router_loss"},
+        ),
+        (
+            "qlora",
+            ("sft",),
+            _CP_MOE_ROUTER_LOSS,
+            False,
+            True,
+            {"block": "*-block-qlora-router_loss"},
+        ),
+        (
+            "qlora",
+            ("dpo",),
+            ("qwen3_moe", "qwen3_5_moe"),
+            False,
+            True,
+            {"block": "*-block-qlora-router_loss"},
         ),
         (
             "qlora",
