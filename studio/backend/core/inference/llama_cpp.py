@@ -51679,11 +51679,16 @@ class LlamaCppBackend:
         if free[0] <= 28 * 1024:
             # The 3% are free only where Studio placed the whole model itself, and for the kernels, which take up to
             # 234 MiB, where no typed context or higher memory limit uses them (room_used). On Windows and WSL2 the
-            # driver leaves less beside other programs.
+            # driver leaves less beside other programs; only Windows was timed, with MTP and 8-bit K/V on the card.
             whole = (
-                sys.platform != "win32"
-                and not _is_wsl()
+                not _is_wsl()
                 and _last_flag_value(cmd, _GPU_LAYER_FLAGS) == "-1"
+                and (
+                    sys.platform != "win32"
+                    or _effective_main_cache_types(cmd, _env) == ("q8_0", "q8_0")
+                    and _extra_args_requests_mtp(cmd, _env)
+                    and _kv_offload_from_args(cmd, _env)
+                )
             )
             rows = tuple(
                 r
