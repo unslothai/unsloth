@@ -1683,9 +1683,9 @@ def test_local_inventory_filters_and_dedupes_off_event_loop(monkeypatch):
     def collect(*_args, **_kwargs):
         return []
 
-    def record_dedupe(rows):
+    def record_dedupe(rows, **kwargs):
         worker_threads.append(threading.get_ident())
-        return original_dedupe(rows)
+        return original_dedupe(rows, **kwargs)
 
     monkeypatch.setattr(local_inventory, "_collect_models_from_default_sources", collect)
     monkeypatch.setattr(local_inventory, "_dedupe_local_models", record_dedupe)
