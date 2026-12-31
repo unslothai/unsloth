@@ -244,7 +244,7 @@ def two_process_cases(path):
         "seeded": loader(UNEVEN, shuffle = {"seed": 0}),
         "unseeded": loader(UNEVEN, collator = OnePatchPerRowVisionCollator, shuffle = {}),
         "workers": loader(UNEVEN, dataloader_num_workers = 2, dataloader_persistent_workers = True),
-        "own_files": loader(UNEVEN, dispatch = False),
+        "dispatch_off": loader(UNEVEN, dispatch = False),
         "text": loader(UNEVEN, collator = TextCollator),
         "evaluated": evaluated(UNEVEN),
         "evaluated_dispatch_off": evaluated(UNEVEN, dispatch = False),
@@ -288,7 +288,7 @@ def rows_in(case):
     return sorted(row for _, batches in case for batch in batches for row in batch)
 
 
-@pytest.mark.parametrize("case", ["plain", "uneven", "seeded", "unseeded", "text"])
+@pytest.mark.parametrize("case", ["plain", "uneven", "dispatch_off", "seeded", "unseeded", "text"])
 def test_two_processes_share_the_rows(two_processes, case):
     first, second = two_processes[0][case]
     assert len(first[1]) == len(second[1]) == 3
@@ -310,12 +310,6 @@ def test_two_processes_with_workers_take_equally_many_batches(two_processes):
     first, second = two_processes[0]["workers"]
     assert len(first[1]) == len(second[1])
     assert set(rows_in((first, second))) == set(range(ROWS))
-
-
-def test_training_with_dispatch_off_keeps_a_file_per_process(two_processes):
-    first, second = two_processes[0]["own_files"]
-    assert first[1] == [[0, 1]]
-    assert len(second[1]) == 5
 
 
 @pytest.mark.parametrize(

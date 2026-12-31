@@ -100,13 +100,8 @@ def keep_streamed_pictures_whole(Trainer):
             accelerator = getattr(self, "accelerator", None)
             config = getattr(accelerator, "dataloader_config", None)
             dispatch = getattr(config, "dispatch_batches", False)
-            # Newer TRL sets False for a streamed training set: each process trains on its own files, but evaluation
-            # stops when one process has more batches than another.
-            if (
-                config is None
-                or (training and dispatch is False)
-                or not _reads_pictures(getattr(self, "data_collator", None))
-            ):
+            # Not left alone when False, as newer TRL sets for training: processes with fewer rows would end early.
+            if config is None or not _reads_pictures(getattr(self, "data_collator", None)):
                 return original(self, *args, **kwargs)
             if dispatch:
                 logger.warning(
