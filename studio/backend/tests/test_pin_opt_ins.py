@@ -6419,6 +6419,7 @@ def test_behind_a_fast_link_the_card_keeps_all_experts(tmp_path, linux, monkeypa
         {"env": {**ROOM_16, "LLAMA_MOE_PROMPT_CHAIN": "0"}},
         {"args": [*_from_ram("1024"), *LEND_16, "--parallel", "3"]},
         {"marks": ["LLAMA_KV_LEND_REPLY_ROOM"]},
+        {"marks": [lc._MOE_CACHE_PLACED_MARKER.decode()]},
         {"args": [*_from_ram("1024", IQ3_GGUF), *LEND_16]},
         {"args": [*_from_ram("2048"), *LEND_16]},
         {"args": [*_from_ram("1024"), *LEND_16, "--moe-cache-mib", "9000"]},
@@ -6429,7 +6430,15 @@ def test_other_launches_behind_a_fast_link_stay(tmp_path, linux, monkeypatch, ca
     assert "LLAMA_KV_LEND_KEEP" not in env and argv is None
 
 
-@pytest.mark.parametrize("switch", ["UNSLOTH_QWEN4_16GB_LEND", "UNSLOTH_KV_LEND"])
+@pytest.mark.parametrize(
+    "switch",
+    [
+        "UNSLOTH_QWEN4_16GB_LEND",
+        "UNSLOTH_KV_LEND",
+        "UNSLOTH_MOE_PROMPT_CHAIN",
+        "UNSLOTH_MOE_EXPERTS_AT",
+    ],
+)
 def test_the_fast_link_lending_can_be_turned_off(tmp_path, linux, monkeypatch, switch):
     monkeypatch.setenv(switch, "off")
     assert _lend_16(tmp_path, monkeypatch, link_gbps = 63.0) == ({}, None)

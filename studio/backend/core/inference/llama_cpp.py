@@ -20777,7 +20777,11 @@ def _qwen4_16gb_can_lend_fast(cmd: Sequence[str], env: Mapping[str, str]) -> boo
         and _extra_args_n_parallel(cmd, env) in (1, 2)
         # Without the room of the measured launch, long prompts get too little memory.
         and all(env.get(name, value) == value for name, value in _QWEN4_16GB_LEND_ROOM)
-        and all(env.get(name, "1") == "1" for name in _QWEN4_16GB_LEND_PROMPTS)
+        and all(
+            env.get(name, "1") == "1"
+            and _moe_switch(name.replace("LLAMA_", "UNSLOTH_", 1)) != "off"
+            for name in _QWEN4_16GB_LEND_PROMPTS
+        )
         and _qwen4_16gb_lend_launch(cmd, env, _QWEN4_16GB_LEND_FAST_SETS)
     )
 
@@ -23163,6 +23167,7 @@ _PIN_OPT_INS = (
                 _KV_LEND_KEEP_MARKER,
                 b"LLAMA_KV_LEND_REPLY_ROOM",
                 b"LLAMA_MOE_PROMPT_CHAIN",
+                _MOE_CACHE_PLACED_MARKER,
             ),
         )
         for free_mib, when in (
