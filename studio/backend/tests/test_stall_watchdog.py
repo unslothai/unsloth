@@ -66,6 +66,8 @@ def test_a_blocked_loop_dumps_after_consecutive_slow_probes(loop_in_thread, tmp_
             assert _wait_for(
                 lambda: "stall watchdog:" in dump_path.read_text(errors = "replace")
             ), "no dump was written while the loop was blocked"
+            # The stacks follow the header: keep the loop blocked until its frame is in the dump.
+            _wait_for(lambda: "blocked_in_a_syscall" in dump_path.read_text(errors = "replace"))
         finally:
             dumped.set()
             watchdog.stop()
