@@ -322,12 +322,53 @@ def _moved_json(value: Any, move: Callable[[str], str]) -> Any:
     return changed
 
 
-def _follow_move(
-    data: Path,
-    old: str,
-    new: str,
-    folders: Any = None,
-) -> None:
+def _renew_identities(conn: sqlite3.Connection, root: str) -> None:
+    """The app refuses a chosen folder whose device or inode changed, as both do in a copy. It adds
+    the stable identity by itself when only these two are saved."""
+
+    def found(path: Optional[str]) -> Optional[tuple[int, int]]:
+        if not path or not Path(path).is_relative_to(root) or not os.path.isdir(path):
+            return None
+        info = os.lstat(path)
+        return info.st_dev, info.st_ino
+
+    def rows(table: str, *columns: str) -> list[tuple]:
+        known = {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+        if not known.issuperset(columns):
+            return []
+        return conn.execute(f"SELECT rowid, {', '.join(columns)} FROM {table}").fetchall()
+
+    names = ("working_folder", "working_folder_identity", "working_folders")
+    for row, path, identity, history in rows("chat_projects", *names):
+        if identity and (now := found(path)):
+            conn.execute(
+                "UPDATE chat_projects SET working_folder_identity = ?, "
+                "working_folder_stable_identity = NULL WHERE rowid = ?",
+                ("{}:{}".format(*now), row),
+            )
+        folders = json.loads(history or "[]")
+        # The last one with a path is the folder that is there. The others were replaced before.
+        for path, folder in {folder.get("workingFolder"): folder for folder in folders}.items():
+            if folder.get("workingFolderIdentity") and (now := found(path)):
+                folder["workingFolderIdentity"] = "{}:{}".format(*now)
+                folder["workingFolderStableIdentity"] = None
+        if folders:
+            conn.execute(
+                "UPDATE chat_projects SET working_folders = ? WHERE rowid = ?",
+                (json.dumps(folders), row),
+            )
+    for row, path, _ in rows("linked_folders", "path", "root_device"):
+        if now := found(path):
+            # As folder_sync._store_identity(): SQLite has no larger integers.
+            saved = [value if value < 2**63 else f"x{value:x}" for value in now]
+            conn.execute(
+                "UPDATE linked_folders SET root_device = ?, root_inode = ?, "
+                "root_stable_identity = NULL WHERE rowid = ?",
+                (*saved, row),
+            )
+
+
+def _follow_move(data: Path, old: str, new: str) -> None:
     """The databases and the desktop app's files hold absolute paths. A value changes only if it
     names something that is in the new place, so text that mentions the old folder stays as it was
     written."""
@@ -367,8 +408,7 @@ def _follow_move(
                             f'UPDATE OR IGNORE "{table}" SET "{column}" = {fresh} '
                             f'WHERE typeof("{column}") = \'text\' AND "{column}" <> {fresh}'
                         )
-                if folders:
-                    folders.renew_identities(conn, new)
+                _renew_identities(conn, new)
         except sqlite3.OperationalError as exc:
             # In use or a full disk. The next start tries again: the new place is not recorded yet.
             raise SystemExit(
@@ -418,9 +458,8 @@ def _seed(build: PortableBuild) -> None:
         partial.rename(target)
 
 
-def prepare_data(folders: Any = None) -> None:
-    """Before the server opens a database. Follows a moved folder and a version change.
-    folders is the module portable_folders, which needs more than the standard library."""
+def prepare_data() -> None:
+    """Before the server opens a database. Follows a moved folder and a version change."""
     build = portable_build()
     if build is None:
         return
@@ -434,9 +473,10 @@ def prepare_data(folders: Any = None) -> None:
             _write_atomic(build.versions / PREVIOUS, ran + "\n")
     was = state.get("root")
     # Another computer can have a copy at the same path.
-    place = folders.place(root) if folders else state.get("place")
+    info = os.stat(root)
+    place = f"{info.st_dev}:{info.st_ino}"
     if isinstance(was, str) and was and (was, state.get("place")) != (root, place):
-        _follow_move(data, was, root, folders)
+        _follow_move(data, was, root)
         if was != root:
             _renew_install_id(data, was, root)
     _seed(build)

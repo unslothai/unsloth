@@ -272,14 +272,36 @@ impl<R: tauri::Runtime> DesktopPaths for tauri::path::PathResolver<R> {
     }
 }
 
+/// The page's storage holds paths too, such as the chosen download folder. The server moves those in the
+/// data folder (`_follow_move` in portable.py), and cannot reach these.
+const FOLLOW_MOVE_SCRIPT: &str = r#"
+window.__UNSLOTH_PORTABLE__ = true;
+try {
+  const key = "unsloth_portable_root", root = ROOT, was = localStorage.getItem(key);
+  if (was && was !== root) {
+    const json = (text) => JSON.stringify(text).slice(1, -1);
+    const plain = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const whole = new RegExp(`^${plain(was)}(?=$|[\\\\/])`);
+    const inside = new RegExp(`"${plain(json(was))}(?=["\\\\/])`, "g");
+    for (const name of Object.keys(localStorage)) {
+      const value = localStorage.getItem(name);
+      const moved = value.replace(whole, () => root).replace(inside, () => `"${json(root)}`);
+      if (moved !== value) localStorage.setItem(name, moved);
+    }
+  }
+  localStorage.setItem(key, root);
+} catch {}
+"#;
+
 /// The configured window, with its storage in the data folder: the configuration takes no absolute path.
 pub(crate) fn create_window(app: &tauri::App) -> tauri::Result<()> {
     let (Some(portable), Some(config)) = (portable(), app.config().app.windows.first()) else {
         return Ok(());
     };
+    let root = serde_json::to_string(&portable.root.to_string_lossy())?;
     tauri::WebviewWindowBuilder::from_config(app, config)?
         .data_directory(portable.webview_dir())
-        .initialization_script("window.__UNSLOTH_PORTABLE__ = true;")
+        .initialization_script(FOLLOW_MOVE_SCRIPT.replace("ROOT", &root))
         .build()
         .map(|_| ())
 }
