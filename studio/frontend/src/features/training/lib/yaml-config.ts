@@ -7,6 +7,7 @@ import type { TrainingConfigState } from "../types/config";
 import { drafterRequestFrom } from "./drafter-config";
 import { grpoRequestFrom } from "./grpo-config";
 import { preferenceRequestFrom } from "./preference-config";
+import { loraTargetModules } from "./training-methods";
 
 const EXPECTED_TOP_KEYS = new Set(["training", "lora", "logging", "inference"]);
 
@@ -53,12 +54,17 @@ export function serializeConfigToYaml(
   state: TrainingConfigState,
   includeVisionFields: boolean,
   includeVisionImageSize: boolean = includeVisionFields,
+  onMac = false,
 ): string {
   const lora: Record<string, unknown> = {
     lora_r: state.loraRank,
     lora_alpha: state.loraAlpha,
     lora_dropout: state.loraDropout,
-    target_modules: state.targetModules,
+    // As Start sends it: an imported all-linear wins over the switches.
+    target_modules: loraTargetModules(
+      { ...state, isDatasetImage: includeVisionFields },
+      onMac,
+    ),
     use_rslora: state.loraVariant === "rslora",
     use_loftq: state.loraVariant === "loftq",
     use_dora: state.loraVariant === "dora",
