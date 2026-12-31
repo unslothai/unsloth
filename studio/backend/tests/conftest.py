@@ -943,6 +943,15 @@ def _no_sandbox_mover_outlives_its_test(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_token_count_outlives_its_test(monkeypatch):
+    """A finished call books its tokens on a thread, which would write into the next test's database."""
+    yield
+    usage_cap = sys.modules.get("core.inference.usage_cap")
+    if usage_cap is not None:
+        usage_cap._ledger.submit(lambda: None).result(timeout = 30)
+
+
+@pytest.fixture(autouse = True)
 def _no_crash_watchdog_outlives_its_test(monkeypatch):
     llama = sys.modules.get("core.inference.llama_cpp")
     backend = getattr(llama, "LlamaCppBackend", None)
