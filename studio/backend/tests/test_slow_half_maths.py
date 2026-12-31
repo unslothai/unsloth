@@ -170,7 +170,10 @@ def slow(monkeypatch):
 def test_a_linear_multiplies_in_float32_and_answers_in_float16(slow, monkeypatch, bias):
     torch.manual_seed(0)
     layer = torch.nn.Linear(64, 32, bias = bias).to(torch.float16)
-    x = torch.randn(2, 700, 64, dtype = torch.float16)
+    # Whole numbers: the size of a part changes no bit of the sums.
+    x = torch.randint(-4, 5, (2, 700, 64)).to(torch.float16)
+    for p in layer.parameters():
+        p.data = torch.randint(-4, 5, p.shape).to(torch.float16)
     monkeypatch.setattr(maths, "_PART_BYTES", 4 * 64 * 20)
     with torch.inference_mode():
         got = layer(x)
