@@ -43,6 +43,10 @@ def _scenario(
     lengths = None,
     micro_batches = 1,
     why = None,
+    free = lambda step: 40,
+    window = 1,
+    evaluate_after = (),
+    odd = None,
 ):
     bc._CUDAGRAPH_STATE = bc._new_cudagraph_state()
     calls = []
@@ -59,8 +63,15 @@ def _scenario(
     torch.compile = fake_compile
     bc._release_graph_pool = lambda: bc._CUDAGRAPH_STATE.update(release = "done")
     bc._auto_time = lambda call, device: (call(), host, gpu)
-    torch.cuda.mem_get_info = lambda device = None: (40 * 2**30, 80 * 2**30)
-    bc._pipeline_local_reason = lambda layers, device: why
+    step = [0]
+    torch.cuda.mem_get_info = lambda device = None: (free(step[0]) * 2**30, 80 * 2**30)
+
+    def local_reason(layers, device):
+        if odd == "error":
+            raise RuntimeError("this stage cannot tell")
+        return why if layers else "no compiled blocks in this stage"
+
+    bc._pipeline_local_reason = local_reason
 
     class AutoDecoderLayer(torch.nn.Module):
         def __init__(self):
@@ -74,7 +85,12 @@ def _scenario(
 
     AutoDecoderLayer.__name__ = f"{name}_AutoDecoderLayer"
     bc._wrap(AutoDecoderLayer, dict(bc._COMPILE_OPTIONS))
-    stage = _Stage(_Stack(AutoDecoderLayer).train())
+    plain = type(
+        "PlainLayer",
+        (torch.nn.Linear,),
+        {"__init__": lambda self: super(plain, self).__init__(8, 8)},
+    )
+    stage = _Stage(_Stack(plain if odd == "no blocks" else AutoDecoderLayer).train())
     others = _Stack(AutoDecoderLayer).train()
     bc._set_block_peers([*stage.model.layers, *others.layers])
     for layer in stage.model.layers:
@@ -84,7 +100,9 @@ def _scenario(
     tags, rows = [], []
     for i in range(steps):
         calls.clear()
-        bc.pipeline_step_begins(stage)
+        step[0] = i
+        for _ in range(window):
+            bc.pipeline_step_begins(stage)
         length = bc.pipeline_row_length(lengths[i] if lengths else 100)
         rows.append(length)
         with bc.pipeline_schedule_step(stage, micro_batches):
@@ -92,8 +110,21 @@ def _scenario(
             for out in [stage.model(h) for h in hidden]:
                 out.sum().backward()
         tags.append(sorted(set(calls)))
+        if i in evaluate_after:
+            calls.clear()
+            with torch.no_grad():
+                stage.model.eval()(torch.randn(1, 37, 8))
+            stage.model.train()
+            assert "graphs" not in calls, calls
     auto = bc._CUDAGRAPH_STATE["auto"]
-    return dict(steps = tags, rows = rows, phase = auto["phase"], why = auto["why"])
+    # A trainer with another layout, then the first one again.
+    trainer = type("Trainer", (), {})()
+    later = []
+    for trainer._unsloth_pipeline_parallel in (None, stage):
+        bc._TRAINER[0] = weakref.ref(trainer)
+        later.append(bc.pipeline_row_length(100))
+    bc._TRAINER[0] = None
+    return dict(steps = tags, rows = rows, phase = auto["phase"], why = auto["why"], later = later)
 
 
 def _worker(rank, port, out):
@@ -107,6 +138,12 @@ def _worker(rank, port, out):
     res["one_gpu_bound"] = _scenario(bc, "one_gpu_bound", host = 6e-3 if rank else 3e-3, gpu = 2e-3)
     res["micro_batches"] = _scenario(bc, "micro_batches", micro_batches = 4)
     res["one_reason"] = _scenario(bc, "one_reason", why = "torch < 2.7" if rank else None)
+    res["no_blocks"] = _scenario(bc, "no_blocks", odd = "no blocks" if rank else None)
+    res["error"] = _scenario(bc, "error", odd = "error" if rank else None)
+    # The first step's peak leaves one stage 1 GiB.
+    res["near_limit"] = _scenario(bc, "near_limit", free = lambda i: 1 if rank and i else 40)
+    res["window"] = _scenario(bc, "window", window = 16)
+    res["evaluation"] = _scenario(bc, "evaluation", steps = 14, evaluate_after = (0, 3, 8))
     room, recheck = bc._graph_memory_ok, bc._AUTO_DDP_RECHECK
     bc._AUTO_DDP_RECHECK = 4
     bc._graph_memory_ok = lambda device, growth = 0: rank == 0 or not bc._CUDAGRAPH_STATE["shapes"]
@@ -124,7 +161,7 @@ def ranks(tmp_path_factory):
     return [torch.load(f"{out}/{rank}.pt") for rank in range(2)]
 
 
-@pytest.mark.parametrize("name", ["agree", "lengths"])
+@pytest.mark.parametrize("name", ["agree", "lengths", "window", "evaluation"])
 def test_launch_bound_stages_replay_graphs_together(ranks, name):
     first = []
     for res in ranks:
@@ -132,15 +169,26 @@ def test_launch_bound_stages_replay_graphs_together(ranks, name):
         assert res[name]["phase"] == "on", res[name]
         first.append(next(i for i, tags in enumerate(steps) if "graphs" in tags))
         assert all(tags == ["graphs"] for tags in steps[first[-1] :]), steps
-        assert set(res[name]["rows"]) == {112, 128} - ({128} if name == "agree" else set())
+        assert set(res[name]["rows"][1:]) == ({112, 128} if name == "lengths" else {112})
     assert first[0] == first[1] > 0
+    assert ranks[0][name]["rows"] == ranks[1][name]["rows"]
 
 
-@pytest.mark.parametrize("name", ["one_gpu_bound", "one_reason"])
+def test_a_trainer_with_another_layout_does_not_pad(ranks):
+    for res in ranks:
+        assert res["agree"]["later"] == [100, 112]
+
+
+@pytest.mark.parametrize(
+    "name", ["one_gpu_bound", "one_reason", "no_blocks", "error", "near_limit"]
+)
 def test_one_stage_that_must_not_keeps_graphs_off_everywhere(ranks, name):
     for res in ranks:
-        assert res[name]["phase"] == "off" and res[name]["steps"] == [["plain"]] * 12, res[name]
+        assert res[name]["phase"] == "off", res[name]
+        assert not any("graphs" in tags for tags in res[name]["steps"]), res[name]
         assert res[name]["rows"][-1] == 100
+        if name != "one_gpu_bound":  # nobody pads before every stage has shown that it has room
+            assert res[name]["rows"] == [100] * 12
     assert ranks[0][name]["rows"] == ranks[1][name]["rows"]
 
 
@@ -151,7 +199,8 @@ def test_a_resumed_run_counts_the_steps_that_are_left():
     trainer.args = types.SimpleNamespace(gradient_accumulation_steps = 4)
     bc._TRAINER[0] = weakref.ref(trainer)
     assert bc._forwards_left() == 240
-    bc._CUDAGRAPH_STATE["auto"]["ddp"] = {"kind": "PP"}
+    stage = trainer._unsloth_pipeline_parallel = _Stage.__new__(_Stage)
+    bc._CUDAGRAPH_STATE["auto"]["ddp"] = {"kind": "PP", "owner": weakref.ref(stage)}
     assert bc._forwards_left() == 60
 
 

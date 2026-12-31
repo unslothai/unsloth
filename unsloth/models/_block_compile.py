@@ -3770,12 +3770,17 @@ _PIPELINE_RATIO = 2.5
 
 def _pipeline_session():
     session = _CUDAGRAPH_STATE["auto"]["ddp"]
-    return session if session and session.get("kind") == "PP" else None
+    if not session or session.get("kind") != "PP":
+        return None
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    stage = getattr(trainer, "_unsloth_pipeline_parallel", None)
+    # A later trainer with another layout keeps its own rules.
+    return session if trainer is None or stage is session["owner"]() else None
 
 
 def _pipeline_pads(session):
     """Changes at a vote only: every stage lays out the batch itself, and all must make the same rows."""
-    return session["why"] is None and not session["done"]
+    return session["why"] is None and not session["done"] and session["count"] > 1
 
 
 def pipeline_row_length(length):
@@ -3795,6 +3800,15 @@ def _pipeline_local_reason(layers, device):
     if not _packed_rows_graphable_here():
         return "no flash attention for packed rows"
     return _auto_platform_reason()
+
+
+def _pipeline_low_memory(device):
+    """The first step runs unpadded and shows its peak: a stage near its limit then refuses for all (_auto_decide's rule)."""
+    try:
+        free, total = torch.cuda.mem_get_info(device)
+    except Exception:
+        return "free memory unknown"
+    return f"{free / 2**30:.1f} GiB free" if free < _graph_memory_need(total) else None
 
 
 def _pipeline_enroll(stage):
@@ -3821,6 +3835,7 @@ def _pipeline_enroll(stage):
         "owned": weakref.WeakKeyDictionary(),
         "why": why,
         "device": device if "nccl" in backend else torch.device("cpu"),
+        "cuda": device,
         "group": group,
         "rank": dist.get_rank(group),
         "vote": None,
@@ -3830,6 +3845,7 @@ def _pipeline_enroll(stage):
         "done": False,
         "switching": False,
         "active": 0,
+        "ran": False,
     }
     _AUTO_DDP_SESSIONS[stage] = session
     auto["ddp"] = session
@@ -3854,20 +3870,26 @@ def pipeline_step_begins(stage):
     auto = _CUDAGRAPH_STATE["auto"]
     if session is None:
         session = _pipeline_enroll(stage)
-    if session["done"]:
-        return
-    session["switching"] = False
+    if session["done"] or (session["count"] and not session["ran"]):
+        return  # a batch that only waited for its accumulation window is no step
+    session["ran"] = session["switching"] = False
     session["count"] += 1
     if session["count"] >= session["next"]:
         live = auto is session["auto"] and auto["ddp"] is session
+        if live and session["count"] > 1 and auto["phase"] == "probe" and not auto["decision"]:
+            why = _pipeline_low_memory(session["cuda"])
+            if why is not None:
+                _auto_ddp_veto(auto, why)
         _auto_ddp_agree(session["auto"], session, stage, live)
 
 
 @contextlib.contextmanager
 def pipeline_schedule_step(stage, micro_batches):
     """With several micro-batches under way a block runs again before its backward: graphs would overwrite."""
-    session = _AUTO_DDP_SESSIONS.get(stage) if micro_batches == 1 else None
-    if session is None or session.get("kind") != "PP":
+    session = _AUTO_DDP_SESSIONS.get(stage)
+    if session is not None:
+        session["ran"] = True
+    if session is None or session["count"] < 2 or micro_batches != 1:
         yield
         return
     session["active"] += 1
