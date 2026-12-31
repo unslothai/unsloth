@@ -49,14 +49,21 @@ def onloaded_tensors(base):
 
 @contextlib.contextmanager
 def _writes_offloaded_tensors(layer):
-    base, before = layer.get_base_layer(), list(layer.merged_adapters)
+    base, before = layer.get_base_layer(), list(getattr(layer, "merged_adapters", ()))
     with onloaded_tensors(base) as store:
-        yield
-        tensors = base._parameters
-    if store is None or layer.merged_adapters == before:
-        return
+        try:
+            yield
+        finally:  # an error in a second adapter leaves the first one merged
+            if store is not None and list(getattr(layer, "merged_adapters", ())) != before:
+                _store_tensors(store, base._parameters)
+
+
+def _store_tensors(store, tensors):
+    kept = store.offloaded_values
+    for name in [name for name in store if name not in tensors]:
+        del (kept if kept[name] is None else store)[name]  # a None has no file to remove
     for name, tensor in tensors.items():
-        old = store.offloaded_values.get(name)
+        old = kept.get(name)
         if old is not None and tensor is not None and old.dtype != tensor.dtype:
             del store[name]  # an update keeps the old dtype
         store[name] = tensor
@@ -68,7 +75,27 @@ def _write_back(call):
         with _writes_offloaded_tensors(self):
             return call(self, *args, **kwargs)
 
+    wrapper._unsloth_writes_back = True
     return wrapper
+
+
+def _patch_onload_layer():
+    """PEFT merges and unmerges the layers of every tuner (VeRA, LoHa, IA3, ...) inside onload_layer."""
+    from peft.tuners import tuners_utils
+
+    original = tuners_utils.onload_layer
+
+    @contextlib.contextmanager
+    @functools.wraps(original)
+    def onload_layer(layer):
+        other_tuner = isinstance(layer, tuners_utils.BaseTunerLayer) and not hasattr(
+            type(layer).merge, "_unsloth_writes_back"
+        )
+        with original(layer):
+            with _writes_offloaded_tensors(layer) if other_tuner else contextlib.nullcontext():
+                yield
+
+    tuners_utils.onload_layer = onload_layer
 
 
 def _fp8():
@@ -509,6 +536,7 @@ def _patch_param_wrapper():
 def patch_peft_lora_merge() -> bool:
     try:
         from peft.tuners.lora.layer import Embedding, Linear as LoraLinear, LoraLayer, _ConvNd
+        from peft.tuners.trainable_tokens.layer import TrainableTokensLayer
         from peft.tuners.tuners_utils import BaseTuner
     except Exception:
         return False
@@ -643,8 +671,9 @@ def patch_peft_lora_merge() -> bool:
     _patch_bnb_merge()
     _patch_param_wrapper()
     LoraLinear.merge, LoraLinear.unmerge = _write_back(merge), _write_back(unmerge)
-    for cls in (Embedding, _ConvNd):
+    for cls in (Embedding, _ConvNd, TrainableTokensLayer):
         cls.merge, cls.unmerge = _write_back(cls.merge), _write_back(cls.unmerge)
+    _patch_onload_layer()
     BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge
     BaseTuner.merge_adapter = merge_adapter
     return True

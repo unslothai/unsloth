@@ -147,3 +147,65 @@ def test_the_vllm_sync_leaves_the_stored_weights_alone(tmp_path, place):
     assert not any(torch.equal(tensor, before) for tensor in merged.values())
     assert isinstance(layer.base_layer._parameters, OffloadCache) and not layer.merged
     assert torch.equal(layer.base_layer.weight.data, before)
+
+
+@pytest.mark.parametrize("place", ["memory", "cpu", "disk"])
+def test_an_error_in_the_second_adapter_keeps_the_first(tmp_path, place):
+    model = _model(place, tmp_path)
+    model.add_adapter("broken", peft.LoraConfig(r = 4, target_modules = ["first"]))
+    layer = model.base_model.model.first
+    before = layer.get_base_layer().weight.data.clone()
+    with torch.no_grad():
+        layer.lora_B["broken"].weight.fill_(float("nan"))
+    with pytest.raises(ValueError):
+        layer.merge(safe_merge = True, adapter_names = ["default", "broken"])
+    assert layer.merged_adapters == ["default"]
+    assert not torch.equal(layer.get_base_layer().weight.data, before)
+    layer.unmerge()
+    assert torch.allclose(layer.get_base_layer().weight.data, before, atol = 0.02)
+
+
+OTHER_TUNERS = {
+    "vera": lambda: peft.VeraConfig(r = 4, target_modules = ["first"]),
+    "loha": lambda: peft.LoHaConfig(r = 4, target_modules = ["first"]),
+    "tokens": lambda: peft.TrainableTokensConfig(target_modules = ["table"], token_indices = [1, 2]),
+    "lora and tokens": lambda: peft.LoraConfig(
+        r = 4, target_modules = ["first"], trainable_token_indices = {"table": [1, 2]}
+    ),
+}
+
+
+@pytest.mark.parametrize("tuner", OTHER_TUNERS)
+def test_other_adapters_reach_the_stored_weights(tmp_path, tuner):
+    out = {}
+    for place in ("memory", "cpu", "disk"):
+        model = peft.get_peft_model(_model(place, tmp_path).unload(), OTHER_TUNERS[tuner]())
+        generator = torch.Generator().manual_seed(1)
+        with torch.no_grad():
+            for param in model.parameters():
+                if param.requires_grad:
+                    param.copy_(torch.randn(param.shape, generator = generator))
+            out[place] = model.merge_and_unload()(IDS)
+    without = _run("memory", tmp_path, lambda m: m.unload())
+    assert (out["memory"] - without).norm() > 0.1 * without.norm()
+    assert torch.equal(out["cpu"], out["memory"]) and torch.equal(out["disk"], out["memory"])
+
+
+@pytest.mark.parametrize("place", ["cpu", "disk"])
+def test_a_merged_fp8_layer_keeps_no_scale(tmp_path, place):
+    fp8 = pytest.importorskip("transformers.integrations.finegrained_fp8")
+    layers = {}
+    for where in ("memory", place):
+        net = torch.nn.Sequential(fp8.FP8Linear(32, 32, block_size = (32, 32)))
+        net[0].weight.data = torch.eye(32).to(torch.float8_e4m3fn)
+        net[0].weight_scale_inv.data = torch.ones(1, 1)
+        if where != "memory":
+            kwargs = {"offload_dir": str(tmp_path)} if where == "disk" else {}
+            offload.offload_module(net[0], "cpu", where, **kwargs)
+        model = peft.get_peft_model(net, peft.LoraConfig(r = 4, target_modules = ["0"]))
+        with torch.no_grad():
+            model.base_model.model[0].lora_B["default"].weight.fill_(0.1)
+            model.base_model.model[0].lora_A["default"].weight.fill_(0.1)
+        layers[where] = model.merge_and_unload()[0].state_dict()
+    assert layers[place].keys() == layers["memory"].keys()
+    assert all(torch.equal(layers[place][k], v) for k, v in layers["memory"].items())
