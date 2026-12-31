@@ -2954,9 +2954,9 @@ def _forwards_left():
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
     try:
         steps = int(trainer.state.max_steps) - int(trainer.state.global_step)
-        from ._merged_accumulation import _calls_per_step
-
-        per_step = _calls_per_step(trainer) or int(trainer.args.gradient_accumulation_steps)
+        merged = sys.modules.get("unsloth.models._merged_accumulation")
+        per_step = merged._calls_per_step(trainer) if merged is not None else None
+        per_step = per_step or int(trainer.args.gradient_accumulation_steps)
         return steps * max(1, per_step) if steps > 0 else None
     except Exception:
         return None

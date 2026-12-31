@@ -830,6 +830,19 @@ def test_going_back_gives_the_room_to_the_layers_again(monkeypatch):
     assert got == [{card: int(7.5 * GIB)}]
 
 
+@pytest.mark.parametrize("size,left", [(8, 10), (4, 20), (3, 30), (0, 80)])
+def test_forward_passes_left_count_joined_batches(monkeypatch, size, left):
+    from unsloth.models import _block_compile
+
+    trainer = types.SimpleNamespace(
+        state = types.SimpleNamespace(max_steps = 12, global_step = 2),
+        args = types.SimpleNamespace(gradient_accumulation_steps = 8),
+    )
+    trainer.__dict__[merge._STATE] = {"size": size, "n": 8}
+    monkeypatch.setattr(_block_compile, "_TRAINER", [lambda: trainer])
+    assert _block_compile._forwards_left() == left
+
+
 def test_unknown_fields_are_refused():
     rows = [
         {"input_ids": torch.ones(1, 4), "labels": torch.ones(1, 4), "weights": torch.ones(1)}
