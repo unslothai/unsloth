@@ -101,7 +101,7 @@ def test_a_copy_in_a_subfolder_loads_its_merged_experts(released, tmp_path, with
     merged.save_pretrained(tmp_path / "repo" / "sub")
     config = AutoConfig.from_pretrained(tmp_path / "repo", subfolder = "sub")
     assert config.unsloth_experts_format == "mxfp4"
-    refuse_full_finetuning(str(tmp_path / "repo"), config, subfolder = "sub")  # every stack is plain
+    refuse_full_finetuning(str(tmp_path / "repo"), config, subfolder = "sub")
     again, info = NemoChonkForCausalLM.from_pretrained(
         str(tmp_path / "repo"),
         subfolder = "sub",
