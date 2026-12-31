@@ -4335,6 +4335,21 @@ _ANSWER_PIVOT = re.compile(
 
 # LFM2 / LFM2.5 tool-call opener, one special token in their vocabularies.
 _LFM_CALL_OPENER = "<|tool_call_start|>"
+# What a model writes first when it calls a tool; only those that are one token can be banned.
+# Not Inkling's: it writes the tool name first, and with the opener banned it can think until the token limit.
+_CALL_OPENERS = (
+    "<tool_call>",
+    "<|tool_call>",
+    _LFM_CALL_OPENER,
+    "<|tool_calls_section_begin|>",
+    "<|tool_call_begin|>",
+    "<｜tool▁calls▁begin｜>",
+    "<｜tool▁call▁begin｜>",
+    "<|python_tag|>",
+    "<minimax:tool_call>",
+    "<seed:tool_call>",
+    "[TOOL_CALLS]",
+)
 
 
 def _with_banned_token(logit_bias, token_id: int):
@@ -28133,10 +28148,28 @@ class LlamaCppBackend:
         )
         if _LFM_CALL_OPENER not in template:
             return None
-        cached = getattr(self, "_final_pass_opener_cache", None)
-        if cached is not None and cached[0] is template:
-            return cached[1]
-        token_id: Optional[int] = None
+        ids = self._single_token_ids(template, (_LFM_CALL_OPENER,), "_final_pass_opener_cache")
+        return ids[0] if ids else None
+
+    def tool_call_opener_ids(self) -> list[int]:
+        """Tokens that start a tool call in this model's template, to ban when a reply must be text."""
+        template = (
+            getattr(self, "_chat_template_override", None)
+            or getattr(self, "_chat_template", None)
+            or ""
+        )
+        openers = tuple(opener for opener in _CALL_OPENERS if opener in template)
+        return self._single_token_ids(template, openers, "_call_opener_ids_cache")
+
+    def _single_token_ids(self, template: str, openers: tuple[str, ...], cache: str) -> list[int]:
+        if not openers:
+            return []
+        # Every Gemma 4 model shares one bundled template string, so the template alone is not enough.
+        process = getattr(self, "_process", None)
+        cached = getattr(self, cache, None)
+        if cached is not None and cached[0] is process and cached[1] is template:
+            return cached[2]
+        ids: list[int] = []
         try:
             with httpx.Client(
                 timeout = httpx.Timeout(10.0),
@@ -28144,18 +28177,20 @@ class LlamaCppBackend:
                 trust_env = False,
                 verify = _local_ssl_context(),
             ) as client:
-                r = client.post(
-                    f"{self.base_url}/tokenize",
-                    json = {"content": _LFM_CALL_OPENER, "add_special": False, "parse_special": True},
-                )
-            tokens = r.json().get("tokens") if r.status_code == 200 else None
-            if isinstance(tokens, list) and len(tokens) == 1 and isinstance(tokens[0], int):
-                token_id = tokens[0]
-        except Exception as exc:  # noqa: BLE001 -- the ban is an aid; the answer pass runs without it
-            logger.debug("Could not look up the LFM call opener token: %s", exc)
-            return None
-        self._final_pass_opener_cache = (template, token_id)
-        return token_id
+                for opener in openers:
+                    r = client.post(
+                        f"{self.base_url}/tokenize",
+                        json = {"content": opener, "add_special": False, "parse_special": True},
+                    )
+                    r.raise_for_status()
+                    tokens = r.json().get("tokens")
+                    if isinstance(tokens, list) and len(tokens) == 1 and isinstance(tokens[0], int):
+                        ids.append(tokens[0])
+        except Exception as exc:  # noqa: BLE001 -- the ban is an aid; the reply runs without it
+            logger.debug("Could not look up the call opener tokens: %s", exc)
+            return []
+        setattr(self, cache, (process, template, ids))
+        return ids
 
     @property
     def _auth_headers(self) -> "Optional[dict[str, str]]":
@@ -51679,11 +51714,16 @@ class LlamaCppBackend:
         if free[0] <= 28 * 1024:
             # The 3% are free only where Studio placed the whole model itself, and for the kernels, which take up to
             # 234 MiB, where no typed context or higher memory limit uses them (room_used). On Windows and WSL2 the
-            # driver leaves less beside other programs.
+            # driver leaves less beside other programs; only Windows was timed, with MTP and 8-bit K/V on the card.
             whole = (
-                sys.platform != "win32"
-                and not _is_wsl()
+                not _is_wsl()
                 and _last_flag_value(cmd, _GPU_LAYER_FLAGS) == "-1"
+                and (
+                    sys.platform != "win32"
+                    or _effective_main_cache_types(cmd, _env) == ("q8_0", "q8_0")
+                    and _extra_args_requests_mtp(cmd, _env)
+                    and _kv_offload_from_args(cmd, _env)
+                )
             )
             rows = tuple(
                 r
