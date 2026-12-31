@@ -517,6 +517,11 @@ class TestMemoryBreakdown:
         assert loaded[0] < mask / 4
         live._launched_argv = ["llama-server"]
         assert price()[1] > loaded[1]
+        # The batch that caps it may come from the environment, so not from the command line.
+        live._launched_argv = ["llama-server", "--spec-draft-n-ubatch", "2048"]
+        live._launched_batch_sizes = (512, 512)
+        assert price(n_batch = 512, n_ubatch = 512)[1] == loaded[1]
+        live._launched_batch_sizes = (2048, 2048)
         # A launch that crashed with flash attention on runs without it, and so does its drafter.
         live._flash_attn_enabled = False
         failed = price()
@@ -530,6 +535,8 @@ class TestMemoryBreakdown:
             {"n_batch": 4096},
             {"n_ubatch": 1024},
             {"speculative_type": "mtp"},
+            {"spec_draft_n_max": 5},
+            {"spec_draft_cache_type": "q8_0"},
             {"tensor_parallel": True},
             {"disable_vision": True},
             {"selected_gpu_ids": [0]},

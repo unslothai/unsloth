@@ -16576,6 +16576,8 @@ def _resident_gguf(
     n_ubatch: Optional[int],
     cache_type_kv: Optional[str],
     speculative_type: Optional[str],
+    spec_draft_n_max: Optional[int],
+    spec_draft_cache_type: Optional[str],
     tensor_parallel: bool,
     gpu_memory_mode: Optional[str],
     gpu_layers: Optional[int],
@@ -16586,8 +16588,8 @@ def _resident_gguf(
     """None once a setting that sizes or places the model differs: an edit is priced as a new load."""
     from core.inference.llama_cpp import (
         _canonicalize_spec_mode,
-        _capped_draft_n_ubatch,
         _child_spec_env,
+        _draft_n_ubatch,
         _kv_offload_from_args,
     )
     from core.inference.llama_server_args import _tensor_parallel_matches_loaded
@@ -16616,6 +16618,8 @@ def _resident_gguf(
         or (
             asked_spec != loaded_spec and not (asked_spec == "off" and backend.spec_fallback_reason)
         )
+        or spec_draft_n_max != backend.spec_draft_n_max
+        or (spec_draft_cache_type or None) != (backend.requested_spec_draft_cache_type or None)
         or list(extras or []) != list(backend.requested_extra_args or [])
         or not _tensor_parallel_matches_loaded(extras, tensor_parallel, backend.tensor_parallel)
         or not backend.matches_gpu_ids(selected_gpu_ids)
@@ -16636,9 +16640,10 @@ def _resident_gguf(
     if asked_spec == "auto":
         running = {"draft-mtp": "mtp", "draft-dflash": "dflash", "draft-dspark": "dspark"}
         speculative_type = running.get(backend.speculative_type, speculative_type)
-    draft_ubatch = _capped_draft_n_ubatch(
-        backend._launched_argv, _child_spec_env(extras), backend._kv_cache_context_total
-    )
+    draft_ubatch = _draft_n_ubatch(backend._launched_argv, _child_spec_env(extras))
+    if draft_ubatch and backend.effective_n_batch:
+        # llama.cpp caps it at the batch, which may come from the environment.
+        draft_ubatch = min(draft_ubatch, backend.effective_n_batch)
     return _ResidentGguf(
         backend, cards, backend._flash_attn_enabled, speculative_type, draft_ubatch
     )
@@ -18601,6 +18606,8 @@ def _gguf_memory_breakdown(
         n_ubatch = n_ubatch,
         cache_type_kv = cache_type_kv,
         speculative_type = speculative_type,
+        spec_draft_n_max = spec_draft_n_max,
+        spec_draft_cache_type = spec_draft_cache_type,
         tensor_parallel = tensor_parallel,
         gpu_memory_mode = gpu_memory_mode,
         gpu_layers = gpu_layers,
