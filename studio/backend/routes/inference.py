@@ -31360,10 +31360,20 @@ def _openai_events(events: list[dict]) -> Response:
 
 
 def _transcript_events(response: Response) -> Response:
-    text = _external_transcript_preview(response)
     segments = []
-    if text and "json" in (response.media_type or "").lower():
-        segments = json.loads(response.body).get("segments") or []
+    if "json" in (response.media_type or "").lower():
+        try:
+            body = json.loads(response.body)
+            text = body["text"]
+        except (ValueError, KeyError, TypeError):
+            text = None
+        if not isinstance(text, str):
+            # A connection's error sent with status 200 must not look like an empty transcript.
+            return response
+        if isinstance(body.get("segments"), list):
+            segments = [s for s in body["segments"] if isinstance(s, dict)]
+    else:
+        text = _external_transcript_preview(response)
     return _openai_events(
         [
             {"type": "transcript.text.delta", "delta": text},

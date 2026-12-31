@@ -197,6 +197,21 @@ def test_stream_from_a_connection_sends_events(monkeypatch):
     assert [e["type"] for e in events] == ["transcript.text.delta", "transcript.text.done"]
 
 
+@pytest.mark.parametrize("body", [b'{"error": {"message": "no credit"}}', b"[]", b"oops"])
+def test_stream_keeps_a_connection_error_sent_with_status_200(monkeypatch, body):
+    cli, _calls = _make_client(monkeypatch)
+    _install_external(monkeypatch)
+
+    async def answer(*_args, **_kwargs):
+        return routes_module.Response(content = body, media_type = "application/json")
+
+    monkeypatch.setattr(routes_module, "_external_stt_transcription", answer)
+    data = {"provider_id": "conn-1", "model": "remote-model", "stream": "true"}
+    resp = _post(cli, data = data)
+    assert resp.headers["content-type"].startswith("application/json")
+    assert resp.content == body
+
+
 def test_explicit_model_passes_through(monkeypatch):
     cli, calls = _make_client(monkeypatch)
     resp = _post(cli, data = {"model": "large-v3-turbo", "language": "de"})
