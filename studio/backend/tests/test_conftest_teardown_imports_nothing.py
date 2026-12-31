@@ -12,7 +12,7 @@ pytest.importorskip("torch._dynamo")
 
 
 def test_teardown_with_torch_out_of_sys_modules_imports_nothing(monkeypatch):
-    import torch._dynamo  # noqa: F401  (the knob reset snapshots dynamo's config only once it is imported)
+    import torch._dynamo  # the knob reset then snapshots it
 
     for name in [m for m in sys.modules if m == "torch" or m.startswith("torch.")]:
         monkeypatch.delitem(sys.modules, name)

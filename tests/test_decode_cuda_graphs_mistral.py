@@ -9,6 +9,7 @@ from real_accelerator import has_real_cuda
 
 import unsloth.models._decode_graphs as G
 import unsloth.models.mistral as M
+from tests.test_decode_cuda_graphs import same_length
 
 ENV = "UNSLOTH_DECODE_CUDA_GRAPHS"
 
@@ -70,7 +71,7 @@ def _no_eager(runtime):
 
 def test_mistral_decode_step_takes_the_graph_path_by_default(runtime):
     runtime.setattr(G, "_DEFAULT_OK", True)
-    runtime.setattr(G, "_STUDIO_DEFAULT_OK", True)  # Native Windows keeps the scope default off.
+    runtime.setattr(G, "_STUDIO_DEFAULT_OK", True)
     calls = _spy(runtime)
     _no_eager(runtime)
     model = _tiny_mistral()
@@ -147,7 +148,7 @@ def _stats(model):
 
 
 def _gen(model, tok, bsz):
-    enc = tok(PROMPTS[:bsz], return_tensors = "pt", padding = True).to("cuda")
+    enc = same_length(tok(PROMPTS[:bsz], return_tensors = "pt", padding = True).to("cuda"))
     out = model.generate(
         **enc, max_new_tokens = NEW, min_new_tokens = NEW, do_sample = False,
         pad_token_id = tok.pad_token_id, output_logits = True, return_dict_in_generate = True,

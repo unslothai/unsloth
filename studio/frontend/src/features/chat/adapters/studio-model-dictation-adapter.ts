@@ -10,6 +10,7 @@ import {
   type AudioCppRuntimeStatus,
   isAudioCppFolderId,
 } from "../../audio/audio-cpp-catalog";
+import { usePlatformStore } from "@/config/env";
 import { authFetch } from "@/features/auth";
 import { listGgufVariants } from "@/features/hub/inventory/api";
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
@@ -43,7 +44,6 @@ import { startDictationLevelMeter } from "./dictation-level";
 import { createDictationEvents, createDictationProgress } from "./dictation-progress";
 import { type SegmentRecorder, createAudioRecorder } from "./pcm-recorder";
 import { SttModelNotDownloadedError, sttRequestError } from "./stt-errors";
-// re-export preserves the public dictation entry point
 export { SttModelNotDownloadedError } from "./stt-errors";
 import {
   beginDictationSession,
@@ -63,7 +63,6 @@ const SEGMENT_TIMESLICE_MS = 250;
 const MIN_SEGMENT_MS = 20_000;
 const MAX_SEGMENT_MS = 28_000;
 const SILENCE_CUT_MS = 280;
-// Raw RMS (0..1) above which a frame counts as speech.
 const VOICE_RMS = 0.015;
 
 const PREFERRED_MIME_TYPES = [
@@ -155,11 +154,6 @@ export async function transcribeAudioBlob(
 
   if (usesExternalEndpoint) {
     const providersState = useExternalProvidersStore.getState();
-    if (!providersState.connectionsEnabled) {
-      throw new Error(
-        "Model providers are turned off. Enable them before using custom transcription.",
-      );
-    }
     if (!providerId || !model) {
       throw new Error(
         "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",
@@ -277,7 +271,6 @@ export interface SttDownloadStatus {
   variant?: string | null;
   error: string | null;
   cancelled?: boolean;
-  /** cancellation target retained after the worker clears `model` */
   cancelled_model?: string | null;
   bytes_total: number | null;
   bytes_done: number | null;
@@ -290,13 +283,14 @@ export type WhisperCppProblem =
   | "failed";
 
 export interface SttEngineStatus {
-  /** Null when the Transformers check was skipped. */
   available: boolean | null;
   unavailable_reason?: WhisperCppProblem | null;
   loaded_model: string | null;
   loaded_variant?: string | null;
   loading: boolean;
   device: string | null;
+  /** Auto kept it off a GPU that the chat model fills. */
+  yielded_gpu?: boolean;
   keep_alive_seconds: number;
   default_model: string | null;
   models: string[];
@@ -312,7 +306,6 @@ export interface SttStatus {
   keep_alive_seconds: number;
   default_model: string;
   models: string[];
-  /** Absent on servers predating the engine split. */
   transformers?: SttEngineStatus;
   gguf?: SttEngineStatus;
   mtmd?: SttEngineStatus;
@@ -329,11 +322,25 @@ function queueSttLifecycle<T>(operation: () => Promise<T>): Promise<T> {
   return result;
 }
 
+/** Skips the Transformers check (imports PyTorch) when another engine serves the model. */
 export async function fetchSttStatus(
   refreshKey?: number,
   model?: string,
   signal?: AbortSignal,
-  checkTransformers = true,
+  engine?: SttEngine,
+): Promise<SttStatus> {
+  if (model) {
+    const light = await requestSttStatus(refreshKey, model, signal, false);
+    if (sttEngineStatusFor(light, model, engine) !== light.transformers) return light;
+  }
+  return requestSttStatus(refreshKey, model, signal, true);
+}
+
+async function requestSttStatus(
+  refreshKey: number | undefined,
+  model: string | undefined,
+  signal: AbortSignal | undefined,
+  checkTransformers: boolean,
 ): Promise<SttStatus> {
   const params = new URLSearchParams();
   if (refreshKey !== undefined) params.set("refresh", String(refreshKey));
@@ -351,10 +358,9 @@ export async function fetchSttStatus(
 
 /** Residency only: skips the Transformers check, which imports PyTorch and Transformers. */
 export function fetchSttStatusLight(model?: string): Promise<SttStatus> {
-  return fetchSttStatus(undefined, model, undefined, false);
+  return requestSttStatus(undefined, model, undefined, false);
 }
 
-/** Without whisper-server a curated Whisper is served by Transformers, so fall back to it. */
 export function sttEngineStatusFor(
   status: SttStatus,
   model: string,
@@ -479,7 +485,6 @@ export async function startSttDownload(
   return (await response.json()) as SttDownloadStatus;
 }
 
-/** Partial files stay cached, so restarting resumes. */
 export async function cancelSttDownload(
   model: string,
   engine?: SttEngine,
@@ -518,7 +523,6 @@ export function unloadSttModel(
     const params = new URLSearchParams();
     if (engine) params.set("engine", engine);
     if (model) params.set("model", model);
-    // By default the unload drains in-flight transcription.
     if (options?.wait === false) params.set("wait", "false");
     const query = params.size ? `?${params}` : "";
     const response = await authFetch(
@@ -542,17 +546,20 @@ export function unloadSttModel(
 
 export class StudioModelDictationAdapter implements DictationAdapter {
   private readonly chatId: string | null | undefined;
+  private readonly hasRecordingBar: boolean;
   private readonly language: string | undefined;
   private readonly detectLanguage: boolean;
 
   constructor(
     options: {
       chatId?: string | null;
+      hasRecordingBar?: boolean;
       language?: string;
       detectLanguage?: boolean;
     } = {},
   ) {
     this.chatId = options.chatId;
+    this.hasRecordingBar = options.hasRecordingBar ?? options.chatId !== null;
     this.language = options.language;
     this.detectLanguage = options.detectLanguage === true;
   }
@@ -618,7 +625,7 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       ? null
       : sttModelVariant(sessionModel, settings.sttGgufVariant);
     const sessionChatId = resolveDictationChatId(this.chatId);
-    const hasRecordingBar = this.chatId !== null;
+    const hasRecordingBar = this.hasRecordingBar;
     const sessionVocabulary = settings.dictionary;
     const progress = createDictationProgress();
     const events = createDictationEvents();
@@ -661,7 +668,6 @@ export class StudioModelDictationAdapter implements DictationAdapter {
       if (reportedTranscriptionError || cancelled || ended) return;
       reportedTranscriptionError = true;
       console.error("STT transcription error:", error);
-      // undownloaded models require confirmation; never download from dictation
       if (
         !usesExternalEndpoint &&
         error instanceof SttModelNotDownloadedError
@@ -812,7 +818,11 @@ export class StudioModelDictationAdapter implements DictationAdapter {
         chunks: [],
         startedAt: performance.now(),
         voiced: false,
-        recorder: createAudioRecorder(stream, mimeType),
+        recorder: createAudioRecorder(
+          stream,
+          mimeType,
+          !usesExternalEndpoint && usePlatformStore.getState().wavDictation,
+        ),
       };
       currentSeg = seg;
       silenceMs = 0;
@@ -966,7 +976,6 @@ export class StudioModelDictationAdapter implements DictationAdapter {
           void session.stop();
         });
         if (!usesExternalEndpoint && sessionEngine) {
-          // The backend never downloads here.
           void loadSttModel(
             sessionModel,
             sessionEngine,

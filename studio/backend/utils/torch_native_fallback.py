@@ -29,12 +29,28 @@ def install(log = None) -> bool:
                     from core._linux_cc import ensure_linux_c_compiler
                     found = ensure_linux_c_compiler(log, warn = False, download = False)
                     if found is None and sys.platform.startswith("linux"):
-                        # torch.bmm alone is as good without Triton, so no download and no warning.
                         module._DRIVER["ready"] = False
                 return applied
     except Exception as exc:  # noqa: BLE001 - torch then behaves as it does on its own
         log.debug("torch native Triton fallback skipped: %r", exc)
     return False
+
+
+def triton_without_compiler() -> None:
+    """Call before Triton's driver starts: with NVIDIA cards, a helper that cannot be built or loaded is replaced."""
+    try:
+        import torch  # noqa: PLC0415
+
+        # ROCm answers torch.cuda.is_available() too.
+        if torch.version.hip is not None or not torch.cuda.is_available():
+            return
+    except Exception:  # noqa: BLE001 - Triton then reports it itself
+        return
+    install()
+    module = sys.modules.get("_unsloth_torch_native")
+    serve = getattr(module, "_serve_triton_without_compiler", None)
+    if serve is not None:
+        serve()
 
 
 def triton_works_now() -> None:

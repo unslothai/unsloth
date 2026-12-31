@@ -64,7 +64,7 @@ class _V4Args:
 
 
 @dataclasses.dataclass
-class _V5Args:  # v5.2+ args
+class _V5Args:
     warmup_steps: float = 0
 
 

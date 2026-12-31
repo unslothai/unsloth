@@ -48,6 +48,7 @@ const SCALAR_DEFAULTS = {
   finetuneLanguageLayers: DEFAULT_HYPERPARAMS.finetuneLanguageLayers,
   finetuneAttentionModules: DEFAULT_HYPERPARAMS.finetuneAttentionModules,
   finetuneMLPModules: DEFAULT_HYPERPARAMS.finetuneMLPModules,
+  finetuneAudioLayers: DEFAULT_HYPERPARAMS.finetuneAudioLayers,
 } as const;
 
 const DECISION_IGNORED_SETTINGS: ReadonlySet<string> = new Set([
@@ -61,6 +62,7 @@ const DECISION_IGNORED_SETTINGS: ReadonlySet<string> = new Set([
   "finetuneLanguageLayers",
   "finetuneAttentionModules",
   "finetuneMLPModules",
+  "finetuneAudioLayers",
   "loraVariant",
   "targetModules",
 ]);

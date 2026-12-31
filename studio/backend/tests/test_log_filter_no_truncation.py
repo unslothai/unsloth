@@ -58,6 +58,20 @@ class TestNoTruncation:
         assert out["details"]["path"] == long_value
 
 
+class TestUrlLoginRedaction:
+    def test_password_holding_an_at_sign_is_masked_whole(self):
+        out = _run({"event": "No vLLM version from http://dan:pa@ss99word@gpu.local:8000/v1"})
+        assert out["event"] == "No vLLM version from http://<redacted>@gpu.local:8000/v1"
+
+    def test_an_at_sign_in_the_query_does_not_hide_the_host(self):
+        out = _run({"event": "GET http://dan:pa@ss99word@gpu.local?m=a@b"})
+        assert out["event"] == "GET http://<redacted>@gpu.local?m=a@b"
+
+    def test_query_and_fragment_without_a_login(self):
+        event = "http://host?m=a@b http://host:8000#m@b http://[::1]?m=a@b"
+        assert _run({"event": event})["event"] == event
+
+
 class TestNativePathLeaseRedactionStillWorks:
     """Guards PR #5246's redaction from being lost alongside the truncation block."""
 
@@ -94,10 +108,107 @@ class TestNativePathLeaseRedactionStillWorks:
         assert "hunter2" not in repr(out)
         assert "http://<redacted>@127.0.0.1:9/v1/models" in out["event"]
 
+    def test_url_credentials_and_adjacent_fields_survive_export_safely(self):
+        import json
+
+        from utils.debug_log_export import _redact_record
+
+        expected = "http://<redacted>@127.0.0.1:8000/v1"
+        for password in ('s3"cret', '1234"!hidden42', '1234",hidden42', '1234","hidden42'):
+            url = f"http://user:{password}@127.0.0.1:8000/v1"
+            assert _run({"event": url})["event"] == expected
+            assert _redact_record(url.encode()) == expected
+            assert json.loads(_redact_record(json.dumps(url).encode())) == expected
+        for password in (
+            "s3',cret",
+            "123',token=private42",
+            "123',secret=private42",
+        ):
+            error = f"Client error for url 'https://user:{password}@host/v1'"
+            expected = "Client error for url 'https://<redacted>@host/v1'"
+            assert _run({"event": error})["event"] == expected
+            assert json.loads(_redact_record(json.dumps(error).encode())) == expected
+        plain = "Client(url='http://host:8000',api_key=front@remaining123)"
+        assert _run({"event": plain})["event"] == plain
+        assert "remaining123" not in _redact_record(plain.encode())
+        for login in (
+            "alice:123,secret=hunter2",
+            "user,token=service:password123",
+            "user;token=private42",
+        ):
+            ambiguous = f"http://{login}@host/v1"
+            expected = "http://<redacted>/v1"
+            assert _run({"event": ambiguous})["event"] == expected
+            assert json.loads(_redact_record(json.dumps(ambiguous).encode())) == expected
+        for password in ("123','role':'private42", "123',token='private42"):
+            error = f"Client error for url 'http://user:{password}@host/v1'"
+            expected = "Client error for url 'http://<redacted>/v1'"
+            assert _run({"event": error})["event"] == expected
+            assert json.loads(_redact_record(json.dumps(error).encode())) == expected
+        for key in ("api_key", "client.api_key", "x-auth-token", "OPENAI_API_KEY"):
+            quoted = f'url=http://u:p@host,"{key}":"front@remaining123"'
+            assert _redact_record(_run({"event": quoted})["event"].encode()) == (
+                f'url=http://<redacted>@host,"{key}":"<redacted>"'
+            )
+        for key in ("cookie", "set-cookie"):
+            line = f"url=http://u:p@host,{key}=session=front@remaining123"
+            assert _redact_record(_run({"event": line})["event"].encode()) == (
+                f"url=http://<redacted>@host,{key}=<redacted>"
+            )
+        for key in ("api_key", "token", "X-Amz-Signature"):
+            plain = f"https://gateway/proxy?target=http://host&{key}=front@remaining123"
+            assert _redact_record(_run({"event": plain})["event"].encode()) == plain.replace(
+                "front@remaining123", "<redacted>"
+            )
+            line = f"https://gateway/proxy?target=http://u:p@host&{key}=front@remaining123"
+            expected = f"https://gateway/proxy?target=http://<redacted>@host&{key}=<redacted>"
+            assert _redact_record(line.encode()) == expected
+            filtered = _run({"event": line})
+            assert json.loads(_redact_record(json.dumps(filtered).encode()))["event"] == expected
+        for sep in (",", ";", "|", ",model=demo,"):
+            bare = f"url=http://user:password@host{sep}api_key=front@remaining123"
+            masked = f"url=http://<redacted>@host{sep}api_key=<redacted>"
+            assert _redact_record(bare.encode()) == masked
+            assert _redact_record(_run({"event": bare})["event"].encode()) == masked
+            failed = f"Failed for 'http://user:password@host'{sep}api_key='front@remaining123'"
+            record = _redact_record(json.dumps(_run({"event": failed})).encode())
+            assert (
+                json.loads(record)["event"]
+                == f"Failed for 'http://<redacted>@host'{sep}api_key='<redacted>'"
+            )
+        for address in ("'http://host'", "URL('http://host:8000')", "'http://user:s3\"cret@host'"):
+            line = f"Client(url={address},api_key='front@remaining123')"
+            filtered = _run({"event": line})["event"]
+            assert 's3"cret' not in filtered
+            assert _redact_record(filtered.encode()).endswith(",api_key='<redacted>')")
+        for value, expected in (
+            ("http://host:8000", "http://host:8000"),
+            ("GET http://host:8000", "GET http://host:8000"),
+            ('Model "demo" at http://host:8000', 'Model "demo" at http://host:8000'),
+            ("Failed for 'http://u:p@host'", "Failed for 'http://<redacted>@host'"),
+            (["http://host", None], ["http://host", None]),
+            ("http://alice',role=admin:s3cret42@127.0.0.1", "http://<redacted>@127.0.0.1"),
+        ):
+            line = json.dumps(
+                {"urls": value, "api_key": "front@remaining123"}, separators = (",", ":")
+            )
+            nested = json.dumps(_run({"event": line}))
+            record = _redact_record(_run({"event": nested})["event"].encode())
+            assert json.loads(json.loads(record)["event"]) == {
+                "urls": expected,
+                "api_key": "<redacted>",
+            }
+
     def test_url_credential_scan_stays_linear_on_long_unbroken_text(self):
+        import json
         import time
 
         start = time.perf_counter()
-        out = _run({"event": "a." * 50000 + " s3://key:secret@bucket/k"})
+        text = "http://user:pass@host" + ")" * 10000 + "@tail " + "a." * 50000
+        out = _run({"event": text + " s3://key:secret@bucket/k"})
         assert time.perf_counter() - start < 1.0
         assert out["event"].endswith(" s3://<redacted>@bucket/k")
+        message = json.dumps({"event": 'http://u:p"q@host/x ' * 4000})
+        start = time.perf_counter()
+        assert _run({"event": message})["event"].count("<redacted>") == 4000
+        assert time.perf_counter() - start < 1.0

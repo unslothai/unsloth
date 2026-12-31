@@ -9,7 +9,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import copy  # noqa: E402
 import sys  # noqa: E402
@@ -148,6 +148,44 @@ def _exact(mesh):
     return out
 
 
+def _small_updates(mesh):
+    """How much of a small LoRA reaches the output of a shard whose base load_in_8bit = "int8" made."""
+    from unsloth.kernels import int8_lora
+    from unsloth.models import float8_training as f8
+    from unsloth.models import tp_native as tpn
+
+    def product(
+        x,
+        wq,
+        ws,
+        delta = None,
+    ):
+        out = x.float() @ int8_lora.dequantize_weight(wq, ws, torch.float32).t()
+        return (out if delta is None else out + delta.float()).to(x.dtype)
+
+    int8_lora.min_hidden = lambda device = None: 0
+    int8_lora._MIN_ROWS = 0
+    int8_lora.int8_lora_fwd = product  # no int8 GEMM on CPU
+    model = _lora(_model(hidden = 512)).train()
+    tpn.apply_tensor_parallel(model, mesh)
+    assert len(f8.enable_fp8_lora(model, f8.INT8_LORA_RECIPE, allow_cpu = True)) == LAYERS * PROJS
+    out = {}
+    for name in ("self_attn.q_proj", "mlp.down_proj"):
+        layer = model.get_submodule(f"base_model.model.model.layers.0.{name}")
+        A, B = (tpn._local(lora["default"].weight) for lora in (layer.lora_A, layer.lora_B))
+        gen = torch.Generator().manual_seed(4)
+        x = torch.randn(1, 2048, A.shape[1], generator = gen).to(torch.bfloat16)
+        with torch.no_grad():
+            size = B.clone()
+            B.zero_()
+            base = tpn._tp_projection_compute(layer, x).float()
+            B.copy_(size.sign() * 1e-5)
+            term = layer.scaling["default"] * (x.float() @ A.float().t()) @ B.float().t()
+            got = tpn._tp_projection_compute(layer, x).float()
+        out[name] = float(((got - base) * term).sum() / term.square().sum())
+    return out
+
+
 def _case(rank, world, kind):
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth.models import float8_training as f8
@@ -157,6 +195,8 @@ def _case(rank, world, kind):
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))["tp"]
     if kind == "int8_exact":
         return _exact(mesh)
+    if kind == "int8_small":
+        return _small_updates(mesh)
     ids = torch.randint(0, 256, (2, 13), generator = torch.Generator().manual_seed(3))
     full = kind.startswith("float8")
     exact = _model() if full else _lora(_model())
@@ -305,3 +345,8 @@ def test_tp2_low_precision_training_is_no_further_from_16_bit(kind):
 def test_tp2_int8_lora_keeps_the_same_layer_in_16_bit_as_one_gpu():
     for res in _run("int8_exact"):
         assert res[True] == res[False] == res["want"]
+
+
+def test_tp2_int8_lora_keeps_small_updates():
+    for res in _run("int8_small"):
+        assert all(0.9 < share < 1.1 for share in res.values()), res

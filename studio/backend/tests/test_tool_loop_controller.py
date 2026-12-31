@@ -24,6 +24,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from core.inference.tool_loop_controller import (
+    restore_replayed_tool_results,
     UNPARSED_ARGUMENTS_KEY,
     ToolCallDecision,
     ToolLoopController,
@@ -805,6 +806,25 @@ def test_a_finished_one_shot_tool_is_not_offered_again():
     assert "The tools you have are: web_search." in text
 
 
+def test_after_a_refused_change_no_picture_tool_is_offered_in_that_reply():
+    from core.inference.media_chat_tools import CANNOT_EDIT
+
+    names = ["generate_image", "edit_picture", "web_search"]
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    offered = lambda: [t["function"]["name"] for t in controller.active_tools()]  # noqa: E731
+    controller.begin_batch()
+    edit = controller.prepare_call(_call("edit_picture", {"picture": "newest", "prompt": "night"}))
+    controller.record_result(edit, "Generated a 64x64 image and saved it as a.png. Prompt used: x")
+    assert offered() == names
+    assert controller.record_result(edit, CANNOT_EDIT).result == CANNOT_EDIT
+    assert offered() == ["web_search"]
+    # The model asked for it before it read the refusal.
+    assert controller.prepare_call(_call("generate_image", {"prompt": "a bus"})).action == "execute"
+    alone = ToolLoopController(tools = [_tool(name) for name in names[:2]])
+    alone.record_result(alone.prepare_call(_call("edit_picture", {"prompt": "x"})), CANNOT_EDIT)
+    assert alone.active_tools() == [] and not alone.has_active_tools()
+
+
 def test_forced_mismatch_keeps_the_required_tool_active():
     controller = ToolLoopController(tools = [_tool("web_search"), _tool("python")])
     decision = controller.prepare_call(
@@ -1024,6 +1044,21 @@ def test_a_value_reads_as_the_type_its_schema_declares(key, text, expected):
 
 
 @pytest.mark.parametrize(
+    "text, declared, expected",
+    [
+        ("3.5", "number", 3.5),
+        ("4.0", "integer", 4.0),
+        ("3.5", "integer", "3.5"),
+        ("nan", "number", "nan"),  # json.dumps would write it bare
+        ("1e999", "number", "1e999"),
+    ],
+)
+def test_a_decimal_number_in_a_string_is_read(text, declared, expected):
+    got = _coerce_one("value", text, {"value": {"type": declared}})
+    assert got == expected and type(got) is type(expected)
+
+
+@pytest.mark.parametrize(
     "spec",
     [
         {"type": "boolean", "$ref": "#/$defs/Flag"},
@@ -1238,6 +1273,22 @@ def test_tool_call_limit_nudge_keeps_long_arguments_whole():
         [{"function": {"name": "python", "arguments": json.dumps({"code": code})}}], 8
     )
     assert json.dumps({"code": code}) in notice["content"]
+
+
+def test_tool_call_limit_nudge_counts_what_is_too_much_to_list():
+    def skipped(count):
+        calls = [
+            {"function": {"name": "web_search", "arguments": json.dumps({"query": f"word {n}"})}}
+            for n in range(count)
+        ]
+        return tool_call_limit_nudge(calls, 8)["content"]
+
+    assert '"word 39"' in skipped(40) and "more." not in skipped(40)
+    long = skipped(400)
+    assert len(long) < 4_500
+    assert long.startswith("400 more tool call(s)") and '"word 40"' in long
+    listed = long.count("web_search {")
+    assert f"; and {400 - listed} more. Call them again" in long
 
 
 def test_cap_tool_text_passes_results_at_or_under_the_floor_through_unchanged():
@@ -1728,3 +1779,101 @@ def test_the_same_command_twice_in_one_batch_runs_once():
         assert again.action == "duplicate"
         controller.record_noop(again)
     assert not controller.force_final_answer
+
+
+_REFUSED = "Error: no downloaded image model matches 'org/model'."
+
+
+@pytest.mark.parametrize(
+    ("steps", "ends"),
+    [
+        ([("generate_image", _REFUSED)], False),
+        ([("generate_image", _REFUSED), ("generate_image", _REFUSED)], True),
+        ([("generate_image", _REFUSED), ("generate_image", "Error: busy.")], False),
+        ([("generate_image", _REFUSED), ("python", "42"), ("generate_image", _REFUSED)], False),
+        (
+            [("generate_image", _REFUSED), ("python", "Error: x"), ("generate_image", _REFUSED)],
+            True,
+        ),
+        ([("python", "Error: x"), ("python", "Error: x")], False),
+    ],
+)
+def test_a_picture_refused_twice_the_same_way_ends_the_tool_calls(steps, ends):
+    controller = ToolLoopController(tools = [_tool("generate_image"), _tool("python")])
+    for i, (name, result) in enumerate(steps):
+        controller.begin_batch()
+        completion = controller.record_result(
+            controller.prepare_call(
+                _call(name, {"code" if name == "python" else "prompt": f"try {i}"})
+            ),
+            result,
+        )
+    assert controller.force_final_answer is ends
+    note = tool_facts.MEDIA_GIVES_UP_NOTE
+    assert completion.model_message()["content"].endswith(note) is ends
+
+
+_TOO_LONG = "Error: the prompt is too long."
+
+
+@pytest.mark.parametrize(
+    ("batches", "ends"),
+    [
+        ([[({}, _REFUSED), ({"prompt": "q"}, _REFUSED)]], False),
+        ([[({}, _REFUSED)], [("python", "42"), ({}, _REFUSED)]], False),
+        ([[({}, _REFUSED)], [({}, "made"), ({}, _REFUSED)]], False),
+        ([[({}, _REFUSED)], [({}, _REFUSED), ({}, "made")]], False),
+        ([[({"width": 1000}, _REFUSED)], [({"width": 1024}, _REFUSED)]], False),
+        ([[({}, _TOO_LONG)], [({"prompt": "q"}, _TOO_LONG)]], False),
+        ([[({}, "answered")], [({"prompt": "q"}, "answered")]], False),
+        ([[({}, _REFUSED)], [({}, "answered")]], False),
+        ([[({}, _REFUSED)], [({}, "expired")]], False),
+        ([[({}, _REFUSED), ({}, _TOO_LONG)], [({}, _REFUSED), ({}, _TOO_LONG)]], True),
+        ([[({}, _REFUSED), ("python", "Error: x")]] * 2, False),
+        ([[({}, _REFUSED), ("python", "Error: x")]] * 3, True),
+        ([[({}, _REFUSED), ({}, "answered")]] * 3, True),
+        ([[({}, _REFUSED), ("python", "Error: x")]] * 2 + [[({}, _REFUSED), ({}, "made")]], False),
+    ],
+)
+def test_a_reply_that_can_still_make_the_picture_goes_on(batches, ends):
+    controller = ToolLoopController(tools = [_tool("generate_image"), _tool("python")])
+    for i, batch in enumerate(batches):
+        calls = [
+            _call("python", {"code": "1"}, f"c{i}_{j}")
+            if what == "python"
+            else _call("generate_image", {"prompt": "p", **what}, f"c{i}_{j}")
+            for j, (what, _) in enumerate(batch)
+        ]
+        controller.begin_batch(calls)
+        for call, (_, result) in zip(calls, batch):
+            decision = controller.prepare_call(call)
+            if result in ("answered", "expired"):
+                controller.record_refusal(result, decision.key)
+                shown = decision.tool_denied_event(result)["result"]
+                assert restore_replayed_tool_results([{"role": "tool", "content": shown}]) == [
+                    {"role": "tool", "content": shown}
+                ]
+            else:
+                controller.record_result(decision, result)
+    assert controller.force_final_answer is ends
+
+
+def test_answer_question_is_only_a_sign():
+    names = ["generate_image", "edit_picture", "answer_question", "web_search"]
+    offered = lambda c: [t["function"]["name"] for t in c.active_tools()]  # noqa: E731
+    sign, search = _call("answer_question", {}), _call("web_search", {"query": "kites"})
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    assert controller.take_answer_sign([search]) == ([search], False)
+    assert offered(controller) == names
+    assert controller.take_answer_sign([search, sign]) == ([search], False)
+    assert offered(controller) == ["generate_image", "edit_picture", "web_search"]
+    controller = ToolLoopController(tools = [_tool(name) for name in names])
+    assert controller.take_answer_sign([sign]) == ([], True)
+    assert offered(controller) == ["web_search"]
+    alone = ToolLoopController(tools = [_tool(name) for name in names[:3]])
+    assert alone.take_answer_sign([sign]) == ([], True) and not alone.has_active_tools()
+    for other in (
+        ToolLoopController(tools = [_tool("web_search")]),
+        ToolLoopController(tools = [_tool("answer_question")], client_tool_names = {"answer_question"}),
+    ):
+        assert other.take_answer_sign([sign]) == ([sign], False)

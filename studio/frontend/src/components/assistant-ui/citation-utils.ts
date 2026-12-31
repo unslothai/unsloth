@@ -11,6 +11,7 @@ export interface Citation {
   text: string;
   documentId?: string | null;
   chunkId?: string | null;
+  number?: number | null;
 }
 
 function asNumber(value: unknown): number | null {
@@ -19,9 +20,11 @@ function asNumber(value: unknown): number | null {
 
 function parseSentinelSources(result: unknown): Citation[] | null {
   if (typeof result !== "string") return null;
-  const idx = result.indexOf(RAG_SOURCES_SENTINEL);
+  const marker = `\n${RAG_SOURCES_SENTINEL}`;
+  // A passage may quote the marker, as an older saved reply does.
+  const idx = result.lastIndexOf(marker);
   if (idx < 0) return null;
-  const payload = result.slice(idx + RAG_SOURCES_SENTINEL.length).trim();
+  const payload = result.slice(idx + marker.length).trim();
   let rows: unknown;
   try {
     rows = JSON.parse(payload);
@@ -43,6 +46,7 @@ function parseSentinelSources(result: unknown): Citation[] | null {
       text: typeof r.text === "string" ? r.text : "",
       documentId,
       chunkId,
+      number: asNumber(r.citationId),
     };
   });
 }
@@ -52,7 +56,7 @@ export function withoutRagSources(result: unknown): unknown {
   const marker = `\n${RAG_SOURCES_SENTINEL}`;
   const tail = result.lastIndexOf(marker);
   if (tail < 0) return result;
-  // A recalled message may quote the marker; only a whole trailing list counts.
+  // A message may quote the marker; only a whole trailing list counts.
   try {
     const sources: unknown = JSON.parse(result.slice(tail + marker.length));
     return Array.isArray(sources) ? result.slice(0, tail) : result;
@@ -125,10 +129,12 @@ export function parseCitations(result: unknown): Citation[] {
 
 export function topCitationPerDocument(
   citations: readonly Citation[],
+  showPages = false,
 ): Citation[] {
   const byDoc = new Map<string, Citation>();
   for (const c of citations) {
-    const key = c.documentId ?? c.filename;
+    const document = c.documentId ?? c.filename;
+    const key = showPages ? JSON.stringify([document, c.page]) : document;
     const prev = byDoc.get(key);
     if (
       !prev ||
@@ -162,17 +168,61 @@ export function citedPagesPerDocument(
   );
 }
 
+export type MessageParts = readonly {
+  type: string;
+  toolName?: string;
+  result?: unknown;
+}[];
+
+const parsedParts = new WeakMap<object, Citation[]>();
+
+export function numberedCitations(parts: MessageParts): Citation[] {
+  return parts.flatMap((part) => {
+    if (
+      part.type !== "tool-call" ||
+      part.toolName !== "search_knowledge_base" ||
+      part.result == null
+    )
+      return [];
+    let rows = parsedParts.get(part);
+    if (!rows) {
+      rows = parseCitations(part.result).filter(
+        (citation) => citation.number != null,
+      );
+      parsedParts.set(part, rows);
+    }
+    return rows;
+  });
+}
+
+/** Older versions number every search from 1, so a repeat names no single passage. */
+export function citationsByNumber(
+  citations: readonly Citation[],
+): Map<number, Citation> {
+  const byNumber = new Map<number, Citation>();
+  const repeated = new Set<number>();
+  for (const citation of citations) {
+    if (citation.number == null) continue;
+    const held = byNumber.get(citation.number);
+    if (held && held.chunkId !== citation.chunkId)
+      repeated.add(citation.number);
+    byNumber.set(citation.number, citation);
+  }
+  for (const number of repeated) byNumber.delete(number);
+  return byNumber;
+}
+
 export function isPassage(citation: Citation): boolean {
   return citation.text.trim().length > 0;
 }
 
-/** number: 1-based position in the search result, the model's <chunk id>. */
+/** number: the model's `<chunk id>`; 1-based position in older versions. */
 export interface Passage {
   citation: Citation;
   number: number;
 }
 
-/** A skipped empty chunk still keeps its number. */
+/** A skipped empty chunk keeps its number. */
 export function orderedPassages(
   citations: readonly Citation[],
   limit = Number.POSITIVE_INFINITY,
@@ -180,7 +230,8 @@ export function orderedPassages(
   const passages: Passage[] = [];
   for (const [i, citation] of citations.entries()) {
     if (passages.length >= limit) break;
-    if (isPassage(citation)) passages.push({ citation, number: i + 1 });
+    if (isPassage(citation))
+      passages.push({ citation, number: citation.number ?? i + 1 });
   }
   return passages;
 }

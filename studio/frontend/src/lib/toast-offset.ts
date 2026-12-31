@@ -102,7 +102,7 @@ function setCornerInset(name: string, value: string | null): void {
   if (changed) notifyInsetChange();
 }
 
-/** Rail cards move without resizing, so ResizeObserver misses it. */
+/** ResizeObserver misses rail cards moving without resizing. */
 export function subscribeCornerInsets(listener: () => void): () => void {
   insetListeners.add(listener);
   return () => {
@@ -126,45 +126,112 @@ export function cornerInsetScope(
   for (const [name, value] of insetValues) {
     element.style.setProperty(name, value);
   }
+  notifyInsetChange();
   return () => {
     insetScopes.delete(element);
   };
 }
 
 export const COMPOSER_CLEARANCE_VAR = "--studio-composer-clearance";
-// 16px inset + 44px button + 16px gap
-const CORNER_RAIL_COLUMN = 76;
+const CORNER_RAIL_INSET = 16;
+const CORNER_RAIL_GAP = 16;
 const composerClearances = new Map<object, number>();
+const crowded = new Set<object>();
 
 function applyComposerClearance(): void {
   const lift = Math.max(0, ...composerClearances.values());
   cornerInsets.style.setProperty(COMPOSER_CLEARANCE_VAR, lift > 0 ? `${lift}px` : "");
 }
 
+const cornerRails = () =>
+  [...insetScopes].filter((scope) => scope.dataset.overlayRail !== undefined);
+
+function hideCrowdedCards(): void {
+  for (const rail of cornerRails())
+    rail.style.visibility = crowded.size > 0 ? "hidden" : "";
+}
+
+/** Offsets, as rects move with entry animations. */
+function cardStack(rail: HTMLElement): { left: number; right: number; height: number } | null {
+  const cards = ([...rail.children] as HTMLElement[]).filter(
+    (card) =>
+      card.offsetWidth > 0 &&
+      card.offsetHeight > 0 &&
+      // User-dragged cards left the stack.
+      getComputedStyle(card).position !== "fixed",
+  );
+  if (cards.length === 0) return null;
+  const origin = rail.getBoundingClientRect().left;
+  const top = Math.min(...cards.map((card) => card.offsetTop));
+  const bottom = Math.max(...cards.map((card) => card.offsetTop + card.offsetHeight));
+  return {
+    left: origin + Math.min(...cards.map((card) => card.offsetLeft)),
+    right: origin + Math.max(...cards.map((card) => card.offsetLeft + card.offsetWidth)),
+    height: bottom - top,
+  };
+}
+
+/** With an open `menu`, corner cards hide while they have no room above the composer. */
 export function watchComposerClearance(
   composer: HTMLElement,
   uiSpaceScale = 1,
+  menu = false,
 ): () => void {
   const key = {};
+  let watching = true;
+  const observer = new ResizeObserver(() => {
+    apply();
+    if (menu) requestAnimationFrame(() => watching && apply());
+  });
+  const observed = new Set<Element>();
+  const observe = (element: Element) => {
+    if (observed.has(element)) return;
+    observed.add(element);
+    observer.observe(element);
+  };
   const apply = () => {
+    const rails = cornerRails();
+    // Desktop app remounts its rail after updates.
+    rails.forEach(observe);
+    const stacks = rails.map(cardStack).filter((stack) => stack !== null);
     const rect = composer.getBoundingClientRect();
+    const gap = CORNER_RAIL_GAP * uiSpaceScale;
     const intrudes =
       rect.height > 0 &&
-      window.innerWidth - rect.right < CORNER_RAIL_COLUMN * uiSpaceScale;
-    // Subtracting 8 leaves 8px beside the composer, given the rail's 16px gutter.
+      stacks.some(
+        (stack) =>
+          stack.left - gap < rect.right &&
+          stack.right + gap > rect.left &&
+          (menu ||
+            window.innerHeight - CORNER_RAIL_INSET - stack.height - gap < rect.bottom),
+      );
+    // Rail's 16px gutter minus 8 leaves 8px.
     const lift = intrudes ? Math.round(window.innerHeight - rect.top - 8) : 0;
     if (lift > 0) composerClearances.set(key, lift);
     else composerClearances.delete(key);
+    if (menu) {
+      const header = HEADER_TOP_OFFSET * uiSpaceScale;
+      if (lift > 0 && stacks.some((stack) => rect.top - 8 - stack.height < header)) crowded.add(key);
+      else crowded.delete(key);
+      hideCrowdedCards();
+    }
     applyComposerClearance();
   };
+  // Its column can move it without resizing.
+  for (let box: Element | null = composer; box; box = box.parentElement) observe(box);
   apply();
-  const observer = new ResizeObserver(apply);
-  observer.observe(composer);
+  const unsubscribe = subscribeCornerInsets(apply);
   window.addEventListener("resize", apply);
+  if (menu) composer.addEventListener("animationend", apply);
   return () => {
+    watching = false;
+    if (menu) composer.removeEventListener("animationend", apply);
     observer.disconnect();
+    unsubscribe();
     window.removeEventListener("resize", apply);
     composerClearances.delete(key);
+    crowded.delete(key);
+    hideCrowdedCards();
     applyComposerClearance();
   };
 }
@@ -180,7 +247,7 @@ type InsetObserver = new (
   disconnect(): void;
 };
 
-// Live width: a drag paints the panel before it commits.
+// Drags paint the panel before committing.
 export function watchChatSettingsInset(
   root: { style: Pick<CSSStyleDeclaration, "setProperty" | "removeProperty"> },
   panel: InsetPanel | null,

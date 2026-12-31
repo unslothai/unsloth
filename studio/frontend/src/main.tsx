@@ -36,6 +36,7 @@ import { startStartupCredentialBootstrap } from "./features/credentials/bootstra
 import { loadChatPage, prefetchChatPage } from "./features/chat/load-chat-page";
 import { loadGpuRendering } from "./features/settings/api/gpu-rendering";
 import {
+  INTERFACE_SCALE_FIRST_PAINT_TIMEOUT_MS,
   applyInterfaceScaleBeforeFirstPaint,
   useInterfaceScaleStore,
 } from "./features/settings/stores/interface-scale-store";
@@ -110,9 +111,10 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
   );
 }
 
-// Explicit yes only: older shells don't answer and keep shadows.
+// Explicit yes only: older shells don't answer.
+let renderingKnown: Promise<void> | undefined;
 if (isTauri && document.documentElement.classList.contains("render-linux")) {
-  loadGpuRendering().then(
+  renderingKnown = loadGpuRendering().then(
     (status) => {
       if (status.cpuPainting) {
         document.documentElement.classList.add("webkit-cpu-paint");
@@ -137,7 +139,7 @@ if (uaLower.includes("windows")) {
   }
 }
 
-// Arming containment after first render relayouts the first thread.
+// After first render, this relayouts the first thread.
 applyMathBlockContainment();
 watchMathBlockContainmentOverride();
 applyCodeBlockContainment();
@@ -149,7 +151,7 @@ watchMessageRowContainmentOverride();
 
 watchOverlayScrollbarGutter(window);
 watchInputModality(window);
-// Before panel groups mount, to keep WebKit's page-wide listener set fixed.
+// Before panel groups mount: keeps WebKit's listener set fixed.
 pinPointerListenerRegions(document);
 watchClosingDialogFocus(document);
 watchModalPointerLock(document);
@@ -158,7 +160,7 @@ watchSpellCheck(window);
 watchTimeFormat(window);
 watchFormulaCopy(document);
 
-// The macOS app types a control character for unhandled keys (#14764).
+// macOS app types control chars for unhandled keys (#14764).
 if (isTauri && /Mac/.test(navigator.platform)) {
   watchMacStrayKeyText(window);
 }
@@ -186,6 +188,16 @@ function renderApp(): void {
   }
 }
 
+// Launch PDFs need the class above; a hung shell must not hold the app.
+const renderingWait =
+  renderingKnown &&
+  Promise.race([
+    renderingKnown,
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, INTERFACE_SCALE_FIRST_PAINT_TIMEOUT_MS);
+    }),
+  ]);
+
 const localeInitialization = initializeLocale();
 const interfaceScaleInitialization = applyInterfaceScaleBeforeFirstPaint(
   useInterfaceScaleStore.getState().scale,
@@ -195,6 +207,7 @@ if (typeof localeInitialization !== "string" || isTauri || chatPageAtStart) {
     localeInitialization,
     interfaceScaleInitialization,
     chatPageAtStart,
+    renderingWait,
   ]).then(renderApp);
 } else {
   renderApp();

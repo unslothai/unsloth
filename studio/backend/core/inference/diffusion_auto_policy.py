@@ -71,7 +71,7 @@ _FAMILY_BF16_GB: dict[str, tuple[float, float, float]] = {
     "ideogram-4.6": (18.6, 16.3, 0.2),
 }
 
-# Hub download bytes over bf16-resident bytes, for the free-disk gate; absent means bf16.
+# Hub download bytes over bf16-resident bytes; absent means bf16.
 _FAMILY_HUB_DOWNLOAD_FACTOR: dict[str, float] = {
     "z-image": 2.0,
     "lumina-2": 2.0,
@@ -201,7 +201,7 @@ def base_repo_bf16_components_gb(base_repo: Optional[str]) -> Optional[tuple[flo
 def family_bf16_components_gb(
     fam: Any, base_repo: Optional[str] = None
 ) -> Optional[tuple[float, float, float]]:
-    """Transformer, text encoder, VAE bf16 sizes in GB; None when no size is known for them."""
+    """bf16 GB of transformer, text encoder, VAE; None when unknown."""
     override = base_repo_bf16_components_gb(base_repo)
     if override is not None:
         return override
@@ -393,13 +393,13 @@ def precision_refusal_message(
     requested: str,
     reason: str,
     *,
-    off_label: str,
+    off_label: Optional[str],
     auto_available: bool = True,
 ) -> str:
-    """text_encoder_quant has no auto mode, so never suggest Auto for it."""
+    """text_encoder_quant has no auto mode, so never suggest Auto for it. No ``off_label``: Off may not run either."""
     remedy = (
-        "Set Precision (Advanced settings) to Auto to let the backend pick the fastest one this host can run, "
-        f"or {off_label}."
+        "Set Precision (Advanced settings) to Auto to let the backend pick the fastest one this host can run"
+        + (f", or {off_label}." if off_label else ".")
         if auto_available
         else f"{off_label[:1].upper()}{off_label[1:]}."
     )

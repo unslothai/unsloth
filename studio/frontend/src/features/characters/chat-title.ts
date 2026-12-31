@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// eslint-disable-next-line no-restricted-imports -- The chat barrel loads the chat page, which imports this feature.
+// eslint-disable-next-line no-restricted-imports
 import { getStoredChatThread, updateStoredChatThread } from "@/features/chat/utils/chat-history-storage";
 import type { Character, ChatScene } from "./types";
 
-// Mirrors chat_title in core/characters/chats.py.
 export function castTitle(names: readonly string[]): string {
   if (names.length === 0) return "Character chat";
   if (names.length === 1) return names[0];

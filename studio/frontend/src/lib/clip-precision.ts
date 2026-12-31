@@ -3,7 +3,7 @@
 
 const SCHEMES = ["fp8", "int8", "nvfp4", "mxfp8"] as const;
 
-/** Null quant means dense only if modelKind is set. */
+/** A null quant is dense only with modelKind. */
 export function clipPrecisionSelection(
   transformerQuant: string | null | undefined,
   modelKind?: string | null,

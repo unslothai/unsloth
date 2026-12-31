@@ -36,7 +36,7 @@ def _reference_walk(workdir, history = False):
         prefix = folder.replace(os.sep, "/") + "/" if folder else ""
         dirs[:] = (
             []
-            if not history and depth >= tools._MAX_SANDBOX_PATH_SEGMENTS - 1
+            if not history and depth >= tools._NEAR_PATH_SEGMENTS - 1
             else [
                 d
                 for d in dirs
@@ -113,14 +113,17 @@ def test_shared_walk_gives_each_view_its_own_walk(tmp_path, monkeypatch, seed):
     monkeypatch.setattr(tools, "_volume_timestamps_finely", lambda path, fine = seed % 2: bool(fine))
 
     for target in (str(workdir), str(tmp_path / "missing"), None):
-        card, history = tools._snapshot_workdir_views(target, (False, True))
+        card, _, history = tools._snapshot_workdir_views(target, (False, tools._DEEPER, True))
         for got, want in (
             (card, _reference_walk(target)),
             (history, _reference_walk(target, True)),
         ):
-            assert got == want
+            assert list(got.items()) == list(want.items())
             assert type(got) is type(want)
-        assert tools._snapshot_workdir_files(target) == _reference_walk(target)
+        files = tools._snapshot_workdir_files(target)
+        assert {n: k for n, k in files.items() if not tools._is_deeper(n)} == _reference_walk(
+            target
+        )
         assert type(tools._snapshot_workdir_files(target, history = True)) is type(
             _reference_walk(target, True)
         )

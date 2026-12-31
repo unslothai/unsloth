@@ -166,7 +166,7 @@ def _v1_int8_stack():
         from torchao.quantization.linear_activation_quantized_tensor import (  # noqa: F401
             LinearActivationQuantizedTensor,
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         pytest.skip("this torchao has no v1 int8 classes (0.18+)")
     return torch
 
@@ -191,6 +191,8 @@ def test_v1_int8_streams_bit_identically_with_the_shim():
     offloaded = copy.deepcopy(blocks)
     # The bare config sets fp32 matmul precision globally, so turn that off as Studio does.
     quantize_(offloaded, Int8DynamicActivationInt8WeightConfig(set_inductor_config = False))
+    # A tensor outside the blocks: without one diffusers never waits for a streamed block.
+    offloaded.register_buffer("outside", torch.ones(1))
     offloaded.requires_grad_(False)
     assert type(next(offloaded.parameters())).__name__ == "LinearActivationQuantizedTensor"
     resident = copy.deepcopy(offloaded).cuda()

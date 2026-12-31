@@ -17,6 +17,7 @@ from .rms_layernorm import (
 )
 from .rope_embedding import (
     fast_rope_embedding,
+    _check_shared_tables,
     _batch_position_ids,
     _sync_if_split,
     DECODE_FUSED_ROPE,
@@ -61,6 +62,7 @@ def _norm_rope_fwd_block(
     HAS_ROPE_INDICES: tl.constexpr,  # explicit rope position ids
 ):
     HALF = HEAD_DIM // 2
+    RESCALE: tl.constexpr = 2.0**-70
     hmask = heads < n_heads
     mask = hmask[:, None]
     x_ptr = X + row * X_row_stride + heads[:, None].to(tl.int64) * X_head_stride + cols[None, :]
@@ -68,6 +70,12 @@ def _norm_rope_fwd_block(
     x1 = tl.load(x_ptr + HALF, mask = mask, other = 0).to(tl.float32)
     var = (tl.sum(x0 * x0, axis = 1) + tl.sum(x1 * x1, axis = 1)) / HEAD_DIM
     inv = tl.math.rsqrt(var + tl.full((), eps, tl.float32))
+    # Squares overflowed: redo the sum scaled (eps vanishes). Branched: normal rows keep their exact rounding.
+    if tl.max(var, axis = 0) == float("inf"):
+        s0 = x0 * RESCALE
+        s1 = x1 * RESCALE
+        var_s = (tl.sum(s0 * s0, axis = 1) + tl.sum(s1 * s1, axis = 1)) / HEAD_DIM
+        inv = tl.where(var == float("inf"), tl.math.rsqrt(var_s) * RESCALE, inv)
     tl.store(r + row * n_heads + heads, inv, mask = hmask)
     w0 = tl.load(W + cols)
     w1 = tl.load(W + HALF + cols)
@@ -424,6 +432,7 @@ def fast_qk_norm_rope(
     """Q, K are [batch, seq_len, n_heads, head_dim]; returns [batch, n_heads, seq_len, head_dim]."""
     Wq, Wk = q_norm.weight, k_norm.weight
     batch, seq_len, _, head_dim = Q.shape
+    _check_shared_tables(cos, sin, batch, seq_len)
     cos2, sin2 = cos.squeeze(), sin.squeeze()
     position_ids = _batch_position_ids(position_ids, batch, seq_len)
     if (
@@ -481,6 +490,7 @@ def decode_qk_norm_rope(q_norm, k_norm, Q, K, cos, sin, position_ids):
         Q.requires_grad or K.requires_grad or Wq.requires_grad or Wk.requires_grad
     ):
         return None
+    _check_shared_tables(cos, sin, batch, seq_len)
     cos2, sin2 = cos.squeeze(), sin.squeeze()
     if (
         head_dim % 2 != 0

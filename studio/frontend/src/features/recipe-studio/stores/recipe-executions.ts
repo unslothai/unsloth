@@ -32,7 +32,7 @@ const DEFAULT_RUN_SETTINGS: RecipeRunSettings = {
   shutdownErrorWindow: 10,
 };
 
-// Outside the store on purpose: a recipe that is opened again is still busy with its own run.
+// Outside the store: a reopened recipe is still busy with its run.
 const busyRecipes: Record<RecipeExecutionKind, Set<string>> = {
   preview: new Set(),
   full: new Set(),
@@ -161,7 +161,7 @@ export const useRecipeExecutionsStore = create<RecipeExecutionsState>((set) => (
     }),
   upsertExecution: (record) =>
     set((state) => {
-      // A run goes on after its recipe is left, but it must not show up in another one.
+      // A left recipe's run must not show up in another.
       if (state.recipeId !== record.recipeId) {
         return state;
       }

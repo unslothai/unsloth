@@ -22,17 +22,18 @@ UMBRELLA = {
     "Chatterbox-GGUF": ("chatterbox", ["clone", "convert"]),
     "Chatterbox-Turbo-GGUF": ("chatterbox_turbo", ["speak"]),
     "Citrinet-ASR-GGUF": ("citrinet_asr", ["transcribe"]),
+    "Cohere-Transcribe-2-GGUF": ("cohere_asr2", ["transcribe"]),
     "Cohere-Transcribe-GGUF": ("cohere_asr", ["transcribe"]),
     "CED-GGUF": ("ced", []),
     "Confucius4-TTS-GGUF": ("confucius4_tts", ["clone"]),
     "ControlFoley-GGUF": ("controlfoley", ["music"]),
-    "CosyVoice3-GGUF": ("cosyvoice3", ["clone"]),
+    "CosyVoice3-GGUF": ("cosyvoice3", ["clone", "convert"]),
     "CrisperWhisper2.0-GGUF": ("crisperwhisper", ["transcribe"]),
     "DotTTS-Edit-GGUF": ("dots_tts", ["speak", "clone", "edit"]),
     "DotTTS-MF-GGUF": ("dots_tts", ["speak", "clone"]),
     "DotTTS-SOAR-GGUF": ("dots_tts", ["speak", "clone"]),
     "DramaBox-GGUF": ("dramabox", ["speak"]),
-    "FireRedAudio-GGUF": ("firered_audio", ["clone", "edit"]),
+    "FireRedAudio-GGUF": ("firered_audio", ["clone", "edit", "transcribe"]),
     "FireRedTTS3-Base-GGUF": ("fireredtts3", ["clone"]),
     "FireRedTTS3-Instruct-GGUF": ("fireredtts3", ["clone"]),
     "FireRedVAD-GGUF": ("firered_vad", []),
@@ -56,7 +57,7 @@ UMBRELLA = {
     "KittenTTS-GGUF": ("kitten_tts", ["speak"]),
     "Kokoro-82M-GGUF": ("kokoro_tts", ["speak"]),
     "Kroko-ASR-GGUF": ("kroko_asr", ["transcribe"]),
-    "KugelAudio-0-Open-GGUF": ("kugelaudio", ["speak"]),
+    "KugelAudio-0-Open-GGUF": ("kugelaudio", ["speak", "clone"]),
     "MMS-Forced-Aligner-GGUF": ("mms_forced_aligner", []),
     "MOSS-TTS-Local-v1.5-GGUF": ("moss_tts_local", ["speak", "clone"]),
     "MOSS-TTS-Nano-100M-GGUF": ("moss_tts_nano", ["speak", "clone"]),
@@ -119,11 +120,12 @@ UMBRELLA = {
 
 # Families outside acm.FAMILIES are classified by the tasks their spec lists.
 SPEC_TASKS = {
+    "cosyvoice3": ["tts", "clone", "vc"],
     "gigaam_asr": ["asr"],
     "hviske_asr_v6": ["asr"],
     "maya1": ["tts"],
     "crisperwhisper": ["asr", "align"],
-    "kugelaudio": ["tts"],
+    "kugelaudio": ["tts", "clone"],
     "owsm": ["asr"],
     "owsm_ctc": ["asr"],
     "smart_turn": ["turn"],
@@ -131,6 +133,7 @@ SPEC_TASKS = {
 }
 
 TASK_PAGE = {"tts": "speak", "music": "music", "asr": "transcribe", "sep": "separate"}
+TOOL_PAGE = {"design": "speak", "sounds": "music", "clean": "separate"}
 
 CATALOG = Path(__file__).resolve().parents[2] / "frontend/src/features/audio/audio-cpp-catalog.ts"
 
@@ -161,7 +164,8 @@ def _catalog() -> tuple[dict[str, list[str]], set[str]]:
     for folder, task, workflows in re.findall(
         r'id: folder\("([^"]+)"\),\s*task: "(\w+)"(?:,\s*workflows: \[([^\]]*)\])?', source
     ):
-        seeded[folder] = re.findall(r'"(\w+)"', workflows) or [TASK_PAGE[task]]
+        tools = re.findall(r'"(\w+)"', workflows) or [TASK_PAGE[task]]
+        seeded[folder] = list(dict.fromkeys(TOOL_PAGE.get(tool, tool) for tool in tools))
     block = re.search(r"AUDIO_CPP_UNOFFERED_FOLDERS[^=]*=\s*\{(.*?)\};", source, re.S).group(1)
     return seeded, set(re.findall(r'^\s*"([^"]+)":', block, re.M))
 

@@ -12,7 +12,8 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
-from .stop_pacing import StopRequested
+from .diffusion_load_stop import raise_if_load_stopped
+from .stop_pacing import StopRequested, quiet_modular_stop
 
 logger = get_logger(__name__)
 
@@ -111,6 +112,7 @@ def _assign_on_meta(cls: Any, config: dict, state: dict, dtype) -> Any:
     with init_empty_weights():
         model = cls.from_config(config)
     for key, value in list(state.items()):
+        raise_if_load_stopped()
         want = torch.float32 if any(m in key.split(".") for m in keep) else dtype
         if value.is_floating_point() and value.dtype != want:
             charge_cast(value, want)
@@ -418,6 +420,7 @@ class _AnimaPipelineMixin:
         import diffusers
 
         if self._modular is None:
+            quiet_modular_stop(_AnimaInterrupted)
             self._modular = getattr(diffusers, ANIMA_BLOCKS)().init_pipeline()
             try:
                 _bridge_row_steps(self._modular)

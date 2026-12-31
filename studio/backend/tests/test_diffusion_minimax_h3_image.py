@@ -112,6 +112,12 @@ def test_a_resident_load_frees_pages_again_once_its_files_are_read(h3i, release,
     plan = pipe._unsloth_h3_plan
     mib = lambda gb: round(gb * 1e9 / 2**20)  # noqa: E731
     assert plan.placement == h3i.PLACE_RESIDENT
+    dit = {
+        (type(m).__name__, False)
+        for m in (pipe.transformer, pipe.transformer.transformer_blocks[0])
+    }
+    assert dit & set(events)
+    events[:] = [event for event in events if event not in dit]
     assert events[1:] == [
         (type(te).__name__, True),
         mib(plan.vae_gb + h3i.activation_gb(2048, 2048)),
@@ -862,6 +868,31 @@ def test_family_routing_and_defaults():
     assert vf.detect_video_family("MiniMaxAI/MiniMax-H3").name == "minimax-h3"
 
 
+@pytest.mark.parametrize("choice", ["static", "fbcache", None])
+def test_backend_reports_unsupported_step_cache(h3i, release, monkeypatch, choice):
+    from core.inference import diffusion_attention
+    from core.inference.diffusion import DiffusionBackend
+    from models.inference import DiffusionStatusResponse
+
+    monkeypatch.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
+    monkeypatch.setenv(h3i.ALLOW_ANY_DEVICE_ENV, "1")
+    root, _ref, te = release
+    te.save_pretrained(str(root / "text_encoder"))
+    backend = DiffusionBackend()
+    try:
+        backend.load_pipeline(str(root), model_kind = "pipeline", transformer_cache = choice)
+        status = DiffusionStatusResponse.model_validate(backend.status())
+        assert status.transformer_cache is None
+        if choice is None:
+            assert "transformer_cache" not in status.resolved
+        else:
+            entry = status.resolved["transformer_cache"]
+            assert entry.requested == choice and entry.value == "off"
+            assert entry.status == "unsupported" and entry.source == "explicit"
+    finally:
+        backend.unload()
+
+
 def test_backend_loads_and_generates(h3i, release, tmp_path, monkeypatch):
     import base64
     import io
@@ -901,6 +932,105 @@ def test_backend_loads_and_generates(h3i, release, tmp_path, monkeypatch):
             img = Image.open(io.BytesIO(base64.b64decode(data.split(",")[-1])))
             assert img.size == (256, 256)
         assert status
+    finally:
+        backend.unload()
+
+
+@pytest.mark.parametrize("phase", ["transformer", "text_encoder"])
+def test_cancel_stops_the_load_between_pinned_layers(h3i, release, tmp_path, monkeypatch, phase):
+    """Use the load and unload entry points and real diffusers groups, replacing CUDA transfers with CPU copies."""
+    import gc
+    import time
+    import weakref
+    from concurrent.futures import ThreadPoolExecutor
+
+    import torch
+    from core.inference import diffusion_attention, diffusion_memory
+    from core.inference import diffusion_offload_prefetch as streams
+    from core.inference import diffusion_pinned_arena as arena
+    from core.inference.diffusion import DiffusionBackend
+
+    monkeypatch.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
+    monkeypatch.setenv(h3i.ALLOW_ANY_DEVICE_ENV, "1")
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_LOAD_STOP", raising = False)
+    root, _, te = release
+    path = _release_copy(root, tmp_path / "tiny", with_encoder = False)
+    te.save_pretrained(str(path / "text_encoder"))
+    backend = DiffusionBackend()
+    plan = h3i.plan_placement
+    stream = streams.stream_module_list
+    group = streams._go().ModuleGroup
+    initialize = group._init_cpu_param_dict
+    pinned, owners, pending, slabs = [], [], [], []
+    diffusion_memory.install_group_offload_buffer_restore()  # permanent compatibility hook, before the temporary arena
+    original_copy = group._to_cpu
+
+    def allocate(size):
+        slab = torch.empty(size, dtype = torch.uint8)
+        slabs.append(weakref.ref(slab))
+        return slab
+
+    def streamed(**kwargs):
+        # Run the 16 GB INT8 plan and scale its resident share to the tiny two-block transformer.
+        layout = plan(
+            vram_gb = 16.0,
+            host_gb = 60.0,
+            dit_gb = h3i.dit_gb_for("int8"),
+            te_gb = h3i.te_gb_for("int8"),
+            inflight = h3i.stream_inflight(),
+        )
+        assert layout.placement == h3i.PLACE_STREAM and layout.te_kept_on_host
+        layout.dit_resident_blocks = 2 * layout.dit_resident_blocks // 50
+        return layout
+
+    def place(owner, members, *args, **kwargs):
+        name = "transformer" if hasattr(owner, "transformer_blocks") else "text_encoder"
+        owners.append(weakref.ref(owner))
+
+        def copy_group(self):
+            copied = initialize(self)
+            if not copied:  # the last, unused encoder layer is a stand-in
+                return copied
+            pinned.append(name)
+            if name == phase and not pending:
+                token = backend._load_token
+                pending.append(pool.submit(backend.unload))
+                deadline = time.monotonic() + 10
+                while backend._load_token == token and time.monotonic() < deadline:
+                    time.sleep(0.001)
+                assert backend._cancel_event.is_set()
+            return copied
+
+        with monkeypatch.context() as upload:
+            upload.setattr(group, "_init_cpu_param_dict", copy_group)
+            upload.setattr(torch.cuda, "Stream", lambda **kw: object())
+            upload.setattr(torch.Tensor, "pin_memory", lambda tensor: tensor.clone())
+            return stream(owner, members, *args, **kwargs)
+
+    with ThreadPoolExecutor(max_workers = 1) as pool:
+        with monkeypatch.context() as loading:
+            loading.setattr(h3i, "plan_placement", streamed)
+            loading.setattr(streams, "stream_module_list", place)
+            loading.setattr(streams, "_list_stream_refusal", lambda device: None)
+            loading.setattr(diffusion_memory, "_pin_budget_mib", lambda: 65536)
+            loading.setattr(arena, "_alloc_slab", allocate)
+            with pytest.raises(RuntimeError, match = "(?i)cancelled"):
+                backend.load_pipeline(str(path), model_kind = "pipeline")
+        assert len(pending) == 1
+        pending[0].result(timeout = 10)
+    assert backend._state is None
+    assert pinned.count(phase) == 1
+    if phase == "transformer":
+        assert "text_encoder" not in pinned
+    gc.collect()
+    assert group._to_cpu is original_copy
+    assert slabs and all(ref() is None for ref in owners + slabs)
+    try:
+        backend.load_pipeline(str(path), model_kind = "pipeline")
+        result = backend.generate(
+            prompt = "a cat", width = 256, height = 256, steps = 6, guidance = 1.0, seed = 3
+        )
+        assert result["images"]
     finally:
         backend.unload()
 

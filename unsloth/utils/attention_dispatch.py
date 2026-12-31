@@ -39,6 +39,7 @@ from ..utils.packing import (
     packed_block_mask,
     packed_segment_lengths,
 )
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 flash_attn_func = None
 flash_attn_varlen_func = None
@@ -357,15 +358,29 @@ def _cudnn_first_eager(*args, **kwargs):
         return _cudnn_first_sdpa(*args, **kwargs)
     except RuntimeError as error:
         # Running out of memory is transient, so that shape class tries cuDNN again later.
-        if not _is_out_of_memory(error):
+        if not is_out_of_memory(error):
             _NO_FLASH_CUDNN_FAILED.add(_cudnn_first_class(args[0], args[1]))
     finally:
         torch._C._set_sdp_priority_order(orders[0])
     return _cudnn_free_retry(*args, **kwargs)
 
 
-def _is_out_of_memory(error):
-    return isinstance(error, _OUT_OF_MEMORY) or "out of memory" in str(error).lower()
+_NO_MEMORY = {}
+
+
+def _optimizer_steps():
+    return getattr(sys.modules.get("unsloth.kernels.utils"), "_OPTIMIZER_STEPS", 0)
+
+
+def _wait_for_memory(*key):
+    _NO_MEMORY[key] = (_optimizer_steps(), min(2 * _NO_MEMORY.get(key, (0, 0))[1], 64) or 1)
+    return False
+
+
+def _waits_for_memory(*key):
+    """Whole optimizer steps: a checkpoint recompute must take the path its forward took."""
+    step, wait = _NO_MEMORY.get(key, (0, 0))
+    return wait > 0 and _optimizer_steps() - step < wait
 
 
 def _cudnn_free_retry(*args, **kwargs):
@@ -1421,6 +1436,66 @@ def _torch_varlen_packed(
     return out.unsqueeze(0)
 
 
+def _efficient_varlen_packed(
+    Q: Tensor,
+    K: Tensor,
+    V: Tensor,
+    seq_info,
+    lengths: Tuple[int, ...],
+    *,
+    is_causal: bool,
+    sliding_window: Optional[int],
+    sdpa_kwargs: dict,
+    requires_grad: bool,
+) -> Optional[Tensor]:
+    if not Q.is_cuda or torch.version.hip is not None or _compiling():
+        return None
+    from .hf_packed_attention import (
+        _autocast_float32,
+        _efficient_before_flash,
+        _efficient_varlen,
+        _efficient_varlen_takes,
+    )
+
+    if not _efficient_before_flash(Q.device):
+        return None
+    Q, K, V = _autocast_float32(Q, K, V)
+    if K.dtype != Q.dtype or V.dtype != Q.dtype:
+        return None
+    if set(sdpa_kwargs) - {"scale", "dropout_p"} or sdpa_kwargs.get("dropout_p"):
+        return None
+    if sliding_window is not None:
+        if not is_causal:
+            return None
+        if max(lengths) <= sliding_window:
+            sliding_window = None
+    lengths = [length for length in lengths if length > 0]
+    if sum(lengths) != Q.shape[-2] or len(set(lengths)) < 2:
+        return None
+    total, n_heads, head_dim = Q.shape[-2], Q.shape[1], Q.shape[-1]
+    if (
+        requires_grad
+        and not _VARLEN_INT32_GUARD_DISABLED
+        and _varlen_backward_overflows_int32(len(lengths), total, n_heads, head_dim)
+    ):
+        return None
+    if not _efficient_varlen_takes(Q, sliding_window, K.shape[1], is_causal):
+        return None
+    cu_seqlens, max_seqlen = cover_padded_cu_seqlens(seq_info, total)
+    cu_seqlens = cu_seqlens.to(device = Q.device, dtype = torch.int32, non_blocking = True)
+    scale = sdpa_kwargs.get("scale")
+    return _efficient_varlen(
+        Q,
+        K,
+        V,
+        cu_seqlens,
+        max_seqlen,
+        head_dim**-0.5 if scale is None else scale,
+        sliding_window,
+        is_causal,
+    )
+
+
 def _sdpa_flash_takes_gqa(Q: Tensor) -> bool:
     # Only flash / math take enable_gqa: expand K/V elsewhere (pre-sm80, fp32, wide heads, ROCm).
     return (
@@ -1621,6 +1696,19 @@ def _warn_varlen_int32_overflow_once(backend: str, n_seqs: int, total_q: int, el
     )
 
 
+_XFORMERS_DROPOUT_NOTED = [False]
+
+
+def _note_xformers_dropout_once():
+    # _compiling() first: a traced read of the flag would recompile every layer once it flips.
+    if _compiling() or _XFORMERS_DROPOUT_NOTED[0]:
+        return
+    _XFORMERS_DROPOUT_NOTED[0] = True
+    print(
+        "Unsloth: Attention dropout runs on PyTorch attention, not xFormers, whose gradients with dropout are wrong."
+    )
+
+
 @dataclass
 class AttentionConfig:
     """Built on every forward pass: it can be invalid across passes (e.g. switching training / inference)."""
@@ -1633,6 +1721,54 @@ class AttentionConfig:
     sdpa_kwargs: Optional[dict[str, Any]] = None
     xformers_kwargs: Optional[dict[str, Any]] = None
 
+    def with_dropout(self, dropout_p):
+        if dropout_p:
+            self.flash_dense_kwargs = {**(self.flash_dense_kwargs or {}), "dropout_p": dropout_p}
+            self.flash_varlen_kwargs = {**(self.flash_varlen_kwargs or {}), "dropout_p": dropout_p}
+            self.sdpa_kwargs = {**(self.sdpa_kwargs or {}), "dropout_p": dropout_p}
+            self.xformers_kwargs = {**(self.xformers_kwargs or {}), "p": dropout_p}
+        return self
+
+
+def training_dropout(attention):
+    return (getattr(attention, "attention_dropout", None) or 0.0) if attention.training else 0.0
+
+
+_OPT_IN_DROPOUT_FORWARDS = (
+    "LlamaAttention_fast_forward",
+    "MistralAttention_fast_forward",
+    "Qwen3Attention_fast_forward",
+    "Gemma2Attention_fast_forward",
+)
+
+
+def ignore_config_dropout(model):
+    """These forwards never used a released config's rate, so only a rate the caller passes is used."""
+    rate = 0
+    for module in model.modules():
+        p = getattr(module, "attention_dropout", None)
+        if (
+            isinstance(p, (int, float))
+            and p > 0
+            and type(module).forward.__name__ in _OPT_IN_DROPOUT_FORWARDS
+        ):
+            module.attention_dropout = 0.0
+            rate = p
+    if rate:
+        model._unsloth_ignored_attention_dropout = rate
+
+
+def note_ignored_dropout(trainer):
+    rate = getattr(trainer.model, "_unsloth_ignored_attention_dropout", None)
+    if not rate:
+        return
+    trainer.model._unsloth_ignored_attention_dropout = None
+    if trainer.is_world_process_zero():
+        print(
+            f"Unsloth: The model's config has attention_dropout = {rate}, but Unsloth trains without it. "
+            f"To use it, pass attention_dropout = {rate} to FastLanguageModel.from_pretrained."
+        )
+
 
 @dataclass
 class AttentionContext:
@@ -1641,6 +1777,7 @@ class AttentionContext:
     kv_seq_len: int
     n_heads: int
     head_dim: int
+    # Also true with dropout: a checkpoint's no_grad pass must take the replay's route to draw its mask.
     requires_grad: bool
     seq_info: Optional[Tuple[Tensor, Tensor, int]]
     attention_mask: Optional[Tensor]
@@ -1676,6 +1813,12 @@ def select_attention_backend(use_varlen: bool = False, dropout_p: float = 0.0) -
             raise ValueError(
                 "Unsloth: ring context parallelism does not support packing / padding-free; "
                 "use context_parallel_backend = 'ulysses'."
+            )
+        if dropout_p:
+            # torch's ring backward replays every step with the first step's dropout seed.
+            raise ValueError(
+                "Unsloth: ring context parallelism does not support attention dropout; use "
+                "context_parallel_backend = 'ulysses' or set the model's attention_dropout to 0."
             )
         return SDPA
     if HAS_FLASH_ATTENTION:
@@ -1753,6 +1896,36 @@ def _sdpa_replaces_half_kernel(config, context) -> bool:
     ):
         return False
     return True
+
+
+def _sdpa_replaces_xformers(
+    config,
+    context,
+    window_bias = False,
+) -> bool:
+    """SDPA computes this xformers call: same scale and dropout, no softcap, no caller-built bias."""
+    xformers_kwargs, sdpa_kwargs = config.xformers_kwargs or {}, config.sdpa_kwargs or {}
+    return (
+        _configured_softcap(config) is None
+        and xformers_kwargs.get("scale") == sdpa_kwargs.get("scale")
+        and (xformers_kwargs.get("p") or 0.0) == (sdpa_kwargs.get("dropout_p") or 0.0)
+        and (
+            context.causal_mask is None
+            or context.seq_info is not None
+            or type(context.causal_mask).__name__ == "LowerTriangularMask"
+            or (window_bias and _sdpa_builds_window_bias(context))
+        )
+    )
+
+
+def _sdpa_builds_window_bias(context) -> bool:
+    bias = context.causal_mask
+    return (
+        context.sliding_window is not None
+        and type(bias).__name__ == "BlockDiagonalCausalLocalAttentionMask"
+        and bias._window_size == context.sliding_window
+        and len(bias.q_seqinfo.seqstart_py) - 1 == context.bsz
+    )
 
 
 def resolve_prefix_seg_info(kwargs, past_key_value, attention_mask):
@@ -1895,6 +2068,8 @@ def _packed_varlen_ok_eager(
     """impl is active_flash_impl(): the FA4 / FA3 behind torch's flash op, None for the bundled kernel."""
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
     if key not in _PACKED_VARLEN_OK:
+        if _waits_for_memory("varlen", key):
+            return False
         from .flash_impl import flash_impl_allows
         from .hf_packed_attention import _flash_meta_matches, _flash_varlen, _no_saved_tensor_hooks
 
@@ -1917,7 +2092,9 @@ def _packed_varlen_ok_eager(
                     ).float().sum().backward()
                     # A compiled graph asserts the op's outputs against its fake kernel.
                     ok = _flash_meta_matches(query, key_, cu_seqlens, 9, window)
-            except Exception:
+            except Exception as error:
+                if is_out_of_memory(error):
+                    return _wait_for_memory("varlen", key)
                 ok = False
         _PACKED_VARLEN_OK[key] = ok
     return _PACKED_VARLEN_OK[key]
@@ -1928,7 +2105,6 @@ _packed_varlen_ok = _constant_probe(_packed_varlen_ok_eager)
 
 _NO_FLASH_CUDNN_OK = {}
 _NO_FLASH_CUDNN_OOMS = {}
-_OUT_OF_MEMORY = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
 
 
 def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enable_gqa):
@@ -1973,7 +2149,7 @@ def _no_flash_cudnn_ok_eager(device, dtype, head_dim, n_heads, n_kv_heads, enabl
                             and float((a - b).norm()) <= 0.02 * float(b.norm()) + 1e-6
                             for a, b in zip(*grads)
                         )
-            except _OUT_OF_MEMORY:
+            except out_of_memory_errors():
                 # Transient: decline this call, retry later; a shape that keeps failing is declined for good.
                 _NO_FLASH_CUDNN_OOMS[key] = _NO_FLASH_CUDNN_OOMS.get(key, 0) + 1
                 if _NO_FLASH_CUDNN_OOMS[key] < 3:
@@ -2175,6 +2351,8 @@ def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_head
         return False
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads)
     if key not in _PACKED_EFFICIENT_OK:
+        if _waits_for_memory("efficient", key):
+            return False
         ok = False
         if _EFFICIENT_OPS is not None and torch.version.hip is None and head_dim % 8 == 0:
             from torch._subclasses.fake_tensor import FakeTensorMode
@@ -2229,10 +2407,9 @@ def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_head
                             tuple(r.shape) == tuple(f.shape) and r.stride() == f.stride()
                             for r, f in zip(real, fake)
                         )
-                except torch.OutOfMemoryError:
-                    # Memory pressure is not a verdict on the kernel: decline now, probe again later.
-                    return False
-                except Exception:
+                except Exception as error:
+                    if is_out_of_memory(error):
+                        return _wait_for_memory("efficient", key)
                     ok = False
         _PACKED_EFFICIENT_OK[key] = bool(ok)
     return _PACKED_EFFICIENT_OK[key]
@@ -2343,6 +2520,8 @@ def _packed_static_ok_eager(
 ):
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
     if key not in _PACKED_STATIC_OK:
+        if _waits_for_memory("static", key):
+            return False
         from .hf_packed_attention import _flash_varlen, _no_saved_tensor_hooks
 
         ok = False
@@ -2380,7 +2559,9 @@ def _packed_static_ok_eager(
                     out = _flash_varlen(*leaves, cu, longest, head_dim**-0.5, window)
                     results.append((out, *torch.autograd.grad(out, leaves, grad)))
                 ok = all(torch.equal(a, b) for a, b in zip(*results))
-            except Exception:
+            except Exception as error:
+                if is_out_of_memory(error):
+                    return _wait_for_memory("static", key)
                 ok = False
         _PACKED_STATIC_OK[key] = ok
     return _PACKED_STATIC_OK[key]
@@ -2850,6 +3031,24 @@ def _run_attention(
         XFORMERS,
     ):
         backend = SDPA
+    # xformers raises unless head_dim is a multiple of 8 (4 in fp32); flash-attn pads such heads itself.
+    if (
+        backend == XFORMERS
+        and Q.shape[-1] % 8 != 0
+        and (Q.shape[-1] % 4 != 0 or Q.dtype != torch.float32 or xformers_fp32_unsupported)
+        and _sdpa_replaces_xformers(config, context)
+    ):
+        backend = SDPA
+
+    if backend == XFORMERS and (config.xformers_kwargs or {}).get("p"):
+        if not _sdpa_replaces_xformers(config, context, window_bias = True):
+            raise RuntimeError(
+                "Unsloth: Attention dropout has wrong gradients on xFormers, and PyTorch attention cannot "
+                "run this call: it has a custom xFormers causal_mask, attention softcapping or its own "
+                "scale. Set attention_dropout to 0, or pass packed_seq_lengths instead of a causal_mask."
+            )
+        _note_xformers_dropout_once()
+        backend = SDPA
 
     int32_groups = None
     # Both varlen backends hit the flash-attn 2 backward kernel, so guard both.
@@ -3166,17 +3365,29 @@ def _run_attention(
                     sliding_window = sliding_window,
                     scale = sdpa_kwargs.get("scale"),
                 )
-            out = _sdpa_packed_segments(
+            out = _efficient_varlen_packed(
                 Q,
                 K,
                 V,
+                context.seq_info,
                 lengths,
-                n_groups = config.n_groups,
                 is_causal = context.is_causal,
                 sliding_window = sliding_window,
                 sdpa_kwargs = sdpa_kwargs,
-                training = context.training,
+                requires_grad = requires_grad,
             )
+            if out is None:
+                out = _sdpa_packed_segments(
+                    Q,
+                    K,
+                    V,
+                    lengths,
+                    n_groups = config.n_groups,
+                    is_causal = context.is_causal,
+                    sliding_window = sliding_window,
+                    sdpa_kwargs = sdpa_kwargs,
+                    training = context.training,
+                )
             if out is not None:
                 return out
         if context.seq_info is not None and local_mask is None:

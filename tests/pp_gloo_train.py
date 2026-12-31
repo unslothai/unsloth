@@ -3,10 +3,13 @@
 
 """One training script for one process or UNSLOTH_PARALLEL ranks, whose results tests compare."""
 
+import atexit
+import functools
 import json
 import os
 import subprocess
 import sys
+import tempfile
 
 import torch
 
@@ -50,6 +53,23 @@ if not cfg.get("whole_passes"):
     pp_driver._PIECE_WORK = 1e-6  # these models are too small to be cut into micro-batches by default
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
 four, gpu = cfg.get("four", False), torch.cuda.is_available()
+exchanges = []
+if "cp=" in os.environ.get("UNSLOTH_PARALLEL", ""):
+    from unsloth.utils import ulysses_hybrid, ulysses_qwen4
+    def counted(exchange):
+        def call(*args, **kwargs):
+            exchanges.append(1)
+            return exchange(*args, **kwargs)
+        return call
+    for owner, name in (
+        (ulysses_hybrid, "_ulysses_hf_attention"),
+        (ulysses_hybrid, "ulysses_gated_delta_forward"),
+        (ulysses_qwen4, "ulysses_qwen4_attention_forward"),
+    ):
+        if not cfg.get("compile"):  # a counter in a compiled layer is a guard that fails at every call
+            setattr(owner, name, counted(getattr(owner, name)))
+    if hasattr(unsloth._cpu_init, "_refuse_cpu_cp"):  # CPU ranks stand in for GPUs here
+        unsloth._cpu_init._refuse_cpu_cp = lambda *args, **kwargs: None
 if four and not gpu:
     from unsloth_zoo.temporary_patches.common import TEMPORARY_PATCHES
     for patch in list(TEMPORARY_PATCHES):
@@ -71,10 +91,13 @@ if cfg.get("fast"):  # Unsloth's own forwards and one-token step, which a CPU lo
     patcher.pre_patch()
     L._record_pre_patch_changes(before)
     L._gate_pre_patch_to_unsloth_models(before)
+if cfg.get("loaded"):  # the GPU loaders' wrapper, which refuses and shards at the load; a CPU load has its own
+    from unsloth.models import tp_env
+    FastLanguageModel.from_pretrained = tp_env.tensor_parallel_env_load(FastLanguageModel.from_pretrained)
 model, tok = FastLanguageModel.from_pretrained(
     path, max_seq_length = cfg.get("max_seq_length", 128), load_in_4bit = four,
     dtype = torch.float32 if cfg.get("dtype", "float32") == "float32" else None,
-    full_finetuning = bool(cfg.get("full")), **gc,
+    full_finetuning = bool(cfg.get("full")), **gc, **cfg.get("load", {}),
 )
 assert not towers or type(model).__name__.endswith("ForConditionalGeneration"), type(model).__name__
 if not cfg.get("full"):
@@ -82,6 +105,9 @@ if not cfg.get("full"):
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
         target_modules = cfg["targets"].split(","), **gc,
     )
+for name, p in model.named_parameters():
+    if any(part in name for part in cfg.get("freeze", ())):
+        p.requires_grad_(False)
 if gc and not gpu:  # as a GPU load records it: Unsloth's trainers, forced here, read it over TRL's default
     model._unsloth_gradient_checkpointing = gc["use_gradient_checkpointing"]
 if cfg.get("fast"):
@@ -268,7 +294,19 @@ if cfg.get("cut"):  # one process whose training batches are cut as the pipeline
         dim = 1 if cuts is not None and cuts[0] == "documents" else 0
         return BaseModelOutputWithPast(last_hidden_state = torch.cat(pieces, dim = dim))
     decoder.__dict__["forward"] = in_pieces
+prof = None
+if cfg.get("compile") and not gpu and "cp=" in os.environ.get("UNSLOTH_PARALLEL", ""):
+    from torch.profiler import ProfilerActivity, profile
+    prof = profile(activities = [ProfilerActivity.CPU])
+    class LastStep(TrainerCallback):
+        def on_step_begin(self, args, state, control, **kwargs):
+            if state.global_step == state.max_steps - 1:
+                prof.start()
+    trainer.add_callback(LastStep())
 trainer.train(resume_from_checkpoint = cfg.get("resume"))
+if prof is not None:
+    prof.stop()
+    exchanges = [1 for e in prof.events() if e.name.endswith(":all_to_all")]
 evals = {}
 predict = trainer.prediction_step
 def prediction_step(model, inputs, *a, **k):
@@ -277,14 +315,18 @@ def prediction_step(model, inputs, *a, **k):
 trainer.prediction_step = prediction_step
 if cfg.get("eval"):
     evals = {k: v for k, v in trainer.evaluate().items() if isinstance(v, float) and "runtime" not in k and "per_second" not in k}
-if cfg.get("save"):
+if cfg.get("save") == "model":
+    from unsloth.save import patch_saving_functions
+    patch_saving_functions(model)  # a CPU load leaves it out
+    model.save_pretrained(out + "_saved")
+elif cfg.get("save"):
     trainer.save_model(out + "_saved")
 stage = getattr(trainer, "_unsloth_pipeline_parallel", None)
 log = [x for x in trainer.state.log_history if "loss" in x]
 from unsloth.models._block_compile import get_block_compile_stats
 torch.save(
     dict(
-        times = times, low_bases = sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules()),
+        exchanges = len(exchanges), times = times, low_bases = sum("_unsloth_fp8_lora" in m.__dict__ for m in model.modules()),
         compiled = {k: dict(v) for k, v in get_block_compile_stats().items()},
         layer_runs = layer_runs, cut_forwards = cut_forwards,
         loss = [x["loss"] for x in log], log = log, grads = grads, evals = evals, seen = seen, evaluated = evaluated,
@@ -298,6 +340,18 @@ torch.save(
 if torch.distributed.is_available() and torch.distributed.is_initialized():
     torch.distributed.destroy_process_group()  # else a gloo thread still running at exit can abort the process
 """
+
+
+@functools.cache
+def _warm():
+    from tests._shared.warm_script import WarmScripts
+
+    folder = tempfile.TemporaryDirectory()
+    # Four ranks and the run of one process stay: about 0.6 GB each.
+    warm = WarmScripts(folder.name, ("unsloth", "datasets", "unsloth.models.pp_driver"), most = 5)
+    atexit.register(folder.cleanup)
+    atexit.register(warm.close)  # runs first
+    return warm
 
 
 def two_cards():
@@ -343,12 +397,17 @@ def checkpoint(
         num_hidden_layers = layers,
         num_attention_heads = 4,
         num_key_value_heads = 2,
-        tie_word_embeddings = False,
         pad_token_id = 1,
         eos_token_id = 2,
         bos_token_id = 3,
-        max_position_embeddings = 256,
-        **{"hidden_size": 64, "intermediate_size": 64, **extra, **wide},
+        **{
+            "tie_word_embeddings": False,
+            "max_position_embeddings": 256,
+            "hidden_size": 64,
+            "intermediate_size": 64,
+            **extra,
+            **wide,
+        },
     )
     model = getattr(transformers, prefix + "ForCausalLM")(config)
     model.save_pretrained(path)
@@ -364,9 +423,9 @@ def train(
     env = None,
     timeout = 900,
     gpus = "",
+    start = None,
     **cfg,
 ):
-    """`layout` is UNSLOTH_PARALLEL (empty: one process)."""
     drop = (
         "UNSLOTH_ALLOW_CPU",
         "UNSLOTH_FORCE_CPU",
@@ -414,14 +473,24 @@ def train(
             **cfg,
         }
     )
+    # More ranks than the warm processes that stay would close each other's.
+    if start is None and not gpus and sys.platform == "linux" and world <= 4:
+        start = _warm().start  # importing Unsloth takes most of a tiny run
     logs, procs = [], []
-    share = world > 1 and gpus and "," not in gpus
-    if share:  # both ranks on one card: correctness only
+    cards = gpus.split(",") if gpus else []
+    share = world > len(cards) > 0  # several ranks per card: correctness only
+    if share:
         full.update(NCCL_MULTI_RANK_GPU_ENABLE = "1", LOCAL_WORLD_SIZE = "1")
     for rank in range(world):
-        local = "0" if share else str(rank)
-        ranked = dict(full, RANK = str(rank), LOCAL_RANK = local) if world > 1 else full
+        ranked = full
+        if world > 1:
+            ranked = dict(full, RANK = str(rank), LOCAL_RANK = "0" if share else str(rank))
+        if share:
+            ranked["CUDA_VISIBLE_DEVICES"] = cards[rank * len(cards) // world]
         logs.append(open(f"{out}.{rank}.log", "w+"))
+        if start is not None:
+            procs.append(start(script, [cfg], ranked, tmp, logs[-1].name))
+            continue
         procs.append(
             subprocess.Popen(
                 [sys.executable, script, cfg],
@@ -486,7 +555,8 @@ def merged(
         for name in set(out) & set(part):  # peers of one stage hold the same numbers
             mine, theirs = out[name], part[name]
             assert (mine is None) == (theirs is None), name
-            assert mine is None or torch.allclose(mine, theirs, rtol = 1e-6, atol = 1e-9), name
+            if mine is not None:  # CUDA adds an embedding's gradients in any order: not bitwise
+                assert (mine - theirs).norm() <= 1e-6 * theirs.norm(), name
         out.update(part)
     return out
 
@@ -514,3 +584,35 @@ def same_training(
         allowed = limits[min(step, len(limits) - 1)]
         close(merged(ranks, "grads", step), want, allowed, f"gradients of step {step}")
     close(merged(ranks, "weights"), one["weights"], limits[-1], "weights")
+
+
+GRPO = dict(
+    num_generations = 4,
+    max_completion_length = 12,
+    max_prompt_length = 64,
+    temperature = 1.0,
+    learning_rate = 1e-2,
+    beta = 0.1,
+    router_aux_loss_coef = 0.0,  # Unsloth's GRPO forms none; its one-process CPU scorer would
+)
+
+
+def same_logs(
+    ranks,
+    one,
+    limit = 1e-3,
+):
+    import pytest
+    for res in ranks:
+        assert len(res["log"]) == len(one["log"])
+        for step, (got, want) in enumerate(zip(res["log"], one["log"])):
+            for key, value in want.items():
+                if step == 0 and key == "rewards/accuracies":
+                    continue  # before the first update every pair ties, up to rounding
+                # Only one-process GRPO logs entropy, through Unsloth's CPU scorer.
+                if (
+                    isinstance(value, float)
+                    and "time" not in key
+                    and (key in got or key != "entropy")
+                ):
+                    assert got[key] == pytest.approx(value, abs = limit, rel = limit), key

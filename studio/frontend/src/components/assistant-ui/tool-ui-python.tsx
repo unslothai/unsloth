@@ -8,7 +8,13 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Spinner } from "@/components/ui/spinner";
 
 import { SandboxFiles } from "./sandbox-files-view";
-import { folderSession, isSandboxFileList, type SandboxFile } from "./sandbox-files";
+import {
+  folderSession,
+  isSandboxFileList,
+  isTablePreview,
+  type SandboxFile,
+  type TablePreview,
+} from "./sandbox-files";
 import {
   BACKGROUND_TAIL_LINES,
   backgroundLookupSummary,
@@ -26,9 +32,10 @@ import { urlToBlob } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
-import { type RefObject, memo, useEffect, useMemo, useRef } from "react";
+import { type RefObject, memo, useEffect, useMemo, useRef, useState } from "react";
 import { loadSandboxFile } from "./link-context-menu";
 import { pythonToolImagePath } from "./python-tool-image-path";
+import { temporaryChatOf } from "./session-images";
 import {
   MAX_PICTURES_BELOW_CARD,
   type PictureCopy,
@@ -37,6 +44,7 @@ import {
 } from "./tool-pictures";
 import { useMessageMemo } from "./use-message-memo";
 import { useSandboxImage } from "./use-sandbox-image";
+import { useSideSession } from "./use-side-session";
 import { CopyBtn, ToolCodeCell } from "./tool-code-cell";
 import { isToolCallRunning, toolArgText } from "./tool-arg-text";
 import {
@@ -46,6 +54,8 @@ import {
 } from "./tool-fallback";
 import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
+import { ToolTable } from "./tool-table";
+import { VersionNote } from "./version-note";
 import { BackgroundTaskPanel } from "./background-task-panel";
 
 interface StructuredResult {
@@ -53,6 +63,7 @@ interface StructuredResult {
   images: string[];
   sessionId: string;
   files?: SandboxFile[];
+  table?: unknown;
 }
 
 
@@ -124,6 +135,7 @@ function PythonToolImage({
         loading="lazy"
         className="block h-auto max-h-[min(70dvh,620px)] max-w-full rounded-lg border border-border"
       />
+      {kept ? null : <VersionNote state={state} url={path} />}
     </button>
   );
 }
@@ -142,6 +154,7 @@ export function ToolPictures({
   className?: string;
 }) {
   const loaded = useRef(new Map<string, Blob | string>());
+  const root = useRef<HTMLDivElement>(null);
   if (!sessionId || images.length === 0) return null;
   const recorded = (index: number): RecordedPicture => ({
     size: files?.find((file) => file.name === images[index])?.size,
@@ -160,7 +173,8 @@ export function ToolPictures({
         // A later run can overwrite the file, so open the picture shown on the page.
         const shown = loaded.current.get(name);
         return {
-          key: name,
+          key: `${sessionId}/${name}`,
+          temporaryChat: temporaryChatOf(root.current),
           title: name,
           fileName: name.slice(name.lastIndexOf("/") + 1),
           load: async () => {
@@ -172,7 +186,7 @@ export function ToolPictures({
       start,
     );
   return (
-    <div className={cn("mt-2 flex flex-col items-start gap-2", className)}>
+    <div ref={root} className={cn("mt-2 flex flex-col items-start gap-2", className)}>
       {images.map((filename, index) => (
         <PythonToolImage
           key={filename}
@@ -238,19 +252,23 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
   let output: string;
   let images: string[] = [];
   let files: SandboxFile[] = [];
-  let sessionId = "";
+  let ranIn = "";
+  let table: TablePreview | undefined;
 
   if (isStructuredResult(result)) {
     output = result.text;
     images = result.images;
     files = result.files ?? [];
-    sessionId = folderSession(result);
+    ranIn = folderSession(result);
+    if (isTablePreview(result.table)) table = result.table;
   } else if (result != null) {
     output = toolResultText(result);
   } else {
     output = "";
   }
+  const sessionId = useSideSession(ranIn);
 
+  const [asText, setAsText] = useState(false);
   const fullOutput = useToolOutput("toolFullOutput", toolCallId);
   const displayOutput = useMemo(
     () => preferSanitizedFullToolOutput(fullOutput, output),
@@ -325,7 +343,11 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
                 </span>
                 <CopyBtn text={displayOutput} />
               </div>
-              <ToolResultOutput text={displayOutput} />
+              {table && !asText ? (
+                <ToolTable table={table} onShowText={() => setAsText(true)} />
+              ) : (
+                <ToolResultOutput text={displayOutput} />
+              )}
             </div>
           ) : null}
 

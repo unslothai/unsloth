@@ -11,10 +11,11 @@ from typing import Any, Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 
 logger = get_logger(__name__)
 
@@ -101,7 +102,7 @@ def _inference():
 
 @functools.lru_cache(maxsize = 1)
 def _studio_version() -> str:
-    """Cached: the version lookup runs git, which blocks the event loop."""
+    """Cached: the lookup runs git, which blocks the event loop."""
     try:
         from utils.studio_version import get_studio_version
         return get_studio_version()
@@ -122,7 +123,7 @@ def _loaded_public_model_id() -> Optional[str]:
 
 
 def _server_props() -> dict:
-    """model_path is the public id: upstream's absolute .gguf path must not be exposed to the LAN."""
+    """model_path is the public id: the absolute .gguf path must not reach the LAN."""
     llama_backend = _inference().get_llama_cpp_backend()
     public_id = _loaded_public_model_id()
     llama_loaded = bool(getattr(llama_backend, "is_loaded", False))
@@ -340,8 +341,8 @@ def _catalog_match(catalog: list[dict], model_id: str) -> Optional[tuple[str, di
     return (wanted, row, True) if row is not None else None
 
 
-async def _chat_catalog() -> list[dict]:
-    rows = await _inference()._openai_catalog_objects(quant_pins = True)
+async def _chat_catalog(stale_ok: bool = False) -> list[dict]:
+    rows = await _inference()._openai_catalog_objects(quant_pins = True, stale_ok = stale_ok)
     return [e for e in rows if e.get("task") is None]
 
 
@@ -441,6 +442,12 @@ async def _resolve_load_target(model_id: str):
             raise HTTPException(status_code = 404, detail = "Model not found")
         # An NPU "lemonade:..." id is not a quant pin.
         return LoadRequest(model_path = public_id), public_id
+    if resolved[1] and not pinned:
+        from core.inference.llama_keepwarm import get_last_unloaded_model, loaded_identity
+        current = get_last_unloaded_model() or loaded_identity()
+        resolved = await asyncio.to_thread(
+            _inference()._resolve_unnamed_quant, public_id, resolved, current
+        )
     model_path, variant, loader_id = resolved[:3]
     request = LoadRequest(model_path = model_path, gguf_variant = variant)
     request._override_alias_id = request._advertised_id = loader_id or split_model_ref(public_id)[0]
@@ -465,7 +472,7 @@ async def _lifecycle_answer(work, model_id: str, *, label: str):
 @router.get("/models", include_in_schema = False)
 @router.get("/models/", include_in_schema = False)
 async def manage_list_models(current_subject: str = Depends(get_current_subject)):
-    return {"object": "list", "data": await _chat_catalog()}
+    return {"object": "list", "data": await _chat_catalog(stale_ok = True)}
 
 
 @router.post("/models/load", include_in_schema = False)

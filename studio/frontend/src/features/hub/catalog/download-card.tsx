@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -91,6 +91,14 @@ export function DownloadCard({
       />
       {dialogs}
     </>
+  );
+}
+
+export function HostNote({ text }: { text: string }) {
+  return (
+    <p role="note" className="px-3 pb-2 pt-1 text-ui-12 text-amber-700 dark:text-amber-300">
+      {text}
+    </p>
   );
 }
 
@@ -369,6 +377,9 @@ export function DeleteConfirmDialog({
   onConfirm: () => void;
 }) {
   const t = useT();
+  const [opened, setOpened] = useState(open);
+  if (open && !opened) setOpened(true);
+  if (!opened) return null;
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent size="sm">

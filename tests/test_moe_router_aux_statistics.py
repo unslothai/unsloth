@@ -220,7 +220,6 @@ def test_a_chain_of_layers_runs_in_the_fewest_operations(monkeypatch, masked):
 
 
 def test_compiled_loss_is_replaced_without_compiling(monkeypatch):
-    """Zoo's generated module wraps the function in torch.compile."""
     import functools
 
     model = _tiny_qwen3_moe()
@@ -273,7 +272,7 @@ def _aux_and_router_grads(model, mask):
 @pytest.mark.parametrize("masked", [False, True])
 def test_installed_into_the_causal_lm_forward(monkeypatch, masked):
     model = _tiny_qwen3_moe()
-    # Unsloth's fused forward runs in a copy of the modeling module's globals.
+    # Unsloth's fused forward runs in a copy of the modeling globals.
     scope = _forward_globals(model)
     original = scope["load_balancing_loss_func"]
     mask = torch.tensor([[0, 0, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1]]) if masked else None
@@ -298,3 +297,18 @@ def test_off_switch(monkeypatch):
     monkeypatch.setenv("UNSLOTH_MOE_AUX_STATISTICS", "0")
     assert not install_statistics_load_balancing_loss(model)
     assert scope["load_balancing_loss_func"] is original
+
+
+@pytest.mark.parametrize("experts", [8, 10, 60])
+def test_pipeline_router_gradient_keeps_a_number_as_its_weight(experts):
+    """float32(weight) * experts rounds unless the expert count is a power of two."""
+    for seed in range(20):
+        stats = torch.rand(2 * experts + 1, generator = torch.Generator().manual_seed(seed)) * 50
+        for weight in (0.02, 0.001, 0.02 / 3):
+            carried = pp_native._CarriedRouterAux(1, 1, experts)
+            carried.seen, carried.additive = 1, False
+            carried.stats.append(stats)
+            carried.weights.append(weight)
+            rows, counts = stats[-1].clamp_min(1), stats[:experts]
+            want = weight * experts * (counts - counts.mean()) / (rows * rows)
+            assert torch.equal(carried.grad(stats)[experts : 2 * experts], want)

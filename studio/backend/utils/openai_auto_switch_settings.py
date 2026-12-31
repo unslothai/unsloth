@@ -86,7 +86,7 @@ def get_openai_auto_switch_enabled() -> bool:
 
 
 def get_media_auto_switch_enabled() -> bool:
-    """Whether a media request may load the image or video model it names."""
+    """Whether a media request may load its image or video model."""
     parsed = _coerce_bool(_cached_setting(MEDIA_AUTO_SWITCH_SETTING_KEY, None))
     return parsed if parsed is not None else DEFAULT_MEDIA_AUTO_SWITCH_ENABLED
 
@@ -97,7 +97,6 @@ def get_stored_openai_auto_download_enabled() -> bool:
 
 
 def get_openai_auto_download_enabled() -> bool:
-    """Gated on auto-switch, which loads the download; without it nothing could serve it."""
     return get_stored_openai_auto_download_enabled() and get_openai_auto_switch_enabled()
 
 
@@ -113,7 +112,7 @@ _env_floor_warned: set[str] = set()
 
 
 def _env_ttl(var: str) -> Optional[int]:
-    """Floored here because headless deploys have no UI to show a validation error."""
+    """Floored here: headless deploys see no validation error."""
     raw = os.environ.get(var)
     if raw is None or not raw.strip():
         return None
@@ -171,22 +170,22 @@ def get_auto_unload_idle_seconds() -> int:
         return 0
     stored = _stored_idle_seconds()
     if stored is not None:
-        # An explicit UI/API value stays gated on auto-switch; off reports 0.
+        # UI/API values need auto-switch; off reports 0.
         return _apply_idle_floor(stored) if get_openai_auto_switch_enabled() else 0
-    # UNSLOTH_MODEL_IDLE_TTL enables idle unload even with auto-switch off (headless deploys).
+    # UNSLOTH_MODEL_IDLE_TTL works even with auto-switch off (headless).
     env = _env_idle_seconds()
     return env if env is not None else 0
 
 
 def get_media_auto_unload_idle_seconds() -> int:
-    """Separate from the "Model auto-switch" TTL, so upgrades do not start evicting image or video pipelines."""
+    """Apart from the "Model auto-switch" TTL: upgrades must not evict image or video pipelines."""
     if _residency_vetoes_unload():
         return 0
     return get_stored_media_auto_unload_idle_seconds()
 
 
 def idle_unload_is_configured() -> bool:
-    """Ignores the residency veto: use this when deciding whether to DISCARD saved state."""
+    """Ignores the residency veto; use when deciding to DISCARD saved state."""
     stored = _stored_idle_seconds()
     if stored is not None:
         return _apply_idle_floor(stored) > 0 and get_openai_auto_switch_enabled()
@@ -287,7 +286,7 @@ VALID_SPECULATIVE_TYPES = MLX_ONLY_SPEC_TYPES | frozenset(
         "draft-dflash",
         "ngram-mod",
         "ngram-simple",
-        # /load turns these three into "off"; dropping them here would lose a saved disable.
+        # /load turns these into "off"; dropping them loses a saved disable.
         "none",
         "disable",
         "disabled",
@@ -333,7 +332,7 @@ def _mlx_kv_quant_of(entry: dict[str, Any]) -> Optional[str]:
     if "mlx_kv_quant" in entry:
         return _clean_str(entry["mlx_kv_quant"], VALID_MLX_KV_QUANT)
     bits = entry.get("mlx_kv_bits")
-    # A hand-edited string or bool must drop the width, not abort the whole override.
+    # A hand-edited non-number drops the width, not the whole override.
     if isinstance(bits, bool) or not isinstance(bits, (int, float)):
         return None
     from core.inference.mlx_inference import encode_mlx_kv_quant
@@ -368,9 +367,9 @@ _ENGINE_DEFAULTS = {"engine_parallelism": "tensor", "engine_precision": "auto"}
 def normalize_model_override(
     payload: dict[str, Any], *, keep_empty_extra_args: bool = False
 ) -> dict[str, Any]:
-    """Drops unusable fields instead of raising; validate_extra_args is the caller's job."""
+    """Drops unusable fields; the caller must run validate_extra_args."""
     entry: dict[str, Any] = {}
-    # Defaults are not stored: a default-only row would shadow a repo row and re-tick Remember.
+    # No stored defaults: they would shadow a repo row and re-tick Remember.
     if payload.get("engine_parallelism") in ("pipeline", "data"):
         entry["engine_parallelism"] = payload["engine_parallelism"]
     if payload.get("engine_precision") in ("bf16", "fp16", "int4", "int8", "fp8"):
@@ -544,7 +543,7 @@ def normalize_model_override(
 
     gpu_ids = payload.get("gpu_ids")
     if isinstance(gpu_ids, (list, tuple)) and gpu_ids:
-        # De-duplicate in order: a repeated id would 400 every later load.
+        # De-duplicate: a repeated id would 400 every later load.
         cleaned_ids: list[int] = []
         seen_ids: set[int] = set()
         for gid in gpu_ids:
@@ -555,7 +554,7 @@ def normalize_model_override(
         if cleaned_ids:
             entry["gpu_ids"] = cleaned_ids
             index_kind = _clean_str(payload.get("gpu_index_kind"), VALID_GPU_INDEX_KINDS)
-            # Stored only when it is not the legacy default, so existing rows stay byte-identical.
+            # The legacy default is not stored, so existing rows stay byte-identical.
             if index_kind and index_kind != LEGACY_GPU_INDEX_KIND:
                 entry["gpu_index_kind"] = index_kind
 
@@ -714,7 +713,7 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
                 kwargs["tensor_split"] = tensor_split
 
     if kwargs.get("llama_extra_args"):
-        # A stored flag would override its field (llama.cpp last wins), so reuse the /load stripper.
+        # A stored flag would override its field (llama.cpp: last wins).
         kwargs["llama_extra_args"] = strip_args_shadowed_by(kwargs["llama_extra_args"], kwargs)
     return kwargs
 
@@ -736,7 +735,7 @@ def strip_args_shadowed_by(args, fields: dict[str, Any], **extra_strips) -> list
         strip_template = "chat_template_override" in fields,
         strip_reasoning_budget = "reasoning_budget" in fields,
         strip_reasoning_budget_message = "reasoning_budget_message" in fields,
-        # tensor_parallel is sent only when on; an override leaving it off keeps a row/none/layer split mode.
+        # tensor_parallel is sent only when on; off keeps a row/none/layer split mode.
         strip_split_mode = bool(fields.get("tensor_parallel")),
         strip_batch = "n_batch" in fields,
         strip_ubatch = "n_ubatch" in fields,
@@ -894,13 +893,13 @@ def resolve_override_for_load(
     *,
     folder_fallback: bool = True,
 ) -> tuple[Optional[str], dict]:
-    """A managed account without its own row falls back to the owner's; ambiguous folds match nothing."""
+    """A managed account without its own row uses the owner's; ambiguous folds match nothing."""
     candidates = override_lookup_candidates(load_id, alias_id, variant)
     for key in candidates:
         override = get_model_override(key)
         if override:
             return resolve_model_override_key(key) or key, override
-    # On a miss only, as it reads the folder; owner-only, so managed accounts never read owner file rows.
+    # Miss only (reads the folder); owner-only, so managed accounts skip owner file rows.
     weights = folder_quant_fallback_key(load_id, variant) if folder_fallback else None
     if weights and weights not in candidates:
         override = get_model_override(weights)
@@ -955,7 +954,7 @@ def folder_quant_fallback_key(load_id: str, variant: Optional[str]) -> Optional[
 
 
 def resolve_model_override_key(model_id: str) -> Optional[str]:
-    """None when two keys fold together: guessing would apply one model's settings to another."""
+    """None if two keys fold together, so settings never cross models."""
     overrides = get_model_overrides()
     if isinstance(overrides.get(model_id), dict):
         return model_id
@@ -987,7 +986,7 @@ def _cached_repo_override_identity(model_id: str) -> Optional[tuple[str, str]]:
 
 
 def is_cache_load_path_key(model_id: str) -> bool:
-    """Of a repo's two spellings, lookup tries the load path first, leaving the repo-id row dormant."""
+    """Lookup tries the load path first, leaving the repo-id row dormant."""
     from core.inference.model_ids import hf_cache_repo_id
 
     split = split_quant_suffix(model_id)
@@ -1021,7 +1020,6 @@ def set_model_override(
     keep_empty_extra_args: bool = False,
     **config: Any,
 ) -> dict:
-    """fill_absent_fields writes only the fields a stored entry lacks."""
     if not model_id or not model_id.strip():
         raise ValueError("model_id is required.")
     entry = normalize_model_override(

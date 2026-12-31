@@ -97,7 +97,11 @@ def run_embedding(monkeypatch, tmp_path):
     monkeypatch.setitem(
         sys.modules,
         "sentence_transformers.losses",
-        _module("sentence_transformers.losses", MultipleNegativesRankingLoss = MagicMock()),
+        _module(
+            "sentence_transformers.losses",
+            MultipleNegativesRankingLoss = MagicMock(),
+            CosineSimilarityLoss = MagicMock(),
+        ),
     )
     monkeypatch.setitem(
         sys.modules,

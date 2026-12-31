@@ -15,7 +15,7 @@ export function useMlxTrainingConfigPolicy(): void {
     })),
   );
 
-  // Keep dora, else it silently becomes LoRA.
+  // Keep dora, else it becomes LoRA.
   useEffect(() => {
     if (isMac && (loraVariant === "loftq" || loraVariant === "pissa")) {
       useTrainingConfigStore.setState({ loraVariant: "lora" });

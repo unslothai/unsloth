@@ -101,6 +101,7 @@ export {
   type Preset,
 } from "./chat-settings-sheet";
 export {
+  latestModelPick,
   syncKeepModelsLoaded,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
@@ -111,6 +112,7 @@ export { branchSignature, refreshContextUsage } from "./utils/refresh-context-us
 export { contextBreakdownKey, contextBreakdownScope } from "./utils/context-breakdown-key";
 export {
   ChatComposerFocusableContext,
+  mcpToolOnlyEnabled,
   pythonToolRunsInStudio,
   useChatActive,
   useInComparePane,
@@ -118,14 +120,14 @@ export {
   useChatShortcutsActive,
 } from "./runtime-provider";
 export { withAttachmentOriginal } from "./attachment-originals";
+export { lacksPythonCopy } from "./sandbox-attachments";
+export { isMcpToolOnly } from "./api/mcp-image";
 export {
   CHAT_RAG_CAPTION_KEY,
   CHAT_RAG_OCR_KEY,
   normalizeSpeculativeType,
   readPersistedSpeculativeType,
-  CHAT_GPU_MEMORY_MODE_KEY,
   CHAT_SPECULATIVE_TYPE_KEY,
-  readPersistedGpuMemoryMode,
   reconcilePersistedGpuIds,
   reconcilePersistedGpuSelection,
   GPU_LAYERS_AUTO,
@@ -133,6 +135,7 @@ export {
 export {
   gpuLayersPatch,
   moeCpuOffloadApplies,
+  plannedGpuMemoryMode,
   resolveStagedDiffusionClassification,
 } from "./lib/gpu-placement";
 export { describePlacement, offloadCountsFrom, offloadWarning } from "./lib/partial-offload";
@@ -206,11 +209,14 @@ export {
   type ForkBoundaryState,
 } from "./stores/fork-boundary-store";
 export { rewindChatThread } from "./api/rewind-api";
+export { rereadProject } from "./stores/files-project-store";
 export {
   type RewindDialogRequest,
   useRewindDialogStore,
 } from "./stores/rewind-dialog-store";
+export { useDeleteMessageDialogStore } from "./stores/delete-message-dialog-store";
 export {
+  collectHiddenTurnIds,
   collectRewindTurnIds,
   defaultRewindMode,
   isRewindCommand,
@@ -281,6 +287,7 @@ export {
   SECTION_ATTR,
   type SectionLanding,
 } from "./hooks/use-section-drag";
+export { SIDEBAR_SECTIONS_IMPORTED_EVENT } from "./sidebar-layout";
 export { usePinnedChatsStore } from "./stores/pinned-chats-store";
 export { usePinnedChatsSync } from "./hooks/use-pinned-chats-sync";
 export { usePinnedProjectsStore } from "./stores/pinned-projects-store";
@@ -361,6 +368,7 @@ export {
   cancelPreStreamRunForThreadIds,
   findPreStreamRunReservation,
   hasPreStreamRunReservation,
+  ownsLocalPick,
   preStreamRunThreadIdsForAdapter,
   preStreamRunThreadIdsForRuntime,
   releasePreStreamRunForThreadIds,
@@ -475,6 +483,7 @@ export {
   truncateAttachmentPreviewText,
 } from "./attachment-content";
 export { normalizeChatImage } from "./image-normalize";
+export { composerPhoto } from "./photo-edit";
 export {
   ATTACHMENT_KIND_ICON_CLASS,
   ATTACHMENT_KIND_ICONS,
@@ -588,7 +597,7 @@ export {
   markThreadIncognito,
   readBackendChatThread,
 } from "./utils/chat-history-storage";
-export { withProjectPlace } from "./utils/project-files";
+export { projectPlaceOf, withProjectPlace } from "./utils/project-files";
 export { allRecordedSandboxSessionIds } from "./utils/recorded-sandbox-session";
 export {
   markChatThreadDeleted,
@@ -642,6 +651,9 @@ export {
   publishDraft,
   subscribeDraft,
   composerDraftKey,
+  draftMemoryIsOff,
+  moveDraftMemoryOff,
+  saveDraftFiles,
   composerPasteDraftKey,
   readComposerDraft,
   readPasteDraft,
@@ -651,7 +663,7 @@ export {
 export {
   CONVERSATION_MARKDOWN_FORMAT,
   CONVERSATION_MARKDOWN_LABEL,
-} from "./utils/conversation-markdown";
+} from "./utils/conversation-markdown-format";
 export {
   CONVERSATION_HTML_FORMAT,
   CONVERSATION_HTML_LABEL,
@@ -682,11 +694,14 @@ export {
   archiveAllChatItems,
   archiveChatItem,
   archiveChatItems,
+  deleteArchivedChatItems,
   deleteChatItem,
   deleteChatItems,
   renameChatItem,
   unarchiveChatItem,
   useChatSidebarItems,
+  eachChat,
+  writeEachChat,
   type SidebarItem,
 } from "./hooks/use-chat-sidebar-items";
 export {
@@ -807,6 +822,7 @@ export {
   askUserDrafts,
   askUserOptions,
   askUserShown,
+  askUserSkipped,
   awaitsUserAnswer,
   markAskUserLiteralReply,
   takeAskUserLiteralReply,

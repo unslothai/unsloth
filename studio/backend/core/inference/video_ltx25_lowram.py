@@ -62,7 +62,6 @@ def lowram_ineligible(fam: Any, target: Any, *, model_kind: str) -> Optional[str
 
 
 def _te_embed_stays_mapped() -> bool:
-    """Whether the bf16 input embedding stays mapped: Linux, gather on, and tied lm_head truncated away."""
     import sys
 
     from .diffusion_te_embed_host import enabled
@@ -253,7 +252,6 @@ _WIDEN_SLICE_BYTES = 64 << 20
 
 
 def _widened_on(card: Any, data: Any, dtype: Any) -> Any:
-    """Widens in slices: never whole on the card in both widths."""
     import torch
 
     if data.ndim < 2:
@@ -271,7 +269,7 @@ def _storage_cast_hook_class():
         card = None
 
         def initialize_hook(self, module: Any) -> Any:
-            return module  # already at its storage dtype; no copy
+            return module
 
         def deinitalize_hook(self, module: Any) -> Any:  # diffusers' spelling
             return module
@@ -460,7 +458,7 @@ def keep_connectors_bf16_(pipe: Any) -> int:
 
 
 def widen_from_host_(pipe: Any, *, unpinned_only: bool = False) -> int:
-    """After placement, offloaded bf16 connectors stay in RAM and widen on card; unpinned_only skips pinned ones."""
+    """Call after placement: offloaded bf16 connectors stay in RAM, widen on card; unpinned_only skips pinned."""
     import torch
 
     from .diffusion_memory import _BG_PIN_ATTR, _offload_groups

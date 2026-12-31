@@ -260,6 +260,7 @@ def test_the_expert_copy_needs_available_ram_and_commit(monkeypatch):
     fit = {"host_only_bytes": (816 + 3251) * mib, "mmproj_pinned_bytes": 3184 * mib}
     env = {}
     toolkit = commit = None
+    monkeypatch.setattr(lc, "_windows_commit_plan_on", lambda *a: True)
     pagefile = lc._WindowsPagefile("custom", 4096)
     monkeypatch.setattr(lc, "_windows_host_commit_headroom_mib", lambda: commit)
     monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: pagefile)
@@ -277,7 +278,11 @@ def test_the_expert_copy_needs_available_ram_and_commit(monkeypatch):
     assert not has_room(None)
     assert has_room(int(59.4 * 1024), 4096) and not has_room(int(59.3 * 1024), 4096)
     # A small Windows page file means the commit must also hold the GPU memory.
+    commit = 90_000
+    assert has_room(64 * 1024)
     commit = 86_000
+    assert not has_room(64 * 1024)
+    backend._sched_commit_fits = True
     assert has_room(64 * 1024)
     commit = 76_000
     assert not has_room(64 * 1024)
@@ -413,6 +418,8 @@ def test_a_rocm_cache_pin_reads_the_table_lazily_before_giving_up(
     assert _flag(cmd, "--lazy-mode") != "off", cmd
 
 
+# The stub refuses only the first question.
+@pytest.mark.usefixtures("one_plan_per_load")
 def test_a_cuda_cache_pin_discounts_a_lazy_table_only_once(tmp_path, _moe_cache_host, monkeypatch):
     calls = []
 

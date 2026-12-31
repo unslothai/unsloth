@@ -30,6 +30,11 @@ def _shared_setup_2(monkeypatch):
     )
 
 
+@pytest.fixture(autouse = True)
+def _get_counter_only(monkeypatch):
+    monkeypatch.setenv(hw._WINDOWS_GPU_PDH_ENV, "0")
+
+
 GB = 1024**3
 MiB = 1024**2
 
@@ -190,6 +195,7 @@ def test_localized_counter_reports_unknown_not_zero(win_rocm, monkeypatch):
 
 def test_mem_get_info_guard_scopes_to_windows_rocm(monkeypatch):
     torch_mod = _fake_torch(DEVICES, free_equals_total = True)
+    monkeypatch.setattr(hw, "DEVICE", hw.DeviceType.CUDA)
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CUDA)
     monkeypatch.setitem(sys.modules, "torch", torch_mod)
 
@@ -394,6 +400,9 @@ def test_normalize_adapter_name():
     )
     assert hw._normalize_adapter_name("AMD Radeon RX 9070") != hw._normalize_adapter_name(
         "AMD Radeon RX 9070 XT"
+    )
+    assert hw._normalize_adapter_name("AMD Radeon RX6500 XT") == hw._normalize_adapter_name(
+        "AMD Radeon RX 6500 XT"
     )
 
 

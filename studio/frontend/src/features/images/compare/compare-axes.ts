@@ -27,6 +27,7 @@ export interface CompareSdControls {
 export interface CompareContext {
   prompt: string;
   negativePrompt: string;
+  negativeCleared?: boolean;
   negativeCapable: boolean;
   // Guidance above which a negative prompt is engaged; null = always.
   negativeMinGuidance: number | null;
@@ -157,7 +158,7 @@ export function availableAxes(ctx: CompareContext): AxisDef[] {
     const min = ctx.negativeMinGuidance;
     axes.push(
       numberAxis("guidance", "CFG", "float", 0, GUIDANCE_MAX, "3, 5, 7 or 3-7 [3]", (c, v) => (c.guidance = v), {
-        // Crossing the CFG threshold adds or drops the uncond pass (batch size), so cells group by side.
+        // Crossing the CFG threshold changes batch size, so cells group by side.
         cost: 1,
         shapeKey: (v) => (min === null || Number(v) > min ? "cfg" : "nocfg"),
       }),
@@ -200,7 +201,7 @@ export function availableAxes(ctx: CompareContext): AxisDef[] {
       const name = ctx.loras.length > 1 ? `LoRA weight: ${lora.label}` : "LoRA weight";
       axes.push(
         numberAxis(`lora:${index}`, name, "float", 0, LORA_WEIGHT_MAX, "0, 0.5, 1", (c, v) => (c.loraWeights[index] = v), {
-          // Weighted cells run first: Speed Auto compiles on an adapter-free run, and the compiled load then refuses LoRA.
+          // Weighted cells run first: Speed Auto compiles on an adapter-free run, then refuses LoRA.
           cost: 4,
           shapeKey: (v) => (Number(v) === 0 ? "off" : "on"),
           shapeOrder: ["on", "off"],
@@ -231,7 +232,7 @@ export function availableAxes(ctx: CompareContext): AxisDef[] {
     label: "Prompt S/R",
     type: "str",
     placeholder: "red, blue, green (first value is searched for)",
-    // A new text length can retrace a dynamic-shape denoiser, so it is costly.
+    // New text lengths can retrace dynamic-shape denoisers.
     cost: 3,
     resolve: (v) => ok(String(v)),
     apply: (cell, v, values) => cell.replacements.push([String(values[0]), String(v)]),
@@ -394,6 +395,11 @@ function negativeEngaged(ctx: CompareContext, guidance: number): boolean {
   );
 }
 
+function engagedNegative(ctx: CompareContext, guidance: number): string | undefined {
+  if (!negativeEngaged(ctx, guidance)) return undefined;
+  return ctx.negativePrompt.trim() || (ctx.negativeCleared ? "" : undefined);
+}
+
 export function gridNegativePrompt(plan: CompareGridPlan, ctx: CompareContext): string | undefined {
   const text = ctx.negativePrompt.trim();
   if (!text) return undefined;
@@ -436,7 +442,7 @@ export function buildCellRequest(
   if (cell.steps !== undefined) req.steps = cell.steps;
   if (cell.guidance !== undefined) {
     req.guidance = cell.guidance;
-    req.negative_prompt = negativeEngaged(ctx, cell.guidance) ? ctx.negativePrompt.trim() || undefined : undefined;
+    req.negative_prompt = engagedNegative(ctx, cell.guidance);
   }
   if (cell.sampler !== undefined || cell.schedule !== undefined) {
     const sampler = cell.sampler ?? ctx.samplerChoice.sampler;
@@ -459,7 +465,7 @@ export function buildCellRequest(
   }
   if (cell.replacements.length > 0) {
     let prompt = req.prompt;
-    let negative = req.negative_prompt;
+    let negative = req.negative_prompt ?? engagedNegative(ctx, req.guidance ?? ctx.guidance);
     for (const [search, replace] of cell.replacements) {
       prompt = prompt.split(search).join(replace);
       if (negative !== undefined) negative = negative.split(search).join(replace);

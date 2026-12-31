@@ -3214,7 +3214,7 @@ def test_the_primary_llama_launch_rechecks_after_recording_the_pid():
     health = [
         n.lineno
         for n in ast.walk(fn)
-        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "_wait_for_health"
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "_starts_with_checked_files"
     ]
     assert record and stale and health, "the spawn path no longer looks like itself"
     assert any(max(record) < s < min(health) for s in stale), (
@@ -3410,6 +3410,7 @@ def test_every_long_lived_spawner_consults_the_shutdown_latch():
 
     backend = Path(__file__).resolve().parent.parent
     guarded = {
+        "core/data_recipe/packages.py",
         "core/export/orchestrator.py",
         "core/inference/audio_cpp_server.py",
         "core/inference/diffusion_card_replicas.py",

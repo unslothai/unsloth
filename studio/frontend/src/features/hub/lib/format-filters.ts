@@ -37,7 +37,6 @@ export function matchesFormat(
   }
   if (formatFilter === "mlx") return normalized === "mlx";
   if (formatFilter === "npu") return false;
-  // "unsloth" is a model source, not a format; the On Device list checks the row's source.
   if (formatFilter === "unsloth") return false;
   return normalized === "safetensors" || normalized === "checkpoint";
 }
@@ -119,7 +118,6 @@ const CHECKPOINT_QUANT_NAME: ReadonlyArray<readonly [string, RegExp]> = [
   ["fp8", /(?:^|[-_/.])fp8(?:[-_/.]|$)/i],
   ["exl3", /(?:^|[-_/.])exl3(?:[-_/.]|$)/i],
 ];
-// A second quant token means the repo is not FP8.
 const OTHER_QUANT_NAME =
   /(?:^|[-_/.])(?:gptq|awq|exl2|mxfp4|int4|int8|w4a16|w8a16|bnb|iq\d\w*|q\d_\w+)(?:[-_/.]|$)/i;
 const OTHER_QUANT_METHOD = new Set([
@@ -166,7 +164,7 @@ export function matchesRecommended(
   return format !== null && checkpointQuantFormats.includes(format);
 }
 
-/** MLX weights named for a quant (e.g. NVFP4) run only on an MLX host, never as that checkpoint quant. */
+/** MLX weights named for a quant (e.g. NVFP4) run only on MLX hosts, never as that checkpoint quant. */
 export function runsRecommendedFormat(
   result: {
     id: string;
@@ -240,7 +238,7 @@ export function hasRecommendedCheckpointLikes(result: {
   );
 }
 
-// Inference-only quants; names matter because search often omits quant config.
+// Inference-only quants; search often omits quant config, so match names.
 const NON_FINETUNABLE_NAME =
   /(?:^|[-_/.])(?:fp8|nvfp4|mxfp4|w4a16|w8a8|w8a16|int4|int8|gptq|awq|mobile|litert|tflite)(?:[-_/.]|$)/i;
 const FINETUNABLE_QUANT = new Set(["bitsandbytes", "bnb", "bnb_4bit"]);

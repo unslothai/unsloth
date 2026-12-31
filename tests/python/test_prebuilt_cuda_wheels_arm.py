@@ -64,10 +64,11 @@ class TestMatrix:
             assert cell["smoke_exclude"] == "" and cell["smoke_extra"] == ""
         assert len(pw.warm_matrix(cells)) == 16
 
-    def test_win_arm64_builds_two_packages_for_nvidias_torch_only(self):
+    def test_win_arm64_builds_for_nvidias_torch_only(self):
         cells = pw.build_matrix(platforms = "win_arm64")
         assert sorted(cell["wheel_name"] for cell in cells) == [
             "causal_conv1d-1.7.0+cu13torch2.14cxx11abiTRUE-cp313-cp313-win_arm64.whl",
+            "flash_attn-2.8.4+cu13torch2.14cxx11abiTRUE-cp313-cp313-win_arm64.whl",
             "mamba_ssm-2.3.2.post1+cu13torch2.14cxx11abiTRUE-cp313-cp313-win_arm64.whl",
         ]
         for cell in cells:
@@ -77,7 +78,7 @@ class TestMatrix:
                 cell["torch_index_args"] == "--extra-index-url https://pypi.nvidia.com/nvtorch_oot"
             )
             assert cell["py_platform"] == "win-arm64"
-            assert cell["shards"] == 0
+            assert cell["shards"] == (8 if cell["package"] == "flash-attn" else 0)
             assert cell["cuda_redist_version"] == "13.4.1"
             assert cell["cuda_redist_url"].endswith("/redistrib_13.4.1.json")
         mamba = next(cell for cell in cells if cell["package"] == "mamba-ssm")
@@ -93,6 +94,7 @@ class TestMatrix:
         assert sorted(by_torch) == ["2.14.0", "2.15.0"]
         assert sorted(cell["wheel_name"] for cell in by_torch["2.15.0"]) == [
             "causal_conv1d-1.7.0+cu13torch2.15cxx11abiTRUE-cp313-cp313-win_arm64.whl",
+            "flash_attn-2.8.4+cu13torch2.15cxx11abiTRUE-cp313-cp313-win_arm64.whl",
             "mamba_ssm-2.3.2.post1+cu13torch2.15cxx11abiTRUE-cp313-cp313-win_arm64.whl",
         ]
         expected = {
@@ -135,17 +137,62 @@ class TestMatrix:
     def test_win_arm64_adds_interpreters_on_request(self):
         cells = pw.build_matrix(platforms = "win_arm64", pythons = "3.11,3.12,3.13")
         assert sorted({cell["python_tag"] for cell in cells}) == ["cp311", "cp312", "cp313"]
-        assert len(cells) == 6
+        assert len(cells) == 9
         both = pw.build_matrix(
             platforms = "win_arm64", torches = "2.14.0,2.15.0", pythons = "3.11,3.12,3.13"
         )
-        assert len(both) == 12
+        assert len(both) == 18
+
+    def test_win_arm64_flash_attn_is_sm_120_and_ptx_compiled_once_per_torch(self):
+        cells = pw.build_matrix(
+            platforms = "win_arm64",
+            packages = "flash-attn",
+            torches = "2.14.0,2.15.0",
+            pythons = "3.11,3.12,3.13,3.14",
+        )
+        assert len(cells) == 8
+        for cell in cells:
+            assert (cell["cuda_archs"], cell["cuda_ptx"]) == ("120", "80")
+            assert "FLASH_ATTN_CUDA_ARCHS=120" in cell["build_env"].split()
+            assert cell["warm_python_tag"] == "cp313"
+        warm = pw.warm_matrix(cells)
+        assert len(warm) == 16
+        assert {w["python_tag"] for w in warm} == {"cp313"}
+        some = pw.build_matrix(platforms = "win_arm64", packages = "flash-attn", pythons = "3.12,3.14")
+        assert {c["warm_python_tag"] for c in some} == {"cp312"}
+
+    def test_warm_and_build_keep_torch_at_one_path_on_win_arm64(self, workflow):
+        name = "Use one path for every interpreter (Windows ARM64)"
+        found = []
+        for job in ("warm", "build"):
+            steps = workflow["jobs"][job]["steps"]
+            names = [step.get("name", step.get("uses", "")) for step in steps]
+            at = names.index(name)
+            assert names[at - 1].startswith("actions/setup-python@")
+            assert at < next(
+                i for i, n in enumerate(names) if n.startswith("Install ${{ matrix.torch")
+            )
+            assert steps[at]["if"] == "matrix.platform == 'win_arm64'"
+            found.append(steps[at])
+        assert found[0] == found[1]
+        shared = [p for p in pw.PLATFORMS if pw._platform(p, "shared_device_code")]
+        assert shared == ["win_arm64"]
+
+    def test_python_314_is_flash_attn_on_win_arm64_only(self):
+        cells = pw.build_matrix(platforms = ",".join(pw.PLATFORMS), pythons = "3.14")
+        assert {(c["platform"], c["package"]) for c in cells} == {("win_arm64", "flash-attn")}
+
+    def test_other_platforms_warm_every_interpreter(self):
+        cells = pw.build_matrix(
+            platforms = "linux_x86_64,win_amd64,linux_aarch64", pythons = "3.12,3.13"
+        )
+        assert all(cell["warm_python_tag"] == cell["python_tag"] for cell in cells)
 
     @pytest.mark.parametrize(
         "request_",
         [
             {"platforms": "win_arm64", "torches": "2.13.0"},
-            {"platforms": "win_arm64", "packages": "flash-attn"},
+            {"platforms": "linux_x86_64", "packages": "flash-attn", "pythons": "3.14"},
         ],
     )
     def test_a_request_with_no_buildable_cell_fails(self, request_):
@@ -153,8 +200,13 @@ class TestMatrix:
             pw.build_matrix(**request_)
 
     def test_a_mixed_request_keeps_only_the_buildable_cells(self):
-        cells = pw.build_matrix(platforms = "linux_x86_64,win_arm64", packages = "flash-attn")
-        assert {cell["platform"] for cell in cells} == {"linux_x86_64"}
+        cells = pw.build_matrix(
+            platforms = "linux_x86_64,win_arm64", packages = "flash-attn", torches = "2.13.0,2.15.0"
+        )
+        assert {(cell["platform"], cell["torch"]) for cell in cells} == {
+            ("linux_x86_64", "2.13.0"),
+            ("win_arm64", "2.15.0"),
+        }
 
     def test_x86_64_cells_are_unchanged_by_arm(self):
         before = [cell for cell in pw.build_matrix() if cell["platform"] == "linux_x86_64"]
@@ -185,8 +237,8 @@ class TestMatrix:
             in notes
         )
         assert (
-            "Windows ARM64: causal-conv1d 1.7.0 and mamba-ssm 2.3.2.post1, built for PyTorch 2.14"
-            in notes
+            "Windows ARM64: flash-attn 2.8.4, causal-conv1d 1.7.0 and mamba-ssm 2.3.2.post1, "
+            "built for PyTorch 2.14" in notes
         )
 
 

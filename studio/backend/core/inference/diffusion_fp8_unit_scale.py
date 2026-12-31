@@ -14,9 +14,7 @@ UNIT_SCALE_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE"
 MIN_ROWS_ENV = "UNSLOTH_DIFFUSION_FP8_UNIT_SCALE_MIN_ROWS"
 # On sm_89, row-wise scaling is slower than unit-scale from about this many rows.
 _DEFAULT_MIN_ROWS = 256
-# Minimum seconds between eager retries of a kernel self-check that hit an OOM.
 _TRITON_RETRY_S = 30.0
-# Eager epilogue chunk size; avoids a full fp32 [M, N] buffer.
 _EAGER_EPILOGUE_ELEMS = 1 << 24
 _OFF_WORDS = ("0", "off", "false", "no", "none")
 _ON_WORDS = ("1", "on", "true", "yes", "force")
@@ -68,19 +66,45 @@ def _compiling() -> bool:
     # A module global mutated inside a traced region makes Dynamo guard on it and recompile.
     try:
         return _thread_compiling()
-    except Exception:  # noqa: BLE001 - no torch.compiler: nothing is being traced
+    except Exception:  # no torch.compiler: nothing is being traced
         return False
 
 
 def _traced(t: Any) -> bool:
-    """True under tracing, including AOTAutograd's, which is_compiling() misses; never trace the eager chunk loop."""
+    """Also True under AOTAutograd tracing, which is_compiling() misses; never trace the eager chunk loop."""
     if _compiling():
         return True
     try:
         from torch._subclasses.fake_tensor import is_fake
         return bool(is_fake(t))
-    except Exception:  # noqa: BLE001 - no fake-tensor API: nothing traces at dispatch level
+    except Exception:  # no fake-tensor API: nothing traces at dispatch level
         return False
+
+
+_ONES: dict = {}
+
+
+def unit_scale(t: Any) -> Any:
+    """The 1.0 scale on t's device, cached once filled (not when traced or captured): DGX Spark reads it at the call."""
+    import torch
+
+    device = t.device
+    if _traced(t):
+        return torch.ones((), device = device, dtype = torch.float32)
+    one = _ONES.get(device)
+    if one is None:
+        # Built outside inference mode: training saves it for backward.
+        with torch.inference_mode(False):
+            one = torch.ones((), device = device, dtype = torch.float32)
+        if one.is_cuda:
+            from .diffusion_fp8_act_quant import capturing
+            if capturing(
+                device
+            ):  # no host sync inside a CUDA graph, and its memory pool is not ours to keep
+                return one
+            torch.cuda.synchronize(device)
+        _ONES[device] = one
+    return one
 
 
 def _scale_epilogue(
@@ -119,7 +143,6 @@ def stats() -> dict:
     return {**_COUNTS, "installed": bool(_STATE["installed"])}
 
 
-# Error texts for an unsupported scaled_mm layout; anything else (OOM, busy or lost device) is no verdict.
 _UNSUPPORTED_WORDS = (
     "not currently supported",
     "not supported",
@@ -151,7 +174,7 @@ def _is_oom(exc: BaseException) -> bool:
         )
         if named and isinstance(exc, named):
             return True
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     return isinstance(exc, MemoryError) or "out of memory" in str(exc).lower()
 
@@ -173,13 +196,13 @@ def _probe_rowwise(index: int) -> Optional[bool]:
         one = torch.ones((), device = dev, dtype = torch.float32)
         if not gemm(one, one):
             return None
-    except Exception:  # noqa: BLE001 - no tensorwise fp8 GEMM, or no memory for it: nothing proven
+    except Exception:  # no tensorwise fp8 GEMM, or no memory for it: nothing proven
         return None
     try:
         rows = torch.ones((16, 1), device = dev, dtype = torch.float32)
         cols = torch.ones((1, 16), device = dev, dtype = torch.float32)
         return True if gemm(rows, cols) else None
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return False if _is_unsupported(exc) else None
 
 
@@ -195,7 +218,7 @@ def _namespace() -> Any:
                     "fp8_rowwise", ("diffusion_fp8_unit_scale.py", "diffusion_modelopt_fp8.py")
                 )
             )
-        except Exception:  # noqa: BLE001 - no cache: probe per process
+        except Exception:  # no cache: probe per process
             _PERSIST.append(None)
     return _PERSIST[0]
 
@@ -204,7 +227,7 @@ def _persisted_rowwise(index: int) -> Optional[bool]:
     ns = _namespace()
     try:
         found = ns.get(f"cuda:{index}", "rowwise") if ns is not None else None
-    except Exception:  # noqa: BLE001 - a miss, never an error
+    except Exception:  # a miss, never an error
         return None
     return found if isinstance(found, bool) else None
 
@@ -214,7 +237,7 @@ def _persist_rowwise(index: int, verdict: bool) -> None:
     try:
         if ns is not None:
             ns.put(f"cuda:{index}", "rowwise", bool(verdict))
-    except Exception:  # noqa: BLE001 - a cache write never fails a load
+    except Exception:  # a cache write never fails a load
         pass
 
 
@@ -222,7 +245,7 @@ def _has_context(index: int) -> bool:
     try:
         import torch
         return bool(torch.cuda.is_available() and torch._C._cuda_hasPrimaryContext(index))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -231,7 +254,7 @@ def _probe_refused() -> bool:
     try:
         from core._torchao_stub import is_stubbed, torch_is_rocm
         return bool(torch_is_rocm() or is_stubbed("torchao"))
-    except Exception:  # noqa: BLE001 - cannot tell: do not probe
+    except Exception:  # cannot tell: do not probe
         return True
 
 
@@ -239,7 +262,7 @@ def _current_device() -> Optional[int]:
     try:
         import torch
         return int(torch.cuda.current_device())
-    except Exception:  # noqa: BLE001
+    except Exception:
         return None
 
 
@@ -267,7 +290,7 @@ def rowwise_verdicts(caps: dict) -> dict:
     for index in probe:
         try:
             verdict = _probe_rowwise(index)
-        except Exception:  # noqa: BLE001 - an unprobeable card keeps torchao's own path
+        except Exception:  # an unprobeable card keeps torchao's own path
             verdict = None
         out[index] = verdict
         if verdict is not None:
@@ -292,7 +315,7 @@ def _fp32_out_runs(index: int) -> bool:
             out = torch._scaled_mm(a, a.t(), scale_a = one, scale_b = one, out_dtype = torch.float32)
             out = out[0] if isinstance(out, tuple) else out
             ok = out.dtype == torch.float32 and float(out[0, 0]) == 32.0
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             if _is_oom(exc):
                 return False
             ok = False
@@ -336,7 +359,7 @@ def gemm_path(device_index: Optional[int] = None) -> dict:
             "calls": dict(_COUNTS),
             "triton_gemm": _triton_status(index) if path == "unit_scale_fallback" else None,
         }
-    except Exception:  # noqa: BLE001 - status must never fail
+    except Exception:  # status must never fail
         return {"path": None}
 
 
@@ -372,10 +395,10 @@ def _kind_names(kinds: Any) -> list:
 
 
 def _set_compile_cache_tag(tag: Optional[str]) -> None:
-    """The Dynamo graph is identical with or without the patch, so untagged caches would be reused across it."""
+    """The patch leaves the Dynamo graph identical, so untagged caches would be reused across it."""
     try:
         import torch.compiler.config as _cc
-    except Exception:  # noqa: BLE001 - torch without compiler config: no persistent compile cache to split
+    except Exception:  # torch without compiler config: no persistent compile cache to split
         return
     if not isinstance(getattr(_cc, "cache_key_tag", None), str):
         return
@@ -383,7 +406,7 @@ def _set_compile_cache_tag(tag: Optional[str]) -> None:
 
     try:
         set_compile_cache_tag(_CACHE_TAG_PREFIX, tag)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
 
@@ -395,7 +418,7 @@ def _device_caps() -> dict:
         if torch.cuda.is_available():
             for i in range(torch.cuda.device_count()):
                 caps[i] = tuple(torch.cuda.get_device_capability(i))
-    except Exception:  # noqa: BLE001 - no CUDA runtime: nothing qualifies
+    except Exception:  # no CUDA runtime: nothing qualifies
         return {}
     return caps
 
@@ -414,7 +437,7 @@ def _triton_cards(
         if torch_is_rocm():
             return none
         from . import diffusion_fp8_triton_gemm as tg
-    except Exception:  # noqa: BLE001 - cannot tell / no module: the tensorwise fallback
+    except Exception:  # cannot tell / no module: the tensorwise fallback
         return none
     if not tg.enabled() or not tg.available():
         return none
@@ -445,7 +468,7 @@ def _triton_cards(
                 tg.ENV,
                 f"; kept the tensorwise fallback: {failed}" if failed else "",
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     return frozenset(eager), frozenset(compiled), frozenset(kinds), tg
 
@@ -474,10 +497,16 @@ def shift_weights_for_short_sums(pipe: Any, logger: Any = None) -> int:
             for c in dict(getattr(pipe, "components", None) or {}).values()
             if hasattr(c, "modules")
         ]
+        from .diffusion_lora_quant_merge import unmerged_weights
         from .diffusion_memory import host_copied_ids
 
-        n = tg.shift_weights((m for c in parts for m in c.modules()), cards, host_copied_ids(parts))
-    except Exception as exc:  # noqa: BLE001
+        n = tg.shift_weights(
+            (m for c in parts for m in c.modules()),
+            cards,
+            host_copied_ids(parts),
+            unmerged_weights(pipe),
+        )
+    except Exception as exc:
         if logger is not None:
             logger.warning("fp8: weights not prepared for short sums: %s", exc)
         return 0
@@ -488,7 +517,7 @@ def shift_weights_for_short_sums(pipe: Any, logger: Any = None) -> int:
 
 def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
     if _STATE["installed"]:
-        # A card first used after install may need a dispatcher rebuild (no row-wise kernel, or a deferred check).
+        # A card first used after install may need a dispatcher rebuild.
         if _STATE["orig"] is not None:
             pending = _STATE["triton_pending"]
             if any(_has_context(i) for i in _STATE["acc_deferred"]):
@@ -521,7 +550,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         return False
     try:
         from torchao.quantization.quantize_.workflows.float8 import float8_tensor as _f8t
-    except Exception:  # noqa: BLE001 - torchao absent / stubbed / moved
+    except Exception:  # torchao absent / stubbed / moved
         return False
     orig = getattr(_f8t, "addmm_float8_unwrapped_inference", None)
     if (
@@ -546,7 +575,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
     acc_deferred = fallback - in_use
     try:
         triton_eager, triton_compiled, triton_kinds, tg = _triton_cards(in_use, caps, logger)
-    except Exception:  # noqa: BLE001 - the fused kernel is optional: the tensorwise route stays
+    except Exception:  # the fused kernel is optional: the tensorwise route stays
         triton_eager, triton_compiled, triton_kinds, tg = (
             frozenset(),
             frozenset(),
@@ -575,7 +604,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                         pending["eager"].add(index)
                 elif tg.accuracy_pending(index):
                     pending["accuracy"].add(index)
-        except Exception:  # noqa: BLE001 - nothing to retry then
+        except Exception:  # nothing to retry then
             pending["eager"].clear()
             pending["accuracy"].clear()
 
@@ -601,7 +630,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     pending["resolved"] = True
                 elif not tg.accuracy_pending(index):
                     pending["accuracy"].discard(index)
-        except Exception:  # noqa: BLE001 - the retry is optional: the tensorwise route stays
+        except Exception:  # the retry is optional: the tensorwise route stays
             pending["eager"].discard(index)
             pending["accuracy"].discard(index)
         if logger is not None and pending["resolved"]:
@@ -612,7 +641,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     index,
                     _triton_status_kinds(tg, index),
                 )
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
     def addmm_float8_unwrapped_inference(
@@ -692,7 +721,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
         ):
             if not _compiling():
                 _COUNTS["unit_scale"] += 1
-            one = torch.ones((), device = a_data.device, dtype = torch.float32)
+            one = unit_scale(a_data)
             acc = torch._scaled_mm(
                 a_data,
                 b_data,
@@ -767,7 +796,7 @@ def install(logger: Any = None, *, fast_accum: Optional[bool] = None) -> bool:
                     min_rows,
                     UNIT_SCALE_ENV,
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
     return True
 

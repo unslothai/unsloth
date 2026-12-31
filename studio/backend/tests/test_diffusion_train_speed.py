@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import random
 import sys
@@ -27,6 +26,7 @@ from core.training.diffusion_train_common import (
     restore_resume_state,
     write_resume_checkpoint,
 )
+from utils import bnb_stand_in
 
 BNB_KEY = "bitsandbytes.optim.adamw.AdamW8bit"
 
@@ -149,11 +149,10 @@ def _write(
 
 def test_recorded_optimizer_class_reads_the_bundle_being_resumed(run_dir, monkeypatch):
     # The resume preflight refuses an 8-bit bundle on a host without bitsandbytes, so pretend it is installed.
-    real_find_spec = importlib.util.find_spec
     monkeypatch.setattr(
-        importlib.util,
-        "find_spec",
-        lambda name, *a, **k: object() if name == "bitsandbytes" else real_find_spec(name, *a, **k),
+        bnb_stand_in,
+        "low_bit_support",
+        lambda: bnb_stand_in.LowBitSupport(True, True, True, "0.50.2"),
     )
     monkeypatch.delenv("UNSLOTH_DIFFUSION_FP32_OPTIM", raising = False)
     tmp_path = run_dir

@@ -35,6 +35,7 @@ function pickerHarness({
   let cursor = 0;
   let effects: (() => void)[] = [];
   const audioStops: string[] = [];
+  const playing = { id: null as string | null };
   const slot = () => current.slots[cursor++] ??= {};
   const memo = (make: () => unknown, deps?: unknown[]) => {
     const entry = slot();
@@ -91,10 +92,12 @@ function pickerHarness({
     "@hugeicons/core-free-icons": { GridViewIcon: "GridViewIcon", LeftToRightListBulletIcon: "ListIcon" },
     "@/features/library/components/library-cards": { ItemCard: "ItemCard", ItemTile: "ItemTile", Masonry: "Masonry" },
     "@/features/library/audio-playback": {
+      getPlayback: () => ({ track: playing.id && { id: playing.id } }),
       stopLibraryAudio: () => { audioStops.push("all"); },
       stopLibraryAudioUnlessShown: (shown: ReadonlySet<string>) => { audioStops.push([...shown].join(",")); },
     },
     "@/features/library/actions-context": { LibraryActionsProvider: "LibraryActionsProvider" },
+    "@/features/library/shown-name": { searchNames: ({ name }: { name: string }) => [name] },
     "./library-attachment-picker.css": {},
     "@/components/ui/button": { Button: "Button" },
     "@/features/library/components/card-selection": { CardSelectionProvider: "CardSelectionProvider" },
@@ -105,6 +108,7 @@ function pickerHarness({
   });
   return {
     audioStops,
+    playing,
     mount(): Instance {
       const instance: Instance = { slots: [], target: "single:existing", closes: 0,
         onClose: () => { instance.closes += 1; } };
@@ -215,15 +219,16 @@ test("a file attached before a later failure leaves the selection, so a retry do
   );
 });
 
-test("a clip started from the picker stops with its card and when the picker closes", () => {
+test("a clip started from the picker stops with its card and when the picker closes", async () => {
   const host = pickerHarness();
   const instance = host.mount();
   host.render(instance);
-  // List view (the stubbed storage): no card is shown, so any clip stops.
-  assert.ok(host.audioStops.includes("all"));
-  host.audioStops.length = 0;
-  host.unmount(instance);
+  host.playing.id = "upload:report";
+  await turn();
+  host.render(instance);
   assert.deepEqual(host.audioStops, ["all"]);
+  host.unmount(instance);
+  assert.deepEqual(host.audioStops, ["all", "all"]);
 });
 
 test("grid cards cannot change the selection while a batch attaches", async () => {

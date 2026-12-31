@@ -33,7 +33,7 @@ METHOD_LABELS = {"dpo": "DPO", "orpo": "ORPO", "kto": "KTO"}
 DPO_LOSS_TYPES = ("sigmoid", "ipo", "hinge")
 KTO_LOSS_TYPES = ("kto", "apo_zero_unpaired")
 PROMPT_COLUMN_CANDIDATES = ("prompt", "question", "instruction", "query", "input")
-CHOSEN_COLUMN_CANDIDATES = ("chosen", "chosen_response", "response_chosen")
+CHOSEN_COLUMN_CANDIDATES = ("chosen", "chosen_response", "response_chosen", "accepted")
 REJECTED_COLUMN_CANDIDATES = ("rejected", "rejected_response", "dispreferred", "response_rejected")
 COMPLETION_COLUMN_CANDIDATES = ("completion", "response", "output", "answer")
 LABEL_COLUMN_CANDIDATES = ("label", "desirable", "is_desirable", "preferred")
@@ -46,7 +46,7 @@ class PreferenceConfigError(ValueError):
 
 
 class EmptyRowError(PreferenceConfigError):
-    """One row with an empty prompt or response: it is left out, not a reason to refuse the dataset."""
+    """A row with an empty prompt or response is left out; the dataset is not refused."""
 
 
 def method_label(method: Optional[str]) -> str:
@@ -67,16 +67,35 @@ def _pick(columns: list[str], explicit: Optional[str], candidates: Iterable[str]
     return None
 
 
-def resolve_columns(method: str, column_names: Iterable[str], settings: dict) -> dict:
+def _holds_replies(feature: Any) -> bool:
+    """`accepted` can also be a flag, a vote count or a date; an unknown type goes by its name."""
+    turn = (
+        feature[0] if isinstance(feature, list) and feature else getattr(feature, "feature", None)
+    )
+    if turn is not None:
+        return isinstance(turn, dict) or type(turn).__name__ == "Json"
+    dtype = getattr(feature, "dtype", None)
+    return dtype is None or "string" in str(dtype)
+
+
+def resolve_columns(
+    method: str,
+    column_names: Iterable[str],
+    settings: dict,
+    features: Optional[dict] = None,
+) -> dict:
     """KTO reads {prompt, completion, label}, or paired chosen / rejected columns split into two rows."""
     columns = list(column_names or [])
     settings = settings or {}
     prompt = _pick(columns, settings.get("prompt_column"), PROMPT_COLUMN_CANDIDATES, "prompt")
-    chosen = _pick(columns, settings.get("chosen_column"), CHOSEN_COLUMN_CANDIDATES, "chosen")
-    rejected = _pick(
-        columns, settings.get("rejected_column"), REJECTED_COLUMN_CANDIDATES, "rejected"
-    )
-    if method == "kto":
+    paired = settings.get("chosen_column") or settings.get("rejected_column")
+    labelled = settings.get("completion_column") or settings.get("label_column")
+    if method == "kto" and paired and labelled:
+        raise PreferenceConfigError(
+            "KTO accepts only one response format. Clear either chosen_column and rejected_column "
+            "or completion_column and label_column."
+        )
+    if method == "kto" and not paired:
         completion = _pick(
             columns,
             settings.get("completion_column"),
@@ -86,21 +105,37 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
         label = _pick(columns, settings.get("label_column"), LABEL_COLUMN_CANDIDATES, "label")
         if completion is not None and label is not None:
             return {"prompt": prompt, "completion": completion, "label": label}
-        if chosen is not None and rejected is not None:
-            return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
+        if labelled:
+            missing = "completion" if completion is None else "label"
+            raise PreferenceConfigError(
+                f"KTO needs a {missing} column. Set preference.{missing}_column."
+            )
+
+    chosen = _pick(columns, settings.get("chosen_column"), CHOSEN_COLUMN_CANDIDATES, "chosen")
+    if not settings.get("chosen_column") and str(chosen).lower() == "accepted":
+        chosen = chosen if _holds_replies((features or {}).get(chosen)) else None
+    rejected = _pick(
+        columns, settings.get("rejected_column"), REJECTED_COLUMN_CANDIDATES, "rejected"
+    )
+    if chosen is not None and rejected is not None:
+        if chosen == rejected:
+            raise PreferenceConfigError("The chosen and rejected columns must differ.")
+        return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
+    if method == "kto":
+        if paired:
+            missing = "chosen" if chosen is None else "rejected"
+            raise PreferenceConfigError(
+                f"KTO needs a {missing} column. Set preference.{missing}_column."
+            )
         raise PreferenceConfigError(
             "KTO needs a completion column and a true / false label column (set preference.completion_column "
             "and preference.label_column), or paired chosen / rejected columns. Columns: "
             + ", ".join(columns)
         )
-    if chosen is None or rejected is None:
-        raise PreferenceConfigError(
-            f"{method_label(method)} needs a chosen and a rejected column; set preference.chosen_column and "
-            "preference.rejected_column. Columns: " + ", ".join(columns)
-        )
-    if chosen == rejected:
-        raise PreferenceConfigError("The chosen and rejected columns must differ.")
-    return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
+    raise PreferenceConfigError(
+        f"{method_label(method)} needs a chosen and a rejected column; set preference.chosen_column and "
+        "preference.rejected_column. Columns: " + ", ".join(columns)
+    )
 
 
 def _same_turn(left: dict, right: dict) -> bool:
@@ -448,7 +483,6 @@ def _without_reasoning(turn: dict) -> dict:
 
 
 def _repeats(turn: dict, prompt_turn: dict) -> bool:
-    """The same turn, though its reasoning and the whitespace around its text may differ."""
     left, right = (
         {**_without_reasoning(t), "content": t["content"].strip()} for t in (turn, prompt_turn)
     )
@@ -506,6 +540,19 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
     return messages[-1:]
 
 
+def _responses_system(values: tuple, prompts: list[list[dict]]) -> Optional[str]:
+    found = set()
+    for messages in filter(None, map(_messages, values)):
+        turns = _after_system(messages)
+        system = "" if turns is messages else messages[0]["content"].strip()
+        opens_on_reply = system and turns and turns[0]["role"] == "assistant"
+        if opens_on_reply or any(
+            _after_whole_prompt(turns, prompts, start) for start in range(len(turns))
+        ):
+            found.add(system)
+    return found.pop() or None if len(found) == 1 else None
+
+
 def _prompt_cell(example: dict, cols: dict) -> Any:
     value, context = example[cols["prompt"]], example.get(cols.get("context"))
     if isinstance(context, str) and context.strip() and isinstance(value, (str, type(None))):
@@ -526,10 +573,12 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
     if cols.get("prompt") is not None:
         raw = _prompt_cell(example, cols)
         prompts = _prompt_prefixes(example, cols, raw)
+        chosen, rejected = example[cols["chosen"]], example[cols["rejected"]]
+        system_prompt = system_prompt or _responses_system((chosen, rejected), prompts)
         return {
             "prompt": _prompt_messages(raw, system_prompt),
-            "chosen": _completion_after_prompt(example[cols["chosen"]], prompts),
-            "rejected": _completion_after_prompt(example[cols["rejected"]], prompts),
+            "chosen": _completion_after_prompt(chosen, prompts),
+            "rejected": _completion_after_prompt(rejected, prompts),
         }
     chosen_messages = _conversation(example[cols["chosen"]])
     rejected_messages = _conversation(example[cols["rejected"]])
@@ -553,10 +602,9 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
 def _kto_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict:
     if cols.get("prompt") is not None:
         raw = _prompt_cell(example, cols)
-        prompt = _prompt_messages(raw, system_prompt)
-        completion = _completion_after_prompt(
-            example[cols["completion"]], _prompt_prefixes(example, cols, raw)
-        )
+        prompts, value = _prompt_prefixes(example, cols, raw), example[cols["completion"]]
+        prompt = _prompt_messages(raw, system_prompt or _responses_system((value,), prompts))
+        completion = _completion_after_prompt(value, prompts)
     else:
         turns, completion = _split_conversation(example[cols["completion"]])
         if _is_empty(completion[0]):
@@ -595,7 +643,7 @@ def build_preference_dataset(
     if method not in METHODS:
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
     columns = list(getattr(dataset, "column_names", None) or [])
-    cols = resolve_columns(method, columns, settings)
+    cols = resolve_columns(method, columns, settings, getattr(dataset, "features", None))
     if not settings.get("prompt_column") and str(cols["prompt"]).lower() == "instruction":
         # Alpaca rows keep the text an instruction refers to in `input`; SFT and GRPO join them too.
         context = next((c for c in columns if c.lower() == "input"), None)
@@ -608,13 +656,12 @@ def build_preference_dataset(
     system_prompt = (settings.get("system_prompt") or "").strip() or None
     desc = f"Building {method_label(method)} pairs"
 
-    def _system(example):
-        return _row_system_prompt(example, system_prompt, cols.values())
-
+    # `datasets` keys its cache on this function's code, not its callees: edit it when the rows change.
     def _rows(example):
+        system = _row_system_prompt(example, system_prompt, cols.values())
         if method == "kto" and "completion" in cols:
-            return [_kto_row(example, cols, _system(example))]
-        row = _paired_row(example, cols, _system(example))
+            return [_kto_row(example, cols, system)]
+        row = _paired_row(example, cols, system)
         if method != "kto":
             return [row]
         return [

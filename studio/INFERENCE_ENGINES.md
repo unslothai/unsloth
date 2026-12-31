@@ -387,7 +387,10 @@ Inference engines**, then select it when loading the GGUF.
 
 Strata limits:
 - Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF`). Strata 0.2.28 rejects
-  a local copy of these files chosen by path ("not a model size Strata knows").
+  a local copy of these files chosen by path ("not a model size Strata knows"). Unsloth loads
+  a cached UD-IQ4_XS, UD-IQ3_XXS or UD-Q4_K_XL build by its Hub name, also when an API
+  request switches models. Other quantizations, incomplete downloads and copies outside
+  the Hugging Face cache are still refused.
 - When the build is in the Hugging Face cache, Strata reads it from there. The first load
   downloads Strata's engine (about 0.6 GB) and the draft layer (1.7 GB), and writes
   prepared files: about 27 GB for UD-Q4_K_XL. Later loads reuse them. Without a cached

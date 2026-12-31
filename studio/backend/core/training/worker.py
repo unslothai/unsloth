@@ -41,6 +41,7 @@ if sys.platform.startswith("linux") and "HSA_ENABLE_DXG_DETECTION" not in os.env
 
 logger = get_logger(__name__)
 from utils.child_stdio import utf8_child_env
+from utils.code_integrity import failed_import_message
 
 # A spawned interpreter does not inherit these process-wide patches.
 from utils.cpu_threads import install_openblas_runtime_cap
@@ -266,6 +267,11 @@ def _worker_hf_token(config: dict):
 
 FORCED_16BIT_WARNING = (
     "4-bit (QLoRA) is not available yet for this new model architecture, so it trains in 16-bit LoRA. "
+    "This uses more VRAM than a 4-bit load."
+)
+
+EMBEDDING_LORA_WARNING = (
+    "QLoRA is not available for embedding models, so this run trains with LoRA. "
     "This uses more VRAM than a 4-bit load."
 )
 
@@ -955,8 +961,9 @@ def _apply_diffusion_lm_overrides(trainer, config: dict) -> None:
 
 
 _NOTHING_TO_TRAIN = (
-    "Nothing to train: select at least one layer family (finetune_language_layers or "
-    "finetune_vision_layers) and at least one module type (finetune_attention_modules or "
+    "Nothing to train: select at least one layer family (finetune_language_layers, "
+    "finetune_vision_layers, or finetune_audio_layers for audio data) and at least one module type "
+    "(finetune_attention_modules or "
     "finetune_mlp_modules)."
 )
 
@@ -981,6 +988,24 @@ def _requests_all_linear(config: dict) -> bool:
     return False
 
 
+def _embedding_target_modules(config: dict, model):
+    """PEFT expands only the string "all-linear"; beside other names the names win, as for text models."""
+    from core.training.trainer import _STUDIO_DEFAULT_TARGETS
+
+    if _requests_all_linear(config):
+        return "all-linear"
+    targets = config.get("target_modules")
+    if not isinstance(targets, str):
+        targets = [module for module in targets or () if module != "all-linear"]
+    if targets and (isinstance(targets, str) or set(targets) != set(_STUDIO_DEFAULT_TARGETS)):
+        return targets
+    # Nobody picked these names, and BERT models such as bge-small call their layers differently.
+    leaves = {name.rpartition(".")[2] for name, _ in model.named_modules()}
+    if leaves.isdisjoint(_STUDIO_DEFAULT_TARGETS):
+        return "all-linear"
+    return targets or ["q_proj", "k_proj", "v_proj", "o_proj"]
+
+
 def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
     """Runs after pre_detect, which settles the branch, and before any weights load."""
     if config.get("training_type", "LoRA/QLoRA") != "LoRA/QLoRA":
@@ -990,6 +1015,10 @@ def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
     if _requests_all_linear(config):
         return  # get_peft_model turns all selectors on for this keyword.
     vision, language, attention, mlp = _finetune_selectors(config)
+    audio = config.get("finetune_audio_layers")
+    if audio is not None and getattr(trainer, "is_audio_vlm", False):
+        # Without images a vision tower gets no gradient.
+        vision = bool(audio or (vision and config.get("is_dataset_image")))
     # Mirror get_peft_regex's two guards: one layer family AND one module type.
     if not (vision or language) or not (attention or mlp):
         raise ValueError(_NOTHING_TO_TRAIN)
@@ -1235,6 +1264,14 @@ def _model_load_security_error(config: dict, load_target: str, hf_token: str | N
                 "security": decision.response_payload(),
             }
 
+    from core.inference.science_packages import (
+        add_what_model_code_imports,
+        add_what_model_types_import,
+    )
+
+    refusal = add_what_model_types_import(targets, hf_token)
+    if refusal:
+        return {"error": refusal}
     if not config.get("trust_remote_code", False):
         return None
 
@@ -1247,7 +1284,6 @@ def _model_load_security_error(config: dict, load_target: str, hf_token: str | N
         load_subdirs_by_target = consent_load_subdirs,
     )
     if not decision.blocked:
-        from core.inference.science_packages import add_what_model_code_imports
         refusal = add_what_model_code_imports(decision)
         return {"error": refusal} if refusal else None
     return {
@@ -2582,7 +2618,7 @@ def _mlx_audio_rows(
     from utils.datasets.audio_rows import (
         audio_transcription_messages,
         prepare_audio_vlm_image_column,
-        resolve_audio_columns,
+        require_audio_columns,
         resolve_audio_vlm_image_column,
     )
     from utils.datasets.cells import cell_text
@@ -2591,16 +2627,13 @@ def _mlx_audio_rows(
         raise RuntimeError(
             "No audio decoder is available: install the audio runtime (soundfile and PyAV)."
         )
-    columns = resolve_audio_columns(dataset, custom_format_mapping)
-    audio_col, text_col = columns["audio_col"], columns["text_col"]
-    if not audio_col or not text_col:
-        raise ValueError(
-            f"Audio dataset needs 'audio' and 'text' columns, got: {dataset.column_names}"
-        )
+    audio_col, text_col, speaker_col = require_audio_columns(
+        dataset, custom_format_mapping, "Audio"
+    )
     train_split = image_col is _RESOLVE_IMAGE_COLUMN
     if train_split:
         image_col = resolve_audio_vlm_image_column(
-            dataset, custom_format_mapping, audio_col, text_col, columns["speaker_col"]
+            dataset, custom_format_mapping, audio_col, text_col, speaker_col
         )
     elif image_col not in dataset.column_names:
         image_col = None
@@ -2632,16 +2665,30 @@ def _mlx_audio_rows(
     return rows, image_col
 
 
+def _mlx_training_size(model, processor, resize):
+    """fit(read) is the row that read() returns, with its pictures at the size MLXTrainer uses."""
+    if resize is not None or getattr(processor, "image_processor", None) is None:
+        return None
+    try:
+        from unsloth_zoo.mlx.utils import _resolve_vlm_image_size, _vlm_rows_at_training_size
+    except ImportError:  # an older unsloth-zoo
+        return None
+    return _vlm_rows_at_training_size(
+        _resolve_vlm_image_size(None, getattr(model, "_config", {}), processor)
+    )
+
+
 def _adapt_for_mlx_vlm(
     items,
     resize = None,
     image_layout = None,
     hub = None,
     turn_fields = False,
+    fit = None,
 ):
-    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried."""
-    adapted = []
-    for item in items:
+    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried. With fit, a list gives its rows away."""
+
+    def adapt(item):
         images = []
         videos = []
         messages = []
@@ -2717,8 +2764,20 @@ def _adapt_for_mlx_vlm(
                 'every {"type": "video"} part needs a clip in the same message '
                 "or a video in the row's video column."
             )
-        adapted.append(out)
-    return adapted
+        return out
+
+    if fit is None or not hasattr(items, "__getitem__"):
+        return [adapt(item) for item in items]
+
+    def taken(index):
+        item = items[index]
+        if isinstance(items, list):
+            items[index] = None  # or it keeps the original picture
+        return adapt(item)
+
+    # A broken picture's error is a cycle that holds the formatter's rows, and fit leaves held pictures.
+    gc.collect()
+    return [fit(lambda: taken(index)) for index in range(len(items))]
 
 
 def _own_mlx_video_values(value, hub = None):
@@ -3099,7 +3158,9 @@ def _setup_mlx_tracking(trainer, config, send):
                 # Keep the authenticated subject out of W&B run config (mirrors _sanitize_db_config).
                 _wandb_sensitive = {"hf_token", "wandb_token", "s3_config", "subject"}
                 return _wandb.init(
-                    project = config.get("wandb_project") or "unsloth-mlx",
+                    project = config.get("wandb_project")
+                    or os.environ.get("WANDB_PROJECT")
+                    or "unsloth-mlx",
                     config = {k: v for k, v in config.items() if k not in _wandb_sensitive},
                     reinit = True,
                 )
@@ -3416,7 +3477,7 @@ def _run_mlx_training(
         from utils.datasets.saved import load_saved_dataset
 
         if len(file_paths) == 1:
-            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]))
+            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]), splits)
             if saved is not None:
                 return saved
         all_files = _resolve_mlx_local_dataset_files(file_paths, splits)
@@ -3752,11 +3813,17 @@ def _run_mlx_training(
                     else None
                 )
                 dataset = _adapt_for_mlx_vlm(
-                    dataset, resize = vision_image_size, image_layout = image_layout
+                    dataset,
+                    resize = vision_image_size,
+                    image_layout = image_layout,
+                    fit = _mlx_training_size(model, tokenizer, vision_image_size),
                 )
                 if eval_dataset is not None:
                     eval_dataset = _adapt_for_mlx_vlm(
-                        eval_dataset, resize = vision_image_size, image_layout = image_layout
+                        eval_dataset,
+                        resize = vision_image_size,
+                        image_layout = image_layout,
+                        fit = _mlx_training_size(model, tokenizer, vision_image_size),
                     )
         elif is_vlm:
             from utils.datasets.format_conversion import _HubClips
@@ -3781,11 +3848,12 @@ def _run_mlx_training(
                     else None
                 )
                 dataset = _adapt_for_mlx_vlm(
-                    vlm_info["dataset"],
+                    vlm_info.pop("dataset"),
                     resize = vision_image_size,
                     image_layout = vision_image_layout,
                     hub = clip_hub,
                     turn_fields = vlm_info.get("detected_format") == "sharegpt_with_images",
+                    fit = _mlx_training_size(model, tokenizer, vision_image_size),
                 )
             else:
                 errors = vlm_info.get("errors", [])
@@ -3809,11 +3877,12 @@ def _run_mlx_training(
                         else None
                     )
                     eval_dataset = _adapt_for_mlx_vlm(
-                        ev_info["dataset"],
+                        ev_info.pop("dataset"),
                         resize = vision_image_size,
                         image_layout = vision_image_layout,
                         hub = clip_hub,
                         turn_fields = ev_info.get("detected_format") == "sharegpt_with_images",
+                        fit = _mlx_training_size(model, tokenizer, vision_image_size),
                     )
                 else:
                     eval_errors = ev_info.get("errors", [])
@@ -4528,6 +4597,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
 
     from utils.security.hub_data_files import install as guard_hub_data_files
     from utils.security.dataset_media import allow_dataset_repos, install as guard_dataset_media
+    from utils.security.dataset_media import restore_after_unsloth_import
 
     guard_hub_data_files()
     guard_dataset_media()
@@ -4654,9 +4724,10 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     from utils.hardware import hardware as _hw
 
     _hw.detect_hardware()
-    if _hw.trains_on_cpu(_hw.CHAT_ONLY_REASON):
-        # Studio's verdict wins over the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1 and zoo's own CPU refusals.
-        os.environ["UNSLOTH_FORCE_CPU"] = "1"
+    # The CPU backend has no decision or embedding trainer; in Docker they run through UNSLOTH_ALLOW_CPU.
+    _hw.use_cpu_backend_without_a_gpu(
+        keep_allow_cpu = bool(config.get("is_decision") or config.get("is_embedding"))
+    )
     if mlx_backend_requested or should_use_mlx_training_backend(device = _hw.DEVICE):
         diffusion_error = _mlx_diffusion_lm_error(config, model_load_target)
         if diffusion_error:
@@ -5183,6 +5254,8 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             sys.path.insert(0, backend_path)
 
         from core.training.trainer import UnslothTrainer
+
+        restore_after_unsloth_import()
         from utils.paths import (
             ensure_dir,
             resolve_output_dir,
@@ -5207,7 +5280,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
         event_queue.put(
             {
                 "type": "error",
-                "error": str(exc) if layout_refusal else f"Failed to import ML libraries: {exc}",
+                "error": str(exc) if layout_refusal else failed_import_message(exc, "Training"),
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             }
@@ -5779,6 +5852,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             success = trainer.prepare_model_for_training(
                 use_lora = True,
                 target_modules = cpt_target_modules,
+                auto_vision_targets = config.get("auto_vision_targets", False),
                 modules_to_save = _wants or None,
                 lora_r = config.get("lora_r", 128),
                 lora_alpha = config.get("lora_alpha", 32),
@@ -5798,7 +5872,9 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 finetune_language_layers = config.get("finetune_language_layers", True),
                 finetune_attention_modules = config.get("finetune_attention_modules", True),
                 finetune_mlp_modules = config.get("finetune_mlp_modules", True),
+                finetune_audio_layers = config.get("finetune_audio_layers"),
                 target_modules = config.get("target_modules"),
+                auto_vision_targets = config.get("auto_vision_targets", False),
                 lora_r = config.get("lora_r", 16),
                 lora_alpha = config.get("lora_alpha", 16),
                 lora_dropout = config.get("lora_dropout", 0.0),
@@ -6332,7 +6408,7 @@ def _create_embedding_progress_callback(
                     "eta_seconds": eta,
                     "session_start_step": self._start_step,
                     "grad_norm": logs.get("grad_norm"),
-                    "num_tokens": getattr(state, "num_input_tokens_seen", None),
+                    "num_tokens": getattr(state, "num_input_tokens_seen", None) or None,
                     "eval_loss": logs.get("eval_loss"),
                     "status_message": "" if should_stop() else startup.log(logs) or "",
                     "ts": time.time(),
@@ -6361,6 +6437,97 @@ def _csv_number(cell):
     return None if text in _NA_CELLS else float(text)
 
 
+_EMBEDDING_SCORE_COLUMNS = ("score", "scores", "label", "labels")
+
+
+def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
+    """The column that says how similar a text pair is, or a warning when it cannot say it."""
+    names = list(dataset.column_names)
+    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
+    if column is None or len(names) != 3:
+        return None, None
+    values = dataset.unique(column)
+    for value in values:
+        if not isinstance(value, (bool, int, float)) or not math.isfinite(value):
+            raise ValueError(
+                f"The '{column}' column must hold a number in every row, but one row has "
+                f"{'no value' if value is None else repr(value)}. Correct or remove such rows, "
+                "or remove the column if all pairs are matches."
+            )
+    # One value for all pairs tells none apart: the pairs are matches, as without the column.
+    if len(values) < 2:
+        if values and values[0] <= 0:
+            return None, (
+                f"The '{column}' column is {values[0]} in every row, which tells no pair from "
+                "another, so every pair is trained as a match."
+            )
+        return None, None
+    if column in ("label", "labels"):
+        classes = getattr(dataset.features[column], "names", None)
+        if classes:
+            # Class 1 can be the non-match: "not_entailment", "different", "negative".
+            non_match = ("no", "un", "dis", "diff", "contra", "neg", "neu", "mis", "false", "irr")
+            similar = len(classes) == 2 and not classes[1].lower().startswith(non_match)
+        else:
+            similar = {-1, 0, 1}.issuperset(values) or any(value % 1 for value in values)
+        if not similar:
+            return None, (
+                f"The '{column}' column holds class numbers, not similarity scores, so every pair "
+                "is trained as a match. Keep only the matching pairs, or name the column 'score' "
+                "if a higher number means more similar texts."
+            )
+    return column, None
+
+
+def _embedding_scores(dataset, eval_dataset):
+    """Both datasets as the loss for scores needs them, the score column and what to tell the user."""
+    warnings = []
+    names = list(dataset.column_names)
+    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
+    keep = ["sentence1", "sentence2", column]
+    unused = [name for name in names if name not in keep]
+    third_text = any(re.match(r"sentence_?\d+$|(hard_?)?neg", name.lower()) for name in unused)
+    pair = {"sentence1", "sentence2"}
+    if column and pair.issubset(names) and not third_text:
+        # The trainer would read an id or a genre as one more text.
+        if unused:
+            warnings.append(
+                f"Training uses the columns {', '.join(keep)}. Not used: {', '.join(unused)}."
+            )
+            dataset = dataset.select_columns(keep)
+        if eval_dataset is not None and pair.issubset(eval_dataset.column_names):
+            eval_dataset = eval_dataset.select_columns(
+                [name for name in eval_dataset.column_names if name in keep]
+            )
+    column, warning = _embedding_score_column(dataset)
+    if warning:
+        warnings.append(warning)
+    if eval_dataset is not None:
+        eval_column, _ = _embedding_score_column(eval_dataset)
+        # Few rows can look different: all scores equal, or class numbers without the third class.
+        if column not in eval_dataset.column_names if column else eval_column and not warning:
+            eval_dataset = None
+            warnings.append(
+                f"Only the {'training' if column else 'evaluation'} data has scores in a "
+                f"'{column or eval_column}' column. Training will continue without evaluation."
+            )
+    return dataset, eval_dataset, column, warnings
+
+
+def _embedding_score_loss(model, scores):
+    """Trains the cosine similarity of a pair towards its score; 0 to 5 or 0 to 100 become 0 to 1."""
+    import torch
+    from sentence_transformers.losses import CosineSimilarityLoss
+
+    highest = max(1.0, *(abs(float(score)) for score in scores))
+
+    class ScoreError(torch.nn.Module):
+        def forward(self, similarity, score):
+            return torch.nn.functional.mse_loss(similarity, score / highest)
+
+    return CosineSimilarityLoss(model, loss_fct = ScoreError())
+
+
 def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> None:
     import math
 
@@ -6376,8 +6543,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         from core.import_guards import ensure_real_packages
 
         ensure_real_packages("unsloth_zoo", "unsloth")
-        from unsloth import FastSentenceTransformer, is_bfloat16_supported
+        from unsloth import FastSentenceTransformer
         from unsloth.optimizers.muon import build_training_args
+        from utils.security.dataset_media import restore_after_unsloth_import
+
+        restore_after_unsloth_import()
         from sentence_transformers import (
             SentenceTransformerTrainer,
             SentenceTransformerTrainingArguments,
@@ -6391,8 +6561,12 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         event_queue.put(
             {
                 "type": "error",
-                "error": f"Failed to import embedding libraries: {e}. "
-                "Ensure 'sentence_transformers' and 'unsloth' are installed.",
+                "error": failed_import_message(
+                    e,
+                    "Training",
+                    f"Failed to import embedding libraries: {e}. "
+                    "Ensure 'sentence_transformers' and 'unsloth' are installed.",
+                ),
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             }
@@ -6485,6 +6659,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     loaded_model_for_provenance = model
+    from core.training.provenance import _loaded_model_is_4bit
+
+    if use_lora and config.get("load_in_4bit_forced_16bit") and not _loaded_model_is_4bit(model):
+        event_queue.put({"type": "warning", "message": EMBEDDING_LORA_WARNING, "ts": time.time()})
     if _should_stop:
         event_queue.put({"type": "complete", "output_dir": None, "ts": time.time()})
         return
@@ -6523,8 +6701,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             model = FastSentenceTransformer.get_peft_model(
                 model,
                 r = config.get("lora_r", 32),
-                target_modules = config.get("target_modules")
-                or ["q_proj", "k_proj", "v_proj", "o_proj"],
+                target_modules = _embedding_target_modules(config, model),
                 lora_alpha = config.get("lora_alpha", 64),
                 lora_dropout = config.get("lora_dropout", 0.0),
                 bias = "none",
@@ -6561,6 +6738,13 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             from utils.paths import dataset_files_in_dir
 
             csv_text_columns.clear()
+            if len(dataset_paths) == 1:
+                from utils.datasets.saved import load_saved_dataset
+                saved = load_saved_dataset(
+                    os.path.join(str(datasets_root()), dataset_paths[0]), splits
+                )
+                if saved is not None:
+                    return saved
             all_files: list[str] = []
             for dataset_file in dataset_paths:
                 file_path = (
@@ -6756,7 +6940,23 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     ):
         return
 
-    loss = MultipleNegativesRankingLoss(model)
+    # The default loss ignores a score and pulls every pair together, also those marked as different.
+    try:
+        dataset, eval_dataset, score_column, score_warnings = _embedding_scores(
+            dataset, eval_dataset
+        )
+    except ValueError as e:
+        event_queue.put({"type": "error", "error": str(e), "stack": "", "ts": time.time()})
+        return
+    for message in score_warnings:
+        event_queue.put({"type": "warning", "message": message, "ts": time.time()})
+    if score_column:
+        loss = _embedding_score_loss(model, dataset.unique(score_column))
+        score_note = f" (on the scores in the '{score_column}' column)"
+        logger.info("Embedding training%s", score_note)
+    else:
+        loss = MultipleNegativesRankingLoss(model)
+        score_note = ""
 
     _send_status(event_queue, "Configuring training...")
     try:
@@ -6785,48 +6985,37 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     _emit_output_dir(event_queue, output_dir)
 
     num_epochs = config.get("num_epochs", 2)
+    num_epochs = num_epochs if num_epochs > 0 else 2
     batch_size = config.get("batch_size", 256)
     gradient_accumulation_steps = config.get("gradient_accumulation_steps", 1)
     max_steps_val = config.get("max_steps", 0)
-    save_steps_val = config.get("save_steps", 0)
-    warmup_ratio = config.get("warmup_ratio", 0.03)
-    warmup_steps_val = config.get("warmup_steps")
     log_frequency = config.get("log_frequency", 50)
 
     from core.training.early_stopping import attach_early_stopping, early_stopping_summary
-    from core.training.trainer import _drop_hf_stdout_callbacks, _hf_stdout_progress_disabled
-    from core.training.training import _optimizer_overrides, apply_save_strategy
+    from core.training.trainer import (
+        _base_training_args,
+        _drop_hf_stdout_callbacks,
+        _set_wandb_env,
+        _warmup_args,
+    )
 
-    training_args_kwargs = {
-        "output_dir": output_dir,
-        "per_device_train_batch_size": batch_size,
+    settings = {
+        **config,
+        "num_epochs": num_epochs,
+        "batch_size": batch_size,
         "gradient_accumulation_steps": gradient_accumulation_steps,
         "learning_rate": lr_value,
-        "fp16": not is_bfloat16_supported(),
-        "bf16": is_bfloat16_supported(),
-        "logging_steps": 1,
-        "report_to": ["wandb"] if config.get("enable_wandb") else "none",
-        "lr_scheduler_type": config.get("lr_scheduler_type", "linear"),
-        "batch_sampler": BatchSamplers.NO_DUPLICATES,
-        "optim": config.get("optim", "adamw_8bit"),
-        "weight_decay": config.get("weight_decay", 0.001),
-        "seed": config.get("random_seed", 3407),
-        # stdout goes to the server log, and the embedding progress callback already publishes the bar.
-        "disable_tqdm": _hf_stdout_progress_disabled(),
     }
-    training_args_kwargs.update(_optimizer_overrides(config))
-
-    if max_steps_val and max_steps_val > 0:
-        training_args_kwargs["max_steps"] = max_steps_val
-    else:
-        training_args_kwargs["num_train_epochs"] = num_epochs if num_epochs > 0 else 2
-
-    if warmup_ratio is not None and warmup_ratio > 0:
-        training_args_kwargs["warmup_ratio"] = warmup_ratio
-    elif warmup_steps_val is not None and warmup_steps_val > 0:
-        training_args_kwargs["warmup_steps"] = warmup_steps_val
-
-    apply_save_strategy(training_args_kwargs, save_steps_val, config.get("save_total_limit", 2))
+    training_args_kwargs = {
+        **_base_training_args(settings, output_dir),
+        **_warmup_args(
+            config.get("warmup_steps") or None, config.get("warmup_ratio", 0.03) or None
+        ),
+        # A text used twice is a false negative for the default loss only.
+        "batch_sampler": BatchSamplers.BATCH_SAMPLER
+        if score_column
+        else BatchSamplers.NO_DUPLICATES,
+    }
 
     if eval_dataset is not None:
         training_args_kwargs["eval_strategy"] = "steps"
@@ -6838,14 +7027,13 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     if max_steps_val and max_steps_val > 0:
         total_steps = max_steps_val
     else:
-        effective_epochs = num_epochs if num_epochs > 0 else 2
         len_dataloader = math.ceil(len(dataset) / batch_size)
         steps_per_epoch = max(
             len_dataloader // gradient_accumulation_steps
             + int(len_dataloader % gradient_accumulation_steps > 0),
             1,
         )
-        total_steps = steps_per_epoch * effective_epochs
+        total_steps = steps_per_epoch * num_epochs
 
     progress_callback = _create_embedding_progress_callback(
         event_queue,
@@ -6854,9 +7042,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         should_stop = lambda: _should_stop,
     )
 
-    _send_status(event_queue, "Starting embedding training...")
+    _send_status(event_queue, f"Starting embedding training{score_note}...")
     early_stopping = None
     try:
+        # Before the trainer is built: it sets an unset WANDB_PROJECT to its own name.
+        _set_wandb_env(config, keep_variable = True)
         trainer = SentenceTransformerTrainer(
             model = model,
             train_dataset = dataset,
@@ -6931,7 +7121,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             "type": "complete",
             "output_dir": output_dir,
             "status_message": " ".join(
-                ["Embedding training completed", early_stopping_summary(early_stopping)]
+                [
+                    f"Embedding training completed{score_note}",
+                    early_stopping_summary(early_stopping),
+                ]
             ).strip(),
             "ts": time.time(),
         }

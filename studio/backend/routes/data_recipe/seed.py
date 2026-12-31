@@ -25,6 +25,7 @@ from anyio import CancelScope, CapacityLimiter, Lock as _AnyioLock, to_thread
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File as FastAPIFile, Form
 
 from auth.authentication import allow_ambient_hf_token
+from core.data_recipe import packages
 from core.data_recipe.jsonable import to_preview_jsonable
 from hub.services.datasets.local_options import (
     _sharded_splits,
@@ -40,6 +41,7 @@ from loggers import get_logger
 from utils.code_integrity import refused_library_message
 from utils.paths.lazy import LazyPath
 from utils.paths import ensure_dir, seed_uploads_root, unstructured_uploads_root
+from utils.security.parquet_brotli import BrotliParquetRefused
 from utils.utils import log_and_http_error
 from utils.upload_limits import (
     LOCAL_SEED_UPLOAD_MAX_BYTES,
@@ -68,10 +70,12 @@ _CHUNKING: Any = None
 def _chunking() -> Any:
     global _CHUNKING
     if _CHUNKING is None:
+        final = packages.installed()
         try:
             from data_designer_unstructured_seed import chunking
         except ImportError:
-            _CHUNKING = False
+            if final:
+                _CHUNKING = False
         else:
             _CHUNKING = chunking
     return _CHUNKING or None
@@ -957,7 +961,7 @@ def _read_preview_rows_from_local_file(path: Path, preview_size: int) -> list[di
         raise log_and_http_error(
             exc,
             422,
-            "seed inspect failed",
+            str(exc) if isinstance(exc, BrotliParquetRefused) else "seed inspect failed",
             event = "data_recipe.seed.local_preview_failed",
             log = logger,
         ) from exc
@@ -1141,7 +1145,7 @@ def inspect_seed_dataset(
             raise log_and_http_error(
                 exc,
                 422,
-                "seed inspect failed",
+                str(exc) if isinstance(exc, BrotliParquetRefused) else "seed inspect failed",
                 event = "data_recipe.seed.hf_preview_failed",
                 log = logger,
             ) from exc
@@ -1569,6 +1573,7 @@ def inspect_seed_upload(payload: SeedInspectUploadRequest) -> SeedInspectRespons
         _validate_safe_id(payload.block_id, "block_id")
         for fid in payload.file_ids:
             _validate_safe_id(fid, "file_id")
+        packages.require()
         preview_rows, total_rows = _read_preview_rows_from_multi_files(
             block_id = payload.block_id,
             file_ids = payload.file_ids,
@@ -1603,6 +1608,7 @@ def inspect_seed_upload(payload: SeedInspectUploadRequest) -> SeedInspectRespons
                 status_code = 400,
                 detail = f"unsupported file type: {ext}. allowed: {allowed}",
             )
+        packages.require()
     else:
         if ext not in LOCAL_UPLOAD_EXTS:
             allowed = ", ".join(sorted(LOCAL_UPLOAD_EXTS))

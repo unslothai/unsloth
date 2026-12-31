@@ -446,6 +446,7 @@ from .utils.ulysses_qwen4 import (
     QWEN4_MODEL_TYPES,
     is_ulysses_qwen4_attention,
     is_ulysses_qwen4_table_layer,
+    needs_newer_transformers,
     wrap_qwen4_attention_forward,
     wrap_qwen4_table_layer,
 )
@@ -582,7 +583,10 @@ def _hybrid_config_blocker(model) -> Optional[str]:
         for m in model.modules()
     ):
         # Experts run only when routed; unused ones stall DDP if find_unused_parameters is off.
-        return "sparse MoE layers with per-expert modules (transformers 4.x Qwen3-Next)"
+        return (
+            "sparse MoE layers with per-expert modules, as transformers 4 builds them (transformers 5 fuses them: "
+            "pip install -U transformers, or drop cp)"
+        )
     return None
 
 
@@ -783,7 +787,8 @@ def _router_aux_scale(trainer, size: int) -> float:
 
     inner = _router_loss_owner(getattr(trainer, "model", None))
     if inner is not None and any(
-        "unsloth_ga_scale_aux_loss" in fn.__code__.co_names for fn in _forward_functions(inner)
+        "unsloth_ga_scale_aux_loss" in fn.__code__.co_names + fn.__code__.co_freevars
+        for fn in _forward_functions(inner)
     ):
         return 1.0
     compute_loss = getattr(type(trainer), "compute_loss", None)
@@ -1103,6 +1108,7 @@ class ContextParallelManager:
         None  # set by _install_cp_router_aux: the router aux loss is formed over the cp group
     )
     router_aux_full_mask = False
+    _peers = None
     in_training_step = (
         False  # inside Trainer.training_step (the loss there is multiplied by the world size)
     )
@@ -1134,6 +1140,9 @@ class ContextParallelManager:
             self.mesh = layout.cp_mesh
             return
         self.layout = None
+        from .nccl_env import share_default_group_timeout
+
+        share_default_group_timeout()
         world_size = dist.get_world_size()
         # FSDP2 shards over dp_shard x cp; CP peers see other tokens, so grads reduce like DP.
         self.device_mesh = DeviceMesh(
@@ -1148,6 +1157,15 @@ class ContextParallelManager:
     @property
     def group(self):
         return self.mesh.get_group()
+
+    @property
+    def peers(self):
+        """The process group of the ranks that hold the same rows (_row_copies)."""
+        if self.layout is None or self.layout.tp == 1:
+            return self.group
+        if self._peers is None:
+            self._peers = self.layout.mesh()[("cp", "tp")]._flatten("cp_tp").get_group()
+        return self._peers
 
     def attach_attention_hooks(self, model: torch.nn.Module) -> None:
         self._ring_float32 = _compute_dtype(model) == torch.float32
@@ -1320,10 +1338,10 @@ class ContextParallelManager:
         pad = (-seq_len) % (self.size * self.align if ulysses else 2 * self.size)
         padded = self.__dict__.get("_padded_input_ids")
         prepared = not pad and padded is not None and padded[0]() is input_ids
-        # Before alignment padding and sharding: LongRoPE picks its factors from the caller's positions.
+        self.caller_seq_len = padded[1] if prepared else seq_len
         positions = inputs.get("position_ids")
         self.position_bound = (
-            positions[:, : padded[1] if prepared else seq_len].amax()
+            positions[:, : self.caller_seq_len].amax()
             if isinstance(positions, torch.Tensor)
             else None
         )
@@ -1487,6 +1505,68 @@ class ContextParallelManager:
             self.full_attention_mask = None
             self._media_shard = None
 
+    def shard_decoder_batch(self, kwargs: dict) -> tuple:
+        names = ("input_ids", "attention_mask", "position_ids", "packed_seq_lengths")
+        batch = {name: kwargs.get(name) for name in names}
+        self._prepare_inputs(batch)
+        state = {
+            "positions": batch["position_ids"],
+            "bound": getattr(self, "position_bound", None),
+            "packed": batch["packed_seq_lengths"],
+        }
+        self._ulysses_shard(batch)
+        self._clear_real_tokens()
+        # Right padding only (checked): attention never reads the mask.
+        batch["attention_mask"] = self.full_attention_mask = None
+        rest = {k: v for k, v in kwargs.items() if k not in names}
+        if rest.get("ple_input_ids") is not None:
+            # Qwen4's multimodal class embeds first and hands its n-gram table the token ids apart.
+            local = batch["input_ids"].shape[1]
+            rest["ple_input_ids"] = self._own_shard(rest["ple_input_ids"], local)
+        return {**rest, **{k: v for k, v in batch.items() if v is not None}}, state
+
+    def _own_shard(self, rows, local):
+        rows = torch.nn.functional.pad(rows, (0, local * self.size - rows.shape[1]))
+        start = self.mesh.get_local_rank() * local
+        return rows[:, start : start + local].contiguous()
+
+    @contextlib.contextmanager
+    def stage_scope(self, state: dict, start: int, rows: int) -> Iterator[None]:
+        """Ulysses on for `rows` rows from `start` of shard_decoder_batch's call, forward or backward."""
+        global _ACTIVE_MANAGER
+        previous, _ACTIVE_MANAGER = _ACTIVE_MANAGER, self
+        self.packed_seq_lengths = state["packed"]
+        positions = state["positions"]
+        self.full_position_ids = (
+            positions if positions.shape[0] == 1 else positions[start : start + rows]
+        )
+        self.position_bound = state["bound"]
+        try:
+            yield
+        finally:
+            _ACTIVE_MANAGER = previous
+            self.packed_seq_lengths = self.full_position_ids = None
+
+    @contextlib.contextmanager
+    def stage_batch(
+        self,
+        inputs: dict,
+        rows: int,
+        real_tokens: Optional[str] = None,
+    ) -> Iterator[None]:
+        inputs.pop("packed_seq_lengths", None)
+        real = inputs.pop(real_tokens, None)
+        if real_tokens is not None and real is None:
+            real = inputs.get("attention_mask")
+            real = torch.ones_like(inputs["input_ids"]) if real is None else real
+        with self.apply(inputs):
+            if real is not None:
+                inputs[real_tokens] = self._own_shard(real, inputs["input_ids"].shape[1])
+            inputs.pop("attention_mask", None)
+            self.full_attention_mask = None
+            self.full_position_ids = self.full_position_ids[:rows].expand(rows, -1)
+            yield
+
     @contextlib.contextmanager
     def apply(self, inputs: dict) -> Iterator[None]:
         self._prepare_inputs(inputs)
@@ -1604,6 +1684,23 @@ def _gather_cp_shard_scalars(accelerator, size: int) -> None:
 
     accelerator.gather_for_metrics = gather_for_metrics
     accelerator._unsloth_cp_shard_scalars = True
+
+
+def _gather_shared_row_scalars(accelerator, copies: int) -> None:
+    """DPO peers hold the same whole rows: keep one scalar per data parallel rank, so token counts are not repeated."""
+    gather_metrics = accelerator.gather_for_metrics
+
+    @functools.wraps(gather_metrics)
+    def gather_for_metrics(input_data, *args, **kwargs):
+        if not isinstance(input_data, torch.Tensor) or input_data.ndim or args or kwargs:
+            return gather_metrics(input_data, *args, **kwargs)
+        gathered = accelerator.gather(input_data)[::copies]
+        state = accelerator.gradient_state
+        if state.end_of_dataloader and state.remainder > 0:
+            gathered = gathered[: state.remainder]
+        return gathered
+
+    accelerator.gather_for_metrics = gather_for_metrics
 
 
 def _is_fsdp2(accelerator, distributed_type: str) -> bool:
@@ -2056,12 +2153,28 @@ def _positional_config_to_keyword(
     return (), out
 
 
+def _pipeline_owns_cp() -> bool:
+    layout = _composed_layout(_env_cp_size())
+    return layout is not None and layout.pp > 1
+
+
+def _env_cp_size() -> int:
+    from .parallel_env import env_cp_size
+    return env_cp_size()
+
+
 def _inject_env_cp(config, kwargs, requested: int, trainer_name: str) -> int:
     """Moves the env cp size / backend into the trainer arguments; returns the cp size the trainer will get."""
     from .parallel_env import env_cp_backend, env_cp_size
 
     size = env_cp_size()
     backend = env_cp_backend()
+    if size > 1 and requested in (1, size) and _pipeline_owns_cp():
+        # The pipeline step cuts the rows itself (models/pp_env.py); the trainer runs as without context parallel.
+        kwargs.pop("context_parallel_size", None)
+        if (getattr(config, "context_parallel_size", None) or 1) > 1:
+            config.context_parallel_size = 1
+        return 1
     if config is not None and not _declares_cp_fields(config):
         # Unsloth's wrapper rebuilds plain TrainingArguments via to_dict(), dropping attributes set here: use kwargs.
         config = None
@@ -2227,11 +2340,15 @@ def _ngram_table_blocker(config) -> Optional[str]:
     return None
 
 
-def _ngram_tables_take_a_shard(model) -> bool:
-    """Whether every n-gram table layer gets the tokens before its shard."""
+def _ngram_tables_take_a_shard(model, stage = False) -> bool:
+    """Whether every n-gram table layer gets the tokens before its shard. A pipeline `stage` may hold none."""
     if any(is_deepseek_v41_text_model(m) for m in _modules(model)):
         return True
     tables = [m for m in _modules(model) if type(m).__name__.endswith("PLELayer")]
+    if stage and not tables:
+        config = getattr(model, "config", None)
+        text = getattr(config, "text_config", None) or config
+        return getattr(text, "model_type", None) in QWEN4_MODEL_TYPES
     return bool(tables) and all(is_ulysses_qwen4_table_layer(m) for m in tables)
 
 
@@ -2245,10 +2362,11 @@ def _check_cp_model(
     backend: str,
     allow_hybrids: bool = True,
     tp: int = 1,
+    stage: bool = False,
 ) -> None:
     model_config = getattr(model, "config", None)
     table = _ngram_table_blocker(model_config)
-    if table is not None and not _ngram_tables_take_a_shard(model):
+    if table is not None and not _ngram_tables_take_a_shard(model, stage):
         raise NotImplementedError(
             f"Unsloth: context parallelism does not support n-gram lookup tables ({table}): their hashes read "
             "the tokens before each position, which a sequence shard boundary would cut off."
@@ -2292,6 +2410,12 @@ def _check_cp_model(
             "Unsloth: this model trains with SFTTrainer under context parallelism, but not yet with DPO or GRPO."
         )
     if not _supports_context_parallel(model, backend):
+        if backend == "ulysses" and needs_newer_transformers(model):
+            import transformers
+            raise NotImplementedError(
+                "Unsloth: context parallelism on this model needs transformers 5.26 or newer, not "
+                f"{transformers.__version__}. Upgrade with: pip install 'transformers>=5.26'"
+            )
         raise NotImplementedError(
             "Unsloth: context parallelism supports Unsloth's fast attention (Llama-style, Qwen3, Mistral, Granite, "
             "Cohere) with either backend, and with Ulysses any Hugging Face attention model (attention through "
@@ -3258,6 +3382,7 @@ def attach_rl_hooks(manager, model) -> None:
     decoders = _decoders(model)
     if not decoders:
         raise NotImplementedError("Unsloth: context parallelism could not find the text decoder.")
+    manager.shard_at_decoder = True
     for decoder in decoders:
         decoder._unsloth_cp_rl_manager = manager
         decoder._unsloth_cp_rl_takes_use_cache = _accepts_keyword(decoder.forward, "use_cache")
@@ -3283,6 +3408,12 @@ def _manager_scope(manager) -> Iterator[None]:
         yield
     finally:
         _activate(previous)
+
+
+def _row_copies(manager) -> int:
+    """Ranks holding the same rows: cp peers, times the tensor parallel ranks of a composed layout."""
+    layout = getattr(manager, "layout", None)
+    return manager.size * (layout.tp if layout is not None else 1)
 
 
 def _map_leaves(
@@ -3323,8 +3454,8 @@ class _OnDevice:
 
 
 def _broadcast_from_group_root(obj, manager, device):
-    """CP rank 0 sends its object (tensors through CPU) so every peer scores the same samples."""
-    group = manager.group
+    """The group's first rank sends its object so all peers (cp and tp under cp x tp) score the same samples."""
+    group = getattr(manager, "peers", None) or manager.group
     src = dist.get_global_rank(group, 0)
     payload = [_map_leaves(obj, _OnDevice) if dist.get_rank() == src else None]
     dist.broadcast_object_list(payload, src = src, group = group)
@@ -3355,6 +3486,22 @@ def _generation_is_collective(trainer, manager) -> bool:
     return is_native_fsdp2(getattr(trainer, "model", None))
 
 
+def _uses_vllm(trainer) -> bool:
+    return bool(getattr(trainer, "use_vllm", False) or getattr(trainer.args, "use_vllm", False))
+
+
+def _vllm_beside_shards(trainer) -> bool:
+    """vLLM while TP, PP or EP shards the model: those ranks need the same completions, but each would sample its own."""
+    model = getattr(trainer, "model", None)
+    engine = getattr(model, "vllm_engine", None)
+    return bool(
+        getattr(engine, "_unsloth_tensor_parallel", None)
+        or getattr(engine, "_unsloth_expert_parallel", None)
+        or _model_parallel_axes(model)
+        or _expert_parallel_size(model) > 1
+    )
+
+
 def _generation_share(trainer, prompts, args, kwargs, manager):
     """This peer's slice of whole generation groups, or None for the root to generate them all."""
     import os
@@ -3372,7 +3519,7 @@ def _generation_share(trainer, prompts, args, kwargs, manager):
     if (
         getattr(trainer, "environment_factories", None)
         or getattr(trainer, "environments", None)
-        or getattr(trainer, "use_vllm", False)
+        or (_uses_vllm(trainer) and _vllm_beside_shards(trainer))
     ):
         return None
     if not isinstance(prompts, list) or _generation_is_collective(trainer, manager):
@@ -3483,8 +3630,8 @@ def _check_same_prompts(prompts, manager) -> None:
     import pickle
 
     digest = hashlib.sha256(pickle.dumps(prompts)).hexdigest()
-    digests = [None] * manager.size
-    dist.all_gather_object(digests, digest, group = manager.group)
+    digests = [None] * _row_copies(manager)
+    dist.all_gather_object(digests, digest, group = getattr(manager, "peers", None) or manager.group)
     if len(set(digests)) != 1:
         raise RuntimeError(
             "Unsloth: context parallel peers received different prompts; the dataloader must shard "
@@ -3616,10 +3763,10 @@ def _check_rl_config(self, kind: str) -> None:
                     f"Unsloth: DPO context parallelism does not support {name} = True."
                 )
         return
-    if getattr(self, "use_vllm", False) or getattr(args, "use_vllm", False):
+    if _uses_vllm(self) and _vllm_beside_shards(self):
         raise NotImplementedError(
-            "Unsloth: GRPO context parallelism does not support vLLM generation "
-            "(fast_inference / use_vllm); generate with model.generate instead."
+            "Unsloth: GRPO context parallelism generates with vLLM only without tensor, pipeline or expert parallel "
+            "(cp alone or with dp). Drop tp / pp / ep, or generate with model.generate (use_vllm = False)."
         )
     if getattr(args, "scale_rewards", None) == "batch" or (
         getattr(args, "multi_objective_aggregation", None) == "normalize_then_sum"
@@ -3767,8 +3914,12 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         _refuse_router_aux_loss_after_init(self, size, backend, rl = True)
         _check_rl_config(self, kind)
         ref_model = getattr(self, "ref_model", None)
-        _check_cp_trainer(self, size, backend, [self.model, ref_model])
-        manager = ContextParallelManager(size, backend)
+        layout = _composed_layout(size)
+        # tensor parallel beside cp: the cp axis of the one root mesh
+        composed = {} if layout is None else {"tp": layout.tp}
+        _check_cp_trainer(self, size, backend, [self.model, ref_model], **composed)
+        composed = {} if layout is None else {"layout": layout}
+        manager = ContextParallelManager(size, backend, **composed)
         # Needed when only the config sets context_parallel_size (no UNSLOTH_CP_SIZE at import).
         from .nccl_env import apply_ulysses_graph_register_env
 
@@ -3777,10 +3928,19 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         if "_unsloth_cp_bound_methods" not in self.__dict__:
             _bind_instance_methods(self, cp_methods)
         attach_rl_hooks(manager, self.model)
+        if getattr(self.args, "neftune_noise_alpha", None):
+            from .utils.packing import install_packed_neftune_alpha
+
+            # DPO and GRPO shard at the decoder, after the outer model's pre-hooks.
+            for decoder in _decoders(self.model):
+                install_packed_neftune_alpha(decoder)
         _install_cp_router_aux(self, manager, rl = True)
         if kind == "grpo_trainer":
             # CP peers hold the same rollouts, so TRL's world gathers see each row size times: count it once.
-            self.accelerator.__dict__.setdefault(_ROLLOUT_COPIES, size)
+            self.accelerator.__dict__.setdefault(
+                _ROLLOUT_COPIES,
+                size if getattr(manager, "layout", None) is None else _row_copies(manager),
+            )
             # Under CP every peer runs the same forwards, so GRPO keeps the padded path.
             unwrap = getattr(getattr(self, "accelerator", None), "unwrap_model", None)
             for module in (self.model, unwrap(self.model) if unwrap else self.model):
@@ -3792,6 +3952,8 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
                 _unsloth_grpo_collective_notice(self.model, "context parallel")
             except Exception:
                 pass
+        else:
+            _gather_shared_row_scalars(self.accelerator, _row_copies(manager))
         if isinstance(ref_model, torch.nn.Module):
             attach_rl_hooks(manager, ref_model)
         print(f"Unsloth: Context parallelism enabled with size = {size} (ulysses, {kind}).")
@@ -3849,9 +4011,9 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             share = None
         if share is not None:
             snapshot = _metrics_snapshot(self)
-            # Each peer generates its own share, so the gathers inside _generate see every row once.
+            # Peers generate own shares, so _generate's gathers see each row once (once per TP rank under cp x tp).
             copies = self.accelerator.__dict__.get(_ROLLOUT_COPIES)
-            self.accelerator.__dict__[_ROLLOUT_COPIES] = 1
+            self.accelerator.__dict__[_ROLLOUT_COPIES] = _row_copies(manager) // manager.size
             row_tools = getattr(self, "_unsloth_batch_tools", None)
             self._unsloth_batch_tools = row_tools and row_tools[share]
             try:
@@ -3899,7 +4061,7 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         manager = getattr(self, "_context_parallel_manager", None)
         # TRL sizes a generation batch for every process; CP peers share one data parallel slice.
         if manager is not None and hasattr(sampler, "mini_repeat_count"):
-            sampler.batch_size = sampler.batch_size // manager.size
+            sampler.batch_size = sampler.batch_size // _row_copies(manager)
         return sampler
 
     @functools.wraps(originals["train"])
@@ -3947,7 +4109,7 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         total = originals["get_total_train_batch_size"](self, *args, **kwargs)
         manager = getattr(self, "_context_parallel_manager", None)
         # CP peers share one batch, but transformers counts every rank as data parallel.
-        return total // manager.size if manager is not None else total
+        return total // _row_copies(manager) if manager is not None else total
 
     # Bound per CP-enabling trainer; trainers without CP keep the class's methods.
     cp_methods = {

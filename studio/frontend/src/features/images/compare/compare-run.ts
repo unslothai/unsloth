@@ -39,7 +39,6 @@ export function createCompareRun(
 ): CompareRunState {
   const results: Array<GalleryImage | null> = Array.from({ length: plan.cellCount }, () => null);
   const requests: Array<DiffusionGenerateRequest | null> = Array.from({ length: plan.cellCount }, () => null);
-  // One variation seed per run, typed or drawn; Keep -1 with an empty seed box leaves cells random.
   const variation =
     options.variationSeed ??
     (options.keepRandomSeeds && options.seedFieldEmpty ? undefined : Math.floor((options.rng ?? Math.random)() * 2 ** 32));
@@ -173,7 +172,6 @@ export function gridRecipeFields(
     ["Clip skip", shared("clip_skip")],
     ["CFG rescale", shared("cfg_rescale")],
     ["Emphasis", sharedValue(sent, varied, "prompt_weighting")?.value === false ? "None" : undefined],
-    // Size is the fitted size the cells ran at, not the form's.
     ["Size", sent.length ? (width && height ? `${width}x${height}` : undefined) : `${form.width}x${form.height}`],
     ["Model", form.model],
     ["ControlNet 0", controlNetUnit(sharedValue(sent, varied, "controlnet", "controlnet", sameControlNet)?.value)],

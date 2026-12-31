@@ -6,12 +6,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import os
 import time
 from typing import Any, Callable, Optional
 
 from core.inference.gpu_arbiter import DIFFUSION, MULTI_MODEL_REFUSAL_HEADERS, VIDEO
 from core.inference import media_locality
-from core.inference.media_locality import is_edit_only, missing_download_bytes
+from core.inference.media_locality import cached_build, is_edit_only
 from core.inference.media_model_index import (
     IMAGE_TASK,
     VIDEO_TASK,
@@ -78,45 +79,90 @@ def resident_answers_media_request(
     if not isinstance(requested_model, str) or not requested_model.strip():
         return False
     name = requested_model.strip()
-    if _resident_answers_exactly(resident, name):
+    if _resident_answers_exactly(resident, _full_model_name(owner, name)):
         return True
     task = IMAGE_TASK if owner == DIFFUSION else VIDEO_TASK
-    pick = resolve_local_media_model(name, task = task)
+    pick = _resolve_pick(owner, name, task)
     return pick is not None and satisfied_by(resident, name, pick)
 
 
-def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
-    """A retired FLUX.3 full copy that is not downloaded answers with its downloaded base."""
-    pick = resolve_local_media_model(name, task = task)
-    if pick is not None and owner == DIFFUSION:
-        return _prequant_base_as_repo(pick)
-    if pick is not None or owner != DIFFUSION:
-        return pick
-    from core.inference.diffusion_families import mirror_repo, retired_full_copy_base
+def _full_model_name(owner: str, name: str) -> str:
+    if owner == DIFFUSION:
+        from core.inference.diffusion_families import fp8_repo_model
+        return fp8_repo_model(name) or name
+    from core.inference.video_families import fp8_repo_model
+    return (fp8_repo_model(name) or (name,))[0]
 
-    base = retired_full_copy_base(name)
-    if base is None:
-        return None
-    if any(
-        c and resolve_local_media_model(c, task = task) is not None for c in (base, mirror_repo(base))
+
+def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
+    """Also answers for a name whose files are downloaded from its mirror, as a page's own load does."""
+    name = _full_model_name(owner, name)
+    pick = resolve_local_media_model(name, task = task)
+    if pick is not None:
+        return _prequant_base_as_repo(pick) if owner == DIFFUSION else pick
+    from core.inference.diffusion_families import (
+        canonical_base,
+        mirror_repo,
+        retired_full_copy_base,
+    )
+
+    retired = retired_full_copy_base(name) if owner == DIFFUSION else None
+    mirror = mirror_repo(retired or name)
+    if mirror and os.environ.get("UNSLOTH_DIFFUSION_NO_MIRROR", "").strip():
+        mirror = None
+    for source in (retired, mirror):
+        if not source:
+            continue
+        found = resolve_local_media_model(source, task = task)
+        if (
+            found is not None
+            and found.model_id.lower() == source.lower()
+            and not media_locality.normalized_pick(found).gguf_filename
+        ):
+            base = canonical_base(source)
+            return MediaModelPick(base, base, None, "pipeline")
+    return _single_file_row(name.strip()) if owner == VIDEO else None
+
+
+def _single_file_row(name: str) -> Optional[MediaModelPick]:
+    from core.inference.diffusion_families import mirror_repo
+    from core.inference.gpu_residency import _cached_pick
+    from core.inference.video_ltx2 import LTX23_PREQUANT_BASE, LTX23_PREQUANT_SOURCE_FILES
+    from core.inference.video_ltx25 import LTX25_SINGLE_DIT, LTX25_SINGLE_FILE_REPO
+
+    (ltx23,) = LTX23_PREQUANT_SOURCE_FILES
+    for repo, filename in (
+        (LTX23_PREQUANT_BASE, ltx23),
+        (LTX25_SINGLE_FILE_REPO, LTX25_SINGLE_DIT),
     ):
-        return MediaModelPick(base, base, None, "pipeline")
+        sources = [source for source in (repo, mirror_repo(repo)) if source]
+        # The mirror keeps its own name: that of the FP8 repo asks for the FP8 denoiser.
+        asked = next((source for source in sources if same_identity(name, source)), None)
+        if asked and any(_cached_pick(source, filename) for source in sources):
+            return MediaModelPick(asked, asked, filename, "single_file")
     return None
 
 
 def _prequant_base_as_repo(pick: MediaModelPick) -> MediaModelPick:
-    """A Fast FP8/INT8 base snapshot has no denoiser and fails a local-path load, so load it by repo id."""
+    """A Fast FP8/INT8 base has no denoiser and fails a local-path load, so load it by the repo id of its model."""
     if pick.gguf_filename or pick.model_kind not in (None, "pipeline"):
         return pick
     try:
         from pathlib import Path
 
-        from core.inference.diffusion_prequant import cached_prequant_stands_in
+        from core.inference.diffusion_prequant import (
+            cached_hosted_files_are_the_model,
+            cached_prequant_stands_in,
+        )
         from hub.utils.inventory_scan import snapshot_pipeline_missing_denoiser
 
-        if snapshot_pipeline_missing_denoiser(Path(pick.model_path)) and cached_prequant_stands_in(
-            pick.model_id
-        ):
+        if not snapshot_pipeline_missing_denoiser(Path(pick.model_path)):
+            return pick
+        model = _full_model_name(DIFFUSION, pick.model_id)
+        if model != pick.model_id and not os.environ.get("UNSLOTH_DIFFUSION_NO_MIRROR", "").strip():
+            if cached_hosted_files_are_the_model(pick.model_id, pick.model_path):
+                return MediaModelPick(model, model, None, "pipeline")
+        elif cached_prequant_stands_in(pick.model_id):
             return MediaModelPick(pick.model_id, pick.model_id, None, "pipeline")
     except Exception as exc:  # noqa: BLE001 -- a failed probe keeps the pick as resolved
         logger.debug("media auto-switch: prequant probe for %s failed: %s", pick.model_id, exc)
@@ -149,10 +195,10 @@ async def _require_local(
     kind: str,
     openai_errors: bool,
     hf_token: Optional[str],
-) -> None:
-    """Refuses unless the pick is fully downloaded; no side effects, so a stalled planner can drop locks."""
-    missing = await bounded(
-        asyncio.to_thread(missing_download_bytes, owner, pick, hf_token),
+) -> dict:
+    """Refuses unless fully downloaded; returns the cached build's load overrides ({} = auto)."""
+    missing, overrides = await bounded(
+        asyncio.to_thread(cached_build, owner, pick, hf_token),
         deadline,
         kind = kind,
         openai_errors = openai_errors,
@@ -171,6 +217,7 @@ async def _require_local(
             openai_errors = openai_errors,
             code = "model_not_downloaded",
         )
+    return overrides
 
 
 async def _acquire_all(locks: list, deadline: float, *, kind: str, openai_errors: bool) -> None:
@@ -224,47 +271,62 @@ async def _start_load(
     pick: MediaModelPick,
     current_subject: str,
     hf_token: Optional[str] = None,
+    transformer_quant: Optional[str] = None,
+    text_encoder_quant: Optional[str] = None,
+    loras: Optional[list[dict]] = None,
+    picked: Optional[dict] = None,
+    engine: Optional[str] = None,
 ) -> None:
+    """``picked``: a person chose this image model; takes load_token and refuse_if_busy."""
+    from core.inference.diffusion_families import retired_copy_loads_from_disk
+    from core.inference.media_locality import seeded_family_override, snapshot_load_repo
+
     partition = expected_partition(pick)
+    model_path = pick.model_path
+    seeded_repo = None if pick.gguf_filename else snapshot_load_repo(owner, pick)
+    # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
+    if seeded_repo and owner == DIFFUSION and retired_copy_loads_from_disk(pick.model_path):
+        seeded_repo = None
+    if seeded_repo:
+        model_path = seeded_repo
     if owner == DIFFUSION:
-        from core.inference.diffusion_families import retired_copy_loads_from_disk
-        from core.inference.media_locality import flux3_seeded_cache_repo, seeded_family_override
         from models.inference import DiffusionLoadRequest
         from routes.inference import load_diffusion_model_gated
-
-        # A seeded FLUX.3 snapshot loads by repo id (API loads are cache only), so the load plans the cached seed.
-        model_path = pick.model_path
-        family_override = None
-        seeded_repo = None if pick.gguf_filename else flux3_seeded_cache_repo(pick.model_path)
-        # By id only the active cache is searched: a complete retired copy in an earlier Models folder keeps its path.
-        if seeded_repo and retired_copy_loads_from_disk(pick.model_path):
-            seeded_repo = None
-        if seeded_repo:
-            model_path = seeded_repo
-            # An opaquely named repo id carries no family evidence, so pass the family the manifest declared.
-            family_override = seeded_family_override(pick.model_path, seeded_repo)
         await load_diffusion_model_gated(
             DiffusionLoadRequest(
                 model_path = model_path,
                 display_repo_id = pick.model_id,
                 gguf_filename = pick.gguf_filename,
                 model_kind = pick.model_kind,
-                family_override = family_override,
+                # An opaquely named repo id carries no family evidence; the snapshot's manifest does.
+                family_override = (
+                    seeded_family_override(pick.model_path, seeded_repo) if seeded_repo else None
+                ),
+                transformer_quant = transformer_quant,
+                text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
+                loras = loras,
+                engine = engine,
+                **(
+                    {"load_token": picked["load_token"], "local_files_only": True} if picked else {}
+                ),
             ),
             current_subject,
-            user_initiated = False,
+            user_initiated = picked is not None,
+            **({"refuse_if_busy": picked["refuse_if_busy"]} if picked else {}),
         )
     else:
         from models.inference import VideoLoadRequest
         from routes.video import load_video_model_gated
         await load_video_model_gated(
             VideoLoadRequest(
-                model_path = pick.model_path,
+                model_path = model_path,
                 display_repo_id = pick.model_id,
                 gguf_filename = pick.gguf_filename,
                 model_kind = pick.model_kind,
                 h3_task = partition,
+                transformer_quant = transformer_quant,
+                text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
             ),
             current_subject,
@@ -340,7 +402,7 @@ async def _gated_start_load(
                     openai_errors = openai_errors,
                 )
             )
-            await _require_local(
+            overrides = await _require_local(
                 owner,
                 pick,
                 deadline,
@@ -349,7 +411,15 @@ async def _gated_start_load(
                 hf_token = hf_token,
             )
             # Own task with a cap: a first-run native install can hold the gates for minutes
-            setup = asyncio.ensure_future(_start_load(owner, pick, current_subject, hf_token))
+            setup = asyncio.ensure_future(
+                _start_load(
+                    owner,
+                    pick,
+                    current_subject,
+                    hf_token,
+                    **(overrides or {}),
+                )
+            )
             media_locality._PLANNED_ORDINAL.reset(planned)  # the task copied the context
             setup.add_done_callback(_consume_detached_error)
             with contextlib.suppress(asyncio.TimeoutError):

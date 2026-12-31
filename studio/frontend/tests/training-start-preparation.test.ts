@@ -18,6 +18,7 @@ test("a preparation step routes to the resource row it belongs to", () => {
   assert.equal(classifyPreparation('Tokenizing ["text"]'), "dataset");
   assert.equal(classifyPreparation("Loading dataset"), "dataset");
   assert.equal(classifyPreparation("Map"), "dataset");
+  assert.equal(classifyPreparation("Installing S3 dataset support (18 MB, once)"), "dataset");
   assert.equal(classifyPreparation("Unsloth: Formatting dataset"), "dataset");
   assert.equal(classifyPreparation("Loading checkpoint shards"), "model");
   assert.equal(classifyPreparation("Loading model"), "model");
@@ -45,7 +46,7 @@ test("every status the worker sends reaches a row", () => {
     "Sliced dataset to 500 rows (indices 0-500)",
     "Using 1024 of 192523 rows (max_steps run)",
     "Loaded 1000 samples from local files",
-    "Encoding audio with SNAC...",
+    "Encoding audio...",
     'Tokenizing ["text"] (num_proc=4) 15% (32,000/207,865)',
   ];
   const audioSteps = [

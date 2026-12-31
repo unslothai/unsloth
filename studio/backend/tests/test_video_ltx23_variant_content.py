@@ -113,11 +113,11 @@ def test_the_identifier_drives_defaults_and_the_distilled_recipe(tmp_path, biase
     ids = (variant_id, neutral.name, "local/LTX-2.3-FP8-ComfyUI", "Lightricks/LTX-2")
     assert default_video_generation_params(*ids) == (8, 1.0)
     assert ltx2_distilled_ids(*ids)
-    assert default_video_generation_params(*ids[1:]) == (40, 4.0)
+    assert default_video_generation_params(*ids[1:]) == (30, 4.0)
     assert not ltx2_distilled_ids(*ids[1:])
     dev = _ltx_file(tmp_path / "ltx-distilled-mirror.safetensors", biases["dev"])
     dev_ids = (ltx23_variant_identifier(dev), dev.name, "Lightricks/LTX-2")
-    assert default_video_generation_params(*dev_ids) == (40, 4.0)
+    assert default_video_generation_params(*dev_ids) == (30, 4.0)
     assert not ltx2_distilled_ids(*dev_ids)
 
 

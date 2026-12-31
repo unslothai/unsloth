@@ -58,6 +58,10 @@ export function projectFolder(projectId: string): { folder?: number; sessionId: 
   return { folder, sessionId: folderSession({ sessionId: sandboxSessionIdFor(undefined, projectId) ?? "", folder }) };
 }
 
+export function unmarkedFolder(sessionId: string): number | undefined {
+  return cachedProjects.find(({ id }) => sandboxSessionIdFor(undefined, id) === sessionId)?.unmarkedFolder;
+}
+
 function publishProjects(projects: ProjectRecord[]): void {
   projectsLoadedAt = Date.now();
   if (projectsLoaded && JSON.stringify(projects) === JSON.stringify(cachedProjects)) return;
@@ -211,6 +215,7 @@ export async function deleteChatProject(
 export async function moveChatItemToProject(
   item: Pick<SidebarItem, "type" | "id">,
   projectId: string | null,
+  options?: { ifDeleted?: string },
 ): Promise<void> {
-  reportMovedFiles(await moveStoredChatItemToProject(item, projectId));
+  reportMovedFiles(await moveStoredChatItemToProject(item, projectId, options));
 }

@@ -265,7 +265,13 @@ class _FakeService:
         self._running = True
         self.stopped_with_save = None
 
-    def stop(self, save = True):
+    job_id = "job-123"
+
+    def stop(
+        self,
+        save = True,
+        job_id = None,
+    ):
         self.stopped_with_save = save
         was = self._running
         self._running = False
@@ -294,6 +300,40 @@ def test_route_stop_save_body(client):
     r2 = client.post("/api/train/diffusion/stop")
     assert r2.status_code == 200, r2.text
     assert client._fake.stopped_with_save is True
+
+
+def test_a_stop_that_waits_for_the_child_does_not_hold_up_other_requests(monkeypatch):
+    import asyncio
+    import threading
+
+    import routes.training as tr
+
+    service = DiffusionTrainingService(ctx = object(), target = lambda **_: None)
+    service._state["job_id"] = "job-123"
+    stopping, child_ended = threading.Event(), threading.Event()
+
+    def stop(save = True, job_id = None):
+        with service._lock:
+            stopping.set()
+            return child_ended.wait(20)
+
+    monkeypatch.setattr(service, "stop", stop)
+    monkeypatch.setattr(
+        "core.training.diffusion_training_service.get_diffusion_training_service", lambda: service
+    )
+
+    async def run():
+        stopped = asyncio.create_task(tr.stop_diffusion_training(None, current_subject = "u"))
+        while not stopping.is_set():
+            await asyncio.sleep(0.01)
+        status = asyncio.create_task(tr.diffusion_training_status(current_subject = "u"))
+        await asyncio.sleep(0.05)
+        service.is_active()  # model loads ask this on the event loop
+        served_meanwhile = not child_ended.is_set() and not status.done() and not stopped.done()
+        child_ended.set()
+        return served_meanwhile, await stopped, (await status).status
+
+    assert asyncio.run(run()) == (True, {"status": "stopping"}, "idle")
 
 
 def test_request_models_new_fields():
@@ -863,3 +903,62 @@ def test_masked_cudnn_per_card_torch_floor(monkeypatch, cap, version, routed):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
     assert (T._masked_cudnn_priority(torch, "cuda") is not None) is routed
+
+
+def _backends_seen(
+    monkeypatch,
+    cap,
+    torch_version,
+    cudnn,
+    length,
+    grad = True,
+):
+    """Whether cuDNN is allowed at each attention call of a training run on this card."""
+    _fake_card(monkeypatch, cap)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_TRAIN_CUDNN_SDPA", raising = False)
+    monkeypatch.setattr(torch, "__version__", torch_version)
+    monkeypatch.setattr(torch.backends.cudnn, "version", cudnn)
+    F = torch.nn.functional
+    stock, seen = F.scaled_dot_product_attention, []
+
+    def spy(*args, **kwargs):
+        seen.append(torch.backends.cuda.cudnn_sdp_enabled())
+        return stock(*args, **kwargs)
+
+    monkeypatch.setattr(F, "scaled_dot_product_attention", spy)
+    snap = train_common._apply_perf_flags(_cfg(), "cuda")
+    try:
+        q = torch.randn(1, 2, length, 8, requires_grad = grad)
+        mask = torch.ones(1, 1, length, length, dtype = torch.bool)
+        F.scaled_dot_product_attention(q, q, q, attn_mask = mask)
+    finally:
+        train_common._restore_perf_flags(snap)
+    assert F.scaled_dot_product_attention is spy
+    return seen
+
+
+def _no_version():
+    raise RuntimeError("cuDNN version incompatibility")
+
+
+@pytest.mark.skipif(
+    not hasattr(torch._C, "_get_sdp_priority_order"), reason = "torch without a priority order"
+)
+@pytest.mark.parametrize(
+    "cap, cudnn, length, grad, allowed",
+    [
+        ((9, 0), lambda: 92400, 64, True, False),
+        ((9, 0), lambda: 92501, 1088, True, False),
+        ((9, 0), _no_version, 192, True, False),
+        ((9, 0), lambda: 92400, 128, True, True),
+        ((9, 0), lambda: 92400, 96, True, True),
+        ((9, 0), lambda: 92400, 64, False, True),
+        ((9, 0), lambda: 92600, 64, True, True),
+        ((8, 9), lambda: 92400, 64, True, True),
+        ((12, 0), lambda: 92400, 64, True, True),
+    ],
+)
+def test_h100_trains_lengths_with_nan_gradients_without_cudnn(
+    monkeypatch, cap, cudnn, length, grad, allowed
+):
+    assert _backends_seen(monkeypatch, cap, "2.14.1+cu130", cudnn, length, grad) == [allowed]

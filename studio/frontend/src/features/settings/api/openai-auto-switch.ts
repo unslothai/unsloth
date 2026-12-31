@@ -21,23 +21,14 @@ export type OpenAIAutoSwitchSettings = {
 
 type ApiOpenAIAutoSwitchSettings = {
   enabled: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_idle_seconds: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_enabled: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   idle_unload_active?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_keep_kv?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_download_model?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_unload_api_only?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   media_auto_unload_idle_seconds?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   media_idle_unload_active?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   media_auto_switch_model?: boolean;
 };
 

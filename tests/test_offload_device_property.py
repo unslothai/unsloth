@@ -34,8 +34,6 @@ class _Placed:
 
 
 class _Base(nn.Module):
-    """Stands in for transformers' ModuleUtilsMixin.device: first parameter wins."""
-
     @property
     def device(self):
         return next(self.parameters()).device

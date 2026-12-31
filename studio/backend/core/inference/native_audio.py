@@ -39,6 +39,8 @@ NATIVE_AUDIO_MODEL_TYPES = {
 
 # audio.cpp speech and music models ride the same worker path; their weights run in audiocpp_server.
 from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES  # noqa: E402
+from core.inference.stop_pacing import StopRequested, quiet_modular_stop  # noqa: E402
+from utils.scan_listing import scan_bytes  # noqa: E402
 
 NATIVE_AUDIO_TYPES = frozenset(NATIVE_AUDIO_MODEL_TYPES.values()) | AUDIO_CPP_AUDIO_TYPES
 REMOTE_CODE_AUDIO_TYPES = frozenset(("moss_tts_local", "moss_tts_nano", "higgs_tts3"))
@@ -228,8 +230,7 @@ def _read_local_audio_metadata(
     metadata_path = path / filename
     if not metadata_path.is_file():
         return {}
-    with metadata_path.open("rb") as handle:
-        raw = handle.read(max_bytes + 1)
+    raw = scan_bytes(metadata_path, max_bytes + 1)
     if len(raw) > max_bytes:
         if reject_oversized:
             raise _AudioMetadataTooLarge(
@@ -405,7 +406,7 @@ def _native_audio_type(model_name: str) -> Optional[str]:
 
 def audio_cpp_audio_type(model_name: str) -> Optional[str]:
     """Looks only at umbrella, legacy or already-resolved ids, so ordinary model names cost nothing."""
-    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve
+    from core.inference.audio_cpp_models import is_chat_by_name, looks_like_audio_cpp, resolve
 
     if not looks_like_audio_cpp(model_name):
         return None
@@ -413,7 +414,9 @@ def audio_cpp_audio_type(model_name: str) -> Optional[str]:
         model = resolve(model_name, network = False)
     except Exception:  # noqa: BLE001 - a probe never fails its caller
         return None
-    return model.audio_type if model is not None else None
+    if model is None or is_chat_by_name(model, model_name):
+        return None
+    return model.audio_type
 
 
 def is_audio_cpp_audio_model(model_name: str) -> bool:
@@ -423,6 +426,25 @@ def is_audio_cpp_audio_model(model_name: str) -> bool:
 def is_native_audio_model(model_name: str) -> bool:
     """Curated Hub ids need no network, and local checkpoints are judged from metadata, never weights."""
     return _native_audio_type(model_name) is not None
+
+
+def native_audio_companions(
+    model_name: str,
+    audio_type: Optional[str],
+    hf_token: Optional[str] = None,
+) -> list[str]:
+    """The codecs an audio model names; a local ``model_name`` is read from disk only."""
+    if audio_type == "moss_tts_local":
+        targets = [_moss_local_codec_target(model_name, hf_token)]
+        audio_tokenizer = _moss_local_audio_tokenizer_target(model_name, hf_token)
+        if audio_tokenizer and audio_tokenizer not in (model_name, *targets):
+            targets.append(audio_tokenizer)
+        return targets
+    if audio_type == "higgs_tts2":
+        return [_higgs_tts2_codec_target(model_name, hf_token)]
+    if audio_type == "higgs_tts3":
+        return [_higgs_tts3_codec_target(model_name, hf_token)]
+    return list(NATIVE_AUDIO_COMPANION_REPOS.get(audio_type, ()))
 
 
 def native_audio_security_targets(
@@ -436,19 +458,8 @@ def native_audio_security_targets(
     if audio_type in AUDIO_CPP_AUDIO_TYPES or looks_like_audio_cpp(model_name):
         # An umbrella id names a subfolder; the weights, and so the scan, belong to the repo that holds it.
         return [repo_of(model_name) or model_name]
-    targets = [model_name]
     resolved_type = audio_type or _native_audio_type(model_name)
-    if resolved_type == "moss_tts_local":
-        targets.append(_moss_local_codec_target(model_name, hf_token))
-        audio_tokenizer = _moss_local_audio_tokenizer_target(model_name, hf_token)
-        if audio_tokenizer and audio_tokenizer not in targets:
-            targets.append(audio_tokenizer)
-    elif resolved_type == "higgs_tts2":
-        targets.append(_higgs_tts2_codec_target(model_name, hf_token))
-    elif resolved_type == "higgs_tts3":
-        targets.append(_higgs_tts3_codec_target(model_name, hf_token))
-    else:
-        targets.extend(NATIVE_AUDIO_COMPANION_REPOS.get(resolved_type, ()))
+    targets = [model_name, *native_audio_companions(model_name, resolved_type, hf_token)]
     from utils.datasets.remote_images import is_network_share
 
     # Hub repo ids only: touching a share makes Windows sign in to its host (NTLM); a local folder is the user's own.
@@ -853,7 +864,7 @@ def _stopping_criteria(cancel_event):
 
 def _raise_if_cancelled(cancel_event) -> None:
     if cancel_event is not None and cancel_event.is_set():
-        raise RuntimeError("Audio generation cancelled")
+        raise StopRequested("Audio generation cancelled")
 
 
 def _as_wav_bytes(audio, sample_rate: int) -> bytes:
@@ -974,8 +985,13 @@ class NativeAudioBackend:
             return min(detected, requested)
         return detected or requested
 
+    def _to_device(self, model):
+        from .diffusion_fast_load import mapped_upload
+        with mapped_upload([model], self.device):
+            return model.to(self.device)
+
     def _move(self, model):
-        model = model.to(self.device)
+        model = self._to_device(model)
         if hasattr(model, "eval"):
             model.eval()
         return model
@@ -1104,7 +1120,7 @@ class NativeAudioBackend:
         )
         audio_tokenizer = getattr(processor, "audio_tokenizer", None)
         if audio_tokenizer is not None and hasattr(audio_tokenizer, "to"):
-            processor.audio_tokenizer = audio_tokenizer.to(self.device)
+            processor.audio_tokenizer = self._to_device(audio_tokenizer)
         attention = "sdpa" if self.device == "cuda" else "eager"
         if self.device == "cuda":
             self._configure_moss_cuda_sdpa()
@@ -1194,6 +1210,7 @@ class NativeAudioBackend:
     ) -> None:
         from diffusers import ModularPipeline
 
+        quiet_modular_stop()
         token_kwargs = self._token_kwargs(hf_token)
         pipeline = ModularPipeline.from_pretrained(source, trust_remote_code = False, **token_kwargs)
         from .diffusion_component_fetch import load_components_strict
@@ -1204,7 +1221,9 @@ class NativeAudioBackend:
             dtype = self._dtype(),
             **token_kwargs,
         )
-        pipeline.to(self.device)
+        from .diffusion_fast_load import move_pipeline
+
+        move_pipeline(pipeline, self.device)
         entry.update(pipeline = pipeline, sample_rate = int(pipeline.sampling_rate))
 
     def generate_audio_response(

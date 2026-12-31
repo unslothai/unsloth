@@ -83,7 +83,7 @@ def _float8_full():
 
 
 def _float8_subclass():
-    # torchao's own conversion, so the model has no Unsloth markers.
+    # torchao's own conversion, so no Unsloth markers.
     from torchao.float8 import Float8LinearConfig, convert_to_float8_training
     from torchao.float8.float8_linear import Float8Linear
 
@@ -135,7 +135,7 @@ def test_low_precision_training_is_refused_under_pp_before_the_split(kind, layou
 
 @pytest.mark.parametrize("stored", ["compressed-tensors", "fp8", "gguf"])
 def test_a_model_stored_in_low_precision_trains_under_pp_and_the_refusal_says_so(stored):
-    """The pp rule is about float8_training, which converts a 16-bit model; a quantized file is another mode."""
+    """The pp rule covers float8_training only; a quantized file is another mode."""
     model = _lora(_model())
     model.config.quantization_config = {"quant_method": stored}
     assert caps.query_from(None, None, model).mode == "qlora"

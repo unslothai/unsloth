@@ -135,12 +135,35 @@ _QWEN_CASES = json.loads(
 )
 
 
-@pytest.mark.parametrize("case", _QWEN_CASES, ids = lambda case: case["model"])
+@pytest.mark.parametrize(
+    "case", _QWEN_CASES, ids = lambda case: f"{case['model']} {case.get('variant', '')}".strip()
+)
 def test_qwen_thinking_sampling_follows_the_model_card(case):
     fields = ("temperature", "top_p", "top_k", "min_p", "presence_penalty")
     for thinking, expected in ((True, case["thinking"]), (False, case["nonThinking"])):
-        effective = resolve_effective_sampling(case["model"], _all_omitted(), thinking = thinking)
+        effective = resolve_effective_sampling(
+            case["model"], _all_omitted(), thinking = thinking, variant = case.get("variant")
+        )
         assert [effective[field] for field in fields] == expected
+
+
+def test_the_small_quant_guard_yields_to_pin_client_saved_value_and_extra_argument(monkeypatch):
+    model = "unsloth/Qwen3.8-27B-GGUF"
+
+    def presence(explicit = None, **kwargs):
+        got = resolve_effective_sampling(
+            model, explicit or {}, thinking = True, variant = "UD-IQ1_S", **kwargs
+        )
+        assert got["min_p"] == 0.01
+        return got["presence_penalty"]
+
+    assert presence() == 1.5
+    assert presence(extra_sampling = {"presence_penalty": 0.4}) == 0.4
+    monkeypatch.setattr(ic, "_saved_sampling", lambda model_id: {"presence_penalty": 0.3})
+    assert presence(extra_sampling = {"presence_penalty": 0.4}) == 0.3
+    assert presence({"presence_penalty": 0.0}) == 0.0
+    monkeypatch.setenv("UNSLOTH_SAMPLING_PRESENCE_PENALTY", "0.2")
+    assert presence({"presence_penalty": 0.0}) == 0.2
 
 
 def test_repetition_penalty_not_auto_recommended(monkeypatch):
@@ -678,7 +701,11 @@ def test_safetensors_chat_route_sends_only_efforts_a_python_renderer_accepts(
         }
 
         def generate_chat_response(self, **kwargs):
-            captured.update(kwargs)
+            captured.update(kwargs, managed = False)
+            yield "done"
+
+        async def stream_managed_chat(self, **kwargs):
+            captured.update(kwargs, managed = True)
             yield "done"
 
         def reset_generation_state(self, caller_cancel_event = None):
@@ -704,6 +731,7 @@ def test_safetensors_chat_route_sends_only_efforts_a_python_renderer_accepts(
     asyncio.run(inference_route.openai_chat_completions(payload, _Request(), "test-user"))
 
     assert (captured["enable_thinking"], captured.get("reasoning_effort")) == expected
+    assert captured["managed"] is (engine is not None)
 
 
 @pytest.mark.parametrize(

@@ -58,7 +58,7 @@ def _fake_smi(
     returncode = 0,
 ):
     def _run(cmd, **_kwargs):
-        assert cmd[0] == "nvidia-smi"
+        assert os.path.basename(cmd[0]) == "nvidia-smi"
         return types.SimpleNamespace(returncode = returncode, stdout = stdout)
 
     monkeypatch.setattr(subprocess, "run", _run)

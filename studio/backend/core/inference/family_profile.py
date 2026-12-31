@@ -48,6 +48,8 @@ class FamilyProfile:
     int8_exclude_tokens: tuple[str, ...] = ()
     int8_runtime_quant_tokens: tuple[str, ...] = ()
     int8_streamed_weight_only_tokens: tuple[str, ...] = ()
+    # RAM the 8-bit copies of the runtime_quant layers take when the card does not hold the denoiser.
+    int8_ram_copies_mib: int = 0
     quant_exclude_tokens: tuple[str, ...] = ()
     fp8_exclude_tokens: tuple[str, ...] = ()
     # Dequantised to bf16 at load, not excluded, so hosted fp8 files still validate.
@@ -74,7 +76,7 @@ class FamilyProfile:
     preview_factors: Optional[str] = None
     # Keyed by lowercased upstream repo id.
     auto_static_skip: tuple[tuple[str, tuple[tuple[str, int], ...]], ...] = ()
-    # "1" computes, "0" skips; applies only at the mask's own step count.
+    # "1" computes, "0" skips; applies only at the mask's step count.
     auto_static_skip_masks: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
     # Exact lowercased match, safetensors-only, no remote code.
     trusted_repos: tuple[str, ...] = ()

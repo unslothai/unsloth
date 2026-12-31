@@ -2417,7 +2417,7 @@ def test_the_h3_load_scopes_its_record_lookup_to_the_card_it_selected(fake_setti
     source = inspect.getsource(video_mod)
     load = source[source.index("allow_install = _install_allowed()") :]
     assert "selected_card = selected_card_identity(gpu_ordinal)" in load
-    assert "torch_accelerator = _install_accelerator_for(target.backend)" in load
+    assert "torch_accelerator = h3_gguf_engine(" in load
     assert (
         "requested_accelerator = h3_install_accelerator(torch_accelerator, selected_card)" in load
     )
@@ -3108,6 +3108,7 @@ def test_an_overridden_release_skips_the_preflight(fake_settings, monkeypatch, e
 
 @pytest.fixture
 def windows_with_hip_sdk(monkeypatch):
+    monkeypatch.setattr("core.inference.host_pinning.device_integrated_status", lambda *_a: False)
     monkeypatch.setattr(sd_backend, "_on_windows", lambda: True)
     monkeypatch.setattr(sd_backend, "windows_hip_runtime_missing_dlls", lambda: [])
     monkeypatch.setattr(sd_backend, "_h3_mirror_vulkan_logged", False, raising = False)

@@ -7,6 +7,7 @@ export {
   DEFAULT_PRESET_NAME,
   closestDurationIndex,
   closestResolutionIndex,
+  reloadedValue,
   shouldApplyModelDefaults,
 } from "./preset-policy";
 export type {

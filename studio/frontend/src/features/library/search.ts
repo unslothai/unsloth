@@ -4,12 +4,11 @@
 import { type ChatsSection, validateChatsSection } from "./chats/model";
 import { LIBRARY_URL_SORTS, type LibraryUrlSort } from "./settings-store";
 
-// Separate so the route skips loading the page chunk.
 export const LIBRARY_TABS = [
   "suggested",
   "favorites",
   "folders",
-  // Chats show only here and in Favorites (when starred), never in All or file tabs.
+  // Chats show only here and, when starred, in Favorites.
   "chats",
   "images",
   "videos",

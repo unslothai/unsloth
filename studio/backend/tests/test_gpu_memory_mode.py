@@ -1258,6 +1258,15 @@ def test_diffusion_launch_auto_split_records_no_pin(monkeypatch, tmp_path):
     assert backend.gpu_ids is None and backend.requested_gpu_ids is None
 
 
+def test_diffusion_launch_beside_an_old_card_counts_as_nvidia_smi(monkeypatch, tmp_path):
+    monkeypatch.setattr(LlamaCppBackend, "_cuda_sm_survivors", classmethod(lambda cls, *_a: [1]))
+    cmd, env, _backend = _launch_diffusion(
+        monkeypatch, tmp_path, gguf_gib = 16.8, gpus = _TWO_3090, gpu_ids = None
+    )
+    assert _gpu_token(cmd) == "1"
+    assert env["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
+
+
 @pytest.mark.parametrize("gpu_ids", [None, [0, 1]])
 def test_diffusion_launch_that_fits_one_gpu_is_unchanged(monkeypatch, tmp_path, gpu_ids):
     cmd, env, backend = _launch_diffusion(

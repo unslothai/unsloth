@@ -79,7 +79,7 @@ def _snapshot(page, requests):
 
 
 def _wait_for_page(page, errors):
-    """Ends at the first page error: 30 s for each case used up the job's time, and the error was never shown."""
+    """Fails on the first page error, before timeouts use up the job's time."""
     deadline = time.monotonic() + 30
     while not page.evaluate("Boolean(document.querySelector('#state'))"):
         assert not errors, f"The page did not start: {errors}"
@@ -185,7 +185,7 @@ def duplicate_running(page):
 
 
 def _failure_is_told_after_leaving(page):
-    """The upload goes on after its page is left; its failed job is told once, without holding a stream open."""
+    """The upload outlives its page; failure is told once, holding no stream open."""
     request("/__release", {})
     page.evaluate("window.pending")
     page.wait_for_function("window.errors.length>0", timeout = 30000)

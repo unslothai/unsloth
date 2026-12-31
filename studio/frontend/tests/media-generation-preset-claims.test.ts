@@ -59,7 +59,7 @@ for (const [page, source] of [
 
   test(`${page}: a preset's negative prompt is revealed, not applied behind a closed field`, () => {
     const apply = source.slice(source.indexOf("PresetParams = useCallback("));
-    const setter = apply.indexOf("setNegativePrompt(params.negativePrompt);");
+    const setter = apply.search(/setNegative(Prompt\(params\.negativePrompt|Choice\(negativeFromStored\(params\))\);/);
     assert.ok(setter > 0);
     assert.match(
       apply.slice(setter, setter + 400),
@@ -67,6 +67,27 @@ for (const [page, source] of [
     );
   });
 }
+
+test("closing Images at download consent keeps the recipe of the model Generate recalls", () => {
+  assert.match(IMAGES, /const planningPick = pickInFlight && busy !== "loading";/);
+  assert.match(IMAGES, /planningPick && !pickRecipeSuperseded\.current\?\.\(\)/);
+  assert.match(IMAGES, /useMediaGenerationPresets\(\{\s*deferRecipeSave,/);
+  assert.match(VIDEO, /useMediaGenerationPresets\(\{\s*deferRecipeSave,/);
+  const video = VIDEO.match(/const deferRecipeSave = useCallback\(\s*(\(\) => [^\n]*),\s*\[busy, pickOnTrial\]/)?.[1];
+  assert.ok(video);
+  const deferred = (pickOnTrial: boolean, busy: string | null, superseded: boolean) =>
+    new Function("pickOnTrial", "busy", "pickRecipeSuperseded", `return (${video})()`)(
+      pickOnTrial, busy, { current: () => superseded },
+    );
+  assert.equal(deferred(true, null, false), true);
+  assert.equal(deferred(true, "loading", false), false, "a started load saves its settings");
+  assert.equal(deferred(true, null, true), false, "a preset chosen after the pick is the user's own");
+  assert.equal(deferred(false, null, false), false);
+  // Both the 400 ms timer and the beforeunload flush write currentParams.
+  assert.match(HOOK, /if \(!deferRecipeSave\?\.\(\)\) latestSettingsRef\.current = settings;/);
+  assert.match(HOOK, /if \(!presetsReady \|\| deferRecipeSave\?\.\(\)\) \{\s*return;\s*\}\s*const timer/);
+  assert.match(HOOK, /\[deferRecipeSave, kind, presetsReady, queueWrite, settings\]/);
+});
 
 test("the form claim counter is readable, so a pick can tell it was superseded", () => {
   assert.match(HOOK, /const formClaimId = useCallback\(\(\) => formClaim\.current, \[\]\);/);
@@ -133,7 +154,7 @@ test("a store with presets but no recipe still hydrates the library", () => {
 });
 
 test("video defers both status seeds to a preset picked during the load", () => {
-  // Duration and steps/guidance seed independently, so both must ask.
+  // Duration and steps/guidance seed separately, so both must ask.
   const asks = VIDEO.match(/pickRecipeSuperseded\.current\?\.\(\) \?\? false,/g) ?? [];
   assert.equal(asks.length, 2);
   const seed = VIDEO.slice(VIDEO.indexOf("const applyDefaults = shouldApplyModelDefaults("));

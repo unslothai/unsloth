@@ -22,7 +22,7 @@ def log_job_error(
     *,
     stack: Optional[str] = None,
 ) -> None:
-    # Reporting must never raise; never retry a failed write with raw data.
+    # Never raise; never retry a failed write with raw data.
     with suppress(Exception):
         details = {"stack": _field(stack)} if stack else {}
         logger.error(

@@ -446,7 +446,7 @@ _custom_studio_data_dirs() {
 _master_root() {
     _mr_from_note=
     _mr=$(printf '%s' "${UNSLOTH_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-    # Use the note only for the root this run targets, or two installs could cross-delete runtimes.
+    # Use the note only for this run's target root, or two installs could cross-delete runtimes.
     if [ -z "$_mr" ]; then
         _mr_ush=$(printf '%s' "${UNSLOTH_STUDIO_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
         _mr_sh=$(printf '%s' "${STUDIO_HOME:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
@@ -474,7 +474,7 @@ $HOME/.unsloth/studio"
             [ -n "$_mr_studio" ] || continue
             _mr_conf="${_mr_studio}/share/.unsloth-master-root"
             [ -f "$_mr_conf" ] || continue
-            # A multi-line note is refused, as in storage_roots.py, so it cannot license a delete.
+            # As in storage_roots.py, refuse a multi-line note so it cannot license a delete.
             if [ -n "$(sed -n '2,$p' "$_mr_conf" 2>/dev/null | tr -d '[:space:]')" ]; then
                 continue
             fi
@@ -497,7 +497,7 @@ $HOME/.unsloth/studio"
     # || fallback: dash/POSIX sh apply set -e to a failed substitution in an assignment.
     _mr_canon=$(CDPATH= cd -P -- "$_mr" 2>/dev/null && pwd -P) || _mr_canon=""
     [ -n "$_mr_canon" ] && _mr="$_mr_canon"
-    # A note must describe the tree it was found in, or a copied tree would delete the original's runtimes.
+    # A note must describe the tree holding it, or a copied tree would delete the original's runtimes.
     if [ "${_mr_from_note:-}" = 1 ]; then
         _mr_here=$(CDPATH= cd -P -- "$_mr_studio" 2>/dev/null && pwd -P) || _mr_here=""
         _mr_legacy_studio=$(CDPATH= cd -P -- "$HOME/.unsloth/studio" 2>/dev/null && pwd -P) \
@@ -826,13 +826,16 @@ _unsloth_uninstall_main() {
     _remove_lock_file "$HOME/.unsloth/.audio.cpp.install.lock"
     _hf_hub="${HF_HUB_CACHE:-${HUGGINGFACE_HUB_CACHE:-${HF_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/huggingface}/hub}}"
     _remove_path "$(dirname "$_hf_hub")/unsloth-audiocpp-links"
+    _unsloth_cache="$(_xdg_dir "${XDG_CACHE_HOME:-}" "$HOME/.cache")/unsloth"
+    _remove_path "$_unsloth_cache/import_index"
+    rmdir "$_unsloth_cache" 2>/dev/null || true
     # Per-uid audio.cpp scratch home.
     _audiocpp_home="${TMPDIR:-/tmp}"
     _audiocpp_home="${_audiocpp_home%/}/unsloth-audiocpp-home-$(id -u 2>/dev/null)"
     if [ -d "$_audiocpp_home" ] && [ ! -L "$_audiocpp_home" ] && [ -O "$_audiocpp_home" ]; then
         _remove_path "$_audiocpp_home"
     fi
-    # A crash between rename and unlink strands .stale.<pid> locks, which block pruning ~/.unsloth.
+    # A crash can strand .stale.<pid> locks, which block pruning ~/.unsloth.
     for _lock in .llama.cpp.install.lock .node.install.lock \
             .whisper.cpp.install.lock .audio.cpp.install.lock .sd.cpp.install.lock; do
         for _stale in "$HOME/.unsloth/$_lock".stale.*; do
@@ -861,6 +864,7 @@ _unsloth_uninstall_main() {
         [ -e "$_lock" ] && _remove_path "$_lock"
     done
 
+    _app_data_kept=0
     case "$_os" in
         Darwin)
             echo "Removing macOS .app bundle and Launch Services entry..."
@@ -874,6 +878,7 @@ _unsloth_uninstall_main() {
             _bid_owner=$(_bundle_id_owner "$_bid")
             if [ -n "$_bid_owner" ]; then
                 echo "Keeping app data ($_bid): it belongs to $_bid_owner"
+                _app_data_kept=1
             else
                 echo "Removing WebView caches and app data ($_bid)..."
                 _remove_path "$HOME/Library/Caches/$_bid"
@@ -894,13 +899,13 @@ _unsloth_uninstall_main() {
         Linux)
             if [ "$_is_wsl" = "1" ]; then
                 echo "Removing WSL Windows-side shortcuts..."
-                # `command -v` succeeds even with interop off, so test that powershell.exe can execute.
+                # `command -v` succeeds even with interop off, so test that powershell.exe runs.
                 _wsl_distro="${WSL_DISTRO_NAME:-}"
                 _ps_ran=0
                 if command -v powershell.exe >/dev/null 2>&1 && \
                    powershell.exe -NoProfile -Command "exit 0" >/dev/null 2>&1; then
                     _ps_ran=1
-                    # A -Command string does not receive trailing tokens as $args, so inject the distro.
+                    # A -Command string gets no trailing tokens as $args, so inject the distro.
                     # shellcheck disable=SC2016
                     powershell.exe -NoProfile -Command '$distro = "'"$_wsl_distro"'";
                         $dirs = @(
@@ -1015,6 +1020,7 @@ _unsloth_uninstall_main() {
             echo "Removing WebView caches and app data ($_bid)..."
             _remove_path "$(_xdg_dir "${XDG_DATA_HOME:-}" "$HOME/.local/share")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_CACHE_HOME:-}" "$HOME/.cache")/$_bid"
+            _remove_path "$(_xdg_dir "${XDG_CACHE_HOME:-}" "$HOME/.cache")/unsloth-studio"
             _remove_path "$(_xdg_dir "${XDG_CONFIG_HOME:-}" "$HOME/.config")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_STATE_HOME:-}" "$HOME/.local/state")/$_bid"
             _remove_path "$HOME/.nv/nvidia-application-profiles-rc.d/unsloth-studio"
@@ -1041,14 +1047,24 @@ _unsloth_uninstall_main() {
         echo "      signed-in session and local chat history may still be on disk. Remove"
         echo "      those paths by hand to clear them."
     elif _marker_set "$_DB_REMOVED_FLAG"; then
-        # A bare run never discovers an env-mode root, so do not claim its database is gone.
-        echo "Note: this also removed the app's WebView data and the studio.db it found, so"
-        echo "      the desktop app's session and the chat history in the install(s) removed"
-        echo "      above are gone."
+        # A bare run never finds an env-mode root, so do not claim its database is gone.
+        if [ "$_app_data_kept" = "1" ]; then
+            echo "Note: this also removed the studio.db it found, so the chat history in the"
+            echo "      install(s) removed above is gone. The desktop app is still installed, so"
+            echo "      its WebView data was kept."
+        else
+            echo "Note: this also removed the app's WebView data and the studio.db it found, so"
+            echo "      the desktop app's session and the chat history in the install(s) removed"
+            echo "      above are gone."
+        fi
     else
-        echo "Note: this also removed the app's WebView data, so the desktop app's session is"
-        echo "      gone. A browser session is not affected: its tokens live in the same"
-        echo "      localStorage as the API keys below."
+        if [ "$_app_data_kept" = "1" ]; then
+            echo "Note: the desktop app is still installed, so its WebView data was kept."
+        else
+            echo "Note: this also removed the app's WebView data, so the desktop app's session is"
+            echo "      gone. A browser session is not affected: its tokens live in the browser's"
+            echo "      localStorage."
+        fi
         if _marker_set "$_DB_KEPT_FLAG"; then
             echo "      $HOME/.unsloth/studio carries no Unsloth install marker, so it was left"
             echo "      alone. The studio.db inside it is still there; look at that directory"
@@ -1058,9 +1074,10 @@ _unsloth_uninstall_main() {
             echo "      did not see is still on disk."
         fi
     fi
-    echo "Note: provider API keys are kept in the browser's localStorage, not in studio.db."
-    echo "      Unless you ran Unsloth as the desktop app, clear site data for the"
-    echo "      http://localhost:<port> origin you used to remove them."
+    echo "Note: provider API keys are saved in studio.db, so they are gone only if it is."
+    echo "      Older versions kept them in the browser's localStorage. Unless you ran Unsloth"
+    echo "      as the desktop app, clear site data for the http://localhost:<port> origin you"
+    echo "      used to remove any left there."
     echo "Note: Hugging Face model cache at ~/.cache/huggingface was left in place."
     echo "Remove it manually with 'rm -rf ~/.cache/huggingface/hub' if desired."
     _uv_print_leftover_notes

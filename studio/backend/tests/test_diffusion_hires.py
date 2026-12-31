@@ -14,6 +14,11 @@ from core.inference import diffusion_upscalers as ups
 from core.inference.diffusion_families import _FAMILIES
 
 
+@pytest.fixture(autouse = True)
+def _ask_again_for_spandrel():
+    ups.spandrel_available.cache_clear()
+
+
 def _fam(name):
     return next(f for f in _FAMILIES if f.name == name)
 
@@ -759,8 +764,16 @@ def test_tiny_sdxl_hires_sequencing(tiny_sdxl, monkeypatch):
     monkeypatch.setattr(diffusers.StableDiffusionXLImg2ImgPipeline, "__call__", spy)
     b = _backend(tiny_sdxl)
     holder, totals = [b], []
+    # Named: Hires fix never gets the model's own text, a plain picture does.
     kw = dict(
-        prompt = "a cat", width = 256, height = 256, steps = 4, guidance = 5.0, seed = 7, live_preview = False
+        prompt = "a cat",
+        width = 256,
+        height = 256,
+        steps = 4,
+        guidance = 5.0,
+        seed = 7,
+        live_preview = False,
+        negative_prompt = "",
     )
     plain = b.generate(**kw)
     again = b.generate(**kw, hires = None)
@@ -845,6 +858,28 @@ def test_preflight_refuses_before_the_base_pass(tiny_sdxl, monkeypatch):
         )
     assert ran == []
     assert (384, 384) in seen
+
+
+def test_preflight_advice_is_about_the_size_the_user_sets(tiny_sdxl, monkeypatch):
+    import core.inference.diffusion_memory as dm
+
+    b = _backend(tiny_sdxl)
+    seen = []
+    monkeypatch.setattr(
+        dm, "raise_on_image_activation_shortfall", lambda **kw: seen.append(kw["advice"])
+    )
+    b.generate(
+        prompt = "p",
+        width = 256,
+        height = 256,
+        steps = 2,
+        seed = 1,
+        live_preview = False,
+        hires = hires.HiresParams(upscaler = "lanczos"),
+    )
+    (advice,) = seen
+    assert advice.entered == (256, 256) and advice.streamable_mib == 0
+    assert advice.renders(256, 256) == (384, 384)
 
 
 def test_run_hires_pass_kwargs_without_a_model(monkeypatch):
@@ -1702,8 +1737,16 @@ def test_latent_upscaler_refines_the_sampler_latents_like_comfyui(
 
     monkeypatch.setattr(diffusers.StableDiffusionXLPipeline, "__call__", base_spy)
     monkeypatch.setattr(diffusers.StableDiffusionXLImg2ImgPipeline, "__call__", refine_spy)
+    # Named: Hires fix never gets the model's own text, a plain picture does.
     kw = dict(
-        prompt = "a cat", width = 256, height = 256, steps = 2, guidance = 5.0, seed = 7, live_preview = False
+        prompt = "a cat",
+        width = 256,
+        height = 256,
+        steps = 2,
+        guidance = 5.0,
+        seed = 7,
+        live_preview = False,
+        negative_prompt = "",
     )
     plain = b.generate(**kw, batch_size = 2)
     assert vae_calls == {"encode": 0, "decode": 1}

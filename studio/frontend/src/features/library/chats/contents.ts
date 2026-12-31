@@ -80,12 +80,12 @@ export function useChatContents(chats: readonly SidebarItem[]): ReadonlyMap<stri
     };
   }, []);
   const missingKey = chats.filter(needsRead).map(cacheKey).join(",");
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the missing keys are the cue to read
+  // biome-ignore lint/correctness/useExhaustiveDependencies: missing keys are the cue
   useEffect(() => {
     const missing = chats.filter(needsRead);
     if (missing.length > 0) void readContents(missing);
   }, [missingKey]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: version marks new cache entries
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new cache entries
   return useMemo(() => {
     const out = new Map<string, ChatContents>();
     for (const chat of chats) {

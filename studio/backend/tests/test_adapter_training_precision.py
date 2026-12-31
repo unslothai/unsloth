@@ -33,7 +33,7 @@ def _self_attrs(fn, ctx):
 
 
 def _trainer(is_cpt, load_in_4bit):
-    """A trainer as UnslothTrainer.__init__ leaves it, for the attributes _patch_adapter_config reads."""
+    """As UnslothTrainer.__init__ leaves it, for what _patch_adapter_config reads."""
     return SimpleNamespace(
         is_cpt = is_cpt, load_in_4bit = load_in_4bit, gguf_file = None, _applied_base_precision = None
     )

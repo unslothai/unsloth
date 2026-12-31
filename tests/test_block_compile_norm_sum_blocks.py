@@ -59,6 +59,7 @@ def _hooked(
     monkeypatch,
     name,
     switch = None,
+    install = True,
 ):
     from torch._inductor.codegen.triton import TritonKernel
 
@@ -72,7 +73,8 @@ def _hooked(
         stock = stock.__wrapped__
     monkeypatch.setattr(TritonKernel, "codegen_kernel", stock)
     M = _load(name)
-    getattr(M, "_norm_sums_in_fixed_blocks", lambda: None)()
+    if install:
+        getattr(M, "_norm_sums_in_fixed_blocks", lambda: None)()
     return M
 
 
@@ -251,3 +253,76 @@ def test_every_pass_of_a_gemma4_layer_gets_the_same_sizes(monkeypatch, width):
     assert len(training) >= 3 * len(CARDS)
     assert all(kernels == training for kernels in found.values()), found
     assert not _timed(training)
+
+
+def _gpt_oss():
+    modeling = pytest.importorskip("transformers.models.gpt_oss.modeling_gpt_oss")
+    return modeling.GptOssForCausalLM(modeling.GptOssConfig(num_hidden_layers = 1))
+
+
+def _deepseek_v41():
+    modeling = pytest.importorskip("unsloth.models.deepseek_v41.modeling")
+    from unsloth.models.deepseek_v41.configuration import DeepseekV41Config
+    return modeling.DeepseekV41ForCausalLM(DeepseekV41Config())
+
+
+def _patch_on_a_gpu(monkeypatch, patch_model):
+    with monkeypatch.context() as patch:
+        for name in ("UNSLOTH_COMPILE_DISABLE", "UNSLOTH_FORCE_FLOAT32", "WORLD_SIZE"):
+            patch.delenv(name, raising = False)
+        patch.setattr(torch.cuda, "is_available", lambda: True)
+        return patch_model()
+
+
+def _norm_alone(monkeypatch, M, norm, grad):
+    import copy
+
+    norm = copy.deepcopy(norm).to_empty(device = "cpu").to(torch.bfloat16).requires_grad_(False)
+    width = norm.weight.shape[0]
+    assert width > 2048
+    compiled = torch.compile(type(norm).forward, options = _options(M))
+
+    def run():
+        with torch.set_grad_enabled(grad):
+            compiled(norm, torch.zeros(8, 160, width, dtype = torch.bfloat16, requires_grad = grad))
+
+    return _norm_kernels(monkeypatch, run)
+
+
+@pytest.mark.parametrize("build", [_gpt_oss, _deepseek_v41])
+def test_models_whose_layers_are_no_regions_get_one_size_too(monkeypatch, build):
+    with torch.device("meta"):
+        model = build()
+    M = _hooked(monkeypatch, "_ublock_no_regions", install = False)
+    norm = model.model.norm
+    before = _norm_alone(monkeypatch, M, norm, True)
+    assert len(before) == len(CARDS) and _timed(before)
+    layer = model.model.layers[0]
+    monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE", "1")
+    assert _patch_on_a_gpu(monkeypatch, lambda: M.patch_block_compile(model)) == []
+    assert type(layer).__name__ in M._SKIP
+    kernels = [_norm_alone(monkeypatch, M, norm, grad) for grad in (True, False)]
+    assert kernels[0] == kernels[1] and len(kernels[0]) == len(CARDS)
+    assert not _timed(kernels[0])
+
+
+@pytest.mark.parametrize(
+    "env, installed",
+    [
+        ({"UNSLOTH_BLOCK_COMPILE": "0"}, True),
+        ({"UNSLOTH_FORCE_FLOAT32": "1"}, True),
+        ({"UNSLOTH_COMPILE_DISABLE": "1"}, False),
+    ],
+)
+def test_the_size_does_not_depend_on_the_switches_of_the_regions(monkeypatch, env, installed):
+    from torch._inductor.codegen.triton import TritonKernel
+
+    M = _hooked(monkeypatch, "_ublock_switches", install = False)
+
+    def patch_model():
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        return M.patch_block_compile(torch.nn.Module())
+
+    assert _patch_on_a_gpu(monkeypatch, patch_model) == []
+    assert getattr(TritonKernel.codegen_kernel, "_unsloth_fixed_sum_blocks", False) == installed

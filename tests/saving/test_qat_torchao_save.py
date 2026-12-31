@@ -21,6 +21,7 @@ from unsloth.models._utils import (
     _merged_torchao_config_for_peft_qat,
     _prepare_model_for_qat,
 )
+from transformers import LlamaConfig  # noqa: E402  after Unsloth
 
 
 class _Block(torch.nn.Module):
@@ -36,7 +37,7 @@ class _Model(torch.nn.Module):
         super().__init__()
         self.embed_tokens = torch.nn.Embedding(32, 256)
         self.layers = torch.nn.ModuleList([_Block()])
-        self.config = type("cfg", (), {"model_type": "llama"})()
+        self.config = LlamaConfig()
 
     def get_input_embeddings(self):
         return self.embed_tokens
@@ -190,7 +191,7 @@ def test_peft_qat_save_reloads_with_merged_names(monkeypatch, tmp_path):
 class _TiedModel(_Model):
     def __init__(self):
         super().__init__()
-        self.config = type("cfg", (), {"model_type": "llama", "tie_word_embeddings": True})()
+        self.config = LlamaConfig(tie_word_embeddings = True)
         self.lm_head = torch.nn.Linear(256, 32, bias = False)
         self.lm_head.weight = self.embed_tokens.weight
 

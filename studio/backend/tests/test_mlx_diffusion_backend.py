@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -37,7 +38,15 @@ class FakeRuntime:
         self.step_gate: threading.Event | None = None
         self.in_step = threading.Event()
 
-    def build(self, model_path, *, model_config, precision, te_bits):
+    def build(
+        self,
+        model_path,
+        *,
+        model_config,
+        precision,
+        te_bits,
+        cancel_event = None,
+    ):
         self.builds.append(
             dict(
                 model_path = model_path,
@@ -237,6 +246,24 @@ def test_status_reports_the_guidance_controls(env, monkeypatch, guided, threshol
     assert status.supports_live_preview is False
 
 
+def test_a_guided_request_gets_the_models_text_unless_it_names_one(env, monkeypatch):
+    from dataclasses import replace
+
+    backend, runtime, _calls = env
+    monkeypatch.setattr(runtime, "supports_guidance", lambda model: True)
+    _load(backend)
+    backend._state.family = replace(backend._state.family, default_negative_prompt = "smudges")
+    assert backend.status()["default_negative_prompt"] == "smudges"
+    size = dict(prompt = "x", width = 256, height = 256, steps = 1, seed = 1)
+    for asked, kept in (
+        (dict(guidance = 4.0), "smudges"),
+        (dict(guidance = 4.0, negative_prompt = "rain"), "rain"),
+        (dict(guidance = 4.0, negative_prompt = ""), None),
+        (dict(guidance = 1.0), None),
+    ):
+        assert backend.generate(**size, **asked)["negative_prompt"] == kept
+
+
 def test_conversion_is_cached_across_loads(env):
     backend, runtime, calls = env
     _load(backend)
@@ -299,7 +326,9 @@ def test_generate_batch_seeds_and_progress(env):
         return runtime_generate(*a, **k)
 
     runtime.generate = _spy
-    result = backend.generate(prompt = "a fox", width = 280, height = 270, steps = 3, seed = 7, batch_size = 2)
+    result = backend.generate(
+        prompt = "a fox", width = 280, height = 270, steps = 3, seed = 7, batch_size = 2, live_preview = True
+    )
     assert result["seeds"] == [7, 8] and result["seed"] == 7
     assert len(result["images"]) == 2
     assert result["images"][0].size == (272, 256)  # rounded down to multiples of 16
@@ -385,6 +414,143 @@ def test_unload_frees_and_cancels(env):
     assert backend.loaded_repo_ids() == ()
     with pytest.raises(RuntimeError, match = DIFFUSION_NOT_LOADED_MSG):
         backend.generate(prompt = "x", steps = 1)
+
+
+@pytest.mark.parametrize("stop_at", ["construct", "slice", None])
+def test_unload_stops_between_mlx_weight_slices(env, monkeypatch, stop_at):
+    import sys
+    from types import SimpleNamespace
+
+    backend, _fake, _calls = env
+    runtime = mb.MfluxRuntime()
+    backend.runtime_factory = lambda: runtime
+    entered, resume = threading.Event(), threading.Event()
+    evaluated, freed, ready = [], [], []
+
+    def pause(where):
+        if where == stop_at and not entered.is_set():
+            entered.set()
+            assert resume.wait(10)
+
+    def evaluate(weights):
+        evaluated.append(len(weights))
+        pause("slice")
+
+    def component(count):
+        return SimpleNamespace(parameters = lambda: list(range(count)))
+
+    def construct(**kwargs):
+        pause("construct")
+        return SimpleNamespace(
+            transformer = component(65),
+            vae = component(33),
+            text_encoder = component(47),
+            parameters = lambda: [0],
+            _encode_prompts = lambda **kw: None,
+        )
+
+    mx = SimpleNamespace(eval = evaluate, float16 = object())
+    nn = SimpleNamespace(quantize = lambda *a, **k: None)
+    modules = {
+        "mlx": SimpleNamespace(core = mx, nn = nn),
+        "mlx.core": mx,
+        "mlx.nn": nn,
+        "mlx.utils": SimpleNamespace(tree_flatten = enumerate),
+        "mflux.models.common.config.model_config": SimpleNamespace(
+            ModelConfig = SimpleNamespace(z_image_turbo = lambda: object())
+        ),
+        "mflux.models.z_image": SimpleNamespace(ZImage = construct),
+        "mflux.models.z_image.model.z_image_text_encoder.text_encoder": SimpleNamespace(),
+    }
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(runtime, "free", lambda: freed.append(True))
+    monkeypatch.setenv(mb.INT8_PREFILL_ENV, "off")
+    backend.begin_load(REPO, gguf_filename = GGUF, model_kind = "gguf", on_load_ready = ready.append)
+    if stop_at is None:
+        assert _wait_loaded(backend)["phase"] == "ready"
+        assert len(ready) == 1
+        assert evaluated == [32, 32, 1, 32, 1, 32, 15, 1]
+        backend.unload()
+    else:
+        assert entered.wait(5), backend.load_progress()
+        worker = threading.Thread(target = backend.unload)
+        worker.start()
+        try:
+            assert backend._cancel_event.wait(5)
+            assert worker.is_alive() and not freed
+        finally:
+            resume.set()
+            worker.join(10)
+        assert not worker.is_alive()
+        assert not ready
+        assert evaluated == ([] if stop_at == "construct" else [32])
+    assert freed == [True]
+    assert not backend.status()["loaded"]
+    assert backend.load_progress()["phase"] is None
+
+
+def test_stop_between_slices_returns_real_mlx_memory_and_the_next_load_works(env, monkeypatch):
+    import sys
+    import weakref
+    from types import SimpleNamespace
+
+    mx = pytest.importorskip("mlx.core")
+    nn = pytest.importorskip("mlx.nn")
+    backend, _fake, _calls = env
+    backend.runtime_factory = mb.MfluxRuntime
+    entered, resume = threading.Event(), threading.Event()
+    models, held = [], []
+    real_eval = mx.eval
+
+    class Weights(nn.Module):
+        def __init__(self, count):
+            super().__init__()
+            self.w = [mx.random.normal((128, 128)) for _ in range(count)]
+
+    class Model(nn.Module):
+        def __init__(self, **kwargs):
+            super().__init__()
+            self.transformer, self.vae, self.text_encoder = Weights(96), Weights(4), Weights(4)
+            self.itself = lambda: self
+            models.append(weakref.ref(self))
+
+        def _encode_prompts(self, **kwargs):
+            return None
+
+    def evaluate(*arrays):
+        real_eval(*arrays)
+        if not entered.is_set():
+            held.append(mx.get_active_memory())
+            entered.set()
+            assert resume.wait(10)
+
+    config = SimpleNamespace(ModelConfig = SimpleNamespace(z_image_turbo = lambda: None))
+    monkeypatch.setitem(sys.modules, "mflux.models.common.config.model_config", config)
+    monkeypatch.setitem(sys.modules, "mflux.models.z_image", SimpleNamespace(ZImage = Model))
+    monkeypatch.setenv(mb.INT8_PREFILL_ENV, "off")
+    monkeypatch.setattr(mx, "eval", evaluate)
+    mb.release_buffer_cache(mx)
+    before = mx.get_active_memory()
+
+    backend.begin_load(REPO, gguf_filename = GGUF, model_kind = "gguf")
+    assert entered.wait(10), backend.load_progress()
+    stop = threading.Thread(target = backend.unload)
+    stop.start()
+    assert backend._cancel_event.wait(5)
+    resume.set()
+    stop.join(10)
+    assert not stop.is_alive()
+    assert held[0] - before >= 32 * 128 * 128 * 4
+    assert models[0]() is None
+    assert mx.get_active_memory() - before < 4096
+    assert mx.get_cache_memory() < 4096
+    assert backend.load_progress()["phase"] is None
+
+    backend.begin_load(REPO, gguf_filename = GGUF, model_kind = "gguf")
+    assert _wait_loaded(backend)["phase"] == "ready"
+    assert mx.get_active_memory() - before >= 104 * 128 * 128 * 4
+    backend.unload()
 
 
 def test_unload_during_load_waits_for_the_build_and_discards_it(env, monkeypatch):
@@ -810,9 +976,11 @@ def test_an_unreadable_gguf_keeps_the_ram_rule(env, monkeypatch):
 def test_working_set_falls_back_to_two_thirds_of_ram(monkeypatch):
     import utils.hardware.hardware as hw
 
-    monkeypatch.setattr(hw, "_metal_recommended_working_set_bytes", lambda: 0)
+    monkeypatch.setattr(hw, "_metal_recommended_working_set_bytes", lambda *, allow_import = True: 0)
     assert mb.working_set_bytes(12 * GIB) == 8 * GIB
-    monkeypatch.setattr(hw, "_metal_recommended_working_set_bytes", lambda: 11 * GIB)
+    monkeypatch.setattr(
+        hw, "_metal_recommended_working_set_bytes", lambda *, allow_import = True: 11 * GIB
+    )
     assert mb.working_set_bytes(12 * GIB) == 11 * GIB
 
 
@@ -1733,6 +1901,57 @@ def test_generate_attaches_resolved_loras_and_reattaches_only_on_change(env, mon
     assert len(runtime.lora_calls) == 3
 
 
+def _write_adapter(path, value, seconds):
+    import struct
+
+    head = json.dumps({"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
+    path.write_bytes(struct.pack("<Q", len(head)) + head + struct.pack("<f", value))
+    os.utime(path, (seconds, seconds))
+
+
+def test_generate_reads_a_replaced_lora_file_again(env, monkeypatch, tmp_path):
+    from core.inference import diffusion_lora
+
+    backend, runtime, _calls = env
+    monkeypatch.setattr(diffusion_lora, "loras_dir", lambda: tmp_path)
+    path = tmp_path / "poster.safetensors"
+    _write_adapter(path, 1.0, 1000)
+    _load(backend)
+
+    def generate():
+        backend.generate(prompt = "x", steps = 1, loras = [("poster", 1.0)])
+
+    generate()
+    generate()
+    assert len(runtime.lora_calls) == 1
+    _write_adapter(path, 2.0, 1001)
+    whole = path.read_bytes()
+    path.write_bytes(whole[:-1])
+    with pytest.raises(ValueError, match = "poster changed and is incomplete"):
+        generate()
+    assert len(runtime.lora_calls) == 1
+    path.write_bytes(whole)
+    generate()
+    generate()
+    assert runtime.lora_calls == [[(str(path), 1.0)]] * 2
+
+    _write_adapter(path, 3.0, 1002)
+    attach = runtime.apply_loras
+
+    def written_meanwhile(model, loras):
+        attach(model, loras)
+        if loras:
+            _write_adapter(path, 4.0, 1003)
+
+    monkeypatch.setattr(runtime, "apply_loras", written_meanwhile)
+    with pytest.raises(ValueError, match = "Generate again"):
+        generate()
+    assert runtime.lora_calls[-1] == []
+    monkeypatch.setattr(runtime, "apply_loras", attach)
+    generate()
+    assert runtime.lora_calls[-1] == [(str(path), 1.0)]
+
+
 def test_generate_refuses_a_gguf_adapter_and_reports_a_failed_attach(env, monkeypatch):
     backend, runtime, _calls = env
     _load(backend)
@@ -1794,7 +2013,10 @@ def _mlx_without_lora(monkeypatch):
     monkeypatch.setitem(routing.MLX_CAPABILITIES, "z-image", routing.MlxCapabilities(loras = False))
 
 
-def test_the_load_route_keeps_z_image_loras_on_mlx():
+def test_the_load_route_checks_z_image_loras_for_mlx(monkeypatch):
+    from fastapi import HTTPException
+
+    from core.inference import diffusion_lora as dl
     from core.inference.diffusion_families import detect_family
     from models.inference import DiffusionLoadRequest
     from routes.inference import _refuse_mlx_loras
@@ -1802,7 +2024,13 @@ def test_the_load_route_keeps_z_image_loras_on_mlx():
     request = DiffusionLoadRequest(
         model_path = REPO, gguf_filename = GGUF, loras = [{"id": "a/b", "weight": 1.0}]
     )
+    shapes = {"diffusion_model.layers.0.attention.qkv.lora_A.weight": [4, 3840]}
+    monkeypatch.setattr(dl, "lora_sources", lambda *_a, **_k: [("a/b", "x.safetensors")])
+    monkeypatch.setattr(dl, "lora_file_shapes", lambda *_a: shapes)
     _refuse_mlx_loras(request, detect_family("z-image"))
+    shapes["diffusion_model.layers.0.attention.qkv.dora_scale"] = [1, 3840]
+    with pytest.raises(HTTPException, match = "a/b is a DoRA adapter, which the MLX engine cannot"):
+        _refuse_mlx_loras(request, detect_family("z-image"))
 
 
 def test_the_load_route_refuses_mlx_loras_before_activation_or_eviction(monkeypatch):
@@ -2424,7 +2652,15 @@ class Int8FakeRuntime(FakeRuntime):
         self.preverifies = []
         self.seen_in_generate = []
 
-    def build(self, model_path, *, model_config, precision, te_bits):
+    def build(
+        self,
+        model_path,
+        *,
+        model_config,
+        precision,
+        te_bits,
+        cancel_event = None,
+    ):
         super().build(model_path, model_config = model_config, precision = precision, te_bits = te_bits)
         return FakeModel(model_config)
 

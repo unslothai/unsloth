@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import types
 from pathlib import Path
@@ -66,6 +67,7 @@ def _host(
     monkeypatch.setattr(tq, "is_stubbed", lambda name: False)
     monkeypatch.setattr(tq, "rocm_rdna_w8a8_ready", lambda ordinal = None: ready)
     monkeypatch.setattr(tq, "_rdna_compile_tier_proven", lambda target: proven)
+    monkeypatch.setattr(tq, "_rdna_triton_w8a8_ready", lambda target: False)
     for env in ENVS:
         monkeypatch.delenv(env, raising = False)
     return asked
@@ -286,6 +288,43 @@ def test_planner_seeds_int8_for_a_resident_plan(planner_host):
 def test_planner_keeps_the_dense_shards_when_the_plan_offloads(planner_host):
     planner = _Planner(types.SimpleNamespace(offload_policy = OFFLOAD_GROUP, stream_transformer = True))
     assert _seed(planner) is None
+
+
+@pytest.mark.parametrize(
+    "free_mib, settled_mib, loaded, on_disk, integrated, seeded",
+    [
+        (13_033, 13_033, False, False, False, True),
+        (13_032, 13_032, False, False, False, False),
+        (2_000, 15_900, False, False, False, True),
+        (13_032, 13_032, True, False, False, True),
+        (13_032, 13_032, False, True, False, True),
+        (13_032, 13_032, False, False, True, True),
+    ],
+)
+def test_the_file_is_not_fetched_for_a_card_that_other_programs_fill(
+    planner_host, monkeypatch, free_mib, settled_mib, loaded, on_disk, integrated, seeded
+):
+    from core.inference import gpu_arbiter, host_pinning
+
+    memory = D.DeviceMemory("rocm", "cuda", "discrete_vram", free_mib = free_mib, total_mib = 16_304)
+    settled = dataclasses.replace(memory, free_mib = settled_mib)
+    monkeypatch.setattr(D, "snapshot_device_memory", lambda target: memory)
+    monkeypatch.setattr(D, "settled_snapshot_device_memory", lambda target: settled)
+    monkeypatch.setattr(D, "denoiser_prequant_cached", lambda *a, **k: on_disk)
+    monkeypatch.setattr(host_pinning, "device_integrated_status", lambda *a: integrated)
+    monkeypatch.setattr(gpu_arbiter, "residents", lambda: {})
+    monkeypatch.setattr(gpu_arbiter, "_chat_occupied", lambda: loaded)
+    monkeypatch.setattr(gpu_arbiter, "_media_occupied", lambda owner: False)
+    monkeypatch.setattr(gpu_arbiter, "_media_status", lambda owner: None)
+
+    class Planner:
+        def _seeded_pipeline_plan(self, scheme, *a, device_memory_override, **k):
+            fits = device_memory_override.free_mib >= 13_033
+            return types.SimpleNamespace(
+                offload_policy = OFFLOAD_NONE if fits else OFFLOAD_GROUP, stream_transformer = not fits
+            )
+
+    assert (_seed(Planner()) == tq.TQ_INT8) is seeded
 
 
 def test_planner_never_seeds_a_local_override(planner_host, monkeypatch):

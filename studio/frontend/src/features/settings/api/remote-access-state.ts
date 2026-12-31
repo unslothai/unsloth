@@ -28,35 +28,26 @@ export type RemoteAccessStatus = {
   blockReason: string | null;
   passwordPending: boolean;
   streamingSupported: boolean;
+  waitingForAddress: boolean;
 };
 
 export type ApiRemoteAccessStatus = {
   state: RemoteAccessState;
   url?: string | null;
   error?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_auto_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_tools?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   allow_mcp?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   tool_calls_paused?: boolean;
   available: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   managed_by?: RemoteAccessOwner;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_start: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_stop: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   block_reason?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   password_pending?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   streaming_supported: boolean;
+  waiting_for_address?: boolean;
 };
 
 export function normalizeRemoteAccessStatus(
@@ -78,6 +69,7 @@ export function normalizeRemoteAccessStatus(
     blockReason: status.block_reason ?? null,
     passwordPending: status.password_pending === true,
     streamingSupported: status.streaming_supported,
+    waitingForAddress: status.waiting_for_address === true,
   };
 }
 
@@ -168,7 +160,7 @@ export function remoteAccessErrorMessage(
     case "cloudflared did not register a connection":
       return "Cloudflare couldn't connect. A firewall or VPN may be blocking it.";
     case "Cloudflare URL was not reachable":
-      return "The URL was created but didn't respond. Try again.";
+      return "The URL was created but didn't respond. Cloudflare may be slow right now, so try again later.";
     case "cloudflared exited":
       return "The Cloudflare tunnel stopped unexpectedly. Start it again.";
     case "cloudflared could not be stopped":
@@ -176,6 +168,14 @@ export function remoteAccessErrorMessage(
     default:
       return error;
   }
+}
+
+export function remoteAccessWaitMessage(
+  status: RemoteAccessStatus | null,
+): string | null {
+  return status?.state === "starting" && status.waitingForAddress
+    ? "Cloudflare hasn't published your new URL yet. This usually takes a few minutes, but can take up to half an hour. Keep Unsloth open: the URL appears here as soon as it works."
+    : null;
 }
 
 export function remoteAccessBlockMessage(

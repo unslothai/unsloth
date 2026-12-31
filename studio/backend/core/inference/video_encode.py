@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Frame-threaded x264 encode; clips are tagged BT.709 / sRGB (UNSLOTH_STUDIO_VIDEO_BT709=0 off, H3 excepted)."""
+"""Frame-threaded x264 encode, tagged BT.709 / sRGB (UNSLOTH_STUDIO_VIDEO_BT709=0 off, H3 excepted)."""
 
 from __future__ import annotations
 
 import functools
 import os
 import platform
-from typing import Any
+from fractions import Fraction
+from typing import Any, Union
 
 from utils.audio_resampler import AudioResampler, free_resampler
 
@@ -69,7 +70,7 @@ def _tag_bt709(target: Any) -> None:
 
 def add_x264_stream(
     container: Any,
-    fps: int,
+    fps: Union[int, Fraction],
     width: int,
     height: int,
     *,
@@ -79,7 +80,8 @@ def add_x264_stream(
     options = dict(x264_options())
     if reference:
         options["crf"] = str(REFERENCE_X264_CRF)
-    stream = container.add_stream("libx264", rate = int(fps), options = options or None)
+    rate = fps if isinstance(fps, Fraction) else int(fps)
+    stream = container.add_stream("libx264", rate = rate, options = options or None)
     stream.width = int(width)
     stream.height = int(height)
     stream.pix_fmt = "yuv420p"
@@ -173,7 +175,6 @@ def encode_x264(
     *,
     reference: bool = False,
 ) -> bool:
-    """Returns False when unsure; the caller then runs encode_video."""
     if not frame_threads_enabled():
         return False
     from .video_nvenc import _uint8_frames

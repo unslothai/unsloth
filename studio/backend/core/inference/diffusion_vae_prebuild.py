@@ -97,9 +97,9 @@ def maybe_kick(
         job = plan(pipe)
         if job is None:
             return False
-        from .diffusion_memory import user_budget_reserve_bytes
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
-        free, total = torch.cuda.mem_get_info(job["device"])
+        free, total = cuda_mem_get_info(job["device"])
         pending = _pending_runtime_bytes(pipe)
         if free - user_budget_reserve_bytes(job["device"], total) - pending < _MIN_FREE_BYTES:
             if pending and logger is not None:
@@ -189,9 +189,9 @@ def maybe_kick_video(pipe: Any, logger: Any = None) -> bool:
         marker = _marker_path(job)
         if marker is None or os.path.exists(marker):
             return False
-        from .diffusion_memory import user_budget_reserve_bytes
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
-        free, total = torch.cuda.mem_get_info(job["device"])
+        free, total = cuda_mem_get_info(job["device"])
         pending = _pending_runtime_bytes(pipe)
         if free - user_budget_reserve_bytes(job["device"], total) - pending < _MIN_FREE_BYTES:
             return False
@@ -322,14 +322,14 @@ def yield_to_render(owner: str, logger: Any = None) -> int:
     try:
         import torch
 
-        from .diffusion_memory import user_budget_reserve_bytes
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
         with _LIVE_LOCK:
             live = [(p, d) for p, (o, d) in _LIVE.items() if o == owner]
         for proc, device in live:
             if not proc.is_alive():
                 continue
-            free, total = torch.cuda.mem_get_info(device)
+            free, total = cuda_mem_get_info(device)
             if free - user_budget_reserve_bytes(device, total) >= _MIN_FREE_BYTES + _CHILD_BYTES:
                 continue
             _stop(proc)
@@ -345,6 +345,20 @@ def yield_to_render(owner: str, logger: Any = None) -> int:
     return stopped
 
 
+def _untrained(cls: Any, config: dict, device: str, dtype: Any) -> Any:
+    """Built on the card in its own dtype: a float32 build in RAM took 2.5 GB beside the first prompt encode (LTX-2.5)."""
+    import torch
+
+    default = torch.get_default_dtype()
+    torch.set_default_dtype(dtype)
+    try:
+        with torch.device(device):
+            vae = cls.from_config(config)
+    finally:
+        torch.set_default_dtype(default)
+    return vae.to(device = device, dtype = dtype).eval()
+
+
 def _child_entry(job: dict) -> None:
     import diffusers
     import torch
@@ -357,7 +371,7 @@ def _child_entry(job: dict) -> None:
         return
     torch.cuda.set_device(job["device"])
     dtype = getattr(torch, job["dtype"])
-    vae = cls.from_config(job["config"]).to(device = f"cuda:{job['device']}", dtype = dtype).eval()
+    vae = _untrained(cls, job["config"], f"cuda:{job['device']}", dtype)
     if not diffusion_vae_fused.install(vae, None):
         return
     with torch.inference_mode():

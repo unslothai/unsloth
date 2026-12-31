@@ -6,6 +6,7 @@ import type { LoadModelRequest } from "@/features/chat/types/api";
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
 import { nativeAudioCheckpointIsLoadable } from "../model-picker/components/model-selector/audio-picker-policy.ts";
 import {
+  AUDIO_CPP_AUDIO_TYPES,
   AUDIO_CPP_MUSIC_AUDIO_TYPE,
   AUDIO_CPP_MUSIC_MAX_SECONDS,
   AUDIO_CPP_MUSIC_MIN_SECONDS,
@@ -74,7 +75,6 @@ export type AudioGenerationPhase =
 
 export type AudioGenerationPresentation = {
   status: string;
-  actionLabel: string;
   canStop: boolean;
 };
 
@@ -86,31 +86,26 @@ export function audioGenerationPresentation(
     case "preparing":
       return {
         status: "Preparing audio…",
-        actionLabel: "Preparing…",
         canStop: false,
       };
     case "switching":
       return {
         status: detail || "Switching model…",
-        actionLabel: "Stop",
         canStop: true,
       };
     case "generating":
       return {
         status: "Generating audio…",
-        actionLabel: "Stop",
         canStop: true,
       };
     case "stopping":
       return {
         status: "Stopping audio…",
-        actionLabel: "Stopping…",
         canStop: false,
       };
     case "finishing":
       return {
         status: "Finishing audio…",
-        actionLabel: "Finishing…",
         canStop: false,
       };
     case null:
@@ -328,15 +323,8 @@ export function resolveAudioPickTask(
   );
 }
 
-export function canTransitionAudioMode(
-  busy: AudioBusy,
-  generationPhase: AudioGenerationPhase = busy === "generating"
-    ? "generating"
-    : null,
-): boolean {
-  return (
-    busy === null || (busy === "generating" && generationPhase === "generating")
-  );
+export function canTransitionAudioMode(busy: AudioBusy): boolean {
+  return busy === null || busy === "generating";
 }
 
 /** Custom-folder GGUF rows use the path; Hub models keep the repo id, as model_identifier may be a cache path. */
@@ -516,59 +504,6 @@ export function expectedGgufDownloadBytes(variant: AutoGgufVariant): number {
     : variant.size_bytes;
 }
 
-export async function fetchGalleryWindow<
-  C extends { id: string },
-  P extends { audio: C[]; has_more: boolean },
-  K,
->(
-  fetchPage: (limit: number, cursor: K | null) => Promise<P>,
-  cursorOf: (page: P) => K | null,
-  wanted: number,
-  maxPage: number,
-  cancelled: () => boolean = () => false,
-): Promise<P> {
-  let page = await fetchPage(Math.min(wanted, maxPage), null);
-  const audio = [...page.audio];
-  const seen = new Set(audio.map((clip) => clip.id));
-  while (audio.length < wanted && page.has_more && !cancelled()) {
-    const cursor = cursorOf(page);
-    if (cursor === null) break;
-    page = await fetchPage(Math.min(maxPage, wanted - audio.length), cursor);
-    if (page.audio.length === 0) break;
-    for (const clip of page.audio) {
-      if (seen.has(clip.id)) continue;
-      seen.add(clip.id);
-      audio.push(clip);
-    }
-  }
-  return { ...page, audio };
-}
-
-/** Replacing the cache would collapse paginated History on delete. */
-export function mergeGalleryPage<T extends { id: string }>(
-  page: readonly T[],
-  cached: readonly T[],
-  removedId?: string,
-  hasMore?: boolean,
-): { clips: T[]; stitched: boolean } {
-  const inPage = new Set(page.map((clip) => clip.id));
-  if (page.length === 0) return { clips: [], stitched: false };
-  if (hasMore === false) return { clips: [...page], stitched: false };
-  const oldestInPage = cached.findIndex(
-    (clip) => clip.id === page[page.length - 1].id,
-  );
-  // Without that boundary an external archive could shift an unseen row into the page.
-  if (oldestInPage === -1 && cached.length > 0) {
-    return { clips: [...page], stitched: false };
-  }
-  const scrollback =
-    oldestInPage === -1 ? cached : cached.slice(oldestInPage + 1);
-  const tail = scrollback.filter(
-    (clip) => !inPage.has(clip.id) && clip.id !== removedId,
-  );
-  return { clips: [...page, ...tail], stitched: tail.length > 0 };
-}
-
 export function persistedClipForGeneration<T extends { id: string }>(
   clipId: string | null | undefined,
   refreshed: readonly T[],
@@ -646,16 +581,6 @@ type SttResidencyStatus = SttEngineResidency & {
   mtmd?: SttEngineResidency;
   audiocpp?: SttEngineResidency;
 };
-
-export function resolveSttLoadedModel(
-  status: SttResidencyStatus,
-  selectedEngine: SttEngine | null,
-  preserveSelected: boolean,
-): string | null {
-  return (
-    resolveSttResidency(status, selectedEngine, preserveSelected)?.model ?? null
-  );
-}
 
 export interface SttResidency {
   model: string;
@@ -752,7 +677,17 @@ export async function describeAudioSlot(
   let dedicated: AudioSlot | null = primary.is_audio ? active : null;
   let speakingChat: AudioSlot | null = chatModelReadsAloud(primary) ? active : null;
   const primaryId = primary.model_identifier || primary.active_model;
-  if (speakingChat && selectedSpeaker === primaryId) return speakingChat;
+  // Loads name folder:variant; status names the bare folder while only one file is loaded.
+  const isSelected = (status: InferenceStatusResponse, id?: string | null) =>
+    Boolean(selectedSpeaker) &&
+    [
+      id,
+      status.model_identifier,
+      status.active_model,
+      `${status.active_model}:${status.gguf_variant}`,
+      `${status.model_identifier}:${status.gguf_variant}`,
+    ].includes(selectedSpeaker);
+  if ((speakingChat || dedicated) && isSelected(primary)) return active;
   if (dedicated && !selectedSpeaker) return dedicated;
   for (let i = 0; i < serving.length; i++) {
     const checkpoint = checkpoints[i];
@@ -773,10 +708,10 @@ export async function describeAudioSlot(
     if (slotId === primaryId) continue;
     const view = { status: slot, slotModel: id, slotLabel: slot.active_model };
     if (slot.is_audio) {
-      if (!selectedSpeaker) return view;
+      if (!selectedSpeaker || isSelected(slot)) return view;
       dedicated ??= view;
     } else if (chatModelReadsAloud(slot)) {
-      if (slotId === selectedSpeaker || id === selectedSpeaker) return view;
+      if (isSelected(slot, id)) return view;
       speakingChat ??= view;
     }
   }
@@ -796,13 +731,38 @@ export async function describeAudioSlot(
   };
 }
 
+/** One audio.cpp file is F16 in a partly downloaded folder and sr-48k/F16 in the Hub's listing. */
+function otherAudioFile(
+  status: InferenceStatusResponse,
+  variant?: string | null,
+  filename?: string | null,
+): boolean {
+  if (!AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "")) return false;
+  if (status.audio_gguf_file && filename?.toLowerCase().endsWith(".gguf")) {
+    return status.audio_gguf_file !== filename;
+  }
+  if (!status.gguf_variant || !variant) return false;
+  const x = `/${status.gguf_variant.toLowerCase()}`;
+  const y = `/${variant.toLowerCase()}`;
+  return !x.endsWith(y) && !y.endsWith(x);
+}
+
 export function audioModelToReplace(
   status: InferenceStatusResponse | null | undefined,
   target: string,
+  targetVariant?: string | null,
+  targetFile?: string | null,
 ): string | null {
   if (!status?.is_audio || !status.active_model) return null;
   const current = status.model_identifier || status.active_model;
-  return current !== target && status.active_model !== target ? current : null;
+  if (current !== target && status.active_model !== target) return current;
+  return otherAudioFile(status, targetVariant, targetFile) ? current : null;
+}
+
+export function audioEjectId(status: InferenceStatusResponse): string | null {
+  return AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "") && status.model_identifier
+    ? status.model_identifier
+    : status.active_model;
 }
 
 export function audioRestoreRequest(
@@ -813,19 +773,27 @@ export function audioRestoreRequest(
     LoadModelRequest,
     "hf_token" | "max_seq_length" | "audio_device"
   >,
+  lastLoadVariant?: string | null,
 ): LoadModelRequest {
-  const ids = [modelPath, status.model_identifier, status.active_model];
+  const variant = status.gguf_variant;
+  const audioCpp = AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "");
+  const barePath =
+    audioCpp && variant && modelPath.endsWith(`:${variant}`)
+      ? modelPath.slice(0, -variant.length - 1)
+      : modelPath;
+  const ids = [barePath, status.model_identifier, status.active_model];
+  const swapped = otherAudioFile(status, lastLoadVariant, lastLoad?.gguf_variant);
   const base =
-    lastLoad && ids.includes(lastLoad.model_path)
+    lastLoad && ids.includes(lastLoad.model_path) && !swapped
       ? lastLoad
       : {
           ...defaults,
           max_seq_length:
             status.requested_context_length || defaults.max_seq_length,
-          model_path: modelPath,
+          model_path: barePath,
           load_in_4bit: false,
           is_lora: false,
-          gguf_variant: status.gguf_variant ?? null,
+          gguf_variant: variant ?? null,
           trust_remote_code: status.inference?.trust_remote_code === true,
           alongside: true,
           // GGUF ignores audio_device: RAM placement is manual zero layers.
@@ -841,6 +809,7 @@ export function audioRestoreRequest(
         };
   return {
     ...base,
+    gguf_variant: status.audio_gguf_file ?? base.gguf_variant,
     load_request_id: crypto.randomUUID(),
     force_cancel_active: false,
   };

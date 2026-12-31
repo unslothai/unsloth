@@ -50,7 +50,7 @@ def test_t4_class_host_is_refused_before_the_pull(host, quant):
 
 def test_shortfall_reads_the_family_sizes():
     msg = v.h3_fp16_host_shortfall(H3, _target(torch.float16), model_kind = "pipeline")
-    # The result depends on this machine's RAM.
+    # Result depends on this host's RAM.
     assert msg is None or "denoiser 132.6, text encoder 133.6, VAEs 22.2" in msg
 
 

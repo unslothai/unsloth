@@ -220,7 +220,7 @@ class _LoadStarted(Exception):
 
 
 def _patch_load_past_the_checks(monkeypatch):
-    """load_model_gated and _load_model_impl run for real; the first load step after the impl's checks raises."""
+    """The real gate and impl run; the first load step after the checks raises."""
     real_tracked_impl = inference_route._run_tracked_load_model_impl
     _patch_load(monkeypatch)
     monkeypatch.setattr(inference_route, "_run_tracked_load_model_impl", real_tracked_impl)

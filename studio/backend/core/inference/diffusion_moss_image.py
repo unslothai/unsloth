@@ -887,12 +887,17 @@ class MOSSImagePipeline(DiffusionPipeline):
     ):
         metadata = None
         if not isinstance(state_dict, dict):
-            from diffusers.utils.state_dict_utils import _load_sft_state_dict_metadata
-            from safetensors.torch import load_file
+            import json
+
+            from safetensors import safe_open
+
+            from .diffusion_lora_files import _METADATA_KEY, read_lora_file
 
             # lora_alpha / rank of a diffusers-saved adapter live only in the file's metadata.
-            metadata = _load_sft_state_dict_metadata(str(state_dict))
-            state_dict = load_file(str(state_dict))
+            with safe_open(str(state_dict), framework = "pt") as handle:
+                raw = (handle.metadata() or {}).get(_METADATA_KEY)
+            metadata = json.loads(raw) if raw else None
+            state_dict = read_lora_file(state_dict)
         converted = {}
         for key, value in state_dict.items():
             for prefix in ("diffusion_model.", "model.diffusion_model.", "transformer."):

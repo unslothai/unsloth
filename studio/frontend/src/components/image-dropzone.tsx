@@ -27,7 +27,7 @@ import {
   startImageSlotDrag,
 } from "@/components/image-slot-drag";
 import { GALLERY_ITEM_DRAG_TYPE } from "@/hooks/use-strip-reorder";
-import { MAX_UPLOAD_IMAGE_SIDE, fitImageDataUrl } from "@/lib/image-fit";
+import { type ImageSideLimit, MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 
@@ -51,23 +51,28 @@ function isSlotDrag(event: React.DragEvent): boolean {
   return draggedImageSlot() !== null && event.dataTransfer.types.includes(IMAGE_SLOT_DRAG_TYPE);
 }
 
+const ROUND = "size-8 rounded-full text-muted-foreground hover:text-foreground";
+
 export function ImageDropzone({
   value,
   onChange,
+  onRead,
   label = "Click or drop an image",
   removeLabel = "Remove source image",
   className,
   maxSide = MAX_UPLOAD_IMAGE_SIDE,
   cropSubject,
+  compact = false,
 }: {
   value: string | null;
-  onChange: (dataUrl: string | null) => void;
+  onChange: (dataUrl: string | null, galleryId?: string) => void;
+  onRead?: (read: () => Promise<string>) => void;
   label?: string;
   removeLabel?: string;
   className?: string;
-  /** Larger uploads are downscaled to this per side; null keeps them as chosen. */
-  maxSide?: number | null;
+  maxSide?: ImageSideLimit;
   cropSubject?: string;
+  compact?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -88,60 +93,55 @@ export function ImageDropzone({
     selection.current += 1;
   }, [value]);
 
-  const readFile = useCallback(
-    (file: Blob | undefined | null) => {
-      if (!file || !file.type.startsWith("image/")) {
-        if (file) toast.error("Please choose an image file");
-        return;
-      }
-      selection.current += 1;
-      const claimed = selection.current;
-      const reader = new FileReader();
-      reader.onload = async () => {
-        if (claimed !== selection.current) return;
-        if (typeof reader.result !== "string") {
-          onChange(null);
-          return;
-        }
-        const dataUrl = maxSide ? await fitImageDataUrl(reader.result, maxSide) : reader.result;
-        if (!mounted.current || claimed !== selection.current) return;
-        onChange(dataUrl);
-      };
-      reader.onerror = () => toast.error("Could not read the image");
-      reader.readAsDataURL(file);
-    },
-    [onChange, maxSide],
-  );
-
-  const readGalleryItem = useCallback(
-    async (id: string) => {
-      const source = gallerySource;
-      if (!source) return;
+  const take = useCallback(
+    async (read: () => Promise<string>, galleryId?: string) => {
+      if (onRead) return onRead(read);
       selection.current += 1;
       const claimed = selection.current;
       try {
-        const blob = await source(id);
-        if (!blob || !mounted.current || claimed !== selection.current) return;
-        readFile(blob);
+        const dataUrl = await read();
+        if (!mounted.current || claimed !== selection.current) return;
+        onChange(dataUrl, galleryId);
       } catch (error) {
         toast.error("Could not read the image", {
           description: error instanceof Error ? error.message : String(error),
         });
       }
     },
-    [readFile],
+    [onChange, onRead],
+  );
+
+  const readFile = useCallback(
+    (file: File | undefined) => {
+      if (!file) return;
+      if (!file.type.startsWith("image/")) {
+        toast.error("Please choose an image file");
+        return;
+      }
+      void take(async () => fitImageDataUrl(await blobToDataUrl(file), maxSide));
+    },
+    [take, maxSide],
+  );
+
+  const readGalleryItem = useCallback(
+    (id: string) => {
+      const source = gallerySource;
+      if (!source) return;
+      void take(async () => {
+        const blob = await source(id);
+        if (!blob) throw new Error("It is no longer in the gallery.");
+        return fitImageDataUrl(await blobToDataUrl(blob), maxSide);
+      }, id);
+    },
+    [take, maxSide],
   );
 
   // Tauri suppresses the webview drop event, so desktop drops arrive as native paths.
   const readNativePath = useCallback(
-    async (path: string | undefined) => {
+    (path: string | undefined) => {
       const kind = classifyNativeImageDrop(path);
       const slotImage = kind === "none" || kind === "in-app" ? draggedImageSlot() : null;
-      if (slotImage !== null) {
-        selection.current += 1;
-        onChange(slotImage);
-        return;
-      }
+      if (slotImage !== null) return void take(async () => slotImage);
       if (!path) return;
       if (kind === "in-app") {
         toast.error("Can't drop this image here", {
@@ -155,23 +155,13 @@ export function ImageDropzone({
         });
         return;
       }
-      selection.current += 1;
-      const claimed = selection.current;
-      try {
+      void take(async () => {
         const intent = await registerNativeAttachmentPath(path);
         const file = await readNativeAttachmentFile(intent.path.token);
-        if (!mounted.current || claimed !== selection.current) return;
-        const raw = `data:${file.mimeType};base64,${file.base64}`;
-        const dataUrl = maxSide ? await fitImageDataUrl(raw, maxSide) : raw;
-        if (!mounted.current || claimed !== selection.current) return;
-        onChange(dataUrl);
-      } catch (error) {
-        toast.error("Could not read the image", {
-          description: error instanceof Error ? error.message : String(error),
-        });
-      }
+        return fitImageDataUrl(`data:${file.mimeType};base64,${file.base64}`, maxSide);
+      });
     },
-    [onChange, maxSide],
+    [take, maxSide],
   );
 
   const applyCrop = useCallback(
@@ -184,7 +174,7 @@ export function ImageDropzone({
   const { openCrop, cropDialog } = useImageCrop(value, applyCrop, cropSubject ?? "");
 
   const nativeDropRef = useNativeDropTarget({
-    onDrop: (paths) => void readNativePath(paths[0]),
+    onDrop: (paths) => readNativePath(paths[0]),
     onDragOver: setDragging,
   });
 
@@ -200,14 +190,22 @@ export function ImageDropzone({
           e.dataTransfer.setData(IMAGE_SLOT_DRAG_TYPE, "");
         }}
         onDragEnd={() => endImageSlotDrag()}
-        className={cn("relative overflow-hidden rounded-lg border border-border", className)}
+        className={cn(
+          compact
+            ? "flex shrink-0 items-center"
+            : "relative overflow-hidden rounded-lg border border-border",
+          className,
+        )}
       >
         {/* Not draggable, or the OS would read the drag as a dropped file. */}
         <img
           src={value}
           draggable={false}
           alt="Source"
-          className="max-h-44 w-full object-contain bg-muted/30"
+          className={cn(
+            "bg-muted/30",
+            compact ? "order-1 ml-1.5 size-11 rounded-[12px] object-cover" : "max-h-44 w-full object-contain",
+          )}
           style={{
             backgroundImage:
               "repeating-conic-gradient(rgb(128 128 128 / 0.28) 0% 25%, transparent 0% 50%)",
@@ -220,10 +218,10 @@ export function ImageDropzone({
               <TooltipTrigger asChild={true}>
                 <Button
                   type="button"
-                  variant="secondary"
+                  variant={compact ? "ghost" : "secondary"}
                   size="icon"
                   aria-label={`Crop ${cropSubject.charAt(0).toLowerCase()}${cropSubject.slice(1)}`}
-                  className="absolute right-10 top-1.5 size-7"
+                  className={compact ? ROUND : "absolute right-10 top-1.5 size-7"}
                   onClick={openCrop}
                 >
                   <HugeiconsIcon icon={ImageCropIcon} className="size-3.5" />
@@ -238,10 +236,10 @@ export function ImageDropzone({
           <TooltipTrigger asChild={true}>
             <Button
               type="button"
-              variant="secondary"
+              variant={compact ? "ghost" : "secondary"}
               size="icon"
               aria-label={removeLabel}
-              className="absolute right-1.5 top-1.5 size-7"
+              className={compact ? ROUND : "absolute right-1.5 top-1.5 size-7"}
               onClick={() => {
                 selection.current += 1;
                 onChange(null);
@@ -273,13 +271,9 @@ export function ImageDropzone({
         e.preventDefault();
         setDragging(false);
         const slotImage = isSlotDrag(e) ? draggedImageSlot() : null;
-        if (slotImage) {
-          selection.current += 1;
-          onChange(slotImage);
-          return;
-        }
+        if (slotImage) return void take(async () => slotImage);
         const galleryId = isGalleryDrag(e) ? e.dataTransfer.getData(GALLERY_ITEM_DRAG_TYPE) : "";
-        if (galleryId) void readGalleryItem(galleryId);
+        if (galleryId) readGalleryItem(galleryId);
         else readFile(e.dataTransfer.files?.[0]);
       }}
       className={cn(
@@ -297,7 +291,10 @@ export function ImageDropzone({
         type="file"
         accept="image/*"
         className="hidden"
-        onChange={(e) => readFile(e.target.files?.[0])}
+        onChange={(e) => {
+          readFile(e.target.files?.[0]);
+          e.target.value = "";
+        }}
       />
     </button>
   );

@@ -213,15 +213,15 @@ def test_uncached_gguf_names_the_one_file_the_loader_would_open(client, monkeypa
     assert body["error"] is None
 
 
-def test_relaxed_cache_does_not_hide_the_preferred_online_variant(client, monkeypatch):
+def test_only_the_preferred_repo_counts_a_quant_already_on_disk(client, monkeypatch):
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
     seen = []
 
-    def _cached(candidates, require_variant):
-        seen.append((tuple(candidates), require_variant))
-        return candidates[0] if not require_variant else None
+    def _family(model, repo):
+        seen.append((model, repo))
+        return None
 
-    monkeypatch.setattr(settings, "_cached_embedding_gguf", _cached)
+    monkeypatch.setattr(settings, "_cached_embedding_gguf_family", _family)
     monkeypatch.setattr(
         settings,
         "_remote_embedding_gguf_plan",
@@ -230,7 +230,7 @@ def test_relaxed_cache_does_not_hide_the_preferred_online_variant(client, monkey
     monkeypatch.setattr(settings, "_hf_files_size", lambda *a: 10)
 
     body = _resolve(client, "acme/embed").json()
-    assert seen == [(("acme/embed-GGUF",), True)]
+    assert seen == [("acme/embed", "acme/embed-GGUF")]
     assert body["cached"] is False
     assert body["files"] == ["embed-F16.gguf"]
 
@@ -239,9 +239,10 @@ def test_cached_gguf_asks_for_no_download(client, monkeypatch):
     monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
     monkeypatch.setattr(
         settings,
-        "_cached_embedding_gguf",
-        lambda candidates, require_variant: candidates[0],
+        "_cached_embedding_gguf_family",
+        lambda model, repo: ["embed-F16.gguf"],
     )
+    monkeypatch.setattr(settings, "_cached_embedding_gguf_family_size", lambda repo, files: 10)
 
     def _unreachable(*args, **kwargs):  # pragma: no cover - the point of the test
         raise AssertionError("a cached model must not be listed against the hub")
@@ -251,6 +252,7 @@ def test_cached_gguf_asks_for_no_download(client, monkeypatch):
     body = _resolve(client).json()
     assert body["cached"] is True
     assert body["files"] is None
+    assert body["size_bytes"] == 10
 
 
 def test_the_search_fallback_finds_an_off_convention_name(client, monkeypatch):
@@ -1145,3 +1147,202 @@ def test_a_whole_segment_gguf_name_routes_to_llama_server(monkeypatch):
     for model in ("owner/GGUF-model", "owner/model-GGUF-Q8", "owner/model-GGUF"):
         assert rag_embeddings._resolve_auto_for_model(model) == "llama-server", model
     assert rag_embeddings._resolve_auto_for_model("owner/bigguf") == "sentence-transformers"
+
+
+def test_a_model_on_disk_reports_the_size_of_its_file(monkeypatch, tmp_path):
+    from core.rag.embed_llama_server import LlamaServerBackend
+
+    path = tmp_path / "embed-F16.gguf"
+    path.write_bytes(b"x" * 7)
+    monkeypatch.setattr(
+        LlamaServerBackend, "_resolve_cached_gguf", staticmethod(lambda repo, **_: str(path))
+    )
+    assert settings._cached_embedding_gguf_size("org/embed") == 7
+
+
+def _hf_cache_with(monkeypatch, tmp_path, repo, files):
+    """A real hub cache layout (refs/main -> snapshot) holding the given GGUF files."""
+    import utils.embedding_model_settings as ems
+    import utils.hf_cache_settings as hf_cache_settings
+
+    snapshot = tmp_path / f"models--{repo.replace('/', '--')}" / "snapshots" / "rev1"
+    for name, size in files.items():
+        target = snapshot / name
+        target.parent.mkdir(parents = True, exist_ok = True)
+        target.write_bytes(b"\0" * size)
+    (snapshot.parent.parent / "refs").mkdir(parents = True, exist_ok = True)
+    (snapshot.parent.parent / "refs" / "main").write_text("rev1", encoding = "utf-8")
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(tmp_path))
+    monkeypatch.setattr(ems, "get_stored_gguf_repo", lambda model: None)
+    monkeypatch.setattr(ems, "get_stored_gguf_files", lambda model: None)
+    return snapshot
+
+
+def _offline_hub(monkeypatch):
+    def _unreachable(*args, **kwargs):  # pragma: no cover - the point of the tests
+        raise AssertionError("a quant already on disk must not be listed against the hub")
+
+    monkeypatch.setattr(settings, "_remote_embedding_gguf_plan", _unreachable)
+    monkeypatch.setattr(settings, "_search_hub_for_gguf", _unreachable)
+
+
+def test_a_downloaded_quant_counts_when_the_configured_variant_is_missing(
+    client, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
+    monkeypatch.setattr(settings, "_llama_runtime_available", lambda: True)
+    monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
+    _hf_cache_with(
+        monkeypatch,
+        tmp_path,
+        "Qwen/Qwen3-Embedding-8B-GGUF",
+        {"Qwen3-Embedding-8B-Q4_K_M.gguf": 11},
+    )
+    _offline_hub(monkeypatch)
+
+    body = _resolve(client, "Qwen/Qwen3-Embedding-8B-GGUF").json()
+    assert body["error"] is None
+    assert body["cached"] is True
+    assert body["download_repo"] == "Qwen/Qwen3-Embedding-8B-GGUF"
+    assert body["files"] == ["Qwen3-Embedding-8B-Q4_K_M.gguf"]
+    assert body["size_bytes"] == 11
+
+    saved = {}
+    monkeypatch.setattr(
+        settings, "set_rag_embedding_model", lambda model, **fields: saved.update(fields)
+    )
+    response = client.put(
+        "/embedding-model", json = {"embedding_model": "Qwen/Qwen3-Embedding-8B-GGUF"}
+    )
+    assert response.status_code == 200
+    assert saved["gguf_files"] == ["Qwen3-Embedding-8B-Q4_K_M.gguf"]
+    assert saved["download_pending"] is False
+
+
+def test_the_configured_variant_wins_when_several_quants_are_on_disk(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
+    monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
+    _hf_cache_with(
+        monkeypatch,
+        tmp_path,
+        "acme/embed-GGUF",
+        {"embed-Q8.gguf": 5, "embed-F16.gguf": 9},
+    )
+    _offline_hub(monkeypatch)
+
+    body = _resolve(client, "acme/embed").json()
+    assert body["cached"] is True
+    # Unnamed, so saving it does not outrank a RAG_EMBED_GGUF_VARIANT set later.
+    assert body["files"] is None
+    assert body["size_bytes"] == 9
+
+
+def test_the_quant_saved_for_the_model_wins_over_the_configured_variant(
+    client, monkeypatch, tmp_path
+):
+    import utils.embedding_model_settings as ems
+
+    monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
+    monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
+    _hf_cache_with(
+        monkeypatch,
+        tmp_path,
+        "acme/embed-GGUF",
+        {"Q4_K_M/embed-Q4_K_M.gguf": 5, "embed-F16.gguf": 9},
+    )
+    monkeypatch.setattr(ems, "get_stored_gguf_repo", lambda model: "acme/embed-GGUF")
+    monkeypatch.setattr(ems, "get_stored_gguf_files", lambda model: ["Q4_K_M/embed-Q4_K_M.gguf"])
+    _offline_hub(monkeypatch)
+
+    body = _resolve(client, "acme/embed").json()
+    assert body["cached"] is True
+    assert body["files"] == ["Q4_K_M/embed-Q4_K_M.gguf"]
+    assert body["size_bytes"] == 5
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_the_saved_model_reports_the_quant_its_loader_would_open(
+    client, monkeypatch, tmp_path, pending
+):
+    """With its F16 deleted the loader fetches F16 again, unless the download is still pending."""
+    from core.rag import config as rag_config
+    from core.rag.embed_llama_server import LlamaServerBackend
+    import utils.embedding_model_settings as ems
+
+    monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
+    monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
+    _hf_cache_with(monkeypatch, tmp_path, "acme/embed-GGUF", {"embed-Q4_K_M.gguf": 5})
+    monkeypatch.setattr(ems, "get_stored_gguf_repo", lambda model: "acme/embed-GGUF")
+    monkeypatch.setattr(ems, "get_stored_gguf_files", lambda model: ["embed-F16.gguf"])
+    monkeypatch.setattr(ems, "get_stored_download_pending", lambda model: pending)
+    monkeypatch.setattr(rag_config, "effective_embedding_model", lambda: "acme/embed")
+    monkeypatch.setattr(
+        settings,
+        "_remote_embedding_gguf_plan",
+        lambda candidates, token: (candidates[0], ["embed-F16.gguf"]),
+    )
+    monkeypatch.setattr(settings, "_hf_files_size", lambda *a: 20)
+    monkeypatch.setattr(
+        LlamaServerBackend, "_resolve_uncached_model_path", lambda *a: "fetched/embed-F16.gguf"
+    )
+
+    body = _resolve(client, "acme/embed").json()
+    assert body["cached"] is pending
+    opened = LlamaServerBackend()._resolve_model_path("acme/embed")
+    assert body["files"] == [Path(opened).name]
+
+
+def test_a_split_quant_counts_only_with_every_shard(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
+    monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
+    snapshot = _hf_cache_with(
+        monkeypatch,
+        tmp_path,
+        "acme/embed-GGUF",
+        {"embed-Q8_0-00001-of-00002.gguf": 3},
+    )
+    monkeypatch.setattr(
+        settings,
+        "_remote_embedding_gguf_plan",
+        lambda candidates, token: (candidates[0], ["embed-F16.gguf"]),
+    )
+    monkeypatch.setattr(settings, "_hf_files_size", lambda *a: 20)
+
+    body = _resolve(client, "acme/embed").json()
+    assert body["cached"] is False
+    assert body["files"] == ["embed-F16.gguf"]
+
+    (snapshot / "embed-Q8_0-00002-of-00002.gguf").write_bytes(b"\0" * 4)
+    body = _resolve(client, "acme/embed").json()
+    assert body["cached"] is True
+    assert body["files"] == ["embed-Q8_0-00001-of-00002.gguf", "embed-Q8_0-00002-of-00002.gguf"]
+    assert body["size_bytes"] == 7
+
+
+@pytest.mark.parametrize("repo", ["acme/embed-GGUF", "unsloth/embeddinggemma-300m-GGUF"])
+def test_a_strict_variant_still_offers_its_own_download(client, monkeypatch, tmp_path, repo):
+    from core.rag import config as rag_config
+    import utils.embedding_model_settings as ems
+
+    monkeypatch.setattr(settings, "_llama_backend_active", lambda *_: True)
+    monkeypatch.setattr(settings, "_llama_runtime_available", lambda: True)
+    if repo == "acme/embed-GGUF":
+        monkeypatch.setenv("RAG_EMBED_GGUF_VARIANT", "Q8_0")
+        monkeypatch.setattr(rag_config, "EMBED_GGUF_VARIANT", "Q8_0")
+        on_disk = "embed-Q4_K_M.gguf"
+    else:
+        monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
+        on_disk = "embeddinggemma-300M-F16.gguf"
+    _hf_cache_with(monkeypatch, tmp_path, repo, {on_disk: 5})
+    monkeypatch.setattr(ems, "get_stored_gguf_repo", lambda model: repo)
+    monkeypatch.setattr(ems, "get_stored_gguf_files", lambda model: [on_disk])
+    monkeypatch.setattr(
+        settings,
+        "_remote_embedding_gguf_plan",
+        lambda candidates, token: (candidates[0], ["wanted-Q8_0.gguf"]),
+    )
+    monkeypatch.setattr(settings, "_hf_files_size", lambda *a: 20)
+
+    body = _resolve(client, repo).json()
+    assert body["cached"] is False
+    assert body["files"] == ["wanted-Q8_0.gguf"]

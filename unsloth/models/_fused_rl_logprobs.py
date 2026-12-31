@@ -10,6 +10,14 @@ import sys
 import torch
 from transformers import StoppingCriteria, StoppingCriteriaList
 
+try:
+    from ..out_of_memory import is_out_of_memory
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+
 __all__ = [
     "fused_head",
     "hidden_states_forward",
@@ -597,9 +605,10 @@ def _rloo_packed_scores(
     return scatter(out[0]), (scatter(out[1]) if compute_entropy else None)
 
 
-def _rloo_verify(unwrapped, layout, packed, reference, cmask):
+def _rloo_verify(unwrapped, layout, packed, reference, cmask, input_ids):
     from .rl_replacements import (
         _unsloth_seq_packing_moe_noise,
+        _unsloth_seq_packing_rounding,
         _unsloth_seq_packing_shape_noise,
         _unsloth_seq_packing_trusted_bound,
         _unsloth_seq_packing_verify_verdict,
@@ -613,11 +622,24 @@ def _rloo_verify(unwrapped, layout, packed, reference, cmask):
             f"[Unsloth] RLOO seq-packing verify: T={total} maxseg={longest} packed-vs-padded max|d|={diff:.4f}",
             flush = True,
         )
-    if (
-        diff < 7e-1
-        or _unsloth_seq_packing_moe_noise(unwrapped, packed, reference, cmask)
-        or _unsloth_seq_packing_shape_noise(unwrapped, packed, reference, cmask)
-    ):
+    # Hidden states avoid full-vocabulary logits, which could run out of memory.
+    with hidden_states_forward():
+        accepted = (
+            diff < 7e-1
+            or _unsloth_seq_packing_moe_noise(unwrapped, packed, reference, cmask)
+            or _unsloth_seq_packing_shape_noise(unwrapped, packed, reference, cmask)
+            or _unsloth_seq_packing_rounding(
+                unwrapped,
+                input_ids,
+                layout[0],
+                layout[0].sum(dim = 1).tolist(),
+                None,
+                packed,
+                reference,
+                cmask,
+            )
+        )
+    if accepted:
         unwrapped._unsloth_seq_packing_rloo_ok = True
         unwrapped._unsloth_seq_packing_rloo_strikes = 0
         # One scored row cannot show a cross-document leak, so it does not widen the trusted shape.
@@ -667,9 +689,9 @@ def rloo_fused_logps(
     kwargs,
 ):
     """None means the caller runs TRL's body, as for the MoE aux loss or a vision batch split into several chunks."""
+    from ._jit_checkpoint import _world
+
     reason = None
-    if self.__dict__.get("_unsloth_rloo_fused_off"):
-        return None
     vision = {k: v for k, v in kwargs.items() if k in _RLOO_VISION_KEYS and v is not None}
     if vision:
         from unsloth.models.rl_replacements import _unsloth_drop_empty_images
@@ -679,8 +701,6 @@ def rloo_fused_logps(
         del vision["input_ids"]
     if args:
         reason = "positional extras"
-    elif vision and (batch_size or input_ids.size(0)) < input_ids.size(0):
-        reason = "vision inputs over several chunks"
     elif kwargs.get("compute_aux_loss", False):
         reason = "router aux loss needs the stock forward"
     elif set(kwargs) - set(_RLOO_VISION_KEYS) - {"compute_aux_loss"}:
@@ -699,11 +719,22 @@ def rloo_fused_logps(
         head = head_info[0]
         if any(p is not None and p.requires_grad for p in (head.weight, head.bias)):
             reason = "DDP find_unused_parameters with a trainable head"
+    batch_size = batch_size or input_ids.size(0)
+    fused_off = self.__dict__.get("_unsloth_rloo_fused_off")
+    # The packing check votes over the ranks, so on several of them it may not depend on this rank's own batch.
+    pack = reason is None and _rloo_packing_on()
+    if pack and (_world() is not None or not (vision or fused_off)):
+        try:
+            pack = _rloo_packing_allowed(self, model, unwrapped)
+        except Exception:
+            pack = False
+    if fused_off:
+        return None
+    if reason is None and vision and batch_size < input_ids.size(0):
+        reason = "vision inputs over several chunks"
     if reason is not None:
         _note(self, "_unsloth_rloo_fused_fallbacks", reason)
         return None
-
-    batch_size = batch_size or input_ids.size(0)
 
     def padded(input_ids_batch, attention_mask_batch):
         model_inputs = {"input_ids": input_ids_batch, "attention_mask": attention_mask_batch}
@@ -727,14 +758,8 @@ def rloo_fused_logps(
             head_info = head_info,
         )
 
-    pack = not vision and _rloo_packing_on()
-    if pack:
-        try:
-            pack = _rloo_packing_allowed(self, model, unwrapped)
-        except Exception:
-            pack = False
     grad = torch.is_grad_enabled()
-    if grad and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is not True:
+    if vision or grad and getattr(unwrapped, "_unsloth_seq_packing_rloo_ok", None) is not True:
         pack = False
     all_logps, all_entropies = [], []
     for start in range(0, input_ids.size(0), batch_size):
@@ -771,7 +796,7 @@ def rloo_fused_logps(
                     reference = padded(input_ids_batch, attention_mask_batch)
                     cmask = attention_mask_batch[:, -logits_to_keep:].float()
                     packed_used = reference is not None and _rloo_verify(
-                        unwrapped, layout, out[0], reference[0], cmask
+                        unwrapped, layout, out[0], reference[0], cmask, input_ids_batch
                     )
                     if not packed_used:
                         out = reference
@@ -781,7 +806,7 @@ def rloo_fused_logps(
                     )
             except Exception as error:
                 out = None
-                if isinstance(error, torch.cuda.OutOfMemoryError):
+                if is_out_of_memory(error):
                     torch.cuda.empty_cache()
                     unsafe = getattr(unwrapped, "_unsloth_seq_packing_rloo_unsafe_T", None)
                     total = layout[2]

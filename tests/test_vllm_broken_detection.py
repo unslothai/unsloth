@@ -179,6 +179,24 @@ def test_disable_broken_vllm_disables_vllm_that_needs_transformers_v5(error):
         assert "needs transformers >= 5.0" in message and "pip install vllm`" not in message
 
 
+@pytest.mark.parametrize(
+    "vllm, transformers, symbol, disabled",
+    [
+        ("0.34.0", "4.57.6", "PreTrainedConfig", True),
+        ("0.34.0", "5.27.1", "PreTrainedConfig", False),
+        ("0.11.2", "4.57.6", "PreTrainedConfig", False),
+        ("0.34.0", "4.57.6", "PretrainedConfig", False),
+    ],
+)
+def test_lazy_vllm_import_of_v5_config(monkeypatch, vllm, transformers, symbol, disabled):
+    versions = {"vllm": vllm, "transformers": transformers}
+    with _fake_vllm(present = set(), broken = set()) as import_fixes:
+        monkeypatch.setattr(import_fixes, "importlib_version", versions.__getitem__)
+        error = ImportError(f"cannot import name '{symbol}' from 'transformers' (path)")
+        assert import_fixes.disable_broken_vllm(error) is disabled
+        assert (importlib.util.find_spec("vllm") is None) is disabled
+
+
 def test_disable_broken_vllm_leaves_unrelated_import_errors_alone():
     with _fake_vllm(present = set(), broken = set()) as import_fixes:
         assert import_fixes.disable_broken_vllm(ImportError("No module named 'xformers'")) is False

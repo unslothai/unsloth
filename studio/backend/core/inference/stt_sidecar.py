@@ -18,12 +18,16 @@ import subprocess
 import threading
 import time
 import uuid
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
 
 from loggers import get_logger
 from utils.audio_resampler import AudioResampler
+from core.inference.torch_free import torch_absent, torch_required_for
+from utils.code_integrity import refused_library_message
+from utils.media_tracks import UnreadableTrack
 
 logger = get_logger(__name__)
 
@@ -176,6 +180,15 @@ def _downloaded_file_bytes(
 class SttUnavailableError(RuntimeError):
     """The STT backend (PyTorch/Transformers or PyAV) is not installed."""
 
+    http_status = 501
+
+
+class SttTorchRequiredError(SttUnavailableError):
+    http_status = 400
+
+    def __init__(self) -> None:
+        super().__init__(torch_required_for("Speech-to-text with Transformers"))
+
 
 class SttLoadCancelledError(RuntimeError):
     """An in-flight STT model load was cancelled for training."""
@@ -269,7 +282,7 @@ def normalize_whisper_language(language: Optional[str]) -> Optional[str]:
     if not normalized or normalized == "auto":
         return None
     primary = normalized.split("-", 1)[0]
-    return _WHISPER_LANGUAGE_ALIASES.get(primary, primary)
+    return _WHISPER_LANGUAGE_ALIASES.get(primary) or _LANGUAGE_CODES_BY_NAME.get(primary, primary)
 
 
 # Whisper code -> Qwen3-ASR prompt name (config.support_languages; audio.cpp qwen3_asr/assets.cpp).
@@ -305,6 +318,24 @@ QWEN3_ASR_LANGUAGE_NAMES = {
     "yue": "Cantonese",
     "zh": "Chinese",
 }
+
+_LANGUAGE_CODES_BY_NAME = {
+    name: code
+    for code, name in (
+        entry.split(maxsplit = 1)
+        for entry in """
+        af afrikaans, am amharic, as assamese, az azerbaijani, ba bashkir, be belarusian, bg bulgarian,
+        bn bengali, bo tibetan, br breton, bs bosnian, ca catalan, cy welsh, et estonian, eu basque,
+        fo faroese, gl galician, gu gujarati, ha hausa, haw hawaiian, he hebrew, hr croatian,
+        ht haitian creole, hy armenian, is icelandic, jw javanese, ka georgian, kk kazakh, km khmer,
+        kn kannada, la latin, lb luxembourgish, ln lingala, lo lao, lt lithuanian, lv latvian,
+        mg malagasy, mi maori, ml malayalam, mn mongolian, mr marathi, mt maltese, my myanmar,
+        ne nepali, nn nynorsk, no norwegian, oc occitan, pa punjabi, ps pashto, sa sanskrit, sd sindhi,
+        si sinhala, sk slovak, sl slovenian, sn shona, so somali, sq albanian, sr serbian, su sundanese,
+        sw swahili, ta tamil, te telugu, tg tajik, tk turkmen, tl tagalog, tt tatar, uk ukrainian,
+        ur urdu, uz uzbek, yi yiddish, yo yoruba""".split(",")
+    )
+} | {name.lower(): code for code, name in QWEN3_ASR_LANGUAGE_NAMES.items()}
 
 
 def _stt_quiet_window_end(decoded_audio, start: int, window: int) -> Optional[int]:
@@ -342,7 +373,16 @@ def _known_whisper_languages() -> Optional[frozenset[str]]:
     return frozenset(LANGUAGES)
 
 
+def refuse_download_without_torch(model: Optional[str]) -> None:
+    """Only where the checkpoint could never run: on a Mac a custom id may be MLX, which needs no PyTorch."""
+    from core.inference.stt_mlx import mlx_stt_available
+    if torch_absent() and (resolve_model_id(model) in STT_MODELS or not mlx_stt_available()):
+        raise SttTorchRequiredError()
+
+
 def ensure_stt_available(*, mlx: bool = False) -> None:
+    if not mlx and torch_absent():
+        raise SttTorchRequiredError()
     try:
         import av  # noqa: F401
         if mlx:
@@ -355,7 +395,8 @@ def ensure_stt_available(*, mlx: bool = False) -> None:
     except Exception as exc:
         packages = "MLX Audio, Transformers, and PyAV" if mlx else "PyTorch, Transformers, and PyAV"
         raise SttUnavailableError(
-            f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
+            refused_library_message(exc, "Speech-to-text")
+            or f"Speech-to-text needs {packages}. Run `unsloth studio update` to install them."
         ) from exc
 
 
@@ -711,6 +752,8 @@ def _is_missing_local_model_error(exc: BaseException) -> bool:
 
 def _snapshot_is_complete(snapshot: Path) -> bool:
     """An aborted download leaves metadata only; a cached pytorch_model.bin never counts as usable."""
+    from utils.paths.path_utils import is_network_or_device_path
+
     index = snapshot / _STT_SAFETENSORS_INDEX
     if index.is_file():
         weight_map = _read_json_object(index).get("weight_map")
@@ -718,6 +761,8 @@ def _snapshot_is_complete(snapshot: Path) -> bool:
             return False
         shards = set(weight_map.values())
         if not all(isinstance(shard, str) and shard.endswith(".safetensors") for shard in shards):
+            return False
+        if any(is_network_or_device_path(shard) for shard in shards):
             return False
         has_weights = all((snapshot / shard).is_file() for shard in shards)
     else:
@@ -1263,6 +1308,21 @@ def _av_open(av, source, **extra):
         return av.open(source, mode = "r", format = None, **extra)
 
 
+def plain_wav(audio: bytes) -> Optional[memoryview]:
+    try:
+        with wave.open(io.BytesIO(audio)) as clip:
+            layout = (clip.getnchannels(), clip.getsampwidth(), clip.getframerate())
+            if (
+                layout != (1, 2, _TARGET_SAMPLE_RATE)
+                or not 0 < clip.getnframes() <= _MAX_AUDIO_SECONDS * _TARGET_SAMPLE_RATE
+            ):
+                return None
+            pcm = clip.readframes(clip.getnframes())
+    except (EOFError, RuntimeError, ValueError, wave.Error):
+        return None
+    return memoryview(pcm).cast("h") if pcm and len(pcm) % 2 == 0 else None
+
+
 def _decode_audio_bounded(audio: bytes, cancel_event = None):
     """Caps samples frame by frame, since a small compressed upload can expand far past the cap."""
     try:
@@ -1271,7 +1331,8 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
         from av.error import FFmpegError, InvalidDataError
     except ImportError as exc:
         raise SttUnavailableError(
-            "Speech-to-text needs the PyAV package to decode audio. "
+            refused_library_message(exc, "Speech-to-text")
+            or "Speech-to-text needs the PyAV package to decode audio. "
             "Run `unsloth studio update` to install it."
         ) from exc
     from core.inference.audio_inputs import default_audio_stream
@@ -1339,6 +1400,8 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
                 drain()
     except (SttAudioDecodeError, SttAudioTooLongError, SttTranscriptionCancelledError):
         raise
+    except UnreadableTrack as exc:
+        raise SttAudioDecodeError(str(exc)) from exc
     except (FFmpegError, ValueError, RuntimeError) as exc:
         raise SttAudioDecodeError("Could not decode the audio.") from exc
     finally:
@@ -1357,6 +1420,7 @@ class WhisperSttSidecar:
         self._model_id: Optional[str] = None
         self._device: Optional[str] = None
         self._device_preference: Optional[str] = None
+        self.yielded_gpu = False
         self._lock = threading.RLock()
         self._load_state_lock = threading.Lock()
         self._loading = False
@@ -1469,6 +1533,7 @@ class WhisperSttSidecar:
             self._model_id = None
             self._device = None
             self._device_preference = None
+            self.yielded_gpu = False
             self._survivor = False
         else:
             self._survivor = True
@@ -1602,6 +1667,7 @@ class WhisperSttSidecar:
         from core.inference.audio_device import (
             audio_device_forces_cpu,
             normalize_audio_device,
+            stt_auto_yields_gpu,
             stt_device_default,
         )
 
@@ -1629,6 +1695,7 @@ class WhisperSttSidecar:
             cancel_event = self._begin_load(request_cancel_event)
             candidate = None
             device: Optional[str] = None
+            yields = False
             resident_released = False
             self._start_survivor = None
             try:
@@ -1665,6 +1732,10 @@ class WhisperSttSidecar:
                         "memory. Try again shortly."
                     )
                 resident_released = True
+                if device != "cpu" and not cached.is_mlx:
+                    yields = stt_auto_yields_gpu(preference, snapshot_path)
+                    if yields:
+                        device, dtype = _pick_device("cpu")
                 logger.info("Loading STT model %s (%s) on %s", model_id, snapshot_path, device)
 
                 def not_downloaded(cause: BaseException) -> SttModelNotDownloadedError:
@@ -1725,6 +1796,7 @@ class WhisperSttSidecar:
                     self._model_id = model_id
                     self._device = device
                     self._device_preference = preference
+                    self.yielded_gpu = yields
                     self._survivor = False
                     self._load_cancel_event = None
                     self._load_owner_cancel_event = None

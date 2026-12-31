@@ -6,6 +6,7 @@ import type { CSSProperties } from "react";
 import type {
   DiffusionConditioning,
   DiffusionGenerateRequest,
+  DiffusionStatus,
   LocalizedEditMode,
 } from "./api";
 import {
@@ -71,6 +72,38 @@ export function seedMatchResolution(
 ): number {
   if (editOutputResolution == null || editOutputResolution <= 0) return tier;
   return Math.max(tier, Math.min(editOutputResolution, maxSide));
+}
+
+type EditingStatus = Pick<DiffusionStatus, "loaded" | "device" | "family" | "default_size" | "conditioning">;
+
+export function smallEditStart(status: EditingStatus | null | undefined): number | null {
+  const small = status?.default_size?.width;
+  return small && status.conditioning?.edit_output_resolution === small ? small : null;
+}
+
+// Measured: 4 times the pixels took about 5.6 times as long, 16 times the pixels about 43 times.
+const TIME_BY_PIXELS = 1.3;
+
+export function processorEditNote(
+  status: EditingStatus | null | undefined,
+  size: { width: number; height: number },
+): { title: string; description: string } | null {
+  if (!status?.loaded || status.device !== "cpu") return null;
+  const start = status.default_size?.width;
+  const larger = start ? (size.width * size.height) / (start * start) : null;
+  if (larger !== null && larger <= 1.2) {
+    return {
+      title: `Edits start small, at about ${start} px`,
+      description:
+        "This model runs on the processor here, and an edit at 1024 px takes five to six times as long. You can choose a larger size at any time.",
+    };
+  }
+  const why = !matchSizeChoosable(status.family)
+    ? "This model always edits at a large size."
+    : larger !== null
+      ? `At ${size.width}x${size.height} an edit takes roughly ${Math.max(2, Math.round(larger ** TIME_BY_PIXELS))} times as long as at ${start} px, and needs more memory.`
+      : "A smaller picture is much quicker.";
+  return { title: "This edit takes long", description: `This model runs on the processor here. ${why}` };
 }
 
 export function raiseToEditResolution(
@@ -158,8 +191,32 @@ function isIdeogram46(family: string | null | undefined): boolean {
   return (family ?? "").trim().toLowerCase() === "ideogram-4.6";
 }
 
+/** An edit comes back at the picture's exact size; one with a side under 256 px is enlarged first. */
+export function ideogram46OutputSize(width: number, height: number): { width: number; height: number } {
+  const short = Math.min(width, height);
+  if (short >= MIN_DIM || Math.max(width, height) > 6 * short) return { width, height };
+  const scale = MIN_DIM / short;
+  return { width: Math.round(width * scale), height: Math.round(height * scale) };
+}
+
+/** Omitted, the model decides; it restores only an edit that keeps the source's size. */
+export function snapbackRequest(wanted: boolean, shownDefault: boolean, modelRestores: boolean): boolean | undefined {
+  return wanted === shownDefault && wanted === modelRestores ? undefined : wanted;
+}
+
+export function editOutputSize(
+  sizing: EditSizing,
+  source: { width: number; height: number } | null,
+  rendered: { width: number; height: number },
+  family: string | null | undefined,
+): { width: number; height: number } {
+  if (sizing !== "source" || !source || !isIdeogram46(family)) return rendered;
+  return ideogram46OutputSize(source.width, source.height);
+}
+
 /** Mirrors diffusion_ideogram4_6.reference_snap_size; the backend reads it as no size given. */
-export function ideogram46SourceSize(width: number, height: number): { width: number; height: number } {
+export function ideogram46SourceSize(sourceWidth: number, sourceHeight: number): { width: number; height: number } {
+  const { width, height } = ideogram46OutputSize(sourceWidth, sourceHeight);
   const m = 32;
   const scale = Math.min(1, Math.sqrt((4096 * 4096) / Math.max(1, width * height)));
   return {

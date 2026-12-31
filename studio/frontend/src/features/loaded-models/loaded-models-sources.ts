@@ -12,6 +12,8 @@ import {
   audioWorkflowForAudioType,
   isAudioWorkflowId,
 } from "../audio/workflows.ts";
+import { loadedMediaName } from "../../lib/loaded-media-name.ts";
+import { engagedQuantLabel, storedPrecisionLabel } from "../../lib/resolved-precision.ts";
 import type { InferenceStatusResponse } from "@/features/chat/types/api";
 import type { DiffusionStatus } from "@/features/images/api";
 import type { VideoStatus } from "@/features/video/api";
@@ -39,11 +41,13 @@ export type LoadedModelEntry = {
   source: LoadedModelSource;
   name: string;
   label?: string;
+  quant?: string | null;
+  full?: string;
   servingCheckpoint?: string;
   residentLoadId?: string;
   residentMib?: number;
   residentOnGpu?: boolean;
-  /** A Vulkan llama.cpp's buffers in MiB by Vulkan ordinal. */
+  /** llama.cpp Vulkan buffers, MiB by ordinal. */
   residentVulkanMib?: Readonly<Record<string, number>>;
   detail: string;
   workflows?: AudioWorkflowId[];
@@ -72,7 +76,7 @@ const STT_ENGINE_LABELS: Record<SttEngine, string> = {
   audiocpp: "GGUF",
 };
 
-/** Where a row's model is used, keyed on the runtime holding the weights, not the model kind. */
+/** Where a row's model is used, by runtime holding the weights, not model kind. */
 export type LoadedModelTarget =
   | {
       open: "route";
@@ -88,7 +92,7 @@ export function loadedModelTarget(
   currentAudioWorkflow?: AudioWorkflowId,
 ): LoadedModelTarget {
   if (source === "chat" && workflows?.length) {
-    // Switching workflow would stop a generation running on it.
+    // Switching workflow would stop generation on it.
     if (currentAudioWorkflow && workflows.includes(currentAudioWorkflow)) {
       return { open: "route", to: "/audio", label: "Audio" };
     }
@@ -250,7 +254,7 @@ export function describeInferenceStatus(
       loading: true,
     });
   }
-  // Match by checkpoint, which /unload routes on; labels can collide.
+  // Match by checkpoint, /unload's routing key; labels can collide.
   const serving = status.serving ?? [];
   const checkpoints = status.serving_checkpoints ?? [];
   const activeCheckpoint = status.model_identifier || active;
@@ -299,7 +303,7 @@ export function withServingResident(
   status: InferenceStatusResponse | null,
 ): LoadedModelEntry {
   if (!status || !entry.servingCheckpoint) return entry;
-  // Match by checkpoint: the primary may share this row's label.
+  // Match by checkpoint: primary may share this row's label.
   const answered = status.model_identifier
     ? status.model_identifier === entry.servingCheckpoint
     : status.active_model === entry.name;
@@ -333,6 +337,13 @@ export function quantBackendLabel(
   return known[value.toLowerCase()] ?? value;
 }
 
+function mediaLabel(status: DiffusionStatus | VideoStatus) {
+  const named = loadedMediaName(status);
+  if (!named) return {};
+  const { name, quant, full } = named;
+  return { label: name, full, ...(quant ? { quant } : {}) };
+}
+
 export function describeDiffusionStatus(
   status: DiffusionStatus | null,
 ): LoadedModelEntry[] {
@@ -348,16 +359,17 @@ export function describeDiffusionStatus(
       source: "image",
       name: status.repo_id,
       ...(status.resident_load_id ? { residentLoadId: status.resident_load_id } : {}),
-      ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
+      ...mediaLabel(status),
       ...residentMib(status.resident_mib),
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
         status.family,
-        // A dense fast path replaces the GGUF with a torchao build.
+        // Dense fast paths swap the GGUF for a torchao build.
         isGguf && !status.transformer_quant ? "GGUF" : null,
-        // `dtype` is compute dtype, so prefer the actual quant.
-        precisionLabel(status.transformer_quant) ??
+        // `dtype` is compute dtype; prefer the quant.
+        engagedQuantLabel(status) ??
           precisionLabel(status.gguf_variant) ??
+          storedPrecisionLabel(status.transformer_stored_precision) ??
           precisionLabel(status.dtype),
         quantBackendLabel(status.transformer_quant_backend),
         status.device,
@@ -377,15 +389,16 @@ export function describeVideoStatus(
       source: "video",
       name: status.repo_id,
       ...(status.resident_load_id ? { residentLoadId: status.resident_load_id } : {}),
-      ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
+      ...mediaLabel(status),
       ...residentMib(status.resident_mib),
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
         status.family,
         status.model_kind === "gguf" || status.gguf_variant ? "GGUF" : null,
-        // `dtype` is compute precision, so it goes last.
+        // `dtype` is compute precision, so last.
         precisionLabel(status.gguf_variant) ??
-          precisionLabel(status.transformer_quant) ??
+          engagedQuantLabel(status) ??
+          storedPrecisionLabel(status.transformer_stored_precision) ??
           precisionLabel(status.dtype),
         quantBackendLabel(status.transformer_quant_backend),
         status.device,
@@ -431,7 +444,7 @@ export function describeSttStatus(
       kind: "stt",
       source: "stt",
       name: block.loaded_model,
-      // The audio.cpp runtime reports its own name as the device.
+      // audio.cpp reports its name as device.
       detail: joinDetail(
         STT_ENGINE_LABELS[engine],
         engine === "audiocpp" && block.device?.startsWith("audio.cpp")
@@ -444,7 +457,7 @@ export function describeSttStatus(
   return entries;
 }
 
-/** "replaced" matters: image/video/STT unloads carry no model id and free whatever is held. */
+/** "replaced" matters: image/video/STT unloads free anything held. */
 export type ResidentVerdict = "match" | "gone" | "replaced";
 
 export function verifyResident(
@@ -478,7 +491,7 @@ export function withPendingLoads(
   if (pending.size === 0) return rows;
   const extra: LoadedModelEntry[] = [];
   for (const [source, model] of pending) {
-    // A status row wins only if loading or for the same load; images/video keep the old pipeline while downloading.
+    // Status rows win only if loading or same load: image/video keep old pipelines during downloads.
     if (
       rows.some(
         (row) =>
@@ -558,6 +571,8 @@ export function sameLoadedModels(
       entry.source === other.source &&
       entry.name === other.name &&
       entry.label === other.label &&
+      entry.quant === other.quant &&
+      entry.full === other.full &&
       entry.detail === other.detail &&
       entry.inactive === other.inactive &&
       entry.loading === other.loading &&

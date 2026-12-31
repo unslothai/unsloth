@@ -144,7 +144,8 @@ def test_h3_server_reading_from_disk_is_replaced_once_ram_is_back(
     assert len(stopped) == released and flags == (render if released else live)
 
 
-def test_h3_advice_names_the_gguf_that_reads_from_disk():
+def test_h3_advice_names_the_gguf_that_reads_from_disk(monkeypatch):
+    monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (12 * GIB, 0))
     advice = h3.h3_gguf_host_advice(12 * GIB, True)
     assert "Load the GGUF artifact instead" in advice and "disk" in advice
     assert "does not fit" in h3.h3_gguf_host_advice(12 * GIB, False)
@@ -379,8 +380,9 @@ def test_metal_maps_weights_answers_what_a_launch_does(monkeypatch):
 def test_h3_advice_on_a_mac_has_the_same_floor(monkeypatch):
     monkeypatch.setattr(sd_cpp_args, "_runs_on_apple_metal", lambda *a, **k: True)
     monkeypatch.setattr(sd_cpp_args, "metal_maps_weights", lambda *a, **k: True)
-    assert "disk" in h3.h3_gguf_host_advice(12 * GIB)
-    assert "does not fit" in h3.h3_gguf_host_advice(9 * GIB)
+    for ram, swap, answer in ((12, 0, "disk"), (9, 0, "does not fit"), (9, 8, "does not fit")):
+        monkeypatch.setattr(h3, "h3_native_host_budgets", lambda: (ram * GIB, swap * GIB))
+        assert answer in h3.h3_gguf_host_advice((ram + swap) * GIB)
 
 
 @pytest.mark.parametrize("mode", ["auto", "balanced"])

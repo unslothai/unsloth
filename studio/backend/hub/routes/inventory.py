@@ -42,6 +42,7 @@ from hub.schemas.inventory import (
     CheckpointUpdateResponse,
     ConfirmedCopy,
     DeleteCachedModelResponse,
+    LocalDeletePlanResponse,
     DeleteEngramTableResponse,
     DeleteImpactResponse,
     GgufVariantsResponse,
@@ -476,6 +477,22 @@ async def reveal_local_model(
     )
 
 
+@router.post("/local/delete-plan", response_model = LocalDeletePlanResponse)
+async def local_delete_plan(
+    path: str = Body(...),
+    id: Optional[str] = Body(None),
+    trained: bool = Body(False, description = "A training output or export, which goes as a whole"),
+    current_subject: str = Depends(get_current_subject),
+):
+    """What /local/delete with the same body would remove, and what it would leave."""
+    path = resolve_host_path_reference(path) or path
+    if trained is True:  # Called without FastAPI, the default is a Body object.
+        return await local_model_actions.trained_delete_plan_response(path)
+    return await local_model_actions.local_delete_plan_response(
+        path, resolve_host_path_reference(id) or id
+    )
+
+
 @router.delete("/local/delete")
 async def delete_local_model(
     path: str = Body(...),
@@ -505,7 +522,7 @@ async def delete_cached_model(
     current_subject: str = Depends(get_current_subject),
 ):
     # `cache_ref` is an API-key caller's only id for a copy; omitting it hits the active root.
-    return await deletion.delete_cached_model_response(
+    return await deletion.delete_model_and_its_parts_response(
         repo_id,
         variant,
         hf_token,

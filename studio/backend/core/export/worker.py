@@ -28,6 +28,7 @@ from typing import Any
 
 logger = get_logger(__name__)
 
+from utils.code_integrity import failed_import_message
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
 
@@ -285,6 +286,12 @@ def _run_export_security_gates(
             )
             return False
 
+    from core.inference import science_packages
+
+    status = lambda message: _send_response(
+        resp_queue, {"type": "status", "message": message, "ts": time.time()}
+    )
+    refusal = None
     if trust_remote_code:
         from utils.security import evaluate_remote_code_consent_for_targets
 
@@ -309,20 +316,16 @@ def _run_export_security_gates(
                 },
             )
             return False
-        from core.inference.science_packages import add_what_model_code_imports
-
-        refusal = add_what_model_code_imports(_rc)
-        if refusal:
-            _send_response(
-                resp_queue,
-                {
-                    "type": "loaded",
-                    "success": False,
-                    "message": refusal,
-                    "ts": time.time(),
-                },
-            )
-            return False
+        refusal = science_packages.add_what_model_code_imports(_rc, status)
+    refusal = refusal or science_packages.add_what_model_types_import(
+        security_targets, hf_token, status
+    )
+    if refusal:
+        _send_response(
+            resp_queue,
+            {"type": "loaded", "success": False, "message": refusal, "ts": time.time()},
+        )
+        return False
 
     return True
 
@@ -841,16 +844,19 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
         if backend_path not in sys.path:
             sys.path.insert(0, backend_path)
 
-        from core.import_guards import ensure_real_packages
-
-        ensure_real_packages("unsloth_zoo", "unsloth")
-
-        # CPU-training hosts must override the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1.
         from utils.hardware import hardware as _hw
 
         _hw.ensure_hardware_detected()
-        if _hw.trains_on_cpu(_hw.CHAT_ONLY_REASON):
-            os.environ["UNSLOTH_FORCE_CPU"] = "1"
+        # As in training: the CPU backend has no decision models.
+        from core.export.decision import decision_kind
+
+        _hw.use_cpu_backend_without_a_gpu(
+            keep_allow_cpu = decision_kind(Path(checkpoint_path)) is not None
+        )
+
+        from core.import_guards import ensure_real_packages
+
+        ensure_real_packages("unsloth_zoo", "unsloth")
 
         from core.export.export import ExportBackend
 
@@ -863,7 +869,7 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
             resp_queue,
             {
                 "type": "error",
-                "error": f"Failed to import ML libraries: {exc}",
+                "error": failed_import_message(exc, "Export"),
                 "stack": traceback.format_exc(limit = 20),
                 "ts": time.time(),
             },

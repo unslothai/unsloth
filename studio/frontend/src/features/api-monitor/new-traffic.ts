@@ -95,7 +95,6 @@ export function observeResponse(
     );
   }
   const seen = watch.seenIds;
-  // Only API-key traffic counts: Unsloth's own chat uses these same endpoints.
   const hasNewTraffic = entries.some(
     (entry) => entry.via_api_key && !seen.has(entry.id),
   );

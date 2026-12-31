@@ -6,13 +6,15 @@ import test from "node:test";
 
 import {
   apiCompactionRequestFields,
+  compactingProviderName,
   normalizeCompactionMode,
 } from "../src/features/chat/utils/auto-compaction.ts";
+import { compactionNoticeKind } from "../src/features/chat/utils/context-truncation.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 
-test("both evicting modes are sent on auto-compaction and on /compact", () => {
-  for (const compactionMode of ["rolling", "checkpoint"] as const) {
+test("every mode but the default is sent on auto-compaction and on /compact", () => {
+  for (const compactionMode of ["provider", "rolling", "checkpoint"] as const) {
   assert.deepEqual(
     apiCompactionRequestFields({
       autoCompactEnabled: true,
@@ -69,13 +71,31 @@ test("the default summary mode sends no compaction_mode; auto-compact off sends 
   );
 });
 
-test("only the three known modes survive a saved or synced connection", () => {
-  for (const mode of ["summary", "rolling", "checkpoint"] as const) {
+test("only the known modes survive a saved or synced connection", () => {
+  for (const mode of ["summary", "provider", "rolling", "checkpoint"] as const) {
     assert.equal(normalizeCompactionMode(mode), mode);
   }
   for (const value of [undefined, null, "", "evict", "drop", 1, true]) {
     assert.equal(normalizeCompactionMode(value), undefined);
   }
+});
+
+test("only Claude and OpenAI connections offer the provider's own compaction", () => {
+  assert.equal(compactingProviderName("anthropic"), "Claude");
+  assert.equal(compactingProviderName("openai"), "OpenAI");
+  assert.equal(compactingProviderName("openai_codex"), "OpenAI");
+  for (const type of ["claude_agent", "openrouter", "custom", "toString", "", null]) {
+    assert.equal(compactingProviderName(type), null);
+  }
+});
+
+test("the notice says when the provider compacted the chat", () => {
+  const truncation = { dropped_messages: 4, fits: true, summarized: true } as const;
+  assert.equal(
+    compactionNoticeKind({ ...truncation, summary_source: "provider" }),
+    "summarized-by-provider",
+  );
+  assert.equal(compactionNoticeKind({ ...truncation, summary_source: "unsloth" }), "summarized");
 });
 
 test("the connection's mode reaches the request and the saved connection", () => {

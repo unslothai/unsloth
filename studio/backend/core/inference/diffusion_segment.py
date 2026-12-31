@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
+from core.inference.torch_free import torch_absent, torch_required_for
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -145,7 +146,7 @@ class SegmenterNotDownloadedError(RuntimeError):
 
 
 class SegmenterBusyError(RuntimeError):
-    """The image model is rendering or loading; the GPU is not free for the segmenter."""
+    """The image model is rendering or loading."""
 
 
 class SegmenterReleaseTimeoutError(RuntimeError):
@@ -683,6 +684,8 @@ def status() -> dict:
         "supported": supported,
         "reason": None
         if supported
+        else torch_required_for("Mask from text")
+        if torch_absent()
         else "Mask from text needs PyTorch and transformers 5 (Python 3.10 or newer); this install lacks one of them.",
         "downloaded": path is not None,
         "loaded": bool(segmenter is not None and segmenter.loaded),
@@ -758,8 +761,9 @@ def _resident_cuda_ordinal() -> Optional[int]:
 def _cuda_free_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
     """Adds this process's allocator cache: parking leaves SAM's emptied weights there, so driver free reads low."""
     try:
+        from core.inference.diffusion_memory import credit_page_cache
         from utils.hardware import trusted_mem_get_info
-        free, total = trusted_mem_get_info(ordinal)
+        free, total = credit_page_cache(*trusted_mem_get_info(ordinal), ordinal)
     except Exception:  # noqa: BLE001
         return None, None
     try:
@@ -1558,7 +1562,9 @@ class MaskSegmenter:
             raise ValueError("threshold must be between 0 and 1.")
         if not transformers_supports_sam3():
             raise SegmenterUnavailableError(
-                "This install's transformers has no SAM 3. It needs transformers 5 (Python 3.10 or newer)."
+                torch_required_for("Mask from text")
+                if torch_absent()
+                else "This install's transformers has no SAM 3. It needs transformers 5 (Python 3.10 or newer)."
             )
         self._use_cache = path is None and not (os.environ.get(ENV_PATH_OVERRIDE) or "").strip()
         path = path or model_dir()
@@ -1570,7 +1576,7 @@ class MaskSegmenter:
         queued_at = self._handover_epoch
         with self._run_lock:
             if allow_gpu and (self._handover_epoch != queued_at or _gpu_handover_in_progress()):
-                # GPU changing hands: the new owner may still be loading onto the card.
+                # The new owner may still be loading onto the card.
                 raise SegmenterBusyError("The GPU is changing hands.")
             with self._state_lock:
                 self._call_device, self._call_settled = "", False
@@ -1746,7 +1752,6 @@ _SETTLE_TIMEOUT_SECONDS = 5.0
 
 
 def _gpu_handover_in_progress() -> bool:
-    """Never imports the arbiter."""
     arbiter = sys.modules.get("core.inference.gpu_arbiter")
     probe = getattr(arbiter, "handover_in_progress", None)
     try:

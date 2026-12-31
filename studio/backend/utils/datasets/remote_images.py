@@ -5,6 +5,7 @@ import functools
 import importlib.abc
 import importlib.util
 import os
+import re
 import sys
 
 _MAX_IMAGE_BYTES = 64 * 1024 * 1024
@@ -66,10 +67,12 @@ def is_network_share(path):
             if host.lower() not in _LOCAL_SHARE_HOSTS:
                 return True
             p = p[2 + len(host) :]
-    if p.startswith(("//?/", "//./")):
+    if p.startswith(("//?/", "//./", "/??/")):
         p = p[4:]
+        if ".." in p.split("/"):
+            return True
         if not p.upper().startswith("UNC/"):
-            return False
+            return not re.match(r"[a-z]:|volume\{", p, re.I)
         p = "//" + p[4:]
     return p.startswith("//") and p[2:].split("/", 1)[0].lower() not in _LOCAL_SHARE_HOSTS
 

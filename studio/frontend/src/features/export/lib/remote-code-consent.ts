@@ -17,7 +17,7 @@ export function exportRemoteCodeConsent({
   trustByDefault: boolean;
 } {
   if (sourceMode === "checkpoint") {
-    // Base-only scans miss copied code.
+    // Base scans miss copied code
     return {
       scanTarget: checkpointPath ?? source,
       requiresTrustRemoteCode: false,

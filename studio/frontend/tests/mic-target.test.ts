@@ -91,17 +91,17 @@ test("the settings option is disabled without an audio-input model", () => {
 
 test("Compare and the adapter route only through the gate", () => {
   const source = readSrc("features/chat/adapters/studio-dictation-adapter.tsx");
-  assert.match(source, /if \(chatId === null \|\| !audioClipTarget\) return false;/);
+  assert.match(source, /if \(!audioClipTargets\.get\(threadId\)\) return false;/);
   assert.match(
     source,
     /micSendsAudioToModel\(micTarget, activeModel\?\.hasAudioInput === true\)/,
   );
   assert.match(
     source,
-    /if \(clipTarget && micRecordsForModel\(this\.chatId\)\) \{[\s\S]*?listenForAudioClip\(clipTarget\.add, room\);\s*discardClipWhenModelChanges\(session, useChatRuntimeStore\)/,
+    /if \(clipTarget && micRecordsForModel\(threadId\)\) \{[\s\S]*?listenForAudioClip\(clipTarget\.add, room\);\s*discardClipWhenModelChanges\(session, useChatRuntimeStore\)/,
   );
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  const register = thread.slice(thread.indexOf("setMicAudioClipTarget({"));
+  const register = thread.slice(thread.indexOf("setMicAudioClipTarget(composerIdentity, {"));
   assert.match(register.slice(0, 700), /\[aui, composerIdentity\]/);
 });
 
@@ -230,7 +230,7 @@ test("the model clip path gates on PCM support, not MediaRecorder", () => {
   const source = readSrc("features/chat/adapters/studio-dictation-adapter.tsx");
   assert.match(
     source,
-    /if \(clipTarget && micRecordsForModel\(this\.chatId\)\) \{\s*if \(!PcmRecorder\.isSupported\(\)\)/,
+    /if \(clipTarget && micRecordsForModel\(threadId\)\) \{\s*if \(!PcmRecorder\.isSupported\(\)\)/,
   );
 });
 
@@ -277,6 +277,6 @@ test("over plain HTTP the model mic picks recording files and attaches them", as
   const fallback = thread.slice(thread.indexOf('currentDictationEntryMode() === "recording-file"'));
   assert.match(
     fallback.slice(0, 400),
-    /if \(micRecordsForModel\(\)\) \{\s*pickAudioForModel\(\(file\) => aui\.composer\(\)\.addAttachment\(file\)\);\s*\} else \{\s*audioUpload\.openDialog\(\);/,
+    /if \(micRecordsForModel\(composerIdentity\)\) \{\s*pickAudioForModel\(\(file\) => aui\.composer\(\)\.addAttachment\(file\)\);\s*\} else \{\s*audioUpload\.openDialog\(\);/,
   );
 });

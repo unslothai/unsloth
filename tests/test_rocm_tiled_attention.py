@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-import importlib.util
 import sys
 import types
 
 import pytest
 import torch
+from kernel_copy import load_kernel_copy
+from torch_version_tag import drop_rocm_tag
 
 import unsloth  # noqa: F401
 from unsloth.utils import attention_dispatch as ad
@@ -195,6 +196,54 @@ def test_arch_gate(monkeypatch, setting, arch, want):
     assert ra._arch_ok(0) is want
 
 
+@pytest.mark.parametrize(
+    "arch, head_dim, setting, want",
+    [
+        ("gfx1201", 128, None, True),
+        ("gfx1201", 512, None, True),
+        ("gfx1151", 128, None, True),
+        ("gfx1151", 256, None, True),
+        ("gfx1200", 512, None, False),
+        ("gfx1100", 128, None, False),
+        ("gfx1100", 128, "all", True),
+        ("gfx1201", 128, "0", False),
+        ("gfx1201", 96, None, False),
+    ],
+)
+def test_packed_rows_only_where_they_were_timed(monkeypatch, arch, head_dim, setting, want):
+    monkeypatch.setattr(ra, "_ARCH_OK", {})
+    monkeypatch.setattr(ra, "_KERNELS", ["kernels"])
+    monkeypatch.setattr(ra, "_self_check", lambda *args: True)
+    props = type("P", (), {"gcnArchName": arch})()
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: props)
+    monkeypatch.delenv(ra._ENV, raising = False)
+    if setting is not None:
+        monkeypatch.setenv(ra._ENV, setting)
+    monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
+    assert not ra.packed_rows_ready(0, torch.bfloat16, head_dim)
+    monkeypatch.setattr(torch.version, "hip", "7.14")
+    assert ra.packed_rows_ready(0, torch.bfloat16, head_dim) is want
+    assert not ra.packed_rows_ready(0, torch.float32, head_dim)
+
+
+@pytest.mark.parametrize(
+    "arch, own", [("gfx1151", True), ("gfx1201", True), ("gfx1200", False), ("gfx1100", False)]
+)
+def test_every_radeon_chip_finds_its_tiles(monkeypatch, arch, own):
+    lh = pytest.importorskip("unsloth.kernels.large_head_attention")
+    monkeypatch.setattr(lh, "_TILE_CLASS", {})
+    monkeypatch.setattr(lh, "_is_rocm_torch", lambda torch: True)
+    monkeypatch.delenv("UNSLOTH_LH_TILES", raising = False)
+    props = types.SimpleNamespace(gcnArchName = arch + ":xnack-", major = int(arch[3:-2]))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: props)
+    for head_dim in (64, 128, 256, 512):
+        tiles = lh._tiles(torch.device("cuda", 0), head_dim)
+        table = lh._TILES[head_dim]
+        assert tiles is (table.get(arch, table["rdna"]) if own else table["rdna"])
+        assert tiles["dense"] and set(tiles) == {"dense", "fwd", "dq", "dkdv"}
+
+
 class _CardTensor:
     is_cuda, device, dtype = True, torch.device("cuda", 0), torch.bfloat16
     shape = torch.Size((1, 4, 40, 64))
@@ -261,12 +310,7 @@ def _check_one_graph(backend, device, dtype, tolerance):
 
 
 def test_one_graph_serves_every_row_length(monkeypatch):
-    name = "unsloth.kernels.large_head_attention"
-    # Torch runs an op from the file copy loaded last, and other tests load copies.
-    spec = importlib.util.spec_from_file_location(name, pytest.importorskip(name).__file__)
-    lh = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, name, lh)
-    spec.loader.exec_module(lh)
+    lh = pytest.importorskip("unsloth.kernels.large_head_attention")
 
     def keep(lo, hi, total):
         cols = torch.arange(total)
@@ -290,6 +334,17 @@ def test_one_graph_serves_every_row_length(monkeypatch):
     monkeypatch.setattr(lh, "_fwd_impl", fwd)
     monkeypatch.setattr(lh, "_bwd_impl", bwd)
     _check_one_graph("aot_eager", "cpu", torch.float32, 1e-5)
+
+
+def test_a_file_copy_leaves_the_modules_own_op(monkeypatch):
+    lh = pytest.importorskip("unsloth.kernels.large_head_attention")
+    copy = load_kernel_copy(lh.__file__, "_lh_copy")
+    q, rows = torch.ones(1, 1, 40, 64), torch.arange(40, dtype = torch.int32)[None]
+    for factor, module in ((2, lh), (3, copy)):
+        fwd = lambda q, *args, factor = factor: (q * factor, q.new_zeros(q.shape[:3]))
+        monkeypatch.setattr(module, "_fwd_impl", fwd)
+    for factor, module in ((2, lh), (3, copy)):
+        assert (module._attention(q, q, q, rows * 0, rows, 1.0) == factor).all()
 
 
 @pytest.mark.parametrize("dense", [True, False])
@@ -337,6 +392,41 @@ def test_output_and_gradients_match_fp32(dtype, head_dim, heads, lengths, window
 @pytest.mark.parametrize("backend", ["aot_eager", "inductor"])
 def test_the_compiled_kernel_matches_fp32_at_every_length(backend):
     _check_one_graph(backend, "cuda", torch.bfloat16, 0.01)
+
+
+@gpu
+@pytest.mark.parametrize(
+    "head_dim, heads", [(64, (16, 4)), (128, (32, 8)), (256, (16, 8)), (512, (16, 4))]
+)
+@pytest.mark.parametrize("window", [None, 50])
+@pytest.mark.parametrize("compiled", [False, True])
+def test_packed_rows_of_transformers_attention_match_fp32(
+    monkeypatch, head_dim, heads, window, compiled
+):
+    from unsloth.utils import hf_packed_attention as hpa
+
+    if not ra.packed_rows_ready(0, torch.bfloat16, head_dim):
+        pytest.skip("this head size was not timed on this card")
+    lengths = (173, 5, 122, 33)
+    q, k, v = _qkv(333, 1, torch.bfloat16, "cuda", head_dim, heads)
+    _, cu, longest = _seq_info(lengths, "cuda")
+    module = types.SimpleNamespace(is_causal = True, num_key_value_groups = heads[0] // heads[1])
+    kwargs = {"packed_seq_lengths": torch.tensor(lengths, device = "cuda"), "sliding_window": window}
+    mask = _keep(lengths, window)[None, None].cuda()
+    if compiled:
+        kwargs[hpa.BLOCK_VARLEN_KWARG] = (
+            cu,
+            torch.empty(longest, dtype = torch.uint8, device = "cuda"),
+        )
+    run = lambda q, k, v: hpa._sdpa_packed_varlen(module, q, k, v, mask, **kwargs)[0]
+    monkeypatch.setattr(hpa, "_ORIG_SDPA", [None])  # a call that went back to SDPA fails here
+    out = (torch.compile(run, fullgraph = True) if compiled else run)(q, k, v)
+    grad = torch.randn_like(out)
+    got = (out, *torch.autograd.grad(out, (q, k, v), grad))
+    x = [t.detach().float().requires_grad_() for t in (q, k, v)]
+    ref = _reference(*x, mask)
+    for a, b in zip(got, (ref, *torch.autograd.grad(ref, x, grad.float()))):
+        assert (a.float() - b).norm() <= 0.01 * b.norm()
 
 
 def _attend_views(q, k, v, lo, hi):

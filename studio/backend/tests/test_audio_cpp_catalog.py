@@ -7,6 +7,7 @@ import json
 import re
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -74,21 +75,23 @@ def env(tmp_path, monkeypatch):
 
     def listing(repo_id, folder, token):
         calls["hub"] += 1
-        assert token is None and folder == ""
+        assert token is False and folder == ""
         return list(umbrella if repo_id == AUDIO_CPP_REPO else DRAMA)
 
     def header(
         repo_id,
         filename,
         hf_token = None,
-        *,
-        size = None,
+        **_kw,
     ):
         calls["header"] += 1
         assert hf_token is False
         return NEW_TTS if filename.startswith("New-TTS-GGUF/") else None
 
     monkeypatch.setattr(acm, "_hub_listing", listing)
+    monkeypatch.setattr(
+        acm, "_public_files", lambda repo, commit = "": (acm._hub_listing(repo, "", False), commit)
+    )
     monkeypatch.setattr(acm, "read_remote_header", header)
     runtime = tmp_path / "runtime"
     (runtime / "bin").mkdir(parents = True)
@@ -250,10 +253,10 @@ def test_a_name_hint_whose_spec_places_other_folders_falls_back_to_the_header(en
     monkeypatch.setattr(
         acm,
         "read_remote_header",
-        lambda repo_id, filename, hf_token = None, *, size = None: (
+        lambda repo_id, filename, hf_token = None, **_kw: (
             other
             if filename.startswith("Kokoro-Next-GGUF/")
-            else probe(repo_id, filename, hf_token, size = size)
+            else probe(repo_id, filename, hf_token)
         ),
     )
     monkeypatch.setattr(acm, "runtime_knows_family", lambda family: family != "other_tts")
@@ -273,10 +276,8 @@ def test_a_header_family_a_spec_places_elsewhere_survives_offline(env, monkeypat
     monkeypatch.setattr(
         acm,
         "read_remote_header",
-        lambda repo_id, filename, hf_token = None, *, size = None: (
-            kokoro
-            if filename.startswith("Phonon-GGUF/")
-            else probe(repo_id, filename, hf_token, size = size)
+        lambda repo_id, filename, hf_token = None, **_kw: (
+            kokoro if filename.startswith("Phonon-GGUF/") else probe(repo_id, filename, hf_token)
         ),
     )
     online = _rows(catalog.audio_catalog_payload())[f"{AUDIO_CPP_REPO}/Phonon-GGUF"]
@@ -290,8 +291,7 @@ def test_a_header_family_a_spec_places_elsewhere_survives_offline(env, monkeypat
     assert offline.family == "kokoro_tts" and offline.workflows == ["speak"]
 
 
-def test_a_community_repo_several_specs_download_from_is_not_listed(env):
-    # mirek190/audio.cpp holds GLM-TTS, Hviske and OuteTTS: its bare id resolves to one of them.
+def test_a_community_repo_several_specs_download_from_is_listed_once(env):
     for family, files in (("glm_tts", ["GLM-TTS_Q8.gguf"]), ("hviske_asr", ["hviske_Q8.gguf"])):
         spec = {
             "family": family,
@@ -307,7 +307,7 @@ def test_a_community_repo_several_specs_download_from_is_not_listed(env):
         }
         (env["specs"] / f"{family}.json").write_text(json.dumps(spec))
     rows = _rows(catalog.audio_catalog_payload())
-    assert "Mixed/audio.cpp" not in rows
+    assert "Mixed/audio.cpp" in rows
     assert rows["Jmica/Drama-3-GGUF"].family == "fish_drama3"
     targets = catalog._spec_targets(
         {
@@ -320,7 +320,7 @@ def test_a_community_repo_several_specs_download_from_is_not_listed(env):
         },
         [],
     )
-    assert targets == ({}, {"One/Repo": "c"})
+    assert targets == ({}, {"Same/Repo": ["a", "b"], "One/Repo": ["c"]})
 
 
 def test_a_community_package_is_offered_with_every_file_it_reads(env, monkeypatch):
@@ -380,6 +380,16 @@ def test_a_community_repo_the_runtime_spec_names_needs_no_audiocpp_header(env, m
         "packages": [{"id": "q8", "default": True, "format": "gguf", "files": ["sv.gguf"]}],
     }
     (env["specs"] / "sense_asr.json").write_text(json.dumps(spec))
+    listing = acm._hub_listing
+    monkeypatch.setattr(
+        acm,
+        "_hub_listing",
+        lambda repo_id, folder, token: (
+            [RepoFile("sv.gguf", 3)]
+            if repo_id.startswith("FunAudioLLM/")
+            else listing(repo_id, folder, token)
+        ),
+    )
     probe = acm.read_remote_header
     seen = []
 
@@ -387,15 +397,14 @@ def test_a_community_repo_the_runtime_spec_names_needs_no_audiocpp_header(env, m
         repo_id,
         filename,
         hf_token = None,
-        *,
-        size = None,
+        **_kw,
     ):
         seen.append((repo_id, filename))
         if repo_id.startswith("FunAudioLLM/"):
             return AudioCppHeader("sensevoice-small", "sense_asr")
         if repo_id == "Jmica/Drama-3-GGUF":
             return AudioCppHeader("audiocpp", "fish_drama3")
-        return probe(repo_id, filename, hf_token, size = size)
+        return probe(repo_id, filename, hf_token)
 
     monkeypatch.setattr(acm, "read_remote_header", header)
     rows = _rows(catalog.audio_catalog_payload())
@@ -408,11 +417,10 @@ def test_a_community_repo_the_runtime_spec_names_needs_no_audiocpp_header(env, m
 
 
 def test_a_spec_dir_read_is_capped_and_ignores_bad_files(env, monkeypatch):
-    (env["specs"] / "huge.json").write_bytes(b" " * (catalog._MAX_SPEC_BYTES + 1))
+    (env["specs"] / "huge.json").write_bytes(b" " * ((1 << 20) + 1))
     (env["specs"] / "list.json").write_text("[]")
     (env["specs"] / "evil.json").write_text(json.dumps({"family": "../x", "packages": []}))
-    index = catalog._spec_index(env["specs"])
-    assert set(index) == {"fish_drama3", "kokoro_tts"}
+    assert set(acm.runtime_specs()) == {"fish_drama3", "kokoro_tts"}
 
 
 def test_a_spec_with_an_empty_gguf_package_does_not_break_the_catalog(env):
@@ -471,7 +479,8 @@ def test_a_package_row_is_sized_by_every_file_it_loads():
     q8 = {"id": "q8", "format": "gguf", "default": True, "files": ["yue2-3b-q8_0.gguf"]}
     q4 = {"id": "q4", "format": "gguf", "files": ["yue2-3b-q4_0.gguf"]}
     repo = "audio-cpp/Yue2-3B-GGUF"
-    row = catalog._row(repo, repo, "", "yue2", {"packages": [q8, q4]}, files)
+    header = AudioCppHeader("audiocpp", "yue2", {"packages": [q8, q4]})
+    row = catalog.catalog_row(repo, "yue2", header.spec, files, lambda _files: header)
     assert row.size_bytes == sum(size for path, size in sizes.items() if "q4_0" not in path)
     assert row.smallest_size_bytes == sum(
         size for path, size in sizes.items() if "q8_0" not in path
@@ -481,5 +490,89 @@ def test_a_package_row_is_sized_by_every_file_it_loads():
 def test_the_smallest_variant_skips_quants_a_gpu_cannot_run():
     files = [RepoFile("kitten-tq2_1.gguf", 10_000_000), RepoFile("kitten-q8_0.gguf", 40_000_000)]
     repo = "someone/Kitten-GGUF"
-    row = catalog._row(repo, repo, "", "kokoro_tts", {}, files)
+    header = AudioCppHeader("audiocpp", "kokoro_tts")
+    row = catalog.catalog_row(repo, "kokoro_tts", {}, files, lambda _files: header)
     assert row.smallest_size_bytes == 40_000_000
+
+
+def test_the_community_repos_are_asked_beside_the_umbrella(env, monkeypatch):
+    listing, asked = acm._hub_listing, threading.Event()
+
+    def beside(repo_id, folder, token):
+        if repo_id == AUDIO_CPP_REPO:
+            assert asked.wait(20), "the community repos waited for the umbrella listing"
+        else:
+            asked.set()
+        return listing(repo_id, folder, token)
+
+    monkeypatch.setattr(acm, "_hub_listing", beside)
+    payload = catalog.audio_catalog_payload()
+    assert payload.source == "hub"
+    ids = [m.id for m in payload.models]
+    assert ids[-1] == "Jmica/Drama-3-GGUF" and ids[:-1] == sorted(ids[:-1], key = str.lower)
+    assert env["calls"]["hub"] == 2
+
+
+def test_a_build_looks_for_the_runtime_a_few_times_not_per_variant(env, monkeypatch):
+    find, looked = audio_cpp_server.find_audio_cpp_server_binary, []
+    env["umbrella"] += [RepoFile(f"T{n}-GGUF/t{n}-q8_0.gguf", 100) for n in range(40)]
+    monkeypatch.setattr(
+        audio_cpp_server, "find_audio_cpp_server_binary", lambda: looked.append(1) or find()
+    )
+    catalog.audio_catalog_payload()
+    assert len(looked) < 40
+
+
+def test_a_refresh_and_a_restart_ask_only_for_repos_that_changed(env, monkeypatch):
+    shas = {AUDIO_CPP_REPO: "1" * 40, "Jmica/Drama-3-GGUF": "2" * 40}
+    asked = []
+    monkeypatch.setattr(
+        acm,
+        "_public_files",
+        lambda repo, commit = "": (
+            asked.append(repo) or (acm._hub_listing(repo, "", False), commit or shas[repo])
+        ),
+    )
+
+    class Api:
+        def __init__(self, token = None):
+            assert token is False
+
+        def list_models(self, **_kwargs):
+            asked.append("commits")
+            return [SimpleNamespace(id = repo, sha = sha) for repo, sha in shas.items()]
+
+    monkeypatch.setattr("huggingface_hub.HfApi", Api)
+
+    def later():
+        asked.clear()
+        acm._listing_cache.clear()
+        catalog.forget_audio_catalog()
+        payload = catalog.audio_catalog_payload()
+        assert payload.source == "hub"
+        return [m.model_dump() for m in payload.models]
+
+    first = later()
+    assert sorted(asked) == ["Jmica/Drama-3-GGUF", AUDIO_CPP_REPO]
+    assert later() == first and asked == ["commits"]
+    shas[AUDIO_CPP_REPO] = "3" * 40
+    env["umbrella"].append(RepoFile("Extra-GGUF/new-tts-q8_0.gguf", 300))
+    assert len(later()) == len(first) + 1 and asked == ["commits", AUDIO_CPP_REPO]
+    tagged = {AUDIO_CPP_REPO: shas[AUDIO_CPP_REPO]}
+    monkeypatch.setattr(
+        Api,
+        "list_models",
+        lambda _self, **_kw: [SimpleNamespace(id = r, sha = s) for r, s in tagged.items()],
+    )
+    sizes = {row["id"]: row["size_bytes"] for row in later()}
+    assert asked == ["Jmica/Drama-3-GGUF"] and sizes["Jmica/Drama-3-GGUF"]
+    files = acm._public_files
+    monkeypatch.setattr(
+        acm, "_public_files", lambda repo, _c = "": 1 / 0 if repo != AUDIO_CPP_REPO else files(repo)
+    )
+    sizes = {row["id"]: row["size_bytes"] for row in later()}
+    assert not sizes["Jmica/Drama-3-GGUF"]
+    monkeypatch.setattr(acm, "_public_files", files)
+    monkeypatch.setattr(Api, "list_models", lambda _self, **_kw: 1 / 0)
+    later()
+    assert sorted(asked) == ["Jmica/Drama-3-GGUF", AUDIO_CPP_REPO]

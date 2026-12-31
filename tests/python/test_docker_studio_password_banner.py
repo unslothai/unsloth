@@ -326,6 +326,45 @@ def test_the_summary_does_not_warn_when_the_data_is_on_a_volume_or_unknown(tmp_p
         assert "WARNING" not in res.stdout + res.stderr, res.stdout + res.stderr
 
 
+@behavioural
+def test_the_summary_warns_when_the_models_go_with_the_container(tmp_path: Path):
+    (tmp_path / "src/studio/backend").mkdir(parents = True)
+    (tmp_path / "unsloth_studio").mkdir()
+    _stub(
+        tmp_path / "unsloth_studio/bin",
+        "python",
+        '[[ "$PWD $*" == */src/studio/backend" -m utils.docker_data" ]] || exit 1\n'
+        "printf '%s\\n' unsloth-models:/workspace/.cache/huggingface/hub 'unsloth-models-2:/srv/my models/hub'\n",
+    )
+    res = _run(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "stored"})
+    assert res.returncode == 0, res.stderr
+    assert "WARNING: downloaded models are lost when this container is removed." in res.stdout
+    assert (
+        "add -v unsloth-models:/workspace/.cache/huggingface/hub "
+        '-v "unsloth-models-2:/srv/my models/hub" (it starts empty)' in res.stdout
+    ), res.stdout
+    assert "trained models are lost" not in res.stdout
+
+
+@behavioural
+def test_the_summary_ends_when_the_models_check_hangs(tmp_path: Path):
+    (tmp_path / "src/studio/backend").mkdir(parents = True)
+    (tmp_path / "unsloth_studio").mkdir()
+    _stub(tmp_path / "unsloth_studio/bin", "python", "echo unsloth-models:/models\n")
+    _stub(
+        tmp_path / "stub-bin",
+        "timeout",
+        'echo "$*" > "$UNSLOTH_STUDIO_HOME/probe"\nprintf "unsloth-models:/partial"\nexit 124\n',
+    )
+    res = _run(tmp_path, env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "stored"})
+    assert res.returncode == 0, res.stderr
+    assert (
+        (tmp_path / "probe").read_text(encoding = "utf-8").strip().endswith(" -m utils.docker_data")
+    )
+    assert "WARNING" not in res.stdout
+    assert res.stdout.rstrip().endswith("=" * 72)
+
+
 def _run_wrapper(
     home: Path,
     *,

@@ -3,30 +3,35 @@
 
 import { useCallback, useState } from "react";
 
+/** Without a saved choice, `fallback` decides and follows its changes. */
 export function usePersistedToggle(
   key: string,
-): [boolean, (next: boolean) => void] {
-  const [on, setOnState] = useState(() => {
+  fallback = false,
+): [boolean, (next: boolean) => void, (next: boolean | null) => void] {
+  const read = useCallback((): boolean | null => {
     try {
-      return localStorage.getItem(key) === "true";
+      const saved = localStorage.getItem(key);
+      return saved === null ? null : saved === "true";
     } catch {
-      return false;
+      return null;
     }
-  });
+  }, [key]);
+  const [chosen, setChosen] = useState<boolean | null>(read);
+  const showOn = useCallback((next: boolean | null) => setChosen(next ?? read()), [read]);
   const setOn = useCallback(
     (next: boolean) => {
-      setOnState(next);
+      setChosen(next === fallback ? null : next);
       try {
-        if (next) {
-          localStorage.setItem(key, "true");
-        } else {
+        if (next === fallback) {
           localStorage.removeItem(key);
+        } else {
+          localStorage.setItem(key, String(next));
         }
       } catch {
         // storage unavailable
       }
     },
-    [key],
+    [key, fallback],
   );
-  return [on, setOn];
+  return [chosen ?? fallback, setOn, showOn];
 }

@@ -17,17 +17,11 @@ export type LlamaFlagCatalog = {
 type ApiLlamaFlagCatalog = {
   flags?: Record<string, string>;
   managed?: string[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   switch_flags?: string[];
-  // biome-ignore lint/style/useNamingConvention: API schema
   max_bytes?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   windows_command_budget?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   default_parallel_slots?: number;
-  // biome-ignore lint/style/useNamingConvention: API schema
   parallel_slots_clamped?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   probe_ok?: boolean;
 };
 

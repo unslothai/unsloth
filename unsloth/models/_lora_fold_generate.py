@@ -12,6 +12,14 @@ import time
 
 import torch
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 __all__ = [
     "lora_fold_generate",
     "requested_new_tokens",
@@ -171,6 +179,14 @@ def _distributed(model):
     return False
 
 
+def _modules_in_ram(model):
+    # Not _model_chain: PEFT's `.base_model` steps over the top model class, which holds the towers.
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    keeper = getattr(base, "__dict__", {}).get("_unsloth_media_towers")  # media_towers.py
+    towers = () if keeper is None else keeper.towers
+    return {id(module) for tower in towers for module in tower.modules()}
+
+
 def fold_refusal(model):
     """(None, targets) when the model can be folded, else (reason, None). targets: (module, adapter, W)."""
     if _POISONED is not None:
@@ -199,7 +215,11 @@ def fold_refusal(model):
         if isinstance(device_map, dict) and len(set(map(str, device_map.values()))) > 1:
             return "multi_device", None
     targets = []
+    # Towers in RAM stay unfolded: text never runs them, and an image runs their LoRA as usual.
+    in_ram = _modules_in_ram(model)
     for module in model.modules():
+        if id(module) in in_ram:
+            continue
         # Its layers can go back to host RAM during the generate, where the weights are not folded.
         if getattr(module.__dict__.get("_unsloth_block_swap"), "lifted", False) is True:
             return "offload_layers", None
@@ -254,6 +274,11 @@ def fold_refusal(model):
             for m in (base, A, B)
         ):
             return "qat", None
+        # Only the base weight reads the rounded input, not B @ A.
+        if "quantization_scheme" in base.__dict__:
+            from ..kernels.input_rounding import input_rounding
+            if input_rounding(base) is not None:
+                return "activation_rounding", None
         # PEFT generate(adapter_names=...) hooks: PEFT refuses them on merged layers.
         if any(
             isinstance(h, functools.partial)
@@ -572,7 +597,7 @@ def _unfold(model, api, group, stream):
     try:
         api.exact_unfold(group, stream = stream)
         return
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         # Retry only while no target is restoring: a second pass would subtract the delta twice.
         if not all(hasattr(t, "restoring") and not t.restoring for t in group):
             raise

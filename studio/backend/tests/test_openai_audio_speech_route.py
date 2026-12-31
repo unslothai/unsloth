@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -225,6 +226,41 @@ def test_default_v1_speech_is_mp3(monkeypatch, root_path):
     monkeypatch.setattr("core.inference.audio_inputs.speech_formats", lambda: ["wav"])
     fallback = cli.post(speech_path, json = body)
     assert (fallback.headers["content-type"], fallback.content) == ("audio/wav", _WAV)
+
+
+def test_speech_is_a_wav_when_windows_refuses_the_encoders(monkeypatch):
+    from core.inference import stt_sidecar
+
+    tried = []
+
+    class Refuse:
+        def find_spec(
+            self,
+            name,
+            path = None,
+            target = None,
+        ):
+            if name == "av":
+                tried.append(name)
+                raise ImportError(
+                    "DLL load failed while importing _bundle: "
+                    "An Application Control policy has blocked this file."
+                )
+
+    for name in [name for name in sys.modules if name.partition(".")[0] == "av"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "meta_path", [Refuse(), *sys.meta_path])
+    cli, calls, saved = _make_client(monkeypatch)
+    body = {"model": "kokoro", "input": "hello sloth"}
+    for asked, loads in (({}, 1), ({"response_format": "wav"}, 0)):
+        tried.clear()
+        resp = cli.post("/v1/audio/speech", json = {**body, **asked})
+        assert (resp.status_code, resp.content, len(tried)) == (200, _WAV, loads)
+    resp = cli.post("/v1/audio/speech", json = {**body, "response_format": "mp3"})
+    assert resp.status_code == 400
+    assert "Use wav." in resp.text
+    with pytest.raises(stt_sidecar.SttUnavailableError, match = "Windows blocked a library"):
+        stt_sidecar._decode_audio_bounded(_WAV)
 
 
 def test_empty_input_is_rejected(monkeypatch):

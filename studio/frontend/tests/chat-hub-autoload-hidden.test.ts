@@ -121,7 +121,7 @@ test("Chat holds a pick finished while hidden and replays it after a status sync
   assert.match(page, /if \(!meta\?\.adoptOnly\) \{\s*heldHubAutoLoadRef\.current = null;\s*hubPickChatRef\.current = hubChatKey;/);
   assert.match(page, /heldHubAutoLoadRef\.current = null;\s*if \(hubPickChatRef\.current === hubChatKey\) void replayHubAutoLoad\(held\);/);
   const run = page.slice(page.indexOf("const runHubAutoLoad = useCallback("), page.indexOf("const heldHubAutoLoadRef"));
-  assert.match(run, /if \(\s*!hubAutoLoadStillWanted\(pending, \{\s*checkpoint: store\.params\.checkpoint,[\s\S]*?\)\s*\)\s*\{\s*return;\s*\}\s*void stageOrLoad\(/);
+  assert.match(run, /if \(\s*!hubAutoLoadStillWanted\(pending, \{\s*checkpoint: store\.params\.checkpoint,[\s\S]*?\)\s*\)\s*\{\s*return;\s*\}[^}]*void stageOrLoad\(/);
   const replay = page.slice(page.indexOf("const replayHubAutoLoad = useCallback("), page.indexOf("useRepoDownload({"));
   assert.match(
     replay,

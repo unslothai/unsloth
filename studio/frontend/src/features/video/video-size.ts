@@ -15,6 +15,7 @@ export interface VideoSizeLimits {
   presets: Array<[number, number]>;
   // An older backend refuses anything off the presets.
   presetsOnly: boolean;
+  known: boolean;
 }
 
 /** Mirrors the backend's video_custom_size_bounds, for the pre-load fallback presets. */
@@ -45,6 +46,7 @@ export function videoSizeLimits(
       maxAspect: defaults.custom_size_max_aspect || MAX_ASPECT,
       presets,
       presetsOnly: false,
+      known: true,
     };
   }
   return {
@@ -52,6 +54,7 @@ export function videoSizeLimits(
     ...boundsFromPresets(presets),
     presets,
     presetsOnly: defaults != null,
+    known: defaults != null,
   };
 }
 
@@ -133,27 +136,6 @@ export function snapVideoDim(value: number, limits: VideoSizeLimits): number {
   );
 }
 
-/** A trained size of the locked ratio with the edited side beats the exact ratio. */
-export function lockedVideoSize(
-  side: "width" | "height",
-  value: number,
-  ratio: readonly [number, number],
-  portrait: boolean,
-  limits: VideoSizeLimits,
-): [number, number] {
-  const wh = portrait ? ratio[1] / ratio[0] : ratio[0] / ratio[1];
-  const preset = limits.presets.find(
-    ([w, h]) =>
-      (side === "width" ? w === value : h === value) &&
-      h > w === portrait &&
-      Math.abs(w / h / wh - 1) < PRESET_ASPECT_TOLERANCE,
-  );
-  if (preset) return [preset[0], preset[1]];
-  return side === "width"
-    ? [value, snapVideoDim(value / wh, limits)]
-    : [snapVideoDim(value * wh, limits), value];
-}
-
 export function fitVideoSize(
   width: number,
   height: number,
@@ -190,6 +172,15 @@ export function fitVideoSize(
   }
   if (best) return best;
   return closestPreset(width, height, limits);
+}
+
+/** The page holds a size as it is until a model is known: fitted to the fallback presets it would be stored changed. */
+export function heldVideoSize(
+  width: number,
+  height: number,
+  limits: VideoSizeLimits,
+): [number, number] {
+  return limits.known ? fitVideoSize(width, height, limits) : [width, height];
 }
 
 const DIM_CANDIDATES = [

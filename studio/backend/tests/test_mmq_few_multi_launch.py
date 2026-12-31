@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 
 import pytest
@@ -15,6 +14,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import _launch_plan_harness as H  # noqa: E402
+from core.inference import llama_cpp as lc  # noqa: E402
 
 pytestmark = pytest.mark.xdist_group("mmq_few_multi_launch")
 
@@ -36,10 +36,8 @@ def plans(tmp_path_factory):
     root = tmp_path_factory.mktemp("mmq_few_multi")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(HERE, "_launch_plan_harness.py"),
             "--out",
             str(out),
             "-j",
@@ -47,12 +45,8 @@ def plans(tmp_path_factory):
             "--root",
             str(root / "work"),
         ],
-        capture_output = True,
-        text = True,
-        timeout = 900,
         env = {**os.environ, "LAUNCH_PLAN_FILTER": pat, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"},
     )
-    assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-4000:]
     with open(out) as f:
         res = json.load(f)["results"]
     assert set(res) == set(CELLS.values())
@@ -98,17 +92,8 @@ def test_other_models_and_stock_builds_are_left_alone(plans):
 
 
 def test_only_env_changes(plans):
-    on = {
-        k: v
-        for k, v in (plans["m32"]["env_added"] or {}).items()
-        if k
-        not in (
-            KEY,
-            "LLAMA_DEV_TOPK_NUCLEUS",
-            "LLAMA_SERVER_LM_TAIL_MERGE",
-            "LLAMA_SERVER_PROMPT_SHARE",
-        )
-    }
+    pinned = {KEY, "LLAMA_DEV_TOPK_NUCLEUS"} | {row.env for row in lc._PIN_OPT_INS}
+    on = {k: v for k, v in (plans["m32"]["env_added"] or {}).items() if k not in pinned}
     assert on == dict(plans["m32_stock"]["env_added"] or {})
     assert H.summary({**plans["m32"], "env_added": {}}) == H.summary(
         {**plans["m32_stock"], "env_added": {}}

@@ -130,7 +130,7 @@ import {
   readChatImageDataURL,
 } from "./image-normalize";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
-import { CONVERSATION_MARKDOWN_LABEL } from "./utils/conversation-markdown";
+import { CONVERSATION_MARKDOWN_LABEL } from "./utils/conversation-markdown-format";
 import {
   CONVERSATION_HTML_LABEL,
   CONVERSATION_PDF_LABEL,
@@ -148,6 +148,7 @@ import {
   subscribeDraft,
   writeComposerDraft,
 } from "./utils/composer-draft";
+import { useSentDraftMemoryOff } from "./hooks/use-draft-memory-off";
 import { confirmStopRunningChatsIfNeeded } from "./utils/confirm-stop-running-chats";
 import { requestLocalPromptQueueStop } from "./utils/prompt-queue-boundary";
 import {
@@ -175,6 +176,7 @@ import { FolderAddIcon } from "@/lib/folder-icons";
 import { StopIcon } from "@/lib/media-control-icons";
 import { useNavigate } from "@tanstack/react-router";
 import { useChatActive } from "./runtime-provider";
+import { LimitBanner } from "@/features/token-limit/limit-banner";
 import { ToolCallsPausedNotice } from "./tool-calls-paused-notice";
 import { useChatProjectScope } from "./chat-project-scope";
 import { claimThreadCreation } from "./utils/chat-thread-creation-claim";
@@ -212,9 +214,9 @@ import {
 } from "./lib/apply-inference-status-to-store";
 import {
   type ComparePaneKey,
-  useCompareReasoningStore,
   withComparePaneReasoning,
 } from "./stores/compare-reasoning-store";
+import { setCompareThinking } from "./stores/compare-settings-store";
 import {
   resyncInferenceStatusAfterServerModelChange,
   syncModelCapabilities,
@@ -225,7 +227,11 @@ import { ChatAudioUploadMount } from "./components/chat-audio-upload-mount";
 import { useChatProjects } from "./hooks/use-chat-projects";
 import { useChatAudioUpload } from "./hooks/use-chat-audio-upload";
 import { currentDictationEntryMode } from "./utils/dictation-entry";
-import { confirmRemoteCodeIfNeeded } from "@/features/security";
+import {
+  confirmGgufReview,
+  confirmRemoteCodeIfNeeded,
+  ggufNotLoadedMessage,
+} from "@/features/security";
 import {
   DEFAULT_MAX_SEQ_LENGTH,
   DEFAULT_PER_MODEL_CONFIG,
@@ -272,6 +278,7 @@ import {
   unpinnedLoadContext,
   replayMaxTokensCap,
 } from "./presets/preset-policy";
+import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import {
   isExternalModelId,
@@ -293,16 +300,17 @@ import {
   usePlusMenuPrefsStore,
 } from "./stores/plus-menu-prefs-store";
 import {
+  DEFAULT_GPU_PLACEMENT,
   resolveComparePlacement,
   shouldPinDiffusionPlacement,
 } from "./lib/gpu-placement";
 import {
   reconcilePersistedGpuIds,
   resolveToolsEnabledOnLoad,
-  persistGpuMemoryModeOnLoad,
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
   codeToolsOn,
+  openChatTokens,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import {
@@ -575,7 +583,11 @@ export function RegisterCompareHandle({
                 last.status.type === "incomplete" ? last.status.reason : null;
               if (live === "cancelled" || stamped === "cancelled") {
                 resolve("stopped");
-              } else if (live === "error" || stamped === "interrupted") {
+              } else if (
+                live === "error" ||
+                stamped === "interrupted" ||
+                stamped === "token_limit"
+              ) {
                 resolve("failed");
               } else {
                 resolve(null);
@@ -687,6 +699,7 @@ export function SharedComposer({
   model1ThreadId,
   model2ThreadId,
   sendUnavailableReason,
+  historyLoading = false,
   requireStableCheckpoint = false,
 }: {
   draftId: string;
@@ -701,6 +714,7 @@ export function SharedComposer({
   model1ThreadId?: string;
   model2ThreadId?: string;
   sendUnavailableReason?: string;
+  historyLoading?: boolean;
   requireStableCheckpoint?: boolean;
 }): ReactElement {
   const t = useT();
@@ -772,6 +786,7 @@ export function SharedComposer({
     },
     [draftScope],
   );
+  useSentDraftMemoryOff(draftScope, text);
   const shortcutLabels = composerShortcutLabels(sendShortcut, isMacPlatform(), text);
   const [running, setRunning] = useState(false);
   const [comparing, setComparing] = useState(false);
@@ -807,8 +822,6 @@ export function SharedComposer({
       setCurrentText(next);
     });
   }, [syncDraft, draftSource, setCurrentText]);
-  // Count of attachments still classifying or converting; a ref so runPromptList reads it synchronously.
-  const attachingRef = useRef(0);
   useEffect(() => {
     textRef.current = text;
     pendingImagesRef.current = pendingImages;
@@ -830,7 +843,7 @@ export function SharedComposer({
       const byRecent = [...rows].sort((a, b) => b.updatedAt - a.updatedAt);
       const pinnedIds = usePlusMenuPrefsStore.getState().pinnedPromptIds;
       const pinned = byRecent.filter((p) => pinnedIds.includes(p.id));
-      setRecentPrompts(pinned.length > 0 ? pinned : byRecent.slice(0, 3));
+      setRecentPrompts(pinned.length > 0 ? pinned : byRecent.filter((p) => !p.kind).slice(0, 3));
     } catch {
       // Clear, don't keep: a stale list row would run its cached items.
       if (seq === recentSeqRef.current) setRecentPrompts([]);
@@ -854,13 +867,15 @@ export function SharedComposer({
   const queueRef = useRef<string[]>([]);
   const queueIndexRef = useRef(0);
   const isQueueRunningRef = useRef(false);
+  const compareQueueRef = useRef(false);
+  const [pendingIndex, schedulePrompt] = useState<number | null>(null);
   const prevRunningRef = useRef(false);
   const prevComparingRef = useRef(false);
   const compareStepSucceededRef = useRef(false);
   const compareRunsRef = useRef(
     new CompareRunOwnership<{ modelPath: string; requestId: string }>(),
   );
-  const sendRef = useRef<(() => void) | null>(null);
+  const sendRef = useRef<((queuedPrompt?: string) => void) | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerSurfaceRef = useSurfaceRef(COMPOSER_INPUT_SELECTOR, textareaRef);
   const pendingFixPrompt = useChatArtifactsStore(
@@ -889,11 +904,7 @@ export function SharedComposer({
     return s.models.find((m) => m.id === checkpoint);
   });
   const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
-  const connectionsEnabled = useExternalProvidersStore(
-    (s) => s.connectionsEnabled,
-  );
-  const externalProvidersAll = useExternalProvidersStore((s) => s.providers);
-  const externalProviders = connectionsEnabled ? externalProvidersAll : [];
+  const externalProviders = useExternalProvidersStore((s) => s.providers);
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
@@ -901,6 +912,9 @@ export function SharedComposer({
   const loadedIsMultimodal = useChatRuntimeStore((s) => s.loadedIsMultimodal);
   const loadedVisionDisabledByUser = useChatRuntimeStore(
     (s) => s.loadedVisionDisabledByUser,
+  );
+  const loadedVisionNeedsGpu = useChatRuntimeStore(
+    (s) => s.loadedVisionNeedsGpu,
   );
   const mmprojFallbackReason = useChatRuntimeStore(
     (s) => s.mmprojFallbackReason,
@@ -962,6 +976,7 @@ export function SharedComposer({
     modelLoaded,
     loadError: lastModelLoadError,
     visionDisabledByUser: loadedVisionDisabledByUser,
+    visionNeedsGpu: loadedVisionNeedsGpu,
     mmprojFallbackReason,
   });
   const isCompareMode = Boolean(model1?.id || model2?.id);
@@ -985,10 +1000,10 @@ export function SharedComposer({
     ] as const) {
       const ext = sel ? parseExternalModelId(sel.id) : null;
       const provider = ext
-        ? externalProvidersAll.find((p) => p.id === ext.providerId)
+        ? externalProviders.find((p) => p.id === ext.providerId)
         : undefined;
       if (ext && kimiSearchExcludesThinking(provider?.providerType, ext.modelId)) {
-        useCompareReasoningStore.getState().setChoice(pane, { enabled: !searchOn });
+        setCompareThinking(draftId, pane, { enabled: !searchOn });
       }
     }
   };
@@ -1064,7 +1079,8 @@ export function SharedComposer({
   );
   const mirroredAudioRef = useRef(false);
   useEffect(() => {
-    const [first] = pendingAudio;
+    // The adapter falls back to the mirrored clip on a text-only turn.
+    const first = isQueueRunning ? undefined : pendingAudio[0];
     if (first) {
       setPendingAudioStore(first.base64, first.name);
       mirroredAudioRef.current = true;
@@ -1072,7 +1088,7 @@ export function SharedComposer({
       clearPendingAudioStore();
       mirroredAudioRef.current = false;
     }
-  }, [pendingAudio, setPendingAudioStore, clearPendingAudioStore]);
+  }, [isQueueRunning, pendingAudio, setPendingAudioStore, clearPendingAudioStore]);
 
   const {
     isDictating,
@@ -1122,11 +1138,19 @@ export function SharedComposer({
       return;
     }
     isQueueRunningRef.current = false;
+    schedulePrompt(null);
     setIsQueueRunning(false);
     queueRef.current = [];
     queueIndexRef.current = 0;
     setQueueProgress({ current: 0, total: 0 });
   }
+
+  useEffect(() => {
+    if (pendingIndex === null || historyLoading || !isQueueRunningRef.current) return;
+    schedulePrompt(null);
+    sendRef.current?.(queueRef.current[pendingIndex]);
+  }, [pendingIndex, historyLoading]);
+  useEffect(() => () => { isQueueRunningRef.current = false; }, []);
 
   function advanceQueue() {
     const nextIndex = queueIndexRef.current + 1;
@@ -1141,8 +1165,7 @@ export function SharedComposer({
     toast(translate("chatComposer.toast.queueProgress", { current: nextIndex + 1, total: queueRef.current.length }), {
       description: next.length > 80 ? next.slice(0, 80) + "…" : next,
     });
-    setCurrentText(next);
-    setTimeout(() => { sendRef.current?.(); }, 100);
+    schedulePrompt(nextIndex);
   }
 
   // Stop on a failed step so queued prompts are not burned on incomplete results.
@@ -1157,14 +1180,14 @@ export function SharedComposer({
       });
       return;
     }
-    prevRunningRef.current = false;
     advanceQueue();
   }, [comparing]);
 
   useEffect(() => {
     const wasRunning = prevRunningRef.current;
     prevRunningRef.current = running;
-    if (!isQueueRunningRef.current || !wasRunning || running || comparing) return;
+    // A stale busy poll can fall idle after the Compare effect already advanced.
+    if (compareQueueRef.current || !isQueueRunningRef.current || !wasRunning || running || comparing) return;
     advanceQueue();
   }, [running, comparing]);
 
@@ -1345,12 +1368,10 @@ export function SharedComposer({
 
   const [addingFiles, setAddingFiles] = useState(0);
   const trackAttaching = useCallback(async (work: () => Promise<void>) => {
-    attachingRef.current += 1;
     setAddingFiles((count) => count + 1);
     try {
       await work();
     } finally {
-      attachingRef.current -= 1;
       setAddingFiles((count) => count - 1);
     }
   }, []);
@@ -1438,14 +1459,15 @@ export function SharedComposer({
 
   useEffect(() => () => clearStuckImeTimer(), []);
 
-  async function send() {
-    if (composingRef.current || convertingImages > 0 || addingFiles > 0) {
-      resetPromptQueue();
-      return;
-    }
-    const submittedText = text;
-    const submittedImages = pendingImages;
-    const submittedAudio = pendingAudio;
+  async function send(queuedPrompt?: string) {
+    const queued = queuedPrompt !== undefined;
+    if (
+      !queued &&
+      (isQueueRunningRef.current || composingRef.current || convertingImages > 0 || addingFiles > 0)
+    ) return;
+    const submittedText = queuedPrompt ?? text;
+    const submittedImages = queued ? [] : pendingImages;
+    const submittedAudio = queued ? [] : pendingAudio;
     const msg = submittedText.trim();
     if (!msg && submittedImages.length === 0 && submittedAudio.length === 0) {
       resetPromptQueue();
@@ -1539,9 +1561,11 @@ export function SharedComposer({
       }
     };
     const submittedDraftIsCurrent = () =>
-      textRef.current === submittedText &&
-      pendingImagesRef.current === submittedImages &&
-      pendingAudioRef.current === submittedAudio;
+      queued
+        ? isQueueRunningRef.current
+        : textRef.current === submittedText &&
+          pendingImagesRef.current === submittedImages &&
+          pendingAudioRef.current === submittedAudio;
     const keepChangedDraft = () => {
       releaseCompareModelLifecycle();
       resetPromptQueue();
@@ -1550,11 +1574,13 @@ export function SharedComposer({
       });
     };
     const clearSubmittedDraft = () => {
+      onPairSubmitted();
+      if (queued) return;
+      audioUpload.cancel();
       if (unsentPair) {
         unsavedDraftRef.current = null;
         if (!shareDraft) writeComposerDraft(draftKey, "");
       }
-      onPairSubmitted();
       setCurrentText("");
       setIsWritingExpanded(false);
       setPendingImages([]);
@@ -1614,11 +1640,9 @@ export function SharedComposer({
         return;
       }
       // Snapshot at Send: the first load's echo rewrites the live store before model 2 loads.
+      // The store may hold the loaded model's own Manual, which is not the other pane's.
       const compareLoadKnobs = {
-        gpuMemoryMode: store.gpuMemoryMode,
-        gpuLayers: store.gpuLayers,
-        nCpuMoe: store.nCpuMoe,
-        splitRatio: store.splitRatio,
+        ...DEFAULT_GPU_PLACEMENT,
         selectedGpuIds: store.selectedGpuIds,
         selectedGpuIndexKind: store.selectedGpuIndexKind,
       };
@@ -1626,7 +1650,6 @@ export function SharedComposer({
         keepChangedDraft();
         return;
       }
-      audioUpload.cancel();
       clearSubmittedDraft();
       const run = compareRunsRef.current.begin();
       const compareSignal = run.controller.signal;
@@ -1791,7 +1814,6 @@ export function SharedComposer({
         if (ownConfig.selectedGpuIds != null) {
           await ensureGpuDeviceCache();
         }
-        // A pane's own split is sent, but not the shared snapshot's: that is bounded by another GGUF.
         const {
           gpuMemoryMode: effectiveGpuMemoryMode,
           gpuLayers: effectiveGpuLayers,
@@ -1823,6 +1845,14 @@ export function SharedComposer({
                 compareLoadKnobs.selectedGpuIndexKind,
                 resolvedIsDiffusion === true,
                 llamaGguf,
+              );
+        const effectiveTensorSplit =
+          ownConfig.tensorSplit == null
+            ? compareLoadKnobs.splitRatio
+            : reconcileTensorSplit(
+                ownConfig.tensorSplit,
+                ownConfig.selectedGpuIds,
+                effectiveSelectedGpuIds,
               );
         // Own config only: inheriting the shared snapshot would be treated as a pin.
         const effectiveCustomContextLength = ownConfig.customContextLength;
@@ -1859,6 +1889,9 @@ export function SharedComposer({
           model_path: sel.id,
           hf_token: currentStore.hfToken || null,
           max_seq_length: compareMaxSeqLength,
+          open_chat_tokens: targetIsGguf
+            ? openChatTokens(useChatRuntimeStore.getState(), [model1ThreadId, model2ThreadId])
+            : undefined,
           ...paneEngineFields,
           is_lora: sel.isLora,
           gguf_variant: sel.ggufVariant ?? null,
@@ -1893,7 +1926,7 @@ export function SharedComposer({
                 gpu_memory_mode: effectiveGpuMemoryMode,
                 gpu_layers: effectiveGpuLayers,
                 n_cpu_moe: effectiveNCpuMoe,
-                tensor_split: compareLoadKnobs.splitRatio ?? undefined,
+                tensor_split: effectiveTensorSplit ?? undefined,
                 gpu_ids: effectiveSelectedGpuIds ?? undefined,
               }
             : {}),
@@ -1989,6 +2022,9 @@ export function SharedComposer({
             );
           }
         }
+        if (validation.gguf_review && !(await confirmGgufReview(validation.gguf_review))) {
+          throw new Error(ggufNotLoadedMessage(validation.gguf_review.model_name));
+        }
         throwIfCompareCancelled(compareSignal);
         applyCompareStopDecision();
         const loadRequestId = crypto.randomUUID();
@@ -2015,7 +2051,6 @@ export function SharedComposer({
         if (ownConfig.speculativeType == null && !targetIsMlx) {
           saveSpeculativeType(effectiveSpeculativeType);
         }
-        persistGpuMemoryModeOnLoad(resp, effectiveGpuMemoryMode);
         const compareOffload = offloadWarning(offloadCountsFrom(resp));
         if (compareOffload) {
           toast.warning(
@@ -2054,6 +2089,7 @@ export function SharedComposer({
                       ...reasoningCapsFromLoad(resp),
                     },
                     pane,
+                    draftId,
                   ).reasoningEnabled,
                 resp.gguf_variant ?? sel.ggufVariant,
               ),
@@ -2320,7 +2356,6 @@ export function SharedComposer({
           reservations.push(token);
         }
       }
-      audioUpload.cancel();
       clearSubmittedDraft();
       for (const handle of handles) {
         handle.append(content);
@@ -2516,19 +2551,8 @@ export function SharedComposer({
         toast.error(translate("chatComposer.toast.finishDictatingBeforeList"));
         return;
       }
-      // send() cancels an in-flight transcription, which would discard it.
       if (audioUpload.busy) {
         toast.error(translate("chatComposer.toast.waitForTranscriptionBeforeList"));
-        return;
-      }
-      if (
-        pendingImagesRef.current.length > 0 ||
-        pendingAudioRef.current.length > 0 ||
-        attachingRef.current > 0
-      ) {
-        toast.error(translate("chatComposer.toast.removeAttachmentBeforeList"), {
-          description: translate("chatComposer.toast.removeAttachmentBeforeListDescription"),
-        });
         return;
       }
       const hasCompareHandles = Boolean(
@@ -2545,6 +2569,7 @@ export function SharedComposer({
       }
       setPromptStorageOpen(false);
       queueRef.current = filtered;
+      compareQueueRef.current = isGeneralizedCompare;
       queueIndexRef.current = 0;
       isQueueRunningRef.current = true;
       setIsQueueRunning(true);
@@ -2553,12 +2578,9 @@ export function SharedComposer({
         description:
           filtered[0].length > 80 ? `${filtered[0].slice(0, 80)}…` : filtered[0],
       });
-      setCurrentText(filtered[0]);
-      setTimeout(() => {
-        sendRef.current?.();
-      }, 100);
+      schedulePrompt(0);
     },
-    [busy, isDictating, audioUpload.busy, handlesRef, model1?.id, model2?.id, setCurrentText],
+    [busy, isDictating, audioUpload.busy, handlesRef, model1?.id, model2?.id, schedulePrompt],
   );
 
   const plusMenuNodes: Partial<Record<PlusMenuItemId, ReactNode>> = {
@@ -2854,6 +2876,9 @@ export function SharedComposer({
     >
       <ChatAudioUploadMount audioUpload={audioUpload} />
       <ToolCallsPausedNotice
+        checkpoints={[model1?.id, model2?.id].filter((id): id is string => Boolean(id))}
+      />
+      <LimitBanner
         checkpoints={[model1?.id, model2?.id].filter((id): id is string => Boolean(id))}
       />
 
@@ -3312,7 +3337,7 @@ export function SharedComposer({
                 variant="primary"
                 size="icon"
                 className="aui-composer-send ml-1.5 size-9 rounded-full"
-                onClick={send}
+                onClick={() => void send()}
                 disabled={!canSend}
                 aria-label={t("promptQueue.sendLabel")}
               >

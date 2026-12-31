@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A load refused because "Keep multiple models loaded" is set to Always: the model it would
-// have to unload stays, so this one does not load. Chat, Images and Video all surface it, so it
-// lives here rather than beside the image memory refusal.
-
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
 export const REFUSAL_HEADER = "x-unsloth-refusal";
@@ -49,9 +45,21 @@ export async function loadRequestError(
   );
 }
 
+export function isFilesNotHereRefusal(failure: unknown): boolean {
+  return refusalHeaderValue(refusalHeadersOf(failure)) === "files-not-here";
+}
+
 export async function parseLoadJson<T>(response: Response): Promise<T> {
   if (!response.ok) throw await loadRequestError(response);
   return (await response.json()) as T;
+}
+
+export function isLoadCancelled(failure: unknown): boolean {
+  return (
+    failure instanceof LoadRequestError &&
+    failure.status === 409 &&
+    /^(Diffusion|Video) load was cancelled\.$/.test(failure.message)
+  );
 }
 
 export function refusalHeadersOf(failure: unknown): HeaderBag {

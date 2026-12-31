@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 H3_HOSTED_VAE_ENV = "UNSLOTH_H3_HOSTED_VAE"
 # File size and tensor_digest of the hosted file.
 _BYTES = 5_207_808_496
@@ -85,7 +87,7 @@ def h3_hosted_vae_source(
     *,
     local_files_only: bool = False,
 ) -> Optional[tuple[str, str]]:
-    """(repo, filename) of the hosted VAE, only for its source release, else None; never a second download."""
+    """(repo, filename) of the hosted VAE, only for its source release; never a second download."""
     from .diffusion_families import canonical_base
     from .video_minimax_h3 import H3_VIDEO_VAE, h3_component_source
 
@@ -115,7 +117,6 @@ def h3_native_vae_parts(state: dict[str, Any], heads: int) -> dict[str, list]:
             continue
         parts = [tensor]
         if ".attn.to_qkv." in key:
-            # rows are q, k, v per head
             rows = tensor.chunk(3 * heads, dim = 0)
             for i, name in enumerate(("to_q", "to_k", "to_v")):
                 out[key.replace("to_qkv", name)] = list(rows[i::3])
@@ -129,11 +130,56 @@ def h3_native_vae_parts(state: dict[str, Any], heads: int) -> dict[str, list]:
     return out
 
 
-def _join(parts: list, dtype: Any) -> Any:
-    """Stacks parts along dim 0 through a small float32 buffer: torch has no fast fp16 to bf16 path."""
+def _pin_while_reading() -> bool:
+    """Pinned only at the end of the load, 5 GB of converted weights went to swap on a small Radeon PC."""
+    from .video_minimax_h3_residency import H3_VAE_PINNED_SWAP_ENV, _small_radeon_pc
+    from .video_minimax_h3_te import h3_te_pin_allowed
+
+    try:
+        off = (os.environ.get(H3_VAE_PINNED_SWAP_ENV) or "").strip().lower()
+        if off in ("0", "off", "false", "no"):
+            return False
+        return _small_radeon_pc() and h3_te_pin_allowed(_BYTES)
+    except Exception:  # noqa: BLE001 -- unreadable: pinned at the end of the load, as before
+        return False
+
+
+class _PinnedRoom:
+    """Tensors cut from pinned arenas. torch rounds each arena up to a power of two, so they are 1 GiB, not one of 5."""
+
+    _ARENA = 1 << 30
+    _ALIGN = 512
+
+    def __init__(self) -> None:
+        self.arena = None
+        self.used = 0
+
+    def empty(self, shape: tuple, dtype: Any) -> Any:
+        import math
+
+        import torch
+
+        nbytes = math.prod(shape) * dtype.itemsize
+        if self.arena is None or self.used + nbytes > self.arena.numel():
+            size = max(self._ARENA, nbytes)
+            self.arena = torch.empty(size, dtype = torch.uint8, pin_memory = True)
+            self.used = 0
+        out = self.arena[self.used : self.used + nbytes].view(dtype).view(shape)
+        self.used += -(-nbytes // self._ALIGN) * self._ALIGN
+        return out
+
+
+def _join(
+    parts: list,
+    dtype: Any,
+    empty: Any = None,
+) -> Any:
+    """``parts`` stacked along dim 0 as ``dtype``. Through a small float32 buffer: torch has no fast fp16 to bf16 path.
+    ``empty(shape, dtype)`` gives the memory to write to."""
     import torch
 
-    out = torch.empty((sum(len(p) for p in parts), *parts[0].shape[1:]), dtype = dtype)
+    shape = (sum(len(p) for p in parts), *parts[0].shape[1:])
+    out = empty(shape, dtype) if empty else torch.empty(shape, dtype = dtype)
     scratch = None
     row = 0
     for part in parts:
@@ -175,6 +221,15 @@ def _reader(path: str) -> dict[str, str]:
     return {"backend": "pread"} if pread else {}
 
 
+def _drop_cached_file(path: str) -> None:
+    # Beside the pinned copy, the cached file makes Linux swap the server out.
+    try:
+        with open(path, "rb") as file:
+            os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    except (AttributeError, OSError):
+        pass
+
+
 def load_h3_hosted_vae(
     path: str,
     config: dict,
@@ -190,22 +245,43 @@ def load_h3_hosted_vae(
         vae = AutoencoderKLMiniMaxH3.from_config(config)
     heads = int(vae.config.decoder_num_attention_heads)
     pinned = set(getattr(type(vae), "_keep_in_fp32_modules", None) or ())
-    state = {}
-    with safe_open(path, framework = "pt", **_reader(path)) as stored:
-        for native in stored.keys():
-            for key, parts in h3_native_vae_parts(
-                {native: stored.get_tensor(native)}, heads
-            ).items():
-                # diffusers' own rule for _keep_in_fp32_modules
-                to = torch.float32 if pinned.intersection(key.split(".")) else dtype
-                state[key] = _join(parts, to)
+
+    def read(empty: Any = None) -> dict:
+        state = {}
+        with safe_open(path, framework = "pt", **_reader(path)) as stored:
+            for native in stored.keys():
+                raise_if_load_stopped()
+                for key, parts in h3_native_vae_parts(
+                    {native: stored.get_tensor(native)}, heads
+                ).items():
+                    raise_if_load_stopped()
+                    # diffusers' own rule for _keep_in_fp32_modules
+                    to = torch.float32 if pinned.intersection(key.split(".")) else dtype
+                    state[key] = _join(parts, to, empty)
+        return state
+
+    in_pinned = _pin_while_reading()
+    if in_pinned:
+        try:
+            state = read(_PinnedRoom().empty)
+        except RuntimeError as exc:  # the driver refused the memory
+            raise_if_load_stopped()
+            if logger is not None:
+                logger.warning("video.h3_hosted_vae: read into ordinary RAM: %s", exc)
+            in_pinned = False
+    if in_pinned:
+        _drop_cached_file(path)
+    else:
+        state = read()
+    raise_if_load_stopped()
     vae.load_state_dict(state, strict = True, assign = True)
     vae.requires_grad_(False)
     vae.eval()
     if logger is not None:
         logger.info(
-            "video.h3_hosted_vae: video VAE read from %s (%.2f GB) instead of the released fp32 shards",
+            "video.h3_hosted_vae: video VAE read from %s (%.2f GB) instead of the released fp32 shards%s",
             os.path.basename(path),
             os.path.getsize(path) / 1e9,
+            ", straight into pinned RAM" if in_pinned else "",
         )
     return vae

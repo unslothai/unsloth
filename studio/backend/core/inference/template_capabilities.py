@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import json
 from functools import lru_cache
 from typing import Optional
 
@@ -240,6 +241,41 @@ _PROBE_TOOL = {
         "parameters": {"type": "object", "properties": {}},
     },
 }
+
+
+def calls_in_plain_json(template) -> bool:
+    return isinstance(template, str) and _calls_in_plain_json(str.__str__(template))
+
+
+@lru_cache(maxsize = 128)
+def _calls_in_plain_json(template: str) -> bool:
+    if "tool_calls" not in template or not template_supports_tools(template):
+        return False
+    from core.inference.chat_template_helpers import render_template_probe
+
+    name, words = _PROBE_TOOL["function"]["name"], "plain_answer_probe"
+    call = {
+        "id": "callprobe",
+        "type": "function",
+        "function": {"name": name, "arguments": {"probe": "x"}},
+    }
+
+    def shown(**reply) -> str:
+        messages = [{"role": "user", "content": "x"}, {"role": "assistant", **reply}]
+        return render_template_probe(template, messages = messages, tools = [_PROBE_TOOL])
+
+    try:
+        begin = shown(content = words).partition(words)[0]
+        reply = shown(content = "", tool_calls = [call])
+        if not reply.startswith(begin):
+            return False
+        written = json.JSONDecoder().raw_decode(reply[len(begin) :].lstrip())[0]
+        return written.get("name") == name and {"probe": "x"} in (
+            written.get("parameters"),
+            written.get("arguments"),
+        )
+    except Exception:
+        return False
 
 
 def show_tools(template) -> Optional[str]:

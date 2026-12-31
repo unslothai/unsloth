@@ -3,6 +3,7 @@
 
 import multiprocessing
 import os
+import re
 
 if os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") != "1" and (
     multiprocessing.parent_process() is not None
@@ -886,9 +887,9 @@ def _case_train(
         original_shard = cpm.ContextParallelManager._ulysses_shard
 
         def recorded_shard(self, inputs):
-            packed_seen.append(
-                [int(x) for x in torch.as_tensor(inputs["packed_seq_lengths"]).tolist()]
-            )
+            lengths = inputs.get("packed_seq_lengths")
+            if lengths is not None:
+                packed_seen.append([int(x) for x in torch.as_tensor(lengths).tolist()])
             return original_shard(self, inputs)
 
         cpm.ContextParallelManager._ulysses_shard = recorded_shard
@@ -1311,13 +1312,80 @@ def test_cp_x_tp_from_unsloth_parallel_matches_one_process(world, flag, bs, ref_
         _close(res, ref, what = (flag, rank), state_atol = _STATE_ATOL[arch])
 
 
-@pytest.mark.parametrize("flag", ["pp=2,cp=2", "pp=2,tp=2,cp=2"])
-def test_cp_x_pp_is_refused_by_the_registry_before_the_split(flag):
-    world = 8 if "tp" in flag else 4
-    for res in _spawn("train", world, {"UNSLOTH_PARALLEL": flag}, bs = 2, cp = 2, sft_cp = False):
-        error = res.get("error") or ""
-        assert "cp x pp" in error and "Instead:" in error, error or res["losses"]
-        assert res.get("stage") is None
+_CP_PP_RUNS = {
+    "lora": {},
+    "ga1": dict(ga = 1),
+    "pack": dict(packed = "pack"),
+    "padfree": dict(packed = "padfree"),
+}
+
+
+@_CP_TP_ARCHES
+@pytest.mark.parametrize(
+    "world, flag, bs, ref_bs",
+    [
+        (4, "pp=2,cp=2", 2, 2),
+        (8, "pp=2,cp=2", 2, 4),
+        (8, "pp=2,tp=2,cp=2", 2, 2),
+    ],
+    ids = ["pp2_cp2", "pp2_dp2_cp2", "pp2_cp2_tp2"],
+)
+def test_cp_x_pp_matches_one_process(world, flag, bs, ref_bs, arch):
+    ref = _ref(ref_bs, arch = arch)
+    results = _spawn(
+        "train", world, {"UNSLOTH_PARALLEL": flag}, bs = bs, cp = 2, sft_cp = False, arch = arch
+    )
+    _check_cp_pp(results, ref, (flag, arch), "tp=2" in flag)
+
+
+@pytest.mark.parametrize("run", ["ga1", "pack", "padfree"])
+def test_cp_x_pp_runs_match_one_process(run):
+    kw = dict(_CP_PP_RUNS[run])
+    bs = 1 if "packed" in kw else 2
+    ref = _ref(bs, **kw)
+    results = _spawn("train", 4, {"UNSLOTH_PARALLEL": "pp=2,cp=2"}, bs = bs, cp = 2, sft_cp = False, **kw)
+    _check_cp_pp(results, ref, run, False)
+
+
+def _check_cp_pp(results, ref, what, tp):
+    layers = {}
+    for rank, res in enumerate(results):
+        assert "error" not in res, (what, rank, res.get("error"), res.get("trace"))
+        assert "pp 2" in res["layout"] and "cp 2" in res["layout"], res["layout"]
+        assert res["is_tp"] == tp and res["stage"] == rank // (len(results) // 2)
+        assert res["ulysses_calls"] > 0, (what, rank)
+        assert res["stage"] or max(res["seen_lengths"]) <= SEQ // 2, (what, res["seen_lengths"])
+        layers.setdefault(res["stage"], set()).update(res["grads"])
+        _close(res, ref, what = (what, rank), state_atol = 1e-5)
+    assert layers[0] | layers[1] == set(ref["grads"]) and not layers[0] & layers[1]
+
+
+@_CP_TP_ARCHES
+@pytest.mark.skipif(
+    tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2]) < (2, 13),
+    reason = "block compile cells need torch >= 2.13 (the registry runs them eager below)",
+)
+def test_cp_x_pp_block_compile_matches_one_process(arch):
+    from unsloth.utils.compile_counters import not_above
+
+    ref, single = _ref(2, arch = arch), _ref(2, arch = arch, compile = True)
+    env = {"UNSLOTH_PARALLEL": "pp=2,cp=2"}
+    results = _spawn("train", 4, env, bs = 2, cp = 2, sft_cp = False, compile = True, arch = arch)
+    for rank, res in enumerate(results):
+        assert "error" not in res, (rank, res.get("error"), res.get("trace"))
+        assert res["compiled_classes"] and res["blocks_compiled"] > 0, res["compiled_classes"]
+        assert res["compile"]["unique_graphs"] > 0, res["compile"]
+        assert not not_above(res["compile"], single["compile"]), (res["compile"], single["compile"])
+        _close(res, ref, what = (arch, rank), state_atol = 1e-5)
+
+
+def test_cp_x_pp_evaluation_matches_one_process():
+    ref = _ref(2, eval_only = True)
+    for res in _spawn(
+        "train", 4, {"UNSLOTH_PARALLEL": "pp=2,cp=2"}, bs = 2, cp = 2, sft_cp = False, eval_only = True
+    ):
+        assert "error" not in res, res.get("trace")
+        assert res["eval_loss"] == pytest.approx(ref["eval_loss"], rel = 1e-5)
 
 
 # Mirrors the registry's BLOCK_COMPILE_TORCH without importing unsloth.
@@ -1374,6 +1442,63 @@ def test_block_compile_composes_like_one_process(world, flag, ref_bs, arch):
             single["compile"],
         )
         _close(res, eager, what = (flag, "compiled", rank), state_atol = _STATE_ATOL[arch])
+
+
+_CP_TP_RUNS = {
+    "full": dict(mode = "full"),
+    "pack": dict(packed = "pack"),
+    "padfree": dict(packed = "padfree"),
+    "full-pack": dict(mode = "full", packed = "pack"),
+}
+
+
+@_CP_TP_ARCHES
+@pytest.mark.parametrize(
+    "compile", [False, pytest.param(True, marks = needs_block_compile_torch)], ids = ["eager", "block"]
+)
+@pytest.mark.parametrize("run", list(_CP_TP_RUNS))
+def test_cp_x_tp_packed_rows_and_full_finetuning_match_one_process(run, compile, arch):
+    from unsloth.utils.compile_counters import not_above
+
+    kw = dict(arch = arch, **_CP_TP_RUNS[run])
+    bs = 1 if "packed" in kw else 2
+    ref = _ref(bs, **kw)
+    single = _ref(bs, compile = True, **kw) if compile else None
+    results = _spawn(
+        "train",
+        4,
+        {"UNSLOTH_PARALLEL": "tp=2,cp=2"},
+        bs = bs,
+        cp = 2,
+        sft_cp = False,
+        compile = compile,
+        **kw,
+    )
+    for rank, res in enumerate(results):
+        what = (run, arch, compile, rank)
+        assert "error" not in res, (what, res.get("error"), res.get("trace"))
+        assert res["layout"] == "cp 2 x tp 2" and res["is_tp"], (what, res["layout"])
+        assert res["cp_group"] == [rank % 2, rank % 2 + 2], (what, res["cp_group"])
+        assert res["seen_lengths"] == [SEQ // 2], (what, res["seen_lengths"])
+        if "packed" in kw:
+            micro = len(res["rows_read"])
+            want = [list(_PACKED_DOCS[kw["packed"]][r[0] % 4]) for r in res["rows_read"]]
+            assert res["packed_seen"] == want, (what, res["packed_seen"])
+            assert res["exchanges"] >= 2 * res["n_layers"] * micro, (what, res["exchanges"])
+        elif not compile:
+            assert res["ulysses_calls"] >= res["n_layers"], (what, res["ulysses_calls"])
+        if compile:
+            assert res["compiled_classes"] and res["compile"]["unique_graphs"] > 0, what
+            # On CPU only, packed lengths and their device copy become one tensor, which costs one more guard.
+            same = [r for r in res["compile"]["recompile_reasons"] if "Duplicate tensors" in r]
+            used = {k: v for k, v in res["compile"].items() if isinstance(v, int)}
+            for k in ("unique_graphs", "frames"):
+                used[k] -= len(same)
+            # Such a recompile lists why each earlier graph did not fit: "3/1" is the second reason of frame 3.
+            nth = [re.search(r"\b\d+/(\d+)", r) for r in same]
+            used["recompiles"] -= sum(int(m[1]) + 1 if m else 1 for m in nth)
+            assert not not_above(used, single["compile"]), (what, res["compile"], single["compile"])
+        _close(res, ref, what = what, state_atol = 1e-5)
 
 
 @needs_block_compile_torch
@@ -1591,9 +1716,9 @@ def test_moe_with_router_aux_loss_under_cp_is_refused(config_flag):
     ):
         error = res.get("error") or ""
         if _TRANSFORMERS_MAJOR < 5 and not config_flag:
-            assert "does not support sparse MoE layers with per-expert modules" in error, (
-                error or res["losses"]
-            )
+            assert (
+                "per-expert modules" in error and "pip install -U transformers, or drop cp" in error
+            ), error or res["losses"]
             continue
         assert "MoE x pp / cp" in error and "router_aux_loss_coef = 0.0" in error, (
             error or res["losses"]

@@ -285,14 +285,25 @@ def check(config: Any, device: Any) -> bool:
         )
         cos, sin = (torch.cat((t, t), -1) for t in (angle.cos(), angle.sin()))
         w = rand(head).to(torch.bfloat16)
-        for heads in {config.num_attention_heads, config.num_key_value_heads}:
+        for heads in sorted({config.num_attention_heads, config.num_key_value_heads}):
             y = rand(1, seq, heads * head).to(gemm)
             want = rms(y.float().view(1, seq, heads, head), w.float()).transpose(1, 2)
             half = torch.cat((-want[..., head // 2 :], want[..., : head // 2]), -1)
             want = want * cos + half * sin
             if not _close(norm_rope(y, w, eps, cos, sin, gemm), want, limit):
                 return False
+        if torch.device(device).type == "cuda":
+            with contextlib.suppress(Exception):  # else the first picture loads them
+                _load_bf16_matmul(y)
     return True
+
+
+def _load_bf16_matmul(block: Any) -> None:
+    """Loads the bf16 matmul kernels the image model needs; ``block`` lends its memory."""
+    import torch
+
+    w = block.view(torch.bfloat16).flatten()[: 3072 * 256].view(-1, 256)
+    torch.nn.functional.linear(w[:1], w)
 
 
 def prepare(config: Any, state: Any, device: Any) -> None:
@@ -305,12 +316,20 @@ def prepare(config: Any, state: Any, device: Any) -> None:
         device = torch.device("cuda", torch.cuda.current_device())
 
     def work() -> None:
-        try:
-            with on_card(device):
-                state.checked = check(config, device)
-        except Exception as exc:  # noqa: BLE001 - no working Triton: the stored dtype
-            state.checked = False
-            state.check_error = repr(exc)[:300]
+        for last in (False, True):
+            try:
+                with on_card(device):
+                    state.checked = check(config, device)
+                state.check_error = None
+                return
+            except Exception as exc:  # noqa: BLE001
+                state.checked = False
+                state.check_error = repr(exc)[:300]
+                # A race in Triton's circular imports, not the card: try once more.
+                if last or not (
+                    isinstance(exc, ImportError) or type(exc).__name__ == "_DeadlockError"
+                ):
+                    return
 
     state.worker = threading.Thread(target = work, daemon = True, name = "unsloth-te-kernels")
     state.worker.start()

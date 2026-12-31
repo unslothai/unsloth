@@ -39,6 +39,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from core.data_recipe import packages
 from core.data_recipe.export import (
     ExportFormat,
     RecipeDatasetExportError,
@@ -51,6 +52,7 @@ from core.data_recipe.huggingface import (
     RecipeDatasetPublishError,
     publish_recipe_dataset,
 )
+from core.data_recipe.imported_commands import require_approved_commands
 from core.data_recipe.jobs import get_job_manager
 from core.data_recipe.service import (
     recipe_has_stdio_mcp,
@@ -398,6 +400,7 @@ def _inject_local_structured_response_format(
 
 
 _LOCAL_IMAGE_TIMEOUT_S = 600
+_DD_DEFAULT_PARALLEL_REQUESTS = 4
 
 
 # Allowlist: other /v1 fields (tools, permissions, MCP) are control a shared recipe must not set.
@@ -529,7 +532,12 @@ def _inject_local_providers(
 
             mc[DIFFUSION_ROUTE_KEY] = True
             params["extra_body"] = {**extra_body, "response_format": "b64_json"}
-            params.setdefault("timeout", _LOCAL_IMAGE_TIMEOUT_S)
+            # The timeout includes waiting for earlier renders in the same batch.
+            if params.get("timeout") is None:
+                parallel = params.get("max_parallel_requests")
+                if type(parallel) is not int or parallel < 1:
+                    parallel = _DD_DEFAULT_PARALLEL_REQUESTS
+                params["timeout"] = _LOCAL_IMAGE_TIMEOUT_S * parallel
             continue
         if served:
             mc["model"] = served
@@ -595,7 +603,10 @@ def create_job(
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
     if recipe_has_stdio_mcp(recipe):
         require_ui_session_for_local_commands(via_api_key)
+        require_approved_commands(recipe.get("mcp_providers"))
     require_ui_session_for_host_env_credentials(recipe, via_api_key)
+
+    packages.require()
 
     run: dict[str, Any] = payload.run or {}
     run.pop("artifact_path", None)
@@ -977,6 +988,7 @@ def publish_job_dataset(
             detail = "This execution does not have publishable dataset artifacts.",
         )
 
+    packages.require()
     try:
         url = publish_recipe_dataset(
             artifact_path = artifact_path,

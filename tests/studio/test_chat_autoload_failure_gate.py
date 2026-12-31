@@ -140,17 +140,19 @@ CHAT_LIB = _source_path("studio/frontend/src/features/chat/lib")
 
 
 def _loaded_model_state_source() -> str:
-    parts = []
+    parts = ["const paramsUnderChatValues = null;"]
     for module, name in (
+        ("../stores/chat-runtime-store.ts", "loadedModelParams"),
         ("apply-inference-status-to-store.ts", "loadedModelState"),
         ("apply-inference-status-to-store.ts", "committedReasoningBudget"),
         ("apply-inference-status-to-store.ts", "engineParamsFrom"),
-        ("engine-launch-fields.ts", "engineLaunchFieldsFrom"),
     ):
         source = (CHAT_LIB / module).read_text(encoding = "utf-8")
         match = re.search(rf"^export function {name}\(.*?^}}\n", source, re.S | re.M)
         assert match, f"{name} is no longer a top-level function in {module}"
         parts.append(match.group(0))
+    launch_fields = (CHAT_LIB / "engine-launch-fields.ts").read_text(encoding = "utf-8")
+    parts += [line for line in launch_fields.splitlines() if not line.startswith("import ")]
     return "\n".join(parts)
 
 
@@ -260,6 +262,7 @@ async function fetchLoadModelOverride(): Promise<any> {
   const row = SCENARIO.serverRow;
   if (row === "throw") throw new Error("overrides unavailable");
   if (row === "hang") return new Promise(() => {});
+  if (typeof row === "function") return row();
   return row ?? null;
 }
 const DEFAULT_PER_MODEL_CONFIG = {};
@@ -269,6 +272,9 @@ function fromApiOverride(row: any, base: any): any {
     customContextLength: row.custom_context_length ?? null,
     kvCacheDtype: row.kv_cache_dtype ?? null,
     disableVision: row.disable_vision ?? false,
+    engine: row.engine,
+    engineMtp: row.engine_mtp,
+    engineParallelRequests: row.engine_parallel_requests,
   };
 }
 // Only the cache type shadows here; tests/shadowed-launch-flags.test.ts covers the real table.
@@ -671,6 +677,11 @@ function resolveSpeculativeSettingsForLoad() {
   return { speculativeType: null, specDraftNMax: 0 };
 }
 function readLastLocalModelLoad() { return SCENARIO.lastLoaded; }
+async function listCachedStrataModels() {
+  EVENTS.push({ kind: "strata.list" });
+  if (SCENARIO.strataModels === "throw") throw new Error("Strata inventory unavailable");
+  return SCENARIO.strataModels ?? [];
+}
 function recordLastLocalModelLoad(x: any) {
   EVENTS.push({ kind: "recordLastLocal", id: x.id, modelKind: x.kind });
 }
@@ -724,12 +735,17 @@ async function ensureGpuDeviceCache() {}
 function reconcilePersistedGpuIds(ids: any) { return ids; }
 function reconcileTensorSplit(..._a: any[]) { return null; }
 function saveSpeculativeType(_x: any) {}
-function persistGpuMemoryModeOnLoad(..._a: any[]) {}
 function reasoningCapsFromLoad(_x: any) { return {}; }
 function noteLoadedModelReasoningMode(..._a: any[]) {}
+function openChatTokens(..._a: any[]) { return undefined; }
 function pinnedReasoningEnabled(_x: any) { return null; }
 function reasoningDefaultOnLoad(_id: any, supports: boolean) { return supports; }
 function resolveReasoningEnabledOnLoad(_x: any) { return false; }
+// auto-load-recommended-sampling.test.ts runs the real effort functions.
+function chatOwnsReasoningEffort() { return false; }
+function reasoningEffortSaved() { return false; }
+function localReasoningEffort(..._a: any[]) { return null; }
+function reasoningEffortOnLoad(previous: any, ..._a: any[]) { return previous; }
 function resolveToolsEnabledOnLoad(_x: any) { return {}; }
 function loadedGpuMemoryFields(_x: any) { return {}; }
 function resolveLoadedSpeculativeSettings(_x: any) { return {}; }
@@ -920,7 +936,7 @@ async function listGgufVariants(repoId: string, _b?: any, options?: any) {
     repoId,
     hasSignal: Boolean(options?.signal),
   });
-  const entry = SCENARIO.variants[repoId];
+  const entry = SCENARIO.variants[options?.localPath] ?? SCENARIO.variants[repoId];
   if (entry === "throw") throw new Error("variant listing failed");
   return entry ?? { variants: [] };
 }
@@ -939,6 +955,10 @@ async function loadModel(payload: any) {
     max_seq_length: payload.max_seq_length ?? null,
     cache_type_kv: payload.cache_type_kv ?? null,
     disable_vision: payload.disable_vision ?? false,
+    engine: payload.engine,
+    engine_mtp: payload.engine_mtp,
+    engine_parallel_requests: payload.engine_parallel_requests,
+    strata_local_only: payload.strata_local_only,
     llama_extra_args: payload.llama_extra_args ?? null,
     rejected: result instanceof Error,
   });
@@ -1150,6 +1170,7 @@ def _run(
     prelude: str = "",
     *,
     queued: bool = False,
+    reloading: str = "null",
 ) -> dict:
     _require_node()
     # Own directory per invocation so runners do not read each other's rewrite.
@@ -1159,7 +1180,7 @@ def _run(
     entry = (
         "resolveQueuedEmptyLocalModel(signal)"
         if queued
-        else "autoLoadSmallestModel({ abortSignal: signal })"
+        else f"autoLoadSmallestModel({{ abortSignal: signal, reloading: {reloading} }})"
     )
     script = (
         textwrap.dedent(
@@ -1479,14 +1500,17 @@ def test_a_local_row_the_picker_would_hide_is_never_auto_loaded():
     assert _downloads_started(out) == [DEFAULT_MODEL]
 
 
-def test_the_remembered_local_model_is_tried_before_a_smaller_one():
+@pytest.mark.parametrize("quant", ["null", "'Q4_K_M'"])
+def test_the_remembered_local_model_is_tried_before_a_smaller_one(quant):
     out = _run(
         "scenario({ localModels: [LOCAL_GGUF,"
         " { ...LOCAL_GGUF, id: 'tiny', load_id: 'tiny', path: 'tiny', size_bytes: 1 }],"
-        " lastLoaded: { id: LOCAL_GGUF.load_id, kind: 'gguf', ggufVariant: null } })"
+        f" lastLoaded: {{ id: LOCAL_GGUF.load_id, kind: 'gguf', ggufVariant: {quant} }} }})"
     )
 
     assert _loaded_paths(out) == [LOCAL_GGUF_PATH]
+    assert _toasts(out, "toast.warning") == []
+    assert [e["id"] for e in out["events"] if e["kind"] == "recordLastLocal"] == [LOCAL_GGUF_PATH]
 
 
 SAVED_ROW = "{ custom_context_length: 32768, kv_cache_dtype: 'q8_0', disable_vision: true }"
@@ -1686,6 +1710,22 @@ def test_a_snapshot_remembered_by_its_path_keeps_its_path_keyed_settings():
     )
 
 
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_reload_loads_the_shown_model_or_nothing(listed):
+    out = _run(
+        "scenario({ localModels: ["
+        + ("LOCAL_GGUF, " if listed else "")
+        + "{ ...LOCAL_GGUF, id: 'tiny', load_id: 'tiny', path: 'tiny', size_bytes: 1 }],"
+        " lastLoaded: { id: 'tiny', kind: 'gguf', ggufVariant: null } })",
+        reloading = "{ id: LOCAL_GGUF.load_id, kind: 'gguf', ggufVariant: null, reasoningEnabled: true }",
+    )
+
+    assert _loaded_paths(out) == ([LOCAL_GGUF_PATH] if listed else [])
+    assert out["result"]["loaded"] is listed
+    recorded = [e["id"] for e in out["events"] if e["kind"] == "recordLastLocal"]
+    assert recorded == ([LOCAL_GGUF_PATH] if listed else [])
+
+
 def test_without_a_last_used_model_a_fallback_is_recorded_as_before():
     out = _run(
         "scenario({ ggufRepos: [1, 2].map((i) => ({ ...GEMMA, repo_id: `r${i}`,"
@@ -1696,6 +1736,109 @@ def test_without_a_last_used_model_a_fallback_is_recorded_as_before():
 
     assert _loaded_paths(out) == ["r1", "r2"]
     assert [e["id"] for e in out["events"] if e["kind"] == "recordLastLocal"] == ["r2"]
+    assert _toasts(out, "toast.warning") == []
+    assert not any(e["kind"] == "strata.list" for e in out["events"])
+
+
+STRATA_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+STRATA_SELECTION = f"{{ id: '{STRATA_REPO}', kind: 'gguf', ggufVariant: 'ud-iq4_xs' }}"
+STRATA_MODELS = json.dumps(
+    [{"repo_id": STRATA_REPO, "quant": quant} for quant in ("UD-IQ3_XXS", "UD-IQ4_XS")]
+)
+
+
+def test_a_strata_owned_build_reloads_with_saved_settings():
+    out = _run(
+        "(() => { let calls = 0; return scenario({"
+        f" lastLoaded: {STRATA_SELECTION}, strataModels: {STRATA_MODELS},"
+        " serverRow: () => calls++ === 0"
+        " ? { engine: 'strata', engine_mtp: 'off', engine_parallel_requests: 2 } : null,"
+        " localModels: [LOCAL_GGUF] }); })()"
+    )
+    [load] = [e for e in out["events"] if e["kind"] == "loadModel"]
+    assert load["model_path"] == STRATA_REPO
+    assert (load["gguf_variant"], load["engine"]) == ("UD-IQ4_XS", "strata")
+    assert (load["engine_mtp"], load["engine_parallel_requests"]) == ("off", 2)
+    assert load["strata_local_only"] is True
+    assert _downloads_started(out) == []
+    assert [e["id"] for e in out["events"] if e["kind"] == "recordLastLocal"] == [STRATA_REPO]
+    assert _toasts(out, "toast.warning") == []
+
+
+def _assert_missing_stand_in(out, loaded, missing):
+    assert _loaded_paths(out) == [loaded]
+    assert [e for e in out["events"] if e["kind"] == "recordLastLocal"] == []
+    [warning] = _toasts(out, "toast.warning")
+    assert warning["description"] == f"Your last used model {missing} is unavailable locally."
+
+
+@pytest.mark.parametrize(
+    "engine, inventory, cached",
+    [
+        ("auto", STRATA_MODELS, True),
+        ("strata", "'throw'", True),
+        ("strata", "[]", False),
+        ("strata", f"{STRATA_MODELS}.slice(0, 1)", True),
+    ],
+    ids = ["other engine", "lookup failed", "nothing found", "other quant"],
+)
+def test_an_unavailable_strata_selection_allows_a_stand_in(engine, inventory, cached):
+    out = _run(
+        f"scenario({{ lastLoaded: {STRATA_SELECTION}, strataModels: {inventory},"
+        f" config: {{ engine: 'strata' }}, serverRow: {{ engine: '{engine}' }},"
+        f" localModels: {'[LOCAL_GGUF]' if cached else '[]'} }})"
+    )
+    _assert_missing_stand_in(
+        out, LOCAL_GGUF_PATH if cached else DEFAULT_MODEL, f"{STRATA_REPO} (ud-iq4_xs)"
+    )
+    assert _downloads_started(out) == ([] if cached else [DEFAULT_MODEL])
+    assert any(e["kind"] == "strata.list" for e in out["events"]) == (engine == "strata")
+
+
+def test_a_failed_strata_lookup_does_not_start_a_download():
+    out = _run(
+        f"scenario({{ lastLoaded: {STRATA_SELECTION}, strataModels: 'throw',"
+        " config: { engine: 'strata' }, serverRow: { engine: 'strata' } })"
+    )
+    assert _loaded_paths(out) == [] and _downloads_started(out) == []
+
+
+def test_a_missing_last_used_model_is_kept_after_the_default_loads():
+    out = _run("scenario({ lastLoaded: { id: 'org/missing', kind: 'model', ggufVariant: null } })")
+    _assert_missing_stand_in(out, DEFAULT_MODEL, "org/missing")
+    assert _downloads_started(out) == [DEFAULT_MODEL]
+
+
+def test_a_missing_last_used_quant_is_kept():
+    out = _run(
+        "scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS },"
+        " lastLoaded: { id: GEMMA.repo_id, kind: 'gguf', ggufVariant: 'Q2_K' } })"
+    )
+    _assert_missing_stand_in(out, GEMMA_REPO, f"{GEMMA_REPO} (Q2_K)")
+    assert _downloads_started(out) == []
+    assert sum(e["kind"] == "listGgufVariants" for e in out["events"]) == 1
+
+
+def test_a_last_used_gguf_without_a_quant_is_still_remembered():
+    out = _run(
+        "scenario({ localModels: [{ ...LOCAL_GGUF, capabilities: { can_chat: true, requires_variant: true } }],"
+        " variants: { [LOCAL_GGUF.path]: GEMMA_VARIANTS },"
+        " lastLoaded: { id: LOCAL_GGUF.id, kind: 'gguf', ggufVariant: null } })"
+    )
+    assert _loaded_paths(out) == [LOCAL_GGUF_PATH]
+    assert _toasts(out, "toast.warning") == []
+    assert [e["id"] for e in out["events"] if e["kind"] == "recordLastLocal"] == [LOCAL_GGUF_PATH]
+
+
+def test_the_last_used_quant_is_found_in_the_second_matching_row():
+    out = _run(
+        "scenario({ ggufRepos: ['smaller', 'larger'].map((load_id, i) =>"
+        " ({ ...GEMMA, load_id, size_bytes: i + 1 })),"
+        " variants: { smaller: GEMMA_VARIANTS,"
+        " larger: { variants: [{ ...GEMMA_VARIANTS.variants[0], quant: 'Q2_K' }] } },"
+        " lastLoaded: { id: GEMMA.repo_id, kind: 'gguf', ggufVariant: 'Q2_K' } })"
+    )
+    assert _loaded_paths(out) == ["larger"]
     assert _toasts(out, "toast.warning") == []
 
 

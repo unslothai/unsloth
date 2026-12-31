@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Fakes torch.xpu on a non-Intel runner; it mutates hardware.py globals, so CI isolates it."""
+"""Fakes torch.xpu; mutates hardware.py globals, so CI isolates it."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def _make_fake_xpu(
     mem_get_info: str = "ok",  # "ok" | "raise" | "absent"
     is_initialized: bool = False,
 ):
-    """mem_get_info modes: ok, raise (Arc B580 / Lunar Lake), or absent to exercise the fallback."""
+    """mem_get_info "raise": Arc B580 / Lunar Lake."""
     total_bytes = int(total_gb * 1024**3)
     used_bytes = int(used_gb * 1024**3)
     calls = {"synchronize": 0, "empty_cache": 0}
@@ -62,8 +62,6 @@ def _make_fake_xpu(
 
 
 def _import_studio_hardware_module():
-    """Fresh-import Unsloth's hardware module so detect_hardware re-runs under the
-    current spoofs (mirrors test_hardware_dispatch_matrix.py)."""
     if str(STUDIO_BACKEND) not in sys.path:
         sys.path.insert(0, str(STUDIO_BACKEND))
     sys.modules.pop("utils.hardware.hardware", None)
@@ -75,9 +73,6 @@ def _import_studio_hardware_module():
 
 @pytest.fixture
 def spoof_xpu(monkeypatch):
-    """Spoofs torch.xpu: defaults model a prefer-XPU host; keyword overrides model hybrid or canary
-    hosts."""
-
     def _apply(
         *,
         cuda_available: bool = False,
@@ -113,12 +108,10 @@ def spoof_xpu(monkeypatch):
             monkeypatch.setenv("UNSLOTH_FORCE_XPU", "1")
         else:
             monkeypatch.delenv("UNSLOTH_FORCE_XPU", raising = False)
-        # FLAT is the oneAPI default; pin it so the test is host-independent.
         monkeypatch.delenv("ZE_FLAT_DEVICE_HIERARCHY", raising = False)
 
         hw = _import_studio_hardware_module()
         hw._visible_gpu_count = None
-        # Host-independent: no sysfs single-tile widening unless a test asks for it.
         monkeypatch.setattr(hw, "_intel_xpu_single_tile_host", lambda: False)
         return hw, calls
 
@@ -138,14 +131,14 @@ def test_force_xpu_env_routes_to_xpu_even_without_mask(spoof_xpu):
 
 
 def test_bare_mask_with_cuda_present_stays_cuda(spoof_xpu):
-    # Canary: a stray inherited ZE_AFFINITY_MASK must not steal a CUDA host.
+    # A stray ZE_AFFINITY_MASK must not steal a CUDA host.
     hw, _ = spoof_xpu(cuda_available = True, cuda_visible = None, ze_mask = "0,1")
     assert hw.detect_hardware() == hw.DeviceType.CUDA
 
 
 @pytest.mark.parametrize("platform, hidden", [("linux", ""), ("win32", "-1")])
 def test_force_xpu_on_hybrid_hides_cuda_for_workers(spoof_xpu, monkeypatch, platform, hidden):
-    # unsloth's device_type picks CUDA before XPU and ignores UNSLOTH_FORCE_XPU, so CUDA must be hidden.
+    # unsloth picks CUDA before XPU despite UNSLOTH_FORCE_XPU, so hide CUDA.
     hw, _ = spoof_xpu(force_xpu = True, cuda_available = True, cuda_visible = None, ze_mask = None)
     monkeypatch.setattr(hw.sys, "platform", platform)
     assert hw.detect_hardware() == hw.DeviceType.XPU
@@ -169,7 +162,7 @@ def test_force_xpu_without_working_xpu_leaves_cuda_untouched(spoof_xpu):
 
 
 def test_apply_gpu_ids_predetect_never_probes_torch(spoof_xpu, monkeypatch):
-    # Workers call apply_gpu_ids() before detect_hardware(); a lazy detect would latch the unmasked env.
+    # A lazy detect before apply_gpu_ids() masks would latch the unmasked env.
     import torch
 
     hw, _ = spoof_xpu(ze_mask = None, cuda_visible = None)
@@ -210,7 +203,7 @@ def test_apply_gpu_ids_predetect_xpu_build_writes_ze_mask(spoof_xpu, monkeypatch
 
 
 def test_apply_gpu_ids_predetect_xpu_compiled_with_null_version(spoof_xpu, monkeypatch):
-    # version.xpu can be None on a working XPU build, so torch.xpu._is_compiled() must count.
+    # version.xpu can be None on a working XPU build.
     import torch
 
     hw, _ = spoof_xpu(ze_mask = None, cuda_visible = None)
@@ -248,7 +241,6 @@ def test_apply_gpu_ids_predetect_force_on_cuda_build_writes_cvd(spoof_xpu, monke
 
 
 def test_apply_gpu_ids_predetect_dual_build_honors_xpu_hint(spoof_xpu, monkeypatch):
-    # Dual CUDA+XPU build with CUDA hidden: narrow ZE_AFFINITY_MASK, never re-expose CUDA.
     import torch
 
     hw, _ = spoof_xpu(ze_mask = "0,1", cuda_visible = "")
@@ -283,7 +275,6 @@ def test_apply_gpu_ids_predetect_dual_build_cuda_active_writes_cvd(spoof_xpu, mo
 
 
 def test_apply_gpu_ids_trusts_parent_backend_param(spoof_xpu, monkeypatch):
-    # The parent's detected backend must win over build heuristics in both directions.
     import torch
 
     hw, _ = spoof_xpu(ze_mask = None, cuda_visible = None, force_xpu = True)
@@ -307,7 +298,6 @@ def test_apply_gpu_ids_trusts_parent_backend_param(spoof_xpu, monkeypatch):
 
 
 def test_apply_gpu_ids_predetect_hidden_cuda_without_mask_prefers_xpu(spoof_xpu, monkeypatch):
-    # Hidden CUDA on an XPU-capable build prefers XPU even without a ZE mask.
     import torch
 
     hw, _ = spoof_xpu(ze_mask = None, cuda_visible = "")
@@ -343,7 +333,7 @@ def test_get_visible_gpu_count_uses_device_count(spoof_xpu):
 
 
 def test_get_visible_gpu_count_empty_mask_is_no_mask(spoof_xpu):
-    """Level Zero reads an empty ZE_AFFINITY_MASK as unset (isAffinityMaskSet), so every device stays visible."""
+    """Level Zero reads an empty ZE_AFFINITY_MASK as unset."""
     hw, _ = spoof_xpu(ze_mask = "", device_count = 2)
     hw.detect_hardware()
     assert hw.get_visible_gpu_count() == 2
@@ -387,7 +377,7 @@ def test_composite_numeric_mask_reports_physical_ids(spoof_xpu, monkeypatch):
 
 
 def test_unset_hierarchy_on_single_tile_cards_reports_physical_ids(spoof_xpu, monkeypatch):
-    """Arc / Flex cards have one tile, so the driver's default hierarchy addresses root GPUs."""
+    """Single-tile cards: the default hierarchy addresses root GPUs."""
     hw, _ = spoof_xpu(ze_mask = None, device_count = 2)
     monkeypatch.setattr(hw, "_intel_xpu_single_tile_host", lambda: True)
     hw.detect_hardware()
@@ -422,7 +412,6 @@ def test_clear_gpu_cache_calls_xpu(spoof_xpu):
 
 
 def test_package_versions_survive_broken_xpu_runtime(spoof_xpu, monkeypatch):
-    # A broken Intel runtime raising in is_available() must not blank CUDA/ROCm versions.
     import torch
 
     hw, _ = spoof_xpu(cuda_available = True, cuda_visible = None, ze_mask = None)
@@ -495,7 +484,7 @@ def test_get_torch_device_str_is_xpu(spoof_xpu):
 
 
 def test_dataset_map_num_proc_none_after_xpu_init(spoof_xpu):
-    # os.fork() after Level-Zero init corrupts the XPU context, so force in-process.
+    # os.fork() after Level-Zero init corrupts the XPU context.
     hw, _ = spoof_xpu(is_initialized = True)
     hw.detect_hardware()
     assert hw.dataset_map_num_proc(4) is None

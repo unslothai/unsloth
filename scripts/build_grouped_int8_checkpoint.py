@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Packed W6A8 / W4A8 single file from a floating one (round to nearest, ConvRot group 256), in the per-layer
-``comfy_quant`` layout Studio and other single-file runtimes read.
+"""Packed W6A8 / W4A8 ``comfy_quant`` file from a floating one.
 
-    python scripts/build_grouped_int8_checkpoint.py SRC.safetensors OUT.safetensors --format w6a8_int8 \\
-        --like REFERENCE_QUANTIZED.safetensors [--group-size 16] [--device cuda] [--base-model ORG/REPO]
+    build_grouped_int8_checkpoint.py SRC OUT --format w6a8_int8 --like REFERENCE_QUANTIZED
 
-``--like`` copies the layer set of an existing quantized file of the same model (its declared layers); without it
-``--layers-regex`` picks layers by name."""
+``--like`` copies its layers; ``--layers-regex`` names them."""
 
 from __future__ import annotations
 

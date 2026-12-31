@@ -760,7 +760,7 @@ def test_ace_step_extend_past_the_song_limit_is_refused(stub):
             {"clip_id": sources["clip_id"]},
             action = "extend",
             ranges = [],
-            edit = {"extend_s": 300},
+            edit = {"extend_s": 600},
         )
     assert response.status_code == 400 and "Add fewer seconds" in response.json()["detail"]
 
@@ -1383,6 +1383,21 @@ def _orchestrator(monkeypatch, reply):
     orchestrator._send_order_lock = threading.Lock()
     orchestrator._unload_pending = False
     return orchestrator, sent
+
+
+def test_cpu_fallback_clears_the_gpu_script_warning(monkeypatch):
+    orch, _ = _orchestrator(
+        monkeypatch,
+        {
+            "wav_base64": base64.b64encode(_wav()).decode(),
+            "sample_rate": 24000,
+            "audio_runtime": {"audio_cpu": True, "audio_device_fallback": "cpu"},
+        },
+    )
+    entry = orch.models["m"]
+    entry.update(audio_type = "audiocpp_tts", audio_memory_warning = "Limited GPU memory")
+    orch.generate_audio_response("hello")
+    assert entry["audio_cpu"] and not entry.get("audio_memory_warning")
 
 
 _VOCALS = {
@@ -2452,3 +2467,103 @@ def test_speak_through_a_connection_saves_the_real_length_of_a_streamed_wav(stub
     assert [c["duration_s"] for c in listed] == [1.0]
     sidecar = run_as(OWNER, audio_gallery.gallery_dir) / f"{clip['id']}.json"
     assert json.loads(sidecar.read_text(encoding = "utf-8"))["duration_s"] == 1.0
+
+
+def test_a_run_names_the_model_the_page_shows(stub):
+    shown = inference._loaded_model_ref()
+    body = {"inputs": {"reference": {"input_id": _input(ALICE)}, "reference_text": "hi"}}
+    post = lambda client, ref: client.post(
+        f"/api/inference/audio/run?expect_model={ref}",
+        json = {"workflow": "clone", "text": "Hello.", **body},
+    )
+    with _client(ALICE) as client:
+        assert post(client, shown).status_code == 200
+        other = stub["use"]("audio-cpp/audio.cpp-gguf/VoxCPM2-GGUF", _clone_info())
+        refused = post(client, shown)
+        assert refused.status_code == 409
+        assert "audio model changed" in refused.json()["detail"]
+        assert other.calls == []
+        assert _run(client, **body).status_code == 200
+        assert post(client, inference._loaded_model_ref()).status_code == 200
+
+
+def test_speech_names_the_model_the_page_shows(stub):
+    stub["use"]("org/one", _speak_info())
+    shown = inference._loaded_model_ref()
+    body = {"messages": [{"role": "user", "content": "Hello."}], "stream": False}
+    with _client(ALICE) as client:
+        url = f"/api/inference/audio/generate?expect_model={shown}"
+        assert client.post(url, json = body).status_code == 200
+        other = stub["use"]("org/two", _speak_info())
+        assert client.post(url, json = body).status_code == 409
+        assert other.calls == []
+        assert client.post("/api/inference/audio/generate", json = body).status_code == 200
+
+
+@pytest.mark.parametrize("workflow", ["music", "separate"])
+def test_music_and_separate_check_the_model_first(stub, workflow):
+    stub["use"]("org/one", _speak_info())
+    shown = inference._loaded_model_ref()
+    stub["use"]("org/two", _speak_info())
+    body = {"workflow": workflow, "text": "a song", "mode": "song"}
+    if workflow == "separate":
+        body = {"workflow": workflow, "inputs": {"source": {"input_id": _input(ALICE)}}}
+    with _client(ALICE) as client:
+        response = client.post(f"/api/inference/audio/run?expect_model={shown}", json = body)
+        assert response.status_code == 409, response.text
+        assert client.post("/api/inference/audio/run", json = body).status_code != 409
+
+
+def test_the_reference_tells_two_files_of_one_folder_apart_and_shows_no_path(monkeypatch):
+    class _Llama:
+        is_loaded = True
+        model_identifier = "/home/me/models"
+        hf_variant = None
+        _gguf_path = "/home/me/models/a.gguf"
+
+    monkeypatch.setattr(inference, "get_llama_cpp_backend", _Llama)
+    first = inference._loaded_model_ref()
+    monkeypatch.setattr(_Llama, "_gguf_path", "/home/me/models/b.gguf")
+    assert first != inference._loaded_model_ref()
+    assert "/" not in first and len(first) == 16
+
+
+def test_the_reference_tells_two_audio_cpp_files_of_one_folder_apart(stub):
+    folder = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF"
+
+    def ref(**file):
+        stub["use"](folder, {**_speak_info(), **file})
+        return inference._loaded_model_ref()
+
+    first = ref(gguf_variant = "sr-48k/F16", gguf_file = "mossformer2-sr-48k-f16.gguf")
+    assert first != ref(gguf_variant = "se-48k/F32", gguf_file = "mossformer2-se-48k-f32.gguf")
+    assert first == ref(gguf_variant = "F16", gguf_file = "mossformer2-sr-48k-f16.gguf")
+    assert ref(gguf_variant = "sr-48k/F16") != ref(gguf_variant = "se-48k/F32")
+
+
+def test_the_status_names_the_model_it_describes(stub, monkeypatch):
+    stub["use"]("org/one", _speak_info())
+    shown = inference._loaded_model_ref()
+
+    def other_device_loads(*_args):
+        stub["use"]("org/two", _speak_info())
+        return False
+
+    monkeypatch.setattr(inference, "_stored_trust_remote_code", lambda *_a: None)
+    monkeypatch.setattr(inference, "_offline_guarded", other_device_loads)
+    status = asyncio.run(inference.get_status(current_subject = "s"))
+    assert (status.active_model, status.model_ref) == ("org/one", shown)
+    assert inference._loaded_model_ref() != shown
+
+
+def test_a_status_poll_never_builds_the_backend(monkeypatch):
+    from core.inference import orchestrator
+
+    def built():
+        raise AssertionError("built")
+
+    monkeypatch.setattr(orchestrator, "_inference_backend", None)
+    monkeypatch.setattr(orchestrator, "get_inference_backend", built)
+    monkeypatch.setattr(inference, "get_inference_backend", built)
+    status = asyncio.run(inference.get_status(current_subject = "s"))
+    assert (status.active_model, status.model_ref) == (None, None)

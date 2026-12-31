@@ -28,7 +28,7 @@ _N_GROUP_KEYS = ("n_group", "num_expert_group")
 _TOPK_GROUP_KEYS = ("topk_group", "top_k_group")
 REPORT_NAME = "reap_report.json"
 _OWNER_FILE = ".unsloth_reap_owner"
-# A pid says nothing inside a container that shares the host's name, so markers are locked.
+# A pid says nothing in a container sharing the host's name, so markers are locked.
 _MARKER_LOCKS: dict = {}
 
 
@@ -53,7 +53,7 @@ def _first_int(
 
 @functools.lru_cache(maxsize = None)
 def _core_reads_alias(model_type: str, raw: str) -> bool:
-    """Whether Core reads this top-k alias (moe_topk: transformers 5.0+); kept for model types transformers lacks."""
+    """Whether Core reads this top-k alias (moe_topk: transformers 5.0+); kept for types transformers lacks."""
     if not model_type:
         return False
     try:
@@ -94,7 +94,6 @@ def _model_parallel(distributed) -> bool:
 
 
 _UNPACKED_QUANT_METHODS = {"mxfp4"}
-# Older ModelOpt exports declare quantization here.
 _HF_QUANT_CONFIG = "hf_quant_config.json"
 
 
@@ -170,7 +169,7 @@ def hub_file_exists(
 
 
 def _export_runs_transformers_4(model: str, hf_token = None) -> bool:
-    """Whether it loads on transformers 4.x; if unresolved, the REAP option stays and Core refuses clearly."""
+    """True if it loads on transformers 4.x; if unresolved, REAP stays offered and Core refuses."""
     try:
         from utils.transformers_version import (
             TRANSFORMERS_DEFAULT_VERSION,
@@ -269,7 +268,7 @@ def moe_export_info(
             if not has_config or (local / "adapter_config.json").is_file():
                 base = adapter_base or _local_adapter_base(str(local))
                 if base and _depth < 2 and base != model:
-                    # A Hub base of a local adapter may not be cached yet: read it online.
+                    # A local adapter's Hub base may not be cached yet: read it online.
                     return moe_export_info(base, hf_token, is_local_path(base), _depth + 1)
                 if not has_config:
                     return None
@@ -323,13 +322,12 @@ def _loaded_in_4bit(model: Any) -> bool:
 
 
 def _calibration_dataset(dataset: Optional[str], hf_token):
-    """Loads a custom calibration dataset with the request's token, which export workers' env lacks."""
     if not dataset:
         return None
     from core.training.account_jobs import _dataset_builder_name
     from datasets import load_dataset
 
-    # load_dataset takes its own builder names ahead of the Hub and reads the worker's cwd.
+    # load_dataset takes builder names ahead of the Hub and reads the worker's cwd.
     if _dataset_builder_name(dataset):
         raise ValueError(f"the calibration dataset '{dataset}' is not a Hugging Face dataset id")
     kwargs = {} if hf_token is None else {"token": hf_token}
@@ -384,7 +382,6 @@ def apply_reap(
             "Turn off 4-bit loading and export again."
         )
     if getattr(model, "__dict__", {}).get("_unsloth_mtp_head") is not None:
-        # The attached MTP head would keep the old expert count.
         return False, (
             "REAP cannot prune a checkpoint with an attached MTP head. Export it without expert "
             "pruning."
@@ -398,7 +395,7 @@ def apply_reap(
             model = model.merge_and_unload()
             backend.current_model = model
             backend.is_peft = False
-            # Kept until the next load: the base export must still refuse this LoRA checkpoint.
+            # Kept until the next load: base export must still refuse this LoRA.
             backend._reap_merged_peft = True
         staging = _staging_dir(staging_parent)
         backend._reap_staging = staging
@@ -422,7 +419,6 @@ def apply_reap(
         except Exception as cleanup_exc:
             logger.warning("Could not unload after a failed REAP run: %s", cleanup_exc)
         if not unloaded:
-            # This worker must never export the partly pruned model again.
             backend.current_model = None
             backend.current_tokenizer = None
             backend.current_checkpoint = None
@@ -548,7 +544,7 @@ def _write_registry(entries: list) -> None:
 
 
 def _lock_marker(path: str) -> Optional[int]:
-    """Returns the marker's locked fd, or None where locks do not work; BlockingIOError means its owner lives."""
+    """Returns the locked marker fd, None if locks fail; BlockingIOError means the owner lives."""
     try:
         import fcntl
         fd = os.open(os.path.join(path, _OWNER_FILE), os.O_RDWR | os.O_NOFOLLOW)
@@ -566,7 +562,7 @@ def _lock_marker(path: str) -> Optional[int]:
 
 
 def _deletes_open_files(path: str) -> bool:
-    """NFS and some FUSE drives keep open deleted files, so a held lock would make cleanup fail."""
+    """NFS and some FUSE drives keep deleted open files, so a held lock breaks cleanup."""
     import shutil
 
     probe = os.path.join(path, _OWNER_FILE + ".probe")
@@ -629,7 +625,7 @@ def _unregister_staging(path: str) -> None:
 
 
 def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
-    """Removes marked folders of dead workers (dead_pid: one the caller just killed); other hosts' entries stay."""
+    """Removes dead workers' marked folders (dead_pid: one the caller just killed); other hosts' entries stay."""
     import shutil
 
     try:
@@ -661,7 +657,7 @@ def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
                 shutil.rmtree(path, ignore_errors = True)
                 if not os.path.exists(path):
                     break
-                # A partial delete can take the marker first; without it no later sweep may finish.
+                # A partial delete may take the marker first, which later sweeps need.
                 try:
                     (path / _OWNER_FILE).write_text(str(pid), encoding = "utf-8")
                 except OSError:
@@ -671,5 +667,5 @@ def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
                 logger.info("Removed a temporary folder left by a stopped run: %s", path)
                 done.append(entry)
     if done:
-        # Read again: another Studio's worker may have registered a folder during a long delete.
+        # Reread: another Studio's worker may have registered a folder meanwhile.
         _write_registry([e for e in _read_registry() if e not in done])

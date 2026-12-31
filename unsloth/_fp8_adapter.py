@@ -25,7 +25,7 @@ _MODEL_ATTR = "_unsloth_fp8_source"
 _MARK = "_unsloth_adapter_fp8_record"
 # Names from _offline_quantize_to_fp8; the hash is missing from copies older than the per-user folder.
 _COPY_NAME = re.compile(
-    r"^(?P<name>.+)-fp8-(?P<mode>row|block)(?:-(?P<hash>[0-9a-f]{12}))?(?:-rev-[^\\/]+)?(?:-text-only[a-z-]*)?$"
+    r"^(?P<name>.+)-fp8-(?P<mode>row|block)(?:-(?P<hash>[0-9a-f]{12}))?(?:-rev-[^\\/]+)?(?:-(?:text-only|renamed|checked)[a-z-]*)?$"
 )
 
 
@@ -122,7 +122,8 @@ def record_fp8_source(model, loaded_from):
 
 
 def point_adapters_at_original(model, source):
-    if not source:
+    # A revision alone is PEFT's own pin, already in adapter_config.json.
+    if not source or "model_name" not in source:
         return
     _install()
     if source["revision"] is not None and getattr(model, _MODEL_ATTR, None) is None:
@@ -133,7 +134,8 @@ def point_adapters_at_original(model, source):
         return
     for config in (getattr(model, "peft_config", None) or {}).values():
         base = getattr(config, "base_model_name_or_path", None)
-        if not base or base == source["copy"]:
+        # A 4bit repo is never converted: its 16bit repo was, so the name no longer fits the weights.
+        if not base or base == source["copy"] or base.lower().endswith("-bnb-4bit"):
             config.base_model_name_or_path = source["model_name"]
             config.revision = source["revision"]
 

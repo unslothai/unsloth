@@ -5,11 +5,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  videoLoraRefusal,
+  bakedVideoLoraLabels,
   bakedVideoLoraSpecs,
   heldVideoLoraSpecs,
   MAX_VIDEO_LORAS,
   trainedLoraId,
   videoLoraCapable,
+  videoLoraMayStay,
   videoLoraReloadNeeded,
   videoLoraSpecs,
   videoLoraStrengthOnly,
@@ -34,6 +37,17 @@ function status(over: Partial<VideoStatus>): VideoStatus {
     ...over,
   };
 }
+
+test("a LoRA repo named without a file shows the file Studio took from it", () => {
+  const loaded = status({
+    baked_loras: ["Pika-H3-Flex", "style"],
+    baked_lora_specs: [{ id: "off", weight: 0 }, { id: "Pika-Labs/Pika-H3-Flex", weight: 1 }, { id: "style", weight: 1 }],
+    baked_lora_files: { "Pika-Labs/Pika-H3-Flex": "fl2va/adapter.safetensors" },
+  });
+  assert.deepEqual(bakedVideoLoraLabels(loaded), ["Pika-H3-Flex (fl2va/adapter.safetensors)", "style"]);
+  assert.deepEqual(bakedVideoLoraLabels(status({ baked_loras: ["style"] })), ["style"]);
+  assert.deepEqual(bakedVideoLoraLabels(null), []);
+});
 
 test("a plain selection sends no loras; ids are trimmed, zero weights and repeats dropped", () => {
   assert.equal(videoLoraSpecs([]), undefined);
@@ -142,6 +156,21 @@ test("only a full pipeline load offers LoRAs; an older backend reads as none bak
   assert.deepEqual(bakedVideoLoraSpecs(status({ loaded: false, baked_lora_specs: [{ id: "a", weight: 1 }] })), []);
 });
 
+test("another LoRA on a model that can keep it is applied, not reloaded", () => {
+  const held = status({
+    baked_loras: ["a"],
+    baked_lora_specs: [{ id: "a", weight: 1 }],
+    lora_change_in_place: true,
+  });
+  assert.equal(videoLoraMayStay([{ id: "b", weight: 1 }], held), true);
+  assert.equal(videoLoraMayStay([{ id: "a", weight: 1 }, { id: "b", weight: 0.5 }], held), true);
+  assert.equal(videoLoraMayStay([{ id: "a", weight: 1 }], held), false);
+  assert.equal(videoLoraMayStay([], held), false);
+  assert.equal(videoLoraMayStay([{ id: "b", weight: 1 }], { ...held, lora_change_in_place: false }), false);
+  const page = readSrc("features/video/video-page.tsx");
+  assert.match(page, /mayStay=\{videoLoraMayStay\(loraSelection, status\)\}/);
+});
+
 test("a trained adapter deploys under its catalog stem", () => {
   assert.equal(trainedLoraId("/home/u/.unsloth/studio/loras/diffusion/ltx2_tarot.safetensors"), "ltx2_tarot");
   assert.equal(trainedLoraId("C:\\studio\\loras\\diffusion\\wan_clip.SAFETENSORS"), "wan_clip");
@@ -161,15 +190,15 @@ test("the video load and Reapply carry the selection; single-file loads never do
     /\.\.\.\(videoLoraKind\(opts\.kind\) && videoLoraSpecs\(opts\.loras, true\) \? \{ loras: videoLoraSpecs\(opts\.loras, true\) \} : \{\}\),/,
   );
   // The download plan needs the LoRAs, so it never stages a hosted quantized denoiser.
-  const plan = page.slice(page.indexOf("const plan = await getVideoDownloadPlan({\n          model_path: opts.displayRepoId ?? repoId,"));
+  const plan = page.slice(page.indexOf("=> getVideoDownloadPlan({\n          model_path: id,"));
   assert.match(
     plan.slice(0, 1400),
     /\.\.\.\(videoLoraKind\(opts\.kind\) && videoLoraSpecs\(opts\.loras, true\) \? \{ loras: videoLoraSpecs\(opts\.loras, true\) \} : \{\}\),\n        \}\);/,
   );
   const reapply = page.slice(page.indexOf("const handleReapply = useCallback("));
   assert.match(
-    reapply.slice(0, 1000),
-    /videoLoraKind\(l\.kind\)\s*\? videoLoraSpecs\(loraSelection, videoLoraStrengthOnly\(loraSelection, status\)\)\s*: undefined,[\s\S]*?\}, \[handleLoad, loraSelection, status\]\);/,
+    reapply.slice(0, 1200),
+    /videoLoraKind\(l\.kind\)\s*\? videoLoraSpecs\(loraSelection, videoLoraStrengthOnly\(loraSelection, status\)\)\s*: undefined,[\s\S]*?\}, \[abandonPick, loadOrStage, loraSelection, status\]\);/,
   );
 });
 
@@ -177,9 +206,9 @@ test("the load panel shows the picker on pipeline loads, the baked set, and Relo
   const page = readSrc("features/video/video-page.tsx");
   assert.match(
     page,
-    /\{loraCapable && \(\s*<VideoLoraField\s+catalog=\{loraCapable \? loraCatalog : EMPTY_LORA_CATALOG\}[\s\S]*?baked=\{status\?\.baked_loras \?\? \[\]\}\s*reloadNeeded=\{loraReloadNeeded\}[\s\S]*?onReload=\{handleReapply\}/,
+    /\{!hosted && loraCapable && \(\s*<VideoLoraField\s+catalog=\{loraCapable \? loraCatalog : EMPTY_LORA_CATALOG\}[\s\S]*?baked=\{bakedVideoLoraLabels\(status\)\}\s*mayStay=\{videoLoraMayStay\(loraSelection, status\)\}\s*reloadNeeded=\{loraReloadNeeded\}[\s\S]*?onReload=\{handleReapply\}/,
   );
-  assert.match(page, /listDiffusionLoras\(loraFamily \?\? undefined\)/);
+  assert.match(page, /listDiffusionLoras\(loraFamily \?\? undefined, loraTask\)/);
   const field = readSrc("features/video/video-lora-field.tsx");
   assert.match(field, /Reload to apply/);
   assert.match(field, /Baked into the loaded model: \{baked\.join\(", "\)\}/);
@@ -222,4 +251,14 @@ test("Deploy loads the family base on Video with the adapter at weight 1", () =>
     /onDeployVideo=\{\(args\) => \{\s*useVideoDeployStore\.getState\(\)\.requestDeploy\(args\);\s*void navigateSelf\(\{ to: "\/video" \}\);\s*\}\}/,
   );
   assert.match(images, /onDeploy=\{handleDeployAdapter\}/);
+});
+
+test("the reason a LoRA was refused reaches the page, and a plan without an answer does not stop the load", () => {
+  const loras = [{ id: "someone/style", weight: 0.8 }];
+  const why = "This LoRA was trained for a different model";
+  const answer = (message: string, status: number) => Object.assign(new Error(message), { status });
+  assert.equal(videoLoraRefusal(answer(why, 400), loras), why);
+  assert.equal(videoLoraRefusal(answer(why, 400), []), null);
+  assert.equal(videoLoraRefusal(answer("busy", 503), loras), null);
+  assert.equal(videoLoraRefusal(new TypeError("Failed to fetch"), loras), null);
 });

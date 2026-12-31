@@ -105,6 +105,7 @@ export function ggufVariantFromStorageKey(key: string): string | null {
 }
 
 const BPW_SUFFIX = /-[0-9]+(?:\.[0-9]+)?bpw$/i;
+// As GGUF_QUANT_RE in gguf_names.py
 const QUANT_TOKEN_SOURCE =
   "(UD-)?(MXFP[0-9]+(?:_[A-Z0-9]+)*|NVFP[0-9]+(?:_[A-Z0-9]+)*(?=(?:-[0-9]+(?:[.][0-9]+)?bpw)?(?:-[0-9]{3,}-of-[0-9]{3,})?(?:[.]gguf)?$)|IQ[0-9]+_[A-Z]+(?:_[A-Z0-9]+)?|P?TQ[0-9]+_[0-9]+|Q[0-9]+_K_[A-Z]+|P?Q[0-9]+_(?:[0-9]+(?:_G[0-9]+)?|G[0-9]+)|Q[0-9]+_K|BF16|F16|F32)";
 const KNOWN_QUANT = new RegExp(`^${QUANT_TOKEN_SOURCE}$`, "i");
@@ -159,7 +160,6 @@ export function splitQuantSuffix(value: string): [string, string] | null {
   if (!head.toLowerCase().endsWith(".gguf")) {
     return null;
   }
-  // POSIX names may contain colons; match the exact quant.
   const filename = head.replace(BACKSLASHES, "/").split("/").pop() ?? head;
   return tail.toLowerCase() === ggufQuantLabel(filename).toLowerCase()
     ? [head, tail]

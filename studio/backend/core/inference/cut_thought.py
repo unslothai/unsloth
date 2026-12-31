@@ -17,13 +17,12 @@ from typing import Callable, Optional
 
 from core.inference.decode_rate import summed_decode_rate
 
-# Own role, so recall tells it from live-branch turns; the branch filter never sees thoughts.
+# Own role, so recall tells it from live-branch turns.
 THOUGHT_ROLE = "thinking"
 THOUGHT_DOCUMENT = f"earlier turn ({THOUGHT_ROLE})"
 # Tokens dropped from the end of the cut thought: the window can stop it mid-word.
 BACKTRACK_TOKENS = 8
 
-# Covers a continuation or an immediate reply; a later turn is a new topic.
 _TTL_S = 3600.0
 _CACHE_BYTES = 32 << 20
 _CACHE_ENTRIES = 256
@@ -194,11 +193,11 @@ def window_budget(
     max_tokens: Optional[int] = None,
     requested: Optional[int] = None,
 ) -> Optional[int]:
-    """Leaves answer room so llama-server closes the thought with the model's own end tag; None sends nothing."""
+    """Leaves answer room so llama-server closes the thought with the model's own end tag."""
     if not context_length or prompt_tokens is None:
         return requested
     room = context_length - prompt_tokens
-    # A smaller max_tokens stops the reply first; the window cannot cut the thought then.
+    # A smaller max_tokens stops the reply before the window can cut the thought.
     if room <= 0 or (max_tokens is not None and 0 < max_tokens < room):
         return requested
     budget = room - max(room // 4, min(room // 2, 1024))
@@ -358,7 +357,7 @@ def read_on(chunks, reopen: Callable):
             for line, event in ending:
                 if earlier and event:
                     if last := event.get("usage"):
-                        # Only the last part is in the window, whatever the whole reply came to.
+                        # Only the last part is in the window.
                         last["context_tokens"] = (last.get("prompt_tokens") or 0) + spent
                     timings = event.get("timings") or {}
                     if timings and (rate := summed_decode_rate([*passes, timings])):

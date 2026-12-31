@@ -105,7 +105,7 @@ def test_audio_without_a_multimodal_class_keeps_the_text_load(monkeypatch, tmp_p
 
 
 def test_an_inconclusive_vision_probe_keeps_the_text_load(monkeypatch, tmp_path):
-    # A failed vision probe must not send Gemma 3n / 4 to the multimodal class.
+    # A failed vision probe must not send Gemma 3n/4 to the multimodal class.
     backend, text, vision, fast = _load(
         monkeypatch, tmp_path, "audio_vlm", False, vision_known = False
     )

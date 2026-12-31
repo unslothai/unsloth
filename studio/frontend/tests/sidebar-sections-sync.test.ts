@@ -120,6 +120,21 @@ test("a large saved sidebar keeps its pending sync operation within browser stor
   assert.equal(store.getState().sectionByChatId[chatIds.at(-1)!], section.id);
 });
 
+test("imported sections appear without waiting for the next poll", async (t) => {
+  const initial = layouts.sidebarLayout(store.getInitialState());
+  let remote = initial;
+  mount(t, async () => Response.json(remote));
+  await setImmediate();
+  remote = {
+    ...initial,
+    sections: { trip: { name: "Trip", sort: "manual" } },
+    sectionByChatId: { chat: "trip" },
+  };
+  window.dispatchEvent(new Event(layouts.SIDEBAR_SECTIONS_IMPORTED_EVENT));
+  await setImmediate();
+  assert.equal(store.getState().sectionByChatId.chat, "trip");
+});
+
 test("sidebar sync survives its account marker upgrade and rejects a different account", async (t) => {
   const key = accounts.BROWSER_ACCOUNT_KEY;
   localStorage.setItem(key, "alice");

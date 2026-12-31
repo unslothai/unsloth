@@ -70,6 +70,29 @@ def test_ordinary_failure_reads_error(monkeypatch, tmp_path):
     assert _outcome(monkeypatch, tmp_path, _completed(1)) == ([], "error")
 
 
+def test_an_arm64_module_an_x64_python_cannot_load_is_listed_by_llama_server(monkeypatch, tmp_path):
+    listing = "Available devices:\n  Vulkan0: Adreno (16000 MiB, 17000 MiB free)\n  CPU: CPU (1 MiB, 1 MiB free)\n"
+
+    def run(cmd, **_kw):
+        if "--list-devices" in cmd:
+            return SimpleNamespace(returncode = 0, stdout = listing, stderr = "")
+        return SimpleNamespace(
+            returncode = 1, stdout = "", stderr = "ggml-vulkan load failed: [WinError 193] no image"
+        )
+
+    rows, outcome = _outcome(monkeypatch, tmp_path, run)
+    assert outcome == "devices"
+    assert [(r["index"], r["free_mib"], r["total_mib"], r["name"]) for r in rows] == [
+        (0, 16000, 16000, "Adreno")
+    ]
+    # Shared RAM: some stays with the system, and the total is no card's own memory.
+    monkeypatch.setattr(
+        LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda _binary = None: rows)
+    )
+    reserve = llama_cpp._IGPU_HOST_RESERVE_MIB
+    assert LlamaCppBackend._get_gpu_free_memory_vulkan("x") == [(0, 16000 - reserve, 0)]
+
+
 def test_unparseable_output_is_not_zero_devices(monkeypatch, tmp_path):
     assert _outcome(monkeypatch, tmp_path, _completed(0, "garbage")) == ([], "error")
 
@@ -347,18 +370,15 @@ def test_a_stall_with_explicit_placement_does_not_replay(monkeypatch, tmp_path):
 
 def test_a_cancel_during_the_stall_never_spawns_the_replay(monkeypatch, tmp_path):
     _route_env(monkeypatch, "devices")
-    sink = {}
-    with pytest.raises(RuntimeError):
-        _run_cpu_fallback_load(
-            monkeypatch,
-            tmp_path,
-            returncodes = [None, None],
-            stall_launches = (0,),
-            cancel_after = 1,
-            sink = sink,
-        )
-    assert len(sink["launches"]) == 1
-    assert sink["fallback_sources"] == []
+    _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
+        monkeypatch,
+        tmp_path,
+        returncodes = [None, None],
+        stall_launches = (0,),
+        cancel_after = 1,
+    )
+    assert loaded is False
+    assert len(launches) == 1 and fallback_sources == []
 
 
 class _Clock:

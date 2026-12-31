@@ -90,7 +90,7 @@ def test_the_callers_buffers_are_filled(layer, rows):
 
 
 def test_the_mlps_buffer(layer):
-    """The MLP's input and output are two halves of one block, with gaps between the rows."""
+    """MLP input and output: two halves of one block, gaps between rows."""
     call, _ = layer
     X = _inputs(4, 1)[0]
     block = torch.empty((4, 1, 1024), device = DEVICE, dtype = torch.bfloat16)
@@ -130,7 +130,7 @@ def test_fp16_keeps_the_old_order(layer):
 @pytest.mark.parametrize("dropout", [0.0, 0.05])
 @pytest.mark.parametrize("rows", [1, 4])
 def test_every_layer_of_a_chain(monkeypatch, layer, rows, dropout):
-    """With a lora_dropout no layer adds the LoRA before rounding, as in prefill and training."""
+    """Every layer adds the LoRA before rounding, with a lora_dropout too, as in prefill and training."""
     from unsloth.models.llama import fast_swiglu_inference
 
     def proj(n_in, n_out):
@@ -153,7 +153,7 @@ def test_every_layer_of_a_chain(monkeypatch, layer, rows, dropout):
             mlp.gate_proj, mlp.up_proj = proj(512, 1024), proj(512, 1024)
             mlp.down_proj = proj(1024, 512)
             X = X + fast_swiglu_inference(mlp, X)
-    assert len(taken) == (0 if dropout else 12) and X.isfinite().all()
+    assert len(taken) == 12 and X.isfinite().all()
 
 
 def test_partial_sums_in_bf16_are_off_for_the_product_only(monkeypatch):

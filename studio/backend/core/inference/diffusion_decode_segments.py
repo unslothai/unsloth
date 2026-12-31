@@ -24,7 +24,6 @@ _depth = 0
 _usable: Optional[bool] = None
 _restore: Optional[str] = None
 _streamed: Optional[str] = None
-# owners of the streamed engagement; the last release restores the settings
 _owners: set = set()
 STATS = {"engaged": 0, "skipped": 0, "streamed": 0}
 
@@ -82,13 +81,21 @@ def _setter(torch: Any) -> Any:
     )
 
 
+def _vmm_refused(torch: Any) -> bool:
+    try:
+        from .diffusion_stable_arena import expandable_segments_refused
+        return expandable_segments_refused(torch.cuda.device_count())
+    except Exception:  # noqa: BLE001 - only a clear refusal counts
+        return False
+
+
 def _decide(torch: Any) -> bool:
     if not _platform_ok() or is_rocm_torch(torch):
         return False
     if _setter(torch) is None:
         return False
     try:
-        return torch.cuda.memory.get_allocator_backend() == "native"
+        return torch.cuda.memory.get_allocator_backend() == "native" and not _vmm_refused(torch)
     except Exception:  # noqa: BLE001
         return False
 

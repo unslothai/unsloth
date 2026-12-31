@@ -29,7 +29,7 @@ export function createRunProgress<T extends object>(): RunProgress<T> {
   };
 }
 
-/** `read` must be stable; return primitives or the progress. */
+/** `read` must be stable; return primitive or progress. */
 export function useRunProgress<T, R extends object | string | number | boolean | null>(
   progress: RunProgress<T>,
   read: (current: T | null) => R,

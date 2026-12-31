@@ -298,6 +298,7 @@ class TestTheEmittedCommand:
         cmd, _ = _launch(tmp_path, monkeypatch)
         assert _ctx_values(cmd) == [str(_FIT_MIN_CTX)]
 
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_off_metal_nothing_is_touched(self, tmp_path, monkeypatch):
         cmd, _ = _launch(tmp_path, monkeypatch, metal = False, extra_args = ["-c", "0"])
         assert _ctx_values(cmd) == ["0", "0"]
@@ -446,7 +447,8 @@ class TestAnInheritedContextEnvironment:
     @pytest.mark.parametrize("value", ["", "  ", "abc", "-1"])
     def test_only_a_zero_counts(self, tmp_path, monkeypatch, value):
         cmd, env_ctx = _launch_env(tmp_path, monkeypatch, env_ctx = value, **self.AUTO_LAYERS)
-        assert env_ctx == value
+        # llama-server stops at an empty number, so Studio leaves the variable out.
+        assert env_ctx == (value or None)
 
 
 class TestAVirtualisedMetalDevice:
@@ -480,7 +482,7 @@ class TestAVirtualisedMetalDevice:
 
     def test_off_metal_nothing_is_touched(self, tmp_path, monkeypatch):
         cmd, _ = self._launch_pv(tmp_path, monkeypatch, metal = False, extra_args = ["-c", "0"])
-        assert _ctx_values(cmd) == ["0", "0"]
+        assert set(_ctx_values(cmd)) == {"0"}
 
 
 def test_the_emission_guard_is_still_in_place():

@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { takeTurns } from "@/lib/settle-each";
 import {
   cancelChatGenerationRun,
   getActiveChatGenerationRuns,
 } from "../api/chat-generation-api";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 
+// Archiving or deleting every chat asks for each one: a browser drops requests past about a thousand.
+const askServer = takeTurns();
+
 function stopServerRunsForThread(threadId: string): void {
-  void getActiveChatGenerationRuns(threadId)
-    .then((runs) => {
-      for (const run of runs) {
-        void cancelChatGenerationRun(run.id).catch(() => {});
-      }
-    })
-    .catch(() => {
-      // No durable-run endpoint or backend gone: nothing to do for a run with no handle.
-    });
+  void askServer(async () => {
+    const runs = await getActiveChatGenerationRuns(threadId);
+    await Promise.allSettled(runs.map((run) => cancelChatGenerationRun(run.id)));
+  }).catch(() => {
+    // ok
+  });
 }
 
 export function stopChatThread(threadId: string | null | undefined): boolean {
@@ -36,9 +37,9 @@ export function stopChatThread(threadId: string | null | undefined): boolean {
       stopped = true;
     }
   } catch {
-    // The run may have ended between the read above and this call.
+    // ignore
   }
-  // A proxy may swallow the fetch abort and leave the backend decoding.
+  // Proxies may swallow the abort: stop the backend.
   for (const serverCancel of serverCancels) {
     try {
       serverCancel();

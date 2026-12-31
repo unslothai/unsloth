@@ -176,6 +176,40 @@ def test_share_fills_language_layers_before_the_vision_tower(tmp_path, monkeypat
     assert moved == [False, True, True]  # visual group first in the list, kept on the mapping
 
 
+@pytest.mark.parametrize("small_radeon, copied", [(True, 1), (False, 3)])
+def test_ram_the_unpinned_blocks_are_read_through_is_not_free(
+    tmp_path, monkeypatch, small_radeon, copied
+):
+    from core.inference import video_minimax_h3_residency as residency
+
+    monkeypatch.setattr(te, "_H3_TE_RESIDENT_MIN_MIB", 1)
+    monkeypatch.setattr(residency, "_small_radeon_pc", lambda: small_radeon)
+    _path, tensors = _mmap_tensors(tmp_path, SPECS + [("b0", (2048, 1024)), ("b1", (1024, 1024))])
+    encoder, groups = _fake_encoder(tensors)
+    # one block of 2 MiB streams from the file, one stays on the card and is not read again
+    denoiser = torch.nn.Module()
+    denoiser.blocks = torch.nn.ModuleList([_Leaf(tensors["b0"]), _Leaf(tensors["b1"].to("meta"))])
+    blocks = [
+        SimpleNamespace(modules = [b], cpu_param_dict = {b.weight: tensors[n]})
+        for b, n in zip(denoiser.blocks, ("b0", "b1"))
+    ]
+    monkeypatch.setattr(residency, "h3_offload_groups", lambda _denoiser: (None, blocks))
+    room = (L4_TOTAL, _keep() + 3, None)
+    if small_radeon:
+        assert not te.keep_h3_te_resident(encoder, groups = groups, host_ram = room, denoiser = denoiser)
+        more = te._H3_CLIP_RAM_MIB - sh._ENCODER_RESIDENT_RUNTIME_MIB
+        room = (L4_TOTAL, _keep() + more + 3, None)
+    copy = te.keep_h3_te_resident(encoder, groups = groups, host_ram = room, denoiser = denoiser)
+    assert copy == copied * LEAF_MIB
+    if small_radeon:
+        # RAM the load gave back raises the reserve too: both come off, and nothing is left to copy
+        encoder, groups = _fake_encoder(tensors)
+        room = (L4_TOTAL, _keep() + 3, None)
+        assert not te.keep_h3_te_resident(
+            encoder, groups = groups, host_ram = room, denoiser = denoiser, freed_heap_mib = 1
+        )
+
+
 def test_kill_switch_changes_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv(te.H3_TE_RESIDENT_ENV, "0")
     _path, tensors = _mmap_tensors(tmp_path, SPECS)

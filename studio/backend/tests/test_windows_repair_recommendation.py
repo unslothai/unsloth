@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from utils.hardware import windows_repair as wr
+from utils.hardware import nvidia, windows_repair as wr
 
 RTX50, RTX40 = (12, 0), (8, 9)
 
@@ -59,17 +59,17 @@ def test_both_driver_header_spellings_are_read(monkeypatch, header, expected):
     from utils.hardware import gpu_query
 
     monkeypatch.setattr(gpu_query, "run_nvidia_smi", lambda *a, **k: SimpleNamespace(stdout = header))
-    wr._driver_cuda_version.cache_clear()
+    nvidia.driver_versions.cache_clear()
     try:
         assert wr._driver_cuda_version() == expected
     finally:
-        wr._driver_cuda_version.cache_clear()
+        nvidia.driver_versions.cache_clear()
 
 
 def test_the_header_regex_matches_install_ps1():
     install = Path(__file__).resolve().parents[3] / "install.ps1"
     assert "CUDA(?: UMD)? Version:" in install.read_text(encoding = "utf-8")
-    assert "CUDA(?: UMD)? Version:" in Path(wr.__file__).read_text(encoding = "utf-8")
+    assert "CUDA(?: UMD)? Version:" in Path(nvidia.__file__).read_text(encoding = "utf-8")
 
 
 def test_the_driver_header_is_parsed_as_install_ps1_reads_it(monkeypatch):
@@ -85,17 +85,15 @@ def test_the_driver_header_is_parsed_as_install_ps1_reads_it(monkeypatch):
         return SimpleNamespace(stdout = header)
 
     monkeypatch.setattr(gpu_query, "run_nvidia_smi", fake)
-    from utils import subprocess_compat
-
     monkeypatch.setattr(
-        subprocess_compat, "windows_hidden_subprocess_kwargs", lambda: {"creationflags": 0x08000000}
+        nvidia, "_windows_hidden_subprocess_kwargs", lambda: {"creationflags": 0x08000000}
     )
-    wr._driver_cuda_version.cache_clear()
+    nvidia.driver_versions.cache_clear()
     try:
         assert wr._driver_cuda_version() == (12, 9)
         assert seen.get("creationflags") == 0x08000000 and "env" in seen
     finally:
-        wr._driver_cuda_version.cache_clear()
+        nvidia.driver_versions.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -141,6 +139,40 @@ def test_an_index_override_off_cu130_closes_the_route(monkeypatch, env, eligible
 def test_a_package_mirror_or_offline_uv_closes_the_route(monkeypatch, env):
     monkeypatch.setattr(wr._platform, "machine", lambda: "AMD64")
     assert wr._managed_route_host(env) is False
+
+
+_MIRROR = wr._INSTALLER_PYPI_MIRROR
+
+
+@pytest.mark.parametrize(
+    ("env", "eligible"),
+    [
+        ({"UV_DEFAULT_INDEX": _MIRROR, "_UNSLOTH_MIRROR_PROBED": "1"}, True),
+        ({"UV_DEFAULT_INDEX": _MIRROR}, False),
+        ({"UV_DEFAULT_INDEX": _MIRROR, "_UNSLOTH_MIRROR_PROBED": "user"}, False),
+        ({"UV_DEFAULT_INDEX": "https://own.example/simple", "_UNSLOTH_MIRROR_PROBED": "1"}, False),
+        (
+            {
+                "UV_DEFAULT_INDEX": _MIRROR,
+                "_UNSLOTH_MIRROR_PROBED": "1",
+                "UV_INDEX": "https://own.example",
+            },
+            False,
+        ),
+    ],
+)
+def test_a_mirror_inherited_from_the_installer_is_not_the_users(monkeypatch, env, eligible):
+    monkeypatch.setattr(wr._platform, "machine", lambda: "AMD64")
+    assert wr._managed_route_host(env) is eligible
+
+
+@pytest.mark.parametrize(
+    "script", ["install.ps1", "install.sh", "studio/setup.ps1", "studio/setup.sh"]
+)
+def test_the_installer_mirror_is_the_one_the_installers_pick(script):
+    source = (Path(__file__).resolve().parents[3] / script).read_text(encoding = "utf-8")
+    host = _MIRROR.removesuffix("/pypi/web/simple")
+    assert host in source and "/pypi/web/simple" in source
 
 
 def test_an_index_in_the_uv_config_file_closes_the_route(monkeypatch, tmp_path):

@@ -9,6 +9,8 @@ import json
 import os
 from typing import Any, Optional
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 NATIVE_HOSTED_ENV = "UNSLOTH_VIDEO_NATIVE_HOSTED"
 _QDATA = "._weight_qdata"
 _SCALE = "._weight_scale"
@@ -108,7 +110,7 @@ def load_native_from_hosted(
     keep_fp32: bool = False,
     compute_dtype: Any = None,
 ) -> Any:
-    """None means the caller falls back to the dense build; raises only an allocation failure."""
+    """None means the caller falls back to the dense build; raises only a cancel or an allocation failure."""
     if not str(path).endswith(".safetensors"):
         return _load_native_from_pickle(
             path,
@@ -295,6 +297,7 @@ def load_native_from_hosted(
         )
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable file falls back to the dense build
+        raise_if_load_stopped()
         # Out of memory must surface: the dense load + quantise would need more.
         raise_if_allocation_failure(exc)
         _log(
@@ -589,6 +592,7 @@ def _load_native_from_pickle(
         )
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable file falls back to the dense build
+        raise_if_load_stopped()
         raise_if_allocation_failure(exc)
         _log(logger, "warning", f"hosted int8 read failed: {type(exc).__name__}: {str(exc)[:200]}")
         return None

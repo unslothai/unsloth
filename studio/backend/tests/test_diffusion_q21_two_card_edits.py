@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen-Image-2.1 edits on two cards that each run half of every block: each card stores half of the input pictures'
-keys and values, on the card or in system memory, instead of the edit being refused."""
-
 from __future__ import annotations
 
 import copy
@@ -56,14 +53,13 @@ def place(backend21, monkeypatch):  # noqa: F811
             monkeypatch.setattr(diff, name, lambda target, **kw: cards[0])
         monkeypatch.setattr(hp, "_other_card_memory", lambda *a: cards[1], raising = False)
         monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: ram)
+        monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: ram)
         return backend21
 
     return put
 
 
 def _split_pipe():
-    """The stand-in pipeline with the published sizes, its denoiser marked as split over two cards."""
-
     class TPStack:
         _devices = [torch.device("cuda", 0), torch.device("cuda", 1)]
 
@@ -186,8 +182,6 @@ def test_refused_locks_on_both_cards_stay_in_the_memory_that_is_free(lock_limit)
 
 
 class _RealPipe(_Fake21Pipe):
-    """The pipeline's loop around a real denoiser; ``latents`` of the last picture and where its store lay."""
-
     at_step = staticmethod(lambda step: None)
 
     def __init__(self, model):

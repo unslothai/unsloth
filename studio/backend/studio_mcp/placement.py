@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 from typing import Any, Optional
 
 from fastmcp.exceptions import ToolError
@@ -37,6 +38,7 @@ MEDIA_PROGRESS = {
     "image": "/api/inference/images/load-progress",
     "video": "/api/inference/video/load-progress",
 }
+_H3_ROW = r"minimax_h3_{task}(?:_pruned)?-(.+)$"
 STT_STATUS = "/api/inference/audio/stt/status"
 IN_FLIGHT = ("running", "cancelling")
 READ_S = 15.0
@@ -92,7 +94,12 @@ CPU_NEEDS_GGUF = (
 )
 
 
-async def listed_gguf(caller: Caller, model: str, variant: Optional[str]) -> Optional[bool]:
+async def listed_gguf(
+    caller: Caller,
+    model: str,
+    variant: Optional[str],
+    listings: Optional[dict] = None,
+) -> Optional[bool]:
     """Whether the load runs on llama-server: Unsloth Studio lists GGUF files for the model (a name with "gguf" in it proves nothing). audio.cpp models never do. None when the listing could not be read."""
     repo, variant = _split(model, variant)
     if model_identity.is_audio_cpp(repo):
@@ -101,7 +108,7 @@ async def listed_gguf(caller: Caller, model: str, variant: Optional[str]) -> Opt
         return True
     if repo.lower().endswith(".gguf"):
         return True
-    listing = await _variants(caller, repo)
+    listing = await _listing(caller, repo, listings)
     if listing is None:
         return None
     listing = as_dict(listing)
@@ -117,11 +124,13 @@ async def require_cpu_gguf(
     variant: Optional[str],
     device: Optional[str],
     gpu_layers: Optional[int] = None,
+    listings: Optional[dict] = None,
 ) -> Optional[bool]:
     """For device='cpu' or gpu_layers, whether the model is a llama-server GGUF (None otherwise). A placement only llama-server honours is refused for any other model."""
     if kind not in CHAT_KINDS or (device != "cpu" and gpu_layers is None):
         return None
-    gguf = await listed_gguf(caller, model, variant)
+    listings = {} if listings is None else listings
+    gguf = await listed_gguf(caller, model, variant, listings)
     if gguf is None and kind != "llm":
         gguf = is_gguf(model, variant)
     if not gguf and kind == "llm" and device == "cpu":
@@ -130,7 +139,7 @@ async def require_cpu_gguf(
         raise ToolError("gpu_layers is only for GGUF models that run on llama-server.")
     repo, variant = _split(model, variant)
     if gguf and variant and not is_local(repo):
-        listing = await _variants(caller, repo)
+        listing = await _listing(caller, repo, listings)
         if isinstance(listing, dict) and pick_variant(listing, variant) is None:
             raise ToolError(f"{repo} has no GGUF variant {variant}")
     return gguf
@@ -197,7 +206,7 @@ def llm_placement(answer: Any, device: Optional[str]) -> Optional[Placement]:
     elif offloaded is not None:
         placed = "gpu" if offloaded > 0 else "cpu"
     else:
-        # Native audio runs on CPU without a GPU, so asking for one proves nothing.
+        # Native audio falls back to CPU, so asking for a GPU proves nothing.
         placed = "cpu" if device == "cpu" else None
     return Placement(device = placed) if placed else None
 
@@ -230,10 +239,19 @@ async def post_plan(caller: Caller, path: str, body: dict, knobs: dict) -> Any:
     return raise_for_route(response)
 
 
-def pick_variant(listing: Any, variant: Optional[str]) -> Optional[dict]:
+def pick_variant(
+    listing: Any,
+    variant: Optional[str],
+    h3_task: Optional[str] = None,
+) -> Optional[dict]:
     listing = as_dict(listing)
     rows = [row for row in listing.get("variants") or [] if isinstance(row, dict)]
     wanted = (variant or opt_text(listing.get("default_variant")) or "").lower()
+    h3 = _H3_ROW.format(task = re.escape(h3_task or "fl2va"))
+    for row in rows:
+        named = re.match(h3, str(row.get("quant", "")).rsplit("/", 1)[-1], re.IGNORECASE)
+        if named and (named[1].lower() == wanted if variant else row.get("task_default") is True):
+            return row
     for row in rows:
         if str(row.get("quant", "")).lower() == wanted:
             return row if variant else _on_disk_instead(listing, rows, row)
@@ -252,7 +270,8 @@ def _on_disk_instead(listing: dict, rows: list[dict], default: dict) -> dict:
         if row.get("downloaded") is True and (name := opt_text(row.get("filename")))
     }
     repo_id = opt_text(listing.get("repo_id")) or ""
-    return held.get(keep_files_on_disk(repo_id, None, held), default)
+    pick = opt_text(default.get("filename"))
+    return held.get(keep_files_on_disk(repo_id, pick, held), default)
 
 
 def _split(model: str, variant: Optional[str]) -> tuple[str, Optional[str]]:
@@ -267,8 +286,21 @@ async def _variants(caller: Caller, model: str) -> Any:
     )
 
 
+async def _listing(caller: Caller, model: str, listings: Optional[dict]) -> Any:
+    if listings is None:
+        return await _variants(caller, model)
+    if listings.get(model) is None:
+        listings[model] = await _variants(caller, model)
+    return listings[model]
+
+
 async def refuse_partial_variant(
-    caller: Caller, model: str, kind: str, variant: Optional[str]
+    caller: Caller,
+    model: str,
+    kind: str,
+    variant: Optional[str],
+    listings: Optional[dict] = None,
+    h3_task: Optional[str] = None,
 ) -> None:
     """Refuse a GGUF variant with only part of its files on disk that Unsloth Studio is not downloading itself; loading it fails with a misleading memory error."""
     if kind == "stt" or is_local(model) or model_identity.is_audio_cpp(model):
@@ -276,7 +308,7 @@ async def refuse_partial_variant(
     repo, variant = _split(model, variant)
     if kind in MEDIA_PROGRESS and not is_gguf(repo, variant):
         return
-    row = pick_variant(await _variants(caller, repo), variant)
+    row = pick_variant(await _listing(caller, repo, listings), variant, h3_task)
     if row is None or row.get("partial") is not True or row.get("downloaded") is True:
         return
     quant = opt_text(row.get("quant"))
@@ -355,7 +387,6 @@ def predict(
             if alongside is not None
             else (mode == "always" and device == "cpu" and bool(chat))
         )
-        # A held, non-serving model may stay: upper bound.
         if set(strings(as_dict(status).get("loaded"))) - set(
             strings(as_dict(status).get("serving"))
         ):
@@ -366,7 +397,7 @@ def predict(
         if joins:
             holders = [s for s in upper if s.kind != "llm"]
     else:
-        # Under Always, only another build of the same repo may replace the resident; another model is refused.
+        # Under Always, only a same-repo build may replace the resident; another model is refused.
         same = same_repo
         held = chat
         if chat and _cpu_primary(status):
@@ -422,8 +453,10 @@ async def plan_load(
         "gpu_layers": gpu_layers,
     }
     check_placement(kind, **where)
-    await require_cpu_gguf(caller, kind, model, variant, device, gpu_layers)
-    await refuse_partial_variant(caller, model, kind, variant)
+    h3_task = (knobs or {}).get("h3_task")
+    listings: dict[str, Any] = {}
+    await require_cpu_gguf(caller, kind, model, variant, device, gpu_layers, listings)
+    await refuse_partial_variant(caller, model, kind, variant, listings, h3_task)
     status, image, video, stt = await asyncio.gather(
         *(_bounded(caller, path) for path in (STATUS, *MEDIA_STATUS.values(), STT_STATUS))
     )
@@ -431,9 +464,9 @@ async def plan_load(
     rows: list[dict] = []
     row = listing = None
     if kind != "stt" and not (is_local(repo) and repo.lower().endswith(".gguf")):
-        listing = await _variants(caller, repo)
+        listing = await _listing(caller, repo, listings)
         rows = [r for r in as_dict(listing).get("variants") or [] if isinstance(r, dict)]
-        row = pick_variant(listing, variant)
+        row = pick_variant(listing, variant, h3_task)
         if variant and row is None and isinstance(listing, dict):
             raise ToolError(f"{repo} has no GGUF variant {variant}")
     if device in (None, "auto") and gpu_layers is not None and kind in CHAT_KINDS:

@@ -57,7 +57,7 @@ sys.meta_path.append(EditableFinder)
 
 
 def test_the_leftovers_hide_the_checkout_without_the_cli(tmp_path):
-    # Control: without this behaviour the two tests below prove nothing.
+    # Control: without this the two tests below prove nothing.
     result = _run(tmp_path, "import studio.backend.utils", leftovers = True)
     assert "No module named 'studio.backend.utils'" in result.stderr
 

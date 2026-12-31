@@ -434,7 +434,7 @@ test("the Images page (its own lazy chunk) renders the panel and loops cells thr
   assert.match(loaders, /once\(\(\) => import\("@\/features\/images"\)\)/);
   assert.match(page, /for \(let i = 0; i < runTotal; i\+\+\)/);
   assert.match(page, /return compareRequest\(compare, i, baseSeed, \{/);
-  assert.match(page, /generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\)/);
+  assert.match(page, /generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\},\s*external \? null : modelShown,?\s*\)/);
   assert.match(page, /compare\?\.onImages\(i, pending\.available\(res\.images\)\)/);
   // An archive can finish during settlement, before the recovered cell is delivered.
   const attached = page.indexOf("pendingGallery.current = pending");
@@ -998,4 +998,20 @@ test("grid metadata records the Hires fix every cell ran, in A1111 names, and dr
   const mixed = Object.fromEntries(gridRecipeFields(steps, [base({ hires }), base()], form));
   assert.equal("Hires upscale" in mixed, false);
   assert.equal("Hires upscale" in Object.fromEntries(gridRecipeFields(steps, [base()], form)), false);
+});
+
+test("a guided cell gets the model's own text by name, and none once the field was cleared", () => {
+  const seeds = { base: 1, keepRandom: false, seedFieldEmpty: false };
+  const untouched = sdxl({ prompt: "a fox", negativePrompt: "text, watermark", guidance: 1 });
+  const cfg = plan([{ axisId: "guidance", text: "1, 7" }], untouched);
+  const cell = (i: number, ctx: typeof untouched) =>
+    buildCellRequest(cfg, i, base({ prompt: ctx.prompt, guidance: 1, negative_prompt: undefined }), ctx, seeds).negative_prompt;
+  assert.deepEqual([cell(0, untouched), cell(1, untouched)], [undefined, "text, watermark"]);
+  assert.equal(cell(1, { ...untouched, negativePrompt: "", negativeCleared: true }), "");
+  assert.equal(cell(1, { ...untouched, negativePrompt: "" }), undefined);
+
+  const guided = { ...untouched, guidance: 7 };
+  const sr = plan([{ axisId: "prompt_sr", text: "watermark, logo" }], guided);
+  const swapped = buildCellRequest(sr, 1, base({ prompt: "a fox", guidance: 7, negative_prompt: undefined }), guided, seeds);
+  assert.equal(swapped.negative_prompt, "text, logo");
 });

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""gloo's worker threads. One per group: two corrupt the heap on PyTorch 2.8-2.15 (UNSLOTH_GLOO_ONE_WORKER_THREAD=0
-opts out). And a short wait at exit, or a finished run can end with "terminate called without an active exception"
-(UNSLOTH_GLOO_EXIT_WAIT=0 opts out)."""
+"""One gloo worker thread per group (two corrupt the heap on PyTorch 2.8-2.15), and a short wait at exit."""
 
 import atexit
 import functools
@@ -19,8 +17,7 @@ _waits_at_exit = False
 
 
 def _wait_at_exit():
-    """The worker thread takes the GIL to free its last all-reduce. Python 3.12 ends a thread that asks for it
-    during shutdown, which aborts the process inside a C++ destructor. Asleep, this thread lets it have the GIL before."""
+    """Sleeping releases the GIL: Python 3.12 aborts if gloo's worker requests it during shutdown."""
     global _waits_at_exit
     if not _waits_at_exit and os.environ.get("UNSLOTH_GLOO_EXIT_WAIT", "1") != "0":
         _waits_at_exit = True

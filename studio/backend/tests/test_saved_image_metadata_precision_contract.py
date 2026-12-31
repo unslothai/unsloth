@@ -23,6 +23,8 @@ from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.diffusion import DiffusionBackend
 from routes.inference import router as openai_router, studio_router
 
+from ._whole_model_files import write_whole  # noqa: E402
+
 _FRONTEND = Path(__file__).resolve().parents[2] / "frontend" / "src"
 
 # Never add to image_gallery._REQUIRED_META: older PNGs lack these and would stop listing.
@@ -127,7 +129,7 @@ def stub_runtime(monkeypatch):
     torch.Generator = _FakeGenerator
     torch.cuda = types.SimpleNamespace(is_available = lambda: False)
     torch.backends = types.SimpleNamespace(mps = None)
-    torch.inference_mode = lambda: contextlib.nullcontext()
+    torch.inference_mode = lambda mode = True: contextlib.nullcontext()
     torch_nn = _stub_package("torch.nn")
     torch_nn_functional = types.ModuleType("torch.nn.functional")
     torch_nn.functional = torch_nn_functional
@@ -188,7 +190,7 @@ def backend(stub_runtime):
 
 
 def _load(backend, tmp_path, monkeypatch, torch, **kwargs):
-    (tmp_path / "m.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "m.gguf")
     monkeypatch.setattr(backend, "_pick_device_and_dtype", lambda: ("cuda", torch.bfloat16))
     return backend.load_pipeline(
         str(tmp_path), gguf_filename = "m.gguf", family_override = "z-image", **kwargs
@@ -242,6 +244,7 @@ def test_generate_reports_the_engaged_scheme_when_it_differs_from_the_request(
     monkeypatch.setattr(
         diffusion_module, "quantize_transformer", lambda pipe, target, *, mode, **kw: engaged
     )
+    monkeypatch.setattr(diffusion_module, "gguf_is_released_model", lambda *a: True)
 
     status = _load(backend, tmp_path, monkeypatch, stub_runtime, transformer_quant = requested)
 
@@ -568,7 +571,10 @@ def test_the_recipe_popover_renders_the_build_fields():
     src = (_FRONTEND / "features" / "images" / "images-page.tsx").read_text(encoding = "utf-8")
     popover = src[src.index("function RecipePopover(") :]
     popover = popover[: popover.index("\ntype Busy")]
-    assert '<RecipeRow label="Transformer" value={image.transformer_quant} />' in popover
+    assert (
+        '<RecipeRow label="Transformer" value={formatResolvedValue("transformer_quant", image.transformer_quant)} />'
+        in popover
+    )
     assert '<RecipeRow label="File" value={image.gguf_filename} mono />' in popover
     assert '<RecipeRow label="Workflow" value={recipeWorkflowLabel(image.workflow)} />' in popover
     assert "image.speed_mode" in popover

@@ -72,7 +72,7 @@ def _trl_0_23_1_render(
     return {"prompt": prompt}
 
 
-def _render(version, inputs):
+def _render(version, inputs, **trainer):
     from unsloth.models.rl_replacements import grpo_trainer_fix_maybe_apply_chat_template
 
     source = _SOURCES[version]
@@ -83,7 +83,9 @@ def _render(version, inputs):
         "maybe_apply_chat_template": _trl_0_23_1_render,
     }
     exec(compile(textwrap.dedent(patched), "<trl>", "exec"), namespace)
-    return namespace["render"](types.SimpleNamespace(processing_class = _Tokenizer()), inputs)
+    return namespace["render"](
+        types.SimpleNamespace(processing_class = _Tokenizer(), **trainer), inputs
+    )
 
 
 def _chat(*turns):
@@ -130,3 +132,9 @@ def test_template_columns_reach_a_prompt_ending_on_a_tool_result():
     assert _render("0.23.1", [row]) == [
         "<user>17*23?<assistant>Let me compute.<tool>391[reasoning_effort=low]<assistant>"
     ]
+
+
+def test_the_row_options_win_over_a_plain_column():
+    row = {"prompt": _chat(("user", "hi")), "reasoning_effort": "high"}
+    asked = _render("0.23.1", [row], _unsloth_batch_chat_kwargs = [{"reasoning_effort": "low"}])
+    assert asked == ["<user>hi[reasoning_effort=low]<assistant>"]

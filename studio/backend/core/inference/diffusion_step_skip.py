@@ -715,7 +715,7 @@ def install_static_step_skip(
         if prior_ctx is not None or callable(getattr(type(transformer), "cache_context", None)):
             skip._ctx = _context_wrapper(skip, transformer, prior_ctx)
             slots["cache_context"] = skip._ctx
-        # Write to the instance dict: nn.Module.__setattr__ would inspect the value.
+        # nn.Module.__setattr__ would inspect the value.
         slots["forward"] = skip
         slots[_SLOT] = skip
         front_compiled_call(transformer)
@@ -774,6 +774,23 @@ def mark_step_end(pipe: Any) -> None:
     skip = _find(pipe)
     if skip is not None:
         skip.step_end()
+
+
+def pause_auto_static_skip(pipe: Any) -> bool:
+    skip = _find(pipe)
+    if skip is None or not skip.auto or not skip.armed:
+        return False
+    skip.armed = False
+    skip.reset(None)
+    return True
+
+
+def resume_auto_static_skip(pipe: Any) -> bool:
+    skip = _find(pipe)
+    if skip is None:
+        return False
+    skip.armed = True
+    return True
 
 
 def static_skip_is_auto(pipe: Any) -> bool:

@@ -27,7 +27,7 @@ def test_live_view_fetches_the_active_run_config():
 
 
 def test_live_view_fetches_as_soon_as_the_job_id_exists():
-    # The run row is inserted before events are pumped, so the job id alone gates readiness.
+    # The run row is inserted before events are pumped, so the job id gates readiness.
     src = _read("live-training-view.tsx")
     assert "if (!runtime.jobId) {" in src
     assert "[runtime.jobId, fetchedRunConfig, fetchAttempt]" in src

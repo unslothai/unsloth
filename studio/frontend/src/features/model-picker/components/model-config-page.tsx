@@ -73,7 +73,7 @@ import {
   gpuLayersPatch,
   moeCpuOffloadApplies,
   normalizeSpeculativeType,
-  readPersistedGpuMemoryMode,
+  plannedGpuMemoryMode,
   readPersistedSpeculativeType,
   resolveStagedDiffusionClassification,
   useChatRuntimeStore,
@@ -108,10 +108,12 @@ import {
 import { ChevronDownStandardIcon, ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import {
   DRAFTER_MODEL_SPEC_TYPES,
+  lacksDrafter,
   MLX_SPECULATIVE_TYPES,
   type MlxDrafter,
   mlxDrafterChoices,
   mlxSpeculativeMode,
+  offeredSpeculativeTypes,
   resolveSpeculativeType,
   SPECULATIVE_TYPE_LABELS,
 } from "@/lib/speculative-modes";
@@ -216,7 +218,7 @@ import {
   setModelConfigDraftSavedRemember,
   subscribeModelConfigDraft,
 } from "../model-config/model-config-draft";
-import { loadedConfigSignature } from "../model-config/config-signature";
+import { loadedConfigSignature, plannedMode } from "../model-config/config-signature";
 import { ggufQuantLabel } from "../model-config/model-identity";
 import {
   CACHE_RAM_LLAMA_DEFAULT,
@@ -246,7 +248,6 @@ import {
   N_PARALLEL_MIN,
   type PerModelConfig,
   SEPARATE_DRAFT_MODEL_SPEC_TYPES,
-  SPECULATIVE_TYPES,
   deletePerModelConfig,
   floorMaxSeqLength,
   isDefaultConfig,
@@ -818,7 +819,6 @@ function GpuMemorySettings({
   const mode = config.gpuMemoryMode ?? "auto";
   const isManual = mode === "manual";
   const gpuLayers = config.gpuLayers ?? GPU_LAYERS_AUTO;
-  // At Auto, llama.cpp --fit owns the layout, so MoE-offload does not apply.
   const autoLayers = isManual && gpuLayers < 0;
   // llama.cpp counts the output layer as offloadable, hence +1.
   const gpuLayersMax = layerCount != null ? layerCount + 1 : 256;
@@ -1032,7 +1032,9 @@ function GpuMemorySettings({
         </Select>
       </div>
       {!isDiffusion && (!isManual || autoLayers) && gpuDevices.length > 0 && (
-        <VramBudgetRow showMoeReserve={!isManual} />
+        <VramBudgetRow
+          showMoeReserve={plannedGpuMemoryMode(mode, gpuLayers, config.selectedGpuIds) === "auto"}
+        />
       )}
       {!isDiffusion && isManual && (
         <>
@@ -1567,12 +1569,15 @@ function ParallelSlotsRow({
   hint,
   focusOnMount = false,
   served = null,
+  loaded = null,
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
   hint: TranslationKey;
   focusOnMount?: boolean;
   served?: number | null;
+  /** The number set by hand for the running model, and the number it runs with. */
+  loaded?: { asked: number; running: number } | null;
 }) {
   const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -1592,6 +1597,11 @@ function ParallelSlotsRow({
       <div className="flex min-w-0 items-center gap-1.5">
         <span className={LABEL_CLASS}>{t("modelConfigPage.parallel.label")}</span>
         <InfoHint>{t(hint)}</InfoHint>
+        {loaded && loaded.asked === config.nParallel && loaded.running !== loaded.asked && (
+          <span className="text-ui-11 text-muted-foreground">
+            {t("modelConfigPage.parallel.inUse", { value: loaded.running })}
+          </span>
+        )}
       </div>
       <input
         ref={inputRef}
@@ -2238,6 +2248,25 @@ function useEngramTables(source: EngramTableSource | null): EngramTableListing |
   return listing;
 }
 
+function useDrafterKinds(source: EngramTableSource | null): string[] | null {
+  const [kinds, setKinds] = useState<string[] | null>(null);
+  const repoId = source?.repoId ?? null;
+  const hfToken = source?.hfToken ?? null;
+  const variantsVersion = useGgufVariantsCacheVersion(repoId);
+  useEffect(() => {
+    setKinds(null);
+    if (!repoId) return;
+    const controller = new AbortController();
+    listGgufVariants(repoId, hfToken || undefined, { signal: controller.signal })
+      .then((response) => {
+        if (!controller.signal.aborted) setKinds(response.drafter_kinds ?? null);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [repoId, hfToken, variantsVersion]);
+  return kinds;
+}
+
 function EngramTableRow({
   config,
   update,
@@ -2448,6 +2477,7 @@ function GgufAdvancedSettings({
   served: {
     kvCacheDtype: string | null;
     parallelSlots: number | null;
+    slotsByHand: { asked: number; running: number } | null;
     nBatch: number | null;
     nUbatch: number | null;
   } | null;
@@ -2456,6 +2486,8 @@ function GgufAdvancedSettings({
   const batchAdviceId = useId();
   const ubatchAdviceId = useId();
   const llamaBackend = useLlamaCppBackend();
+  const speculativeMode = config.speculativeType ?? speculativeFallback;
+  const drafterKinds = useDrafterKinds(engramSource);
   // llama-server asserts batch >= 2 and >= slot count, so the loader raises batch to max(slots, 2).
   const batchFloor = Math.max(2, config.nParallel ?? 2);
   const batchBelowFloor = config.nBatch != null && config.nBatch < batchFloor;
@@ -2543,7 +2575,7 @@ function GgufAdvancedSettings({
           </InfoHint>
         </div>
         <Select
-          value={config.speculativeType ?? speculativeFallback}
+          value={speculativeMode}
           onValueChange={(v) =>
             update({
               speculativeType: v,
@@ -2565,7 +2597,7 @@ function GgufAdvancedSettings({
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-            {SPECULATIVE_TYPES.map((type) => (
+            {offeredSpeculativeTypes(drafterKinds, speculativeMode).map((type) => (
               <SelectItem key={type} value={type}>
                 {type === "auto"
                   ? t("modelConfigPage.common.auto")
@@ -2577,6 +2609,13 @@ function GgufAdvancedSettings({
           </SelectContent>
         </Select>
       </div>
+      {lacksDrafter(speculativeMode, drafterKinds) && (
+        <p className="text-ui-11 text-amber-500">
+          {t("modelConfigPage.speculative.noDrafter", {
+            drafter: SPECULATIVE_TYPE_LABELS[speculativeMode as "dspark" | "dflash"],
+          })}
+        </p>
+      )}
 
       {showDraftTokens && (
         <div className={ROW_CLASS}>
@@ -2656,6 +2695,7 @@ function GgufAdvancedSettings({
         hint={GGUF_PARALLEL_HINT}
         focusOnMount={focusParallelSlots}
         served={served?.parallelSlots}
+        loaded={served?.slotsByHand}
       />
 
       {!isDiffusion && (
@@ -3081,16 +3121,18 @@ function ExtraArgsRow({
     };
   }, []);
 
+  const { tokens } = parseExtraArgs(text);
   const diagnostics = diagnoseExtraArgs(text, catalog, {
     gpuSelectionActive: config.selectedGpuIds != null,
-    manualGpuMemory: config.gpuMemoryMode === "manual",
+    // On one GPU, Manual with Auto layers loads as Default, which keeps the offload flags.
+    manualGpuMemory: plannedMode({ ...config, llamaExtraArgs: tokens }) === "manual",
     gpuLayers: config.gpuLayers,
     // A clamping build serves one slot, so Slots must not raise the floor.
     batchFloor: effectiveBatchFloor(config.nParallel, catalog),
     keepResident: modelMemory?.keepResident ?? false,
     noRamReserve: modelMemory?.noRamReserve ?? false,
   });
-  const tokenCount = parseExtraArgs(text).tokens.length;
+  const tokenCount = tokens.length;
 
   const loadable = extraArgsAreLoadable(diagnostics);
   useEffect(() => {
@@ -3370,8 +3412,6 @@ export function ModelConfigPage({
     [draftKey],
   );
   const [speculativeFallback] = useState(readPersistedSpeculativeType);
-  // Only "manual" is persisted, so absent means the standing preference, not Auto.
-  const [gpuMemoryModeFallback] = useState(readPersistedGpuMemoryMode);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [extraArgsLoadable, setExtraArgsLoadable] = useState(true);
   // A load before the server-row read lands would send none of its settings.
@@ -3969,7 +4009,7 @@ export function ModelConfigPage({
   }, [resolvedIsDiffusion]);
   const fixedLayerPin = fixedLayerContextPin({
     isGguf: target.isGguf === true && !onManagedEngine,
-    gpuMemoryMode: loadableConfig.gpuMemoryMode ?? gpuMemoryModeFallback,
+    gpuMemoryMode: loadableConfig.gpuMemoryMode ?? "auto",
     gpuLayers: loadableConfig.gpuLayers,
     customContextLength: loadableConfig.customContextLength,
     activeLoadedContext,
@@ -3979,8 +4019,7 @@ export function ModelConfigPage({
     fixedLayerPin != null
       ? { ...loadableConfig, customContextLength: fixedLayerPin }
       : loadableConfig;
-  const runtimeGpuMemoryMode =
-    runtimeConfig.gpuMemoryMode ?? gpuMemoryModeFallback;
+  const runtimeGpuMemoryMode = runtimeConfig.gpuMemoryMode ?? "auto";
   // Classification is tri-state: an unclassified GGUF may be DiffusionGemma.
   const pricingResident = isActiveModel && atBaseline && !budgetReloadRequired && !targetIsMlx;
   const memoryEstimateRequest =
@@ -4417,7 +4456,7 @@ export function ModelConfigPage({
     const effectiveFixedLayerPin = fixedLayerContextPin({
       isGguf:
         target.isGguf === true && !ggufOnManagedEngine(true, effectiveConfig.engine),
-      gpuMemoryMode: effectiveConfig.gpuMemoryMode ?? gpuMemoryModeFallback,
+      gpuMemoryMode: effectiveConfig.gpuMemoryMode ?? "auto",
       gpuLayers: effectiveConfig.gpuLayers,
       customContextLength: effectiveConfig.customContextLength,
       activeLoadedContext,
@@ -5017,6 +5056,10 @@ export function ModelConfigPage({
                           loadedConfig?.kvCacheDtype == null ? effectiveKv : null,
                         parallelSlots:
                           loadedConfig?.nParallel == null ? loadedParallelSlots : null,
+                        slotsByHand:
+                          loadedConfig?.nParallel != null && loadedParallelSlots != null
+                            ? { asked: loadedConfig.nParallel, running: loadedParallelSlots }
+                            : null,
                         nBatch: loadedConfig?.nBatch == null ? loadedEffectiveNBatch : null,
                         nUbatch:
                           loadedConfig?.nUbatch == null ? loadedEffectiveNUbatch : null,

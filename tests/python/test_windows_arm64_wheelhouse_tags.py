@@ -22,6 +22,9 @@ STACK_SRC = STACK_PY.read_text(encoding = "utf-8")
 EXTRAS_SRC = (REPO_ROOT / "studio" / "backend" / "requirements" / "extras.txt").read_text(
     encoding = "utf-8"
 )
+ON_DEMAND_SRC = (REPO_ROOT / "studio" / "backend" / "requirements" / "on-demand.txt").read_text(
+    encoding = "utf-8"
+)
 
 MAJOR, MINOR = sys.version_info[:2]
 TAG = f"cp{MAJOR}{MINOR}"
@@ -355,10 +358,23 @@ class TestAHostedOptionalIsActuallyInstalled:
     def test_no_other_platform_is_touched(self, ips, monkeypatch):
         monkeypatch.setattr(ips, "_is_win_arm64_interpreter", lambda: False)
         monkeypatch.setattr(ips, "_wheelhouse_best_version", lambda name, floor: "9.9.9")
+        monkeypatch.setattr(ips, "_installed_distribution_version", lambda name: "0.1.9")
         monkeypatch.setattr(
             ips, "pip_install_try", lambda *a, **kw: pytest.fail("installed off win_arm64")
         )
         ips._install_wheelhouse_optionals()
+
+    @pytest.mark.parametrize("windows, installed", [(True, None), (True, "0.1.9"), (False, None)])
+    def test_an_x64_python_on_windows_arm64_gets_the_x64_sqlite_vec(
+        self, ips, monkeypatch, windows, installed
+    ):
+        calls = []
+        monkeypatch.setattr(ips, "IS_WINDOWS", windows)
+        monkeypatch.setattr(ips, "_is_win_arm64_interpreter", lambda: False)
+        monkeypatch.setattr(ips, "_installed_distribution_version", lambda name: installed)
+        monkeypatch.setattr(ips, "pip_install_try", lambda label, *a, **kw: calls.append(a) or True)
+        ips._install_wheelhouse_optionals()
+        assert calls == ([("--no-deps", "sqlite-vec==0.1.9")] if windows and not installed else [])
 
     def test_a_failed_optional_does_not_fail_the_install(self, ips, monkeypatch):
         self._calls(ips, monkeypatch, {"sqlite-vec": "0.1.9"}, install_ok = False)
@@ -504,9 +520,10 @@ class TestAHostedWheelMustAlsoSatisfyThePin:
 
     def test_the_floors_name_the_pins_they_were_read_from(self, ips):
         for blocker, (specifier, package, version) in ips.WINDOWS_ARM64_BLOCKER_FLOORS.items():
-            assert re.search(rf"(?m)^{re.escape(package)}=={re.escape(version)}\b", EXTRAS_SRC), (
-                f"{blocker}'s floor {specifier} was read from {package}=={version}, which "
-                f"extras.txt no longer pins -- re-read that release's metadata"
+            pin = rf"(?m)^{re.escape(package)}=={re.escape(version)}\b"
+            assert re.search(pin, EXTRAS_SRC + "\n" + ON_DEMAND_SRC), (
+                f"{blocker}'s floor {specifier} was read from {package}=={version}, which neither "
+                f"extras.txt nor on-demand.txt pins now -- re-read that release's metadata"
             )
             assert ips._canonical_dist_name(blocker) == blocker, "keys are canonical"
 
@@ -1013,6 +1030,16 @@ class TestUvConfigurationFilesDecideWherePyPIIs:
             ("https://pypi.org.corp.example/simple", False, "a subdomain lookalike"),
             ("https://packages.example/api/pypi/pypi.org/simple", False, "the name in the path"),
             ("https://test.pypi.org/simple", False, "TestPyPI does not carry these packages"),
+            (
+                "https://tuna.mirrors.cernet.edu.cn/pypi/web/simple",
+                True,
+                "the installers' own fallback mirror copies PyPI",
+            ),
+            (
+                "https://tuna.mirrors.cernet.edu.cn/pytorch/whl/cpu",
+                False,
+                "that host's PyTorch index",
+            ),
             ("pypi.org/simple", False, "no scheme, no host"),
             ("", False, "empty"),
         ],

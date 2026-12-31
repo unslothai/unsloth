@@ -143,7 +143,7 @@ export function pickerSearchMatches(
   return compactHaystackHasTerms(compactSearchHaystack(...aliases, label), terms);
 }
 
-// Digits must be separator-bounded so "16" is never read from "bf16".
+// Separators must bound digits: never read "16" from "bf16".
 const PARAM_RE = /(?:^|[-_/. ])[eE]?(\d+(?:\.\d+)?)\s*[bB](?=$|[-_./ ])/;
 
 export function paramsFromId(id: string): number | undefined {
@@ -153,7 +153,7 @@ export function paramsFromId(id: string): number | undefined {
   return Number.isFinite(billions) && billions > 0 ? billions * 1e9 : undefined;
 }
 
-// ~Q2_K: the fit check asks whether a model can run at all.
+// ~Q2_K: the fit check asks if a model can run at all.
 const MIN_QUANT_BYTES_PER_PARAM = 0.4;
 
 export function estimateQuantBytes(params: number): number {
@@ -170,6 +170,7 @@ export function fitsDevice(opts: {
   gpuCount?: number;
   mediaLoad?: boolean;
   hostPooledMemory?: boolean;
+  largestMediaGb?: number;
 }): boolean {
   const {
     sizeBytes,
@@ -181,18 +182,20 @@ export function fitsDevice(opts: {
     gpuCount,
     mediaLoad,
     hostPooledMemory,
+    largestMediaGb,
   } = opts;
   const anyBudget =
     Math.max(0, gpuGb ?? 0) > 0 || Math.max(0, systemRamGb ?? 0) > 0;
   if (!anyBudget) return !budgetKnown;
   if (sizeBytes && sizeBytes > 0) {
     if (mediaLoad) {
-      // No RAM tier on a host pool: diffusion offload frees nothing there.
+      // Diffusion offload frees nothing on a host pool.
       return (
         classifyMediaGgufFit(
           sizeBytes,
           gpuGb ?? 0,
           hostPooledMemory ? 0 : (systemRamGb ?? 0),
+          largestMediaGb,
         ) !== "oom"
       );
     }
@@ -254,6 +257,7 @@ export function hfModelFitsDevice(
     mediaLoad?: boolean;
     hostPooledMemory?: boolean;
     audioCppCardGb?: number;
+    mediaGgufMaxGb?: Readonly<Record<string, number>>;
   } = {},
 ): boolean {
   if (
@@ -294,7 +298,8 @@ export function hfModelFitsDevice(
     budgetFraction: opts.budgetFraction,
     gpuCount: opts.gpuCount,
     mediaLoad: opts.mediaLoad,
-    // For llama.cpp, free RAM excludes the GPU pool; an iGPU can still use the rest.
+    largestMediaGb: isGguf ? opts.mediaGgufMaxGb?.[model.id.toLowerCase()] : undefined,
+    // llama.cpp free RAM excludes the GPU pool; an iGPU can use the rest.
     hostPooledMemory:
       isMlxId(model.id) || (opts.hostPooledMemory && (!isGguf || opts.mediaLoad)),
   });
@@ -319,7 +324,7 @@ export function loadScopedGpu<
   return {
     ...gpu,
     memoryTotalGb: deviceGb,
-    // Must be 1, or the per-card reserve is charged once per host GPU.
+    // Must be 1, else the per-card reserve is charged per host GPU.
     deviceCount: 1,
     // The folded flag keeps GTT subtracted on a Linux ROCm APU.
     systemRamAvailableGb: hostPooledLoadDevice(gpu)
@@ -341,7 +346,7 @@ export function withMediaLoadRam<
   const hostGb = (gpu.systemRamAvailableHostGb ?? gpu.systemRamAvailableGb) + freed;
   return {
     ...gpu,
-    // Use the host reading: the pool-free one may have been floored at 0.
+    // Use host reading: the pool-free one may be floored at 0.
     systemRamAvailableGb: Math.max(0, hostGb - (gpu.sharedHostPoolGb ?? 0)),
     systemRamAvailableHostGb: hostGb,
     // Added once, however often a caller asks.
@@ -356,7 +361,7 @@ function hostPooledLoadDevice(gpu: {
   return gpu.loadDeviceSharesHostMemory ?? gpu.loadDeviceSharedMemory === true;
 }
 
-/** Shared by both search lists, or the curated toggle leaks an oversized row. */
+/** Shared by both search lists, else curated toggle leaks oversized rows. */
 export function searchRowFitsDevice<
   G extends {
     available: boolean;
@@ -386,6 +391,7 @@ export function searchRowFitsDevice<
     budgetFraction?: number;
     gpuCount?: number;
     hostPooledMemory?: boolean;
+    mediaGgufMaxGb?: Readonly<Record<string, number>>;
   },
 ): boolean {
   const source = loadScopedGpu(
@@ -404,6 +410,7 @@ export function searchRowFitsDevice<
       gpuCount: source.deviceCount ?? opts.gpuCount,
       mediaLoad: opts.diffusionLoad,
       hostPooledMemory: opts.hostPooledMemory,
+      mediaGgufMaxGb: opts.mediaGgufMaxGb,
     },
   );
 }
@@ -545,7 +552,7 @@ export function curatedBudget(
     : undefined;
 }
 
-/** Over-budget text; rounds so the shown size always reads above the shown budget. */
+/** Over-budget text; rounds so shown size always exceeds shown budget. */
 export function curatedBudgetText(
   est: number,
   gpuGb: number,
@@ -610,4 +617,20 @@ export function chatGgufFit(
       : gpu.unifiedLoadBudgetGb,
   });
   return fit === "fits" ? null : fit;
+}
+
+export function leadRows<T extends { id: string }>(
+  leadIds: readonly string[] | undefined,
+  rows: T[],
+): T[] {
+  if (!leadIds?.length) return rows;
+  const place = new Map(leadIds.map((id, i) => [id.toLowerCase(), i]));
+  const lead = rows
+    .filter(({ id }) => place.has(id.toLowerCase()))
+    .sort(
+      (a, b) =>
+        (place.get(a.id.toLowerCase()) ?? 0) -
+        (place.get(b.id.toLowerCase()) ?? 0),
+    );
+  return [...lead, ...rows.filter(({ id }) => !place.has(id.toLowerCase()))];
 }

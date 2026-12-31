@@ -209,11 +209,11 @@ def _matching_families(trl_module, tokenizer, template, kind):
     )
     if key in _matches:
         return _matches[key]
-    from unsloth.import_fixes import _repaired_chat_template
+    from unsloth._chat_template_repairs import repaired_chat_template
 
     # The repair at load may render differently on purpose, so the probes below would miss its original.
     for name, known in _known_templates(trl_module):
-        if known != template and _repaired_chat_template(known) == template:
+        if known != template and repaired_chat_template(known) == template:
             _matches[key] = [(name, known)]
             return _matches[key]
     signature_of = _completion_signature if kind == "completion" else _conversation_signature

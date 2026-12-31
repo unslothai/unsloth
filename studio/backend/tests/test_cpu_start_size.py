@@ -45,11 +45,7 @@ def _no_switch(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DIFFUSION_CPU_START_SIZE", raising = False)
 
 
-@pytest.mark.parametrize(
-    "build, expected", [("cpu", {"width": 512, "height": 512}), ("vulkan", None)]
-)
-def test_a_real_load_on_a_cpu_torch_answers_by_where_it_renders(monkeypatch, build, expected):
-    """PyTorch sees no card on either host; only the load knows the Vulkan one."""
+def _load(monkeypatch, build):
     backend = SdCppDiffusionBackend(
         engine = types.SimpleNamespace(binary = "/b/sd-cli", version = lambda **_: "x")
     )
@@ -76,9 +72,39 @@ def test_a_real_load_on_a_cpu_torch_answers_by_where_it_renders(monkeypatch, bui
         hf_token = None,
         _load_token = 1,
     )
-    status = backend.status()
+    return backend.status()
+
+
+@pytest.mark.parametrize(
+    "build, expected", [("cpu", {"width": 512, "height": 512}), ("vulkan", None)]
+)
+def test_a_real_load_on_a_cpu_torch_answers_by_where_it_renders(monkeypatch, build, expected):
+    """PyTorch sees no card on either host; only the load knows the Vulkan one."""
+    status = _load(monkeypatch, build)
     assert status["loaded"] and status["device"] == build
     assert status["default_size"] == expected
+
+
+@pytest.mark.parametrize(
+    "torch, chip, virtual, device",
+    [
+        (None, True, False, "mps"),
+        (None, True, True, "cpu"),
+        (None, False, False, "cpu"),
+        (object(), True, False, "cpu"),
+    ],
+)
+def test_a_mac_without_pytorch_answers_for_its_graphics_chip(
+    monkeypatch, torch, chip, virtual, device
+):
+    """The engine drew on Metal, but the load was called a processor's and started at 512 x 512."""
+    args = bk.sd_cpp_args_mod
+    monkeypatch.setattr(args, "torch_spec", lambda: torch, raising = False)
+    monkeypatch.setattr(args, "apple_silicon_machine", lambda: chip)
+    monkeypatch.setattr(args, "metal_is_paravirtual", lambda: virtual)
+    status = _load(monkeypatch, "cpu")
+    assert status["device"] == device
+    assert (status["default_size"] is None) is (device == "mps")
 
 
 @pytest.mark.parametrize("family", LOOKED_AT)

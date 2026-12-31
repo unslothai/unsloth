@@ -4,7 +4,14 @@
 import json
 import warnings as python_warnings
 
-from .cells import cell_text, content_text, join_question_options, only_text_parts, system_cells
+from .cells import (
+    cell_text,
+    content_text,
+    join_question_options,
+    only_text_parts,
+    paragraph_needs_options,
+    system_cells,
+)
 from .format_detection import detect_dataset_format, detect_multimodal_dataset, detect_custom_format_heuristic
 from .iterable import is_streaming_dataset
 from .model_mappings import MODEL_TO_TEMPLATE_MAPPER
@@ -96,9 +103,20 @@ def _chat_template_kwargs() -> dict:
     }
 
 
-def get_tokenizer_chat_template(tokenizer, model_name):
+def _import_chat_template():
+    from utils.security.dataset_media import restore_after_unsloth_import
+
     try:
         from unsloth.chat_templates import get_chat_template
+
+        return get_chat_template
+    finally:
+        restore_after_unsloth_import()
+
+
+def get_tokenizer_chat_template(tokenizer, model_name):
+    try:
+        get_chat_template = _import_chat_template()
     except ImportError:
         return tokenizer
 
@@ -149,7 +167,7 @@ def get_training_chat_template(tokenizer, model_name, final_format):
     if final_format != "alpaca":
         return tokenizer
     try:
-        from unsloth.chat_templates import get_chat_template
+        get_chat_template = _import_chat_template()
         tokenizer = get_chat_template(
             tokenizer,
             chat_template = "alpaca",
@@ -878,8 +896,10 @@ def apply_chat_template_to_dataset(
             warnings.append(f"Applying custom format mapping: {custom_format_mapping}")
             is_user_provided = dataset_info.get("custom_format_mapping") is not None
 
+            paragraph = paragraph_needs_options(dataset, custom_format_mapping)
+
             def _apply_custom_mapping(examples):
-                examples = join_question_options(examples, custom_format_mapping)
+                examples = join_question_options(examples, custom_format_mapping, paragraph)
                 conversations = []
                 num_examples = len(examples[list(examples.keys())[0]])
 

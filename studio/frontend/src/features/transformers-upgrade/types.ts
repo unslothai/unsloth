@@ -18,7 +18,6 @@ export interface TransformersUpgradeCheck {
   latestTierActive: boolean;
   forces16Bit: boolean;
   sidecarKeeps4Bit?: boolean;
-  /** Installing would remove 4-bit resume. */
   installBreaksExactResume: boolean;
 }
 

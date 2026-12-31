@@ -13,6 +13,7 @@ import {
   getChatMessage,
   getChatProject,
   getChatThread,
+  isChatNotArchived,
   listChatImportLedger,
   listChatMessages,
   listChatProjects,
@@ -41,10 +42,11 @@ import type {
 } from "../types";
 import {
   isChatThreadDeleted,
-  markChatThreadDeleted,
   markChatThreadsDeleted,
+  noteThreadsListed,
 } from "./chat-thread-tombstones";
 import { ThreadRecordWriteCoordinator } from "./thread-record-write-coordinator";
+import { isThreadIncognito } from "./incognito-threads";
 // eslint-disable-next-line no-restricted-imports -- this file is in the startup cycle; the chat barrel closes it.
 import { setForkBoundary } from "../stores/fork-boundary-store";
 
@@ -71,22 +73,9 @@ function withStopReason(message: MessageRecord): MessageRecord {
   return metadata === message.metadata ? message : { ...message, metadata } as MessageRecord;
 }
 
-// Incognito is tagged at thread creation, never read from the live toggle.
-const incognitoThreadIds = new Set<string>();
+export { isThreadIncognito, markThreadIncognito, unmarkThreadIncognito } from "./incognito-threads";
 
-export function markThreadIncognito(threadId: string): void {
-  incognitoThreadIds.add(threadId);
-}
-
-export function unmarkThreadIncognito(threadId: string): void {
-  incognitoThreadIds.delete(threadId);
-}
-
-export function isThreadIncognito(threadId: string): boolean {
-  return incognitoThreadIds.has(threadId);
-}
-
-// Read live: initialize() clears newThreadId before persisting the thread.
+// Read live: initialize() clears newThreadId before persisting thread.
 const newThreadIdSources = new Set<() => string | null | undefined>();
 const writtenThreadIds = new Set<string>();
 
@@ -99,7 +88,7 @@ export function registerNewThreadIdSource(
   };
 }
 
-function isPendingNewThread(threadId: string): boolean {
+export function isPendingNewThread(threadId: string): boolean {
   if (writtenThreadIds.has(threadId)) return false;
   for (const source of newThreadIdSources) {
     if (source() === threadId) return true;
@@ -114,14 +103,14 @@ type ThreadListArgs = {
   includeArchived?: boolean;
 };
 
-// Perf hint only; the server ledger chat_legacy_imports is authoritative.
+// Perf hint only; server ledger chat_legacy_imports is authoritative.
 const LEGACY_CHAT_IMPORT_KEY = "unsloth_chat_legacy_imported_to_studio_db";
 
 let legacyChatImportPromise: Promise<void> | null = null;
 
 let legacyChatImportGeneration = 0;
 
-// Deletes tombstone before removing the row, so a confirmed delete beats a later save.
+// Deletes tombstone before row removal, so a confirmed delete beats a later save.
 const threadRecordWrites = new ThreadRecordWriteCoordinator(
   (threadId) =>
     new Error(
@@ -132,10 +121,10 @@ const threadRecordWrites = new ThreadRecordWriteCoordinator(
 
 const initializingThreadRecords = new Map<string, Promise<void>>();
 
-// assistant-ui caches a resolved initialize(), so retry failed creators here.
+// assistant-ui caches resolved initialize(), so retry failed creators here.
 const failedThreadRecordByThreadId = new Map<string, () => Promise<void>>();
 
-// Bumped by a history clear so a retried creator cannot resurrect a thread.
+// Bumped by history clear so a retried creator can't resurrect a thread.
 let threadRecordClearEpoch = 0;
 
 export function awaitStoredChatThreadWrites(threadId: string): Promise<void> {
@@ -292,7 +281,7 @@ function sortMessages(messages: MessageRecord[]): MessageRecord[] {
 }
 
 export function isExpectedBackgroundChatStorageError(error: unknown): boolean {
-  // Match the transport marker, not the copy text, which may change.
+  // Match the marker, not the copy text.
   if (
     error instanceof Error &&
     (error as { unslothTransportFailure?: boolean }).unslothTransportFailure ===
@@ -473,7 +462,7 @@ async function applyLegacyThreadBackfill(
       ...backendThread,
       ...patch,
     };
-    // Bump after the patch commits so a mid-flight listing re-reads.
+    // Bump after patch commits so a mid-flight listing re-reads.
     legacyChatImportGeneration += 1;
     return updated;
   } catch {
@@ -507,7 +496,7 @@ async function dexieIsEmpty(): Promise<boolean> {
     const [threadCount, messageCount] = counts;
     return threadCount === 0 && messageCount === 0;
   } catch {
-    // false forces the slow path, which throws and resets the promise for retry.
+    // false forces the slow path: it throws, resetting the promise for retry.
     return false;
   }
 }
@@ -588,7 +577,7 @@ async function importLegacyChatsIfNeeded(): Promise<void> {
       } else {
         const saved = await saveLegacyChatThread(thread);
         if (!saved) {
-          // Record deletions in the ledger too, or stale Dexie copies keep retrying the import.
+          // Record deletions in ledger too, or stale Dexie copies keep retrying import.
           newlyImportedIds.push(thread.id);
           continue;
         }
@@ -622,7 +611,7 @@ async function importLegacyChatsIfNeeded(): Promise<void> {
     } catch {
       return;
     }
-    // Older backends lack the ledger (404/405/501); leave the hint unset.
+    // Older backends lack the ledger (404/405/501): leave hint unset.
     if (result.supported) {
       markLegacyChatImportDone();
     }
@@ -639,7 +628,7 @@ async function importLegacyChatsIfNeeded(): Promise<void> {
 export type StoredChatThreadReadResult = {
   thread: ThreadRecord | undefined;
   cacheable: boolean;
-  /** The backend was not reached, so what it holds may be newer. */
+  /** Backend not reached, so its copy may be newer. */
   unread?: boolean;
 };
 
@@ -650,7 +639,8 @@ export async function getStoredChatThreadReadResult(
   if (isThreadIncognito(threadId)) {
     return { thread: undefined, cacheable: true };
   }
-  if (isChatThreadDeleted(threadId)) {
+  const askedAt = Date.now();
+  if (isChatThreadDeleted(threadId, askedAt)) {
     return { thread: undefined, cacheable: true };
   }
   if (isPendingNewThread(threadId)) {
@@ -662,7 +652,7 @@ export async function getStoredChatThreadReadResult(
   );
   let backendThread: ThreadRecord | null;
   try {
-    // Bounded: a never-answering GET would stay open for the page's life.
+    // Bounded: an unanswered GET would stay open for the page's life.
     backendThread = await getChatThread(threadId, {
       bounded: options.bounded,
       timeoutMs: options.timeoutMs,
@@ -675,6 +665,7 @@ export async function getStoredChatThreadReadResult(
     }
     throw error;
   }
+  if (backendThread) noteThreadsListed([threadId], askedAt);
   if (backendThread && !isChatThreadDeleted(backendThread.id)) {
     return {
       thread: await backfillLegacyThreadFields(backendThread, legacyThread),
@@ -738,7 +729,7 @@ async function retryFailedThreadRecord(
   }
   if (createRecord) {
     failedThreadRecordByThreadId.delete(threadId);
-    // Rethrows: undefined reads as "no row" and callers would drop their patch.
+    // Rethrows: undefined reads as "no row", so callers would drop patches.
     await trackStoredChatThreadRecord(threadId, createRecord);
   } else {
     await awaitStoredChatThreadWrites(threadId);
@@ -746,7 +737,7 @@ async function retryFailedThreadRecord(
   return (await getChatThread(threadId)) ?? undefined;
 }
 
-/** null means absent, undefined unreachable; never falls back to the legacy row. */
+/** null is absent, undefined unreachable; never falls back to legacy row. */
 export async function readBackendChatThread(
   threadId: string,
 ): Promise<ThreadRecord | null | undefined> {
@@ -767,7 +758,7 @@ async function publishForkBoundary(
   if (thread.forkBoundaryMessageId && inherited.size > 0) {
     // The anchor resolved against these messages.
   } else if (thread.forkBoundaryMessageId) {
-    // Parallel reads may disagree, so re-read rather than blank the divider.
+    // Parallel reads may disagree: re-read rather than blank the divider.
     const fresh = await getChatThread(thread.id).catch(() => undefined);
     if (!fresh) return;
     inherited = inheritedMessageIds(fresh.forkBoundaryMessageId, messages);
@@ -782,7 +773,7 @@ async function publishForkBoundary(
   );
 }
 
-/** The anchor and its ancestors, since edits can branch the anchor off screen. */
+/** The anchor and its ancestors: edits can branch the anchor off screen. */
 function inheritedMessageIds(
   anchorId: string | null | undefined,
   messages: readonly MessageRecord[],
@@ -808,6 +799,8 @@ type StoredChatMessagesRead = {
   messages: MessageRecord[];
   fromBackend: boolean;
   backendMessages?: MessageRecord[];
+  revision?: number;
+  source?: string;
 };
 
 export async function readStoredChatMessages(
@@ -820,15 +813,24 @@ export async function readStoredChatMessages(
     () => db.messages.where("threadId").equals(threadId).toArray(),
     [] as MessageRecord[],
   );
+  let revision: number | undefined;
+  let source: string | undefined;
   const [backendThread, backendMessages] = await Promise.all([
     getChatThread(threadId, { share: true }).catch(() => undefined),
-    listChatMessages(threadId).catch((error) => {
+    listChatMessages(threadId, {
+      onRevision: (value, origin) => {
+        revision = value;
+        source = origin;
+      },
+    }).catch((error) => {
       if (legacyMessages.length > 0) {
         return undefined;
       }
       throw error;
     }),
   ]);
+  // The parallel thread read can predate a fork's new source or boundary.
+  if (!backendThread || backendThread.forkBoundaryMessageId) revision = undefined;
   // No list means a failed read, not an empty thread.
   if (backendThread && backendMessages) {
     void publishForkBoundary(backendThread, backendMessages);
@@ -849,6 +851,7 @@ export async function readStoredChatMessages(
       messages: merged.messages,
       fromBackend: true,
       backendMessages,
+      ...(legacyMessages.length === 0 && revision !== undefined && { revision, source }),
     };
   }
   if (
@@ -912,7 +915,7 @@ function orStopped<T>(work: Promise<T>, signal: AbortSignal | undefined): Promis
   return Promise.race([work, stopped]).finally(() => signal.removeEventListener("abort", stop));
 }
 
-/** The saved reply or undefined; retries, then throws, so a failed read never passes as "not saved". */
+/** Undefined means not saved; a failed read retries, then throws. */
 export async function getSettledReply(
   threadId: string,
   messageId: string,
@@ -937,6 +940,7 @@ export async function listStoredChatThreads(
   args: ThreadListArgs = {},
 ): Promise<ThreadRecord[]> {
   const importGenerationBeforeRead = legacyChatImportGeneration;
+  const askedAt = Date.now();
   const [legacyThreads, backendResult] = await Promise.all([
     listLegacyThreads(args),
     listChatThreads(args).then(
@@ -951,11 +955,12 @@ export async function listStoredChatThreads(
     "threads" in backendResult ? backendResult.threads : undefined;
   if (backendThreads) {
     await importLegacyChatsIfNeeded().catch(() => undefined);
-    // Point imports commit before the generation bump, so wait on in-flight ones.
+    // Point imports commit before the generation bump: await in-flight ones.
     await Promise.allSettled([...pendingLegacyThreadImports]);
     if (legacyChatImportGeneration !== importGenerationBeforeRead) {
       backendThreads = await listChatThreads(args).catch(() => backendThreads);
     }
+    noteThreadsListed((backendThreads ?? []).map(({ id }) => id), askedAt);
   }
   const includeLegacyOnly =
     !backendThreads ||
@@ -1063,6 +1068,7 @@ export async function deleteStoredChatProject(
 export async function moveStoredChatItemToProject(
   item: { type: "single" | "compare"; id: string },
   projectId: string | null,
+  options: { ifDeleted?: string } = {},
 ): Promise<MovedFiles[]> {
   const threads: Pick<ThreadRecord, "id" | "projectId">[] =
     item.type === "single"
@@ -1073,7 +1079,7 @@ export async function moveStoredChatItemToProject(
   const done: typeof threads = [];
   for (const thread of threads) {
     try {
-      const files = (await updateStoredChatThread(thread.id, { projectId }))?.movedFiles;
+      const files = (await updateStoredChatThread(thread.id, { projectId }, options))?.movedFiles;
       if (files) moved.push(files);
       done.push(thread);
     } catch (error) {
@@ -1146,7 +1152,7 @@ export function clearServerOwnedChatMessages(): void {
 }
 
 function forgetChatThread(threadId: string): void {
-  markChatThreadDeleted(threadId);
+  markChatThreadsDeleted([threadId]);
   clearServerOwnedChatMessages();
 }
 
@@ -1157,6 +1163,7 @@ function forgetChatThreads(threadIds: string[]): void {
 
 export async function saveStoredChatMessage(
   incoming: MessageRecord,
+  thread?: Promise<ThreadRecord | undefined>,
 ): Promise<MessageRecord> {
   const message = withStopReason(incoming);
   if (isThreadIncognito(message.threadId)) return message;
@@ -1168,7 +1175,7 @@ export async function saveStoredChatMessage(
     rememberRejectedPayload(message.threadId, message.id, payload);
     return message;
   }
-  await ensureStoredChatThread(message.threadId);
+  await (thread ?? ensureStoredChatThread(message.threadId));
   try {
     return await saveChatMessage(message, { coalesce: true });
   } catch (error) {
@@ -1194,10 +1201,10 @@ export async function syncStoredChatMessages(
   if (isChatThreadDeleted(threadId)) return [];
   await ensureStoredChatThread(threadId);
   const synced = await syncChatMessages(threadId, messages.map(withStopReason), options);
-  // Only on actual deletions; ordinary syncs would wipe the cache.
+  // Only on real deletions; ordinary syncs would wipe the cache.
   if (options.pruneMissing || (options.deletedMessageIds?.length ?? 0) > 0) {
     clearServerOwnedChatMessages();
-    // Deleting the divider's message moves it; nothing else re-reads the thread.
+    // Deleting the divider's message moves it; nothing else re-reads thread.
     const thread = await getChatThread(threadId).catch(() => undefined);
     if (thread) await publishForkBoundary(thread, synced);
   }
@@ -1224,15 +1231,18 @@ export async function saveStoredChatThread(
 export async function updateStoredChatThread(
   threadId: string,
   patch: ChatThreadWritePatch,
-  options: { notify?: boolean; signal?: AbortSignal } = {},
+  options: { notify?: boolean; signal?: AbortSignal; ifDeleted?: string } = {},
 ): Promise<PatchedThreadRecord | undefined> {
   if (isThreadIncognito(threadId)) return undefined;
-  // Same bound as the following write, or the settings write chain can hang.
+  // Bound like the next write, or the settings write chain can hang.
   const thread = await ensureStoredChatThread(threadId, undefined, {
     bounded: true,
     signal: options.signal,
   });
-  if (!thread) return undefined;
+  if (!thread) {
+    if (!options.ifDeleted) return undefined;
+    throw new ChatThreadDeletedError(options.ifDeleted);
+  }
   return updateChatThread(threadId, patch, options);
 }
 
@@ -1270,11 +1280,13 @@ export async function listStoredChatMessagesMany(
   return out;
 }
 
+const SURVIVOR_READS = 12;
+
 export async function deleteStoredChatThreads(
   idsToDelete: string[],
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ): Promise<string[]> {
-  // Incognito ids still name sandboxes, so send all ids for file cleanup.
+  // Incognito ids still name sandboxes: send all ids for file cleanup.
   idsToDelete = Array.from(new Set(idsToDelete));
   const ids = idsToDelete.filter((id) => !isThreadIncognito(id));
   if (idsToDelete.length === 0) return [];
@@ -1282,18 +1294,21 @@ export async function deleteStoredChatThreads(
   try {
     kept = await deleteChatThreads(idsToDelete, args);
   } catch (error) {
-    if (ids.length === 0) throw error;
-    // An aborted response is not proof of failure; confirm rows survived.
-    const survived = await Promise.all(
-      ids.map((id) =>
-        getChatThread(id, { bounded: true }).then(
-          (thread) => thread !== null,
-          () => true,
+    if (ids.length === 0 || isChatNotArchived(error)) throw error;
+    // An aborted response doesn't prove failure; confirm rows survived.
+    // A few at a time: a browser drops requests past about a thousand. One survivor is enough.
+    for (let at = 0; at < ids.length; at += SURVIVOR_READS) {
+      const survived = await Promise.all(
+        ids.slice(at, at + SURVIVOR_READS).map((id) =>
+          getChatThread(id, { bounded: true }).then(
+            (thread) => thread !== null,
+            () => true,
+          ),
         ),
-      ),
-    );
-    if (survived.some(Boolean)) {
-      throw error;
+      );
+      if (survived.some(Boolean)) {
+        throw error;
+      }
     }
   }
   for (const id of ids) {
@@ -1352,7 +1367,7 @@ export function clearStoredChats(
 async function clearStoredChatsWithAdmissionClosed(
   options: { deleteFiles?: boolean },
 ): Promise<ClearStoredChatsResult> {
-  // Admission is closed before this one-shot fence snapshot.
+  // Admission closes before this one-shot fence snapshot.
   const pendingThreadIds = threadRecordWrites.idsRequiringFence();
   const operationId = crypto.randomUUID();
   const legacyThreads = await readLegacyStore(
@@ -1380,7 +1395,7 @@ async function clearStoredChatsWithAdmissionClosed(
       tombstoneThreadIds: idsToFence,
     });
   try {
-    // Reuse operationId: a timed-out clear may have run; the retry replays it.
+    // Reuse operationId: a timed-out clear may have run; retry replays it.
     const backendResult = await runBackendClear().catch(() =>
       runBackendClear(),
     );
@@ -1437,7 +1452,9 @@ export async function buildStoredChatExport(
   const [legacyThreads, legacyMessages] = await readLegacyStore<
     [ThreadRecord[], MessageRecord[]]
   >(() => Promise.all([db.threads.toArray(), db.messages.toArray()]), [[], []]);
+  const askedAt = Date.now();
   const backend = await buildBackendChatExport(archived);
+  noteThreadsListed(backend.threads.map(({ id }) => id), askedAt);
   const threadsById = new Map<string, unknown>();
   const backendThreadIds = new Set<string>();
   const messagesById = new Map<string, unknown>();

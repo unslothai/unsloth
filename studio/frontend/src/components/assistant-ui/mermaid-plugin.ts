@@ -7,7 +7,7 @@ import type {
   MermaidInstance,
 } from "@streamdown/mermaid";
 
-// Mermaid's secure keys, plus CSS strings that directives or front matter could use to load a url().
+// Mermaid's secure keys + CSS that can load url()
 const SECURE_KEYS = [
   "secure",
   "securityLevel",
@@ -24,6 +24,17 @@ let stock: DiagramPlugin | null = null;
 let loading: Promise<DiagramPlugin> | null = null;
 let pendingConfig: MermaidConfig | undefined;
 
+const VIEWER_CONTENT = 'body > [role="button"] > [role="presentation"]';
+
+// Streamdown stops every keydown in its viewer's content, so Escape is lost once a zoom button has focus.
+function closeViewerOnEscape(event: KeyboardEvent): void {
+  if (event.key !== "Escape" || !(event.target instanceof Element)) return;
+  const viewer = event.target.closest(VIEWER_CONTENT)?.parentElement;
+  if (!viewer) return;
+  event.stopPropagation();
+  viewer.querySelector<HTMLButtonElement>(":scope > button")?.click();
+}
+
 function loadStock(): Promise<DiagramPlugin> {
   if (!loading) {
     loading = import("@streamdown/mermaid").then(({ createMermaidPlugin }) => {
@@ -32,6 +43,8 @@ function loadStock(): Promise<DiagramPlugin> {
         stock.getMermaid(pendingConfig);
       }
       pendingConfig = undefined;
+      // Not on window: the find bar and update popup stop the key there first.
+      globalThis.document?.addEventListener?.("keydown", closeViewerOnEscape, true);
       return stock;
     });
     loading.catch(() => {
@@ -58,7 +71,7 @@ const lazyInstance: MermaidInstance = {
   },
 };
 
-/** Package imports only: the chat barrel reaches this module while it loads. */
+/** Package imports only. */
 export const mermaid: DiagramPlugin = {
   name: "mermaid",
   type: "diagram",

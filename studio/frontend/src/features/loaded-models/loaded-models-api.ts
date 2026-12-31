@@ -100,7 +100,7 @@ export function readSttResidency(
   return settled(readSttStatus, signal);
 }
 
-/** Bounds eject reads, not unloads: those wait on the generate lock, and aborting won't cancel the teardown. */
+/** Bounds eject reads only: aborting an unload won't cancel the teardown. */
 async function bounded<T>(
   read: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
@@ -289,7 +289,7 @@ async function ejectRuntimeRow(
     : { status: "ejected" };
 }
 
-// The server checks the row's load id under its lock; a name check can't cover the gap between GET and POST.
+// The server checks load id under its lock; a name check would race.
 async function ejectMediaRow(
   entry: LoadedModelEntry,
   source: "image" | "video",

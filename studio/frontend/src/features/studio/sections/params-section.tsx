@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FieldHint } from "@/components/field-hint";
 import {
   Combobox,
   ComboboxContent,
@@ -11,11 +12,6 @@ import {
 } from "@/components/ui/combobox";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import { CONTEXT_LENGTHS } from "@/config/training";
 import {
@@ -32,15 +28,13 @@ import {
 } from "@/features/training/lib/step-guidance";
 import { useTrainingParallelStore } from "@/features/training/stores/training-parallel-store";
 import { useT } from "@/i18n";
-import { InformationCircleIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { DrafterSection } from "./drafter-section";
-import { FieldHint } from "./field-hint";
 import { GrpoSection } from "./grpo-section";
 import { PreferenceSection } from "./preference-section";
 import { LoraParamsSection } from "./lora-params-section";
+import { HYPERPARAMETERS_GUIDE_URL } from "./params-section-controls";
 import { TrainingHyperparametersSection } from "./training-hyperparameters-section";
 import { useMlxTrainingConfigPolicy } from "./use-mlx-training-config-policy";
 
@@ -260,32 +254,19 @@ export function ParamsSection({
                   {useEpochs
                     ? t("studio.params.epochs")
                     : t("studio.params.maxSteps")}
-                  <Tooltip disableHoverableContent={false}>
-                    <TooltipTrigger asChild={true}>
-                      <button
-                        type="button"
-                        className="text-foreground/70 hover:text-foreground"
-                      >
-                        <HugeiconsIcon
-                          icon={InformationCircleIcon}
-                          className="size-3"
-                        />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      {useEpochs
+                  <FieldHint
+                    text={
+                      useEpochs
                         ? t("studio.params.epochsTooltip")
-                        : t("studio.params.maxStepsTooltip")}{" "}
-                      <a
-                        href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-primary underline"
-                      >
-                        {t("studio.params.readMore")}
-                      </a>
-                    </TooltipContent>
-                  </Tooltip>
+                        : t("studio.params.maxStepsTooltip")
+                    }
+                    label={
+                      useEpochs
+                        ? t("studio.params.epochs")
+                        : t("studio.params.maxSteps")
+                    }
+                    docsHref={HYPERPARAMETERS_GUIDE_URL}
+                  />
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -388,30 +369,11 @@ export function ParamsSection({
             <div className="flex flex-col gap-2">
               <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 {t("studio.params.contextLength")}
-                <Tooltip disableHoverableContent={false}>
-                  <TooltipTrigger asChild={true}>
-                    <button
-                      type="button"
-                      className="text-foreground/70 hover:text-foreground"
-                    >
-                      <HugeiconsIcon
-                        icon={InformationCircleIcon}
-                        className="size-3"
-                      />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {t("studio.params.contextLengthTooltip")}{" "}
-                    <a
-                      href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-primary underline"
-                    >
-                      {t("studio.params.readMore")}
-                    </a>
-                  </TooltipContent>
-                </Tooltip>
+                <FieldHint
+                  text={t("studio.params.contextLengthTooltip")}
+                  label={t("studio.params.contextLength")}
+                  docsHref={HYPERPARAMETERS_GUIDE_URL}
+                />
               </span>
               <div ref={contextAnchorRef}>
                 <Combobox
@@ -470,31 +432,11 @@ export function ParamsSection({
           <div className="flex flex-col gap-2">
             <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
               {t("studio.params.learningRate")}
-              <Tooltip disableHoverableContent={false}>
-                <TooltipTrigger asChild={true}>
-                  <button
-                    type="button"
-                    className="text-foreground/70 hover:text-foreground"
-                  >
-                    <HugeiconsIcon
-                      icon={InformationCircleIcon}
-                      className="size-3"
-                    />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent className="max-w-xs">
-                  {t("studio.params.learningRateTooltip")}{" "}
-                  {t("studio.params.learningRateDescription")}{" "}
-                  <a
-                    href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline"
-                  >
-                    {t("studio.params.readMore")}
-                  </a>
-                </TooltipContent>
-              </Tooltip>
+              <FieldHint
+                text={`${t("studio.params.learningRateTooltip")} ${t("studio.params.learningRateDescription")}`}
+                label={t("studio.params.learningRate")}
+                docsHref={HYPERPARAMETERS_GUIDE_URL}
+              />
             </span>
             <Input
               type="number"
@@ -529,22 +471,10 @@ export function ParamsSection({
             <div className="flex flex-col gap-2">
               <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 {t("studio.params.embeddingLearningRate")}
-                <Tooltip>
-                  <TooltipTrigger asChild={true}>
-                    <button
-                      type="button"
-                      className="text-foreground/70 hover:text-foreground"
-                    >
-                      <HugeiconsIcon
-                        icon={InformationCircleIcon}
-                        className="size-3"
-                      />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    {t("studio.params.embeddingLearningRateTooltip")}
-                  </TooltipContent>
-                </Tooltip>
+                <FieldHint
+                  text={t("studio.params.embeddingLearningRateTooltip")}
+                  label={t("studio.params.embeddingLearningRate")}
+                />
               </span>
               <Input
                 type="number"
