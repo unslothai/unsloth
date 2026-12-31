@@ -23121,7 +23121,6 @@ class DiffusionBackend:
                     flow_solvers = _state_flow_solvers(state),
                 )
                 if swapped is None:
-                    # A workflow pipe does not carry the list of applied LoRAs.
                     loras = getattr(state.pipe, "_unsloth_loras", ())
                     swapped = few_step_lora_scheduler(pipe, state.family, steps, guidance, loras)
                 if swapped is not None:

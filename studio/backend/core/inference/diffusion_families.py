@@ -2372,7 +2372,6 @@ def fast_build_steps(
     family: Optional[str] = None,
     loaded: Any = None,
 ) -> Optional[int]:
-    """The steps of a distilled build of a full-length model, else None: steps, guidance and noise grid follow one table."""
     row = recipe_of_loaded_model(loaded, *identifiers, family = family) or _generation_defaults_row(
         *identifiers, family = family
     )

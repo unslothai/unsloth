@@ -104,7 +104,6 @@ export function imageCheckpointSelection(
   const selected = active ??
     files?.find((file) => file.filename === picked) ??
     files?.find((file) => file.filename.toLowerCase() === repoFilename) ??
-    // Makers call their 1-step files experimental.
     files?.find((file) => !ONE_STEP_FILE.test(file.filename)) ??
     files?.[0];
   return { active, selected };

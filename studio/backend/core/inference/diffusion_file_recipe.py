@@ -171,7 +171,6 @@ def apply_file_recipe(
 def _full_noise_scheduler(pipe: Any, **overrides: Any) -> Any:
     scheduler = getattr(pipe, "scheduler", None)
     config = getattr(scheduler, "config", None) or {}
-    # LCM and TCD schedulers have a grid of their own.
     if config.get("timestep_spacing") != "leading" or "original_inference_steps" in config:
         return None
     return type(scheduler).from_config(config, timestep_spacing = "trailing", **overrides)
@@ -184,11 +183,10 @@ def apply_few_step_grid(
     filename: Optional[str] = None,
     logger: Any = None,
 ) -> bool:
-    """Distilled SDXL builds (Lightning, Turbo, Hyper, DMD) start at full noise; SDXL Base's grid starts below it, at 831 for 6 steps."""
+    """Distilled SDXL builds start from full noise; SDXL Base's leading grid starts below it."""
     if getattr(fam, "name", None) != "sdxl" or steps is None:
         return False
     leaf = PurePosixPath(str(filename or "").replace("\\", "/")).stem.lower()
-    # sdxl_lightning_1step_x0.safetensors predicts the picture instead of the noise.
     clean = steps == 1 and re.search(r"(?<![a-z0-9])x0(?![a-z0-9])", leaf)
     scheduler = _full_noise_scheduler(pipe, **({"prediction_type": "sample"} if clean else {}))
     if scheduler is None:
@@ -199,14 +197,12 @@ def apply_few_step_grid(
     return True
 
 
-# Makers of distilled LoRAs ask for guidance 0 to 2.
 _FEW_STEP_LORA_GUIDANCE = 2.0
 
 
 def few_step_lora_scheduler(
     pipe: Any, fam: Any, steps: int, guidance: Optional[float], loras: Any
 ) -> Any:
-    """The same grid for a distilled SDXL LoRA (sdxl_lightning_4step_lora) at its few steps and low guidance; None keeps the model's own."""
     if (
         getattr(fam, "name", None) != "sdxl"
         or steps >= FULL_LENGTH_STEPS
