@@ -172,6 +172,7 @@ function firstLines(story: Story): Map<string, string> {
 
 export function StoryStage({
   episode,
+  keptSwaps,
   host,
   way,
   text,
@@ -181,6 +182,7 @@ export function StoryStage({
   onMade,
 }: {
   episode?: AudioGalleryClip | null;
+  keptSwaps?: { current: Record<string, string> | null };
   host: StoryHost;
   way: StoryWay;
   text: string;
@@ -194,7 +196,12 @@ export function StoryStage({
   const run = useStoryRun();
   const choices = useStoryDesk((state) => state.choices);
   const preferences = useStoryDesk((state) => state.picks);
-  const [swaps, setSwaps] = useState<Record<string, string> | null>(episode ? {} : null);
+  const [swaps, setSwaps] = useState<Record<string, string> | null>(
+    episode ? (keptSwaps ? keptSwaps.current : {}) : null,
+  );
+  useEffect(() => {
+    if (episode && keptSwaps) keptSwaps.current = swaps;
+  }, [episode, keptSwaps, swaps]);
   const clip = useClip(episode && swaps ? `audio:${episode.id}` : null, episode ? [episode] : []);
   const skipped = useStoryDesk((state) => state.skipped);
   const added = useStoryDesk((state) => state.added);

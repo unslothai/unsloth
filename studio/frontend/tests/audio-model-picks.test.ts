@@ -695,10 +695,15 @@ test("History casts only the selected episode and Undo restores the previous dra
   const episode = { role: "talk", prompt: "Iris: Hello.\nLily: Hi." };
   await useAgain(page, episode);
   assert.equal(stage().episode.role, "talk");
+  stage().keptSwaps.current = { iris: "made:paul" };
+  await page.go(false);
+  await page.go(true);
+  assert.deepEqual(stage().keptSwaps.current, { iris: "made:paul" });
   await page.act(() => page.world.actions.find(({ label }) => label === "Undo")?.onClick());
   assert.equal(stage().text, "Draft");
   assert.equal(stage().episode, null);
   await useAgain(page, episode);
+  assert.deepEqual(stage().keptSwaps.current, {});
   await page.act(() => stage().onClose());
   await page.act(() => page.world.openStory("podcast"));
   assert.equal(stage().episode, null);

@@ -446,6 +446,7 @@ export function AudioPage({
   const voicesOpen = useVoicesPage(({ open }) => open);
   const [storyOpen, setStoryOpen] = useState<StoryWay | null>(null);
   const [episode, setEpisode] = useState<AudioGalleryClip | null>(null);
+  const episodeSwaps = useRef<Record<string, string> | null>({});
   if (episode && storyOpen !== (episode.role === "talk" ? "podcast" : "story")) setEpisode(null);
   const storyReturnRef = useRef<SimpleTool | null>(null);
   const chosen = useAudioWorkspaceStore((state) => state.workflowChosen);
@@ -1157,6 +1158,7 @@ export function AudioPage({
         return focusText("speak");
       } else writeInCreate(clip.prompt);
       if (["story", "talk", "long"].includes(clip.role ?? "")) {
+        episodeSwaps.current = {};
         setEpisode(clip.role === "long" ? null : clip);
         setStoryOpen(clip.role === "talk" ? "podcast" : "story");
       } else {
@@ -3263,6 +3265,7 @@ export function AudioPage({
     <StoryStage
       key={episode?.id}
       episode={episode}
+      keptSwaps={episodeSwaps}
       host={{
         ...storyHost,
         picker: modelSelector,

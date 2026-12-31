@@ -158,7 +158,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
 const voice = (name: string, ...tags: string[]): VoiceCard => ({ id: `made:${name}`, name, line: "", tags, saved: null, option: name });
 const ready = [voice("Heart", "Female"), voice("Bella", "Female"), voice("Adam", "Male"), voice("Leo", "Male")];
 
-async function page(text: string, episode?: object, clones = false) {
+async function page(text: string, episode?: object, clones = false, keptSwaps?: object) {
   readStories = [];
   Object.assign(globalThis, {
     document: { activeElement: null },
@@ -173,6 +173,7 @@ async function page(text: string, episode?: object, clones = false) {
     host: { model: "kokoro", voiceOption: "voice", clones, ready, busy: false, onGetVoices: () => undefined, picker: null, getting: null, get: "" },
     way: "podcast",
     episode,
+    keptSwaps,
     text: shown.text,
     onText: (next: string) => {
       shown.text = next;
@@ -550,6 +551,18 @@ test("editing a podcast uses its voices until swapped, without replacing the nex
   assert.deepEqual(voices(), { "Host 1": "Adam", "Host 2": "Heart" });
   await write("Host 1: Apples grow in orchards.\nHost 2: I bought a bag.\nHost 1: Shall we make a pie?");
   assert.deepEqual(voices(), { "Host 1": "Adam", "Host 2": "Leo" });
+});
+
+test("a voice swapped in a saved podcast stays after a look at another page", async () => {
+  const lines = [{ speaker: "Host 1", voice: "Bella" }, { speaker: "Host 2", voice: "Heart" }];
+  const episode = { id: "original", role: "talk", model: "kokoro", prompt: SHOW, settings: { lines } };
+  const swaps = { current: {} };
+  const { view } = await page(SHOW, episode, false, swaps);
+  view.find("CastMember")[0].props.onPick(ready[2]);
+  await view.settle();
+  view.close();
+  const back = await page(SHOW, episode, false, swaps);
+  assert.deepEqual(back.voices(), { "Host 1": "Adam", "Host 2": "Heart" });
 });
 
 test("only the original model can restore a narrator from History", async () => {
