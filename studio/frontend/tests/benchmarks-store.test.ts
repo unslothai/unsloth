@@ -26,7 +26,8 @@ test("logging out stops a run first, and its lease goes after a renewal still on
     new URL("../src/features/benchmarks/stores/benchmarks-store.ts", import.meta.url),
     {
       zustand: await import("zustand"),
-      "zustand/middleware": { persist: (create: unknown) => create },
+      "zustand/middleware": { persist: (create: unknown) => create, createJSONStorage: () => undefined },
+      "../lib/benchmark-account": {},
       "@/features/auth": { AUTH_SESSION_ENDING_EVENT: "session-ending" },
       "@/lib/toast": { toast: { info() {} } },
       "../api/apply-to-chat": {},
@@ -68,4 +69,66 @@ test("logging out stops a run first, and its lease goes after a renewal still on
   answer();
   await settle();
   assert.deepEqual(order, ["renewed", "released"]);
+});
+
+test("late history writes cannot repopulate a purged prompt for another account", async () => {
+  let account = "a";
+  let signedIn = true;
+  const data = new Map<string, string>();
+  const localStorage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => data.set(key, value),
+    removeItem: (key: string) => data.delete(key),
+  };
+  globalThis.window = { localStorage } as unknown as Window & typeof globalThis;
+  const zustand = await import("zustand");
+  const middleware = await import("zustand/middleware");
+  let finish = () => {};
+  function open() {
+    const policy = loadWithStubs(
+      new URL("../src/features/benchmarks/lib/benchmark-account.ts", import.meta.url),
+      {
+        "@/features/auth": { hasAuthToken: () => signedIn },
+        "@/lib/account-transition": {
+          browserAccountKey: () => account, accountTransitionPending: () => false,
+          BROWSER_ACCOUNT_FENCE_KEY: "fence",
+        },
+      },
+    );
+    return loadWithStubs<typeof Store>(
+      new URL("../src/features/benchmarks/stores/benchmarks-store.ts", import.meta.url),
+      {
+        zustand, "zustand/middleware": middleware,
+        "@/features/auth": {}, "@/lib/toast": {},
+        "../api/apply-to-chat": {}, "../api/bench-runner": {},
+        "../api/bench-runs-api": {
+          listBenchRuns: () => new Promise((resolve) => { finish = () => resolve([]); }),
+        },
+        "../lib/bench-math": math, "../lib/benchmark-account": policy,
+      },
+    ).useBenchmarksStore.getState();
+  }
+
+  const alice = open();
+  alice.setConfig({ customPrompt: "private prompt" });
+  assert.equal(open().config.customPrompt, "private prompt");
+  const pending = alice.refreshRuns();
+  // The purge removes credentials and storage before awaiting IndexedDB deletion.
+  data.clear();
+  signedIn = false;
+  finish();
+  await pending;
+  assert.equal(data.size, 0);
+  signedIn = true;
+  data.set("fence", "b");
+  alice.setConfig({ customPrompt: "while fenced" });
+  assert.equal(data.size, 1);
+  data.clear();
+  account = "b";
+  const bob = open();
+  assert.equal(bob.config.customPrompt, "");
+  bob.setConfig({ customPrompt: "second prompt" });
+  alice.setConfig({ customPrompt: "late" });
+  assert.equal(open().config.customPrompt, "second prompt");
+  assert.equal(data.size, 1);
 });

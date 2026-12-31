@@ -39,6 +39,7 @@ export interface StoreLike<S> {
 
 export function holdChatSettings<S extends object>(
   store: StoreLike<S>,
+  active: () => boolean = () => true,
 ): { release: () => void } {
   const state = store.getState() as Record<string, unknown>;
   const held: Record<string, unknown> = {};
@@ -58,7 +59,7 @@ export function holdChatSettings<S extends object>(
   };
   let reverting = false;
   const unsubscribe = store.subscribe((s) => {
-    if (reverting) return;
+    if (reverting || !active()) return;
     const back = drift(s as Record<string, unknown>);
     if (!Object.keys(back).length) return;
     reverting = true;
@@ -71,6 +72,7 @@ export function holdChatSettings<S extends object>(
   return {
     release: () => {
       unsubscribe();
+      if (!active()) return;
       const back = drift(store.getState() as Record<string, unknown>);
       if (Object.keys(back).length) store.setState(back as Partial<S>);
     },

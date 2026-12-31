@@ -4,7 +4,8 @@
 // The runner lives here, not in the page, so a sweep keeps going while the user is in chat.
 
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { benchmarkStorage } from "../lib/benchmark-account";
 import { AUTH_SESSION_ENDING_EVENT } from "@/features/auth";
 import { toast } from "@/lib/toast";
 import { applyVariantToChat } from "../api/apply-to-chat";
@@ -386,6 +387,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
     }),
     {
       name: "unsloth_benchmarks",
+      storage: createJSONStorage(() => benchmarkStorage),
       version: 2,
       partialize: (s) => ({ config: s.config, disabled: s.disabled }),
       merge: (persisted, current) => {
