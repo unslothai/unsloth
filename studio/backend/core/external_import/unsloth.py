@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import threading
 from contextlib import closing
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
@@ -368,14 +369,38 @@ def _save_scene(db: Path, thread_id: str, scene: dict) -> None:
             _copy_row(conn, "chat_cast", {**member, **row})
 
 
-def _document_here(scope: str, document: dict) -> Optional[str]:
+def _cited_documents(value):
+    if isinstance(value, str):
+        from core.inference.tool_loop_controller import _split_rag_sources
+        value = _split_rag_sources(value)[1]
+    if isinstance(value, dict):
+        if isinstance(value.get("documentId"), str):
+            yield value["documentId"]
+        value = value.values()
+    elif not isinstance(value, list):
+        return
+    for part in value:
+        yield from _cited_documents(part)
+
+
+def _added_since_legacy_import(document):
+    from core.external_import import sync
+
+    state = sync.source_states().get(SOURCE.key) or {}
+    last = state.get("documentsCutoff") or state.get("lastImportedAt")
+    added = str(document.get("created_at") or "")
+    return bool(last) and added > datetime.fromtimestamp(last / 1000, timezone.utc).isoformat()
+
+
+def _document_here(scope, document, previous):
     from core.rag import ingestion, store
-    try:
-        with closing(ingestion.rag_db.get_connection()) as conn:
-            return store.document_by_hash(conn, scope, document.get("sha256"), document["filename"])
-    except Exception:
-        logger.warning("external_import_document_lookup_failed", exc_info = True)
-        return None
+    with closing(ingestion.rag_db.get_connection()) as conn:
+        local = store.get_document(conn, previous) if previous else None
+        failed = local and local["scope"] == scope and local["status"] == "failed"
+        if local and local["scope"] == scope and not failed:
+            return previous, False
+        match = store.document_by_hash(conn, scope, document.get("sha256"), document["filename"])
+        return match, bool(failed)
 
 
 def _copy_memory(db: Path, slug: str, project_id: str, summary: ImportSummary) -> None:
@@ -409,8 +434,6 @@ def copy_documents(
     if new_project and project.slug is not None:
         _copy_memory(db, project.slug, project_id_for(SOURCE, project.slug), summary)
     rag = db.parent / "rag"
-    if not (rag / "rag.db").is_file():
-        return
     threads = {path: thread_id_for(SOURCE, path.name) for path in chats}
     scopes = [
         (store.thread_scope(path.name), store.thread_scope(new), new, None, chats[path])
@@ -420,51 +443,105 @@ def copy_documents(
         project_id = project_id_for(SOURCE, project.slug)
         new_scope = store.project_scope(project_id)
         scopes.append((store.project_scope(project.slug), new_scope, None, project_id, new_project))
-    documents = []
-    try:
-        with read_only_db(rag / "rag.db") as conn:
-            for old_scope, *owner in scopes:
-                rows = conn.execute(
-                    "SELECT * FROM documents WHERE scope = ? ORDER BY created_at", (old_scope,)
-                )
-                documents += [(dict(row), *owner) for row in rows]
-    except OSError:
-        logger.warning("external_import_documents_unreadable", path = str(rag), exc_info = True)
-        if "rag.db" not in summary.missing_documents:
-            summary.missing_documents.append("rag.db")
-        return
-    copies = {}
-    for document, scope, thread_id, project_id, is_new in documents:
-        # The other install does not show a document that failed either.
-        if document.get("linked_folder_id") or document.get("status") == "failed":
-            continue
-        if not is_new:
-            if here := _document_here(scope, document):
-                copies[document["id"]] = here
-            continue
-        stored = None
+    documents = {}
+    if (rag / "rag.db").is_file():
         try:
-            # The path is the other install's, maybe a Windows one; only the name still holds.
-            name = PureWindowsPath(document["stored_path"] or "").name
-            stored = ingestion._copy_upload(str(rag / "uploads" / name))
-            if stored:
-                copies[document["id"]], job_id = ingestion.start_ingestion(
-                    scope,
-                    None,
-                    thread_id,
-                    document["filename"],
-                    stored,
-                    project_id = project_id,
-                    stage_slots = indexing,
-                )
-                summary.indexing_documents[job_id] = document["filename"]
-        except Exception:
-            logger.warning("external_import_document_failed", exc_info = True)
-            ingestion._remove_upload(stored)
-        if document["id"] not in copies:
-            summary.missing_documents.append(document["filename"])
-    for thread_id in threads.values():
-        studio_db.remap_chat_thread_document_ids(thread_id, copies)
+            with read_only_db(rag / "rag.db") as conn:
+                for old_scope, *_ in scopes:
+                    rows = conn.execute(
+                        "SELECT * FROM documents WHERE scope = ? ORDER BY created_at", (old_scope,)
+                    )
+                    documents[old_scope] = [dict(row) for row in rows]
+        except OSError:
+            logger.warning("external_import_documents_unreadable", path = str(rag), exc_info = True)
+            if "rag.db" not in summary.missing_documents:
+                summary.missing_documents.append("rag.db")
+            return
+    else:
+        # Only new scopes need an empty baseline when the source has no document store.
+        scopes = [item for item in scopes if item[-1]]
+        if not scopes:
+            return
+    with studio_db.connection() as conn:
+        marks = dict(
+            conn.execute(
+                "SELECT session_id, revision FROM external_import_sessions "
+                "WHERE source = 'unsloth:documents' AND session_id IN (SELECT value FROM json_each(?))",
+                (json.dumps([scope for _, scope, *_ in scopes]),),
+            )
+        )
+    copies, recovered, updated = {}, {}, []
+    for old_scope, scope, thread_id, project_id, is_new in scopes:
+        # A known ID whose local copy is missing stays removed; do not revive it.
+        mark = marks.get(scope)
+        known = json.loads(mark) if mark and not is_new else {}
+        for document in documents.get(old_scope, []):
+            if document.get("linked_folder_id") or document.get("status") == "failed":
+                continue
+            old = document["id"]
+            previous = known.get(old)
+            if not is_new:
+                try:
+                    match, failed = _document_here(scope, document, previous)
+                except Exception:
+                    logger.warning("external_import_document_lookup_failed", exc_info = True)
+                    if previous:
+                        copies[old] = previous
+                    elif not mark and not _added_since_legacy_import(document):
+                        known[old] = None
+                    elif old not in known and old in summary.cited_documents:
+                        summary.missing_documents.append(document["filename"])
+                    continue
+                if match:
+                    copies[old] = known[old] = match
+                    continue
+                if not mark and not _added_since_legacy_import(document):
+                    known[old] = None
+                    continue
+                if old not in summary.cited_documents or (old in known and not failed):
+                    continue
+            stored = None
+            try:
+                # Another install's path may be Windows-style; use only the name.
+                name = PureWindowsPath(document["stored_path"] or "").name
+                stored = ingestion._copy_upload(str(rag / "uploads" / name))
+                if stored:
+                    copies[old], job_id = ingestion.start_ingestion(
+                        scope,
+                        None,
+                        thread_id,
+                        document["filename"],
+                        stored,
+                        project_id = project_id,
+                        stage_slots = indexing,
+                    )
+                    summary.indexing_documents[job_id] = document["filename"]
+            except Exception:
+                logger.warning("external_import_document_failed", exc_info = True)
+                ingestion._remove_upload(stored)
+            if old not in copies:
+                summary.missing_documents.append(document["filename"])
+            else:
+                known[old] = copies[old]
+                if previous:
+                    copies[previous] = copies[old]
+                if project_id and not is_new:
+                    recovered.update({old: copies[old], previous or old: copies[old]})
+        revision = json.dumps(known)
+        if mark != revision:
+            updated.append(
+                studio_db.ExternalImportMark("unsloth:documents", scope, len(known), revision)
+            )
+    if updated:
+        with studio_db.connection() as conn:
+            for mark in updated:
+                studio_db._record_external_import_mark(conn, mark)
+    if not copies:
+        return
+    for path in project.sessions if recovered else chats:
+        studio_db.remap_chat_thread_document_ids(
+            thread_id_for(SOURCE, path.name), copies if path in chats else recovered
+        )
 
 
 def _relative_routes(text, session, folder):
@@ -659,6 +736,10 @@ def _copy_chat_files(
     summary: ImportSummary,
 ) -> None:
     from core.inference import tools
+
+    for message in messages:
+        summary.cited_documents.update(_cited_documents(message.get("content")))
+        summary.cited_documents.update(_cited_documents(message.get("metadata")))
 
     projects = {}
     prefix = tools.project_session_id("")
