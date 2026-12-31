@@ -10,7 +10,9 @@ from transformers.modeling_utils import PreTrainedModel
 
 __all__ = [
     "converted_experts_format",
+    "pop_experts_format",
     "zoo_saves_mxfp4_dense",
+    "packed_stacks_by_parameter_name",
     "packed_experts_state_dict_hook",
     "packed_experts_load_pre_hook",
 ]
@@ -22,6 +24,13 @@ def converted_experts_format(path):
             return json.load(f).get("unsloth_experts_format")
     except Exception:
         return None
+
+
+def pop_experts_format(config):
+    # Its own value only: the top config hands out what just its text config has. A stored None stays.
+    if vars(config).get("unsloth_experts_format") is None:
+        return None
+    return vars(config).pop("unsloth_experts_format", None)
 
 
 def zoo_saves_mxfp4_dense():
@@ -58,6 +67,23 @@ def packed_experts_state_dict_hook(module, state_dict, prefix, local_metadata):
         state_dict[prefix + f"{name}_blocks"] = param.data
         state_dict[prefix + f"{name}_scales"] = param.mxfp4_scales
     return state_dict
+
+
+def packed_stacks_by_parameter_name(model, state_dict):
+    """unsloth_zoo's save patch decodes a supplied stack only under its parameter's name, not as blocks + scales."""
+    out = state_dict  # copied only for a rename: transformers 5 frees a supplied dict as it writes
+    for module_name, module in model.named_modules():
+        for name in ("gate_up", "down"):
+            stack = f"{module_name}.{name}" if module_name else name
+            param = module._parameters.get(f"{name}_proj")
+            if param is None or f"{stack}_blocks" not in out:
+                continue
+            if out is state_dict:
+                out = dict(state_dict)
+            del out[f"{stack}_blocks"]
+            out.pop(f"{stack}_scales", None)
+            out[f"{stack}_proj"] = param
+    return out
 
 
 def packed_experts_load_pre_hook(module, state_dict, prefix, *args):

@@ -10,6 +10,7 @@ import math
 import os
 import re
 import sys
+import threading
 from copy import deepcopy
 from functools import lru_cache
 from typing import Optional
@@ -24,6 +25,8 @@ from .packed_experts import (
     converted_experts_format,
     packed_experts_load_pre_hook,
     packed_experts_state_dict_hook,
+    packed_stacks_by_parameter_name,
+    pop_experts_format,
     stack_put_on_disk,
     zoo_saves_mxfp4_dense,
 )
@@ -1698,6 +1701,8 @@ def _released_layout(names):
 
 
 _ENGRAM_FULL_SAVE = [0]
+# A save changes the config, and unsloth_zoo's save patch the experts, until it ends: one at a time.
+_ONE_SAVE = threading.RLock()
 
 
 def _drop_engram_tables_outside_full_save(module, state_dict, prefix, local_metadata):
@@ -1921,6 +1926,10 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
         return parent(gradient_checkpointing_kwargs = gradient_checkpointing_kwargs, **kwargs)
 
     def save_pretrained(self, *args, **kwargs):
+        with _ONE_SAVE:
+            return self._save_pretrained_alone(*args, **kwargs)
+
+    def _save_pretrained_alone(self, *args, **kwargs):
         _ENGRAM_FULL_SAVE[0] += 1
         # unsloth_zoo's save patch dequantizes packed experts, so the saved config describes dense experts.
         dense_save = zoo_saves_mxfp4_dense()
@@ -1930,8 +1939,7 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
         dropped = []
         if dense_save:
             for c in configs:
-                # Its own value only: the top config hands out what just its text config has.
-                experts_format = vars(c).pop("unsloth_experts_format", None)
+                experts_format = pop_experts_format(c)
                 if experts_format is not None:
                     dropped.append((c, experts_format))
         try:
@@ -1942,8 +1950,11 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                 missing = {
                     k: v for k, v in _engram_table_entries(self).items() if k not in supplied
                 }
-                if missing:
-                    supplied = {**supplied, **missing}
+                complete = {**supplied, **missing} if missing else supplied
+                if dense_save:
+                    complete = packed_stacks_by_parameter_name(self, complete)
+                if complete is not supplied:
+                    supplied = complete
                     if positional:
                         args = (*args[:2], supplied, *args[3:])
                     else:
@@ -2011,7 +2022,7 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                     if experts_format is not None:
                         c.unsloth_experts_format = experts_format
                     else:
-                        vars(c).pop("unsloth_experts_format", None)
+                        pop_experts_format(c)
         caller_wants_info = bool(kwargs.get("output_loading_info", False))
         kwargs["output_loading_info"] = True
         model, info = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
