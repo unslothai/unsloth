@@ -31001,13 +31001,16 @@ async def openai_audio_transcriptions(
     prompt: Optional[str] = Form(None),
     options: Optional[str] = Form(None),
     device: Optional[Literal["auto", "cpu", "gpu"]] = Form(None),
+    stream: Optional[bool] = Form(None),
     current_subject: str = Depends(get_current_subject),
 ):
     """OpenAI-compatible speech-to-text (POST /v1/audio/transcriptions).
 
     With ``provider_id`` set, the request is proxied to that saved connection.
     Otherwise ``model`` maps to a sidecar model id, with ``whisper-1`` or nothing
-    selecting the default. ``response_format`` supports ``json``, ``text`` and
+    selecting the default. OpenAI's ``gpt-transcribe`` and ``gpt-4o-*transcribe*`` names select the
+    loaded model, else the default. ``stream`` sends OpenAI's events once the text is complete
+    (``whisper-1`` ignores it, as at OpenAI). ``response_format`` supports ``json``, ``text`` and
     ``verbose_json``; an audio.cpp model also gives segments, words (``timestamp_granularities``)
     and ``diarized_json``. ``prompt`` is a recognition hint (Qwen3-ASR, VibeVoice-ASR); ``options`` is
     a JSON object of audio.cpp request options, e.g. ``{"diarization": true}``, whose words and
@@ -31021,6 +31024,12 @@ async def openai_audio_transcriptions(
                 f"Unsupported response_format '{response_format}'. "
                 "Use 'json', 'text', 'verbose_json' or 'diarized_json'."
             ),
+        )
+    as_events = stream is True and model != "whisper-1"
+    if as_events and fmt == "verbose_json":
+        _raise_unsupported_openai_parameter(
+            "stream",
+            "A streamed transcription is 'json', 'text' or 'diarized_json', not 'verbose_json'.",
         )
     prompt = prompt.strip() or None if isinstance(prompt, str) else None
     runtime_options = _parse_stt_options(options) if isinstance(options, str) else {}
@@ -31053,12 +31062,16 @@ async def openai_audio_transcriptions(
                 prompt = prompt,
             )
             api_monitor.set_reply(monitor_id, _external_transcript_preview(response))
-        return response
+        return _transcript_events(response) if as_events else response
     from core.inference import audio_inputs, stt_capabilities, stt_details
 
     # OpenAI's whisper-1 placeholder means the default model, not a sidecar id.
     sidecar_model = None if model in (None, "", "whisper-1") else model
-    engine = _stt_engine_for_model(sidecar_model)
+    if sidecar_model and _OPENAI_TRANSCRIBE_NAME.fullmatch(sidecar_model.strip()):
+        prompt, language = _openai_transcribe_hints(await request.form(), prompt, language)
+        sidecar_model, engine = await asyncio.to_thread(_loaded_stt_model)
+    else:
+        engine = _stt_engine_for_model(sidecar_model)
     # A direct call passes the raw Form default.
     granularities = timestamp_granularities if isinstance(timestamp_granularities, list) else []
     if granularities and fmt != "verbose_json":
@@ -31158,14 +31171,15 @@ async def openai_audio_transcriptions(
         api_monitor.set_reply(monitor_id, text)
 
     if fmt == "text":
-        return PlainTextResponse(content = text)
+        response = PlainTextResponse(content = text)
+        return _transcript_events(response) if as_events else response
     _duration = result.get("duration")
     # Not a guess: duration is None only for a clip with no samples.
     duration = float(_duration) if isinstance(_duration, (int, float)) else 0.0
     segments = result.get("segments") or []
     if fmt == "diarized_json":
         labels = {s["id"]: s["label"] for s in result.get("speakers") or ()}
-        return JSONResponse(
+        response = JSONResponse(
             content = {
                 "task": "transcribe",
                 "duration": duration,
@@ -31183,6 +31197,7 @@ async def openai_audio_transcriptions(
                 ],
             }
         )
+        return _transcript_events(response) if as_events else response
     if fmt == "verbose_json":
         content = {"task": "transcribe", "language": detected, "duration": duration, "text": text}
         if segments:
@@ -31210,7 +31225,8 @@ async def openai_audio_transcriptions(
         if result.get("speaker_turns"):
             content["speaker_turns"] = result["speaker_turns"]
         return JSONResponse(content = content)
-    return JSONResponse(content = {"text": text})
+    response = JSONResponse(content = {"text": text})
+    return _transcript_events(response) if as_events else response
 
 
 @router.post("/audio/translations")
@@ -31289,6 +31305,72 @@ async def openai_audio_translations(
             }
         )
     return JSONResponse(content = {"text": text})
+
+
+_OPENAI_TRANSCRIBE_NAME = _re.compile(
+    r"(?:openai/)?gpt-(?:4o-(?:mini-)?)?transcribe(?:-diarize)?(?:-\d{4}-\d{2}-\d{2})?",
+    _re.IGNORECASE,
+)
+
+
+def _loaded_stt_model() -> tuple[Optional[str], Optional[str]]:
+    """(model, engine) of the recognizer this caller may see loaded, else (None, None) for the default."""
+    from core.inference.stt_registry import STT_ENGINES
+
+    for engine in STT_ENGINES:
+        model = _stt_resident_model(engine)
+        if model and not account_access.resident_hidden(f"stt:{engine}", model):
+            return model, engine
+    return None, None
+
+
+def _openai_transcribe_hints(
+    form, prompt: Optional[str], language: Optional[str]
+) -> tuple[Optional[str], Optional[str]]:
+    """gpt-transcribe's keywords and languages as prompt and language; what would be missing from the answer is refused."""
+    from core.inference.stt_capabilities import vocabulary_words_prompt
+
+    def sent(name: str) -> list[str]:
+        values = [*form.getlist(name), *form.getlist(f"{name}[]")]
+        return [v.strip() for v in values if isinstance(v, str) and v.strip()]
+
+    if sent("include"):
+        _raise_unsupported_openai_parameter(
+            "include", "Local transcription returns no log probabilities. Omit include."
+        )
+    for name in ("known_speaker_names", "known_speaker_references"):
+        if sent(name):
+            _raise_unsupported_openai_parameter(
+                name, f"Local transcription cannot match known speakers. Omit {name}."
+            )
+    keywords = vocabulary_words_prompt(", ".join(sent("keywords")))
+    languages = sent("languages")
+    if not (isinstance(language, str) and language.strip()) and len(languages) == 1:
+        language = languages[0]
+    return " ".join(filter(None, (prompt, keywords))) or None, language
+
+
+def _openai_events(events: list[dict]) -> Response:
+    """A finished result as OpenAI's server-sent events."""
+    return Response(
+        "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events),
+        media_type = "text/event-stream",
+        headers = {"Cache-Control": "no-cache"},
+    )
+
+
+def _transcript_events(response: Response) -> Response:
+    text = _external_transcript_preview(response)
+    segments = []
+    if text and "json" in (response.media_type or "").lower():
+        segments = json.loads(response.body).get("segments") or []
+    return _openai_events(
+        [
+            {"type": "transcript.text.delta", "delta": text},
+            *({**s, "type": "transcript.text.segment"} for s in segments),
+            {"type": "transcript.text.done", "text": text},
+        ]
+    )
 
 
 def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
@@ -65458,6 +65540,9 @@ async def mask_segment(
 _IMAGE_SIZE_RE = _re.compile(r"^(\d{1,5})\s*x\s*(\d{1,5})$")
 _IMAGE_DIM_MIN, _IMAGE_DIM_MAX = 256, 2048
 _NO_IMAGE_MODEL_MSG = "No image model loaded. Load an image model first."
+_OPENAI_GPT_IMAGE_NAME = _re.compile(
+    r"(?:openai/)?(?:gpt-image-\d[a-z0-9.-]*|chatgpt-image-latest)", _re.IGNORECASE
+)
 
 
 def _parse_openai_image_size(size: str) -> tuple[int, int]:
@@ -65620,19 +65705,24 @@ async def openai_image_generations(
     """OpenAI-compatible text-to-image (POST /v1/images/generations).
 
     Generates ``n`` images from ``prompt`` on the loaded diffusion model and
-    returns them as URLs (default) or base64 PNGs per ``response_format``. Steps
+    returns them as URLs (default) or base64 PNGs per ``response_format``; OpenAI's GPT Image
+    names default to base64, as at OpenAI. ``stream`` sends OpenAI's events once the images are
+    finished, with no preview before that. Steps
     and guidance have no OpenAI knob: the x-unsloth fields set them (and width, height,
     seed, negative_prompt), else they default per loaded model.
 
     With media auto-switch on, ``model`` names the image model to serve on and is loaded
     when it is not the resident one; with it off ``model`` stays informational."""
-    if body.stream:
-        raise HTTPException(
-            status_code = 400,
-            detail = openai_error_body(
-                "Streaming image generation is not supported.", status = 400, param = "stream"
-            ),
+    named_format = "response_format" in body.model_fields_set
+    if body.stream and named_format and body.response_format == "url":
+        _raise_unsupported_openai_parameter(
+            "response_format",
+            "A streamed image is always b64_json. Omit response_format or stream.",
         )
+    if body.stream or (
+        not named_format and _OPENAI_GPT_IMAGE_NAME.fullmatch((body.model or "").strip())
+    ):
+        body.response_format = "b64_json"
     if body.output_format != "png":
         # data[].url serves the gallery PNG, so jpeg/webp is returned only as b64_json.
         if "response_format" not in body.model_fields_set or body.response_format is None:
@@ -65685,9 +65775,27 @@ async def openai_image_generations(
         prompt = body.prompt,
         subject = current_subject,
     ) as monitor_id:
-        return await _generate_openai_images(
+        images = await _generate_openai_images(
             body, request, current_subject, hf_token, monitor_id, width, height
         )
+    if not body.stream:
+        return images
+    events = []
+    for index, image in enumerate(images.data):
+        event = {
+            "b64_json": image.b64_json,
+            "created_at": images.created,
+            "size": f"{width}x{height}",
+            "quality": "auto",
+            "background": "auto",
+            "output_format": body.output_format,
+        }
+        if body.partial_images:
+            # OpenAI's own example saves only the partial images, so the finished one is sent as such too.
+            partial = {"type": "image_generation.partial_image", "partial_image_index": index}
+            events.append({**partial, **event})
+        events.append({"type": "image_generation.completed", **event})
+    return _openai_events(events)
 
 
 def _openai_image_loras(body: ImageGenerationRequest, status: dict) -> list[tuple[str, float]]:
