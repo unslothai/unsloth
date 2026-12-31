@@ -4091,6 +4091,18 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     for item in split[:2]:
         M._experts_outside(item, hidden)
     assert [outside(item) for item in split[:2]] == [True, True]
+    # Each device has its own budget and graphs: layers elsewhere do not count in the share.
+    monkeypatch.setattr(M, "_KEEP_BASE_MIN_SHARE", 0.5)
+    for here, leaves in ((2, 2), (5, 0)):
+        split = [layer() for _ in range(here + 4)]
+        for item in split[here:]:
+            item.mlp.experts.gate_up_proj = Params4bit(
+                torch.zeros(48, 1, device = "meta"), requires_grad = False
+            )
+        M._set_block_peers(split)
+        for item in split[:here]:
+            M._experts_outside(item, hidden)
+        assert sum(map(outside, split)) == leaves, here
     kept = layer(False)
     M._set_block_peers([kept])
     M._experts_outside(kept, hidden)

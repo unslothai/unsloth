@@ -8023,12 +8023,21 @@ def _kept_bytes_per_layer(layer, experts, hidden_states):
     return tokens * top_k * (shape[1] + shape[2]) * hidden_states.element_size()
 
 
+def _experts_on(experts, device):
+    return getattr(experts._parameters.get("gate_up_proj"), "device", device) == device
+
+
 def _stores_kept_base(layer, device):
     for module in layer.modules():
         experts = _experts_of(module)
         if experts is not None and _keep_base_wanted(layer, experts):
-            return getattr(experts._parameters.get("gate_up_proj"), "device", device) == device
+            return _experts_on(experts, device)
     return False
+
+
+def _has_experts_on(layer, device):
+    found = next(filter(None, map(_experts_of, layer.modules())), None)
+    return found is not None and _experts_on(found, device)
 
 
 # Weak both ways: a layer must not keep its model's other layers (and their VRAM) alive.
@@ -8055,8 +8064,8 @@ except ValueError:
 def _keep_base_pays(layer, experts, hidden_states):
     """Keep-base drops old outputs past its budget, so only the last layers that fit reuse anything.
 
-    Experts outside in a few layers cost a second set of graphs, 60 s of Qwen4's first step, and gained 2% per step
-    at most, so at least _KEEP_BASE_MIN_SHARE of the model's expert layers must reuse theirs."""
+    A few layers with experts outside cost a second set of graphs and save next to nothing per step, so at least
+    _KEEP_BASE_MIN_SHARE of the expert layers on this device (budget and graphs are per device) must reuse theirs."""
     if hidden_states is None or not torch.is_tensor(hidden_states) or hidden_states.dim() < 2:
         return True
     try:
@@ -8069,9 +8078,7 @@ def _keep_base_pays(layer, experts, hidden_states):
         peers = _block_peers(layer)
         at = next(i for i, peer in enumerate(peers) if peer is layer)
         stores = [_stores_kept_base(peer, hidden_states.device) for peer in peers]
-        with_experts = sum(
-            any(_experts_of(module) is not None for module in peer.modules()) for peer in peers
-        )
+        with_experts = sum(_has_experts_on(peer, hidden_states.device) for peer in peers)
     except Exception:
         return True
     return (
