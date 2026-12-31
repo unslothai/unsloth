@@ -849,8 +849,9 @@ def convert_to_vlm_format(
     dataset_revision = None,
     seed = 3407,
     system_column = None,
+    left_out = None,
 ):
-    """Returns a list, not a Dataset, so PIL Images are preserved."""
+    """Returns a list, not a Dataset, so PIL Images are preserved; `left_out` takes a sentence about skipped rows."""
     from utils.account_context import current_account
     from .format_detection import first_cell
     from .vlm_processing import empty_question_instruction, generate_smart_vlm_instruction
@@ -1243,6 +1244,9 @@ def convert_to_vlm_format(
             )
             + first_failure
         )
+
+    if failed_count > 0 and left_out is not None:
+        left_out.append(f"Left out {failed_count:,} of {total:,} rows.{first_failure}")
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
     _notify(f"Converted {len(converted_list):,}/{total:,} images successfully")
@@ -1692,6 +1696,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     dataset_revision = None,
     system_column = None,
     tokenizer = None,
+    left_out = None,
 ):
     from tqdm import tqdm
     from utils.account_context import current_account
@@ -1716,12 +1721,18 @@ def convert_sharegpt_with_images_to_vlm_format(
 
     total = len(dataset)
     first_image = None
+    marks_images = False
     for sample in dataset:
         image_data = sample.get(image_column)
         if isinstance(image_data, list):
             image_data = next((image for image in image_data if image not in (None, "")), None)
         if image_data not in (None, ""):
             first_image = image_data
+            turns = sample[messages_column]
+            if isinstance(turns, list) and all(isinstance(msg, dict) for msg in turns):
+                marks_images = any(
+                    "<image>" in str(_marker_text(msg)) for msg in _chat_turns(turns)
+                )
             break
 
     _image_lookup = _repo_image_lookup(
@@ -1759,20 +1770,26 @@ def convert_sharegpt_with_images_to_vlm_format(
                 return open_training_picture(BytesIO(image_data["bytes"]))
             if image_data.get("path"):
                 return open_training_picture(_own_image_path(image_data["path"], account))
+        if image_data in (None, ""):
+            raise ValueError("The row has no image")
         raise ValueError(f"Cannot resolve image: {type(image_data)}")
 
     _reader = cell_reader(dataset, image_column, _resolve_image)
 
     def _convert_single_sample(index, sample):
         image_data = [] if first_image is None else sample[image_column]
+        if marks_images and image_data in (None, ""):
+            image_data = []
         conversation = _chat_turns(sample[messages_column])
         texts = [_marker_text(msg) for msg in conversation]
         marker_count = sum(text.count("<image>") for text in texts if isinstance(text, str))
         is_image_list = isinstance(image_data, list)
         if is_image_list:
             missing = not image_data and first_image is not None
-            if missing and (messages_column, image_column) == ("messages", "images"):
-                # In TRL's columns an empty list is a chat without pictures, not a missing one.
+            if missing and (
+                marks_images or (messages_column, image_column) == ("messages", "images")
+            ):
+                # No picture is missing: the dataset marks them with <image>, or has TRL's columns and an empty list.
                 missing = not is_text_chat(conversation) or not any(
                     _chatml_role(turn.get("from") or turn.get("role")) == "assistant"
                     and str(text or "").strip()
@@ -1848,7 +1865,7 @@ def convert_sharegpt_with_images_to_vlm_format(
             converted_list.add(
                 future.result() if future is not None else _convert_single_sample(*row)
             )
-            text_count += first_image is not None and row[1][image_column] == []
+            text_count += first_image is not None and row[1][image_column] in (None, "", [])
         except Exception as e:
             failed_count += 1
             if failed_count == 1:
@@ -1888,7 +1905,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         logger.info(f"⚠️ Skipped {failed_count}/{total} ({failed_count*100//total}%) samples")
 
     if text_count > 0:
-        logger.info(f"{text_count}/{total} samples have an empty image list and train as text only")
+        logger.info(f"{text_count}/{total} samples have no image and train as text only")
 
     if len(converted_list) == 0:
         raise ValueError(
@@ -1901,6 +1918,9 @@ def convert_sharegpt_with_images_to_vlm_format(
             f"None of the {failed_count} samples with an image could be used, "
             f"only text chats are left.{first_failure}"
         )
+
+    if failed_count > 0 and left_out is not None:
+        left_out.append(f"Left out {failed_count:,} of {total:,} rows.{first_failure}")
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
     _notify(f"Converted {len(converted_list):,}/{total:,} samples successfully")
