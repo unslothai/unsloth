@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { SUPERSCRIPT_BASE_CHARS, isNoteReference, raiseSuperscript } from "../superscript.ts";
+
 export interface PasteNode {
   nodeType: number;
   style?: { textDecorationLine?: string };
@@ -98,11 +100,35 @@ const struck = (node: PasteNode, ctx: Ctx) =>
 const holdsBlocks = (node: PasteNode): boolean =>
   elements(node).some((child) => /^(?:UL|OL|TABLE|PRE|BLOCKQUOTE|H[1-6])$/i.test(child.nodeName) || holdsBlocks(child));
 
+const raisedDigits = (digits: string) =>
+  digits.replace(/./g, (c) => "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻"["0123456789+-−".indexOf(c)]);
+
+function inlineParts(parts: PasteNode[], ctx: Ctx): string {
+  const values = parts.map((part) => convert(part, ctx));
+  if (!parts.some((part) => part.nodeName.toUpperCase() === "SUP")) return values.join("");
+  let before = "";
+  for (const [i, part] of parts.entries()) {
+    const value = values[i];
+    if (
+      part.nodeName.toUpperCase() === "SUP" && /^[+−-]?\d+$/.test(value) &&
+      !isNoteReference(attr(part, "class"), attr(part, "role")) &&
+      !elements(part).some((child) => child.nodeName.toUpperCase() === "A") &&
+      raiseSuperscript(before, value) !== value
+    ) {
+      // Preserve the raised digits themselves: even a chapter note can look like a power.
+      values[i] = raisedDigits(value);
+      if (ctx.math) ctx.math.converted = true;
+    }
+    before = (before + value.slice(-SUPERSCRIPT_BASE_CHARS).replace(PRIVATE, "")).slice(-SUPERSCRIPT_BASE_CHARS);
+  }
+  return values.join("");
+}
+
 function children(node: PasteNode, ctx: Ctx): string {
   if (struck(node, ctx) && !holdsBlocks(node)) return wrap(STRIKE, children(node, { ...ctx, strike: true }));
   const parts = Array.from(node.childNodes);
   const flex = ctx.labels && FLEX.test(attr(node, "style"));
-  if (!flex && node.nodeName.toUpperCase() !== "BUTTON") return parts.map((part) => convert(part, ctx)).join("");
+  if (!flex && node.nodeName.toUpperCase() !== "BUTTON") return inlineParts(parts, ctx);
   // Button parts copy with no space, so add one where the parts are visibly apart.
   let said = "";
   const inner = parts.map((part, i) => {
@@ -566,7 +592,7 @@ export function richPasteMarkdown(
   const html = data.getData("text/html");
   if (!html) return null;
   const structured = STRUCTURE.test(html);
-  if (!structured && !html.includes("katex-mathml") && !html.includes("mwe-math-")) return null;
+  if (!structured && !html.includes("katex-mathml") && !html.includes("mwe-math-") && !/<sup[\s>]/i.test(html)) return null;
   const root = parse(html);
   if (!root) return null;
   const markdown = htmlNodeToMarkdown(root, !structured).trim();
