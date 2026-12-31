@@ -94,6 +94,12 @@ ONNX_CATALOG = [
         "size": 1.96,
     },
     {
+        "id": "Qwen3-1.7B-NPU",
+        "checkpoint": "amd/Qwen3-1.7B_rai_1.9.0_npu",
+        "labels": ["chat", "reasoning"],
+        "size": 2.66,
+    },
+    {
         "id": "Qwen2.5-0.5B-Instruct-CPU",
         "checkpoint": "amd/Qwen2.5-0.5B-Instruct-quantized_int4-float16-cpu-onnx",
         "labels": ["chat"],

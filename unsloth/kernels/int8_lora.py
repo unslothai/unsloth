@@ -79,6 +79,8 @@ INT8_LORA_STATS = {
 }
 # Below this many rows the activation quantization costs more than the int8 GEMM saves.
 _MIN_ROWS = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_ROWS", "2048"))
+# Each micro-batch joined into one product (_merged_accumulation.py) must reach the limit alone, so joining never makes 16-bit products int8.
+JOINED = [1]
 # Models narrower than this convert nothing: too few output columns to amortize the quantization.
 MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_HIDDEN", "2048"))
 ROCM_MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN", "2560"))
@@ -2027,7 +2029,7 @@ class Int8LoRABaseState(Fp8LoRABaseState):
     def _use_fp8(self, X):
         # An offloaded master would rebuild the dense weight every 16-bit call, so any row count runs int8.
         return X.dtype in (torch.bfloat16, torch.float16) and (
-            self.offloaded or X.numel() // max(X.shape[-1], 1) >= _MIN_ROWS
+            self.offloaded or X.numel() // max(X.shape[-1], 1) >= _MIN_ROWS * JOINED[0]
         )
 
     def matmul(

@@ -139,3 +139,17 @@ def repaired_chat_template(template):
         if repaired not in template:
             template = template.replace(text, repaired)
     return template
+
+
+_QWEN3_INSTRUCT_2507 = re.compile(r"qwen3-.*instruct-2507", re.IGNORECASE)
+
+
+def repaired_model_template(template, name_or_path):
+    """Also the repair that depends on the model: Qwen3 Instruct 2507 never thinks."""
+    template = repaired_chat_template(template)
+    if _QWEN3_INSTRUCT_2507.search(str(name_or_path or "")):
+        template = template.replace(
+            "{%- if loop.last or (not loop.last and reasoning_content) %}",
+            "{%- if reasoning_content %}",
+        )
+    return template

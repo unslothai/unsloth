@@ -18212,6 +18212,9 @@ class VideoBackend:
         from .video_wan_time_rows import install_for_pipe as install_wan_time_rows
 
         wan_frame_rows = install_wan_time_rows(pipe, logger)
+        if kind == "pipeline" and fam.name == "ltx-2":
+            from .video_ltx2 import ltx23_pipeline_identifier
+            variant_id = ltx23_pipeline_identifier(pipe, display_repo_id, repo_id)
         cache_request = normalize_transformer_cache(transformer_cache)
         cache_auto = transformer_cache is None or cache_request == TC_AUTO
         cache_auto_live = cache_auto and auto_step_cache_allowed(effective_speed)
