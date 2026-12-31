@@ -22,7 +22,7 @@ def _shared_setup_1(monkeypatch, spawned):
 
 def _shared_setup_2(monkeypatch):
     monkeypatch.setattr(
-        mtmd_mod, "_decode_audio_bounded", lambda audio, cancel_event = None: b"\x00\x00" * 16000
+        mtmd_mod, "_decode_audio_bounded", lambda audio, cancel_event = None: b"\x01\x00" * 16000
     )
     monkeypatch.setattr(mtmd_mod, "_pcm_to_wav_bytes", lambda pcm: b"RIFFwav")
     monkeypatch.setattr(MtmdSttSidecar, "_count_prompt_tokens", staticmethod(lambda *a, **k: 20))
@@ -1480,3 +1480,13 @@ def test_edit_during_auto_resize_preserves_ownership(spawned, monkeypatch, overl
     if second is not None:
         second()
     assert side.loaded_model == (model if preloaded else None)
+
+
+def test_a_silent_recording_is_not_sent_to_the_model(spawned, monkeypatch):
+    monkeypatch.setattr(
+        mtmd_mod, "_decode_audio_bounded", lambda *_a: memoryview(bytes(32000)).cast("h")
+    )
+    sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
+    monkeypatch.setattr(sidecar, "load", lambda *_a, **_k: pytest.fail("nothing to transcribe"))
+    result = sidecar.transcribe(b"audio", model = "qwen3-asr-0.6b", language = "en")
+    assert (result["text"], result["duration"], result["language"]) == ("", 1.0, "en")

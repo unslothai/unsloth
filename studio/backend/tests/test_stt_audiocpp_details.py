@@ -5,6 +5,7 @@ import json
 import math
 import sys
 import textwrap
+import wave
 from dataclasses import replace
 from pathlib import Path
 
@@ -856,3 +857,13 @@ def test_edit_does_not_reload_over_a_new_selection_during_decode(fake, side, mon
     assert side.loaded_model == MOSS
     assert len(fake.log("starts.jsonl")) == 2
     assert not fake.bodies
+
+
+def test_a_silent_recording_is_not_sent_to_the_model(fake, side, tmp_path):
+    path = tmp_path / "silent.wav"
+    with wave.open(str(path), "wb") as clip:
+        clip.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        clip.writeframes(bytes(5 * 32000))
+    result = side.transcribe_path(path, MOSS, "en", timestamps = True)
+    assert (result["text"], result["duration"], result["language"]) == ("", 5.0, "en")
+    assert not (fake.root / "requests.jsonl").exists()

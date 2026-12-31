@@ -29914,7 +29914,8 @@ async def _run_audio_convert(
             continue
         try:
             resolved[role] = await asyncio.to_thread(
-                audio_inputs.resolve_source, ref.model_dump(exclude_none = True)
+                audio_inputs.resolve_voice if role == "target" else audio_inputs.resolve_source,
+                ref.model_dump(exclude_none = True),
             )
         except audio_inputs.AudioInputError as exc:
             # Names the side so the page marks only the card that expired.
@@ -63545,10 +63546,15 @@ async def transcribe_audio_input(
     }
 
     def _prepare() -> bytes:
-        source = audio_inputs.resolve_source(ref)
         if body.purpose == "convert":
+            source = audio_inputs.resolve_source(ref)
             cap = CONVERT_SOURCE_MAX_SECONDS
         else:
+            source = (
+                audio_inputs.resolve_source(ref)
+                if body.purpose == "edit"
+                else audio_inputs.resolve_voice(ref)
+            )
             cap = None if source.kind == "voice" else audio_inputs.REFERENCE_MAX_SECONDS
         path = audio_inputs.prepared_path(source, 16000, max_seconds = cap)
         return path.read_bytes()
@@ -63688,7 +63694,7 @@ async def create_audio_voice(
     from core.inference import audio_inputs, audio_voices
 
     def _create() -> dict:
-        source = audio_inputs.resolve_source(body.source.model_dump(exclude_none = True))
+        source = audio_inputs.resolve_voice(body.source.model_dump(exclude_none = True))
         return audio_voices.create(source.path, body.model_dump(exclude = {"source"}))
 
     try:

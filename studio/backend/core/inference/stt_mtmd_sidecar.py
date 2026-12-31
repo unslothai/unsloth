@@ -54,6 +54,7 @@ from core.inference.stt_sidecar import (
     _training_active,
     _write_revision_record,
     QWEN3_ASR_LANGUAGE_NAMES,
+    is_silent,
     normalize_whisper_language,
 )
 
@@ -1043,8 +1044,10 @@ class MtmdSttSidecar:
         # llama-server aborts (mtmd GGML_ASSERT) on a one-sample clip.
         if len(decoded_audio) < _TARGET_SAMPLE_RATE // 1000:
             raise SttAudioDecodeError("Audio is too short (min 1 ms).")
-        wav_bytes = _pcm_to_wav_bytes(decoded_audio)
         audio_seconds = (len(decoded_audio) / _TARGET_SAMPLE_RATE) if len(decoded_audio) else None
+        if is_silent(decoded_audio):
+            return self._transcription("", language, audio_seconds, model_id)
+        wav_bytes = _pcm_to_wav_bytes(decoded_audio)
         start_context = 0 if context_length else _cold_start_context(model_id, audio_seconds)
         if not preloaded:
             self.load(

@@ -233,6 +233,14 @@ def _wav_rate_and_duration(path: Path) -> tuple[int, Optional[float]]:
     return rate, (round(frames / rate, 3) if frames else None)
 
 
+def _is_silent_wav(path: Path) -> bool:
+    with wave.open(str(path), "rb") as w:
+        while data := w.readframes(1 << 16):
+            if any(data):
+                return False
+    return True
+
+
 def _notify(on_phase: Optional[Callable[[str], None]], phase: str) -> None:
     if on_phase is None:
         return
@@ -970,6 +978,13 @@ class AudioCppSttSidecar:
         if not audio_cpp_files.is_downloaded(entry):
             self._ensure_model_downloaded(entry)
         rate, duration = _wav_rate_and_duration(Path(path))
+        if _is_silent_wav(path):
+            return {
+                "text": "",
+                "language": lang,
+                "duration": duration,
+                "model": _reported_name(model, entry),
+            }
         options = dict(options or {})
         if entry.family not in PROMPT_HINT_FAMILIES:
             prompt = None
