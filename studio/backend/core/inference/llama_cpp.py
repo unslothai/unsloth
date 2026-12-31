@@ -23120,7 +23120,7 @@ _PIN_OPT_INS = (
             ),
         )
     ),
-    # Timed on an RTX 5070 Ti behind PCIe 5 x16 with f16 (writing 1.11x, prompts 1.13x).
+    # Timed on an RTX 5070 Ti behind PCIe 5 x16 with f16 (writing 1.12x, prompts 1.10x).
     *(
         _PinOptIn(
             "LLAMA_KV_LEND",
