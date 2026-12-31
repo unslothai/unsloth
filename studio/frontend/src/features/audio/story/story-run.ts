@@ -7,7 +7,8 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { guardedLocalStorage } from "@/features/characters/guarded-storage";
 import { settleEach } from "@/lib/settle-each";
-import { deleteAudioClip, fetchAudioBlob, runAudio } from "../api";
+import { audioFileAlive, deleteAudioClip, fetchAudioBlob, runAudio } from "../api";
+import { sourceFileUrl } from "../audio-run-request";
 import { joinClips } from "../records/sound-tools-api";
 import type { VoiceCard } from "../records/voice-cards";
 import { greetNewClip } from "../records/when-ready";
@@ -198,7 +199,24 @@ async function join(part: StoryPart, at: number, job: StoryJob, mine: number, sk
   }
 }
 
+async function dropDeletedChapters() {
+  const checked = await Promise.all(
+    get().clips.map(async (clip) => ({ clip, alive: await audioFileAlive(sourceFileUrl({ kind: "clip", id: clip.id })) })),
+  );
+  const gone = new Map(checked.filter(({ alive }) => !alive).map(({ clip }) => [clip.id, clip.part]));
+  if (gone.size === 0) return;
+  const parts = new Set(gone.values());
+  set(({ joined, clips, saved }) => ({
+    joined: joined.filter((at) => !parts.has(at)),
+    clips: clips.filter(({ id }) => !gone.has(id)),
+    saved: Object.fromEntries(Object.entries(saved).filter(([, { id }]) => !gone.has(id))),
+  }));
+}
+
 async function work(job: StoryJob, mine: number, without: boolean) {
+  if (get().clips.length > 0) await dropDeletedChapters();
+  if (mine !== turn) return;
+  set({ ready: countReady(job) });
   let streak = 0;
   for (const [at, part] of job.parts.entries()) {
     if (get().joined.includes(at)) continue;

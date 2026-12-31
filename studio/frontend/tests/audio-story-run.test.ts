@@ -17,6 +17,7 @@ type Asked = { workflow: string; text: string; options: object; inputs?: { refer
 let asked: Asked[] = [];
 let joined: { lines: { clip_id: string; text: string }[]; title: string; kind: string }[] = [];
 let deleted: string[] = [];
+const lost = new Set<string>();
 let session = 0;
 const deletes = { open: 0, peak: 0 };
 let greeted: string[] = [];
@@ -60,7 +61,9 @@ const load = () => loadWithStubs<typeof import("../src/features/audio/story/stor
         deletes.open -= 1;
       },
       fetchAudioBlob: async () => new Blob(["x"]),
+      audioFileAlive: async (id: string) => !lost.has(id),
     },
+    "../audio-run-request": { sourceFileUrl: ({ id }: { id: string }) => id },
     "../records/sound-tools-api": {
       joinClips: async (body: (typeof joined)[number]) => {
         const problem = joinFails();
@@ -107,6 +110,7 @@ beforeEach(() => {
   asked = [];
   joined = [];
   deleted = [];
+  lost.clear();
   greeted = [];
   failing = () => null;
   refusedWith = undefined;
@@ -319,6 +323,19 @@ test("a page opened again reads on after the finished chapters", async (t) => {
   await finish(again);
   assert.equal(asked.filter(({ text }) => text === "One.").length, 2);
   release();
+});
+
+test("a finished chapter deleted from the history is read again", async () => {
+  failing = (text) => (text === "Two." ? "No." : null);
+  const both = job([line("a", "One.")], [line("b", "Two.")]);
+  readTheStory(both);
+  await until("trouble");
+  lost.add(state().clips[0].id);
+  failing = () => null;
+  readTheStory(both);
+  await until("done");
+  assert.deepEqual(joined.map(({ title }) => title), ["Part 1", "Part 1", "Part 2"]);
+  assert.deepEqual(state().clips.map(({ part }) => part), [0, 1]);
 });
 
 test("a part deleted from the history is made again", async () => {
