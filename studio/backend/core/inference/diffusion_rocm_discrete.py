@@ -19,6 +19,8 @@ ROCM_DISCRETE_STREAMED_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_STREAMED_INT8"
 # Their INT8 build fits a 12 GB card whole, but no plan made before the load can show that.
 ROCM_DISCRETE_SMALL_INT8_FAMILIES = ROCM_DISCRETE_MEASURED_FAMILIES
 ROCM_DISCRETE_STREAMED_INT8_FAMILIES = ROCM_DISCRETE_SMALL_INT8_FAMILIES | {"krea-2"}
+# Where the RAM page-locks the 16-bit denoiser, it is about as fast from the third picture on, and loads sooner.
+ROCM_DISCRETE_STREAMED_INT8_SHORT_RAM_FAMILIES = frozenset({"z-image"})
 # Krea-2's 25 GB of 16-bit weights cannot be page-locked in a 32 GB PC; measured on a 16 GB card, also held down to 8 GB.
 ROCM_DISCRETE_STREAMED_INT8_MIN_MIB = 7 * 1024
 # Z-Image-Turbo's int8 pictures were further from bf16 with a LoRA than without.

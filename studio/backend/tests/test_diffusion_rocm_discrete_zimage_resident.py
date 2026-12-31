@@ -197,10 +197,10 @@ def test_apus_nvidia_gguf_and_the_kill_switch_keep_bf16(rocm, monkeypatch):
     assert d._calibrated_activation(_fam(), _rocm_target()) is None
 
 
-def test_a_12gb_card_streams_int8_where_the_ram_can_page_lock_it(rocm, monkeypatch):
+def test_a_12gb_card_streams_int8_where_the_ram_page_locks_only_that(rocm, monkeypatch):
     small = _card(free = 12_200, total = 12_272)
     backend, _seen = _backend(monkeypatch, memory = small)
-    for lockable, streams in ((4_000, False), (16_000, True)):
+    for lockable, streams in ((4_000, False), (8_000, True), (16_000, False)):
         monkeypatch.setattr(d.diffusion_memory, "_pin_budget_mib", lambda *a, mib = lockable: mib)
         reason = _ask(backend, _plan(BF16_MODEL, memory = small))
         assert (reason is not None and "streams" in reason) is streams, lockable

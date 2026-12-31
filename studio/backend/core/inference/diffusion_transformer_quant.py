@@ -1723,10 +1723,23 @@ RDNA_EXPLICIT_W8A8_COMPILED_ONLY = frozenset({"krea-2", "z-image"})
 RDNA_W8A8_QUANT_ON_CARD = frozenset({"krea-2", "z-image"})
 
 
-def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: Any) -> Any:
-    if not act_int8 or str(family or "").strip().lower() not in RDNA_W8A8_QUANT_ON_CARD:
+# FLUX.3 klein in INT8 blocks streamed to a Radeon card: 33 s of the load on a 32-core host.
+RDNA_STREAMED_W8A8_QUANT_ON_CARD = frozenset({"flux.3-klein", "flux.3-klein-base"})
+
+
+def rdna_w8a8_host_quant_device(
+    target: Any,
+    family: Optional[str],
+    act_int8: Any,
+    *,
+    streamed: bool = False,
+) -> Any:
+    if not act_int8 or not _rocm_cuda(target):
         return None
-    if not _rocm_cuda(target) or not _rdna_explicit_w8a8_arch_measured(target, family):
+    name = str(family or "").strip().lower()
+    if not (streamed and name in RDNA_STREAMED_W8A8_QUANT_ON_CARD) and (
+        name not in RDNA_W8A8_QUANT_ON_CARD or not _rdna_explicit_w8a8_arch_measured(target, family)
+    ):
         return None
     try:
         import torch

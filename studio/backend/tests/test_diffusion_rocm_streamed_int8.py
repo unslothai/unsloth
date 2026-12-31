@@ -122,16 +122,19 @@ def test_whole_module_offload_that_lands_as_streaming_takes_int8(load, monkeypat
 
 @pytest.mark.parametrize("card", SMALL)
 @pytest.mark.parametrize(
-    "repo, bf16_mib", [(KLEIN, 10_584), (KLEIN_BASE, 10_584), (ZIMAGE, 11_740)]
+    "repo, bf16_mib, available",
+    [(KLEIN, 10_584, 26_000), (KLEIN_BASE, 10_584, 26_000), (ZIMAGE, 11_740, 13_300)],
 )
 def test_klein_and_z_image_take_int8_on_cards_with_8_to_12_gb(
     load,  # noqa: F811
     monkeypatch,
     repo,
     bf16_mib,
+    available,
     card,
 ):
     seen = _loaded_pipe(monkeypatch, bf16_mib)
+    _pc(monkeypatch, available)
     status, build, _ = load(repo, card)
     assert (status["transformer_quant"], len(build)) == ("int8", 1)
     assert status["resolved"]["transformer_quant"]["source"] == "auto"
@@ -146,6 +149,14 @@ def test_a_pc_with_16_gb_page_locks_their_int8_weights(load, monkeypatch, repo, 
     _loaded_pipe(monkeypatch, 11_740)
     _pc(monkeypatch, available, 15_800)
     assert (load(repo, RX7700XT)[0]["transformer_quant"] == "int8") is int8
+
+
+def test_z_image_keeps_16_bits_where_the_ram_page_locks_them(load, monkeypatch):  # noqa: F811
+    """From the third picture on both are about as fast, and INT8 loads longer."""
+    _loaded_pipe(monkeypatch, 11_740)
+    for repo, quant in ((ZIMAGE, None), (KLEIN, "int8")):
+        assert load(repo, RX9070GRE)[0]["transformer_quant"] == quant, repo
+    assert load(ZIMAGE, RX9070GRE, transformer_quant = "int8")[0]["transformer_quant"] == "int8"
 
 
 @pytest.mark.parametrize("asked", [None, "int8"])
@@ -252,6 +263,7 @@ def test_precision_off_and_low_vram_are_not_touched(load):  # noqa: F811
 
 def test_z_image_with_a_lora_and_the_switch_keep_16_bits_on_12_gb(load, monkeypatch):  # noqa: F811
     _loaded_pipe(monkeypatch, 11_740)
+    _pc(monkeypatch, 13_300)
     assert load(ZIMAGE, RX9070GRE, LORA)[1] == []
     assert load(KLEIN, RX9070GRE, LORA)[0]["transformer_quant"] == "int8"
     monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
