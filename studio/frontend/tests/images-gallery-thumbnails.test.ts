@@ -76,7 +76,7 @@ test("an image picked during a run takes the stage from the live preview until t
   assert.match(page, /if \(visibleImages\[0\] && !pickedDuringRunRef\.current\) \{\s*setSelectedId\(visibleImages\[0\]\.id\);/);
   assert.ok(page.includes('if (finished.some((job) => job.status === "done")) showFinished();'));
   assert.match(page, /setGenStep\(null\);\s*refreshLoadedGallery\(\);\s*void refreshStatus\(\);/);
-  const refresh = between(page, "const refreshLoadedGallery = useCallback((select?: string) => {", "}, [loadGallery, resyncWindow]);");
+  const refresh = between(page, "const refreshLoadedGallery = useCallback((select?: string) => {", "}, [loadGallery, resyncWindow, sources]);");
   assert.match(
     refresh,
     /attempt < PAGE_MAX_ATTEMPTS && refreshSeq\.current === ticket;[\s\S]*?if \(await resyncWindow\(galleryCache\.images\.length, fresh\)\) \{[\s\S]*?return;/,

@@ -249,3 +249,56 @@ def test_the_status_count_is_the_rules_and_never_probes(monkeypatch):
         "                    if plans_manual_auto_layers()"
         in open(route.__file__, encoding = "utf-8").read()
     )
+
+
+FLAGS = ["-ngl", "0", "--n-cpu-moe", "4", "--threads", "3"]
+
+
+@pytest.fixture
+def running_on_the_cpu(monkeypatch):
+    backend = LlamaCppBackend()
+    backend._extra_args = list(FLAGS)
+    backend._requested_extra_args = list(FLAGS)
+    backend._extra_args_source = (REPO, "UD-Q4_K_XL")
+    backend._hf_repo = REPO
+    backend._hf_variant = "UD-Q4_K_XL"
+    monkeypatch.setattr(route, "get_llama_cpp_backend", lambda: backend)
+    return backend
+
+
+@pytest.mark.parametrize("request_type", (LoadRequest, ValidateModelRequest))
+@pytest.mark.parametrize(
+    "cards, sent, kept",
+    [
+        (1, {"gpu_memory_mode": "manual"}, ["--threads", "3"]),
+        (1, {"gpu_memory_mode": "manual", "gpu_layers": -1}, ["--threads", "3"]),
+        (2, {"gpu_memory_mode": "manual"}, ["--threads", "3"]),
+        (1, {"gpu_memory_mode": "auto"}, FLAGS),
+        (1, {}, FLAGS),
+        (1, {"gpu_memory_mode": "manual", "llama_extra_args": ["-ngl", "auto"]}, ["-ngl", "auto"]),
+    ],
+)
+def test_manual_drops_the_offload_flags_of_the_running_model(
+    monkeypatch, running_on_the_cpu, request_type, cards, sent, kept
+):
+    _inventory(monkeypatch, [CARD] * cards)
+    request = _planned(_request(request_type, gguf_variant = "UD-Q4_K_XL", **sent))
+    config = types.SimpleNamespace(is_gguf = True, gguf_variant = "UD-Q4_K_XL")
+    assert (
+        route._resolve_inherited_extra_args(request, config, REPO, request.llama_extra_args) == kept
+    )
+
+
+@pytest.mark.parametrize("mode, stays", [("manual", False), ("auto", True)])
+def test_the_running_model_is_not_kept_when_its_offload_flags_go(running_on_the_cpu, mode, stays):
+    request = _planned(_request(LoadRequest, gpu_memory_mode = mode))
+    intent = route._active_gguf_intent(
+        request,
+        running_on_the_cpu,
+        model_identifier = REPO,
+        chat_template_override = None,
+        n_parallel = 1,
+        native_grant_backed = False,
+    )
+    assert intent.extra_args == tuple(FLAGS if stays else ["--threads", "3"])
+    assert intent.extra_args_inherited is stays

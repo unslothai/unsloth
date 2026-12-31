@@ -187,7 +187,10 @@ import {
   type StarterEntry,
   type StarterOption,
   type DownloadOffer,
+  type OfferPlan,
   offerPickMeta,
+  offersInstead,
+  refusalOf,
   useDownloadOffers,
   useVideoCatalog,
 } from "@/features/media-catalog";
@@ -3329,13 +3332,66 @@ function VideoGenerator({
           // A LoRA bakes into the dense denoiser: the plan must not stage a hosted quantized one.
           ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras, true) ? { loras: videoLoraSpecs(opts.loras, true) } : {}),
         });
-        const plan = await planFor(opts.displayRepoId ?? repoId, opts, advanced);
+        const h3Task = opts.h3Task ?? h3TaskOfFile(opts.filename);
+        const buildsOf = () =>
+          offersOf(
+            { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
+            async (offer) => {
+              const target = { kind: offer.loadKind, filename: offer.filename, h3Task };
+              const { precision } = offer;
+              const found = await planFor(offer.repoId, target, {
+                ...currentLoadAdvanced(offer.repoId, target, familyOverrideRequired),
+                ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
+              });
+              return { plan: found, entries: diffusionStagingEntries(found.entries, offer.repoId, target) };
+            },
+            h3Task,
+          );
+        const take = (choice: OfferPlan & { offer: DownloadOffer }) => {
+          agreedOffer.current = JSON.stringify(choice.entries);
+          takeOfferRef.current(choice.offer);
+          // Still ours: the offer was refused, as while a clip runs.
+          return !owns();
+        };
+        const listed = !opts.displayRepoId && !opts.baseRepo && source === "hub";
+        let thrown: unknown;
+        const plan = await planFor(opts.displayRepoId ?? repoId, opts, advanced).catch((error: unknown) => {
+          const refusal = refusalOf(error);
+          if (!refusal) throw error;
+          thrown = error;
+          return refusal.plan;
+        });
         // Report started so this superseded pick's `.then` spares the newer label.
         if (pick !== pickSeq.current || !owns()) {
           pickToast.dismiss(pickToastId);
           revertIfPageLeft();
           return true;
         }
+        // A reload keeps the message: it is about the setting that was changed, not about the build.
+        if (plan.incompatible_reason && listed && !opts.loras?.length && hold.notice === SWITCHING_MODELS) {
+          const consent = new AbortController();
+          pendingConsent.current = consent;
+          const instead = await offersInstead({ plan, entries: diffusionStagingEntries(plan.entries, repoId, opts) }, await buildsOf());
+          const gone = () => consent.signal.aborted || pick !== pickSeq.current || !owns();
+          if (instead && !gone()) {
+            pickToast.dismiss(pickToastId);
+            const choice = await requestConsent({
+              model: askedModelName(repoId, opts, source),
+              plan: instead.known.plan,
+              entries: instead.known.entries,
+              offers: instead.offers,
+              noun: "videos",
+              signal: consent.signal,
+            });
+            if (!gone()) return choice?.offer ? take({ ...choice, offer: choice.offer }) : false;
+          }
+          if (gone()) {
+            pickToast.dismiss(pickToastId);
+            revertIfPageLeft();
+            return true;
+          }
+        }
+        if (thrown) throw thrown;
         setPlannedPrecisionOptions({
           gpu: gpuSelectionKey(advanced.gpu_ids),
           options: plan.precision_options ?? null,
@@ -3361,22 +3417,7 @@ function VideoGenerator({
           const agreed = agreedOffer.current;
           agreedOffer.current = null;
           const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
-          const h3Task = opts.h3Task ?? h3TaskOfFile(opts.filename);
-          const offers = opts.displayRepoId || opts.baseRepo || companionsOnly || source !== "hub"
-            ? null
-            : await offersOf(
-                { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
-                async (offer) => {
-                  const target = { kind: offer.loadKind, filename: offer.filename, h3Task };
-                  const { precision } = offer;
-                  const found = await planFor(offer.repoId, target, {
-                    ...currentLoadAdvanced(offer.repoId, target, familyOverrideRequired),
-                    ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
-                  });
-                  return { plan: found, entries: diffusionStagingEntries(found.entries, offer.repoId, target) };
-                },
-                h3Task,
-              );
+          const offers = listed && !companionsOnly ? await buildsOf() : null;
           const choice = agreed === JSON.stringify(entries) ? { plan, entries, upgrade: false } : await requestConsent({
             model: askedModelName(repoId, opts, source),
             plan,
@@ -3393,12 +3434,8 @@ function VideoGenerator({
             setPlannedPrecisionOptions(null);
             return false;
           }
-          if ("offer" in choice && choice.offer && offers && choice.offer.kind !== offers.picked) {
-            agreedOffer.current = JSON.stringify(choice.entries);
-            takeOfferRef.current(choice.offer);
-            // Still ours: the offer was refused, as while a clip runs.
-            return !owns();
-          }
+          if ("offer" in choice && choice.offer && offers && choice.offer.kind !== offers.picked)
+            return take({ ...choice, offer: choice.offer });
           pickToastId = showPickToast();
           pendingStagedLoad.current = {
             repoId,

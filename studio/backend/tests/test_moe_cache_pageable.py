@@ -1164,6 +1164,7 @@ def test_the_registered_experts_count_only_where_hip_registers_them(monkeypatch,
     assert _registered_cap(monkeypatch, **{"avail_mib": 28 * 1024, **case}) == 8192
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "only ROCm on Linux registers the experts")
 @pytest.mark.parametrize("switch", [None, "0"])
 def test_the_prompt_cache_gives_way_to_the_registered_experts(
     tmp_path, _rocm_cache_env, monkeypatch, switch

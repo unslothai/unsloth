@@ -145,6 +145,8 @@ function setup(
     askedModelName,
     canChooseImageEncoder,
     needsOnlyAssets,
+    refusalOf: () => null,
+    offersInstead: async () => null,
     agreedOffer,
     takeOfferRef: { current: (offer: DownloadOffer) => { taken.push(offer); } },
     offersOf: (pick: { kind?: string }, planOf: NonNullable<Consent["offers"]>["planOf"]) => ({
@@ -559,6 +561,15 @@ test("a reload whose files are not here asks for them, and Cancel shows the load
   assert.equal(accepted.flow.plans[0].local_files_only, undefined);
   assert.equal(accepted.flow.pendingStagedLoad.current?.advanced.speed_mode, "off");
   assert.deepEqual(accepted.controls, { busy: null });
+});
+
+test("Reapply with a named precision plans the files for the Speed it is sent with, before any load", async () => {
+  const settings = { transformer_quant: "int8", speed_mode: "off" };
+  const cancelled = reloadFlow(filesNotHere, false);
+  assert.equal(await cancelled.load("org/model-GGUF", { kind: "gguf" }, settings, undefined, true), false);
+  const { flow } = cancelled;
+  assert.deepEqual([flow.plans[0].transformer_quant, flow.plans[0].speed_mode], ["int8", "off"]);
+  assert.deepEqual([flow.prompts.length, flow.staged.length, flow.loads.length, cancelled.requests.length], [1, 0, 0, 0]);
 });
 
 test("only a reload refused for its files asks: other loads and other refusals show their error", async () => {

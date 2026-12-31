@@ -434,11 +434,18 @@ const SETTING_CHECKS: SettingCheck[] = [
     pinned: () => true,
     agrees: (c, s, standing) =>
       requestedGpuMemoryMode(c, standing) ===
-      plannedGpuMemoryMode(
-        s.gpu_memory_mode ?? standing.gpuMemoryMode,
-        s.gpu_layers ?? standing.gpuLayers,
-        s.requested_gpu_ids,
-      ),
+        plannedGpuMemoryMode(
+          s.gpu_memory_mode ?? standing.gpuMemoryMode,
+          s.gpu_layers ?? standing.gpuLayers,
+          s.requested_gpu_ids,
+        ) &&
+      // A Manual load without its own arguments drops the offload flags of the running model.
+      (c.llamaExtraArgs !== undefined ||
+        (c.gpuMemoryMode ?? standing.gpuMemoryMode) !== "manual" ||
+        sameList(
+          stripManagedOffloadFlags(s.requested_llama_extra_args),
+          s.requested_llama_extra_args,
+        )),
   },
   {
     placement: true,
