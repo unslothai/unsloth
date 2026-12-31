@@ -171,7 +171,11 @@ def _loads(tmp_path, _moe_cache_host, monkeypatch):
         lc.LlamaCppBackend, "_installed_ggml_backends", staticmethod(lambda *a: frozenset({"cuda"}))
     )
 
-    def load(lines, cured = True):
+    def load(
+        lines,
+        cured = True,
+        then = None,
+    ):
         spawned = []
 
         def fake_popen(cmd, **kwargs):
@@ -180,6 +184,8 @@ def _loads(tmp_path, _moe_cache_host, monkeypatch):
             env = dict(kwargs.get("env") or {})
             crashed = env.get(DEVICE) != "0" or not cured
             crashed = crashed and placement._has_moe_cache(cmd)
+            if then is not None:
+                crashed = len(spawned) < 2
             spawned.append((list(cmd), env.get(DEVICE), crashed))
             return type(
                 "Process",
@@ -208,7 +214,8 @@ def _loads(tmp_path, _moe_cache_host, monkeypatch):
         backend.probe_server_capabilities = lambda _binary = None: caps
 
         def health(timeout, **_kw):
-            backend._stdout_lines = list(lines) if spawned[-1][2] else []
+            printed = lines if then is None or len(spawned) == 1 else then
+            backend._stdout_lines = list(printed) if spawned[-1][2] else []
             return not spawned[-1][2]
 
         backend._wait_for_health = health
@@ -247,6 +254,49 @@ def test_only_a_cured_crash_is_remembered(_loads):
     assert [device for _cmd, device, _ in launches[:3]] == [None, "0", "0"]
     assert [placement._has_moe_cache(cmd) for cmd, *_ in launches[:3]] == [True, True, False]
     assert _loads(lines)[0][1] is None
+
+
+def test_a_start_that_needed_another_retry_is_not_remembered(tmp_path, _loads):
+    launches = _loads([_ON, *_OOM], then = ["E graph_reserve: failed to allocate compute buffers"])
+    assert [launch[1:] for launch in launches] == [(None, True), ("0", True), ("0", False)]
+    assert placement._has_moe_cache(launches[2][0])
+    assert not (tmp_path / "home" / lc._WINDOWS_AMD_LIMITS_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"",
+        b"\xff\xfe\x00broken",
+        b'{"expert lookups|',
+        b"[]",
+        b"null",
+        b"[" * 200_000,
+        "old values",
+        "a folder",
+    ],
+    ids = ["empty", "binary", "cut", "list", "null", "nested", "old_values", "folder"],
+)
+def test_a_broken_or_old_file_never_stops_a_load(tmp_path, _loads, content):
+    lines = [_ON, *_OOM]
+    path = tmp_path / "home" / lc._WINDOWS_AMD_LIMITS_FILE
+    if content == "old values":
+        _loads(lines)
+        kept = json.loads(path.read_text())
+        for value in (None, 7, "x", [], [None], {"a": 1}):
+            path.write_text(json.dumps(dict.fromkeys(kept, value) | {"another model": [1]}))
+            assert [device for _cmd, device, _ in _loads(lines)] == [None, "0"]
+            assert json.loads(path.read_text()) == kept | {"another model": [1]}
+        return
+    path.parent.mkdir()
+    if content == "a folder":
+        path.mkdir()
+    else:
+        path.write_bytes(content)
+    launches = _loads(lines)
+    assert [(device, crashed) for _cmd, device, crashed in launches] == [(None, True), ("0", False)]
+    if content != "a folder":
+        assert [launch[1] for launch in _loads(lines)] == ["0"]
 
 
 def test_elsewhere_a_crash_drops_the_cache_as_before(_loads, monkeypatch):
