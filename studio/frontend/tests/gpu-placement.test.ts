@@ -56,8 +56,18 @@ test("on several GPUs Manual with Auto layers stays Manual, which uses all of th
   assert.equal(planned(), "auto");
   assert.match(
     readSrc("hooks/use-system.ts"),
-    /noteGpuCards\(cachedSystem\.inference_gpu\?\.devices\);/,
+    /noteGpuCards\(cachedSystem\.inference_gpu\?\.devices, cachedSystem\.plans_manual_auto_layers\);/,
   );
+});
+
+test("with the server's planning switched off, Manual stays Manual on one GPU too", (t) => {
+  const card = { shared_memory: false };
+  t.after(() => noteGpuCards([card]));
+  noteGpuCards([card], false);
+  assert.equal(plannedGpuMemoryMode("manual", GPU_LAYERS_AUTO), "manual");
+  // An older server does not send the field.
+  noteGpuCards([card], undefined);
+  assert.equal(plannedGpuMemoryMode("manual", GPU_LAYERS_AUTO), "auto");
 });
 
 test("a diffusion pane never inherits another model's layer split", () => {

@@ -1287,6 +1287,11 @@ def parse_gpu_layers_override(args: Optional[Iterable[str]]) -> Optional[int]:
 MANUAL_AUTO_LAYERS_ENV = "UNSLOTH_PLAN_MANUAL_AUTO_LAYERS"
 
 
+def plans_manual_auto_layers() -> bool:
+    switch = str(os.environ.get(MANUAL_AUTO_LAYERS_ENV) or "").strip().lower()
+    return switch not in ("0", "off", "false", "no")
+
+
 def planned_gpu_memory_mode(
     gpu_memory_mode: Optional[str],
     gpu_layers: Optional[int],
@@ -1300,8 +1305,7 @@ def planned_gpu_memory_mode(
     the fewest that hold the model."""
     if gpu_memory_mode != "manual" or (card_count or 0) > 1:
         return gpu_memory_mode
-    switch = str(os.environ.get(MANUAL_AUTO_LAYERS_ENV) or "").strip().lower()
-    if switch in ("0", "off", "false", "no"):
+    if not plans_manual_auto_layers():
         return gpu_memory_mode
     try:
         typed = parse_gpu_layers_override(extra_args)

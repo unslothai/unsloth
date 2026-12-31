@@ -2943,7 +2943,8 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         description = (
             "GPUs a load with these gpu_ids could be placed on, not the ones it uses: the "
             "picked ones, else all, without an integrated GPU beside a discrete one. With "
-            "one, manual without gpu_layers is planned as 'auto'. None when unknown."
+            "one, manual without gpu_layers is planned as 'auto'. None when unknown, or "
+            "when UNSLOTH_PLAN_MANUAL_AUTO_LAYERS turns that off."
         ),
     )
     audio_probe_pending: bool = Field(

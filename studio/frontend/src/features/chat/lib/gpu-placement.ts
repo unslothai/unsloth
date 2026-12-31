@@ -9,6 +9,7 @@ export function moeCpuOffloadApplies(gpuLayers: number): boolean {
 }
 
 let cardCount = 0;
+let plansAutoLayers = true;
 
 /** Mirrors _gpu_card_count: an integrated GPU beside a discrete one is not used. */
 export function noteGpuCards(
@@ -16,7 +17,9 @@ export function noteGpuCards(
     | readonly { shared_memory?: boolean; unified_memory?: boolean }[]
     | null
     | undefined,
+  plansManualAutoLayers = true,
 ): void {
+  plansAutoLayers = plansManualAutoLayers;
   if (!devices?.length) return;
   const discrete = devices.filter((d) => !d.shared_memory && !d.unified_memory);
   cardCount = discrete.length || devices.length;
@@ -24,14 +27,15 @@ export function noteGpuCards(
 
 /**
  * On one GPU the server plans Manual with GPU Layers on Auto as Default, and says so in its
- * status. On several it stays Manual, which uses all of them where Default takes the fewest.
+ * status, unless UNSLOTH_PLAN_MANUAL_AUTO_LAYERS=0. On several it stays Manual, which uses all
+ * of them where Default takes the fewest.
  */
 export function plannedGpuMemoryMode(
   mode: "auto" | "manual",
   gpuLayers: number,
   gpuIds?: readonly number[] | null,
 ): "auto" | "manual" {
-  if (mode !== "manual" || gpuLayers >= 0) return mode;
+  if (mode !== "manual" || gpuLayers >= 0 || !plansAutoLayers) return mode;
   return (gpuIds?.length || cardCount) > 1 ? mode : "auto";
 }
 

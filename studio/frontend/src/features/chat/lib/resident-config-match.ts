@@ -419,11 +419,14 @@ const SETTING_CHECKS: SettingCheck[] = [
     chatOnly: true,
     pinned: (c) => c.llamaExtraArgs !== undefined,
     agrees: (c, s, standing) =>
-      // Manual takes the offload flags out, except a typed "-ngl auto" that is planned as Default.
-      ((c.gpuMemoryMode ?? standing.gpuMemoryMode) === "manual" &&
-        sameList(stripManagedOffloadFlags(c.llamaExtraArgs), s.requested_llama_extra_args)) ||
-      (requestedGpuMemoryMode(c, standing) === "auto" &&
-        sameList(c.llamaExtraArgs, s.requested_llama_extra_args)),
+      // A load that ran as Manual lost its offload flags; one planned as Default kept them.
+      sameList(
+        (c.gpuMemoryMode ?? standing.gpuMemoryMode) === "manual" &&
+          (s.gpu_memory_mode ?? "manual") === "manual"
+          ? stripManagedOffloadFlags(c.llamaExtraArgs)
+          : c.llamaExtraArgs,
+        s.requested_llama_extra_args,
+      ),
   },
   {
     placement: true,

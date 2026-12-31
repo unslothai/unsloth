@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { noteGpuCards } from "../src/features/chat/lib/gpu-placement.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 const USE_CHAT_MODEL_RUNTIME = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
@@ -1279,6 +1280,32 @@ test("on several GPUs, going between Default and Manual with Auto layers is a re
   assert.equal(matches({ ...running, gpu_memory_mode: "auto" }, picked), true);
   assert.equal(matches({ ...running, gpu_memory_mode: "auto" }, manual), false);
   assert.equal(matches({ ...running, gpu_memory_mode: "manual" }, picked), false);
+});
+
+test("with the server's planning switched off, Default and Manual are different loads", (t) => {
+  const card = [{ shared_memory: false }];
+  t.after(() => noteGpuCards(card));
+  noteGpuCards(card, false);
+  const manual = { ...BLANK, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  const running = (mode: "auto" | "manual") => ({ ...DEFAULTS, gpu_layers: -1, gpu_memory_mode: mode });
+  assert.equal(matches(running("manual"), manual), true);
+  assert.equal(matches(running("manual"), BLANK), false);
+  assert.equal(matches(running("auto"), manual), false);
+});
+
+test("on one GPU, offload flags typed next to Manual with Auto layers are a reload", () => {
+  const typed = {
+    ...BLANK,
+    gpuMemoryMode: "manual" as const,
+    gpuLayers: -1,
+    llamaExtraArgs: ["--n-cpu-moe", "12"],
+  };
+  const running = { ...DEFAULTS, gpu_layers: -1, gpu_memory_mode: "auto" as const };
+  assert.equal(matches({ ...running, requested_llama_extra_args: [] }, typed), false);
+  assert.equal(
+    matches({ ...running, requested_llama_extra_args: ["--n-cpu-moe", "12"] }, typed),
+    true,
+  );
 });
 
 test("on one GPU, Manual with Auto layers is the Default load, whichever way the server reports it", () => {

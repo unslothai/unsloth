@@ -248,6 +248,7 @@ def test_the_status_count_is_the_rules_and_never_probes(monkeypatch):
     _inventory(monkeypatch, [CARD] * 2)
     assert route._gpu_card_count(None) == 2
     assert (
-        "gpu_card_count = _gpu_card_count(llama_backend.requested_gpu_ids),"
+        "_gpu_card_count(llama_backend.requested_gpu_ids)\n"
+        "                    if plans_manual_auto_layers()"
         in open(route.__file__, encoding = "utf-8").read()
     )

@@ -147,6 +147,7 @@ export interface SystemInfoResponse {
   } | null;
   gpu: SystemGpuInfo;
   inference_gpu?: SystemGpuInfo;
+  plans_manual_auto_layers?: boolean;
   npu_load_percent?: number | null;
   ml_packages: {
     torch?: string;
@@ -331,7 +332,7 @@ export async function fetchSystemInfo({
       const data = await res.json();
 
       cachedSystem = { ...(data as SystemInfoResponse), status: "ready" };
-      noteGpuCards(cachedSystem.inference_gpu?.devices);
+      noteGpuCards(cachedSystem.inference_gpu?.devices, cachedSystem.plans_manual_auto_layers);
       refreshDeviceTypeAfterSystemInfo();
       systemSubscribers.forEach((subscriber) => subscriber(cachedSystem!));
       return cachedSystem;
