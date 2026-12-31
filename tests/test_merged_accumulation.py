@@ -4,6 +4,7 @@
 """offload_layers: a step's micro-batches run as one batch, and nothing the trainer reports or saves changes."""
 
 import inspect
+import types
 
 import pytest
 import torch
@@ -495,7 +496,7 @@ def test_too_little_room_left_makes_the_batches_smaller(room, tmp_path, monkeypa
     _close(w0, w1)
 
 
-@pytest.mark.parametrize("copies,stays", [(4.0, True), (0.8, True), (0.7, False), (None, False)])
+@pytest.mark.parametrize("copies,stays", [(4.0, True), (0.7, True), (0.6, False), (None, False)])
 def test_a_short_run_decides_from_its_copies(tmp_path, monkeypatch, capsys, room, copies, stays):
     """`copies`: seconds the layers of all micro-batches take, for a step of 1 s as one batch."""
     monkeypatch.undo()
@@ -505,7 +506,7 @@ def test_a_short_run_decides_from_its_copies(tmp_path, monkeypatch, capsys, room
     monkeypatch.setattr(merge, "_step_bytes", lambda trainer, model, count: count * GIB)
     monkeypatch.setattr(merge, "_compile_epoch", lambda: 0)
     clock, done = [0.0], [0.0]
-    monkeypatch.setattr(merge.time, "perf_counter", lambda: clock[0])
+    monkeypatch.setattr(merge, "time", types.SimpleNamespace(perf_counter = lambda: clock[0]))
     monkeypatch.setattr(merge, "_copy_ms", lambda state: None if copies is None else done[0])
     real = merge._run_group
 
@@ -532,7 +533,7 @@ def test_one_batch_that_is_not_faster_is_given_up(
     monkeypatch.setattr(merge, "_CONTROL_MIN_STEPS", 2)
     monkeypatch.setattr(merge, "_compile_epoch", lambda: 0)
     clock = [0.0]
-    monkeypatch.setattr(merge.time, "perf_counter", lambda: clock[0])
+    monkeypatch.setattr(merge, "time", types.SimpleNamespace(perf_counter = lambda: clock[0]))
     real = merge._run_group
 
     def run_group(*args):

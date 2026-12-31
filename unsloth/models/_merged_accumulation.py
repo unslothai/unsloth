@@ -31,9 +31,9 @@ _PAD_TOKENS = 1024
 _TIMED = 2
 _FASTER = 0.98  # of the time apart, else the micro-batches go back to being apart
 _CONTROL_MIN_STEPS = 50
-# Copies of all micro-batches apart / time of the step as one batch. Every measured model from 0.77 on was at least 11%
-# faster as one batch (RTX 3060 and RTX 4060 Ti, 4-bit).
-_COPY_SHARE = 0.75
+# Copies of all micro-batches apart / time of the step as one batch. The measured 4-bit models have 0.73 (32% less time per
+# step), 0.77 (11%) and more on an RTX 3060 and an RTX 4060 Ti; nothing is measured below.
+_COPY_SHARE = 0.65
 _ROW_KEYS = {"input_ids": 0, "labels": -100, "attention_mask": 0, "token_type_ids": 0}
 _ROUTER_LOSS = "load_balancing_loss_func"
 _DOC_KEYS = ("packed_seq_lengths", "cu_seq_lens_q", "cu_seq_lens_k", "seq_idx")
