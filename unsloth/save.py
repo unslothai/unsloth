@@ -4509,12 +4509,16 @@ def _set_ollama_system_message(modelfile, system_message):
 
 def create_ollama_modelfile(tokenizer, base_model_name, model_location):
     ollama_modelfile = getattr(tokenizer, "_ollama_modelfile", None)
+    system_message = getattr(tokenizer, "_ollama_system_message", None)
     if not ollama_modelfile or ollama_modelfile in OLLAMA_TEMPLATES.values():
         ollama_template_name = MODEL_TO_OLLAMA_TEMPLATE_MAPPER.get(base_model_name)
         mapped = OLLAMA_TEMPLATES.get(ollama_template_name)
         if isinstance(getattr(tokenizer, "chat_template", None), str):
-            from .chat_templates import _choose_ollama_modelfile
-            mapped = _choose_ollama_modelfile(tokenizer, mapped)
+            from .chat_templates import _choose_ollama_modelfile, _saved_ollama_format
+
+            saved, saved_message = _saved_ollama_format(tokenizer)
+            mapped = saved or _choose_ollama_modelfile(tokenizer, mapped)
+            system_message = system_message if saved_message is None else saved_message
         ollama_modelfile = mapped or ollama_modelfile
     if not ollama_modelfile:
         print(
@@ -4553,7 +4557,6 @@ def create_ollama_modelfile(tokenizer, base_model_name, model_location):
     modelfile = modelfile.replace("⚫@✅#🦥", "{").replace("⚡@🦥#⛵", "}")
 
     # Applied after formatting, so the message is written verbatim.
-    system_message = getattr(tokenizer, "_ollama_system_message", None)
     if system_message is not None:
         modelfile = _set_ollama_system_message(modelfile, system_message)
 
