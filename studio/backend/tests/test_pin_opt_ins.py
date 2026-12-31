@@ -96,6 +96,8 @@ ALL = (
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_PROMPT_CHAIN_LAYER",
     "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_PROMPT_CHAIN",
     "LLAMA_MOE_EXPERTS_AT",
@@ -4259,7 +4261,7 @@ def _radeon_prompts(
     }
     env = {**(ROOM_RADEON if env is None else env)}
     env = _run(_build(at, {"libllama.so.1.1.1": reads}), args, env, **kw)[1]
-    return {k: env[k] for k in RADEON_PROMPTS if k in env}
+    return {k: env[k] for k in (*RADEON_PROMPTS, MAPPED) if k in env}
 
 
 @pytest.mark.parametrize("free", [15400, 15940, 17 * 1024])
@@ -4931,6 +4933,35 @@ def test_a_12_gb_windows_card_reads_prompts_faster_from_a_mapped_file(tmp_path, 
         assert _mapped_prompts(tmp_path, args, **timed) == {}, args
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
     assert _mapped_prompts(tmp_path, chat, **timed) == {}
+
+
+def test_a_16_gb_r9700_uploads_a_mapped_file_beside_the_kernels(tmp_path, linux, monkeypatch):
+    mapped = ["-m", Q4_GGUF, *CACHE, "--ubatch-size", "1024"]
+    reads = (*RADEON_PROMPTS, MAPPED)
+    on = {**dict.fromkeys(RADEON_PROMPTS, "1"), MAPPED: "1"}
+
+    def of(
+        args = mapped,
+        reads = reads,
+        **kw,
+    ):
+        return _radeon_prompts(tmp_path, args, reads, **kw)
+
+    assert of() == on
+    assert of(reads = RADEON_PROMPTS) == {}
+    for case in (
+        {"hip_arch": "gfx1200"},
+        {"gpu_free_mib": (11704,)},
+        {"gpu_free_mib": (24000,)},
+        {"env": {**ROOM_RADEON, MAPPED: "0"}},
+        {"env": {POOL: "416", GRAPHS: "416"}},
+        {"args": [*mapped, "--mlock"]},
+        {"args": [*mapped, "--moe-cache-mib", "4864"]},
+        {"args": [*mapped, "-m", IQ3_GGUF]},
+    ):
+        assert not {CHAIN, LAYER} & of(**case).keys(), case
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_CHAIN", "off")
+    assert of() == {}
 
 
 KEEP = "LLAMA_KV_LEND_KEEP"
