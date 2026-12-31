@@ -2780,6 +2780,18 @@ def _names_another_quant(status: dict, load: LoadOptions) -> bool:
     )
 
 
+def _server_decides_manual(status: dict, load: LoadOptions) -> bool:
+    """Without a GPU count only the server knows whether manual runs as the auto it reports.
+
+    Forced, a PC without a counted GPU would reload the same model on every start."""
+    return (
+        load.gpu_memory_mode == "manual"
+        and status.get("gpu_memory_mode") == "auto"
+        and "gpu_card_count" in status
+        and status["gpu_card_count"] is None
+    )
+
+
 def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset) -> bool:
     """Unproven equality counts as a difference: a silent restart is worse than a spurious warning."""
     if not status:
@@ -2975,6 +2987,8 @@ def _resolve_model(
         requested, attach_public_id = _resident_load_target(models, status_snapshot, allow_casefold)
         inferred_differs = _load_settings_differ(status_snapshot, load, overrides)
         original = overrides - frozenset(_RUN_LOAD_PARAMS)
+        if _server_decides_manual(status_snapshot, load):
+            original -= {"gpu_memory_mode"}
         inferred_forces = (
             bool(original) and _load_settings_differ(status_snapshot, load, original)
         ) or _dedupe_keeps_old_gpus(status_snapshot, load, overrides)

@@ -1061,8 +1061,12 @@ def test_explicit_tensor_disable_clears_an_arch_gated_fallback(monkeypatch, caps
     assert "unloads the current model" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("cards, reloads", [(1, False), (2, True), (None, True)])
-def test_manual_without_a_layer_count_is_what_one_gpu_runs(monkeypatch, capsys, cards, reloads):
+@pytest.mark.parametrize(
+    "cards, warns, forces", [(1, False, False), (2, True, True), (None, True, False)]
+)
+def test_manual_without_a_layer_count_is_what_one_gpu_runs(
+    monkeypatch, capsys, cards, warns, forces
+):
     status = _gguf_status(gpu_memory_mode = "auto", gpu_card_count = cards)
     server = FakeServer([dict(RESIDENT)], status).install(monkeypatch)
 
@@ -1073,8 +1077,9 @@ def test_manual_without_a_layer_count_is_what_one_gpu_runs(monkeypatch, capsys, 
         start_cli.LoadOptions(gpu_memory_mode = "manual", supplied = frozenset({"gpu_memory_mode"})),
     )
 
-    assert server.loads[0].get("force_reload", False) is reloads
-    assert ("unloads the current model" in capsys.readouterr().out) is reloads
+    # Uncounted, the server compares: forced, every start would load the same model again.
+    assert server.loads[0].get("force_reload", False) is forces
+    assert ("unloads the current model" in capsys.readouterr().out) is warns
 
 
 @pytest.mark.parametrize("named", [True, False])
