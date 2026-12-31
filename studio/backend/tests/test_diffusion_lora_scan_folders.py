@@ -438,13 +438,9 @@ def test_hand_written_metadata_never_collapses(catalog, tmp_path):
 
 
 @pytest.mark.parametrize("recursive", [True, False])
-def test_a_lora_deep_in_a_scan_folder_follows_the_sub_folders_switch(
-    catalog, tmp_path, recursive
-):
+def test_a_lora_deep_in_a_scan_folder_follows_the_sub_folders_switch(catalog, tmp_path, recursive):
     folder = tmp_path / "models"
-    lora = _safetensors(
-        folder / "hf" / "Loradir" / "style.safetensors", key = "lora_unet_down.alpha"
-    )
+    lora = _safetensors(folder / "hf" / "Loradir" / "style.safetensors", key = "lora_unet_down.alpha")
     _FOLDERS.append({"path": str(folder), "recursive": recursive})
     assert (str(lora) in {e.local_path for e in _local().values()}) is recursive
 
@@ -453,8 +449,6 @@ def test_recursive_lora_scan_reaches_loras_beside_and_below_model_weights(catalo
     folder = tmp_path / "models"
     _safetensors(folder / "hf" / "base.safetensors", key = _MODEL_KEY)
     _safetensors(folder / "hf" / "Loradir" / "other.safetensors", key = _MODEL_KEY)
-    lora = _safetensors(
-        folder / "hf" / "Loradir" / "style.safetensors", key = "lora_unet_down.alpha"
-    )
+    lora = _safetensors(folder / "hf" / "Loradir" / "style.safetensors", key = "lora_unet_down.alpha")
     _FOLDERS.append({"path": str(folder), "recursive": True})
     assert [e.local_path for e in _local().values()] == [str(lora)]

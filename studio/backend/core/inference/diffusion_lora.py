@@ -307,10 +307,7 @@ def _recursive_subdirs(folder_path: Path) -> list[Path]:
                     if visited > _MAX_RECURSIVE_ENTRIES:
                         break
                     name = entry.name
-                    if (
-                        name.startswith((".", *_HUB_REPO_PREFIXES))
-                        or name in _RECURSIVE_SKIP_NAMES
-                    ):
+                    if name.startswith((".", *_HUB_REPO_PREFIXES)) or name in _RECURSIVE_SKIP_NAMES:
                         continue
                     try:
                         if not _is_plain_dir_entry(entry):
