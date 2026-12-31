@@ -918,7 +918,7 @@ def _rocm_without_torch(monkeypatch, signal):
     import utils.llama_cpp_freshness as freshness
     import utils.llama_cpp_path_settings as path_settings
 
-    # Takes read_install_marker by name: a first import under the patch below would keep the fake for every later test.
+    # Import before the patch below: a first import under it would bind the fake for later tests.
     import utils.llama_cpp_update  # noqa: F401
 
     monkeypatch.setitem(sys.modules, "torch", None)

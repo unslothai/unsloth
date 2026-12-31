@@ -15841,18 +15841,17 @@ def _thin_cache_takes_cpu_share(
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # A memory-mapped auto cache keeps every routed expert on the host, so short RAM pages from disk (#23584).
 _MOE_CACHE_LOWRAM_FIXED_ENV = "UNSLOTH_MOE_CACHE_LOWRAM_FIXED"
-# Measured on a Tesla T4, slow cloud disk: 8K prompt 643 -> 158 s, 32K 2,023 -> 560 s. The limits below are that case.
 _MOE_CACHE_SSD_ENV = "UNSLOTH_MOE_CACHE_SSD"
 _MOE_CACHE_SSD_MODELS = ("qwen4-35b-a3b-ud-q4_k_xl",)
 _MOE_CACHE_SSD_MAX_RAM_MIB = 17 * 1024
 _MOE_CACHE_SSD_MIN_FREE_RAM_MIB = 10 * 1024
-# 16 GB cards only: a bigger card drafts today, and the cache would drop the drafter.
+# 16 GB cards only: bigger cards keep their drafter, which the cache would drop.
 _MOE_CACHE_SSD_CARD_MIB = (14_500, 17 * 1024)
 _MOE_CACHE_SSD_MIN_FREE_CARD_MIB = 13_000
 _MOE_CACHE_SSD_CARD_SMS = (75,)
-# Not 2,048: it was slower (222 s) and left 64 MiB of the card free.
+# Not 2,048: slower (222 s) and left 64 MiB of the card free.
 _MOE_CACHE_SSD_N_UBATCH = 1024
-# A 1 GiB prompt cache fits the 4 GiB llama.cpp leaves beside the copied experts, so an earlier chat is not re-read.
+# 1 GiB fits the 4 GiB llama.cpp leaves beside the copied experts.
 _MOE_CACHE_SSD_CACHE_RAM_MIB = 1024
 _MOE_CACHE_MAP_FIT_ENV = "LLAMA_MOE_CACHE_MAP_FIT"
 _MOE_CACHE_LOWRAM_FIXED_MIB = 2048
@@ -22844,7 +22843,6 @@ _PIN_OPT_INS = (
         # CUDA only: the in-graph cache ops are not built under GGML_USE_HIP.
         when = _moe_cache_on_mapped,
     ),
-    # Not for a fixed cache on mmap, which was measured without it.
     _PinOptIn(
         _MOE_CACHE_MAP_FIT_ENV,
         "UNSLOTH_MOE_CACHE_MAP_FIT",
