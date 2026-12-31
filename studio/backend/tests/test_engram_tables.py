@@ -1461,6 +1461,27 @@ class TestSingleFileQuants:
             pinned / SINGLE_QUANT
         )
 
+    def test_a_file_opened_by_path_is_named_from_its_own_header(self, monkeypatch, tmp_path):
+        import hub.utils.gguf_lookup_tables as glt
+        from core.inference.engram_tables import engram_tables
+        from hub.services.models import gguf_variants as gv
+
+        tables = engram_tables((_single_table_name(p), s) for p, s in SINGLE_TABLES.items())
+        # Another revision, listed last, bundles Q8_0.
+        monkeypatch.setattr(gv, "remembered_listing", lambda repo: (tables, {"ud-iq1_s": "Q8_0"}))
+        snapshot = tmp_path / "models--unsloth--Single-File-GGUF" / "snapshots" / "abc"
+        (snapshot / SINGLE_QUANT).parent.mkdir(parents = True)
+        (snapshot / SINGLE_QUANT).write_bytes(b"GGUF")
+
+        def own(table_bytes):
+            monkeypatch.setattr(glt, "local_lookup_info", lambda *a: ("qwen4exp", table_bytes))
+            answer = self._answer(downloaded = True, lookup_table_bytes = 0).response
+            bare = answer.model_copy(update = {"engram_tables": [], "variants": answer.variants[:1]})
+            return gv._with_remembered_engram(str(snapshot), bare).variants[0].engram_precision
+
+        assert own(SINGLE_TABLES["IQ4_NL"] - 192) == "IQ4_NL"
+        assert own(0) == "Q8_0"
+
     def test_the_spill_layout_counts_only_the_table_llama_reads(self, tmp_path):
         import numpy as np
         from gguf import GGUFWriter

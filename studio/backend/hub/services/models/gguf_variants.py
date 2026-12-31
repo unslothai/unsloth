@@ -282,16 +282,20 @@ def _hub_snapshot_of(path: str) -> Optional[tuple[str, Path]]:
 
 
 def _bundled_precisions(snapshot: Path, variants: list, tables: list) -> dict[str, str]:
-    """Quant -> precision of the table shard this revision holds; another revision may bundle another."""
-    from core.inference.engram_tables import bundled_table
-    from hub.utils.gguf_lookup_tables import shard_names
+    """Quant -> precision of the table this revision holds; another revision may bundle another."""
+    from core.inference.engram_tables import bundled_table, single_file_bundled_table
+    from hub.utils.gguf_lookup_tables import local_lookup_info, shard_names
 
     found = {}
     for v in variants:
         paths = [snapshot.joinpath(*name.split("/")) for name in shard_names(v.filename or "")]
-        match = bundled_table([(p.name, p.stat().st_size) for p in paths if p.is_file()], tables)
-        if match:
-            found[(v.quant or "").lower()] = match[1].precision
+        held = [(str(p), p.stat().st_size) for p in paths if p.is_file()]
+        if len(paths) > 1:
+            table = (bundled_table(held, tables) or (None, None))[1]
+        else:
+            table = held and single_file_bundled_table(local_lookup_info(held[0][0])[1], tables)
+        if table:
+            found[(v.quant or "").lower()] = table.precision
     return found
 
 
