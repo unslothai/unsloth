@@ -1993,11 +1993,11 @@ def _to_graph_length(stage, input_ids, labels, extra, m):
     """Pads the rows of a single micro-batch to a length that comes back, so that its CUDA graphs are replayed."""
     length = input_ids.shape[1]
     target = pipeline_row_length(length) if m == 1 else length
+    if target <= length:
+        return input_ids, labels, extra
     limit = getattr(stage.model, "max_seq_length", None)
-    if (
-        target <= length
-        or (isinstance(limit, int) and 0 < limit < target)
-        or any(v.dim() != 2 or v.shape[1] != length for v in extra.values())
+    if (isinstance(limit, int) and 0 < limit < target) or any(
+        v.dim() != 2 or v.shape[1] != length for v in extra.values()
     ):
         return input_ids, labels, extra
     extra = {k: _fit(v, target, _FILL.get(k, 0)) for k, v in extra.items()}
