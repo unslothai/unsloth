@@ -673,8 +673,7 @@ fn should_restore_autostart_entry(
     stored == Some(true) && !entry_present && !disabled
 }
 
-/// Restores once. An entry deleted again before the next start was removed on purpose, mostly by an
-/// antivirus program, and writing it at every start looks like malware: the setting goes off instead.
+/// Restores once: rewriting an entry deleted again looks like malware, so turn the setting off.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn restore_autostart_entry_once(config_dir: &Path) -> bool {
     if LAUNCH_AT_LOGIN_RESTORED.read(config_dir) == Some(true) {
@@ -3294,7 +3293,6 @@ media-src 'self' https:"
         assert!(restore_autostart_entry_once(dir.path()));
         assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(true));
 
-        // Deleted again before the next start.
         assert!(!restore_autostart_entry_once(dir.path()));
         assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(false));
         assert_eq!(LAUNCH_AT_LOGIN_RESTORED.read(dir.path()), None);
@@ -3306,7 +3304,6 @@ media-src 'self' https:"
         LAUNCH_AT_LOGIN_PREFERENCE.write(dir.path(), true).unwrap();
 
         assert!(restore_autostart_entry_once(dir.path()));
-        // What a start does when it finds the entry.
         clear_launch_at_login_restored(dir.path());
         assert!(restore_autostart_entry_once(dir.path()));
         assert_eq!(LAUNCH_AT_LOGIN_PREFERENCE.read(dir.path()), Some(true));
