@@ -182,17 +182,22 @@ jobs:
               tests/test_parallel_[!c]*gloo*.py
               tests/test_po*gloo*.py
           - shard: gloo-ep-1
-            split: 1/3
+            split: 1/4
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
           - shard: gloo-ep-2
-            split: 2/3
+            split: 2/4
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
           - shard: gloo-ep-3
-            split: 3/3
+            split: 3/4
+            selection: >-
+              tests/test_e*gloo*.py
+              tests/test_la*gloo*.py
+          - shard: gloo-ep-4
+            split: 4/4
             selection: >-
               tests/test_e*gloo*.py
               tests/test_la*gloo*.py
@@ -273,15 +278,35 @@ jobs:
               tests/test_tp_n*gloo*.py
           # A test_pp_e* or test_pp[!_]* gloo file not selected by the gloo-pp shards is reported dropped.
           - shard: gloo-pp-1
-            split: 1/2
+            split: 1/4
             selection: >-
               tests/test_pp_[!de]*gloo*.py
               tests/test_pp_env_[!g]*gloo*.py
           - shard: gloo-pp-2
-            split: 2/2
+            split: 2/4
             selection: >-
               tests/test_pp_[!de]*gloo*.py
               tests/test_pp_env_[!g]*gloo*.py
+          - shard: gloo-pp-3
+            split: 3/4
+            selection: >-
+              tests/test_pp_[!de]*gloo*.py
+              tests/test_pp_env_[!g]*gloo*.py
+          - shard: gloo-pp-4
+            split: 4/4
+            selection: >-
+              tests/test_pp_[!de]*gloo*.py
+              tests/test_pp_env_[!g]*gloo*.py
+          - shard: gloo-moe-pp-1
+            split: 1/2
+            workers: 2
+            selection: >-
+              tests/test_moe_pp*gloo*.py
+          - shard: gloo-moe-pp-2
+            split: 2/2
+            workers: 2
+            selection: >-
+              tests/test_moe_pp*gloo*.py
           - shard: gloo-pp-driver-1
             split: 1/3
             selection: >-
