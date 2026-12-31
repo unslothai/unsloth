@@ -160,14 +160,12 @@ INTEL_FIRST = 'Vulkan:0 "Intel(R) Arc(TM) B580 Graphics" [GPU]\n'
         ("CUDA", False, "hip", {"nvidia", "amd"}, "", True),
         ("CUDA", True, "cuda", {"nvidia", "amd"}, "", True),
         ("XPU", False, "vulkan", {"intel", "amd"}, AMD_ONLY, True),
-        # Same card as torch: the free-memory check still holds.
         ("CUDA", False, "vulkan", {"nvidia"}, NVIDIA_ONLY, False),
         ("CUDA", True, "vulkan", {"amd"}, AMD_ONLY, False),
         ("CUDA", True, "vulkan", {"nvidia", "amd"}, NVIDIA_FIRST, False),
         ("CUDA", False, "cuda", {"nvidia", "amd"}, "", False),
         ("CUDA", True, "hip", {"amd"}, "", False),
         ("XPU", False, "vulkan", {"intel"}, INTEL_FIRST, False),
-        # Unknown card, CPU, or no torch GPU: as before.
         ("CUDA", False, "vulkan", {"nvidia", "amd"}, "", False),
         ("CUDA", False, "cpu", {"nvidia", "amd"}, "", False),
         ("CPU", False, "vulkan", {"amd"}, AMD_ONLY, False),
