@@ -171,6 +171,7 @@ def apply_file_recipe(
 def _full_noise_scheduler(pipe: Any, **overrides: Any) -> Any:
     scheduler = getattr(pipe, "scheduler", None)
     config = getattr(scheduler, "config", None) or {}
+    # LCM and TCD schedulers have a grid of their own.
     if config.get("timestep_spacing") != "leading" or "original_inference_steps" in config:
         return None
     return type(scheduler).from_config(config, timestep_spacing = "trailing", **overrides)
@@ -187,6 +188,7 @@ def apply_few_step_grid(
     if getattr(fam, "name", None) != "sdxl" or steps is None:
         return False
     leaf = PurePosixPath(str(filename or "").replace("\\", "/")).stem.lower()
+    # sdxl_lightning_1step_x0 predicts the picture instead of the noise.
     clean = steps == 1 and re.search(r"(?<![a-z0-9])x0(?![a-z0-9])", leaf)
     scheduler = _full_noise_scheduler(pipe, **({"prediction_type": "sample"} if clean else {}))
     if scheduler is None:
