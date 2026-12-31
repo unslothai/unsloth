@@ -146,6 +146,13 @@ REFUSALS = {
 }
 
 
+def test_an_empty_negative_prompt_reaches_the_route(monkeypatch):
+    args = {"prompt": "x", "negative_prompt": ""}
+    result, studio = _generate(monkeypatch, args)
+    assert result["isError"] is False, result
+    assert bodies(studio, GENERATE[1])[0]["negative_prompt"] == ""
+
+
 @pytest.mark.parametrize(
     "refusal,args",
     [

@@ -220,6 +220,20 @@ def test_every_control_reaches_begin_generate_from_multipart(client, backend, mo
     assert [_decoded(url) for url in second["reference_audios"]] == [_WAV, _WAV]
 
 
+@pytest.mark.parametrize("sent", ["json", "multipart", "urlencoded"])
+def test_an_empty_negative_prompt_means_none_not_the_models_own(client, backend, monkeypatch, sent):
+    calls = _capture(monkeypatch, backend)
+    for fields in ({"prompt": "x", "negative_prompt": ""}, {"prompt": "x"}):
+        if sent == "multipart":
+            resp = _create(client, fields)
+        else:
+            resp = client.post("/v1/videos", **{"json" if sent == "json" else "data": fields})
+        assert resp.status_code == 200, resp.json()
+    empty, omitted = calls
+    assert empty["negative_prompt"] == ""
+    assert "negative_prompt" not in omitted
+
+
 def test_an_empty_audio_upload_is_refused(client, backend, monkeypatch):
     calls = _capture(monkeypatch, backend)
     resp = client.post(
