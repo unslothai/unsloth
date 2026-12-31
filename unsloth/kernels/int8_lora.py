@@ -109,6 +109,9 @@ _ROTQ_ROWS = 16
 # Longest row that the one-pass quantization kernels take.
 _ONE_PASS_MAX = 16384
 _ROTQ1_BUDGET = 128  # rows x 128-blocks held per program by the one-pass rotated quantization
+# RTX 30 and 40 rotate and quantize in one pass from this width on. Against two passes that is 1.2 to 1.8x as fast on an
+# RTX 3060 and 1.05 to 1.55x on an RTX 4080 at 2,560 to 12,288 columns, but only 0.6x at 1,024.
+_ROTQ1_MIN_WIDTH = 2048
 
 
 def _one_pass_block(n) -> Optional[int]:
@@ -185,7 +188,7 @@ def _arch_for(cap) -> _Arch:
     )
     dgrad_tile = _DGRAD_TILE_SM80 if prefetch_off and cap == (8, 0) else _DGRAD_TILE
     sm75 = cap == (7, 5)
-    return _Arch((prefetch_off, dgrad_tile, sm8x or sm75, cap == (8, 9), sm75))
+    return _Arch((prefetch_off, dgrad_tile, sm8x or sm75, cap in ((8, 6), (8, 9)), sm75))
 
 
 _ARCH = {}
@@ -991,7 +994,7 @@ def quantize_rotated_rows(x: torch.Tensor, out = None):
     else:
         q, s = out
     h = _hadamard_pm1(x.device, x.dtype)
-    width = _one_pass_block(K)
+    width = _one_pass_block(K) if K >= _ROTQ1_MIN_WIDTH else None
     if width is not None and _arch(x.device).rotq_one_pass:
         nb = width // GROUP
         rows = _ROTQ1_BUDGET // nb
@@ -1009,7 +1012,7 @@ def quantize_rotated_rows(x: torch.Tensor, out = None):
                 },
                 x.device.index,
                 enable_fp_fusion = _FP_FUSION,
-                num_warps = 8,
+                num_warps = 4,
             )
         return q, s
     with _device_ctx(x):
@@ -1385,15 +1388,22 @@ def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
         )
 
 
+_NO_SLOW_TAIL_SMS = 170  # the RTX 5090 of the sweep in _tma_tail
+
+
 @functools.lru_cache(maxsize = None)
 def _sm_count(index):
     return torch.cuda.get_device_properties(index).multi_processor_count
 
 
 def _tma_tail(tiles, device) -> bool:
-    """Tile counts at which TMA makes the product up to 5% slower, measured on one card, an RTX 5060 Ti (36 SMs): 176 and
-    320. There about one tile per SM is left after one or two full rounds of four. Other sm_120 cards: by their SM count."""
+    """Tile counts at which TMA makes the product up to 5% slower. On an RTX 5060 Ti (36 SMs): 176 and 320, where about one
+    tile per SM is left after one or two full rounds of four. On an RTX 5090 (170 SMs) TMA was 4 to 8% faster at the four
+    counts measured in those two bands (816, 880, 1,472, 1,552) and slower at none of the 57 counts measured from 144 to
+    3,552. Cards between the two are not measured and keep the rule."""
     sms = _sm_count(device.index)
+    if sms >= _NO_SLOW_TAIL_SMS:
+        return False
     rounds, left = divmod(tiles, 4 * sms)
     return rounds in (1, 2) and 0.5 * sms < left < 1.2 * sms
 

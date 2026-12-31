@@ -137,7 +137,7 @@ def test_arch_configuration(monkeypatch):
     assert a100.dgrad_tile == (IL._DGRAD_TILE_SM80 if split else IL._DGRAD_TILE)
     assert l4.dgrad_tile == a10.dgrad_tile == IL._DGRAD_TILE
     assert a100.rowq_one_pass and l4.rowq_one_pass and a10.rowq_one_pass
-    assert l4.rotq_one_pass and not a100.rotq_one_pass and not a10.rotq_one_pass
+    assert l4.rotq_one_pass and a10.rotq_one_pass and not a100.rotq_one_pass
     for other in (g4, h100):
         assert other == (False, IL._DGRAD_TILE, False, False, False)
     assert not any(a.cublas for a in (a100, l4, a10, g4, h100))
