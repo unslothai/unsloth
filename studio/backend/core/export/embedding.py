@@ -11,6 +11,8 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
+_KIND_FILE = "config_sentence_transformers.json"
+
 # model_type values that Studio trains and llama.cpp's converter does not know.
 _NOT_IN_LLAMA_CPP = {
     "mpnet": "MPNet",
@@ -27,9 +29,38 @@ GGUF_ADAPTER_REFUSAL = (
 )
 
 
+def _read_json(file) -> dict:
+    try:
+        with open(file, encoding = "utf-8") as text:
+            config = json.load(text)
+    except (OSError, ValueError):
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def _in_folder(path, name) -> str:
+    return os.path.join(os.path.expanduser(str(path)), name)
+
+
+def _on_hub(repo, name, hf_token) -> str:
+    """The path in the cache, empty without such a file."""
+    from huggingface_hub import hf_hub_download
+    try:
+        return hf_hub_download(str(repo), name, token = hf_token)
+    except Exception:
+        return ""
+
+
+def _makes_embeddings(file) -> bool:
+    """Rerankers have a modules.json too, and theirs can be a language model that needs its head."""
+    return _read_json(file).get("model_type", "SentenceTransformer") == "SentenceTransformer"
+
+
 def is_embedding_folder(path) -> bool:
-    return bool(path) and os.path.isfile(
-        os.path.join(os.path.expanduser(str(path)), "modules.json")
+    return (
+        bool(path)
+        and os.path.isfile(_in_folder(path, "modules.json"))
+        and _makes_embeddings(_in_folder(path, _KIND_FILE))
     )
 
 
@@ -38,7 +69,11 @@ def is_embedding_repo(repo, hf_token = None) -> bool:
     try:
         from core.export.reap import hub_file_exists
         from utils.paths import is_local_path
-        return not is_local_path(str(repo)) and hub_file_exists(str(repo), "modules.json", hf_token)
+        return (
+            not is_local_path(str(repo))
+            and hub_file_exists(str(repo), "modules.json", hf_token)
+            and _makes_embeddings(_on_hub(repo, _KIND_FILE, hf_token))
+        )
     except Exception as error:
         logger.warning(f"{repo} is exported as a language model: {error}")
         return False
@@ -49,16 +84,10 @@ def trained_max_length(path, hf_token = None) -> Optional[int]:
     from utils.paths import is_local_path
 
     name = "sentence_bert_config.json"
-    try:
-        if is_local_path(str(path)):
-            file = os.path.join(os.path.expanduser(str(path)), name)
-        else:
-            from huggingface_hub import hf_hub_download
-            file = hf_hub_download(str(path), name, token = hf_token)
-        with open(file, encoding = "utf-8") as text:
-            length = json.load(text).get("max_seq_length")
-    except Exception:
-        return None
+    file = _in_folder(path, name)
+    if not os.path.isfile(file) and not is_local_path(str(path)):
+        file = _on_hub(path, name, hf_token)
+    length = _read_json(file).get("max_seq_length")
     return length if type(length) is int and length > 0 else None
 
 

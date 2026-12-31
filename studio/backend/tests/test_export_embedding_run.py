@@ -133,10 +133,22 @@ def test_the_text_length_of_the_run_is_read_from_its_folder(tmp_path, text, leng
 
 
 @pytest.mark.parametrize("vision", [False, True])
-def test_a_hub_model_is_an_embedding_model_by_its_modules(monkeypatch, vision):
+def test_a_hub_model_is_an_embedding_model_by_its_modules(monkeypatch, tmp_path, vision):
     from core.export import reap
 
-    asked = []
+    asked, tokens = [], set()
+    kind = tmp_path / "config_sentence_transformers.json"
+    kind.write_text('{"model_type": "CrossEncoder"}')
+
+    def download(
+        repo,
+        name,
+        token = None,
+    ):
+        tokens.add(token)
+        if repo == "org/reranker" and name == kind.name:
+            return str(kind)
+        raise FileNotFoundError(name)
 
     def exists(
         repo,
@@ -144,12 +156,15 @@ def test_a_hub_model_is_an_embedding_model_by_its_modules(monkeypatch, vision):
         token = None,
     ):
         asked.append((repo, name))
-        return repo == "org/encoder"
+        tokens.add(token)
+        return repo != "org/chat"
 
     monkeypatch.setattr(reap, "hub_file_exists", exists)
     backend = _backend(monkeypatch, None)
     module = sys.modules["test_core_export_backend_adapter_only"]
     monkeypatch.setitem(sys.modules, "core.export.reap", reap)
+    hub = sys.modules["huggingface_hub"]
+    monkeypatch.setattr(hub, "hf_hub_download", download, raising = False)
     monkeypatch.setattr(module, "is_vision_model", lambda *a, **k: vision)
     monkeypatch.setattr(module, "_IS_CPU_BACKEND", False)
     monkeypatch.setattr(module, "_export_runtime_available", lambda: True)
@@ -162,12 +177,32 @@ def test_a_hub_model_is_an_embedding_model_by_its_modules(monkeypatch, vision):
     loader = types.SimpleNamespace(from_pretrained = from_pretrained)
     monkeypatch.setattr(sys.modules["unsloth"], "FastSentenceTransformer", loader, raising = False)
 
-    for repo in ("org/encoder", "org/chat"):
-        assert not backend.load_checkpoint(repo)[0]
+    repos = ("org/encoder", "org/reranker", "org/chat")
+    for repo in repos:
+        backend.load_checkpoint(repo, hf_token = False)
 
     # An embedding model for images too keeps its vision tower: it is not even asked about.
-    assert asked == ([] if vision else [(r, "modules.json") for r in ("org/encoder", "org/chat")])
+    assert asked == ([] if vision else [(r, "modules.json") for r in repos])
     assert loads == ([] if vision else ["org/encoder"])
+    # A denied token stays denied: None would use the host's stored login.
+    assert tokens == (set() if vision else {False})
+
+
+@pytest.mark.parametrize(
+    "kind, embeds",
+    [
+        (None, True),
+        ("{}", True),
+        ('{"model_type": "SentenceTransformer"}', True),
+        ('{"model_type": "CrossEncoder"}', False),
+        ('{"model_type": "SparseEncoder"}', False),
+    ],
+)
+def test_a_reranker_folder_is_not_an_embedding_model(tmp_path, kind, embeds):
+    folder = _run_folder(tmp_path / "run", "qwen3", adapter = False)
+    if kind is not None:
+        (tmp_path / "run" / "config_sentence_transformers.json").write_text(kind)
+    assert embedding.is_embedding_folder(folder) is embeds
 
 
 def test_formats_an_embedding_model_has_not_are_refused_with_the_alternative(exporter, tmp_path):
