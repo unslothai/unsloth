@@ -1,0 +1,411 @@
+[
+ {
+  "name": "two texts, straight to the sampler",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "a switch before the text encoder, off",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "10": ["SamplerCustomAdvanced", {"noise": ["11", 0], "guider": ["12", 0], "sampler": ["13", 0], "sigmas": ["14", 0], "latent_image": ["15", 0]}],
+   "11": ["RandomNoise", {"noise_seed": 18}],
+   "12": ["LTXVDualCFGGuider", {"video_cfg": 1, "audio_cfg": 1, "model": ["1", 0], "positive": ["16", 0], "negative": ["16", 1]}],
+   "16": ["LTXVAddGuide", {"frame_idx": 0, "strength": 0.7, "positive": ["17", 0], "negative": ["17", 1], "latent": ["15", 0]}],
+   "17": ["LTXVConditioning", {"frame_rate": 24, "positive": ["2", 0], "negative": ["3", 0]}],
+   "2": ["CLIPTextEncode", {"text": ["18", 0], "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "18": ["ComfySwitchNode", {"switch": ["19", 0], "on_false": ["20", 0], "on_true": ["21", 0]}],
+   "19": ["PrimitiveBoolean", {"value": false}],
+   "20": ["PrimitiveStringMultiline", {"value": "a boat"}],
+   "21": ["TextGenerateLTX2Prompt", {"prompt": ["20", 0], "max_length": 600, "thinking": false}]
+  }
+ },
+ {
+  "name": "one guidance for the picture and one for the sound",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "guidance": 3,
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "10": ["SamplerCustomAdvanced", {"noise": ["11", 0], "guider": ["12", 0], "sampler": ["13", 0], "sigmas": ["14", 0], "latent_image": ["15", 0]}],
+   "11": ["RandomNoise", {"noise_seed": 18}],
+   "12": ["LTXVDualCFGGuider", {"video_cfg": 3, "audio_cfg": 3, "model": ["1", 0], "positive": ["16", 0], "negative": ["16", 1]}],
+   "16": ["LTXVAddGuide", {"frame_idx": 0, "strength": 0.7, "positive": ["17", 0], "negative": ["17", 1], "latent": ["15", 0]}],
+   "17": ["LTXVConditioning", {"frame_rate": 24, "positive": ["2", 0], "negative": ["3", 0]}],
+   "2": ["CLIPTextEncode", {"text": ["18", 0], "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "18": ["ComfySwitchNode", {"switch": ["19", 0], "on_false": ["20", 0], "on_true": ["21", 0]}],
+   "19": ["PrimitiveBoolean", {"value": false}],
+   "20": ["PrimitiveStringMultiline", {"value": "a boat"}],
+   "21": ["TextGenerateLTX2Prompt", {"prompt": ["20", 0], "max_length": 600, "thinking": false}]
+  }
+ },
+ {
+  "name": "the same switch, on: another node writes the text",
+  "prompt": "",
+  "negative": "blurry",
+  "notes": ["prompt (no text could be read, the text in the box is kept)"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "10": ["SamplerCustomAdvanced", {"noise": ["11", 0], "guider": ["12", 0], "sampler": ["13", 0], "sigmas": ["14", 0], "latent_image": ["15", 0]}],
+   "11": ["RandomNoise", {"noise_seed": 18}],
+   "12": ["LTXVDualCFGGuider", {"video_cfg": 1, "audio_cfg": 1, "model": ["1", 0], "positive": ["16", 0], "negative": ["16", 1]}],
+   "16": ["LTXVAddGuide", {"frame_idx": 0, "strength": 0.7, "positive": ["17", 0], "negative": ["17", 1], "latent": ["15", 0]}],
+   "17": ["LTXVConditioning", {"frame_rate": 24, "positive": ["2", 0], "negative": ["3", 0]}],
+   "2": ["CLIPTextEncode", {"text": ["18", 0], "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "18": ["ComfySwitchNode", {"switch": ["19", 0], "on_false": ["20", 0], "on_true": ["21", 0]}],
+   "19": ["PrimitiveBoolean", {"value": true}],
+   "20": ["PrimitiveStringMultiline", {"value": "a boat"}],
+   "21": ["TextGenerateLTX2Prompt", {"prompt": ["20", 0], "max_length": 600, "thinking": false}]
+  }
+ },
+ {
+  "name": "one output for each side",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["WanImageToVideo", {"positive": ["2", 0], "negative": ["3", 0], "width": 832, "height": 480, "length": 81}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["4", 0], "negative": ["4", 1]}]
+  }
+ },
+ {
+  "name": "a zeroed negative",
+  "prompt": "a boat",
+  "negative": "",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["ConditioningZeroOut", {"conditioning": ["2", 0]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["2", 0], "negative": ["4", 0]}]
+  }
+ },
+ {
+  "name": "a zeroed prompt",
+  "prompt": "",
+  "negative": "blurry",
+  "notes": ["prompt (no text could be read, the text in the box is kept)"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["ConditioningZeroOut", {"conditioning": ["2", 0]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["4", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "an encoder with a text for each output",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "4": ["TextEncodeQwenImage21", {"prompt": "a boat", "negative_prompt": "blurry", "clip": ["1", 1]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["4", 0], "negative": ["4", 1]}]
+  }
+ },
+ {
+  "name": "the output of an encoder that has no text",
+  "prompt": "a boat",
+  "negative": "",
+  "notes": ["negative prompt (could not be read)"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["TextEncodeQwenImageEditPlus", {"prompt": "a boat", "clip": ["1", 1]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["4", 0], "negative": ["4", 1]}]
+  }
+ },
+ {
+  "name": "the same at guidance 1, where the negative does nothing",
+  "prompt": "a boat",
+  "negative": "",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["TextEncodeQwenImageEditPlus", {"prompt": "a boat", "clip": ["1", 1]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 1, "model": ["1", 0], "positive": ["4", 0], "negative": ["4", 1]}]
+  }
+ },
+ {
+  "name": "a text that is changed on the way",
+  "prompt": "",
+  "negative": "blurry",
+  "notes": ["prompt (no text could be read, the text in the box is kept)"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": ["5", 0], "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "5": ["StringReplace", {"string": "a boat", "find": "boat", "replace": "ship"}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "a text that a language model writes",
+  "prompt": "",
+  "negative": "blurry",
+  "notes": ["prompt (no text could be read, the text in the box is kept)"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": ["5", 0], "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "5": ["TextGenerate", {"prompt": "expand: a boat", "clip": ["1", 1], "max_length": 512}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "a text joined from two",
+  "prompt": "a boat, at dusk",
+  "negative": "blurry",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": ["5", 0], "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "5": ["StringConcatenate", {"string_a": ["6", 0], "string_b": "at dusk", "delimiter": ", "}],
+   "6": ["PrimitiveString", {"value": "a boat"}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "a text that a node shows on its way",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": ["5", 0], "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "5": ["ShowText|pysssss", {"text": ["6", 0], "text_0": "an older text"}],
+   "6": ["PrimitiveString", {"value": "a boat"}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "a text joined with one that is not known",
+  "prompt": "",
+  "negative": "blurry",
+  "notes": ["prompt (no text could be read, the text in the box is kept)"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": ["5", 0], "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "5": ["StringConcatenate", {"string_a": "a boat", "string_b": ["6", 1], "delimiter": " "}],
+   "6": ["WanDancerEncodeAudio", {"video_frames": 149, "audio": ["7", 0]}],
+   "7": ["LoadAudio", {"audio": "a.wav"}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "two combined prompts",
+  "prompt": "a boat\nat dusk",
+  "negative": "blurry",
+  "notes": ["prompt (joined from 2 texts of the workflow)"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["ConditioningCombine", {"conditioning_1": ["2", 0], "conditioning_2": ["5", 0]}],
+   "5": ["CLIPTextEncode", {"text": "at dusk", "clip": ["1", 1]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["4", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "the same prompt combined with itself",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["ConditioningConcat", {"conditioning_to": ["2", 0], "conditioning_from": ["2", 0]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["4", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "one text for two parts of the run",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["ConditioningCombine", {"conditioning_1": ["5", 0], "conditioning_2": ["6", 0]}],
+   "5": ["ConditioningSetTimestepRange", {"conditioning": ["2", 0], "start": 0, "end": 0.5}],
+   "6": ["ConditioningSetTimestepRange", {"conditioning": ["2", 0], "start": 0.5, "end": 1}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["4", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "a damaged node",
+  "prompt": "",
+  "negative": "",
+  "notes": ["prompt (no text could be read, the text in the box is kept)", "negative prompt (could not be read)"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["SomeConditioning", "damaged"],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["4", 0], "negative": ["4", 1]}]
+  }
+ },
+ {
+  "name": "a damaged node behind a number",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["PrimitiveFloat", 7],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": ["4", 0], "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "a text of its own on top of a conditioning",
+  "prompt": "",
+  "negative": "blurry",
+  "notes": ["prompt (no text could be read, the text in the box is kept)"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["SomeEncoder", {"text": "at dusk", "conditioning": ["2", 0]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["4", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "an unknown node",
+  "prompt": "",
+  "negative": "",
+  "notes": ["prompt (no text could be read, the text in the box is kept)", "negative prompt (could not be read)"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["SomeConditioning", {"strength": 1}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["4", 0], "negative": ["4", 0]}]
+  }
+ },
+ {
+  "name": "a loop",
+  "prompt": "",
+  "negative": "blurry",
+  "notes": ["prompt (no text could be read, the text in the box is kept)"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["ReferenceLatent", {"conditioning": ["4", 0]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["1", 0], "positive": ["4", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "no negative at all",
+  "prompt": "a boat",
+  "negative": "",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "9": ["SamplerCustomAdvanced", {"guider": ["8", 0], "noise": ["7", 0]}],
+   "8": ["BasicGuider", {"model": ["1", 0], "conditioning": ["6", 0]}],
+   "7": ["RandomNoise", {"noise_seed": 18}],
+   "6": ["MiniMaxH3ImageToVideo", {"prompt": "a boat", "width": 1344, "height": 768, "length": 124}]
+  }
+ },
+ {
+  "name": "LoRAs one after the other, one at strength 0",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": ["LoRA first.safetensors", "LoRA second.safetensors"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["LoraLoaderModelOnly", {"lora_name": "first.safetensors", "strength_model": 0.5, "model": ["1", 0]}],
+   "5": ["LoraLoaderModelOnly", {"lora_name": "off.safetensors", "strength_model": 0, "model": ["4", 0]}],
+   "6": ["LoraLoaderModelOnly", {"lora_name": "second.safetensors", "strength_model": 1, "model": ["5", 0]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["6", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "LoRAs of two samplers",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": ["LoRA high.safetensors", "LoRA low.safetensors"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["LoraLoaderModelOnly", {"lora_name": "high.safetensors", "strength_model": 1, "model": ["1", 0]}],
+   "5": ["UNETLoader", {"unet_name": "low-noise.safetensors"}],
+   "6": ["LoraLoaderModelOnly", {"lora_name": "low.safetensors", "strength_model": 1, "model": ["5", 0]}],
+   "8": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["4", 0], "positive": ["2", 0], "negative": ["3", 0]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["6", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "a LoRA behind a switch that is off",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["LoraLoaderModelOnly", {"lora_name": "fast.safetensors", "strength_model": 1, "model": ["1", 0]}],
+   "5": ["ComfySwitchNode", {"switch": false, "on_false": ["1", 0], "on_true": ["4", 0]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["5", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "a loader of an add-on",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": ["LoRA style.safetensors"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["Power Lora Loader", {"lora_1": {"on": true, "lora": "style.safetensors", "strength": 0.8}, "lora_2": {"on": false, "lora": "off.safetensors", "strength": 1}, "model": ["1", 0]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["4", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
+  "name": "LoRAs written as tags",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": ["LoRA style"],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["LoraTagLoader", {"text": "<lora:style:0.8>", "model": ["1", 0]}],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": 4, "model": ["4", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ }
+]

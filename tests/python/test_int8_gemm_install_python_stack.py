@@ -112,6 +112,8 @@ class _Install:
         monkeypatch.setattr(ips.install_manifest, "venv_root", lambda: tmp_path)
         for name in ("UV_OFFLINE", "UV_HTTP_RETRIES", "PIP_RETRIES"):
             monkeypatch.delenv(name, raising = False)
+        # Messages wrap at the width of the terminal, which would split the words looked for.
+        monkeypatch.setenv("COLUMNS", "1000")
         assert ips.install_manifest.write_manifest(
             req_root = ips.REQ_ROOT, steps_total = 1, package_name = "pytest", no_torch = False
         )
