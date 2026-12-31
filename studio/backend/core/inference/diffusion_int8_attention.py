@@ -2068,9 +2068,17 @@ def prebuild_check_kernels(
 ) -> None:
     try:
         import torch
-        if implementation(index, head_dim) == "triton":
-            with torch.cuda.device(index):
+        impl = implementation(index, head_dim)
+        with torch.cuda.device(index):
+            if impl == "triton":
                 _prebuild(torch.device("cuda", index), torch.bfloat16, heads, head_dim, True, stop)
+            elif impl == "cuda":
+                config = device_config(index, head_dim, impl)
+                fold = resid_fold_enabled() and head_dim in RESID_FOLD_HEAD_DIMS
+                for keys in {0, int(config.get("long_keys") or 0)}:
+                    chosen = select_config(config, keys)
+                    _functions(index, head_dim, chosen, sinks = False)
+                    _functions(index, head_dim, chosen, sinks = True, fold = fold)
     except Exception:  # noqa: BLE001 - the check builds them
         pass
 

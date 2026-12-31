@@ -5288,7 +5288,20 @@ def _early_prewarm_run(
     producer: bool,
     logger: Any,
     gelu: bool = False,
+    attention: Optional[tuple] = None,
 ) -> None:
+    builds = None
+    if attention is not None:
+        from .diffusion_int8_attention import prebuild_check_kernels
+
+        # NVRTC compiles outside the GIL, so it runs beside the Triton builds.
+        builds = threading.Thread(
+            target = prebuild_check_kernels,
+            args = (index, *attention),
+            name = "unsloth-int8-attention-early",
+            daemon = True,
+        )
+        builds.start()
     try:
         from .diffusion_convrot_quant import (
             gelu_probe_pending,
@@ -5316,6 +5329,10 @@ def _early_prewarm_run(
         _EARLY_DONE[index] = (rotq, prod, len(extra), ran, gel)
     except Exception:  # noqa: BLE001
         pass
+    finally:
+        # joined with this thread, so no timed check runs beside a build
+        if builds is not None:
+            builds.join()
 
 
 def start_early_probe_prewarm(
@@ -5354,7 +5371,7 @@ def start_early_probe_prewarm(
                 return False
             thread = threading.Thread(
                 target = _early_prewarm_run,
-                args = (index, rotated, producer, logger) + ((True,) if gelu else ()),
+                args = (index, rotated, producer, logger, gelu, attention),
                 name = "unsloth-probe-prewarm-early",
                 daemon = True,
             )

@@ -6518,6 +6518,16 @@ def _after_load_mode(
     return "compile" if early else None
 
 
+def _first_decode_builds(state: Any) -> bool:
+    """No stored compile for this model yet, on NVIDIA. Radeon cards are not measured."""
+    import torch
+
+    from .rocm_bf16 import is_rocm_torch
+
+    ctx = getattr(state, "compile_cache_ctx", None)
+    return ctx is not None and not getattr(ctx, "hit", True) and not is_rocm_torch(torch)
+
+
 def _rdna_w8a8_quantise_planned(fam: Any, kwargs: dict, target_fn: Callable[[], Any]) -> bool:
     """Guesses an RDNA W8A8 build from dense shards, only to start the parity probe early; a miss is harmless."""
     try:
@@ -6577,18 +6587,20 @@ def _rdna_int8_planned(fam: Any, kwargs: dict, target: Any) -> bool:
 
 
 def _first_start_attention(fam: Any, index: int) -> Optional[tuple]:
-    """(heads, head dim) when this family's denoiser races the INT8 attention kernel on ROCm card ``index`` by
+    """(heads, head dim) when this family's denoiser races the INT8 attention kernel on card ``index`` by
     default, else None: a first start then builds the race's kernels early. Never raises."""
     try:
         import torch
 
         from . import diffusion_int8_attention_dispatch as dispatch
         from .diffusion_int8_attention import mode
-        from .rocm_bf16 import _device_gfx_arch
+        from .rocm_bf16 import _device_gfx_arch, is_rocm_torch
 
         cls = getattr(fam, "transformer_class", None)
         if not dispatch.enabled() or mode() == "off":
             return None
+        if not is_rocm_torch(torch):
+            return dispatch.CUDA_FIRST_START_ATTENTION.get(cls)
         if cls not in dispatch.ROCM_AUTO_DITS.get(
             (_device_gfx_arch(torch, index), sys.platform), ()
         ):
@@ -24315,7 +24327,9 @@ class DiffusionBackend:
                             _packed_inpaint_mask_only(pipe, chunk_kwargs),
                             batch_trace.denoiser_calls(pipe, _chunk_rows(chunk_kwargs)),
                         ):
-                            return pipe(**chunk_kwargs).images
+                            drawn = pipe(**chunk_kwargs).images
+                            batch_idle_race.picture_decoded()
+                            return drawn
 
                 if state.cache_auto:
                     if pre_guard_toggle is not None:
@@ -25713,7 +25727,9 @@ class DiffusionBackend:
         if transformer is None:
             return True
         compiles = state.after_load == "compile"
-        left = [2 if compiles else 1]
+        # An install builds the decoder's kernels too: seconds that every first picture waited for.
+        decodes = compiles and _first_decode_builds(state)
+        left = [3 if decodes else 2 if compiles else 1]
         complete = False
         t0 = time.perf_counter()
         with batch_idle_race.idle_render(left) as stopped:
@@ -25770,6 +25786,8 @@ class DiffusionBackend:
                 blocks = repeated_blocks(transformer) or [transformer]
             restore = bg_compile.stop_between([*blocks, *_encoder_layers(state.pipe)], halt)
             steps, guidance = self._idle_race_defaults(state)
+            if decodes:
+                steps = min(int(steps), 2)
             try:
                 with prompt_cache.fresh_encodes(), bg_compile.quiet_block_errors():
                     self.generate(

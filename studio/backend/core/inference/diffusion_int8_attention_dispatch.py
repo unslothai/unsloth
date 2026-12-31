@@ -132,6 +132,10 @@ FIRST_START_ATTENTION: dict = {
     "MOSSImageTransformer": (24, 128),
     "QwenImage21Transformer2DModel": (32, 128),
 }
+CUDA_FIRST_START_ATTENTION: dict = {
+    **FIRST_START_ATTENTION,
+    "ZImageTransformer2DModel": (30, 128),
+}
 FLASH_SETTLED_ARCHS = frozenset({"gfx1151"})
 FLASH_SETTLED_RATIO = 0.6
 _STRIDED_FLAG = "_unsloth_int8"

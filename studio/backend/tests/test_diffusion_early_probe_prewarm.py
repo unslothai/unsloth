@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import sys
+import contextlib
 import threading
 import time
 import types
@@ -68,6 +69,58 @@ def test_the_early_warm_up_runs_on_its_own_thread_and_the_swap_reuses_it(monkeyp
     )
     assert gemm._prewarm_probes(0, object(), True, None) == 7
     assert len(calls) == 1
+
+
+def test_the_attention_kernels_build_beside_the_probe_kernels(monkeypatch):
+    from core.inference import diffusion_int8_attention as attn
+
+    gate, built = threading.Event(), []
+    _record(monkeypatch, gate)
+
+    def prebuild(*args):
+        built.append((*args, threading.current_thread().name))
+        gate.set()  # the probe kernels wait for this: both run at the same time
+
+    monkeypatch.setattr(attn, "prebuild_check_kernels", prebuild)
+    assert gemm.start_early_probe_prewarm(0, rotated = True, producer = True, attention = (24, 128))
+    gemm.join_early_probe_prewarm()
+    assert built == [(0, 24, 128, "unsloth-int8-attention-early")]
+
+
+@pytest.mark.parametrize(
+    "config, loads",
+    [({"bn": 128}, 2), ({"bn": 128, "long_keys": 4608, "long": {"wpc": 8}}, 4)],
+)
+def test_a_cuda_card_builds_every_attention_kernel_a_picture_asks_for(monkeypatch, config, loads):
+    from core.inference import diffusion_int8_attention as attn
+
+    asked = []
+    monkeypatch.setattr(torch.cuda, "device", lambda i: contextlib.nullcontext())
+    monkeypatch.setattr(attn, "implementation", lambda i, d: "cuda")
+    monkeypatch.setattr(attn, "device_config", lambda i, d, impl = None: dict(config))
+    monkeypatch.setattr(
+        attn, "_functions", lambda i, d, c, sinks = False, fold = None: asked.append((dict(c), sinks))
+    )
+    attn.prebuild_check_kernels(0, 24, 128)
+    assert len(asked) == loads
+    assert all("long_keys" not in c and "long" not in c for c, _ in asked)
+    assert sorted(s for _, s in asked) == [False] * (loads // 2) + [True] * (loads // 2)
+
+
+def test_nvidia_asks_for_the_attention_kernels_of_its_model(monkeypatch):
+    from core.inference import diffusion as D
+    from core.inference import rocm_bf16
+    from core.inference.diffusion_families import detect_family
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL", raising = False)
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: False)
+    zimage = detect_family("Tongyi-MAI/Z-Image-Turbo")
+    assert D._first_start_attention(zimage, 0) == (30, 128)
+    klein = detect_family("black-forest-labs/flux-3-image-klein")
+    assert D._first_start_attention(klein, 0) == (24, 128)
+    assert D._first_start_attention(detect_family("stabilityai/sdxl-turbo"), 0) is None
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_ATTENTION_KERNEL", "0")
+    assert D._first_start_attention(zimage, 0) is None
 
 
 def test_a_swap_needing_more_than_the_early_warm_up_compiles_the_rest(monkeypatch):
@@ -281,7 +334,7 @@ def test_the_attention_shapes_match_the_models(monkeypatch):
     diffusers = pytest.importorskip("diffusers")
     import inspect
 
-    for name, (heads, head_dim) in dispatch.FIRST_START_ATTENTION.items():
+    for name, (heads, head_dim) in dispatch.CUDA_FIRST_START_ATTENTION.items():
         cls = getattr(diffusers, name, None)
         if cls is None or isinstance(cls, types.ModuleType):
             continue

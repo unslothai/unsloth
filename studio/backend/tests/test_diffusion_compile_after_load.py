@@ -275,6 +275,9 @@ def engine(monkeypatch):
                     x, t if step else t[0]
                 )  # the first step has another layout, as a prefix cache's write has
                 idle.step_ended()
+        b.log.append("decode")
+        idle.picture_decoded()
+        raise AssertionError("an idle render kept its picture")
 
     monkeypatch.setattr(b, "_generation_slot", slot, raising = False)
     monkeypatch.setattr(b, "generate", generate, raising = False)
@@ -402,6 +405,26 @@ def test_one_step_warms_a_model_that_does_not_compile(engine):
     assert [e for e in b.log if e != "layer" and not isinstance(e, dict)] == [0]
     assert engine.dit.ran == 4 and state.generation_count == 0
     assert all(not m._forward_pre_hooks for m in engine.dit.blocks)
+
+
+@pytest.mark.parametrize("rocm", [False, True])
+@pytest.mark.parametrize("hit", [False, True])
+def test_an_install_decodes_once_after_the_load(engine, compiles, monkeypatch, hit, rocm):
+    """Without stored kernels the decoder compiles too; the picture is neither counted nor kept."""
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda t: rocm)
+    b, state = engine.b, engine.state
+    for block in engine.dit.blocks:
+        block.compile(backend = compiles[1], dynamic = False)
+    state.after_load = "compile"
+    state.compile_cache_ctx = types.SimpleNamespace(hit = hit)
+    assert b.after_load_pass(state) is True
+    assert [e for e in b.log if e != "layer" and not isinstance(e, dict)] == (
+        [0, 1] if hit or rocm else [0, 1, "decode"]
+    )
+    assert state.generation_count == 0
+    assert not idle.racing() and not b._generate_lock.locked()
 
 
 def test_a_request_stops_the_pass_between_two_blocks(engine):
