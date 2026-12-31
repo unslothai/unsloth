@@ -454,15 +454,19 @@ def test_the_window_names_what_the_download_fetches(tmp_path, hub, window):
     assert shared_files.less_shared_files(window.plan) == window.plan
 
 
-def test_a_look_at_a_model_in_use_leaves_no_second_link_to_it(tmp_path):
-    """Windows does not delete a link to a mapped file: the model would stay on the disk after Delete."""
-    import mmap
+@pytest.mark.parametrize("known, linked", [("f" * 64, True), (None, False)])
+def test_an_older_file_of_the_model_with_the_same_size(tmp_path, hub, window, known, linked):
+    from hub.utils import snapshot_reuse
 
-    model = tmp_path / "model.gguf"
-    model.write_bytes(bytes(4096))
-    with open(model, "rb") as file, mmap.mmap(file.fileno(), 0, access = mmap.ACCESS_READ):
-        assert shared_files._can_link(model, tmp_path)
-        assert os.listdir(tmp_path) == [model.name] and os.stat(model).st_nlink == 1
+    _download(tmp_path, hub, A)
+    name, commit = "vae/vae.safetensors", "9" * 40
+    old = window.root / f"models--{B.replace('/', '--')}" / "snapshots" / commit / name
+    old.parent.mkdir(parents = True)
+    old.write_bytes(bytes(len(VAE)))
+    if known:
+        snapshot_reuse._remember_digests({f"hub|{B}|{commit}|{name}": known})
+    shared = shared_files.less_shared_files(window.plan)["entries"][0]["shared_bytes"]
+    assert shared == len(ENCODER) + (len(VAE) if linked else 0)
 
 
 def test_a_file_that_is_shared_whole_is_still_a_download(tmp_path, hub, window):

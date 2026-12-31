@@ -172,21 +172,13 @@ def as_protected_as_a_download(path: Path, folder: Path) -> bool:
 
 
 def _can_link(path: Path, folder: Path) -> bool:
-    """Tried with an empty file: Windows may keep a second link to a model that is in use, and so its bytes."""
     probe = folder / f".link-{uuid.uuid4().hex[:8]}"
-    second = probe.with_suffix(".second")
     try:
-        if os.stat(path).st_dev != os.stat(folder).st_dev:
-            return False
-        probe.touch()
-        os.link(probe, second)
+        os.link(path, probe)
+        probe.unlink()
         return True
     except OSError:
         return False
-    finally:
-        for made in (probe, second):
-            with contextlib.suppress(OSError):
-                made.unlink()
 
 
 def _proven(
@@ -354,8 +346,7 @@ def bytes_on_this_pc(
     copies = {}
     for path, (size, sha) in files.items():
         group = on_disk.get(size, ())
-        # A plan leaves out the model's own older files by itself.
-        if group and not any(copy.repo_id.lower() == mine for copy in group):
+        if any(copy.repo_id.lower() != mine for copy in group):
             wanted[path], copies[size] = (size, sha), group
     named = named_checksums(
         [copy for group in copies.values() for copy in group],
@@ -366,12 +357,16 @@ def bytes_on_this_pc(
     return {
         path: size
         for path, (size, sha) in wanted.items()
-        if any(
+        # A plan leaves out the model's own older files by itself.
+        if not any(
+            copy.repo_id.lower() == mine and named.get(copy, sha) == sha for copy in copies[size]
+        )
+        and any(
             named.get(copy) == sha
             and file_contents_available_locally(copy.path)
             and _can_link(copy.path, root)
             and as_protected_as_a_download(copy.path, root)
-            for copy in copies.get(size, ())
+            for copy in copies[size]
         )
     }
 
