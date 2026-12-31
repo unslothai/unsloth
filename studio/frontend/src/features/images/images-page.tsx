@@ -3398,9 +3398,7 @@ export function ImagesPage({
         toast.success(
           layer && !kept.marks
             ? "Settings and images restored. Mark the area again to reproduce this image."
-            : image.workflow === "outpaint"
-              ? "Settings and images restored. Choose the sides to extend again."
-              : "Settings and images restored",
+            : "Settings and images restored",
           detail,
         );
       } catch {
