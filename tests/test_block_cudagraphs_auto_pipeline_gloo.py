@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The stages of a pipeline agree on CUDA graphs, and on the length that they pad their rows to."""
-
 import multiprocessing
 import os
 import sys
@@ -29,8 +27,6 @@ pytestmark = pytest.mark.skipif(
 
 
 class _Stage:
-    """What the graphs read of a PipelineParallel."""
-
     spec, num_stages = None, 2
 
     def __init__(self, model):
@@ -79,7 +75,6 @@ def _scenario(
     AutoDecoderLayer.__name__ = f"{name}_AutoDecoderLayer"
     bc._wrap(AutoDecoderLayer, dict(bc._COMPILE_OPTIONS))
     stage = _Stage(_Stack(AutoDecoderLayer).train())
-    # Before the split the block peers were the layers of all stages: these keep their activations, the others do not.
     others = _Stack(AutoDecoderLayer).train()
     bc._set_block_peers([*stage.model.layers, *others.layers])
     for layer in stage.model.layers:
@@ -112,7 +107,6 @@ def _worker(rank, port, out):
     res["one_gpu_bound"] = _scenario(bc, "one_gpu_bound", host = 6e-3 if rank else 3e-3, gpu = 2e-3)
     res["micro_batches"] = _scenario(bc, "micro_batches", micro_batches = 4)
     res["one_reason"] = _scenario(bc, "one_reason", why = "torch < 2.7" if rank else None)
-    # One stage gives its graphs up late: the other one goes on padding with it until both have voted.
     room, recheck = bc._graph_memory_ok, bc._AUTO_DDP_RECHECK
     bc._AUTO_DDP_RECHECK = 4
     bc._graph_memory_ok = lambda device, growth = 0: rank == 0 or not bc._CUDAGRAPH_STATE["shapes"]

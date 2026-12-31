@@ -1719,7 +1719,7 @@ def _pack_pays(stage, best, floor, lengths, per_mb, plan, one_step, m0, seq):
         and bool(started or lengths[-1] < (seq or lengths[0]))
     )
     packed = best[0]
-    if one_form:  # rounding up to a bucket does not count
+    if one_form:
         packed -= (max(best[1], floor) + p - 1) * (_PACK_BUCKET - 1)
     if packed > cost or (packed == cost and not one_form):
         return False
@@ -2012,7 +2012,6 @@ def _stack_group(
 
 
 def _to_graph_length(stage, input_ids, labels, extra, m):
-    """Pads the rows of a single micro-batch to a length that comes back, so that its CUDA graphs are replayed."""
     length = input_ids.shape[1]
     target = pipeline_row_length(length) if m == 1 else length
     if target <= length:

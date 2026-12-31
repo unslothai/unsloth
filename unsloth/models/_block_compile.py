@@ -1434,7 +1434,6 @@ def install_bucket_collator(trainer):
             or getattr(collator, "_unsloth_bucket_collator", False)
             or (getattr(collator, "padding_free", False) and not _PACKED_GRAPHS)
             or int(getattr(args, "dataloader_num_workers", 0) or 0) > 0
-            # A pipeline takes a batch apart: it pads the rows that it makes (pipeline_row_length).
             or getattr(trainer, "_unsloth_pipeline_parallel", None) is not None
         ):
             return False
@@ -2965,7 +2964,7 @@ def _forwards_left():
         per_step = merged._calls_per_step(trainer) if merged is not None else None
         per_step = per_step or int(trainer.args.gradient_accumulation_steps)
         if _pipeline_session() and _sft_rows():
-            per_step = 1  # the stages run accumulated batches as one
+            per_step = 1
         return steps * max(1, per_step) if steps > 0 else None
     except Exception:
         return None
@@ -3765,8 +3764,7 @@ def _auto_fsdp2_step(root, compiling):
     session["active"] += 1
 
 
-# Two RTX 3060, launch / GPU time: 1.9 gained nothing (a stage keeps decoded 4-bit weights, graphs decode them again),
-# 3 and more took 28 to 40% off a step.
+# Launch/GPU on 2 RTX 3060s: 1.9 gained nothing (stages keep weights decoded; graphs decode again); 3+ cut a step 28-40%.
 _PIPELINE_RATIO = 2.5
 
 
@@ -3781,7 +3779,6 @@ def _pipeline_pads(session):
 
 
 def pipeline_row_length(length):
-    """What a stage pads a row of a single micro-batch to, the same on every stage."""
     session = _pipeline_session()
     if _CUDAGRAPH_MODE != "auto" or session is None or not _pipeline_pads(session):
         return length
@@ -3801,7 +3798,6 @@ def _pipeline_local_reason(layers, device):
 
 
 def _pipeline_enroll(stage):
-    """One session over all stages. Collective: every stage calls it at its first training step."""
     import torch.distributed as dist
 
     auto = _CUDAGRAPH_STATE["auto"]
@@ -3812,7 +3808,6 @@ def _pipeline_enroll(stage):
         modules = list(stage.model.modules())
         layers = [m for m in modules if getattr(getattr(m, "forward", None), _MARK, False)]
         why = _pipeline_local_reason(layers, device)
-        # The other stages' layers count neither for the kept layers nor for what the graphs cost.
         _set_block_peers(layers)
         auto["blocks"] = len(layers)
     except Exception:
@@ -3845,13 +3840,13 @@ def _pipeline_enroll(stage):
 
 @_DISABLE_DYNAMO
 def pipeline_step_begins(stage):
-    """Before a stage lays out its batch: the stages agree whether their blocks replay graphs (one card's rules)."""
+    """Collective: every stage calls it each step, before its rows are padded."""
     world = _auto_world()
     if (
         _CUDAGRAPH_MODE != "auto"
         or not _AUTO_DDP
         or world < 2
-        or world != stage.num_stages  # replicas, tensor, context or expert parallel beside it
+        or world != stage.num_stages
         or getattr(getattr(stage, "spec", None), "multi", False)
     ):
         return
