@@ -329,10 +329,17 @@ def _copy_local_data(conn: sqlite3.Connection, database: Path) -> dict[str, tupl
     return {row[0]: row for row in rows}
 
 
-def _keep_current_settings(conn: sqlite3.Connection, current: Path, includes_media: bool) -> None:
+def _keep_current_settings(conn: sqlite3.Connection, current: Path, includes_media: bool) -> dict:
     kept = _copy_local_data(conn, current)
+    locations = kept.pop(_LOCATIONS_SETTING, None)
+    try:
+        chosen = json.loads(locations[1]) if locations else {}
+    except ValueError:
+        chosen = {}
+    if not isinstance(chosen, dict):
+        chosen = {}
     if not conn.execute("PRAGMA main.table_info(app_settings)").fetchone():
-        return
+        return chosen
     # Stamp restoreId even for empty backups so browsers reset instead of migrating local prefs.
     from utils.device_sync_settings import CLIENT_PREFERENCES_KEY
 
@@ -349,23 +356,18 @@ def _keep_current_settings(conn: sqlite3.Connection, current: Path, includes_med
         " ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
         (CLIENT_PREFERENCES_KEY, json.dumps(prefs)),
     )
-    locations = kept.pop(_LOCATIONS_SETTING, None)
-    if locations is not None:
+    if chosen:
         restored = {"uploads", *(contents.MEDIA_FOLDERS if includes_media else ())}
-        try:
-            chosen = json.loads(locations[1])
-        except ValueError:
-            chosen = None
-        chosen = chosen if isinstance(chosen, dict) else {}
-        chosen = {kind: place for kind, place in chosen.items() if kind not in restored}
-        if chosen:
-            kept[_LOCATIONS_SETTING] = (_LOCATIONS_SETTING, json.dumps(chosen), locations[2])
+        remaining = {kind: place for kind, place in chosen.items() if kind not in restored}
+        if remaining:
+            kept[_LOCATIONS_SETTING] = (_LOCATIONS_SETTING, json.dumps(remaining), locations[2])
     keys = (*KEPT_SETTINGS, _LOCATIONS_SETTING)
     conn.executemany("DELETE FROM main.app_settings WHERE key = ?", [(key,) for key in keys])
     conn.executemany(
         "INSERT INTO main.app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
         kept.values(),
     )
+    return chosen
 
 
 def _fold_log(database: Path) -> None:
@@ -529,13 +531,16 @@ class _Swap:
             for name in contents.item_names(media)
         ]
         for account_id in (None, *accounts):
-            name = contents.account_prefix(account_id) + "studio.db"
+            prefix = contents.account_prefix(account_id)
+            locations = {}
+            name = prefix + "studio.db"
             current, staged = self.root / name, self.staged / name
             if current.is_file() or staged.is_file():
                 with closing(sqlite3.connect(staged, uri = True)) as conn, conn:
-                    _keep_current_settings(conn, current, media)
+                    locations = _keep_current_settings(conn, current, media)
                 _fold_log(current)
-            self._plan_skills(contents.account_prefix(account_id), names)
+            self._plan_pronunciations(prefix, names, media, locations)
+            self._plan_skills(prefix, names)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         kept, copy = f"{KEPT_PREFIX}{stamp}", 1
         while os.path.lexists(self.root / kept):
@@ -554,6 +559,28 @@ class _Swap:
             ],
             new = [name for name in names if os.path.lexists(self.staged / name)],
         )
+
+    def _plan_pronunciations(
+        self, prefix: str, names: list[str], media: bool, locations: dict
+    ) -> None:
+        from utils.paths import relocations
+
+        name = prefix + contents.PRONUNCIATIONS
+        staged = self.staged / name
+        if staged.is_file() or (self.staged / prefix / contents.VOICE_DICTIONARY).is_file():
+            return
+        # A media swap also replaces the folder holding older dictionaries.
+        if media and not (self.root / name).is_file():
+            audio = self.root / prefix / "audio"
+            if not prefix:
+                audio = relocations.saved_location(locations.get("audio"), audio)
+            source = contents.voice_dictionary(audio)
+            if source is not None:
+                scratch = staged.with_suffix(".tmp")
+                shutil.copyfile(source, scratch)
+                os.replace(scratch, staged)
+                return
+        names.remove(name)
 
     def _plan_skills(self, prefix: str, names: list[str]) -> None:
         name = prefix + "skills"

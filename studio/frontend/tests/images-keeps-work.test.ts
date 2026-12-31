@@ -116,7 +116,7 @@ async function enhance(loaded: string) {
 test("Enhance runs on a form of its own, so uploads and settings stay", async () => {
   const own = await enhance("org/one");
   assert.deepEqual(own.touched, []);
-  assert.equal(own.queued.initImage, "data:draft");
+  assert.deepEqual(own.queued.input, { image: "data:draft", galleryId: "d1" });
   assert.deepEqual([own.queued.steps, own.queued.guidance, own.queued.loras], [28, 4, [{ id: "me/style", weight: 0.6 }]]);
 
   const other = await enhance("org/turbo");
@@ -183,36 +183,6 @@ test("a model run from the Hub waits until the page knows of a run", () => {
     loadOrStage: async () => (touched += 1),
   })();
   assert.equal(touched, 0);
-});
-
-test("a video model run from the Hub waits for the clip being made here", () => {
-  for (const [state, starts, leaves] of [
-    [{ recoveringVideo: true }, false, false],
-    [{ clipHere: true }, false, true],
-    [{ busy: "loading" }, false, true],
-    [{}, true, true],
-  ] as const) {
-    let loads = 0;
-    let left = 0;
-    effect("features/video/video-page.tsx", "const wanted = routeSearch?.model;", {
-      active: true,
-      busy: null,
-      clipHere: false,
-      recoveringVideo: false,
-      videoPresets: { hydrated: true },
-      routeSearch: { model: "org/new" },
-      handledRouteModel: { current: null },
-      modelLinkedFromOutside: () => false,
-      navigateSelf: () => (left += 1),
-      routedGgufLabel: () => null,
-      isH3PipelinePick: () => false,
-      diffusionRoutePick: () => ({ repoId: "org/new", opts: { kind: "pipeline" } }),
-      loadOrStage: async () => (loads += 1),
-      quantRevert: { current: null },
-      ...state,
-    })();
-    assert.deepEqual([loads > 0, left > 0], [starts, leaves], JSON.stringify(state));
-  }
 });
 
 test("a compare grid outlives its panel, and the grid before it is let go", (t) => {

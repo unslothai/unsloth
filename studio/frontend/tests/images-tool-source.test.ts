@@ -70,7 +70,7 @@ test("an uploaded picture that left the stage can be shown again, and returns wh
   const page = readSrc("features/images/images-page.tsx");
   assert.match(
     page,
-    /const stageUpload = uploadOnStage \|\| \(initSourceId === null && selected\?\.id !== selectedId\) \? initImage : null;/,
+    /const stageUpload = uploadOnStage \|\| \(initSourceId === null && selected\?\.id !== selectedId\) \|\| \(viewerEdit && initSourceId === selected\?\.id\) \? initImage : null;/,
   );
   // The live preview covers the source, so its thumbnail stays.
   assert.match(page, /const sourceOnStage =\s*!stagePreviewShown && \(stageUpload !== null \|\|/);

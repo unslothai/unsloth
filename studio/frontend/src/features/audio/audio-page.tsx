@@ -151,7 +151,7 @@ import { TranscribePage } from "./pages/transcribe-page";
 import { AUDIO_CPP_REPO, audioCppModelFor, isAudioCppFolderId } from "./audio-cpp-catalog";
 import { AUDIO_DEVICE_KEY } from "./audio-workspace-constants";
 import { selectionExpired } from "./audio-run-request";
-import { type AudioSourceStatus, sourceCardEmpty } from "./hooks/audio-source-state";
+import { type AudioSourceStatus, sourceLost } from "./hooks/audio-source-state";
 import { useAlignerDownload } from "./hooks/use-aligner-download";
 import { useTranscribeCapabilities } from "./hooks/use-transcribe-capabilities";
 import { useAudioTranscribeStore } from "./stores/audio-transcribe-store";
@@ -1932,16 +1932,17 @@ export function AudioPage({
     alignerDownload.runWithAligner(transcribeOptions.request.timestamps, () => {
       // The download can outlast the click: run only if Transcribe shows the same audio and model.
       if (
-        !activeRef.current ||
         modeRef.current !== "transcribe" ||
         useAudioTranscribeStore.getState().source?.id !== source.id ||
         transcribeTargetRef.current !== target
       )
         return;
       // A run would be refused while a model loads or another task runs: say so instead of dropping it.
-      if (busyRef.current !== null) {
+      if (!activeRef.current || busyRef.current !== null) {
         toast.info("Times for subtitles are ready", {
-          description: "Press Transcribe again once the current task finishes.",
+          description: activeRef.current
+            ? "Press Transcribe again once the current task finishes."
+            : "Open Audio and press Transcribe again.",
         });
         return;
       }
@@ -2061,7 +2062,8 @@ export function AudioPage({
     if (voiceToUse && toolKey === "speak") return;
     const joinsQueue = toolKey === "speak" && busy === "generating" && modelFits && generateBlocker === null;
     if (!canGenerate && !joinsQueue) {
-      if (modelFits && busy === null && generateBlocker) setAsk(toolKey, null);
+      // Not `busy`: Clone may have begun to transcribe in this update.
+      if (modelFits && busyRef.current === null && generateBlocker) setAsk(toolKey, null);
       return;
     }
     setAsk(toolKey, null);
@@ -2408,6 +2410,7 @@ export function AudioPage({
     handleToolValueChange("speak-voice", recipe.voice);
     setAudioInstructions(recipe.instructions);
     setAudioLanguage(recipe.language);
+    if (status?.audio_family === "supertonic") handleToolValueChange("supertonic-language", recipe.language);
     handleTemperatureChange(recipe.temperature);
   };
   const audioFamily = status?.audio_family;
@@ -3030,7 +3033,7 @@ export function AudioPage({
       audioToolPanelsFor("speak", toolContext).some(({ id }) => isInstructionPanel(id)));
   const missing = inputsThere && modelFits && !busyIsOpening ? generateBlocker : null;
   const emptyCard = (picked: AudioSourceSelection | null, status: AudioSourceStatus) =>
-    picked === null || sourceCardEmpty(status) || status.phase === "recording";
+    picked === null || sourceLost(status) || status.phase === "recording";
   const convertSourceEmpty = emptyCard(convert.source, convert.sourceStatus);
   const slot =
     toolKey === "clone"

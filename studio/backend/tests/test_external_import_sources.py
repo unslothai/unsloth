@@ -2441,3 +2441,100 @@ def test_unsloth_leaves_a_deleted_project_deleted_after_its_source_loses_its_cha
     run_import(unsloth.SOURCE, home = other)
     assert studio_db.get_chat_project(project_id_for(unsloth.SOURCE, "p2"))
     assert studio_db.get_chat_project(project) is None
+
+
+@pytest.mark.parametrize("fallback", ["", "Use yen."])
+def test_unsloth_keeps_the_managed_instructions_file_and_local_edits(other, monkeypatch, fallback):
+    from core.project_instructions import resolve_instructions
+
+    relative = "docs/rules.md"
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute(
+            "UPDATE chat_projects SET instructions=?, instructions_file=?, root_path=? WHERE id='p1'",
+            (fallback, relative, r"C:\Projects\Old-name-p1"),
+        )
+    source = other / "Projects" / "Old-name-p1" / "sandbox" / relative
+    source.parent.mkdir(parents = True)
+    source.write_bytes(b"\xef\xbb\xbfUse euros for {{$project_name}}.\r\n")
+    stale = other / "documents" / "Unsloth Studio" / source.relative_to(other)
+    stale.parent.mkdir(parents = True)
+    stale.write_bytes(b"Old Docker copy.")
+    summary = run_import(unsloth.SOURCE, home = other)
+    assert not summary.warnings
+    pid = _thread(unsloth.SOURCE, "t1")["projectId"]
+    project = studio_db.get_chat_project(pid)
+    assert (project["instructions"], project["instructionsFile"]) == (fallback, relative)
+    local = Path(project["sandboxPath"]) / relative
+    assert local.read_bytes() == source.read_bytes()
+    renamed = studio_db.update_chat_project(pid, {"name": "Budget"})
+    assert resolve_instructions(renamed) == ("Use euros for Budget.", True, None)
+    local.write_text("Edited here.", encoding = "utf-8")
+    studio_db.update_chat_project(pid, {"instructions": "New fallback."})
+    _add_source_reply(other, monkeypatch, "t1-m2", _text("again"))
+    assert run_import(unsloth.SOURCE, home = other).messages == 1
+    saved = studio_db.get_chat_project(pid)
+    assert saved["instructions"] == "New fallback."
+    assert resolve_instructions(saved) == ("Edited here.", True, None)
+
+
+@pytest.mark.parametrize("case", ["missing", "linked", "collision", "empty", "hardlink"])
+def test_unsloth_warns_when_the_instructions_file_cannot_be_imported(other, case):
+    from core.project_instructions import resolve_instructions
+
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute(
+            "UPDATE chat_projects SET instructions_file='rules.md', working_folder=? WHERE id='p1'",
+            (str(other / "linked") if case == "linked" else None,),
+        )
+    source = other / "Projects" / "Research-p1" / "sandbox" / "rules.md"
+    if case != "missing":
+        source.parent.mkdir(parents = True)
+        source.write_bytes(b" \n" if case == "empty" else b"Managed rules.")
+        if case == "hardlink":
+            (source.parent / "second.md").hardlink_to(source)
+    if case == "collision":
+        pid = project_id_for(unsloth.SOURCE, "p1")
+        root = studio_db._create_default_project_workspace({"id": pid, "name": "Research"})
+        existing = Path(root) / "sandbox" / "rules.md"
+        existing.write_bytes(b"Existing rules.")
+    summary = run_import(unsloth.SOURCE, home = other)
+    assert (summary.warnings, summary.missing_documents) == ([], ["Research: rules.md"])
+    saved = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert saved["instructionsFile"] is None
+    assert resolve_instructions(saved) == ("Be brief", False, None)
+    if case == "collision":
+        assert existing.read_bytes() == b"Existing rules."
+    else:
+        assert not (Path(saved["sandboxPath"]) / "rules.md").exists()
+
+
+def test_unsloth_keeps_the_managed_instructions_file_beyond_the_prompt_limit(other):
+    from core.project_instructions import MAX_INSTRUCTIONS_FILE_BYTES, TRUNCATED_NOTE
+    from core.project_instructions import resolve_instructions
+
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute("UPDATE chat_projects SET instructions_file='rules.md' WHERE id='p1'")
+    source = other / "Projects" / "Research-p1" / "sandbox" / "rules.md"
+    source.parent.mkdir(parents = True)
+    source.write_bytes(b"a" * MAX_INSTRUCTIONS_FILE_BYTES + b"\r\nExtra words.")
+    assert not run_import(unsloth.SOURCE, home = other).warnings
+    saved = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert (Path(saved["sandboxPath"]) / "rules.md").read_bytes() == source.read_bytes()
+    assert resolve_instructions(saved)[0].endswith(TRUNCATED_NOTE)
+
+
+def test_unsloth_keeps_the_instructions_file_of_a_docker_volume(other):
+    from core.project_instructions import resolve_instructions
+
+    root = "documents/Unsloth Studio/Projects/Research-p1"
+    with sqlite3.connect(other / "studio.db") as conn:
+        conn.execute(
+            "UPDATE chat_projects SET instructions_file='rules.md', root_path=? WHERE id='p1'",
+            (f"/opt/unsloth-studio/{root}",),
+        )
+    (folder := other / root / "sandbox").mkdir(parents = True)
+    (folder / "rules.md").write_bytes(b"Use euros.")
+    (other / "Projects" / "Research-p1" / "sandbox").mkdir(parents = True)
+    assert run_import(unsloth.SOURCE, home = other).missing_documents == []
+    saved = studio_db.get_chat_project(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert resolve_instructions(saved) == ("Use euros.", True, None)

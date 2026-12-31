@@ -69,7 +69,7 @@ import asyncio  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 
 import routes.inference as ri  # noqa: E402
-from models.inference import EstimateMemoryRequest  # noqa: E402
+from models.inference import EstimateMemoryRequest, LoadRequest  # noqa: E402
 from utils.models.model_config import ModelConfig  # noqa: E402
 
 # Load the real GGUF builder by path; `tests` is not importable on every runner.
@@ -1521,6 +1521,70 @@ class TestEstimateMemoryRoute:
         mlx_inference.mlx_drafter_fit("/m", 8, None, source, load_in_4bit = False, kv_bits = 8)
         assert asked[-1] is None
 
+    def test_a_drafter_is_priced_with_the_loads_fast_verify(self, monkeypatch):
+        import core.inference.mlx_inference as mlx_inference
+        import core.inference.mlx_memory as mlx_memory
+        from core.inference.mlx_speculative import DrafterSource
+
+        asked = []
+        monkeypatch.setattr(mlx_inference, "_fast_verify_zoo", lambda: object())
+        monkeypatch.setattr(mlx_inference, "mlx_memory_budget", lambda **_: 1)
+        for name, answer in (("mlx_fit_outcome", ("fits", None)), ("mlx_headroom", 1)):
+            monkeypatch.setattr(
+                mlx_memory,
+                name,
+                lambda *_a, answer = answer, **k: asked.append(k["drafter"]) or answer,
+            )
+        source = DrafterSource("dflash", "/d", False)
+        for decision in (True, False, None):
+            priced = dict(load_in_4bit = False, fast_verify = decision)
+            mlx_inference.mlx_drafter_fit("/m", 8, None, source, **priced)
+            mlx_inference.mlx_prompt_cache_room("/m", 8, source, **priced)
+        on, off, unsettled = ("/d", False, True), ("/d", False, False), ("/d", False)
+        assert asked == [on, on, off, off, unsettled, unsettled]
+
+    def test_admission_prices_the_drafter_with_the_requests_fast_verify(self, monkeypatch):
+        import core.inference.mlx_inference as mlx_inference
+        from core.inference import mlx_speculative as spec
+
+        source = spec.DrafterSource("dflash", "/d", False)
+        monkeypatch.setattr(mlx_inference, "_fast_verify_zoo", lambda: object())
+        monkeypatch.setattr(ri, "_mlx_estimate_speculates", lambda *_: True)
+        monkeypatch.setattr(ri, "_discoverable_drafters", lambda *_: ())
+        monkeypatch.setattr(
+            spec, "resolve_speculation", lambda mode, *a, **k: spec.SpecResolution(mode, (source,))
+        )
+        asked, stretched, reason = [], False, ""
+        monkeypatch.setattr(
+            mlx_inference,
+            "mlx_fast_verify_checkpoint_status",
+            lambda path: (not reason, reason),
+        )
+        monkeypatch.setattr(
+            mlx_inference,
+            "mlx_drafter_fit",
+            lambda *a, fast_verify, reserve = True, **k: asked.append(fast_verify)
+            or (not (stretched and reserve), None),
+        )
+
+        def drafter(**setting):
+            request = dict(speculative_type = "dflash", spec_draft_model = None, max_seq_length = 0)
+            return ri._mlx_estimate_drafter(
+                SimpleNamespace(**request, **setting), "m", "/m", 8, False
+            )[0]
+
+        for stretched in (False, True):
+            assert drafter(mlx_fast_verify = True) == ("/d", False, True)
+            assert drafter(mlx_fast_verify = False) == ("/d", False, False)
+            assert drafter() == ("/d", False)
+        assert asked == [True, False, None, True, True, False, False, None, None]
+        for reason in ("no_lane_kernel", "no_eligible_projections", "probe_failed"):
+            on = reason != "no_lane_kernel"
+            assert drafter(mlx_fast_verify = True) == ("/d", False, on) and asked[-1] is on
+        # A zoo from before Fast Verify takes no decision.
+        monkeypatch.setattr(mlx_inference, "_fast_verify_zoo", lambda: None)
+        assert drafter(mlx_fast_verify = False) == ("/d", False)
+
     def test_a_drafter_attaches_where_its_priced_fit_holds_and_a_pin_fits_whole(self, monkeypatch):
         import core.inference.mlx_inference as mlx_inference
         import core.inference.mlx_memory as mlx_memory
@@ -1908,6 +1972,17 @@ class TestEstimateMemoryRoute:
             estimate(mlx_ple_offload = "off", speculative_type = "mtp")
             assert planned[-1]["drafter"] == (str(tmp_path), True)
             assert fits[-1] == ((None, 0.62), None)
+            patch.setattr(mlx_inference, "_fast_verify_zoo", lambda: object())
+            request = LoadRequest(
+                model_path = "org/model",
+                max_seq_length = 4096,
+                mlx_ple_offload = "off",
+                speculative_type = "mtp",
+                mlx_fast_verify = False,
+            )
+            config = SimpleNamespace(is_vision = False)
+            ri._mlx_estimate_offload(request, config, "org/model", str(tmp_path), False, None)
+            assert planned.pop()["drafter"] == (str(tmp_path), True, False)
         assert planned[-1]["vision"] is True and len(planned) == 5
         four_bit["on"] = True  # already quantized: nothing for the load to quantize, so it offloads
         assert price(mlx_ple_offload = 1.0) == (1.0, 0.6)

@@ -262,6 +262,7 @@ import {
   CLAUDE_AGENT_PROVIDER_TYPE,
   type ExternalProviderConfig,
   externalModelTakesVideo,
+  savedConnectionFields,
   isExternalModelId,
   isPromptCacheTtl,
   loadExternalProviders,
@@ -619,7 +620,7 @@ import {
   createOpenAIContainer,
   listOpenAIContainers,
 } from "./openai-containers";
-import { isProviderKeyRotationError } from "./providers-api";
+import { isProviderKeyRotationError, listProviderConfigs } from "./providers-api";
 import { watchSandboxCheck } from "./sandbox-capability";
 import {
   beginExternalResearchFollow,
@@ -2449,10 +2450,23 @@ export function findLatestUserVideoBase64(
   return undefined;
 }
 
-function previousVideoTurn(messages: RunMessages) {
-  if (findLatestUserVideoBase64(messages)) return undefined;
-  const earlier = messages.filter((message) => message.role === "user").slice(0, -1);
-  for (const message of earlier.reverse()) {
+function previousVideoTurn(
+  messages: RunMessages,
+  external?: { checkpoint: string; provider: ExternalProviderConfig },
+) {
+  if (external) {
+    const { provider } = external;
+    const type = provider.backendProviderType ?? provider.providerType;
+    if (
+      !["custom", "vllm", "llama_cpp", "ollama"].includes(type) ||
+      provider.apiType === "responses" ||
+      provider.decisionsOnly
+    ) return undefined;
+  }
+  let latest = true;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message?.role !== "user") continue;
     const visible = modelVisibleMessage(message);
     const parts = [
       ...(visible.content ?? []),
@@ -2463,18 +2477,55 @@ function previousVideoTurn(messages: RunMessages) {
     for (const part of parts) {
       const base64 = extractVideoPartBase64(part);
       if (base64) {
+        if (latest) return undefined;
+        if (external) {
+          // A mismatched reply stamp must end the search, not fall back to an older clip.
+          const reply = messages[i + 1];
+          const stamp = reply?.role === "assistant"
+            ? reply.metadata?.custom?.modelStamp as ModelStamp | undefined
+            : undefined;
+          const { id, baseUrl, apiType } = external.provider;
+          if (
+            stamp?.modelId !== external.checkpoint ||
+            !stamp.videoConnectionKey ||
+            stamp.videoConnectionKey !== providerCompactionConnectionKey(id, baseUrl, apiType)
+          ) return undefined;
+        }
         const { mimeType } = part as unknown as { mimeType: string };
         return { id: message.id, url: `data:${mimeType};base64,${base64}` };
       }
     }
+    latest = false;
   }
   return undefined;
+}
+
+// The backend sends to the saved address, which may have changed since this page loaded.
+async function unlessConnectionMoved<T>(
+  replay: T | undefined,
+  provider: ExternalProviderConfig,
+): Promise<T | undefined> {
+  if (!replay) return undefined;
+  const saved = (await listProviderConfigs().catch(() => [])).find((row) => row.id === provider.id);
+  if (!saved) return undefined;
+  const { baseUrl, apiType } = savedConnectionFields(saved);
+  return providerCompactionConnectionKey(saved.id, baseUrl, apiType) ===
+    providerCompactionConnectionKey(provider.id, provider.baseUrl, provider.apiType)
+    ? replay
+    : undefined;
 }
 
 export function hasUncountableChatVideo(messages: RunMessages): boolean {
   if (findLatestUserVideoBase64(messages)) return true;
   const state = useChatRuntimeStore.getState();
   const checkpoint = state.params.checkpoint;
+  if (isExternalModelId(checkpoint)) {
+    const routing = resolveExternalRouting(checkpoint);
+    return routing.kind === "external" && previousVideoTurn(
+      pruneOutboundHistory(messages, true),
+      { checkpoint, provider: routing.provider },
+    ) !== undefined;
+  }
   if (
     !isServedByLlamaCpp({
       loadedIsGguf: state.loadedIsGguf,
@@ -6396,8 +6447,12 @@ export function createOpenAIStreamAdapter(
         (isGgufForCompaction || servedByMlx) && activeModel?.hasAudioInput
           ? previousAudioTurn(survivingMessages, !queuedRunSettings && !continuation)
           : undefined;
-      const replayVideo =
-        isGgufForCompaction && activeModel?.hasVideoInput
+      const replayVideo = externalProvider
+        ? await unlessConnectionMoved(
+            previousVideoTurn(survivingMessages, { checkpoint: params.checkpoint, provider: externalProvider }),
+            externalProvider,
+          )
+        : isGgufForCompaction && activeModel?.hasVideoInput
           ? previousVideoTurn(survivingMessages)
           : undefined;
       const lonePicture = sideContext.some(({ pictures }) => pictures)
@@ -6914,6 +6969,9 @@ export function createOpenAIStreamAdapter(
       });
       const modelStamp: ModelStamp = {
         modelId: params.checkpoint,
+        ...(videoBase64 && externalProvider
+          ? { videoConnectionKey: providerCompactionTargetConnectionKey }
+          : {}),
         ...(!isExternalRequest && runtime.activeGgufVariant ? { ggufVariant: runtime.activeGgufVariant } : {}),
         ...((externalSelection?.modelId ?? selectedModelSummary?.name)
           ? { label: externalSelection?.modelId ?? selectedModelSummary?.name }
