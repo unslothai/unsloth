@@ -7,6 +7,7 @@ import {
   LR_DEFAULT_FULL,
   LR_DEFAULT_LORA,
 } from "@/config/training";
+import { usePlatformStore } from "@/config/env";
 import { getHfToken } from "@/features/hub/stores/hf-token-store";
 import { translate } from "@/i18n";
 import { toast } from "@/lib/toast";
@@ -53,7 +54,7 @@ import {
   resolveTrainingModelType,
 } from "../lib/model-type-capabilities";
 import { runConfigDraftSelections } from "../lib/run-config-draft";
-import { isRawTextDatasetFormat } from "../lib/training-methods";
+import { isGrpoSupported, isRawTextDatasetFormat } from "../lib/training-methods";
 import type {
   DatasetCacheReferenceOptions,
   TrainingConfigState,
@@ -85,6 +86,7 @@ import { selectTrainingMethodForHardware } from "./training-method-hardware-poli
 import {
   buildTrainingMethodPatch,
   getCptModelDefaultsPatch,
+  objectiveLearningRate,
 } from "./training-method-transition";
 
 export { hasSeparateStreamingEvalSplit } from "./training-config-policy";
@@ -481,6 +483,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 ? LR_DEFAULT_DECISION_FULL
                 : LR_DEFAULT_FULL;
             }
+            const objectiveRate = objectiveLearningRate(get().trainingMethod);
+            if (modelConfigHasLR && objectiveRate !== undefined) {
+              modelDefaultsPatch.learningRate = objectiveRate;
+            }
 
             const isAudio = !!modelDetails.is_audio;
             const isEmbedding = !!modelDetails.is_embedding;
@@ -515,9 +521,18 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               !recipeChanged || options?.keepModelSubfolder === true,
             );
 
+            // The hardware check picks LoRA or QLoRA, which would drop a chosen GRPO or Preference run.
+            const keepsObjective =
+              objectiveRate !== undefined &&
+              isGrpoSupported(
+                inferredModelType,
+                usePlatformStore.getState().deviceType,
+                toggleState,
+              );
             const modelSizeBytes = modelDetails.model_size_bytes;
             const autoSelectionPromise =
               !isDecision &&
+              !keepsObjective &&
               shouldApplyTrainingDefaults &&
               typeof modelSizeBytes === "number" &&
               modelSizeBytes > 0 &&
@@ -629,14 +644,15 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
             };
 
-            // A switch from Full/CPT to LoRA/QLoRA while this request was pending used the generic rate: use the recipe's.
+            // A switch from another method to LoRA/QLoRA while this request was pending used the generic rate: use the recipe's.
             const { trainingMethodProvenance: liveProvenance } = get();
             const lateAdapterLearningRate =
               options?.fillMethodProvenance &&
               modelAdapterLearningRate !== null &&
               liveProvenance.modelAdapterLearningRate === null &&
               !liveProvenance.learningRateManuallySet &&
-              (requestState.trainingMethod === "full" || requestState.trainingMethod === "cpt") &&
+              requestState.trainingMethod !== "lora" &&
+              requestState.trainingMethod !== "qlora" &&
               (get().trainingMethod === "lora" || get().trainingMethod === "qlora") &&
               get().learningRate === LR_DEFAULT_LORA
                 ? { learningRate: modelAdapterLearningRate }
@@ -1432,6 +1448,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           ) {
             patch.trainingMethodProvenance.trainOnCompletionsBeforeCpt =
               state.trainOnCompletions;
+          }
+          if (_lastAppliedModelDefaults && patch.learningRate !== undefined) {
+            // The method's own rate is not an edit that the next model could replace.
+            _lastAppliedModelDefaults = {
+              ..._lastAppliedModelDefaults,
+              learningRate: patch.learningRate,
+            };
           }
           setUserEdit({
             ...patch,
