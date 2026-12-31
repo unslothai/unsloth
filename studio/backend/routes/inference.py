@@ -63927,7 +63927,6 @@ async def image_model_tools(
     body: ImageModelToolsRequest, current_subject: str = Depends(get_current_subject)
 ):
     from core.inference.diffusion import possible_workflows
-
     def read() -> dict[str, list[str]]:
         found = {repo_id: possible_workflows(repo_id) for repo_id in body.repo_ids}
         return {repo_id: workflows for repo_id, workflows in found.items() if workflows}
