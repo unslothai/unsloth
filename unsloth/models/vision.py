@@ -1520,13 +1520,19 @@ def settle_gguf_host_embedding(
 
 
 def offload_spare_embeddings(model, require_frozen = True):
-    """Move input-side embeddings lm_head does not share (only frozen if require_frozen) to host RAM; returns bytes."""
+    """Move spare_embeddings to host RAM; returns the bytes moved."""
+    candidates = spare_embeddings(model, require_frozen)
+    return offload_input_embedding(model, candidates) if candidates else 0
+
+
+def spare_embeddings(model, require_frozen = True):
+    """The input-side embeddings that lm_head does not share (only frozen if require_frozen) and that can move."""
     if is_distributed():
-        return 0
+        return []
     try:
         found, out_embed = _input_side_embeddings(model)
     except Exception:
-        return 0
+        return []
     # Tables are on the host unhooked only after a block swap load; CPU models have nothing to offload.
     head = _head_weight_no_decode(out_embed)
     if head is not None:
@@ -1552,7 +1558,7 @@ def offload_spare_embeddings(model, require_frozen = True):
         ):
             continue
         candidates.append(embedding)
-    return offload_input_embedding(model, candidates) if candidates else 0
+    return candidates
 
 
 def restore_embedding_for_trained_tokens(model):

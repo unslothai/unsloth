@@ -34,6 +34,21 @@ except ImportError:  # loaded by its path, without the package
         return list(model.modules())
 
 
+try:
+    from ._int8_host_tables import (
+        bring_tables_back,
+        keep_tables,
+        make_room_with_tables,
+        needed_tables,
+    )
+except ImportError:  # loaded by its path, without the package
+
+    def _no_tables(*args):
+        return False
+
+    bring_tables_back = keep_tables = make_room_with_tables = needed_tables = _no_tables
+
+
 def _is_rocm_torch(torch):
     # Inlined, not imported: gloo test workers load this file standalone.
     if getattr(torch.version, "hip", None):
@@ -1636,7 +1651,13 @@ def _undo_int8_lora_conversion(model, owner, failure):
         ) from error
 
 
-def _nf4_int8_fits(model, bases, reserve):
+def _nf4_int8_fits(
+    model,
+    bases,
+    reserve,
+    owner = None,
+):
+    """With `owner`, embedding tables may move to host RAM to make it fit."""
     device = bases[0].weight.device
     grow, peak = _nf4_int8_growth(bases)
     peak = max(peak, _nf4_int8_16bit_peak(model))
@@ -1647,6 +1668,14 @@ def _nf4_int8_fits(model, bases, reserve):
     except Exception:
         return False, "free GPU memory is unknown"
     need = max(grow, 0) + max(int(reserve), peak) + _INT8_LORA_NF4_HEADROOM
+    if (
+        usable < need
+        and owner is not None
+        and make_room_with_tables(model, owner, bases, need - usable)
+    ):
+        usable = _cuda_free_bytes(
+            device.index if device.index is not None else torch.cuda.current_device()
+        )
     if usable < need:
         return False, (
             f"the int8 weights add {grow / 2**30:.1f} GiB and this step needs about {reserve / 2**30:.1f} GiB, "
@@ -1693,6 +1722,7 @@ def note_longest_int8_batch(trainer):
     if _model_attr(model, "_unsloth_int8_lora_nf4", str) != INT8_LORA_NF4_PENDING:
         return
     if _trainer_generates_or_teaches(trainer):
+        keep_tables(_fp8_lora_owner(model))
         return  # its step also holds a KV cache or a second model
     _, rows, seq_len, _ = _trainer_batch(trainer)
     if isinstance(seq_len, int) and seq_len > 0 and isinstance(rows, int) and rows > 0:
@@ -1779,7 +1809,7 @@ def _plan_int8_lora_nf4(model, bases, inputs):
     reserve = _int8_revert_reserve_bytes(model, inputs)
     if reserve is None:
         return (), None, "this step's memory cannot be estimated"
-    fits, why = _nf4_int8_fits(model, bases, reserve)
+    fits, why = _nf4_int8_fits(model, bases, reserve, _fp8_lora_owner(model))
     if fits:
         return bases, reserve, None
     if _int8_recompiles_flex_kernels(model):
@@ -1802,6 +1832,7 @@ def _settle_int8_lora_nf4(
         _mark_int8_lora_nf4(model, owner, mode)
 
     def _stay(why):
+        bring_tables_back(model, owner)
         _mark(INT8_LORA_NF4_OFF)
         if why:
             print(f"Unsloth: the 4-bit base keeps its 4-bit kernels ({why}).")
@@ -3287,6 +3318,8 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
         return
     owner.__dict__["_unsloth_fp8_lora_bases"] = ()
     owner.__dict__.pop(_PARTLY_RESTORED, None)
+    if not rollout:
+        bring_tables_back(model, owner, _ANSWER_ROOM)
 
 
 _REATTACH_ON_TRAIN = "_unsloth_fp8_lora_reattach_on_train"
@@ -3322,8 +3355,9 @@ def _reattach_fp8_lora(model):
                     )
                     return
         elif bases and reserve is not None:
-            fits, why = _nf4_int8_fits(model, bases, reserve)
+            fits, why = _nf4_int8_fits(model, bases, reserve, owner)
             if not fits:
+                bring_tables_back(model, owner)
                 _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
                 print(
                     f"Unsloth: the 4-bit base keeps its 4-bit kernels for the rest of training ({why})."
@@ -3341,6 +3375,7 @@ def _reattach_fp8_lora(model):
 
 def _int8_lora_off(model, owner, nf4, failure):
     _undo_int8_lora_conversion(model, owner, failure)
+    bring_tables_back(model, owner)
     if nf4:
         _mark_int8_lora_nf4(model, owner, INT8_LORA_NF4_OFF)
     print(
@@ -3352,6 +3387,9 @@ def enable_fp8_lora_for_training(model):
     """for_training's attach. The int8 base of a 4-bit model is optional: out of memory it must not end the run."""
     if _model_attr(model, "_unsloth_int8_lora_nf4", str) != INT8_LORA_NF4_ON:
         enable_fp8_lora(model)
+        return
+    if needed_tables(_fp8_lora_owner(model)) and not fp8_lora_attached(model):
+        _reattach_fp8_lora(model)
         return
     try:
         enable_fp8_lora(model)
