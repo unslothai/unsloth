@@ -347,10 +347,28 @@ async def _full_id(model: str, catalog: Any) -> str:
     return (await catalog.catalog_id() or model) if _bare(model) else model
 
 
+def _offered_kind(model: str) -> Optional[str]:
+    """The kind of a repo id Studio offers. The catalog lists one build of a model: not the maker's id beside our mirror, nor every GGUF."""
+    from core.inference.diffusion_families import prequant_only_repo_ids
+    from core.inference.media_offers import _models
+    from core.inference.video_families import fp8_repo_model
+
+    repo = model_downloads._split(model, None)[0]
+    if "/" not in repo or model_downloads._looks_local(repo):
+        return None
+    repo = repo.lower()
+    for offer in _models():
+        if repo in offer.ids:
+            return "video" if offer.video else "image"
+    if fp8_repo_model(repo):
+        return "video"
+    return "image" if repo in prequant_only_repo_ids() else None
+
+
 async def _inferred_kind(
     caller: Caller, model: str, catalog: Callable[[], Awaitable[Optional[str]]]
 ) -> ModelKind:
-    found = await catalog()
+    found = await catalog() or await asyncio.to_thread(_offered_kind, model)
     if found:
         return found
     rows = as_dict(await _bounded_json(caller, "/v1/models")).get("data")
@@ -515,12 +533,11 @@ async def _refuse_certain_chat_unload(
 
 async def _refuse_llm_kind_for_media(model: str, catalog: Any) -> None:
     """An llm load of an image, video or STT model would fail only after unloading others."""
-    found = await catalog()
+    found = await catalog() or await asyncio.to_thread(_offered_kind, model)
     if found in ("image", "video", "stt"):
         noun = problems.WHAT.get(found, "model")
         raise ToolError(
-            f"'{model}' is {'an' if noun[0] in 'aeiou' else 'a'} {noun} in the Unsloth Studio catalog, not a "
-            f"chat model: call load_model(model='{model}', kind='{found}'), or leave kind out."
+            f"'{model}' is {'an' if noun[0] in 'aeiou' else 'a'} {noun}, not a chat model: call load_model(model='{model}', kind='{found}'), or leave kind out."
         )
 
 
