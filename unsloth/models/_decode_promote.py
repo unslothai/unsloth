@@ -526,7 +526,10 @@ def _beside_floor(swapper, rows):
     taken = swapper.__dict__.get(_BESIDE, {}).get(rows)
     if taken is not None:
         return max(_HOST_FLOOR_BYTES, taken + _BESIDE_SPARE)
-    return _FLOOR_BYTES * (2 if "_unsloth_decode_floor" in swapper.__dict__ else 1)
+    if "_unsloth_decode_floor" in swapper.__dict__:
+        return 2 * _FLOOR_BYTES
+    # Recording one row took 184 MiB, 8 rows 750 to 880: a chat's first answer keeps its larger cache.
+    return _HOST_FLOOR_BYTES if rows == 1 else _FLOOR_BYTES
 
 
 def _card_free(device):

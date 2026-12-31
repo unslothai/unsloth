@@ -1398,6 +1398,20 @@ def test_a_generic_redo_plans_only_the_cache_of_experts_in_host_ram(mod, monkeyp
     assert ("_unsloth_decode_floor" in sw.__dict__) is (why == "experts in host RAM")
 
 
+def test_the_first_reserve_is_small_for_one_row_and_larger_for_more(mod):
+    sw = _HostSwapper(layers = 4)
+    # The first answer of a chat keeps the cache it had, several rows leave room for recording their graphs.
+    assert mod._beside_floor(sw, 1) == mod._HOST_FLOOR_BYTES
+    assert mod._beside_floor(sw, 8) == mod._FLOOR_BYTES
+    mod._after_out_of_memory(sw)
+    assert mod._beside_floor(sw, 1) == mod._beside_floor(sw, 8) == 2 * mod._FLOOR_BYTES
+    # Once measured, only the bytes taken count.
+    sw.__dict__[mod._BESIDE] = {1: GIB, 8: GIB // 8}
+    assert mod._beside_floor(sw, 1) == GIB + mod._BESIDE_SPARE
+    assert mod._beside_floor(sw, 8) == mod._HOST_FLOOR_BYTES
+    assert mod._beside_floor(sw, 4) == 2 * mod._FLOOR_BYTES
+
+
 def test_the_redo_of_the_generic_decode_graphs_counts_too(monkeypatch):
     from unsloth.models import _decode_graphs, _decode_promote, _generic_decode_graphs
 
