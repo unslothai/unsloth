@@ -12,7 +12,7 @@ import struct
 
 import pytest
 
-from core.inference import diffusion_compat, diffusion_content, diffusion_lora
+from core.inference import diffusion_compat, diffusion_content, diffusion_lora, video_lora
 from hub.services.models import catalog_classification, local_inventory
 from utils.models import gguf_metadata
 from utils.scan_memo import scan_memo
@@ -126,6 +126,27 @@ def test_a_load_still_reads_an_online_only_file(drive):
     assert diffusion_content.inspect_checkpoint(str(style)).what != "a file kept only online"
     diffusion_compat.speech_pick_refusal(str(folder), "z-image-turbo-Q4_K_M.gguf")
     assert opened == ["style.safetensors", "z-image-turbo-Q4_K_M.gguf"]
+
+
+def test_a_chosen_lora_whose_name_says_nothing_is_still_found(drive, tmp_path):
+    folder, online, opened = drive
+    for name in ("pixelart", "watercolor"):
+        _safetensors(folder / f"{name}.safetensors", LORA_KEYS)
+    chosen = {e.display_name: e.id for e in diffusion_lora._scan_local()}["pixelart"]
+    online |= {str(folder / f"{name}.safetensors") for name in ("pixelart", "watercolor")}
+    diffusion_content._CACHE.clear()
+    opened.clear()
+    assert chosen not in diffusion_lora._catalog_by_id()
+    assert opened == []
+    video_lora.check_families([(chosen, 1.0)], "wan2.2-ti2v-5b")
+    (found,) = diffusion_lora.resolve_specs([(chosen, 1.0)])
+    assert found.path == str(folder / "pixelart.safetensors")
+    diffusion_content._CACHE.clear()
+    out = diffusion_lora.export_local_lora(chosen, tmp_path / "out")
+    assert out.name == "pixelart.safetensors"
+    assert set(opened) == {"pixelart.safetensors"}
+    with pytest.raises(diffusion_lora.LoraSelectionError):
+        diffusion_lora.resolve_specs([("pixelart-00000000", 1.0)])
 
 
 @pytest.mark.parametrize(
