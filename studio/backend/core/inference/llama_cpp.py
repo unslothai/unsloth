@@ -12978,6 +12978,34 @@ _DFLASH2_WEIGHTS_OVER_FILE_BYTES = 128 * 1024 * 1024
 _DFLASH2_MEASURED_TARGET_ARCHS = frozenset({"muse-glimmer"})
 
 
+# MiB of a drafter's own context beyond its weights and K/V, with its micro-batch masks per graph, from llama-server's
+# logs of cards that were nearly full. The general price takes the widest block of the target instead.
+_DRAFT_GRAPH_SWITCH = "UNSLOTH_DRAFT_GRAPH_MEASURED"
+_DRAFT_GRAPH_MIB = {
+    # RTX 3090, 4090 and 5090. The graph does not grow up to 655K tokens.
+    ("inkling2", "cuda"): (189, 0),
+    ("inkling2_loop", "cuda"): (189, 0),
+    # RTX 4090 and 5090, with the target's rows for the drafts.
+    ("muse-glimmer", "cuda"): (216, 0),
+    # Radeon AI PRO R9700 and RTX 4090: the masks of the attention and of its two row lists.
+    ("nemochonk", "cuda"): (123, 3),
+    ("nemochonk", "rocm"): (123, 3),
+    ("nemochonk", "vulkan"): (123, 3),
+}
+_DRAFT_GRAPH_MARGIN_MIB = 64
+_DRAFT_GRAPH_FREE_MIB = (22 * 1024, 33 * 1024)
+
+
+def _dflash_target_layers(path: str) -> int:
+    """How many layers of the target a DFlash or DSpark drafter reads."""
+    try:
+        from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
+        layers = read_gguf_ints(path, {"dflash.target_layers"}).get("dflash.target_layers")
+    except Exception:
+        return 0
+    return len(layers) if isinstance(layers, list) else int(bool(layers))
+
+
 def _dflash2_draft_shape(path: Optional[str]) -> Optional[tuple[int, int]]:
     """(block_size, extracted target layers) of a DFlash2 drafter, else None."""
     if not path:
@@ -32503,6 +32531,19 @@ class LlamaCppBackend:
             logger.debug("Drafter tensor sizes unread for %s: %s", path, e)
         return max(0, total)
 
+    def _nemochonk_draft_host_bytes(self, path: Optional[str]) -> int:
+        """token_embd of NemoChonk's drafter, which llama.cpp leaves in host memory (816 of 3,367 MiB)."""
+        if not path or getattr(self, "_architecture", None) != "nemochonk":
+            return 0
+        try:
+            _arch, named, _experts = self._gguf_scan_tensor_bytes(
+                path, _is_host_input_or_head_tensor
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Drafter tensor sizes unread for %s: %s", path, e)
+            return 0
+        return int(named.get("token_embd.weight") or 0) if named.get("output.weight") else 0
+
     @staticmethod
     def _gguf_scan_tensor_bytes(
         path: str, also: Optional[Callable[[str], bool]] = None
@@ -45336,6 +45377,52 @@ class LlamaCppBackend:
             spec = max(spec, self._DFLASH_DRAFT_COMPUTE_BYTES)
         return spec
 
+    def _draft_graph_spare_bytes(
+        self,
+        n_ctx: int,
+        *,
+        backend: str,
+        drafter_path: Optional[str],
+        n_ubatch: Optional[int],
+        n_batch: Optional[int],
+        n_parallel: int,
+        spec_draft_n_max: int,
+        nextn_only: bool = True,
+        flash_attn: bool = True,
+        rows_gpu_ids: Optional[Iterable[int]] = None,
+    ) -> int:
+        """Bytes the general price of a drafter's context holds beyond its measured need, negative when it holds less."""
+        measured = _DRAFT_GRAPH_MIB.get((getattr(self, "_architecture", None), backend))
+        embd = int(getattr(self, "_embedding_length", None) or 0)
+        if measured is None or not drafter_path or n_ctx <= 0 or embd <= 0:
+            return 0
+        ub = max(1, int(self._DEFAULT_N_UBATCH if n_ubatch is None else n_ubatch))
+        layers = 1
+        if getattr(self._draft_backend_for(drafter_path), "_architecture", None) == "dflash":
+            layers = _dflash_target_layers(drafter_path)
+            if not layers or ub > 128:
+                return 0
+        fixed, masks = measured
+        need = (
+            (fixed + _DRAFT_GRAPH_MARGIN_MIB) * 1024 * 1024
+            + masks * ub * 2 * n_ctx
+            # The target's hidden rows that the drafter reads.
+            + layers * embd * max(int(n_batch or _DEFAULT_LLAMA_N_BATCH), ub) * 4
+        )
+        priced = self._mtp_draft_compute_bytes(
+            n_ctx,
+            drafter_path = drafter_path,
+            n_ubatch = n_ubatch,
+            n_parallel = n_parallel,
+            spec_draft_n_max = spec_draft_n_max,
+            nextn_only = nextn_only,
+            flash_attn = flash_attn,
+            rows_gpu_ids = rows_gpu_ids,
+            n_batch = n_batch,
+        ) - self._spec_verify_rows_bytes(n_parallel, spec_draft_n_max)
+        # The flat part is charged by the callers, so it stays.
+        return min(priced, priced + self._MTP_DRAFT_COMPUTE_BYTES - need)
+
     def _dflash_beside_bytes(
         self,
         path: Optional[str],
@@ -57457,6 +57544,18 @@ class LlamaCppBackend:
                         gpu, host = self._score_table_bytes(ctx, ubatch, planned_flash_attn)
                         return gpu + max(0, host - max(0, room))
 
+                    _draft_host_bytes = self._nemochonk_draft_host_bytes(_mtp_draft_for_budget)
+
+                    def _draft_graph_measured_here(weights: int) -> bool:
+                        """One card of a measured size that holds the model and its drafter whole."""
+                        low, high = _DRAFT_GRAPH_FREE_MIB
+                        return (
+                            len(gpus) == 1
+                            and low < float(gpus[0][1]) <= high
+                            and (model_size + weights) / (1024 * 1024) + 2048 <= float(gpus[0][1])
+                            and _moe_switch(_DRAFT_GRAPH_SWITCH) != "off"
+                        )
+
                     if _mtp_will_engage:
                         _probe_ctx = self._context_length or (
                             effective_ctx if effective_ctx > 0 else 4096
@@ -57567,6 +57666,25 @@ class LlamaCppBackend:
                                         extra_args, os.environ, ctx, _emitted_n_batch(n_batch, _np)
                                     ),
                                 )
+                                if v is not None and _draft_graph_measured_here(_w):
+                                    # The embedding only once the graph is priced as measured.
+                                    v -= _draft_host_bytes + self._draft_graph_spare_bytes(
+                                        ctx,
+                                        backend = self._mtp_draft_gpu_backend(binary),
+                                        drafter_path = _dp,
+                                        n_ubatch = _n_ubatch,
+                                        n_batch = _layer_input_batch(
+                                            extra_args,
+                                            os.environ,
+                                            ctx,
+                                            _emitted_n_batch(n_batch, _np),
+                                        ),
+                                        n_parallel = _np,
+                                        spec_draft_n_max = _n,
+                                        nextn_only = _mtp,
+                                        flash_attn = planned_flash_attn,
+                                        rows_gpu_ids = _planned_card_ids(),
+                                    )
                                 return (
                                     (v if v is not None else 0)
                                     + _scratch
