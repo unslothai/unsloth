@@ -2465,7 +2465,7 @@ _PP_MOE_LAYOUT_CELLS = tuple(
     )
     if (layout != "pp2" or "kto" in trainers) and (families != ("deepseek_v41",) or mode == "qlora")
 )
-# Without NemoChonk: its experts are stored in 4-bit and cannot be trained.
+# NemoChonk is left out: its 4-bit experts cannot be trained.
 _MOE_FULL = "tests/test_moe_full_finetuning_*_gloo.py::test_two_cards_match_one_process"
 _MOE_FULL_CELLS = tuple(
     Cell(
