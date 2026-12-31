@@ -1077,6 +1077,28 @@ def test_manual_without_a_layer_count_is_what_one_gpu_runs(monkeypatch, capsys, 
     assert ("unloads the current model" in capsys.readouterr().out) is reloads
 
 
+@pytest.mark.parametrize("named", [True, False])
+def test_manual_on_one_gpu_drops_the_offload_flags_of_the_running_model(monkeypatch, capsys, named):
+    flags = ["-ngl", "0", "--threads", "3"]
+    status = _gguf_status(
+        gpu_memory_mode = "auto", gpu_card_count = 1, requested_llama_extra_args = flags
+    )
+    server = FakeServer([dict(RESIDENT)], status).install(monkeypatch)
+
+    start_cli._resolve_model(
+        BASE,
+        KEY,
+        RESIDENT["id"] if named else None,
+        start_cli.LoadOptions(gpu_memory_mode = "manual", supplied = frozenset({"gpu_memory_mode"})),
+    )
+
+    payload = server.loads[0]
+    assert (payload["gpu_memory_mode"], payload["gpu_layers"]) == ("manual", -1)
+    # Left out, the server drops them.
+    assert payload.get("llama_extra_args") == (None if named else ["--threads", "3"])
+    assert "unloads the current model" in capsys.readouterr().out
+
+
 def test_no_status_and_one_loaded_model_still_works(monkeypatch):
     server = FakeServer([dict(RESIDENT)], {}).install(monkeypatch)
 

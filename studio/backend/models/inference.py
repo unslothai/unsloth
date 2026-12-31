@@ -164,6 +164,8 @@ class LoadRequest(BaseModel):
         "'vllm' and 'sglang' require an installed optional engine.",
     )
     model_path: str = Field(..., description = "Model identifier or local path")
+    # Sent as Manual without a layer count and planned as Auto.
+    _planned_from_manual: bool = PrivateAttr(default = False)
     _gguf_companion_roots: tuple[str, ...] = PrivateAttr(default = ())
     # `()` also means "do not widen", so this marks unset vs explicitly empty.
     _gguf_companion_roots_set: bool = PrivateAttr(default = False)
@@ -853,6 +855,7 @@ class ValidateModelRequest(BaseModel):
     )
     engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
+    _planned_from_manual = PrivateAttr(default = False)
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
     _strip_named_quant = model_validator(mode = "after")(strip_named_quant)

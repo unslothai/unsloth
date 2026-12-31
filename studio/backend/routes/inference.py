@@ -10525,6 +10525,14 @@ def _should_strip_tensor_split(request: LoadRequest) -> bool:
     )
 
 
+def _replaces_inherited_offload(request) -> bool:
+    """Auto keeps the -ngl of the running model; a request that says Manual starts without it."""
+    # getattr because validate requests lack fields.
+    return getattr(request, "gpu_memory_mode", "auto") == "manual" or getattr(
+        request, "_planned_from_manual", False
+    )
+
+
 def _strip_inherited_extras(
     request: LoadRequest,
     stored_args: list[str],
@@ -10547,8 +10555,7 @@ def _strip_inherited_extras(
         ),
         strip_split_mode = _should_strip_split_mode(request, stored_args),
         strip_tensor_split = _should_strip_tensor_split(request),
-        # Auto mode keeps the user's -ngl; getattr because validate requests lack fields.
-        strip_offload = getattr(request, "gpu_memory_mode", "auto") == "manual",
+        strip_offload = _replaces_inherited_offload(request),
         strip_reasoning_budget = "reasoning_budget" in fields_set,
         strip_reasoning_budget_message = "reasoning_budget_message" in fields_set,
         strip_batch = "n_batch" in fields_set,
@@ -10932,7 +10939,7 @@ def _active_gguf_intent(
             backend_extra,
             strip_split_mode = _should_strip_split_mode(request, backend_extra),
             strip_tensor_split = _should_strip_tensor_split(request),
-            strip_offload = request.gpu_memory_mode == "manual",
+            strip_offload = _replaces_inherited_offload(request),
         )
         # mirror _resolve_inherited_extra_args, or a stale inherited -b / -ub reads as equal
         batch_stripped_extra = strip_shadowing_flags(
@@ -17753,7 +17760,10 @@ async def _plan_manual_auto_layers(request, *, probe: bool = True):
     )
     if mode == request.gpu_memory_mode:
         return request
-    return request.model_copy(update = {"gpu_memory_mode": mode})
+    planned = request.model_copy(update = {"gpu_memory_mode": mode})
+    if hasattr(planned, "_planned_from_manual"):
+        planned._planned_from_manual = True
+    return planned
 
 
 class _ManualLayerSplit(NamedTuple):
@@ -20583,19 +20593,25 @@ async def _preflight_native_audio_placement(
 
 
 def _inherited_cache_flags_stripped(request, stored_args) -> bool:
-    """A set cache_type_kv strips inherited -ctk/-ctv, so dedupe must compare the stripped list."""
+    """A set cache_type_kv strips inherited -ctk/-ctv, so dedupe must compare the stripped list.
+
+    The same holds for the offload flags when Manual was sent."""
     if getattr(request, "llama_extra_args", None) is not None:
         return False
-    if "cache_type_kv" not in getattr(request, "model_fields_set", set()):
+    strip_cache = "cache_type_kv" in getattr(request, "model_fields_set", set())
+    strip_offload = getattr(request, "_planned_from_manual", False)
+    if not (strip_cache or strip_offload):
         return False
     stored = list(stored_args or ())
     return (
         strip_shadowing_flags(
             stored,
             strip_context = False,
+            strip_cache = strip_cache,
             strip_spec = False,
             strip_template = False,
             strip_split_mode = False,
+            strip_offload = strip_offload,
         )
         != stored
     )

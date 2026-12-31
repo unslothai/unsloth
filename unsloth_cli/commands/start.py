@@ -2665,8 +2665,11 @@ def _fields_extras_override(extras, carried: dict) -> set:
     return overridden
 
 
-def _without_spec_flags(extras: list, payload: dict) -> list:
-    if not ({"speculative_type", "spec_draft_n_max"} & set(payload)):
+def _without_replaced_flags(extras: list, payload: dict, cards: Optional[int]) -> list:
+    spec = bool({"speculative_type", "spec_draft_n_max"} & set(payload))
+    # As the server does with inherited extras on one GPU.
+    offload = cards == 1 and payload.get("gpu_memory_mode") == "manual"
+    if not (spec or offload):
         return extras
     try:
         ensure_studio_backend_path(seed_cache_env = False)
@@ -2676,7 +2679,7 @@ def _without_spec_flags(extras: list, payload: dict) -> list:
     off = dict.fromkeys(
         (group for groups in _EXTRAS_SHADOW_GROUPS.values() for group in groups), False
     )
-    return strip_shadowing_flags(extras, **{**off, "strip_spec": True})
+    return strip_shadowing_flags(extras, **{**off, "strip_spec": spec, "strip_offload": offload})
 
 
 def _selects_device(extras) -> bool:
@@ -2830,6 +2833,10 @@ def _load_settings_differ(status: dict, load: LoadOptions, overrides: frozenset)
                 load.gpu_memory_mode == "manual"
                 and status.get("gpu_memory_mode") == "auto"
                 and status.get("gpu_card_count") == 1
+                # The load drops the offload flags the model runs with.
+                and not _fields_extras_override(
+                    status.get("requested_llama_extra_args"), {"gpu_memory_mode": "manual"}
+                )
             ):
                 continue
             if status.get("gpu_memory_mode") != load.gpu_memory_mode:
@@ -3216,8 +3223,8 @@ def _resolve_model(
                 )
                 # Sent extras are not shadow-stripped, so a carried --spec-type would override the mode.
                 if carried.get("llama_extra_args"):
-                    carried["llama_extra_args"] = _without_spec_flags(
-                        carried["llama_extra_args"], payload
+                    carried["llama_extra_args"] = _without_replaced_flags(
+                        carried["llama_extra_args"], payload, status_snapshot.get("gpu_card_count")
                     )
             payload.update(carried)
             if "parallel" in overrides and payload.get("n_parallel") == default_slots:

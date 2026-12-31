@@ -1322,6 +1322,21 @@ test("on one GPU, Manual with Auto layers is the Default load, whichever way the
   );
 });
 
+test("on one GPU, Manual with Auto layers drops the offload flags a model runs with, Default keeps them", () => {
+  const running = (args: string[]) => ({
+    ...DEFAULTS,
+    gpu_memory_mode: "auto" as const,
+    gpu_layers: -1,
+    requested_llama_extra_args: args,
+  });
+  const manual = { ...BLANK, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  assert.equal(matches(running(["-ngl", "0", "--threads", "3"]), manual), false);
+  assert.equal(matches(running(["--threads", "3"]), manual), true);
+  assert.equal(matches(running(["-ngl", "0"]), BLANK), true);
+  const typed = { ...manual, llamaExtraArgs: ["-ngl", "auto"] };
+  assert.equal(matches(running(["-ngl", "auto"]), typed), true);
+});
+
 test("unset GPU layers and CPU MoE layers resolve to Auto and 0", () => {
   const manual = { ...BLANK, gpuMemoryMode: "manual" as const };
   const running = { ...DEFAULTS, gpu_memory_mode: "manual" as const };
