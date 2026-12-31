@@ -234,7 +234,8 @@ def _wav_rate_and_duration(path: Path) -> tuple[int, Optional[float]]:
     return rate, (round(frames / rate, 3) if frames else None)
 
 
-def _wav_sounding_parts(path: Path) -> list[tuple[int, int]]:
+def _wav_sounding_parts(path: Path) -> tuple[list[tuple[int, int]], int]:
+    """The parts between long silences, and the length of the whole WAV in samples."""
     with wave.open(str(path), "rb") as w:
         rate, size = w.getframerate(), w.getframerate() // 100 * w.getsampwidth() * w.getnchannels()
 
@@ -242,7 +243,7 @@ def _wav_sounding_parts(path: Path) -> list[tuple[int, int]]:
             while second := w.readframes(rate // 100 * 100):
                 yield from (second[i : i + size] for i in range(0, len(second), size))
 
-        return sounding_parts(blocks(), rate, w.getnframes())
+        return sounding_parts(blocks(), rate, w.getnframes()), w.getnframes()
 
 
 def _without_long_silence(source: Path, parts: list[tuple[int, int]], target: Path) -> None:
@@ -1013,7 +1014,7 @@ class AudioCppSttSidecar:
         if not audio_cpp_files.is_downloaded(entry):
             self._ensure_model_downloaded(entry)
         rate, duration = _wav_rate_and_duration(Path(path))
-        parts = _wav_sounding_parts(path)
+        parts, total = _wav_sounding_parts(path)
         if not parts:
             return {
                 "text": "",
@@ -1021,7 +1022,7 @@ class AudioCppSttSidecar:
                 "duration": duration,
                 "model": _reported_name(model, entry),
             }
-        if sum(end - start for start, end in parts) < round(duration * rate) - rate:
+        if parts != [(0, total)]:
             # MOSS writes until its token limit on silence.
             with _temp_wav(b"") as short:
                 _without_long_silence(path, parts, short)

@@ -894,5 +894,5 @@ def test_a_long_silence_is_cut_out_and_the_times_stay_those_of_the_file(fake, si
     stt._back_on_the_clock(spans, [(40 * 16000, 41 * 16000), (55 * 16000, 56 * 16000)], 16000)
     assert spans["words"] == [{"start": 55.0, "end": 55.5}]
     (heard,) = sent
-    assert len(heard) == 3 * 16000 and heard[:16000].all() and heard[32000:].all()
+    assert len(heard) == 7 * 16000 and heard[:16000].all() and heard[32000:48000].all()
     assert not heard[16000:32000].any() and not list(stt._stt_tmp_dir().glob("stt-*"))
