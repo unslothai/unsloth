@@ -29,6 +29,10 @@ export function GreetingsEditor({
   const label = assistant ? t("characters.assistants.opening") : t("characters.editor.greetings");
   const [current, setCurrent] = useState(0);
   const greetings = [firstMes, ...alternates];
+  const hint = assistant ? t("characters.assistants.openingHint") : t("characters.editor.greetingsHint");
+  const opening = assistant && alternates.length > 0 ? greetings.findIndex((text) => text.trim()) : -1;
+  const greetingName = (index: number) =>
+    index === 0 ? t("characters.editor.mainGreeting") : t("characters.editor.alternateGreeting", { number: index });
 
   function setText(index: number, text: string) {
     if (index === 0) onFirstMes(text);
@@ -40,10 +44,9 @@ export function GreetingsEditor({
       <div className="flex flex-col gap-1">
         <h2 className="text-ui-15 font-semibold text-foreground">{label}</h2>
         <p className="text-ui-13 text-muted-foreground">
-          {assistant ? t("characters.assistants.openingHint") : t("characters.editor.greetingsHint")}
+          {opening >= 0 ? `${greetingName(opening)} · ${hint}` : hint}
         </p>
       </div>
-      {assistant && alternates.length === 0 ? null : (
       <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label={label}>
         {greetings.map((_, index) => (
           <button
@@ -57,10 +60,9 @@ export function GreetingsEditor({
               current === index ? "bg-foreground text-background" : "bg-muted text-muted-foreground hover:text-foreground dark:bg-card",
             )}
           >
-            {index === 0 ? t("characters.editor.mainGreeting") : t("characters.editor.alternateGreeting", { number: index })}
+            {greetingName(index)}
           </button>
         ))}
-        {assistant ? null : (
         <Button
           type="button"
           variant="ghost"
@@ -75,9 +77,7 @@ export function GreetingsEditor({
           <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
           {t("characters.editor.addGreeting")}
         </Button>
-        )}
       </div>
-      )}
       <div className="relative">
         <Textarea
           value={greetings[current] ?? ""}

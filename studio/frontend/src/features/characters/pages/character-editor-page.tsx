@@ -99,7 +99,6 @@ export function CharacterEditorPage({
     examples: has((c) => c.mesExample.trim()),
     lorebook: has((c) => c.characterBook?.entries.length),
     personality: has((c) => c.personality.trim() || c.scenario.trim()),
-    greeting: has((c) => c.firstMes.trim() || c.alternateGreetings.length),
   };
   const promptKept = kept.systemPrompt || kept.postHistory || kept.note;
   const title = original
@@ -254,15 +253,13 @@ export function CharacterEditorPage({
             </EditorCard>
           ) : null}
 
-          {kept.greeting ? (
-            <GreetingsEditor
-              firstMes={draft.firstMes}
-              alternates={draft.alternateGreetings}
-              onFirstMes={(text) => set("firstMes", text)}
-              onAlternates={(alternates) => set("alternateGreetings", alternates)}
-              assistant={Boolean(assistant)}
-            />
-          ) : null}
+          <GreetingsEditor
+            firstMes={draft.firstMes}
+            alternates={draft.alternateGreetings}
+            onFirstMes={(text) => set("firstMes", text)}
+            onAlternates={(alternates) => set("alternateGreetings", alternates)}
+            assistant={Boolean(assistant)}
+          />
 
           {assistant ? (
             <EditorSection
