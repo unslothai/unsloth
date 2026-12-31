@@ -53,6 +53,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
 from utils.hardware import clear_gpu_cache, lost_card
+from utils.hf_cache_settings import carry_media_hub_cache
 
 from .damaged_files import damaged_load_message
 from .diffusion_content import (
@@ -685,8 +686,10 @@ from .diffusion_mask import (
     blur_mask,
     fix_crop_overlay_scale,
     inpaint_class_accepts_padding_mask_crop,
+    keep_outside_mask,
     klein_crop_inputs,
     mask_is_empty,
+    overlay_blended,
     overlay_with_mask,
     resolve_padding,
 )
@@ -1951,6 +1954,26 @@ def decode_b64_image_sized(
     except Exception as exc:  # noqa: BLE001 - surfaced as a 400 to the client
         raise ValueError(f"Could not decode image: {exc}") from exc
     return (flattened_rgb(img) if mode == "RGB" else img.convert(mode)), (w, h)
+
+
+def picture_to_keep(data: str, flat: Any) -> Any:
+    """``flat`` as uploaded: with its transparency, if it has any."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.inference.image_color import condition_srgb
+
+    raw = data.strip()
+    raw = raw.partition(",")[2] if raw.startswith("data:") else raw
+    with Image.open(io.BytesIO(base64.b64decode(raw))) as head:
+        if "A" not in head.getbands() and "transparency" not in head.info:
+            return flat
+    image = decode_b64_image(data, mode = "RGBA")
+    if image.getchannel("A").getextrema()[0] == 255:
+        return flat
+    return condition_srgb(image, in_place = True)
 
 
 def _snap_to_multiple(img: Any, multiple: int = 16) -> Any:
@@ -9540,7 +9563,7 @@ class DiffusionBackend:
             )
 
         account_thread(
-            target = carry_load_budget(hub_replay.carry(self._run_load)),
+            target = carry_media_hub_cache(carry_load_budget(hub_replay.carry(self._run_load))),
             kwargs = dict(
                 **picked,
                 local_files_only = local_files_only,
@@ -9651,6 +9674,7 @@ class DiffusionBackend:
                         self._restore_card_after_replica, state = state, primary = record.plan.primary
                     ),
                     load_account = getattr(record, "load_account", None),
+                    hub_cache = getattr(record, "hub_cache", None),
                 )
                 self._card_replica_pool = pool
         if stale is not None:
@@ -20411,9 +20435,12 @@ class DiffusionBackend:
             )
             plan = replace(plan, device_memory = replace(capacity, free_mib = None))
             if kind == "gguf":
-                from .mac_native_route import largest_gguf_gib
-                largest = largest_gguf_gib().get(repo_id.lower(), 0)
-                if largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3:
+                from .mac_native_route import largest_gguf_gib_of
+                largest = largest_gguf_gib_of(fam, base)
+                if (
+                    largest is not None
+                    and largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3
+                ):
                     plan.estimates["largest_gguf_gib"] = largest
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None
@@ -22611,6 +22638,7 @@ class DiffusionBackend:
         mask_blur: Optional[int] = None,
         inpaint_only_masked: Optional[bool] = None,
         inpaint_padding: Optional[int] = None,
+        extending: bool = False,
         # Upscale workflow: a model upscaler id replaces the Lanczos resize.
         upscale_model: Optional[str] = None,
         cfg_interval_end: Optional[float] = None,
@@ -22835,7 +22863,7 @@ class DiffusionBackend:
 
                 pipe = state.pipe
                 fam = state.family
-                init_pil = mask_pil = None
+                init_pil = mask_pil = kept_pil = None
                 advice_size: dict = {}
                 control_pil = None
                 cn_scale = cn_gstart = cn_gend = cn_mode = None
@@ -23087,7 +23115,9 @@ class DiffusionBackend:
                         # Fit to the requested size so Resolution caps output; img2img only, as shrinking inpaint breaks its mask.
                         init_pil = _fit_within(init_pil, min(2048, width), min(2048, height))
                     elif workflow == "inpaint":
+                        kept_pil = _clamp_max_side(picture_to_keep(init_image, init_pil), 2048)
                         init_pil = _clamp_max_side(init_pil, 2048)
+                        kept_mask = mask_pil
                     init_pil = _snap_to_multiple(init_pil, 16)
                     if mask_pil is not None and mask_pil.size != init_pil.size:
                         from PIL import Image as _PILImage
@@ -23124,9 +23154,20 @@ class DiffusionBackend:
                     if inpaint_padding_applied is not None and mask_is_empty(mask_pil):
                         inpaint_padding_applied = None
                     if mask_blur:
-                        # The pipeline binarizes the mask, so an overlay carries the blur; padding_mask_crop already does its own.
-                        if inpaint_padding_applied is None and init_pil is not None:
-                            soft_overlay = (init_pil, mask_pil)
+                        # The pipeline binarizes the mask, so an overlay carries the blur.
+                        if kept_pil is not None:
+                            soft_overlay = (kept_pil, mask_pil)
+                            put_back = (
+                                overlay_with_mask
+                                if inpaint_padding_applied is None
+                                else overlay_blended
+                            )
+                    elif kept_pil is not None and not aux_pass:
+                        # The Detailer feathers its crops itself.
+                        if kept_mask.size != kept_pil.size:
+                            kept_mask = kept_mask.resize(kept_pil.size, Image.NEAREST)
+                        soft_overlay = (kept_pil, kept_mask, extending)
+                        put_back = keep_outside_mask
 
                 if (
                     workflow in ("img2img", "inpaint", "upscale")
@@ -24803,7 +24844,7 @@ class DiffusionBackend:
                             per_image_seeds.extend(s for _, s in chunk)
                         else:
                             if soft_overlay is not None:
-                                out = [overlay_with_mask(o, *soft_overlay) for o in out]
+                                out = [put_back(o, *soft_overlay) for o in out]
                             if row_order:
                                 _append_flux3_rows(
                                     images, per_image_seeds, row_order, ready_rows, chunk, out

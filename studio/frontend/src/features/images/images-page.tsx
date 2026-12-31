@@ -1910,6 +1910,7 @@ type LoadAdvanced = Pick<
   | "require_cached_text_encoder"
   | "planned_te_bf16_auto"
   | "local_files_only"
+  | "download_dir"
   | "attention_backend"
   | "int8_attention"
   | "lora_fuse"
@@ -4757,6 +4758,8 @@ export function ImagesPage({
           require_cached_text_encoder: advanced.require_cached_text_encoder,
           planned_te_bf16_auto: advanced.planned_te_bf16_auto,
           local_files_only: advanced.local_files_only,
+          download_dir: advanced.download_dir,
+          same_folder: advanced.download_dir === undefined || undefined,
           attention_backend: advanced.attention_backend,
           int8_attention: advanced.int8_attention,
           lora_fuse: advanced.lora_fuse,
@@ -5331,6 +5334,7 @@ export function ImagesPage({
           dropReleasedPick(ownRevert);
           return true;
         }
+        advanced = { ...advanced, download_dir: plan.download_dir ?? "" };
         if (!downloadOnly) {
           setPlannedPrecisionOptions({
             gpu: gpuSelectionKey(advanced.gpu_ids),
