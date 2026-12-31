@@ -146,6 +146,8 @@ def _train(
 
     monkeypatch.setattr(torch._dynamo.config, "disable", True)
     monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", mode)
+    # One joined batch would take these steps before a window can.
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES", "0")
     monkeypatch.setattr(dequant_cache, "_WINDOW_GGUF", None)
     monkeypatch.setattr(dequant_cache, "_WINDOW_GGUF_ENABLED", reuse)
     monkeypatch.setattr(dequant_cache, "_WindowGGUF", Window)

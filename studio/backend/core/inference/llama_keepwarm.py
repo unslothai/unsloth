@@ -38,6 +38,7 @@ _admitted_inference = 0
 _preview_swap_generation = 0
 # Catches requests captured after the generation bump but before the swap ends.
 _preview_swap_inflight = 0
+_background_use = 0
 _last_active = time.monotonic()
 # Just below the clock, so a use in the same tick still changes the stamp.
 STARTED_AT = math.nextafter(_last_active, float("-inf"))
@@ -219,7 +220,25 @@ def _note_untracked_end(is_preview: bool = False) -> None:
 
 def _is_idle(ttl_seconds: float) -> bool:
     with _lock:
-        return _inflight == 0 and _pending == 0 and (time.monotonic() - _last_active) >= ttl_seconds
+        return (
+            _inflight == 0
+            and _pending == 0
+            and _background_use == 0
+            and (time.monotonic() - _last_active) >= ttl_seconds
+        )
+
+
+@contextlib.contextmanager
+def background_model_use():
+    global _background_use, _last_active
+    with _lock:
+        _background_use += 1
+    try:
+        yield
+    finally:
+        with _lock:
+            _background_use -= 1
+            _last_active = time.monotonic()
 
 
 def idle_for(seconds: float) -> bool:
