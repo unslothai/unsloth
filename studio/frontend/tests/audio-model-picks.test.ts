@@ -88,6 +88,25 @@ test("each tool gets its own model and its own words when both were pressed", as
   assert.deepEqual(made(page).at(-1), ["speak", POCKET, "Hello"]);
 });
 
+test("switching speech models after Music took over keeps the accepted script", async () => {
+  const page = await audioPage({ here: [POCKET, STABLE, KOKORO] });
+  await page.type("Submitted");
+  await page.press();
+  await page.type("Next draft");
+  await page.tool("music");
+  await page.describe("Piano");
+  await page.press();
+  await opened(page, POCKET);
+  page.world.hold = true;
+  await opened(page, STABLE);
+  await page.tool("speak");
+  await page.pick(KOKORO);
+  page.world.hold = false;
+  await page.act(page.world.release);
+  await opened(page, KOKORO);
+  assert.deepEqual(made(page), [["music", STABLE, "Piano"], ["speak", KOKORO, "Submitted"]]);
+});
+
 test("a model that does not open is said in the tool that asked for it", async () => {
   const page = await audioPage({ here: [POCKET] });
   await page.type("Hello");

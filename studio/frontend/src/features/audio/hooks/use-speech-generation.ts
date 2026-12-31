@@ -288,7 +288,6 @@ export function useSpeechGeneration({
     },
     [setAudioInstructions, audioOptionsModel, workflow],
   );
-  // Keep the editable draft separate from the words submitted before the model opened.
   const script = submittedScript ?? prompt;
   const toolRequest = useMemo(
     () =>
