@@ -3212,7 +3212,9 @@ class _NativeRedraw:
         if self.kept is None:
             return image
         from core.inference.diffusion_mask import blur_mask, overlay_with_mask
-        return overlay_with_mask(image, self.kept, blur_mask(self.kept_mask, self.mask_blur))
+
+        soft = blur_mask(self.kept_mask, self.mask_blur)
+        return overlay_with_mask(image, self.kept, soft, self.kept_mask)
 
 
 def _extend_blur(mask: Any) -> int:

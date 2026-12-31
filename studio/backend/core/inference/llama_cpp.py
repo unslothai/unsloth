@@ -7192,6 +7192,9 @@ def _plan_again_with_small_mmproj(load: Callable):
     return wrapped
 
 
+_DRAFTER_KEEPS_PROMPT_CACHE_MIB = 1024
+
+
 class _ProjectorInRamPlan(Exception):
     def __init__(
         self,
@@ -7212,12 +7215,24 @@ class _ProjectorInRamPlan(Exception):
         spilled: bool,
         ubatch: int = 0,
         cache_mib: int = 0,
+        *,
+        recover_drafter: bool = False,
     ) -> None:
         if not self.on:
             return
+        if recover_drafter:
+            if (
+                not plan.drafter
+                or plan.ctx < max(self.today.ctx, _FAST_MTP_MIN_CTX)
+                or plan.full_kv < self.today.full_kv
+                or ubatch != self.ubatch
+                or plan.gpu_projector
+                or cache_mib < min(self.cache_mib, _DRAFTER_KEEPS_PROMPT_CACHE_MIB)
+            ):
+                raise _ProjectorInRamPlan(self.today, on = False)
         if (
             spilled
-            or self.today.ctx >= plan.ctx * _MMPROJ_KEEPS_CTX_SHARE
+            or (not recover_drafter and self.today.ctx >= plan.ctx * _MMPROJ_KEEPS_CTX_SHARE)
             or plan.slots < self.today.slots
             or plan.drafter < self.today.drafter
             or ubatch < self.ubatch
@@ -9932,6 +9947,7 @@ def _metal_mtp_p_min_flags(
     caps: Optional[Mapping[str, Any]],
     extra_args: Optional[Sequence[str]],
     env: Optional[Mapping[str, str]] = None,
+    p_min: str = _METAL_MTP_P_MIN,
 ) -> list[str]:
     """The caller checks Auto and Metal; any draft length the user set wins."""
     env = os.environ if env is None else env
@@ -9943,7 +9959,7 @@ def _metal_mtp_p_min_flags(
         return []
     if _extra_args_set_any_flag(extra_args, _SPEC_DRAFT_LENGTH_FLAGS):
         return []
-    return ["--spec-draft-p-min", _METAL_MTP_P_MIN]
+    return ["--spec-draft-p-min", p_min]
 
 
 def _extra_args_set_spec_type(extra_args: Optional[Iterable[str]]) -> bool:
@@ -10318,13 +10334,18 @@ _METAL_PROMPT_KERNELS = (
 )
 
 
-def _apple_m5_runs_metal_tensors(sysctl = None) -> bool:
-    """An M5 with macOS 26.2 or later; older systems lack what the kernel multiplies with."""
+def _apple_m5(sysctl = None) -> bool:
     if sys.platform != "darwin":
         return False
-    read = sysctl or _apple_sysctl
-    if not re.match(r"Apple M5\b", read("machdep.cpu.brand_string", as_str = True) or ""):
+    brand = (sysctl or _apple_sysctl)("machdep.cpu.brand_string", as_str = True)
+    return bool(re.match(r"Apple M5\b", brand or ""))
+
+
+def _apple_m5_runs_metal_tensors(sysctl = None) -> bool:
+    """An M5 with macOS 26.2 or later; older systems lack what the kernel multiplies with."""
+    if not _apple_m5(sysctl):
         return False
+    read = sysctl or _apple_sysctl
     # Not platform.mac_ver(): a Python built with an older SDK is told an older version.
     version = re.match(r"(\d+)(?:\.(\d+))?", read("kern.osproductversion", as_str = True) or "")
     return bool(version) and (int(version[1]), int(version[2] or 0)) >= (26, 2)
@@ -20101,6 +20122,47 @@ def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+# On an M5 a wrong draft costs NemoChonk more than elsewhere, so only sure ones are checked.
+_NEMOCHONK_M5_P_MIN = "0.8"
+_NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER = b"LLAMA_MTP_DRAFT_HEAD_EXTRA"
+
+
+def _nemochonk_m5_draft_head(
+    model: Optional[str], draft: Optional[str], binary: Optional[str]
+) -> bool:
+    """Only the pair timed on an M5 Max: UD-IQ2_XXS with the Q8_0 drafter."""
+    name = _model_file_name(model)
+    if (
+        not name.startswith("nemochonk-nano-95b")
+        or "ud-iq2_xxs" not in name
+        or "q8_0" not in _model_file_name(draft)
+        or _moe_switch("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD") == "off"
+        or not binary
+        or not _apple_m5()
+    ):
+        return False
+    try:
+        lib_dir = _llama_lib_dir(binary)
+        return _lib_reads_env(
+            lib_dir, _LLAMA_LIB_GLOBS, "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK"
+        ) and _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("NemoChonk draft head probe failed: %s", exc)
+        return False
+
+
+def _nemochonk_m5_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        "draft-mtp" in _accumulated_spec_types(cmd, env)
+        and _last_flag_value(cmd, frozenset({"--spec-draft-p-min"})) == _NEMOCHONK_M5_P_MIN
+        and _nemochonk_m5_draft_head(
+            _last_flag_value(cmd, frozenset({"-m", "--model"})),
+            _last_flag_value(cmd, _LOCAL_DRAFT_FLAGS),
+            cmd[0] if cmd else None,
+        )
+    )
+
+
 # Auto's context for two chats starts at 235,264 tokens on this card.
 _NEMOCHONK_DRAFT_HEAD_24GB_MIN_CTX = 235_000
 
@@ -25262,6 +25324,16 @@ _PIN_OPT_INS = (
         )
         for kernel, switch in _METAL_PROMPT_KERNELS
     ),
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        backends = frozenset({"metal"}),
+        when = _nemochonk_m5_draft_head_plan,
+        sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+        markers = (_NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER,),
+    ),
 )
 
 _QWEN4_ONLY_ENVS = frozenset(
@@ -26547,9 +26619,12 @@ def _small_mtp_stands_down(
     )
 
 
+_NGRAM_MOD_N_MATCH = 24
+
+
 def _build_ngram_mod_flags(
     caps: Optional[dict],
-    n_match: int = 24,
+    n_match: int = _NGRAM_MOD_N_MATCH,
     n_min: int = 48,
     n_max: int = _NGRAM_MOD_DEFAULT_N_MAX,
     *,
@@ -55033,6 +55108,7 @@ class LlamaCppBackend:
                 _mmproj_pinned_bytes = 0
                 # Read after planning, which may fail before it sets them.
                 _mm_may_go_to_ram = _user_margin_fit = _moe_edge_qwen4 = _visit_room = False
+                _recover_drafter = _ngram_before_mtp = False
                 gguf_size = mmproj_size = 0
                 original_ctx, explicit_ctx = requested_ctx, requested_ctx > 0
                 # Raised after this block so the except below cannot swallow it.
@@ -56641,6 +56717,23 @@ class LlamaCppBackend:
                             )
                         _chain_gate["phase"] = "off"
 
+                    # Timed on an RTX 5080 (Linux): the drafter alone copies text at a quarter of today's speed.
+                    _ngram_before_mtp = bool(
+                        _projector_plan is not None
+                        and _projector_plan.on
+                        and not _projector_plan.today.drafter
+                        and _spec_canon_requested == "auto"
+                        and self._architecture in _GEMMA4_ARCHS
+                        and self.n_moe_layers > 0
+                        and sys.platform == "linux"
+                        and not _is_wsl()
+                        and self._mtp_draft_gpu_backend(binary) == "cuda"
+                        and len(gpus) == 1
+                        and self._single_cuda_gpu_sm(gpus[0][0]) in (89, 120)
+                        and 15 * 1024 <= (_probed_total_by_idx.get(gpus[0][0]) or 0) <= 17 * 1024
+                        and (self.probe_server_capabilities(binary) or {}).get("supports_ngram_mod")
+                    )
+
                     def _spec_rows_n_max() -> int:
                         # Draft depth whose verify rows no drafter reserve prices; read at call time.
                         if _extra_args_set_spec_type(extra_args):
@@ -56665,7 +56758,7 @@ class LlamaCppBackend:
                         # An engaged drafter's verify rows sit in its own reserve; a small model's head joins ngram-mod.
                         return (
                             0
-                            if _mtp_will_engage and not _small_mtp_keeps
+                            if _mtp_will_engage and not (_small_mtp_keeps or _ngram_before_mtp)
                             else _wide_rows_n_max({"ngram-mod"}, True)
                         )
 
@@ -58391,6 +58484,15 @@ class LlamaCppBackend:
                                 # The longer plan is tried with the drafter next.
                                 _spill_edge_plan.close_call = True
                             _slot_pick = _slot_plan.choice
+                            if (
+                                _slot_pick is not None
+                                and _qwen4_ctx_shrink
+                                and _ngram_before_mtp
+                                and _slot_pick.slots < _projector_plan.today.slots == n_parallel
+                            ):
+                                # This trial cannot win with fewer slots, but the drafter also fits beside all of them.
+                                _recover_drafter = True
+                                _slot_pick = None
                             if (
                                 _slot_pick is not None
                                 and _slot_near_on
@@ -67807,6 +67909,7 @@ class LlamaCppBackend:
                             bool(use_fit),
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             _cache_mib,
+                            recover_drafter = _recover_drafter,
                         )
                     elif (
                         _mm_may_go_to_ram
@@ -68222,7 +68325,11 @@ class LlamaCppBackend:
                     dflash_fit_sized = _sidecar_fit_sized,
                     mtp_drafter_unloadable = bool(_unloadable_mtp_draft_path),
                     auto_ngram_match = (
-                        _SPEC_LONG_ROWS_NGRAM_MATCH if _joined_head or _small_mtp_keeps else None
+                        _SPEC_LONG_ROWS_NGRAM_MATCH
+                        if _joined_head or _small_mtp_keeps
+                        else _NGRAM_MOD_N_MATCH
+                        if _ngram_before_mtp
+                        else None
                     ),
                     drafter_no_vram = _spec_dropped_no_vram and not _draft_beside,
                     small_mtp_n_max = _small_mtp_run[0] if _small_mtp_run else None,
@@ -76363,7 +76470,14 @@ class LlamaCppBackend:
                 and not spilled
                 and _llama_backend_is_metal(binary)
             ):
-                flags.extend(_metal_mtp_p_min_flags(caps, extra_args))
+                sure = getattr(self, "_architecture", None) == "nemochonk" and (
+                    _nemochonk_m5_draft_head(model_path, mtp_draft_path, binary)
+                )
+                flags.extend(
+                    _metal_mtp_p_min_flags(
+                        caps, extra_args, p_min = _NEMOCHONK_M5_P_MIN if sure else _METAL_MTP_P_MIN
+                    )
+                )
             self._speculative_type = "draft-mtp"
             chain_label = "chained ngram-mod" if chain_ngram else "MTP-only"
             logger.info(f"Spec decoding: {mtp_token} ({chain_label})")

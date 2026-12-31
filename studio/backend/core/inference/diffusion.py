@@ -590,6 +590,7 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .diffusion_own_weights import own_weights_notice
 from .diffusion_precision_offers import (
     te_family_refusal,
     te_loads_its_own_file,
@@ -2764,6 +2765,11 @@ class _LoadState:
     te_releaser: Any = None
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
     discovered_encoders: Optional[dict] = field(default_factory = dict, repr = False)
+    weights_notice: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.weights_notice is None:
+            object.__setattr__(self, "weights_notice", own_weights_notice(self))
 
 
 @dataclass
@@ -23180,7 +23186,7 @@ class DiffusionBackend:
                     if mask_blur:
                         # The pipeline binarizes the mask, so an overlay carries the blur.
                         if kept_pil is not None:
-                            soft_overlay = (kept_pil, mask_pil)
+                            soft_overlay = (kept_pil, mask_pil, kept_mask)
                             put_back = (
                                 overlay_with_mask
                                 if inpaint_padding_applied is None
@@ -26391,6 +26397,7 @@ class DiffusionBackend:
             "zimage_cfg_split": zimage_cfg_split_status(state.pipe),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            "weights_notice": getattr(state, "weights_notice", None),
             **slower_status(),
             "generation_defaults": _state_generation_defaults(state),
             "generation_defaults_from_header": _defaults_correct_the_name(state),
