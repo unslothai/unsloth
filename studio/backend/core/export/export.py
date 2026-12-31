@@ -1069,22 +1069,31 @@ def _restaged_checkpoint_refusal(checkpoint_path) -> Optional[str]:
     return None
 
 
-def _with_base_processor(tokenizer, base_model: str, **load_kw):
-    """A text-only VLM adapter saves a bare tokenizer; the export still needs the base's processor (mmproj)."""
+def _with_base_processor(tokenizer, *sources: str, **load_kw):
+    """Put a bare tokenizer into the first processor found: the run's own keeps its image settings, a text-only
+    run saved none and the export still needs the base's (mmproj)."""
     if tokenizer is None or hasattr(tokenizer, "tokenizer"):
         return tokenizer
-    try:
-        from transformers import AutoProcessor
-        processor = AutoProcessor.from_pretrained(base_model, **load_kw)
-    except Exception as e:
-        logger.info(f"No processor from base model {base_model}: {e}")
-        return tokenizer
-    if not hasattr(processor, "tokenizer"):
-        return tokenizer
-    processor.tokenizer = tokenizer
-    if getattr(tokenizer, "chat_template", None):
-        processor.chat_template = tokenizer.chat_template
-    return processor
+    unread = None
+    for source in sources:
+        try:
+            from transformers import AutoProcessor
+            processor = AutoProcessor.from_pretrained(source, **load_kw)
+        except Exception as e:
+            logger.info(f"No processor from {source}: {e}")
+            unread = unread or source
+            continue
+        if not hasattr(processor, "tokenizer"):
+            continue
+        if unread:
+            # Transformers 4 names some processors only in a config.json, which an adapter folder does not have.
+            with contextlib.suppress(Exception):
+                processor = type(processor).from_pretrained(unread, **load_kw)
+        processor.tokenizer = tokenizer
+        if getattr(tokenizer, "chat_template", None):
+            processor.chat_template = tokenizer.chat_template
+        return processor
+    return tokenizer
 
 
 def _restore_use_cache(model) -> None:
@@ -1649,6 +1658,8 @@ class ExportBackend:
                         model_id, hf_token = probe_token, local_files_only = local_files_only
                     )
                 )
+                # The text load returns only a tokenizer, also for a run that saved a processor.
+                bare_tokenizer = self._audio_type == "audio_vlm" or self.is_vision
                 if _IS_CPU_BACKEND and self.is_vision:
                     # Trained there on the text part only.
                     self.is_vision, self._audio_type = False, None
@@ -1814,6 +1825,7 @@ class ExportBackend:
                     with _offline_window_if(local_files_only):
                         tokenizer = _with_base_processor(
                             tokenizer,
+                            checkpoint_path,
                             base_model,
                             trust_remote_code = trust_remote_code,
                             token = token,
@@ -1855,6 +1867,7 @@ class ExportBackend:
                     with _offline_window_if(local_files_only):
                         processor = _with_base_processor(
                             processor,
+                            checkpoint_path,
                             base_model,
                             trust_remote_code = trust_remote_code,
                             token = token,
@@ -1878,6 +1891,16 @@ class ExportBackend:
                     )
                 if _IS_MLX and adapter_config.exists():
                     tokenizer = load_mlx_adapter_tokenizer(tokenizer, checkpoint_path)
+                elif base_model and bare_tokenizer:
+                    with _offline_window_if(local_files_only):
+                        tokenizer = _with_base_processor(
+                            tokenizer,
+                            checkpoint_path,
+                            base_model,
+                            trust_remote_code = trust_remote_code,
+                            token = token,
+                            local_files_only = local_files_only,
+                        )
 
             if without_weights and export_reads_base(model):
                 raise RuntimeError("exporting this adapter reads the base model's weights")
