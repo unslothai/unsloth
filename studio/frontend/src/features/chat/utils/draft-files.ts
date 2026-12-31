@@ -192,10 +192,10 @@ export async function adoptDraftFiles(from: string, to: string): Promise<readonl
     await table.db.transaction("rw", table, async () => {
       const copy = await table.get(to);
       if (copy?.files.length !== saved.length || revisionOf(copy) !== revisions.get(to)) return;
-      const savedOrigins = new Set(copy.files.map((file) => file.origin).filter(Boolean));
-      if (files.some((file) => !savedOrigins.has(origins.get(file)))) return;
       const row = await table.get(from);
       if (kept.get(from) !== files || revisionOf(row) !== revisions.get(from)) return;
+      const savedOrigins = new Set(copy.files.map((file) => file.origin).filter(Boolean));
+      if (files.some((file) => !savedOrigins.has(origins.get(latestFile(file))))) return;
       await table.delete(from);
       if (kept.get(from) === files) {
         kept.delete(from);
@@ -280,8 +280,9 @@ export async function replaceDraftFile(file: File, next: File): Promise<boolean>
   replaced.set(file, next);
   replaced.delete(next);
   let stored = true;
-  for (const [key, saved] of [...kept]) {
-    if (!saved.includes(file)) continue;
+  for (const key of [...kept.keys()]) {
+    const saved = kept.get(key);
+    if (!saved?.includes(file)) continue;
     const files = saved.map((other) => (other === file ? next : other));
     kept.set(key, files);
     if (UNSAVED_KEY.test(key)) continue;

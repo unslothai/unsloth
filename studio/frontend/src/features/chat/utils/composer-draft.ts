@@ -263,6 +263,7 @@ async function keepMemoryOffWithFiles(key: string, adopted: Promise<unknown>): P
   const stored = MEMORY_OFF_PREFIX + slotId(key);
   const token = readComposerDraft(stored);
   await adopted;
+  if (memoryOff.get(DRAFT_KEY)) storeMemoryOff(DRAFT_KEY);
   if (hasDraftFiles(key) || readComposerDraft(stored) !== token) return;
   memoryOff.delete(key);
   try {
