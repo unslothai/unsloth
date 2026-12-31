@@ -67,7 +67,6 @@ from .diffusion_hub_evidence import cached_family
 from .diffusion_init_buffers import install_single_file_fp32_buffers
 from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle_unsafe
 from .diffusion_rocm_discrete import (
-    rocm_discrete_int8_landing,
     rocm_discrete_streams_int8,
     rocm_hosted_int8_placement,
 )
@@ -16581,8 +16580,6 @@ class DiffusionBackend:
                                         if rdna_explicit_int8 is not None
                                         else replanned
                                     )
-                                    if rdna_explicit_int8 is not None:
-                                        landed = rocm_discrete_int8_landing(fam, target, landed)
                                     streams_int8 = (
                                         rdna_explicit_int8 is not None
                                         and not plan_keeps_transformer_resident(landed)
@@ -19498,7 +19495,6 @@ class DiffusionBackend:
         try:
             from .diffusion_rocm_discrete import (
                 ROCM_DISCRETE_LORA_KEEPS_BF16,
-                ROCM_DISCRETE_BUILT_INT8_SHORT_RAM_FAMILIES,
                 rocm_discrete_auto_int8_reason,
                 rocm_discrete_enabled,
                 rocm_discrete_int8_family,
@@ -19547,15 +19543,6 @@ class DiffusionBackend:
                         lockable,
                     )
                     return None
-                if fam.name in ROCM_DISCRETE_BUILT_INT8_SHORT_RAM_FAMILIES:
-                    bf16_mib = int(family_bf16_components_gb(fam, base)[0] * 1e9 / 2**20)
-                    if bf16_mib <= lockable:
-                        logger.info(
-                            "diffusion.transformer_quant: auto keeps bf16 on this discrete ROCm GPU (its %d MiB can "
-                            "be page-locked, so int8 would load longer and draw about as fast)",
-                            bf16_mib,
-                        )
-                        return None
             return reason
         except Exception as exc:  # noqa: BLE001 - sizing aid only: bf16 as before
             logger.info("diffusion.transformer_quant: discrete ROCm int8 check skipped (%s)", exc)

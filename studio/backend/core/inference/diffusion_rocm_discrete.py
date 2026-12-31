@@ -16,16 +16,9 @@ ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {
     "krea-2": frozenset({"gfx1200", "gfx1201"})
 }
 ROCM_DISCRETE_STREAMED_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_STREAMED_INT8"
-# INT8 blocks that are built at the load and then stream.
-ROCM_DISCRETE_STREAMED_INT8_FAMILIES = frozenset({"krea-2", "z-image"})
-# Only from the ready INT8 file: building it at the load made the first picture come later than in 16 bits.
+ROCM_DISCRETE_STREAMED_INT8_FAMILIES = frozenset({"krea-2"})
+# Only from the ready INT8 file: built at the load, INT8 made the first picture come later than 16 bits.
 ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES = frozenset({"flux.3-klein"})
-# Where the RAM page-locks the 16-bit denoiser, it is about as fast from the third picture on, and loads sooner.
-ROCM_DISCRETE_BUILT_INT8_SHORT_RAM_FAMILIES = frozenset({"z-image"})
-# Small enough for a 12 GB card in INT8, but no plan made before the load can show that.
-ROCM_DISCRETE_SMALL_INT8_FAMILIES = (
-    ROCM_DISCRETE_BUILT_INT8_SHORT_RAM_FAMILIES | ROCM_DISCRETE_STREAMED_INT8_FILE_FAMILIES
-)
 # Krea-2's 25 GB of 16-bit weights cannot be page-locked in a 32 GB PC; measured on a 16 GB card, also held down to 8 GB.
 ROCM_DISCRETE_STREAMED_INT8_MIN_MIB = 7 * 1024
 # Z-Image-Turbo's int8 pictures were further from bf16 with a LoRA than without.
@@ -79,7 +72,7 @@ def rocm_discrete_streams_int8(
             if ready_file
             else ROCM_DISCRETE_STREAMED_INT8_FAMILIES
         )
-        and not (name in ROCM_DISCRETE_SMALL_INT8_FAMILIES and _nothing_page_locked())
+        and not (ready_file and _nothing_page_locked())
         and _rocm_target(target)
         and _plan_discrete(int8_plan)
         and (int8_plan.device_memory.total_mib or 0) >= ROCM_DISCRETE_STREAMED_INT8_MIN_MIB
@@ -91,31 +84,9 @@ def rocm_discrete_streams_int8(
 
 
 def _nothing_page_locked() -> bool:
-    """ROCm on Windows and WSL2: there these models were only measured whole on the card."""
+    """ROCm on Windows and WSL2: there klein was only measured whole on the card."""
     from .diffusion_memory import _pinned_memory_capped
     return _pinned_memory_capped()
-
-
-def rocm_discrete_int8_landing(
-    family: Any,
-    target: Any,
-    landed: Any,
-    *,
-    ready_file: bool = False,
-) -> Any:
-    """Moving whole modules would leave a small INT8 denoiser no room beside its text encoder: stream instead, and the
-    placement after the load keeps the blocks that fit."""
-    if (
-        getattr(landed, "offload_policy", None) != "model"
-        or _family_name(family) not in ROCM_DISCRETE_SMALL_INT8_FAMILIES
-        or not rocm_discrete_streams_int8(
-            family, target, landed, loaded = False, ready_file = ready_file
-        )
-    ):
-        return landed
-    from .diffusion_memory import torchao_streaming_plan
-
-    return torchao_streaming_plan(landed)
 
 
 def rocm_hosted_int8_placement(family: Any, target: Any, plan: Any) -> Any:
@@ -123,12 +94,14 @@ def rocm_hosted_int8_placement(family: Any, target: Any, plan: Any) -> Any:
     load both ask here. The file stays mapped, so its blocks need no RAM that cannot be given back."""
     if plan is None:
         return None
-    from .diffusion_memory import plan_keeps_transformer_resident
+    from .diffusion_memory import plan_keeps_transformer_resident, torchao_streaming_plan
 
     if plan_keeps_transformer_resident(plan):
         return plan
-    landed = rocm_discrete_int8_landing(family, target, plan, ready_file = True)
-    return landed if rocm_discrete_streams_int8(family, target, landed, ready_file = True) else None
+    if not rocm_discrete_streams_int8(family, target, plan, loaded = False, ready_file = True):
+        return None
+    # Moving whole modules leaves the denoiser no room beside the text encoder: stream it instead.
+    return torchao_streaming_plan(plan) if plan.offload_policy == "model" else plan
 
 
 def _rocm_target(target: Any) -> bool:
