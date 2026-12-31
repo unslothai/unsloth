@@ -1709,12 +1709,11 @@ def _has_expert_lora(model):
 
 
 def _outside_the_text_decoder(model):
-    """Whether a layer belongs to a vision or audio tower, asked of the model itself: Granite Speech calls its one `encoder`."""
+    """Whether a layer is of a vision / audio tower, asked of the model: Granite Speech calls its one `encoder`."""
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     text = []
     try:
-        # Only a config that describes a part besides the text has a tower (Gemma 4's assistant has none), and the
-        # encoder of an encoder-decoder model (T5) is text as well.
+        # A tower is a sub-config besides text_config (Gemma 4's assistant has none); T5's encoder is text.
         config, text_config = base.config, base.config.get_text_config()
         has_tower = text_config is not config and any(
             hasattr(part, "model_type") and part is not text_config
@@ -1734,7 +1733,7 @@ def _outside_the_text_decoder(model):
             if decoder:
                 text = [decoder, head or decoder]
     except Exception:
-        pass  # no decoder of its own: the names below decide
+        pass
 
     def outside(name):
         name = name.removeprefix("base_model.model.")

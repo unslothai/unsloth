@@ -43,7 +43,7 @@ def layers_in_the_adapter(adapter):
     except (OSError, ValueError, MemoryError):
         return set()
     return {bare(n.split(".lora_")[0]) for n in names if ".lora_" in n}
-def recorded(cls):  # the converter's own class, noting which layers of the adapter it writes
+def recorded(cls):
     global can_ask
     can_ask = hasattr(cls, "filter_tensors") and hasattr(cls, "modify_tensors")
     if not can_ask:
@@ -100,7 +100,7 @@ def keep_loras_apart(gguf):
     for tensors in gguf.MODEL_TENSORS.values():
         tensors[:] = [t for t in tensors if gguf.TENSOR_NAMES.get(t, "").rpartition(".")[2] not in JOINED]
 source = re.sub(r"(?m)^import gguf$", "import gguf; keep_loras_apart(gguf)", source, count = 1)
-can_ask = False  # set by `recorded`; a converter that cannot be asked what it wrote is judged by the names
+can_ask = False  # until `recorded` sees the converter's hooks; without them the names decide
 parent, arch = "class LoraModel(model_class)", "model_arch = model_class.model_arch"
 if parent in source and arch in source and "hparams = " in source:
     source = source.replace(parent, "class LoraModel(lora_class(model_class, hparams))", 1)

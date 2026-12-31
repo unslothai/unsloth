@@ -35,7 +35,7 @@ class Plain:
     def modify_tensors(self, data, name, bid):
         if "encoder." in name:
             raise ValueError("Can not map tensor " + name)
-        if ".experts." in name:  # all experts of a block are written with the last one
+        if ".experts." in name:
             self.held = (self.held or []) + [data]
             if len(self.held) == 2:
                 yield name, data
@@ -147,7 +147,6 @@ def test_a_converter_with_other_lines_runs_as_it_is(tmp_path, monkeypatch, old, 
     monkeypatch.setitem(globals(), "_CONVERTER", converter)
     done = _run(tmp_path, _TEXT)
     assert done.stdout.split() == ["CONVERTED", "Plain", "plain"], done.stderr
-    # What it wrote is unknown, so the names of the layers decide.
     done = _run(tmp_path, _TEXT + _VISION[1:])
     converted, warning = done.stdout.splitlines()
     assert warning.startswith("Unsloth: Warning: 2 of the 4 trained layers are vision / audio")
@@ -190,7 +189,7 @@ def test_an_unknown_wrapper_is_refused(tmp_path):
 _SPEECH = ("encoder.layers.0.ff1.up_proj", "encoder.layers.0.ff2.down_proj")
 
 
-@pytest.mark.parametrize("prefix", ["", "model."])  # Transformers 4 and 5
+@pytest.mark.parametrize("prefix", ["", "model."])
 @pytest.mark.parametrize("towers", [True, False])
 def test_a_speech_tower_called_encoder_alone_is_refused(tmp_path, prefix, towers):
     layers = [prefix + layer for layer in _SPEECH]
@@ -200,7 +199,6 @@ def test_a_speech_tower_called_encoder_alone_is_refused(tmp_path, prefix, towers
         assert "CONVERTED" not in done.stdout
         assert "trained only the vision / audio layers" in done.stderr.splitlines()[-1]
     elif not prefix:
-        # Nobody named it, and the file came out empty.
         assert "TENSORS 0" in done.stderr
         assert "trained only layers that the file cannot hold" in done.stderr.splitlines()[-1]
 
@@ -247,7 +245,7 @@ def _toy(config, **children):
     return model
 
 
-@pytest.mark.parametrize("finds_the_decoder", [True, False])  # Transformers 5 and 4
+@pytest.mark.parametrize("finds_the_decoder", [True, False])
 def test_the_model_itself_says_what_its_text_decoder_is(finds_the_decoder):
     from types import SimpleNamespace
 
@@ -282,9 +280,7 @@ def test_a_text_model_has_no_tower(kind):
     config = SimpleNamespace(is_encoder_decoder = kind == "encoder_decoder")
     if kind == "encoder_decoder":
         config.encoder = SimpleNamespace(model_type = "text")
-    if (
-        kind == "draft"
-    ):  # Gemma 4's assistant: a text_config, and projections that llama.cpp converts
+    if kind == "draft":
         config.text_config = text
     config.get_text_config = lambda: config if kind == "text" else text
     model = _toy(config, pre_projection = torch.nn.Linear(2, 2), decoder = torch.nn.Linear(2, 2))
