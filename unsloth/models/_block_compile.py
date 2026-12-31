@@ -3874,10 +3874,12 @@ def _pipeline_session():
 
 
 def _pipeline_uncompiled(trainer):
+    # Set by pp_env._compile_long_runs on every stage or none: too few steps left to compile, so none to record.
     return bool(getattr(trainer, "_unsloth_compile_from_steps", 0))
 
 
 def _pipeline_pads(session):
+    # Must change at a vote only: every stage lays out the batch itself, and all need the same row length.
     return session["why"] is None and not session["done"] and session["count"] > 1
 
 
@@ -3976,7 +3978,7 @@ def pipeline_step_begins(stage, trainer = None):
     if session is None:
         session = _pipeline_enroll(stage)
     if session["done"] or (session["count"] and not session["ran"]):
-        return
+        return  # a batch that only waited for its accumulation window is no step
     session["ran"] = session["switching"] = False
     session["count"] += 1
     if session["count"] >= session["next"]:

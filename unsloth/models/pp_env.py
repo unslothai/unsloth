@@ -1719,7 +1719,7 @@ def _pack_pays(stage, best, floor, lengths, per_mb, plan, one_step, m0, seq):
         and bool(started or lengths[-1] < (seq or lengths[0]))
     )
     packed = best[0]
-    if one_form and lengths[0] < _ONE_FORM_TOKENS:
+    if one_form and lengths[0] < _ONE_FORM_TOKENS:  # rounding up to a bucket does not count
         packed -= (max(best[1], floor) + p - 1) * (_PACK_BUCKET - 1)
     if packed > cost or (packed == cost and not one_form):
         return False
