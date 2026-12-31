@@ -134,7 +134,6 @@ def _rocm_arch_name(device) -> str:
     return name.split(":")[0].strip().lower()
 
 
-@functools.lru_cache(maxsize = None)
 def _triton_version():
     import re
     m = re.match(
@@ -149,7 +148,8 @@ def _blackwell_triton_floor(capability):
     return (3, 3) if capability[0] == 10 else (3, 3, 1)
 
 
-_TRITON_SPLITS_8BIT_PREFETCH = _triton_version() >= (3, 8)
+_TRITON = _triton_version()
+_TRITON_SPLITS_8BIT_PREFETCH = _TRITON >= (3, 8)
 # Triton 3.3 cannot build the fast input gradient. With 3.4 and 3.5 the forward product gains nothing from TMA.
 _FAST_DGRAD_TRITON = (3, 4)
 _FWD_TMA_TRITON = (3, 7)
@@ -1391,7 +1391,7 @@ def _tma_tail(tiles, device) -> bool:
 
 def _mm_tma(xq, xs, wq, ws, delta, lora, out) -> bool:
     """The product into out by the TMA kernel; False = nothing launched, use the pointer kernel."""
-    if out.dtype not in (torch.bfloat16, torch.float16) or _triton_version() < _FWD_TMA_TRITON:
+    if out.dtype not in (torch.bfloat16, torch.float16) or _TRITON < _FWD_TMA_TRITON:
         return False
     if _ROCM or _capability(xq.device) not in _TMA_CAPS:
         return False
@@ -1542,7 +1542,7 @@ def _mm_lora(xq, xs, wq, ws, XA, Bt, alpha, out_dtype):
 
 
 def _fast_dgrad_ok(device) -> bool:
-    if not _FAST_KERNELS or _ROCM or _triton_version() < _FAST_DGRAD_TRITON:
+    if not _FAST_KERNELS or _ROCM or _TRITON < _FAST_DGRAD_TRITON:
         return False
     cap = _capability(device)
     # With the prefetch pass on, sm_8x tiles of 8-bit dots spill.

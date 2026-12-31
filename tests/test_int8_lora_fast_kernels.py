@@ -28,7 +28,7 @@ def gpu(test):
 @pytest.fixture
 def every_card(monkeypatch):
     """The kernels are correct on every card with int8 tensor cores; the list of cards is about speed."""
-    if IL._triton_version() < IL._FAST_DGRAD_TRITON:
+    if IL._TRITON < IL._FAST_DGRAD_TRITON:
         pytest.skip("this Triton cannot build the fast input gradient")
     cap = tuple(torch.cuda.get_device_capability())
     monkeypatch.setattr(IL, "_FAST_KERNELS", True)
@@ -47,7 +47,7 @@ def _tma_card(cap):
 
 
 def _fwd_tma_card(cap):
-    return _tma_card(cap) and IL._triton_version() >= IL._FWD_TMA_TRITON
+    return _tma_card(cap) and IL._TRITON >= IL._FWD_TMA_TRITON
 
 
 def _codes(
@@ -315,11 +315,11 @@ def test_which_cards_get_the_new_kernels(monkeypatch, cap, fast):
     monkeypatch.setattr(IL, "_ROCM", False)
     monkeypatch.setattr(IL, "_capability", lambda device: cap)
     monkeypatch.setattr(IL, "_arch", lambda device: IL._arch_for(cap))
-    monkeypatch.setattr(IL, "_triton_version", lambda: (3, 9, 0))
+    monkeypatch.setattr(IL, "_TRITON", (3, 9, 0))
     device = torch.device("cuda", 0)
     assert IL._fast_dgrad_ok(device) == (fast and cap in IL._FAST_DGRAD_CAPS)
     with monkeypatch.context() as m:
-        m.setattr(IL, "_triton_version", lambda: (3, 3, 1))
+        m.setattr(IL, "_TRITON", (3, 3, 1))
         assert not IL._fast_dgrad_ok(device)
     # ROCm reports gfx12 as 12.x: never the NVIDIA kernels.
     monkeypatch.setattr(IL, "_ROCM", True)
