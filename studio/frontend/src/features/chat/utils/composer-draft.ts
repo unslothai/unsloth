@@ -20,13 +20,14 @@ export function isQueryDraftId(threadId: string | null | undefined): threadId is
   return !!threadId && (threadId.startsWith(QUERY_DRAFT_ID_PREFIX) || threadId.startsWith(LIBRARY_DRAFT_ID_PREFIX));
 }
 
-// Keep only the latest unsent Library handoff in this tab, including across reloads.
 export function rememberLibraryDraft(id: string): void {
   const key = "chat-draft-library";
   try {
     const previous = window.sessionStorage.getItem(key);
     window.sessionStorage.setItem(key, id);
-    if (previous?.startsWith(LIBRARY_DRAFT_ID_PREFIX) && previous !== id) dropPerChatDraft(previous);
+    if (previous?.startsWith(LIBRARY_DRAFT_ID_PREFIX) && previous !== id && !draftTextWaits(composerDraftKey(previous))) {
+      dropPerChatDraft(previous);
+    }
   } catch {
     // Storage can be disabled.
   }

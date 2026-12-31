@@ -108,7 +108,7 @@ test("unsent files are not put into the saved chat that is about to show", () =>
   assert.equal(key({ ...box, requestedThread: "saved" }), null);
 });
 
-test("Chat about this starts a fresh draft, as it always did", async () => {
+test("Chat about this gives up the last draft, and gets its own only while New chat is unfinished", async () => {
   const done: string[] = [];
   const { startLibraryChat } = loadWithStubs<{ startLibraryChat: (navigate: unknown, handoff: object) => void }>(
     new URL("../src/features/library/start-chat.ts", import.meta.url),
@@ -118,21 +118,25 @@ test("Chat about this starts a fresh draft, as it always did", async () => {
       "@/lib/prompt-text": {},
       "@/lib/toast": {},
       "@/lib/video-utils": {},
+      "@/features/chat/stores/chat-preferences-store": { useChatPreferencesStore: { getState: () => ({ shareComposerDraft: false }) } },
       "@/features/chat/stores/chat-runtime-store": { useChatRuntimeStore },
       "@/features/chat/utils/composer-draft": drafts,
+      "@/features/chat/utils/draft-files": { draftFiles: async () => [], sameFile: () => false },
       "@/features/chat/utils/temporary-chat-default": { newChatsStartTemporary: () => false },
       "@/features/model-picker/model-config/model-config-handoff": { createModelConfigHandoffRequestId: () => "nonce" },
       "./chat-handoff-store": {},
     },
   );
   const before = useChatRuntimeStore.getState().draftEpoch;
-  startLibraryChat(({ search }: { search: { new: string } }) => {
-    assert.equal(search.new, "library-nonce");
-    assert.ok(drafts.isQueryDraftId(search.new), "the composer must select a separate draft");
-    done.push(`navigated at ${useChatRuntimeStore.getState().draftEpoch - before}`);
-    return new Promise(() => {});
-  }, {});
-  assert.deepEqual(done, ["navigated at 1"]);
+  for (const waiting of ["", "When is the rent due?"]) {
+    drafts.stageComposerDraft(drafts.composerDraftKey(drafts.NEW_CHAT_DRAFT_ID), waiting);
+    startLibraryChat(({ search }: { search: { new: string } }) => {
+      done.push(`${search.new} at ${useChatRuntimeStore.getState().draftEpoch - before}, own draft ${drafts.isQueryDraftId(search.new)}`);
+      return new Promise(() => {});
+    }, { files: [] });
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual(done, ["nonce at 1, own draft false", "library-nonce at 2, own draft true"]);
 });
 
 test("a project file picked for one unsent chat is not added to the next, but still reaches a side or a saved chat", () => {
