@@ -9,11 +9,12 @@ import {
 } from "@/features/hub/inventory/api";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import type { HostClass } from "@/features/model-picker/components/model-selector/host-artifact-policy";
+import { vulkanMediaCardGb } from "@/features/model-picker/components/model-selector/leading-gguf";
 import {
   loadScopedGpu,
   withMediaLoadRam,
 } from "@/features/model-picker/components/model-selector/recommended-fit";
-import { useGpuInfo } from "@/hooks/use-gpu-info";
+import { useGpuInfo, useInferenceGpuInfo } from "@/hooks/use-gpu-info";
 import { useEffect, useMemo, useState } from "react";
 import type { MediaScope, StarterEntry, StarterVariant } from "./media-catalog";
 import {
@@ -53,7 +54,9 @@ async function readDownloads(entries: readonly StarterEntry[]): Promise<StarterD
 
 function useStarterHost(hostClass: HostClass): StarterHost {
   const gpuInfo = useGpuInfo();
+  const vulkanGpu = useInferenceGpuInfo();
   const isMac = usePlatformStore((s) => s.fetched && s.deviceType === "mac");
+  const vulkanCardGb = vulkanMediaCardGb(gpuInfo, vulkanGpu, isMac);
   return useMemo(() => {
     const gpu = loadScopedGpu(withMediaLoadRam(gpuInfo), true);
     return {
@@ -65,13 +68,14 @@ function useStarterHost(hostClass: HostClass): StarterHost {
         gpuGb: gpu.memoryTotalGb,
         systemRamGb: gpu.systemRamAvailableGb,
         hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+        vulkanCardGb,
         mediaGgufMaxGb: gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
         denseQuantSchemes: gpu.denseQuantSchemes,
         quantisedStreaming: gpu.quantisedStreaming,
         extraOffloadFitTiers: gpu.extraOffloadFitTiers,
       },
     };
-  }, [gpuInfo, hostClass, isMac]);
+  }, [gpuInfo, hostClass, isMac, vulkanCardGb]);
 }
 
 function useSteadyStarterHost(hostClass: HostClass): StarterHost {
