@@ -28,6 +28,8 @@ _TIMED = 2
 _FASTER = 0.98
 # Going back compiles the model a second time (7 to 49 s in small models): too much for a run with fewer steps left.
 _CONTROL_MIN_STEPS = 50
+# More layers go to RAM for a larger batch only if a step then copies at least this much less.
+_FEWER_COPIES = 0.03
 _ROW_KEYS = {"input_ids": 0, "labels": -100, "attention_mask": 0, "token_type_ids": 0}
 _ROUTER_LOSS = "load_balancing_loss_func"
 _DOC_KEYS = ("packed_seq_lengths", "cu_seq_lens_q", "cu_seq_lens_k", "seq_idx")
@@ -423,14 +425,69 @@ def _fitting_size(trainer, model, layers, n):
         return max(_sizes(n), default = 0), 0
     short = 0
     for size in _sizes(n):
-        need = _step_bytes(trainer, model, size)
-        short = max(
-            need + max(_FIT_MARGIN, (left + _held(device)) // _FIT_MARGIN_SHARE) - left
-            for device, left in free.items()
-        )
+        short = _short(free, _step_bytes(trainer, model, size))
         if short <= 0:
             return size, 0
     return 0, short
+
+
+def _short(free, need):
+    return max(
+        need + max(_FIT_MARGIN, (left + _held(device)) // _FIT_MARGIN_SHARE) - left
+        for device, left in free.items()
+    )
+
+
+def _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
+    """An "auto" plan sends further layers to RAM where the larger batch they make room for still copies fewer bytes per step."""
+    from . import _utils as u
+
+    if (
+        getattr(model, "_unsloth_offload_layers_auto", None) is None
+        and getattr(model, "_unsloth_offload_layers_optim", None) is None
+    ) or not hasattr(swapper, "more_layers"):
+        return False
+    free, held = _usable(model, layers), swapper.host_bytes()
+    least, best = held * (-(-n // size) if size else n) * (1 - _FEWER_COPIES), None
+    budget = u.host_offload_budget_bytes() if u.host_offload_budget_bytes is not None else None
+    with u._gguf_planner_view(model):
+        for larger in _sizes(n):
+            if larger <= size or not free:
+                break
+            short = _short(free, _step_bytes(trainer, model, larger))
+            # Room to spare: a card found nearly full after the first step would go back to smaller batches.
+            target = min(free.values()) + short + _LEAST_ROOM
+            picks, room = swapper.more_layers(layers, target, free)
+            if not picks or min(room.values()) < target:
+                continue
+            more = u._auto_offload_host_bytes(layers, picks)
+            copied = (held + more) * -(-n // larger)
+            if copied < least and (budget is None or more <= budget):
+                least, best = copied, (larger, picks, more)
+    if best is None:
+        return False
+    larger, picks, more = best
+    try:
+        u._drop_layer_int8(layers, picks)
+        moved = swapper.extend(layers, picks)
+    except Exception as error:
+        _say(
+            f"offload_layers = 'auto' kept its layers on the GPU ({type(error).__name__}: {error})."
+        )
+        return False
+    if not moved:
+        return False
+    from ._qat_lora_merged_experts import place_masters_for_offload
+
+    place_masters_for_offload(model)
+    for i in moved:
+        # A swapped layer must recompute in backward, else its weights stay on the card.
+        layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+    _say(
+        f"offload_layers = 'auto' moved {len(moved)} more layers ({more / 2**30:.2f} GiB) to RAM, which makes room for "
+        f"{larger} micro-batches as one batch: {len(swapper.indices)} of {len(layers)} layers are there now."
+    )
+    return True
 
 
 def _packed(model, layers):
@@ -475,6 +532,8 @@ def _start(trainer, samples, items):
         _say(f"offload_layers keeps the {n} micro-batches of each step apart: {why}.")
         return state
     size, short = _fitting_size(trainer, model, layers, n)
+    if size < n and _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
+        size, short = _fitting_size(trainer, model, layers, n)
     if not size:
         _say(
             f"offload_layers keeps the {n} micro-batches of each step apart: two of them as one batch need "

@@ -523,6 +523,89 @@ def test_layers_that_move_to_the_card_leave_room_for_the_batch(
     assert budgets == [100 - left] * 2
 
 
+class _Growing(_Swap):
+    """Layers of 2 GiB, two of four in RAM."""
+
+    def __init__(
+        self,
+        room = 8,
+        fails = None,
+    ):
+        super().__init__()
+        self.room, self.fails, self.asked = room, fails, []
+
+    def host_bytes(self):
+        return len(self.indices) * 2 * GIB
+
+    def more_layers(self, layers, reserve, free):
+        left, picks = min(free.values()), []
+        for i in (0, 3):
+            if left < reserve and i not in self.indices and len(picks) * 2 < self.room:
+                picks, left = [*picks, i], left + 2 * GIB
+        return picks, dict.fromkeys(free, left)
+
+    def extend(self, layers, picks):
+        if self.fails:
+            raise self.fails
+        self.indices = sorted([*self.indices, *picks])
+        return picks
+
+
+@pytest.mark.parametrize(
+    "need,auto,swap,per_step,in_ram",
+    [
+        # 100 GiB are free, 6.25 of them the margin; the key is the number of micro-batches.
+        ({2: 95, 3: 200, 4: 200}, True, {}, [2, 2], 3),  # 6 GiB twice instead of 4 GiB four times
+        ({2: 90, 3: 95, 4: 95}, True, {}, [4], 3),  # 6 GiB once instead of 4 GiB twice
+        ({2: 95, 3: 97, 4: 97}, True, {}, [4], 4),
+        ({2: 90, 3: 200, 4: 200}, True, {}, [2, 2], 2),  # no room for more
+        ({2: 90, 3: 90, 4: 90}, True, {}, [4], 2),
+        ({2: 95, 3: 95, 4: 95}, False, {}, [1] * 4, 2),  # the user's own number of layers
+        ({2: 95, 3: 95, 4: 95}, True, {"fails": RuntimeError("no RAM")}, [1] * 4, 2),
+        ({2: 95, 3: 95, 4: 95}, True, {"room": 0}, [1] * 4, 2),
+    ],
+)
+def test_more_layers_in_ram_for_a_larger_batch(
+    room, tmp_path, monkeypatch, capsys, need, auto, swap, per_step, in_ram
+):
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(
+        merge, "_step_bytes", lambda trainer, model, count: need.get(count, 80) * GIB
+    )
+    monkeypatch.setattr(
+        _utils, "_auto_offload_host_bytes", lambda layers, picks: len(picks) * 2 * GIB
+    )
+    monkeypatch.setattr(_utils, "host_offload_budget_bytes", lambda: 100 * GIB)
+    model, swap = _model(), _Growing(**swap)
+    monkeypatch.setattr(
+        merge,
+        "_usable",
+        lambda model, layers: {torch.device("cpu"): (96 + 2 * len(swap.indices)) * GIB},
+    )
+    if auto:
+        model._unsloth_offload_layers_auto = 2
+    w0, _, _, _ = _train(tmp_path, False, monkeypatch, steps = 2)
+    w1, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 2, model = model, swap = swap)
+    assert [c[0] for c in calls] == per_step * 2 and len(swap.indices) == in_ram
+    assert ("more layers" in capsys.readouterr().out) == (in_ram > 2)
+    _close(w0, w1)
+
+
+def test_no_layers_move_beyond_the_free_ram(room, tmp_path, monkeypatch):
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(merge, "_step_bytes", lambda trainer, model, count: (80 + 5 * count) * GIB)
+    monkeypatch.setattr(
+        _utils, "_auto_offload_host_bytes", lambda layers, picks: len(picks) * 2 * GIB
+    )
+    monkeypatch.setattr(_utils, "host_offload_budget_bytes", lambda: GIB)
+    model, swap = _model(), _Growing()
+    model._unsloth_offload_layers_auto = 2
+    _train(tmp_path, True, monkeypatch, steps = 1, model = model, swap = swap)
+    assert swap.indices == [1, 2]
+
+
 def test_a_run_that_goes_back_leaves_the_room_of_one_micro_batch(room, tmp_path, monkeypatch):
     swap, seen = _Swap(), []
     swap._unsloth_host_promotion_keep = 10 * GIB
