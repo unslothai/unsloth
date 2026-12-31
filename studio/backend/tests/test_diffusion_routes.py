@@ -293,6 +293,28 @@ def test_engine_prediction_runs_off_the_event_loop(client, monkeypatch, post):
     assert on_loop and not any(on_loop)
 
 
+def test_download_plan_reads_as_a_plan_and_prepares_the_load_as_a_load(client, monkeypatch):
+    import core.inference.diffusion_engine_router as engine_router
+    from core.inference.media_plan import _MEDIA_PLAN
+    from utils import torch_warmup
+
+    seen = {}
+
+    def predict(fam, **kwargs):
+        seen["plan"] = _MEDIA_PLAN.get()
+        return "diffusers"
+
+    monkeypatch.setattr(engine_router, "predict_engine", predict)
+    monkeypatch.setattr(
+        torch_warmup,
+        "warm_media_imports_on_page_open",
+        lambda **_kwargs: seen.setdefault("warm", _MEDIA_PLAN.get()),
+    )
+    body = dict(model_path = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-image-turbo-Q4_K_S.gguf")
+    assert _post_download_plan(client, **body).status_code == 200
+    assert seen == {"plan": True, "warm": False}
+
+
 def test_download_plan_names_the_engine_its_files_are_for(client, monkeypatch):
     import core.inference.diffusion_engine_router as engine_router
 
