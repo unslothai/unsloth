@@ -499,7 +499,7 @@ def test_released_fp4_experts_stay_mxfp4_packed(tmp_path, monkeypatch, capsys):
     from safetensors import safe_open
     from transformers import PreTrainedModel
 
-    dense_save = getattr(PreTrainedModel.save_pretrained, "_unsloth_mxfp4_patched", False)
+    dense_save = dsv41.zoo_saves_mxfp4_dense()
     packed.save_pretrained(tmp_path / "saved")
     keys = set()
     for f in os.listdir(tmp_path / "saved"):
