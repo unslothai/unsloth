@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -36,7 +38,7 @@ def stored(tmp_path, hub):  # noqa: F811
     try:
         (tmp_path / "probe").symlink_to(tmp_path)
     except OSError:
-        pytest.skip("this account cannot make symlinks")
+        pytest.skip(reason = "this account cannot make symlinks")
     _download(tmp_path, hub, A, symlinks = "yes")
     root = tmp_path / "hub"
     for data in (ENCODER, VAE):
@@ -109,3 +111,87 @@ class _Vanishing(dict):
         default = None,
     ):
         return default if name == "transformer.safetensors" else super().get(name, default)
+
+
+def _link(
+    root,
+    hub,
+    repo_type = "model",
+    head = None,
+):  # noqa: F811
+    """What a worker does between the listing and the room check."""
+    from hub.utils.common_store import link_stored_files
+
+    files = [SimpleNamespace(path = _sha(d), size = len(d), sha256 = _sha(d)) for d in (ENCODER, VAE)]
+    sizes = {item.sha256: item.size for item in files}
+
+    def answer(sha):
+        xet = SimpleNamespace(file_hash = hub.xet[sha])
+        return SimpleNamespace(etag = sha, size = sizes[sha], xet_file_data = xet)
+
+    return link_stored_files(repo_type, B, files, root, head = head or answer)
+
+
+def _stored_files(root) -> int:
+    from huggingface_hub.utils._shared_blobs import shared_store_blob_paths
+    return len(shared_store_blob_paths(root))
+
+
+@pytest.mark.parametrize("repo_type", ["model", "dataset"])
+def test_a_killed_download_does_not_keep_the_files_for_ever(hub, stored, repo_type):  # noqa: F811
+    from hub.utils.hf_cache_state import purge_repo_cache_dirs
+
+    assert len(_link(stored, hub, repo_type)) == 2
+    assert purge_repo_cache_dirs("model", A, root = stored)
+    assert _stored_files(stored) == 2
+    assert purge_repo_cache_dirs(repo_type, B, root = stored)
+    assert _stored_files(stored) == 0
+
+
+def test_a_refusal_keeps_a_file_that_another_variant_uses_by_now(hub, stored):  # noqa: F811
+    from hub.utils.common_store import unlink_stored_files
+
+    linked = _link(stored, hub)
+    used = stored / "models--Org--Family-Base" / "snapshots" / ("b" * 40) / "encoder.safetensors"
+    used.parent.mkdir(parents = True)
+    used.symlink_to(os.path.relpath(linked[0], used.parent))
+    unlink_stored_files(linked, stored)
+    assert used.read_bytes() == ENCODER
+    assert _blobs(stored) == [linked[0]]
+
+
+def test_a_cancel_while_linking_takes_the_links_back(hub, stored, monkeypatch):  # noqa: F811
+    from huggingface_hub.utils import _shared_blobs
+
+    real, done = _shared_blobs.try_link_from_shared_store, []
+
+    def cancelled_at_the_second(**kwargs):
+        if done:
+            raise SystemExit(130)
+        done.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(_shared_blobs, "try_link_from_shared_store", cancelled_at_the_second)
+    with pytest.raises(SystemExit):
+        _link(stored, hub)
+    assert done and not _blobs(stored)
+
+
+def test_a_hub_that_does_not_answer_is_not_asked_for_every_file(hub, stored, monkeypatch):  # noqa: F811
+    from hub.utils import common_store
+
+    asked = []
+
+    def fails(name):
+        asked.append(name)
+        raise OSError("no answer")
+
+    files = [
+        SimpleNamespace(path = str(i), size = len(VAE), sha256 = hashlib.sha256(b"%d" % i).hexdigest())
+        for i in range(500)
+    ]
+    assert common_store.link_stored_files("dataset", B, files, stored, head = fails) == []
+    assert 1 <= len(asked) <= 8
+    monkeypatch.setattr(common_store, "_ASK_SECONDS", -1.0)
+    asked.clear()
+    assert _link(stored, hub, head = fails) == [] and not asked
