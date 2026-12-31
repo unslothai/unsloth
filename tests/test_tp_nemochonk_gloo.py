@@ -49,6 +49,7 @@ mask[1, :7] = 0
 def load():
     model, _ = FastModel.from_pretrained(os.path.join(sys.argv[1], "model"), max_seq_length = 64,
         dtype = torch.float32, load_in_4bit = False, local_files_only = True)
+    model.float()  # a CPU without bfloat16 stores weights it takes for frozen in it, and rounds their steps
     for name, p in model.named_parameters():
         p.requires_grad_("self_attn" in name and "indexer" not in name)
     return model
