@@ -79,7 +79,7 @@ class _Setup:
         found.update(
             stats = dict(self.rollout.STATS),
             back = back and not marks,
-            after = torch.allclose(*logits, atol = 1e-5),
+            after = float((logits[0] - logits[1]).abs().max() / logits[0].abs().max()),
         )
         return found
 
@@ -271,7 +271,8 @@ def _spawn(
         out = [os.path.join(tmp, f"result_{r}.pt") for r in range(world)]
         out = [torch.load(f, weights_only = False) if os.path.exists(f) else None for f in out]
     assert all(r is not None and "error" not in r for r in out), out
-    assert all(r["back"] and r["after"] for r in out), out
+    assert all(r["back"] for r in out), [(r["back"], r["stats"]) for r in out]
+    assert all(r["after"] < 1e-5 for r in out), [r["after"] for r in out]
     return out
 
 
