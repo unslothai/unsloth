@@ -2295,7 +2295,8 @@ class GgufInt8PackedState(GgufPackedState):
             and (
                 _compiling()
                 or self.offloaded
-                or X.numel() // max(X.shape[-1], 1) >= _int8_kernels()._MIN_ROWS
+                or X.numel() // max(X.shape[-1], 1)
+                >= _int8_kernels()._MIN_ROWS * _int8_kernels().JOINED[0]
             )
         ):
             return False

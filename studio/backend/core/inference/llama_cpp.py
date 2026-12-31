@@ -387,6 +387,7 @@ def _fit_context(messages, **kwargs):
     as_sent = kwargs.pop("as_sent", True) and not kwargs.get("force_reset")
     if as_sent and kwargs.get("turn_record") is not None:
         from core.inference.turn_record import fit_as_sent
+
         try:
             fitted = fit_as_sent(
                 messages,
@@ -398,6 +399,9 @@ def _fit_context(messages, **kwargs):
             fitted = None
         if fitted is not None:
             return fitted
+        if kwargs["turn_record"].outgrown:
+            for name in ("sticky_dropped", "sticky_exchanges", "sticky_notes"):
+                kwargs.pop(name, None)
     # Without its thoughts a run sent again as it was would be read again from its start.
     thoughts_first = thoughts_first and not any(isinstance(m, SentAgain) for m in messages)
     if thoughts_first and not kwargs.get("recovering_thought"):
@@ -2274,7 +2278,9 @@ def _branch_boundary(conversation: list[dict], branch: Optional[list[dict]]) -> 
     )
     if any(isinstance(message, SentAgain) for message in conversation):
         # As after the run itself: only what left before its request.
-        request = source_of(next((m for m in conversation if not isinstance(m, SentAgain)), {}))
+        last = max(i for i, m in enumerate(conversation) if isinstance(m, SentAgain))
+        found = (*reversed(conversation[:last]), *conversation)
+        request = source_of(next((m for m in found if not isinstance(m, SentAgain)), {}))
         cutoff = next((at for at, m in enumerate(messages) if m is request), cutoff)
     is_live = _live_test(conversation, messages)
     messages = messages[:cutoff]
@@ -3391,15 +3397,21 @@ def _earlier_record(
     return TurnRecord(
         branch,
         _record_key(backend, thread_id, messages),
-        lambda thought, then: _next_message_extends(
-            _server_chat_template(backend), thought, then, settings
+        lambda thought, then, past = False: _next_message_extends(
+            _server_chat_template(backend), thought, then, settings, past
         ),
         settings,
     )
 
 
 @functools.lru_cache(maxsize = 32)
-def _next_message_extends(template: Optional[str], thought: bool, then: str, now: str) -> bool:
+def _next_message_extends(
+    template: Optional[str],
+    thought: bool,
+    then: str,
+    now: str,
+    past: bool = False,
+) -> bool:
     """Whether the prompt of a run, sent with ``then``, begins that of the next message; if not, the server reads all of it."""
     from core.inference.chat_template_helpers import render_template_probe
 
@@ -3416,6 +3428,8 @@ def _next_message_extends(template: Optional[str], thought: bool, then: str, now
         {"role": "tool", "tool_call_id": "probe0001", "name": "probe", "content": "r"},
     ]
     after = [{"role": "assistant", "content": "a"}, {"role": "user", "content": "q2"}]
+    if past:
+        run += after
 
     def render(messages: list[dict], settings: str) -> str:
         day, asked = json.loads(settings)
@@ -82662,7 +82676,7 @@ class LlamaCppBackend:
                                         self._effective_context_length, _iteration_max_tokens
                                     )
                                 )
-                                if _recall_released
+                                if _recall_released or _turn_record.kept_run
                                 else float("inf"),
                             ),
                             count_tokens = lambda fitted: _fit_count_tokens(
