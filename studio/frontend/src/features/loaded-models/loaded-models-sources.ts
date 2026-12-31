@@ -13,7 +13,7 @@ import {
   isAudioWorkflowId,
 } from "../audio/workflows.ts";
 import { loadedMediaName } from "../../lib/loaded-media-name.ts";
-import { engagedQuantLabel } from "../../lib/resolved-precision.ts";
+import { engagedQuantLabel, storedPrecisionLabel } from "../../lib/resolved-precision.ts";
 import type { InferenceStatusResponse } from "@/features/chat/types/api";
 import type { DiffusionStatus } from "@/features/images/api";
 import type { VideoStatus } from "@/features/video/api";
@@ -369,6 +369,7 @@ export function describeDiffusionStatus(
         // `dtype` is compute dtype; prefer the quant.
         engagedQuantLabel(status) ??
           precisionLabel(status.gguf_variant) ??
+          storedPrecisionLabel(status.transformer_stored_precision) ??
           precisionLabel(status.dtype),
         quantBackendLabel(status.transformer_quant_backend),
         status.device,
@@ -397,6 +398,7 @@ export function describeVideoStatus(
         // `dtype` is compute precision, so last.
         precisionLabel(status.gguf_variant) ??
           engagedQuantLabel(status) ??
+          storedPrecisionLabel(status.transformer_stored_precision) ??
           precisionLabel(status.dtype),
         quantBackendLabel(status.transformer_quant_backend),
         status.device,

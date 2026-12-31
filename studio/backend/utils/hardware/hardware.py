@@ -3067,7 +3067,10 @@ def get_gpu_memory_info() -> Dict[str, Any]:
             reserved = torch.xpu.memory_reserved(idx)
 
             try:
-                free, _driver_total = trusted_mem_get_info(idx, module = torch.xpu)
+                from core.inference.diffusion_memory import credit_page_cache
+                free, _driver_total = credit_page_cache(
+                    *trusted_mem_get_info(idx, module = torch.xpu), f"xpu:{idx}"
+                )
             except Exception as e:
                 logger.debug("xpu mem_get_info probe failed; free VRAM from reserved: %s", e)
                 free = max(0, total - reserved)
@@ -3520,6 +3523,11 @@ def _torch_get_per_device_info(device_indices: list[int]) -> list[Dict[str, Any]
             if hasattr(mod, "mem_get_info"):
                 try:
                     free_bytes, total_bytes = cuda_memory.get(ordinal) or mod.mem_get_info(ordinal)
+                    if device == DeviceType.XPU:
+                        from core.inference.diffusion_memory import credit_page_cache
+                        free_bytes, total_bytes = credit_page_cache(
+                            free_bytes, total_bytes, f"xpu:{ordinal}"
+                        )
                     used_bytes = total_bytes - free_bytes
                 except Exception as e:
                     if device != DeviceType.XPU:

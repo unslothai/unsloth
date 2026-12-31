@@ -14,6 +14,8 @@ _GB = 1000.0**3 / (1024.0 * 1024.0)
 # diffusion_auto_policy's ideogram-4 bf16 table, MiB
 _DIT, _TE, _VAE = int(37.2 * _GB), int(16.3 * _GB), int(0.2 * _GB)
 
+_V46, _V4 = "ideogram-ai/Ideogram-4.6-dev-fp8", "ideogram-ai/ideogram-4-fp8"
+
 _TINY = dict(
     adaln_dim = 16,
     attention_head_dim = 8,
@@ -243,11 +245,104 @@ def test_backend_plans_storage_from_the_host_reading(monkeypatch):
     assert not backend._ideogram4_fp8_storage(
         fam, "x", torch.bfloat16, hf_token = None, text_encoder_ready = False, lora_active = False
     )
+    assert backend._ideogram4_fp8_storage(
+        fam,
+        "x",
+        torch.bfloat16,
+        hf_token = None,
+        text_encoder_ready = False,
+        lora_active = False,
+        planned_stored = True,
+    )
     monkeypatch.setattr(mod, "host_ram_mib", lambda: (int(31 * 1024), int(28 * 1024)))
     with pytest.raises(RuntimeError, match = "Not enough system RAM"):
         backend._ideogram4_fp8_storage(
             fam, "x", torch.bfloat16, hf_token = None, text_encoder_ready = False, lora_active = False
         )
+
+
+def test_a_plan_that_counts_the_stored_size_is_kept_by_the_load():
+    storage, refuse, _ = _plan(177.0, 170.0, planned_stored = True)
+    assert storage is True and refuse is None
+    # LoRA adapters need the widened Linears.
+    assert _plan(177.0, 170.0, planned_stored = True, lora_active = True)[0] is False
+    storage, refuse, _ = _plan(31.0, 28.0, planned_stored = True)
+    assert storage is True and "Not enough system RAM" in refuse
+
+
+def _repo_plan(
+    monkeypatch,
+    repo,
+    card_gib,
+    lora = False,
+):
+    import types
+
+    from core.inference import diffusion as mod
+    from core.inference.diffusion_families import detect_family
+    from core.inference.diffusion_memory import DeviceMemory
+
+    total = card_gib * 1024
+    monkeypatch.setattr(
+        mod,
+        "settled_snapshot_device_memory",
+        lambda *a, **k: DeviceMemory("cuda", "cuda", "discrete_vram", total - 500, total),
+    )
+    return mod.DiffusionBackend()._plan_memory(
+        types.SimpleNamespace(device = "cuda", backend = "cuda", supports_model_cpu_offload = True),
+        None,
+        repo,
+        detect_family(repo),
+        None,
+        False,
+        kind = "pipeline",
+        repo_id = repo,
+        lora = lora,
+    )
+
+
+@pytest.mark.parametrize(
+    "repo, card_gib, lora, setting, stored, keeps_denoiser",
+    [
+        (_V46, 80, False, None, False, True),  # everything fits widened
+        (_V46, 48, False, None, True, True),
+        (_V46, 32, False, None, False, True),  # fits beside a moved encoder at either size
+        (_V46, 24, False, None, True, True),
+        (_V46, 12, False, None, True, False),
+        (_V46, 24, True, None, False, False),
+        (_V46, 24, False, "0", False, False),
+        (_V4, 80, False, None, False, True),
+        (_V4, 64, False, None, True, True),
+        (_V4, 48, False, None, False, True),
+        (_V4, 24, False, None, True, False),
+    ],
+)
+def test_an_ideogram_fp8_denoiser_is_stored_only_where_less_then_leaves_the_card(
+    monkeypatch, repo, card_gib, lora, setting, stored, keeps_denoiser
+):
+    from core.inference import diffusion as mod
+    from core.inference.diffusion_memory import OFFLOAD_NONE, plan_keeps_transformer_resident
+
+    if setting:
+        monkeypatch.setenv(ide.FP8_STORAGE_ENV, setting)
+    plan = _repo_plan(monkeypatch, repo, card_gib, lora)
+    assert bool(plan.estimates.get(mod.DENOISER_FP8_STORED)) is stored
+    assert (plan.offload_policy == OFFLOAD_NONE or plan_keeps_transformer_resident(plan)) is (
+        keeps_denoiser
+    )
+
+
+@pytest.mark.parametrize("card_gib", [48, 24, 12])
+@pytest.mark.parametrize(
+    "repo", ["Qwen/Qwen-Image", "black-forest-labs/FLUX.1-dev", "ideogram-ai/Ideogram-4.6-dev"]
+)
+def test_a_bf16_repository_is_planned_at_its_whole_size(monkeypatch, repo, card_gib):
+    from core.inference import diffusion as mod
+
+    plan = _repo_plan(monkeypatch, repo, card_gib)
+    assert mod.DENOISER_FP8_STORED not in plan.estimates
+    monkeypatch.setattr(mod, "ideogram4_stored_saving_mib", lambda _mib: 0)
+    assert plan == _repo_plan(monkeypatch, repo, card_gib)
 
 
 _FP8, _FP8_46 = "ideogram-ai/ideogram-4-fp8", "ideogram-ai/Ideogram-4.6-dev-fp8"
@@ -345,3 +440,67 @@ def test_the_model_being_replaced_counts_as_free(monkeypatch):
 def test_the_host_ram_switch_still_lets_the_download_start(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "0")
     assert _pick(monkeypatch, _FP8, 16, 11)[1]()["incompatible_reason"] is None
+
+
+def test_a_lora_beside_the_stored_layers_renders_as_beside_the_widened_ones(tmp_path, monkeypatch):
+    pytest.importorskip("peft")
+    diffusers = pytest.importorskip("diffusers")
+    import types
+
+    import test_diffusion_lora_ideogram4 as adapters
+    from core.inference import diffusion as mod
+    from core.inference import diffusion_lora_files as lora_files
+    from core.inference import diffusion_lora_fuse as lora_fuse
+
+    for key, value in dict(
+        in_channels = 4,
+        num_layers = adapters.LAYERS,
+        attention_head_dim = 8,
+        num_attention_heads = 2,
+        intermediate_size = adapters.FFN,
+        adaln_dim = 8,
+        llm_features_dim = 8,
+        mrope_section = (2, 1, 1),
+    ).items():
+        monkeypatch.setitem(_TINY, key, value)
+    repo = _vendor_fp8_repo(tmp_path)
+    file = tmp_path / "lora.safetensors"
+    st.save_file(adapters._folded(adapters._adapter(), "diffusion_model."), str(file))
+
+    def render(pipe):
+        generator = torch.Generator().manual_seed(1)
+        indicator = torch.full((1, 12), 2)
+        indicator[:, :4] = 3
+        inputs = dict(
+            hidden_states = torch.randn(1, 12, 4, generator = generator).bfloat16(),
+            encoder_hidden_states = torch.randn(1, 12, 8, generator = generator).bfloat16(),
+            timestep = torch.tensor([0.5], dtype = torch.bfloat16),
+            position_ids = torch.arange(12)[None, :, None].expand(1, 12, 3),
+            segment_ids = torch.ones(1, 12, dtype = torch.long),
+            indicator = indicator,
+        )
+        with torch.no_grad():
+            return pipe.transformer(**inputs, return_dict = False)[0]
+
+    seen = []
+    for stored in (False, True):
+        model = ide.load_ideogram4_transformer(
+            repo, "transformer", torch.bfloat16, fp8_storage = stored
+        )
+        pipe = diffusers.Ideogram4Pipeline(
+            **dict.fromkeys(
+                ("scheduler", "vae", "text_encoder", "tokenizer", "unconditional_transformer")
+            ),
+            transformer = model,
+        )
+        assert mod._lora_load_block_reason(pipe) is None
+        plain = render(pipe)
+        lora_files.load_adapter(pipe, str(file), "x", adapters.FAMILY)
+        lora_files.set_adapter_weights(pipe, ["x"], [0.5])
+        with_lora = render(pipe)
+        if stored:
+            assert not lora_fuse.fuse(pipe, [model], types.SimpleNamespace(info = print))
+        lora_files.unload_adapters(pipe)
+        assert torch.equal(render(pipe), plain) and not torch.equal(with_lora, plain)
+        seen.append(with_lora)
+    assert torch.equal(*seen)

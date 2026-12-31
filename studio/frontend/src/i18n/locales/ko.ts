@@ -7552,6 +7552,7 @@ export const ko = {
       chatFilesWaiting: "{count}개는 이를 읽을 수 있는 모델이 로드되면 첨부됩니다.",
       openFilesFailed: "파일을 열지 못했습니다",
       editImageFailed: "편집할 이미지를 열 수 없습니다",
+      notChatModel: "{name}은(는) 채팅 모델이 아닙니다",
       speechModel: "{name}은(는) 음성 모델입니다",
       speechModelDescription: "오디오 페이지의 모델 메뉴에서 선택하세요.",
       noMediaLink: "서버가 이 파일을 재생할 링크를 반환하지 않았습니다.",

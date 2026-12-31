@@ -478,6 +478,8 @@ import {
   maxAdditionalImages,
   raiseToEditResolution,
   type ReferenceRaise,
+  editOutputSize,
+  snapbackRequest,
   resolveEditSize,
   restoreInputsNote,
   processorEditNote,
@@ -1967,6 +1969,8 @@ export function ImagesPage({
   const setExternalModelId = useCallback((id: string | null) => setRunOn(id ?? ""), [setRunOn]);
   // A run followed after a reload has no known sequence.
   const connectionRun = useRef<{ sequence?: string } | null>(null);
+  // Unset for a run this page only follows: Stop then ends whatever is drawing.
+  const ownRun = useRef<string | null>(null);
   const leaveOrder = useRef<(() => void) | null>(null);
   const external = useMemo(
     () =>
@@ -1981,7 +1985,6 @@ export function ImagesPage({
   const lost = external ? null : lostComputer(unreachableComputers, externalModelId);
   const checkingPick = !external && pickUnconfirmed(imageConnections, externalModelId);
   const [connectionChoices, setConnectionChoices] = useState<Record<string, string>>({});
-  const [snapback, setSnapback, showSnapback] = usePersistedToggle("unsloth_images_snapback");
   const { rootStyle: railRootStyle } = useMediaRailWidth("images");
   const [quant, setQuant] = useState<string | null>(galleryCache.quant);
   const trainBlocked = useTrainBlocked("images");
@@ -2383,6 +2386,9 @@ export function ImagesPage({
   );
   const sizeLimits = useMemo(() => sizeLimitsFrom(conditioning), [conditioning]);
   const unifiedEdit = Boolean(conditioning?.unified_edit);
+  const modelSnapback = Boolean(conditioning?.restores_unchanged_areas);
+  const snapbackDefault = modelSnapback && editSizing === "source";
+  const [snapback, setSnapback, showSnapback] = usePersistedToggle("unsloth_images_snapback", snapbackDefault);
   const localizedEdit = Boolean(conditioning?.localized_edit_modes?.length);
   const localizedModeFor = useCallback(
     (picked: LocalizedEditMode | null) => (picked && conditioning?.localized_edit_modes?.includes(picked) ? picked : null),
@@ -5995,7 +6001,7 @@ export function ImagesPage({
     if (trainingCompletions > 0) setLoraRefreshKey((k) => k + 1);
   }, [trainingCompletions]);
 
-  const handleUnload = useCallback((): Promise<boolean> => {
+  const handleUnload = useCallback((expectedLoadId?: string | null): Promise<boolean> => {
     if (pendingUnload.current) return pendingUnload.current;
 
     pendingRecalledGeneration.current = null;
@@ -6005,7 +6011,7 @@ export function ImagesPage({
 
     async function unload(): Promise<boolean> {
       try {
-        setStatusIfNewest(++statusTicket.current, await unloadDiffusionModel());
+        setStatusIfNewest(++statusTicket.current, await unloadDiffusionModel(expectedLoadId));
         setQuant(null);
         // Wait for any in-flight load start to finish, compensating unload included, or the older load
         // keeps running with no toast or cancel control.
@@ -6035,7 +6041,12 @@ export function ImagesPage({
   }, [refreshStatus, dropResidentState, setStatusIfNewest]);
 
   const ejecting = useRef(false);
-  const handleEject = useCallback(() => ejectWithToast(ejecting, handleUnload), [handleUnload]);
+  // Another device may have loaded another model since. While this page loads one, eject stops that load too.
+  const shownLoadId = busy === "loading" ? null : status?.resident_load_id;
+  const handleEject = useCallback(
+    () => ejectWithToast(ejecting, () => handleUnload(shownLoadId)),
+    [handleUnload, shownLoadId],
+  );
 
   const handleCancelLoad = useCallback(async () => {
     const wasLoading = busy === "loading";
@@ -6158,6 +6169,7 @@ export function ImagesPage({
       ),
     [editSizing, sourceDims, matchResolution, width, height, sizeLimits, loadedFamily],
   );
+  const editOutput = editOutputSize(editSizing, sourceDims, editSize, loadedFamily);
   const processorNote =
     !external && busy === null && (workflow === "edit" || workflow === "reference") && sourceDims
       ? processorEditNote(status, workflow === "reference" ? { width, height } : unifiedEdit ? editSize : sourceDims)
@@ -6662,7 +6674,7 @@ export function ImagesPage({
         seed_is_random: seedPicked || compare ? undefined : true,
         batch_size: batchSize,
         source_image_id: usesInit ? (initSourceId ?? undefined) : undefined,
-        snapback: isEdit && snapback ? true : undefined,
+        snapback: isEdit ? snapbackRequest(snapback, snapbackDefault, modelSnapback) : undefined,
         init_image: condInit,
         mask_image: condMask,
         strength: condStrength,
@@ -6774,6 +6786,7 @@ export function ImagesPage({
     // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
     const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     connectionRun.current = external ? { sequence: sequenceId } : null;
+    ownRun.current = external ? null : sequenceId;
     if (external) storeConnectionRun(sequenceId);
     const endSequence = !external && runTotal > 1 ? endSequenceWithPage(sequenceId) : null;
     let runsLeft = runTotal;
@@ -6930,6 +6943,7 @@ export function ImagesPage({
         modelErrorToast(msg, { action: generationFailureLogsAction(msg) });
     } finally {
       endSequence?.(runsLeft === 0);
+      if (ownRun.current === sequenceId) ownRun.current = null;
       forgetConnectionRun(sequenceId);
       if (genPollTimer.current) clearInterval(genPollTimer.current);
       genPollTimer.current = null;
@@ -6945,7 +6959,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [sources, setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
+  }, [sources, setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, snapbackDefault, modelSnapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -6964,7 +6978,7 @@ export function ImagesPage({
         ? { cancelled: (await cancelDiffusionQueueJob(followed)).status !== "done", ordered: 0 }
         : connectionRun.current
           ? await cancelConnectionImageGeneration(abort.signal, connectionRun.current.sequence)
-          : { ...(await cancelDiffusionGeneration(abort.signal)), ordered: 0 };
+          : { ...(await cancelDiffusionGeneration(abort.signal, ownRun.current)), ordered: 0 };
       if (runToken.current !== token) return;
       cancelAcked.current = Boolean(cancelled);
       if (!cancelled) setStopping(false);
@@ -9367,7 +9381,7 @@ export function ImagesPage({
                     <p className="text-ui-11 tabular-nums text-muted-foreground">
                       {editSizing === "source" && !sourceDims
                         ? "Add Image 1 to size the output from it."
-                        : `${editSize.width} × ${editSize.height}`}
+                        : `${editOutput.width} × ${editOutput.height}`}
                     </p>
                   </PanelField>
                   {editSizing === "custom" && sizeControls}
@@ -9390,7 +9404,7 @@ export function ImagesPage({
               {workflow === "edit" && (
                 <PanelSwitch
                   label="Keep unchanged areas"
-                  hint="Edit models redraw the whole picture, so colours and small details drift even where you asked for nothing. This puts the source's own pixels back wherever the edit left the picture alone. Turn it off for edits that change everything, such as a new style."
+                  hint="Edit models redraw the whole picture, so colours and small details drift even where you asked for nothing. This puts the source's own pixels back wherever the edit left the picture alone. Turn it off for edits that change everything, such as a new style or other light."
                   checked={snapback}
                   onChange={setSnapback}
                 />

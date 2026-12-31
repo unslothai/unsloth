@@ -61775,11 +61775,57 @@ async def _generate_direct_image(
     headers = http_request.headers if http_request is not None else {}
     more = headers.get("x-unsloth-more-runs") == "1"
     sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
+    with _direct_run_ticket(sequence):
+        return await _run_direct_image(request, sequence, more, expect_model)
+
+
+# Direct runs whose page named them, so that its Stop ends this run and not another device's.
+_direct_run_tickets: list[tuple[tuple[Any, str], Any]] = []
+
+
+@contextmanager
+def _direct_run_ticket(sequence: tuple[Any, str]):
+    if not sequence[1]:
+        yield
+        return
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    entry = (sequence, GenerationTicket())
+    _direct_run_tickets.append(entry)
+    try:
+        with generation_ticket(entry[1]):
+            yield
+    finally:
+        _direct_run_tickets.remove(entry)
+
+
+def _stop_direct_run(sequence: tuple[Any, str]) -> bool:
+    # A run that still returns must not hold the queue for the rest of its sequence.
+    _direct_sequences.pop(sequence, None)
+    _ended_sequences.append(sequence)
+    tickets = [ticket for named, ticket in _direct_run_tickets if named == sequence]
+    for ticket in tickets:
+        ticket.stop()
+    return bool(tickets)
+
+
+async def _run_direct_image(
+    request: DiffusionGenerateRequest,
+    sequence: tuple[Any, str],
+    more: bool,
+    expect_model: Optional[str],
+):
+    from core.inference.generation_ticket import bind_generation_cancel
+
     await _take_image_turn(sequence)
     # A run admitted mid-switch gets wrong settings or is cancelled; if only a load's tail remains, wait it out.
     if await asyncio.to_thread(_image_load_in_flight):
         stops_before = _direct_stops
-        waited = await _wait_image_load_tail(lambda: _direct_stops != stops_before)
+        stopped = threading.Event()
+        bind_generation_cancel(stopped)
+        waited = await _wait_image_load_tail(
+            lambda: stopped.is_set() or _direct_stops != stops_before
+        )
         if not waited:
             _direct_sequences.pop(sequence, None)
         if waited is None:
@@ -61840,9 +61886,14 @@ async def _take_image_turn(sequence: tuple[Any, str]) -> None:
     account = sequence[0]
     if queue.direct_must_wait(account):
         from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
-        from core.inference.generation_ticket import GenerationTicket
+        from core.inference.generation_ticket import (
+            GenerationTicket,
+            TicketStopEvent,
+            bind_generation_cancel,
+        )
 
         ticket = GenerationTicket()
+        bind_generation_cancel(TicketStopEvent(ticket))
         stop = (account, ticket)
         _xy_grid_stops.append(stop)
         try:
@@ -61892,7 +61943,12 @@ async def _generate_xy_grid(
     from core.inference import diffusion_xy, image_gallery
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
     from core.inference.diffusion_segment import render_fence
-    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+    from core.inference.generation_ticket import (
+        GenerationTicket,
+        TicketStopEvent,
+        bind_generation_cancel,
+        generation_ticket,
+    )
 
     try:
         plan = diffusion_xy.expand(request)
@@ -61909,6 +61965,7 @@ async def _generate_xy_grid(
     global _diffusion_persist_active
     # Progress stays active between cells and through the grid save, so a reload doesn't settle the run early.
     ticket = GenerationTicket()
+    bind_generation_cancel(TicketStopEvent(ticket))
     stop = (current_account_id(), ticket)
     _diffusion_persist_active += 1
     try:
@@ -62027,21 +62084,69 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     )
 
 
-def _snapback_edit(
-    request: DiffusionGenerateRequest, result: dict, image: Any
-) -> tuple[Any, dict[str, bool]]:
-    if not request.snapback or result.get("workflow") != "edit" or not request.init_image:
-        return image, {}
-    from core.inference import image_snapback
+def _picture_before_marks(request: DiffusionGenerateRequest, size: tuple[int, int]) -> Any:
+    """`size`: the marked picture's, which the image viewer makes smaller than a very large original."""
+    import base64
+
+    from PIL import Image
+
+    from core.inference import image_gallery, image_snapback
     from core.inference.diffusion import decode_b64_image
     from core.inference.image_color import condition_srgb
 
+    path = (
+        image_gallery.owned_image_path(request.source_image_id) if request.source_image_id else None
+    )
+    data = base64.b64encode(path.read_bytes()).decode() if path else request.source_image
+    if not data:
+        return None
+    clean = decode_b64_image(data, mode = "RGBA", max_side = 65_535, max_pixels = 120_000_000)
+    if clean.width > size[0] and image_snapback.same_shape(clean.size, size):
+        clean = clean.resize(size, Image.LANCZOS)
+    return condition_srgb(clean, in_place = True)
+
+
+def _snapback_edit(
+    request: DiffusionGenerateRequest, result: dict, image: Any
+) -> tuple[Any, dict[str, bool]]:
+    clean = None
+    if request.init_has_marks and request.init_image:
+        from core.inference import image_snapback
+        from core.inference.diffusion import decode_b64_image
+        try:
+            marked = decode_b64_image(request.init_image, mode = "RGB")
+            clean = _picture_before_marks(request, marked.size)
+            if clean is not None:
+                image = image_snapback.without_marks(image, marked, clean)
+                clean = image_snapback.on_white(clean)
+        except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
+            logger.warning("images.marks: left as drawn (%s)", exc)
+            clean = None
+    by_default = request.snapback is None and result.get("restores_unchanged_areas")
+    if not (request.snapback or by_default):
+        return image, {}
+    if result.get("workflow") != "edit" or not request.init_image:
+        return image, {}
+    from core.inference import image_snapback
+    from core.inference.diffusion import decode_b64_image
+    from core.inference.diffusion_ideogram4_6 import enlarge_small_reference
+    from core.inference.image_color import condition_srgb
+
     try:
-        source = condition_srgb(decode_b64_image(request.init_image, mode = "RGB"), in_place = True)
+        source = clean or condition_srgb(
+            decode_b64_image(request.init_image, mode = "RGB"), in_place = True
+        )
+        if by_default and source.size != image.size:
+            source = enlarge_small_reference(source)
+            # Any other size was asked for its redrawn detail, which an enlarged source lacks.
+            if source.size != image.size:
+                return image, {}
         restored = image_snapback.apply(image, source)
     except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
         logger.warning("images.snapback: skipped (%s)", exc)
-        return image, {"snapback": False}
+        return image, {} if by_default else {"snapback": False}
+    if by_default and restored is image:
+        return image, {}
     return restored, {"snapback": restored is not image}
 
 
@@ -62055,11 +62160,13 @@ def _serial_image_ticket():
     from core.inference.generation_ticket import (
         GenerationTicket,
         TicketStopEvent,
+        bind_generation_cancel,
         generation_ticket,
     )
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
+    bind_generation_cancel(stopped)
     entry = (current_account_id(), stopped)
     _serial_image_stops.append(entry)
     try:
@@ -62156,6 +62263,8 @@ async def _generate_diffusion_image_run(
         items = []
         for index in indices:
             image, snapped = _snapback_edit(request, result, result["images"][index])
+            if captured is not None:
+                captured.append(image)
             seed = (
                 per_image_seeds[index]
                 if per_image_seeds and index < len(per_image_seeds)
@@ -62544,9 +62653,6 @@ async def _generate_diffusion_image_run(
             raise
 
     generation_seconds = time.perf_counter() - generation_started
-    # After the Detailer, so an X/Y cell matches what the gallery keeps.
-    if captured is not None:
-        captured.extend(result["images"])
     saved = {} if early is None else early.records
     left = [index for index in range(len(result["images"])) if index not in saved]
     if saved:
@@ -64286,10 +64392,13 @@ async def cancel_diffusion_generation(
     running, so the page can settle its button back to Generate rather than wait for a
     generation that already finished. ``target=connection`` stops this account's runs on a
     saved image connection instead, or with X-Unsloth-Run-Sequence only the run ordered with it;
-    ``ordered`` pictures were already asked for at the provider and are still saved."""
+    ``ordered`` pictures were already asked for at the provider and are still saved.
+    Without ``target``, X-Unsloth-Run-Sequence stops only the run sent with it, drawing or waiting."""
+    sequence = (request.headers if request is not None else {}).get("x-unsloth-run-sequence")
     if target == "connection":
-        headers = request.headers if request is not None else {}
-        return _stop_external_image_runs(headers.get("x-unsloth-run-sequence"))
+        return _stop_external_image_runs(sequence)
+    if sequence:
+        return {"cancelled": _stop_direct_run((current_account_id(), sequence))}
     grids = _stop_xy_grids()
     # Before the account checks: another account's call may be rendering this account's images.
     grids = _stop_batched_image_work() or grids
@@ -65566,7 +65675,7 @@ async def _coalesced_image_generate(
 
     ticket = GenerationTicket()
     stopped = TicketStopEvent(ticket)
-    bind_generation_cancel(stopped)
+    own_stop = bind_generation_cancel(stopped)
 
     # Wait only for the generation found on arrival, so later ones cannot starve the batch.
     arrived_behind: list = []
@@ -65797,7 +65906,7 @@ async def _coalesced_image_generate(
             on_rejoin = lambda: (arrived_behind.clear(), rejoined.append(True)),
             seed_is_random = seed_is_random,
             stopped = stopped.is_set,
-            own_stop = queue_job is not None,
+            own_stop = own_stop,
         )
         # A Stop during the batch is final: never fall back to rendering alone.
         if result is None and stopped.is_set():

@@ -50,3 +50,20 @@ test("a past run shows the finished-run actions only while its output exists", (
   assert.match(progress, /data\.artifactsAvailable !== false &&/);
   assert.match(history, /artifactsAvailable: run\.artifacts_available,/);
 });
+
+test("an embedding run offers its export, and no chat", () => {
+  assert.match(
+    progress,
+    /const showCompletedHint =\s*data\.phase === "completed" && !data\.isDecision && !data\.isEmbedding;/,
+  );
+  assert.match(
+    progress,
+    /data\.isEmbedding\s*\? "studio\.training\.exportModel"\s*: "studio\.progress\.exportGguf"/,
+  );
+  assert.match(
+    progress,
+    /navigate\(\{ to: "\/export", search: \{ run: exportRunName \} \}\)/,
+  );
+  // A past run shows what it was, not what the form is set to now.
+  assert.match(history, /isEmbedding: detail\.config\?\.is_embedding === true,/);
+});
