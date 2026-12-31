@@ -536,10 +536,9 @@ def resolve_local_media_model(name: str, *, task: str) -> Optional[MediaModelPic
 
 
 def _unread_pick(name: str, task: str) -> Optional[MediaModelPick]:
-    """A named file that is only online, so no list could tell what it is: reads that one file."""
+    """A named file that was only online when listed, so no list could tell what it is: reads that one file."""
     from routes.models import _local_model_task
     from utils.account_context import current_account_id
-    from utils.paths.path_utils import file_contents_available_locally
 
     with _index_lock:
         hit = _scans.get(current_account_id())
@@ -549,7 +548,6 @@ def _unread_pick(name: str, task: str) -> Optional[MediaModelPick]:
         if row.task not in (IMAGE_TASK, VIDEO_TASK)
         and name in {key.strip().lower() for key in _name_keys(row.info)}
         and str(row.info.path).lower().endswith(".safetensors")
-        and not file_contents_available_locally(row.info.path)
     ]
     return _task_picks(named, task).get(name)
 

@@ -182,6 +182,9 @@ def test_a_picture_model_whose_name_says_nothing_is_listed_and_still_found(drive
     assert media_model_index.resolve_local_media_model("unknown", task = task) is None
     assert opened == []
     found = media_model_index.resolve_local_media_model("Mine", task = task)
+    # That read downloaded it, and the kept index is older.
+    online.discard(str(folder / "mine.safetensors"))
+    assert media_model_index.resolve_local_media_model("Mine", task = task) == found
     media_model_index.invalidate_index()
     assert (found.model_path, found.gguf_filename) == (str(folder), "mine.safetensors")
     assert set(opened) == {"mine.safetensors"}
