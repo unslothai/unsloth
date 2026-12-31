@@ -815,6 +815,7 @@ class _TwoCardCalls:
             card = "partner" if threading.current_thread().name == "unsloth-vae-split" else "load"
             self.count[card] += 1
             if self.count[card] == 1:
+                self.together.wait()  # each card is past its stop check
                 if card == where:
                     then()
                 self.together.wait()

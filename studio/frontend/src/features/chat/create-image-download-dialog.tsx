@@ -93,7 +93,7 @@ function pickOfOffer(pick: CreateImagePick, offer: DownloadOffer, engine?: Picke
     filename: offer.filename,
     quant: offer.quant,
     replacingImage: pick.replacingImage,
-    fullModel: offer.kind === "full",
+    fullModel: offer.precision === "none",
     engine,
   };
 }

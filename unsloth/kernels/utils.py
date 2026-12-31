@@ -365,9 +365,10 @@ if importlib.util.find_spec("torchao") is not None:
         from torchao.utils import TorchAOBaseTensor
     except Exception:
         TorchAOBaseTensor = ()
-    from .torchao_int8 import fix_torchao_int8_float16
+    from .torchao_int8 import fix_torchao_int8_float16, fix_torchao_int8_gradient
 
     fix_torchao_int8_float16()
+    fix_torchao_int8_gradient()
 else:
     Float8Tensor = type(None)
     TorchAOBaseTensor = ()
