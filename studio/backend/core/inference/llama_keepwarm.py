@@ -722,7 +722,7 @@ def restore_kv_resume(backend, manifest) -> None:
             logger.info("Restoring saved slot KV onto the reloaded model")
             backend.restore_slots_for_resume(manifest)
     except Exception as exc:
-        logger.debug("slot restore after reload failed: %s", exc)
+        logger.info("slot restore after reload failed: %s", exc)
     finally:
         _delete_resume_files(manifest)
 

@@ -5371,7 +5371,7 @@ def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load
     saved._vlm_snapshot_store.store("k|img", list(range(300)), kv(300, 5))
     for cap, stores in ((1 << 40, ["text", "vlm"]), (cache_entries_nbytes(newest), ["text"])):
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr("core.inference.mlx_inference._resume_save_max_bytes", lambda: cap)
+            patch.setattr("core.inference.mlx_inference._resume_save_max_bytes", lambda *_: cap)
             slots = saved.save_prompt_cache_for_resume(str(tmp_path))["slots"]
         assert [slot["store"] for slot in slots] == stores
 
@@ -15660,3 +15660,33 @@ def test_an_unmatched_stop_streams_stable_text_and_flushes_the_rest(monkeypatch)
     assert fed == ["I"]
     assert not stream.stopped
     assert stream.settle() == ["I'm"]
+
+
+@pytest.mark.parametrize("free_gib, cap_gib", ((None, 10), (8, 10), (40, 20), (100, 32)))
+def test_mlx_resume_cap_follows_the_free_disk(monkeypatch, free_gib, cap_gib):
+    from core.inference.mlx_inference import _resume_save_max_bytes
+
+    monkeypatch.delenv("UNSLOTH_SLOT_SAVE_MAX_BYTES", raising = False)
+    free = None if free_gib is None else free_gib << 30
+    assert _resume_save_max_bytes(free) == cap_gib << 30
+    monkeypatch.setenv("UNSLOTH_SLOT_SAVE_MAX_BYTES", str(3 << 30))
+    assert _resume_save_max_bytes(free) == 3 << 30
+
+
+def test_mlx_resume_cap_counts_the_saves_it_may_replace(monkeypatch, tmp_path):
+    from core.inference import llama_keepwarm, mlx_inference
+
+    seen = []
+    monkeypatch.setattr(
+        mlx_inference, "_resume_save_max_bytes", lambda free: seen.append(free) or 0
+    )
+    monkeypatch.setattr(llama_keepwarm, "kept_kv_bytes", lambda: 20 << 30)
+    monkeypatch.setattr(
+        mlx_inference.shutil, "disk_usage", lambda _: SimpleNamespace(free = 20 << 30)
+    )
+    backend = mlx_inference.MLXInferenceBackend()
+    backend.active_model_name = "org/m"
+    backend._prompt_cache_history = None
+    backend._vlm_snapshot_store = None
+    assert backend.save_prompt_cache_for_resume(str(tmp_path)) is None
+    assert seen == [40 << 30]
