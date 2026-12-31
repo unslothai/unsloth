@@ -15,16 +15,9 @@ import {
   normalizeEscapedInlineMath,
 } from "../src/lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../src/lib/latex.ts";
+import { cpuNow } from "./helpers/cpu-clock.ts";
 
 const math = createMathPlugin({ singleDollarTextMath: true });
-
-// CPU time, since a busy host skews wall time.
-function cpuMs(run: () => unknown): number {
-  const before = process.cpuUsage();
-  run();
-  const used = process.cpuUsage(before);
-  return (used.user + used.system) / 1000;
-}
 
 function render(
   markdown: string,
@@ -318,12 +311,12 @@ test("escaped currency in a long streamed reply stays within the streaming budge
   const section =
     "## Pricing\n\nThe plan has **two** tiers, a [docs](https://example.com) link and `code`.\n\n- first item\n- second item\n\n```python\nprint(1)\n```\n\n";
   const reply = `The plan costs \\$20 per month, or \\$200 per year.\n\n${section.repeat(200)}`;
-  const elapsed = cpuMs(() => {
-    for (let end = 500; end <= reply.length; end += 500) {
-      const chunk = reply.slice(0, end);
-      assert.equal(normalizeEscapedInlineMath(chunk), chunk);
-    }
-  });
+  const started = cpuNow();
+  for (let end = 500; end <= reply.length; end += 500) {
+    const chunk = reply.slice(0, end);
+    assert.equal(normalizeEscapedInlineMath(chunk), chunk);
+  }
+  const elapsed = cpuNow() - started;
   assert.ok(elapsed < 500, `streaming took ${elapsed.toFixed(1)}ms`);
 });
 
@@ -343,7 +336,9 @@ test("real escaped math in a long streamed reply stays within the streaming budg
     assert.ok(settled.prefix.length > 0);
   };
   stream();
-  const elapsed = cpuMs(stream);
+  const started = cpuNow();
+  stream();
+  const elapsed = cpuNow() - started;
   assert.ok(elapsed < 1500, `streaming took ${elapsed.toFixed(1)}ms`);
 });
 
