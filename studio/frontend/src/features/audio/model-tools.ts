@@ -8,6 +8,7 @@ import {
   audioCppToolsFor,
 } from "./audio-cpp-catalog";
 import { audioTaskFor, isMusicGenerationModel } from "./catalog";
+import { npuTtsModelFor } from "./npu-speech";
 import {
   type AudioWorkflowId,
   audioWorkflowForAudioType,
@@ -59,6 +60,8 @@ export function toolsOf(
   catalog?: AudioToolCatalog,
 ): readonly AudioTool[] | null {
   if (row.audioTools?.length) return known(row.audioTools);
+  const npu = npuTtsModelFor(row.id);
+  if (npu) return [npu.tool];
   const entry = catalog?.get(catalogKey(row.id));
   if (entry?.supported) return known(Object.keys(entry.tools));
   const seed = audioCppModelFor(row.id);

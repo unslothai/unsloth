@@ -30,6 +30,7 @@ from core.inference.stt_sidecar import (
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "shell-script flm stand-in")
 
 CHAT, ASR = "qwen3-0.6b-FLM", "qwen3-asr-1.7b-FLM"
+ASR_TAG = "qwen3-asr:1.7b"
 _FAKE = Path(__file__).parent / "fixtures" / "fake_flm.py"
 
 
@@ -150,7 +151,7 @@ def test_a_language_the_model_does_not_know_is_detected_instead(npu):
 def test_loading_dictation_keeps_the_chat_model_its_context_and_its_settings(npu):
     npu.load(CHAT, 4096, "--pmode turbo")
     before = npu.resident()
-    npu.load_asr()
+    npu.load_speech(ASR_TAG)
     alone, beside = npu.fake.rows("serve")
     assert "--asr" not in alone and beside[beside.index("--asr") + 1] == "qwen3-asr:1.7b"
     without_ports = [[a for i, a in enumerate(s) if s[i - 1] != "--port"] for s in (alone, beside)]
@@ -158,22 +159,22 @@ def test_loading_dictation_keeps_the_chat_model_its_context_and_its_settings(npu
     assert beside[-4:] == ["--ctx-len", "4096", "--pmode", "turbo"]
     assert npu.resident() == before and _chat(npu).json() == {"model": "qwen3:0.6b"}
 
-    npu.unload_asr()
+    npu.unload_speech("asr")
     assert "--asr" not in npu.fake.rows("serve")[-1]
-    assert npu.loaded_asr() is None and npu.resident() == before
+    assert "asr" not in npu.loaded_speech() and npu.resident() == before
     assert _chat(npu).json() == {"model": "qwen3:0.6b"}
 
 
 def test_dictation_stays_when_the_chat_model_is_loaded_reloaded_and_unloaded(npu):
-    npu.load_asr()
+    npu.load_speech(ASR_TAG)
     npu.load(CHAT, 4096)
     npu.load(CHAT, 8192)
-    assert npu.loaded_asr().id == ASR
+    assert npu.loaded_speech()["asr"].id == ASR
     assert all("--asr" in serve for serve in npu.fake.rows("serve"))
     # A reload starts one server, not one for each step.
     assert len(npu.fake.rows("serve")) == 3
     npu.unload()
-    assert npu.loaded_asr().id == ASR and not npu.is_loaded
+    assert npu.loaded_speech()["asr"].id == ASR and not npu.is_loaded
     assert npu.fake.rows("serve")[-1][0] == "--port"
 
 
@@ -182,9 +183,9 @@ def test_a_failed_dictation_load_brings_the_chat_model_back(npu):
     before = npu.resident()
     npu.fake.flag("asr_fails")
     with pytest.raises(nb.NpuError, match = "out of NPU memory") as failure:
-        npu.load_asr()
+        npu.load_speech(ASR_TAG)
     assert "could not be loaded again" not in str(failure.value)
-    assert npu.loaded_asr() is None and npu.resident() == before
+    assert "asr" not in npu.loaded_speech() and npu.resident() == before
     assert _chat(npu).json() == {"model": "qwen3:0.6b"}
 
 
@@ -192,7 +193,7 @@ def test_losing_the_chat_model_is_said_out_loud(npu):
     npu.load(CHAT, 4096)
     npu.fake.flag("chat_fails")
     with pytest.raises(nb.NpuError, match = "could not be loaded again either"):
-        npu.load_asr()
+        npu.load_speech(ASR_TAG)
     assert not npu.is_loaded
 
 
@@ -214,7 +215,7 @@ def test_a_running_reply_is_never_cut_off(npu):
 def test_cancelling_a_recording_frees_the_npu_at_once(npu):
     """FastFlowLM answers one request at a time, so an abandoned clip would hold the next chat."""
     npu.load(CHAT, 4096)
-    npu.load_asr()
+    npu.load_speech(ASR_TAG)
     npu.fake.flag("hold_asr")
     cancel, failures = threading.Event(), []
 
@@ -236,7 +237,7 @@ def test_cancelling_a_recording_frees_the_npu_at_once(npu):
 
 def test_a_dead_server_is_started_again_with_both_models(npu):
     npu.load(CHAT, 4096)
-    npu.load_asr()
+    npu.load_speech(ASR_TAG)
     import psutil
 
     host = psutil.Process(npu._server.pid)
@@ -252,12 +253,12 @@ def test_a_dead_server_is_started_again_with_both_models(npu):
 def test_memory_is_checked_before_the_chat_model_is_restarted(npu, monkeypatch):
     npu.load(CHAT, 4096)
     monkeypatch.setattr(nb.host_memory, "usable_host_ram_mib", lambda: 3 * 1024)
-    with pytest.raises(nb.NpuError, match = "beside the NPU chat model and only 3.0 GB"):
-        npu.load_asr()
+    with pytest.raises(nb.NpuError, match = "beside the models the NPU already runs and only 3.0 GB"):
+        npu.load_speech(ASR_TAG)
     monkeypatch.setattr(nb.host_memory, "usable_host_ram_mib", lambda: 64 * 1024)
     monkeypatch.setattr(nb.npu_memory, "npu_memory_window_gb", lambda *a: 5.0)
     with pytest.raises(nb.NpuError, match = "together they need"):
-        npu.load_asr()
+        npu.load_speech(ASR_TAG)
     assert len(npu.fake.rows("serve")) == 1 and npu.is_loaded
 
 
@@ -300,10 +301,10 @@ def test_the_model_downloads_through_the_dictation_route_state(npu, monkeypatch)
 
 
 def test_a_loaded_or_downloading_dictation_model_is_not_deleted(npu):
-    npu.load_asr()
+    npu.load_speech(ASR_TAG)
     with pytest.raises(nb.NpuError, match = "Unload the speech-to-text model"):
         npu.delete(ASR)
-    npu.unload_asr()
+    npu.unload_speech("asr")
     npu._downloading.append(ASR)
     with pytest.raises(nb.NpuBusy, match = "Cancel the download"):
         npu.delete(ASR)

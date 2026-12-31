@@ -5,20 +5,18 @@
 
 from __future__ import annotations
 
-import http.client
 import json
 import secrets
 import threading
 import time
 from typing import Optional
 
+from core.inference import npu_backend, npu_speech
 from core.inference.npu_backend import (
     NPU_ASR_CHECKPOINT,
     NpuBusy,
     NpuDownloadCancelled,
     NpuError,
-    get_npu_backend,
-    peek_npu_backend,
     speech_model_id,
 )
 from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes
@@ -30,7 +28,6 @@ from core.inference.stt_sidecar import (
     SttModelNotDownloadedError,
     SttTranscriptionCancelledError,
     SttUnavailableError,
-    _close_connection_on_cancel,
     _decode_audio_bounded,
     _SttDownloadState,
     _TARGET_SAMPLE_RATE,
@@ -47,7 +44,6 @@ _ALIASES = {
     name.lower()
     for name in (NPU_STT_MODEL, NPU_ASR_CHECKPOINT, speech_model_id(NPU_ASR_CHECKPOINT))
 }
-_TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 _UNLOAD_WAIT_SECONDS = 30.0
 
 
@@ -67,7 +63,7 @@ def resolve_npu_model_id(model: Optional[str]) -> str:
 
 
 def unavailable_reason() -> Optional[str]:
-    return get_npu_backend().speech_problem()
+    return npu_backend.get_npu_backend().speech_problem()
 
 
 def is_available() -> bool:
@@ -75,7 +71,9 @@ def is_available() -> bool:
 
 
 def is_model_downloaded(model: Optional[str] = None) -> bool:
-    return (model is None or is_npu_stt_model(model)) and get_npu_backend().asr_downloaded()
+    return (
+        model is None or is_npu_stt_model(model)
+    ) and npu_backend.get_npu_backend().speech_downloaded(NPU_ASR_CHECKPOINT)
 
 
 def downloaded_model_ids() -> list[str]:
@@ -118,7 +116,7 @@ class _NpuDownloadState(_SttDownloadState):
             if not self._cancelled:
                 self._cancel_event.clear()
         try:
-            events = get_npu_backend().download(
+            events = npu_backend.get_npu_backend().download(
                 speech_model_id(NPU_ASR_CHECKPOINT), cancel = self._cancel_event
             )
             for event in events:
@@ -179,8 +177,8 @@ class NpuSttSidecar:
 
     @property
     def loaded_model(self) -> Optional[str]:
-        npu = peek_npu_backend()
-        return NPU_STT_MODEL if npu is not None and npu.loaded_asr() is not None else None
+        npu = npu_backend.peek_npu_backend()
+        return NPU_STT_MODEL if npu is not None and "asr" in npu.loaded_speech() else None
 
     @property
     def device(self) -> Optional[str]:
@@ -197,22 +195,22 @@ class NpuSttSidecar:
     ) -> None:
         """``device`` is ignored: this model only runs on the NPU."""
         resolve_npu_model_id(model)
-        npu = get_npu_backend()
+        npu = npu_backend.get_npu_backend()
         with self._load_lock:
             if request_cancel_event is not None and request_cancel_event.is_set():
                 raise SttTranscriptionCancelledError("Transcription cancelled.")
-            if npu.loaded_asr() is not None:
+            if "asr" in npu.loaded_speech():
                 return
             problem = npu.speech_problem()
             if problem is not None:
                 raise SttNpuError(problem)
-            if not npu.asr_downloaded():
+            if not npu.speech_downloaded(NPU_ASR_CHECKPOINT):
                 raise SttModelNotDownloadedError(
                     f"STT model '{NPU_STT_MODEL}' is not downloaded yet."
                 )
             self._loading = True
             try:
-                npu.load_asr()
+                npu.load_speech(NPU_ASR_CHECKPOINT)
             except NpuBusy as exc:
                 raise SttModelBusyError(str(exc)) from exc
             except NpuError as exc:
@@ -227,13 +225,13 @@ class NpuSttSidecar:
     ) -> None:
         if expected_model is not None and not is_npu_stt_model(expected_model):
             return
-        npu = peek_npu_backend()
-        if npu is None or npu.loaded_asr() is None:
+        npu = npu_backend.peek_npu_backend()
+        if npu is None or "asr" not in npu.loaded_speech():
             return
         deadline = time.monotonic() + (_UNLOAD_WAIT_SECONDS if wait else 0.0)
         while True:
             try:
-                npu.unload_asr()
+                npu.unload_speech("asr")
                 return
             except NpuBusy:
                 if time.monotonic() >= deadline:
@@ -285,61 +283,25 @@ class NpuSttSidecar:
             "model": NPU_STT_MODEL,
         }
 
-    def _post(
-        self, body: bytes, boundary: str, cancel_event: Optional[threading.Event]
-    ) -> Optional[dict]:
-        npu = get_npu_backend()
+    @staticmethod
+    def _post(body: bytes, boundary: str, cancel_event: Optional[threading.Event]) -> dict:
         try:
-            port, api_key, _tag = npu.speech_endpoint()
-        except NpuError as exc:
-            raise SttModelBusyError(f"{exc} Try again.") from exc
-        connection = http.client.HTTPConnection(
-            "127.0.0.1", port, timeout = _TRANSCRIBE_TIMEOUT_SECONDS
-        )
-        done = threading.Event()
-        if cancel_event is not None:
-            threading.Thread(
-                target = _close_connection_on_cancel,
-                args = (connection, cancel_event, done),
-                daemon = True,
-            ).start()
-        try:
-            connection.request(
-                "POST",
+            reply = npu_speech.post(
+                "asr",
                 "/v1/audio/transcriptions",
-                body = body,
-                headers = {
-                    "Content-Type": f"multipart/form-data; boundary={boundary}",
-                    "Authorization": f"Bearer {api_key}",
-                },
+                body,
+                f"multipart/form-data; boundary={boundary}",
+                cancel_event,
             )
-            response = connection.getresponse()
-            status, raw = response.status, response.read()
-        except (OSError, http.client.HTTPException) as exc:
-            if cancel_event is not None and cancel_event.is_set():
-                raise SttTranscriptionCancelledError("Transcription cancelled.") from exc
-            npu.forget_asr()
-            raise SttModelBusyError("The NPU runtime stopped answering. Try again.") from exc
-        finally:
-            done.set()
-            connection.close()
-        if cancel_event is not None and cancel_event.is_set():
-            raise SttTranscriptionCancelledError("Transcription cancelled.")
-        try:
-            payload = json.loads(raw)
-        except ValueError:
-            payload = None
-        if status == 200:
-            return payload
-        error = payload.get("error") if isinstance(payload, dict) else None
-        message = error.get("message") if isinstance(error, dict) else None
-        if status in (502, 503):
-            # flm serve died: forget it, so the next recording starts it again.
-            npu.forget_asr()
-            raise SttModelBusyError("The NPU speech-to-text model stopped. Try again.")
-        if 400 <= status < 500:
-            raise SttAudioDecodeError(message or "FastFlowLM refused this recording.")
-        raise RuntimeError(f"FastFlowLM transcription returned HTTP {status}.")
+        except npu_speech.SpeechCancelled as exc:
+            raise SttTranscriptionCancelledError("Transcription cancelled.") from exc
+        except npu_speech.SpeechRefused as exc:
+            raise SttAudioDecodeError(str(exc)) from exc
+        except NpuBusy as exc:
+            raise SttModelBusyError(str(exc)) from exc
+        except NpuError as exc:
+            raise RuntimeError(str(exc)) from exc
+        return json.loads(reply.content)
 
 
 _sidecar = NpuSttSidecar()

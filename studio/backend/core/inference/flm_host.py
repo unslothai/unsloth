@@ -193,16 +193,22 @@ class Plan(NamedTuple):
     flm_args: str = ""
     asr_id: Optional[str] = None
     asr_tag: Optional[str] = None
+    tts_id: Optional[str] = None
+    tts_tag: Optional[str] = None
 
     @property
     def empty(self) -> bool:
-        return self.tag is None and self.asr_tag is None
+        return not (self.tag or self.asr_tag or self.tts_tag)
 
     def command(self, binary: Path, port: int) -> list[str]:
-        cmd = [str(binary), "serve", *([self.tag] if self.tag else [])]
+        # Without a chat model, text-to-speech takes its place.
+        served = self.tag or self.tts_tag
+        cmd = [str(binary), "serve", *([served] if served else [])]
         cmd += ["--port", str(port), "--host", "127.0.0.1", "--quiet"]
         if self.asr_tag:
             cmd += ["--asr", self.asr_tag]
+        if self.tag and self.tts_tag:
+            cmd += ["--tts", self.tts_tag]
         if self.ctx:
             cmd += ["--ctx-len", str(self.ctx)]
         if self.flm_args.strip():
@@ -213,6 +219,7 @@ class Plan(NamedTuple):
         models = [
             (self.model_id, self.tag, {"ctx_size": self.ctx}),
             (self.asr_id, self.asr_tag, {}),
+            (self.tts_id, self.tts_tag, {}),
         ]
         return [
             {
@@ -377,10 +384,12 @@ def make_handler(
                 return row
         raise KeyError(f"{model_name} is not a FastFlowLM model.")
 
-    def asr_fields(body: dict[str, Any]) -> dict[str, Optional[str]]:
-        name = body.get("asr")
-        row = find(str(name)) if name else {}
-        return {"asr_id": row.get("id"), "asr_tag": row.get("checkpoint")}
+    def speech_fields(body: dict[str, Any]) -> dict[str, Optional[str]]:
+        fields = {}
+        for role in ("asr", "tts"):
+            row = find(str(body[role])) if body.get(role) else {}
+            fields |= {f"{role}_id": row.get("id"), f"{role}_tag": row.get("checkpoint")}
+        return fields
 
     def start(plan: Plan) -> Optional[str]:
         """Replaces the child with one serving ``plan``. Returns why it failed, or None."""
@@ -551,7 +560,7 @@ def make_handler(
         def _load(self, body: dict[str, Any]) -> None:
             try:
                 row = find(str(body.get("model_name") or ""))
-                speech = asr_fields(body)
+                speech = speech_fields(body)
             except Exception as exc:  # noqa: BLE001
                 self._error(404, str(exc))
                 return
@@ -573,7 +582,7 @@ def make_handler(
         def _speech(self, body: dict[str, Any]) -> None:
             """flm serve takes its speech models only at start, so changing one restarts it with the same chat model."""
             try:
-                speech = asr_fields(body)
+                speech = speech_fields(body)
             except Exception as exc:  # noqa: BLE001
                 self._error(404, str(exc))
                 return
@@ -610,7 +619,7 @@ def make_handler(
             except Exception as exc:  # noqa: BLE001
                 self._error(422, str(exc))
                 return
-            if row["id"] in (serving.plan.model_id, serving.plan.asr_id):
+            if row["id"] in (serving.plan.model_id, serving.plan.asr_id, serving.plan.tts_id):
                 serving.stop()
             code, output = flm.run("remove", row["checkpoint"], stdin = "y\n", timeout = 300.0)
             if code:
