@@ -19883,6 +19883,7 @@ def _hip_q8_raised_argv_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         and (parse_ctx_override(cmd) or 0) >= _HIP_BIT_MASK_UBATCH_MIN_CTX
         and (_extra_args_n_ubatch(cmd) or 0) > _DEFAULT_LLAMA_N_UBATCH
         and _draft_n_ubatch(cmd, env) is not None
+        and _extra_args_requests_mtp(cmd, env)
         and _hip_bit_mask_env_free(env)
     )
 
@@ -62582,8 +62583,13 @@ class LlamaCppBackend:
                                 else None
                             )
                             if (cache_type_kv or "").strip().lower() == "q8_0":
-                                # Without a drafter its mask frees nothing.
-                                if _res_draft_ub:
+                                # Only the mask of the built-in drafter on the card pays for this.
+                                if (
+                                    _res_draft_ub
+                                    and _engaged_is_mtp
+                                    and not _draft_on_cpu
+                                    and _mtp_draft_for_budget is None
+                                ):
                                     _res_hip_ub = (
                                         int(n_ubatch)
                                         if _res_fit_at(effective_ctx)[0]

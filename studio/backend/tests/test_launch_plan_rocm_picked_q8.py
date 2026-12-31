@@ -22,6 +22,10 @@ SAME = {
     "typed_short": {**ONE, "ctx": 131072},
     "two_chats": {"kv": "q8_0", "n_parallel": 2, "ctx": 196608},
     "no_drafter": {**ONE, "ctx": 262144, "spec": "off"},
+    "dspark": {**ONE, "ctx": 262144, "spec": "dspark"},
+    "dflash": {**ONE, "ctx": 262144, "spec": "dflash"},
+    "dflash_2048": {**ONE, "ctx": 196608, "spec": "dflash"},
+    "drafter_on_cpu": {**ONE, "ctx": 262144, "extra_args": ("--spec-draft-ngl", "0")},
 }
 PROFILES = {**{name: profile for name, (profile, _) in RAISED.items()}, **SAME}
 MODELS = ("qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs")
