@@ -414,9 +414,12 @@ def checkpoint(
     return path
 
 
-def moe_layer_modes():
+def moe_layer_modes(arch = ""):
     """compile = False, and True where Unsloth compiles the layers of a mixture-of-experts model under pp."""
+    if arch in ("deepseek_v41", "nemochonk"):
+        return (False,)  # Unsloth leaves these layers uncompiled on one card too
     import torch
+
     return (
         (False, True) if tuple(map(int, torch.__version__.split(".")[:2])) >= (2, 13) else (False,)
     )

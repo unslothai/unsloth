@@ -69,7 +69,7 @@ def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(launch, tmp_path, layou
     parts = replicas if router_loss else 1
     alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = parts))
     (one,) = _run(tmp_path, kind, 4 * replicas // parts, arch, 1, None, launch, **alone)
-    for compiled in moe_layer_modes():
+    for compiled in moe_layer_modes(arch):
         ranks = _run(tmp_path, kind, 4, arch, 4, axes, launch, compile = compiled, **run)
         _check_ranks(ranks, one, (layout, arch, kind), router_loss, compiled)
 

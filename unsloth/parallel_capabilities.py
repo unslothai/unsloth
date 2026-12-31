@@ -2432,6 +2432,14 @@ _CP_MOE_LAYOUT_CELLS = tuple(
 _PP_MOE_TRAINERS = "tests/test_moe_pp_trainers_gloo.py::test_pp2_moe_trainers_match_one_process"
 _PP_MOE_RL_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
 _PP2_MOE_RL_FAMILIES = (*_PP_MOE_RL_FAMILIES, "deepseek_v41")  # pp=2 alone, DPO and GRPO
+
+
+def _pp_moe_compiled(how, families):
+    """`families` of a row; with block compile without the two whose layers Unsloth never compiles."""
+    left_out = () if how == "eager" else ("deepseek_v41", "nemochonk")
+    return tuple(f for f in families if f not in left_out)
+
+
 _PP_MOE_CELLS = tuple(
     Cell(
         f"MoE x pp, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}"
@@ -2440,9 +2448,7 @@ _PP_MOE_CELLS = tuple(
             **_MOE_COMMON,
             **_MOE_MODES["pp"],
             "trainer": trainers,
-            "family": families
-            if how == "eager"
-            else tuple(f for f in families if f != "deepseek_v41"),
+            "family": _pp_moe_compiled(how, families),
             "multimodal": (False, True),
             "mode": (mode,),
             "expert_lora": (False, True),
@@ -2466,7 +2472,7 @@ _PP_MOE_CELLS = tuple(
         ("lora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-lora-router_loss"),
         ("qlora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-qlora-router_loss"),
     )
-    if how == "eager" or families != ("deepseek_v41",)
+    if _pp_moe_compiled(how, families)
 )
 _PP_MOE_LAYOUTS = (
     "tests/test_pp_moe_layouts_*_gloo.py::test_two_stages_with_replicas_or_expert_parallel"
@@ -2481,7 +2487,7 @@ _PP_MOE_LAYOUT_CELLS = tuple(
             **_MOE_COMMON,
             **_MOE_MODES["pp"],
             "trainer": trainers,
-            "family": families,
+            "family": _pp_moe_compiled(how, families),
             "multimodal": (False, True),
             "mode": (mode,),
             "expert_lora": (False, True),
@@ -2518,7 +2524,8 @@ _PP_MOE_LAYOUT_CELLS = tuple(
         (("kto",), _CP_MOE_ROUTER_LOSS, True),
     )
     if (layout != "pp2" or "kto" in trainers)
-    and (families != ("deepseek_v41",) or (mode == "qlora" and how == "eager"))
+    and (families != ("deepseek_v41",) or mode == "qlora")
+    and _pp_moe_compiled(how, families)
 )
 _PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
 _PP_MOE_SHARED_CELLS = tuple(
@@ -2530,7 +2537,7 @@ _PP_MOE_SHARED_CELLS = tuple(
             **_MOE_MODES["pp"],
             **({"tp": (2,)} if axes == "tp" else {"dp": (2,), "fsdp2": (True,)}),
             "trainer": trainers,
-            "family": families,
+            "family": _pp_moe_compiled(how, families),
             "multimodal": (False, True),
             "mode": (mode,),
             "expert_lora": (False, True),

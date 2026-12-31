@@ -96,8 +96,7 @@ def test_pp2_moe_trainers_match_one_process(launch, tmp_path, arch, kind, run):
     if four:
         pytest.importorskip("bitsandbytes")
     (one,) = _run(tmp_path, kind, 4, arch, 1, None, launch, **run)
-    # DeepSeek-V4.1's layers have no compiled region.
-    for compiled in moe_layer_modes() if arch != "deepseek_v41" else (False,):
+    for compiled in moe_layer_modes(arch):
         stages = _run(tmp_path, kind, 4, arch, 2, "pp=2", launch, compile = compiled, **run)
         _check_stages(stages, one, arch, kind, run, compiled)
 

@@ -386,8 +386,7 @@ def check_pp_run(reference, arch, kind, axes, world, replicas, **run):
     elif replicas > 1:
         alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = replicas))
     tmp, one = reference(kind, arch, rows, **alone)
-    # DeepSeek-V4.1's layers have no compiled region.
-    for compiled in moe_layer_modes() if arch != "deepseek_v41" else (False,):
+    for compiled in moe_layer_modes(arch):
         ranks = run_worker(tmp, kind, 4, arch, world, axes, compile = compiled, **run)
         _check_pp_ranks(ranks, one, (axes, arch, kind), compiled)
         same_adapter(tmp, world, near_zero = arch == "deepseek_v41")
