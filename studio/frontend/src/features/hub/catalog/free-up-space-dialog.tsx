@@ -58,6 +58,7 @@ export const FreeUpSpaceDialog = memo(function FreeUpSpaceDialog({
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setCompanions([]);
+      setUnread({});
     } finally {
       setLoading(false);
     }
