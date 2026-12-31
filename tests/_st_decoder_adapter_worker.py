@@ -114,7 +114,6 @@ def main(refuse):
     folder, want = os.path.join(work, "lora"), encode(model)
     model.save_pretrained(folder)
 
-    # Without a length: the 32 it was trained with, not the 64 of the decoder. A given length wins, also a longer one.
     assert [load(folder, max_seq_length = n).max_seq_length for n in (16, 48)] == [16, 48]
     model = load(folder, max_seq_length = None)
     assert model.max_seq_length == 32

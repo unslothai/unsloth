@@ -1910,7 +1910,7 @@ class FastSentenceTransformer(FastModel):
             else:
                 max_seq_length = 512
 
-            # A sentence model keeps the length it was trained with, which the decoder's context may exceed by far.
+            # Cap the default at the trained length: the decoder's context may far exceed it.
             if has_modules_json:
                 length = trained_length or getattr(transformer_module, "max_seq_length", None)
                 if type(length) is int and length > 0:
