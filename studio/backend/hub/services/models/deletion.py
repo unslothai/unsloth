@@ -1029,7 +1029,11 @@ def _loaded_id_matches_repo(loaded_id: str, repo_id: str) -> bool:
 
 
 def _loaded_repo_variant_blocks_delete(
-    loaded_id: str, repo_id: str, delete_variant: Optional[str], loaded_variant: Optional[str]
+    loaded_id: str,
+    repo_id: str,
+    delete_variant: Optional[str],
+    loaded_variant: Optional[str],
+    loaded_file: Optional[str] = None,
 ) -> bool:
     if not _loaded_id_matches_repo(loaded_id, repo_id):
         return False
@@ -1037,7 +1041,12 @@ def _loaded_repo_variant_blocks_delete(
         return True
     if not loaded_variant:
         return True
-    return loaded_variant.lower() == delete_variant.lower()
+    wanted = delete_variant.replace("\\", "/").lower()
+    if loaded_file and in_tagged_quant_folder(wanted):
+        # A saved Q4_K_M can have loaded the Q4_K_M-Paired file.
+        if wanted.split("/")[-2] in loaded_file.replace("\\", "/").lower().split("/"):
+            return True
+    return loaded_variant.lower() == wanted
 
 
 _LOAD_STATE_UNVERIFIABLE_DETAIL = (
@@ -1067,6 +1076,7 @@ def _llama_cpp_blocks_delete(repo_id: str, variant: Optional[str]) -> bool:
                 repo_id,
                 variant,
                 getattr(backend, "hf_variant", None),
+                getattr(backend, "gguf_path", None),
             ):
                 return True
     return False

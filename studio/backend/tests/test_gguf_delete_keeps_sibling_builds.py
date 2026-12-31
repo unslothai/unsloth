@@ -1084,3 +1084,16 @@ def test_an_empty_tagged_folder_is_not_the_bare_quant(tmp_path):
     for name in ("Q4_K_M-Paired", "Q8_0"):
         (snapshot / name).mkdir()
     assert list_empty_gguf_variant_dirs("huihui-ai/Model-GGUF", root = tmp_path) == {"Q8_0"}
+
+
+def test_a_tagged_build_loaded_by_its_bare_name_is_not_deleted():
+    from hub.services.models.deletion import _loaded_repo_variant_blocks_delete
+
+    def blocks(loaded_folder):
+        path = f"/cache/{loaded_folder}/m-{loaded_folder}.gguf"
+        return _loaded_repo_variant_blocks_delete(
+            "org/repo", "org/repo", "Q4_K_M-Paired/m-Q4_K_M-Paired", "Q4_K_M", path
+        )
+
+    assert blocks("Q4_K_M-Paired")
+    assert not blocks("Q4_K_M")
