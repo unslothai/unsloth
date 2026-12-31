@@ -107,6 +107,9 @@ _ROTQ_ROWS = 16
 # Longest row that the one-pass quantization kernels take.
 _ONE_PASS_MAX = 16384
 _ROTQ1_BUDGET = 128  # rows x 128-blocks held per program by the one-pass rotated quantization
+# From this width on the one-pass rotated quantization runs with 4 warps, on RTX 30 only there: 1.2 to 1.8x as fast as two
+# passes on an RTX 3060, but 0.7x at 1,024 columns.
+_ROTQ1_WIDE = 2048
 
 
 def _one_pass_block(n) -> Optional[int]:
@@ -171,7 +174,7 @@ class _Arch(tuple):
     prefetch_off = property(lambda self: self[0])
     dgrad_tile = property(lambda self: self[1])
     rowq_one_pass = property(lambda self: self[2])
-    rotq_one_pass = property(lambda self: self[3])
+    rotq_one_pass = property(lambda self: self[3])  # the smallest width for it, 0 = never
     cublas = property(lambda self: self[4])
 
 
@@ -183,7 +186,8 @@ def _arch_for(cap) -> _Arch:
     )
     dgrad_tile = _DGRAD_TILE_SM80 if prefetch_off and cap == (8, 0) else _DGRAD_TILE
     sm75 = cap == (7, 5)
-    return _Arch((prefetch_off, dgrad_tile, sm8x or sm75, cap == (8, 9), sm75))
+    rotq_one_pass = {(8, 6): _ROTQ1_WIDE, (8, 9): 1}.get(cap, 0)
+    return _Arch((prefetch_off, dgrad_tile, sm8x or sm75, rotq_one_pass, sm75))
 
 
 _ARCH = {}
@@ -994,7 +998,7 @@ def quantize_rotated_rows(x: torch.Tensor, out = None):
         q, s = out
     h = _hadamard_pm1(x.device, x.dtype)
     width = _one_pass_block(K)
-    if width is not None and _arch(x.device).rotq_one_pass:
+    if width is not None and 0 < _arch(x.device).rotq_one_pass <= K:
         nb = width // GROUP
         rows = _ROTQ1_BUDGET // nb
         with _device_ctx(x):
@@ -1011,7 +1015,7 @@ def quantize_rotated_rows(x: torch.Tensor, out = None):
                 },
                 x.device.index,
                 enable_fp_fusion = _FP_FUSION,
-                num_warps = 8,
+                num_warps = 4 if K >= _ROTQ1_WIDE else 8,
             )
         return q, s
     with _device_ctx(x):

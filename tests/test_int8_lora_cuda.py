@@ -315,7 +315,7 @@ def test_arch_configurations_are_bit_identical(monkeypatch, M, N, K, dtype):
             assert _same(a, b), arch
 
 
-def test_one_pass_kernels_stay_within_two_variants(monkeypatch):
+def test_one_pass_kernels_stay_within_a_few_variants(monkeypatch):
     if not hasattr(IL._int8_rowq1_kernel, "device_caches"):
         pytest.skip("this Triton keeps no per-device compile cache")
     monkeypatch.setitem(IL._ARCH, torch.cuda.current_device(), IL._arch_for((8, 9)))
@@ -329,7 +329,9 @@ def test_one_pass_kernels_stay_within_two_variants(monkeypatch):
         IL.quantize_rows_scaled(x, torch.ones(n, device = "cuda"))
         IL.quantize_rotated_rows(x)
     for k, n0 in before.items():
-        assert len(k.device_caches[torch.cuda.current_device()][0]) - n0 <= 2, k.__name__
+        # Two row widths; the rotated one has other warps for narrow rows.
+        most = 3 if k is IL._int8_rotq1_kernel else 2
+        assert len(k.device_caches[torch.cuda.current_device()][0]) - n0 <= most, k.__name__
 
 
 def test_cuda_graph_capture_requantizes_the_static_input():
