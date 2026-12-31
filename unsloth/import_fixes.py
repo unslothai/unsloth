@@ -17417,9 +17417,7 @@ def fix_transformers_adapter_tensor_names():
                 with torch.no_grad():
                     for saved, name in renamed.items():
                         weight = weights[live[name]]
-                        if (
-                            weight.is_meta
-                        ):  # offloaded: a copy does nothing, so the report has to stay
+                        if weight.is_meta:  # offloaded, a copy would do nothing
                             continue
                         weight.copy_(read(saved))
                         placed[live[name]] = _layer_across_versions(saved)
