@@ -4752,11 +4752,18 @@ _HOST_SLICE_BYTES = 256 << 20
 
 def _collective(tensor, group, op):
     """NCCL carries no CPU tensors: a weight in host RAM (or its gradient) visits the GPU in slices."""
-    device = _flag_device(group)
-    if tensor.device.type != "cpu" or device.type == "cpu":
+    device = _flag_device(group) if tensor.device.type == "cpu" else tensor.device
+    if device == tensor.device:
         op(tensor)
     else:
         _collective_in_slices(tensor, device, op)
+
+
+def _on_wire(tensor, group):
+    """`tensor`, on the GPU if `group` cannot carry host tensors: for gathers, whose result is a new tensor."""
+    if tensor.device.type != "cpu":
+        return tensor
+    return tensor.to(_flag_device(group))
 
 
 def _collective_in_slices(tensor, device, op):
@@ -6844,6 +6851,7 @@ def _clip_over_world(params, max_norm, eps):
         else:
             sq = _square_sum(g) / world  # the same on every rank
         total = sq if total is None else total + sq
+    total = _on_wire(total, None)
     dist.all_reduce(total)
     total = total.sqrt()
     _scale_grads_(params, total, max_norm, eps)
@@ -6858,6 +6866,9 @@ def _full(
     """The whole tensor (collective over its mesh), fused / packed parts back in their original order."""
     if not _is_dtensor(tensor):
         return tensor
+    mesh_type = tensor.device_mesh.device_type
+    if tensor.to_local().device.type == "cpu" and mesh_type != "cpu":
+        tensor = tensor.to(mesh_type)  # NCCL gathers no shard that is kept in host RAM
     if tensor.dtype in _FP8_BYTE_DTYPES:
         # Float8 codes travel as bytes: gloo has no float8 collectives.
         DTensor = _dtensor_api()[0]

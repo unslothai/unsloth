@@ -3004,6 +3004,8 @@ def _unsloth_average_gradients(ddp, bucket_bytes = 64 << 20):
     """Averages trainable grads like DDP; a grad on any rank is zero-filled elsewhere so collectives match."""
     import torch.distributed as dist
 
+    from unsloth.models.tp_native import _collective
+
     group = ddp.process_group
     world_size = dist.get_world_size(group)
     # DDP never reduces its ignored parameters: expert parallel keeps different experts there on each rank.
@@ -3022,7 +3024,7 @@ def _unsloth_average_gradients(ddp, bucket_bytes = 64 << 20):
             present = present.to(device)
     else:
         present = present.to(device)
-    dist.all_reduce(present, op = dist.ReduceOp.MAX, group = group)
+    _collective(present, group, lambda t: dist.all_reduce(t, op = dist.ReduceOp.MAX, group = group))
     buckets = {}
     for p, has_grad in zip(params, present.tolist()):
         if not has_grad:
@@ -3043,12 +3045,12 @@ def _unsloth_average_gradients(ddp, bucket_bytes = 64 << 20):
             chunk = grads[start:stop]
             if len(chunk) == 1 and chunk[0].is_contiguous():
                 # Reduce in place: a lone gradient can be far larger than the bucket (a full-vocab head).
-                dist.all_reduce(chunk[0], group = group)
+                _collective(chunk[0], group, lambda t: dist.all_reduce(t, group = group))
                 chunk[0].div_(world_size)
                 start = stop
                 continue
             flat = torch.cat([g.reshape(-1) for g in chunk])
-            dist.all_reduce(flat, group = group)
+            _collective(flat, group, lambda t: dist.all_reduce(t, group = group))
             flat.div_(world_size)
             pieces = [
                 x.view_as(g) for x, g in zip(torch.split(flat, [g.numel() for g in chunk]), chunk)

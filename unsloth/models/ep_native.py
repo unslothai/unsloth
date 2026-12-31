@@ -1143,7 +1143,7 @@ def _sync_replica_adapters(model, rep_mesh):
             if not p.is_floating_point() or not (p.requires_grad or "lora_" in name):
                 continue
             work = p.data if p.data.is_contiguous() else p.data.contiguous()
-            dist.broadcast(work, src = src, group = group)
+            _tpn()._collective(work, group, lambda t: dist.broadcast(t, src = src, group = group))
             if work is not p.data:
                 p.data.copy_(work)
 
@@ -1918,7 +1918,8 @@ def ep_sync_expert_grads(model):
     used = torch.tensor(
         [p.grad is not None for p in params], dtype = torch.int32, device = params[0].device
     )
-    dist.all_reduce(used, op = dist.ReduceOp.MAX, group = group)
+    collective = _tpn()._collective
+    collective(used, group, lambda t: dist.all_reduce(t, op = dist.ReduceOp.MAX, group = group))
     grads = []
     for p, u in zip(params, used.tolist()):
         if not u:
@@ -1929,10 +1930,10 @@ def ep_sync_expert_grads(model):
     with torch.no_grad():
         for tensors in _replica_buckets(grads, _REPLICA_BUCKET_BYTES):
             if len(tensors) == 1 and tensors[0].is_contiguous():
-                dist.all_reduce(tensors[0], group = group)
+                collective(tensors[0], group, lambda t: dist.all_reduce(t, group = group))
                 continue
             flat = _flatten_dense_tensors(tensors)
-            dist.all_reduce(flat, group = group)
+            collective(flat, group, lambda t: dist.all_reduce(t, group = group))
             _copy_reduced_bucket(tensors, flat)
             del flat
 
@@ -1993,6 +1994,7 @@ def _gather_expert(
 
     dim, groups, per, E, E_pad, ep = getattr(p, _EP)
     local = (p if value is None else value).detach().contiguous()
+    local = _tpn()._on_wire(local, group)
     byte_dtype = local.dtype if local.dtype in _BYTE_GATHER_DTYPES else None
     if byte_dtype is not None:
         local = local.view(torch.uint8)
@@ -2193,6 +2195,8 @@ def ep_clip_grad_norm_(
         device = params[0].grad.device
     else:
         device = parameters[0].device if parameters else _group_device(group)
+    if device.type == "cpu":  # the first weight may be one the loader keeps in host RAM
+        device = _group_device(group)
     local = [p.grad for p in params if getattr(p, _EP, None) is not None]
     shared, shards = [], {}
     for p in params:

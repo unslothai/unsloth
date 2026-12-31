@@ -3703,21 +3703,31 @@ class PipelineParallel:
         """Last stage's grad moves to the first, which alone steps the weight (random rounding would part two copies)."""
         import torch.distributed as dist
 
+        from .tp_native import _collective
+
         weight = self._tied_weight()
         if weight is None or self._tied_grad_sent:
             return
         self._tied_grad_sent = True
         if self.is_first:
             other = torch.empty_like(weight)
-            dist.recv(other, self._global_ranks[-1], self.group)
+            _collective(
+                other, self.group, lambda t: dist.recv(t, self._global_ranks[-1], self.group)
+            )
             weight.grad = other if weight.grad is None else weight.grad.add_(other)
         else:
             grad = torch.zeros_like(weight) if weight.grad is None else weight.grad
-            dist.send(grad.contiguous(), self._global_ranks[0], self.group)
+            _collective(
+                grad.contiguous(),
+                self.group,
+                lambda t: dist.send(t, self._global_ranks[0], self.group),
+            )
             weight.grad = None
 
     def send_tied_weight(self):
         import torch.distributed as dist
+
+        from .tp_native import _collective
 
         self._tied_grad_sent = False
         weight = self._tied_weight()
@@ -3725,10 +3735,16 @@ class PipelineParallel:
             return
         with torch.no_grad():
             if self.is_first:
-                dist.send(weight.detach().contiguous(), self._global_ranks[-1], self.group)
+                _collective(
+                    weight.detach().contiguous(),
+                    self.group,
+                    lambda t: dist.send(t, self._global_ranks[-1], self.group),
+                )
             else:
                 new = torch.empty_like(weight)
-                dist.recv(new, self._global_ranks[0], self.group)
+                _collective(
+                    new, self.group, lambda t: dist.recv(t, self._global_ranks[0], self.group)
+                )
                 weight.copy_(new)
 
     def clip_grad_norm_(
