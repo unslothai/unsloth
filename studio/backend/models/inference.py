@@ -4511,6 +4511,7 @@ class CompletionUsage(BaseModel):
     total_tokens: int = 0
     # Studio tool loops: final pass's prompt + completion (total_tokens sums every pass's completion).
     context_tokens: Optional[int] = None
+    prior_tool_prompts: Optional[dict[str, int]] = None
     prompt_tokens_details: Optional[dict] = Field(
         default_factory = lambda: {"cached_tokens": 0, "audio_tokens": 0}
     )
@@ -4527,8 +4528,10 @@ class CompletionUsage(BaseModel):
     def _omit_unset_context_tokens(self, handler):
         # Only tool loops set it; elsewhere the OpenAI usage object stays byte-identical.
         data = handler(self)
-        if isinstance(data, dict) and data.get("context_tokens") is None:
-            data.pop("context_tokens", None)
+        if isinstance(data, dict):
+            for name in ("context_tokens", "prior_tool_prompts"):
+                if data.get(name) is None:
+                    data.pop(name, None)
         return data
 
 

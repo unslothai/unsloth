@@ -1717,6 +1717,7 @@ def _openai_stream_usage_chunk(
                 _usage.get("completion_tokens_details")
             ),
             context_tokens = _usage.get("context_tokens"),
+            prior_tool_prompts = _usage.get("prior_tool_prompts"),
         ),
         timings = stream_timings,
     )
@@ -42009,6 +42010,11 @@ async def produce_openai_chat_completions(
 
                         if event["type"] == "metadata":
                             _stream_usage = event.get("usage")
+                            if _ui_events and _stream_usage and event.get("prior_tool_prompts"):
+                                _stream_usage = {
+                                    **_stream_usage,
+                                    "prior_tool_prompts": event["prior_tool_prompts"],
+                                }
                             _stream_timings = event.get("timings")
                             _stream_finish = event.get("finish_reason")
                             checkpoint = event.get("reasoning_checkpoint")
