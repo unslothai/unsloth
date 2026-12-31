@@ -12,7 +12,6 @@ interface ImageEditSource {
   galleryId?: string;
   tool?: ImageEditTool;
   prompt?: string;
-  // Undefined, or an empty list without new words, leaves the editor's pictures alone.
   references?: string[];
 }
 
