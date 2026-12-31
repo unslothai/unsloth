@@ -15,6 +15,8 @@ BACKEND = os.path.dirname(HERE)
 if BACKEND not in sys.path:
     sys.path.insert(0, BACKEND)
 
+import _launch_plan_harness as H  # noqa: E402
+
 import core.inference.llama_cpp as lc  # noqa: E402
 
 # Expert shares with and without MTP reserve, and the all_moe floor.
@@ -105,6 +107,42 @@ def test_default_scope(arch, gpus, env, expected):
     assert lc._spill_mtp_cache_all_wanted(arch, detected, totals, env) is expected
 
 
+IQ2_XXS, Q2_K_XL = 26_760_020_512, 36_550 * 1024**2
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        ({}, True),
+        ({"env": {lc._SPILL_MTP_CACHE_ALL_ENV: "0"}}, False),
+        ({"architecture": "qwen4exp"}, False),
+        # UD-Q4_K_XL would lose a quarter of its context, the files between were not timed.
+        ({"file_bytes": Q2_K_XL}, False),
+        # 48 GB of RAM: the experts are mapped.
+        ({"avail_mib": 43008}, False),
+        ({"avail_mib": None}, False),
+        ({"detected_gpus": [(0, 11800), (1, 11800)]}, False),
+        ({"total_by_idx": {0: 11264}}, False),
+        ({"total_by_idx": {0: 12288}}, True),
+        ({"total_by_idx": {0: 24564}}, False),
+    ],
+)
+def test_a_12gb_card_takes_the_cache_in_the_measured_launch(monkeypatch, change, expected):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    base = {
+        "architecture": "nemochonk",
+        "detected_gpus": ONE_12[0],
+        "total_by_idx": ONE_12[1],
+        "env": {},
+        "file_bytes": IQ2_XXS,
+        "avail_mib": 57344,
+    }
+    assert lc._spill_mtp_cache_all_wanted(**{**base, **change}) is expected
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert lc._spill_mtp_cache_all_wanted(**{**base, **change}) is False
+
+
 @pytest.mark.parametrize(
     "link, expected", [(lc._PCIE_LANE_GBPS[4] * 16, True), (lc._PCIE_LANE_GBPS[3] * 8, False)]
 )
@@ -178,3 +216,49 @@ def test_gate_reads_the_planned_cards_link():
     window = src[i - 600 : i]
     assert "_planned_gpus_host_link(_detected_gpus)" in window
     assert "_nvidia_host_link()" not in window
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_12gb_card_keeps_the_drafter_where_the_cache_would_be_too_small(tmp_path):
+    """UD-Q4_K_XL, switch on: at its context there is less cache than the smallest one timed."""
+    cells = [f"cuda-linux|nemochonk_95b_a7b_q4kxl|v12|g4|r128|f{free}" for free in (11600, 12200)]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    profiles = {
+        c.rsplit("|", 1)[1]: {
+            "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"),
+            "total_mib": 12288,
+            "free_mib": int(c.rsplit("|f", 1)[1]),
+            "ram_mib": 130172,
+            "avail_mib": 114688,
+        }
+        for c in cells
+    }
+    today, cached = H.plan_variants(
+        tmp_path,
+        [(cells, {}, release), (cells, {lc._SPILL_MTP_CACHE_ALL_ENV: "1"}, release)],
+        profiles = profiles,
+    )
+    for cell in cells:
+        assert "--model-draft" in today[cell][2] and cached[cell][2] == today[cell][2], cell
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_the_12gb_rules_leave_the_switch_alone_on_a_10gb_card(tmp_path):
+    """Switch on: the 12 GB launch's least cache size once kept the drafter here, at 32,768 tokens."""
+    cell = "cuda-linux|nemochonk_95b_a7b_q4kxl|v10|g4|r64|f9300"
+    profiles = {
+        "f9300": {
+            "cuda_card": ("NVIDIA GeForce RTX 3080", "8.6"),
+            "total_mib": 10240,
+            "free_mib": 9300,
+            "ram_mib": 65024,
+            "avail_mib": 57221,
+        }
+    }
+    env = {lc._SPILL_MTP_CACHE_ALL_ENV: "1"}
+    (plan,) = H.plan_variants(
+        tmp_path, [([cell], env, {"LAUNCH_PLAN_RELEASE": "1"})], profiles = profiles
+    )
+    argv = plan[cell][2]
+    assert "--model-draft" not in argv
+    assert int(H.flag(argv, "-c", "--ctx-size")) > 150_000

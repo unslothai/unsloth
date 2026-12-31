@@ -240,6 +240,64 @@ for (const [name, path, exportName, url, intervalMs] of [
   });
 }
 
+test("the offload sweep wakes once per position, not once per frame, and rests while hidden", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+  t.mock.method(performance, "now", () => Date.now());
+  const doc = stubDocument();
+  const { cleanups, react } = stubReact();
+  const places: number[] = [];
+  let frames = 0;
+  const pass = (ms: number) => {
+    for (let i = 0; i < ms; i += 1) t.mock.timers.tick(1);
+  };
+  Object.assign(globalThis, {
+    window: { setTimeout, clearTimeout },
+    requestAnimationFrame: () => (frames += 1),
+    cancelAnimationFrame: () => {},
+  });
+  const panel = loadWithStubs<{ OffloadPanel: (props: object) => unknown }>(
+    new URL("../src/features/studio/sections/offload-panel.tsx", import.meta.url),
+    {
+      react: {
+        ...react,
+        useState: (initial: unknown) =>
+          initial === 0
+            ? [0, (next: number) => places.push(next)]
+            : [{ active: false, swapped: [0, 1, 2, 3, 4, 5, 6, 7] }, () => {}],
+      },
+      "react/jsx-runtime": stubJsxRuntime(),
+      "@/features/auth": { authFetch: async () => ({ ok: false }) },
+      "@/components/section-card": {},
+      "@/i18n": { useT: () => (key: string) => key },
+      "@/lib/utils": {},
+      "@hugeicons/core-free-icons": {},
+      "@hugeicons/react": {},
+      "./offload-panel-layout": {},
+    },
+  );
+  try {
+    panel.OffloadPanel({ isTrainingRunning: false });
+    pass(4_020);
+    assert.equal(frames, 0);
+    assert.deepEqual(places, [1, 2, 3, 4, 5, 6, 7, 0]);
+    doc.hidden = true;
+    doc.dispatch();
+    t.mock.timers.tick(60_000);
+    assert.equal(places.length, 8, "a hidden page sweeps nothing");
+    doc.hidden = false;
+    doc.dispatch();
+    assert.equal(places.length, 9, "back on the page it is at its place at once");
+    pass(4_000);
+    assert.equal(places.length, 17, "one sweep again, not two");
+  } finally {
+    for (const cleanup of cleanups) cleanup();
+  }
+  const { length } = places;
+  pass(8_000);
+  doc.dispatch();
+  assert.equal(places.length, length, "gone with the panel");
+});
+
 test("the runs grid gates its running poll on visibility like the sidebar", () => {
   const source = readFileSync(
     new URL("../src/features/studio/history-card-grid.tsx", import.meta.url),

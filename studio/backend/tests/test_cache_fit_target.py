@@ -106,6 +106,26 @@ def test_nemochonk_on_24gb_keeps_more_free(monkeypatch):
     assert raised(**base) is None
 
 
+def test_nemochonk_on_12gb_keeps_more_free(monkeypatch):
+    raised = L._nemochonk_card12_fit_target_argv
+    more = ("--ubatch-size", "1024", "--load-mode", "none")
+    cmd = [*_cmd(spec = ()), *more]
+    assert raised(cmd, {}) == [*_cmd("768", spec = ()), *more]
+    for other in (
+        raised(cmd, {}),
+        # A start that failed asks for 1024 more: that is enough.
+        [*_cmd("1536", spec = ()), *more],
+        [*_cmd(), *more],
+        [*cmd, "--ubatch-size", "512"],
+        [*cmd, "--load-mode", "mmap"],
+        [*_cmd(spec = (), cache = ()), *more],
+        [*_cmd(spec = (), fit = "off"), *more],
+    ):
+        assert raised(other, {}) is None, other
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert raised(cmd, {}) is None
+
+
 @pytest.mark.parametrize("have", ["512", "992"])
 def test_lending_on_rocm_raises_the_target_once(have):
     assert L._rocm_lend_fit_target_argv(_cmd(have), LEND, "qwen4exp") == _cmd("1120")

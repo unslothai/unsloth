@@ -249,8 +249,11 @@ async function followRecipeJob({
       }
       const mappedStatus = mapJobStatus(status.status);
       lastStatus = mappedStatus;
-      latestExecution = applyExecutionStatusSnapshot(latestExecution, status);
-      onUpsert(latestExecution);
+      const updated = applyExecutionStatusSnapshot(latestExecution, status);
+      if (updated !== latestExecution) {
+        latestExecution = updated;
+        onUpsert(latestExecution);
+      }
 
       done = isTerminalStatus(mappedStatus);
       if (!done && Date.now() - lastDatasetPollAt >= 2500) {

@@ -2526,6 +2526,7 @@ class _PPStageModule(nn.Module):
         finally:
             ctx.active = False
             ctx.past = ctx.router_logits = None
+            decoder.__dict__.pop("_unsloth_stage_past", None)
             if hook is not None:
                 hook.remove()
             ctx.stage_input = ctx.ple_input = ctx.ple_output = None
