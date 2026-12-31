@@ -16534,18 +16534,18 @@ def fix_transformers_init_of_integer_weights():
         TORCH_INIT_FUNCTIONS[name] = skip_integers
 
 
-def _peft_prefix_renaming():
-    """`base_model.model.` -> ``, on load only: reversed by a save, the empty name would match every name."""
+def _load_only_renaming(source, target):
+    """Renames on load only: a later save of the base model must not undo it on the base's own names."""
     from transformers.core_model_loading import WeightRenaming
 
-    class PeftPrefixRenaming(WeightRenaming):
+    class LoadOnlyRenaming(WeightRenaming):
         def reverse_transform(self):
             return WeightRenaming("(?!)", "")
 
         def __reduce__(self):
-            return _peft_prefix_renaming, ()
+            return _load_only_renaming, (source, target)
 
-    return PeftPrefixRenaming("base_model.model.", "")
+    return LoadOnlyRenaming(source, target)
 
 
 def fix_transformers_lora_of_a_bare_encoder():
@@ -16571,11 +16571,73 @@ def fix_transformers_lora_of_a_bare_encoder():
         mapping = build(*args, **kwargs)
         if mapping:
             # After the longer name, which it is the start of.
-            mapping.insert(1, _peft_prefix_renaming())
+            mapping.insert(1, _load_only_renaming("base_model.model.", ""))
         return mapping
 
     build_peft_weight_mapping._unsloth_bare_encoder = True
     setattr(integration, name, build_peft_weight_mapping)
+
+
+def fix_transformers_adapter_tensor_names():
+    """AutoModel on a LoRA folder skips DoRA magnitudes, and some versions also modules_to_save and token rows."""
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        if Version(importlib_version("transformers")) < Version("5.0.0"):
+            return
+        from transformers import PreTrainedModel
+        from transformers.integrations.peft import PeftAdapterMixin
+
+        original = PeftAdapterMixin.load_adapter
+        signature = inspect.signature(original)
+        load = inspect.getattr_static(PreTrainedModel, "_load_pretrained_model")
+        if not isinstance(load, staticmethod):  # 5.0.0, which Unsloth does not support
+            return
+    except Exception:
+        return
+    if getattr(original, "_unsloth_adapter_tensor_names", False):
+        return
+
+    def add_names(model, adapter, mapping):
+        from peft.utils.other import AuxiliaryTrainingWrapper
+
+        # PEFT saves the magnitudes without the last part of their name.
+        names = [(rf"(lora_magnitude_vector\.{re.escape(adapter)})$", r"\1.weight")]
+        for name, module in model.named_modules():
+            if isinstance(module, AuxiliaryTrainingWrapper):
+                copies = module.adapter_state_dict_load_map(adapter)
+                names += [(f"{name}.{saved}", f"{name}.{live}") for saved, live in copies.items()]
+        known = {source for entry in mapping for source in getattr(entry, "source_patterns", ())}
+        for source, target in names:
+            entry = _load_only_renaming(source, target)
+            if not known.intersection(
+                entry.source_patterns
+            ):  # newer versions add the copies themselves
+                mapping.append(entry)
+
+    loading = threading.local()
+
+    # The names are known once the adapter is in the model, which is right before this call.
+    @functools.wraps(load.__func__)
+    def _load_pretrained_model(*args, **kwargs):
+        adapter = getattr(loading, "adapter", None)
+        mapping = getattr(kwargs.get("load_config"), "weight_mapping", None)
+        if adapter is not None and isinstance(mapping, list):
+            add_names(kwargs["model"] if "model" in kwargs else args[0], adapter, mapping)
+        return load.__func__(*args, **kwargs)
+
+    @functools.wraps(original)
+    def load_adapter(self, *args, **kwargs):
+        given = signature.bind(self, *args, **kwargs).arguments
+        loading.adapter = given.get("adapter_name") or "default"
+        try:
+            return original(self, *args, **kwargs)
+        finally:
+            loading.adapter = None
+
+    PreTrainedModel._load_pretrained_model = staticmethod(_load_pretrained_model)
+    load_adapter._unsloth_adapter_tensor_names = True
+    PeftAdapterMixin.load_adapter = load_adapter
 
 
 def fix_compressed_tensors_kv_cache_in_training():

@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""AutoModel on a LoRA folder reads every saved tensor: DoRA magnitudes, trained copies and token rows too."""
+
+import pickle
+
+import pytest
+import torch
+from packaging.version import Version
+from safetensors.torch import load_file
+
+transformers = pytest.importorskip("transformers")
+peft = pytest.importorskip("peft")
+
+import unsloth  # noqa: E402, F401
+
+if Version(transformers.__version__) in (Version("5.0.0"), Version("5.1.0")):
+    pytest.skip("Unsloth does not support this version", allow_module_level = True)
+
+IDS = torch.arange(1, 9)[None]
+CONFIGS = {
+    "lora": dict(),
+    "dora": dict(use_dora = True),
+    "head": dict(modules_to_save = ["classifier"]),
+    "dora_and_head": dict(use_dora = True, modules_to_save = ["classifier"]),
+    "trained_layer": dict(modules_to_save = ["pooler"]),
+    "token_rows": dict(trainable_token_indices = {"word_embeddings": [2, 5]}),
+}
+
+
+def _trained(base, kind, **more):
+    """A classifier whose adapter tensors all differ from what a fresh adapter has."""
+    torch.manual_seed(0)
+    config = transformers.BertConfig(
+        vocab_size = 32,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        max_position_embeddings = 32,
+        num_labels = 3,
+        initializer_range = 0.3,
+    )
+    transformers.BertForSequenceClassification(config).save_pretrained(base)
+    model = transformers.AutoModelForSequenceClassification.from_pretrained(base)
+    model = peft.get_peft_model(
+        model, peft.LoraConfig(r = 2, target_modules = ["query", "value"], **CONFIGS[kind], **more)
+    )
+    with torch.no_grad():
+        for parameter in model.parameters():
+            if parameter.requires_grad:
+                parameter.add_(torch.randn_like(parameter) * 0.3)
+    return model.eval()
+
+
+def _logits(model):
+    with torch.no_grad():
+        return model.eval()(input_ids = IDS).logits
+
+
+@pytest.mark.parametrize("kind", CONFIGS)
+def test_auto_model_computes_what_was_trained(tmp_path, kind):
+    trained = _trained(tmp_path / "base", kind)
+    trained.save_pretrained(tmp_path / "lora")
+
+    loaded = transformers.AutoModelForSequenceClassification.from_pretrained(tmp_path / "lora")
+
+    plain = transformers.AutoModelForSequenceClassification.from_pretrained(tmp_path / "base")
+    assert not torch.allclose(_logits(trained), _logits(plain), atol = 1e-3)
+    torch.testing.assert_close(_logits(loaded), _logits(trained))
+
+
+def _peft_is_old_for_adding():
+    from transformers.integrations import peft as integration
+    needed = getattr(integration, "MIN_PEFT_VERSION", "0")
+    return Version(peft.__version__) < Version(needed)
+
+
+needs_newer_peft = pytest.mark.skipif(
+    _peft_is_old_for_adding(), reason = "Transformers adds no second adapter with this PEFT"
+)
+
+
+@needs_newer_peft
+@pytest.mark.parametrize("kind", ["dora", "head"])
+def test_a_named_adapter_beside_another(tmp_path, kind):
+    trained = _trained(tmp_path / "base", kind)
+    trained.save_pretrained(tmp_path / "lora")
+    model = transformers.AutoModelForSequenceClassification.from_pretrained(tmp_path / "base")
+    model.add_adapter(peft.LoraConfig(r = 1, target_modules = ["query"]), adapter_name = "first")
+
+    model.load_adapter(str(tmp_path / "lora"), adapter_name = "second")
+    model.set_adapter("second")
+
+    torch.testing.assert_close(_logits(model), _logits(trained))
+
+
+@needs_newer_peft
+@pytest.mark.skipif(Version(transformers.__version__).major < 5, reason = "no names are added")
+def test_a_later_save_does_not_write_the_added_names(tmp_path):
+    _trained(tmp_path / "base", "dora").save_pretrained(tmp_path / "lora")
+    model = transformers.AutoModelForSequenceClassification.from_pretrained(tmp_path / "lora")
+
+    model = pickle.loads(pickle.dumps(model))
+    model.delete_adapter("default")
+    model.save_pretrained(tmp_path / "again")
+
+    names = load_file(tmp_path / "again" / "model.safetensors").keys()
+    assert not [name for name in names if "magnitude" in name]
