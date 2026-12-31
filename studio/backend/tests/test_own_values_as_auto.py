@@ -1489,6 +1489,14 @@ TYPED_KV = {
     "x16_ctx": {"width": 16, "extra_args": ["-c", "65536"]},
     "x16_fit": {"width": 16, "extra_args": ["--fit-target", "736"]},
     "x16_long": {"width": 16, "ctx": 131072},
+    "x8_long_f16": {"ctx": 131072, "kv": "f16"},
+    "x16_long_less_free": {
+        "width": 16,
+        "ctx": 131072,
+        "kv": "f16",
+        "n_parallel": 1,
+        "free_mib": 14800,
+    },
 }
 RTX4060TI = {"cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"), "total_mib": 16380}
 RTX40 = {"rtx40": RTX4060TI, "rtx40_q8": {**RTX4060TI, "kv": "q8_0"}}
@@ -1617,6 +1625,13 @@ def test_typing_the_longer_context_is_autos_launch(typed_kv):
     (auto, _), (own, _) = typed_kv["x16"], typed_kv["x16_long"]
     assert H.flag(own[2], "-c") == H.flag(auto[2], "-c") == "131072"
     assert own[2] == auto[2] and own[0]["env_added"] == auto[0]["env_added"]
+
+
+@pytest.mark.parametrize("name", ["x8_long_f16", "x16_long_less_free"])
+def test_the_longer_context_set_by_hand_lends_only_where_it_was_measured(typed_kv, name):
+    on, off = typed_kv[name]
+    assert H.flag(on[2], "-c") == "131072" and "LLAMA_KV_LEND" not in on[0]["env_added"]
+    assert on[2] == off[2]
 
 
 def test_one_chat_needs_a_fast_link_and_no_larger_micro_batch_of_the_user(typed_kv):

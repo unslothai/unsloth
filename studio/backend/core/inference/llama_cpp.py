@@ -20953,6 +20953,10 @@ def _qwen4_16gb_lend_host() -> bool:
     return _x86_64_linux() and not _is_wsl()
 
 
+def _qwen4_16gb_short_ctx(cmd: Sequence[str]) -> bool:
+    return _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) == "65536"
+
+
 def _qwen4_16gb_lend_launch(
     cmd: Sequence[str], env: Mapping[str, str], sets: Sequence[tuple[str, str]]
 ) -> bool:
@@ -20963,11 +20967,6 @@ def _qwen4_16gb_lend_launch(
             env.get(name, value) == value
             for name, value in sets
             if name != _SHARE_COMPUTE_BUFFERS_ENV
-        )
-        and (
-            (ctx := _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))) == "65536"
-            or ctx == str(_QWEN4_16GB_LONG_CTX)
-            and _extra_args_n_parallel(cmd, env) in (1, 2)
         )
         and (
             _effective_main_cache_types(cmd, env) == ("f16", "f16")
@@ -20984,6 +20983,7 @@ def _qwen4_16gb_lend_launch(
 def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _qwen4_cpu_misses(cmd, env)
+        and _qwen4_16gb_short_ctx(cmd)
         and _moe_switch(_MOE_CPU_MISS_SWITCH_ENV) != "off"
         and _qwen4_16gb_lend_launch(cmd, env, _QWEN4_16GB_LEND_SETS)
     )
@@ -20992,6 +20992,8 @@ def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 def _qwen4_16gb_can_lend_fast(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _LLAMA_MOE_CPU_MISS_ENV not in env
+        and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
+        in ("65536", str(_QWEN4_16GB_LONG_CTX))
         and _extra_args_n_parallel(cmd, env) in (1, 2)
         and all(env.get(name, value) == value for name, value in _QWEN4_16GB_LEND_ROOM)
         and all(
@@ -21004,8 +21006,11 @@ def _qwen4_16gb_can_lend_fast(cmd: Sequence[str], env: Mapping[str, str]) -> boo
 
 
 def _qwen4_16gb_can_lend_fast_f16(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _effective_main_cache_types(cmd, env) == ("f16", "f16") and _qwen4_16gb_can_lend_fast(
-        cmd, env
+    # The longer context was measured with more than 15 GB free only.
+    return (
+        _qwen4_16gb_short_ctx(cmd)
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and _qwen4_16gb_can_lend_fast(cmd, env)
     )
 
 
@@ -21063,7 +21068,7 @@ def _qwen4_16gb_may_grow(
         len(free_mib or ()) != 1
         or not _KV_LEND_FREE_MIB_16[0] < free_mib[0] <= _KV_LEND_FREE_MIB_16[1]
         or available_mib < _QWEN4_16GB_LONG_CTX_RAM_MIB
-        or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != "65536"
+        or not _qwen4_16gb_short_ctx(cmd)
         or _moe_switch(_QWEN4_LONG_CTX_ENV) == "off"
         or kv not in per_1024
         or _LLAMA_MOE_CPU_MISS_ENV in env
