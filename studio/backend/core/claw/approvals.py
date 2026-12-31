@@ -284,6 +284,29 @@ def trusted_prefixes(server_ids: list[str]) -> tuple[str, ...]:
     )
 
 
+def server_name(tool: str) -> Optional[str]:
+    """What the owner called the MCP server: a tool's own name holds only the server's id."""
+    if not tool.startswith("mcp__"):
+        return None
+    from storage import mcp_servers_db
+
+    key = tool.split("__", 2)[1]
+    try:
+        row = mcp_servers_db.get_server_for_tool(key) or {}
+        name = str(row.get("display_name") or "").strip()
+        same = [
+            server
+            for server in mcp_servers_db.list_servers()
+            if str(server.get("display_name") or "").strip().casefold() == name.casefold()
+        ]
+    except Exception:  # A name is not worth losing the question over.
+        logger.warning("claw: no name for MCP server %s", key, exc_info = True)
+        return key
+    if not name:
+        return key
+    return f"{name} ({key[:8]})" if len(same) > 1 else name
+
+
 def summarize(tool: str, arguments: Any) -> str:
     args = arguments if isinstance(arguments, dict) else {}
     if tool == "terminal":
@@ -307,9 +330,9 @@ def summarize(tool: str, arguments: Any) -> str:
     elif tool == "create_skill":
         text = f"{args.get('name') or ''}: {args.get('description') or ''}"
     elif tool.startswith("mcp__"):
-        _, server, call = (tool.split("__", 2) + ["", ""])[:3]
+        call = (tool.split("__", 2) + ["", ""])[2]
         body = json.dumps(args, ensure_ascii = False)
-        text = f"{server} / {call} {body}"
+        text = f"{server_name(tool)} / {call} {body}"
     else:
         text = json.dumps(args, ensure_ascii = False)
     text = text.strip()
@@ -344,8 +367,8 @@ def detail(tool: str, arguments: Any) -> str:
     elif tool == "create_skill":
         text = f"{summarize(tool, arguments)}\n\n{args.get('instructions') or ''}"
     elif tool.startswith("mcp__"):
-        _, server, call = (tool.split("__", 2) + ["", ""])[:3]
-        text = f"{server} / {call}\n{json.dumps(args, ensure_ascii = False, indent = 2)}"
+        call = (tool.split("__", 2) + ["", ""])[2]
+        text = f"{server_name(tool)} / {call}\n{json.dumps(args, ensure_ascii = False, indent = 2)}"
     else:
         return summarize(tool, arguments)
     return text.strip()
@@ -387,6 +410,7 @@ class ApprovalRequest:
     answering: Optional[str] = None
     detail: str = ""
     call: str = ""
+    server: Optional[str] = None
     # A rule file, its text and the text a command left there: written only when the owner allows it.
     change: Optional[tuple[str, str, str]] = None
 
@@ -395,6 +419,7 @@ class ApprovalRequest:
             "key": self.key,
             "kind": self.kind,
             "tool": self.tool,
+            "server": self.server,
             "summary": self.summary,
             "detail": self.detail[:DETAIL_CHARS] if self.detail != self.summary else None,
             "detail_cut": len(self.detail) > DETAIL_CHARS,
@@ -489,6 +514,7 @@ class ApprovalBroker:
             expires_at = now + int(turn.timeout_s * 1000),
             detail = price + detail(str(tool.get("tool_name") or ""), tool.get("arguments")),
             call = _call_key(tool),
+            server = server_name(str(tool.get("tool_name") or "")),
         )
         self.requests[request.key] = request
         if request.tool_call_id:

@@ -10,6 +10,7 @@ export interface ClawApproval {
   key: string;
   kind: "tool" | "browser";
   tool: string;
+  server?: string | null;
   summary: string;
   detail?: string | null;
   detail_cut?: boolean;

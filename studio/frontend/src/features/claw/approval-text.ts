@@ -20,7 +20,7 @@ export type ApprovalActionId = "terminal" | "python" | "editFile" | "webSearch" 
 export type ApprovalOriginId = "chat" | "job" | "heartbeat" | "browser";
 
 export function approvalAction(
-  approval: Pick<ClawApproval, "kind" | "tool">,
+  approval: Pick<ClawApproval, "kind" | "tool"> & Partial<Pick<ClawApproval, "server">>,
 ): { id: ApprovalActionId; values?: Record<string, string> } {
   if (approval.kind === "browser") return { id: "browser" };
   const tool = approval.tool;
@@ -31,7 +31,7 @@ export function approvalAction(
   if (tool === "studio") return { id: "stopTraining" };
   if (tool === "create_skill") return { id: "createSkill" };
   const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
-  if (mcp) return { id: "mcp", values: { server: mcp[1], tool: mcp[2] } };
+  if (mcp) return { id: "mcp", values: { server: approval.server || mcp[1], tool: mcp[2] } };
   return { id: "other", values: { tool } };
 }
 

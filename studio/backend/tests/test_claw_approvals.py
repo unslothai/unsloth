@@ -1004,3 +1004,21 @@ async def test_a_question_asked_before_the_bot_ever_connected_is_sent_later(claw
     reachable.append(True)
     assert await _until(lambda: "telegram" in request.asked, 5.0)
     await service.broker.decide(request.key, "deny", "studio")
+
+
+@pytest.mark.parametrize(
+    "names, shown",
+    [(["Stock"], "Stock"), (["Stock", "Shop"], "Stock"), (["Stock", "stock "], "Stock (d7bfb5e4)")]
+    + [([], "d7bfb5e4240b4198")],
+)
+def test_a_question_names_the_mcp_server_as_the_owner_does(monkeypatch, names, shown):
+    from storage import mcp_servers_db
+
+    rows = [{"display_name": name} for name in names]
+    monkeypatch.setattr(
+        mcp_servers_db, "get_server_for_tool", lambda key: rows[0] if rows else None
+    )
+    monkeypatch.setattr(mcp_servers_db, "list_servers", lambda: rows)
+    tool, arguments = "mcp__d7bfb5e4240b4198__stock_level", {"item": "mugs"}
+    assert approvals.summarize(tool, arguments) == f'{shown} / stock_level {{"item": "mugs"}}'
+    assert approvals.detail(tool, arguments).startswith(f"{shown} / stock_level\n")

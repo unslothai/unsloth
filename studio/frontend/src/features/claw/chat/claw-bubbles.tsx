@@ -272,7 +272,7 @@ export function ClawHostAccess({ toolCallId }: { toolCallId?: string }): ReactEl
 export const ClawAskBubble: ToolCallMessagePartComponent = ({ toolCallId, toolName, args, result, status }) => {
   const t = useT();
   const approval = useClawStore((state) => approvalForCall(state.status?.approvals, toolCallId));
-  const action = approvalAction({ kind: "tool", tool: toolName });
+  const action = approvalAction({ kind: "tool", tool: toolName, server: approval?.server });
   const [open, setOpen] = useState(false);
   const whole = approval?.detail ?? askedFor(args);
   const long = whole.includes("\n") || whole.length > 160;

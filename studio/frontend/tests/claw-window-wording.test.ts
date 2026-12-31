@@ -17,6 +17,8 @@ test("an approval names its action and where it came from, not the tool's intern
   ] as const) {
     assert.deepEqual(approvalAction({ kind: "tool", tool }), action);
   }
+  const named = approvalAction({ kind: "tool", tool: "mcp__d7bf__find", server: "Stock" });
+  assert.deepEqual(named, { id: "mcp", values: { server: "Stock", tool: "find" } });
   const origin = approvalOrigin({ kind: "tool", origin: "job:gguf-watch" });
   assert.deepEqual(origin, { id: "job", values: { name: "gguf-watch" } });
 });
