@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import threading
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, Optional
 
@@ -18,6 +19,7 @@ from utils.hf_cache_settings import (
     media_hub_cache,
     models_folder_paths,
 )
+from utils.paths.path_utils import is_share_outside
 
 from .model_cache_search import _bounded as in_time
 from .model_cache_search import folder_answers, known_caches_holding
@@ -25,6 +27,7 @@ from .model_cache_search import folder_answers, known_caches_holding
 UNKNOWN_FOLDER_HEADERS = {"X-Unsloth-Refusal": "unknown-download-folder"}
 _REMEMBERED_KEY = "media_model_folders"
 _MAX_REMEMBERED = 64
+_remember_lock = threading.Lock()
 
 
 class ModelFolder(NamedTuple):
@@ -43,6 +46,7 @@ def _managed() -> bool:
 
 def known_folder(download_dir: str) -> Optional[ModelFolder]:
     """Unsloth's own entry for the folder, compared by resolved path; None for the Models folder. Never a free path."""
+    known = known_hf_hub_cache_candidates()
 
     def match() -> ModelFolder | bool:
         asked = Path(download_dir.strip()).expanduser()
@@ -51,14 +55,14 @@ def known_folder(download_dir: str) -> Optional[ModelFolder]:
         asked /= "hub"
         wanted = _key(asked.resolve(strict = False))
         # Its own entry first: the drive of another one may not answer.
-        for hub in sorted(
-            known_hf_hub_cache_candidates(), key = lambda hub: _key(hub) != _key(asked)
-        ):
+        for hub in sorted(known, key = lambda hub: _key(hub) != _key(asked)):
             if _key(hub.resolve(strict = False)) == wanted:
                 return ModelFolder(hub.parent, hub)
         return False
 
-    found = in_time(download_dir, match)
+    # Never probed: Windows would sign in to the host.
+    outside = is_share_outside(download_dir.strip(), *(hub.parent for hub in known))
+    found = False if outside else in_time(download_dir, match)
     if not found:
         raise HTTPException(
             status_code = 400,
@@ -82,22 +86,32 @@ def _remembered() -> dict[str, str]:
         folders = run_as(OWNER, get_app_setting, _REMEMBERED_KEY, {})
     except Exception:  # noqa: BLE001 - only a hint where the files were
         return {}
-    return folders if isinstance(folders, dict) else {}
+    if not isinstance(folders, dict):
+        return {}
+    return {key: home for key, home in folders.items() if isinstance(home, str)}
+
+
+def _last_folder(request: Any) -> Optional[str]:
+    home = _remembered().get(_model_key(request))
+    if home is None:
+        return None
+    known = {_key(hub) for hub in known_hf_hub_cache_candidates()}
+    return home if _key(Path(home) / "hub") in known else None
 
 
 def _remember(request: Any, home: Optional[Path]) -> None:
     from storage.studio_db import upsert_app_settings
     from utils.account_context import OWNER, run_as
-
-    folders, key = _remembered(), _model_key(request)
-    if folders.get(key) == (str(home) if home else None):
-        return
-    folders.pop(key, None)
-    if home is not None:
-        folders[key] = str(home)
-    kept = dict(list(folders.items())[-_MAX_REMEMBERED:])
-    with contextlib.suppress(Exception):
-        run_as(OWNER, upsert_app_settings, {_REMEMBERED_KEY: kept})
+    with _remember_lock:
+        folders, key = _remembered(), _model_key(request)
+        if folders.get(key) == (str(home) if home else None):
+            return
+        folders.pop(key, None)
+        if home is not None:
+            folders[key] = str(home)
+        kept = dict(list(folders.items())[-_MAX_REMEMBERED:])
+        with contextlib.suppress(Exception):
+            run_as(OWNER, upsert_app_settings, {_REMEMBERED_KEY: kept})
 
 
 def _placed(plan: dict[str, Any], folder: ModelFolder) -> dict[str, Any]:
@@ -124,7 +138,7 @@ def plan_in_best_folder(
     def lacks(found: dict[str, Any]) -> tuple[bool, int]:
         return bool(found.get("plan_failed")), int(found.get("total_bytes") or 0)
 
-    was_in = _remembered().get(_model_key(request))
+    was_in = _last_folder(request)
     if was_in and not folder_answers(Path(was_in) / "hub"):
         best = {**best, "folder_notice": _was_in(was_in)}
         was_in = None
@@ -157,7 +171,7 @@ def load_folder(request: Any, via_api_key: bool = False) -> contextlib.AbstractC
     """The folder a load names, or with same_folder the one this model was last loaded from."""
     named = request.download_dir
     if named is None and request.same_folder and not via_api_key and not _managed():
-        named = _remembered().get(_model_key(request))
+        named = _last_folder(request)
     if named is None:
         return contextlib.nullcontext()
     if named.strip() and _managed():

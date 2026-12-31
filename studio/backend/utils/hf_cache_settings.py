@@ -225,6 +225,10 @@ def media_hub_cache(hub_cache: Optional[Path]) -> Iterator[None]:
         _media_hub_cache.reset(token)
 
 
+def current_media_hub_cache() -> Optional[Path]:
+    return _media_hub_cache.get()
+
+
 def carry_media_hub_cache(run: Callable[..., Any]) -> Callable[..., Any]:
     """For a load thread, which starts without the context of its request."""
     hub_cache = _media_hub_cache.get()

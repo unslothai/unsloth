@@ -315,3 +315,84 @@ def test_the_shared_file_fetch_reads_the_folder_then_the_models_folder(folders, 
         assert [Path(fetch(MODEL)), Path(fetch(BASE))] == [Path(there), Path(here)]
     with pytest.raises(Exception, match = "local_files_only|disk cache"):
         fetch(MODEL)
+
+
+@pytest.mark.parametrize(
+    "damaged", [[1], "x", {f"{MODEL.lower()}|a.gguf": 5}, {f"{MODEL.lower()}|a.gguf": "usb"}]
+)
+def test_a_damaged_memory_of_the_last_folder_is_ignored(folders, damaged):
+    settings.remember_cache_home(folders.usb)
+    _has(folders.usb, MODEL, BASE)
+    folders.store[media_folder._REMEMBERED_KEY] = damaged
+    assert _planned("")["download_dir"] == str(folders.usb)
+    assert _reads(same_folder = True) == folders.models / "hub"
+
+
+def test_a_remembered_folder_unsloth_no_longer_knows_is_not_read(folders):
+    settings.remember_cache_home(folders.usb)
+    _has(folders.usb, MODEL, BASE)
+    _reads(folders.usb)
+    del folders.store[settings.DOWNLOAD_HOMES_SETTING_KEY]
+    assert _planned("") == _plan()
+    assert _reads(same_folder = True) == folders.models / "hub"
+
+
+def test_lookups_in_the_folder_and_beside_it_do_not_share_their_locations(folders):
+    settings.remember_cache_home(folders.usb)
+    _has(folders.usb, MODEL)
+    _has(folders.models, BASE)
+
+    def found(repo: str) -> bool:
+        name = f"models--{repo.replace('/', '--')}"
+        return bool(
+            model_cache_search.find_in_hub_caches(repo, lambda hub: (hub / name).is_dir() or None)
+        )
+
+    for _ in range(2):
+        assert found(MODEL) and found(BASE)
+        with settings.media_hub_cache(folders.usb / "hub"):
+            assert found(MODEL) and found(BASE)
+
+
+def test_a_network_path_is_refused_before_windows_signs_in_to_it(folders, monkeypatch):
+    settings.remember_cache_home(folders.usb)
+    monkeypatch.setattr(media_folder, "is_share_outside", lambda path, *roots: folders.usb in roots)
+    monkeypatch.setattr(media_folder, "in_time", lambda *_: pytest.fail("the path was touched"))
+    with pytest.raises(HTTPException) as refused:
+        _reads(r"\\host\share")
+    assert refused.value.headers == media_folder.UNKNOWN_FOLDER_HEADERS
+
+
+def test_a_blank_folder_is_not_answered_with_the_models_folder(folders):
+    import asyncio
+    from hub.routes.inventory import register_download_folder
+    from hub.schemas.downloads import DownloadFolderRequest
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(register_download_folder(DownloadFolderRequest(download_dir = " "), "u"))
+    assert refused.value.status_code == 400
+
+
+def test_a_copy_on_a_second_card_reads_the_folder_of_the_load(folders, monkeypatch):
+    from core.inference import diffusion_card_replicas as replicas
+
+    seen = []
+    monkeypatch.setattr(replicas, "replica_card_limit_mib", lambda _card: 1)
+    monkeypatch.setattr(
+        replicas.ReplicaProcess,
+        "start",
+        lambda *_a, **_k: seen.append(settings.active_hf_hub_cache()) or {},
+    )
+    with settings.media_hub_cache(folders.usb / "hub"):
+        record = replicas.LoadReplicas(token = 1, child_kwargs = {})
+    pool = SimpleNamespace(
+        publish_server = lambda *_: True,
+        plan = SimpleNamespace(need_mib = None),
+        current_load_kwargs = dict,
+        note_started = lambda *_: None,
+        check_dispatch = None,
+        closed = False,
+    )
+    owner = replicas._PrimaryOwner(None, {}, hub_cache = getattr(record, "hub_cache", None))
+    owner._start_replica(pool, SimpleNamespace(ordinal = 1), False)
+    assert seen == [str(folders.usb / "hub")]

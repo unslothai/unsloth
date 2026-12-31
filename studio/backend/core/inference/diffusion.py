@@ -9640,6 +9640,7 @@ class DiffusionBackend:
                         self._restore_card_after_replica, state = state, primary = record.plan.primary
                     ),
                     load_account = getattr(record, "load_account", None),
+                    hub_cache = getattr(record, "hub_cache", None),
                 )
                 self._card_replica_pool = pool
         if stale is not None:

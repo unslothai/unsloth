@@ -19,7 +19,7 @@ _LOCATION_TTL_SECONDS = 2.0
 _location_lock = threading.Lock()
 # kind "cache" is a Hub cache root, "folder" a custom folder.
 _Row = tuple[str, Path, bool, str]
-_location_rows_memo: dict[str, tuple[float, tuple[_Row, ...]]] = {}
+_location_rows_memo: dict[tuple[str, str], tuple[float, tuple[_Row, ...]]] = {}
 # Keyed by kind too: a known cache that is also a custom folder is listed both ways.
 _location_listings_memo: dict[tuple[str, str, str], tuple[float, "LocationListing"]] = {}
 _LOCATION_MEMO_MAX = 256
@@ -218,11 +218,15 @@ def search_other_locations(
     candidates: Callable[[LocationListing], Iterable[_C]], probe: Callable[[_C], Optional[_T]]
 ) -> Optional[_T]:
     """A location whose memoised listing names no candidate is skipped without touching the disk."""
+    from core.inference.stt_sidecar import _active_hf_hub_cache
+
     scope = account_scope()
-    rows = _memo_get(_location_rows_memo, scope)
+    # The rows leave out the active cache, which one media load can replace.
+    rows_key = (scope, _norm_key(_active_hf_hub_cache()))
+    rows = _memo_get(_location_rows_memo, rows_key)
     if rows is None:
         rows = (*_known_cache_rows(), *_custom_folder_rows())
-        _memo_put(_location_rows_memo, scope, rows)
+        _memo_put(_location_rows_memo, rows_key, rows)
     for raw, path, recursive, kind in rows:
         listing = _memo_get(_location_listings_memo, (scope, kind, raw))
         if listing is not None and not any(True for _ in candidates(listing)):
