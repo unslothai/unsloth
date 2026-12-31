@@ -7,7 +7,6 @@ import { toast } from "@/lib/toast";
 import { asideStep } from "./aside-step";
 
 interface SetAside<T> {
-  /** Null while no model is loaded. */
   usable: boolean | null;
   value: T | null;
   free: boolean;
@@ -15,7 +14,6 @@ interface SetAside<T> {
   what: string;
 }
 
-/** Keeps an input the model cannot use until one that can is loaded. Returns how to forget it. */
 export function useSetAside<T>(input: SetAside<T>): () => void {
   const { usable, value } = input;
   const kept = useRef<T | null>(null);

@@ -1359,7 +1359,6 @@ function VideoGenerator({
   }, []);
   const releaseLoad = useCallback((hold: LoadHold | undefined) => setPendingLoad((cur) => (cur === hold ? null : cur)), []);
   const [generator, setGenerator] = usePersistedChoice("unsloth_video_run_on", "");
-  // The cloud model a pick took the page from, until its load starts.
   const cloudBeforePick = useRef("");
   const leaveCloud = useCallback(() => {
     cloudBeforePick.current = generator || (quantRevert.current ? cloudBeforePick.current : "");
@@ -1958,7 +1957,7 @@ function VideoGenerator({
       setPortrait(matched.portrait);
       setMatchSource((on) => on && keepsCanvas);
       if (params === videoDefaultRecipe) durationChosen.current = false;
-      // Without a model the stored length is rounded differently.
+      // Rounded differently while no model is loaded.
       else if (handLength.current && Math.abs(Number(handLength.current) - params.durationSeconds) < 0.25)
         durationChosen.current = true;
       handLength.current = null;
@@ -3614,7 +3613,7 @@ function VideoGenerator({
   const handledRouteModel = useRef<string | null>(null);
   useEffect(() => {
     if (!active) return;
-    // The Hub may open this page during a clip it has not found yet.
+    // Opened from the Hub, a clip may not be found yet.
     if (!videoPresets.hydrated || recoveringVideo) return;
     const wanted = routeSearch?.model;
     // Reset once query is gone, else re-picking that model does nothing.
