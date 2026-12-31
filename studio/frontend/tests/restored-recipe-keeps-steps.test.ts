@@ -799,7 +799,7 @@ test("Video: leaving the page at the download question undoes the pick, a newer 
       pickSeq: { current: 0 },
       quantRevert: { current: picked },
       revertPick: (revert: unknown) => reverted.push(revert),
-      dismissLoadAnyway: () => undefined,
+      dismissLoadAnyway: () => undefined, holdForLoad: () => ({}), releaseLoad: () => undefined,
       pendingStagedLoad: { current: null }, stagedLoadDeferred: { current: false },
       stagedQuantRevert: { current: null }, pendingConsent: { current: null },
       pickToast: { dismissAll: () => undefined, dismiss: () => undefined, show: () => "toast" },
@@ -815,7 +815,7 @@ test("Video: leaving the page at the download question undoes the pick, a newer 
         return null;
       },
     };
-    const page = openPage("features/video/video-page.tsx", /^loadOrStage$/, {}, form);
+    const page = openPage("features/video/video-page.tsx", /^(planLoad|loadOrStage)$/, {}, form);
     assert.equal(await page.loadOrStage("org/one", { kind: "pipeline" }, "hub", pickGuard.claim()), true);
     assert.equal(reverted.length, undone, end);
     assert.equal(form.quantRevert.current, undone ? null : picked, end);

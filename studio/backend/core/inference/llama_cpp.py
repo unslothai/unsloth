@@ -7141,6 +7141,89 @@ def _plan_again_with_small_mmproj(load: Callable):
     return wrapped
 
 
+class _ProjectorInRamPlan(Exception):
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        ubatch: int = 0,
+        on: bool = True,
+        cache_mib: int = 0,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.ubatch = ubatch
+        self.on = on
+        self.cache_mib = cache_mib
+
+    def settle(
+        self,
+        plan: _one_card.Plan,
+        spilled: bool,
+        ubatch: int = 0,
+        cache_mib: int = 0,
+    ) -> None:
+        if not self.on:
+            return
+        if (
+            spilled
+            or self.today.ctx >= plan.ctx * _MMPROJ_KEEPS_CTX_SHARE
+            or plan.slots < self.today.slots
+            or plan.drafter < self.today.drafter
+            or ubatch < self.ubatch
+            # The projector took the RAM of the saved chats.
+            or (self.cache_mib and not cache_mib)
+        ):
+            raise _ProjectorInRamPlan(self.today, on = False)
+        logger.info(
+            "Auto: the vision projector stays in system RAM for %d tokens of context; in VRAM it would leave "
+            "%d. Pictures are still read on the GPU. For the shorter context, pass --mmproj-offload in the "
+            "advanced arguments, or set %s=0.",
+            plan.ctx,
+            self.today.ctx,
+            _MMPROJ_KEEPS_CTX_ENV,
+        )
+
+
+_PROJECTOR_IN_RAM_PLAN = threading.local()
+
+
+def _plan_again_with_projector_in_ram(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        def _cancelled() -> bool:
+            return self._cancel_event.is_set() or bool(
+                load_cancel_event is not None and load_cancel_event.is_set()
+            )
+
+        with self._serial_load_lock:
+            _PROJECTOR_IN_RAM_PLAN.plan = None
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _ProjectorInRamPlan as again:
+                        if _cancelled():
+                            logger.info("Load cancelled while Auto placed the vision projector")
+                            return False
+                        _PROJECTOR_IN_RAM_PLAN.plan = again
+                    except GgufDownloadCancelled:
+                        raise
+                    except (RuntimeError, ValueError, OSError, MemoryError) as exc:
+                        plan = _PROJECTOR_IN_RAM_PLAN.plan
+                        if plan is None or not plan.on or _cancelled():
+                            raise
+                        logger.info("No launch with the vision projector in system RAM: %s", exc)
+                        _PROJECTOR_IN_RAM_PLAN.plan = _ProjectorInRamPlan(plan.today, on = False)
+            finally:
+                _PROJECTOR_IN_RAM_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_with_table_in_ram(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -7824,6 +7907,7 @@ def _trial_backend(backend):
     inner = (
         _INKLING_MASK_PLAN,
         _SMALL_MMPROJ_PLAN,
+        _PROJECTOR_IN_RAM_PLAN,
         _WHOLE_CARD_PLAN,
         _SHARED_TABLE_PLAN,
         _UNUSED_HEAD_PLAN,
@@ -11868,6 +11952,10 @@ _MMPROJ_DRAFTER_FLOOR_ENV = "UNSLOTH_MMPROJ_DRAFTER_FLOOR"
 _MMPROJ_MIN_CTX = 65536
 # Projectors above this stay on the GPU: encoding a picture on the CPU is too slow.
 _MMPROJ_CTX_CPU_MAX_BYTES = 2_000_000_000
+# Auto moves the projector to RAM past a quarter of the context; LLAMA_MMPROJ_VISIT keeps pictures on the GPU.
+# "0" turns the move off, "1" also allows it on Radeon.
+_MMPROJ_KEEPS_CTX_ENV = "UNSLOTH_MMPROJ_KEEPS_CONTEXT"
+_MMPROJ_KEEPS_CTX_SHARE = 0.75
 _MMPROJ_QUANT_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0)$", re.IGNORECASE)
 
 
@@ -20531,6 +20619,37 @@ def _qwen4_q4_k_xl_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) ->
     )
 
 
+def _qwen4_windows_mapped_prompts(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    ubatch: str,
+    chats: int,
+    drafts: Callable[[Sequence[str], Mapping[str, str]], bool],
+) -> bool:
+    """Windows PCs with about 32 GB of RAM, UD-Q4_K_XL."""
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _mapped_experts_locked_for_card(cmd, env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == ubatch
+        and _extra_args_n_parallel(cmd, env) == chats
+        and drafts(cmd, env)
+        and not _lends_kv(env)
+    )
+
+
+_qwen4_16gb_mapped_prompts = functools.partial(
+    _qwen4_windows_mapped_prompts, ubatch = "1024", chats = 2, drafts = _extra_args_requests_mtp
+)
+_qwen4_12gb_mapped_prompts = functools.partial(
+    _qwen4_windows_mapped_prompts,
+    ubatch = "1536",
+    chats = 1,
+    drafts = lambda cmd, env: not _args_run_a_draft_context(cmd, env),
+)
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -23112,7 +23231,38 @@ _PIN_OPT_INS = (
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
-    # Model file left mapped (about 32 GB of RAM), 2026-12-30, 32K prompts: RTX 5070 1.41x, RTX 3060 1.25x.
+    # Model file left mapped, Windows, RTX 5090 held to 16 and 12 GB, 2026-12-30: prompts 1.10x to 1.11x and 1.13x to
+    # 1.14x, writing at least 1.00x. EXPERTS_AT added 1% on 12 GB, too little to set it.
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            requires = requires,
+            when = when,
+            host = _x86_64_windows,
+            free_mib = free_mib,
+            sets = sets,
+            markers = (_PROMPT_CHAIN_MAPPED_ENV.encode(),),
+            cuda_sms = frozenset({120}),
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for when, free_mib, rows in (
+            (
+                _qwen4_16gb_mapped_prompts,
+                (_FREE_MIB_16_DESKTOP[0], _KV_LEND_FREE_MIB_16[1]),
+                2,
+            ),
+            (_qwen4_12gb_mapped_prompts, _KV_LEND_FREE_MIB, 1),
+        )
+        for name, requires, sets in (
+            ("LLAMA_MOE_PROMPT_CHAIN", (), ((_PROMPT_CHAIN_MAPPED_ENV, "1"),)),
+            ("LLAMA_MOE_EXPERTS_AT", ("LLAMA_MOE_PROMPT_CHAIN",), ()),
+        )[:rows]
+    ),
+    # Model file left mapped (about 32 GB of RAM), 2026-12-30, 32K prompts: RTX 5070 1.41x, RTX 3060 1.25x,
+    # RTX 4090 held to 12 GB 1.26x.
     *(
         _PinOptIn(
             name,
@@ -23126,7 +23276,7 @@ _PIN_OPT_INS = (
             free_mib = _KV_LEND_FREE_MIB,
             sets = sets,
             markers = (_PROMPT_CHAIN_MAPPED_ENV.encode(),),
-            cuda_sms = frozenset({86, 120}),
+            cuda_sms = frozenset({86, 89, 120}),
             min_link_gbps = _PCIE_4_X8_GBPS,
         )
         for name, value, requires, sets in (
@@ -51275,6 +51425,29 @@ class LlamaCppBackend:
             _set = _set or room
         return _env if _set else None
 
+    def _pictures_read_on_gpu_from_ram(
+        self,
+        binary: Optional[str],
+        mmproj_path: Optional[str],
+        extra_args: Optional[Iterable[str]],
+        gpu_ids: Sequence[int],
+    ) -> bool:
+        switch = _moe_switch(_MMPROJ_KEEPS_CTX_ENV)
+        if switch == "off" or len(gpu_ids) != 1 or not mmproj_path:
+            return False
+        rows = tuple(r for r in _PIN_OPT_INS if r.env == "LLAMA_MMPROJ_VISIT")
+        cmd = [str(binary), *(str(a) for a in extra_args or ())]
+        cmd += ["--mmproj", str(mmproj_path), "--no-mmproj-offload"]
+        try:
+            # On a full Radeon a long prompt's work buffers can leave a picture no room (#25479): unmeasured, so opt-in.
+            if switch != "on" and self._mtp_draft_gpu_backend(str(binary)) != "cuda":
+                return False
+            env = self._pin_opt_in_spawn_env(cmd, os.environ, tuple(gpu_ids), rows = rows)
+        except Exception as exc:  # noqa: BLE001 -- unknown build or card: today's plan
+            logger.debug("Projector probe failed: %s", exc)
+            return False
+        return (env or os.environ).get("LLAMA_MMPROJ_VISIT") == "1"
+
     def _plan_inkling2_hip_prompts(
         self,
         binary: Optional[str],
@@ -51781,6 +51954,7 @@ class LlamaCppBackend:
     @_retry_failed_auto_tensor_split
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
+    @_plan_again_with_projector_in_ram
     @_plan_again_with_small_mmproj
     @_plan_again_whole_on_card
     @_plan_again_with_inkling_mask
@@ -51889,6 +52063,7 @@ class LlamaCppBackend:
         if _as_auto_trial and _as_auto_try.keep_kv_type:
             cache_type_kv = _as_auto_try.keep_kv_type
         _small_mmproj_plan = getattr(_SMALL_MMPROJ_PLAN, "plan", None)
+        _projector_plan = getattr(_PROJECTOR_IN_RAM_PLAN, "plan", None)
         _whole_card_plan = getattr(_WHOLE_CARD_PLAN, "plan", None)
         if _whole_card_plan is not None and _whole_card_plan.on:
             n_parallel, _slots_from_default = _whole_card_plan.today.slots, False
@@ -52142,6 +52317,7 @@ class LlamaCppBackend:
                 and _shared_table_plan is None
                 and _whole_card_plan is None
                 and _small_mmproj_plan is None
+                and _projector_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
                 and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                 and not _within_commit
@@ -55669,9 +55845,12 @@ class LlamaCppBackend:
 
                     # When the load does not fit, the projector goes to host RAM first; vision is never dropped.
                     _mm_pin_deferred = False
+                    _mm_may_go_to_ram = False
 
                     def _apply_mmproj_cpu_pin(
-                        floor_ctx: int, ctx_beside: Optional[tuple] = None
+                        floor_ctx: int,
+                        ctx_beside: Optional[tuple] = None,
+                        quiet: bool = False,
                     ) -> None:
                         nonlocal _mmproj_cpu_pinned, _mmproj_pinned_bytes
                         nonlocal mmproj_size, model_size
@@ -55681,6 +55860,8 @@ class LlamaCppBackend:
                         model_size = gguf_size
                         # Set after the per-load reset and before recovery paths, which override it with a more specific reason.
                         self._mmproj_fallback_reason = "cpu_offload"
+                        if quiet:
+                            return
                         if ctx_beside is not None:
                             logger.info(
                                 "Auto: running the vision projector on the CPU (--no-mmproj-offload). "
@@ -55950,6 +56131,16 @@ class LlamaCppBackend:
                             return False
 
                         _mm_small_orig: Optional[tuple] = None
+                        _mm_may_go_to_ram = (
+                            not explicit_ctx
+                            and not tensor_parallel
+                            and not _mm_needs_fit
+                            and mmproj_size <= _MMPROJ_CTX_CPU_MAX_BYTES
+                            and _own_vram([i for i, _f in gpus])
+                        )
+                        _mm_kept_in_ram = bool(
+                            _mm_may_go_to_ram and _projector_plan and _projector_plan.on
+                        )
                         if (
                             _mm_needs_fit
                             and not tensor_parallel
@@ -55992,7 +56183,10 @@ class LlamaCppBackend:
                                 _mm_need = _mm_need_sib
                                 _mm_needs_fit = False
                                 break
-                        if _mm_needs_fit:
+                        if _mm_kept_in_ram:
+                            _apply_mmproj_cpu_pin(_mm_floor_ctx, quiet = True)
+                            _mm_needs_fit = True
+                        elif _mm_needs_fit:
                             if tensor_parallel:
                                 # Held, not applied: layer-split numbers would misprice a tensor load; the tensor downgrade needs this.
                                 _mm_pin_deferred = True
@@ -56290,6 +56484,8 @@ class LlamaCppBackend:
 
                         def _mm_placement(chain: bool) -> tuple:
                             # Mirrors the projector decisions above; any drift stands the chain down.
+                            if _mm_kept_in_ram:
+                                return (launch_mmproj_path, "cpu")
                             _was = _chain_gate["force"]
                             _chain_gate["force"] = chain
                             try:
@@ -66582,6 +66778,33 @@ class LlamaCppBackend:
                         _small_mmproj_plan.settle(_this_plan, intent.open_chat_tokens)
                     elif getattr(self, "_dflash_small_mmproj_hit", False):
                         raise _SmallMmprojPlan(_this_plan)
+                    if _projector_plan is not None:
+                        _projector_plan.settle(
+                            _this_plan,
+                            bool(use_fit),
+                            int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
+                            _cache_mib,
+                        )
+                    elif (
+                        _mm_may_go_to_ram
+                        and _this_plan.gpu_projector
+                        and not use_fit
+                        and gpu_memory_mode != "manual"
+                        and 0 < _this_plan.ctx < _KV_STEP_AUTO_TARGET_CTX
+                        and _kv_bytes(int(_this_plan.ctx / _MMPROJ_KEEPS_CTX_SHARE))
+                        - _kv_bytes(_this_plan.ctx)
+                        <= mmproj_size * self._MMPROJ_VRAM_SAFETY
+                        and (self._available_system_memory_mib() or 0) - mmproj_size // 1024**2
+                        >= 2 * _HOST_RAM_HEADROOM_MIB
+                        and self._pictures_read_on_gpu_from_ram(
+                            binary, launch_mmproj_path, extra_args, [i for i, _f in gpus]
+                        )
+                    ):
+                        raise _ProjectorInRamPlan(
+                            _this_plan,
+                            int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
+                            cache_mib = _cache_mib,
+                        )
                     if (
                         _moe_resident_share_now is not None
                         and use_fit
@@ -72583,6 +72806,19 @@ class LlamaCppBackend:
                     "Load cancelled during the llama-server health wait"
                 ):
                     return False
+                if (
+                    not healthy
+                    and _projector_plan is not None
+                    and _projector_plan.on
+                    and not _load_cancelled()
+                ):
+                    # The rungs below would cut the drafter or the pictures from the longer plan.
+                    logger.warning(
+                        "llama-server did not start with the vision projector in system RAM; "
+                        "starting it with the projector in VRAM."
+                    )
+                    self._kill_process()
+                    raise _ProjectorInRamPlan(_projector_plan.today, on = False)
                 # Stalled auto-Vulkan launch (#142): every rung below relaunches the same driver.
                 if not healthy and _vulkan_stall_pending():
                     _stalled_cmd = list(_last_spawn_cmd)
