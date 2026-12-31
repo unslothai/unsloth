@@ -501,6 +501,10 @@ def _point_history_here(staged: Path, account_id: Optional[str]) -> None:
             for table in related:
                 if table in tables:
                     conn.execute(f"UPDATE {table} SET workdir=? WHERE workdir=?", (new, old))
+            # Another file can be there with the same time and size, so the next sync reads them all.
+            conn.execute(
+                "UPDATE workdir_state SET size=NULL WHERE workdir=? AND kind='blob'", (new,)
+            )
         conn.execute("DROP TABLE backup_chat_workdirs")
 
 

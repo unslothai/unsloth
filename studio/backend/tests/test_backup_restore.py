@@ -1535,7 +1535,7 @@ def _tracked_creation(
         history.end(token, {**before, name: (info.st_mtime_ns, info.st_size)})
 
 
-@pytest.mark.parametrize("destination", ["same", "moved", "edited"])
+@pytest.mark.parametrize("destination", ["same", "moved", "edited", "same stats"])
 def test_rewind_uses_the_restored_chat_folder(root, tmp_path, monkeypatch, destination):
     from core.inference.file_history import FileHistory
 
@@ -1547,16 +1547,20 @@ def test_rewind_uses_the_restored_chat_folder(root, tmp_path, monkeypatch, desti
     restored = home / "sandbox" / "chat" / "trip.txt"
     if destination == "edited":
         _write(restored, b"my own edits")
+    elif destination == "same stats":
+        info = (original / "trip.txt").stat()
+        os.utime(_write(restored, b"mine!"), ns = (info.st_atime_ns, info.st_mtime_ns))
+    mine = restored.read_bytes() if restored.exists() else None
     restore.stage(made)
     assert _restart()["ok"]
     history = FileHistory(str(home / "file_history"))
     with closing(history._db):
         args = ("chat", ["question"], tools._history_walk)
         preview = history.rewind(*args, dry_run = True)
-        if destination == "edited":
+        if destination in ("edited", "same stats"):
             assert preview.conflicts == ["trip.txt"]
             assert not history.rewind(*args).deleted
-            assert restored.read_bytes() == b"my own edits"
+            assert restored.read_bytes() == mine
             return
         assert preview.deleted == ["trip.txt"]
         assert restored.read_bytes() == b"saved"
