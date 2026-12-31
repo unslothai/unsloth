@@ -38,8 +38,8 @@ def check_dataset_format(
     dataset,
     is_vlm: bool = False,
     more_rows: bool = False,
-    pictures = None,
     source: Optional[str] = None,
+    pictures = None,
 ) -> dict:
     sample = _first_row(dataset)
     columns = _column_names(dataset, sample)
