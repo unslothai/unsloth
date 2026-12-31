@@ -17,7 +17,6 @@ def new_path() -> str:
 
 
 def checked_path(pid: int) -> str:
-    """Where a worker says how many bytes it has read of files that are already on this PC."""
     return os.path.join(tempfile.gettempdir(), f"unsloth-dl-checked-{pid}")
 
 

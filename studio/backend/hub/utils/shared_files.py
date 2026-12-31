@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One copy on disk for a file that several models contain, where huggingface_hub cannot make symlinks.
-
-With symlinks it shares such files by itself. Without them (Windows, Developer Mode off) every model
-of a family brought its own copy of the same text encoder."""
-
 from __future__ import annotations
 
 import contextlib
@@ -23,15 +18,11 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# Below this the questions to the Hub cost more than the file.
 MIN_BYTES = 1024 * 1024
-# The first blocks may come from RAM or wait for a sleeping disk.
 _SPEED_AFTER_SECONDS = 3.0
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 
-# (repo_id, commit, paths) -> checksums the Hub names for them.
 Checksums = Callable[[str, str, Sequence[str]], Mapping[str, str]]
-# (path) -> the checksum of the file this user may download, or an exception.
 Allowed = Callable[[str], Optional[str]]
 
 
@@ -55,7 +46,6 @@ def _hub_caches(root: Path) -> list[Path]:
 
 
 def _files(folder: str, prefix: str = "") -> Iterator[tuple[os.DirEntry, str]]:
-    """Plain files only: a symlink or a junction leads out of the snapshot."""
     try:
         entries = list(os.scandir(folder))
     except OSError:
@@ -88,7 +78,7 @@ def copies_by_size(hub_caches: Iterable[Path], sizes: set[int]) -> dict[int, lis
 
 
 def named_checksums(copies: Sequence[Copy], ask: Checksums) -> dict[Copy, str]:
-    """What the Hub says these files are. It only narrows what is read: the file itself is the proof."""
+    """The Hub's checksums only narrow what is read: the file's own hash is the proof."""
     keys = {copy: f"hub|{copy.repo_id}|{copy.commit}|{copy.name}" for copy in copies}
     known = snapshot_reuse._load_digest_cache()
     unknown: dict[tuple[str, str], list[Copy]] = {}
@@ -99,7 +89,7 @@ def named_checksums(copies: Sequence[Copy], ask: Checksums) -> dict[Copy, str]:
     for (repo_id, commit), group in unknown.items():
         try:
             answer = ask(repo_id, commit, sorted(copy.name for copy in group))
-        except Exception as exc:  # noqa: BLE001 - offline, private or gone: that model is not used
+        except Exception as exc:  # noqa: BLE001
             logger.debug("no checksums for %s: %s", repo_id, exc)
             continue
         for copy in group:
@@ -111,7 +101,6 @@ def named_checksums(copies: Sequence[Copy], ask: Checksums) -> dict[Copy, str]:
 
 
 def _windows_protection(path: Path) -> tuple[str, str]:
-    """(owner, access list) as Windows writes them."""
     import ctypes
     from ctypes import wintypes
 
@@ -136,7 +125,6 @@ def _windows_protection(path: Path) -> tuple[str, str]:
     ]
     to_text.restype = wintypes.BOOL
     descriptor, text = ctypes.c_void_p(), ctypes.c_void_p()
-    # SE_FILE_OBJECT = 1; OWNER = 1 | DACL = 4
     status = advapi32.GetNamedSecurityInfoW(
         str(path), 1, 5, None, None, None, None, ctypes.byref(descriptor)
     )
@@ -155,13 +143,11 @@ def _windows_protection(path: Path) -> tuple[str, str]:
 
 
 def _entries(access: str) -> set[tuple[str, ...]]:
-    # Whether an entry is inherited (ID) does not change who may write.
     entries = (entry.split(";") for entry in re.findall(r"\(([^)]*)\)", access))
     return {(entry[0], entry[1].replace("ID", ""), *entry[2:]) for entry in entries}
 
 
 def as_protected_as_a_download(path: Path, folder: Path) -> bool:
-    """A link keeps the owner and the access rights of the file. They must be those a new file gets here."""
     probe = folder / f".rights-{uuid.uuid4().hex[:8]}"
     probe.touch()
     try:
@@ -169,14 +155,12 @@ def as_protected_as_a_download(path: Path, folder: Path) -> bool:
             have, new = os.stat(path), os.stat(probe)
             return have.st_uid == new.st_uid and not have.st_mode & ~new.st_mode & 0o022
         (owner, access), (own, fresh) = _windows_protection(path), _windows_protection(probe)
-        # An elevated start leaves files of the Administrators or the system.
         return owner in (own, "BA", "SY") and _entries(access) == _entries(fresh)
     finally:
         probe.unlink()
 
 
 def _can_link(path: Path, folder: Path) -> bool:
-    """Tried before a long read: exFAT and most network drives have no hard links."""
     probe = folder / f".link-{uuid.uuid4().hex[:8]}"
     try:
         os.link(path, probe)
@@ -189,7 +173,7 @@ def _can_link(path: Path, folder: Path) -> bool:
 def _proven(
     path: Path, digest: str, speed: Optional[float], on_read: Callable[[int], None]
 ) -> Optional[os.stat_result]:
-    """The stat of a file whose own bytes have this checksum. A kept checksum does not prove today's bytes."""
+    """Stat of a file whose own bytes have this checksum; a cached checksum does not prove today's bytes."""
     before = os.stat(path)
     began, seen = time.monotonic(), 0
 
@@ -210,7 +194,6 @@ def _proven(
 
 
 def _link(path: Path, target: Path, digest: str, proven: os.stat_result) -> bool:
-    """Never over a file that is there, and only the very file that was read."""
     try:
         os.link(path, target)
     except OSError as exc:
@@ -224,7 +207,7 @@ def _link(path: Path, target: Path, digest: str, proven: os.stat_result) -> bool
     ):
         target.unlink()
         return False
-    # Flushed first: a load trusts a kept checksum, also after a power cut.
+    # Flush first: a load trusts a cached checksum, also after a power cut.
     with contextlib.suppress(OSError):
         snapshot_reuse._flush(target)
         keys = (snapshot_reuse._digest_cache_key(p, "sha256", now) for p in (path, target))
@@ -243,9 +226,7 @@ def link_files_of_other_models(
     speed: Optional[float] = None,
     on_read: Callable[[int], None] = lambda _n: None,
 ) -> list[tuple[str, str, int]]:
-    """(path, model it came from, bytes) of each file taken from another model. Never raises: the rest is downloaded.
-
-    on_read gets the bytes read since its last call, and 0 when a file is done."""
+    """(path, source model, bytes) per file taken from another model. Never raises; on_read(0) ends each copy."""
     linked: list[tuple[str, str, int]] = []
     try:
         from huggingface_hub.file_download import are_symlinks_supported
@@ -296,8 +277,8 @@ def link_files_of_other_models(
                     linked.append((path, copy.repo_id, item.size))
                     snapshot_reuse._drop_superseded_partial(repo_dir, item.sha256, protected)
                     break
-            except Exception as exc:  # noqa: BLE001 - this file is downloaded instead
+            except Exception as exc:  # noqa: BLE001
                 logger.info("%s of %s is downloaded: %s", path, repo_id, exc)
-    except Exception as exc:  # noqa: BLE001 - an optimisation, never a failure
+    except Exception as exc:  # noqa: BLE001
         logger.warning("no files are shared with %s: %s", repo_id, exc)
     return linked

@@ -31,9 +31,7 @@ def _repo_blob_bytes(
     only = None,
     freed: bool = False,
 ) -> int:
-    """Filtered blobs count only if every snapshot reference matches.
-
-    freed: without a file that another model shares by a hard link, which stays on the disk."""
+    """A blob counts only if all its references match; with freed, not if another hard link keeps it on disk."""
     unique: dict[str, int] = {}
     names: dict[str, int] = {}
     links: dict[str, int] = {}

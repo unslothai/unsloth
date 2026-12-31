@@ -654,10 +654,8 @@ def _rebuild_header_only_ggufs(
         print(f"GGUF header reuse skipped for {repo_id}: {exc}", file = sys.stderr)
 
 
-# Bytes this worker has to fetch and when it began, and the progress file its parent watches.
 _fetching: tuple[int, float] = (0, 0.0)
 _heartbeat = None
-# A shorter transfer says little about the line.
 _SPEED_BYTES = 100_000_000
 
 
@@ -668,10 +666,9 @@ def _speed_path() -> Path | None:
 
 
 def _last_speed() -> float | None:
-    """Bytes per second of the last finished download."""
     try:
         return float(_speed_path().read_text(encoding = "utf-8"))
-    except Exception:  # noqa: BLE001 - nothing measured yet
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -682,7 +679,7 @@ def _keep_speed() -> None:
     try:
         speed = size / (time.monotonic() - began)
         _speed_path().write_text(f"{speed:.0f}", encoding = "utf-8")
-    except Exception:  # noqa: BLE001 - only a hint for the next download
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -709,7 +706,7 @@ def _share_files_of_other_models(
     def on_read(n: int) -> None:
         nonlocal checked
         if not n:
-            # Linked, it counts as a file on disk.
+            # A copy is done: its bytes are on disk or get downloaded, so the count restarts.
             download_heartbeat.remove(path)
             checked = download_heartbeat.HeartbeatWriter(path)
             return

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A file that a model on disk already has is not downloaded again where the cache has no symlinks."""
-
 from __future__ import annotations
 
 import hashlib
@@ -50,7 +48,6 @@ FILES = {
         "transformer.safetensors": _bytes(3, 2 * MIB + 7),
         "config.json": b"{}",
     },
-    # The same encoder under another name, and own weights of the size that the other model has.
     B: {
         "te/encoder.safetensors": ENCODER,
         "vae/vae.safetensors": VAE,
@@ -237,7 +234,6 @@ def test_an_update_or_a_delete_of_one_model_leaves_the_other(tmp_path, hub):
     other = _snapshot(tmp_path, A) / "text_encoder/model.safetensors"
     assert encoder.samefile(other)
 
-    # What a forced download of the Hub client does to a file that is there.
     from huggingface_hub.file_download import _chmod_and_move
 
     fresh = tmp_path / "hub" / "fresh.incomplete"
@@ -275,9 +271,6 @@ def test_delete_says_what_it_frees(tmp_path, hub):
     assert _repo_blob_bytes(repos[B], freed = True) == whole
 
 
-# The rules, without a server.
-
-
 @pytest.fixture
 def cache(tmp_path, monkeypatch):
     from huggingface_hub import constants, file_download
@@ -311,7 +304,6 @@ def _share(cache, **kwargs):
 
 def test_a_changed_file_is_read_again_though_its_times_are_the_same(cache, monkeypatch):
     key = snapshot_reuse._digest_cache_key
-    # As on Windows, where the key has no change time.
     monkeypatch.setattr(snapshot_reuse, "_digest_cache_key", lambda *a: key(*a).rpartition("|")[0])
     assert _share(cache) == [("te.safetensors", A, len(ENCODER))]
     assert cache.target.samefile(cache.source)
@@ -385,7 +377,6 @@ def test_no_hard_links_means_a_download_and_no_long_read(cache, monkeypatch):
 
 
 def test_a_disk_slower_than_the_line_is_left_alone(cache, monkeypatch):
-    # Ten seconds between two looks at the clock.
     clock = SimpleNamespace(monotonic = itertools.count(0, 10).__next__)
     monkeypatch.setattr(shared_files, "time", clock)
     monkeypatch.setattr(snapshot_reuse, "_HASH_CHUNK", MIB)

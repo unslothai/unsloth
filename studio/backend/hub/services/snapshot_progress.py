@@ -602,7 +602,6 @@ def compute_snapshot_progress(
         target_present = None
     downloaded_bytes = completed_bytes + in_progress_bytes
     if force_active and expected_total > 0:
-        # Files that another model already brought are read before anything is fetched.
         checked = _bytes_checked(registry, job_key)
         downloaded_bytes = max(downloaded_bytes, min(downloaded_bytes + checked, expected_total))
     scan_incomplete = bool(scan_errors)
