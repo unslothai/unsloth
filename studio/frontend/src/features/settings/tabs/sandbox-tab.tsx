@@ -82,6 +82,14 @@ const PREP_STATUS_KEYS: Record<HostPrepStatus, TranslationKey | null> = {
 const NOTE_CLASS =
   "max-w-[calc(260px*var(--ui-space-scale,1))] text-right text-xs";
 
+const NOTICE_LINK_CLASS =
+  "font-medium underline underline-offset-2 hover:text-foreground";
+
+const MXC_DIAGNOSTIC_DATA_URL =
+  "https://github.com/microsoft/mxc/blob/main/docs/telemetry.md";
+const MICROSOFT_PRIVACY_URL =
+  "https://privacy.microsoft.com/privacystatement";
+
 function ToolRow({
   label,
   tool,
@@ -1116,6 +1124,28 @@ function OsSandboxSections() {
                     </p>
                   ) : null}
                 </>
+              )}
+              {view.unsupported ? null : (
+                <p className="py-2 text-xs text-muted-foreground leading-relaxed">
+                  {t("settings.sandbox.diagnosticData")}{" "}
+                  <a
+                    href={MXC_DIAGNOSTIC_DATA_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={NOTICE_LINK_CLASS}
+                  >
+                    {t("settings.sandbox.diagnosticDataLink")}
+                  </a>
+                  {" · "}
+                  <a
+                    href={MICROSOFT_PRIVACY_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={NOTICE_LINK_CLASS}
+                  >
+                    {t("settings.sandbox.privacyStatement")}
+                  </a>
+                </p>
               )}
             </SettingsSection>
           ) : null}

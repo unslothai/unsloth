@@ -2723,6 +2723,10 @@ export const tr = {
         "Yerleşik kapsayıcı çalıştığı için bu bilgisayarda gerekli değil.",
       disclosure:
         "Yedek çözüm, her yeniden başlatmadan sonra tekrarlanması gereken tek seferlik bir yönetici adımı (Bu bilgisayarı hazırla) gerektirir. Bir araç çalışırken Unsloth ona gereken klasörlere geçici erişim verir. MXC hâlâ bir önizlemedir, bir güvenlik sınırı değildir.",
+      diagnosticData:
+        "Kod yerleşik kapsayıcıda çalıştığında MXC, her çalıştırmanın ne zaman başladığı, bittiği veya başarısız olduğu gibi tanılama verilerini Microsoft'a gönderir. MXC'de bunu kapatacak bir ayar yoktur.",
+      diagnosticDataLink: "Bu veriler hakkında",
+      privacyStatement: "Microsoft Gizlilik Bildirimi",
       lockedDacl: "UNSLOTH_MXC_ALLOW_DACL_FALLBACK tarafından ayarlandı",
       grantsLabel: "Daha hızlı araç başlatma",
       grantsDescription:

@@ -2744,6 +2744,10 @@ export const nl = {
         "Niet nodig op deze pc, omdat de ingebouwde container werkt.",
       disclosure:
         "Het alternatief vereist een eenmalige stap als beheerder, Deze pc voorbereiden, die na elke herstart moet worden herhaald. Terwijl een tool draait, geeft Unsloth deze tijdelijk toegang tot de mappen die nodig zijn. MXC is nog een preview, geen beveiligingsgrens.",
+      diagnosticData:
+        "Wanneer code in de ingebouwde container draait, stuurt MXC diagnostische gegevens over elke uitvoering naar Microsoft, bijvoorbeeld wanneer die begint, eindigt of mislukt. MXC heeft geen instelling om dit uit te schakelen.",
+      diagnosticDataLink: "Over deze gegevens",
+      privacyStatement: "Privacyverklaring van Microsoft",
       lockedDacl: "Ingesteld door UNSLOTH_MXC_ALLOW_DACL_FALLBACK",
       grantsLabel: "Snellere start van tools",
       grantsDescription:

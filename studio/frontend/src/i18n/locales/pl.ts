@@ -2739,6 +2739,10 @@ export const pl = {
         "Niepotrzebne na tym komputerze, ponieważ wbudowany kontener działa.",
       disclosure:
         "Rozwiązanie zastępcze wymaga jednorazowego kroku administratora, Przygotuj ten komputer, który trzeba powtarzać po każdym ponownym uruchomieniu. Gdy narzędzie działa, Unsloth daje mu tymczasowy dostęp do potrzebnych folderów. MXC jest nadal wersją zapoznawczą, a nie granicą bezpieczeństwa.",
+      diagnosticData:
+        "Gdy kod działa we wbudowanym kontenerze, MXC wysyła do Microsoft dane diagnostyczne o każdym uruchomieniu, na przykład kiedy się zaczyna, kończy lub nie udaje. MXC nie ma ustawienia, które to wyłącza.",
+      diagnosticDataLink: "O tych danych",
+      privacyStatement: "Oświadczenie o ochronie prywatności firmy Microsoft",
       lockedDacl: "Ustawione przez UNSLOTH_MXC_ALLOW_DACL_FALLBACK",
       grantsLabel: "Szybsze uruchamianie narzędzi",
       grantsDescription:

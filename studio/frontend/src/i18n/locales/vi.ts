@@ -2730,6 +2730,10 @@ export const vi = {
         "Không cần thiết trên máy tính này, vì container tích hợp sẵn hoạt động.",
       disclosure:
         "Phương án dự phòng cần một bước quản trị viên một lần, Chuẩn bị máy tính này, và phải lặp lại sau mỗi lần khởi động lại. Khi một công cụ chạy, Unsloth cấp cho nó quyền truy cập tạm thời vào các thư mục cần thiết. MXC vẫn là bản xem trước, không phải là ranh giới bảo mật.",
+      diagnosticData:
+        "Khi mã chạy trong container tích hợp sẵn, MXC gửi cho Microsoft dữ liệu chẩn đoán về mỗi lần chạy, chẳng hạn khi nào lần chạy bắt đầu, kết thúc hoặc thất bại. MXC không có cài đặt để tắt việc này.",
+      diagnosticDataLink: "Về dữ liệu này",
+      privacyStatement: "Điều khoản về quyền riêng tư của Microsoft",
       lockedDacl: "Được đặt bởi UNSLOTH_MXC_ALLOW_DACL_FALLBACK",
       grantsLabel: "Khởi động công cụ nhanh hơn",
       grantsDescription:

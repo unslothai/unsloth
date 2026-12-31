@@ -2726,6 +2726,10 @@ export const id = {
         "Tidak diperlukan di PC ini, karena kontainer bawaan berfungsi.",
       disclosure:
         "Sandbox cadangan memerlukan langkah administrator satu kali, Siapkan PC ini, yang harus diulangi setiap kali komputer dimulai ulang. Saat alat berjalan, Unsloth memberinya akses sementara ke folder yang diperlukannya. MXC masih berupa pratinjau, bukan batas keamanan.",
+      diagnosticData:
+        "Saat kode berjalan di kontainer bawaan, MXC mengirim data diagnostik tentang setiap eksekusi ke Microsoft, misalnya kapan eksekusi dimulai, selesai, atau gagal. MXC tidak memiliki setelan untuk menonaktifkannya.",
+      diagnosticDataLink: "Tentang data ini",
+      privacyStatement: "Pernyataan Privasi Microsoft",
       lockedDacl: "Diatur oleh UNSLOTH_MXC_ALLOW_DACL_FALLBACK",
       grantsLabel: "Alat dimulai lebih cepat",
       grantsDescription:

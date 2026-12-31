@@ -2667,6 +2667,10 @@ export const sv = {
         "Behövs inte på den här datorn, eftersom den inbyggda containern fungerar.",
       disclosure:
         "Reservsandlådan kräver ett engångssteg som administratör, Förbered den här datorn, som måste upprepas efter varje omstart. Medan ett verktyg körs ger Unsloth det tillfällig åtkomst till de mappar det behöver. MXC är fortfarande en förhandsversion, inte en säkerhetsgräns.",
+      diagnosticData:
+        "När kod körs i den inbyggda containern skickar MXC diagnostikdata om varje körning till Microsoft, till exempel när den startar, slutar eller misslyckas. MXC har ingen inställning för att stänga av detta.",
+      diagnosticDataLink: "Om dessa data",
+      privacyStatement: "Microsofts sekretesspolicy",
       lockedDacl: "Inställt av UNSLOTH_MXC_ALLOW_DACL_FALLBACK",
       grantsLabel: "Snabbare verktygsstarter",
       grantsDescription:

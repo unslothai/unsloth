@@ -2740,6 +2740,10 @@ export const es419 = {
         "No hace falta en esta computadora, porque el contenedor integrado funciona.",
       disclosure:
         "La alternativa requiere un paso único de administrador, Preparar esta computadora, que hay que repetir después de cada reinicio. Mientras se ejecuta una herramienta, Unsloth le da acceso temporal a las carpetas que necesita. MXC todavía es una versión preliminar, no un límite de seguridad.",
+      diagnosticData:
+        "Cuando el código se ejecuta en el contenedor integrado, MXC envía a Microsoft datos de diagnóstico sobre cada ejecución, como cuándo comienza, termina o falla. MXC no tiene ninguna configuración para desactivarlo.",
+      diagnosticDataLink: "Acerca de estos datos",
+      privacyStatement: "Declaración de privacidad de Microsoft",
       lockedDacl: "Definido por UNSLOTH_MXC_ALLOW_DACL_FALLBACK",
       grantsLabel: "Inicio más rápido de herramientas",
       grantsDescription:

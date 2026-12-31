@@ -2625,6 +2625,10 @@ export const zhTW = {
       optInNotNeeded: "這部電腦不需要，因為內建容器可正常運作。",
       disclosure:
         "備援沙箱需要執行一次系統管理員步驟「準備這部電腦」，且每次重新開機後都必須重複執行。工具執行期間，Unsloth 會暫時授予它所需資料夾的存取權。MXC 仍為預覽版，並非安全邊界。",
+      diagnosticData:
+        "程式碼在內建容器中執行時，MXC 會將每次執行的診斷資料傳送給 Microsoft，例如執行何時開始、結束或失敗。MXC 沒有可關閉此功能的設定。",
+      diagnosticDataLink: "關於這些資料",
+      privacyStatement: "Microsoft 隱私權聲明",
       lockedDacl: "由 UNSLOTH_MXC_ALLOW_DACL_FALLBACK 設定",
       grantsLabel: "加快工具啟動",
       grantsDescription:

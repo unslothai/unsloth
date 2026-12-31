@@ -2628,6 +2628,10 @@ export const he = {
       optInNotNeeded: "לא נדרש במחשב זה, כי הקונטיינר המובנה עובד.",
       disclosure:
         "ארגז החול החלופי דורש שלב חד-פעמי של מנהל מערכת, 'הכן מחשב זה', שיש לחזור עליו אחרי כל הפעלה מחדש. בזמן שכלי רץ, Unsloth מעניק לו גישה זמנית לתיקיות שהוא צריך. MXC עדיין בתצוגה מקדימה, ואינו גבול אבטחה.",
+      diagnosticData:
+        "כשקוד רץ בקונטיינר המובנה, MXC שולח ל-Microsoft נתוני אבחון על כל הרצה, כמו מתי היא מתחילה, מסתיימת או נכשלת. ל-MXC אין הגדרה לכיבוי השליחה.",
+      diagnosticDataLink: "על הנתונים האלה",
+      privacyStatement: "הצהרת הפרטיות של Microsoft",
       lockedDacl: "הוגדר על ידי UNSLOTH_MXC_ALLOW_DACL_FALLBACK",
       grantsLabel: "הפעלה מהירה יותר של כלים",
       grantsDescription:

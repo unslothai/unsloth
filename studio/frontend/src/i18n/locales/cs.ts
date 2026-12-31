@@ -2728,6 +2728,10 @@ export const cs = {
         "Na tomto počítači není potřeba, protože integrovaný kontejner funguje.",
       disclosure:
         "Záložní sandbox vyžaduje jednorázový krok s oprávněním správce, Připravit tento počítač, který je nutné opakovat po každém restartu. Během běhu nástroje mu Unsloth udělí dočasný přístup ke složkám, které potřebuje. MXC je stále jen ve verzi preview a nepředstavuje bezpečnostní hranici.",
+      diagnosticData:
+        "Když kód běží v integrovaném kontejneru, MXC odesílá Microsoftu diagnostická data o každém spuštění, například kdy začne, skončí nebo selže. MXC nemá nastavení, kterým by se to dalo vypnout.",
+      diagnosticDataLink: "O těchto datech",
+      privacyStatement: "Prohlášení společnosti Microsoft o zásadách ochrany osobních údajů",
       lockedDacl: "Nastaveno proměnnou UNSLOTH_MXC_ALLOW_DACL_FALLBACK",
       grantsLabel: "Rychlejší spouštění nástrojů",
       grantsDescription:
