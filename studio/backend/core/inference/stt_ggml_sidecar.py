@@ -106,7 +106,6 @@ _TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 
 
 def _transcribe_timeout(duration: Optional[float]) -> float:
-    # One request covers the whole file.
     return max(_TRANSCRIBE_TIMEOUT_SECONDS, 6.0 * (duration or 0))
 
 
