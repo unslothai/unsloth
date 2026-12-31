@@ -859,7 +859,7 @@ class _AsAutoState(threading.local):
     """Per load, for _plan_again_as_auto."""
 
     plan = None  # the _AsAutoPlan that is worked out or started now
-    floor_only = False  # no settings to compare; only check a short drafted launch
+    floor_only = False
     compare = None  # open until the user's own plan was compared
     held = None  # log lines of a plan that may still be replaced
     silent = False  # a trial: nothing is started, written, fetched or said
@@ -8199,8 +8199,7 @@ def _trial_backend(backend):
         _AS_AUTO_PLAN.silent = False
 
 
-# Prompt cache in MiB that stays where Auto's drafted launch has as much: at the shortest context that still pays one
-# saved chat of 32K tokens with its rewind points (NemoChonk), with a longer one more.
+# Prompt cache MiB for one saved 32K chat with rewind points (NemoChonk): at the shortest context, then a longer one.
 _DRAFT_CTX_FLOOR_SAVED_CHATS_MIB = (640, 1024)
 
 
@@ -8210,8 +8209,7 @@ def _draft_ctx_floor_enabled() -> bool:
 
 
 def _draft_ctx_is_auto(intent: GgufLoadIntent, env: Mapping[str, str]) -> bool:
-    # Studio resolves local sidecars into the intent even on Auto. The mode,
-    # depth and llama-server overrides tell us whether the user chose one.
+    # Studio resolves sidecars into the intent even on Auto, so only the mode, depth and overrides show a user choice.
     args = intent.extra_args
     return bool(
         not intent.n_ctx
@@ -8267,8 +8265,6 @@ def _plan_again_as_auto(load: Callable):
             """The plan to start in place of the user's own, None to go on with that one."""
             _AS_AUTO_PLAN.compare = None
             _AS_AUTO_PLAN.floor_only = False
-            # Price the whole launch, not just the file: slots, KV and the fitter all change.
-            # Try ngram-mod only if its verification rows also fit the context we just won.
             plain = None
             if draft_floor and plan.own.drafter and 0 < plan.own.ctx < _DRAFTER_TRIM_CTX_FLOOR:
                 # Under half as much again, the drafter's speed is worth more than the context.
