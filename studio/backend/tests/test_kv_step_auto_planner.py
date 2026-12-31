@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -204,7 +205,12 @@ def test_an_explicit_context_f16_holds_across_two_cards_is_not_stepped(tmp_path)
         assert _ctx(cmd) == n_ctx and _flag(cmd, "--fit") == "off", cmd
 
 
-def test_autos_own_context_set_by_hand_on_two_cards_keeps_autos_launch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("platform", sorted({sys.platform, "win32"}))
+def test_autos_own_context_set_by_hand_on_two_cards_keeps_autos_launch(
+    tmp_path, monkeypatch, platform
+):
+    here = types.SimpleNamespace(**{**vars(sys), "platform": platform})
+    monkeypatch.setattr(lc, "sys", here)
     two = dict(memory = [(0, 48_000, 49_152), (1, 48_000, 49_152)])
     _, auto = _plan(tmp_path / "auto", 20, backend_kwargs = two)
     typed, cmd = _plan(tmp_path / "typed", 20, n_ctx = _ctx(auto), backend_kwargs = two)
