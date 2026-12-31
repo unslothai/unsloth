@@ -39,6 +39,7 @@ import {
   CONVERT_EXPIRED_MESSAGE,
   RECORDING_GONE,
   REFERENCE_EXPIRED_MESSAGE,
+  sourceErrorOf,
 } from "./audio-source-state";
 import type { RunGeneration } from "./use-generation-run";
 import { useReferenceTranscribe } from "./use-reference-transcribe";
@@ -232,14 +233,11 @@ export function useConvertGeneration({
     source,
     sourceBusy: sourceBusy(sourceStatus),
     sourceExpired,
-    sourceError: sourceStatus.phase === "error" ? sourceStatus.message : null,
+    sourceError: sourceErrorOf(source, sourceStatus),
     target: builtinTarget ? null : target,
     targetBusy: sourceBusy(targetStatus),
     targetExpired: !builtinTarget && targetExpired,
-    targetError:
-      !builtinTarget && targetStatus.phase === "error"
-        ? targetStatus.message
-        : null,
+    targetError: builtinTarget ? null : sourceErrorOf(target, targetStatus),
     builtinVoice,
     caps,
     mode,

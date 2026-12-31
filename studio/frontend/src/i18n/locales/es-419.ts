@@ -7194,6 +7194,7 @@ export const es419 = {
       descriptionPlaceholder: "{{char}} es un farero jubilado que...",
       greetings: "Saludos",
       greetingsHint: "Cómo empieza un chat nuevo.",
+      greetingsOpenWith: "Los chats nuevos empiezan con “{greeting}”. Las flechas de abajo cambian a los demás.",
       mainGreeting: "Principal",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Agregar un saludo",
@@ -8056,6 +8057,7 @@ export const es419 = {
         "{count} se adjuntarán cuando se cargue un modelo que pueda leerlos.",
       openFilesFailed: "No se pudieron abrir los archivos",
       editImageFailed: "No se pudo abrir la imagen para editarla",
+      notChatModel: "{name} no es un modelo de chat",
       speechModel: "{name} es un modelo de voz",
       speechModelDescription:
         "Selecciónalo en el menú de modelos de la página Audio.",

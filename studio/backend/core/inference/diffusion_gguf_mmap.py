@@ -163,7 +163,9 @@ def refuse_cast_without_ram(path: Any, dtype: Any) -> None:
 
     try:
         room = linux_host_room_mib() if gguf_mmap_enabled() else None
-        if room is None or sum(room) >= os.path.getsize(path) >> 20:
+        # bf16 and fp16 weights double when they become float32
+        most = os.path.getsize(path) * max(1, dtype.itemsize // 2)
+        if room is None or sum(room) >= most >> 20:
             return
         need = _cast_mib(path, dtype)
         better = "The BF16 file of the same model" if "bfloat16" in str(dtype) else "A Q8_0 file"

@@ -3069,10 +3069,10 @@ class InferenceOrchestrator:
         request_cancel_event: Optional[threading.Event] = None,
         device: Optional[str] = None,
         **options,
-    ) -> None:
+    ) -> Optional[Callable[[], None]]:
         """``device`` is the user's audio device preference (``auto``/``cpu``/``gpu``)."""
         from core.inference import stt_registry
-        stt_registry.load(model, engine, request_cancel_event, device = device, **options)
+        return stt_registry.load(model, engine, request_cancel_event, device = device, **options)
 
     def unload_stt_model(
         self,

@@ -178,7 +178,7 @@ export const guessSeconds = (parts: readonly StoryPart[]) =>
     0,
   );
 
-function digest(text: string): string {
+export function digest(text: string): string {
   let a = 2166136261;
   let b = 5381;
   for (let i = 0; i < text.length; i += 1) {

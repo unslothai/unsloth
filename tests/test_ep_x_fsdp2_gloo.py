@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -85,6 +86,7 @@ if rank == 0:
         optim = type(getattr(trainer.optimizer, "optimizer", trainer.optimizer)).__name__.lower(),
     )))
 if dist.is_initialized():
+    dist.barrier()  # rank 0 hosts the store the other ranks still read after a save
     dist.destroy_process_group()
 sys.stdout.flush()
 sys.stderr.flush()
@@ -195,18 +197,25 @@ def _run(
                 cwd = out,
             )
         )
+    deadline = time.monotonic() + 900
     try:
-        codes = [p.wait(timeout = 900) for p in procs]
+        while time.monotonic() < deadline:
+            codes = [p.poll() for p in procs]
+            if None not in codes or any(codes):  # the first failure ends the others
+                break
+            time.sleep(0.2)
     finally:
         for p in procs:
             if p.poll() is None:
                 p.kill()
+                p.wait()
         text = ""
         for log in logs:
             log.seek(0)
             text += log.read()[-4000:]
             log.close()
-    assert not any(codes), text
+    codes = [p.returncode for p in procs]
+    assert not any(codes), f"exit codes {codes}\n{text}"
     return json.loads((out / f"{name}.json").read_text())
 
 

@@ -486,3 +486,36 @@ def test_mlx_ocr_indexes_only_the_answer(monkeypatch):
     Image.new("RGB", (4, 4)).save(png := io.BytesIO(), format = "PNG")
     pages = {1: png.getvalue(), 2: png.getvalue()}
     assert captioner.ocr_pages(pages, endpoint = (captioner._IN_PROCESS, "vlm")) == {1: "Total"}
+
+
+def test_vision_complete_records_the_loaded_model_once(monkeypatch):
+    from types import SimpleNamespace
+
+    import httpx
+    import routes.inference as inference_route
+    from storage import api_usage_db
+
+    backend = SimpleNamespace(model_identifier = "sample/vision")
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    entries = []
+    monkeypatch.setattr(api_usage_db, "enqueue_api_usage", entries.append)
+
+    def complete(url, **kwargs):
+        backend.model_identifier = "sample/next"
+        return httpx.Response(
+            200,
+            request = httpx.Request("POST", url),
+            json = {
+                "choices": [{"message": {"content": "page"}}],
+                "usage": {"prompt_tokens": 900, "completion_tokens": 40},
+            },
+        )
+
+    monkeypatch.setattr(httpx, "post", complete)
+    assert (
+        captioner._vision_complete("http://x", "local", b"i", prompt = "p", timeout = 5, max_tokens = 80)
+        == "page"
+    )
+    assert [(e.model, e.endpoint, e.total_tokens) for e in entries] == [
+        ("sample/vision", "/v1/chat/completions", 940)
+    ]
