@@ -10445,9 +10445,11 @@ def _tp_load_from_checkpoint(
     _release_inference_replica(self.model, target)
     payload = _tp_resume_payload(self, resume_from_checkpoint)
     if payload is _PORTABLE:
-        from .portable_resume import portable_load_weights
+        from .portable_resume import portable_load_weights, rescored_reference
 
-        n = portable_load_weights(target, resume_from_checkpoint)
+        best = self.__dict__.get("_unsloth_tp_best_load")
+        with contextlib.nullcontext() if best else rescored_reference(self):
+            n = portable_load_weights(target, resume_from_checkpoint)
         _print_rank0(
             f"Unsloth: parallel resume: every rank took its slices of {n} trainable tensors from "
             f"{resume_from_checkpoint}'s 1-GPU adapter."
@@ -10461,6 +10463,9 @@ def _tp_load_from_checkpoint(
             if p.requires_grad and p is not copy:
                 local = p._local_tensor if _is_dtensor(p) else p
                 local.copy_(payload["trainables"][name].to(local.device))
+    if not self.__dict__.get("_unsloth_tp_best_load"):
+        from .portable_resume import restore_reference_adapter
+        restore_reference_adapter(self, resume_from_checkpoint)
     _print_rank0(
         f"Unsloth: tensor parallel resume: every rank restored its local shards from {resume_from_checkpoint}."
     )
