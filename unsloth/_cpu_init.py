@@ -1489,7 +1489,11 @@ def _install_cpu_label_smoothing_shift(trainer_cls):
 
 try:
     from transformers import Trainer as _HFTrainer
+
     _install_cpu_label_smoothing_shift(_HFTrainer)
+    _load_by_file(
+        "_cpu_ddp_defaults", "models", "_ddp_defaults.py"
+    ).patch_trainer_evaluation_before_train(_HFTrainer)
     del _HFTrainer
 except ImportError:
     pass
