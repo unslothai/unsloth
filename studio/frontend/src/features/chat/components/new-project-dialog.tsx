@@ -96,6 +96,7 @@ export function NewProjectDialog({
       inputImeHandlers(nameImeRef.current).onCompositionStart(),
     onCompositionEnd: (event: { timeStamp: number }) =>
       inputImeHandlers(nameImeRef.current).onCompositionEnd(event),
+    onKeyUp: (event: { key: string }) => inputImeHandlers(nameImeRef.current).onKeyUp(event),
   };
   // Uploads outlive this component; never send a user who navigated away into the new project.
   const mounted = useRef(true);

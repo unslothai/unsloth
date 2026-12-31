@@ -1976,7 +1976,9 @@ def _composed_layout(size: int):
 def _settle_and_check(layout, trainer_cls, model, config, backend, peft_config) -> None:
     from .parallel_capabilities import check_layout, settle_pipeline_moe_defaults
     if layout.pp <= 1:  # a pipeline settles in Trainer.__init__
-        settle_pipeline_moe_defaults(layout, trainer_cls, model, config, backend, peft_config)
+        settle_pipeline_moe_defaults(
+            layout, trainer_cls, model, config, cp_backend = backend, peft_config = peft_config
+        )
     check_layout(layout, trainer_cls, model, config, cp_backend = backend, peft_config = peft_config)
 
 

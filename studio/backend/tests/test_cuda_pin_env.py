@@ -506,7 +506,7 @@ class _Warnings:
 
 # The first step of the planner, and one just before it prices the devices.
 @pytest.mark.parametrize("step", ["_gguf_read_bytes", "_sysmem_fallback_risk"])
-@pytest.mark.parametrize("launch", ["plain", "qwen4", "parked_chats"])
+@pytest.mark.parametrize("launch", ["plain", "qwen4", "parked_chats", "nemochonk"])
 def test_spawn_survives_gpu_selection_failure(tmp_path, monkeypatch, step, launch):
     """The launch reads values the planner sets, so each needs one before a planner throw (#28908)."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -514,8 +514,10 @@ def test_spawn_survives_gpu_selection_failure(tmp_path, monkeypatch, step, launc
     from test_llama_cpp_placement import _backend, _launch
 
     backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24000, 24000)])
-    n_parallel, extra_args = 1, None
-    if launch == "qwen4":
+    n_parallel, extra_args, n_ctx = 1, None, 0
+    if launch == "nemochonk":
+        backend._architecture, n_ctx = "nemochonk", 8192
+    elif launch == "qwen4":
         backend._is_qwen4_model = lambda _path: True
         backend._mtp_draft_gpu_backend = lambda _binary: "cuda"
     elif launch == "parked_chats":
@@ -547,7 +549,7 @@ def test_spawn_survives_gpu_selection_failure(tmp_path, monkeypatch, step, launc
         backend,
         gguf,
         speculative_type = "off",
-        n_ctx = 0,
+        n_ctx = n_ctx,
         n_parallel = n_parallel,
         extra_args = extra_args,
     )
