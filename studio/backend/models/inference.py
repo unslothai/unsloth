@@ -9619,6 +9619,7 @@ class ConnectedVideoModelsResponse(BaseModel):
 class VideoFileSettings(BaseModel):
     settings: Optional[Dict[str, Any]] = None
     source: Optional[Literal["unsloth", "comfyui"]] = None
+    notes: List[str] = Field(default_factory = list)
 
 
 class VideoLoadProgressResponse(BaseModel):

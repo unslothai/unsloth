@@ -323,6 +323,7 @@ import {
 } from "@/lib/recipe-precision";
 import { ggufQuantLabel, h3TaskOfFile } from "@/features/model-picker";
 import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
+import { notAppliedNote } from "@/features/images/lib/image-metadata";
 import { loadedSpeedControls } from "@/features/images/lib/loaded-controls";
 import { loraFuseLabel } from "@/features/images/lib/lora-fuse";
 import { reseedAction } from "@/lib/failed-load-reseed";
@@ -2504,7 +2505,7 @@ function VideoGenerator({
   const importSettings = useCallback(
     async (file: File) => {
       try {
-        const { settings } = await readVideoSettings(file);
+        const { settings, notes = [] } = await readVideoSettings(file);
         if (!settings) {
           toast.error("No settings found in this video", {
             description: "Clips made in Unsloth or ComfyUI keep theirs, unless another app has saved them again.",
@@ -2512,6 +2513,9 @@ function VideoGenerator({
           return;
         }
         restoreSettings(settings);
+        if (notes.length > 0) {
+          toast.warning("Some settings in this clip were not applied", { description: notAppliedNote(notes) });
+        }
       } catch (error) {
         toast.error("Could not read the video", {
           description: error instanceof Error ? error.message : undefined,

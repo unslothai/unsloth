@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import struct
 from typing import Any, BinaryIO, Iterator, Optional
 
@@ -290,19 +291,21 @@ def _json(text: Any) -> Any:
         return None
 
 
-def read_settings(src: BinaryIO) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+def read_settings(src: BinaryIO) -> tuple[Optional[dict[str, Any]], Optional[str], list[str]]:
+    """The settings, whose they are, and what of a clip of another program does not come over."""
     try:
         tags = _container_tags(src)
         comment = _json(tags.get("comment"))
         comment = comment if isinstance(comment, dict) else {}
         if settings := checked_settings(comment.get(_ROOT)):
-            return settings, "unsloth"
+            return settings, "unsloth", []
         graph = _json(tags.get("prompt") or comment.get("prompt"))
-        if settings := checked_settings(_comfy_settings(graph)):
-            return settings, "comfyui"
+        found = _comfy_settings(graph)
+        if settings := checked_settings(found):
+            return settings, "comfyui", _checked(found["notes"], ("names",))
     except Exception as exc:  # noqa: BLE001 -- a stranger's file: unreadable means no settings
         logger.info("video_metadata.unreadable: %s", type(exc).__name__)
-    return None, None
+    return None, None, []
 
 
 _COMFY_SAMPLERS = (
@@ -312,42 +315,166 @@ _COMFY_SAMPLERS = (
     "SamplerCustomAdvanced",
     "WanVideoSampler",
 )
-_COMFY_TEXT = ("text", "t5xxl", "clip_l", "positive_prompt", "prompt", "value", "string")
+# The same rules as parseComfyPrompt of the Images page; tests/fixtures/workflow_texts.json holds both to them.
+_COMFY_TEXT = (
+    *("text", "text_g", "t5xxl", "clip_g", "clip_l", "text_l", "mt5xl", "bert"),
+    *("prompt", "positive_prompt"),
+)
+_COMFY_CARRIERS = ("text", "string", "value", "prompt", "source")
 _COMFY_MODEL = ("unet_name", "ckpt_name", "model_name", "model")
 _COMFY_HOPS = 8
+_LORA_FILES = (".safetensors", ".gguf", ".ckpt", ".pt", ".bin")
+_LORA_TAG = re.compile(r"<(?:lora|lyco|locon|loha|lokr):([^<>:]{1,300})", re.IGNORECASE)
+_LORAS_NAMED, _LORA_NAME_MAX = 16, 120
 
 
 def _comfy_settings(graph: Any) -> dict[str, Any]:
     if not isinstance(graph, dict):
         return {}
 
-    def inputs_of(link: Any) -> Optional[dict]:
+    def node_at(link: Any) -> dict:
         if not isinstance(link, list) or not link or not isinstance(link[0], (str, int)):
-            return None
+            return {}
         node = graph.get(str(link[0]))
-        inputs = node.get("inputs") if isinstance(node, dict) else None
-        return inputs if isinstance(inputs, dict) else None
+        return node if isinstance(node, dict) and isinstance(node.get("inputs"), dict) else {}
+
+    def source(link: Any) -> Any:
+        """A switch with a readable setting stands for the input it lets through."""
+        for _ in range(_COMFY_HOPS):
+            node = node_at(link)
+            if node.get("class_type") != "ComfySwitchNode":
+                break
+            on = node["inputs"].get("switch")
+            if (setting := node_at(on)).get("class_type") == "PrimitiveBoolean":
+                on = setting["inputs"].get("value")
+            if not isinstance(on, bool):
+                break
+            link = node["inputs"].get("on_true" if on else "on_false")
+        return link
+
+    def inputs_of(link: Any) -> Optional[dict]:
+        return node_at(source(link)).get("inputs")
 
     def value(given: Any, names: tuple[str, ...]) -> Any:
         for _ in range(_COMFY_HOPS):
+            given = source(given)
             linked = inputs_of(given)
             if linked is None:
                 return None if isinstance(given, list) else given
             given = next((linked[name] for name in names if name in linked), None)
         return None
 
-    def prompt_of(link: Any) -> Any:
-        for _ in range(_COMFY_HOPS):
-            linked = inputs_of(link)
-            if linked is None:
+    def text_at(given: Any, depth: int = 0) -> Optional[str]:
+        """Only a text that arrives as it is written: a node that changes or generates it gives none."""
+        given = source(given)
+        if isinstance(given, str):
+            return given
+        node = node_at(given)
+        if not node or depth > 6:
+            return None
+        inputs = node["inputs"]
+        if node.get("class_type") == "StringConcatenate":
+            parts = (inputs.get("string_a"), inputs.get("delimiter", ""), inputs.get("string_b"))
+            texts = [text_at(part, depth + 1) for part in parts]
+            if None in texts or sum(map(len, texts)) > _TEXT[1]:
                 return None
-            for name in _COMFY_TEXT:
-                text = value(linked.get(name), _COMFY_TEXT)
-                if isinstance(text, str) and text.strip():
-                    return text
-            side = "negative" if len(link) > 1 and link[1] == 1 else "positive"
-            link = linked.get(side, linked.get("conditioning"))
+            return "".join(texts)
+        carried = [(name, item) for name, item in inputs.items() if not isinstance(item, bool)]
+        if len(carried) != 1 or carried[0][0] not in _COMFY_CARRIERS:
+            return None
+        return text_at(carried[0][1], depth + 1)
+
+    def texts_of(link: Any, hops: list[int]) -> Optional[list[str]]:
+        """The texts behind a conditioning, in order; None when the way to them is not certain."""
+        while hops:
+            hops.pop()
+            link = source(link)
+            node = node_at(link)
+            if not node:
+                return None
+            inputs = node["inputs"]
+            if node.get("class_type") == "ConditioningZeroOut":
+                return []
+            for pair in (
+                ("conditioning_1", "conditioning_2"),
+                ("conditioning_to", "conditioning_from"),
+            ):
+                if all(inputs_of(inputs.get(side)) for side in pair):
+                    both = [texts_of(inputs[side], hops) for side in pair]
+                    return None if None in both else list(dict.fromkeys(both[0] + both[1]))
+            # Two outputs: the first is the positive side, the second the negative one.
+            output = link[1] if len(link) > 1 else 0
+            side, names = {
+                0: ("positive", _COMFY_TEXT),
+                1: ("negative", ("negative_prompt",)),
+            }.get(output, ("", ()))
+            written = [name for name in names if name in inputs]
+            behind = inputs.get("conditioning", inputs.get(side))
+            if inputs_of(behind) is None:
+                texts = [text_at(inputs[name]) for name in written]
+                if not texts or None in texts:
+                    return None
+                return [next((text for text in texts if text.strip()), "")]
+            if written:
+                return None
+            link = behind
         return None
+
+    def read_texts(link: Any) -> Optional[list[str]]:
+        texts = texts_of(link, [0] * 200)
+        return None if texts is None else [text for text in texts if text.strip()]
+
+    listed: set[int] = set()
+
+    def loras_in(given: Any, key: str = "") -> list[str]:
+        """The LoRAs that a loader of an add-on names, without those that are switched off."""
+        is_lora = "lora" in key.lower()
+        if isinstance(given, str):
+            if is_lora and given.lower().endswith(_LORA_FILES):
+                return [given]
+            return [name.strip() for name in _LORA_TAG.findall(given)]
+        if (linked := inputs_of(given)) is not None:
+            if id(linked) in listed or not is_lora:
+                return []
+            listed.add(id(linked))
+            return loras_in(linked, key)
+        if isinstance(given, list):
+            return [name for item in given for name in loras_in(item, key)]
+        if not isinstance(given, dict) or given.get("on") is False or given.get("active") is False:
+            return []
+        names, count = [], given.get("lora_count")
+        for name, item in given.items():
+            number = re.search(r"_(\d{1,4})$", name)
+            if number and given.get(f"switch_{number[1]}") == "Off":
+                continue
+            if number and isinstance(count, int) and int(number[1]) > count:
+                continue
+            names += loras_in(item, f"{key} {name}")
+        return names
+
+    walked: set[int] = set()
+    loras: list[tuple[str, str]] = []
+
+    def model_of(link: Any) -> Optional[str]:
+        """The model file behind a sampler; the LoRAs on the way to it go into loras."""
+        model, found = None, []
+        while model is None and (node := node_at(source(link))) and id(node) not in walked:
+            walked.add(id(node))
+            inputs = node["inputs"]
+            if node.get("class_type") not in ("LoraLoader", "LoraLoaderModelOnly"):
+                found += [(name, "") for name in loras_in(inputs)]
+            else:
+                name = value(inputs.get("lora_name"), ("value",))
+                weight = value(inputs.get("strength_model"), ("value",))
+                if not isinstance(name, str):
+                    found.append(("of a loader that could not be read", ""))
+                elif weight or value(inputs.get("strength_clip"), ("value",)):
+                    known = weight and isinstance(weight, (int, float))
+                    found.append((name, f"strength {weight:g}, " if known else ""))
+            model = next((inputs[n] for n in _COMFY_MODEL if isinstance(inputs.get(n), str)), None)
+            link = inputs.get("model")
+        loras.extend(reversed(found))
+        return model
 
     def first(names: tuple[str, ...], among: tuple[str, ...]) -> Any:
         for inputs in nodes:
@@ -357,14 +484,18 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
                     return found
         return None
 
-    nodes, sampler, kind = [], None, None
+    nodes, sampler, kind, others = [], None, None, []
     for node in list(graph.values())[:_BOXES_MAX]:
         inputs = node.get("inputs") if isinstance(node, dict) else None
         if not isinstance(inputs, dict):
             continue
         nodes.append(inputs)
-        if sampler is None and node.get("class_type") in _COMFY_SAMPLERS:
+        if node.get("class_type") not in _COMFY_SAMPLERS:
+            continue
+        if sampler is None:
             sampler, kind = inputs, node["class_type"]
+        else:
+            others.append(inputs)
     if sampler is None:
         return {}
     if kind == "SamplerCustomAdvanced":
@@ -377,25 +508,45 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
             "seed": sampler.get("noise"),
             "steps": (inputs_of(sampler.get("sigmas")) or {}).get("steps"),
         }
+    positive, negative = sampler.get("positive"), sampler.get("negative")
+    if isinstance(embeds := sampler.get("text_embeds"), list) and embeds:
+        # One output that carries both texts.
+        positive, negative = embeds, [embeds[0], 1]
+    guidance = value(sampler.get("cfg"), ("cfg", "value"))
+    texts, unwanted = read_texts(positive) or [], read_texts(negative)
+    prompt = _checked("\n".join(texts), _TEXT)
+    notes = []
+    if not prompt:
+        notes.append("prompt (no text could be read, the text in the box is kept)")
+    elif len(texts) > 1:
+        notes.append(f"prompt (joined from {len(texts)} texts of the workflow)")
+    if unwanted is None and inputs_of(negative) and guidance != 1:
+        notes.append("negative prompt (could not be read)")
     out = {
-        "prompt": prompt_of(sampler.get("positive", sampler.get("text_embeds"))),
-        "negative_prompt": prompt_of(sampler.get("negative")),
+        "prompt": prompt,
+        "negative_prompt": "\n".join(unwanted or []),
         "seed": value(
             sampler.get("seed", sampler.get("noise_seed")), ("seed", "noise_seed", "value")
         ),
         "steps": value(sampler.get("steps"), ("steps", "value")),
-        "guidance": value(sampler.get("cfg"), ("cfg", "value")),
+        "guidance": guidance,
         "width": first(("width",), ("length", "num_frames")),
         "height": first(("height",), ("length", "num_frames")),
         "num_frames": first(("length", "num_frames"), ("length", "num_frames")),
         "fps": first(("fps", "frame_rate"), ("fps", "frame_rate")),
     }
-    link = sampler.get("model")
-    for _ in range(_COMFY_HOPS):
-        linked = inputs_of(link) or {}
-        name = next((linked[n] for n in _COMFY_MODEL if isinstance(linked.get(n), str)), None)
-        if name:
-            out["model"] = name
-            break
-        link = linked.get("model")
+    out["model"] = model_of(sampler.get("model"))
+    for other in others:
+        model_of(other.get("model", (inputs_of(other.get("guider")) or {}).get("model")))
+    if out["model"] is None:
+        named = {name for name, _ in loras}
+        rest = [name for inputs in nodes for name in loras_in(inputs)]
+        loras.extend((name, "") for name in dict.fromkeys(rest) if name not in named)
+    for name, strength in loras[:_LORAS_NAMED]:
+        if len(name) > _LORA_NAME_MAX:
+            name = f"{name[: _LORA_NAME_MAX - 3]}..."
+        notes.append(f"LoRA {name} ({strength}add it by hand)")
+    if len(loras) > _LORAS_NAMED:
+        notes.append(f"{len(loras) - _LORAS_NAMED} more LoRAs (add it by hand)")
+    out["notes"] = notes
     return out
