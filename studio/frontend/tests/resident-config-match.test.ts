@@ -1322,6 +1322,50 @@ test("on one GPU, Manual with Auto layers is the Default load, whichever way the
   );
 });
 
+test("on one GPU, Manual with Auto layers drops the offload flags a model runs with, Default keeps them", () => {
+  const running = (args: string[]) => ({
+    ...DEFAULTS,
+    gpu_memory_mode: "auto" as const,
+    gpu_layers: -1,
+    requested_llama_extra_args: args,
+  });
+  const manual = { ...BLANK, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  assert.equal(matches(running(["-ngl", "0", "--threads", "3"]), manual), false);
+  assert.equal(matches(running(["--threads", "3"]), manual), true);
+  assert.equal(matches(running(["-ngl", "0"]), BLANK), true);
+  const typed = { ...manual, llamaExtraArgs: ["-ngl", "auto"] };
+  assert.equal(matches(running(["-ngl", "auto"]), typed), true);
+});
+
+test("the same Manual config opened again and again loads the model at most once, with any GPU count", (t) => {
+  const card = { shared_memory: false };
+  t.after(() => noteGpuCards([card]));
+  const manual = { ...BLANK, gpuMemoryMode: "manual" as const, gpuLayers: -1 };
+  // What the server reports after such a load; "unknown": it could not count, so Manual stays.
+  const reported = { 0: "auto", 1: "auto", 2: "manual", unknown: "manual" } as const;
+  for (const [cards, mode] of Object.entries(reported)) {
+    noteGpuCards(Array(Number(cards) || 1).fill(card));
+    const picked = cards === "2" ? { ...manual, selectedGpuIds: [0, 1] } : manual;
+    for (const args of [[], ["--threads", "3"], ["-ngl", "0", "--threads", "3"]]) {
+      let running: Parameters<typeof matches>[0] = {
+        ...DEFAULTS,
+        gpu_memory_mode: "auto",
+        gpu_layers: -1,
+        requested_gpu_ids: picked === manual ? null : [0, 1],
+        requested_llama_extra_args: args,
+      };
+      const loads = [1, 2, 3].map(() => {
+        if (matches(running, picked)) return 0;
+        const kept = args.filter((arg) => arg !== "-ngl" && arg !== "0");
+        running = { ...running, gpu_memory_mode: mode, requested_llama_extra_args: kept };
+        return 1;
+      });
+      const first = cards === "2" || args.includes("-ngl") ? 1 : 0;
+      assert.deepEqual(loads, [first, 0, 0], `${cards} GPUs, ${args.join(" ")}`);
+    }
+  }
+});
+
 test("unset GPU layers and CPU MoE layers resolve to Auto and 0", () => {
   const manual = { ...BLANK, gpuMemoryMode: "manual" as const };
   const running = { ...DEFAULTS, gpu_memory_mode: "manual" as const };
