@@ -2221,19 +2221,23 @@ def credit_page_cache(
     total: int,
     device: Any = None,
 ) -> tuple[int, int]:
-    """On a CPU-shared NVIDIA chip (DGX Spark) the driver counts page cache as used; an allocation takes it back."""
+    """On a CPU-shared NVIDIA chip (DGX Spark) or Intel GPU (#28205) the driver counts page cache as used; an allocation takes it back."""
     if sys.platform == "win32":
         return free, total
     try:
         import torch
 
-        props = torch.cuda.get_device_properties(
-            torch.cuda.current_device() if device is None else device
-        )
-        if not (getattr(props, "integrated", False) or getattr(props, "is_integrated", False)):
-            return free, total
+        if str(getattr(device, "type", device)).split(":")[0] == "xpu":
+            from .host_pinning import xpu_is_integrated
+            shared = xpu_is_integrated(device)
+        else:
+            props = torch.cuda.get_device_properties(
+                torch.cuda.current_device() if device is None else device
+            )
+            shared = getattr(props, "integrated", False) or getattr(props, "is_integrated", False)
+            shared = shared and not _torch_is_rocm(torch)
         # WSL2: Windows sets the GPU's share of the RAM aside, and /proc/meminfo describes only the VM.
-        if _torch_is_rocm(torch) or _is_wsl2():
+        if not shared or _is_wsl2():
             return free, total
         free_mib, total_mib = _unified_reclaimable_memory_mib(int(free) >> 20, int(total) >> 20)
     except Exception:
@@ -2377,17 +2381,10 @@ def _windows_commit_headroom_mib() -> Optional[int]:
         return None
 
 
-def xpu_mem_get_info(device: Any = None) -> tuple[int, int]:
-    """Intel graphics on shared RAM: the driver reports MemFree, but an allocation takes the page cache back (#28205)."""
+def xpu_mem_get_info(device: Any = "xpu") -> tuple[int, int]:
     import torch
-
-    free, total = torch.xpu.mem_get_info() if device is None else torch.xpu.mem_get_info(device)
-    from .host_pinning import xpu_is_integrated
-
-    if not sys.platform.startswith("linux") or _is_wsl2() or not xpu_is_integrated():
-        return int(free), int(total)
-    free_mib, total_mib = _unified_reclaimable_memory_mib(int(free) >> 20, int(total) >> 20)
-    return free_mib << 20, total_mib << 20
+    free, total = torch.xpu.mem_get_info(device)
+    return credit_page_cache(int(free), int(total), device)
 
 
 def _xpu_memory() -> tuple[Optional[int], Optional[int]]:

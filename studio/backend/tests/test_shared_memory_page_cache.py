@@ -57,11 +57,20 @@ def test_shared_memory_counts_the_page_cache_as_free(monkeypatch):
     ],
 )
 def test_intel_graphics_on_shared_ram_under_linux(monkeypatch, integrated, system, wsl, free):
-    from core.inference import host_pinning
+    from core.inference import video
+    from utils.hardware import hardware
 
     _card(monkeypatch, integrated = False)
     monkeypatch.setattr(torch.xpu, "mem_get_info", lambda *a: (DRIVER_FREE, TOTAL))
-    monkeypatch.setattr(host_pinning, "xpu_is_integrated", lambda: integrated)
+    ids = {0: 0x7D55 if integrated else 0xE20B, 1: 0xE20B}
+    monkeypatch.setattr(torch.xpu, "is_available", lambda: True)
+    monkeypatch.setattr(
+        torch.xpu,
+        "get_device_properties",
+        lambda d = None: types.SimpleNamespace(
+            device_id = ids[torch.device(d or "xpu").index or 0], total_memory = TOTAL, name = "Arc"
+        ),
+    )
     monkeypatch.setattr(dm.sys, "platform", system)
     monkeypatch.setattr(dm, "_is_wsl2", lambda: wsl)
     assert dm.xpu_mem_get_info() == (free, TOTAL)
@@ -69,8 +78,20 @@ def test_intel_graphics_on_shared_ram_under_linux(monkeypatch, integrated, syste
     assert (memory.free_mib, memory.total_mib) == (free >> 20, TOTAL >> 20)
     from core.inference import diffusion_gguf_dense_cache as dense_cache
 
-    monkeypatch.setattr(torch.xpu, "is_available", lambda: True)
     assert dense_cache.device_memory(torch.device("xpu")) == (free, TOTAL)
+    assert dm.xpu_mem_get_info(torch.device("xpu:1")) == (DRIVER_FREE, TOTAL)  # a card beside it
+
+    monkeypatch.setattr(video, "_user_reserve_bytes", lambda *_a: 0)
+    assert video._request_available_bytes(torch.device("xpu"), torch.xpu) == free
+
+    monkeypatch.setattr(torch.xpu, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.xpu, "memory_allocated", lambda *_a: 0)
+    monkeypatch.setattr(torch.xpu, "memory_reserved", lambda *_a: 0)
+    monkeypatch.setattr(hardware, "get_device", lambda: hardware.DeviceType.XPU)
+    monkeypatch.setattr(hardware, "_torch_get_device_module", lambda: (torch.xpu, "xpu"))
+    assert hardware.get_gpu_memory_info()["free_gb"] == free / GIB
+    rows = hardware._torch_get_per_device_info([0, 1])
+    assert [row["used_gb"] for row in rows] == [(TOTAL - free) / GIB, (TOTAL - DRIVER_FREE) / GIB]
 
 
 def test_the_helper_of_the_loaders_counts_it_too(monkeypatch):
@@ -163,6 +184,7 @@ RAW_READINGS = {
     # These two do decide, but every stored kernel choice is keyed on their code (_RACE_SOURCES, _STEP_SOURCES).
     "diffusion_int8_gemm.py": 2,
     "diffusion_lora_fast.py": 1,
+    "diffusion_memory.py": 1,  # xpu_mem_get_info itself
     "diffusion_rdna_int8_tile_race.py": 1,
     "diffusion_rocm_triton_conv3d.py": 2,
     "diffusion_small_host.py": 1,
@@ -190,7 +212,6 @@ def test_no_loader_or_trainer_reads_the_driver_directly():
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "mem_get_info"
-                and not ast.unparse(node.func.value).endswith("torch.xpu")
             ):
                 found[path.name] = found.get(path.name, 0) + 1
     assert found == RAW_READINGS
