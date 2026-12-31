@@ -41,10 +41,17 @@ def _row_id_matches(row: LocalModelInfo, row_id: str | None) -> bool:
         return True
     if row_id in (row.id, row.load_id, row.inventory_id):
         return True
-    if row.source == "ollama" or not Path(row_id).expanduser().is_absolute():
+    if row.source == "ollama":
         return False
-    wanted = _identity(row_id)
-    return any(candidate and _identity(candidate) == wanted for candidate in (row.id, row.load_id))
+    try:
+        if not Path(row_id).expanduser().is_absolute():
+            return False
+        wanted = _identity(row_id)
+        return any(
+            candidate and _identity(candidate) == wanted for candidate in (row.id, row.load_id)
+        )
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 async def _listed_rows(

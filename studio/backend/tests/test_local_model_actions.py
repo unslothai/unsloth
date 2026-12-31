@@ -379,11 +379,16 @@ def test_reveal_accepts_inactive_custom_hf_cache_snapshot_while_delete_rejects_i
     assert seen == [snapshot]
 
     seen.clear()
-    alt_spelling = str(snapshot).replace("\\", "/")
+    alt_spelling = f"{snapshot.parent.as_posix()}/./{snapshot.name}/"
     assert asyncio.run(actions.reveal_local_model_response(alt_spelling, alt_spelling)) == {
         "status": "ok"
     }
     assert seen == [snapshot]
+
+    for other in (str(tmp_path / "elsewhere"), "~no-such-user/x", f"{snapshot}\x00"):
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(actions.reveal_local_model_response(str(snapshot), other))
+        assert caught.value.status_code == 404
 
     # Deletes reject inactive hf_cache rows; those go through the cache-coordinated delete.
     with pytest.raises(HTTPException) as caught:
