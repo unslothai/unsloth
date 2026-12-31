@@ -1936,7 +1936,7 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
         configs = [
             c for c in (self.config, getattr(self.config, "text_config", None)) if c is not None
         ]
-        dropped = []
+        dropped, swapped = [], []
         if dense_save:
             for c in configs:
                 experts_format = pop_experts_format(c)
@@ -1952,7 +1952,7 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                 }
                 complete = {**supplied, **missing} if missing else supplied
                 if dense_save:
-                    complete = packed_stacks_by_parameter_name(self, complete)
+                    complete = packed_stacks_by_parameter_name(self, complete, swapped)
                 if complete is not supplied:
                     supplied = complete
                     if positional:
@@ -1961,6 +1961,8 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                         kwargs["state_dict"] = supplied
             return super().save_pretrained(*args, **kwargs)
         finally:
+            for module, name, param in swapped:
+                module._parameters[name] = param
             for c, value in dropped:
                 c.unsloth_experts_format = value
             _ENGRAM_FULL_SAVE[0] -= 1
