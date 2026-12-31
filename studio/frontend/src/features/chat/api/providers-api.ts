@@ -94,6 +94,13 @@ export interface ProviderModelReasoningInfo {
   default_effort?: string | null;
   default_enabled?: boolean | null;
   preserve_thinking_default?: boolean | null;
+  supports_preserve_thinking?: boolean | null;
+}
+
+export interface CustomEngineInfo {
+  engine: string | null;
+  style: string | null;
+  reasoning: boolean;
 }
 
 export interface ProviderModelCapabilityInfo {
@@ -569,6 +576,29 @@ export async function listProviderModelCapabilities(payload: {
       }),
     });
     return parseJsonOrThrow<ProviderModelCapabilityInfo[]>(response);
+  });
+}
+
+export async function detectCustomEngine(payload: {
+  providerId?: string | null;
+  apiKey: string;
+  baseUrl: string | null;
+  extraHeaders?: Record<string, string>;
+}): Promise<CustomEngineInfo> {
+  return withApiKeyEncryptionRetry(payload.apiKey, async (encryptedApiKey) => {
+    const response = await authFetch("/api/providers/custom-engine", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider_type: "custom",
+        provider_id: payload.providerId ?? null,
+        encrypted_api_key: encryptedApiKey,
+        base_url: payload.baseUrl,
+        api_type: "chat_completions",
+        ...(payload.extraHeaders ? { extra_headers: payload.extraHeaders } : {}),
+      }),
+    });
+    return parseJsonOrThrow<CustomEngineInfo>(response);
   });
 }
 

@@ -70,7 +70,8 @@ def test_tool_transport_reasoning_policy(provider, value):
         provider_type = provider, base_url = "http://localhost:8080/v1", api_key = ""
     )
     transport = OAICompatTransport(client, model = "test", preserve_thinking = value)
-    assert transport.preserves_reasoning is (provider in ("llama_cpp", "vllm", "unsloth_studio"))
+    always = provider in ("llama_cpp", "vllm", "unsloth_studio")
+    assert transport.preserves_reasoning is (always or value is True)
 
 
 def _sse(delta = None, finish = None) -> bytes:
@@ -149,7 +150,8 @@ def test_tool_round_thinking_reaches_the_next_request(monkeypatch, provider, pre
     assert len(bodies) == 2
     [replayed] = [m for m in bodies[1]["messages"] if m.get("role") == "assistant"]
     assert replayed["tool_calls"][0]["function"]["name"] == "web_search"
-    expected = None if provider == "custom" else "Search x first, then y."
+    dropped = provider == "custom" and preserve is not True
+    expected = None if dropped else "Search x first, then y."
     assert replayed.get("reasoning_content") == expected
     if provider == "vllm":
         assert replayed["reasoning"] == expected
