@@ -5294,6 +5294,8 @@ export const nl = {
         statusUnavailable:
           "De verbindingsstatus kon niet bij Cloudflare worden gecontroleerd. Probeer het later opnieuw.",
         credentials: "De opgeslagen inloggegevens zijn onleesbaar of ongeldig.",
+        encryption:
+          "Versleuteling is niet beschikbaar. De opgeslagen inloggegevens zijn niet gewijzigd.",
         generic:
           "De bewerking is mislukt. Controleer je verbinding en probeer het opnieuw.",
       },
@@ -5304,7 +5306,7 @@ export const nl = {
       allowToolCalls: "Toolaanroepen toestaan",
       title: "Extern en LAN",
       description:
-        "Bereik deze Unsloth vanaf je andere apparaten, via je lokale netwerk of een tijdelijke openbare URL.",
+        "Bereik deze Unsloth vanaf je andere apparaten, via je lokale netwerk of een Cloudflare-URL.",
     },
     apiKeys: {
       requestUsage: {

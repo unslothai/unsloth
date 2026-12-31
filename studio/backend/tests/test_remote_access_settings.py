@@ -144,7 +144,7 @@ def test_unavailable_tunnel_storage_blocks_start_but_allows_stop(
     _online(connector)
     state = _state()
 
-    def unavailable(*args):
+    def unavailable(*args, **kwargs):
         raise sqlite3.OperationalError("database is locked")
 
     with monkeypatch.context() as patch:
@@ -165,6 +165,35 @@ def test_unavailable_tunnel_storage_blocks_start_but_allows_stop(
         assert not status["can_start"]
         assert status["configuration_error"] == error
     assert remote_access.remote_access_status(state)["can_start"]
+
+
+@pytest.mark.parametrize("method", ["token", "automatic"])
+def test_named_setup_leaves_unavailable_encryption_to_the_503_handler(
+    monkeypatch, tunnel_globals, method
+):
+    from storage import credential_secrets
+    from utils.encryption_support import EncryptionUnavailable
+
+    _shared_setup_1(monkeypatch)
+    cloudflare_tunnel.stop_studio_tunnel()
+    cloudflare_tunnel.open_studio_tunnel_lifecycle()
+    named.set_mode("named")
+    request = SimpleNamespace(app = SimpleNamespace(state = _state()))
+
+    def unavailable():
+        raise EncryptionUnavailable("Windows blocked a library")
+
+    monkeypatch.setattr(credential_secrets, "require_encryption", unavailable)
+    with pytest.raises(EncryptionUnavailable):
+        if method == "token":
+            payload = routes.RemoteAccessConfigPayload(
+                mode = "named", hostname = "studio.example.com", token = "secret-token"
+            )
+            routes.update_remote_access_config(request, payload, "admin", None)
+        else:
+            payload = routes.NamedTunnelSetupPayload(hostname = "studio.example.com")
+            routes.setup_named_tunnel(request, payload, "admin", None)
+    assert named.load_bundle() is None
 
 
 def test_revoked_owner_session_cannot_change_a_tunnel(monkeypatch, tunnel_globals):

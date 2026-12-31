@@ -5019,6 +5019,8 @@ export const es = {
           "No se pudo consultar el estado de la conexión en Cloudflare. Inténtalo más tarde.",
         credentials:
           "Las credenciales guardadas no se pueden leer o no son válidas.",
+        encryption:
+          "El cifrado no está disponible. Las credenciales guardadas no han cambiado.",
         generic: "La operación falló. Comprueba tu conexión y reintenta.",
       },
     },

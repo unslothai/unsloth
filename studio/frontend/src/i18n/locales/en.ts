@@ -4991,6 +4991,8 @@ export const en = {
         statusUnavailable:
           "The connection status could not be checked with Cloudflare. Try again later.",
         credentials: "The saved credentials cannot be read or are invalid.",
+        encryption:
+          "Encryption is unavailable. Saved credentials are unchanged.",
         generic: "The operation failed. Check your connection and retry.",
       },
     },

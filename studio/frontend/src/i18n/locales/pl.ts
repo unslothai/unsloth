@@ -5299,6 +5299,8 @@ export const pl = {
           "Nie udało się sprawdzić stanu połączenia w Cloudflare. Spróbuj ponownie później.",
         credentials:
           "Zapisanych danych uwierzytelniających nie można odczytać lub są nieprawidłowe.",
+        encryption:
+          "Szyfrowanie jest niedostępne. Zapisane dane uwierzytelniające nie uległy zmianie.",
         generic:
           "Operacja nie powiodła się. Sprawdź połączenie i spróbuj ponownie.",
       },
@@ -5309,7 +5311,7 @@ export const pl = {
       allowToolCalls: "Zezwól na wywołania narzędzi",
       title: "Zdalnie i LAN",
       description:
-        "Uzyskaj dostęp do tego Unsloth z innych urządzeń przez sieć lokalną lub tymczasowy publiczny adres URL.",
+        "Uzyskaj dostęp do tego Unsloth z innych urządzeń przez sieć lokalną lub adres URL Cloudflare.",
     },
     apiKeys: {
       requestUsage: {

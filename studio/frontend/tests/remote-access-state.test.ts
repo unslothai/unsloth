@@ -40,6 +40,13 @@ test("named tunnel failures offer localized recovery without exposing raw errors
     "settings.namedTunnel.errors.credentials",
   );
   assert.equal(
+    namedTunnelErrorMessage(
+      "Encryption for saved keys and passwords is not available: the cryptography package does not load (private details). Keys that are already saved stay saved.",
+      t,
+    ),
+    "settings.namedTunnel.errors.encryption",
+  );
+  assert.equal(
     namedTunnelErrorMessage("named_setup_required", t),
     "settings.namedTunnel.prepareHint",
   );
@@ -120,23 +127,19 @@ test("named setup normalizes safe metadata and polls active operations quickly",
   const status = normalizeRemoteAccessStatus(
     apiStatus({
       mode: "named",
-      // biome-ignore lint/style/useNamingConvention: API schema
       can_configure: false,
       named: {
         configuration: {
-          // biome-ignore lint/style/useNamingConvention: API schema
           configuration_id: "configuration",
           method: "automatic",
           hostname: "studio.example.com",
           ready: false,
         },
         setup: {
-          // biome-ignore lint/style/useNamingConvention: API schema
           operation_id: "operation",
           state: "dns_conflict",
           hostname: "studio.example.com",
           active: true,
-          // biome-ignore lint/style/useNamingConvention: API schema
           tunnel_id: "tunnel",
         },
       },
@@ -162,7 +165,6 @@ test("saved token configuration normalizes its method and safe metadata", () => 
       mode: "named",
       named: {
         configuration: {
-          // biome-ignore lint/style/useNamingConvention: API schema
           configuration_id: "configuration",
           method: "token",
           hostname: "studio.example.com",

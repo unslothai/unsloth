@@ -5308,6 +5308,8 @@ export const es419 = {
           "No se pudo consultar el estado de la conexión en Cloudflare. Inténtalo más tarde.",
         credentials:
           "Las credenciales guardadas no se pueden leer o no son válidas.",
+        encryption:
+          "El cifrado no está disponible. Las credenciales guardadas no han cambiado.",
         generic: "La operación falló. Comprueba tu conexión y reintenta.",
       },
     },
@@ -5317,7 +5319,7 @@ export const es419 = {
       allowToolCalls: "Permitir llamadas a herramientas",
       title: "Remoto y LAN",
       description:
-        "Accede a este Unsloth desde tus otros dispositivos, a través de tu red local o de una URL pública temporal.",
+        "Accede a este Unsloth desde tus otros dispositivos, a través de tu red local o de una URL de Cloudflare.",
     },
     apiKeys: {
       requestUsage: {

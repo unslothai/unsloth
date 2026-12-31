@@ -144,6 +144,7 @@ def test_round_trip_for_the_owner_and_a_managed_account(root):
     assert stat.S_IMODE(made.stat().st_mode) == 0o600 or os.name == "nt"
 
     _populate(root, "after")
+    studio_db.upsert_app_settings({"remote_access_tunnel_mode": "named"}, read_back = False)
     credential_secrets.save_hf_token("current")
     run_as(alice, credential_secrets.save_provider_api_key, "model", "new")
     run_as(alice, _setting, "alice after")
@@ -159,6 +160,7 @@ def test_round_trip_for_the_owner_and_a_managed_account(root):
     assert result["ok"] and restore.pending_restore() is None
 
     assert _setting() == "before" and run_as(alice, _setting) == "alice before"
+    assert studio_db.get_app_setting("remote_access_tunnel_mode") == "named"
     assert credential_secrets.get_hf_token() == "current"
     assert run_as(alice, credential_secrets.get_provider_api_key, "model") == "new"
     assert (root / "AGENTS.md").read_text() == "before"

@@ -5246,6 +5246,8 @@ export const tr = {
         statusUnavailable:
           "Bağlantı durumu Cloudflare üzerinden kontrol edilemedi. Daha sonra yeniden deneyin.",
         credentials: "Kayıtlı kimlik bilgileri okunamıyor veya geçersiz.",
+        encryption:
+          "Şifreleme kullanılamıyor. Kayıtlı kimlik bilgileri değişmedi.",
         generic:
           "İşlem başarısız oldu. Bağlantınızı kontrol edip yeniden deneyin.",
       },
@@ -5256,7 +5258,7 @@ export const tr = {
       allowToolCalls: "Araç çağrılarına izin ver",
       title: "Uzak ve LAN",
       description:
-        "Bu Unsloth'a diğer cihazlarınızdan yerel ağınız veya geçici bir herkese açık URL üzerinden erişin.",
+        "Bu Unsloth'a diğer cihazlarınızdan yerel ağınız veya bir Cloudflare URL'si üzerinden erişin.",
     },
     apiKeys: {
       requestUsage: {

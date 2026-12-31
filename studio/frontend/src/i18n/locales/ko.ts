@@ -4934,6 +4934,8 @@ export const ko = {
         statusUnavailable:
           "Cloudflare에서 연결 상태를 확인하지 못했습니다. 나중에 다시 시도하세요.",
         credentials: "저장된 자격 증명을 읽을 수 없거나 유효하지 않습니다.",
+        encryption:
+          "암호화를 사용할 수 없습니다. 저장된 자격 증명은 변경되지 않았습니다.",
         generic: "작업에 실패했습니다. 연결을 확인하고 다시 시도하세요.",
       },
     },

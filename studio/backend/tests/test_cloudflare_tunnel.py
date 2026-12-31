@@ -1070,6 +1070,33 @@ def test_start_studio_tunnel_named_setup_error_fails_fast(monkeypatch):
     assert ct.get_studio_tunnel_status()["error"] == "named_tunnel_busy"
 
 
+def test_start_studio_tunnel_named_never_accepts_a_quick_tunnel_probe(monkeypatch):
+    from unittest.mock import Mock
+
+    from utils import cloudflare_named_tunnel as named
+
+    verify = Mock(return_value = False)
+    monkeypatch.setattr(ct, "ensure_cloudflared", lambda: "/bin/cloudflared")
+    monkeypatch.setattr(ct.CloudflareTunnel, "start", lambda self: None)
+    monkeypatch.setattr(ct.CloudflareTunnel, "wait_for_ready", lambda self, timeout: self.url)
+    monkeypatch.setattr(named, "expected_root_id", lambda: "local-installation")
+    monkeypatch.setattr(ct, "verify_public_url", verify)
+    monkeypatch.setattr(
+        ct, "_wait_for_address", lambda *a: pytest.fail("skipped installation check")
+    )
+    url = ct.start_studio_tunnel(
+        8080,
+        managed_by = "settings",
+        named_tunnel = {"hostname": "studio.example.com"},
+        address_wait = ct.ADDRESS_WAIT,
+    )
+    verify.assert_called_once_with(
+        "https://studio.example.com", named = True, expected_root_id = "local-installation"
+    )
+    assert url is None
+    assert ct.get_studio_tunnel_status()["error"] == "Cloudflare URL was not reachable"
+
+
 def test_start_studio_tunnel_drops_url_that_is_not_publicly_reachable(monkeypatch):
     attempts = []
 

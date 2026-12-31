@@ -63,6 +63,7 @@ from core.rag.config import (
     effective_gguf_repo_for_embedding_model,
 )
 from loggers import get_logger
+from utils.encryption_support import EncryptionUnavailable
 from utils.lazy_model import BaseModel
 from utils.utils import safe_curated_detail, safe_error_detail, log_and_http_error
 from utils.device_sync_settings import (
@@ -5011,6 +5012,8 @@ def update_remote_access_config(
             hostname = payload.hostname,
             token = payload.token.get_secret_value() if payload.token is not None else None,
         )
+    except EncryptionUnavailable:
+        raise
     except CredentialRotated:
         raise HTTPException(status_code = 401, detail = "Invalid or expired token") from None
     except (RuntimeError, ValueError) as exc:
@@ -5031,6 +5034,8 @@ def setup_named_tunnel(
         status = setup_named_remote_access(
             request.app.state, payload.hostname, reauthenticate = payload.reauthenticate
         )
+    except EncryptionUnavailable:
+        raise
     except CredentialRotated:
         raise HTTPException(status_code = 401, detail = "Invalid or expired token") from None
     except (RuntimeError, ValueError) as exc:

@@ -5251,6 +5251,8 @@ export const id = {
           "Status koneksi tidak dapat diperiksa di Cloudflare. Coba lagi nanti.",
         credentials:
           "Kredensial tersimpan tidak dapat dibaca atau tidak valid.",
+        encryption:
+          "Enkripsi tidak tersedia. Kredensial tersimpan tidak berubah.",
         generic: "Operasi gagal. Periksa koneksi Anda dan coba lagi.",
       },
     },
@@ -5260,7 +5262,7 @@ export const id = {
       allowToolCalls: "Izinkan pemanggilan alat",
       title: "Jarak jauh & LAN",
       description:
-        "Akses Unsloth ini dari perangkat Anda yang lain, melalui jaringan lokal atau URL publik sementara.",
+        "Akses Unsloth ini dari perangkat Anda yang lain, melalui jaringan lokal atau URL Cloudflare.",
     },
     apiKeys: {
       requestUsage: {

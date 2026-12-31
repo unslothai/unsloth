@@ -103,7 +103,10 @@ def load_bundle(*, replace_unreadable: bool = False) -> dict | None:
         if replace_unreadable:
             # The secret reader also reports a failed key lookup as unreadable ciphertext.
             credential_secrets.get_or_create_credential_encryption_key()
-        raw, present = credential_secrets.get_secret_with_presence(_SECRET_KIND, _SECRET_SCOPE)
+        # A temporary encryption outage must never authorize replacing an existing tunnel.
+        raw, present = credential_secrets.get_secret_with_presence(
+            _SECRET_KIND, _SECRET_SCOPE, strict = replace_unreadable
+        )
     except (OSError, sqlite3.Error, ValueError) as exc:
         raise NamedTunnelError("credentials_unreadable") from exc
     if not present:

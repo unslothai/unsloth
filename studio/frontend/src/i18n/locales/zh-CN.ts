@@ -4877,6 +4877,7 @@ export const zhCN = {
         stillActive: "Cloudflare 仍显示连接处于活动状态。请等待几分钟后重试。",
         statusUnavailable: "无法向 Cloudflare 查询连接状态。请稍后重试。",
         credentials: "已保存的凭据无法读取或无效。",
+        encryption: "加密功能不可用。已保存的凭据未更改。",
         generic: "操作失败。请检查连接后重试。",
       },
     },

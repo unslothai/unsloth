@@ -5153,6 +5153,8 @@ export const sv = {
           "Det gick inte att kontrollera anslutningsstatus hos Cloudflare. Försök igen senare.",
         credentials:
           "Sparade inloggningsuppgifter kan inte läsas eller är ogiltiga.",
+        encryption:
+          "Kryptering är inte tillgänglig. Sparade inloggningsuppgifter är oförändrade.",
         generic:
           "Åtgärden misslyckades. Kontrollera anslutningen och försök igen.",
       },

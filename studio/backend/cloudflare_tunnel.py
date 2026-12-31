@@ -460,6 +460,7 @@ def _probe_hostname(
 ) -> Tuple[Optional[bool], str]:
     import urllib.error
     import urllib.request
+
     # A custom domain must reach this installation. /api/liveness includes its ID without the large hub map.
     path = "/api/liveness" if named else _PUBLIC_PROBE_PATH
     try:

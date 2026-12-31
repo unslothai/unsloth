@@ -5268,6 +5268,8 @@ export const cs = {
           "Stav připojení se nepodařilo ověřit u Cloudflare. Zkuste to později.",
         credentials:
           "Uložené přihlašovací údaje nelze přečíst nebo nejsou platné.",
+        encryption:
+          "Šifrování není dostupné. Uložené přihlašovací údaje se nezměnily.",
         generic:
           "Operace se nezdařila. Zkontrolujte připojení a zkuste to znovu.",
       },
@@ -5278,7 +5280,7 @@ export const cs = {
       allowToolCalls: "Povolit volání nástrojů",
       title: "Vzdálený přístup a LAN",
       description:
-        "Přistupujte k tomuto Unsloth z dalších zařízení přes místní síť nebo dočasnou veřejnou adresu URL.",
+        "Přistupujte k tomuto Unsloth z dalších zařízení přes místní síť nebo adresu URL od Cloudflare.",
     },
     apiKeys: {
       requestUsage: {

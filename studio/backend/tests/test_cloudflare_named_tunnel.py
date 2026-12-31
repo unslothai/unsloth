@@ -99,9 +99,28 @@ def test_bundle_is_encrypted_and_safe_status_never_returns_the_token(named):
 
 def test_unreadable_bundle_fails_closed(named, monkeypatch):
     from storage import credential_secrets
-    monkeypatch.setattr(credential_secrets, "get_secret_with_presence", lambda *_: (None, True))
+    monkeypatch.setattr(
+        credential_secrets, "get_secret_with_presence", lambda *a, **kw: (None, True)
+    )
     with pytest.raises(named.NamedTunnelError, match = "credentials_unreadable"):
         named.load_bundle()
+
+
+def test_temporary_encryption_failure_cannot_replace_a_saved_tunnel(named, monkeypatch):
+    from storage import credential_secrets
+    from utils.encryption_support import EncryptionUnavailable
+
+    saved = named.save_token("old.example.com", "old-token")
+    cipher = credential_secrets._cipher
+
+    def unavailable_once():
+        monkeypatch.setattr(credential_secrets, "_cipher", cipher)
+        raise EncryptionUnavailable("Windows blocked a library")
+
+    monkeypatch.setattr(credential_secrets, "_cipher", unavailable_once)
+    with pytest.raises(EncryptionUnavailable):
+        named.save_token("new.example.com", "new-token")
+    assert named.named_status()["configuration"] == saved
 
 
 @pytest.mark.parametrize("locked", ["secret", "key"])
@@ -131,14 +150,16 @@ def test_unreadable_bundle_can_be_replaced_by_new_token(named, monkeypatch, raw)
 
     named.save_token("old.example.com", "old-token")
     real = credential_secrets.get_secret_with_presence
-    monkeypatch.setattr(credential_secrets, "get_secret_with_presence", lambda *_: (raw, True))
+    monkeypatch.setattr(
+        credential_secrets, "get_secret_with_presence", lambda *a, **kw: (raw, True)
+    )
     with pytest.raises(named.NamedTunnelError):
         named.load_bundle()
     calls = []
 
-    def first_unreadable(*args):
+    def first_unreadable(*args, **kwargs):
         calls.append(args)
-        return (raw, True) if len(calls) == 1 else real(*args)
+        return (raw, True) if len(calls) == 1 else real(*args, **kwargs)
 
     monkeypatch.setattr(credential_secrets, "get_secret_with_presence", first_unreadable)
     saved = named.save_token("new.example.com", "new-token")

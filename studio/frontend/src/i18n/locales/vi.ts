@@ -5250,6 +5250,8 @@ export const vi = {
           "Không thể kiểm tra trạng thái kết nối với Cloudflare. Hãy thử lại sau.",
         credentials:
           "Không thể đọc thông tin xác thực đã lưu hoặc thông tin không hợp lệ.",
+        encryption:
+          "Không thể sử dụng tính năng mã hóa. Thông tin xác thực đã lưu không thay đổi.",
         generic: "Thao tác thất bại. Kiểm tra kết nối rồi thử lại.",
       },
     },
@@ -5259,7 +5261,7 @@ export const vi = {
       allowToolCalls: "Cho phép gọi công cụ",
       title: "Từ xa và LAN",
       description:
-        "Truy cập Unsloth này từ các thiết bị khác của bạn, qua mạng cục bộ hoặc một URL công khai tạm thời.",
+        "Truy cập Unsloth này từ các thiết bị khác của bạn, qua mạng cục bộ hoặc một URL của Cloudflare.",
     },
     apiKeys: {
       requestUsage: {

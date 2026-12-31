@@ -4992,6 +4992,8 @@ export const ptBR = {
           "Não foi possível verificar o status da conexão no Cloudflare. Tente novamente mais tarde.",
         credentials:
           "As credenciais salvas não podem ser lidas ou são inválidas.",
+        encryption:
+          "A criptografia não está disponível. As credenciais salvas não foram alteradas.",
         generic: "A operação falhou. Confira a conexão e tente novamente.",
       },
     },

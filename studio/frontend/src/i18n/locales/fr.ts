@@ -5033,6 +5033,8 @@ export const fr = {
           "Impossible de vérifier l’état de la connexion auprès de Cloudflare. Réessayez plus tard.",
         credentials:
           "Les identifiants enregistrés sont illisibles ou invalides.",
+        encryption:
+          "Le chiffrement est indisponible. Les identifiants enregistrés restent inchangés.",
         generic: "L’opération a échoué. Vérifiez votre connexion et réessayez.",
       },
     },

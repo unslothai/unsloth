@@ -91,36 +91,26 @@ export type ApiRemoteAccessStatus = {
   mode?: TunnelMode;
   named?: {
     configuration?: {
-      // biome-ignore lint/style/useNamingConvention: API schema
       configuration_id: string;
       method: NamedTunnelMethod;
       hostname: string;
       ready: boolean;
-      // biome-ignore lint/style/useNamingConvention: API schema
       tunnel_id?: string | null;
-      // biome-ignore lint/style/useNamingConvention: API schema
       dns_cleanup_hostname?: string | null;
     } | null;
     setup?: {
-      // biome-ignore lint/style/useNamingConvention: API schema
       operation_id: string;
       state: NamedTunnelSetupState;
       hostname: string;
-      // biome-ignore lint/style/useNamingConvention: API schema
       tunnel_id?: string | null;
-      // biome-ignore lint/style/useNamingConvention: API schema
       auth_url?: string | null;
       error?: string | null;
-      // biome-ignore lint/style/useNamingConvention: API schema
       dns_cleanup_hostname?: string | null;
       active: boolean;
     } | null;
   };
-  // biome-ignore lint/style/useNamingConvention: API schema
   can_configure?: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   configuration_error?: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   local_origin?: string | null;
 };
 
@@ -291,6 +281,14 @@ export function namedTunnelErrorMessage(
   error: string,
   t: ReturnType<typeof useT>,
 ): string {
+  // The shared 503 handler includes local details in the message.
+  if (
+    error.startsWith(
+      "Encryption for saved keys and passwords is not available:",
+    )
+  ) {
+    return t("settings.namedTunnel.errors.encryption");
+  }
   switch (error) {
     case "invalid_hostname":
       return t("settings.namedTunnel.errors.hostname");

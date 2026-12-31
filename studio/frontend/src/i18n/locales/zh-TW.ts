@@ -5017,6 +5017,7 @@ export const zhTW = {
         stillActive: "Cloudflare 仍回報此連線處於啟用狀態。請稍候幾分鐘再試。",
         statusUnavailable: "無法向 Cloudflare 查詢連線狀態。請稍後重試。",
         credentials: "無法讀取已儲存的認證資訊，或資訊無效。",
+        encryption: "無法使用加密功能。已儲存的認證資訊未變更。",
         generic: "操作失敗。請檢查連線並重試。",
       },
     },
@@ -5025,7 +5026,7 @@ export const zhTW = {
       imagePaused: "建立圖片也已暫停。",
       allowToolCalls: "允許呼叫工具",
       title: "遠端與區域網路",
-      description: "透過區域網路或臨時公開 URL，從您的其他裝置存取此 Unsloth。",
+      description: "透過區域網路或 Cloudflare URL，從您的其他裝置存取此 Unsloth。",
     },
     apiKeys: {
       requestUsage: {

@@ -58,6 +58,7 @@ KEPT_SETTINGS = (
     "lan_access_port",
     "lan_access_addresses",
     "remote_access_auto_start",
+    "remote_access_tunnel_mode",
     "remote_access_allow_tools",
     "remote_access_allow_mcp",
     "cors_allowed_origins",

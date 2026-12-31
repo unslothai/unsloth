@@ -4770,6 +4770,8 @@ export const it = {
         statusUnavailable:
           "Impossibile verificare lo stato della connessione su Cloudflare. Riprova più tardi.",
         credentials: "Le credenziali salvate sono illeggibili o non valide.",
+        encryption:
+          "La crittografia non è disponibile. Le credenziali salvate restano invariate.",
         generic: "Operazione non riuscita. Controlla la connessione e riprova.",
       },
     },

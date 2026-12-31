@@ -5031,6 +5031,8 @@ export const de = {
           "Der Verbindungsstatus konnte bei Cloudflare nicht geprüft werden. Versuche es später erneut.",
         credentials:
           "Die gespeicherten Zugangsdaten sind nicht lesbar oder ungültig.",
+        encryption:
+          "Die Verschlüsselung ist nicht verfügbar. Gespeicherte Zugangsdaten bleiben unverändert.",
         generic:
           "Vorgang fehlgeschlagen. Prüfe die Verbindung und versuche es erneut.",
       },
