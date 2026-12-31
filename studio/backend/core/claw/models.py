@@ -37,6 +37,11 @@ class ModelKeeper:
         self.start_failure_shown = False
         self.launch: Optional[tuple] = None
         self.picked: Optional[str] = None
+        # For the /model that made the last choice: True, why it failed, or None after another choice.
+        self.pick_answer: Optional[asyncio.Future] = None
+        # Choices count in the order they were asked for: a /model may take a while to find its model.
+        self.turns = 0
+        self.picked_turn = 0
         self.pick_wanted = False
         self.pick_blocked = False
         self.pick_task: Optional[asyncio.Task] = None
@@ -218,13 +223,37 @@ class ModelKeeper:
                 f"{model_label(configured)} could not load: {reason}. Choose another model",
             )
 
-    async def pick(self, previous: Optional[str] = None) -> None:
-        configured = self.claw.config.get("model")
+    async def pick(
+        self,
+        previous: Optional[str] = None,
+        answer: Optional[asyncio.Future] = None,
+        turn: Optional[int] = None,
+    ) -> None:
+        """Serve the model just saved as the choice. Every choice comes here: the last one counts."""
         self.load_failures = 0
+        self.picked_turn = turn or self.next_turn()
         if self.picked is None:
             self.fallback = previous
+        self._answer(None)
+        self.pick_answer = answer
+        await self._serve_choice()
+
+    def next_turn(self) -> int:
+        self.turns += 1
+        return self.turns
+
+    def _answer(self, outcome: Any) -> bool:
+        answer, self.pick_answer = self.pick_answer, None
+        if answer is None or answer.done():
+            return False
+        answer.set_result(outcome)
+        return True
+
+    async def _serve_choice(self) -> None:
+        configured = self.claw.config.get("model")
         if not configured or is_connection(configured):
             self.picked = None
+            self._answer(True)
             return
         served = await asyncio.to_thread(self.turn_model) is not None
         if self.claw.config.get("model") != configured:
@@ -234,6 +263,7 @@ class ModelKeeper:
             self.pick_load[1].set()
         self.picked = None if served else configured
         if served:
+            self._answer(True)
             return
         self.claw.emit("model", model_state = "loading")
         self._load_pick()
@@ -258,7 +288,7 @@ class ModelKeeper:
                 self.pick_load = None
             if self.picked != model or cancel.is_set():
                 if not self.picked:
-                    await self.pick()
+                    await self._serve_choice()
                 if not self.picked:
                     claw.emit("model", model_state = "ready")
                 continue
@@ -272,6 +302,9 @@ class ModelKeeper:
                 await self._tell_replaced(model, replaced)
             if self.picked == model:
                 self.picked = None
+                # A later choice may still be checking what is loaded: this load is not its answer.
+                if ok and claw.config.get("model") == model:
+                    self._answer(True)
             claw.emit("model", model_state = "ready" if ok else "none")
         self.pick_wanted = False
 
@@ -308,19 +341,25 @@ class ModelKeeper:
         claw = self.claw
         logger.warning("claw: %s did not load: %s", model, detail)
         state = await self.model_state()
-        if claw.config.get("model") != model:
-            return
-        text = f"Couldn't load {model_label(model)}: {_reason(detail)}."
-        back = self.fallback if self.fallback != model else None
-        if not (back and is_connection(back)) and state.get("model"):
-            variant = state.get("variant")
-            back = state["model"] + (f":{variant}" if variant else "")
-        if back:
+        async with claw.config_lock:
+            if claw.config.get("model") != model:
+                return
+            if re.search(r"RepositoryNotFound|Repository Not Found", detail or ""):
+                text = f"{model_label(model)} isn't on Hugging Face, or it is private."
+            else:
+                text = f"Couldn't load {model_label(model)}: {_reason(detail)}."
+            back = self.fallback
+            if not (back and is_connection(back)) and state.get("model"):
+                variant = state.get("variant")
+                back = state["model"] + (f":{variant}" if variant else "")
             claw.config["model"] = back
-            await asyncio.to_thread(claw.persist_config)
-            claw.emit("settings")
-            text += f" Still using {model_label(back)}."
-        await claw.studio.notice(text, kind = "model")
+            if back and back != model:
+                text += f" Still using {model_label(back)}."
+            answered = self._answer(text)
+            await asyncio.to_thread(claw.save_model)
+        claw.emit("settings")
+        if not answered:
+            await claw.studio.notice(text, kind = "model")
 
     async def preload(self) -> None:
         self.picked = None
@@ -520,47 +559,60 @@ class ModelKeeper:
         return True
 
     async def switch(self, arg: str, reply) -> None:
-        state = await self.model_state()
         if not arg:
+            state = await self.model_state()
             await reply(
                 state.get("problem")
                 or f"Model: {model_name(state['model']) if state.get('model') else 'none loaded'}"
                 + (" (loading)" if state.get("loading") else "")
             )
             return
+        turn = self.next_turn()
         connected = arg if is_connection(arg) else await asyncio.to_thread(find_connection, arg)
         if connected:
             problem = await asyncio.to_thread(connection_problem, connected)
             if problem:
                 await reply(problem)
                 return
-            self.picked = None
-            self.claw.config["model"] = connected
-            await asyncio.to_thread(self.claw.persist_config)
-            self.claw.emit("settings")
-            await reply(f"Using {model_name(connected)} now.")
-            return
-        previous = model_name(state["model"]) if state.get("model") else "no model"
-        if "/" not in arg and not await asyncio.to_thread(find_model, arg):
+        elif "/" not in arg and not await asyncio.to_thread(find_model, arg):
             close = await asyncio.to_thread(_close_names, arg)
             hint = f" Did you mean {' or '.join(close)}?" if close else " Use its full name."
             await reply(f"No model named '{arg}' is downloaded or connected.{hint}")
             return
-        await reply(f"Loading {arg}. This can take a few minutes.")
-        ok, detail = await self.load_model(arg)
-        if ok:
-            self.claw.config["model"] = arg
-            await asyncio.to_thread(self.claw.persist_config)
-            self.claw.emit("settings")
-            await reply(f"Loaded {arg}.")
-            self.claw.emit("status", f"Model switched to {arg}.")
-        else:
-            if re.search(r"RepositoryNotFound|Repository Not Found", detail or ""):
-                told = f"{arg} isn't on Hugging Face, or it is private."
-            else:
-                told = f"Could not load {arg}: {_reason(detail)}."
-            await reply(f"{told} Still using {previous}.")
-            self.claw.emit("error", f"Model switch to {arg} failed: {detail}")
+        model = connected or arg
+        answer = asyncio.get_running_loop().create_future()
+        async with self.claw.config_lock:
+            overtaken = turn < self.picked_turn
+            if not overtaken:
+                config = self.claw.config
+                previous, config["model"] = config.get("model"), model
+                await asyncio.to_thread(self.claw.save_model)
+                await self.pick(previous, answer, turn)
+        if overtaken:
+            await reply(self._overtaken(model))
+            return
+        self.claw.emit("settings")
+        if not answer.done():
+            waits = self.claw.lane.turn_active or _generations_running()
+            await reply(
+                _blocked_notice(model)
+                if waits
+                else f"Loading {model}. This can take a few minutes."
+            )
+        outcome = await answer
+        if outcome is True:
+            await reply(f"Using {model_name(model)} now.")
+            self.claw.emit("status", f"Model switched to {model_label(model)}.")
+        elif outcome:
+            await reply(outcome)
+            self.claw.emit("error", f"Model switch to {model} failed: {outcome}")
+        elif self.claw.config.get("model") != model:
+            await reply(self._overtaken(model))
+
+    def _overtaken(self, model: str) -> str:
+        later = self.claw.config.get("model")
+        since = f"you picked {model_name(later)}" if later else "you changed it"
+        return f"Not switching to {model_name(model)}: {since} since."
 
 
 def _window_model_notice(waiting: str, model: str, wait_s: float) -> str:

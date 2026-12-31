@@ -629,7 +629,6 @@ async def claw_settings(subject: str = Depends(owner)):
 async def claw_patch_settings(request: Request, subject: str = Depends(owner)):
     from pydantic import ValidationError
 
-    from core.claw import config as claw_config
     from core.claw import settings
 
     try:
@@ -643,14 +642,11 @@ async def claw_patch_settings(request: Request, subject: str = Depends(owner)):
     if patch.get("access") == "full" and not full_access_permitted():
         raise HTTPException(status_code = 403, detail = "Full access is turned off in Unsloth.")
     try:
-        updated = await asyncio.to_thread(
-            claw_config.update_config, lambda on_disk: settings.apply_patch(on_disk, patch)
-        )
+        updated = await _service(request).apply_settings(patch)
     except ValidationError as exc:
         raise HTTPException(status_code = 422, detail = _validation_text(exc)) from None
     except ValueError as exc:
         raise HTTPException(status_code = 422, detail = str(exc)) from None
-    await _service(request).apply_settings(patch)
     return settings.view(updated)
 
 
@@ -1206,22 +1202,11 @@ async def claw_write_file(
         # Jobs run on the setting, not on the note: a zone picked in the note has to move it too.
         zone = workspace.note_zone(payload.text)
         if zone and zone != workspace.note_zone(before.decode("utf-8", "replace")):
-            await _follow_note_zone(request, zone)
+            try:
+                await _service(request).apply_settings({"timezone": zone})
+            except ValueError:  # The note is free text: it may not name a real zone.
+                pass
     return {"etag": _etag(data)}
-
-
-async def _follow_note_zone(request: Request, zone: str) -> None:
-    from core.claw import config as claw_config
-    from core.claw import settings
-
-    patch = {"timezone": zone}
-    try:
-        await asyncio.to_thread(
-            claw_config.update_config, lambda on_disk: settings.apply_patch(on_disk, patch)
-        )
-    except ValueError:  # The note is free text: it may not name a real zone.
-        return
-    await _service(request).apply_settings(patch)
 
 
 @router.get("/attachments/workspace/{path:path}")

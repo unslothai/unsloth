@@ -158,6 +158,8 @@ class ClawService:
         self._stopper: Optional[asyncio.Task] = None
         self._given_up = 0
         self._lock = asyncio.Lock()
+        # Held from writing a choice to claw.json until it is in use: no other writer gets in between.
+        self.config_lock = asyncio.Lock()
 
     def emit(
         self,
@@ -284,24 +286,29 @@ class ClawService:
         self.emit("pairing", **session.view())
         await self.reload_telegram_config()
 
-    async def apply_settings(self, patch: dict) -> None:
-        if patch.get("timezone"):
-            await asyncio.to_thread(jobs.move_time_zone, patch["timezone"])
-        if not self.running:
-            self.emit("settings")
-            return
-        try:
+    async def apply_settings(self, patch: dict) -> dict:
+        """Save the owner's changes and put them to use; ValueError when they are not valid."""
+        from core.claw import settings
+
+        turn = self.models.next_turn()
+        async with self.config_lock:
+            saved = await asyncio.to_thread(
+                claw_config.update_config, lambda on_disk: settings.apply_patch(on_disk, patch)
+            )
+            if patch.get("timezone"):
+                await asyncio.to_thread(jobs.move_time_zone, patch["timezone"])
+            if not self.running:
+                self.emit("settings")
+                return saved
             fresh = claw_config.load_config()
-        except ValueError:
-            return
-        previous = self.config.get("model")
-        model = previous if "model" not in patch else fresh.get("model")
-        self.config = {**fresh, "model": model}
-        if "access" in patch:
-            self._full_access_flag = False
-        self.full_access = self._full_access_flag or fresh.get("access") == "full"
-        if "model" in patch:
-            await self.models.pick(previous)
+            previous = self.config.get("model")
+            model = previous if "model" not in patch else fresh.get("model")
+            self.config = {**fresh, "model": model}
+            if "access" in patch:
+                self._full_access_flag = False
+            self.full_access = self._full_access_flag or fresh.get("access") == "full"
+            if "model" in patch:
+                await self.models.pick(previous, turn = turn)
         if "heartbeat" in patch or "timezone" in patch:
             await asyncio.to_thread(self.runner.sync_heartbeat)
             if self.runner.wake is not None:
@@ -309,6 +316,7 @@ class ClawService:
         if "telegram" in patch:
             await self.refresh_telegram()
         self.emit("settings")
+        return saved
 
     def turn_info_for(self, thread_id: Optional[str]) -> Optional[TurnInfo]:
         if thread_id and thread_id in self._turns:
@@ -584,14 +592,16 @@ class ClawService:
     def timezone(self) -> str:
         return str(self.config.get("timezone") or "UTC")
 
-    def persist_config(self) -> None:
+    def save_model(self) -> None:
+        self._save_field(lambda on_disk: on_disk.update(model = self.config.get("model")))
+
+    def set_heartbeat(self, on: bool) -> None:
+        self._save_field(lambda on_disk: on_disk.setdefault("heartbeat", {}).update(enabled = on))
+        self.config.setdefault("heartbeat", {})["enabled"] = on
+
+    def _save_field(self, change: Callable[[dict], None]) -> None:
+        """Only that field: the others may have changed on disk and not here yet."""
         try:
-
-            def change(on_disk: dict) -> None:
-                on_disk["heartbeat"] = self.config.get("heartbeat") or on_disk.get("heartbeat")
-                if self.config.get("model"):
-                    on_disk["model"] = self.config["model"]
-
             claw_config.update_config(change)
         except Exception:
             logger.exception("claw: could not save claw.json")
@@ -611,8 +621,7 @@ class ClawService:
         def heartbeat_on() -> str:
             if (self.config.get("heartbeat") or {}).get("enabled"):
                 return ""
-            self.config.setdefault("heartbeat", {})["enabled"] = True
-            self.persist_config()
+            self.set_heartbeat(True)
             self.runner.sync_heartbeat()
             wake_jobs()
             minutes = int(self.config["heartbeat"].get("every_minutes") or 30)

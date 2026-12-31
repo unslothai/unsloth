@@ -128,14 +128,13 @@ class CommandRouter:
             if origin != "studio":
                 await reply("Started a fresh conversation. The old one stays in the Agent window.")
         elif command == "/heartbeat":
-            settings = claw.config.setdefault("heartbeat", {})
             if arg.lower() in ("on", "off"):
-                settings["enabled"] = arg.lower() == "on"
-                await asyncio.to_thread(claw.persist_config)
+                await asyncio.to_thread(claw.set_heartbeat, arg.lower() == "on")
                 await asyncio.to_thread(claw.runner.sync_heartbeat)
                 claw.runner.wake.set()
                 claw.emit("jobs_changed")
             tasks = await asyncio.to_thread(workspace.heartbeat_tasks)
+            settings = claw.config.get("heartbeat") or {}
             state = "on" if settings.get("enabled") else "off"
             listing = "\n".join(f"- {t}" for t in tasks) or "(no active tasks)"
             await reply(

@@ -560,8 +560,7 @@ class JobRunner:
                 await asyncio.to_thread(store.update_job, job["id"], enabled = False)
                 resume = f"/resume {job['slug']}"
                 if job["kind"] == "heartbeat":
-                    claw.config.setdefault("heartbeat", {})["enabled"] = False
-                    await asyncio.to_thread(claw.persist_config)
+                    await asyncio.to_thread(claw.set_heartbeat, False)
                     resume = "/heartbeat on"
                 await alert(
                     f"[Agent] Job {job['slug']} failed 5 times in a row and was paused. "
