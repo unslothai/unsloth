@@ -1426,7 +1426,17 @@ def _find_image_chat(rows):
     return None
 
 
-def detect_vlm_dataset_structure(dataset):
+def _is_own_picture(name, pictures):
+    try:
+        own = pictures.open(name) if pictures is not None else None
+    except (OSError, ValueError):
+        return False
+    if own is not None:
+        own.close()
+    return own is not None
+
+
+def detect_vlm_dataset_structure(dataset, pictures = None):
     # Imported here: this module is also loaded on its own by file path.
     from .cells import text_cell_check
 
@@ -1629,7 +1639,7 @@ def detect_vlm_dataset_structure(dataset):
         if not sample_value.startswith(("http://", "https://")):
             if is_network_share(sample_value) and not private_sources_allowed():
                 return False
-            return os.path.exists(sample_value)
+            return _is_own_picture(sample_value, pictures) or os.path.exists(sample_value)
         if private_sources_allowed():
             # Still probe, so a broken column loses to a working one.
             try:

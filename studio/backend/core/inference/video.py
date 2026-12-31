@@ -11100,6 +11100,7 @@ class VideoBackend:
             logger.debug("dynamo import gate skipped: %r", exc)
         try:
             from .._gtx10_attention import attend_in_float32_on_gtx10
+            from .diffusion_slow_half import float32_where_half_is_slow
             from .._triton_guard import ensure_triton_builds
 
             if getattr(self._loading, "engine", None) != "sd_cpp":
@@ -11107,6 +11108,7 @@ class VideoBackend:
                     logger, kwargs.get("gpu_ordinal"), "video", replaces = self._state is not None
                 )
                 attend_in_float32_on_gtx10(kwargs.get("gpu_ordinal"), logger)
+                float32_where_half_is_slow(kwargs.get("gpu_ordinal"), logger)
             fam = _detect_load_family(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
@@ -14050,6 +14052,8 @@ class VideoBackend:
             if name.startswith("text_encoder/diffusion_pytorch_model"):
                 continue
             if cosmos3_unused and name.startswith(cosmos3_unused):
+                continue
+            if not ltx25_pack and name.startswith("latent_upsampler/"):
                 continue
             if ltx23 and "/" in name and not name.startswith(VideoBackend._LTX23_BASE_PREFIXES):
                 continue

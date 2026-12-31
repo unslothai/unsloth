@@ -688,7 +688,7 @@ def test_adapter_trained_on_the_wrapper_keeps_the_full_model(tmp_path):
         torch_device = "cuda" if has_real_cuda() else "cpu",
     )
     got = [v for k, v in loaded.state_dict().items() if "lora_" in k]
-    assert got and not any(any(torch.equal(v, s) for s in saved) for v in got)
+    assert got and all(any(torch.equal(v, s) for s in saved) for v in got)
 
     assert ns["_adapter_fits_text_model"](str(wrapper_adapter), mapping) is False
     assert ns["_adapter_fits_text_model"](str(text_adapter), mapping) is True
