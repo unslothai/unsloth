@@ -820,10 +820,8 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
         names = ("cache_dir", "token", "revision", "local_files_only")
         hub = {k: kwargs[k] for k in names if k in kwargs}
         path = pretrained_model_name_or_path
-        if kwargs.get("subfolder"):
-            hub["subfolder"] = kwargs[
-                "subfolder"
-            ]  # a merged copy: the released files are in no subfolder
+        if kwargs.get("subfolder"):  # a merged copy: the released files are in no subfolder
+            hub["subfolder"] = kwargs["subfolder"]
         else:
             path = ensure_converted(path, **hub)
         if path != pretrained_model_name_or_path:
