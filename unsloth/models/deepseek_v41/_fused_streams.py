@@ -13,15 +13,45 @@ from torch.autograd.function import once_differentiable
 from torch.utils.checkpoint import CheckpointError, _StopRecomputationError
 
 from ...out_of_memory import out_of_memory_errors
+from .._gc_train_scope import active_trainer
 
-_STATE = {"failed": False, "calls": 0}
+_STATE = {"failed": False, "calls": 0, "pays": False, "step": None, "gains": []}
+# The first step with the fused functions takes 2 to 5 s longer, about 20 s on a machine that never compiled them.
+_COMPILE_SECONDS = 20.0
 
 
 def _switched_on():
     if os.environ.get("TORCHDYNAMO_DISABLE", "").strip().lower() in ("1", "true"):
         return False
-    value = os.environ.get("UNSLOTH_DSV41_FUSED_STREAMS", "1").strip().lower()
+    value = os.environ.get("UNSLOTH_DSV41_FUSED_STREAMS", "auto").strip().lower()
+    if value == "auto":
+        return _STATE["pays"]
     return value not in ("0", "false", "no", "off")
+
+
+def _seconds_saved(layers, tokens):
+    """In one forward and backward. RTX 3090, layers in RAM: 0.6 / 4 / 16 ms per layer at 512 / 1,024 / 2,048 tokens; on the card more."""
+    size = tokens / 1024
+    return layers * 0.003 * size * min(size, 2.0)
+
+
+def weigh_run(model, layers, x):
+    """Before the layers run: turns the fused functions on once the rest of the training run wins back their compile time."""
+    if _STATE["pays"] or not model.training or torch.compiler.is_compiling():
+        return
+    trainer = active_trainer()
+    if trainer is None:
+        return  # an own loop, of unknown length: UNSLOTH_DSV41_FUSED_STREAMS=1
+    state = trainer.state
+    step = (id(trainer), state.global_step)
+    if step == _STATE["step"]:
+        return  # an earlier forward of this step may still wait for its backward, which has to run the same code
+    if _STATE["step"] is None or _STATE["step"][0] != step[0]:
+        _STATE["gains"] = []
+    _STATE["step"], gains = step, _STATE["gains"]
+    gains.append(_seconds_saved(len(layers), x.shape[0] * x.shape[1]))
+    left = (state.max_steps - state.global_step) * trainer.args.gradient_accumulation_steps
+    _STATE["pays"] = left * sum(gains) / len(gains) > _COMPILE_SECONDS
 
 
 def _read(x, pre):

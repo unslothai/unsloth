@@ -54,7 +54,7 @@ except Exception:
 
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
-from ._fused_streams import fused_mixing, read_streams, write_streams
+from ._fused_streams import fused_mixing, read_streams, weigh_run, write_streams
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
 from ...out_of_memory import out_of_memory_errors
 
@@ -2423,6 +2423,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             h, pre_mix = self.stream_from_embeddings(inputs_embeds)
             shared = _SharedState()
             all_hidden = () if output_hidden_states else None
+            weigh_run(self, self.layers, h)
             for layer in self.layers:
                 if output_hidden_states:
                     all_hidden = all_hidden + (hc_pre(h, pre_mix),)
@@ -2607,6 +2608,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         owned = [layer.layer_idx for layer in self.layers[start:end]]
         rows = self.engram_rows(input_ids, token_mask, layer_ids = set(owned))
         h = hidden_states
+        weigh_run(self, owned, h)
         for layer in self.layers[start:end]:
             h, pre_mix = layer(
                 h,

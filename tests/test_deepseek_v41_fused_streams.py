@@ -163,6 +163,7 @@ def test_when_it_is_used(monkeypatch):
     monkeypatch.delenv("TORCHDYNAMO_DISABLE", raising = False)
     monkeypatch.delenv("UNSLOTH_DSV41_FUSED_STREAMS", raising = False)
     monkeypatch.setitem(fused._STATE, "failed", False)
+    monkeypatch.setitem(fused._STATE, "pays", True)
     monkeypatch.setattr(torch.version, "hip", None)
     card = torch.device("cuda", 0)
 
@@ -187,17 +188,72 @@ def test_when_it_is_used(monkeypatch):
         with monkeypatch.context() as patch:
             patch.setenv(name, value)
             assert not fits()
+    monkeypatch.setitem(fused._STATE, "pays", False)
+    assert not fits()
+    monkeypatch.setenv("UNSLOTH_DSV41_FUSED_STREAMS", "1")
+    assert fits()
+
+
+class _Trainer:
+    def __init__(
+        self,
+        steps,
+        accumulation = 1,
+    ):
+        self.state = types.SimpleNamespace(max_steps = steps, global_step = 0)
+        self.args = types.SimpleNamespace(gradient_accumulation_steps = accumulation)
+
+
+@pytest.mark.parametrize(
+    "steps,accumulation,tokens,pays",
+    [
+        (20, 1, 2048, False),
+        (60, 1, 2048, True),
+        (60, 4, 1024, True),
+        (60, 1, 512, False),
+        (2000, 1, 512, True),
+    ],
+)
+def test_a_short_run_does_not_compile(monkeypatch, steps, accumulation, tokens, pays):
+    for name, value in dict(pays = False, step = None, gains = []).items():
+        monkeypatch.setitem(fused._STATE, name, value)
+    trainer = _Trainer(steps, accumulation)
+    model, x = types.SimpleNamespace(training = True), torch.zeros(1, tokens, 1, device = "meta")
+    monkeypatch.setattr(fused, "active_trainer", lambda: None)
+    fused.weigh_run(model, range(40), x)
+    assert not fused._STATE["pays"], "the length of an own loop is not known"
+    monkeypatch.setattr(fused, "active_trainer", lambda: trainer)
+    fused.weigh_run(types.SimpleNamespace(training = False), range(40), x)
+    assert not fused._STATE["pays"]
+    fused.weigh_run(model, range(40), x)
+    assert fused._STATE["pays"] == pays
+
+
+def test_the_code_changes_only_between_two_steps(monkeypatch):
+    for name, value in dict(pays = False, step = None, gains = []).items():
+        monkeypatch.setitem(fused._STATE, name, value)
+    trainer = _Trainer(200)
+    monkeypatch.setattr(fused, "active_trainer", lambda: trainer)
+    model = types.SimpleNamespace(training = True)
+    short, long = (torch.zeros(1, n, 1, device = "meta") for n in (64, 2048))
+    fused.weigh_run(model, range(40), short)
+    fused.weigh_run(model, range(40), long)
+    assert not fused._STATE["pays"], "the first forward of the step has not had its backward yet"
+    trainer.state.global_step = 1
+    fused.weigh_run(model, range(40), long)
+    assert fused._STATE["pays"]
 
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA card")
-def test_on_a_card():
+def test_on_a_card(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DSV41_FUSED_STREAMS", "1")
     fused._STATE.update(failed = False, calls = 0)
     hc = _connection().cuda().train()
     x, h, pre, grads = _inputs(300, 1.0)
     inputs = x.cuda(), h.cuda(), pre.cuda(), [g.cuda() for g in grads]
     got = _step(hc, *inputs)
-    assert fused._STATE == {"failed": False, "calls": 3}
+    assert not fused._STATE["failed"] and fused._STATE["calls"] == 3
     before, want = _step(hc.eval(), *inputs), _reference(hc, *inputs)
     assert fused._STATE["calls"] == 3
     for a, b, c in zip(got, before, want):
