@@ -16024,5 +16024,3 @@ def test_gguf_quant_and_drafter_patterns_match_the_backend():
             sample
         )
         assert start._is_auxiliary_gguf(sample) is backend_gguf_names.is_mtp_drafter_path(sample)
-
-
