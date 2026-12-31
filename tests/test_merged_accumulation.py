@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""offload_layers: a step's micro-batches run as one batch, and nothing the trainer reports or saves changes."""
-
 import inspect
 import os
 import random
@@ -96,7 +94,6 @@ def _collate(rows):
 
 @pytest.fixture
 def room(monkeypatch):
-    """Every size fits, no layer-major windows, no timing."""
     monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", "0")
     monkeypatch.delenv(merge._ENV, raising = False)
     monkeypatch.setattr(merge, "_usable", lambda model, layers: {torch.device("cpu"): 100 * GIB})
@@ -263,7 +260,7 @@ def test_out_of_memory_repeats_the_step_the_users_way(
     assert "your own batch size" in capsys.readouterr().out
     _close(w0, w1)
     if failing_call == 1:
-        assert all(torch.equal(w0[k], w1[k]) for k in w0)  # every step ran the user's way
+        assert all(torch.equal(w0[k], w1[k]) for k in w0)
     _same_logs(t0, t1)
 
 
@@ -347,7 +344,6 @@ def _router_model(token_share = False):
     model.gradient_checkpointing_disable()
     if token_share:
         pytest.importorskip("unsloth_zoo.cpu.ops").patch_cpu_router_aux_ga(model)
-    # On older Transformers Zoo has already put its weighing forward on the class.
     weighed = merge._router_loss_scope(model)[1] is not None
     assert weighed or not token_share
     if weighed and token_share is False:
@@ -366,7 +362,6 @@ def test_the_router_loss_is_summed_over_the_micro_batches(
     assert [c[0] for c in calls] == shapes * 4
     _close(w0, w1, rtol = 1e-3)
     _same_logs(t0, t1)
-    # Taken over the whole batch it is another loss: this test sees it.
     monkeypatch.setattr(
         merge,
         "_router_loss_per_micro_batch",
@@ -435,7 +430,6 @@ def _replace_scaler(monkeypatch, model, other):
 
 
 def test_another_zoo_weighs_the_router_loss_its_own_way(room, tmp_path, monkeypatch, capsys):
-    """Core and Zoo of different ages: a weight that is not read right keeps the micro-batches apart."""
     share = pytest.importorskip("unsloth_zoo.fused_losses.aux_loss")
     assert merge._router_loss_scope(_router_model(True))[1] is vars(share)
     right = share.unsloth_ga_scale_aux_loss
@@ -480,9 +474,8 @@ def test_the_router_metric_keeps_its_mean():
 
 
 def test_a_router_loss_out_of_reach_keeps_them_apart(room, tmp_path, monkeypatch, capsys):
-    models = [_router_model() for _ in range(3)]  # built before the look-up is replaced
+    models = [_router_model() for _ in range(3)]
     w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = models.pop())
-    # The model takes its loss from another place than the one that was found: the step starts again.
     monkeypatch.setattr(
         merge, "_router_loss_scope", lambda model: ({merge._ROUTER_LOSS: None}, None)
     )
@@ -507,8 +500,7 @@ def test_only_with_layers_in_ram(room, tmp_path, monkeypatch, capsys):
 def test_layers_that_move_to_the_card_leave_room_for_the_batch(
     room, tmp_path, monkeypatch, on, left
 ):
-    """The first step moves layers from RAM to the card down to 10 GiB of free memory, which counts one micro-batch: four
-    of 1 GiB each as one batch need 3 GiB more."""
+    """Promotion keeps 10 GiB free for one micro-batch; four of them as one batch need 3 GiB more."""
     from unsloth.models import _utils
 
     cpu, budgets = torch.device("cpu"), []
@@ -524,7 +516,7 @@ def test_layers_that_move_to_the_card_leave_room_for_the_batch(
     swap, model = Swap(), _model()
     swap._unsloth_host_promotion_keep = 10 * GIB
     model._unsloth_block_swap = swap
-    for _ in range(2):  # a second run starts from the same room
+    for _ in range(2):
         _, _, calls, _ = _train(tmp_path, on, monkeypatch, model = model, swap = swap, steps = 2)
         assert calls[0][0] == (4 if on else 1)
         assert swap._unsloth_host_promotion_keep == 10 * GIB
@@ -566,7 +558,6 @@ def test_too_little_room_left_makes_the_batches_smaller(room, tmp_path, monkeypa
 
 
 def test_a_short_run_stays_as_one_batch(tmp_path, monkeypatch, capsys, room):
-    """Going back would compile the model again; even a slow batch is not compared with fewer than 50 steps left."""
     monkeypatch.undo()
     monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", "0")
     monkeypatch.setattr(ga, "_instance_overrides", lambda trainer: None)
@@ -617,7 +608,7 @@ def test_one_batch_that_is_not_faster_is_given_up(
         lambda m, a, o: clock.__setitem__(0, clock[0] + (1.0 if a[0].shape[0] == 1 else 0))
     )
     data = _Data()
-    data.rows = [row[:8] for row in data.rows]  # equal steps: only the clock decides
+    data.rows = [row[:8] for row in data.rows]
     _, _, calls, _ = _train(tmp_path, True, monkeypatch, steps = 7, model = embed, data = data)
     head = [4, 4] + [1] * 8
     assert [c[0] for c in calls] == head + ([4] * 3 if stays else [1] * 12)
@@ -680,7 +671,6 @@ def test_int8_only_where_each_micro_batch_alone_would_use_it():
 
 @pytest.mark.parametrize("tokens,int8", [(1024, False), (2047, False), (2048, True), (2600, True)])
 def test_a_chain_of_packed_gguf_layers_keeps_its_kernel(monkeypatch, tokens, int8):
-    """Every layer decides for the joined batch as for one micro-batch; compiled or without blocks on the card: int8."""
     from unsloth.kernels import int8_lora
     from unsloth.models import gguf_packed
 
@@ -738,7 +728,7 @@ def test_joined_batches_are_what_the_collator_builds(padding_free, per):
             with pytest.raises(merge.NotMergeable):
                 merge.merge_micro_batches(parts)
             return
-        collator = _trl_collator(padding_free = False)  # one whole row each: they join as padded rows
+        collator = _trl_collator(padding_free = False)
     joined, whole = merge.merge_micro_batches(parts), collator(rows)
     assert joined.keys() == whole.keys()
     for key, value in whole.items():
@@ -791,9 +781,9 @@ def test_unsloth_document_lengths_are_joined():
     "peak,reserved,retries,size",
     [
         (9.0, 9.5, 0, 4),
-        (9.6, 9.7, 0, 2),  # less than 640 MiB beside the peak
-        (9.0, 9.9, 0, 2),  # less than 256 MiB the allocator has not taken
-        (9.0, 9.5, 3, 2),  # the allocator freed its cache to go on
+        (9.6, 9.7, 0, 2),
+        (9.0, 9.9, 0, 2),
+        (9.0, 9.5, 3, 2),
     ],
 )
 def test_a_nearly_full_card_takes_fewer_micro_batches(monkeypatch, peak, reserved, retries, size):
@@ -822,11 +812,8 @@ def test_going_back_gives_the_room_to_the_layers_again(monkeypatch):
     plan = {"tokens": 400, "done": False}
     state = {"swapper": swapper, "layers": None, "planned": (plan, 4)}
     merge._layers_back_for_apart(trainer, state)
-    assert (
-        plan["tokens"] == 100 and not got
-    )  # not measured yet: measured for the user's own setting
+    assert plan["tokens"] == 100 and not got
     merge._layers_back_for_apart(trainer, {**state, "planned": ({"done": True, "tokens": 400}, 4)})
-    # 8 GiB above what is held, 3 of them for the larger batch; 1.5 GiB stay free.
     assert got == [{card: int(7.5 * GIB)}]
 
 
@@ -858,13 +845,12 @@ def test_unknown_fields_are_refused():
 
 
 def test_rows_of_very_different_lengths_are_not_timed(room, tmp_path, monkeypatch):
-    """Padding keeps every micro-batch alone: such steps say nothing about one batch, and end no training."""
     monkeypatch.undo()
     monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", "0")
     monkeypatch.setattr(ga, "_instance_overrides", lambda trainer: None)
     monkeypatch.setattr(merge, "_usable", lambda model, layers: {torch.device("cpu"): 100 * GIB})
     monkeypatch.setattr(merge, "_step_bytes", lambda trainer, model, count: count * GIB)
-    monkeypatch.setattr(merge, "_PAD_TOKENS", -1)  # every joined batch would pad too much
+    monkeypatch.setattr(merge, "_PAD_TOKENS", -1)
     monkeypatch.setattr(merge, "_compile_epoch", lambda: 0)
     w0, t0, _, _ = _train(tmp_path, False, monkeypatch)
     w1, t1, calls, _ = _train(tmp_path, True, monkeypatch)
@@ -885,7 +871,7 @@ def test_no_error_of_merging_reaches_the_training(room, tmp_path, monkeypatch, c
     w0, t0, _, _ = _train(tmp_path, False, monkeypatch, model = _router_model(None), steps = 5)
     model, seen = _router_model(None), []
     monkeypatch.setattr(merge, "_time_begin", _TIME_BEGIN)
-    if name == "_apart_again_part":  # a failed batch, and then its cleaning up fails too
+    if name == "_apart_again_part":
         swap = _Swap()
         swap.reset = lambda: 1 / 0
         name = "_run_group"
@@ -903,7 +889,7 @@ def test_no_error_of_merging_reaches_the_training(room, tmp_path, monkeypatch, c
     w1, t1, _, _ = _train(tmp_path, True, monkeypatch, model = model, steps = 5, swap = swap)
     out = capsys.readouterr().out
     if call == 2 and name in ("_start", "_blocker", "_fitting_size", "_keep_room_at_first_step"):
-        assert len(seen) == 1  # once per run
+        assert len(seen) == 1
     else:
         assert len(seen) >= call and "ZeroDivisionError" in out, out
     _close(w0, w1, rtol = 1e-3)
@@ -911,7 +897,6 @@ def test_no_error_of_merging_reaches_the_training(room, tmp_path, monkeypatch, c
 
 
 def test_another_micro_batch_than_the_joined_one(room, tmp_path, monkeypatch, capsys):
-    """A subclass that hands training_step a copy of the third micro-batch: the step starts again."""
     w0, t0, _, _ = _train(tmp_path, False, monkeypatch)
     step, count = transformers.Trainer.training_step, []
 
@@ -944,7 +929,6 @@ _FUZZ = int(os.environ.get("UNSLOTH_MERGED_FUZZ", "24"))
 
 
 def _flat(rows, padding = 0):
-    """Unsloth's padding-free batch: one row of all documents, with their lengths."""
     rows = [torch.as_tensor(r["input_ids"]) for r in rows]
     ids = torch.cat(rows)[None]
     labels = ids.clone()
@@ -958,7 +942,6 @@ def _flat(rows, padding = 0):
 
 
 def _documents_apart(module, args, kwargs):
-    """Unsloth's attention reads the lengths; plain Transformers needs the mask they stand for."""
     lengths = kwargs.pop("packed_seq_lengths", None)
     if lengths is not None:
         blocks = torch.block_diag(*[torch.ones(n, n).tril() for n in lengths.tolist()]).bool()
@@ -988,7 +971,6 @@ def _fuzz_case(seed):
 
 @pytest.mark.parametrize("seed", range(_FUZZ))
 def test_any_run_trains_the_same(room, tmp_path, monkeypatch, seed):
-    """Random runs in which the timing, the free memory and the batch size decide at random: always the same training."""
     case, r = _fuzz_case(seed)
     monkeypatch.setattr(merge, "_time_begin", _TIME_BEGIN)
     monkeypatch.setattr(merge, "_PAD_TOKENS", case["pad"])
@@ -1047,9 +1029,7 @@ def test_any_run_trains_the_same(room, tmp_path, monkeypatch, seed):
     train, evaluate = rows(case["rows"]), rows(3)
     if case["kind"] == "packed":
         import unsloth.trainer
-        if not hasattr(
-            unsloth.trainer, "_forward_accepts_packing_kwargs"
-        ):  # a CPU-only installation
+        if not hasattr(unsloth.trainer, "_forward_accepts_packing_kwargs"):
             monkeypatch.setattr(
                 unsloth.trainer, "_forward_accepts_packing_kwargs", lambda *a: True, raising = False
             )
@@ -1088,7 +1068,6 @@ def test_any_run_trains_the_same(room, tmp_path, monkeypatch, seed):
     _close(w0, w1, rtol = 1e-5)
     _same_logs(t0, t1, eval_too = True)
     if case["saving"] and case["resume"] and t0.state.global_step > case["saving"]:
-        # Each kind of run goes on from a checkpoint of the other. A resumed run starts its logged mean anew.
         apart, joined_ = (
             str(tmp_path / "None" / f"out{on}" / f"checkpoint-{case['saving']}")
             for on in (False, True)
