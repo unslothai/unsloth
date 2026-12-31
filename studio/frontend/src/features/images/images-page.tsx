@@ -2315,7 +2315,6 @@ export function ImagesPage({
     wasLoading.current = busy === "loading";
   }, [busy]);
   const [genDone, setGenDone] = useState<number | null>(null);
-  // The count of the running request: the form's may already be the next one's.
   const [genTotal, setGenTotal] = useState(1);
   const [stopping, setStopping] = useState(false);
   const [genProgress] = useState(() => createRunProgress<DiffusionGenerateProgress>());

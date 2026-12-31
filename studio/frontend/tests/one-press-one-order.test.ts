@@ -9,7 +9,6 @@ import { stopButtonLabel } from "../src/features/images/lib/generation-stop.ts";
 import { readSrc } from "./helpers/kit.ts";
 import ts from "./helpers/typescript.mjs";
 
-// The onKeyDown of the page that holds `marker`, run with `scope` for the names it uses.
 function keyHandler(file: string, marker: string, scope: Record<string, unknown>) {
   const tree = ts.createSourceFile("page.tsx", readSrc(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let found = "";

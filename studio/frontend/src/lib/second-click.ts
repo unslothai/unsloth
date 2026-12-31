@@ -15,7 +15,6 @@ interface EnterPress {
   preventDefault: () => void;
 }
 
-/** Enter in a box that submits with it. A held key repeats: that adds no line and submits nothing. */
 export function submitsOnEnter(event: EnterPress): boolean {
   if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return false;
   event.preventDefault();

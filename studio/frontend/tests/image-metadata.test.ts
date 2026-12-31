@@ -588,7 +588,6 @@ test("the ComfyUI model is the loader feeding the sampler, through a LoRA loader
   );
 });
 
-// The default graph with LoRA loaders between the model file and the sampler; the ids are applied in order.
 function withLoras(loaders: Record<string, unknown>[], from: unknown = ["4", 0]) {
   const graph = JSON.parse(COMFY_PROMPT);
   let model = from;

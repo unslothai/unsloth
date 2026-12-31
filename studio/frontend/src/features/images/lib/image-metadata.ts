@@ -1461,8 +1461,7 @@ const COMFY_SCHEDULE_IDS: Record<string, string> = {
 };
 
 const STOCK_LORA_LOADERS = new Set(["LoraLoader", "LoraLoaderModelOnly"]);
-// Families whose LoRAs reach the transformer only. Elsewhere Studio's one weight would also set the
-// text encoder, for which these files keep a strength of their own.
+// These LoRAs reach only the transformer; elsewhere Studio's one weight would also set the text encoder.
 const TRANSFORMER_LORA_FAMILIES = new Set([
   "flux.2-dev",
   "flux.2-klein",
@@ -1590,7 +1589,6 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     out.width = width;
     out.height = height;
   }
-  // Loaders of add-ons name their LoRAs in inputs of their own, in lists, or in a stack linked to them.
   const listed = new Set<unknown>();
   const namedLoras = (v: unknown, key = ""): string[] => {
     if (typeof v === "string")
@@ -1612,7 +1610,7 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
       return off ? [] : namedLoras(item, `${key} ${k}`);
     });
   };
-  // From the sampler back to the model file: the LoRA applied last comes first.
+  // Walks back from the sampler; unshift puts the tags in the order they were applied.
   const modelPath = (n: ComfyGraph[string] | undefined) => {
     const tags: LoraTag[] = [];
     const missed: string[] = [];
@@ -1645,7 +1643,6 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
   const oneWeight = TRANSFORMER_LORA_FAMILIES.has(family ?? "");
   const { model, tags, missed } = modelPath(sampler);
   if (model !== undefined) out.model = model;
-  // With the way to the model lost, any LoRA of the workflow may have been part of it.
   else missed.push(...Object.values(graph).flatMap((n) => namedLoras(n?.inputs)));
   for (const other of samplers.slice(1).map(modelPath))
     missed.push(
