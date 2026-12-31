@@ -1450,6 +1450,17 @@ def sounding_parts(blocks: Iterable[bytes], rate: int, total: int) -> list[tuple
     return parts
 
 
+def without_long_silence(samples):
+    parts = sounding_parts(pcm_blocks(samples), _TARGET_SAMPLE_RATE, len(samples))
+    if parts == [(0, len(samples))]:
+        return samples
+    if isinstance(samples, memoryview):
+        return memoryview(b"".join(samples[a:b] for a, b in parts)).cast(samples.format)
+    import numpy as np
+
+    return np.concatenate([samples[a:b] for a, b in parts] or [samples[:0]])
+
+
 class WhisperSttSidecar:
     def __init__(self, keep_alive_seconds: float = STT_KEEP_ALIVE_SECONDS) -> None:
         self._engine = None

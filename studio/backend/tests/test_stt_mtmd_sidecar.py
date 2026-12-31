@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+import numpy as np
 import pytest
 from core.inference import stt_mtmd_sidecar as mtmd_mod
 from core.inference.stt_mtmd_sidecar import MtmdSttSidecar
@@ -1482,11 +1483,27 @@ def test_edit_during_auto_resize_preserves_ownership(spawned, monkeypatch, overl
     assert side.loaded_model == (model if preloaded else None)
 
 
-def test_a_silent_recording_is_not_sent_to_the_model(spawned, monkeypatch):
-    monkeypatch.setattr(
-        mtmd_mod, "_decode_audio_bounded", lambda *_a: memoryview(bytes(32000)).cast("h")
-    )
-    sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
-    monkeypatch.setattr(sidecar, "load", lambda *_a, **_k: pytest.fail("nothing to transcribe"))
-    result = sidecar.transcribe(b"audio", model = "qwen3-asr-0.6b", language = "en")
-    assert (result["text"], result["duration"], result["language"]) == ("", 1.0, "en")
+@pytest.mark.parametrize("dtype", [np.int16, np.float32])
+def test_long_silence_is_not_sent_to_the_model(spawned, monkeypatch, dtype):
+    audio = np.zeros(60 * 16000, dtype)
+    decoded = memoryview(audio) if dtype == np.int16 else audio
+    monkeypatch.setattr(mtmd_mod, "_decode_audio_bounded", lambda *_a: decoded)
+    monkeypatch.setattr(MtmdSttSidecar, "_wait_for_server", staticmethod(lambda *a, **k: True))
+    monkeypatch.setattr(MtmdSttSidecar, "_count_prompt_tokens", lambda *a, **k: 10)
+    monkeypatch.setattr(MtmdSttSidecar, "_hears_speech", lambda *a, **k: True)
+    sidecar, sent = MtmdSttSidecar(keep_alive_seconds = 0), []
+
+    def post(_port, _model, wav, seconds, **_kwargs):
+        sent.append((len(wav) - 44, seconds))
+        return "Hello."
+
+    monkeypatch.setattr(sidecar, "_post_transcribe", post)
+    try:
+        result = sidecar.transcribe(b"audio", model = "qwen3-asr-0.6b", language = "en")
+        assert (result["text"], result["duration"]) == ("", 60.0) and not sent
+        audio[20 * 16000 : 22 * 16000] = audio[45 * 16000 : 46 * 16000] = 1
+        result = sidecar.transcribe(b"audio", model = "qwen3-asr-0.6b", language = "en")
+        assert (result["text"], result["duration"]) == ("Hello.", 60.0)
+        assert sent == [(3 * 32000, 3.0)]
+    finally:
+        sidecar.unload()

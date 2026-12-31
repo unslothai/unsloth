@@ -54,8 +54,8 @@ from core.inference.stt_sidecar import (
     _training_active,
     _write_revision_record,
     QWEN3_ASR_LANGUAGE_NAMES,
-    is_silent,
     normalize_whisper_language,
+    without_long_silence,
 )
 
 logger = get_logger(__name__)
@@ -1045,8 +1045,11 @@ class MtmdSttSidecar:
         if len(decoded_audio) < _TARGET_SAMPLE_RATE // 1000:
             raise SttAudioDecodeError("Audio is too short (min 1 ms).")
         audio_seconds = (len(decoded_audio) / _TARGET_SAMPLE_RATE) if len(decoded_audio) else None
-        if is_silent(decoded_audio):
-            return self._transcription("", language, audio_seconds, model_id)
+        duration = audio_seconds
+        decoded_audio = without_long_silence(decoded_audio)
+        if not len(decoded_audio):
+            return self._transcription("", language, duration, model_id)
+        audio_seconds = len(decoded_audio) / _TARGET_SAMPLE_RATE
         wav_bytes = _pcm_to_wav_bytes(decoded_audio)
         start_context = 0 if context_length else _cold_start_context(model_id, audio_seconds)
         if not preloaded:
@@ -1119,7 +1122,7 @@ class MtmdSttSidecar:
             payload["max_tokens"] = min(payload["max_tokens"], available)
             if assistant_prefix and audio_seconds and audio_seconds <= _NO_SPEECH_CHECK_SECONDS:
                 if not self._hears_speech(port, payload, cancel_event, api_key):
-                    return self._transcription("", language, audio_seconds, model_id)
+                    return self._transcription("", language, duration, model_id)
             text = self._post_transcribe(
                 port,
                 model_id,
@@ -1141,7 +1144,7 @@ class MtmdSttSidecar:
             with self._lock:
                 self._active_requests -= 1
                 self._schedule_idle_unload_locked()
-        return self._transcription(text, language, audio_seconds, model_id)
+        return self._transcription(text, language, duration, model_id)
 
     @staticmethod
     def _transcription(
@@ -1204,7 +1207,8 @@ class MtmdSttSidecar:
             return None
         if len(decoded) < _TARGET_SAMPLE_RATE // 1000:
             return None
-        start_context = _cold_start_context(model_id, len(decoded) / _TARGET_SAMPLE_RATE)
+        seconds = len(without_long_silence(decoded)) / _TARGET_SAMPLE_RATE
+        start_context = _cold_start_context(model_id, seconds)
         return (start_context if start_context > _AUTO_CONTEXT_MIN else None), decoded
 
     def _check_request_server(self, model_id: str, generation: int) -> None:
