@@ -1472,7 +1472,6 @@ def _remove_stale_leftovers(target: Path) -> None:
     """Removes day-old leftovers; installs share no lock file, so age is the only guard."""
     cutoff = time.time() - _STALE_LEFTOVER_SECONDS
     found = list(target.parent.glob(".sd-cpp-verify-*"))
-    # No ownership marker needed: Windows can stop halfway through deleting one, at a loaded DLL.
     old = re.compile(re.escape(f".{target.name}.old-") + r"\d+")
     found += [p for p in target.parent.glob(f".{target.name}.old-*") if old.fullmatch(p.name)]
     found += [p for pattern in ("*.zip", "*.tar.gz") for p in target.glob(pattern)]
@@ -1669,7 +1668,6 @@ def _resolve_with_fallback(
     return primary, None, None
 
 
-# Slim releases are prereleases tagged <full tag>-slim-<ggml tree>: no search, invisible to older Studios.
 class SlimRefused(RuntimeError):
     """The slim package does not run here."""
 
@@ -1709,7 +1707,7 @@ def _slim_manifest(tag: str) -> Optional[dict]:
         url = _core.release_asset_download_url(DEFAULT_REPO, tag, SD_MANIFEST_ASSET)
         try:
             _SLIM_MANIFESTS[tag] = _read_manifest(url, timeout = 10)
-        except Exception:  # noqa: BLE001 -- never built for this pair, or no answer
+        except Exception:  # noqa: BLE001
             _SLIM_MANIFESTS[tag] = None
     return _SLIM_MANIFESTS[tag]
 
@@ -1851,7 +1849,6 @@ def _install_slim(
         target,
         accelerator = "cuda",
         repo = DEFAULT_REPO,
-        # The full release it was built from: version checks go by it.
         tag = full_tag,
         ships_server = True,
         asset = name,
@@ -1883,7 +1880,6 @@ def _link_llama_ggml(llama_bin: Path, dest: Path, required: Sequence[str]) -> li
 
 
 def _studio_env(binary: Path) -> dict:
-    """What Studio starts the program with, so the install check finds the same CUDA runtime."""
     backend = os.path.join(os.path.dirname(os.path.abspath(__file__)), "backend")
     if backend not in sys.path:
         sys.path.append(backend)
@@ -1902,7 +1898,6 @@ def _check_slim_runs(cli: Path, server: Path) -> None:
     for proc in (started, listed):
         why = loader_refusal(proc.returncode, (proc.stdout or "") + (proc.stderr or ""))
         code = proc.returncode
-        # As Studio's own check, or each start would install it again: a signal, no exec, an NTSTATUS crash.
         if not why and (code < 0 or code in (126, 127) or code >= 0xC0000000):
             why = f"exit code {code}"
         if why:
@@ -1939,11 +1934,10 @@ def _keep_other_files(old: Path, tree: Path) -> None:
 
 
 def _set_shared_files_aside(base: Path, paths: Sequence[Path]) -> None:
-    """Hard links to llama.cpp's files: move them aside rather than write in place."""
+    # Hard-linked to llama.cpp: move aside, never write in place. Windows can't delete a loaded DLL.
     shared = [p for p in dict.fromkeys(paths) if p.is_file() and p.stat().st_nlink > 1]
     if not shared:
         return
-    # Windows refuses to delete a DLL that a running llama.cpp has loaded, but not to move it.
     aside = Path(tempfile.mkdtemp(prefix = ".sd-cpp-verify-", dir = base.parent))
     for i, path in enumerate(shared):
         os.replace(path, aside / f"{i}-{path.name}")
