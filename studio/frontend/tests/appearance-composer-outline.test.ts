@@ -113,3 +113,10 @@ test("a step of an outline slider leaves every other part of the look the same o
   assert.equal(store.getState().customization.uiFont, null);
   store.getState().replaceAll(DEFAULT_CUSTOMIZATION);
 });
+
+test("font menu rows out of view are skipped and keep the height of their one line", () => {
+  const controls = readSrc("features/settings/components/appearance-custom-controls.tsx");
+  const row = controls.slice(controls.indexOf("const renderItem"), controls.indexOf("<Popover open"));
+  assert.match(row, /\[content-visibility:auto\] \[contain-intrinsic-block-size:1lh\]/);
+  assert.match(row, /className="min-w-0 truncate"/, "a wrapped name would be taller");
+});
