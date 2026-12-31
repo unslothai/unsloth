@@ -543,10 +543,11 @@ def test_every_lend_row_keeps_the_shared_conditions():
     q4_rtx50 = rows.pop(6)
     assert q4_rtx50.switch == SWITCH and q4_rtx50.cuda_sms == {120} and q4_rtx50.value == "8192"
     assert q4_rtx50.when is lc._qwen4_16gb_can_lend and q4_rtx50.single_gpu
-    assert q4_rtx50.drops == ((SHARE, "1"),) and q4_rtx50.sets == lc._QWEN4_16GB_LEND_SETS
+    assert q4_rtx50.drops == ((SHARE, "1"),)
     held = rows.pop(6)
     room = (("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "288"), ("GGML_CUDA_GRAPH_RESERVE_MIB", "224"))
-    assert held.sets == (*q4_rtx50.sets, *room) and held.cuda_sms == {120}
+    assert held.sets == q4_rtx50.sets == (*lc._QWEN4_16GB_LEND_SETS, *room)
+    assert held.cuda_sms == {120}
     assert held.when is lc._qwen4_16gb_can_lend_f16
     assert (held.drops, held.value) == (q4_rtx50.drops, q4_rtx50.value)
     fast, fast_held = rows.pop(6), rows.pop(6)

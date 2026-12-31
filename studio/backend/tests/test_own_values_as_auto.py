@@ -1522,7 +1522,12 @@ def test_8_and_5_bit_kv_keep_the_launch_that_lends_chat_memory(typed_kv, name):
     assert kv == (("q5_1", "q5_1") if name == "q5" else ("q8_0", "q8_0"))
     assert auto[0]["env_added"]["LLAMA_KV_LEND"] == "8192" and "--cpu-moe" in auto[2]
     assert own[0]["env_added"] == auto[0]["env_added"]
-    assert sorted(_without_kv(own[2])) == sorted(_without_kv(auto[2]))
+    # Auto has 131,072 tokens there: a context set by hand stays, and q5_1 has no known size.
+    ctx = 65536 if name in ("q8_saved", "q5") else 131072
+    assert int(H.flag(own[2], "-c")) == ctx and H.flag(auto[2], "-c") == "131072"
+    assert sorted(_without_kv(own[2])) == sorted(
+        str(ctx) if arg == "131072" else arg for arg in _without_kv(auto[2])
+    )
 
 
 @pytest.mark.parametrize("name", ["q8", "q8_saved", "q5"])

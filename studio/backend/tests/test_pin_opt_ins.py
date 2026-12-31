@@ -6481,6 +6481,32 @@ def test_other_launches_behind_a_fast_link_stay(tmp_path, linux, monkeypatch, ca
     assert "LLAMA_KV_LEND_KEEP" not in env and argv is None
 
 
+@pytest.mark.parametrize("link", [PCIE_4_X8, 63.0])
+@pytest.mark.parametrize(
+    "kv,ram_mib,grows",
+    [
+        ((), 24000, True),
+        ((), 23500, False),
+        (Q8, 21800, True),
+        (Q8, 21300, False),
+        ([x.replace("q8_0", "q5_1") for x in Q8], 64000, False),
+    ],
+)
+def test_the_longer_context_needs_ram_for_a_saved_chat(
+    tmp_path, linux, monkeypatch, link, kv, ram_mib, grows
+):
+    args = [*_from_ram("1024"), *LEND_16, *kv]
+    env, _ = _lend_16(tmp_path, monkeypatch, args, link_gbps = link)
+    cmd, env = ["llama-server", "-m", "m.gguf", *args], {**ROOM_16, **env}
+    fits = functools.partial(
+        lc._qwen4_16gb_may_grow, available_mib = ram_mib, host_peak_bytes = 16000 << 20
+    )
+    assert fits(cmd, env) is grows
+    assert not fits([*cmd, "-c", "131072"], env) and not fits(cmd, ROOM_16)
+    monkeypatch.setenv("UNSLOTH_QWEN4_LONG_CONTEXT", "0")
+    assert not fits(cmd, env)
+
+
 @pytest.mark.parametrize(
     "switch",
     [
@@ -6516,7 +6542,7 @@ def test_the_fast_link_lending_can_be_turned_off(tmp_path, linux, monkeypatch, s
         {"args": [*_from_ram("1024"), *(a for a in LEND_16 if a not in ("--fit-target", "608"))]},
         {"args": [*_from_ram("1024", IQ3_GGUF), *LEND_16]},
         {"args": [*_from_ram("2048"), *LEND_16]},
-        {"args": [*_from_ram("1024"), *LEND_16, "-c", "131072"]},
+        {"args": [*_from_ram("1024"), *LEND_16, "-c", "98304"]},
         {"args": [*_from_ram("1024"), *LEND_16, "--cache-type-k", "q8_0"]},
         {"args": [*_from_ram("1024"), *LEND_16, "--threads", "4"]},
         {"args": [*_from_ram("1024"), *LEND_16, "--n-cpu-moe", "4"]},
