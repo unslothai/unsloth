@@ -894,7 +894,6 @@ def test_a_training_clip_keeps_the_sound_on_the_clock_of_the_picture(
             frame.pts = t
             for packet in video.encode(frame):
                 out.mux(packet)
-        # A tone that turns loud 1 s after it starts when it begins before the picture.
         tone = 0.5 * np.sin(np.arange(960) * 0.1, dtype = np.float32)[None]
         for i in range(200):
             level = 1.0 if i >= 50 * picture else 0.01

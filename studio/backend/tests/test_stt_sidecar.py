@@ -2086,7 +2086,6 @@ def _spoken(
     seconds,
     dtype = np.float32,
 ):
-    """Digital silence with the quietest sound a 16-bit recording holds at the named seconds."""
     samples = np.zeros(seconds * 16000, dtype = dtype)
     for start, end in spans:
         samples[start * 16000 : end * 16000 : 100] = 1 if dtype == np.int16 else 1 / 32768

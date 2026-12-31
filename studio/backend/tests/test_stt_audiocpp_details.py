@@ -887,7 +887,6 @@ def test_a_long_silence_is_cut_out_and_the_times_stay_those_of_the_file(fake, si
 
     side._post_details = spy
     result = side.transcribe_path(path, MOSS, None, timestamps = True)
-    # The fake server answers with 0.12 to 1.0 s and 1.1 to 2.0 s.
     assert [(s["start"], s["end"]) for s in result["segments"]] == [(40.12, 41.0), (41.1, 42.0)]
     assert result["text"] == "Hello there. General Kenobi." and result["duration"] == 60.0
     (heard,) = sent

@@ -810,7 +810,6 @@ def _video(
     codec = "libopus",
     fmt = "webm",
 ) -> bytes:
-    """A picture every second, and 0.2 s of noise at each second in ``bursts``."""
     rate = 48000
     buf = io.BytesIO()
     with av.open(buf, mode = "w", format = fmt) as out:
@@ -840,7 +839,6 @@ def _video(
 
 
 def _heard(wav) -> list[float]:
-    """The second at which each burst starts."""
     with wave.open(wav if isinstance(wav, io.BytesIO) else str(wav)) as reader:
         rate = reader.getframerate()
         pcm = np.frombuffer(reader.readframes(reader.getnframes()), dtype = "<i2")
@@ -876,7 +874,6 @@ def test_a_voice_sample_from_a_video_has_no_added_silence(client, tmp_path):
     assert path.read_bytes() == sample.read_bytes()
     voice = client.post("/v1/audio/voices", json = {"name": "Ann", "source": ref}).json()
     assert voice["duration_s"] == pytest.approx(0.6, abs = 0.01)
-    # The recording itself keeps its clock, also when both are read at one rate and length.
     kept = audio_inputs.resolve_source(ref)
     whole = audio_inputs.prepared_path(kept, audio_inputs.REFERENCE_RATE, 30.0)
     assert whole != path and _heard(whole) == [4.0, 5.0, 7.0]

@@ -216,7 +216,6 @@ def _decoded_frames(av, container):
 
 
 def transcode(src: Path, dst: Path, **options: Any) -> dict[str, Any]:
-    """A video's sound keeps the clock of its picture, unless only the added silence is too much."""
     try:
         return _transcode(src, dst, **options)
     except _TooLongWithSilence:
@@ -308,7 +307,6 @@ def _transcode(
                             break
                         if missing and due > frames:
                             count = due - frames
-                            # Only a voice sample reads these, so a long file does not list them all.
                             if frames - silence < _DENSE_SECONDS * rate:
                                 gaps.append([frames, count])
                             silence += count
@@ -809,7 +807,6 @@ def resolve_source(ref: dict[str, Any]) -> Source:
 
 
 def resolve_voice(ref: dict[str, Any]) -> Source:
-    """A voice sample is the sound alone, without the silence transcode() added for the picture."""
     source = resolve_source(ref)
     if source.kind != "input":
         return source

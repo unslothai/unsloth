@@ -235,7 +235,6 @@ def _wav_rate_and_duration(path: Path) -> tuple[int, Optional[float]]:
 
 
 def _wav_sounding_parts(path: Path) -> tuple[list[tuple[int, int]], int]:
-    """The parts between long silences, and the length of the whole WAV in samples."""
     with wave.open(str(path), "rb") as w:
         rate, size = w.getframerate(), w.getframerate() // 100 * w.getsampwidth() * w.getnchannels()
 
@@ -261,14 +260,12 @@ def _without_long_silence(source: Path, parts: list[tuple[int, int]], target: Pa
 
 
 def _back_on_the_clock(result: dict, parts: list[tuple[int, int]], rate: int) -> None:
-    """Moves the times of the shortened recording back to those of the whole one."""
     begin, moves = 0, []
     for start, end in parts:
         moves.append((round(begin / rate, 3), (start - begin) / rate))
         begin += end - start + rate
 
     def moved(time: float, end: bool = False) -> float:
-        # Models place words a few frames early: a start late in the added second is the next part's.
         shift = [by for at, by in moves if (at < time if end else at - 0.5 <= time)]
         return round(time + (shift or [moves[0][1]])[-1], 3)
 

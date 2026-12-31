@@ -46,7 +46,6 @@ _HF_COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 # Bounds decoded PCM length against crafted uploads exhausting memory.
 _MAX_AUDIO_SECONDS = 30 * 60
 _TARGET_SAMPLE_RATE = 16000
-# Whisper answers "you" or "[BLANK_AUDIO]" for digital silence; a shorter pause stays with its speech.
 _LONG_SILENCE_SECONDS = 10
 _STT_WINDOW_SECONDS = 30
 _STT_WINDOW_SILENCE_LOOKBACK_SECONDS = 3
@@ -1417,7 +1416,6 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
 
 
 def pcm_blocks(samples) -> Iterator[bytes]:
-    """10 ms at a time, without NumPy: dictation of a WAV starts without it."""
     data = memoryview(samples)
     size = _TARGET_SAMPLE_RATE // 100 * data.itemsize
     data = data.cast("B")
@@ -1431,7 +1429,6 @@ def is_silent(samples) -> bool:
 
 
 def sounding_parts(blocks: Iterable[bytes], rate: int, total: int) -> list[tuple[int, int]]:
-    """The spans of samples between long digital silences, and none for a silent recording."""
     step, long = rate // 100, _LONG_SILENCE_SECONDS * 100
     parts = []
     first = last = None

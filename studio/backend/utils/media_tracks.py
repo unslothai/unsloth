@@ -41,8 +41,6 @@ def _is_cover(stream: Any) -> bool:
 
 
 class PictureClock:
-    """Finds the silence a video's sound track leaves out: before its first sound and in pauses."""
-
     def __init__(self, container: Any) -> None:
         self.picture = self.start = self.end = None
         for stream in container.streams.video:
@@ -57,11 +55,9 @@ class PictureClock:
             break
 
     def missing(self, frame: Any, written: float) -> float:
-        """Seconds of silence that belong before ``frame`` once ``written`` seconds are out."""
         if self.start is None or frame.time is None:
             return 0.0
         if not written:
-            # Sound that begins before the picture is kept, and the clock starts with it.
             self.start = min(self.start, frame.time)
         gap = frame.time - self.start - written
         if gap <= CLOCK_SLACK_SECONDS:
