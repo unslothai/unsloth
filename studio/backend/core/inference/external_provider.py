@@ -8314,7 +8314,12 @@ class ExternalProviderClient:
         # served_context_window bounds every read below, so the second ones set no limit of their own.
         if self.provider_type == "ollama":
             return await self._read_ollama_loaded_window(model)
-        _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+        try:
+            _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code < 500:
+                self._listed_models = []
+            raise
         self._listed_models = entries
         if self.provider_type == "unsloth_studio":
             return remote_unsloth_running_window(entries, model)
