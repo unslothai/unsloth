@@ -57,7 +57,17 @@ export function formatResolvedValue(key: string, value: string | boolean | null 
   if (value === "sage_hub") return "SAGE";
   if (value === "unsloth_int8") return "INT8";
   if (value === "deferred") return "On from 3rd image";
+  if (key === "transformer_quant" && value.toLowerCase() === "int8") return INT8_OPTION;
   return value.toUpperCase();
+}
+
+/** INT8 and FP8 are two settings, but one build of a model: the one Studio lists as Fast FP8. */
+export const INT8_OPTION = "Fast FP8 (INT8)";
+
+const EIGHT_BIT = new Set(["int8", "fp8", "mxfp8"]);
+
+function fastFp8Or(value: string | boolean | null | undefined, label: string): string {
+  return EIGHT_BIT.has(String(value ?? "").toLowerCase()) ? "Fast FP8" : label;
 }
 
 /** Unknown newer statuses are not shown as failures. */
@@ -92,7 +102,8 @@ export function resolvedBadge(
     };
   }
   if (resolved.source !== "auto") return null;
-  return { label: `Auto: ${engaged}`, tone: "auto", tooltip: resolved.reason };
+  const took = key === "transformer_quant" ? fastFp8Or(resolved.value, engaged) : engaged;
+  return { label: `Auto: ${took}`, tone: "auto", tooltip: resolved.reason };
 }
 
 export function resolvedSelectValue<T extends string>(
@@ -178,17 +189,30 @@ export function denseTransformerBuildLabel(status: {
   return denseDtypeLabel(status.dtype);
 }
 
+/** The name of the precision that runs: INT8 and FP8 are the build Studio lists as Fast FP8. */
+export function engagedQuantLabel(status: {
+  transformer_quant?: string | null;
+  resolved?: Record<string, ResolvedControl> | null;
+}): string | null {
+  if (isOff(status.transformer_quant)) return null;
+  const label = String(status.transformer_quant).toUpperCase();
+  // FP8 that was set by hand keeps its name: the menu lists it beside Fast FP8.
+  return label === "FP8" && status.resolved?.transformer_quant?.source === "explicit"
+    ? label
+    : fastFp8Or(status.transformer_quant, label);
+}
+
 export function loadedTransformerPrecisionLabel(status: {
   loaded?: boolean;
   transformer_quant?: string | null;
   model_kind?: string | null;
   dtype?: string | null;
   gguf_variant?: string | null;
+  resolved?: Record<string, ResolvedControl> | null;
 } | null | undefined): string | null {
   if (!status?.loaded) return null;
-  if (!isOff(status.transformer_quant)) {
-    return formatResolvedValue("transformer_quant", status.transformer_quant);
-  }
+  const engaged = engagedQuantLabel(status);
+  if (engaged) return engaged;
   if (status.model_kind === "gguf" || status.dtype === "gguf") {
     return status.gguf_variant ? `GGUF · ${status.gguf_variant}` : "GGUF";
   }

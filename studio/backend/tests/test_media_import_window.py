@@ -160,6 +160,210 @@ def test_the_post_warm_probes_import_inside_the_window():
     assert "_refresh_dense_quant_capability" in inside
 
 
+# The measurement holds the window, a download plan holds the module: neither may need the other's.
+_OFFERS_PROBE = """
+import importlib, sys, threading
+from types import SimpleNamespace
+import torch, diffusers, main
+from core.inference import diffusion_device, diffusion_transformer_quant, media_offers, video
+from utils import lean_media_imports, torch_warmup as warm
+
+H3 = "core.inference.diffusion_minimax_h3_image"
+assert H3 not in sys.modules
+warm._dynamo_done = True  # only the media window matters here
+card = SimpleNamespace(
+    device = "cuda", torch_device = "cuda", backend = "cuda", dtype = torch.bfloat16, ordinal = None,
+    supports_default_torch_compile = True,
+)
+diffusion_device.resolve_diffusion_device_target = lambda *a, **k: card
+main._probe_dense_quant_supported = lambda: True
+main._probe_dense_quant_schemes = lambda: ["int8"]
+main._quantised_streaming_capability = True
+inside = lambda: warm._media_import_owner == threading.get_ident()
+asked = []
+
+class Asked:
+    def find_spec(self, name, path = None, target = None):
+        if name == H3:
+            asked.append((threading.current_thread().name, inside()))
+
+sys.meta_path.insert(0, Asked())
+
+class Measured(Exception):
+    pass
+
+def snapshot(*args, **kwargs):
+    raise Measured
+
+main._get_cached_system_gpu_info = snapshot
+
+def measure():
+    try:
+        main.get_system_info(current_subject = "owner", probe_media = True)
+    except Measured:
+        pass
+    main._media_offers_thread.join()
+"""
+
+_ONE_THREAD = """
+main._quantised_streaming_capability = None
+measure()
+assert main._media_offers, "no offers were worked out"
+print("inside the window:", [name for name, held in asked if held], "after it:", len(asked))
+print("window still open for the warm-ups:", not warm._media_import_claimed)
+"""
+
+_TWO_THREADS = """
+both = threading.Barrier(2)
+probe = main._refresh_dense_quant_capability
+lean = lean_media_imports.install_lean_media_imports
+met = []
+
+def meet():
+    if threading.current_thread().name not in met:
+        met.append(threading.current_thread().name)
+        both.wait(30)
+
+def probe_in_the_window():
+    assert inside()
+    meet()
+    return probe()
+
+def lean_in_the_module_import():
+    if threading.current_thread().name == "plan":
+        meet()
+    return lean()
+
+main._refresh_dense_quant_capability = probe_in_the_window
+lean_media_imports.install_lean_media_imports = lean_in_the_module_import
+threads = [
+    threading.Thread(target = measure, name = "measure", daemon = True),
+    threading.Thread(target = importlib.import_module, args = (H3,), name = "plan", daemon = True),
+]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join(45)
+print("met:", sorted(met), "stuck:", [t.name for t in threads if t.is_alive()])
+print("offers:", bool(main._media_offers))
+"""
+
+
+@pytest.fixture
+def offers(monkeypatch):
+    import main
+
+    for name in ("_dense_quant_capability", "_quantised_streaming_capability"):
+        monkeypatch.setattr(main, name, True)
+    monkeypatch.setattr(main, "_media_offers", None)
+    monkeypatch.setattr(main, "_media_offers_thread", None)
+    monkeypatch.setattr(main, "media_load_started", lambda: False)
+    monkeypatch.setattr(main, "_probe_media_cards", dict)
+    return main
+
+
+def test_slow_offers_come_with_a_later_answer(offers, monkeypatch):
+    """The first import of diffusers takes seconds, and the page waits for its hardware in the same answer."""
+    release, started = threading.Event(), []
+
+    def slow():
+        started.append(threading.current_thread().name)
+        release.wait(30)
+        return [{"offers": ["full"]}]
+
+    monkeypatch.setattr(offers, "_probe_media_offers", slow)
+    monkeypatch.setattr(offers, "_MEDIA_OFFERS_JOIN_S", 0.05)
+    for _ in range(2):
+        offers._measure_media_offers_once()
+        assert offers._current_media_offers() is None
+    release.set()
+    offers._media_offers_thread.join(30)
+    assert started == ["media-offers"], "one measurement for every request"
+    assert offers._current_media_offers() == [{"offers": ["full"]}]
+
+
+def test_the_offers_wait_for_a_load_that_imports_diffusers(offers, monkeypatch):
+    ready, asked = [False], []
+    monkeypatch.setattr(offers, "media_load_started", lambda: True)
+    monkeypatch.setattr(offers, "_media_stack_ready", lambda *_more: ready[0])
+    monkeypatch.setattr(offers, "_probe_media_offers", lambda: asked.append(ready[0]) or [])
+
+    def the_load_has_imported(_seconds):
+        assert not asked
+        ready[0] = True
+
+    monkeypatch.setattr(offers.time, "sleep", the_load_has_imported)
+    offers._media_offers_worker()
+    assert asked == [True]
+
+
+def _run_offers_probe(body: str) -> str:
+    pytest.importorskip("diffusers")
+    out = subprocess.run(
+        [sys.executable, "-c", _OFFERS_PROBE + body],
+        cwd = _BACKEND,
+        capture_output = True,
+        text = True,
+        timeout = 300,
+    )
+    assert out.returncode == 0, out.stdout + out.stderr[-3000:]
+    return out.stdout
+
+
+def test_the_measurement_and_a_download_plan_never_wait_for_each_other():
+    out = _run_offers_probe(_TWO_THREADS)
+    assert "met: ['measure', 'plan'] stuck: []" in out, out
+    assert "offers: True" in out, out
+
+
+def test_the_measurement_imports_the_h3_image_module_after_the_window():
+    out = _run_offers_probe(_ONE_THREAD)
+    assert "inside the window: [] after it: 1" in out, out
+    assert "window still open for the warm-ups: True" in out, out
+
+
+def _calls(node: ast.AST) -> set:
+    return {
+        getattr(n.func, "id", getattr(n.func, "attr", None))
+        for n in ast.walk(node)
+        if isinstance(n, ast.Call)
+    }
+
+
+def test_only_the_h3_image_module_waits_for_the_window_while_it_is_imported():
+    """Whoever imports such a module inside the window can wait forever: extend the tests above for a new one."""
+    waits = {
+        "background_media_import",
+        "claim_media_import_window",
+        "close_dynamo_import_window",
+        "diffusers_import_window",
+        "hold_media_import_window",
+    }
+    found = set()
+    for folder in ("core", "routes", "utils"):
+        for path in (_BACKEND / folder).rglob("*.py"):
+            text = path.read_text(encoding = "utf-8")
+            if not any(name in text for name in waits):
+                continue
+            body = ast.parse(text).body
+            kinds = (ast.FunctionDef, ast.AsyncFunctionDef)
+            functions = {n.name: _calls(n) for n in body if isinstance(n, kinds)}
+            waiting = set(waits)
+            while more := {n for n, calls in functions.items() if calls & waiting} - waiting:
+                waiting |= more
+            at_import = set()
+            for node in body:
+                if isinstance(node, ast.ClassDef):
+                    parts = [*node.bases, *node.decorator_list]
+                    parts += [n for n in node.body if not isinstance(n, kinds)]
+                else:
+                    parts = node.decorator_list if isinstance(node, kinds) else [node]
+                at_import |= set().union(*map(_calls, parts))
+            if at_import & waiting:
+                found.add(path.name)
+    assert found == {"diffusion_minimax_h3_image.py"}
+
+
 def test_close_dynamo_import_window_claims_the_media_window():
     """Every media load path calls it first (pinned by test_dynamo_import_window.py)."""
     src = ast.get_source_segment(
@@ -201,6 +405,7 @@ at_release, diffusers_while_held = released[0]
 print("diffusers imported while the window was held:", diffusers_while_held)
 print("module import finished after the window was released:", imported >= at_release)
 print("pipeline base:", h3i.MiniMaxH3ImagePipeline.__mro__[1].__name__)
+print("window still open for the warm-ups:", not warm._media_import_claimed)
 """
 
 
@@ -217,32 +422,30 @@ def test_the_h3_image_module_waits_for_a_background_import_before_its_diffusers_
     assert "diffusers imported while the window was held: False" in out.stdout, out.stdout
     assert "module import finished after the window was released: True" in out.stdout, out.stdout
     assert "pipeline base: DiffusionPipeline" in out.stdout, out.stdout
+    assert "window still open for the warm-ups: True" in out.stdout, out.stdout
 
 
 @pytest.mark.parametrize("name", ["_scheduler_bases", "_pipeline_base"])
-def test_each_h3_image_import_time_diffusers_import_closes_the_window_first(name):
+def test_each_h3_image_import_time_diffusers_import_runs_in_the_window(name):
     tree = ast.parse(
         (_BACKEND / "core" / "inference" / "diffusion_minimax_h3_image.py").read_text(
             encoding = "utf-8"
         )
     )
     fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    assert "diffusers_import_window" in _calls(fns["_diffusers_import_window"])
 
-    def _first_call(fn, callee):
-        return min(
-            (
-                n.lineno
-                for n in ast.walk(fn)
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == callee
-            ),
-            default = None,
-        )
+    def imports(node):
+        return [
+            n.lineno
+            for n in ast.walk(node)
+            if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "diffusers"
+        ]
 
-    assert _first_call(fns["_close_diffusers_import_window"], "close_dynamo_import_window")
-    guard = _first_call(fns[name], "_close_diffusers_import_window")
-    imports = [
-        n.lineno
+    guarded = [
+        line
         for n in ast.walk(fns[name])
-        if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] == "diffusers"
+        if isinstance(n, ast.With) and "_diffusers_import_window" in _calls(n.items[0].context_expr)
+        for line in imports(n)
     ]
-    assert imports and guard is not None and guard < min(imports)
+    assert guarded and guarded == imports(fns[name])

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  artifactForRepoId,
   IMAGE_CATALOG,
   VIDEO_CATALOG,
   catalogToModelOptions,
@@ -13,6 +14,8 @@ import {
   classifyHost,
   hostIsGgufOnly,
   curatedArtifactIsOfferable,
+  curatedArtifactNeedsPyTorch,
+  curatedGgufFor,
   densePerfSuffix,
   slowRowSuffix,
   h3PerfSuffix,
@@ -331,4 +334,31 @@ test("without PyTorch exactly the GGUF rows are offered, and the native-only Wan
     assert.equal(ids.includes("unsloth/Wan2.2-TI2V-5B-GGUF"), false, host);
     assert.equal(ids.includes("Wan-AI/Wan2.2-TI2V-5B-Diffusers"), true, host);
   }
+});
+
+test("where PyTorch can be added, a light install lists every row and asks for the dense ones", () => {
+  for (const catalog of [IMAGE_CATALOG, VIDEO_CATALOG]) {
+    const listed = new Set(catalogToModelOptions(catalog, "torch-free", [], undefined, undefined, true).map((o) => o.id));
+    for (const group of catalog) {
+      for (const { repoId, format } of group.artifacts) {
+        assert.ok(listed.has(repoId), repoId);
+        assert.equal(curatedArtifactNeedsPyTorch(repoId, "torch-free", group), format !== "gguf", repoId);
+        assert.equal(curatedArtifactNeedsPyTorch(repoId, "accelerated", group), false, repoId);
+      }
+    }
+  }
+  assert.equal(curatedArtifactNeedsPyTorch("someone/else", "torch-free", IMAGE_CATALOG[0]), false);
+  const original = artifactForRepoId("Tongyi-MAI/Z-Image-Turbo", IMAGE_CATALOG)!;
+  assert.equal(curatedArtifactNeedsPyTorch(original.artifact.repoId, "torch-free", original.group), true);
+  const rows = catalogToModelOptions(IMAGE_CATALOG, "torch-free", [], undefined, undefined, true);
+  const nameOf = (id: string) => rows.find((row) => row.id === id)?.name;
+  assert.equal(nameOf("black-forest-labs/flux-3-image-klein"), "FLUX.3 Image Klein (Fast)");
+  assert.equal(nameOf("unsloth/flux-3-image-klein-GGUF"), "FLUX.3 Image Klein (GGUF)");
+  const ggufOf = (name: string, catalog: typeof IMAGE_CATALOG) => {
+    const group = catalog.find((g) => g.displayName === name && g.artifacts.some((a) => a.format !== "gguf"));
+    return curatedGgufFor(group!, catalog, "torch-free")?.repoId;
+  };
+  assert.equal(ggufOf("FLUX.3 Image Klein", IMAGE_CATALOG), "unsloth/flux-3-image-klein-GGUF");
+  assert.equal(ggufOf("Wan 2.2 TI2V 5B", VIDEO_CATALOG), "unsloth/Wan2.2-TI2V-5B-GGUF", "listed in a group of its own");
+  assert.equal(ggufOf("Krea 2 Turbo", IMAGE_CATALOG), undefined);
 });

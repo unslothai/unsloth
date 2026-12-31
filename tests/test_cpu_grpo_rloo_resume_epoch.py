@@ -19,7 +19,7 @@ from unsloth import FastLanguageModel
 import torch, tokenizers, transformers
 from datasets import Dataset
 from transformers import PreTrainedTokenizerFast
-from trl import GRPOConfig, GRPOTrainer, RLOOConfig, RLOOTrainer
+import trl
 assert unsloth.DEVICE_TYPE == "cpu"
 torch.set_num_threads(1)
 path = os.path.join(out, "tiny")
@@ -36,7 +36,8 @@ if not os.path.exists(path):
                             model_input_names = ["input_ids", "attention_mask"]).save_pretrained(path)
 prompts = Dataset.from_list([{"prompt": " ".join(f"t{10 + 7 * i + j}" for j in range(6)) + " "} for i in range(4)])
 ids = {p: i for i, p in enumerate(prompts["prompt"])}
-trainer_cls, config_cls = {"GRPO": (GRPOTrainer, GRPOConfig), "RLOO": (RLOOTrainer, RLOOConfig)}[kind]
+trainer_cls, config_cls = getattr(trl, f"{kind}Trainer"), getattr(trl, f"{kind}Config")
+distill = kind == "Distillation"
 
 def run(resume):
     torch.manual_seed(1)
@@ -49,11 +50,18 @@ def run(resume):
         seen.append(ids[prompts[0]])
         return [float(sum(c) % 7) for c in completion_ids]
     args = config_cls(output_dir = os.path.join(out, "run"), use_cpu = True, bf16 = False, fp16 = False, max_steps = 8,
-                      per_device_train_batch_size = 2, gradient_accumulation_steps = 1, learning_rate = 1e-4,
+                      per_device_train_batch_size = 1 if distill else 2, gradient_accumulation_steps = 1, learning_rate = 1e-4,
                       report_to = "none", save_strategy = "steps", save_steps = cut, logging_steps = 1,
-                      disable_tqdm = True, seed = 321, beta = 0.0, num_generations = 2, max_completion_length = 3,
-                      use_vllm = False, shuffle_dataset = True)
-    trainer = trainer_cls(model = model, processing_class = tok, train_dataset = prompts, args = args, reward_funcs = reward)
+                      disable_tqdm = True, seed = 321, max_completion_length = 3, use_vllm = False, shuffle_dataset = True,
+                      **({} if distill else dict(beta = 0.0, num_generations = 2)))
+    trainer = trainer_cls(model = model, processing_class = tok, train_dataset = prompts, args = args,
+                          **(dict(teacher_model = path) if distill else dict(reward_funcs = reward)))
+    if distill:
+        step = trainer.training_step
+        def training_step(model, inputs, *a, **k):
+            seen.extend(ids[row["prompt"]] for row in inputs)
+            return step(model, inputs, *a, **k)
+        trainer.training_step = training_step
     trainer.train(resume_from_checkpoint = os.path.join(out, "run", f"checkpoint-{cut}") if resume else None)
     return seen
 
@@ -64,10 +72,16 @@ json.dump({"full": full, "resumed": resumed}, open(os.path.join(out, "orders.jso
 
 
 @pytest.mark.parametrize("cut", [4, 5], ids = ["epoch_boundary", "mid_epoch"])
-@pytest.mark.parametrize("kind", ["GRPO", "RLOO"])
+@pytest.mark.parametrize("kind", ["GRPO", "RLOO", "Distillation"])
 def test_cpu_resume_continues_the_shuffled_epoch(tmp_path, kind, cut):
     for name in ("trl", "datasets"):
         pytest.importorskip(name)
+    if kind == "Distillation":
+        utils = pytest.importorskip(
+            "trl.trainer.distillation_trainer", reason = "no DistillationTrainer in this TRL"
+        )
+        if not hasattr(utils, "RepeatSampler"):
+            pytest.skip("this TRL's DistillationTrainer uses another sampler")
     probe = tmp_path / "probe.py"
     probe.write_text(_PROBE)
     env = {
@@ -77,6 +91,8 @@ def test_cpu_resume_continues_the_shuffled_epoch(tmp_path, kind, cut):
     }
     env.update(
         UNSLOTH_FORCE_CPU = "1",
+        # Otherwise zoo imports the distillation trainer first on TRL >= 1.18.
+        UNSLOTH_CPU_COMPACT_HEAD_ROWS = "0",
         CUDA_VISIBLE_DEVICES = "",
         OMP_NUM_THREADS = "1",
         WANDB_DISABLED = "true",

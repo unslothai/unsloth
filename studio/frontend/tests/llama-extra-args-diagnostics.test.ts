@@ -204,6 +204,14 @@ test("each flag is reported once however often it appears", () => {
   );
 });
 
+test("the options --load-mode replaced are not called unknown", () => {
+  const now = { ...CATALOG, flags: { ...CATALOG.flags, "--load-mode": "load mode" } };
+  for (const flag of ["--mlock", "--mmap", "--no-mmap", "--direct-io", "-dio", "--no-direct-io", "-ndio"]) {
+    assert.deepEqual(diagnoseExtraArgs(flag, now), [], flag);
+    assert.match(messages(flag), new RegExp(flag), flag);
+  }
+});
+
 test("several unknown flags share one line", () => {
   const diagnostics = diagnoseExtraArgs("--aaa 1 --bbb 2", CATALOG);
   assert.equal(diagnostics.length, 1);

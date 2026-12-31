@@ -6,6 +6,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import platform
 import re
 import shutil
 import socket
@@ -453,6 +454,18 @@ def child_env(binary: str) -> dict[str, str]:
     return env
 
 
+# The oldest compute capability the CUDA package has code for, as in install_audio_cpp_prebuilt.py.
+_CUDA_MIN_CAPABILITY = (7, 5)
+
+
+def _leave_out_old_cards(env: dict[str, str]) -> None:
+    """The server takes the first card, which can be a GTX 10 beside an RTX one."""
+    from utils.hardware import nvidia
+    if kept := nvidia.cards_with_capability(_CUDA_MIN_CAPABILITY):
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in kept)
+
+
 # eSpeak-ng's data dir buffer is 160 bytes on POSIX, 230 on Windows; audio.cpp adds ~65.
 _MAX_CHILD_HOME_LEN = 150 if sys.platform == "win32" else 85
 
@@ -497,6 +510,20 @@ def _cpu_backend_threads() -> int:
 
 # The port is reserved, released, then bound by the server; another process can bind it in between.
 _START_ATTEMPTS = 3
+# SIGILL: -4 from Popen, 132 from a shell; Windows' 0xC000001D, unsigned or signed.
+_ILLEGAL_INSTRUCTION = frozenset((-4, 132, 0xC000001D, 0xC000001D - (1 << 32)))
+
+
+def _missing_instructions_message() -> str:
+    if platform.machine().lower() in ("x86_64", "amd64", "x64"):
+        return (
+            "This computer's processor is too old for the audio runtime: it lacks instructions the "
+            "runtime uses (AVX2, in Intel processors since 2013). The model file is fine, and chat "
+            "models are not affected."
+        )
+    return "The audio runtime uses instructions this computer's processor lacks."
+
+
 # The same pattern as lemonade_server._PORT_TAKEN (a test keeps the two equal).
 _PORT_TAKEN = re.compile(
     r"address already in use|eaddrinuse|only one usage of each socket address|errno 98\b|errno 48\b"
@@ -691,6 +718,8 @@ class AudioCppServer:
                 "Unsloth is shutting down; not starting audiocpp_server."
             )
         env = child_env(binary)
+        if backend == "cuda":
+            _leave_out_old_cards(env)
         if model.family in _NO_CUDA_GRAPH_FAMILIES:
             env.setdefault("GGML_CUDA_DISABLE_GRAPHS", "1")
         if backend == "vulkan" and audio_cpp_full_runtime.is_slim(binary):
@@ -824,6 +853,8 @@ class AudioCppServer:
                         "Unsloth Studio, or set UNSLOTH_AUDIO_CPP_BACKEND=cpu." + last,
                         failure,
                     )
+                if self.process.poll() in _ILLEGAL_INSTRUCTION:
+                    raise AudioCppUnavailableError(_missing_instructions_message() + last, failure)
                 raise AudioCppUnavailableError(
                     "The audio runtime exited before becoming ready; the model file may be "
                     "incomplete or unsupported by this build." + last,

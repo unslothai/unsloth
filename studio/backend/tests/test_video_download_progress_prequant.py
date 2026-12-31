@@ -154,7 +154,7 @@ def test_run_load_plans_the_same_prequant_sources_it_fetches():
         "denoiser_sources = " in call.split("\n            )")[0] for call in calls
     )
     # The fetch reads the very list the plan was made from, not a second resolution.
-    assert "self._fetch_denoiser_prequant(\n                    denoiser_sources," in src
+    assert "self._fetch_denoiser_prequant(\n                        denoiser_sources," in src
 
 
 FALLBACK_KEY = "c4" * 32

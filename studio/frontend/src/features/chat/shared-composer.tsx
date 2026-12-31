@@ -309,6 +309,7 @@ import {
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
   codeToolsOn,
+  openChatTokens,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import {
@@ -911,6 +912,9 @@ export function SharedComposer({
   const loadedVisionDisabledByUser = useChatRuntimeStore(
     (s) => s.loadedVisionDisabledByUser,
   );
+  const loadedVisionNeedsGpu = useChatRuntimeStore(
+    (s) => s.loadedVisionNeedsGpu,
+  );
   const mmprojFallbackReason = useChatRuntimeStore(
     (s) => s.mmprojFallbackReason,
   );
@@ -971,6 +975,7 @@ export function SharedComposer({
     modelLoaded,
     loadError: lastModelLoadError,
     visionDisabledByUser: loadedVisionDisabledByUser,
+    visionNeedsGpu: loadedVisionNeedsGpu,
     mmprojFallbackReason,
   });
   const isCompareMode = Boolean(model1?.id || model2?.id);
@@ -1878,6 +1883,9 @@ export function SharedComposer({
           model_path: sel.id,
           hf_token: currentStore.hfToken || null,
           max_seq_length: compareMaxSeqLength,
+          open_chat_tokens: targetIsGguf
+            ? openChatTokens(useChatRuntimeStore.getState(), [model1ThreadId, model2ThreadId])
+            : undefined,
           ...paneEngineFields,
           is_lora: sel.isLora,
           gguf_variant: sel.ggufVariant ?? null,

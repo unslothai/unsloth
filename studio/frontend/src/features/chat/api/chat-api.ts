@@ -784,6 +784,7 @@ export interface CachedGgufRepo {
   repo_id: string;
   load_id?: string | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
   cache_path: string;
   last_modified?: number;
   has_vision?: boolean;
@@ -866,7 +867,7 @@ export async function getDatasetDownloadProgress(
   return parseJsonOrThrow(response);
 }
 
-export type ModelLoadPhase = "fit" | "mmap" | "ready" | null;
+export type ModelLoadPhase = "fit" | "mmap" | "check" | "ready" | null;
 
 export interface LoadProgressResponse {
   phase: ModelLoadPhase | "starting" | "downloading" | "loading_weights" | "warming_up";
@@ -942,6 +943,7 @@ export interface CachedModelRepo {
   repo_id: string;
   load_id?: string | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
   model_format?: string | null;
   opaque?: boolean;
   last_modified?: number;

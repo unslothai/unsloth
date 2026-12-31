@@ -4,6 +4,7 @@
 import json
 import os
 import re
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import Route, expect, sync_playwright
@@ -12,7 +13,12 @@ from _playwright_robust import library_media_item
 from playwright_image_model_footprint import BASE_URL, _api_payload, _json
 
 
-WALL_VIEW = json.dumps({"state": {"single": {"image": False, "video": False}}, "version": 4})
+STORE = Path(__file__).parents[2] / "studio/frontend/src/features/create/create-store.ts"
+# The app drops a choice saved by an older version, so the one saved here has the store's own.
+VERSION = int(
+    re.search(r"^\s+version: (\d+),$", STORE.read_text(encoding = "utf-8"), re.MULTILINE)[1]
+)
+SINGLE_VIEW = json.dumps({"state": {"single": {"image": True, "video": False}}, "version": VERSION})
 
 
 def main() -> None:
@@ -46,14 +52,14 @@ def main() -> None:
         browser = playwright.chromium.launch(
             headless = True, executable_path = os.environ.get("PW_CHROME")
         )
-        for view in ("single", "wall"):
+        for view in ("wall", "single"):
             context = browser.new_context(viewport = {"width": 1440, "height": 900})
             context.add_init_script(
                 "localStorage.setItem('unsloth_auth_token', 'rendered-ui-test');"
             )
-            if view == "wall":
+            if view == "single":
                 context.add_init_script(
-                    f"localStorage.setItem('unsloth_create_view', {json.dumps(WALL_VIEW)});"
+                    f"localStorage.setItem('unsloth_create_view', {json.dumps(SINGLE_VIEW)});"
                 )
 
             def route_request(route: Route) -> None:
@@ -82,7 +88,7 @@ def main() -> None:
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(f"{BASE_URL}/images", wait_until = "domcontentloaded")
             tiles = page.locator("[data-wall-id] [data-open]")
-            # Images opens on the newest picture alone, or on the wall for whoever chose it.
+            # Images opens on the wall, or on the newest picture alone for whoever chose that.
             expect(tiles).to_have_count(2 if view == "wall" else 1, timeout = 30_000)
             expect(page.get_by_test_id("single-stage")).to_have_count(0 if view == "wall" else 1)
             recipe = page.get_by_role("button", name = "Recipe", exact = True)

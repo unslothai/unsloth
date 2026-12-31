@@ -124,7 +124,7 @@ run(
         repo / "tests/studio/rag_upload_pytest.py",
         *tests,
         "-q",
-        "-rs",
+        "-rsEf",
         "--basetemp",
         root / "pytest",
         "-o",

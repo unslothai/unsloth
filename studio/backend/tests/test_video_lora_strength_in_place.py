@@ -102,7 +102,7 @@ def test_the_ram_copy_of_a_streamed_block_changes_too(files, monkeypatch):
     # q: on card with RAM copy; k: streams from RAM; v: resident, copy freed.
     streamed = types.SimpleNamespace(
         cpu_param_dict = {q: q.data.clone(), k: k.data},
-        _unsloth_background_pin = types.SimpleNamespace(wait = waited.append),
+        _unsloth_background_pin = types.SimpleNamespace(settle = waited.append),
     )
     resident = types.SimpleNamespace(cpu_param_dict = {})
     monkeypatch.setattr(diffusion_memory, "_offload_groups", lambda module: [streamed, resident])

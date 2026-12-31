@@ -1213,6 +1213,7 @@ class TestLoadHubDownloadExclusion:
             "npu_power_mode",
             "npu_prefill_chunk_len",
             "npu_img_pre_resize",
+            "vision_needs_gpu",
             "speaks",
             "chat_audio",
             "mlx_kv_quant",
