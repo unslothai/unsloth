@@ -9,6 +9,7 @@ forms such pairs. Here the machine code of older ones is repaired: such a pair b
 UNSLOTH_TRITON_DUAL_ISSUE_FIX=0 turns this off."""
 
 import functools
+import inspect
 import os
 import re
 
@@ -104,6 +105,29 @@ def split_unsafe_pairs(asm):
     return "\n".join(lines), split, waits
 
 
+def _names(code):
+    """All names a function uses, also those in its inner functions."""
+    inner = (c for c in code.co_consts if inspect.iscode(c))
+    return set(code.co_names).union(*map(_names, inner))
+
+
+def _say_not_repaired(why):
+    """One line, and only for a computer with an affected card."""
+    try:
+        import torch
+        cards = range(torch.cuda.device_count())
+        archs = [
+            getattr(torch.cuda.get_device_properties(i), "gcnArchName", "gfx110") for i in cards
+        ]
+    except Exception:
+        archs = ["gfx110"]
+    if any(map(affected_arch, archs)):
+        print(
+            f"Unsloth: Triton kernels are not protected against a fault of this Radeon card ({why}): "
+            "they may crash or return wrong numbers. Please update Unsloth or install Triton 3.6."
+        )
+
+
 def install(backend = None):
     """Patches Triton's AMD backend. Its cache key changes too, so kernels compiled before are not reused."""
     if not enabled():
@@ -113,16 +137,28 @@ def install(backend = None):
             from triton.backends import backends
             backend = backends["amd"].compiler
         make, key = backend.make_amdgcn, backend.hash
+        if getattr(make, "_unsloth_dual_issue", False):
+            return True
+        known = list(inspect.signature(make).parameters)[:3] == [
+            "src",
+            "metadata",
+            "options",
+        ] and "make_amdgcn" in _names(backend.add_stages.__code__)
     except Exception:
+        known = False
+    if not known:
+        _say_not_repaired("this Triton version builds its machine code in a new way")
         return False
-    if getattr(make, "_unsloth_dual_issue", False):
-        return True
 
     @functools.wraps(make)
     def make_amdgcn(src, metadata, options, *args, **kwargs):
         asm = make(src, metadata, options, *args, **kwargs)
-        if isinstance(asm, str) and affected_arch(getattr(options, "arch", None)):
-            asm = split_unsafe_pairs(asm)[0]
+        if affected_arch(getattr(options, "arch", None)):
+            if isinstance(asm, str):
+                return split_unsafe_pairs(asm)[0]
+            if not said:
+                said.append(True)
+                _say_not_repaired("this Triton version returns its machine code in a new form")
         return asm
 
     @functools.wraps(key)
@@ -132,6 +168,7 @@ def install(backend = None):
             f"{value}-dual-issue-1" if affected_arch(getattr(self.target, "arch", None)) else value
         )
 
+    said = []
     make_amdgcn._unsloth_dual_issue = True
     backend.make_amdgcn = staticmethod(make_amdgcn)
     backend.hash = hash

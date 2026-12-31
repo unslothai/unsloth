@@ -86,6 +86,9 @@ def _backend():
         def hash(self):
             return self.target.arch
 
+        def add_stages(self, stages, options):
+            stages["amdgcn"] = lambda src, metadata: self.make_amdgcn(src, metadata, options)
+
     return Backend
 
 
@@ -116,6 +119,50 @@ def test_the_switch_and_an_unknown_backend_leave_everything(monkeypatch):
     assert not D.install(backend) and backend.make_amdgcn is make
     monkeypatch.delenv("UNSLOTH_TRITON_DUAL_ISSUE_FIX")
     assert not D.install(types.SimpleNamespace())
+
+
+@pytest.mark.parametrize("arch, lines", [("gfx1151", 1), ("gfx1100", 1), ("gfx1201", 0)])
+@pytest.mark.parametrize("change", ["no function", "arguments", "not called", "bytes"])
+def test_a_triton_it_does_not_know_says_so_in_one_line(monkeypatch, capsys, change, arch, lines):
+    import torch
+
+    monkeypatch.delenv("UNSLOTH_TRITON_DUAL_ISSUE_FIX", raising = False)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda i: types.SimpleNamespace(gcnArchName = arch)
+    )
+    backend = _backend()
+    if change == "no function":
+        del backend.make_amdgcn
+    elif change == "arguments":
+        backend.make_amdgcn = staticmethod(lambda module, options: "")
+    elif change == "not called":
+        backend.add_stages = lambda self, stages, options: None
+    else:
+        backend.make_amdgcn = staticmethod(lambda src, metadata, options: b"")
+    hash = backend.hash
+    assert D.install(backend) is (change == "bytes")
+    if change == "bytes":
+        for _ in range(2):
+            backend(arch).make_amdgcn("", {}, types.SimpleNamespace(arch = arch))
+    else:
+        assert backend.hash is hash
+    said = capsys.readouterr().out
+    assert said.count("Unsloth:") == said.count("\n") == lines
+
+
+def test_the_installed_triton_is_one_it_knows(monkeypatch):
+    pytest.importorskip("triton")
+    from triton.backends import backends
+
+    if "amd" not in backends:
+        pytest.skip("this Triton has no AMD part")
+    real = backends["amd"].compiler
+    backend = type("Backend", (real,), {})
+    monkeypatch.delenv("UNSLOTH_TRITON_DUAL_ISSUE_FIX", raising = False)
+    already = getattr(real.make_amdgcn, "_unsloth_dual_issue", False)
+    assert D.install(backend)
+    assert already or "make_amdgcn" in vars(backend)
 
 
 @pytest.mark.parametrize(
