@@ -35,6 +35,7 @@ _DECODER_ATTRS = (
     "_unsloth_keep_padding_mask",
     "_unsloth_allow_packed_overlength",
     "_unsloth_rows_rounded_to",
+    "_unsloth_generate_columns",
 )
 # Restate the document bounds that packed_seq_lengths already gives.
 _PACKED_AGAIN = (
@@ -385,6 +386,7 @@ class PipelineDriver:
         self.stage, self.trainer = stage, weakref.ref(trainer)
         self.model, self.ctx, self.parts = stage.model, stage.ctx, stage.parts
         self.is_driver = stage.is_last
+        self.own_rows = stage.ctx.stage_forward is not None
         self.active = False
         self.depth = 0
         self.numbers = itertools.count()
@@ -414,6 +416,7 @@ class PipelineDriver:
             "backwards": 0,
             "decode_steps": 0,
             "fast_decode_steps": 0,
+            "relayouts": 0,
         }
         stage.__dict__["_unsloth_driver_stats"] = self.stats
         # Every rank must create all groups, in one order.
@@ -654,6 +657,8 @@ class PipelineDriver:
         cache = next((c for c in cache if c is not None), None)
         use_cache = bool(kwargs.pop("use_cache", False)) and not torch.is_grad_enabled()
         embeds = kwargs.pop("inputs_embeds", None)
+        if embeds is not None and not embeds.shape[-1]:
+            embeds = None  # from _run_segments
         ids = kwargs.get("input_ids")
         if self.ctx.ple is not None:
             # A wrapper looks up its rank's layers only: every stage does it for its own, from the token ids.
@@ -665,6 +670,13 @@ class PipelineDriver:
                 "Unsloth: pipeline parallel takes input_ids or inputs_embeds, not both."
             )
         kwargs["input_ids"] = ids
+        if self.own_rows:
+            running = cache is not None and bool(getattr(cache, "length", 0))
+            if not (use_cache and (running or self._own_cache_takes(kwargs))):
+                cache, use_cache = None, False
+                segmented = self._run_segments(kwargs, want_hidden)
+                if segmented is not None:
+                    return segmented
         self.stage._refuse_packed_rows(kwargs.get("position_ids"), kwargs.get("attention_mask"))
         odd = sorted(k for k, v in kwargs.items() if not _plain(v))
         if odd:
@@ -778,6 +790,44 @@ class PipelineDriver:
             want_dict,
             tuple(joined[1:]) if routers else None,
         )
+
+    def _own_cache_takes(self, kwargs):
+        """DeepSeek-V4.1's cache holds rows that end together (left padding only)."""
+        from .deepseek_v41.decode_cache import cache_enabled
+
+        mask = kwargs.get("attention_mask")
+        if self.model.training or not cache_enabled() or kwargs.get("position_ids") is not None:
+            return False
+        if mask is None:
+            return True
+        mask = mask.bool()
+        return mask.dim() == 2 and not bool((mask[:, 1:] < mask[:, :-1]).any() | ~mask[:, -1].all())
+
+    def _run_segments(self, kwargs, want_hidden):
+        """Moves packed and left-padded sequences to right-padded rows of their own; None when the rows are plain."""
+        import sys
+
+        decoder, ids = self.parts.decoder, kwargs["input_ids"]
+        module = sys.modules[type(decoder).__module__]
+        mask, positions = kwargs.get("attention_mask"), kwargs.get("position_ids")
+        segments = module.sequence_segments(positions, mask, *ids.shape)
+        if segments is None:
+            segments = decoder._rows_to_widen(mask, *ids.shape)
+        if segments is None:
+            kwargs.pop("position_ids", None)  # 0, 1, 2, ...
+            return None
+        rest = {
+            k: v
+            for k, v in kwargs.items()
+            if k not in ("input_ids", "attention_mask", "position_ids")
+        }
+        self.stats["relayouts"] += 1
+        # The first stage embeds: here only the rows' shape and device count.
+        shape = ids.new_empty((*ids.shape, 0), dtype = self.stage.activation_dtype)
+        out = decoder._forward_segments(segments, ids, shape, want_hidden, **rest)
+        if out.hidden_states is not None:
+            out["hidden_states"] = _LastHiddenState(out.hidden_states)
+        return out
 
     def _agree_on_cuts(self, cuts, kwargs, rows, seq):
         """Every replica cuts alike: the smallest micro-batch count wins; a batch that cannot take it lowers it."""
@@ -976,7 +1026,7 @@ class PipelineDriver:
         number, length = cache
         held = self.caches.setdefault(number, [None] * parts)
         if held[index] is None:
-            held[index] = _StagePast(self, length)
+            held[index] = (_OwnStagePast if self.own_rows else _StagePast)(self, length)
         return held[index]
 
     def _shapes(self, rows, seq, boundary):
@@ -1390,6 +1440,30 @@ class _StagePast:
         self.value = tuple(
             next(held) if i in self.owned else (empty, empty) for i in range(self.layers)
         )
+
+
+class _OwnStagePast:
+    """DeepSeek-V4.1 builds a cache of its own in the first forward; each stage's holds the stage's layers."""
+
+    def __init__(
+        self,
+        driver,
+        length = 0,
+    ):
+        self.decoder, self.value = driver.parts.decoder, None
+
+    def argument(self):
+        self.decoder.__dict__["_unsloth_stage_past"] = self
+        return self.value
+
+    def after(self, out, kv):
+        """The stages before the last leave the decoder's forward at their boundary: its closing steps run here."""
+        if not hasattr(out, "last_hidden_state"):
+            if self.value.prefilling:
+                self.value.prefilling = False
+            else:
+                self.value.end_step()
+        return self
 
 
 def _causal_forward(forward, driver):
