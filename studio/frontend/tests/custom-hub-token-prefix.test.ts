@@ -50,7 +50,7 @@ test.after(() => {
 });
 
 async function drain(rows: AsyncIterable<unknown>): Promise<void> {
-  for await (const _ of rows);
+  for await (const row of rows) assert.ok(row);
 }
 
 test("a token without hf_ is usable only on a custom endpoint", () => {
