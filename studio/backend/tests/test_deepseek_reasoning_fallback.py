@@ -1,293 +1,223 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present The Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for the DeepSeek reasoning_content fallback in _build_external_messages.
+"""DeepSeek answers 400 to a replayed tool call without reasoning_content; an empty string passes."""
 
-Run against the patched backend copy first, then against the installed backend.
-No cloud calls: the external client is faked.
-"""
-
+import asyncio
 import json
+import threading
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
+from core.inference import external_provider as ep_mod
+from core.inference import studio_tool_loop as loop_mod
+from core.inference.external_provider import ExternalProviderClient
+from core.inference.external_tool_transport import OAICompatTransport
+from core.inference.studio_tool_loop import ToolLoopPolicy, ToolLoopRun, stream_with_studio_tools
+
+DEEPSEEK_URL = "https://api.deepseek.com/v1"
 USER_KEY = "sk-test-harness"
-TOOL = {
-    "name": "echo",
-    "description": "Return the text it is given",
-    "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}},
-}
-TC = [
-    {
-        "id": "call_1",
-        "type": "function",
-        "function": {"name": "echo", "arguments": '{"text": "hi"}'},
-    }
-]
+REFUSAL = "The `reasoning_content` in the thinking mode must be passed back to the API."
+CALL = {"id": "call_1", "type": "function", "function": {"name": "echo", "arguments": "{}"}}
 
 
-class RecordingClient:
-    calls: list = []
-
-    def __init__(self, **kwargs):
-        RecordingClient.calls.append({"ctor": kwargs})
-
-    async def ask_ahead(self, model, **questions):
-        return None
-
-    def stream_chat_completion(self, **kwargs):
-        RecordingClient.calls[-1]["stream"] = kwargs
-
-        async def gen():
-            yield "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": "ok"}}]})
-            yield "data: " + json.dumps(
-                {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
-            )
-            yield "data: [DONE]"
-
-        return gen()
-
-    async def served_context_window(self, model):
-        return None
-
-    async def served_chat_template(self, model):
-        return None
-
-    async def served_engine(self, model):
-        return None, None
-
-    async def close(self):
-        return None
+def _sse(delta, finish = None) -> bytes:
+    choice = {"index": 0, "delta": delta, "finish_reason": finish}
+    return f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
 
 
-class NoLocalBackend:
-    def __getattr__(self, name):
-        raise AssertionError(f"local GGUF touched ({name})")
-
-
-def _msgs(history):
-    from models.inference import ChatMessage
-    return [ChatMessage(**m) for m in history]
-
-
-def _build(
-    provider_type,
-    base_url = None,
-    api_type = None,
-    model = None,
-    **kw,
-):
-    import routes.inference as inf
-    history = kw.pop("history")
-    return inf._build_external_messages(
-        _msgs(history),
-        False,
-        provider_type = provider_type,
-        base_url = base_url,
-        api_type = api_type,
-        model = model,
-        **kw,
-    )
-
-
-HISTORY_NO_REASONING = [
-    {"role": "user", "content": "please echo hi"},
-    {"role": "assistant", "content": None, "tool_calls": TC},
-    {"role": "tool", "tool_call_id": "call_1", "content": "hi"},
-]
-
-
-# 1. DeepSeek tool-call turn without reasoning gets an explicit empty string.
-def test_deepseek_tool_turn_without_reasoning_gets_empty_string():
-    out = _build("deepseek", "https://api.deepseek.com/v1", history = HISTORY_NO_REASONING)
-    assistant = [m for m in out if m["role"] == "assistant"][0]
-    assert assistant["reasoning_content"] == ""
-    assert "reasoning_content" in assistant
-    # the tool result stays untouched
-    assert "reasoning_content" not in [m for m in out if m["role"] == "tool"][0]
-
-
-# 2. Existing non-empty reasoning is preserved exactly.
-def test_deepseek_preserves_existing_reasoning_exactly():
-    history = [
-        {"role": "user", "content": "please echo hi"},
-        {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": TC,
-            "reasoning_content": "the exact original reasoning",
-        },
-        {"role": "tool", "tool_call_id": "call_1", "content": "hi"},
-    ]
-    out = _build("deepseek", "https://api.deepseek.com/v1", history = history)
-    assistant = [m for m in out if m["role"] == "assistant"][0]
-    assert assistant["reasoning_content"] == "the exact original reasoning"
-
-
-# 3. Assistant messages without tool calls never get the field.
-def test_deepseek_plain_assistant_turn_gets_nothing():
-    history = [
-        {"role": "user", "content": "hi"},
-        {"role": "assistant", "content": "Noted."},
-        {"role": "user", "content": "please echo hi"},
-    ]
-    out = _build("deepseek", "https://api.deepseek.com/v1", history = history)
-    assistant = [m for m in out if m["role"] == "assistant"][0]
-    assert "reasoning_content" not in assistant
-
-
-# 4. Other providers are unchanged.
-@pytest.mark.parametrize(
-    "provider_type,base_url,model",
-    [
-        ("llama_cpp", None, None),
-        ("gemini", "https://generativelanguage.googleapis.com/v1beta", None),
-        ("anthropic", None, None),
-        ("minimax", None, None),
-        ("kimi", None, "kimi-k3"),
-        ("openai", None, None),
-        ("mistral", None, None),
-        ("custom", "http://127.0.0.1:1234/v1", None),
-    ],
-)
-def test_other_providers_unchanged(provider_type, base_url, model):
-    out = _build(provider_type, base_url, model = model, history = HISTORY_NO_REASONING)
-    assistant = [m for m in out if m["role"] == "assistant"][0]
-    assert "reasoning_content" not in assistant
-
-
-# 4b. A custom provider pointed at api.deepseek.com counts as DeepSeek.
-def test_custom_provider_on_deepseek_host_gets_empty_string():
-    out = _build("custom", "https://api.deepseek.com/v1", history = HISTORY_NO_REASONING)
-    assistant = [m for m in out if m["role"] == "assistant"][0]
-    assert assistant["reasoning_content"] == ""
+ANSWER = _sse({"content": "ok"}) + _sse({}, "stop")
 
 
 @pytest.fixture()
-def v1(monkeypatch):
+def deepseek(monkeypatch):
+    """Enforces DeepSeek's rule and records each chat body; `turns` are the replies, then ANSWER."""
+    bodies, turns = [], []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if not request.url.path.endswith("/chat/completions"):
+            return httpx.Response(404)
+        body = json.loads(request.content)
+        bodies.append(body)
+        if any(
+            m.get("tool_calls") and not isinstance(m.get("reasoning_content"), str)
+            for m in body["messages"]
+        ):
+            return httpx.Response(400, json = {"error": {"message": REFUSAL}})
+        return httpx.Response(
+            200,
+            content = (turns.pop(0) if turns else ANSWER) + b"data: [DONE]\n\n",
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    monkeypatch.setattr(
+        ep_mod, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    )
+    return SimpleNamespace(bodies = bodies, turns = turns)
+
+
+def _assistants(body):
+    return [m for m in body["messages"] if m["role"] == "assistant"]
+
+
+@pytest.mark.parametrize(
+    "provider, base_url, filled",
+    [
+        ("deepseek", DEEPSEEK_URL, True),
+        ("custom", DEEPSEEK_URL, True),
+        ("custom", "http://127.0.0.1:1234/v1", False),
+        ("mistral", "https://api.mistral.ai/v1", False),
+        ("minimax", "https://api.minimax.io/v1", False),
+        ("llama_cpp", "http://127.0.0.1:8080/v1", False),
+    ],
+)
+def test_only_deepseek_tool_turns_without_reasoning_are_filled(
+    deepseek, provider, base_url, filled
+):
+    result = {"role": "tool", "tool_call_id": "call_1", "content": "hi"}
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Noted."},
+        {"role": "user", "content": "echo"},
+        {"role": "assistant", "content": "", "tool_calls": [CALL]},
+        result,
+        {"role": "assistant", "content": "", "tool_calls": [CALL], "reasoning_content": "why"},
+        result,
+    ]
+    given = json.loads(json.dumps(messages))
+    client = ExternalProviderClient(provider_type = provider, base_url = base_url, api_key = "k")
+
+    async def run():
+        async for _ in client.stream_chat_completion(messages = messages, model = "deepseek-flash"):
+            pass
+
+    asyncio.run(run())
+    expected = json.loads(json.dumps(given))
+    if filled:
+        expected[3]["reasoning_content"] = ""
+    assert deepseek.bodies[0]["messages"] == expected
+    assert messages == given
+
+
+def test_studio_tool_round_without_reasoning_reaches_the_answer(deepseek, monkeypatch):
+    call = {"index": 0, **CALL, "function": {"name": "web_search", "arguments": '{"query":"x"}'}}
+    deepseek.turns.append(_sse({"tool_calls": [call]}) + _sse({}, "tool_calls"))
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda name, arguments, **kwargs: "result x")
+    monkeypatch.setattr(loop_mod, "build_rag_autoinject", lambda *a, **k: None)
+    client = ExternalProviderClient(provider_type = "deepseek", base_url = DEEPSEEK_URL, api_key = "k")
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
+        },
+    }
+
+    async def run():
+        return [
+            line
+            async for line in stream_with_studio_tools(
+                OAICompatTransport(client, model = "deepseek-flash"),
+                run = ToolLoopRun(
+                    messages = [{"role": "user", "content": "find x"}],
+                    session_id = "s1",
+                    thread_id = "t1",
+                    tool_choice = None,
+                    supports_vision = False,
+                ),
+                policy = ToolLoopPolicy(
+                    tools = [tool],
+                    max_calls = 25,
+                    timeout = 300,
+                    permission_mode = "off",
+                    confirm_calls = False,
+                    bypass_permissions = False,
+                    rag_scope = None,
+                ),
+                cancel_event = threading.Event(),
+            )
+        ]
+
+    lines = "".join(asyncio.run(run()))
+    assert REFUSAL not in lines and '"ok"' in lines
+    assert [m["reasoning_content"] for m in _assistants(deepseek.bodies[1])] == [""]
+
+
+@pytest.fixture()
+def v1(monkeypatch, deepseek):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     import auth.authentication as authentication
     import routes.inference as inf
-    from auth.authentication import get_current_subject
     from utils.api_errors import install_api_error_handlers
 
-    RecordingClient.calls = []
-    inf._CONNECTION_TOOL_EXTRAS.clear()
-    monkeypatch.setattr(
-        inf.providers_db,
-        "get_provider",
-        lambda pid: {
-            "id": pid,
-            "provider_type": "deepseek",
-            "base_url": "https://api.deepseek.com/v1",
-            "api_type": "chat_completions",
-            "display_name": "DeepSeek",
-            "is_enabled": True,
-            "reasoning_config": None,
-        },
-    )
+    provider = {
+        "provider_type": "deepseek",
+        "base_url": DEEPSEEK_URL,
+        "api_type": "chat_completions",
+        "display_name": "DeepSeek",
+        "is_enabled": True,
+        "reasoning_config": None,
+    }
+    monkeypatch.setattr(inf.providers_db, "get_provider", lambda pid: {"id": pid, **provider})
     monkeypatch.setattr(inf, "resolve_provider_api_key_or_400", lambda *a, **k: "saved-key")
-    monkeypatch.setattr(inf, "ExternalProviderClient", RecordingClient)
-    monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: NoLocalBackend())
-    monkeypatch.setattr(inf, "current_date_prompt_line", lambda **_kwargs: "")
     monkeypatch.setattr(inf.auth_storage, "is_internal_api_key", lambda raw: False)
     monkeypatch.setattr(
         inf.auth_storage,
         "validate_api_key_account",
-        lambda raw, touch = True: {USER_KEY: ({"role": "owner", "key_name": "harness"}, "s")}.get(
-            raw
+        lambda raw, touch = True: (
+            ({"role": "owner", "key_name": "harness"}, "s") if raw == USER_KEY else None
         ),
     )
     monkeypatch.setattr(authentication, "request_admitted_without_credential", lambda r: False)
-
     app = FastAPI()
     app.include_router(inf.router, prefix = "/v1")
     install_api_error_handlers(app)
-    app.dependency_overrides[get_current_subject] = lambda: "owner"
-    client = TestClient(app)
-    client.headers["Authorization"] = f"Bearer {USER_KEY}"
-    return client
+    app.dependency_overrides[inf.get_current_subject] = lambda: "owner"
+    return TestClient(app, headers = {"Authorization": f"Bearer {USER_KEY}"})
 
 
-# 5 + 6. Both API routes: a replayed tool turn without thinking no longer errors and
-# carries reasoning_content == "" on the DeepSeek payload.
-def _anthropic_history():
-    return [
-        {"role": "user", "content": "please echo hi"},
-        {
-            "role": "assistant",
-            "content": [
-                {"type": "tool_use", "id": "toolu_01", "name": "echo", "input": {"text": "hi"}},
+@pytest.mark.parametrize("thinking", [None, "", "real thought"])
+def test_messages_route_replays_a_tool_turn(v1, deepseek, thinking):
+    blocks = [{"type": "tool_use", "id": "toolu_01", "name": "echo", "input": {}}]
+    if thinking is not None:
+        blocks.insert(0, {"type": "thinking", "thinking": thinking, "signature": ""})
+    result = {"type": "tool_result", "tool_use_id": "toolu_01", "content": "hi"}
+    resp = v1.post(
+        "/v1/messages",
+        json = {
+            "model": "external::c1::deepseek-flash",
+            "max_tokens": 64,
+            "stream": True,
+            "tools": [{"name": "echo", "input_schema": {"type": "object", "properties": {}}}],
+            "messages": [
+                {"role": "user", "content": "echo"},
+                {"role": "assistant", "content": blocks},
+                {"role": "user", "content": [result]},
             ],
         },
-        {
-            "role": "user",
-            "content": [{"type": "tool_result", "tool_use_id": "toolu_01", "content": "hi"}],
-        },
-    ]
-
-
-def test_anthropic_route_sends_empty_reasoning_content(v1):
-    body = {
-        "model": "external::c1::deepseek-flash",
-        "max_tokens": 64,
-        "stream": True,
-        "tools": [TOOL],
-        "messages": _anthropic_history(),
-    }
-    resp = v1.post("/v1/messages", json = body)
-    assert resp.status_code == 200, resp.text
-    assert "reasoning_content" not in resp.text  # no provider error in the stream
-    sent = RecordingClient.calls[-1]["stream"]
-    assistant = [m for m in sent["messages"] if m["role"] == "assistant"][0]
-    assert assistant["reasoning_content"] == ""
-
-
-def test_chat_completions_route_sends_empty_reasoning_content(v1):
-    body = {
-        "model": "external::c1::deepseek-flash",
-        "max_tokens": 64,
-        "stream": True,
-        "tools": [TOOL],
-        "messages": [
-            {"role": "user", "content": "please echo hi"},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {"name": "echo", "arguments": '{"text": "hi"}'},
-                    },
-                ],
-            },
-            {"role": "tool", "tool_call_id": "call_1", "content": "hi"},
-        ],
-    }
-    resp = v1.post("/v1/chat/completions", json = body)
-    assert resp.status_code == 200, resp.text
-    sent = RecordingClient.calls[-1]["stream"]
-    assistant = [m for m in sent["messages"] if m["role"] == "assistant"][0]
-    assert assistant["reasoning_content"] == ""
-
-
-def test_anthropic_route_with_reasoning_is_unchanged(v1):
-    history = _anthropic_history()
-    history[1]["content"].insert(
-        0, {"type": "thinking", "thinking": "real thought", "signature": ""}
     )
-    body = {
-        "model": "external::c1::deepseek-flash",
-        "max_tokens": 64,
-        "stream": True,
-        "tools": [TOOL],
-        "messages": history,
-    }
-    resp = v1.post("/v1/messages", json = body)
-    assert resp.status_code == 200, resp.text
-    sent = RecordingClient.calls[-1]["stream"]
-    assistant = [m for m in sent["messages"] if m["role"] == "assistant"][0]
-    assert assistant["reasoning_content"] == "real thought"
+    assert resp.status_code == 200 and "message_stop" in resp.text, resp.text
+    assert [m["reasoning_content"] for m in _assistants(deepseek.bodies[-1])] == [thinking or ""]
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_chat_completions_route_replays_a_tool_turn(v1, deepseek, stream):
+    resp = v1.post(
+        "/v1/chat/completions",
+        json = {
+            "model": "external::c1::deepseek-flash",
+            "stream": stream,
+            "tools": [{"type": "function", "function": {"name": "echo", "parameters": {}}}],
+            "messages": [
+                {"role": "user", "content": "echo"},
+                {"role": "assistant", "content": None, "tool_calls": [CALL]},
+                {"role": "tool", "tool_call_id": "call_1", "content": "hi"},
+            ],
+        },
+    )
+    assert resp.status_code == 200 and REFUSAL not in resp.text, resp.text
+    assert [m["reasoning_content"] for m in _assistants(deepseek.bodies[-1])] == [""]
