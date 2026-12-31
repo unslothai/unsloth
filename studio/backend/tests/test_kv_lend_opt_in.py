@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -535,7 +537,14 @@ def test_every_lend_row_keeps_the_shared_conditions():
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._QWEN4_ARCHS, frozenset({"rocm"}), (15360, 17408)),
         (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (22528, 24576)),
+        (lc._NEMOCHONK_ARCHS, frozenset({"cuda"}), (14336, 17408)),
     ]
+    nemochonk_16gb = rows.pop()
+    assert nemochonk_16gb.switch == SWITCH and nemochonk_16gb.value == "20480"
+    assert nemochonk_16gb.single_gpu and nemochonk_16gb.drops == ((SHARE, "1"),)
+    assert nemochonk_16gb.when is lc._nemochonk_lends_16gb
+    assert nemochonk_16gb.sets == lc._KV_LEND_KEEP_SETS[:-1]
+    assert nemochonk_16gb.markers == (lc._KV_LEND_FREE_KEEP_MARKER, lc._KV_LEND_KEEP_MARKER)
     windows, q4_k_m = rows.pop(14), rows.pop(14)
     assert windows == dataclasses.replace(rows[13], when = lc._kv_lend_windows_q4_k_m_launch)
     assert q4_k_m.when is lc._kv_lend_q4_k_m_launch and q4_k_m.hip_archs == {"gfx1200"}
@@ -740,3 +749,40 @@ def test_a_release_without_the_repair_still_gets_it(tmp_path):
         assert env[f"{ENV}_KEEP"] == was[f"{ENV}_KEEP"] and PRESERVE not in env
         assert was[PRESERVE] == "0"
         assert new[cell][2] == older[cell][2]
+
+
+def test_a_plan_without_the_expert_cache_is_made_again_with_the_larger_micro_batch():
+    """NemoChonk on 16 GB, one chat: the longer context must not cost the cache it lends its memory to."""
+    seen = []
+
+    class _Backend:
+        _serial_load_lock = contextlib.nullcontext()
+        _cancel_event = threading.Event()
+
+        @lc._plan_again_for_lent_context
+        def load(
+            self,
+            intent,
+            load_cancel_event = None,
+        ):
+            seen.append(getattr(lc._LENT_CONTEXT_PLAN, "no_nemochonk", False))
+            if not seen[-1]:
+                raise lc._LentContextPlan(nemochonk = True)
+            return "started"
+
+    assert _Backend().load(None) == "started"
+    assert seen == [False, True] and lc._LENT_CONTEXT_PLAN.no_nemochonk is False
+
+
+def test_what_the_smaller_micro_batch_of_nemochonk_must_bring():
+    lent = {"LLAMA_KV_LEND": "20480"}
+    cmd = ["llama-server", "--moe-cache-mib", "auto"]
+    pays = lc._nemochonk_launch_pays
+    assert pays(cmd, lent, False) and pays([*cmd, "--cache-ram", "4096"], lent, True)
+    assert not pays(cmd, {}, False)
+    # A cache of a fixed size takes none of the lent memory.
+    assert not pays([*cmd, "--moe-cache-mib", "3840"], lent, False)
+    # A chat of 32K must still come back from RAM, unless the user set the size of that cache.
+    assert not pays([*cmd, "--cache-ram", "639"], lent, False)
+    assert pays([*cmd, "--cache-ram", "640"], lent, False)
+    assert pays([*cmd, "--cache-ram", "0"], lent, True)
