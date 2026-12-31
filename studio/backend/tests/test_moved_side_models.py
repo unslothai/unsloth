@@ -802,6 +802,40 @@ def test_embedder_ref_cannot_leave_its_repo_folder(caches, embedder, tmp_path, r
     assert embedder._resolve_cached_gguf(_EMBED_REPO) is None
 
 
+def test_embedder_is_found_in_a_cache_that_cannot_be_listed(caches, embedder, monkeypatch):
+    snapshot = _hub_tree(caches["active"], _EMBED_REPO, {_EMBED_FILE: b"GGUF"})
+    monkeypatch.setattr(model_cache_search, "_list_entries", lambda *_a: [])
+    assert embedder._resolve_cached_gguf(_EMBED_REPO) == str(snapshot / _EMBED_FILE)
+
+
+def test_hung_folders_share_one_budget_in_an_embedder_lookup(
+    caches, embedder, monkeypatch, tmp_path
+):
+    from hub.services.models import local_inventory
+
+    monkeypatch.setattr(model_cache_search, "_SNAPSHOT_SEARCH_BUDGET_S", 0.3)
+    monkeypatch.setattr(local_inventory, "_CUSTOM_FOLDER_SCAN_FLOOR_S", 0.1)
+    hung = [tmp_path / name for name in ("one", "two", "three")]
+    for folder in hung:
+        folder.mkdir()
+        _register(caches, folder)
+    release = threading.Event()
+    monkeypatch.setattr(
+        model_cache_search,
+        "_build_custom_folder_listing",
+        lambda *_a: release.wait(_HANG_S) and None,
+    )
+    try:
+        started = time.monotonic()
+        assert embedder._resolve_cached_gguf(_EMBED_REPO) is None
+        assert time.monotonic() - started < 2
+    finally:
+        release.set()
+        for folder in hung:
+            _, scan = local_inventory._custom_folder_scans[str(folder)]
+            scan.exception(timeout = 5)
+
+
 def test_reranker_in_a_custom_folder_is_found(caches, embedder, tmp_path):
     from core.rag import reranker
 

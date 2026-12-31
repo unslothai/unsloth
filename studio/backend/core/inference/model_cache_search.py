@@ -16,6 +16,8 @@ logger = get_logger(__name__)
 
 
 _LOCATION_TTL_SECONDS = 2.0
+# Leaves time for the Hub inside the 20 s that Settings gives one embedding lookup.
+_SNAPSHOT_SEARCH_BUDGET_S = 8.0
 _location_lock = threading.Lock()
 # kind "cache" is a Hub cache root, "folder" a custom folder.
 _Row = tuple[str, Path, bool, str]
@@ -161,14 +163,18 @@ def _build_cache_listing(root: Path) -> LocationListing:
     return LocationListing({name: (root,) for name in repos}, {})
 
 
-def _bounded(key: str, work: Callable[[], _T]) -> Optional[_T]:
+def _bounded(
+    key: str,
+    work: Callable[[], _T],
+    deadline: Optional[float] = None,
+) -> Optional[_T]:
     from hub.services.models.local_inventory import run_custom_folder_bounded_sync
     from utils.paths.scan_folder_health import STATUS_SLOW, scan_folder_status
 
     if scan_folder_status(key) == STATUS_SLOW:
         return None
     try:
-        return run_custom_folder_bounded_sync(key, work)
+        return run_custom_folder_bounded_sync(key, work, deadline)
     except Exception as exc:  # noqa: BLE001 - one unreadable location must not hide the others
         logger.debug("Could not read a model location: %s", exc)
         return None
@@ -217,6 +223,7 @@ def search_other_locations(
     candidates: Callable[[LocationListing], Iterable[_C]],
     probe: Callable[[_C], Optional[_T]],
     active: Optional[Path] = None,
+    deadline: Optional[float] = None,
 ) -> Optional[_T]:
     if active is None:
         from core.inference.stt_sidecar import _active_hf_hub_cache
@@ -254,7 +261,7 @@ def search_other_locations(
                     return found
             return None
 
-        found = _bounded(raw, search)
+        found = _bounded(raw, search, deadline)
         if found is not None:
             return found
     return None
@@ -271,13 +278,18 @@ def find_in_hub_caches(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opt
 
 def _main_snapshots(hub_cache: Path, repo: str) -> Iterator[Path]:
     exact = f"models--{repo.replace('/', '--')}"
-    # Security: the pickle scan knows a cached repo by this prefix, in this case only.
-    names = {
-        e.name
-        for e in _list_entries(hub_cache, None)
-        if e.name.startswith("models--") and e.name.lower() == exact.lower()
-    }
-    for name in sorted(names, key = lambda name: (name != exact, name)):
+
+    def names() -> Iterator[str]:
+        # A shared cache can be readable without being listable.
+        yield exact
+        # Security: the pickle scan knows a cached repo by this prefix, in this case only.
+        yield from sorted(
+            e.name
+            for e in _list_entries(hub_cache, None)
+            if e.name.startswith("models--") and e.name != exact and e.name.lower() == exact.lower()
+        )
+
+    for name in names():
         repo_dir = hub_cache / name
         try:
             rev = (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip()
@@ -305,4 +317,9 @@ def find_in_snapshots(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opti
     found = in_cache(active)
     if found is not None:
         return found
-    return search_other_locations(lambda listing: listing.caches_holding(repo), in_cache, active)
+    return search_other_locations(
+        lambda listing: listing.caches_holding(repo),
+        in_cache,
+        active,
+        time.monotonic() + _SNAPSHOT_SEARCH_BUDGET_S,
+    )
