@@ -141,6 +141,7 @@ def _far(out, a, b):
         ("fp8", "pp=2", 2, "dense", 1),
         ("int8", "ep=2", 2, "moe", 2),
         ("int8", "cp=2", 2, "moe", 1),
+        ("fp8_lora", "cp=2", 2, "moe", 1),
         ("loaded-gguf", "ep=2,tp=2", 4, "moe_gguf", 2),
         ("fp8", "ep=2,pp=2", 4, "moe", 2),
         ("loaded-gguf", "ep=2,pp=2", 4, "moe_gguf", 2),
@@ -150,6 +151,7 @@ def _far(out, a, b):
         "load_in_fp8-pp2",
         "int8-ep2",
         "int8-cp2",
+        "fp8_lora-cp2",
         "gguf-ep2_tp2",
         "load_in_fp8-ep2_pp2",
         "gguf-ep2_pp2",
@@ -159,7 +161,7 @@ def _far(out, a, b):
 def test_matches_one_process_and_resumes(work, mode, layout, world, family, accumulate):
     if mode == "fp8":
         pytest.importorskip("torchao")
-    if "gguf" in mode or (mode, layout) == ("int8", "cp=2"):
+    if "gguf" in mode or layout == "cp=2":
         _needs_fused_experts()
     if "gguf" in mode:
         from unsloth.models import gguf_packed
