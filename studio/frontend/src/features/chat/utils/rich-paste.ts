@@ -339,8 +339,10 @@ function table(node: PasteNode, ctx: Ctx): string {
     `| ${Array.from({ length: width }, (_, i) => flatten(cells[i] ?? "").replace(/\|/g, "\\|")).join(" | ")} |`;
   const [head, ...body] = rows;
   const caption = elements(node).find((child) => child.nodeName.toUpperCase() === "CAPTION");
-  const title = caption ? flatten(clean(children(caption, resolve(caption, ctx)))) : "";
+  const captionText = caption ? clean(children(caption, resolve(caption, ctx))) : "";
+  const title = captionText.includes(`${CODE_BLOCK}$$`) ? captionText : flatten(captionText);
   if (layout.needsPlainRows) {
+    if (ctx.table) ctx.table.needsPlainRows = true;
     const plain = rows.map((row) => row.join(row.some((cell) => cell.includes(`${CODE_BLOCK}$$`)) ? "\n\n" : "\t"));
     return [title, ...plain].filter(Boolean).join("\n\n");
   }

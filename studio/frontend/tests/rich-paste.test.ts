@@ -227,7 +227,13 @@ test("Wikipedia display equations keep their own block and line breaks", () => {
     assert.equal(htmlNodeToMarkdown(el("p", "See ", node, " next")), `See\n\n$$\n${tex}\n$$\n\nnext`);
   }
   const row = el("tr", el("td", "A"), el("td", math), el("td", "B"));
-  assert.equal(htmlNodeToMarkdown(el("table", row)), `A\n\n$$\n${tex}\n$$\n\nB`);
+  const table = el("table", row);
+  const nested = el("table", el("tr", el("td", table)));
+  for (const node of [table, nested]) {
+    assert.equal(htmlNodeToMarkdown(node), `A\n\n$$\n${tex}\n$$\n\nB`);
+  }
+  const captioned = el("table", el("caption", math), el("tr", el("td", "A")));
+  assert.equal(htmlNodeToMarkdown(captioned), `$$\n${tex}\n$$\n\n| A |\n| --- |`);
 });
 
 test("display fences stay on separate lines when replacing a selection", () => {
