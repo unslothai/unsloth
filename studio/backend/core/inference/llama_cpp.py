@@ -15115,6 +15115,10 @@ _QWEN4_TYPED_CTX_1024_MIN_FREE_MIB = 590
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # From this context on, 2048 with the one-bit mask needs less VRAM than 512 with the fp16 mask.
 _HIP_BIT_MASK_UBATCH_MIN_CTX = 184320
+# "0" lets picked 8-bit K/V on a Radeon read long prompts at 512 again.
+_HIP_Q8_KV_UBATCH_ENV = "UNSLOTH_HIP_Q8_KV_UBATCH"
+# Beside a whole Auto context on an R9700: 499 MiB stayed free, 508 with 512. 1280 left 143.
+_HIP_Q8_KV_UBATCH = 1024
 # An Auto context may shrink for the resident micro-batch, but keeps this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
@@ -19868,8 +19872,26 @@ def _hip_bit_mask_argv_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _hip_q8_raised_argv_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """8-bit K/V with the larger micro-batch of _hip_bit_mask_raise: there the mask of the drafter pays for it."""
+    return (
+        _moe_switch(_HIP_Q8_KV_UBATCH_ENV) != "off"
+        and _hip_prompt_kernels_resident(cmd, env)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _flash_attn_enabled_from_args(cmd, default = True, env = env)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and (parse_ctx_override(cmd) or 0) >= _HIP_BIT_MASK_UBATCH_MIN_CTX
+        and (_extra_args_n_ubatch(cmd) or 0) > _DEFAULT_LLAMA_N_UBATCH
+        and _draft_n_ubatch(cmd, env) is not None
+        and _extra_args_requests_mtp(cmd, env)
+        and _hip_bit_mask_env_free(env)
+    )
+
+
 def _hip_qsa_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _hip_bit_mask_argv_ok(cmd, env) and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
+    return (
+        _hip_bit_mask_argv_ok(cmd, env) or _hip_q8_raised_argv_ok(cmd, env)
+    ) and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
 
 
 def _hip_q8_grouped_prompts_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -43693,7 +43715,8 @@ class LlamaCppBackend:
         cache_type_kv: Optional[str],
         env: Mapping[str, str],
     ) -> bool:
-        """Whether a Qwen4 launch planned at ub 512 may read prompts at 2048 in planned VRAM, using the one-bit mask."""
+        """Whether a Qwen4 launch planned at ub 512 may read prompts in larger parts, using the one-bit mask."""
+        q8 = (cache_type_kv or "").strip().lower() == "q8_0"
         argv = [
             "--fit",
             "off",
@@ -43707,7 +43730,8 @@ class LlamaCppBackend:
             len(gpu_ids) != 1
             or gpu_count != 1
             or int(n_ctx) < _HIP_BIT_MASK_UBATCH_MIN_CTX
-            or (cache_type_kv or "f16").strip().lower() != "f16"
+            or (not q8 and (cache_type_kv or "f16").strip().lower() != "f16")
+            or (q8 and _moe_switch(_HIP_Q8_KV_UBATCH_ENV) == "off")
             or _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
             or any(str(env.get(name) or "").strip() for name in _CTX_OVERRIDE_ENVS)
             or _moe_switch(_QSA_BIT_MASK_SWITCH) == "off"
@@ -61952,6 +61976,8 @@ class LlamaCppBackend:
                             else 0
                         )
 
+                        _res_draft_ub = None
+
                         def _res_footprint_mib(cb_delta: int, ctx: int) -> float:
                             # Chosen-card footprint; KV/compute terms read _effective_ubatch
                             return (
@@ -61960,7 +61986,7 @@ class LlamaCppBackend:
                                 + (_res_n - 1) * _pipeline_overhead_bytes
                                 - _discrete_host_only(_res_on)
                                 + _kv_bytes(ctx)
-                                + _mtp_bytes(ctx, n_parallel, _effective_ubatch)
+                                + _mtp_bytes(ctx, n_parallel, _res_draft_ub or _effective_ubatch)
                                 + _cc_bytes(ctx, _res_n)
                             ) / (1024 * 1024)
 
@@ -62544,6 +62570,49 @@ class LlamaCppBackend:
                                     effective_ctx,
                                 )
                                 effective_ctx = _res_ctx
+                        _res_hip_ub = 0
+                        if (
+                            _res_grows
+                            and not _res_fits
+                            and _res_arch == "qwen4exp"
+                            and _res_ub_switch == "auto"
+                            and not _res_by_opt_in
+                            and self._hip_bit_mask_raise(
+                                binary,
+                                gpu_ids = [g[0] for g in _res_on],
+                                gpu_count = len(_detected_gpus or ()),
+                                n_ctx = effective_ctx,
+                                n_parallel = int(n_parallel or 1),
+                                flash_attn = planned_flash_attn,
+                                extra_args = extra_args,
+                                cache_type_kv = cache_type_kv,
+                                env = os.environ,
+                            )
+                        ):
+                            self._hip_ubatch_raise = True
+                            _res_draft_ub = (
+                                self._qwen4_pinned_draft_n_ubatch(
+                                    server_caps, extra_args, os.environ
+                                )
+                                if _mtp_will_engage
+                                else None
+                            )
+                            if (cache_type_kv or "").strip().lower() == "q8_0":
+                                # Only the mask of the built-in drafter on the card pays for this.
+                                if (
+                                    _res_draft_ub
+                                    and _engaged_is_mtp
+                                    and not _draft_on_cpu
+                                    and _mtp_draft_for_budget is None
+                                ):
+                                    _res_hip_ub = (
+                                        int(n_ubatch)
+                                        if _res_fit_at(effective_ctx)[0]
+                                        else min(int(n_ubatch), _HIP_Q8_KV_UBATCH)
+                                    )
+                            elif _res_draft_ub or not _mtp_will_engage:
+                                _res_hip_ub = int(n_ubatch)
+                            self._hip_ubatch_raise = bool(_res_hip_ub)
                         if _res_grows and (_res_fits or _res_ub_switch == "on"):
                             logger.info(
                                 "%s on GPU: raising --ubatch-size %s -> %s for faster "
@@ -62582,31 +62651,11 @@ class LlamaCppBackend:
                                 _compute_buffer_pipeline,
                                 _compute_buffer_tensor,
                             ) = _pre_raise
-                            if (
-                                _res_grows
-                                and _res_arch == "qwen4exp"
-                                and _res_ub_switch == "auto"
-                                and not _res_by_opt_in
-                                and self._hip_bit_mask_raise(
-                                    binary,
-                                    gpu_ids = [g[0] for g in _res_on],
-                                    gpu_count = len(_detected_gpus or ()),
-                                    n_ctx = effective_ctx,
-                                    n_parallel = int(n_parallel or 1),
-                                    flash_attn = planned_flash_attn,
-                                    extra_args = extra_args,
-                                    cache_type_kv = cache_type_kv,
-                                    env = os.environ,
-                                )
-                            ):
-                                self._hip_ubatch_raise = True
-                                if _mtp_will_engage and not self._qwen4_pinned_draft_n_ubatch(
-                                    server_caps, extra_args, os.environ
-                                ):
-                                    self._hip_ubatch_raise = False
                             if self._hip_ubatch_raise:
                                 # The plan keeps the prices of 512, an upper bound for this launch.
-                                n_batch, n_ubatch = _res_n_batch, _res_n_ubatch
+                                if _res_hip_ub == _res_n_ubatch:
+                                    n_batch = _res_n_batch
+                                n_ubatch = _res_hip_ub
                                 self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
                                 logger.info(
                                     "%s on GPU: --ubatch-size %s -> %s for faster prompt processing at the same "
