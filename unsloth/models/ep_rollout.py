@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Generation under expert parallel: where the memory allows it, every rank holds all experts and generates alone."""
-
 from __future__ import annotations
 
 import contextlib
@@ -29,7 +27,6 @@ def _blocks(model):
 
 
 def _splits_more(model):
-    """Other weights are split too, or experts are modules of their own: every token goes through the exchange."""
     return (
         tpn.is_tensor_parallel(model)
         or epn._is_fsdp2(model)
@@ -42,7 +39,6 @@ def _splits_more(model):
 
 
 def _fits(model, items, ep, args, kwargs):
-    """Whether this rank has room for all experts and this call's KV cache; the margin covers its decode graphs."""
     from . import _decode_promote as promote
     from .layout_offload import _swapper
 
@@ -60,7 +56,6 @@ def _fits(model, items, ep, args, kwargs):
 
 
 def _worst(*codes):
-    """Collective over the world, as synced_gpus is: replicas that chose differently would wait for each other."""
     import torch.distributed as dist
 
     flags = torch.tensor(codes, dtype = torch.int32, device = tpn._flag_device())
@@ -69,7 +64,6 @@ def _worst(*codes):
 
 
 def _settle(error, redo = True):
-    """Collective: _OK, or _NO_ROOM where every rank can start again, else raises on every rank."""
     code = _OK if error is None else _NO_ROOM if is_out_of_memory(error) else _FAILED
     code, once = _worst(code, not redo)
     if code == _OK or (code == _NO_ROOM and not once):
@@ -93,7 +87,7 @@ def _marked(blocks, whole):
 
 
 def _call(prior, args, kwargs, whole):
-    if whole:  # no rank waits for another
+    if whole:
         return prior(*args, **{k: v for k, v in kwargs.items() if k != "synced_gpus"})
     return prior(*args, **{"synced_gpus": True, **kwargs})
 
@@ -101,7 +95,7 @@ def _call(prior, args, kwargs, whole):
 def _storage(tensor):
     try:
         return tensor.untyped_storage().data_ptr()
-    except Exception:  # a wrapper subclass has none of its own
+    except Exception:
         return 0
 
 
@@ -135,7 +129,6 @@ def _put_back(model, blocks, swaps, device):
 
 
 def _alone(model, blocks, prior, args, kwargs):
-    """(whether every rank generated on all experts, the output); the shards are back in any case."""
     from . import _decode_promote as promote
 
     items = ep_export._expert_items(model)
@@ -177,10 +170,9 @@ def _alone(model, blocks, prior, args, kwargs):
 
 
 def generate(model, prior, args, kwargs):
-    """Collective: every rank runs `prior` alone on all experts, or all run it together on the split ones."""
     blocks = _blocks(model)
     outer = blocks[0].__dict__.get(epn._EP_WHOLE) if blocks else False
-    if outer is not None:  # an outer level of the same generation decided
+    if outer is not None:
         return _call(prior, args, kwargs, outer)
     if (
         epn._mesh(model) is not None

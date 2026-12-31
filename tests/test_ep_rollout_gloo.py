@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Generation on all experts under expert parallel: failures, votes and what is left afterwards."""
 
 import multiprocessing
 import os
@@ -8,7 +7,7 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import datetime  # noqa: E402
 import sys  # noqa: E402
@@ -40,7 +39,7 @@ class _Setup:
         from unsloth.models import ep_export, ep_rollout, tp_replica
 
         self.export, self.rollout, self.replica = ep_export, ep_rollout, tp_replica
-        repo = families.FAMILIES["gpt_oss"]  # fused stacks on transformers 4 and 5
+        repo = families.FAMILIES["gpt_oss"]
         self.ref = families._build(build, repo).eval()
         self.model = families._build(build, repo).eval()
         if ep is None:
@@ -73,7 +72,6 @@ class _Setup:
             return (model or self.model).generate(input_ids = self.prompt, **self.kw, **kw)
 
     def report(self, **found):
-        """Collective: after it the model is the split one, and its forward still exchanges."""
         with torch.no_grad():
             logits = [m(input_ids = torch.arange(1, 6)[None]).logits for m in (self.ref, self.model)]
         back = all(m._parameters[n] is p for m, n, p in self.shards)
@@ -87,8 +85,6 @@ class _Setup:
 
 
 class _FullCard(torch.overrides.TorchFunctionMode):
-    """Out of memory for every new tensor of `least` bytes."""
-
     def __init__(self, least):
         super().__init__()
         self.least = least
@@ -166,13 +162,13 @@ def _case_generate_fails(rank, world, kind):
 def _case_votes(rank, world, why):
     s = _Setup(rank, world, ep = 2)
     want = s.generate(s.ref)
-    if why == "replica":  # only the second replica group is short
+    if why == "replica":
         s.replica._free_bytes = lambda device: (0 if rank >= 2 else 1 << 50, "")
-    elif why == "cache":  # room for the experts and the margin, none for the cache of this call
+    elif why == "cache":
         need = s.export._whole_bytes(s.items, 2)
         s.replica._free_bytes = lambda device: (need + s.replica._margin(need), "")
         s.kw["max_new_tokens"] = 4
-    elif why == "offload" and rank == 1:  # ranks may swap different layers
+    elif why == "offload" and rank == 1:
 
         class Swap:
             indices, blocks = [0], []
@@ -190,9 +186,7 @@ def _case_state_of_the_moment(rank, world, inference):
     leaves = {id(m): m for _, owners in s.items for m, _ in owners}
     seen, released, nested, inner = [], [], [], []
 
-    def cache(
-        module, args, output
-    ):  # as zoo's fused kernels do: tables over the stacks of this call
+    def cache(module, args, output):
         for name, p in module._parameters.items():
             if p is not None and module.training is False:
                 module.__dict__["_unsloth_table_" + name] = {"w": {"codes": [p.data.reshape(-1)]}}
@@ -223,7 +217,7 @@ def _case_state_of_the_moment(rank, world, inference):
             sum(k.startswith("_unsloth_table_") for m in leaves.values() for k in m.__dict__)
         )
         same.append(torch.equal(got, s.generate(s.ref)))
-        with torch.no_grad():  # an optimizer step: each rank moves the experts it holds
+        with torch.no_grad():
             whole = dict(s.ref.named_parameters())
             for name, p in s.model.named_parameters():
                 scale = 1.5 + step
@@ -288,7 +282,6 @@ def test_a_rank_without_memory_for_the_gather_keeps_every_rank_split():
 
 def test_out_of_memory_in_generate_repeats_it_split_on_every_rank():
     for r in _spawn("_case_generate_fails", kind = "memory"):
-        # The later call does not gather again.
         assert r["same"] and r["again"] and r["stats"] == {"whole": 0, "split": 2}, r
 
 

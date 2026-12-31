@@ -42,7 +42,7 @@ __all__ = [
     "ep_sync_expert_grads",
 ]
 
-_EP_WHOLE = "_unsloth_ep_all_experts"  # on a block while this rank holds all experts (ep_rollout)
+_EP_WHOLE = "_unsloth_ep_all_experts"
 _EP = "_unsloth_ep"  # on each expert parameter: its gather layout; on the model: the mesh
 _EP_ENV = "UNSLOTH_EP_SIZE"
 _EP_REP = "_unsloth_ep_replicas"  # on the model: the replica mesh (ep < world), or None

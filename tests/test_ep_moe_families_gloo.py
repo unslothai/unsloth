@@ -551,9 +551,6 @@ def _case_generate(
     last_expert = False,
     whole = False,
 ):
-    """generate under expert parallel: each rank its own prompt and max_new_tokens (rank 1 stops 3 tokens early); every
-    rank's tokens equal one process' greedy decode. `whole`: each rank holds all experts and generates alone, else
-    synced_gpus keeps the finished rank stepping."""
     _zoo_like_gpt_oss_decode(zoo_decode, last_expert = last_expert)
     from torch.distributed.device_mesh import init_device_mesh
 

@@ -146,7 +146,6 @@ def _whole(
     keep,
     everyone = False,
 ):
-    """`everyone`: each rank keeps the result, not only rank 0."""
     layout = getattr(param, epn._EP)
     if layout[0] != "4bit":
         full = epn._gather_expert(param, group, dst = None if everyone else 0)
