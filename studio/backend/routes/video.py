@@ -361,6 +361,8 @@ async def video_download_plan(
             )
             from core.inference.diffusion_transformer_quant import plan_precision_options
 
+            from core.inference.video_families import video_family_limits
+
             plan_target = None
             if not training and gpu_ordinal is not None:
                 try:
@@ -374,6 +376,7 @@ async def video_download_plan(
             plan_base = request.model_path if kind == "pipeline" else request.base_repo
             plan = {
                 **plan,
+                "video_limits": video_family_limits(fam),
                 "precision_options": plan_precision_options(
                     getattr(fam, "name", None),
                     model_kind = kind,

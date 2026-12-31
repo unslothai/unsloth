@@ -26,6 +26,7 @@ from studio_mcp.outputs import (
     PlanLoadResult,
     UnloadAllResult,
     UnloadResult,
+    VideoLimits,
 )
 from studio_mcp.tools import (
     DESTRUCTIVE,
@@ -35,6 +36,7 @@ from studio_mcp.tools import (
     integer,
     opt_text,
     route_json,
+    size_names,
     strings,
     try_json,
 )
@@ -132,7 +134,7 @@ TRAINING_DEFAULT_KEYS = {
 }
 
 
-CATALOG_FIELDS = ("size_bytes", "low_vram", "fits_now", "source")
+CATALOG_FIELDS = ("size_bytes", "low_vram", "fits_now", "source", "video_limits")
 
 
 def kind_of(entry: dict) -> str:
@@ -186,6 +188,23 @@ def fits(size_bytes: Optional[int], free: Optional[float]) -> Optional[bool]:
     return size_bytes / 1e9 <= free
 
 
+def _video_limits(row: dict) -> Optional[VideoLimits]:
+    limits = as_dict(row.get("video_limits"))
+    step, offset, low, high = (
+        integer(limits.get(name))
+        for name in ("frame_step", "frame_offset", "min_num_frames", "max_num_frames")
+    )
+    if not limits or None in (step, offset, low):
+        return None
+    between = limits.get("fps_range")
+    rates = limits.get("fps_choices") or [limits.get("fps")]
+    return VideoLimits(
+        size_presets = size_names(limits.get("resolution_presets")),
+        frame_counts = f"{step} * k + {offset}, from {low}" + (f" to {high}" if high else ""),
+        fps = f"{between[0]} to {between[1]}" if between else ", ".join(map(str, rates)),
+    )
+
+
 async def _catalog_part(path: str, label: str, others: Optional[str]) -> list:
     try:
         listing = await route_json("GET", path)
@@ -236,6 +255,7 @@ async def _catalog(
                 low_vram = low_vram,
                 fits_now = fits(size, free),
                 source = "catalog",
+                video_limits = _video_limits(row),
             )
         )
     for row in audio:
@@ -614,7 +634,7 @@ async def list_models(
     A model without a task is listed as "llm" (embedding and some text-to-speech models)<<load_model: ; give load_model its kind>>.
     ``model``: only that model, or any Hugging Face repo id, with its training defaults (gated repo: X-Unsloth-HF-Token header).
     ``workflow``: only audio models that can do it, such as "separate".
-    source="catalog": image, video and audio models to download, with size_bytes, low_vram and fits_now (fits one GPU's free memory; null when unknown). It has no LLMs<<load_model: : load those by Hugging Face id>>."""
+    source="catalog": image, video and audio models to download, with size_bytes, low_vram, fits_now (fits one GPU's free memory; null when unknown) and, for video, the sizes and lengths it takes. It has no LLMs<<load_model: : load those by Hugging Face id>>."""
     if source == "catalog":
         models = await _catalog(kind, loaded_only, workflow)
         models = [
