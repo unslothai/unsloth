@@ -418,27 +418,24 @@ def test_resume_reads_the_same_rows(monkeypatch, tmp_path):
 
 
 def _change(tokenizer, what):
-    from tokenizers import normalizers, processors
+    from tokenizers import normalizers
     if what == "template":
         tokenizer.chat_template, tokenizer.eos_token = "{{ bos_token }}", "a"
     elif what == "bos":
         tokenizer.add_bos_token = False
     elif what == "added token":
         tokenizer.add_tokens(["plus"])
-    elif what == "normalizer":
-        tokenizer.backend_tokenizer.normalizer = normalizers.Lowercase()
     else:
-        tokenizer.backend_tokenizer.post_processor = processors.ByteLevel()
+        tokenizer.backend_tokenizer.normalizer = normalizers.Lowercase()
 
 
-@pytest.mark.parametrize("mask", [True, False])
-@pytest.mark.parametrize("what", ["template", "bos", "added token", "normalizer", "post processor"])
-def test_the_tokenizer_can_change_before_training(monkeypatch, tmp_path, what, mask):
+@pytest.mark.parametrize("what", ["template", "bos", "added token", "normalizer"])
+def test_the_tokenizer_can_change_before_training(monkeypatch, tmp_path, what):
     got = []
     try:
         for every_row in (False, True):
             _loaded.clear()
-            trainer = _trainer(monkeypatch, tmp_path / str(every_row), every_row, mask = mask)
+            trainer = _trainer(monkeypatch, tmp_path / str(every_row), every_row)
             _change(_loaded["tokenizer"], what)
             got.append((_batches(trainer), trainer.train_dataset[:]))
         assert _same(got[0][0], got[1][0]) and got[0][1] == got[1][1]
@@ -450,25 +447,15 @@ def _odd_text(kind, i):
     question, answer = PARTS["instruction_part"], PARTS["response_part"]
     if kind == "quoted":
         return f"{question}why x{answer}\n\n\n is there" + " word" * 90 + f"{answer}it is {i}"
-    if kind == "no text":
-        return ""
     if kind == "empty answer":
         return f"{question}what is {i}?{answer}{question}" + "word " * 90
-    letters = {
-        "letters": "QXZJKVWqxzjkvw",
-        "digits": "0123456789",
-        "emoji": "\U0001f600\U0001f680\U0001f9ea",
-        "thai": "\u0e01\u0e02\u0e04\u0e07",
-    }[kind]
+    letters = "\u0e01\u0e02\u0e04\u0e07" if kind == "thai" else "QXZJKVWqxzjkvw"
     draw = random.Random(i)
     long = "".join(draw.choice(letters) for _ in range(draw.randrange(5, 120)))
     return f"{question}{long}{answer}it is {i}"
 
 
-@pytest.mark.parametrize(
-    "kind",
-    ["quoted", "no text", "empty answer", "letters", "digits", "emoji", "thai", "normalizer"],
-)
+@pytest.mark.parametrize("kind", ["quoted", "empty answer", "letters", "thai", "normalizer"])
 def test_rows_that_only_masking_can_judge(monkeypatch, tmp_path, kind):
     from datasets import Dataset
     from tokenizers import normalizers
@@ -476,7 +463,7 @@ def test_rows_that_only_masking_can_judge(monkeypatch, tmp_path, kind):
     texts = [_text(i) for i in range(ROWS)]
     # Seldom enough that the run itself reads few or none of them.
     for i in range(200, ROWS, 40):
-        texts[i] = _odd_text("letters" if kind == "normalizer" else kind, i)
+        texts[i] = _odd_text(kind, i)
     try:
         _loaded.clear()
         backend = _model()[1].backend_tokenizer

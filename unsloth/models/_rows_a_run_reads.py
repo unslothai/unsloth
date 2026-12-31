@@ -372,9 +372,23 @@ class _Preparation:
         def token_ids(texts):
             return tokenizer(texts, add_special_tokens = False)["input_ids"] if texts else []
 
+        def too_long(heads, whole):
+            """Fewer tokens than bytes in the first part mostly show that all of a text fits."""
+            begins, rooms = [], []
+            for head in heads.values():
+                cut = -1 if whole else head.find(" ", (most_tokens(head) - limit) * 3 // 2)
+                cut = len(head) if cut < 0 else cut
+                begins.append(head[:cut])
+                rooms.append(limit - most_tokens(head[cut:]))
+            return {
+                i: heads[i]
+                for i, ids, room in zip(heads, token_ids(begins), rooms)
+                if len(ids) > room
+            }
+
         doubtful, answered, row = [], {}, 0
         for batch in self.source.select_columns([field]).iter(10_000):
-            parts, begins, rooms = {}, {}, {}
+            parts, long = {}, {}
             for i, text in enumerate(batch[field], row):
                 start = text.find(self.answer)
                 if start < 0:
@@ -382,23 +396,15 @@ class _Preparation:
                     continue
                 head = text[: start + len(self.answer)]
                 parts[i] = self._around_the_answer(text, start)
-                over = most_tokens(head) - limit
-                if over > 0:
-                    # Fewer tokens than bytes in the first part mostly show that all of it fits.
-                    cut = head.find(" ", over * 3 // 2)
-                    cut = len(head) if cut < 0 else cut
-                    begins[i], rooms[i] = head[:cut], limit - most_tokens(head[cut:])
+                if most_tokens(head) > limit:
+                    long[i] = head
             row += len(batch[field])
             new = [part for part in dict.fromkeys(parts.values()) if part not in answered]
             with _quiet(), threads(None):
-                sizes = dict(zip(begins, map(len, token_ids(list(begins.values())))))
+                long = too_long(too_long(long, whole = False), whole = True)
                 labels = self.masker({"input_ids": token_ids(new)})["labels"] if new else []
             answered.update(zip(new, (set(of_part) > {-100} for of_part in labels)))
-            doubtful += [
-                i
-                for i, part in parts.items()
-                if not answered[part] or sizes.get(i, 0) > rooms.get(i, 0)
-            ]
+            doubtful += [i for i, part in parts.items() if not answered[part] or i in long]
             if len(doubtful) * _LARGEST_SHARE > self.source.num_rows:
                 return None
         return np.array(sorted(doubtful), np.int64)
