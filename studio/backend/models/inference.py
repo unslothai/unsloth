@@ -8473,7 +8473,7 @@ class AudioInputTranscribeRequest(SttContextSettings):
     engine: Optional[str] = Field(None, max_length = 64)
     device: Optional[Literal["auto", "cpu", "gpu"]] = None
     language: Optional[str] = Field(None, max_length = 64)
-    purpose: Literal["reference", "convert"] = "reference"
+    purpose: Literal["reference", "convert", "edit"] = "reference"
 
 
 class AudioInputTranscript(BaseModel):
