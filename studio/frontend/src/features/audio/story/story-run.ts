@@ -175,6 +175,7 @@ async function join(part: StoryPart, at: number, job: StoryJob, mine: number, sk
           text: line.text,
           speaker: line.speaker,
           voice: line.voice.name,
+          voice_id: job.kind === "long" ? undefined : line.voice.id,
           gap_s: line.gap,
         })),
       });
@@ -462,7 +463,7 @@ function phrasesOf(text: string): Set<string> {
   return new Set(words.map((_, i) => words.slice(i, i + 3).join(" ")));
 }
 
-function sameStory(before: string, now: string): boolean {
+export function sameStory(before: string, now: string): boolean {
   const most = Math.min(before.length, now.length);
   let same = 0;
   while (same < most && before[same] === now[same]) same += 1;

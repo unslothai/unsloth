@@ -15,7 +15,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Asked = { workflow: string; text: string; options: object; inputs?: { reference: object }; part?: boolean };
 let asked: Asked[] = [];
-let joined: { lines: { clip_id: string; text: string }[]; title: string; kind: string }[] = [];
+let joined: { lines: { clip_id: string; text: string; voice_id?: string }[]; title: string; kind: string }[] = [];
 let deleted: string[] = [];
 const lost = new Set<string>();
 let checking: Promise<void> | undefined;
@@ -133,6 +133,7 @@ test("reads each line in its voice and joins them in order", async () => {
   assert.deepEqual(asked[1].inputs?.reference, { voice_id: "w1" });
   assert.ok(asked.every(({ part }) => part));
   assert.deepEqual(joined[0].lines.map(({ text }) => text), ["“One.”", "“Two.”", "“One.”"]);
+  assert.deepEqual(joined[0].lines.map(({ voice_id }) => voice_id), [HEART.id, WALTER.id, HEART.id]);
   assert.equal(joined[0].lines[0].clip_id, joined[0].lines[2].clip_id);
   assert.deepEqual([made, greeted, state().made], [["story1"], [], {}]);
 });

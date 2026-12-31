@@ -16,7 +16,8 @@ import { type Track, toggleTrack, usePlayback } from "@/features/library/audio-p
 import { useNativeFileDrop } from "@/features/native-intents/use-native-file-drop";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { type AudioVoice, fetchGalleryAudioSignedUrl, uploadAudioInput } from "../api";
+import { type AudioGalleryClip, type AudioVoice, fetchGalleryAudioSignedUrl, uploadAudioInput } from "../api";
+import { useClip } from "../components/with-clip";
 import { formatSeconds } from "../components/waveform-peaks";
 import { clipTitle } from "../records/record-name";
 import { type Pronunciation, readPronunciations, savePronunciations } from "../records/sound-tools-api";
@@ -50,6 +51,7 @@ import {
   keepVoices,
   onStoryMade,
   readTheStory,
+  sameStory,
   startOver,
   stopTheStory,
   timeLeft,
@@ -59,7 +61,7 @@ import {
 } from "./story-run";
 import { type PickedWord, SpeakerMenu, StorySheet } from "./story-sheet";
 import { NARRATOR, type Story, type StoryCharacter, changePodcastSpeaker, readStory } from "./story-text";
-import { OWN_VOICE, castVoices } from "./story-voices";
+import { OWN_VOICE, castVoices, recordedVoices } from "./story-voices";
 import { suggestSaying, wordSense } from "./story-words";
 import { AddButton } from "../simple/row-buttons";
 import { BARE } from "../simple/tool-boxes";
@@ -169,6 +171,7 @@ function firstLines(story: Story): Map<string, string> {
 }
 
 export function StoryStage({
+  episode,
   host,
   way,
   text,
@@ -177,6 +180,7 @@ export function StoryStage({
   onClose,
   onMade,
 }: {
+  episode?: AudioGalleryClip | null;
   host: StoryHost;
   way: StoryWay;
   text: string;
@@ -189,7 +193,9 @@ export function StoryStage({
   const readButton = useRef<HTMLButtonElement>(null);
   const run = useStoryRun();
   const choices = useStoryDesk((state) => state.choices);
-  const picks = useStoryDesk((state) => state.picks);
+  const preferences = useStoryDesk((state) => state.picks);
+  const [swaps, setSwaps] = useState<Record<string, string> | null>(episode ? {} : null);
+  const clip = useClip(episode && swaps ? `audio:${episode.id}` : null, episode ? [episode] : []);
   const skipped = useStoryDesk((state) => state.skipped);
   const added = useStoryDesk((state) => state.added);
   const kept = useStoryDesk((state) => state.voices);
@@ -251,6 +257,27 @@ export function StoryStage({
   const saved = useMemo(() => (host.clones ? voices.map(savedCard) : []), [host.clones, voices]);
   const language = useMemo(() => languageOf(read.slice(0, 4000)), [read]);
   const everyone = useMemo(() => [...story.cast, ...waitingIn(story)], [story]);
+  // History can list a long episode before its full lines or the saved voices arrive.
+  const recorded = useMemo(
+    () => recordedVoices(clip?.settings?.lines, saved, host.ready),
+    [clip, saved, host.ready],
+  );
+  const revising = !!clip && clip.model === host.model && (!host.clones || voicesKnown);
+  const checkCast = clip && host.model && !running && (
+    !revising || !recorded.size || everyone.some(({ id, name }) => recorded.get(name) === null && !swaps?.[id])
+  );
+  const picks = useMemo(() => {
+    if (!revising) return preferences;
+    const initial = { ...preferences };
+    for (const { id, name } of everyone) {
+      const voice = recorded.get(name);
+      if (voice) initial[id] = voice;
+    }
+    return { ...initial, ...swaps };
+  }, [revising, preferences, everyone, recorded, swaps]);
+  useEffect(() => {
+    if (episode && swaps && (!text.trim() || !sameStory(episode.prompt, text))) setSwaps(null);
+  }, [episode, swaps, text]);
   const cast = useMemo(
     () => castVoices(everyone, saved, host.ready, picks, language, kept),
     [everyone, saved, host.ready, picks, language, kept],
@@ -298,6 +325,10 @@ export function StoryStage({
   const recording = useRef<HTMLInputElement>(null);
   const adding = useRef<StoryCharacter | null>(null);
   const wants = cast.sharing[0] ?? story.cast.find(({ id }) => id !== NARRATOR) ?? null;
+  const pick = (one: StoryCharacter, id: string) => {
+    setSwaps((had) => had && { ...had, [one.id]: id });
+    useStoryDesk.setState(({ picks: had }) => ({ picks: { ...had, [one.id]: id } }));
+  };
   const addVoice = async (file: File | undefined) => {
     const one = adding.current;
     if (!file) return;
@@ -305,7 +336,7 @@ export function StoryStage({
     try {
       const input = await uploadAudioInput(file, file.name);
       const voice = await useAudioVoicesStore.getState().save({ source: { input_id: input.id }, name });
-      if (one) useStoryDesk.setState(({ picks: had }) => ({ picks: { ...had, [one.id]: voice.id } }));
+      if (one) pick(one, voice.id);
       toast.success(`Saved the voice ${voice.name}`);
     } catch (error) {
       toast.error("Could not add this voice", { description: error instanceof Error ? error.message : undefined });
@@ -318,6 +349,7 @@ export function StoryStage({
     );
   const change = (next: string, name: string, desk: ReturnType<typeof useStoryDesk.getState>, note?: string) => {
     const before = text;
+    setSwaps(null);
     onText(next);
     setEditing(false);
     setWord(null);
@@ -328,6 +360,7 @@ export function StoryStage({
         action: {
           label: "Undo",
           onClick: () => {
+            setSwaps(swaps);
             deskFor(before);
             useStoryDesk.setState({ ...desk, text: before });
             onText(before);
@@ -371,8 +404,8 @@ export function StoryStage({
   const tight = size.width < 1100;
   useEffect(() => {
     if (read !== page || useStoryDesk.getState().voices !== kept || host.model === null || !voicesKnown) return;
-    if (!writing) keepVoices(cast.voices);
-  }, [cast, kept, writing, host.model, voicesKnown, read, page]);
+    if (!writing && !swaps) keepVoices(cast.voices);
+  }, [cast, kept, writing, host.model, voicesKnown, read, page, swaps]);
   const ours = run.job?.text === page;
   const now = ours && run.now ? run.now.line : null;
   const failed = useMemo(() => {
@@ -451,13 +484,16 @@ export function StoryStage({
               locked={running}
               hear={hear}
               list={list}
-              onPick={(voice) => useStoryDesk.setState(({ picks: had }) => ({ picks: { ...had, [one.id]: voice.id } }))}
+              onPick={(voice) => pick(one, voice.id)}
             />
           ))}
           {!running && (
             <AddVoice narrow={narrow} hear={hear} list={list} choose={host.model !== null} onPick={addSpeaker} />
           )}
         </ul>
+      )}
+      {checkCast && (
+        <p role="status" className="text-ui-14">Some voices could not be restored. Check the cast before reading.</p>
       )}
       {note && (
         <div className="grid grid-cols-1 justify-items-start gap-3 rounded-[20px] bg-wash-4 p-4">

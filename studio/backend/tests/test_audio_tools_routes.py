@@ -355,10 +355,12 @@ def test_a_long_storys_lines_stay_out_of_the_list(client, monkeypatch):
     monkeypatch.setattr(audio_gallery, "_LISTED_LINES_MAX", 2)
     clip = _clip(0.1)
     for count in (2, 3):
-        lines = [{"clip_id": clip, "text": "x"}] * count
+        lines = [
+            {"clip_id": clip, "text": "x", "speaker": "Ada", "voice": "Heart", "voice_id": "made:af_heart"}
+        ] * count
         body = {"lines": lines, "prompt": "x", "kind": "story", "title": "T"}
         made = client.post(f"{AUDIO}/gallery/join", json = body).json()
-        assert len(made["settings"]["lines"]) == count
+        assert [line["voice_id"] for line in made["settings"]["lines"]] == ["made:af_heart"] * count
         listed = {c["id"]: c for c in client.get(f"{AUDIO}/gallery").json()["audio"]}[made["id"]]
         assert listed["settings"]["lines"] == (made["settings"]["lines"] if count == 2 else None)
         assert listed["settings"]["title"] == "T"

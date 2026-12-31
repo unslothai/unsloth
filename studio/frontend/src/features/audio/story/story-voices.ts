@@ -97,3 +97,21 @@ export function castVoices(
   }
   return { voices, sharing };
 }
+
+/** Older recordings only name the voice. A saved voice can be renamed or
+ * replaced under the same name, so only restore those by their original id. */
+export function recordedVoices(lines: unknown, saved: readonly VoiceCard[], ready: readonly VoiceCard[]) {
+  const voices = new Map<string, string | null>();
+  if (!Array.isArray(lines)) return voices;
+  const available = [...saved, ...(ready.length ? ready : [OWN_VOICE])];
+  for (const line of lines) {
+    if (typeof line?.speaker !== "string") continue;
+    const matches = line.voice_id != null
+      ? available.filter(({ id }) => id === line.voice_id)
+      : available.filter(({ name }) => typeof line.voice === "string" && same(name, line.voice));
+    const voice = matches.length === 1 && (line.voice_id || !matches[0].saved) ? matches[0].id : null;
+    const previous = voices.get(line.speaker);
+    voices.set(line.speaker, previous === undefined || previous === voice ? voice : null);
+  }
+  return voices;
+}

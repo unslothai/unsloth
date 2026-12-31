@@ -445,6 +445,8 @@ export function AudioPage({
   const sttFetchStopped = useRef(() => {});
   const voicesOpen = useVoicesPage(({ open }) => open);
   const [storyOpen, setStoryOpen] = useState<StoryWay | null>(null);
+  const [episode, setEpisode] = useState<AudioGalleryClip | null>(null);
+  if (episode && storyOpen !== (episode.role === "talk" ? "podcast" : "story")) setEpisode(null);
   const storyReturnRef = useRef<SimpleTool | null>(null);
   const chosen = useAudioWorkspaceStore((state) => state.workflowChosen);
   useEffect(() => {
@@ -1062,7 +1064,10 @@ export function AudioPage({
       replaceText({
         before,
         text,
-        put: (words) => setPrompt(words, "speak"),
+        put: (words) => {
+          setEpisode(null);
+          setPrompt(words, "speak");
+        },
       }),
     [setPrompt],
   );
@@ -1151,9 +1156,10 @@ export function AudioPage({
         replaceText({ before: voice, text: clip.settings.instructions, put: setVoice });
         return focusText("speak");
       } else writeInCreate(clip.prompt);
-      if (["story", "talk", "long"].includes(clip.role ?? ""))
-          setStoryOpen(clip.role === "talk" ? "podcast" : "story");
-      else {
+      if (["story", "talk", "long"].includes(clip.role ?? "")) {
+        setEpisode(clip.role === "long" ? null : clip);
+        setStoryOpen(clip.role === "talk" ? "podcast" : "story");
+      } else {
         if (target === "speak") setRemaking(clip);
         focusText(target);
       }
@@ -3255,6 +3261,8 @@ export function AudioPage({
   );
   const story = (
     <StoryStage
+      key={episode?.id}
+      episode={episode}
       host={{
         ...storyHost,
         picker: modelSelector,

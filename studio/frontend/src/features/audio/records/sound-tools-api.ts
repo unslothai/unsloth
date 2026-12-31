@@ -28,6 +28,7 @@ export interface JoinLine {
   text: string;
   speaker?: string | null;
   voice?: string | null;
+  voice_id?: string;
   gap_s?: number;
 }
 

@@ -687,3 +687,21 @@ test("Speech corrected while a model is looked for is what the chosen one speaks
   await opened(page, KOKORO);
   assert.deepEqual(made(page).at(-1), ["speak", KOKORO, "Our train leaves."]);
 });
+
+test("History casts only the selected episode and Undo restores the previous draft", async () => {
+  const page = await audioPage({ here: [POCKET], opened: POCKET });
+  await page.type("Draft");
+  const stage = () => page.find("StoryStage")[0].props;
+  const episode = { role: "talk", prompt: "Iris: Hello.\nLily: Hi." };
+  await useAgain(page, episode);
+  assert.equal(stage().episode.role, "talk");
+  await page.act(() => page.world.actions.find(({ label }) => label === "Undo")?.onClick());
+  assert.equal(stage().text, "Draft");
+  assert.equal(stage().episode, null);
+  await useAgain(page, episode);
+  await page.act(() => stage().onClose());
+  await page.act(() => page.world.openStory("podcast"));
+  assert.equal(stage().episode, null);
+  await useAgain(page, { ...episode, role: "long" });
+  assert.equal(stage().episode, null);
+});
