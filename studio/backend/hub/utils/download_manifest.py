@@ -183,21 +183,24 @@ def _read_state_payload(path: Path) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
-def _records_tagged_build(payload: Optional[dict]) -> bool:
-    """Q4_K_M records written before Q4_K_M-Paired had its own key can list the Paired files."""
-    from hub.utils.gguf import _gguf_stem
+def _names_tagged_build(variant: Optional[str], files: Iterable[ExpectedFile]) -> bool:
     from utils.gguf_names import in_tagged_quant_folder
+    return bool(
+        variant and "/" not in variant and any(in_tagged_quant_folder(file.path) for file in files)
+    )
 
-    if payload is None or "/" in (_payload_text(payload.get("variant")) or "/"):
-        return False
-    paths = [file.path for file in _payload_expected_files(payload.get("expected_files")) or ()]
-    return any(in_tagged_quant_folder(path, _gguf_stem(path)) for path in paths)
+
+def _payload_names_tagged_build(payload: Optional[dict]) -> bool:
+    return payload is not None and _names_tagged_build(
+        _payload_text(payload.get("variant")),
+        _payload_expected_files(payload.get("expected_files")) or (),
+    )
 
 
 def _manifest_from_payload(
     data: Optional[dict], repo_type: RepoType, repo_id: str
 ) -> Optional[Manifest]:
-    if data is None or _records_tagged_build(data):
+    if data is None:
         return None
     version = data.get("version")
     if (
@@ -519,6 +522,9 @@ def write_manifest(
             commit: _expected_files_payload(files) for commit, files in (older_copies or {}).items()
         },
     }
+    if _names_tagged_build(variant, expected_files):
+        # The repo has no plain build, so the bare name meant this one.
+        payload["tagged_build"] = True
     return _atomic_write_json(path, payload)
 
 
@@ -572,7 +578,8 @@ def read_manifest(
     if path is None:
         return None
     data = _read_state_payload(path)
-    if data is None:
+    # Older versions filed Q4_K_M-Paired under Q4_K_M; such a record does not describe Q4_K_M.
+    if data is None or (_payload_names_tagged_build(data) and not data.get("tagged_build")):
         return None
     payload_identity = _state_payload_identity(data)
     if payload_identity is None or not _state_payload_identity_matches_entry(path, data, repo_type):
@@ -1390,7 +1397,7 @@ def _state_file_records(
     except OSError:
         return ()
     payload = _read_state_payload(entry)
-    if not fail_closed and _records_tagged_build(payload):
+    if not fail_closed and _payload_names_tagged_build(payload):
         return ()
     lower_stem, separator = stem.lower(), "--variant--"
     matches: list[tuple[tuple[RepoType, str], str]] = []
@@ -1627,7 +1634,7 @@ def _iter_variant_state_files(
             fallback = stem[len(prefix) :]
             if fallback:
                 payload = _read_state_payload(entry)
-                if not cancel_markers and _records_tagged_build(payload):
+                if not cancel_markers and _payload_names_tagged_build(payload):
                     continue
                 payload_identity = _state_payload_identity(payload)
                 variant_payload = payload

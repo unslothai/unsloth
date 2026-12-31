@@ -5693,7 +5693,7 @@ def _cached_gguf_snapshots(repo_id: str):
 def _cached_variant_matches(
     repo_id: str, hf_variant: str
 ) -> list[tuple[Path, list[str], list[str]]]:
-    """(snapshot, files, variant files); one holding only Q4_K_M-Paired goes after a Q4_K_M one."""
+    """(snapshot, files, variant files); Q4_K_M-Paired stands in only with no plain file cached."""
     from utils.models.model_config import _gguf_variant_key
 
     found = []
@@ -5703,7 +5703,7 @@ def _cached_variant_matches(
         if matches:
             found.append((snap, files, matches))
     wanted = hf_variant.strip().lower()
-    return sorted(found, key = lambda item: _gguf_variant_key(item[2][0]).lower() != wanted)
+    return [item for item in found if _gguf_variant_key(item[2][0]).lower() == wanted] or found
 
 
 def _cached_colocated_split_main(

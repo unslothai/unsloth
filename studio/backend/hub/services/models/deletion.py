@@ -233,6 +233,7 @@ def _remove_empty_variant_dirs(
     variant_key = (
         variant.lower() if qualified else (extract_quant_token(variant) or variant).lower()
     )
+    variant_folder = variant.lower().replace("\\", "/").rpartition("/")[0]
     removed = 0
     failures: list[str] = []
     for target_repo in target_repos:
@@ -260,7 +261,7 @@ def _remove_empty_variant_dirs(
                     folder_quant = quant_token_with_bpw(sub.name)
                     matches = (
                         folder_quant is not None and folder_quant.lower() == variant_key
-                    ) or sub.name.lower() in (variant.lower(), variant.lower().rpartition("/")[0])
+                    ) or sub.name.lower() in (variant.lower(), variant_folder)
                     if not matches or any(sub.iterdir()):
                         continue
                 except OSError:
@@ -385,7 +386,7 @@ def _variant_keys_to_delete(
         if "/" in key
         and bare_quant_alias(key).lower() == wanted
         # Deleting Q4_K_M must not take the Q4_K_M-Paired build.
-        and not in_tagged_quant_folder(key, key.rsplit("/", 1)[-1])
+        and not in_tagged_quant_folder(key)
     }
     return aliased if len(aliased) == 1 else {wanted}
 
@@ -550,7 +551,8 @@ def _delete_gguf_variant_from_repos(
         exact_family = next(iter(selected_families)) if len(selected_families) == 1 else None
         cleanup_variant = (
             exact_family
-            if exact_family is not None and (manifest is None or exact_family != variant.lower())
+            if exact_family is not None
+            and (exact_family != variant.lower() or in_tagged_quant_folder(variant))
             else None
         )
         if manifest is not None and manifest.commit_hash:

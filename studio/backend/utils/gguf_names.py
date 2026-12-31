@@ -22,11 +22,15 @@ GGUF_QUANT_RE = re.compile(
 )
 
 
-_BPW_RE = re.compile(r"-[0-9]+(?:[.][0-9]+)?bpw", re.IGNORECASE)
+BPW_SUFFIX_RE = re.compile(r"-[0-9]+(?:\.[0-9]+)?bpw", re.IGNORECASE)
+_FILE_ENDING_RE = re.compile(r"(?:-[0-9]+-of-[0-9]+)?(?:\.gguf)?$", re.IGNORECASE)
 
 
-def in_tagged_quant_folder(path: str, stem: str) -> bool:
-    return any(is_tagged_quant_folder(folder, stem) for folder in path.split("/")[:-1])
+def in_tagged_quant_folder(path: str) -> bool:
+    """Takes a file path or a path-qualified variant key."""
+    *folders, name = path.replace("\\", "/").split("/")
+    stem = _FILE_ENDING_RE.sub("", name, count = 1)
+    return any(is_tagged_quant_folder(folder, stem) for folder in folders)
 
 
 def is_tagged_quant_folder(folder: str, stem: str) -> bool:
@@ -37,7 +41,7 @@ def is_tagged_quant_folder(folder: str, stem: str) -> bool:
     quant = GGUF_QUANT_RE.match(folder)
     if quant is None or not stem.lower().endswith(folder.lower()):
         return False
-    return _BPW_RE.sub("", folder[quant.end() :], count = 1)[:1] in ("-", "_")
+    return BPW_SUFFIX_RE.sub("", folder[quant.end() :], count = 1)[:1] in ("-", "_")
 
 
 def is_mmproj_filename(filename: str) -> bool:

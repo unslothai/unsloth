@@ -241,12 +241,13 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
     ]
     if not gguf_files:
         return None
+    tagged = _gguf_names.in_tagged_quant_folder
     by_quant: dict[str, str] = {}
-    # "Q4_K_M-Paired/" sorts ahead of "Q4_K_M/".
-    for name in sorted(
-        gguf_files, key = lambda f: _gguf_names.in_tagged_quant_folder(f, _gguf_stem(f))
-    ):
-        by_quant.setdefault(extract_quant_label(name).upper(), name)
+    for name in gguf_files:
+        quant = extract_quant_label(name).upper()
+        # "Q4_K_M-Paired/" sorts ahead of "Q4_K_M/", which wins.
+        if quant not in by_quant or (tagged(by_quant[quant]) and not tagged(name)):
+            by_quant[quant] = name
     for quant in GGUF_QUANT_PREFERENCE:
         filename = by_quant.get(quant.upper())
         if filename is None:
@@ -261,7 +262,8 @@ def pick_best_gguf(filenames: list[str]) -> Optional[str]:
             ]
             filename = _first_mainline_loadable(quantized) or filename
         return filename
-    return _first_mainline_loadable(gguf_files)
+    kept = set(by_quant.values())
+    return _first_mainline_loadable([n for n in gguf_files if n in kept or not tagged(n)])
 
 
 def _first_mainline_loadable(names: list[str]) -> Optional[str]:
@@ -343,7 +345,17 @@ def default_gguf_scope(
         scoped = [item for item in rows if str(key_of(item) or "").casefold().startswith(prefix)]
         if scoped:
             return scoped
-    root = [item for item in rows if "/" not in str(key_of(item) or "")]
+
+    def _is_root(item) -> bool:
+        value = str(key_of(item) or "").replace("\\", "/")
+        # Rows can be file names, where a plain quant folder is no root either.
+        return "/" not in value or (
+            not is_gguf_filename(value)
+            and _gguf_names.in_tagged_quant_folder(value)
+            and all(_is_quant_directory(folder) for folder in value.split("/")[:-1])
+        )
+
+    root = [item for item in rows if _is_root(item)]
     if not root:
         return rows
     root_keys = {str(key_of(item) or "").casefold() for item in root}
@@ -359,11 +371,7 @@ def default_gguf_scope(
             and bare_quant_alias(value).casefold() in root_keys
         )
 
-    return [
-        item
-        for item in rows
-        if "/" not in str(key_of(item) or "").replace("\\", "/") or _same_quant_directory(item)
-    ]
+    return [item for item in rows if _is_root(item) or _same_quant_directory(item)]
 
 
 def _gguf_stem(filename: str) -> str:
@@ -417,7 +425,7 @@ def extract_quant_token(filename: str) -> Optional[str]:
 
 
 # The key keeps bpw (else 404); use match, not search, so only an adjacent modifier counts.
-_GGUF_BPW_SUFFIX_RE = re.compile(r"-[0-9]+(?:\.[0-9]+)?bpw", re.IGNORECASE)
+_GGUF_BPW_SUFFIX_RE = _gguf_names.BPW_SUFFIX_RE
 
 # Trailing bpw, only for basenames under a quant directory (Q6_K/model-3.5bpw.gguf).
 _GGUF_BPW_TRAILING_RE = re.compile(r"-[0-9]+(?:\.[0-9]+)?bpw(?=\.[A-Za-z0-9]+$|$)", re.IGNORECASE)
@@ -919,7 +927,7 @@ def gguf_variant_key(filename: str) -> str:
     parents = path.rpartition("/")[0]
     if any(segment and not _is_quant_directory(segment) for segment in parents.split("/")):
         return _unknown_gguf_variant_key(path)
-    if _gguf_names.in_tagged_quant_folder(path, _gguf_stem(path)):
+    if _gguf_names.in_tagged_quant_folder(path):
         return _unknown_gguf_variant_key(path)
     return quant
 
@@ -1069,7 +1077,8 @@ def list_empty_gguf_variant_dirs(repo_id: str, root: Optional[Path] = None) -> s
                 if sub.is_symlink() or not sub.is_dir():
                     continue
                 quant = quant_token_with_bpw(sub.name)
-                if not quant:
+                # An empty Q4_K_M-Paired folder says nothing about Q4_K_M.
+                if not quant or _gguf_names.is_tagged_quant_folder(sub.name, sub.name):
                     continue
                 has_child = any(sub.iterdir())
             except OSError:

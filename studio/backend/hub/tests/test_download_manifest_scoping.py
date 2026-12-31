@@ -682,24 +682,47 @@ def test_a_root_that_cannot_even_be_stat_ed_is_unknown(monkeypatch, tmp_path):
     ), "a root we could not stat is not evidence that the cache was deleted"
 
 
-@pytest.mark.parametrize("folder,kept", [("Q4_K_M", True), ("Q4_K_M-Paired", False)])
-def test_a_bare_record_of_a_tagged_build_is_ignored(monkeypatch, tmp_path, folder, kept):
+@pytest.mark.parametrize(
+    "variant,folder,kept",
+    [
+        ("Q4_K_M", "Q4_K_M", True),
+        ("Q4_K_M", "Q4_K_M-Paired", False),
+        ("Q4_K_M-Paired/model-Q4_K_M-Paired", "Q4_K_M-Paired", True),
+    ],
+)
+def test_a_bare_record_of_a_tagged_build_is_no_partial(
+    monkeypatch, tmp_path, variant, folder, kept
+):
+    from hub.utils.inventory_scan import is_variant_partial
+
     hub_cache = tmp_path / "hub"
-    hub_cache.mkdir()
+    repo_dir = hub_cache / "models--Org--Model"
+    snapshot = repo_dir / "snapshots" / "rev"
+    snapshot.mkdir(parents = True)
     _shared_setup_1(monkeypatch, hub_cache, tmp_path)
-    payload = _manifest_payload("Org/Model", "Q4_K_M", str(hub_cache))
+    payload = _manifest_payload("Org/Model", variant, str(hub_cache))
     payload["expected_files"] = [
         {"path": "mmproj-BF16.gguf", "size": 4},
         {"path": f"{folder}/model-{folder}-00001-of-00002.gguf", "size": 4},
     ]
     key = ("model", "Org/Model")
-    path = state_dir.manifest_path(*key, "Q4_K_M", hub_cache = hub_cache)
-    _write_manifest(path, payload)
+    _write_manifest(state_dir.manifest_path(*key, variant, hub_cache = hub_cache), payload)
 
-    record = download_manifest.read_manifest(*key, "Q4_K_M", hub_cache = hub_cache)
+    def read():
+        return download_manifest.read_manifest(*key, variant, hub_cache = hub_cache)
+
+    assert (read() is not None) == kept
     listed = list(download_manifest.iter_variant_manifests(*key, hub_cache = hub_cache))
     index = download_manifest.build_variant_state_index(
         [(*key, hub_cache)], active_hub_cache = hub_cache
     )
     indexed = list(index.for_repo(*key, hub_cache = hub_cache).manifests())
-    assert [record is not None, bool(listed), bool(indexed)] == [kept] * 3
+    partial = is_variant_partial("Org/Model", variant, snapshot, repo_cache_dir = repo_dir)
+    assert [bool(listed), bool(indexed), partial] == [kept] * 3
+
+    # A repo with only the tagged folder is downloaded by the bare name too.
+    files = [download_manifest.ExpectedFile(f["path"], 4) for f in payload["expected_files"]]
+    assert download_manifest.write_manifest(*key, variant, files, hub_cache = hub_cache)
+    assert read() is not None
+    listed = list(download_manifest.iter_variant_manifests(*key, hub_cache = hub_cache))
+    assert bool(listed) == kept

@@ -1948,3 +1948,8 @@ def test_a_bare_quant_loads_its_own_build_before_a_newer_tagged_one(hf_cache):
     plain = _build_cache(hf_cache, REPO, {"Q4_K_M/m-Q4_K_M.gguf": 64})
     os.utime(plain, (1, 1))
     assert Path(cached_gguf_for_load(REPO, "Q4_K_M")).is_relative_to(plain)
+
+    # An unfinished plain download is not replaced by the tagged build.
+    whole = plain / "Q4_K_M" / "m-Q4_K_M.gguf"
+    whole.rename(whole.with_name("m-Q4_K_M-00001-of-00002.gguf"))
+    assert cached_gguf_for_load(REPO, "Q4_K_M") is None

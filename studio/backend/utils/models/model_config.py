@@ -3168,8 +3168,8 @@ def _gguf_shard_set(filename: str) -> tuple[str, int]:
     return _gguf_variant_family(filename), int(split.group(1)) if split else 0
 
 
-# Mirrors hub.utils.gguf._GGUF_BPW_SUFFIX_RE; use match: a bpw must follow the quant.
-_GGUF_BPW_SUFFIX_RE = re.compile(r"-[0-9]+(?:\.[0-9]+)?bpw", re.IGNORECASE)
+# Use match: a bpw must follow the quant.
+_GGUF_BPW_SUFFIX_RE = _gguf_names.BPW_SUFFIX_RE
 
 # MIRROR of hub.utils.gguf._GGUF_BPW_TRAILING_RE.
 _GGUF_BPW_TRAILING_RE = re.compile(r"-[0-9]+(?:\.[0-9]+)?bpw(?=\.[A-Za-z0-9]+$|$)", re.IGNORECASE)
@@ -3201,7 +3201,7 @@ def _gguf_variant_key(filename: str) -> str:
         return _gguf_variant_family(path)
     if path.rsplit("/", 1)[-1].lower().startswith(("minimax_h3_fl2va", "minimax_h3_ref2va")):
         return _gguf_variant_family(path)
-    if _gguf_names.in_tagged_quant_folder(path, _gguf_variant_stem(path)):
+    if _gguf_names.in_tagged_quant_folder(path):
         return _gguf_variant_family(path)
     for segment in path.rpartition("/")[0].split("/"):
         # A directory naming a non-quant is a different checkpoint and qualifies.
