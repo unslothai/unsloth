@@ -45,7 +45,7 @@ async function press({ filename, loadedFile, here = false, listed = true }: { fi
       ? { entries: [], total_bytes: 0, required_bytes: bytes }
       : { entries: [entry], total_bytes: bytes, required_bytes: bytes };
   };
-  const { useRequiredAssetsDownload } = loadWithStubs<{
+  const { useRequiredAssetsDownload: cardDownload } = loadWithStubs<{
     useRequiredAssetsDownload: (of: object) => { request: (fallback: () => void) => Promise<void> };
   }>(new URL("../src/features/hub/catalog/use-required-assets-download.tsx", import.meta.url), {
     "react/jsx-runtime": { jsx: () => null },
@@ -75,7 +75,7 @@ async function press({ filename, loadedFile, here = false, listed = true }: { fi
     "../download-manager/required-assets-dialog": {},
     "../download-manager/use-hub-download-queue": { enqueueHubDownload: (entries: unknown) => queued.push(entries) },
   });
-  const card = useRequiredAssetsDownload({ repoId: REPO, filename, loadedFile, runtime: "video" });
+  const card = cardDownload({ repoId: REPO, filename, loadedFile, runtime: "video" });
   pending = null;
   await card.request(() => whole++);
   return { asked, queued, said, whole, pending: pending as Pending | null };
