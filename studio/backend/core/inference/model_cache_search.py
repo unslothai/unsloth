@@ -288,17 +288,15 @@ def find_in_hub_caches(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opt
 def _main_snapshots(hub_cache: Path, repo: str) -> Iterator[Path]:
     exact = f"models--{repo.replace('/', '--')}"
 
-    def names() -> Iterator[str]:
+    entries = _list_entries(hub_cache, None)
+    # Security: the pickle scan knows a cached repo by this prefix, in this case only.
+    names = [
+        e.name for e in entries if e.name.startswith("models--") and e.name.lower() == exact.lower()
+    ]
+    if not entries:
         # A shared cache can be readable without being listable.
-        yield exact
-        # Security: the pickle scan knows a cached repo by this prefix, in this case only.
-        yield from sorted(
-            e.name
-            for e in _list_entries(hub_cache, None)
-            if e.name.startswith("models--") and e.name != exact and e.name.lower() == exact.lower()
-        )
-
-    for name in names():
+        names = [exact]
+    for name in sorted(names, key = lambda name: (name != exact, name)):
         repo_dir = hub_cache / name
         try:
             rev = (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip()
