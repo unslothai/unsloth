@@ -102,6 +102,19 @@ def test_picked_template_with_other_turns_beats_the_mapped_one(
     assert _ollama_turn_format(modelfile) == _ollama_turn_format(OLLAMA_TEMPLATES[picked])
 
 
+def test_a_tokenizer_saved_with_the_older_unsloth_prompt_keeps_its_modelfile(tmp_path):
+    name = "unsloth/llama-3-8b-Instruct"
+    tokenizer = get_chat_template(_tokenizer(name), chat_template = "unsloth")
+    older = tokenizer.chat_template.replace("'>>> Assistant:' }}", "'>>> Assistant: ' }}")
+    assert older != tokenizer.chat_template
+    tokenizer.chat_template = older
+    tokenizer.save_pretrained(tmp_path)
+
+    modelfile = create_ollama_modelfile(AutoTokenizer.from_pretrained(tmp_path), name, "x.gguf")
+
+    assert ">>> User: {{ .Prompt }}" in modelfile
+
+
 @pytest.mark.parametrize(
     "name, picked, kept",
     [
@@ -219,7 +232,7 @@ def test_empty_system_message_drops_the_default_from_the_modelfile():
     modelfile = create_ollama_modelfile(tokenizer, "some/model", "x.gguf")
 
     assert "SYSTEM " not in modelfile
-    assert ">>> Assistant: {{ .Response }}" in modelfile
+    assert ">>> Assistant:{{ if .Response }} {{ end }}{{ .Response }}" in modelfile
 
 
 def test_default_system_message_leaves_the_stock_modelfile():

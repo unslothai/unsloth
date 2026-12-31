@@ -370,18 +370,15 @@ def test_a_stall_with_explicit_placement_does_not_replay(monkeypatch, tmp_path):
 
 def test_a_cancel_during_the_stall_never_spawns_the_replay(monkeypatch, tmp_path):
     _route_env(monkeypatch, "devices")
-    sink = {}
-    with pytest.raises(RuntimeError):
-        _run_cpu_fallback_load(
-            monkeypatch,
-            tmp_path,
-            returncodes = [None, None],
-            stall_launches = (0,),
-            cancel_after = 1,
-            sink = sink,
-        )
-    assert len(sink["launches"]) == 1
-    assert sink["fallback_sources"] == []
+    _backend, loaded, launches, fallback_sources = _run_cpu_fallback_load(
+        monkeypatch,
+        tmp_path,
+        returncodes = [None, None],
+        stall_launches = (0,),
+        cancel_after = 1,
+    )
+    assert loaded is False
+    assert len(launches) == 1 and fallback_sources == []
 
 
 class _Clock:

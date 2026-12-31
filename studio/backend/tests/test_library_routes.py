@@ -926,11 +926,18 @@ def test_a_chat_copy_the_model_changed_is_its_own_file(client, monkeypatch):
     assert Path(copy).read_bytes() == b"edited by the model"
 
 
-def _count_calls(monkeypatch, module, name):
+def _count_calls(
+    monkeypatch,
+    module,
+    name,
+    caller = None,
+):
+    """caller: count only calls from this module, not those of a background thread."""
     real, calls = getattr(module, name), []
 
     def counted(*args, **kwargs):
-        calls.append(args)
+        if caller is None or sys._getframe(1).f_globals["__name__"] == caller.__name__:
+            calls.append(args)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(module, name, counted)
@@ -965,9 +972,10 @@ def test_a_listing_checks_the_chats_of_all_pictures_with_one_read(client, monkey
 
     monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
     _chat_image("One")
-    opened = _count_calls(monkeypatch, studio_db, "get_connection")
+    opened = _count_calls(monkeypatch, studio_db, "get_connection", caller = library)
     assert len(_items(client)[0]) == 1
     for_one = len(opened)
+    assert for_one
     for index in range(4):
         _chat_image(f"More {index}", thread = f"t-more-{index}")
     library.invalidate_listing()

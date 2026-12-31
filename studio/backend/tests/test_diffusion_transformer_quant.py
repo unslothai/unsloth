@@ -2671,3 +2671,28 @@ def test_the_loader_decline_asks_explain_unusable_scheme():
     src = inspect.getsource(diffusion.DiffusionBackend)
     assert 'is not usable for family "\n' not in src
     assert "transformer_quant_decline = explain_unusable_scheme(" in src
+
+
+def test_a_prequantized_transformer_reports_the_precision_it_is_stored_in():
+    from core.inference.diffusion_transformer_quant import stored_transformer_precision
+
+    def stored(**attrs):
+        return stored_transformer_precision(
+            types.SimpleNamespace(transformer = types.SimpleNamespace(**attrs))
+        )
+
+    assert stored(is_loaded_in_4bit = True) == "bnb-4bit"
+    assert stored(is_loaded_in_8bit = True) == "bnb-8bit"
+    assert stored(_unsloth_source_precision = "fp8") == "fp8"
+    assert stored() is None and stored_transformer_precision(None) is None
+
+
+def test_a_prequantized_text_encoder_reports_the_precision_it_is_stored_in():
+    from core.inference.diffusion_transformer_quant import stored_text_encoder_precision
+
+    dense, nf4 = types.SimpleNamespace(), types.SimpleNamespace(is_loaded_in_4bit = True)
+    pipe = types.SimpleNamespace
+    assert stored_text_encoder_precision(pipe(text_encoder = nf4)) == "bnb-4bit"
+    assert stored_text_encoder_precision(pipe(text_encoder = dense, text_encoder_2 = nf4)) == "bnb-4bit"
+    assert stored_text_encoder_precision(pipe(text_encoder = dense)) is None
+    assert stored_text_encoder_precision(None) is None

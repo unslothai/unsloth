@@ -141,9 +141,9 @@ def _residency_map(path: str) -> Any:
     if not sys.platform.startswith("linux") or not _switch_on(PREFETCH_SKIP_CACHED_ENV):
         return None
     try:
-        import mmap
+        from utils.large_file_maps import private_view
         with open(path, "rb") as handle:
-            return mmap.mmap(handle.fileno(), 0, access = mmap.ACCESS_COPY)
+            return private_view(handle.fileno(), os.path.getsize(path))
     except Exception:  # noqa: BLE001
         return None
 
