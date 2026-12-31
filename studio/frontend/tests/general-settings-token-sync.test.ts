@@ -44,8 +44,13 @@ function nodes(node: unknown): StubElement[] {
   return [element, ...nodes(element.props.children)];
 }
 
-function generalTab(initialToken: string, failures = 0) {
+function generalTab(
+  initialToken: string,
+  failures = 0,
+  restoreId: string | null = "backup",
+) {
   const resetEvents: string[] = [];
+  const reset = { switched: false, held: undefined as Promise<void> | undefined };
   const states: unknown[] = [];
   const refs: Array<{ current: unknown }> = [];
   const effects: EffectSlot[] = [];
@@ -228,14 +233,18 @@ function generalTab(initialToken: string, failures = 0) {
     "../api/device-sync": {
       loadClientPreferences: async () => {
         resetEvents.push("read");
+        await reset.held;
         if (failures-- > 0) throw new Error("Unavailable");
-        return { restoreId: "backup" };
+        return { restoreId };
       },
+    },
+    "../hooks/use-device-settings-sync": {
+      accountWatch: () => () => reset.switched,
     },
     "../lib/client-prefs-pending": {
       readPending: () => ({ scale: false, browser: false }),
-      writePending: (pending: { resetRestoreId: string }) =>
-        resetEvents.push(pending.resetRestoreId),
+      writePending: (pending: { resetRestoreId?: string }) =>
+        resetEvents.push(pending.resetRestoreId ?? "no backup"),
     },
     "../components/network-section": componentStub,
     "../components/signed-in-devices-row": componentStub,
@@ -320,6 +329,7 @@ function generalTab(initialToken: string, failures = 0) {
   return {
     render,
     resetEvents,
+    reset,
     writes,
     setRemoteToken(token: string) {
       runtime.hfToken = token;
@@ -497,36 +507,104 @@ test("a remote update after failure cannot masquerade as the failed save", () =>
   assert.deepEqual(tab.writes, ["hf_local", "hf_local"]);
 });
 
-for (const failures of [0, 1, 2]) {
-  test(`reset waits for the restore ID after ${failures} failed reads`, async () => {
-    const tab = generalTab("", failures);
-    const button = nodes(tab.render()).find(
-      (node) =>
-        node.props.children ===
-        "settings.general.resetPreferences.confirmAction",
-    );
-    assert.ok(button);
-    const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: { location: { reload: () => tab.resetEvents.push("reload") } },
-    });
-    try {
-      await (button.props.onClick as () => Promise<void>)();
-      assert.deepEqual(
-        tab.resetEvents,
-        failures === 2
-          ? ["read", "read", "error"]
-          : [
-              ...Array(failures + 1).fill("read"),
-              "background",
-              "backup",
-              "reload",
-            ],
-      );
-    } finally {
-      if (previous) Object.defineProperty(globalThis, "window", previous);
-      else Reflect.deleteProperty(globalThis, "window");
+async function withReload(events: string[], run: () => Promise<void>) {
+  const fakes = {
+    window: { location: { reload: () => events.push("reload") } },
+    localStorage: {
+      removeItem: () => events.at(-1) === "clear" || events.push("clear"),
+    },
+  };
+  const previous = Object.keys(fakes).map(
+    (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const,
+  );
+  for (const [name, value] of Object.entries(fakes))
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  try {
+    await run();
+  } finally {
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
     }
+  }
+}
+
+function resetButton(tab: ReturnType<typeof generalTab>, label: string) {
+  const all = nodes(tab.render());
+  const confirm = all.findIndex(
+    (node) =>
+      node.props.children === "settings.general.resetPreferences.confirmAction",
+  );
+  // Several dialogs have a Cancel; this one sits just before its confirm button.
+  const button = label === "confirm" ? all[confirm] : all[confirm - 1];
+  assert.ok(button);
+  return button.props as { disabled?: boolean; onClick: () => Promise<void> };
+}
+
+for (const [failures, restoreId, expected] of [
+  [0, "backup", ["read", "background", "clear", "backup", "reload"]],
+  [0, null, ["read", "background", "clear", "no backup", "reload"]],
+  [1, "backup", ["read", "read", "background", "clear", "backup", "reload"]],
+  [2, "backup", ["read", "read", "error"]],
+] as const) {
+  test(`reset after ${failures} failed reads with restore ID ${restoreId}`, async () => {
+    const tab = generalTab("", failures, restoreId);
+    await withReload(tab.resetEvents, async () => {
+      await resetButton(tab, "confirm").onClick();
+      assert.deepEqual(tab.resetEvents, expected);
+      assert.equal(resetButton(tab, "confirm").disabled, false);
+    });
+  });
+}
+
+for (const [reason, interrupt] of [
+  ["leaving General settings", (tab) => tab.unmount()],
+  ["switching accounts in another tab", (tab) => (tab.reset.switched = true)],
+] as [string, (tab: ReturnType<typeof generalTab>) => void][]) {
+  test(`${reason} stops a pending reset`, async () => {
+    const tab = generalTab("");
+    await withReload(tab.resetEvents, async () => {
+      const done = resetButton(tab, "confirm").onClick();
+      interrupt(tab);
+      await done;
+      assert.deepEqual(tab.resetEvents, ["read"]);
+    });
+  });
+}
+
+test("a cancelled reset leaves the next one alone", async () => {
+  const tab = generalTab("");
+  await withReload(tab.resetEvents, async () => {
+    const first = resetButton(tab, "confirm").onClick();
+    void resetButton(tab, "cancel").onClick();
+    let release = () => {};
+    tab.reset.held = new Promise((resolve) => (release = resolve));
+    const second = resetButton(tab, "confirm").onClick();
+    await first;
+    assert.equal(resetButton(tab, "confirm").disabled, true);
+    release();
+    await second;
+    assert.deepEqual(tab.resetEvents, [
+      "read",
+      "read",
+      "background",
+      "clear",
+      "backup",
+      "reload",
+    ]);
+  });
+});
+
+for (const failures of [0, 2]) {
+  test(`cancelling a pending reset changes nothing after ${failures} failed reads`, async () => {
+    const tab = generalTab("", failures);
+    await withReload(tab.resetEvents, async () => {
+      const done = resetButton(tab, "confirm").onClick();
+      assert.equal(resetButton(tab, "confirm").disabled, true);
+      void resetButton(tab, "cancel").onClick();
+      await done;
+      assert.deepEqual(tab.resetEvents, Array(failures || 1).fill("read"));
+      assert.equal(resetButton(tab, "confirm").disabled, false);
+    });
   });
 }
