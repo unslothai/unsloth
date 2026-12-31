@@ -19283,7 +19283,6 @@ _QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
 _QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
 _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
 _HIP_FA_256_GROUP_SWITCH = "UNSLOTH_HIP_FA_256_GROUP"
-# The grouped kernel with q8_0 K/V, as Studio plans 8 to 16 GB cards.
 _HIP_FA_256_Q8_ENV = "GGML_HIP_FA_256_Q8"
 _HIP_FA_256_Q8_ARCHS = frozenset({"gfx1200", "gfx1201"})
 # Not in _HIP_PROMPT_KERNELS_ARCHS: gfx1151 was measured without the R9700's mask and 2048 ubatch.
