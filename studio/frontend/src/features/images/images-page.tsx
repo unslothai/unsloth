@@ -590,6 +590,7 @@ import {
   MAX_LORAS,
   lorasOverLimit,
   newerRecipeSchema,
+  notAppliedNote,
   pastedParameters,
   pngRecipe,
   readEmbeddedRecipe,
@@ -758,14 +759,17 @@ import { ExpandArrowsIcon } from "@/lib/expand-icons";
 
 function withEngagedFamily(
   { repoId, kind, filename, displayRepoId, textEncoderFiles, vaeFile }: RememberedImageModel,
-  status: Pick<DiffusionStatus, "resolved" | "display_repo_id">,
+  status: Pick<DiffusionStatus, "resolved" | "display_repo_id" | "generation_defaults" | "default_size">,
 ): RememberedImageModel {
   const family = explicitFamily(resolvedFamilyOverrideSelection(status.resolved?.family_override));
   const name = displayRepoId ?? status.display_repo_id;
+  const { steps, guidance } = status.generation_defaults ?? {};
   return {
     repoId,
     kind,
     ...(name ? { displayRepoId: name } : {}),
+    ...(typeof steps === "number" && typeof guidance === "number" ? { generationDefaults: { steps, guidance } } : {}),
+    ...(status.default_size ? { defaultSize: status.default_size } : {}),
     ...(filename ? { filename } : {}),
     ...(family ? { familyOverride: family } : {}),
     ...(textEncoderFiles?.length ? { textEncoderFiles } : {}),
@@ -2583,10 +2587,14 @@ export function ImagesPage({
     explicitFamily(resolvedFamilyOverrideSelection(status?.resolved?.family_override)),
   );
   const shownModel = external ? null : (pendingModelDefaults?.model ?? residentModel);
+  // With nothing loaded, Generate loads the last model again: Default is that model's.
+  const recall = external || shownModel ? null : rememberedModel;
   const shownSettings = useModelSettings(
     "image",
-    shownModel,
-    pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance },
+    recall
+      ? { repoId: recall.displayRepoId ?? recall.repoId, filename: recall.filename, family: recall.familyOverride }
+      : shownModel,
+    recall ? recall.generationDefaults : (pendingModelDefaults ?? { steps: residentSteps, guidance: residentGuidance }),
   );
   const { steps: startSteps, guidance: startGuidance, width: startWidth, height: startHeight } =
     shownSettings?.start ?? { steps: residentSteps, guidance: residentGuidance };
@@ -2598,7 +2606,7 @@ export function ImagesPage({
       modelKind: status?.model_kind,
       transformerQuant: status?.transformer_quant,
       transformerQuantSource: status?.resolved?.transformer_quant?.source,
-      defaultSize: ownStartSize && known ? known : (loadStartSize ?? known),
+      defaultSize: ownStartSize && known ? known : (loadStartSize ?? recall?.defaultSize ?? known),
     });
     return {
       negativePrompt: "",
@@ -2620,6 +2628,8 @@ export function ImagesPage({
     status?.transformer_quant,
     status?.resolved?.transformer_quant?.source,
     loadStartSize,
+    recall?.defaultSize,
+    ownStartSize,
   ]);
   const imageDefaultRecipe = useMemo<ImageGenerationPresetParams>(
     () => (remote ? { negativePrompt: "", ...remote.defaults, batchSize: 1, runs: 1 } : localDefaultRecipe),
@@ -3574,7 +3584,7 @@ export function ImagesPage({
     ];
     if (notApplied.length > 0) {
       toast.warning("Some settings in this image were not applied", {
-        description: `Not applied: ${notApplied.join(", ")}. This model or build does not support them.`,
+        description: notAppliedNote(notApplied),
       });
     }
     const reloadModel = via === "restore" ? recipeModelToReload(image, status, ggufQuantLabel) : null;
@@ -3759,11 +3769,7 @@ export function ImagesPage({
       }
       if (notApplied.length > 0 || newerRecipeSchema(recipe)) {
         toast.warning("Some settings in this image were not applied", {
-          description:
-            (notApplied.length > 0 ? `Not applied: ${notApplied.join(", ")}. ` : "") +
-            (newerRecipeSchema(recipe)
-              ? "It was made with a newer Unsloth; update to use every setting."
-              : "This model or build does not support them."),
+          description: notAppliedNote(notApplied, newerRecipeSchema(recipe)),
         });
       }
       return true;
@@ -4458,6 +4464,12 @@ export function ImagesPage({
       return engineRequestField(hostEngineChoice(target && target === key ? choice : readEngineChoices()[target] ?? stored[target], hostStatus));
     },
     [],
+  );
+
+  const weighsEngines = useCallback(
+    (repoId: string, opts: ImageLoadOptions, advanced: LoadAdvanced) =>
+      opts.kind === "gguf" && mediaOffersOf(mediaOffers, repoId)?.weighEngines === true && !engineFor(repoId, opts, advanced),
+    [engineFor, mediaOffers],
   );
 
   const residentPrecisionKey = precisionResidentKey(status);
@@ -5176,6 +5188,12 @@ export function ImagesPage({
           : diffusionStagingEntries(plan.entries, repoId, opts);
         return { plan, entries };
       };
+      const planDownload = async () => {
+        const auto = await planFor(advanced);
+        return !downloadSnapshot && weighsEngines(repoId, opts, advanced)
+          ? leadingEnginePlan(auto, (engine) => planFor({ ...advanced, engine }))
+          : auto;
+      };
       const planOffer = async (offer: DownloadOffer, engine?: PickedEngine) => {
         const target = { kind: offer.loadKind, filename: offer.filename };
         const own = currentLoadAdvanced(offer.repoId, familyOverrideRequired, false, target);
@@ -5213,7 +5231,7 @@ export function ImagesPage({
       let planned = false;
       try {
         let thrown: unknown;
-        let { plan, entries } = await planFor(advanced).catch((error: unknown) => {
+        let { plan, entries } = await (downloadOnly ? planDownload() : planFor(advanced)).catch((error: unknown) => {
           const refusal = refusalOf(error);
           if (!refusal) throw error;
           thrown = error;
@@ -5403,7 +5421,7 @@ export function ImagesPage({
       advanced = { ...advanced, local_files_only: true };
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras, dropDeploy],
+    [stage, currentLoadAdvanced, pickComponentFiles, requestDownloadPlan, requestConsent, modelSelectionAction, pickGuard, revertPick, pickToast, engineFor, weighsEngines, offerLoadAnyway, dismissLoadAnyway, dropRefusedLoras, dropDeploy],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -5443,9 +5461,7 @@ export function ImagesPage({
         );
       const ask = async (engine?: PickedEngine) => ({ plan: await planWith(engine) });
       const auto = await ask();
-      const weigh =
-        opts.kind === "gguf" && mediaOffersOf(mediaOffers, repoId)?.weighEngines && !engineFor(repoId, opts, advanced);
-      const { plan } = weigh ? await leadingEnginePlan(auto, ask) : auto;
+      const { plan } = weighsEngines(repoId, opts, advanced) ? await leadingEnginePlan(auto, ask) : auto;
       const requiredBytes = plan.required_bytes ?? 0;
       if (requiredBytes <= 0 || plan.plan_failed) return null;
       return {
@@ -5455,7 +5471,7 @@ export function ImagesPage({
           plan.checkpoint_bytes ?? meta.expectedBytes ?? 0,
       };
     },
-    [currentLoadAdvanced, downloadPlanBody, engineFor, mediaOffers, modelSelectionAction, textEncoderFiles, vaeFile],
+    [currentLoadAdvanced, downloadPlanBody, weighsEngines, modelSelectionAction, textEncoderFiles, vaeFile],
   );
 
   const beginPick = useCallback(() => {

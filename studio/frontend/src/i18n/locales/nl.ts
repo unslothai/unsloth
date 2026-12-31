@@ -3284,7 +3284,7 @@ export const nl = {
           "Een GGUF ophalen die in een API-verzoek wordt genoemd en nog niet is gedownload. Iedereen met een API-sleutel kan dan schijfruimte en bandbreedte gebruiken.",
         idleUnload: "Automatisch ontladen bij inactiviteit",
         idleUnloadDescription:
-          "VRAM vrijmaken na dit aantal seconden inactiviteit. 0 houdt het model geladen, minimaal 60.",
+          "VRAM vrijmaken na dit aantal seconden inactiviteit. Het volgende bericht laadt het model opnieuw. 0 houdt het model geladen, minimaal 60.",
         idleSecondsAriaLabel:
           "Seconden tot automatisch ontladen bij inactiviteit",
         mediaEnable: "Afbeeldings- en videomodel wisselen per verzoek",
@@ -3298,8 +3298,6 @@ export const nl = {
           "Seconden tot automatisch ontladen bij inactiviteit voor afbeelding en video",
         mediaIdlePaused:
           "Gepauzeerd zolang Model in GPU-geheugen houden aan staat.",
-        idleNeedsEnable: "Schakel eerst Model wisselen per verzoek in.",
-        idleActiveViaEnv: "Actief via UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Kan de instellingen voor automatisch van model wisselen niet laden.",
         saveError:
@@ -4301,7 +4299,7 @@ export const nl = {
         keepResident: "Model in GPU-geheugen houden",
         keepResidentDescription: "Tussen prompts in VRAM blijven.",
         keepResidentHint:
-          "De gewichten niet teruggeven aan het systeem-RAM zolang het model geladen blijft. Schakelt automatisch ontladen bij inactiviteit uit, en wanneer de gewichten wel in het host-RAM staan (unified memory of een gedeeltelijke GPU-offload), wordt ook --mlock doorgegeven, zodat het besturingssysteem ze niet kan wegschrijven en bij je volgende prompt opnieuw hoeft te uploaden.",
+          "De gewichten niet teruggeven aan het systeem-RAM zolang het model geladen blijft. Schakelt automatisch ontladen bij inactiviteit uit, en wanneer de gewichten wel in het host-RAM staan (unified memory of een gedeeltelijke GPU-offload), wordt ook --mlock doorgegeven, zodat het besturingssysteem ze niet kan wegschrijven en bij je volgende prompt opnieuw hoeft te uploaden. Windows kan het model nog steeds naar het RAM verplaatsen als de pc in slaapstand gaat.",
         noRamReserve: "Geen systeem-RAM reserveren voor het model",
         noRamReserveDescription:
           "Minder host-RAM vasthouden voor modelgewichten.",
@@ -7154,6 +7152,7 @@ export const nl = {
       descriptionPlaceholder: "{{char}} is een gepensioneerde vuurtorenwachter die...",
       greetings: "Begroetingen",
       greetingsHint: "Hoe een nieuwe chat begint.",
+      greetingsOpenWith: "Nieuwe chats beginnen met ‘{greeting}’. Met de pijlen eronder wissel je naar de andere.",
       mainGreeting: "Hoofd",
       alternateGreeting: "Alt {number}",
       addGreeting: "Begroeting toevoegen",

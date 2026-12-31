@@ -3090,7 +3090,7 @@ export const es = {
           "Si una solicitud de la API especifica un modelo que ya está descargado, carga ese modelo antes de responder. Desactivado por defecto.",
         idleUnload: "Liberar automáticamente por inactividad",
         idleUnloadDescription:
-          "Libera la VRAM después de este número de segundos de inactividad. El valor 0 mantiene el modelo cargado; el mínimo es 60.",
+          "Libera la VRAM después de este número de segundos de inactividad. El siguiente mensaje vuelve a cargar el modelo. El valor 0 mantiene el modelo cargado; el mínimo es 60.",
         idleSecondsAriaLabel:
           "Segundos de inactividad antes de liberar el modelo",
         mediaEnable: "Cambiar de modelo de imagen y vídeo según la solicitud",
@@ -3104,9 +3104,6 @@ export const es = {
           "Segundos de inactividad antes de liberar los modelos de imagen y vídeo",
         mediaIdlePaused:
           "En pausa mientras «Mantener el modelo en la memoria de la GPU» está activado.",
-        idleNeedsEnable: "Activa primero «Cambiar de modelo según la solicitud».",
-        idleActiveViaEnv:
-          "La descarga automática por inactividad está activa mediante la variable de entorno UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "No se pudo cargar la configuración de cambio automático de modelo.",
         saveError:
@@ -4080,7 +4077,7 @@ export const es = {
         title: "Carga del modelo",
         keepResident: "Mantener el modelo en la memoria de la GPU",
         keepResidentDescription: "Permanece en la VRAM entre mensajes.",
-        keepResidentHint: "No devuelve los pesos a la RAM del sistema mientras el modelo siga cargado. Desactiva la descarga automática por inactividad y, cuando los pesos sí residen en la RAM del host (memoria unificada o descarga parcial a la GPU), también pasa --mlock para que el sistema operativo no los pagine ni los vuelva a subir en tu siguiente mensaje.",
+        keepResidentHint: "No devuelve los pesos a la RAM del sistema mientras el modelo siga cargado. Desactiva la descarga automática por inactividad y, cuando los pesos sí residen en la RAM del host (memoria unificada o descarga parcial a la GPU), también pasa --mlock para que el sistema operativo no los pagine ni los vuelva a subir en tu siguiente mensaje. Aun así, Windows puede mover el modelo a la RAM cuando el PC entra en suspensión.",
         noRamReserve: "No reservar RAM del sistema para el modelo",
         noRamReserveDescription: "Reduce la RAM ocupada por los pesos del modelo.",
         noRamReserveHint: "Omite la carga mapeada en memoria en las compilaciones de Windows compatibles cuando el modelo está totalmente descargado en la GPU, de modo que sus páginas no quedan residentes. En caso contrario conserva la carga mapeada en memoria. Los búferes de CPU necesarios pueden seguir usando RAM. Elimina --no-mmap y --mlock.",
@@ -6852,6 +6849,7 @@ export const es = {
       descriptionPlaceholder: "{{char}} es un farero jubilado que...",
       greetings: "Saludos",
       greetingsHint: "Cómo empieza un chat nuevo.",
+      greetingsOpenWith: "Los chats nuevos empiezan con «{greeting}». Las flechas de debajo cambian a los demás.",
       mainGreeting: "Principal",
       alternateGreeting: "Alt. {number}",
       addGreeting: "Añadir un saludo",
