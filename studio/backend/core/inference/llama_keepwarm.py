@@ -642,16 +642,17 @@ def _resume_bytes(manifest) -> int:
     return total
 
 
-_kv_holders: weakref.WeakSet = weakref.WeakSet()
+_kv_holders: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 def _held_kv_bytes() -> int:
     return sum(holder.held_kv_bytes() for holder in list(_kv_holders))
 
 
-def _drop_held_kv() -> None:
-    for holder in list(_kv_holders):
-        holder.drop_held_kv()
+def _drop_held_kv(origin: Optional[str] = None) -> None:
+    for holder, saved_by in list(_kv_holders.items()):
+        if origin in (None, saved_by):
+            holder.drop_held_kv()
 
 
 def kept_kv_bytes() -> int:
@@ -732,18 +733,18 @@ def purge_kv_resume(*, origin: Optional[str] = None) -> None:
         _delete_resume_files(resume)
     for manifest in unloaded:
         _delete_resume_files(manifest)
-    _drop_held_kv()
+    _drop_held_kv(origin)
 
 
-def _hold_kv(backend) -> None:
+def _hold_kv(backend, manifest) -> None:
     if hasattr(backend, "drop_held_kv"):
-        _kv_holders.add(backend)
+        _kv_holders[backend] = manifest.get("origin")
 
 
 def restore_kv_resume(backend, manifest) -> None:
     try:
         if manifest.get("engine") == "mlx":
-            _hold_kv(backend)
+            _hold_kv(backend, manifest)
             restore = getattr(backend, "restore_prompt_cache_for_resume", None)
             if callable(restore) and restore(manifest):
                 logger.info("Restored the saved MLX prompt cache onto the reloaded model")
@@ -765,7 +766,7 @@ def restore_kv_resume(backend, manifest) -> None:
                 same_gguf = callable(fingerprint) and manifest.get("launch") == fingerprint()
         if same_gguf and binary and binary == getattr(backend, "_slot_save_binary", None):
             logger.info("Restoring saved slot KV onto the reloaded model")
-            _hold_kv(backend)
+            _hold_kv(backend, manifest)
             backend.restore_slots_for_resume(manifest)
     except Exception as exc:
         logger.debug("slot restore after reload failed: %s", exc)

@@ -1637,6 +1637,14 @@ def test_a_kept_file_goes_with_the_model_the_setting_and_the_limit(slots, monkey
     kw.purge_kv_resume()
     assert slots.files() == []
 
+    # Without an idle timer only the timer's own saves go.
+    for origin, kept in ((None, 1), ("swap", 1), ("idle", 0)):
+        slots.message(100_000, 0)
+        slots.reload({**slots.backend.save_slots_for_resume(), "origin": origin})
+        kw.purge_kv_resume(origin = "idle")
+        assert len(slots.files()) == kept
+        kw.purge_kv_resume()
+
     restored()
     monkeypatch.setattr(llama_cpp, "_slot_save_cap", lambda free: 8)
     other = tmp_path / "other.bin"
