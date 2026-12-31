@@ -171,7 +171,7 @@ def copy_sections(home: Path, summary: ImportSummary) -> None:
         with read_only_db(_db(home)) as conn:
             tables = table_names(conn)
             if "chat_settings" in tables and summary.new_chat_rows:
-                # Pins are independent of custom sections. Older installs may have neither.
+                # Pins import even without app_settings; keep this above the early return.
                 try:
                     pins, _ = studio_db._load_chat_pins_in_conn(conn)
                 except (sqlite3.Error, ValueError, TypeError, RecursionError):
