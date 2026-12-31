@@ -324,10 +324,7 @@ def _scope_flash_attention_impl(
 
 
 class _IgnoredLabel:
-    """The label that the trainer's loss skips, read for each batch since the loss can be set late.
-
-    A pickled copy, as a spawned dataloader worker gets it, holds the label and not the trainer.
-    """
+    """Label read per batch since the loss can be set late; a pickled copy keeps only the value."""
 
     def __init__(self, trainer):
         self.trainer = weakref.ref(trainer)
@@ -455,7 +452,7 @@ def _collate_padding_free(collator, torch_call, examples: Sequence[dict]):
                 if ids is None:
                     continue
                 lengths = [len(ids)]
-                # TRL reads all seq_lengths if examples[0] has them; copies preserve inputs.
+                # TRL reads all seq_lengths if examples[0] has them.
                 if collated is examples:
                     collated = list(examples)
                 collated[index] = {**example, "seq_lengths": lengths}

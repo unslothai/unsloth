@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""dataloader_num_workers > 0 works where dataloader workers are spawned, as on Windows."""
-
 import copy
 import importlib.util
 import os
@@ -34,7 +32,7 @@ class Collator:
 def test_a_wrapped_collator_can_be_pickled(wrap, label):
     try:
         from unsloth.utils import packing
-    except NotImplementedError as error:  # no GPU of a kind it knows, as on a Mac
+    except NotImplementedError as error:
         pytest.skip(reason = str(error))
     trainer = Trainer(args = SimpleNamespace(remove_unused_columns = True), data_collator = Collator())
     getattr(packing, wrap)(SimpleNamespace(max_seq_length = 16, children = lambda: []), trainer)
@@ -49,7 +47,6 @@ def test_a_wrapped_collator_can_be_pickled(wrap, label):
         batch = one.torch_call(examples)
         assert batch["labels"].tolist() == [[skipped, 11, 12, skipped, 14]]
         assert batch["packed_seq_lengths"].tolist() == [3, 2]
-    # The copies call themselves, not the collator they were made from.
     assert sent.torch_call.args[0] is sent and copied.torch_call.args[0] is copied
 
 
