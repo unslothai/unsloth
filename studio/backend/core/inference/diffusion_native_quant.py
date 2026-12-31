@@ -370,7 +370,8 @@ def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
 
         x2 = x.reshape(-1, self.in_features)
         step = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
-        step = max(32, step // 32 * 32)
+        parts = -(-x2.shape[0] // max(32, step // 32 * 32))
+        step = -(-x2.shape[0] // (32 * parts)) * 32
         out = None
         for start in range(0, x2.shape[0], step):
             part = x2[start : start + step]
