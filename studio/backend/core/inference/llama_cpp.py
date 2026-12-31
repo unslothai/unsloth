@@ -23998,7 +23998,7 @@ _PIN_OPT_INS = (
             (_CUDA_INPUT_BATCH_ENV, _HIP_INPUT_BATCH_SWITCH, _GGML_GPU_LIB_GLOBS["hip"]),
         )
     ),
-    # Timed as a set on the launch _nemochonk_r9700 matches; MMVQ_WIDE changes output words, not accuracy.
+    # MMVQ_WIDE changes output words, not accuracy.
     *(
         _PinOptIn(
             name,
