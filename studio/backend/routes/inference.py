@@ -31833,6 +31833,7 @@ async def _transcribe_audio_result(
     context_length: int = 0,
     prompt: Optional[str] = None,
     options: Optional[dict[str, Any]] = None,
+    temporary: bool = False,
 ) -> dict:
     """audio.cpp reads source_path in place; only the Whisper engines honour translate."""
     if not engine:
@@ -31922,21 +31923,20 @@ async def _transcribe_audio_result(
             )
             # Start with the aligner now, or transcribe_path would restart it.
             load_options["timestamps"] = True
-        await asyncio.to_thread(
-            holds_inference(
-                functools.partial(
-                    load_stt, model, serving_engine, cancel_event, device = device, **load_options
-                )
-            )
-        )
-        loaded = getattr(sidecar, "loaded_model", None)
-        if loaded is not None and loaded == _stt_resolved_model_id(model, serving_engine):
-            account_access.note_resident_account(f"stt:{serving_engine}", loaded)
-        if source_path is not None:
-            result = await asyncio.to_thread(
-                holds_inference(
-                    functools.partial(
-                        sidecar.transcribe_path,
+        if temporary:
+            load_options["temporary"] = True
+            transcribe = functools.partial(transcribe, preloaded = True)
+
+        # Cancelling the await does not stop a worker thread. Keep cleanup with the work.
+        @holds_inference
+        def run():
+            release = load_stt(model, serving_engine, cancel_event, device = device, **load_options)
+            try:
+                loaded = getattr(sidecar, "loaded_model", None)
+                if loaded is not None and loaded == _stt_resolved_model_id(model, serving_engine):
+                    account_access.note_resident_account(f"stt:{serving_engine}", loaded)
+                if source_path is not None:
+                    return sidecar.transcribe_path(
                         source_path,
                         model,
                         language,
@@ -31945,31 +31945,18 @@ async def _transcribe_audio_result(
                         on_phase = on_phase,
                         **asked,
                     )
-                )
-            )
-        elif on_progress is not None and serving_engine in ("transformers", "mtmd"):
-            result = await asyncio.to_thread(
-                holds_inference(transcribe),
-                raw,
-                model,
-                language,
-                fast,
-                cancel_event,
-                on_progress = on_progress,
-            )
-        elif cancel_event is None:
-            result = await asyncio.to_thread(
-                holds_inference(transcribe), raw, model, language, fast
-            )
-        else:
-            result = await asyncio.to_thread(
-                holds_inference(transcribe),
-                raw,
-                model,
-                language,
-                fast,
-                cancel_event,
-            )
+                if on_progress is not None and serving_engine in ("transformers", "mtmd"):
+                    return transcribe(
+                        raw, model, language, fast, cancel_event, on_progress = on_progress
+                    )
+                if cancel_event is None:
+                    return transcribe(raw, model, language, fast)
+                return transcribe(raw, model, language, fast, cancel_event)
+            finally:
+                if temporary and release is not None:
+                    release()
+
+        result = await asyncio.to_thread(run)
     except asyncio.CancelledError:
         if cancel_event is not None:
             # cancel_transcription takes a lock a load can hold, so inline would stall the loop.
@@ -63114,6 +63101,7 @@ async def transcribe_audio_input(
         request,
         body.device,
         context_length = body.context_length,
+        temporary = body.purpose == "edit",
     )
     return AudioInputTranscript(
         text = str(result.get("text") or "").strip(),

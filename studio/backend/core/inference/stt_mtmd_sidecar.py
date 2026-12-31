@@ -1025,6 +1025,7 @@ class MtmdSttSidecar:
         context_length: Optional[int] = None,
         prompt: Optional[str] = None,
         decoded_audio = None,
+        preloaded: bool = False,
     ) -> dict:
         """``fast`` has no effect: decoding is greedy."""
         ensure_engine_available()
@@ -1043,12 +1044,17 @@ class MtmdSttSidecar:
         wav_bytes = _pcm_to_wav_bytes(decoded_audio)
         audio_seconds = (len(decoded_audio) / _TARGET_SAMPLE_RATE) if len(decoded_audio) else None
         start_context = 0 if context_length else _cold_start_context(model_id, audio_seconds)
-        self.load(
-            model_id,
-            request_cancel_event = cancel_event,
-            **({"context_length": context_length} if context_length is not None else {}),
-            **({"auto_start_context": start_context} if start_context > _AUTO_CONTEXT_MIN else {}),
-        )
+        if not preloaded:
+            self.load(
+                model_id,
+                request_cancel_event = cancel_event,
+                **({"context_length": context_length} if context_length is not None else {}),
+                **(
+                    {"auto_start_context": start_context}
+                    if start_context > _AUTO_CONTEXT_MIN
+                    else {}
+                ),
+            )
         with self._lock:
             port = self._port
             api_key = self._api_key
