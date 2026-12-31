@@ -8511,7 +8511,7 @@ def _release_traceback_locals(error):
             try:
                 frame.clear()
             except RuntimeError:
-                continue  # still running, like the frame we are in
+                continue
             _empty_cells(cells)
             copy.clear()
             _release_what_clear_leaves(frame)
@@ -8519,9 +8519,7 @@ def _release_traceback_locals(error):
 
 
 def _compiler_leftovers(frame):
-    """A stop while torch.compile works on a layer leaves its input in closures of the compiler and in the dict it made of
-    the layer's variables. Emptying what this one call made frees the graph before the layer. The tensor itself stays as
-    it is, since the user may hold it too."""
+    """The closure cells and `locals` copy that a stopped torch.compile leaves holding the layer's input; the tensor itself stays."""
     if not str(frame.f_globals.get("__name__", "")).startswith("torch._dynamo."):
         return [], {}
     held, code = frame.f_locals, frame.f_code
@@ -8530,7 +8528,6 @@ def _compiler_leftovers(frame):
         c for c in gc.get_referents(frame) if type(c) is types.CellType and id(c) not in values
     ]
     copy = held.get("locals") if code.co_name == "_compile" else None
-    # The cells of the enclosing functions come last: torch may call those again.
     return cells[: len(code.co_cellvars)], copy if type(copy) is dict else {}
 
 
@@ -8539,18 +8536,16 @@ def _empty_cells(cells):
         try:
             del cell.cell_contents
         except ValueError:
-            pass  # empty
+            pass
 
 
 def _release_what_clear_leaves(frame):
-    """frame.clear() keeps closure variables. Torch runs a module with hooks, and each checkpointed segment, in a closure
-    over its inputs, which hold the whole graph before them. Up to Python 3.12 it also keeps the copy a notebook's error
-    display made of the locals."""
+    """frame.clear() keeps closures, where torch's hooked modules and checkpoint segments hold the graph; up to Python 3.12 also the locals copy."""
     frame.f_locals  # reading it again replaces that copy
     for function in gc.get_referents(frame):
         if not isinstance(function, types.FunctionType):
             continue
-        # Only these: torch makes them anew for every call. A closure of the user may be called again.
+        # Only torch's per-call closures: a closure of the user may be called again.
         name = function.__qualname__
         if name == "Module._call_impl.<locals>.inner" or (
             "<locals>" in name and function.__module__ == "torch.utils.checkpoint"

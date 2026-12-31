@@ -790,8 +790,7 @@ def _inside_training_step():
 
 
 def _release_last_error_frames():
-    """A notebook keeps its last error, whose frames can hold a stopped step on the GPU. The error and its
-    traceback stay; only the variables of functions that already ended go."""
+    """A notebook keeps its last error, whose finished frames can pin a stopped step on the GPU; the error and traceback stay."""
     import sys
 
     error = getattr(sys, "last_exc", None) or getattr(sys, "last_value", None)
@@ -818,14 +817,11 @@ def _restart_unfinished_checkpoint_count():
 
 
 def _forget_forward_without_backward(model):
-    """A forward stopped before its backward looks like two forwards for one backward (chunked losses): the plan that
-    keeps layers would then stay at the stopped batch's count for good."""
+    """Without its backward, a stopped forward looks like a chunked loss and would pin the plan at the stopped batch's count."""
     planner = getattr(model, "_unsloth_auto_skip", None)
     if not isinstance(planner, _AutoCheckpointSkip) or _inside_training_step():
         return
-    if (
-        planner.sizing is not None
-    ):  # else nothing is planned yet, and its first chunked loss must still be noticed
+    if planner.sizing is not None:
         planner.cut_short = not planner.backward_seen
         planner.backward_seen = True
 

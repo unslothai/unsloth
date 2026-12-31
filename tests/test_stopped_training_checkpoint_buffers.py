@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
 
-"""train() stopped by Ctrl-C or an error frees the smart checkpointing buffers and the stopped step's variables, and the
-next run counts its layers anew."""
 
 from __future__ import annotations
 
@@ -142,8 +140,6 @@ def _stopped_step(
     seen,
     cause = None,
 ):
-    """Two frames deep, like a forward: each holds a tensor nothing else holds."""
-
     def forward():
         hidden = torch.ones(4)
         seen.append(weakref.ref(hidden))
@@ -182,7 +178,6 @@ def test_a_kept_traceback_does_not_keep_the_stopped_step(monkeypatch, error, wor
         _wrapped(_stopped_step(error, seen), lambda: None)(_trainer())
     except BaseException as caught:
         assert caught is error
-    # The user still sees every line of the traceback: test, wrapper, run, forward.
     assert _depth(error) == 4 and len(seen) == 2
     assert [ref() is None for ref in seen] == [freed, freed]
 
@@ -218,7 +213,6 @@ class _Stops(torch.nn.Module):
 @pytest.mark.parametrize("hooked", [False, True])
 @pytest.mark.parametrize("shown", [False, True])
 def test_the_graph_before_the_stopped_module_goes(hooked, shown):
-    """A hook puts the module's inputs in a closure, and a notebook reads every frame's variables to show the error."""
     module, seen = _Stops(), []
     if hooked:
         module.register_forward_pre_hook(lambda module, args: None)
@@ -255,8 +249,6 @@ def test_a_closure_of_the_user_still_works():
 
 
 class _Root(torch.autograd.Function):
-    """Its context lives exactly as long as the graph after it, also where only torch holds that."""
-
     @staticmethod
     def forward(ctx, hidden, seen):
         ctx.mark = _Stops()
@@ -269,7 +261,6 @@ class _Root(torch.autograd.Function):
 
 
 def _stopped_with_graph(run, kept = None):
-    """The error of `run`, and whether the graph before its tensor went. `kept` holds that tensor, like code of the user."""
     seen = []
 
     def step():
@@ -300,7 +291,7 @@ class _Block(torch.nn.Module):
 def test_a_stop_while_torch_compiles_a_layer_frees_the_graph_before_it(monkeypatch, stage, held):
     from torch._dynamo import guards, output_graph
 
-    torch._dynamo.reset()  # every case compiles the same code
+    torch._dynamo.reset()
     stopped = []
 
     def stop():
@@ -327,15 +318,12 @@ def test_a_stop_while_torch_compiles_a_layer_frees_the_graph_before_it(monkeypat
     layer = torch.compile(block.forward, backend = backend)
     assert _stopped_with_graph(layer, kept) is not held
     assert not held or kept[0].grad_fn is not None
-    # The same layer compiles when it is called again.
     assert stopped and torch.equal(layer(torch.ones(4)), block(torch.ones(4)))
 
 
 @pytest.mark.parametrize("held", [False, True])
 @pytest.mark.parametrize("reentrant", [False, True])
-@pytest.mark.parametrize(
-    "stop_at", [1, 2, 3]
-)  # in the forward, or while a segment is computed again
+@pytest.mark.parametrize("stop_at", [1, 2, 3])
 def test_a_stop_in_a_checkpointed_layer_frees_the_graph_before_it(stop_at, reentrant, held):
     calls = []
 
@@ -373,7 +361,6 @@ def test_tensors_in_frames_of_the_user_keep_their_graph():
 
 
 def test_an_input_of_a_failed_torch_call_stays_trainable(monkeypatch):
-    """`hidden = embed(x); layer(hidden)` fails on a shape in one cell, and the next cell trains."""
     monkeypatch.setattr(sys, "last_exc", None, raising = False)
     kept = torch.ones(4, requires_grad = True) * 2
     with pytest.raises(RuntimeError) as caught:
@@ -384,7 +371,6 @@ def test_an_input_of_a_failed_torch_call_stays_trainable(monkeypatch):
 
 
 def _keeping_layers():
-    """A trainer whose plan keeps 28 layers for a short batch and 20 for a long one, and a forward of so many tokens."""
     planner = _utils._AutoCheckpointSkip(None, [])
     planner.sizing, planner.planned, planner.applied, planner.forward_count = (
         dict(target = (1, 8192)),
@@ -408,9 +394,9 @@ def _keeping_layers():
         (
             torch.OutOfMemoryError("CUDA out of memory"),
             False,
-        ),  # in the forward, or before the backward got anywhere
+        ),
         (ValueError("a mistake in compute_loss"), False),
-        (ValueError("a mistake in a callback"), True),  # callbacks run after the backward
+        (ValueError("a mistake in a callback"), True),
     ],
 )
 def test_the_plan_that_keeps_layers_adapts_again_after_a_stop(monkeypatch, error, backward):
