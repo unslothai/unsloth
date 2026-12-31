@@ -35,8 +35,7 @@ export type AudioCppWorkflow =
   | "convert"
   | "music"
   | "separate"
-  | "transcribe"
-  | "detect";
+  | "transcribe";
 
 export const JOB_WORKFLOW = {
   sounds: "music",
@@ -453,16 +452,16 @@ export function isAudioRuntimeGguf(
   );
 }
 
-const TASK_WORKFLOW: Record<AudioCppTask, AudioCppWorkflow> = {
+const TASK_WORKFLOW: Record<Exclude<AudioCppTask, "vad">, AudioCppWorkflow> = {
   tts: "speak",
   music: "music",
   asr: "transcribe",
   sep: "separate",
-  vad: "detect",
 };
 
 export function audioCppToolsFor(model: AudioCppModel): readonly AudioCppTool[] {
-  return model.workflows ?? [TASK_WORKFLOW[model.task]];
+  // Speech detection has no Audio page.
+  return model.workflows ?? (model.task === "vad" ? [] : [TASK_WORKFLOW[model.task]]);
 }
 
 export const isJob = (id: string): id is keyof typeof JOB_WORKFLOW => id in JOB_WORKFLOW;

@@ -8,6 +8,7 @@ import {
   audioCppWorkflowsFor,
   isAudioCppFolderId,
 } from "../../audio/audio-cpp-catalog.ts";
+import { npuTtsModelFor } from "../../audio/npu-speech.ts";
 
 export const VOICE_DEFAULT_TTS_MODEL = `${AUDIO_CPP_REPO}/Kokoro-82M-GGUF`;
 export const VOICE_DEFAULT_STT_MODEL = "audiocpp-parakeet-tdt-0.6b-v3";
@@ -26,6 +27,11 @@ export const VOICE_TTS_MODELS: readonly string[] = [
   ).map((model) => model.id),
 ];
 
+/** The NPU's cloning model is left out, like the other models that only speak in a copied voice. */
+export function isNpuVoice(id: string | null | undefined): boolean {
+  return npuTtsModelFor(id)?.tool === "speak";
+}
+
 export function voiceTtsCanClone(id: string | null | undefined): boolean {
   const model = audioCppModelFor(id);
   return model !== null && audioCppWorkflowsFor(model).includes("clone");
@@ -33,6 +39,7 @@ export function voiceTtsCanClone(id: string | null | undefined): boolean {
 
 export function migrateVoiceTtsModel(saved: string | null | undefined): string {
   const id = saved?.trim() ?? "";
+  if (isNpuVoice(id)) return id;
   if (!isAudioCppFolderId(id)) return VOICE_DEFAULT_TTS_MODEL;
   return VOICE_TTS_MODELS.some((m) => m.toLowerCase() === id.toLowerCase())
     ? id

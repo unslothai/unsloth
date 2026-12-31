@@ -8,6 +8,7 @@ import {
   VOICE_DEFAULT_STT_MODEL,
   VOICE_DEFAULT_TTS_MODEL,
   VOICE_TTS_MODELS,
+  isNpuVoice,
   migrateVoiceTtsModel,
   voiceIdServes,
   voiceLoadNeedsCpu,
@@ -41,6 +42,16 @@ test("an Orpheus pick from the old voice slot falls back to Kokoro", () => {
   assert.equal(migrateVoiceTtsModel(null), VOICE_DEFAULT_TTS_MODEL);
   assert.equal(migrateVoiceTtsModel("audio-cpp/audio.cpp-gguf/RVC-GGUF"), VOICE_DEFAULT_TTS_MODEL);
   assert.equal(migrateVoiceTtsModel(POCKET), POCKET);
+});
+
+test("voice mode keeps the NPU voice that speaks on its own, not the one that clones", () => {
+  const custom = "FastFlowLM/Qwen3-TTS-12Hz-1.7B-CustomVoice-NPU2";
+  const base = "FastFlowLM/Qwen3-TTS-12Hz-1.7B-Base-NPU2";
+  assert.ok(isNpuVoice(custom));
+  assert.equal(migrateVoiceTtsModel(custom), custom);
+  assert.equal(voiceTtsCanClone(custom), false);
+  assert.ok(!isNpuVoice(base));
+  assert.equal(migrateVoiceTtsModel(base), VOICE_DEFAULT_TTS_MODEL);
 });
 
 test("the serving list matches the voice by its whole id", () => {

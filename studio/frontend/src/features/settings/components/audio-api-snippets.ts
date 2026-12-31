@@ -88,7 +88,7 @@ export function audioApiExampleFor(workflow: AudioCppWorkflow): {
   ) {
     return { tab: workflow, run: null };
   }
-  return { tab: "workflows", run: workflow === "detect" ? null : workflow };
+  return { tab: "workflows", run: workflow };
 }
 
 const folder = (name: string) => `${AUDIO_CPP_REPO}/${name}`;

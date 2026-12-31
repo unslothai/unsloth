@@ -22236,7 +22236,7 @@ async def load_model_gated(
     if request.voice and not await asyncio.to_thread(_is_voice_model, request):
         raise HTTPException(
             status_code = 400,
-            detail = "Only an audio.cpp speech or transcription model can load as voice mode's voice.",
+            detail = "Only an audio.cpp speech or transcription model, or the NPU's Qwen3-TTS CustomVoice, can load as voice mode's voice.",
         )
     extra = None
     quant_pinned_to_repo_gpus = False
@@ -22876,7 +22876,10 @@ def _primary_model_label() -> Optional[str]:
 
 
 def _is_voice_model(request: LoadRequest) -> bool:
+    from core.inference import npu_tts
     from core.inference.audio_cpp_models import resolve
+    if npu_tts.resolve(request.model_path) == npu_tts.CUSTOM_VOICE_MODEL:
+        return True
     try:
         model = resolve(request.model_path, request.gguf_variant, request.hf_token)
     except Exception:  # noqa: BLE001 - unresolvable is not a voice

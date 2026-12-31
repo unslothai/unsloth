@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { npuTtsModelFor } from "@/features/audio/npu-speech";
+import { downloadNpuTts } from "@/features/audio/npu-tts-download";
 import {
   getInferenceStatus,
   loadModel,
@@ -17,8 +19,10 @@ export async function voiceServing(ref: string): Promise<boolean> {
 
 export async function loadVoice(ref: string): Promise<void> {
   const { id, variant } = splitVoiceRef(ref);
+  const npu = npuTtsModelFor(id);
+  if (npu && !(await downloadNpuTts(npu))) throw new Error(`${npu.name} is not downloaded.`);
   // Two files of one voice load side by side under one id, and speech would reach either.
-  if (await voiceServing(id)) await unloadModel({ model_path: id });
+  if (!npu && (await voiceServing(id))) await unloadModel({ model_path: id });
   const load = (audio_device: "auto" | "cpu") =>
     loadModel(
       {
@@ -37,7 +41,7 @@ export async function loadVoice(ref: string): Promise<void> {
   try {
     await load("auto");
   } catch (error) {
-    if (!voiceLoadNeedsCpu(error)) throw error;
+    if (npu || !voiceLoadNeedsCpu(error)) throw error;
     await load("cpu");
   }
 }

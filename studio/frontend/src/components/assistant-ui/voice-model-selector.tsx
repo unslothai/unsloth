@@ -10,17 +10,20 @@ import { Spinner } from "@/components/ui/spinner";
 import { usePlatformStore } from "@/config/env";
 import { audioModelsForTask } from "@/features/audio/catalog";
 import { VoiceList } from "@/features/audio/components/voice-list";
+import { npuTtsRows } from "@/features/audio/npu-speech";
 import { pageModels } from "@/features/audio/page-models";
 import { ClosePopup } from "@/features/audio/simple/popup-list";
 import { audioRowMatchesWorkflow } from "@/features/audio/picker-filter";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
 import { useChatRuntimeStore } from "@/features/chat";
 import {
+  isNpuVoice,
   VOICE_TTS_MODELS,
   voiceTtsCanClone,
 } from "@/features/chat/voice/voice-models";
 import { ModelSelector } from "@/features/model-picker";
 import { AUDIO_CATALOG } from "@/features/model-picker/components/model-selector/model-catalog";
+import { useNpuStatus } from "@/features/npu";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
@@ -63,7 +66,17 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
   const savedVoices = useAudioVoicesStore((s) => s.voices);
   const canClone = voiceTtsCanClone(value);
 
-  const models = useMemo(
+  const [npuStatus] = useNpuStatus();
+  const npuModels = useMemo(
+    () =>
+      npuTtsRows(npuStatus?.tts_models, "speak").map(({ id, name }) => ({
+        id,
+        name,
+        description: "Text-to-speech",
+      })),
+    [npuStatus?.tts_models],
+  );
+  const ggufModels = useMemo(
     () =>
       pageModels("speak", audioModelsForTask("tts"), { isMac })
         .filter((m) => VOICE_TTS_RANK.has(m.id.toLowerCase()))
@@ -88,15 +101,15 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
     >
       {loading && <Spinner className="size-3.5 shrink-0 text-amber-500" />}
       <ModelSelector
-        models={models}
+        models={[...npuModels, ...ggufModels]}
         rowFilter={speakRow}
         value={value}
         activeGgufVariant={ggufVariant || undefined}
         loaded={loaded}
         loadedModelIdOverride={loaded ? value : undefined}
         onValueChange={(id, meta) => {
-          if (!VOICE_TTS_RANK.has(id.toLowerCase())) {
-            toast.info("Voice mode speaks through the GGUF audio voices only.");
+          if (!isNpuVoice(id) && !VOICE_TTS_RANK.has(id.toLowerCase())) {
+            toast.info("Voice mode can't speak with that model yet.");
             return;
           }
           onValueChange(id, meta.ggufVariant);

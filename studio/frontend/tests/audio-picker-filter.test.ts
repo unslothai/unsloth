@@ -268,7 +268,7 @@ test("every seeded audio GGUF lists on exactly the pages it runs on", () => {
     return pages.filter((page) => audioRowMatchesWorkflow(row, page));
   };
   for (const model of AUDIO_CPP_MODELS) {
-    const tools = [...audioCppToolsFor(model)].sort();
+    const tools = model.task === "vad" ? ["detect"] : [...audioCppToolsFor(model)].sort();
     assert.deepEqual(listed(model.id.split("/").pop() ?? "").sort(), tools, model.id);
   }
   assert.deepEqual(listed("Fish-Audio-S2-Pro-GGUF"), ["speak", "clone"]);
