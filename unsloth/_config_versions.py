@@ -50,6 +50,15 @@ _TIED_BY_THE_TEXT_PART = (
     "qwen2_vl",
     "video_llama_3",
 )
+_NAME_THE_TIE = _TIED_BY_THE_TEXT_PART + (
+    "aria",
+    "cohere2_vision",
+    "emu3",
+    "florence2",
+    "shieldgemma2",
+    "video_llava",
+    "vipllava",
+)
 
 
 def _is_per_layer(parameters):
@@ -310,6 +319,23 @@ def _tie_of_the_text_part(config, cls):
     return True
 
 
+def _name_the_tie_in_saved_configs(base):
+    """transformers 4 leaves a tie at the top out of config.json, and versions of 5 then read the model as not tied."""
+    to_diff_dict, name = base.to_diff_dict, "tie_word_embeddings"
+
+    @functools.wraps(to_diff_dict)
+    def saved(self):
+        output = to_diff_dict(self)
+        if name not in output and self.model_type in _NAME_THE_TIE:
+            # The text part decides in transformers 4.
+            parts = (self, getattr(self, "text_config", None))
+            if all(getattr(part, name, None) is True for part in parts):
+                output[name] = True
+        return output
+
+    base.to_diff_dict = saved
+
+
 def fix_transformers_configs_of_other_versions():
     try:
         import transformers
@@ -353,4 +379,6 @@ def fix_transformers_configs_of_other_versions():
         return output
 
     base.get_config_dict = classmethod(read)
+    if transformers_4:
+        _name_the_tie_in_saved_configs(base)
     setattr(base, _PATCH_FLAG, True)

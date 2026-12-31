@@ -6355,7 +6355,7 @@ def _create_embedding_progress_callback(
                     "eta_seconds": eta,
                     "session_start_step": self._start_step,
                     "grad_norm": logs.get("grad_norm"),
-                    "num_tokens": getattr(state, "num_input_tokens_seen", None),
+                    "num_tokens": getattr(state, "num_input_tokens_seen", None) or None,
                     "eval_loss": logs.get("eval_loss"),
                     "status_message": "" if should_stop() else startup.log(logs) or "",
                     "ts": time.time(),
