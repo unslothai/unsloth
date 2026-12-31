@@ -27,7 +27,6 @@ LOW, HIGH = lc._DFLASH_MMPROJ_SIBLING_FREE_MIB
 RTX3090 = {"cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "total_mib": 24_576}
 SMALL = ("mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf", "mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf")
 VISIT_OFF = {"env": {"UNSLOTH_MMPROJ_VISIT": "0"}}
-# The projector on the card, where it cannot wait in RAM.
 WITH_DRAFTER = {
     "low": {"free_mib": LOW, **VISIT_OFF},
     "mid": {"free_mib": 22_600, **VISIT_OFF},
@@ -36,7 +35,6 @@ WITH_DRAFTER = {
     "little_ram": {"avail_mib": 7_000},
     "keeps_context_off": {"env": {"UNSLOTH_MMPROJ_KEEPS_CONTEXT": "0"}},
 }
-# The projector waits in RAM and still runs on the card.
 IN_RAM = {
     "ram_low": {"free_mib": LOW},
     "ram_mid": {"free_mib": 22_600},
@@ -88,7 +86,7 @@ AS_BEFORE = {
     "kv_in_ram": {"extra_args": ["--no-kv-offload"]},
     "no_flash_attention": {"extra_args": ["-fa", "off"]},
 }
-# The finished plan with the drafter keeps too little context or loses the drafter: today's launch starts.
+# A finished drafter plan with too little context or no drafter: today's launch starts.
 COMPARED = {
     "gap_too_short": {"free_mib": 20_010},
     "gap_long_chat": {"free_mib": 20_100, "open_chat_tokens": 190_000},

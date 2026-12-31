@@ -7102,9 +7102,7 @@ def _plan_again_whole_on_card(load: Callable):
 
 
 class _SmallMmprojPlan(Exception):
-    """Plan again with a drafter beside the small projector; ``on=False`` starts ``today`` unchanged.
-
-    ``in_ram``: the projector waits in system RAM instead and still runs on the card."""
+    """Plan with a drafter beside the small projector; ``in_ram``: the projector waits in RAM, still on the card."""
 
     def __init__(
         self,
@@ -12182,12 +12180,8 @@ def _mmproj_small_sibling_enabled(env: Optional[Mapping[str, str]] = None) -> bo
     return raw.strip().lower() not in ("0", "off", "false", "no", "none")
 
 
-# Muse on a 24 GB RTX 40 whose desktop holds 0.7 to 4 GB. The projector waits in RAM and still runs on the card, and
-# with 8-bit K/V the DFlash drafter fits with at least the context of before, from about 20,050 MiB.
 _DFLASH_MMPROJ_SIBLING_ENV = "UNSLOTH_DFLASH_MMPROJ_SIBLING"
 _DFLASH_MMPROJ_IN_RAM_FREE_MIB = (20_000, 24 * 1024)
-# Without the RAM or the build for that, the small projector stays on the card: 60% to 79% of the context stays, 176,128
-# tokens or more, with 8-bit K/V.
 _DFLASH_MMPROJ_SIBLING_FREE_MIB = (22_250, 23_000)
 _DFLASH_MMPROJ_SIBLING_CHAT_ROOM = 32_768
 # Of the context without the drafter, and in tokens.
@@ -31630,7 +31624,6 @@ class LlamaCppBackend:
                         for p in _sibs
                         if Path(p).is_file() and 0 < Path(p).stat().st_size < mmproj_file_bytes
                     ]
-                    # In RAM it takes no room on the card.
                     _small_mmproj_bytes: Optional[int] = (
                         0 if _mmproj_in_ram else min(_disk_sizes) if _disk_sizes else None
                     )
@@ -56662,7 +56655,6 @@ class LlamaCppBackend:
                                 and _mm_small_orig is None
                                 and _mmproj_small_sibling_enabled()
                             ):
-                                # The file that this launch has without the drafter.
                                 for _mm_sib in _mmproj_small_siblings(
                                     launch_mmproj_path, (_mmproj_small_fetched, _mmproj_q8_fetched)
                                 ):
@@ -59271,7 +59263,6 @@ class LlamaCppBackend:
                         _kv_step_target = _kv_step_target_ctx(
                             requested_ctx,
                             effective_ctx,
-                            # Beside a projector in RAM the drafter should cost no context.
                             _small_mmproj_plan.today.ctx
                             if self._dflash_mmproj_in_ram and _small_mmproj_plan is not None
                             else _QWEN4_KV_STEP_AUTO_TARGET_CTX
