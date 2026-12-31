@@ -68,7 +68,9 @@ def test_intel_graphics_on_shared_ram_under_linux(monkeypatch, integrated, syste
         torch.xpu,
         "get_device_properties",
         lambda d = None: types.SimpleNamespace(
-            device_id = ids[torch.device(d or "xpu").index or 0], total_memory = TOTAL, name = "Arc"
+            device_id = ids[d if isinstance(d, int) else torch.device(d or "xpu").index or 0],
+            total_memory = TOTAL,
+            name = "Arc",
         ),
     )
     monkeypatch.setattr(dm.sys, "platform", system)
