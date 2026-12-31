@@ -118,7 +118,7 @@ def check_dataset_format(
     if detected["format"] == "unknown":
         heuristic_mapping = detect_custom_format_heuristic(dataset)
         if heuristic_mapping:
-            hidden = hidden_option_columns(sample, heuristic_mapping)
+            hidden = hidden_option_columns(dataset, sample, heuristic_mapping)
             return {
                 "requires_manual_mapping": False,
                 "detected_format": "custom_heuristic",

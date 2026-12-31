@@ -20,6 +20,8 @@ import {
   isTextDataset,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
+  loraSwitchesTrainNothing,
+  showsAudioLoraSwitch,
 } from "./training-methods";
 
 export type StartValidationResult =
@@ -283,6 +285,18 @@ export function validateTrainingConfig(
     if (preferenceError) {
       return { ok: false, errorKey: preferenceError };
     }
+  }
+  if (
+    deviceType !== "mac" &&
+    config.modelFormat !== "adapter" &&
+    loraSwitchesTrainNothing(config)
+  ) {
+    return {
+      ok: false,
+      errorKey: showsAudioLoraSwitch(config, false)
+        ? "studio.training.validation.audioLoraTargetRequired"
+        : "studio.training.validation.imageLoraTargetRequired",
+    };
   }
   if (
     config.trainingMethod === "cpt" &&

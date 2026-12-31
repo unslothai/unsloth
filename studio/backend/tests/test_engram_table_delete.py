@@ -225,7 +225,7 @@ def test_the_load_marker_covers_a_cached_snapshot_path():
         )
     )
     path = "/c/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/abc/" + QUANT[0]
-    marked(None, SimpleNamespace(hf_repo = None, gguf_path = path))
+    marked(None, llama_cpp.GgufLoadIntent(gguf_path = path, model_identifier = path))
     assert seen == [True]
     assert not llama_cpp.gguf_repo_load_in_flight(REPO)
 

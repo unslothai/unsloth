@@ -163,3 +163,15 @@ test("the PDF header names the chat's model only when no reply names its own", a
   const unlabelled = TURNS.map(({ metadata: _metadata, ...turn }) => turn);
   assert.equal((await exportedBodies(unlabelled)).pdfModel, "Qwen3-0.6B");
 });
+
+test("HTML and PDF exports number source marks and keep them in code", async () => {
+  const text = "Use `values[source:3]`. Rent 【source:2】.";
+  const { html, pdf } = await exportedBodies([
+    ...TURNS,
+    { ...TURNS.at(-1), role: "assistant", content: [{ type: "text", text }] },
+  ] as typeof TURNS);
+  for (const document of [html, pdf]) {
+    assert.ok(document.includes("values[source:3]"));
+    assert.ok(document.includes("Rent [2]."));
+  }
+});
