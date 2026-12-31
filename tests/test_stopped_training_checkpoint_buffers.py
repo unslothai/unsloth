@@ -296,8 +296,8 @@ def test_tensors_in_frames_of_the_user_keep_their_graph():
     assert kept.grad_fn is not None
 
 
-@pytest.mark.parametrize("nested", [False, True])
-def test_the_plan_that_keeps_layers_adapts_again_after_a_stop(nested):
+def _keeping_layers():
+    """A trainer whose plan keeps 28 layers for a short batch and 20 for a long one, and a forward of so many tokens."""
     planner = _utils._AutoCheckpointSkip(None, [])
     planner.sizing, planner.planned, planner.applied, planner.forward_count = (
         dict(target = (1, 8192)),
@@ -308,17 +308,52 @@ def test_the_plan_that_keeps_layers_adapts_again_after_a_stop(nested):
     planner.count_for = lambda batch, tokens: 20 if tokens > 4096 else 28
     planner._fit_to_peak = planner._recount_offload = lambda: None
     planner._apply = lambda count: setattr(planner, "applied", count)
-    layer, trainer = torch.nn.Identity(), types.SimpleNamespace()
-    trainer.model = types.SimpleNamespace(_unsloth_auto_skip = planner)
-    forward = lambda tokens: planner._resize_pre_hook(layer, (torch.ones(1, tokens),), {})
-
     planner.backward_seen = True
-    forward(8192)  # stopped here, before its backward
+    trainer, layer = _trainer(), torch.nn.Identity()
+    trainer.model = types.SimpleNamespace(_unsloth_auto_skip = planner)
+    return trainer, planner, lambda n: planner._resize_pre_hook(layer, (torch.ones(1, n),), {})
+
+
+@pytest.mark.parametrize(
+    "error, backward",
+    [
+        (KeyboardInterrupt(), False),
+        (
+            torch.OutOfMemoryError("CUDA out of memory"),
+            False,
+        ),  # in the forward, or before the backward got anywhere
+        (ValueError("a mistake in compute_loss"), False),
+        (ValueError("a mistake in a callback"), True),  # callbacks run after the backward
+    ],
+)
+def test_the_plan_that_keeps_layers_adapts_again_after_a_stop(monkeypatch, error, backward):
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    trainer, planner, forward = _keeping_layers()
+
+    def stopped(self):
+        forward(8192)
+        planner.backward_seen = backward
+        raise error
+
+    def train(run):
+        wrapped = _wrapped(run, lambda: None)
+        wrapped.__globals__["_unsloth_reset_stray_compile_cache"] = (
+            _utils._unsloth_reset_stray_compile_cache
+        )
+        wrapped(trainer)
+
+    with pytest.raises(type(error)):
+        train(stopped)
+    train(lambda self: forward(2048))
+    assert planner.sizing is not None and planner.applied == 28
+
+
+def test_a_nested_run_leaves_the_outer_step_waiting_for_its_backward():
+    trainer, planner, forward = _keeping_layers()
 
     def training_step():
+        forward(8192)
         _utils._unsloth_reset_stray_compile_cache(trainer)
 
-    training_step() if nested else _utils._unsloth_reset_stray_compile_cache(trainer)
-    forward(2048)
-    # A nested run may not say so for the outer step, whose backward is still to come.
-    assert (planner.sizing is None) == nested and planner.applied == (20 if nested else 28)
+    training_step()
+    assert not planner.backward_seen
