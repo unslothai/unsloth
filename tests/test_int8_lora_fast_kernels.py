@@ -28,12 +28,15 @@ def gpu(test):
 @pytest.fixture
 def every_card(monkeypatch):
     """The kernels are correct on every card with int8 tensor cores; the list of cards is about speed."""
+    if IL._triton_version() < IL._FAST_DGRAD_TRITON:
+        pytest.skip("this Triton cannot build the fast input gradient")
     cap = tuple(torch.cuda.get_device_capability())
     monkeypatch.setattr(IL, "_FAST_KERNELS", True)
     monkeypatch.setattr(IL, "_FAST_DGRAD_CAPS", {cap})
     monkeypatch.setattr(IL, "_TMA_STATE", {})
     monkeypatch.setattr(IL, "_FAST_DGRAD_OFF", set())
     monkeypatch.setattr(IL, "_fast_dgrad_ok", lambda device: True)
+    monkeypatch.setattr(IL, "_tma_tail", lambda tiles, device: False)
     IL.reset_int8_lora_stats()
     yield cap
     IL.reset_int8_lora_stats()
@@ -286,6 +289,23 @@ def test_the_check_leaves_the_random_state_alone(every_card):
         run()
     # _pair's own generators are separate, as the check's is.
     assert torch.equal(before, torch.cuda.get_rng_state())
+
+
+def test_shapes_that_tma_makes_slower_keep_the_pointer_kernel(monkeypatch):
+    """Tile counts measured on an RTX 5060 Ti (36 SMs): TMA lost at 176 and 320 and nowhere else."""
+    monkeypatch.setattr(IL, "_sm_count", lambda index: 36)
+    device = torch.device("cuda", 0)
+    assert [t for t in range(16, 1217, 16) if IL._tma_tail(t, device)] == [176, 320]
+
+
+@gpu
+def test_a_slow_tail_uses_the_pointer_kernel(monkeypatch, every_card):
+    fwd, _ = _pair()
+    good = fwd()
+    monkeypatch.setattr(IL, "_tma_tail", lambda tiles, device: True)
+    IL.reset_int8_lora_stats()
+    assert torch.equal(fwd(), good)
+    assert IL.INT8_LORA_STATS["fwd_tma"] == 0
 
 
 @pytest.mark.parametrize("fast", [True, False])

@@ -101,7 +101,7 @@ _DGRAD_TILE_SM80 = (64, 128, 8, 4, 3)
 # TMA loads and the un-rotation of the input gradient by butterflies; 0 = the kernels without them.
 _FAST_KERNELS = os.environ.get("UNSLOTH_INT8_LORA_FAST_KERNELS", "1") != "0"
 _TMA_CAPS = {(12, 0)}
-_FAST_DGRAD_CAPS = {(8, 6), (8, 9), (12, 0)}
+_FAST_DGRAD_CAPS = {(8, 6), (12, 0)}
 _FAST_DGRAD_TILE = (128, 64, 8, 4, 4)
 _ROTQ_ROWS = 16
 # Longest row that the one-pass quantization kernels take.
@@ -1376,9 +1376,26 @@ def _launch_mm_tma(xq, xs, wq, ws, delta, lora, out):
         )
 
 
+@functools.lru_cache(maxsize = None)
+def _sm_count(index):
+    return torch.cuda.get_device_properties(index).multi_processor_count
+
+
+def _tma_tail(tiles, device) -> bool:
+    """An SM runs four tiles at a time. When about one tile per SM is left over after the first or the second full
+    round, it runs alone, waits longer for TMA than for plain loads, and the whole product is up to 5% slower."""
+    sms = _sm_count(device.index)
+    rounds, left = divmod(tiles, 4 * sms)
+    return rounds in (1, 2) and 0.5 * sms < left < 1.2 * sms
+
+
 def _mm_tma(xq, xs, wq, ws, delta, lora, out) -> bool:
     """The product into out by the TMA kernel; False = nothing launched, use the pointer kernel."""
     if out.dtype not in (torch.bfloat16, torch.float16) or _triton_version() < _FWD_TMA_TRITON:
+        return False
+    if _ROCM or _capability(xq.device) not in _TMA_CAPS:
+        return False
+    if _tma_tail(-(-out.shape[0] // _TILE[0]) * -(-out.shape[1] // _TILE[1]), xq.device):
         return False
     probe = lambda: _probe_mm_tma(delta, lora, out.dtype, xq.device)
     if not _tma_ready("fwd", probe, xq, wq, out):
