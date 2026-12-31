@@ -4794,17 +4794,18 @@ def _set_local_heads(module, region, tp):
     else:
         kv_heads = 1 if region.kv_replicated else region.kv_heads // tp
     # What tp_replica puts back while a whole replica is gathered.
-    module.__dict__["_unsloth_tp_saved_attrs"] = {
-        name: module.__dict__.get(name, _MISSING)
-        for name in (
-            "num_heads",
-            "num_key_value_heads",
-            "num_attention_heads",
-            "num_kv_heads",
-            "num_key_value_groups",
-            "config",
-        )
-    }
+    saved = module.__dict__.setdefault(
+        "_unsloth_tp_saved_attrs", {}
+    )  # region.local_attrs come first
+    for name in (
+        "num_heads",
+        "num_key_value_heads",
+        "num_attention_heads",
+        "num_kv_heads",
+        "num_key_value_groups",
+        "config",
+    ):
+        saved.setdefault(name, module.__dict__.get(name, _MISSING))
     module._unsloth_tp_heads = heads
     module._unsloth_tp_kv_heads = kv_heads
     for name, value, always in (
