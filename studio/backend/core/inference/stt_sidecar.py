@@ -1416,6 +1416,7 @@ def _decode_audio_bounded(audio: bytes, cancel_event = None):
 
 
 def pcm_blocks(samples) -> Iterator[bytes]:
+    """Without NumPy: dictation of a WAV starts without it."""
     data = memoryview(samples)
     size = _TARGET_SAMPLE_RATE // 100 * data.itemsize
     data = data.cast("B")

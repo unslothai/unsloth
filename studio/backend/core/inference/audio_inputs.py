@@ -307,6 +307,7 @@ def _transcode(
                             break
                         if missing and due > frames:
                             count = due - frames
+                            # Only a voice sample reads these.
                             if frames - silence < _DENSE_SECONDS * rate:
                                 gaps.append([frames, count])
                             silence += count

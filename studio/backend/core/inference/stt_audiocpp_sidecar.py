@@ -266,6 +266,7 @@ def _back_on_the_clock(result: dict, parts: list[tuple[int, int]], rate: int) ->
         begin += end - start + rate
 
     def moved(time: float, end: bool = False) -> float:
+        # Models place words a few frames early, so a start late in the added second is the next part's.
         shift = [by for at, by in moves if (at < time if end else at - 0.5 <= time)]
         return round(time + (shift or [moves[0][1]])[-1], 3)
 
