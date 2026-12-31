@@ -31,7 +31,7 @@ import {
   videoDensePerfSuffix,
   slowRowSuffix,
 } from "./host-artifact-policy.ts";
-import { type MediaOffers, offersOf } from "../../../../lib/media-offers.ts";
+import { type MediaOffers, offersInGroup, offersOf } from "../../../../lib/media-offers.ts";
 import type { SlowMediaRows } from "../../../../lib/slow-media-rows.ts";
 import type { ModelCapabilities } from "./model-capabilities";
 import type { ModelOption } from "./types";
@@ -1162,11 +1162,12 @@ function curatedPerfSuffix(
     (hit.artifact.format === "gguf" || hit.artifact.format === "bnb-4bit") &&
     (hit.group.scope === "image" || hit.group.scope === "video")
   ) {
+    if (hit.artifact.format === "gguf" && offersOf(mediaOffers, hit.artifact.repoId)?.offers[0] === "gguf") return null;
     return slowRowSuffix(hit.artifact, host, hit.group.artifacts.length > 1, slowRows);
   }
   // Listed without PyTorch as it will run with it; which format this card takes is not known yet.
   const runsOn = host === "torch-free" ? "dense-quant" : host;
-  const model = host === "torch-free" ? null : offersOf(mediaOffers, hit.group.canonicalId, hit.artifact.repoId);
+  const model = host === "torch-free" ? null : offersInGroup(mediaOffers, hit.group, hit.artifact.repoId);
   if (model) return offerKindOf(hit.artifact, model.offers) === "fast_fp8" ? FAST_FP8 : null;
   if (artifactUsesDenseQuant(hit.group, hit.artifact, runsOn)) {
     return densePerfSuffix(denseQuantSchemes);
@@ -1210,7 +1211,7 @@ export function inOfferOrder<T extends { repoId: string }>(
 ): T[] {
   const rankOf = ({ repoId }: T) => {
     const artifact = group.artifacts.find((a) => a.repoId.toLowerCase() === repoId.toLowerCase());
-    const model = offersOf(mediaOffers, group.canonicalId, repoId);
+    const model = offersInGroup(mediaOffers, group, repoId);
     const kind = artifact && model && offerKindOf(artifact, model.offers);
     const at = kind ? model.offers.indexOf(kind) : -1;
     return at < 0 ? Number.MAX_SAFE_INTEGER : at;

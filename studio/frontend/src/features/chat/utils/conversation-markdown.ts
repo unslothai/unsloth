@@ -6,6 +6,7 @@ import {
   mcpServerFromProvenance,
   mcpToolFromProvenance,
 } from "./mcp-tool-name.ts";
+import { readableSourceMarks } from "../../../lib/source-marks.ts";
 
 export type ConversationMarkdownMessage = {
   readonly role: string;
@@ -459,7 +460,7 @@ export function contentBlocksToMarkdownBlocks(
   ) => result,
 ): ConversationMarkdownBlock[] {
   if (typeof content === "string") {
-    return [{ kind: "text", text: withoutGeneratedAudioBytes(content) }];
+    return [{ kind: "text", text: readableSourceMarks(withoutGeneratedAudioBytes(content)) }];
   }
   if (content == null) {
     return [];
@@ -473,7 +474,7 @@ export function contentBlocksToMarkdownBlocks(
     if (!part || typeof part !== "object") continue;
     const p = part as Record<string, unknown>;
     if (p.type === "text" && typeof p.text === "string") {
-      blocks.push({ kind: "text", text: withoutGeneratedAudioBytes(p.text) });
+      blocks.push({ kind: "text", text: readableSourceMarks(withoutGeneratedAudioBytes(p.text)) });
     } else if (p.type === "reasoning" || p.type === "thinking") {
       const thinkText =
         typeof p.thinking === "string"
