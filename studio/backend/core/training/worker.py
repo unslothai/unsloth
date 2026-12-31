@@ -3484,14 +3484,16 @@ def _run_mlx_training(
         if not all_files:
             raise ValueError("No local dataset files found")
         from utils.datasets.cells import csv_as_text_kwargs
+        from utils.datasets.own_pictures import with_own_pictures
 
         loader = _mlx_local_dataset_loader_for_files(all_files)
-        return load_dataset(
+        rows = load_dataset(
             loader,
             data_files = all_files,
             split = "train",
             **csv_as_text_kwargs(all_files),
         )
+        return with_own_pictures(rows, all_files)
 
     eval_dataset = None
     if hf_dataset:

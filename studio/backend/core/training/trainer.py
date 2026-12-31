@@ -127,6 +127,7 @@ from utils.datasets.completion_masking import (
 )
 from utils.datasets.iterable import is_streaming_dataset as detect_streaming_dataset
 from utils.datasets.iterable import take_rows
+from utils.datasets.own_pictures import with_own_pictures
 from utils.datasets.pretokenized import (
     PRETOKENIZED_FORMAT,
     has_custom_labels,
@@ -3847,6 +3848,7 @@ class UnslothTrainer:
                         split = "train",
                         **csv_as_text_kwargs(all_files),
                     )
+                    dataset = with_own_pictures(dataset, all_files)
 
                     if self.should_stop:
                         logger.info("Stopped during dataset loading\n")
@@ -3879,6 +3881,7 @@ class UnslothTrainer:
                             split = "train",
                             **csv_as_text_kwargs(eval_all_files),
                         )
+                        eval_dataset = with_own_pictures(eval_dataset, eval_all_files)
                         has_separate_eval_source = True
                         logger.info(
                             f"Loaded {len(eval_dataset)} eval samples from local eval files\n"
