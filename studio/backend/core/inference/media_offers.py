@@ -288,10 +288,10 @@ def _once_per_picture_mib(family: Any) -> float:
     )
 
 
-def _lockable_mib() -> int:
+def _lockable_mib(held_mib: int = 0) -> int:
     from . import diffusion_memory as memory
     total = memory._host_ram_capacity_mib() or 0
-    return max(0, total - _RAM_IN_USE_MIB - memory._pin_reserve_mib(total))
+    return max(0, total - _RAM_IN_USE_MIB - held_mib - memory._pin_reserve_mib(total))
 
 
 def _memory_plan(model: _Model, target: Any, denoiser_mib: float) -> Any:
@@ -339,8 +339,14 @@ def _stays_on_the_card(plan: Any) -> bool:
     )
 
 
-def _disk_mib_per_step(model: _Model, target: Any, denoiser_mib: float) -> int:
-    """What a denoise pass reads from the disk: the streamed part that neither page-locked RAM nor the page cache holds."""
+def _disk_mib_per_step(
+    model: _Model,
+    target: Any,
+    denoiser_mib: float,
+    held_mib: float = 0.0,
+) -> int:
+    """What a denoise pass reads from the disk: the streamed part that neither page-locked RAM nor the page cache holds.
+    ``held_mib``: RAM that the once-per-picture layers keep, see diffusion_adaln_precompute._to_host."""
     from . import diffusion_memory as memory
 
     fam, denoiser = model.family, int(denoiser_mib)
@@ -357,14 +363,15 @@ def _disk_mib_per_step(model: _Model, target: Any, denoiser_mib: float) -> int:
     measured = _SAME_DENOISER.get(fam.name, fam.name)
     streamed = None if model.video else memory.streamed_denoiser_mib(plan, measured, "default")
     streamed = denoiser if streamed is None else int(streamed)
-    lockable = _lockable_mib()
+    held = int(held_mib)
+    lockable = _lockable_mib(held)
     if streamed <= lockable:
         return 0
     # A video denoiser that cannot be locked whole gets no locked RAM; an image one gets it on Linux.
     locked = lockable if not model.video and memory._partial_denoiser_pin_supported() else 0
     total = memory._host_ram_capacity_mib() or 0
     streamed -= locked
-    return streamed if streamed > total - _RAM_IN_USE_MIB - locked else 0
+    return streamed if streamed > total - _RAM_IN_USE_MIB - held - locked else 0
 
 
 def _linux_refuses_to_map(name: Optional[str], auto: Optional[str]) -> bool:
@@ -395,7 +402,7 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
     if not first:
         return False
     once = _once_per_picture_mib(model.family)
-    read = _disk_mib_per_step(model, target, first - once)
+    read = _disk_mib_per_step(model, target, first - once, once)
     if not read:
         return False
     from .diffusion_auto_policy import family_bf16_components_gb
@@ -408,7 +415,7 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
     gguf = memory.estimate_gguf_resident_mib(
         _GGUF_GB.get(name, parts[0] * _GGUF_SHARE) * _MIB_PER_GB - once * _GGUF_SHARE
     )
-    return _disk_mib_per_step(model, target, gguf) <= read * _GGUF_READS_AT_MOST
+    return _disk_mib_per_step(model, target, gguf, once * _GGUF_SHARE) <= read * _GGUF_READS_AT_MOST
 
 
 def _order(

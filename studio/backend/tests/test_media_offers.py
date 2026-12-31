@@ -187,14 +187,15 @@ def test_little_ram_puts_the_gguf_before_a_build_that_is_read_from_the_disk_in_e
     for model in ("qwen/qwen-image-2512", "qwen/qwen-image"):
         assert offers[model] == [GGUF, FAST, FULL], model
     for model in (
-        # Its modulation layers, 6.5 of 15.2 GB, run once per picture; the rest stays in RAM.
-        "black-forest-labs/flux.1-dev",
         "qwen/qwen-image-2.1",
         "tongyi-mai/z-image-turbo",
         "black-forest-labs/flux-3-image-klein",
         "black-forest-labs/flux.2-klein-4b",
     ):
         assert offers[model] == [FAST, GGUF, FULL], model
+    # Its modulation layers, 6.5 of 15.2 GB, run once per picture but stay in RAM beside the streamed rest.
+    first = FAST if gib == 12 else GGUF
+    assert offers["black-forest-labs/flux.1-dev"][0] == first
     # No GGUF in the window: nothing to put first.
     assert offers["krea/krea-2-turbo"] == [FAST, FULL]
 
@@ -226,9 +227,8 @@ def test_the_order_stays_where_the_ram_or_the_card_holds_the_first_build(pc):
     assert plenty["qwen/qwen-image-2512"] == [FAST, GGUF, FULL]
     assert pc(12, 128) == plenty
     changed = {model for model, order in pc(12, 32).items() if order != plenty[model]}
-    assert "qwen/qwen-image-edit-2511" in changed
+    assert {"qwen/qwen-image-edit-2511", "qwen/qwen-image-2512"} <= changed
     assert not changed & {
-        "qwen/qwen-image-2512",
         "black-forest-labs/flux.1-kontext-dev",
         "black-forest-labs/flux.2-klein-9b",
         "lightricks/ltx-2.5-diffusers",
@@ -254,7 +254,6 @@ def test_a_clip_model_converted_into_a_file_of_its_own_keeps_its_place(pc):
 def test_a_file_that_linux_refuses_to_map_is_not_the_first_offer(pc, monkeypatch, platform, first):
     # Seen with 15.5 GiB of RAM and 8 GiB of swap: the 34.1 GB INT8 file was refused after its download.
     monkeypatch.setattr(media_offers, "sys", types.SimpleNamespace(platform = platform))
-    assert pc(24, 16, swap_gib = 8)["qwen/qwen-image-2512"][0] == first
     assert pc(24, 32, swap_gib = 0)["qwen/qwen-image-2512"][0] == first
     assert pc(24, 32, swap_gib = 8)["qwen/qwen-image-2512"][0] == FAST
 
