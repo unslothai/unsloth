@@ -129,6 +129,7 @@ type Model = { kind: string; id: string; label: string };
 const models = loadWithStubs<{
   chosenModel: (models: Model[], picked: { id: string; over: string | null } | null, known: boolean) => Model | null;
   storedPick: (text: string | null) => { id: string; over: string | null } | null;
+  missingPick: (models: Model[], picked: { id: string; over: string | null; also?: string } | null) => object | null;
   editModels: (status: object | null, downloaded: object[], connected: object[]) => Model[];
   editRequest: (model: Model, ask: object) => Record<string, unknown>;
   maxReferences: (model: object) => number;
@@ -390,6 +391,36 @@ test("a picture never goes to a connected model the user did not pick", () => {
   assert.equal(chosenModel([cloud], null, true), cloud);
   assert.equal(models.chosenModel([local, cloud], { id: cloud.id, over: local.id }, false), cloud);
   assert.equal(chosenModel([local, cloud], "local:gone:", true), local);
+});
+
+test("no other model takes the place of the picked one: Send says that it cannot be used", () => {
+  const { chosenModel, missingPick } = models;
+  const klein = { ...onDisk, loaded: false };
+  const turbo = { id: "local:Qwen/turbo:", over: null };
+  assert.equal(chosenModel(editModels(null, [klein], [hosted]), turbo, true), null);
+  assert.equal(missingPick(editModels(null, [klein], [hosted]), turbo), turbo);
+  const [loaded] = editModels(status, [onDisk], []);
+  assert.equal(chosenModel([loaded], { ...turbo, over: loaded.id }, true), null, "picked while the loaded one was there");
+  assert.equal(chosenModel([loaded], turbo, true), loaded, "loaded after the pick");
+  assert.equal(missingPick([loaded], turbo), null);
+  assert.equal(missingPick(editModels(null, [klein], []), null), null, "nothing was picked");
+  const cloud = { id: "p1:gone", over: null };
+  assert.equal(chosenModel(editModels(null, [klein], []), cloud, true), null);
+
+  const bar = readSrc("features/images/edit-bar/image-edit-bar.tsx");
+  assert.match(bar, /if \(gone\) toast\.info\(t\("imageEdit\.pickGone", \{ model: gone \}\)\);\s*setWaiting/);
+});
+
+test("a pick finds its model under the name it had while loaded and the one it has on disk", () => {
+  const { chosenModel, storedPick } = models;
+  const row = { model_path: "Qwen/turbo", repo_id: "unsloth/turbo-FP8", gguf_filename: null };
+  const [loaded] = editModels({ ...status, repo_id: "unsloth/turbo", gguf_filename: null }, [{ ...row, loaded: true }], []);
+  const { id, also } = loaded as Model & { also?: string };
+  const picked = { id, over: id, also };
+  const later = editModels(null, [{ ...row, loaded: false }, { ...onDisk, loaded: false }], []);
+  assert.equal(chosenModel(later, picked, true), later[0]);
+  assert.equal(chosenModel(later, { id: "local:unsloth/turbo-FP8:", over: null }, true), later[0]);
+  assert.deepEqual(storedPick(JSON.stringify({ ...picked, label: "Turbo" })), { ...picked, label: "Turbo" });
 });
 
 test("the loaded model edits, unless another one was picked while it was loaded", () => {

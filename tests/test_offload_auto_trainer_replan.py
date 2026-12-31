@@ -217,6 +217,9 @@ class _Model:
     def parameters(self):
         return []
 
+    def named_parameters(self):
+        return [(f"p{i}", p) for i, p in enumerate(self.parameters())]
+
     def modules(self):
         return [self]
 

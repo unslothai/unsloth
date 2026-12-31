@@ -26,6 +26,7 @@ import { setTrainingCompareHandoff } from "@/features/chat";
 import { tryFineTuneInDecisionApi } from "@/features/settings";
 import {
   getTrainingMethodLabel,
+  shownWarmupSteps,
   type TrainingViewData,
   useDuplicateTrainingRun,
   useTrainingActions,
@@ -121,7 +122,7 @@ export function ProgressSection({
       learningRate: state.learningRate,
       maxSteps: state.maxSteps,
       contextLength: state.contextLength,
-      warmupSteps: state.warmupSteps,
+      warmupSteps: shownWarmupSteps(state),
       optimizerType: state.optimizerType,
       loraRank: state.loraRank,
       loraAlpha: state.loraAlpha,
@@ -478,7 +479,8 @@ export function ProgressSection({
                       value: stepsPerSecond.toFixed(2),
                     })}
                 </span>
-                {data.currentNumTokens != null && (
+                {/* 0 is no count: runs saved by older versions stored it. */}
+                {!!data.currentNumTokens && (
                   <span>{t("studio.progress.tokens", { value: data.currentNumTokens })}</span>
                 )}
               </>
