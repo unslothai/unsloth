@@ -1208,7 +1208,8 @@ def _is_nemochonk_attention(module):
 def _refuse_fixed_plan(path, module, compiled, user, what):
     if not (user and compiled):
         return
-    paths = [path, *(f"{path}.{name}" for name, _ in module.named_modules() if name)]
+    names = {name for name, _ in (*module.named_modules(), *module.named_parameters()) if name}
+    paths = [path, *(f"{path}.{name}" for name in names)]
     hit = sorted({key for key, regex, _ in compiled for p in paths if regex.search(p)})
     if hit:
         raise ValueError(
@@ -4793,10 +4794,8 @@ def _set_local_heads(module, region, tp):
         kv_heads = heads  # one key / value head per local query head
     else:
         kv_heads = 1 if region.kv_replicated else region.kv_heads // tp
-    # What tp_replica puts back while a whole replica is gathered.
-    saved = module.__dict__.setdefault(
-        "_unsloth_tp_saved_attrs", {}
-    )  # region.local_attrs come first
+    # What tp_replica puts back while a whole replica is gathered; region.local_attrs are in already.
+    saved = module.__dict__.setdefault("_unsloth_tp_saved_attrs", {})
     for name in (
         "num_heads",
         "num_key_value_heads",
