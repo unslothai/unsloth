@@ -79,6 +79,7 @@ import {
   MessageResponseDetailsSheet,
   MessageResponseModelBadge,
 } from "@/components/assistant-ui/message-response-details-sheet";
+import { ThreadPromptStorage, ThreadPromptStorageContext } from "./thread-prompt-storage";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { SentMessageText } from "@/components/assistant-ui/sent-message-text";
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
@@ -688,6 +689,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -2864,6 +2866,7 @@ export const Thread: FC<{
 
   return (
     <GeneratedImageOverlayProvider key={runtimeThreadId} threadId={threadId}>
+      <ThreadPromptStorage hideComposer={hideComposer}>
       <PageDragContext.Provider value={pageDragging || windowDragging}>
       <IntentAwareScrollProvider value={autoScrollContext}>
         <ThreadPrimitive.Viewport
@@ -2999,6 +3002,7 @@ export const Thread: FC<{
       <RewindDialogMount />
       <DeleteMessageDialogMount />
       </PageDragContext.Provider>
+      </ThreadPromptStorage>
     </GeneratedImageOverlayProvider>
   );
 });
@@ -7495,7 +7499,10 @@ const ComposerToolsMenu: FC<{
   }, [navigate]);
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  const [promptStorageOpen, setPromptStorageOpen] = useState(false);
+  const threadStorage = useContext(ThreadPromptStorageContext);
+  // ProjectComposer has no Thread and keeps its own dialog.
+  const [localPromptOpen, setLocalPromptOpen] = useState(false);
+  const setPromptStorageOpen = threadStorage?.setOpen ?? setLocalPromptOpen;
   const [characterPickerOpen, setCharacterPickerOpen] = useState<"character" | "assistant" | null>(null);
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
   const libraryPickerRequested = useRef(false);
@@ -7671,6 +7678,13 @@ const ComposerToolsMenu: FC<{
     },
     [startQueue, generatedImageOverlay, menuIsDictating, audioUploadBusy, setPromptStorageOpen],
   );
+
+  const promptActions = {
+    onUse: (text: string) =>
+      insertSavedPrompt(inputRef.current, text, (next) => aui.composer().setText(next)),
+    onRunList: (items: string[]) => runPromptList(items, true),
+  };
+  useImperativeHandle(threadStorage?.actions, () => promptActions);
 
   const enhancePromptNode = (
     <PromptEnhanceSubmenu
@@ -8054,12 +8068,13 @@ const ComposerToolsMenu: FC<{
         <LazyCharacterChatPicker only={characterPickerOpen} onClose={() => setCharacterPickerOpen(null)} />
       </Suspense>
     ) : null}
-    <PromptStorageDialog
-      open={promptStorageOpen}
-      onOpenChange={setPromptStorageOpen}
-      onUse={(text) => insertSavedPrompt(inputRef.current, text, (next) => aui.composer().setText(next))}
-      onRunList={(items) => runPromptList(items, true)}
-    />
+    {!threadStorage && (
+      <PromptStorageDialog
+        open={localPromptOpen}
+        onOpenChange={setPromptStorageOpen}
+        {...promptActions}
+      />
+    )}
     <DropdownMenu open={plusOpen} onOpenChange={setPlusMenuOpen} modal={false}>
       <DropdownMenuTrigger asChild={true}>
         <button
