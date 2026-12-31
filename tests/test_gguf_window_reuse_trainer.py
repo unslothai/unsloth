@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import itertools
+import types
 
 import numpy as np
 import pytest
@@ -27,6 +28,7 @@ LAYERS, STEPS, LENGTHS = (
     5,
     (70, 100, 20),
 )
+ROWS = None
 
 
 @pytest.fixture(autouse = True)
@@ -162,7 +164,7 @@ def _train(
     generator = torch.Generator().manual_seed(1)
     rows = [
         {"input_ids": torch.randint(0, 256, (max(LENGTHS),), generator = generator)}
-        for _ in range(STEPS * 6)
+        for _ in range(ROWS or STEPS * 6)
     ]
     trainer = transformers.Trainer(
         model = model,
@@ -220,6 +222,7 @@ JOINED, TWO, APART, LAYERWISE = "joined 3", "joined 2, 1 apart", "apart", "layer
         (2, "auto", False, "run", [TWO] * 5),  # the copies hide: windows could not win
         # Two timed steps, then the windows' own two steps before the first window.
         (2, "auto", True, "run", [TWO] * 2 + [APART] * 2 + [LAYERWISE] * 3),
+        (2, "auto", True, "short epochs", [TWO] * 2 + [APART] * 2 + [TWO] + [LAYERWISE] * 3),
         (2, "1", True, "run", [TWO] * 2 + [LAYERWISE] * 3),
         (2, "1", True, "are slower", [TWO] * 2 + [LAYERWISE] * 3 + [TWO] * 2),
         (2, "0", True, "are off", [TWO] * 5),
@@ -234,6 +237,8 @@ def test_the_path_of_each_step(tmp_path, monkeypatch, fits, mode, slow, windows,
     seen, joined, count = [], [], [layer_major_stats()["windows"]]
     clock = itertools.count(1)
     monkeypatch.setitem(globals(), "STEPS", len(paths))
+    if windows == "short epochs":  # the fifth step has two micro-batches: one joined batch
+        monkeypatch.setitem(globals(), "ROWS", 4 * 6 + 4)
     monkeypatch.setattr(merge, "_usable", lambda model, layers: {CPU: 100 << 30})
     monkeypatch.setattr(
         merge, "_step_bytes", lambda trainer, model, n: (80 if n <= fits else 97) << 30
@@ -281,8 +286,38 @@ def test_the_path_of_each_step(tmp_path, monkeypatch, fits, mode, slow, windows,
     monkeypatch.setattr(_OneSlot, "_harvest", _harvest)
     monkeypatch.setattr(ga, "_timing_step_end", _timing_step_end)
     monkeypatch.setattr(transformers.PrinterCallback, "on_step_end", on_step_end, raising = False)
-    _train(tmp_path, monkeypatch, mode, True, join = "1")
+    trained = _train(tmp_path, monkeypatch, mode, True, join = "1")
     assert seen == paths
+    if paths[-1] == LAYERWISE:
+        # The same steps apart instead of layer by layer, after the same joined ones.
+        draws = torch.get_rng_state()
+        seen.clear()
+        monkeypatch.setattr(merge, "_WINDOW_STEPS", 99)
+        monkeypatch.setattr(ga, "_plan", lambda *args: (None, None, None))
+        _same(trained, _train(tmp_path, monkeypatch, mode, True, join = "1"))
+        assert seen == [APART if path == LAYERWISE else path for path in paths]
+        assert torch.equal(draws, torch.get_rng_state())
+
+
+@pytest.mark.parametrize("seconds,stays", [(7.0, True), (8.3, False)])
+def test_one_disturbed_step_does_not_keep_slower_windows(monkeypatch, seconds, stays):
+    """Another process slows one of the two timed steps on a fast link: the windows get a try, then must beat the other step."""
+    kept = pytest.importorskip("unsloth_zoo.kept_outputs")
+    monkeypatch.setattr(_utils._dequant_cache, "_KEPT", kept)
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", "auto")
+    copied = iter([23.5e3, 27.3e3])
+    monkeypatch.setattr(merge, "_copy_ms", lambda state: next(copied))
+    state = {"windows": True, "links": [], "ran": 0, "without": 0}
+    merge._look_at_link(state, {"copy": 0.0}, 24.0)
+    merge._look_at_link(state, {"copy": 23.5e3}, 7.2)
+    assert state["windows"]
+    trainer = types.SimpleNamespace(
+        _unsloth_layer_major_ran = 3, _unsloth_layer_major_timing = {"win": [seconds] * 3}
+    )
+    trial = kept._STATE
+    assert merge._left_to_windows(trainer, state) is stays
+    # The kept outputs' trial starts over with the joined steps.
+    assert (kept._STATE is trial) is stays
 
 
 def _fail_in(step_holds, error):

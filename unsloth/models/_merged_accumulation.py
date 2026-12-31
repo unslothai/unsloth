@@ -694,6 +694,8 @@ def _left_to_windows(trainer, state):
     slower = len(seconds) > _TIMED and statistics.median(seconds) > state["joined"]
     if slower or ga.windows_refused(trainer) or state["without"] > _WINDOW_STEPS:
         state["windows"] = False
+        # Its trial timed steps apart: joined ones would look like a gain of the kept outputs.
+        _kept_outputs_again()
     return state["windows"]
 
 
@@ -704,7 +706,8 @@ def _look_at_link(state, step, seconds):
     state["links"].append((busy / seconds, seconds))
     if len(state["links"]) == _TIMED:
         state["windows"] = statistics.median(b for b, _ in state["links"]) > _WINDOW_LINK
-        state["joined"] = statistics.median(s for _, s in state["links"])
+        # The faster one: a disturbed step must not make slower windows look fast for the rest of the run.
+        state["joined"] = min(s for _, s in state["links"])
 
 
 def _keep_room_at_first_step(trainer, state):
@@ -873,16 +876,17 @@ def _guarded(state, what, fn, *args):
         return False
 
 
+def _kept_outputs_again():
+    from . import _utils as u
+    kept = u._dequant_cache._KEPT
+    if kept is not None:
+        kept.reset_kept_outputs()
+
+
 def _apart_again(trainer, state, step, model):
     for p in model.parameters():
         if p.requires_grad:
             p.grad = None
-
-    def kept_outputs():
-        from . import _utils as u
-        kept = u._dequant_cache._KEPT
-        if kept is not None:
-            kept.reset_kept_outputs()
 
     def peaks():
         # The room for more layers on the GPU is measured by the peak: it must be the user's own batch's.
@@ -892,7 +896,7 @@ def _apart_again(trainer, state, step, model):
 
     clean_up = (
         getattr(state["swapper"], "reset", None),
-        kept_outputs,
+        _kept_outputs_again,
         _checkpoint_buffers_again if step.get("full") else None,
         _empty_cache,
         peaks,
