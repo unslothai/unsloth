@@ -168,6 +168,25 @@ def test_the_server_asks_torch_itself_when_the_helper_disagrees(installed, monke
     assert loaded == [1]
 
 
+def test_the_helper_ignores_files_in_the_folder_the_server_was_started_from(monkeypatch, tmp_path):
+    installed_here, started_from = tmp_path / "site", tmp_path / "project"
+    installed_here.mkdir()
+    started_from.mkdir()
+    (installed_here / "torch.py").write_text(
+        "from types import SimpleNamespace\n"
+        "__version__ = '2.14.0+cu130'\n"
+        "cuda = SimpleNamespace(is_available = lambda: True, device_count = lambda: 1)\n"
+    )
+    for name in ("json.py", "torch.py"):
+        (started_from / name).write_text("raise SystemExit('ran a file of the user')")
+    monkeypatch.setenv("PYTHONPATH", str(installed_here))
+    monkeypatch.chdir(started_from)
+    facts = SimpleNamespace(
+        __version__ = "2.14.0+cu130", cuda = SimpleNamespace(device_count = lambda: 1)
+    )
+    assert torch_facts.torch_agrees_in_a_helper(facts)
+
+
 def test_video_loads_torch_even_while_a_helper_is_asked(installed, monkeypatch):
     installed("2.14.0+cu130", CUDA, [CARD])
     answer, loaded = threading.Event(), threading.Event()

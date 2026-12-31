@@ -62,8 +62,10 @@ def unloaded_torch() -> Optional[Any]:
     )
 
 
-# Same answers as _Facts below; a refused or broken torch leaves with an error.
+# `-c` puts the user's folder first on sys.path, where their own json.py or torch/ would win.
 _ASK_TORCH_SCRIPT = """
+import sys
+sys.path[:] = [entry for entry in sys.path if entry]
 import json, torch
 cuda, xpu = torch.cuda.is_available(), getattr(torch, "xpu", None)
 print("TORCH " + json.dumps([torch.__version__, cuda, torch.cuda.device_count() if cuda else 0, bool(xpu and xpu.is_available())]))
