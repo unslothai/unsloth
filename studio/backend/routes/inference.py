@@ -6567,7 +6567,13 @@ class _LlamaUpstream:
         body,
         path: Optional[str] = None,
     ):
-        from core.inference.llama_cpp import with_current_reasoning_budget
+        from core.inference.llama_cpp import (
+            with_adapter_after_base_replies,
+            with_current_reasoning_budget,
+        )
+
+        if (path or self._path).endswith("/completions"):
+            body = with_adapter_after_base_replies(self._backend, body)
         if (path or self._path) != "/v1/chat/completions":
             return body
         return with_current_reasoning_budget(self._backend, body)
@@ -41674,6 +41680,7 @@ async def produce_openai_chat_completions(
                 )
                 yield from llama_backend.generate_chat_completion_with_tools(
                     mcp_match_exchange = _gguf_mcp_exchange,
+                    **_gguf_base_model_fields(payload, llama_backend),
                     reasoning_provenance = _gguf_think_prov,
                     live_permissions = gguf_live_permissions,
                     instruction_anchor_ids = skill_instruction_ids,
@@ -42651,6 +42658,7 @@ async def produce_openai_chat_completions(
             _seed = _choice_seed(payload.seed, choice_index, negative_is_random = True)
             return llama_backend.generate_chat_completion(
                 reasoning_provenance = _gguf_think_prov,
+                **_gguf_base_model_fields(payload, llama_backend),
                 messages = gguf_messages,
                 image_b64 = image_b64,
                 temperature = payload.temperature,
@@ -58167,6 +58175,11 @@ def _response_format_beside_tools(payload, tools):
     return _extract_response_format(payload)
 
 
+def _gguf_base_model_fields(payload, llama_backend) -> dict:
+    from core.inference.llama_cpp import base_model_fields
+    return base_model_fields(llama_backend, getattr(payload, "use_adapter", None))
+
+
 def _build_openai_passthrough_body(
     payload,
     backend_ctx = None,
@@ -58229,6 +58242,7 @@ def _build_openai_passthrough_body(
     )
     # A GBNF constrains from token one, so with a pre-opened think block output is reasoning_content.
     body.update(_raw_grammar_fields(payload))
+    body.update(_gguf_base_model_fields(payload, llama_backend))
     if _continue_final_message(payload, thought = True):
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True

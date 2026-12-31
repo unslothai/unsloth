@@ -446,6 +446,114 @@ def test_the_lora_scan_names_each_adapter_gguf_for_the_chat_picker(tmp_path, bas
     assert "gguf_adapter" in models_routes.LoRAInfo.model_fields
 
 
+_OFF, _ON = [{"id": 0, "scale": 0.0}], [{"id": 0, "scale": 1.0}]
+
+
+def _scales_sent(monkeypatch, real, turns, **request):
+    """The adapter scales of every request that reaches llama-server, for these values of use_adapter."""
+    from .test_gguf_chat_literal_think_tags import _post, _ThinkingGguf
+
+    backend = _ThinkingGguf(real)
+    backend.gguf_lora = real.gguf_lora
+    backend.count_chat_tokens = lambda *args, **kwargs: 12
+    sent = []
+    stream = real._stream_with_retry
+
+    def record(client, url, body, *args, **kwargs):
+        sent.append(body.get("lora"))
+        return stream(client, url, body, *args, **kwargs)
+
+    monkeypatch.setattr(real, "_stream_with_retry", record)
+    for use_adapter in turns:
+        _post(monkeypatch, backend, use_adapter = use_adapter, **request)
+    return sent
+
+
+@pytest.mark.parametrize("extra", [None, ["--lora", "own.gguf"]])
+@pytest.mark.parametrize("tools", [False, True])
+def test_a_base_reply_runs_without_the_adapter(monkeypatch, tools, extra):
+    from .test_gguf_chat_literal_think_tags import _llama_server, _sse
+
+    real = _llama_server(monkeypatch, [_sse({"content": "answer"}), "data: [DONE]\n"])
+    real._gguf_lora_path, real._extra_args = "/runs/trained.gguf", extra
+    turns = [None, True, False, True, None]
+    # After a base reply every request names its scale; the caller's own adapters keep theirs.
+    after = None if extra else _ON
+    assert _scales_sent(monkeypatch, real, turns, tools = tools) == [None, None, _OFF, after, after]
+    # A server started later holds no base reply.
+    real._process = object()
+    assert _scales_sent(monkeypatch, real, [True], tools = tools) == [None]
+    real._gguf_lora_path = None
+    assert _scales_sent(monkeypatch, real, [False], tools = tools) == [None]
+
+
+def test_a_base_reply_keeps_the_adapter_off_through_its_tool_calls(monkeypatch):
+    from .test_no_progress_tool_results import _call, _done, _make_backend, _run, _sse
+
+    sent = []
+    # The last call has used up the turns, so the reply comes from the request without tools.
+    streams = [[_call("a"), _done()], [_call("b"), _done()], [_sse({"content": "Done"}), _done()]]
+    backend = _make_backend(monkeypatch, streams, sent)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *args, **kwargs: "found")
+    _run(backend, max_tool_iterations = 2, lora = _OFF)
+    assert [body.get("lora") for body in sent] == [_OFF] * 3
+    assert "tools" in sent[1] and sent[2].get("tool_choice", "none") == "none"
+
+
+def test_a_base_reply_is_sent_again_without_the_adapter_after_a_server_restart(monkeypatch):
+    import httpx
+
+    from .test_gguf_chat_literal_think_tags import _llama_server, _sse
+
+    real, sent = _llama_server(monkeypatch, [_sse({"content": "hi"}), "data: [DONE]\n"]), []
+    stream = real._stream_with_retry
+
+    def crash_once(client, url, body, *args, **kwargs):
+        sent.append(body.get("lora"))
+        if len(sent) == 1:
+            raise httpx.ConnectError("gone")
+        return stream(client, url, body, *args, **kwargs)
+
+    monkeypatch.setattr(real, "_stream_with_retry", crash_once)
+    monkeypatch.setattr(real, "_respawn_if_dead", lambda: True)
+    list(real.generate_chat_completion([{"role": "user", "content": "hi"}], lora = _OFF))
+    assert sent == [_OFF, _OFF]
+
+
+def test_a_chat_with_base_replies_is_not_kept_for_the_next_load(monkeypatch, tmp_path):
+    from . import test_llama_cpp_slot_resume as slots
+
+    slots._fake_disk(monkeypatch)
+    backend = slots._resume_backend(tmp_path)
+    reply = slots._Resp(200, {"n_saved": 40, "n_written": 100})
+    monkeypatch.setattr(slots.llama_cpp.httpx, "post", lambda *args, **kwargs: reply)
+    assert backend.save_slots_for_resume() is not None
+    backend._base_reply_process = backend._process
+    assert backend.save_slots_for_resume() is None
+
+
+def test_a_base_reply_is_passed_on_to_the_server_without_the_adapter():
+    import routes.inference as inference_routes
+    from models.inference import ChatCompletionRequest
+
+    backend = SimpleNamespace(gguf_lora = "trained.gguf", _process = object(), _extra_args = None)
+    ask = {"messages": [{"role": "user", "content": "hi"}]}
+
+    def fields(**request):
+        return inference_routes._gguf_base_model_fields(
+            ChatCompletionRequest(**ask, **request), backend
+        )
+
+    assert fields() == fields(use_adapter = True) == {}
+    upstream = object.__new__(inference_routes._LlamaUpstream)
+    upstream._backend, upstream._path = backend, "/v1/chat/completions"
+    assert upstream._with_current_budget({"n": 1}) == {"n": 1}
+    assert fields(use_adapter = False) == {"lora": _OFF}
+    assert upstream._with_current_budget({"lora": _OFF}) == {"lora": _OFF}
+    assert upstream._with_current_budget({"n": 1}) == {"n": 1, "lora": _ON}
+    assert upstream._with_current_budget({"content": "x"}, "/tokenize") == {"content": "x"}
+
+
 def test_the_adapter_only_refusal_points_at_the_chat_picker():
     from utils.models.gguf_lora import missing_base_refusal
 
