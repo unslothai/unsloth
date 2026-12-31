@@ -6048,8 +6048,8 @@ export function ImagesPage({
       pickGuard.cancel();
       pickToast.dismissAll();
       leaveCloud();
-      if (args.trigger.trim()) replacePrompt(useImageWorkflowStore.getState().workflow, args.trigger.trim());
-      setPageMode("create");
+      if (args.trigger.trim()) replacePrompt("create", args.trigger.trim());
+      setWorkflow("create");
       const revert: PickRevert = quantRevert.current ?? { prev: quant, steps, guidance };
       quantRevert.current = revert;
       setPickInFlight(quantRevert.current !== null);
@@ -6098,7 +6098,7 @@ export function ImagesPage({
       quant,
       replacePrompt,
       revertPick,
-      setPageMode,
+      setWorkflow,
     ],
   );
   const deployFromVideo = useImageWorkflowStore((s) => s.pendingDeploy);
@@ -7437,6 +7437,9 @@ export function ImagesPage({
   useEffect(() => {
     if (supported === null || pageMode !== "create") return;
     if (supported.includes(workflow)) return;
+    // A deploy opened Create: the tools of the model it replaces, in use or just gone, do not count.
+    const replaced = (pickInFlight && pendingDeploy.current) || supported !== useImageWorkflowStore.getState().supported;
+    if (workflow === "create" && replaced) return;
     const tool = toolForModel(workflow, supported, { hasPicture: Boolean(initImage), autoPicked });
     if (!tool) return;
     if (initImage && toolForPicture(workflow, supported)) {
@@ -7444,7 +7447,7 @@ export function ImagesPage({
       setPrompts((now) => (now[workflow].trim() ? { ...now, [workflow]: "", [tool]: now[workflow] } : now));
     }
     autoPickWorkflow(tool);
-  }, [supported, workflow, autoPicked, autoPickWorkflow, pageMode, initImage, sources]);
+  }, [supported, workflow, autoPicked, autoPickWorkflow, pageMode, initImage, sources, pickInFlight]);
 
   const activeWorkflowTab =
     WORKFLOW_TABS.find((t) => t.id === workflow) ?? WORKFLOW_TABS[0];
@@ -8368,7 +8371,7 @@ export function ImagesPage({
     startRun("image");
     setWorkflow("create");
     const ownLoras = lorasFromRecipe(image.loras);
-    const sameModel = !image.model || image.model === (status?.display_repo_id ?? status?.repo_id);
+    const sameModel = image.model_kind !== "connection" && recipeModelToReload(image, status, ggufQuantLabel) === null;
     setEnhanceQueued({
       workflow: "upscale",
       prompt: image.prompt,

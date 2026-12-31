@@ -1129,10 +1129,12 @@ export async function uploadDiffusionDataset(
   name: string,
   files: File[],
   createOnly = false,
+  replaceCaptions = false,
 ): Promise<DiffusionDatasetUploadResult> {
   const form = new FormData();
   form.append("name", name);
   form.append("create_only", createOnly ? "true" : "false");
+  form.append("replace_captions", replaceCaptions ? "true" : "false");
   for (const f of files) form.append("files", f);
   return parseJson(
     await authFetch("/api/train/diffusion/dataset", { method: "POST", body: form }),
@@ -1160,6 +1162,8 @@ export interface DiffusionDatasetImages {
   name: string;
   path: string;
   images: DiffusionDatasetImageRecord[];
+  caption_files?: string[];
+  metadata_names?: string[];
 }
 
 export async function listDiffusionDatasetImages(
