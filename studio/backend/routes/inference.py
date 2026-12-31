@@ -64813,6 +64813,10 @@ async def enqueue_diffusion_image(
         raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
     if expect_model is not None:
         _require_expected_image_model(status, expect_model)
+    if request.loras is None:
+        # Omitted means the load's adapters: those of now, not of the load that is there at the job's turn.
+        loras = [LoraSpec(id = i, weight = w) for i, w in _load_lora_defaults(status)]
+        request = request.model_copy(update = {"loras": loras})
     _note_image_account()
     queue = _get_image_queue()
     try:
