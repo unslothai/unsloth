@@ -30380,7 +30380,7 @@ class LlamaCppBackend:
         return build
 
     def _nemochonk_drafter_slows_an_m5(self) -> bool:
-        """M5 (measured on Max): checking two drafted tokens takes twice as long as writing one. Without the drafter: 1.08x."""
+        """Measured on an M5 Max, where the drafter is slower than no speculation."""
         name = _model_file_name(getattr(self, "_gguf_path", None))
         return name.startswith("nemochonk-nano-95b") and "ud-iq2_xxs" in name and _apple_m5()
 
