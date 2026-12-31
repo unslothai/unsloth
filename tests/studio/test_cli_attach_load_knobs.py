@@ -1061,8 +1061,10 @@ def test_explicit_tensor_disable_clears_an_arch_gated_fallback(monkeypatch, caps
     assert "unloads the current model" in capsys.readouterr().out
 
 
-def test_switching_into_manual_is_still_a_change(monkeypatch, capsys):
-    server = FakeServer([dict(RESIDENT)], _gguf_status(gpu_memory_mode = "auto")).install(monkeypatch)
+@pytest.mark.parametrize("cards, reloads", [(1, False), (2, True), (None, True)])
+def test_manual_without_a_layer_count_is_what_one_gpu_runs(monkeypatch, capsys, cards, reloads):
+    status = _gguf_status(gpu_memory_mode = "auto", gpu_card_count = cards)
+    server = FakeServer([dict(RESIDENT)], status).install(monkeypatch)
 
     start_cli._resolve_model(
         BASE,
@@ -1071,8 +1073,8 @@ def test_switching_into_manual_is_still_a_change(monkeypatch, capsys):
         start_cli.LoadOptions(gpu_memory_mode = "manual", supplied = frozenset({"gpu_memory_mode"})),
     )
 
-    assert server.loads[0]["force_reload"] is True
-    assert "unloads the current model" in capsys.readouterr().out
+    assert server.loads[0].get("force_reload", False) is reloads
+    assert ("unloads the current model" in capsys.readouterr().out) is reloads
 
 
 def test_no_status_and_one_loaded_model_still_works(monkeypatch):

@@ -3,7 +3,20 @@
 
 // ModelConfigPage seeds state once per mount: key it on the live config, or Apply writes stale values.
 
+import { GPU_LAYERS_AUTO, plannedGpuMemoryMode } from "../../chat/lib/gpu-placement.ts";
+import { parseGpuLayersOverride } from "../../chat/lib/llama-extra-args-normalize.ts";
 import type { PerModelConfig } from "./per-model-config";
+
+function plannedMode(config: PerModelConfig): "auto" | "manual" {
+  const mode = config.gpuMemoryMode ?? "auto";
+  const typed = parseGpuLayersOverride(config.llamaExtraArgs);
+  if (typed.kind === "invalid") return mode;
+  return plannedGpuMemoryMode(
+    mode,
+    typed.kind === "value" ? typed.layers : (config.gpuLayers ?? GPU_LAYERS_AUTO),
+    config.selectedGpuIds,
+  );
+}
 
 export function gpuFieldsSignature(config: PerModelConfig): string {
   const gpuSelection =
@@ -17,7 +30,7 @@ export function gpuFieldsSignature(config: PerModelConfig): string {
             : (config.selectedGpuIndexKind ?? "deferred"),
         ].join("@");
   return [
-    config.gpuMemoryMode ?? "auto",
+    plannedMode(config),
     config.gpuLayers == null || config.gpuLayers < 0 ? -1 : config.gpuLayers,
     config.nCpuMoe ?? 0,
     gpuSelection,

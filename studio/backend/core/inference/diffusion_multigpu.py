@@ -696,7 +696,10 @@ def _free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
 
         from utils.hardware import trusted_mem_get_info
 
-        free, total = trusted_mem_get_info(int(ordinal), module = torch.cuda)
+        from .diffusion_device import planned_mem_get_info
+
+        live = functools.partial(trusted_mem_get_info, module = torch.cuda)
+        free, total = planned_mem_get_info(live, int(ordinal))
         return int(free) // (1 << 20), int(total) // (1 << 20)
     except Exception:  # noqa: BLE001
         return None, None

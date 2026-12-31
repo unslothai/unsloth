@@ -26,6 +26,7 @@ import {
   OPTIMIZER_OPTIONS,
 } from "@/config/training";
 import {
+  shownWarmupSteps,
   trainerHooksSupported,
   trainsOnGguf,
   useTrainingConfigStore,
@@ -124,7 +125,7 @@ export function TrainingHyperparametersSection({
       batchSize: state.batchSize,
       gradientAccumulation: state.gradientAccumulation,
       weightDecay: state.weightDecay,
-      warmupSteps: state.warmupSteps,
+      warmupSteps: shownWarmupSteps(state),
       saveSteps: state.saveSteps,
       saveTotalLimit: state.saveTotalLimit,
       asyncCheckpoint: state.asyncCheckpoint,

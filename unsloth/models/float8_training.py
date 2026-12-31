@@ -2097,6 +2097,7 @@ def _fp8_compute_dtype(model):
 
 def _fp8_linear_to_16bit(module, dtype):
     from ..kernels.fp8 import _blockwise_weight_dequant_any_shape, weight_dequant
+    from .loader_utils import _float8_tensor_linear_forward
 
     with torch.inference_mode(False), torch.no_grad():
         # weight_dequant assumes 128x128 unless a forward tagged the scale; FP8Linear keeps its own block_size.
@@ -2105,10 +2106,10 @@ def _fp8_linear_to_16bit(module, dtype):
             dense = module.weight.dequantize().to(dtype)
             module.__dict__.pop("_unsloth_lora_add", None)
             forward = module.__dict__.get("forward")
-            if getattr(forward, "__name__", None) == "_float8_tensor_linear_forward":
+            if getattr(forward, "__func__", None) is _float8_tensor_linear_forward:
                 del module.__dict__["forward"]
             hooked = module.__dict__.get("_old_forward")
-            if getattr(hooked, "__name__", None) == "_float8_tensor_linear_forward":
+            if getattr(hooked, "__func__", None) is _float8_tensor_linear_forward:
                 module._old_forward = types.MethodType(torch.nn.Linear.forward, module)
         elif block is not None:
             dense = _blockwise_weight_dequant_any_shape(
@@ -3529,6 +3530,8 @@ def _enable_tp_fp8_lora(model, recipe, kernels, is_hp, allow_cpu):
             continue
         attach = kernels.attach_int8_lora_base if int8 else kernels.attach_fp8_lora_base
         attach(local, offload = False)
+        if int8:
+            local._unsloth_lora_add = types.MethodType(kernels.int8_lora_add, local)
         bases.append(local)
         converted.append(name)
     owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(bases)
