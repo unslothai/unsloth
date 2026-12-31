@@ -457,9 +457,7 @@ def _media_busy(owner: str) -> tuple[bool, bool]:
 def media_load_need_mib(kind: str, request: Any, gpu_ordinal: Optional[int]) -> Optional[MediaNeed]:
     """MiB a media load holds, from disk files; None if unknown or automatic on several GPUs."""
     try:
-        from utils.hardware.hardware import get_parent_visible_gpu_ids
-
-        parent = list(get_parent_visible_gpu_ids() or ()) or _gpus_without_parent_ids()
+        parent = _media_gpu_ids()
         alike = None
         if gpu_ordinal is None:
             alike = _alike_cards_without_torch() if len(parent) > 1 else None
@@ -1340,13 +1338,18 @@ def _alike_cards_without_torch() -> Optional[dict[int, dict]]:
     return _pool_without_torch() if torch_absent() and auto_cuda_ranking_possible() else None
 
 
-def _gpus_without_parent_ids() -> list[int]:
+def _media_gpu_ids() -> list[int]:
     from core.inference.torch_free import torch_absent
-    return list((_pool_without_torch() if torch_absent() else _intel_pool()) or ())
+    from utils.hardware.hardware import get_parent_visible_gpu_ids
+
+    if not torch_absent() and (intel := _intel_pool()):
+        return list(intel)
+    parent = list(get_parent_visible_gpu_ids() or ())
+    return parent or (list(_pool_without_torch() or ()) if torch_absent() else [])
 
 
 def _intel_pool() -> Optional[dict[int, dict]]:
-    """The one Intel GPU PyTorch sees. Several stay unpriced: the chat engine numbers them its own way."""
+    """The one Intel GPU PyTorch sees, under the chat engine's number; None when that number is ambiguous."""
     from utils.hardware import DeviceType, get_device
 
     torch = sys.modules.get("torch")
@@ -1354,20 +1357,27 @@ def _intel_pool() -> Optional[dict[int, dict]]:
         return None
     from core.inference.diffusion_memory import _is_wsl2, _xpu_memory
     from core.inference.host_pinning import xpu_is_integrated
+    from core.inference.llama_cpp import LlamaCppBackend
     from utils.hardware.hardware import get_parent_visible_gpu_ids
 
     if torch.xpu.device_count() != 1:
         return None
+    integrated = xpu_is_integrated()
+    # Only Linux says how much of the shared RAM is free.
+    if integrated and (not sys.platform.startswith("linux") or _is_wsl2()):
+        return None
     free, total = _xpu_memory()
     if free is None or not total:
         return None
+    # The chat engine reports a total of 0 for integrated graphics.
+    alike = [card[0] for card in LlamaCppBackend._get_gpu_memory() if (card[2] <= 0) == integrated]
+    if len(alike) > 1:
+        return None
+    gpu = int(alike[0]) if alike else next(iter(get_parent_visible_gpu_ids() or ()), 0)
     row: dict[str, Any] = {"free_mib": free, "total_mib": total}
-    if xpu_is_integrated():
-        # Only Linux says how much of the shared RAM is free.
-        if not sys.platform.startswith("linux") or _is_wsl2():
-            return None
+    if integrated:
         row["apu_pool"] = True
-    return {next(iter(get_parent_visible_gpu_ids() or ()), 0): row}
+    return {gpu: row}
 
 
 def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:

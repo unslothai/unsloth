@@ -10,6 +10,7 @@ import pytest
 
 from core.inference import diffusion_engine_router, diffusion_memory, gpu_residency, torch_free
 from core.inference.diffusion import DiffusionBackend
+from core.inference.llama_cpp import LlamaCppBackend, _net_of_other_models_vram
 from utils.hardware import hardware
 
 from .test_one_model_at_a_time_without_torch import studio  # noqa: F401
@@ -32,6 +33,7 @@ def intel(studio, monkeypatch):  # noqa: F811
         platform = "linux",
         wsl = False,
         cards = 1,
+        chat_sees = None,
     ):
         xpu = SimpleNamespace(
             is_available = lambda: True,
@@ -59,6 +61,10 @@ def intel(studio, monkeypatch):  # noqa: F811
             monkeypatch.setattr(
                 module, "sys", SimpleNamespace(platform = platform, modules = sys.modules)
             )
+        rows = chat_sees or [(0, free, 0 if device_id == METEOR_LAKE else total)]
+        monkeypatch.setattr(
+            LlamaCppBackend, "_get_gpu_memory", staticmethod(lambda *_a, **_k: rows)
+        )
         monkeypatch.setattr(diffusion_memory, "_is_wsl2", lambda: wsl)
         monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: available)
         monkeypatch.setattr(diffusion_memory, "_cgroup_available_memory_mib", lambda: None)
@@ -94,6 +100,8 @@ def test_both_stay_loaded_when_they_fit(intel, pc, mode, first, second):
         {**LAPTOP, "platform": "win32", "free": 53_400},
         {**LAPTOP, "wsl": True, "free": 53_400},
         {**CARD, "cards": 2},
+        # PyTorch sees one card, the chat engine two: which one holds the picture model is unknown.
+        {**CARD, "chat_sees": [(0, 23_000, 24_000), (1, 15_000, 16_000)]},
     ],
 )
 def test_the_chat_model_makes_room_when_they_do_not_fit(intel, pc):
@@ -111,3 +119,17 @@ def test_shared_ram_keeps_a_reserve_for_the_pc(intel):
         intel(**{**LAPTOP, "free": 1_000, "available": available})
         price = gpu_residency.MediaNeed(need, weights_mib = WEIGHTS, headroom_mib = 1000, kind = "image")
         assert gpu_residency.can_load_alongside("diffusion", price)[0] is fits
+
+
+@pytest.mark.parametrize("parent", [[], [0]])
+def test_the_card_has_the_chat_engine_s_number(intel, monkeypatch, parent):
+    rows = [(0, 30_000, 0), (1, 23_000, 24_000)]  # the CPU's graphics are listed first
+    studio = intel(**CARD, chat_sees = rows)
+    monkeypatch.setattr(hardware, "get_parent_visible_gpu_ids", lambda: parent)
+    assert studio.load("image").status_code == 200
+    held, later = gpu_residency.media_held_mib(), gpu_residency.media_unallocated_mib()
+    assert set(held) == set(later) == set(gpu_residency._free_mib_by_gpu()[0]) == {1}
+    left = _net_of_other_models_vram(rows, held, later)
+    assert left[0] == rows[0] and left[1][1] < 23_000
+    assert studio.load("chat").status_code == 200
+    assert studio.loaded() == BOTH
