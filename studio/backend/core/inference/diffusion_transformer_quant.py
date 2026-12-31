@@ -3066,6 +3066,78 @@ def _hop_loop(modules: list, fn: Callable[[Any], None], _up: Callable[[Any], Any
                     pending[0].to(home)
 
 
+def _runtime_leftovers(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str],
+    baked_excludes: Any,
+    min_features: int,
+) -> tuple[tuple, list]:
+    runtime = runtime_quant_tokens_for_scheme(scheme, family)
+    if not runtime or not isinstance(baked_excludes, (list, tuple)):
+        return (), []
+    tokens = tuple(t for t in runtime if t in baked_excludes)
+    if not tokens:
+        return (), []
+    import torch
+
+    from .diffusion_quant_pad import is_quantized_linear
+
+    keep = make_filter_fn(
+        min_features,
+        exclude_name_tokens = exclude_tokens_for_scheme(scheme, family) + ("lora_",),
+        require_bf16 = True,
+    )
+    return tokens, [
+        (name, module)
+        for name, module in transformer.named_modules()
+        if isinstance(module, torch.nn.Linear)
+        and any(tok in name.lower() for tok in tokens)
+        and not is_quantized_linear(module)
+        and keep(module, name)
+    ]
+
+
+# What the rest of a load and a first picture take beside the weights.
+_RUNTIME_QUANT_RESERVE_MIB = 4096
+
+
+def raise_if_no_ram_for_runtime_quant(
+    transformer: Any,
+    scheme: str,
+    family: Optional[str],
+    baked_excludes: Any,
+    *,
+    min_features: int = DEFAULT_MIN_LINEAR_FEATURES,
+) -> None:
+    """MemoryError before the layers a file keeps in 16 bit become 8-bit copies in RAM.
+
+    Until then they are clean pages of the file, which cost nothing; Linux ends the whole server when the copies do not fit."""
+    names = {
+        name
+        for name, _module in _runtime_leftovers(
+            transformer, scheme, family, baked_excludes, min_features
+        )[1]
+    }
+    layout = streamed_weight_only_layout(scheme, family)
+    if layout:
+        streamed = tuple(layout["weight_only_name_tokens"])
+        names.update(_modulation_fqns(transformer, streamed, min_features, quantized = False))
+    weights = [transformer.get_submodule(name).weight for name in names]
+    need = sum(w.numel() for w in weights if w.device.type == "cpu") >> 20
+    if not need:
+        return
+    from .diffusion_memory import _allocatable_host_memory_mib
+
+    free = _allocatable_host_memory_mib()
+    if free is None or free >= need + _RUNTIME_QUANT_RESERVE_MIB:
+        return
+    raise MemoryError(
+        f"it needs {(need + _RUNTIME_QUANT_RESERVE_MIB) / 1024:.1f} GB of free system memory and {free / 1024:.1f} GB "
+        "are free; a GGUF build of the model needs less"
+    )
+
+
 def quantize_runtime_leftovers(
     transformer: Any,
     scheme: str,
@@ -3076,34 +3148,13 @@ def quantize_runtime_leftovers(
     device: Any = None,
     logger: Any = None,
 ) -> int:
-    runtime = runtime_quant_tokens_for_scheme(scheme, family)
-    if not runtime or not isinstance(baked_excludes, (list, tuple)):
-        return 0
-    tokens = tuple(t for t in runtime if t in baked_excludes)
-    if not tokens:
+    tokens, targets = _runtime_leftovers(transformer, scheme, family, baked_excludes, min_features)
+    if not targets:
         return 0
     import time
 
-    import torch
     from torchao.quantization import quantize_
 
-    from .diffusion_quant_pad import is_quantized_linear
-
-    keep = make_filter_fn(
-        min_features,
-        exclude_name_tokens = exclude_tokens_for_scheme(scheme, family) + ("lora_",),
-        require_bf16 = True,
-    )
-    targets = [
-        (name, module)
-        for name, module in transformer.named_modules()
-        if isinstance(module, torch.nn.Linear)
-        and any(tok in name.lower() for tok in tokens)
-        and not is_quantized_linear(module)
-        and keep(module, name)
-    ]
-    if not targets:
-        return 0
     config = _make_quant_config(scheme)
     t0 = time.perf_counter()
     _hop_each(

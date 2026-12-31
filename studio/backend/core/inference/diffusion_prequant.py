@@ -2664,8 +2664,21 @@ def load_prequantized_transformer(
             apply_zero_row_guard,
             quantize_runtime_leftovers,
             quantize_streamed_weight_only,
+            raise_if_no_ram_for_runtime_quant,
         )
 
+        try:
+            raise_if_no_ram_for_runtime_quant(
+                transformer,
+                scheme,
+                metadata.get("family") or family,
+                metadata.get("exclude_name_tokens"),
+                min_features = int(metadata.get("min_features") or min_features or 512),
+            )
+        except MemoryError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - uncounted: the load goes on as before
+            _warn(logger, f"{scheme}:RAM check", exc)
         # Must run before padding, which reparents Linears.
         try:
             quantize_runtime_leftovers(

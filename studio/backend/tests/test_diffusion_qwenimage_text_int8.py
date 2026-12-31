@@ -319,3 +319,36 @@ def test_local_prequant_cache_key_follows_the_switch(monkeypatch):
     assert on != off
     assert "add_q_proj" in off_tokens and "add_q_proj" not in on_tokens
     assert resident != on and resident == off and resident_tokens == off_tokens
+
+
+def _ram_check(model, monkeypatch, free_mib):
+    import core.inference.diffusion_memory as dm
+
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda *a, **k: free_mib)
+    baked = list(exclude_tokens_for_scheme(TQ_INT8, "qwen-image", baked = True))
+    tq.raise_if_no_ram_for_runtime_quant(model, TQ_INT8, "qwen-image", baked)
+
+
+def test_no_8_bit_copies_without_the_ram_for_them(monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    monkeypatch.setattr(tq, "_RUNTIME_QUANT_RESERVE_MIB", 100)
+    model = _tiny_qwen_like(torch)
+    baked = list(exclude_tokens_for_scheme(TQ_INT8, "qwen-image", baked = True))
+    was = {name: module.weight for name, module in model.named_modules() if hasattr(module, "weight")}
+    copies = [m.weight for _n, m in tq._runtime_leftovers(model, TQ_INT8, "qwen-image", baked, 512)[1]]
+    need = sum(w.numel() for w in copies) >> 20  # one byte per weight
+    assert need >= 3
+    with pytest.raises(MemoryError, match = "GB of free system memory and .* GGUF"):
+        _ram_check(model, monkeypatch, 100 + need - 1)
+    assert all(model.get_submodule(name).weight is weight for name, weight in was.items())
+    _ram_check(model, monkeypatch, 4096)
+    _ram_check(model, monkeypatch, None)  # unreadable: as before
+
+
+def test_the_ram_check_counts_what_stays_in_ram_only(monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("torchao")
+    _ram_check(_tiny_qwen_like(torch).to("meta"), monkeypatch, 1)  # stands for layers on the card
+    with tq.int8_text_stream_scope(False):
+        _ram_check(_tiny_qwen_like(torch), monkeypatch, 1)  # the layers stay 16 bit, in their file
