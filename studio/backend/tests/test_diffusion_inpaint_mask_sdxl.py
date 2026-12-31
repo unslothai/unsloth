@@ -189,8 +189,10 @@ def test_mask_blur_feathers_the_render_into_the_source(backend, monkeypatch):
     src = np.asarray(_source(), dtype = np.float64)
     assert int(np.abs(img[:8, :8] - src[:8, :8]).max()) <= 2
     assert int(np.abs(raw[0][:8, :8] - src[:8, :8]).max()) > 2
-    outside = np.asarray(_mask()) == 0
-    assert np.array_equal(ref[outside], src[outside])
+    # Beyond the 24 px strip around the mask at (40, 48, 72, 80).
+    beyond = np.ones((SIZE, SIZE), bool)
+    beyond[22:106, 14:98] = False
+    assert np.array_equal(ref[beyond], src[beyond])
     m = (np.asarray(_mask().filter(ImageFilter.GaussianBlur(8)), dtype = np.float64) / 255.0)[
         ..., None
     ]

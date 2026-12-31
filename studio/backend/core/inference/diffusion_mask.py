@@ -40,64 +40,87 @@ def extend_fade(mask: Any) -> Any:
     return ImageChops.darker(mask, ImageOps.invert(near.filter(spread)))
 
 
-def match_join(image: Any, source: Any, mask: Any) -> Any:
-    """Decoding shifts colours by a few levels: takes that off the new area beside the join, or a smooth sky shows it."""
+def _strip_around(mask: Any, reach: int) -> Any:
+    """The mask with a strip outside it that fades out: a model draws a little beyond its mask."""
+    from PIL import ImageChops, ImageFilter
+
+    spread = ImageFilter.BoxBlur(max(1, reach // 2))
+    marked = mask.point(lambda v: 255 if v else 0)
+    wide = marked.filter(spread).point(lambda v: 255 if v else 0)
+    return ImageChops.lighter(mask, wide.filter(spread))
+
+
+def _match_colours(image: Any, source: Any, weight: Any) -> Any:
+    """Takes the decoder's colour shift, read where ``weight`` is black, off the new area."""
     import numpy as np
     from PIL import Image
 
-    cell, reach, limit = 8, 4, 16
-    box = mask.getbbox()
-    if box is None:
-        return image
-    # The colours are read up to two windows away from the new area.
-    edge = 2 * (reach + 1) * cell
-    box = (max(0, box[0] - edge), max(0, box[1] - edge), box[2] + edge, box[3] + edge)
-    box = (*box[:2], min(image.width, box[2]), min(image.height, box[3]))
-    width, height = box[2] - box[0], box[3] - box[1]
-    small = (-(-width // cell), -(-height // cell))
-    new = np.asarray(mask.crop(box)) > 0
-    known, render, shift = ~new, [], []
-    for drawn, own in zip(image.crop(box).split(), source.crop(box).split()):
-        render.append(np.asarray(drawn).astype(np.int16))
-        shift.append(np.asarray(own) - render[-1])
-        # A larger difference is another picture, not the decoder.
-        known &= np.abs(shift[-1]) <= limit
+    # 8 px cells: texture averages out, a shift stays.
+    small = (-(-image.width // 8), -(-image.height // 8))
 
     def resized(plane: Any, size: tuple[int, int], how: Any) -> Any:
         return np.asarray(Image.fromarray(plane.astype(np.float32)).resize(size, how))
 
-    planes = [*(plane * known for plane in shift), known, ~new]
-    sums = np.stack([resized(plane, small, Image.BOX) for plane in planes])
-    for axis in (1, 2, 1, 2):
-        ends = [(0, 0)] * 3
-        ends[axis] = (reach, reach)
-        windows = np.lib.stride_tricks.sliding_window_view(
-            np.pad(sums, ends, mode = "edge"), 2 * reach + 1, axis
-        )
-        sums = windows.mean(-1)
-    known, kept = sums[3], np.maximum(sums[4], 1e-6)
-    # Beside a join that is mostly another picture nothing is matched.
-    trust = np.clip(known / kept * 4 - 2, 0, 1) * np.clip(kept * 4, 0, 1)
-    near = sums[:3] / np.maximum(known, 1e-6) * trust
+    def around(values: Any, reach: int = 8) -> Any:
+        for axis in (0, 1, 0, 1):
+            ends = [(0, 0)] * values.ndim
+            ends[axis] = (reach, reach)
+            padded = np.pad(values, ends, mode = "edge")
+            windows = np.lib.stride_tricks.sliding_window_view(padded, 2 * reach + 1, axis)
+            values = windows.mean(-1)
+        return values
+
+    kept = resized(np.asarray(weight) == 0, small, Image.BOX) > 0.999
+    if not kept.any():
+        return image
+    cells = [np.asarray(i.resize(small, Image.BOX)).astype(np.float32) for i in (image, source)]
+    shift = cells[1] - cells[0]
+    close = kept & (np.abs(shift).max(-1) <= 40)
+    # The cells beside the new area count most.
+    share = kept * (1 + 8 * around((~kept).astype(np.float32)))
+    offset = np.zeros(3, np.float32)
+    for _ in range(4):
+        counted = share * close
+        if not counted.any():
+            return image
+        offset = (shift * counted[..., None]).sum((0, 1)) / counted.sum()
+        rest = np.abs(shift - offset).max(-1)
+        # Cells that still differ much show another picture, not the decoder.
+        close = kept & (rest <= max(6.0, 2.5 * float(np.median(rest[kept]))))
+    rest = shift - offset
+    known = kept & (np.abs(rest).max(-1) <= 32)
+    sums = around(np.dstack([rest * known[..., None], known, kept]).astype(np.float32))
+    known, all_kept = sums[..., 3:4], np.maximum(sums[..., 4:], 1e-6)
+    trust = np.clip(known / all_kept * 4 - 2, 0, 1) * np.clip(all_kept * 4, 0, 1)
+    near = np.clip(sums[..., :3] / np.maximum(known, 1e-6), -6, 6) * trust
+    change = np.clip(offset + near, -20, 20)
     bands = []
-    for drawn, plane in zip(render, near):
-        drawn += np.rint(resized(plane, (width, height), Image.BILINEAR)).astype(np.int16) * new
-        bands.append(Image.fromarray(drawn.clip(0, 255).astype(np.uint8)))
-    out = image.copy()
-    out.paste(Image.merge("RGB", bands), box[:2])
-    return out
+    for band, plane in zip(image.split(), np.moveaxis(change, -1, 0)):
+        moved = np.asarray(band) + resized(plane, image.size, Image.BILINEAR)
+        bands.append(Image.fromarray(np.rint(moved).clip(0, 255).astype(np.uint8)))
+    return Image.merge("RGB", bands)
 
 
-def keep_outside_mask(image: Any, source: Any, mask: Any) -> Any:
-    """The redraw where the mask is white, the source itself everywhere else."""
+def keep_outside_mask(
+    image: Any,
+    source: Any,
+    mask: Any,
+    extending: bool = False,
+) -> Any:
+    """The redraw in the mask, the source elsewhere. The join lies in Extend's own strip or just around the mask."""
     from PIL import Image
 
     if not isinstance(image, Image.Image):
         return image
+    if extending:
+        weight = extend_fade(mask)
+    else:
+        # In pixels of the render: a model works in cells of 16, and its decoder smears them.
+        weight = _strip_around(mask, round(24 * source.width / image.width))
+    image = image.convert("RGB")
     if image.size != source.size:
         image = image.resize(source.size, Image.LANCZOS)
-    image = match_join(image.convert("RGB"), _opaque(source), mask)
-    return overlay_with_mask(image, source, mask)
+    return overlay_with_mask(_match_colours(image, _opaque(source), weight), source, weight)
 
 
 def mask_is_empty(mask: Any) -> bool:

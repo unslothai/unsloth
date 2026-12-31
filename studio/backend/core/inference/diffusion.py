@@ -673,7 +673,6 @@ from .diffusion_flow_shift import (
 from .diffusion_mask import (
     ONLY_MASKED_UNSUPPORTED_MSG,
     blur_mask,
-    extend_fade,
     fix_crop_overlay_scale,
     inpaint_class_accepts_padding_mask_crop,
     keep_outside_mask,
@@ -23043,9 +23042,7 @@ class DiffusionBackend:
                         # The Detailer feathers its crops itself.
                         if kept_mask.size != kept_pil.size:
                             kept_mask = kept_mask.resize(kept_pil.size, Image.NEAREST)
-                        if extending and mask_blur is None:
-                            kept_mask = extend_fade(kept_mask)
-                        soft_overlay = (kept_pil, kept_mask)
+                        soft_overlay = (kept_pil, kept_mask, extending)
 
                 if (
                     workflow in ("img2img", "inpaint", "upscale")

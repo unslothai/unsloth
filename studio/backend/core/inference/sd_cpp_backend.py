@@ -3195,6 +3195,7 @@ class _NativeRedraw:
     # The picture and its mask at their own size, to put back outside the mask.
     kept: Any = None
     kept_mask: Any = None
+    extending: bool = False
 
     @property
     def size(self) -> tuple[int, int]:
@@ -3214,7 +3215,7 @@ class _NativeRedraw:
 
         if self.mask_blur:
             return overlay_with_mask(image, self.kept, blur_mask(self.mask, self.mask_blur))
-        return keep_outside_mask(image, self.kept, self.kept_mask)
+        return keep_outside_mask(image, self.kept, self.kept_mask, self.extending)
 
 
 _REDRAW_STRENGTH = {"img2img": 0.75, "inpaint": 1.0, "upscale": 0.35}
@@ -3278,7 +3279,6 @@ def _native_redraw(
         picture_to_keep,
     )
     from core.inference.diffusion_conditioning import check_output_size
-    from core.inference.diffusion_mask import extend_fade
     from core.inference.image_color import condition_srgb
 
     source = condition_srgb(decode_b64_image(init_image, mode = "RGB"), in_place = True)
@@ -3307,8 +3307,6 @@ def _native_redraw(
         )
     if mask is not None:
         kept_mask = mask if mask.size == kept.size else mask.resize(kept.size, Image.NEAREST)
-        if extending and mask_blur is None:
-            kept_mask = extend_fade(kept_mask)
     source = _snap_to_multiple(source, multiple)
     check_output_size(fam, *source.size)
     if mask is not None and mask.size != source.size:
@@ -3321,6 +3319,7 @@ def _native_redraw(
         mask_blur = mask_blur,
         kept = kept,
         kept_mask = kept_mask,
+        extending = extending,
     )
 
 

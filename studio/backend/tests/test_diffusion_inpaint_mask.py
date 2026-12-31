@@ -409,7 +409,11 @@ def test_mask_blur_pastes_the_render_back_through_the_soft_mask(
     assert render[1] > edge[1] > source[1] and source[0] > edge[0] > render[0]
     assert out["mask_blur"] == 4
     plain = _inpaint(backend)["images"][0]
-    assert (plain.getpixel((15, 32)), plain.getpixel((16, 32))) == (source, render)
+    # Without blur the marked area is all render; the soft edge lies outside it.
+    assert plain.getpixel((16, 32)) == render
+
+
+STRIP = 24
 
 
 def _picture_job(size, hole):
@@ -430,12 +434,16 @@ def _picture_job(size, hole):
         return base64.b64encode(buf.getvalue()).decode()
 
     job = dict(prompt = "x", steps = 4, guidance = 0.0, seed = 5, strength = 1.0)
-    return dict(job, init_image = b64(picture), mask_image = b64(mask)), noise, np.asarray(mask)
+    far = np.ones((size[1], size[0]), bool)
+    x0, y0, x1, y1 = hole
+    far[max(0, y0 - STRIP - 2) : y1 + STRIP + 2, max(0, x0 - STRIP - 2) : x1 + STRIP + 2] = False
+    job.update(init_image = b64(picture), mask_image = b64(mask))
+    return job, noise, np.asarray(mask), far
 
 
-@pytest.mark.parametrize("size", [(64, 64), (75, 50)])
+@pytest.mark.parametrize("size", [(256, 256), (275, 250)])
 @pytest.mark.parametrize("only_masked", [None, True])
-def test_everything_outside_the_mask_stays_as_it_was(
+def test_the_picture_stays_as_it_was_beyond_a_strip_around_the_mask(
     fake_runtime, tmp_path, monkeypatch, size, only_masked
 ):
     import diffusers
@@ -444,13 +452,16 @@ def test_everything_outside_the_mask_stays_as_it_was(
     pipeline = _PilCropInpaintPipeline if only_masked else _PilInpaintPipeline
     monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", pipeline, raising = False)
     backend = _loaded_backend(tmp_path)
-    job, picture, mask = _picture_job(size, (20, 10, 40, 30))
+    job, picture, mask, far = _picture_job(size, (90, 90, 150, 150))
     out = backend.generate(**job, inpaint_only_masked = only_masked)
     image = out["images"][0]
     # Rounding the size to 16 for the model must not resample the picture.
     assert image.size == size and out["mask_blur"] is None
-    assert np.array_equal(np.asarray(image)[mask == 0], picture[mask == 0])
+    assert np.array_equal(np.asarray(image)[far], picture[far])
     assert (np.asarray(image)[mask == 255] == (0, 200, 0)).all()
+    # What a model draws a little beyond the mask is not cut off at it.
+    off = np.abs(np.asarray(image).astype(int) - (0, 200, 0)).sum(-1)[100:140, 150:180].mean(0)
+    assert off[2] < 60 < 100 < off[28]
 
 
 def test_extend_fades_only_inside_the_new_area(fake_runtime, tmp_path, monkeypatch):
@@ -460,7 +471,7 @@ def test_extend_fades_only_inside_the_new_area(fake_runtime, tmp_path, monkeypat
 
     monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", _PilInpaintPipeline, raising = False)
     backend = _loaded_backend(tmp_path)
-    job, picture, mask = _picture_job((480, 320), (320, 0, 480, 320))
+    job, picture, mask, _far = _picture_job((480, 320), (320, 0, 480, 320))
     request = types.SimpleNamespace(workflow = "outpaint")
     extra = _inpaint_mask_kwargs(backend.generate, request)
     assert extra == {"extending": True}
@@ -470,8 +481,6 @@ def test_extend_fades_only_inside_the_new_area(fake_runtime, tmp_path, monkeypat
     assert (image[:, 327:] == (0, 200, 0)).all()
     off = np.abs(image - (0, 200, 0)).sum((0, 2))[320:327]
     assert off[0] > off[2] > off[4] > 0
-    hard = np.asarray(backend.generate(**job, extending = True, mask_blur = 0)["images"][0])
-    assert (hard[:, 320:] == (0, 200, 0)).all()
 
 
 def test_the_detailer_gets_its_crop_as_drawn(fake_runtime, tmp_path, monkeypatch):
@@ -513,50 +522,54 @@ def test_a_transparent_picture_stays_transparent_outside_the_mask(
 
     monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", _PilInpaintPipeline, raising = False)
     backend = _loaded_backend(tmp_path)
-    job, picture, mask = _picture_job((75, 50), (30, 10, 60, 40))
+    job, picture, mask, far = _picture_job((275, 250), (90, 90, 150, 150))
     picture = np.dstack([picture, np.zeros(mask.shape, np.uint8)])
-    picture[:, :45, 3] = 180
+    picture[:, :120, 3] = 180
     buf = io.BytesIO()
     Image.fromarray(picture).save(buf, format = "PNG")
     job["init_image"] = base64.b64encode(buf.getvalue()).decode()
     image = backend.generate(**job, mask_blur = mask_blur)["images"][0]
     assert _FakeInpaintPipe.last_kwargs["image"].mode == "RGB"
     out = np.asarray(image)
-    assert image.mode == "RGBA" and tuple(out[25, 45]) == (0, 200, 0, 255)
-    far = np.ones(mask.shape, bool)
-    far[:, 20:70] = False
+    assert image.mode == "RGBA" and tuple(out[120, 110]) == (0, 200, 0, 255)
     assert np.array_equal(out[far], picture[far])
-    if mask_blur is None:
-        assert np.array_equal(out[mask == 0], picture[mask == 0])
-    opaque, _, _ = _picture_job((64, 64), (0, 0, 32, 32))
+    opaque = _picture_job((64, 64), (0, 0, 32, 32))[0]
     assert backend.generate(**opaque)["images"][0].mode == "RGB"
 
 
-def test_a_colour_shift_of_the_decoder_leaves_no_edge_at_the_mask():
+def _redrawn(shift, size = 384):
     import numpy as np
     from PIL import Image
 
-    source = np.full((384, 384, 3), (90, 120, 160), dtype = np.uint8)
-    drawn = source + np.array((3, -3, 2), dtype = np.int8).astype(np.uint8)
+    x, y = np.meshgrid(np.arange(size) % 97, np.arange(size) % 61)
+    source = np.stack([60 + x, 90 + y, 150 - x // 2], -1).astype(np.int16)
+    drawn = (source + np.array(shift)).clip(0, 255)
     drawn[184:200, 184:200] = (250, 20, 20)
-    mask = Image.new("L", (384, 384), 0)
-    mask.paste(255, (64, 64, 320, 320))
-    out = diffusion_mask.keep_outside_mask(Image.fromarray(drawn), Image.fromarray(source), mask)
-    out = np.asarray(out).astype(int)
-    assert np.array_equal(out[np.asarray(mask) == 0], source[np.asarray(mask) == 0])
-    row = np.abs(np.diff(out[150, 40:344], axis = 0))
-    assert row.max() == 1
-    # Neither the new object nor the middle of the area is recoloured.
-    assert tuple(out[192, 192]) == (250, 20, 20) and tuple(out[210, 192]) == tuple(drawn[210, 192])
-    # Another picture next to the mask is no colour shift.
-    other = Image.new("RGB", (384, 384), (200, 40, 40))
-    kept = np.asarray(diffusion_mask.keep_outside_mask(other, Image.fromarray(source), mask))
-    assert (kept[64:320, 64:320] == (200, 40, 40)).all()
-    # Nor when a few of its pixels happen to be close.
-    close = np.full((384, 384, 3), (200, 40, 40), dtype = np.uint8)
-    close[::2, ::2] = (100, 130, 170)
-    kept = diffusion_mask.keep_outside_mask(Image.fromarray(close), Image.fromarray(source), mask)
-    assert np.array_equal(np.asarray(kept)[64:320, 64:320], close[64:320, 64:320])
+    mask = Image.new("L", (size, size), 0)
+    mask.paste(255, (96, 96, 288, 288))
+    pictures = [Image.fromarray(p.astype(np.uint8)) for p in (drawn, source)]
+    return np.asarray(diffusion_mask.keep_outside_mask(*pictures, mask)).astype(int), source, drawn
+
+
+def test_a_colour_shift_of_the_decoder_is_taken_off_the_new_area():
+    import numpy as np
+
+    out, source, drawn = _redrawn((-8, 1, 6))
+    new = np.zeros(source.shape[:2], bool)
+    new[40:344, 40:344] = True
+    new[180:204, 180:204] = False
+    assert np.abs(out - source)[new].max() <= 1
+    # A new object only moves by the same few levels.
+    assert np.abs(out[192, 192] - drawn[192, 192]).max() <= 8
+
+
+def test_another_picture_around_the_mask_is_no_colour_shift():
+    import numpy as np
+
+    out, _source, drawn = _redrawn((90, -70, 60))
+    assert np.array_equal(out[150:234, 150:234], drawn[150:234, 150:234])
+    out, _source, drawn = _redrawn((30, 30, 30))
+    assert np.abs(out - drawn)[150:234, 150:234].max() <= 20
 
 
 def test_only_masked_with_blur_is_not_overlaid_twice(fake_runtime, tmp_path, monkeypatch):
