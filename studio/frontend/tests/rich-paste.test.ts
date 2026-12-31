@@ -120,6 +120,18 @@ test("KaTeX words, set braces, dollars and binomials keep their meaning without 
   ] as const) assert.equal(htmlNodeToMarkdown(katex(math, "drawn")), shown);
 });
 
+test("KaTeX vectors, number sets and negative gaps keep their meaning without the TeX", () => {
+  const letter = (mathvariant: string, value: string) => el("mi", { mathvariant }, value);
+  const gap = (width: string) => el("mrow", el("mn", "3"), el("mspace", { width }), el("mn", ".14"));
+  for (const [math, shown] of [
+    [el("msup", letter("bold", "v"), el("mn", "2")), "${\\mathbf{v}}^{2}$"],
+    [letter("double-struck", "R"), "$\\mathbb{R}$"],
+    [letter("normal", "\u0393"), "\u0393"],
+    [gap("-1pt"), "3.14"],
+    [gap("1em"), "3 .14"],
+  ] as const) assert.equal(htmlNodeToMarkdown(katex(math, "drawn")), shown);
+});
+
 test("KaTeX TeX with a dollar or a display equation still renders after a paste", () => {
   const square = el("msup", el("mi", "x"), el("mn", "2"));
   assert.equal(htmlNodeToMarkdown(katex(square, "drawn", "\\$5x^2")), "$\\textdollar 5x^2$");

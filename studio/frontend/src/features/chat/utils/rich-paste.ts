@@ -304,15 +304,22 @@ function resolve(node: PasteNode, parent: Ctx): Ctx {
   return space === parent.space ? parent : { ...parent, space };
 }
 
+const LETTERS: Record<string, string> = { bold: "mathbf", "double-struck": "mathbb", script: "mathcal", fraktur: "mathfrak" };
+
 // Chromium drops the TeX from a copy. A formula in one row is read as shown, and
 // powers and fractions are rebuilt; null for any shape that would change meaning.
 function mathText(node: PasteNode, asShown: boolean): string | null {
   const tag = node.nodeName.toUpperCase();
   const parts = elements(node);
-  if (tag === "MSPACE") return " ";
+  if (tag === "MSPACE") return Number.parseFloat(attr(node, "width")) > 0 ? " " : "";
   if (/^M(?:N|I|O|TEXT)$/.test(tag)) {
     if (parts.length) return null;
     const shown = text(node).replaceAll("\u2212", "-").replaceAll("\u2061", asShown ? " " : "");
+    const variant = attr(node, "mathvariant");
+    if (variant && variant !== "normal") {
+      const letters = LETTERS[variant];
+      return letters && !asShown && /^[A-Za-z0-9]+$/.test(shown) ? `\\${letters}{${shown}}` : null;
+    }
     if (asShown || !shown.trim()) return shown;
     if (/[\\^~]/.test(shown)) return null;
     const tex = shown.replace(/[%#&_{}]/g, "\\$&").replaceAll("$", "\\textdollar ");
