@@ -858,10 +858,54 @@ else:
         env.pop(name, None)
     root = os.path.dirname(os.path.dirname(os.path.abspath(unsloth.__file__)))
     env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
-    command = [sys.executable, "-c", code, checkpoint[0]]
-    run = subprocess.run(command, env = env, capture_output = True, text = True)
-    assert run.returncode == 0, run.stderr[-2000:]
-    assert not cache.exists()
+    import shutil
+
+    renamed = shutil.copytree(
+        checkpoint[1], tmp_path / "my_model"
+    )  # only its config says what it is
+    for path in (checkpoint[0], str(renamed)):
+        command = [sys.executable, "-c", code, path]
+        run = subprocess.run(command, env = env, capture_output = True, text = True)
+        assert run.returncode == 0, run.stderr[-2000:]
+        assert not cache.exists()
+
+
+def test_a_loaded_model_takes_its_own_state_dict(checkpoint):
+    policy, copy = load(checkpoint[1], torch.float32), load(checkpoint[1], torch.float32)
+    own = {name: value.clone() for name, value in policy.state_dict().items()}
+    assert any(name.endswith("experts.down_scales") for name in own)
+    with torch.no_grad():
+        for name, param in copy.named_parameters():
+            param.zero_()
+            if getattr(param, "mxfp4_scales", None) is not None:
+                param.mxfp4_scales.zero_()
+    copy.load_state_dict(own)
+    ids = checkpoint[2]
+    with torch.no_grad():
+        assert torch.equal(copy(ids, use_cache = False).logits, policy(ids, use_cache = False).logits)
+        own_memory = {p.data_ptr() for p in policy.parameters()}
+        for value in own.values():
+            value.zero_()
+        assert torch.equal(copy(ids, use_cache = False).logits, policy(ids, use_cache = False).logits)
+    assert not own_memory & {p.data_ptr() for p in copy.parameters()}
+    for kind in ("blocks", "scales"):
+        odd = next(name for name in own if name.endswith(f"experts.down_{kind}"))
+        for strict in (True, False):
+            with pytest.raises(RuntimeError, match = "Error.* in loading state_dict(.|\n)*down_proj"):
+                copy.load_state_dict({**own, odd: own[odd][:1]}, strict = strict)
+        rest = {name: value for name, value in own.items() if name != odd}
+        with pytest.raises(RuntimeError, match = "Missing key.*down_proj"):
+            copy.load_state_dict(rest)
+        assert any("down_proj" in name for name in copy.load_state_dict(rest, strict = False)[0])
+
+
+def test_a_model_without_memory_takes_a_state_dict_with_assign(checkpoint):
+    policy, empty = load(checkpoint[1], torch.float32), load(checkpoint[1], torch.float32)
+    empty.to("meta").load_state_dict(policy.state_dict(), assign = True)
+    assert not any(param.is_meta for param in empty.parameters())
+    ids = checkpoint[2]
+    with torch.no_grad():
+        assert torch.equal(empty(ids, use_cache = False).logits, policy(ids, use_cache = False).logits)
 
 
 def test_full_finetuning_takes_a_copy_without_packed_experts(checkpoint, monkeypatch):

@@ -207,7 +207,8 @@ WORKFLOWS = json.loads(
 
 @pytest.mark.parametrize("row", WORKFLOWS, ids = [row["name"] for row in WORKFLOWS])
 def test_the_texts_and_loras_of_another_programs_workflow(row):
-    found = video_metadata._comfy_settings({k: _node(c, **i) for k, (c, i) in row["graph"].items()})
+    graph = {k: {"class_type": c, "inputs": i} for k, (c, i) in row["graph"].items()}
+    found = video_metadata._comfy_settings(graph)
     assert (found["prompt"] or "", found["negative_prompt"]) == (row["prompt"], row["negative"])
     assert found["guidance"] == row.get("guidance", found["guidance"])
     assert [re.sub(r"^(LoRA \S+) \(.*", r"\1", note) for note in found["notes"]] == row["notes"]

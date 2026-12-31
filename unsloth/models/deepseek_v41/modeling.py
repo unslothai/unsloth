@@ -2474,6 +2474,10 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             cache.begin_step(input_ids)
         positions = torch.arange(seqlen, device = device)
         engram_rows = self.engram_rows(input_ids, token_mask, left_context)
+        stage = self.__dict__.get("_unsloth_stage_past")
+        if stage is not None:
+            stage.value = cache
+            cache.in_generate = False  # a recording would hold one step's received hidden states
 
         def through_the_layers(embeds, rows):
             h, pre_mix = self.stream_from_embeddings(embeds)
@@ -2507,6 +2511,8 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     cache.limit = limit
                     if device.type == "cuda":
                         torch.cuda.empty_cache()
+                    if stage is not None:
+                        stage.value = cache
                     h = through_the_layers(inputs_embeds, engram_rows)
             cache.prefilling = False
         else:
@@ -2834,9 +2840,10 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
             logits_to_keep = kwargs.get("num_logits_to_keep")
         input_ids, attention_mask = _inputs_to_model_card(self, input_ids, attention_mask)
         # Continue the cache only when it holds everything but the newest token; else start over.
+        pipelined = getattr(past_key_values, "_unsloth_pp", False)
         if not (
-            isinstance(past_key_values, DeepseekV41Cache)
-            and past_key_values.columns == input_ids.shape[1] - 1
+            (pipelined or isinstance(past_key_values, DeepseekV41Cache))
+            and past_key_values.get_seq_length() == input_ids.shape[1] - 1
         ):
             past_key_values = None
         if past_key_values is not None:

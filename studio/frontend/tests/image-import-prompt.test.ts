@@ -29,7 +29,6 @@ const sampled = (positive: unknown, negative: unknown, nodes: Nodes, more = {}) 
   read({ ...TEXT, ...nodes, "3": ["KSampler", { seed: 18, steps: 20, cfg: 4, denoise: 1, positive, negative, ...more }] });
 const words = (r: ReturnType<typeof read>) => [r.prompt, r.negative_prompt];
 
-// The nodes between the texts and the sampler as the published workflows have them.
 const PUBLISHED: Record<string, () => ReturnType<typeof read>> = {
   "FLUX.2 klein edit": () =>
     read({
@@ -97,6 +96,8 @@ test("a prompt written in several places comes over joined, and the note says so
   const text = { string_a: ["10", 0], string_b: "at dusk", delimiter: ", " };
   const joined = sampled(["9", 0], ["7", 0], { "9": ["CLIPTextEncode", { text: ["11", 0], clip: ["38", 0] }], "11": ["StringConcatenate", text], "10": ["PrimitiveString", { value: "a boat" }] });
   assert.equal(joined.prompt, "a boat, at dusk");
+  const shown = sampled(["9", 0], ["7", 0], { "9": ["CLIPTextEncode", { text: ["11", 0], clip: ["38", 0] }], "11": ["ShowText|pysssss", { text: ["10", 0], text_0: "an older text" }], "10": ["PrimitiveString", { value: "a boat" }] });
+  assert.equal(shown.prompt, "a boat");
 });
 
 test("a prompt that is not certain is not set, and never the negative one in its place", () => {
@@ -106,6 +107,7 @@ test("a prompt that is not certain is not set, and never the negative one in its
     sampled(["9", 0], ["7", 0], { ...encoder(["10", 0]), "10": ["StringReplace", { string: "a boat", find: "boat", replace: "ship" }] }),
     sampled(["9", 0], ["7", 0], { ...encoder(["10", 0]), "10": ["StringSubstring", { string: "a boat", start: 0, end: 1 }] }),
     sampled(["9", 0], ["7", 0], { "9": ["SomeConditioning", { strength: 1 }] }),
+    sampled(["9", 0], ["7", 0], { "9": ["SomeConditioning", "damaged" as never] }),
     sampled(["9", 2], ["7", 0], { "9": ["InpaintModelConditioning", { positive: ["6", 0], negative: ["7", 0] }] }),
     sampled(["9", 0], ["7", 0], { "9": ["ReferenceLatent", { conditioning: ["9", 0] }] }),
     sampled(["9", 0], ["7", 0], { "9": ["ConditioningZeroOut", { conditioning: ["6", 0] }] }),
@@ -117,8 +119,8 @@ test("a prompt that is not certain is not set, and never the negative one in its
 });
 
 const TOLD = "prompt (no text could be read, the text in the box is kept)";
-const complete = (r: ReturnType<typeof read>, offers: string[]) =>
-  completeImport(r, recipeSettings(r, DEFAULTS), (tool) => offers.includes(tool), (tool) => `typed in ${tool ?? "create"}`);
+const complete = (r: ReturnType<typeof read>, offers: string[], shown = "") =>
+  completeImport(r, recipeSettings(r, DEFAULTS), (tool) => offers.includes(tool), shown, (tool) => `typed in ${tool ?? "create"}`);
 
 test("an import without a prompt keeps the text in the box and says so", () => {
   const { settings, missed } = complete(sampled(["6", 0], ["7", 0], { "6": ["CLIPTextEncode", { text: "", clip: ["38", 0] }] }), []);
@@ -126,9 +128,14 @@ test("an import without a prompt keeps the text in the box and says so", () => {
   assert.equal(notAppliedNote(missed), `Not applied: ${TOLD}.`);
   const pasted = importedRecipe({ parameters: "Steps: 20, Sampler: Euler, CFG scale: 7, Seed: 5, Size: 512x512" })!;
   assert.deepEqual(complete(pasted, []).missed, [TOLD]);
-  // Studio's own pictures can be made without a prompt.
   const own = complete({ prompt: "", schema_version: 1, workflow: "upscale" }, []);
   assert.deepEqual([own.settings.prompt, own.missed], ["", []]);
+});
+
+test("the kept text moves along when the import opens another tool", () => {
+  const unread = sampled(["9", 0], ["7", 0], { "9": ["ReferenceLatent", { conditioning: ["8", 0], latent: ["12", 0] }], "8": ["SomeConditioning", {}], "12": ["VAEEncode", {}] });
+  const { settings, missed } = complete(unread, ["reference"], "my own words");
+  assert.deepEqual([settings.workflow, settings.prompt, missed], ["reference", "my own words", [TOLD]]);
 });
 
 test("the pictures of an imported edit open the tool that takes them", () => {
@@ -144,6 +151,17 @@ test("the pictures of an imported edit open the tool that takes them", () => {
   assert.deepEqual(seen(["reference", "edit"]), ["reference", 1, []]);
   assert.deepEqual(seen(["edit"]), ["edit", 1, []]);
   assert.deepEqual(seen([]), [undefined, 1, ["2 reference pictures"]]);
+});
+
+test("a picture that two combined texts share is asked for once", () => {
+  const r = sampled(["9", 0], ["7", 0], {
+    "9": ["ConditioningCombine", { conditioning_1: ["10", 0], conditioning_2: ["11", 0] }],
+    "10": ["ConditioningSetTimestepRange", { conditioning: ["12", 0], start: 0, end: 0.5 }],
+    "11": ["ConditioningSetTimestepRange", { conditioning: ["12", 0], start: 0.5, end: 1 }],
+    "12": ["ReferenceLatent", { conditioning: ["6", 0], latent: ["13", 0] }],
+    "13": ["VAEEncode", {}],
+  });
+  assert.deepEqual([r.prompt, r.reference_image_count], ["make the sails blue", 0]);
 });
 
 test("the file of a draft brings the size and steps it is to be finished at", () => {

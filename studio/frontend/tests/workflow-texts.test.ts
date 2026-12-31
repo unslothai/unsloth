@@ -24,7 +24,7 @@ for (const row of TABLE)
     );
     const recipe = importedRecipe({ comfyPrompt: JSON.stringify(graph) }, "sdxl")!;
     const settings = recipeSettings(recipe, { width: 1024, height: 1024, steps: 8, guidance: 1 });
-    const { missed } = completeImport(recipe, settings, () => true, () => "");
+    const { missed } = completeImport(recipe, settings, () => true, "", () => "");
     const notes = [...missed, ...((recipe.parameters_not_applied as string[] | undefined) ?? [])];
     assert.deepEqual([recipe.prompt, recipe.negative_prompt ?? ""], [row.prompt, row.negative]);
     if (row.guidance !== undefined) assert.equal(recipe.guidance, row.guidance);

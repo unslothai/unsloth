@@ -5237,7 +5237,7 @@ export function HubModelPicker({
           (params ? estimateQuantBytes(params) : undefined);
         const resident = r.estimatedResidentGb;
         const residentFit = audioCppRowFit(r, audioCardGb);
-        if (resident && residentFit) {
+        if (resident != null && residentFit) {
           map.set(r.id, {
             meta,
             status: residentFit === "fits" ? null : "oom",

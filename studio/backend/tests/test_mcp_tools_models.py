@@ -246,9 +246,12 @@ def test_catalog_lists_media_rows_then_audio_rows_one_to_one(monkeypatch):
 
 
 def test_catalog_says_which_sizes_and_lengths_a_video_model_takes(monkeypatch):
-    from core.inference.media_catalog import media_catalog_payload
+    from core.inference import media_catalog
 
-    rows = [row.model_dump() for row in media_catalog_payload().models if row.kind == "video"]
+    # A test runner without Diffusers would list no video model at all.
+    monkeypatch.setattr(media_catalog, "family_selectable", lambda _fam: True)
+    payload = media_catalog.media_catalog_payload()
+    rows = [row.model_dump() for row in payload.models if row.kind == "video"]
     routes = {**PAYLOADS, ("GET", MEDIA_ROUTE): {"models": rows}}
     models, _paths = _catalog(monkeypatch, {"kind": "video"}, routes = routes)
     limits = {m["id"]: m["video_limits"] for m in models}

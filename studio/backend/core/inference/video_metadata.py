@@ -332,6 +332,11 @@ def _shortened(name: str) -> str:
     return name if len(name) <= _FILE_NAME_MAX else f"{name[: _FILE_NAME_MAX - 3]}..."
 
 
+def _strength(given: Any) -> Optional[float]:
+    known = isinstance(given, (int, float)) and not isinstance(given, bool) and abs(given) < 1e6
+    return float(given) if known else None
+
+
 def _comfy_settings(graph: Any) -> dict[str, Any]:
     if not isinstance(graph, dict):
         return {}
@@ -359,6 +364,11 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
     def inputs_of(link: Any) -> Optional[dict]:
         return node_at(source(link)).get("inputs")
 
+    def is_wired(link: Any) -> bool:
+        """Also to a damaged node, which gives no inputs."""
+        link = source(link)
+        return isinstance(link, list) and bool(link) and str(link[0]) in graph
+
     def value(given: Any, names: tuple[str, ...]) -> Any:
         for _ in range(_COMFY_HOPS):
             given = source(given)
@@ -383,7 +393,13 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
             if None in texts or sum(map(len, texts)) > _TEXT[1]:
                 return None
             return "".join(texts)
-        carried = [(name, item) for name, item in inputs.items() if not isinstance(item, bool)]
+        # ShowText saves what it last displayed beside the text it passes on.
+        shown = node.get("class_type") == "ShowText|pysssss"
+        carried = [
+            (name, item)
+            for name, item in inputs.items()
+            if not isinstance(item, bool) and not (shown and re.fullmatch(r"text_\d+", name))
+        ]
         if len(carried) != 1 or carried[0][0] not in _COMFY_CARRIERS:
             return None
         return text_at(carried[0][1], depth + 1)
@@ -408,18 +424,19 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
                 ("conditioning_1", "conditioning_2"),
                 ("conditioning_to", "conditioning_from"),
             ):
-                if all(inputs_of(inputs.get(side)) for side in pair):
+                if all(is_wired(inputs.get(side)) for side in pair):
                     both = [texts_of(inputs[side], hops) for side in pair]
                     return None if None in both else list(dict.fromkeys(both[0] + both[1]))
             # Two outputs: the first is the positive side, the second the negative one.
-            output = link[1] if len(link) > 1 else 0
-            side, names = {
-                0: ("positive", _COMFY_TEXT),
-                1: ("negative", ("negative_prompt",)),
-            }.get(output, ("", ()))
+            output = (link[1] if len(link) > 1 else 0) or 0
+            side, names = "", ()
+            if output == 0:
+                side, names = "positive", _COMFY_TEXT
+            elif output == 1:
+                side, names = "negative", ("negative_prompt",)
             written = [name for name in names if name in inputs]
             behind = inputs.get("conditioning", inputs.get(side))
-            if inputs_of(behind) is None:
+            if not is_wired(behind):
                 texts = [text_at(inputs[name]) for name in written]
                 if not texts or None in texts:
                     return None
@@ -477,9 +494,9 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
                 weight = value(inputs.get("strength_model"), ("value",))
                 if not isinstance(name, str):
                     found.append(("of a loader that could not be read", ""))
-                elif weight or value(inputs.get("strength_clip"), ("value",)):
-                    known = weight and isinstance(weight, (int, float))
-                    found.append((name, f"strength {weight:g}, " if known else ""))
+                elif weight != 0 or value(inputs.get("strength_clip"), ("value",)):
+                    known = _strength(weight)
+                    found.append((name, f"strength {known:g}, " if known else ""))
             model = next((inputs[n] for n in _COMFY_MODEL if isinstance(inputs.get(n), str)), None)
             link = inputs.get("model")
         loras.extend(reversed(found))
@@ -523,7 +540,7 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
         # One output that carries both texts.
         positive, negative = embeds, [embeds[0], 1]
     guidance = value(sampler.get("cfg"), ("cfg", "value"))
-    audio_guidance = value(sampler.get("audio_cfg"), ("value",))
+    audio_guidance = _strength(value(sampler.get("audio_cfg"), ("value",)))
     texts, unwanted = read_texts(positive) or [], read_texts(negative)
     prompt = _checked("\n".join(texts), _TEXT)
     notes = []
@@ -531,9 +548,9 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
         notes.append("prompt (no text could be read, the text in the box is kept)")
     elif len(texts) > 1:
         notes.append(f"prompt (joined from {len(texts)} texts of the workflow)")
-    if unwanted is None and inputs_of(negative) and (guidance, audio_guidance or 1) != (1, 1):
+    if unwanted is None and is_wired(negative) and (guidance, audio_guidance or 1) != (1, 1):
         notes.append("negative prompt (could not be read)")
-    if isinstance(audio_guidance, (int, float)) and audio_guidance != guidance:
+    if audio_guidance is not None and audio_guidance != guidance:
         notes.append(f"audio guidance {audio_guidance:g} (there is no setting for it)")
     for name in list(controls)[:_FILES_NAMED]:
         notes.append(f"ControlNet {_shortened(name)} (not available for video)")

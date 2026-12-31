@@ -1333,11 +1333,11 @@ export function recipeSettings(
   };
 }
 
-/** What a file of another program leaves open: the tool for its pictures, and a prompt that could not be read. */
 export function completeImport(
   recipe: ImportedRecipe,
   settings: RestorableRecipe,
   offers: (tool: "reference" | "edit") => boolean,
+  shown: string,
   textIn: (workflow: string | undefined) => string,
 ): { settings: RestorableRecipe; missed: string[] } {
   const out = { ...settings };
@@ -1350,7 +1350,7 @@ export function completeImport(
     else missed.push(pictures > 1 ? `${pictures} reference pictures` : "reference picture");
   }
   if (!settings.prompt.trim()) {
-    out.prompt = textIn(out.workflow);
+    out.prompt = shown.trim() ? shown : textIn(out.workflow);
     missed.unshift("prompt (no text could be read, the text in the box is kept)");
   }
   return { settings: out, missed };
@@ -1546,7 +1546,6 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     (typeof link[0] === "string" || typeof link[0] === "number")
       ? graph[String(link[0])]
       : undefined;
-  // A switch with a readable setting stands for the input it lets through.
   const source = (link: unknown): unknown => {
     for (let hop = 0; hop < 8; hop++) {
       const n = at(link);
@@ -1574,7 +1573,7 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     }
     return undefined;
   };
-  // Only a text that arrives as it is written. A node that changes or generates it gives nothing.
+  // Only literal text counts, including StringConcatenate of it; a node that changes or generates text gives nothing.
   const textAt = (v: unknown, depth = 0): string | undefined => {
     const given = source(v);
     if (typeof given === "string") return given;
@@ -1588,29 +1587,33 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
         ? undefined
         : first + between + second;
     }
-    const carried = Object.entries(n.inputs).filter(([, item]) => typeof item !== "boolean");
+    // ShowText saves what it last displayed beside the text it passes on.
+    const shown = n.class_type === "ShowText|pysssss" ? /^text_\d+$/ : null;
+    const carried = Object.entries(n.inputs).filter(([key, item]) => typeof item !== "boolean" && !shown?.test(key));
     return carried.length === 1 && COMFY_TEXT_CARRIERS.has(carried[0][0])
       ? textAt(carried[0][1], depth + 1)
       : undefined;
   };
   let fluxGuidance: unknown;
   let control: unknown;
-  let pictures = 0;
+  const pictures = new Set<string>();
   let hopsLeft = 0;
   // The texts behind a conditioning, in order; undefined when the way to them is not certain.
   const textsOf = (start: unknown, positive: boolean): string[] | undefined => {
     let link = source(start);
     for (;;) {
       const given = node(link)?.inputs;
-      if (!given || !Array.isArray(link) || --hopsLeft < 0) return undefined;
+      if (!given || typeof given !== "object" || !Array.isArray(link) || --hopsLeft < 0) return undefined;
       const kind = node(link)?.class_type;
       if (kind === "ConditioningZeroOut") return [];
       if (positive) {
         if (kind === "FluxGuidance" || kind === "CLIPTextEncodeFlux")
           fluxGuidance ??= value(given.guidance, ["guidance", "value"]);
         if (given.control_net) control ??= value(given.control_net, ["control_net_name", "control_net"]);
-        else if (kind === "ReferenceLatent") pictures += node(given.latent) ? 1 : 0;
-        else pictures += Object.entries(given).filter(([key, item]) => /^image/.test(key) && node(item)).length;
+        else
+          for (const [key, item] of Object.entries(given))
+            if ((kind === "ReferenceLatent" ? key === "latent" : key.startsWith("image")) && node(item))
+              pictures.add(`${String(link[0])} ${key}`);
       }
       const pair = [
         [given.conditioning_1, given.conditioning_2],
@@ -1620,7 +1623,6 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
         const [first, second] = pair.map((side) => textsOf(side, positive));
         return first && second && [...new Set([...first, ...second])];
       }
-      // Two outputs: the first is the positive side, the second the negative one.
       const output = Number(link[1] ?? 0);
       const keys = output === 0 ? COMFY_PROMPT_INPUTS : output === 1 ? ["negative_prompt"] : [];
       const written = keys.filter((key) => key in given);
@@ -1686,7 +1688,7 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
   if (typeof denoise === "number" && denoise > 0 && denoise < 1) {
     out.strength = denoise;
     out.workflow = "img2img";
-  } else if (pictures > 0) out.reference_image_count = pictures - 1;
+  } else if (pictures.size > 0) out.reference_image_count = pictures.size - 1;
   const samplerName = value(inputs.sampler_name, ["sampler_name", "value"]);
   const scheduler = value(inputs.scheduler, ["scheduler", "value"]);
   // ComfyUI normal / simple have no exact Studio schedule, so stay automatic.

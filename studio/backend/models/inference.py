@@ -7804,7 +7804,7 @@ class DiffusionStatusResponse(BaseModel):
     )
     generation_defaults_from_header: bool = Field(
         False,
-        description = "The loaded file's header names its model, so its file name does not decide the defaults",
+        description = "The model that the load found decides the defaults, not the name of its file",
     )
 
 
@@ -8659,7 +8659,7 @@ class AudioCatalogModel(BaseModel):
     languages: Optional[List[str]] = None
     status: Optional[Literal["supported", "community", "experimental", "testing", "wip"]] = None
     size_bytes: Optional[int] = None
-    # GiB of GPU memory the load check requires for size_bytes; set per request (it reads the GPUs).
+    # GiB of GPU memory the load check requires for size_bytes; 0: another card than PyTorch's, not checked.
     estimated_resident_gb: Optional[float] = None
     # The smallest variant a GPU runs: a row fits a card when that variant does.
     smallest_size_bytes: Optional[int] = None
