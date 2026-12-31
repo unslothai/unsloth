@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 
 
@@ -171,3 +173,23 @@ def test_a_longer_context_leaves_room_for_saved_chats(
 
     assert load(backend, AUTO) == want
     assert len(seen) == calls, seen
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "Linux launch harness")
+def test_real_plan_drops_only_autos_drafter_and_is_reused(tmp_path):
+    card = {**H.PROFILES["commit_none"], "server_runs": 1}
+    profiles = {"auto_runs": card, "mtp_runs": {**card, "spec": "mtp"}}
+    cell = "rocm-win|nemochonk_95b_a7b_q4kxl|v08|g4|r64|"
+    auto, typed = (cell + name for name in profiles)
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    on, off = H.plan_variants(
+        tmp_path,
+        [([auto, typed], {}, release), ([auto, typed], {SWITCH: "0"}, release)],
+        profiles = profiles,
+    )
+    for rows in (on, off):
+        assert all(row["started"]["reused"] for row, _, _ in rows.values())
+    assert "c=8192 " in off[auto][1] and "spec=mtp" in off[auto][1], off[auto][1]
+    assert on[auto][0]["started"]["context_length"] >= lc._DRAFTER_TRIM_CTX_FLOOR
+    assert "spec=ngram-mod" in on[auto][1], on[auto][1]
+    assert on[typed][1] == off[typed][1] and "spec=mtp" in on[typed][1]
