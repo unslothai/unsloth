@@ -27,7 +27,8 @@ export function useDeleteConfirmAction({
   onSuccess,
   onSettled,
 }: {
-  action: () => Promise<void>;
+  /** May resolve to a second line for the success toast. */
+  action: () => Promise<string | void>;
   successMessage: DeleteSuccessMessage;
   errorToast: DeleteErrorToast;
   onSuccess?: () => void;
@@ -49,8 +50,8 @@ export function useDeleteConfirmAction({
     inFlightRef.current = true;
     setDeleting(true);
     try {
-      await action();
-      toast.success(resolveSuccessMessage(successMessage));
+      const description = (await action()) || undefined;
+      toast.success(resolveSuccessMessage(successMessage), { description });
       onSuccess?.();
     } catch (error) {
       const resolved = resolveErrorToast(errorToast, error);

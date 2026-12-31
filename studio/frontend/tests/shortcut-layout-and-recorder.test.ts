@@ -311,7 +311,6 @@ test("Mod+Enter is the platform's own modifier, and never mid-composition", () =
   assert.equal(modEnterLabel(true), "⌘↵");
   assert.equal(modEnterLabel(false), "Ctrl+Enter");
   for (const path of [
-    "features/chat/components/edit-project-dialog.tsx",
     "features/images/paste-parameters-dialog.tsx",
     "features/chat/components/chat-skills-dialog.tsx",
     "features/settings/components/decision-try-dialog.tsx",
@@ -348,7 +347,7 @@ test("Escape in the composer is left to a mounted, keyboard-ready decline", () =
   );
   assert.match(
     controls,
-    /const keyboardReady =\n\s*!disclosure &&\n\s*chatActive &&\n\s*!fullAccessOpen &&\n\s*soleRequest &&/,
+    /const keyboardReady =\n\s*!disclosure &&\n\s*!quoted &&\n\s*!paid &&\n\s*chatActive &&\n\s*!fullAccessOpen &&\n\s*soleRequest &&/,
   );
 });
 

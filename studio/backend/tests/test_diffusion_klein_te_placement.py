@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 klein text-encoder placement at 8 / 12 / 16 / 24 GiB, from the sizes its INT8 auto load logs; CPU only."""
-
 from __future__ import annotations
 
 import types
@@ -11,7 +9,7 @@ import pytest
 
 import core.inference.diffusion_memory as dm
 
-# Loaded storage of flux.3-klein auto (int8 ConvRot DiT, int8 text encoder 32/36 layers, VAE), MiB.
+# Loaded MiB of flux.3-klein auto (int8 DiT and text encoder, VAE).
 KLEIN_LOADED = {
     "transformer": (6144, "dit"),
     "text_encoder": (4619, "text_encoder"),
@@ -34,7 +32,7 @@ def klein(monkeypatch):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda pipe: dict(KLEIN_LOADED), raising = False)
     monkeypatch.setattr(dm, "_pipe_denoisers_hold_torchao", lambda pipe: True)
-    # a measured free reading (not Windows ROCm, whose free half is a ceiling)
+    # A measured free reading; on Windows ROCm it is only a ceiling.
     monkeypatch.setattr(dm, "_free_reading_untrusted", lambda: False)
     return types.SimpleNamespace()
 
@@ -56,7 +54,7 @@ def _plan(gib: int):
 
 
 def klein_pipe():
-    # the load marks the family's phase table as its seed (2437 MiB worst phase x 1.15 -> 2816)
+    # The load marks the family's phase table as its seed (2437 MiB x 1.15 -> 2816).
     return types.SimpleNamespace(_unsloth_phase_seeds = True)
 
 
@@ -91,9 +89,7 @@ def test_16gb_group_tier_keeps_the_whole_encoder(klein, monkeypatch):
     headroom = plan.estimates["measured_runtime_headroom_mib"]
     flat = plan.estimates["flat_resident_text_encoder_mib"]
     budget = plan.estimates["safe_device_budget_mib"]
-    assert (
-        flat == budget - headroom - dm.DEFAULT_BASE_OVERHEAD_MIB - 161 - 6144 < 4619
-    )  # the old room
+    assert flat == budget - headroom - dm.DEFAULT_BASE_OVERHEAD_MIB - 161 - 6144 < 4619
     assert plan.resident_text_encoder_mib == 4619 > flat
     assert 6144 + 161 + 4619 + headroom + plan.estimates["resident_te_slack_mib"] <= 15976
     monkeypatch.setenv(dm.TE_RESIDENT_ROOM_ENV, "0")
@@ -106,13 +102,11 @@ def test_8gb_and_24gb_placements_do_not_move(klein, monkeypatch, gib):
     monkeypatch.setenv(dm.TE_RESIDENT_ROOM_ENV, "0")
     assert _summary(_plan(gib)) == on
     if gib == 8:
-        # the whole transformer does not fit the slack: partial DiT, every encoder byte streams as before
         assert on[0] == dm.OFFLOAD_STREAMING and (on[3] or 0) < 6144 and on[4] is None
 
 
 @pytest.mark.parametrize("gib", [12, 16])
 def test_windows_rocm_keeps_the_flat_encoder_room(klein, monkeypatch, gib):
-    """Windows ROCm (free is only a ceiling): the encoders keep the flat room, as with the kill switch."""
     import utils.hardware as hardware
 
     wide = _plan(gib)
@@ -134,9 +128,7 @@ def test_the_rocm_gate_reads_the_hardware_helper(monkeypatch):
     monkeypatch.setattr(hw, "IS_ROCM", True)
     monkeypatch.setattr(hw.sys, "platform", "win32")
     assert dm._free_reading_untrusted() is True
-    monkeypatch.setattr(
-        hw.sys, "platform", "linux"
-    )  # ROCm on Linux reads free memory as a measurement
+    monkeypatch.setattr(hw.sys, "platform", "linux")
     assert dm._free_reading_untrusted() is False
 
 
@@ -155,7 +147,6 @@ def test_an_unimportable_hardware_helper_keeps_the_reading(monkeypatch):
 
 
 def test_an_edit_priced_cut_or_a_decode_lend_keeps_the_flat_room():
-    """Source guard: the wider room never replaces an edit's encoder cut or a decode lend's phase pricing."""
     import inspect
 
     src = inspect.getsource(dm._refine_plan_from_loaded_weights)
@@ -168,14 +159,10 @@ def test_an_edit_priced_cut_or_a_decode_lend_keeps_the_flat_room():
         assert guard in block
 
 
-# ------------------------------------------------------------------------------------------ learned-peak scale
-
-
 def _encoder(torch, groups_resident):
-    """A Qwen3-like encoder: one large bf16 embedding leaf and two small linears, with leaf offload groups."""
     enc = torch.nn.Module()
-    enc.embed_tokens = torch.nn.Embedding(4096, 256)  # 4 MiB fp32
-    enc.fc1 = torch.nn.Linear(256, 256, bias = False)  # 0.25 MiB
+    enc.embed_tokens = torch.nn.Embedding(4096, 256)
+    enc.fc1 = torch.nn.Linear(256, 256, bias = False)
     enc.fc2 = torch.nn.Linear(256, 256, bias = False)
     groups = []
     for leaf, resident in zip((enc.embed_tokens, enc.fc1, enc.fc2), groups_resident):
@@ -199,10 +186,10 @@ def test_encoder_window_is_the_largest_leaves_not_the_largest_three_times(monkey
     monkeypatch.setattr(dm, "_offload_groups", lambda module: table.get(id(module), []))
     monkeypatch.setattr(dm, "_group_nbytes", lambda g: getattr(g, "_nbytes", 0))
     pipe = types.SimpleNamespace(components = {"transformer": dit, "text_encoder": enc})
-    # the whole-render pad is unchanged (3 x the 4 MiB embedding); the phase window is 4 + 0.25 + 0.25 MiB
+    # Pad is 3 x the 4 MiB embedding; phase window is 4 + 0.25 + 0.25 MiB.
     assert dm._encoder_stream_window_mib(pipe) == 12
     assert dm.encoder_window_pad_mib(pipe) == (12, 5)
-    groups[0]._unsloth_resident = False  # the embedding streams: its window is in the peak already
+    groups[0]._unsloth_resident = False
     assert dm._encoder_stream_window_mib(pipe) == 0
     assert dm.encoder_window_pad_mib(pipe) is None
     groups[0]._unsloth_resident = True
@@ -213,7 +200,6 @@ def test_encoder_window_is_the_largest_leaves_not_the_largest_three_times(monkey
 def test_the_encoder_window_pads_the_encode_phase_only():
     from core.inference.diffusion import _padded_peak
 
-    # Qwen-Image-2.1 at 16 GiB: peak 1771, denoiser window 619, encoder share 3416, encode 300, phase window 1246
     probe = types.SimpleNamespace(encoder_pad = (3416, 1246), encode_peak = 300)
     pad = 619 + 3416
     assert _padded_peak(probe, 1771, pad) == max(1771, 300 + 1246) + 619 == 2390
@@ -224,7 +210,6 @@ def test_the_encoder_window_pads_the_encode_phase_only():
         == 1771 + pad
     )
     assert _padded_peak(types.SimpleNamespace(), 1771, pad) == 1771 + pad
-    # a share larger than the pad (a patched pad) never takes the pad below zero
     assert (
         _padded_peak(types.SimpleNamespace(encoder_pad = (9999, 0), encode_peak = 10), 1000, 500)
         == 1000
@@ -255,11 +240,7 @@ def test_the_render_marks_the_encode_before_any_encoder_release():
     assert mark < src.index("te_residency.after_encode(state.pipe", start)
 
 
-# ------------------------------------------------------------------------------- encoder release during the render
-
-
 def _record_with(tmp_path, monkeypatch, **probe_attrs):
-    """One completed render through _record_peak_probe on an empty store; returns the stored whole-render peak."""
     import core.inference.diffusion as diffusion
     import core.inference.diffusion_cuda_graph as cg
     import core.inference.diffusion_measured_peaks as mp
@@ -279,7 +260,6 @@ def _record_with(tmp_path, monkeypatch, **probe_attrs):
         device = "cuda:0",
         failed_captures = 0,
         conditioning_hits = 0,
-        # Qwen-Image-2.1 at 16 GiB: denoiser window 619, legacy encoder share 3416, encode 300, phase window 1246
         window_pad = 619 + 3416,
         encoder_pad = (3416, 1246),
         encode_peak = 300,
@@ -294,8 +274,6 @@ def _record_with(tmp_path, monkeypatch, **probe_attrs):
 
 
 def test_a_render_whose_resident_encoders_were_released_records_nothing(tmp_path, monkeypatch):
-    """A residency release after the encode reading makes the sample unrecordable (it would under-size later loads)."""
-    # the control records the encode-phase scale (max(1771, 300 + 1246) + 619 = 2390)
     assert _record_with(tmp_path / "kept", monkeypatch) == 2390
     assert _record_with(tmp_path / "released", monkeypatch, encoder_released = True) is None
 
@@ -304,11 +282,11 @@ def test_note_encoder_release_marks_the_probe():
     from core.inference.diffusion import _note_encoder_release
 
     probe = types.SimpleNamespace(encode_peak = 300)
-    _note_encoder_release(probe, False, False, False)  # the residency check kept them
+    _note_encoder_release(probe, False, False, False)
     assert not getattr(probe, "encoder_released", False) and probe.encode_peak == 300
     _note_encoder_release(probe, True, False, False)
     assert probe.encoder_released is True
-    # a whole-encoder release (unified memory) keeps the whole-render pad: no encode phase is reported
+    # A whole-encoder release keeps the whole-render pad: no encode phase is reported.
     whole = types.SimpleNamespace(encode_peak = 300)
     _note_encoder_release(whole, False, False, True)
     assert whole.encode_peak is None and not getattr(whole, "encoder_released", False)
@@ -317,7 +295,7 @@ def test_note_encoder_release_marks_the_probe():
     )  # released before the probe started: baseline excludes it
     _note_encoder_release(already, False, True, True)
     assert already.encode_peak == 300
-    _note_encoder_release(None, True, False, True)  # no probe: no-op
+    _note_encoder_release(None, True, False, True)
 
 
 def test_the_release_count_reads_the_residency_check(monkeypatch):
@@ -325,11 +303,11 @@ def test_the_release_count_reads_the_residency_check(monkeypatch):
     import core.inference.diffusion_te_residency as te_residency
 
     pipe = types.SimpleNamespace()
-    assert diffusion._encoder_releases(pipe) == 0  # no check installed
+    assert diffusion._encoder_releases(pipe) == 0
     residency = types.SimpleNamespace(releases = 0)
     monkeypatch.setattr(te_residency, "of", lambda p: residency if p is pipe else None)
     before = diffusion._encoder_releases(pipe)
-    residency.releases += 1  # what EncoderResidency.release does when it streams groups
+    residency.releases += 1
     assert diffusion._encoder_releases(pipe) > before
 
 

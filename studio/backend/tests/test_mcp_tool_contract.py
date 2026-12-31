@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Contracts every Unsloth Studio MCP tool keeps, one row per case: a refused input never reaches a route, a route's failure becomes the message the agent acts on, and only a local agent may name a host file."""
-
 from typing import Optional
 
 import pytest
@@ -36,6 +34,8 @@ from .mcp_harness import (
 from .test_mcp_tools_audio import TRANSCRIPT
 from .test_mcp_tools_text import CHAT, URGENT
 
+from ._sparse_file import extend_sparse
+
 EXPORT = {"checkpoint": "qwen-lora", "format": "gguf"}
 ONE = {"state": "x", "questions": URGENT}
 
@@ -50,7 +50,7 @@ def _big_png(tmp_path):
 def _huge_wav(tmp_path):
     huge = tmp_path / "huge.wav"
     with huge.open("wb") as handle:
-        handle.truncate(200 * 1024 * 1024 + 1)
+        extend_sparse(handle, 200 * 1024 * 1024 + 1)
     return {"workflow": "clone", "text": "Hi", "reference": {"path": str(huge)}}
 
 

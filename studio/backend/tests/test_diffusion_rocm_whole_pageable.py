@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm whole-module offload refused when host RAM cannot pin the denoiser: a pageable upload on a 15 GB host left
-hipBLASLt unable to load its kernels and every denoise step hung."""
+"""A pageable upload on a low-RAM host hung denoising in hipBLASLt."""
 
 from __future__ import annotations
 
@@ -33,6 +32,7 @@ def _env(monkeypatch):
 def _host(monkeypatch, *, rocm, available_mib, total_mib):
     monkeypatch.setattr(dm, "is_rocm_torch", lambda torch: rocm)
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: available_mib)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: available_mib)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: total_mib)
 
 

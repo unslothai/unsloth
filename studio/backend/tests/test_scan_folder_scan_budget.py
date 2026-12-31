@@ -55,7 +55,10 @@ def test_a_stuck_folder_is_skipped_marked_slow_and_recovers():
     assert local_inventory.run_custom_folder_bounded_sync("/mnt/nas", stuck) is None
     assert len(calls) == 1
     release.set()
-    local_inventory._custom_folder_scans["/mnt/nas"][1].result(5)
+    # The folder is marked after result() returns: a Future wakes its waiters before its callbacks.
+    deadline = time.monotonic() + 5
+    while _status("/mnt/nas") != STATUS_OK and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert _status("/mnt/nas") == STATUS_OK
     assert local_inventory.run_custom_folder_bounded_sync("/mnt/nas", lambda: ["row"]) == ["row"]
 
@@ -137,12 +140,11 @@ def test_the_folder_list_does_not_reprobe_a_slow_folder(monkeypatch):
 
 
 def test_macos_case_variants_are_one_folder(tmp_path, monkeypatch):
-    from hub.storage import scan_folders
     from storage import studio_db
 
-    monkeypatch.setattr(scan_folders, "_denied_path_prefixes", lambda: [])
-    monkeypatch.setattr(scan_folders.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(scan_folders, "macos_volume_ignores_case", lambda _path: True)
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
+    monkeypatch.setattr(studio_db.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(studio_db, "macos_volume_ignores_case", lambda _path: True)
     folder = tmp_path / "Models"
     folder.mkdir()
     real = str(folder.resolve())
@@ -155,10 +157,14 @@ def test_macos_case_variants_are_one_folder(tmp_path, monkeypatch):
         conn.commit()
     finally:
         conn.close()
-    row, inserted = scan_folders.add_scan_folder_with_status(real)
+    row, inserted = studio_db.add_scan_folder_with_status(real)
     assert not inserted
     assert row["path"] == real.upper() and row["recursive"]
-    assert len(scan_folders.list_scan_folders()) == 1
+    assert len(studio_db.list_scan_folders()) == 1
+
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [str(tmp_path.resolve())])
+    row, changed = studio_db.add_scan_folder_with_status(real, False)
+    assert changed and row["path"] == real.upper() and not row["recursive"]
 
 
 def _block_on(hung: str, release: threading.Event, identity):

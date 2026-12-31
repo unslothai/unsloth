@@ -1,18 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 
 """Unsloth decompresses a compressed-tensors checkpoint once at load, outside inference mode."""
@@ -23,6 +10,7 @@ import types
 
 import pytest
 import torch
+from tests._card_errors import the_test_itself
 
 
 def _load_functions(*names):
@@ -34,13 +22,18 @@ def _load_functions(*names):
     )
     tree = ast.parse(open(path, encoding = "utf-8").read())
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
-    namespace = {"torch": torch}
+    namespace = {"torch": torch, **the_test_itself()}
     exec(compile(ast.Module(body = nodes, type_ignores = []), path, "exec"), namespace)
     return namespace
 
 
 _decompress_compressed_tensors_model = _load_functions(
-    "_decompress_compressed_tensors_model", "_remove_same_device_compressed_tensors_offload"
+    "_decompress_compressed_tensors_model",
+    "_remove_same_device_compressed_tensors_offload",
+    "_is_packed_int8_embedding",
+    "_raise_out_of_memory",
+    "_accelerate_offload_hook",
+    "_is_compressed",
 )["_decompress_compressed_tensors_model"]
 
 
@@ -61,7 +54,7 @@ class _Compressor:
     def decompress_model(self, model):
         self.calls.append(torch.is_inference_mode_enabled())
         if self.fail_first and len(self.calls) == 1:
-            raise RuntimeError("CUDA out of memory")
+            raise RuntimeError("cannot decode this layer")
         lin = model.lin
         lin.weight = torch.nn.Parameter(
             torch.ones_like(lin.weight, dtype = torch.float32), requires_grad = False

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ThreadMessage } from "@assistant-ui/react";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { isExternalModelId } from "../src/features/chat/external-providers.ts";
 import { contextUsageReasoningKey } from "../src/features/chat/utils/context-usage-reasoning.ts";
@@ -144,6 +144,8 @@ function harness(name = "ThreadContextUsageRecount") {
   const browserAgentToolsForTurn = runtimeFunction("browserAgentToolsForTurn", {
     useBrowserAgentStore,
     browserPanelAvailable: () => true,
+    offeredChats: new Set(),
+    isMobileViewport: () => false,
     isTauri: false,
     BROWSER_AGENT_TOOLS: ["browser_navigate"],
     BROWSER_SCREENSHOT_TOOL: "browser_screenshot",

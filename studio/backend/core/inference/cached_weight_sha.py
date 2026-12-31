@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checks a cached .pt or .bin against the Hub LFS sha256; unanswerable cases (offline, no LFS
-record, error) stay unverified so safetensors load first; never raises."""
+"""Unanswerable cases (offline, no LFS record, error) stay unverified."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import queue
 import threading
 import time
 from pathlib import Path
@@ -18,7 +19,7 @@ ENV_DISABLE = "UNSLOTH_REUSE_CACHED_PICKLE_WEIGHTS"
 _CHUNK = 8 * 1024 * 1024
 ENV_READ_AHEAD = "UNSLOTH_WEIGHT_SHA256_READ_AHEAD"
 _READ_AHEAD_CHUNKS = 4
-# Below this the thread's 4 x 8 MiB buffers cost more than the overlap saves (1 MiB: 0.66 vs 9.7 ms)
+# Below this the thread's buffers cost more than the overlap saves.
 _READ_AHEAD_MIN_BYTES = 64 * 1024 * 1024
 # Hub misses retry after _MISS_TTL_S, branch answers after _MUTABLE_TTL_S; commit-id answers never expire.
 _MISS_TTL_S = 60.0
@@ -51,8 +52,6 @@ def hub_sha256s(
     revision: Optional[str] = None,
     token: Optional[str] = None,
 ) -> dict:
-    """``{filename: sha256}`` for the LFS files of ``repo_id`` among ``filenames``, one Hub call for the uncached
-    ones. A file the Hub stores without an LFS record, or any failure, is simply absent from the answer."""
     names = [str(n) for n in dict.fromkeys(filenames) if n]
     if not repo_id or not names or _offline():
         return {}
@@ -147,93 +146,92 @@ def read_ahead_enabled() -> bool:
     return (os.environ.get(ENV_READ_AHEAD) or "").strip().lower() not in ("0", "false", "no", "off")
 
 
-def _digest_serial(real: str) -> Optional[str]:
-    digest = hashlib.sha256()
-    try:
-        with open(real, "rb") as handle:
-            for chunk in iter(lambda: handle.read(_CHUNK), b""):
-                digest.update(chunk)
-    except OSError:
-        return None
-    return digest.hexdigest()
+def read_blocks(
+    handle,
+    block: int,
+    ahead: bool = True,
+):
+    """Yields blocks of an unbuffered file; each is reused, so it is valid only until the next."""
+    if hasattr(os, "posix_fadvise"):
+        try:
+            os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+        except OSError:
+            pass
 
+    def fill(buf) -> int:
+        view = memoryview(buf)
+        got = 0
+        while got < block:
+            n = handle.readinto(view[got:])
+            if not n:
+                break
+            got += n
+        return got
 
-def _digest_file(real: str) -> Optional[str]:
-    """sha256 of ``real``; reads overlap hashing on a thread because both release the GIL."""
-    try:
-        small = os.path.getsize(real) < _READ_AHEAD_MIN_BYTES
-    except OSError:
-        return None
-    if small or not read_ahead_enabled():
-        return _digest_serial(real)
-    import queue
+    free: queue.Queue = queue.Queue()
+    full: queue.Queue = queue.Queue()
+    stop = threading.Event()
 
-    try:
-        handle = open(real, "rb", buffering = 0)
-    except OSError:
-        return None
-    try:
-        if hasattr(os, "posix_fadvise"):
-            try:
-                os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
-            except OSError:
-                pass
-        free: queue.Queue = queue.Queue()
-        full: queue.Queue = queue.Queue()
-        for _ in range(_READ_AHEAD_CHUNKS):
-            free.put(bytearray(_CHUNK))
-        stop = threading.Event()
+    def _reader() -> None:
+        try:
+            while not stop.is_set():
+                buf = free.get()
+                if buf is None:
+                    return
+                got = fill(buf)
+                full.put((buf, got))
+                if got < block:
+                    return
+        except Exception as exc:  # noqa: BLE001
+            full.put((exc, 0))
 
-        def _reader() -> None:
-            try:
-                while not stop.is_set():
-                    buf = free.get()
-                    if buf is None:
-                        return
-                    view = memoryview(buf)
-                    got = 0
-                    while got < _CHUNK:
-                        n = handle.readinto(view[got:])
-                        if not n:
-                            break
-                        got += n
-                    full.put((buf, got))
-                    if got < _CHUNK:
-                        full.put(None)
-                        return
-            except BaseException as exc:  # noqa: BLE001 - handed to the hashing thread
-                full.put(exc)
-
+    worker = None
+    if (
+        ahead
+        and read_ahead_enabled()
+        and os.fstat(handle.fileno()).st_size >= _READ_AHEAD_MIN_BYTES
+    ):
         worker = threading.Thread(target = _reader, name = "weight-sha256-read", daemon = True)
         try:
             worker.start()
         except RuntimeError:
-            return _digest_serial(real)
-        digest = hashlib.sha256()
-        try:
-            while True:
-                item = full.get()
-                if item is None:
-                    break
-                if isinstance(item, BaseException):
-                    return None
-                buf, got = item
-                if got:
-                    digest.update(memoryview(buf)[:got])
-                free.put(buf)
-        finally:
-            stop.set()
-            free.put(None)
-            worker.join()
-        return digest.hexdigest()
-    except OSError:
-        return None
+            worker = None
+    if worker is None:
+        buf = bytearray(block)
+        while got := fill(buf):
+            yield memoryview(buf)[:got]
+        return
+    try:
+        for _ in range(_READ_AHEAD_CHUNKS):
+            free.put(bytearray(block))
+        while True:
+            buf, got = full.get()
+            if isinstance(buf, Exception):
+                raise buf
+            if got:
+                yield memoryview(buf)[:got]
+            if got < block:
+                return
+            free.put(buf)
     finally:
-        handle.close()
+        stop.set()
+        free.put(None)
+        worker.join()
+
+
+def _digest_file(real: str) -> Optional[str]:
+    digest = hashlib.sha256()
+    try:
+        with open(real, "rb", buffering = 0) as handle:
+            with contextlib.closing(read_blocks(handle, _CHUNK)) as blocks:
+                for chunk in blocks:
+                    digest.update(chunk)
+    except Exception:  # noqa: BLE001
+        return None
+    return digest.hexdigest()
 
 
 def _identity(real: str) -> tuple:
-    """(size, mtime_ns, inode, device); on Windows os.stat fills inode / device from the file index and volume."""
     st = os.stat(real)
     return int(st.st_size), int(st.st_mtime_ns), int(st.st_ino), int(st.st_dev)
 
@@ -248,7 +246,6 @@ def _record(real: str, ident: tuple, sha: str) -> None:
 
 
 def file_sha256(path: str) -> Optional[str]:
-    """The sha256 of ``path``'s bytes (symlinks followed), from the record when the size and mtime still match."""
     try:
         real = os.path.realpath(path)
         ident = _identity(real)
@@ -274,8 +271,7 @@ def file_sha256(path: str) -> Optional[str]:
 
 
 def file_matches_sha256(path: str, expected: str) -> bool:
-    """True iff ``path`` hashes to ``expected``; a record answers only on equal size, mtime_ns, inode, device
-    and digest, else it hashes again (a file changing mid-hash is not recorded). Never raises."""
+    """True if path hashes to expected; a record answers only if size, mtime_ns, inode, device and digest match."""
     expected = str(expected or "").lower()
     if len(expected) != 64:
         return False
@@ -315,7 +311,6 @@ def cached_copy_matches_hub(
     token: Optional[str] = None,
     expected: Optional[str] = None,
 ) -> bool:
-    """True only when the Hub records an sha256 for ``repo_id/filename`` and ``path`` hashes to it."""
     if not reuse_enabled() or not repo_id or not filename or not path:
         return False
     try:

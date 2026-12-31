@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""native_fsdp2_unsharded restores each unit's exact reshard-after-forward setting: int values
-(the setter takes only bool) and torch 2.6 / 2.7 (no setter). One-rank gloo group on the CPU."""
+"""int reshard settings (setter takes only bool) and torch 2.6 / 2.7 (no setter)"""
 
 import os
 import sys
@@ -34,7 +33,7 @@ def sharded(tmp_path, monkeypatch):
         fully_shard(model, mesh = mesh)
         model._unsloth_reshard_after_forward = False
         setattr(model, native._NATIVE_FLAG, True)
-        model(torch.randn(1, 4))  # lazy init
+        model(torch.randn(1, 4))
         yield native, model
     finally:
         dist.destroy_process_group()
@@ -68,9 +67,7 @@ def test_restores_the_exact_setting(sharded):
 def test_int_reshard_after_forward_is_restored(sharded):
     native, model = sharded
     for block in model:
-        block._unsloth_reshard_after_forward = (
-            2  # what shard_model records for FSDP2Config(... = 2)
-        )
+        block._unsloth_reshard_after_forward = 2
     _generate_like(native, model)
 
 

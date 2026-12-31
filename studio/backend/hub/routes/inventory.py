@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -39,11 +40,16 @@ from hub.schemas.inventory import (
     CachedLoraAdaptersResponse,
     CachedModelsResponse,
     CheckpointUpdateResponse,
+    ConfirmedCopy,
     DeleteCachedModelResponse,
+    LocalDeletePlanResponse,
     DeleteEngramTableResponse,
     DeleteImpactResponse,
     GgufVariantsResponse,
     HiddenModelsResponse,
+    LocalGgufVariantsRequest,
+    LocalGgufVariantsResponse,
+    LocalGgufVariantsTarget,
     LocalModelListResponse,
     ModelsFolderResponse,
     OrphanCompanionsResponse,
@@ -60,7 +66,10 @@ from hub.services.models import (
     local_inventory,
     local_model_actions,
 )
+from loggers import get_logger
+from utils.scan_memo import scan_memo
 
+logger = get_logger(__name__)
 router = APIRouter()
 
 
@@ -205,6 +214,53 @@ async def get_gguf_variants(
         ),
         via_api_key = via_api_key,
     )
+
+
+_LOCAL_VARIANTS_CONCURRENCY = 4
+# A stalled folder (a dead network mount) must not hold back the listings that are ready.
+_LOCAL_VARIANTS_TIMEOUT_S = 5.0
+
+
+@router.post("/gguf-variants/local", response_model = LocalGgufVariantsResponse)
+async def get_local_gguf_variants(
+    body: LocalGgufVariantsRequest,
+    hf_token: HfTokenArg = Depends(get_request_hf_token),
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """``GET /gguf-variants`` with ``offline`` for many models at once, sharing one scan's lookups."""
+    slots = asyncio.Semaphore(_LOCAL_VARIANTS_CONCURRENCY)
+
+    async def _one(target: LocalGgufVariantsTarget) -> Optional[GgufVariantsResponse]:
+        async with slots:
+            try:
+                return await get_gguf_variants(
+                    repo_id = target.repo_id,
+                    prefer_local_cache = True,
+                    offline = True,
+                    local_path = target.local_path,
+                    include_cache_locations = True,
+                    hf_token = hf_token,
+                    current_subject = current_subject,
+                    via_api_key = via_api_key,
+                )
+            except HTTPException:
+                return None
+            except Exception as exc:  # noqa: BLE001 -- one bad folder must not fail the batch
+                logger.debug("Local GGUF listing failed: %s", exc)
+                return None
+
+    # Tasks copy the context, so every listing joins this scope.
+    with scan_memo():
+        tasks = [asyncio.create_task(_one(target)) for target in body.targets]
+        try:
+            if tasks:
+                await asyncio.wait(tasks, timeout = _LOCAL_VARIANTS_TIMEOUT_S)
+            results = [task.result() if task.done() else None for task in tasks]
+        finally:
+            for task in tasks:
+                task.cancel()
+    return LocalGgufVariantsResponse(results = results)
 
 
 @router.get("/checkpoint-update", response_model = CheckpointUpdateResponse)
@@ -421,6 +477,22 @@ async def reveal_local_model(
     )
 
 
+@router.post("/local/delete-plan", response_model = LocalDeletePlanResponse)
+async def local_delete_plan(
+    path: str = Body(...),
+    id: Optional[str] = Body(None),
+    trained: bool = Body(False, description = "A training output or export, which goes as a whole"),
+    current_subject: str = Depends(get_current_subject),
+):
+    """What /local/delete with the same body would remove, and what it would leave."""
+    path = resolve_host_path_reference(path) or path
+    if trained is True:  # Called without FastAPI, the default is a Body object.
+        return await local_model_actions.trained_delete_plan_response(path)
+    return await local_model_actions.local_delete_plan_response(
+        path, resolve_host_path_reference(id) or id
+    )
+
+
 @router.delete("/local/delete")
 async def delete_local_model(
     path: str = Body(...),
@@ -444,16 +516,22 @@ async def delete_cached_model(
     cache_path: Optional[str] = Body(None),
     # Free up space's precondition: refuse with 409 if the repo is no longer an unused asset.
     only_if_orphan: bool = Body(False),
+    # The delete-impact `delete_with` rows the user confirmed; the server deletes them first.
+    delete_with: list[ConfirmedCopy] = Body(default_factory = list),
     hf_token: HfTokenArg = Depends(get_request_hf_token),
     current_subject: str = Depends(get_current_subject),
 ):
     # `cache_ref` is an API-key caller's only id for a copy; omitting it hits the active root.
-    return await deletion.delete_cached_model_response(
+    return await deletion.delete_model_and_its_parts_response(
         repo_id,
         variant,
         hf_token,
         resolve_host_path_reference(cache_path) or cache_path,
         only_if_orphan,
+        [
+            (copy.repo_id, resolve_host_path_reference(copy.cache_path) or copy.cache_path)
+            for copy in delete_with
+        ],
     )
 
 

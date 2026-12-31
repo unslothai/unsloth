@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 low-RAM VAE: fused passes run on layerwise-cast (bf16 stored, float32 run) convs, and the untiled /
-tiled decode planners price the float32 activations, not the bf16 weights."""
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -37,7 +34,7 @@ def _hooked_block():
 
 
 def _fast(block):
-    # what the fused passes do: read the conv weight directly, skipping the conv's own forward (and its hook)
+    # Fused passes read the conv weight directly, skipping the conv's forward and its cast hook.
     def fast(x):
         return F.conv3d(x, block.conv.weight, block.conv.bias, 1, 1)
 
@@ -48,13 +45,12 @@ def test_hooked_conv_runs_fused_not_stock(monkeypatch):
     monkeypatch.delenv("UNSLOTH_VAE_FUSED_STORAGE_CAST", raising = False)
     block = _hooked_block()
     x = torch.randn(1, 4, 3, 5, 6)
-    ref = block(x)  # stock: the hook casts per call
+    ref = block(x)
     fz._guard(block, _fast(block), fz._stock_forward(block), "conv", None)
     out = block(x)
     assert not getattr(block, "_unsloth_vae_fused_failed", False)
     assert out.dtype is torch.float32
     torch.testing.assert_close(out, ref, rtol = 0, atol = 0)
-    # the stored weights are back at bf16 after the call
     assert block.conv.weight.dtype is torch.bfloat16 and block.conv.bias.dtype is torch.bfloat16
 
 
@@ -73,7 +69,7 @@ def test_weights_restored_when_the_fused_call_raises(monkeypatch):
     block = _hooked_block()
 
     def boom(x):
-        assert block.conv.weight.dtype is torch.float32  # cast for the call
+        assert block.conv.weight.dtype is torch.float32
         raise RuntimeError("fused kernel failed")
 
     fz._guard(block, boom, fz._stock_forward(block), "conv", None)
@@ -110,8 +106,6 @@ def _tiny_ltx2():
 
 
 def test_ltx2_decoder_fused_on_the_lowram_route_matches_dense_float32(monkeypatch):
-    """The fused LTX-2 modules on a cast-hooked decoder (bf16 stored, float32 run) against the same fused modules on
-    the same weights held at float32: the per-call cast is the only difference, so the decode is bit-identical."""
     monkeypatch.delenv("UNSLOTH_VAE_FUSED_STORAGE_CAST", raising = False)
     monkeypatch.setattr(fz, "runtime_ok", lambda: True)
     vae = _tiny_ltx2().to(torch.bfloat16)
@@ -130,7 +124,7 @@ def test_ltx2_decoder_fused_on_the_lowram_route_matches_dense_float32(monkeypatc
         failed = [
             n for n, mod in m.named_modules() if getattr(mod, "_unsloth_vae_fused_failed", False)
         ]
-        # norm_out's fused pass needs CUDA (its CPU reference recurses into the patched forward): stock on CPU
+        # norm_out's fused pass needs CUDA; its CPU reference recurses into the patched forward.
         assert failed in ([], ["decoder.norm_out"])
     assert fz.ENGAGED.get("storage_cast", 0) > 0
     assert outs[1].dtype is torch.float32
@@ -146,13 +140,11 @@ def test_ltx2_decoder_fused_on_the_lowram_route_matches_dense_float32(monkeypatc
 def test_decoder_itemsize_is_the_compute_dtype_on_the_lowram_route(monkeypatch):
     monkeypatch.delenv("UNSLOTH_VIDEO_VAE_COMPUTE_ITEMSIZE", raising = False)
     vae = _tiny_ltx2().to(torch.bfloat16)
-    assert U._decoder_itemsize(vae) == 2  # plain bf16: unchanged
+    assert U._decoder_itemsize(vae) == 2
     pipe = type("P", (), {})()
     pipe.vae = vae
     lr.upcast_compute_(pipe, torch.float32)
-    assert (
-        next(vae.decoder.parameters()).dtype is torch.bfloat16
-    )  # the stored weight still reads 2 bytes
+    assert next(vae.decoder.parameters()).dtype is torch.bfloat16
     assert U._decoder_itemsize(vae) == 4
     shape = (1, 128, 16, 16, 24)
     fam = "ltx-2.5"
@@ -173,8 +165,7 @@ def test_float32_and_fp16_decoders_unchanged():
 
 
 def test_a_compiled_unhooked_guard_does_not_recompile_on_its_second_call(monkeypatch):
-    """Before: the first traced call filled the wrapper's lazy hook list, failing the guard on it, so every guarded
-    module recompiled the enclosing graph on its second call."""
+    """The first traced call must not fill a lazy hook list, or the guard fails and recompiles."""
     monkeypatch.delenv("UNSLOTH_VAE_FUSED_STORAGE_CAST", raising = False)
     import torch._dynamo
 

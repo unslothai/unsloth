@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Packed rows of Hugging Face blocks (Gemma 3 on flex, sliding window) take block CUDA graphs once bucketed,
-CPU only: static varlen layout, BlockMask check, graph gating, kill switches, and setup checks that never
-decide the graph policy."""
-
 import importlib.util
 import os
 import sys
@@ -153,7 +149,7 @@ def test_hf_packed_graphs_kill_switch(monkeypatch):
     assert bc._hf_static_varlen(_Layer(), hidden, plain) is plain
 
 
-def test_hf_static_varlen_joins_only_static_rows(monkeypatch):
+def test_hf_varlen_inputs_replace_the_flash_kwargs(monkeypatch):
     _, varlen = _static_varlen()
     calls = []
     stub = types.SimpleNamespace(
@@ -179,19 +175,39 @@ def test_hf_static_varlen_joins_only_static_rows(monkeypatch):
     # Flash-only kwargs leave a static sdpa / flex row: they would otherwise refuse its graphs.
     assert not set(flash) & set(out)
     assert bc._packed_graphable(out) if bc._PACKED_MODULE in sys.modules else True
-    # A hybrid layer (its linear attention reads the flash kwargs) and non-static rows keep every kwarg; the
-    # prepared inputs join once, as _run would add them.
+    stub.result = exact = (torch.zeros(3, dtype = torch.int32), varlen[1])
+    out = bc._hf_static_varlen(_Layer(), hidden, {**kwargs, **flash})
+    assert not set(flash) & set(out) and out[bc._HF_VARLEN_KWARG] is exact
+    assert not bc._packed_graphable(out)
+    stub.result = varlen
     hybrid = _Layer()
     hybrid.linear_attn = torch.nn.Identity()
     out = bc._hf_static_varlen(hybrid, hidden, {**kwargs, **flash})
     assert set(flash) <= set(out) and out[bc._HF_VARLEN_KWARG] is varlen
-    for other in ("leave", (torch.zeros(3, dtype = torch.int32), varlen[1])):
-        stub.result = other
-        out = bc._hf_static_varlen(_Layer(), hidden, {**kwargs, **flash})
-        assert set(flash) <= set(out) and out[bc._HF_VARLEN_KWARG] is other
-        assert not bc._packed_graphable(out)
+    stub.result = "leave"
+    out = bc._hf_static_varlen(_Layer(), hidden, {**kwargs, **flash})
+    assert set(flash) <= set(out) and out[bc._HF_VARLEN_KWARG] == "leave"
+    assert not bc._packed_graphable(out)
     stub.result = None
     assert bc._hf_static_varlen(_Layer(), hidden, kwargs) is kwargs
+
+
+@pytest.mark.parametrize("mode, joins", [("auto", False), ("on", True)])
+def test_rocm_joins_varlen_inputs_only_for_forced_graphs(monkeypatch, mode, joins):
+    # Auto mode records no graphs on ROCm, and joining inputs before the trial raised peak memory.
+    monkeypatch.setattr(bc, "is_rocm_torch", lambda _torch: True)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", mode)
+    varlen = object()
+    packed = types.SimpleNamespace(
+        BLOCK_VARLEN_KWARG = bc._HF_VARLEN_KWARG,
+        block_varlen_static = lambda value: value is varlen,
+        block_varlen_kwargs = lambda layer, hidden_states, kwargs: varlen,
+    )
+    monkeypatch.setitem(sys.modules, bc._PACKED_MODULE, packed)
+    kwargs = {"packed_seq_lengths": torch.tensor([3, 5])}
+    out = bc._hf_static_varlen(_Layer(), torch.zeros(1, 8, 4), kwargs)
+    assert (out.get(bc._HF_VARLEN_KWARG) is varlen) == joins
+    assert (out is kwargs) != joins
 
 
 class _Attention(torch.nn.Module):
@@ -263,7 +279,7 @@ def test_static_row_ok_off_on_rocm(monkeypatch):
     )
 
 
-# Setup checks (the trainer's packed-row self-check runs 44 tokens, no bucket) never decide block graphs.
+# Setup checks (the 44-token packed-row self-check) never decide block graphs.
 
 
 def _harness(monkeypatch, forced = False):
@@ -388,7 +404,134 @@ def test_packing_self_check_runs_quiet(monkeypatch):
     assert entered and seen and all(n >= 1 for n in seen)
 
 
-# Gemma 3 trains on flex: a static packed row's BlockMask is checked once, then its traced attention runs varlen.
+@pytest.fixture
+def compiled_backbone(monkeypatch):
+    from torch._dynamo.testing import CompileCounter
+
+    transformers = pytest.importorskip("transformers")
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+    counter, real = CompileCounter(), torch.compile
+    monkeypatch.setattr(torch, "compile", lambda fn = None, **kw: real(fn, backend = counter))
+    config = transformers.Qwen3Config(
+        vocab_size = 97,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 3,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        max_position_embeddings = 128,
+    )
+    config._attn_implementation = "sdpa"
+    torch.manual_seed(0)
+    torch._dynamo.reset()
+    backbone = transformers.Qwen3ForCausalLM(config).model
+    layer = type(backbone.layers[0])
+    monkeypatch.setattr(layer, "forward", layer.forward)
+    bc._wrap(layer, dict(bc._COMPILE_OPTIONS))
+    norm = real(backbone.norm.forward, backend = counter)
+    monkeypatch.setattr(backbone.norm, "forward", norm)
+    yield backbone, counter
+    bc._WRAPPED_CLASSES.discard(layer)
+    torch._dynamo.reset()
+
+
+def test_packing_self_check_compiles_one_block_per_kind(compiled_backbone):
+    from unsloth.models import rl
+
+    backbone, counter = compiled_backbone
+    assert bc.compiled_block_kinds(backbone) == [backbone.layers[0]]
+    assert rl._packing_honored(backbone, None, packed_lengths = True)
+    assert counter.frame_count == 1
+    assert not any(block._forward_hooks for block in backbone.layers)
+    assert not bc._QUIET_STOCK[0] and not bc._AUTO_QUIET[0]
+    backbone.train()
+    backbone(input_ids = torch.randint(10, 90, (1, 44)), use_cache = False)
+    assert counter.frame_count > 1
+
+
+@pytest.mark.parametrize("broken", ["compiled", "uncompiled"])
+def test_packing_self_check_finds_an_attention_that_ignores_documents(
+    compiled_backbone, monkeypatch, broken
+):
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    from unsloth.models import rl
+
+    real = ALL_ATTENTION_FUNCTIONS["sdpa"]
+    dropped = []
+
+    def attend(module, query, key, value, attention_mask, **kwargs):
+        if torch.compiler.is_compiling() == (broken == "compiled"):
+            dropped.append(broken)
+            attention_mask = torch.ones(44, 44, dtype = torch.bool).tril()[
+                : query.shape[2], : query.shape[2]
+            ]
+        return real(module, query, key, value, attention_mask, **kwargs)
+
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", attend)
+    backbone, _ = compiled_backbone
+    assert not rl._packing_honored(backbone, None, packed_lengths = True)
+
+
+def test_packing_self_check_reads_borders_the_model_keeps_only_during_its_forward(
+    compiled_backbone, monkeypatch
+):
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+    from unsloth.models import rl
+
+    real, document = ALL_ATTENTION_FUNCTIONS["sdpa"], [None]
+
+    def attend(module, query, key, value, attention_mask, **kwargs):
+        total = query.shape[2]
+        mask = torch.ones(total, total, dtype = torch.bool).tril()
+        if document[0] is not None:
+            mask = mask & (document[0][:, None] == document[0][None])
+        return real(module, query, key, value, mask, **kwargs)
+
+    def enter(module, args, kwargs):
+        lengths = kwargs["packed_seq_lengths"].long()
+        document[0] = torch.repeat_interleave(torch.arange(len(lengths)), lengths)
+
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", attend)
+    backbone, counter = compiled_backbone
+    backbone.register_forward_pre_hook(enter, with_kwargs = True)
+    backbone.register_forward_hook(lambda *_: document.__setitem__(0, None))
+    assert rl._packing_honored(backbone, None, packed_lengths = True)
+    assert counter.frame_count == 1
+
+
+def test_packing_self_check_reads_gemma3n_blocks(monkeypatch):
+    transformers = pytest.importorskip("transformers")
+    from unsloth.models import rl
+
+    config = transformers.Gemma3nTextConfig(
+        vocab_size = 128,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 4,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 16,
+        layer_types = ["sliding_attention", "full_attention"] * 2,
+        vocab_size_per_layer_input = 128,
+        hidden_size_per_layer_input = 16,
+        num_kv_shared_layers = 2,
+        laurel_rank = 8,
+        activation_sparsity_pattern = [0.0] * 4,
+    )
+    torch.manual_seed(0)
+    backbone = transformers.Gemma3nForCausalLM(config).float().model
+    monkeypatch.setitem(sys.modules, "unsloth.models._block_compile", bc)
+    layer = type(backbone.layers[0])
+    bc._WRAPPED_CLASSES.add(layer)
+    try:
+        assert len(bc.compiled_block_kinds(backbone)) == 2
+        assert rl._packing_honored(backbone, None, packed_lengths = True)
+    finally:
+        bc._WRAPPED_CLASSES.discard(layer)
+
+
+# A static packed row's BlockMask is checked once, then its traced attention runs varlen.
 
 
 def _doc_mask_mod(
@@ -432,7 +575,6 @@ def test_block_mask_check(monkeypatch, window, mod_window, cross, expected):
     cu = torch.tensor([0, 20, 50, 64, 128], dtype = torch.int32)
     mask = _block_mask(_doc_mask_mod(lengths, mod_window, cross), total)
     assert hpa._block_mask_is_block_causal(mask, cu, total, window) is expected
-    # Cached per BlockMask: the second call reads no mask.
     assert hpa._block_mask_is_block_causal(mask, cu, total, window) is expected
 
 
@@ -473,8 +615,7 @@ def test_static_flex_row_is_not_refused_for_flex(monkeypatch):
     )
 
 
-# A flex row's BlockMask and document count stay out of the compiled block when flash varlen serves it: once auto
-# mode turns CUDA graphs off, rows lose their pad document and must still reuse the graphs of the first step.
+# When flash varlen serves a flex row, its BlockMask and doc count stay out of the compiled block.
 
 
 class _FlexAttention(_Attention):
@@ -499,7 +640,6 @@ class _FlexAttention(_Attention):
 
 
 def _flex_blocks(monkeypatch, takes_varlen = True):
-    """A compiled flex decoder block on CPU (eager backend), its graphs counted; masks the flex path got."""
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
     if "flex_attention" not in ALL_ATTENTION_FUNCTIONS:
@@ -560,11 +700,13 @@ def _flex_row(
     layer,
     lengths,
     mask_mod = None,
+    **collated,
 ):
     total = sum(lengths)
     mask = _block_mask(mask_mod or _doc_mask_mod(lengths), total)
     h = torch.randn(1, total, 8, requires_grad = True)
-    out = layer(h, attention_mask = mask, packed_seq_lengths = torch.tensor(lengths, dtype = torch.int32))
+    lengths = torch.tensor(lengths, dtype = torch.int32)
+    out = layer(h, attention_mask = mask, packed_seq_lengths = lengths, **collated)
     out.sum().backward()
     return mask
 
@@ -577,6 +719,26 @@ def test_one_document_row_reuses_the_graphs_of_a_padded_row(monkeypatch):
     # One document: transformers builds its mask from other functions.
     _flex_row(layer, [100], mask_mod = lambda b, h, q, kv: kv <= q)
     _flex_row(layer, [50, 30])
+    assert len(graphs) == first and not masks
+
+
+def _trl_flash_kwargs(lengths):
+    cu = torch.tensor([0, *torch.tensor(lengths).cumsum(0).tolist()], dtype = torch.int32)
+    longest = max(lengths)
+    return dict(cu_seq_lens_q = cu, cu_seq_lens_k = cu, max_length_q = longest, max_length_k = longest)
+
+
+@pytest.mark.parametrize("first_static", [True, False])
+def test_collator_flash_kwargs_do_not_compile_a_row_again(monkeypatch, first_static):
+    layer, graphs, masks = _flex_blocks(monkeypatch)
+    static = [first_static]
+    monkeypatch.setattr(hpa, "block_varlen_static", lambda varlen: static[0])
+    _flex_row(layer, [60, 40, 28], **_trl_flash_kwargs([60, 40, 28]))
+    first = len(graphs)
+    assert first
+    static[0] = False
+    for lengths in ([50, 30], [70, 20, 6], [100]):
+        _flex_row(layer, lengths, **_trl_flash_kwargs(lengths))
     assert len(graphs) == first and not masks
 
 

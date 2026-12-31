@@ -4,11 +4,6 @@
 import { Button } from "@/components/ui/button";
 import { useIsAccountOwner } from "@/features/auth";
 import { useT } from "@/i18n";
-import {
-  type NativeDocumentFolderSelection,
-  pickNativeDocumentFolder,
-  useNativePathLeasesSupported,
-} from "@/features/native-intents";
 import { isTauri } from "@/lib/api-base";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -24,17 +19,17 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { GitBranchIcon } from "lucide-react";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { getProjectFolderAccess } from "../api/chat-api";
+import {
+  type WorkingFolderSelection,
+  useDesktopFolderPick,
+} from "../hooks/use-desktop-folder-pick";
+import { folderName } from "../lib/folder-path";
 
 const FolderBrowser = lazy(() =>
   import(
     "@/features/model-picker/components/model-selector/folder-browser"
   ).then((module) => ({ default: module.FolderBrowser })),
 );
-
-export type ServerFolderSelection = { serverPath: string; displayName: string };
-export type WorkingFolderSelection =
-  | NativeDocumentFolderSelection
-  | ServerFolderSelection;
 
 let serverPickAllowed: Promise<boolean> | null = null;
 
@@ -68,9 +63,9 @@ export type WorkingFolderDetail = {
 
 export function useCanChooseFolder(): boolean {
   const isOwner = useIsAccountOwner();
-  const supported = useNativePathLeasesSupported();
+  const native = useDesktopFolderPick() !== null;
   const browse = useServerFolderPick(!isTauri && isOwner);
-  return (isTauri && supported && isOwner) || browse;
+  return native || browse;
 }
 
 export function useFolderChoice({
@@ -86,7 +81,7 @@ export function useFolderChoice({
 }) {
   const t = useT();
   const isOwner = useIsAccountOwner();
-  const supported = useNativePathLeasesSupported();
+  const pickNative = useDesktopFolderPick();
   const mounted = useRef(true);
   const pending = useRef(false);
   const [picking, setPicking] = useState(false);
@@ -96,31 +91,16 @@ export function useFolderChoice({
       mounted.current = false;
     };
   }, []);
-  const native = isTauri && supported && isOwner;
   const browse = useServerFolderPick(!isTauri && isOwner);
-  const available = native || browse;
+  const available = pickNative !== null || browse;
   const [browsing, setBrowsing] = useState(false);
 
-  async function change(choose: boolean, picked?: ServerFolderSelection) {
-    if ((choose && !available) || disabled || pending.current) return;
-    if (choose && !native && !picked) {
-      setBrowsing(true);
-      return;
-    }
+  async function settle(work: () => Promise<void>) {
     pending.current = true;
     setPicking(true);
     onPendingChange?.(true);
     try {
-      const selected = !choose
-        ? null
-        : (picked ?? (await pickNativeDocumentFolder()));
-      if (mounted.current && (!choose || selected)) await onChange(selected);
-    } catch (error) {
-      if (mounted.current) {
-        toast.error(t("projectDialog.workingFolder.changeFailed"), {
-          description: error instanceof Error ? error.message : String(error),
-        });
-      }
+      await work();
     } finally {
       pending.current = false;
       if (mounted.current) {
@@ -130,21 +110,39 @@ export function useFolderChoice({
     }
   }
 
+  async function change(choose: boolean) {
+    if ((choose && !available) || disabled || pending.current) return;
+    if (choose && !pickNative) {
+      setBrowsing(true);
+      return;
+    }
+    try {
+      await settle(async () => {
+        const selected = choose && pickNative ? await pickNative() : null;
+        if (mounted.current && (!choose || selected)) await onChange(selected);
+      });
+    } catch (error) {
+      if (mounted.current) {
+        toast.error(t("projectDialog.workingFolder.changeFailed"), {
+          description: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
+  async function choosePath(serverPath: string) {
+    if (disabled || pending.current) return;
+    await settle(async () => {
+      await onChange({ serverPath, displayName: folderName(serverPath) });
+    });
+  }
+
   const browser = browsing ? (
     <Suspense fallback={null}>
       <FolderBrowser
         open={true}
         onOpenChange={setBrowsing}
-        onSelect={(path) =>
-          void change(true, {
-            serverPath: path,
-            displayName:
-              path
-                .replace(/[\\/]+$/, "")
-                .split(/[\\/]/)
-                .pop() || path,
-          })
-        }
+        onSelect={choosePath}
         initialPath={initialPath}
         title={t("projectDialog.workingFolder.browserTitle")}
         description={t("projectDialog.workingFolder.browserDescription")}
@@ -153,7 +151,7 @@ export function useFolderChoice({
       />
     </Suspense>
   ) : null;
-  return { isOwner, native, available, picking, change, browser };
+  return { isOwner, available, picking, change, browser };
 }
 
 export function WorkingFolderPicker({

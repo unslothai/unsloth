@@ -300,7 +300,7 @@ export function TabMenuItems({
       ) : null,
       strip && canReopen ? (
         <Row key="reopenClosed" P={P} icon={UndoIcon} onSelect={reopenClosedTab}>
-          {t("browser.tabMenu.reopenClosed")}
+          {t("settings.keyboardShortcuts.actions.reopenBrowserTab.label")}
         </Row>
       ) : null,
     ],

@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Sliding mount window maths; the DOM and React glue is progressive-messages.tsx.
-
 import { findCodeBlockRegions } from "../../lib/latex.ts";
 
-/** `pins` (ascending): rows outside `[start, end)` the reader is working in, kept where they are. */
+/** pins: ascending mounted rows outside [start, end). */
 export type RowWindow = { start: number; end: number; pins?: readonly number[] };
 
 export const WINDOW_REACH_PX = 2000;
-/** Unmount distance; the gap to REACH is hysteresis. */
+/** The gap to WINDOW_REACH_PX is hysteresis. */
 export const WINDOW_KEEP_PX = 4000;
 export const WINDOW_INITIAL_ROWS = 16;
-/** By height, not count: an agent chat is often a few turns of very long replies. */
+/** Agent chats are often a few very long replies. */
 export const WINDOW_MIN_TOTAL_PX = 40_000;
 export const WINDOW_MIN_ROWS = 8;
 
@@ -26,28 +24,24 @@ export type RowMeta = {
   weight: number;
   renders: boolean;
   equations?: number;
-  /** The content measured: an edit (another tab, a reload) voids what was read off the page. */
+  /** An edit voids measurements taken from the page. */
   revision?: unknown;
 };
 
-/** Padding, action bar and gap: a row's height before its first line. */
 const BASE_PX: Record<string, number> = { user: 96, assistant: 72 };
 const DEFAULT_BASE_PX = 72;
 const PRIOR_PX_PER_LINE = 24;
 const PRIOR_LINES = 8;
 const MIN_ROW_PX = 24;
 const CHARS_PER_LINE = 90;
-/** Tool calls and reasoning render collapsed. */
 const COLLAPSED_PART_LINES = 2;
 const MEDIA_PART_LINES = 12;
 
 type Part = { type?: string; text?: string; argsText?: string; result?: unknown };
 
-/** Thinking and tool cards the "Always expanded" settings open on every message. */
 export type Expanded = { reasoning: boolean; tools: boolean };
 const COLLAPSED: Expanded = { reasoning: false, tools: false };
 
-/** Lines, not characters: code (many short lines) must not be estimated as a paragraph. */
 function textLines(text: string): number {
   let lines = 0;
   let from = 0;
@@ -84,10 +78,9 @@ export function messageWeight(
 }
 
 const NUMBERED_ENV = /\\begin\{(equation|multline|align|gather|alignat|flalign|eqnarray)\}([\s\S]*?)\\end\{\1\}/g;
-/** Display math only: KaTeX refuses these environments inline. */
+/** KaTeX refuses numbered environments inline. */
 const DISPLAY_MATH = /\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]/g;
 
-/** Math in markdown code regions (fenced, indented, inline) is example text, not math. */
 function withoutCode(text: string): string {
   let prose = "";
   let cursor = 0;
@@ -102,7 +95,7 @@ const TEX_COMMENT = /(?<!\\)%[^\n]*/g;
 const UNNUMBERED = /\\(?:notag|nonumber|tag)\b/;
 const ENV_EDGE = /\\(begin|end)\{[^}]*\}/y;
 
-/** Split on `\\` at the environment's own level: a nested cases or matrix row takes no number. */
+/** Nested cases or matrix rows take no equation number. */
 function topLevelRows(body: string): string[] {
   const rows: string[] = [];
   let depth = 0;
@@ -130,23 +123,18 @@ function topLevelRows(body: string): string[] {
   return rows;
 }
 
-/**
- * KaTeX numbers these on page-wide CSS counters, so a row left out of the DOM must still count
- * them: one per environment, one per top-level row of the multi-line ones, less tagged rows.
- */
+/** KaTeX numbers by page-wide CSS counters, so count unmounted rows too. */
 export function numberedEquations(
   content: readonly Part[] | undefined,
   expanded: Expanded = COLLAPSED,
 ): number {
   let total = 0;
   for (const part of content ?? []) {
-    // A trace renders markdown too, but is on the page only while open.
     const shown = part.type === "text" || (part.type === "reasoning" && expanded.reasoning);
     if (!shown || !part.text?.includes("\\begin{")) continue;
     const prose = withoutCode(part.text);
     for (const [, dollars, brackets] of prose.matchAll(DISPLAY_MATH)) {
       for (const [, env, source] of (dollars ?? brackets).matchAll(NUMBERED_ENV)) {
-        // KaTeX drops a comment to the end of its line, `\notag` in it included.
         const body = source.replace(TEX_COMMENT, "");
         const rows = env === "equation" || env === "multline" ? [body] : topLevelRows(body);
         total += rows.filter((row) => row.trim() !== "" && !UNNUMBERED.test(row)).length;
@@ -160,16 +148,12 @@ export type Equations = { html: number; mathml: number };
 
 type Density = { lines: number; px: number };
 
-/**
- * Unmeasured rows use px per line so far per role, a ratio of sums: early rows alike, so no fit.
- */
 export class RowHeights {
   private measured = new Map<string, { height: number; revision: unknown }>();
   private densities = new Map<string, Density>();
   private counted = new Map<string, { role: string; lines: number; px: number }>();
   private layout: string | null = null;
 
-  /** A new width or typography re-wraps every row: forget every height. True when it did. */
   relayout(layout: string): boolean {
     if (layout === this.layout) return false;
     const was = this.layout;
@@ -178,14 +162,12 @@ export class RowHeights {
     this.measured.clear();
     this.densities.clear();
     this.counted.clear();
-    // Opening or closing every trace adds or drops its equations too.
     this.equations.clear();
     return true;
   }
 
   private equations = new Map<string, { counted: Equations; revision: unknown }>();
 
-  /** True when the height changed. */
   measure(meta: RowMeta, height: number): boolean {
     if (!(height >= 0)) return false;
     const prior = this.measured.get(meta.id);
@@ -214,7 +196,6 @@ export class RowHeights {
     this.equations.set(meta.id, { counted, revision: meta.revision });
   }
 
-  /** Counter increments rows `[from, to)` would have made, for the spacer standing in for them. */
   equationsIn(metas: readonly RowMeta[], from: number, to: number): Equations {
     const sum = { html: 0, mathml: 0 };
     for (let index = from; index < Math.min(to, metas.length); index += 1) {
@@ -251,12 +232,10 @@ export function withPins(win: RowWindow, pins: readonly number[], count: number)
     : { start: win.start, end: win.end };
 }
 
-/** A mounted row, or a spacer for rows `[from, to)`; a `gap` spacer separates pinned rows. */
 export type ThreadSlot =
   | { kind: "row"; index: number }
   | { kind: "spacer"; name: "top" | "bottom" | "gap"; from: number; to: number };
 
-/** Document order. A full mount still has its two (empty) spacers. */
 export function threadSlots(win: RowWindow | null, count: number): ThreadSlot[] {
   const start = win == null ? 0 : Math.max(0, Math.min(win.start, count));
   const end = win == null ? count : Math.max(start, Math.min(win.end, count));
@@ -285,7 +264,6 @@ export function threadSlots(win: RowWindow | null, count: number): ThreadSlot[] 
   return slots;
 }
 
-/** `[topFrom, start)` and `[end, bottomTo)`: up to the nearest pin on each side. */
 export function spacerRows(win: RowWindow, count: number): { topFrom: number; bottomTo: number } {
   const start = Math.max(0, Math.min(win.start, count));
   const end = Math.max(start, Math.min(win.end, count));
@@ -315,7 +293,6 @@ export function spacerHeights(
   return { top, bottom };
 }
 
-/** A window at the tail follows it; one past a shorter thread is clamped (null if nothing is left). */
 export function followCount(win: RowWindow, previous: number, count: number): RowWindow | null {
   if (win.start >= count) return null;
   const end = win.end >= previous || win.end > count ? count : win.end;
@@ -351,11 +328,10 @@ export type MountedRow = { index: number; top: number; bottom: number };
 export type SlideInput = {
   win: RowWindow;
   count: number;
-  /** Not its pins. */
   rows: readonly MountedRow[];
   viewHeight: number;
   threadTop: number;
-  /** Px the leading spacer carries beyond its rows' heights. */
+  /** Leading spacer px beyond its rows' heights. */
   slack: number;
   heightOf: (index: number) => number;
   maxStep: number;
@@ -364,7 +340,6 @@ export type SlideInput = {
   keep?: number;
 };
 
-/** Extend toward an edge within reach, drop rows past keep, and re-centre when in a spacer. */
 export function planSlide(input: SlideInput): RowWindow {
   const { win, count, rows, viewHeight, heightOf, maxStep } = input;
   const reach = input.reach ?? WINDOW_REACH_PX;
@@ -376,7 +351,6 @@ export function planSlide(input: SlideInput): RowWindow {
   const last = rows[rows.length - 1];
 
   if (first && last) {
-    // A jump outran the window: open a fresh one at the offset, walked by spacer heights.
     const above = first.top - viewHeight;
     const below = -last.bottom;
     if (above > keep || below > keep) {
@@ -447,8 +421,7 @@ export function planSlide(input: SlideInput): RowWindow {
 
 export const FILL_BUDGET_PX = 20_000;
 
-/** Widen both ways by up to `chunk` rows each and `budgetPx` in all (one row at least), so a pass
- *  over very long replies is not seconds of layout. Null once the window covers the thread. */
+/** Adds at least one row, even over budgetPx. */
 export function planFill(
   win: RowWindow,
   count: number,
@@ -483,7 +456,6 @@ export function planFill(
   return { start, end };
 }
 
-/** Null when the thread is short or too little would unmount to be worth a commit. */
 export function planEngage(
   rows: readonly MountedRow[],
   count: number,
@@ -523,7 +495,7 @@ function samePins(a: readonly number[] = [], b: readonly number[] = []): boolean
 
 export const TAIL_TURN_MAX_ROWS = 4;
 
-/** A tail window also holds the last prompt: a reply taller than the keep distance would drop it. */
+/** Keeps the last prompt, which a tall reply would otherwise drop. */
 export function holdTailTurn(
   win: RowWindow | null,
   count: number,
@@ -538,14 +510,14 @@ export const sameWindow = (a: RowWindow | null, b: RowWindow | null): boolean =>
   a === b ||
   (a != null && b != null && a.start === b.start && a.end === b.end && samePins(a.pins, b.pins));
 
-/** A slow local model writes a token a second: anything faster is one stream, not a pause. */
+/** Slow local models write 1 token/s; closer changes are one stream. */
 export const STREAM_QUIET_MS = 1000;
 
-/** Whether a reply is streaming: React restarts a transition render on every chunk. */
+/** React restarts transition renders on each streamed chunk. */
 export class TailPulse {
   private revision: unknown;
   private changedAt = Number.NEGATIVE_INFINITY;
-  /** Content changes seen: two since a commit was issued is a stream, one may be a late edit. */
+  /** One change since a commit may be a late edit; two mean a stream. */
   changes = 0;
 
   constructor(revision?: unknown) {
@@ -564,7 +536,6 @@ export class TailPulse {
   }
 }
 
-/** The leading spacer takes an anchor shift; only what it cannot take is left for scrollTop. */
 export function absorbShift(
   spacerPx: number,
   shiftPx: number,

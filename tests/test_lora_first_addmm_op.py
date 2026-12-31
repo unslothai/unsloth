@@ -1,20 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Traced fused LoRA order runs as one opaque op (unsloth::lora_first_addmm): same bits as the eager sequence,
-no graph break, and the kill switch keeps the old order."""
-
 import pytest
 import torch
 import unsloth  # noqa: F401
 from unsloth.kernels import utils as KU
 
-# Gated on the API, not on the registration result, so a failed registration on a capable torch is a failure.
+# Gated on the API, not the registration result, so a failed registration fails the tests.
 pytestmark = pytest.mark.skipif(
     not hasattr(torch.library, "custom_op"), reason = "needs torch.library.custom_op"
 )
-# Compiled code uses the op only when torch.export's flag tells strict export apart (torch 2.7+).
-_OP_COMPILED = hasattr(torch.compiler, "_is_exporting_flag")
+_OP_COMPILED = hasattr(torch.compiler, "is_exporting")
 
 
 def _mk(
@@ -98,7 +94,6 @@ def test_kill_switch_keeps_old_order_compiled(monkeypatch):
 
 
 def test_without_the_op_traced_falls_back_to_the_functional_order(monkeypatch):
-    # Registration failed (or an older torch.library): the traced fused branch keeps the two functional addmms.
     X, W, A, B = _mk(dtype = torch.float32)
     eager = KU.matmul_lora(X, W, None, A, B, 0.5)
     monkeypatch.setattr(KU, "_HAS_LORA_FIRST_OP", False)
@@ -129,7 +124,6 @@ def test_opcheck_autograd():
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
 def test_compiled_differentiable_matmul_lora_matches_eager_grads(dtype):
-    # A compiled caller that differentiates through matmul_lora gets the addmm gradients.
     import torch._dynamo
     from functorch.compile import make_boxed_func
     from torch._dynamo.backends.common import aot_autograd
@@ -203,8 +197,6 @@ def _transform_cases():
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("name", ["jvp", "grad", "jacrev", "jacfwd", "vmap"])
 def test_compiled_function_transforms_match_eager(name, dtype, backend):
-    # Compiled inside torch.func transforms, matmul_lora keeps the base-then-LoRA order: the op has no
-    # forward-mode or batching rule, so compiled jvp / jacfwd returned zeros or failed to trace.
     import torch._dynamo
 
     X, W, A, B = _mk(M = 8, K = 16, N = 12, r = 4, dtype = dtype)
@@ -218,7 +210,6 @@ def test_compiled_function_transforms_match_eager(name, dtype, backend):
 
 
 def test_custom_op_saves_only_what_the_requested_grads_need():
-    # Frozen X and a base created under inference_mode (cannot be saved for backward), trainable adapters.
     X, W, A, B = _mk(dtype = torch.float32)
     with torch.inference_mode():
         Wi = W.clone()
@@ -235,8 +226,6 @@ def test_custom_op_saves_only_what_the_requested_grads_need():
 @pytest.mark.parametrize("backend", ["eager", "aot_eager"])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
 def test_compiled_native_forward_ad_keeps_the_tangent(dtype, backend):
-    # Native forward AD (dual_level / make_dual) inside a compiled function: the op has no forward-mode
-    # rule, so matmul_lora keeps the base-then-LoRA order and the tangent survives.
     import torch._dynamo
     import torch.autograd.forward_ad as fwAD
 
@@ -258,15 +247,14 @@ def test_compiled_native_forward_ad_keeps_the_tangent(dtype, backend):
 
 @pytest.mark.parametrize("strict", [False, True])
 def test_exported_program_stays_transformable(strict):
-    # Export (non-strict outside Dynamo, strict through it) keeps the functional form: torch.func on the
-    # exported module has no rule for the opaque op (grad raised, jvp returned zeros).
+    # torch.func on an exported module has no rule for the opaque op, so export stays functional.
     if not hasattr(torch, "export"):
         pytest.skip("torch.export is not available")
 
     class M(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            # Buffers, not closed-over tensors: strict export on older torch rejects free tensors.
+            # Buffers, because strict export on older torch rejects free tensors.
             self.register_buffer("W", torch.eye(3))
             self.register_buffer("A", torch.ones(1, 3))
             self.register_buffer("B", torch.ones(3, 1))
@@ -285,8 +273,7 @@ def test_exported_program_stays_transformable(strict):
 
 
 def test_compiled_lora_forward_and_backward_have_no_graph_break():
-    # A compiled LoRA layer (forward + its backward) traces as one graph and still uses the op. On torch
-    # 2.10 / 2.11 Dynamo folds is_exporting() to True, which once reached a banned `layout` read.
+    # On torch 2.10 / 2.11, Dynamo folds is_exporting() to True.
     import torch._dynamo
     from functorch.compile import make_boxed_func
     from torch._dynamo.backends.common import aot_autograd
@@ -297,7 +284,6 @@ def test_compiled_lora_forward_and_backward_have_no_graph_break():
     seen = []
 
     def boxed(g, i):
-        # The op sits in the flattened forward / backward graphs AOTAutograd hands to the compilers.
         seen.extend(str(n.target) for n in g.graph.nodes if n.op == "call_function")
         return make_boxed_func(g.forward)
 
@@ -316,14 +302,17 @@ def test_compiled_lora_forward_and_backward_have_no_graph_break():
 
 
 def test_exporting_reads_the_export_flag_not_the_folded_query(monkeypatch):
-    # torch 2.10 / 2.11 Dynamo folds is_exporting() to True in every compiled region, so plain compiles
-    # would lose the op; the flag torch.export sets is exact. Without the flag, assume export.
     if hasattr(torch.compiler, "_is_exporting_flag"):
         monkeypatch.setattr(torch.compiler, "_is_exporting_flag", False)
         assert KU._exporting() is False
         monkeypatch.setattr(torch.compiler, "_is_exporting_flag", True)
         assert KU._exporting() is True
         monkeypatch.delattr(torch.compiler, "_is_exporting_flag")
+    monkeypatch.setattr(torch.compiler, "is_exporting", lambda: False, raising = False)
+    assert KU._exporting() is False
+    monkeypatch.setattr(torch.compiler, "is_exporting", lambda: True)
+    assert KU._exporting() is True
+    monkeypatch.delattr(torch.compiler, "is_exporting")
     assert KU._exporting() is True
 
 
@@ -344,23 +333,18 @@ print("HAS_OP", KU._HAS_LORA_FIRST_OP)
 
 
 def _skip_without_triton():
-    # A fresh interpreter imports unsloth.kernels without this process's test stubs, so it needs triton.
     import importlib.util
 
     try:
         spec = importlib.util.find_spec("triton")
     except ValueError:
-        # A stub module in sys.modules with no spec.
         spec = None
-    # unsloth_zoo's stand-in, while its finder is installed, is not a real triton either.
     found = spec is not None and spec.origin != "triton_stub"
     if not found:
         pytest.skip("triton is not installed")
 
 
 def test_a_partly_registered_op_is_not_used():
-    # Registration fails after the schema exists (autograd here): the op must stay disabled rather than be
-    # enabled because its name resolves. A fresh interpreter, since this process registered it already.
     _skip_without_triton()
     import os
     import subprocess
@@ -403,8 +387,6 @@ print("REREGISTERED", len(calls), "HAS_OP", KU._HAS_LORA_FIRST_OP)
 
 
 def test_a_reexecuted_module_reuses_the_completed_registration():
-    # Re-registering over a working op could leave it half replaced if a later step failed; a re-executed
-    # module must reuse the ready op instead of defining it again.
     _skip_without_triton()
     import os
     import subprocess
@@ -431,6 +413,5 @@ def test_a_reexecuted_module_reuses_the_completed_registration():
 
 
 def test_a_completely_registered_op_is_marked_ready():
-    # The marker a re-executed module reads is set only once every registration step succeeded.
     assert torch.ops.unsloth.__dict__.get("_lora_first_addmm_ready") is True
     assert KU._HAS_LORA_FIRST_OP is True

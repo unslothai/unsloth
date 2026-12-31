@@ -642,7 +642,7 @@ export function DebuggingTab() {
               size="sm"
               data-testid="debug-log-source"
               aria-label={t("settings.debugging.source")}
-              className="max-w-[calc(22rem*var(--ui-space-scale,1))] font-mono text-ui-12"
+              className="max-w-[min(100%,calc(22rem*var(--ui-space-scale,1)))] font-mono text-ui-12"
             >
               <SelectValue placeholder={t("settings.debugging.missing")} />
             </SelectTrigger>
@@ -677,11 +677,11 @@ export function DebuggingTab() {
           </Select>
         </SettingsRow>
         <SettingsRow label={t("settings.debugging.mode")} wideControl={true}>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div
               role="radiogroup"
               aria-label={t("settings.debugging.mode")}
-              className="hub-tab-toggle inline-flex h-8 items-center rounded-full"
+              className="hub-tab-toggle inline-flex h-8 items-center whitespace-nowrap rounded-full"
             >
               {MODES.map((candidate) => {
                 const active = candidate === mode;

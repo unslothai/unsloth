@@ -113,7 +113,6 @@ export function diffChunks(
         (row.after ?? 1) - row.skipped,
       );
   });
-  // After a closing note nothing is known to be unmodified.
   if (!lines || cut || rows.at(-1)?.kind === "note") return chunks;
   let [nextBefore, nextAfter] = [1, 1];
   for (const row of rows) {

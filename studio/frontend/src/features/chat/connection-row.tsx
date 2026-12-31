@@ -79,12 +79,14 @@ export function ConnectionRow({
   source,
   modelSummary,
   badges,
+  usage,
   busy,
   checking,
   onEdit,
   onCheck,
   onDelete,
   onEnabledChange,
+  footer,
 }: {
   provider: ExternalProviderConfig;
   enabled: boolean;
@@ -93,12 +95,14 @@ export function ConnectionRow({
   source: string;
   modelSummary: string;
   badges?: ReactNode;
+  usage?: ReactNode;
   busy: boolean;
   checking: boolean;
   onEdit: () => void;
   onCheck: () => void;
   onDelete: () => void;
   onEnabledChange: (enabled: boolean) => void;
+  footer?: ReactNode;
 }) {
   const readOnly = provider.sharedByOwner === true;
   // One description line, as other settings rows have: the fix when something is wrong, else the models.
@@ -159,6 +163,7 @@ export function ConnectionRow({
         </button>
       )}
       <div className="flex shrink-0 items-center justify-end gap-0.5 text-muted-foreground">
+        {usage}
         {enabled ? (
           <Button
             type="button"
@@ -187,7 +192,7 @@ export function ConnectionRow({
               className="size-7 hover:text-foreground"
               disabled={busy}
               onClick={onEdit}
-              title="Edit connection"
+              title="Edit provider"
               aria-label={`Edit ${provider.name} settings`}
             >
               <HugeiconsIcon icon={Edit03Icon} className="size-4" />
@@ -199,7 +204,7 @@ export function ConnectionRow({
               className="size-7 hover:text-destructive"
               disabled={busy}
               onClick={onDelete}
-              title="Delete connection"
+              title="Delete provider"
               aria-label={`Delete ${provider.name}`}
             >
               <HugeiconsIcon icon={TrashIcon} className="size-4" />
@@ -211,12 +216,13 @@ export function ConnectionRow({
               onCheckedChange={onEnabledChange}
               aria-label={`${enabled ? "Turn off" : "Turn on"} ${provider.name}`}
               title={
-                enabled ? "Turn this connection off" : "Turn this connection on"
+                enabled ? "Turn this provider off" : "Turn this provider on"
               }
             />
           </>
         )}
       </div>
+      {footer}
     </div>
   );
 }

@@ -11,6 +11,7 @@ import multiprocessing as mp
 import os
 import signal
 import sys
+import threading
 
 import pytest
 
@@ -276,8 +277,7 @@ os.write(2, b"the last line before the worker died\n")
 
 
 def test_the_sink_is_bounded_even_when_nobody_drains_the_operators_stderr(tmp_path):
-    """The mirrored copy is a courtesy; the cap is not. 68 MB landed here when a full pipe
-    parked the pump inside os.write and the cap counted bytes relayed rather than bytes written."""
+    """The cap must count bytes written, not relayed."""
     capture = WorkerStderrCapture(directory = str(tmp_path), prefix = "unsloth-test-")
     script = _STALLED_READER_CHILD % {"backend": _BACKEND_DIR, "path": capture.path}
     read_end, write_end = os.pipe()
@@ -296,6 +296,49 @@ def test_the_sink_is_bounded_even_when_nobody_drains_the_operators_stderr(tmp_pa
     assert size <= 2 * MIRROR_FILE_CAP_BYTES + 65536, size
     assert "the last line before the worker died" in capture.tail(max_lines = 200)
     capture.close()
+
+
+def test_a_trim_that_raced_the_worker_is_repeated_once_it_is_quiet(tmp_path):
+    from utils import worker_stderr
+
+    cap = 65536
+    path = str(tmp_path / "sink")
+    Path(path).write_bytes(b"a" * (3 * cap))
+    append = worker_stderr._open_sink_for_append(path)
+
+    class _WorkerWritesDuringTheTrim:
+        def __init__(self, sink):
+            self._sink = sink
+            self._writes = 3
+
+        def read(self, *size):
+            data = self._sink.read(*size)
+            if self._writes:
+                self._writes -= 1
+                os.write(append, b"b" * (2 * cap) + b"the last line\n" * (self._writes == 0))
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._sink, name)
+
+    sink = _WorkerWritesDuringTheTrim(worker_stderr._open_existing_sink(path))
+    relayed = []
+    stop = threading.Event()
+    stop.set()
+    try:
+        worker_stderr._tail_sink_to_stderr(
+            worker_stderr._open_sink_for_reading(path),
+            SimpleNamespace(emit = relayed.append),
+            sink,
+            cap,
+            stop,
+        )
+    finally:
+        os.close(append)
+    assert sink._writes == 0, "the trim never ran beside a write"
+    assert os.path.getsize(path) <= 2 * cap
+    assert Path(path).read_bytes().endswith(b"the last line\n")
+    assert b"".join(relayed).endswith(b"the last line\n")
 
 
 def test_a_caller_that_passes_no_mirror_is_unchanged(tmp_path):
@@ -809,7 +852,7 @@ MARK = "    | "
 START_MARK = "\x1f"
 
 
-def test_the_worker_marks_every_continuation_line_of_a_record():
+def test_the_worker_marks_every_continuation_line_of_a_record(_logging_restored):
     import logging
     from utils.worker_stderr import LOG_RECORD_CONTINUATION_PREFIX, mark_log_record_continuations
 
@@ -1155,6 +1198,9 @@ def _logging_restored():
         getattr(worker_stderr, "_UNHOOKED_SET_FORMATTER", None),
         getattr(worker_stderr, "_UNHOOKED_ADD_HANDLER", None),
     )
+    if saved[3] is not None:  # an earlier test's worker loop installed the hook
+        logging.Handler.setFormatter, logging.Logger.addHandler = saved[3], saved[4]
+        worker_stderr._UNHOOKED_SET_FORMATTER = worker_stderr._UNHOOKED_ADD_HANDLER = None
     try:
         yield
     finally:
@@ -1280,7 +1326,7 @@ def test_the_mirror_module_does_not_pull_logging_into_a_spawned_worker():
     assert after == "False", "importing utils.worker_stderr imported logging"
 
 
-def test_a_second_formatter_class_cannot_wrap_a_handler_that_is_already_marked():
+def test_a_second_formatter_class_cannot_wrap_a_handler_that_is_already_marked(_logging_restored):
     """Marking classes built by a race differ, so a marked handler must never be wrapped twice."""
     import io
     import logging as logging_module

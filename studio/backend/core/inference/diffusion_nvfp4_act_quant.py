@@ -15,7 +15,7 @@ FAST_ACT_QUANT_ENV = "UNSLOTH_NVFP4_FAST_ACT_QUANT"
 _LOCK = threading.Lock()
 _STATE: dict = {"installed": False, "verified": None, "reason": "", "fallback": 0}
 _OP = None
-# Tile shape (rows x 16*g elements per program): the fastest bit-identical one of 48 swept on B200.
+# Tile shape: rows x 16*g elements per program.
 _TILE = {"rows": 8, "g": 16, "warps": 2}
 _ORIGINAL = None
 
@@ -88,7 +88,7 @@ if triton is not None:
             + lane[None, None, :]
         )
         tl.store(q_ptr + qoffs, packed, mask = rmask)
-        # cuBLAS / torchao ``to_blocked`` layout: 128 x 4 tiles, (row % 32) * 16 + (row // 32 % 4) * 4 + col % 4.
+        # torchao to_blocked layout: 128 x 4 tiles, (row % 32) * 16 + (row // 32 % 4) * 4 + col % 4.
         rr = rows % 128
         tile = (rows // 128)[:, None] * NCB + (blocks // 4)[None, :]
         soffs = (
@@ -125,8 +125,6 @@ def _store() -> Any:
     return CardStore("nvfp4_act_quant", ("diffusion_nvfp4_act_quant.py",), extra = _persist_extra)
 
 
-# The verify() verdict per card across processes (card, driver, torch, Triton, torchao and this file in the key):
-# a returning process skips its eight Inductor compiles.
 _STORE = _store()
 
 
@@ -151,9 +149,7 @@ _TAG_OFF = "0"
 
 
 def _set_compile_cache_tag(tag: str | None) -> None:
-    """Tag compile caches by patch state: untagged, a graph cached with the patch on replays with it
-    off and vice versa; NVFP4 loads always set 1 or 0, as pre-tag caches may hold the patched
-    graph."""
+    """Tag compile caches by patch state: untagged, a graph cached with the patch on replays with it off."""
     try:
         import torch.compiler.config as _cc
     except Exception:  # noqa: BLE001 - torch without compiler config: no persistent compile cache to split
@@ -169,7 +165,7 @@ def _set_compile_cache_tag(tag: str | None) -> None:
 
 
 def _build_op():
-    """Register ``unsloth_nvfp4::act_quant(x, per_tensor_scale) -> (qdata u8 [M, K/2], scales u8 flat)``."""
+    """Register act_quant(x, per_tensor_scale) -> (qdata u8 [M, K/2], scales u8 flat)."""
     global _OP
     if _OP is not None:
         return _OP
@@ -179,7 +175,7 @@ def _build_op():
     if triton is None:
         raise RuntimeError("triton unavailable")
 
-    # ``from __future__ import annotations`` leaves the op's annotations as strings that infer_schema resolves here.
+    # infer_schema resolves the op's string annotations in these globals.
     globals().setdefault("torch", torch)
 
     @triton_op("unsloth_nvfp4::act_quant", mutates_args = ())
@@ -232,7 +228,7 @@ def _eligible(
 
 
 def _traced(data_hp: Any) -> bool:
-    """Traced call check: is_compiling() misses torchao's NVFP4 dispatch, so fake inputs also count."""
+    """is_compiling() misses torchao's NVFP4 dispatch, so fake inputs also count."""
 
     if _thread_compiling():
         return True
@@ -262,8 +258,7 @@ def _patched_to_nvfp4(
     import torch
 
     counting = not _traced(data_hp)
-    # Eager calls (the load-time weight pass, speed tier off) keep torchao's own eager arithmetic, which divides by 6
-    # where Inductor multiplies by 1/6: the kernel matches the COMPILED path bit for bit, so only traced calls use it.
+    # Eager torchao divides by 6, Inductor multiplies by 1/6: the kernel matches only the compiled path.
     if counting or not _eligible(
         data_hp, block_size, per_tensor_scale, is_swizzled_scales, use_triton_kernel
     ):
@@ -282,7 +277,7 @@ def _patched_to_nvfp4(
     from torchao.prototype.mx_formats.utils import hp_data_dims_to_swizzled_scale_dims_nvfp4
 
     m, k = data_hp.shape
-    # A Triton launch lands on the CURRENT device, not the tensor's: guard it like every other NVFP4 launch.
+    # A Triton launch lands on the current device, not the tensor's.
     with torch.cuda.device(data_hp.device):
         q, sf = torch.ops.unsloth_nvfp4.act_quant(
             data_hp, per_tensor_scale.reshape(1).to(torch.float32)
@@ -303,8 +298,7 @@ def _patched_to_nvfp4(
 
 
 def verify(device: Any = None) -> tuple:
-    """Bit-identity against Inductor-compiled torchao ``to_nvfp4``. Eager torchao may differ in the last bit of a
-    block scale (divide vs multiply by 1/6); that is recorded, not gated."""
+    """Bit-identity against compiled torchao; eager differences are recorded, not gated."""
     import torch
     from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor, per_tensor_amax_to_scale
 
@@ -340,7 +334,7 @@ def _verify_shapes(device, reference, compiled, op, op_compiled) -> tuple:
             return False, f"packed data differs from compiled torchao at {m}x{k}"
         if not torch.equal(want_sf, sf):
             return False, f"block scales differ from compiled torchao at {m}x{k}"
-        # Inside a compiled graph too: catches a kernel Inductor cannot re-import.
+        # Catches a kernel Inductor cannot re-import.
         cq, csf = op_compiled(x, s.reshape(1).to(torch.float32))
         if not (torch.equal(cq, q) and torch.equal(csf, sf)):
             return False, f"the compiled op differs from the eager op at {m}x{k}"
@@ -351,7 +345,6 @@ def _verify_shapes(device, reference, compiled, op, op_compiled) -> tuple:
 
 
 def install_nvfp4_act_quant_patch(logger: Any = None) -> bool:
-    """Swap ``NVFP4Tensor.to_nvfp4`` for the one-pass kernel after an on-device bit-identity check. Idempotent."""
     global _ORIGINAL
     if not fast_act_quant_enabled():
         with _LOCK:
@@ -428,6 +421,6 @@ def uninstall_nvfp4_act_quant_patch() -> None:
 
 
 def reset_compile_cache_tag() -> None:
-    """Per load: a non-NVFP4 load keeps the untagged key instead of inheriting the last NVFP4 load's tag."""
+    """Call per load: a non-NVFP4 load must not inherit the last NVFP4 load's tag."""
     with _LOCK:
         _set_compile_cache_tag(None)

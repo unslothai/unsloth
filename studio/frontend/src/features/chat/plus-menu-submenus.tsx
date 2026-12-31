@@ -13,9 +13,8 @@ import { SkillsMenuBody, useSkillsSwitch } from "./skills-composer-button";
 
 const SUB_WIDTH = "w-[calc(232px*var(--ui-space-scale,1))]";
 
-/** Its dialog lives with the host: the panel unmounts on close. */
-export function PlusSkillsSubmenu({ onManage }: { onManage: () => void }) {
-  const [skillsOn, setSkillsOn] = useSkillsSwitch();
+export function PlusSkillsSubmenu({ onClose }: { onClose: () => void }) {
+  const [skillsOn] = useSkillsSwitch();
   return (
     <DropdownMenuSub onOpenChange={(open) => open && refreshSkillsCatalog()}>
       <DropdownMenuSubTrigger className={skillsOn ? "text-primary font-medium" : undefined}>
@@ -23,8 +22,7 @@ export function PlusSkillsSubmenu({ onManage }: { onManage: () => void }) {
         <PlusItemText label="Skills" description={PLUS_ITEM_DESCRIPTIONS.skills} />
       </DropdownMenuSubTrigger>
       <PlusSubContent collisionPadding={16} className={SUB_WIDTH}>
-        {/* Switching a skill on here also turns Skills on, which the pill never needs to. */}
-        <SkillsMenuBody onManage={onManage} onEnable={() => setSkillsOn(true)} />
+        <SkillsMenuBody onClose={onClose} />
       </PlusSubContent>
     </DropdownMenuSub>
   );

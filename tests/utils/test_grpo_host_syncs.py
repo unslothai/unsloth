@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO training-step host syncs: deferred loss metrics, sync-free nanmin / nanmax, one read in the
-PrefixGrouper layout build and host lengths carried on packed_seq_lengths. Values must match the old reads."""
-
 import math
 
 import pytest
@@ -96,18 +93,16 @@ def test_deferred_metrics_match_item_and_read_once_per_log(monkeypatch):
     counter = _ItemCounter(monkeypatch)
     for i, v in enumerate(values):
         rr._unsloth_grpo_defer_metric(t, metrics["ab"[i % 2]], v)
-    assert counter.n == 0  # nothing read during the step
+    assert counter.n == 0
     assert metrics == {"a": [], "b": []}
     t.log({"loss": 1.0})
-    assert (
-        counter.n == 2
-    )  # one batched read per (device, float / int) group: the floats, then the int
+    assert counter.n == 2  # One batched read per (device, float/int) group.
     assert metrics == expected
     assert [type(x) for x in metrics["a"] + metrics["b"]] == [
         type(x) for x in expected["a"] + expected["b"]
     ]
     assert t.logged == [{"loss": 1.0}]
-    t.log({"loss": 2.0})  # nothing pending: no read, original log still runs
+    t.log({"loss": 2.0})
     assert counter.n == 2 and len(t.logged) == 2
 
 
@@ -120,7 +115,7 @@ def test_deferred_metrics_keep_order_and_bound(monkeypatch):
     assert target == [float(i) for i in range(4096)]  # bounded queue flushed once
     t.log({})
     assert target == [float(i) for i in range(4096 + 10)]
-    rr._unsloth_grpo_defer_metric(t, target, 3.5)  # plain floats append directly
+    rr._unsloth_grpo_defer_metric(t, target, 3.5)
     assert target[-1] == 3.5
 
 
@@ -209,12 +204,10 @@ def test_build_group_layout_single_read_same_inputs(monkeypatch):
         assert _same_layout(ref, layout)
         ids_cpu, real_cols, cstart, max_lp = _old_layout_inputs(raw, C, 0, left_pad)
         if any(cols != list(range(cols[0], cols[0] + len(cols))) for cols in real_cols):
-            # A row with a gap goes through the reference builder on the same host inputs.
             assert len(seen) == 1
             assert seen[0] == (ids_cpu, real_cols, cstart)
             fallback += 1
         else:
-            # Gap-free rows build the groups vectorized from a single host copy.
             assert seen == []
             assert len(copies) == 1
             fast += 1
@@ -235,7 +228,7 @@ def test_attached_host_lengths_skip_the_read(monkeypatch):
     assert max_seqlen == 5 and cu.tolist() == [0, 3, 8, 10] and torch.equal(lens, lengths)
     assert packing._host_segment_lengths(lengths) == (3, 5, 2)
     packing.clear_packed_caches()
-    # a tuple that does not match the tensor is ignored (read as before)
+    # A tuple that does not match the tensor is ignored.
     bad = torch.tensor([4, 4], dtype = torch.int32)
     bad._unsloth_lengths_tuple = (4,)
     assert (
@@ -291,7 +284,7 @@ def test_deferred_metrics_do_not_keep_the_trainer_alive():
         rr._unsloth_grpo_defer_metric(t, target, torch.tensor(1.5))
         t.log({})
         assert target == [1.5]
-        rr._unsloth_grpo_defer_metric(t, target, torch.tensor(2.5))  # pending again
+        rr._unsloth_grpo_defer_metric(t, target, torch.tensor(2.5))
         ref = weakref.ref(t)
         del t
         assert ref() is None

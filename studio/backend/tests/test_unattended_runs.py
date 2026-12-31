@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A run whose owner chose "stop when I close the tab" ends once no tab follows it."""
-
 import asyncio
 import time
 from types import SimpleNamespace
@@ -91,7 +89,6 @@ def test_a_followed_run_keeps_going_and_its_grace_restarts_when_the_tab_goes():
     seen_at = _past_grace()
     assert asyncio.run(unattended_runs.check_once(seen_at)) == []
     run_subscribers.subscriber_departed("run-1", "tab-a")
-    # The grace counts from when the tab was last seen, not from when the run was watched.
     assert asyncio.run(unattended_runs.check_once(seen_at + grace / 2)) == []
     assert asyncio.run(unattended_runs.check_once(seen_at + grace + 1)) == ["run-1"]
     assert cancelled == ["run-1"]
@@ -127,7 +124,6 @@ def test_watches_are_scoped_to_their_account():
         cancelled.append("alice")
 
     unattended_runs.watch("run-1", "alice", settled = lambda: False, cancel = cancel)
-    # Bob following his own run-1 says nothing about Alice's.
     run_subscribers.mark_subscriber_seen("run-1", "tab-b", "bob")
     assert asyncio.run(unattended_runs.check_once(_past_grace())) == ["run-1"]
     assert cancelled == ["alice"]
@@ -151,7 +147,6 @@ def test_a_failed_cancel_keeps_the_watch_and_tries_again():
 
 def test_a_replacing_watch_starts_a_fresh_grace_and_unwatch_ends_it():
     stale = _watch()
-    # The first attempt has used up its grace by the time the second one is admitted.
     unattended_runs._WATCHES[("", "run-1")].unattended_since -= unattended_runs._GRACE_S + 1
     fresh: list[str] = []
 
@@ -245,7 +240,7 @@ def test_research_nobody_follows_is_cancelled(studio_home):
 def test_followed_research_keeps_going(studio_home):
     cancelled, request = _research_request()
     research_routes._watch_if_unattended_stop(request.app, _research_run(stop_when_unattended = True))
-    # Stamped the way the events stream stamps it, under the follower's account.
+    # Stamped as the events stream does it, under the follower's account.
     run_subscribers.mark_subscriber_seen("research:run-1", "tab-a", current_account_id() or "")
     assert asyncio.run(unattended_runs.check_once(_past_grace())) == []
     assert research_db.get_run("run-1")["status"] not in research_db.TERMINAL_STATUSES
@@ -253,7 +248,7 @@ def test_followed_research_keeps_going(studio_home):
 
 
 def _bump_attempt(run_id = "run-1"):
-    # What retry and rebind_cancelled both do to a reused id, without the rest of either.
+    # This mimics what retry and rebind_cancelled do to a reused id.
     conn = research_db.get_connection()
     try:
         conn.execute(
@@ -287,7 +282,6 @@ def test_an_obsolete_watch_cannot_cancel_the_attempt_that_replaced_it(studio_hom
         "cancelling"
     }
     assert cancelled == []
-    # And a later pass reads the newer attempt as the end of this watch.
     assert asyncio.run(unattended_runs.check_once(_past_grace())) == []
     assert not unattended_runs.watched_for_tests("research:run-1", account)
 
@@ -309,7 +303,6 @@ def test_startup_rearms_only_the_research_runs_that_asked_to_stop(studio_home):
     account = current_account_id() or ""
     research_routes.rearm_unattended_research_runs(request.app)
     assert unattended_runs.watched_for_tests("research:run-1", account)
-    # Nobody reconnects after the restart, so the resumed run still stops.
     assert asyncio.run(unattended_runs.check_once(_past_grace())) == ["research:run-1"]
     assert research_db.get_run("run-1")["status"] in {"cancelling", "cancelled"}
 
@@ -355,7 +348,6 @@ def test_chat_run_nobody_follows_is_cancelled(studio_home):
     assert asyncio.run(unattended_runs.check_once(_past_grace())) == ["run-1"]
     assert chat_db.get_run("run-1")["status"] == "cancelled"
     assert cancelled == ["run-1"]
-    # Settled, so a second pass has nothing left to stop.
     assert asyncio.run(unattended_runs.check_once(_past_grace())) == []
 
 
@@ -380,7 +372,6 @@ def test_the_research_event_stream_counts_as_a_tab_following_the_run(studio_home
         return attended
 
     assert asyncio.run(follow_once()) == 1
-    # Closing the stream lets the grace start now rather than when the stamp ages out.
     assert run_subscribers.attendance_for_tests("research:run-1", account) == 0
     # Attaching also arms the watch, which is how a run that outlived a restart gets one back.
     assert unattended_runs.watched_for_tests("research:run-1", account)

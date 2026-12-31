@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#17137: on Windows an image load onto an Intel Arc iGPU reads same-dtype shards through ``pread`` too, so a mapped
-shard is not charged to commit while its tensors are copied into the GPU's share of host RAM. CPU only."""
-
 from __future__ import annotations
 
+import functools
 import sys
 import types
 
@@ -78,11 +76,11 @@ def _record_backends(monkeypatch):
     seen = []
     real = modeling_utils.safe_open
 
+    @functools.wraps(real)  # `import unsloth` in another test may have wrapped it already
     def spy(*args, **kwargs):
         seen.append(kwargs.get("backend"))
         return real(*args, **kwargs)
 
-    spy.__text_signature__ = real.__text_signature__
     monkeypatch.setattr(modeling_utils, "safe_open", spy)
     return seen
 
@@ -91,11 +89,11 @@ def _record_backends(monkeypatch):
 @pytest.mark.parametrize(
     "stored, keep, every, expected",
     [
-        (torch.bfloat16, (), False, None),  # unchanged off an iGPU: a same-dtype shard stays mapped
+        (torch.bfloat16, (), False, None),  # off an iGPU, same dtype stays mapped
         (torch.bfloat16, (), True, "pread"),
         (torch.float16, (), True, "pread"),
         (torch.float32, (), True, "pread"),
-        (torch.bfloat16, ("text_encoder",), True, None),  # a kept component still stays mapped
+        (torch.bfloat16, ("text_encoder",), True, None),  # kept component stays mapped
     ],
 )
 def test_every_shard_backend_choice(monkeypatch, tmp_path, stored, keep, every, expected):
@@ -142,7 +140,7 @@ def test_image_load_scope_engages_on_windows_igpu_only(monkeypatch, platform, ig
 
     monkeypatch.setattr(sp, "pread_safetensors", fake_scope)
     assert diffusion._converted_shards_pread(torch.bfloat16, None) == "scope"
-    # no target device given: the integrated NVIDIA rule (test_safetensors_pread_integrated_cuda.py) stays off
+    # No target device given, so the integrated NVIDIA rule stays off.
     assert got == {
         "convert_to": torch.bfloat16,
         "keep": (),
@@ -197,8 +195,6 @@ print("PEAK_MIB", (counters().PeakPagefileUsage - base) >> 20)
 @pytest.mark.skipif(sys.platform != "win32", reason = "process commit is a Windows counter")
 @requires_backend
 def test_windows_igpu_load_commits_about_one_copy(tmp_path):
-    """bf16 load at bf16 then moved onto memory the host shares: a mapped shard stays charged until its last tensor
-    has moved (stored + copy); pread frees each tensor as it moves."""
     import subprocess
     import warnings
     from pathlib import Path
@@ -219,7 +215,6 @@ def test_windows_igpu_load_commits_about_one_copy(tmp_path):
     with torch.no_grad():
         for p in model.parameters():
             p.zero_()
-    # one shard, like Qwen-Image-2.1's 16.3 GB text_encoder/model.safetensors
     model.save_pretrained(tmp_path, max_shard_size = "4GB")
     stored_mib = sum(f.stat().st_size for f in tmp_path.glob("*.safetensors")) >> 20
     del model

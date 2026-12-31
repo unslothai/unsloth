@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An explicit bf16 request on XPU stays bf16 (emulated if need be), as before the native-bf16 probe."""
-
 import ast
 import os
 import types
@@ -53,7 +51,7 @@ def test_explicit_bf16_kept_on_xpu_only(name):
     assert _resolve(path, "cuda", torch.bfloat16, False) is torch.float16
     assert _resolve(path, "hip", torch.bfloat16, False) is torch.float16
     assert _resolve(path, "xpu", torch.bfloat16, True) is torch.bfloat16
-    # Beside a zoo whose vLLM path still downgrades, the load downgrades too, so both agree.
+    # A zoo whose vLLM path still downgrades makes the load downgrade too.
     assert _resolve(path, "xpu", torch.bfloat16, False, zoo_keeps = False) is torch.float16
 
 

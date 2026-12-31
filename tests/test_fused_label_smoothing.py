@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fused-CE label smoothing vs stock Trainer LabelSmoother (oracle): same loss and grads, CPU fp64."""
-
 import importlib.util
+import inspect
 import os
 import pathlib
 import re
@@ -17,6 +16,7 @@ if not hasattr(zoo_ce, "unsloth_label_smoothing_override"):
     pytest.skip("unsloth_zoo without unsloth_label_smoothing_override", allow_module_level = True)
 
 from transformers import Trainer, TrainingArguments
+from transformers.trainer_pt_utils import LabelSmoother
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location(
@@ -34,7 +34,7 @@ class _Config:
 
 
 class LlamaForCausalLM(torch.nn.Module):
-    """Named like a causal LM so Trainer's LabelSmoother shifts. Labels: fused CE, empty logits (as llama.py)."""
+    """Named like a causal LM so Trainer's LabelSmoother shifts."""
 
     def __init__(self, fused = True):
         super().__init__()
@@ -106,8 +106,8 @@ def _batch():
     g = torch.Generator().manual_seed(1)
     ids = torch.randint(0, VOCAB, (3, 9), generator = g)
     labels = ids.clone()
-    labels[0, :4] = -100  # uneven prompt mask
-    labels[1, :] = -100  # fully ignored row
+    labels[0, :4] = -100
+    labels[1, :] = -100
     labels[2, -2:] = -100
     return {"input_ids": ids, "attention_mask": torch.ones_like(ids), "labels": labels}
 
@@ -138,6 +138,89 @@ def test_matches_stock_label_smoother(eps, num_items, tmp_path):
     for g, r in zip(grads, ref_grads):
         torch.testing.assert_close(g, r, rtol = 1e-6, atol = 1e-8)
     assert type(trainer.label_smoother).__name__ == "LabelSmoother"
+
+
+@pytest.mark.parametrize("way", ["fused", "stock_smoother", "plain_trainer", "switched_off"])
+def test_the_loss_is_averaged_over_the_whole_step(way, tmp_path, monkeypatch):
+    if way == "switched_off":
+        monkeypatch.setenv("UNSLOTH_LABEL_SMOOTHING_STEP_COUNT", "0")
+    if way == "stock_smoother":
+        monkeypatch.setenv("UNSLOTH_FUSED_LABEL_SMOOTHING", "0")
+    model = LlamaForCausalLM()
+    plain = way in ("plain_trainer", "switched_off")
+    trainer = _trainer(Trainer if plain else _FusedTrainer, model, 0.1, tmp_path)
+    trainer.model_accepts_loss_kwargs = True
+    if plain:
+        stock = trainer.compute_loss
+        trainer.compute_loss = lambda *args, **kwargs: fls.shift_missed_label_smoothing(
+            trainer, args[0], lambda: stock(*args, **kwargs), kwargs["num_items_in_batch"]
+        )
+    active = int((_batch()["labels"][:, 1:] != -100).sum())
+    mean, grads = _loss_and_grads(trainer, model, active)
+    step, step_grads = _loss_and_grads(trainer, model, torch.tensor(2 * active))
+    old = "num_items_in_batch" not in inspect.signature(LabelSmoother.__call__).parameters
+    share = 1.0 if way == "switched_off" and old else 0.5
+    torch.testing.assert_close(step, share * mean, rtol = 1e-6, atol = 1e-6)
+    for g, half in zip(grads, step_grads):
+        torch.testing.assert_close(half, share * g, rtol = 1e-5, atol = 1e-8)
+    assert type(trainer.label_smoother) is LabelSmoother
+
+
+def _repaired(
+    trainer,
+    model,
+    num_items,
+    batch = None,
+):
+    batch = _batch() if batch is None else batch
+    call = lambda: Trainer.compute_loss(trainer, model, dict(batch), False, num_items)
+    return fls.shift_missed_label_smoothing(trainer, model, call, num_items)
+
+
+def test_a_smoother_subclass_runs_on_every_transformers(tmp_path):
+    class Doubled(LabelSmoother):
+        def __call__(
+            self,
+            model_output,
+            labels,
+            shift_labels = False,
+            **kwargs,
+        ):
+            return 2 * super().__call__(model_output, labels, shift_labels, **kwargs)
+
+    model = LlamaForCausalLM()
+    trainer = _trainer(Trainer, model, 0.1, tmp_path)
+    trainer.model_accepts_loss_kwargs = True
+    count = torch.tensor(30)
+    stock = _repaired(trainer, model, count)
+    trainer.label_smoother = Doubled(epsilon = 0.1)
+    torch.testing.assert_close(_repaired(trainer, model, count), 2 * stock)
+
+
+def test_a_micro_batch_without_targets_adds_nothing(tmp_path):
+    model = LlamaForCausalLM()
+    trainer = _trainer(Trainer, model, 0.1, tmp_path)
+    trainer.model_accepts_loss_kwargs = True
+    batch = _batch()
+    batch["labels"] = torch.full_like(batch["labels"], -100)
+    loss = _repaired(trainer, model, torch.tensor(5), batch)
+    loss.backward()
+    assert loss.item() == 0
+    assert all(not p.grad.any() for p in model.parameters() if p.grad is not None)
+
+
+def test_evaluation_averages_over_the_predicted_tokens(tmp_path):
+    model = LlamaForCausalLM()
+    trainer = _trainer(Trainer, model, 0.1, tmp_path)
+    trainer.model_accepts_loss_kwargs = True
+    batch = _batch()
+    batch["labels"] = batch["input_ids"].clone()
+    with torch.no_grad():
+        mean = Trainer.compute_loss(trainer, model, dict(batch))
+        count = torch.tensor(batch["labels"].numel())
+        got = _repaired(trainer, model, count, batch)
+    old = "num_items_in_batch" not in inspect.signature(LabelSmoother.__call__).parameters
+    torch.testing.assert_close(got, mean if old else mean * 8 / 9)
 
 
 def test_fallback_when_forward_skips_fused_ce(tmp_path):
@@ -173,7 +256,7 @@ def test_not_engaged_outside_training(tmp_path):
 
 
 def test_opt_out_env_set_after_import_is_honored(tmp_path, monkeypatch):
-    # llama.py imports this module with unsloth, so the flag must be read at dispatch, not import.
+    # llama.py imports this module with unsloth, so the flag must be read at dispatch.
     model = LlamaForCausalLM()
     trainer = _trainer(_FusedTrainer, model, 0.1, tmp_path)
     monkeypatch.setenv("UNSLOTH_FUSED_LABEL_SMOOTHING", "0")
@@ -195,8 +278,7 @@ def test_sft_compute_loss_routes_through_fused_label_smoothing():
 
 
 def test_forward_with_own_labels_is_not_smoothed(tmp_path):
-    # A parent compute_loss that never hands the label-free forward to LabelSmoother: its labeled forward keeps
-    # the plain loss, and no-grad forwards are never given labels.
+    # This parent never hands the label-free forward to LabelSmoother, so the loss stays plain.
     model = LlamaForCausalLM()
     trainer = _trainer(Trainer, model, 0.1, tmp_path)
     batch = _batch()

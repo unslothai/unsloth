@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CFG-parallel on two real CUDA cards. On one device ``.to()`` aliases storage, so the CPU tests in
-test_diffusion_multigpu.py cannot see a replica that diverged from its source; these can. Skipped below two cards."""
+"""On one device .to() aliases storage, so only two real cards show a replica diverging from its source."""
 
 from __future__ import annotations
 
@@ -70,9 +69,7 @@ def test_an_input_edited_after_the_prefetch_reaches_an_unpredicted_replica_call(
     dit, latents, cond, neg = _setup()
 
     def edit(step, x):
-        if (
-            step == 1
-        ):  # the first step of a render runs unpredicted (no template yet): only the prefetch was made
+        if step == 1:  # The first step of a render runs unpredicted: only the prefetch was made.
             x.add_(1.0)
 
     with torch.no_grad():
@@ -144,7 +141,7 @@ def test_default_tier_graph_under_the_router_replays_and_stays_exact():
     captures = graph.stats["captures"]
     with torch.no_grad():
         _graphed_render(dit, latents, cond * 2, neg, 8, 1)
-    assert graph.stats["captures"] == captures  # a follow-up prompt records nothing new
+    assert graph.stats["captures"] == captures
     graph.disable()
 
 
@@ -239,7 +236,7 @@ def _int8_dit(load_under_inference_mode):
 
 @pytest.mark.parametrize("load_under_inference_mode", [False, True])
 def test_int8_replica_builds_inside_inference_mode_on_the_second_card(load_under_inference_mode):
-    # Inside inference_mode: outside-made weights raised "Cannot set version_counter"; inside-made stayed on cuda:0.
+    # Under inference_mode, outside-made weights raised on version_counter; inside-made ones stayed on cuda:0.
     dit = _int8_dit(load_under_inference_mode)
     latents = torch.randn(4, 128, device = "cuda:0", dtype = torch.bfloat16)
     cond = torch.randn(3, 128, device = "cuda:0", dtype = torch.bfloat16)
@@ -256,7 +253,7 @@ def test_int8_replica_builds_inside_inference_mode_on_the_second_card(load_under
 
 
 def test_an_in_place_edit_of_inference_weights_rebuilds_the_replica():
-    # Inference tensors carry no version counter: the fingerprint alone kept a replica holding the old values.
+    # Inference tensors have no version counter: the fingerprint alone kept a stale replica.
     with torch.inference_mode():
         dit, latents, cond, neg = _setup()
         router = _arm(dit)
@@ -350,7 +347,7 @@ def test_prefix_kv_cache_branch_runs_on_the_second_card_and_stays_exact():
 
 
 def test_a_step_graph_on_the_second_card_records_its_forward():
-    # Regression: cuda:1 captured on torch's cuda:0 default capture stream, so replays returned the recording's output.
+    # cuda:1 captured on torch's cuda:0 default capture stream, so replays returned the recording's output.
     from core.inference import diffusion_cuda_graph as cg
 
     def graphed_steps(card):
@@ -378,3 +375,45 @@ def test_a_step_graph_on_the_second_card_records_its_forward():
         assert handle.stats["captures"] == 1 and handle.stats["replays"] == 3, handle.stats
     for out, ref in zip(outs0 + outs1, refs0 + refs1):
         assert torch.equal(out.cpu(), ref.cpu())
+
+
+def test_moss_image_pairs_on_two_cards_and_survives_a_full_second_card():
+    peft = pytest.importorskip("peft")
+    from core.inference.diffusion_moss_image import MOSSImageTransformer
+
+    torch.manual_seed(0)
+    dit = MOSSImageTransformer(
+        dim = 64, ffn_dim = 96, num_heads = 2, num_layers = 4, text_dim = 24, freq_dim = 16, latent_channels = 8
+    )
+    dit = dit.eval().requires_grad_(False)
+    config = peft.LoraConfig(r = 4, lora_alpha = 4, target_modules = ["qkv"], init_lora_weights = False)
+    peft.inject_adapter_in_model(config, dit, adapter_name = "style")
+    dit.cuda(0)
+    layers = [m for m in dit.modules() if isinstance(getattr(m, "scaling", None), dict)]
+    assert layers
+    plain = dit.forward
+    latents = torch.randn(1, 8, 4, 6, device = "cuda:0")
+    cond, neg = (torch.randn(1, n, 24, device = "cuda:0") for n in (9, 5))
+
+    def draw(strength):
+        for layer in layers:
+            layer.set_scale("style", strength)
+        with torch.no_grad():
+            return _render(dit, latents, cond, neg, 4)
+
+    references = {s: draw(s) for s in (0.8, 0.3, 0.0)}
+    assert not torch.equal(references[0.8], references[0.0])
+    router = _arm(dit)
+    for strength, reference in references.items():
+        router.drop_replica()
+        assert torch.equal(draw(strength), reference), strength
+        assert router.replica is not None and router.disabled_reason is None
+    assert router.stats["steps_parallel"] > 0
+
+    def full(*_args, **_kwargs):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    router.replica.layers[2].forward = full
+    assert torch.equal(draw(0.0), references[0.0])
+    assert router.stats["replica_failures"] == 1 and router.replica is None
+    dit.forward = plain

@@ -3,12 +3,11 @@
 
 import type { IconSvgElement } from "@hugeicons/react";
 
-// Rescaled about the centre (stroke unchanged) to match the stock icons. Hugeicons (MIT).
+// Hugeicons (MIT), rescaled about the centre; stroke unchanged.
 
 const path = (d: string, key: string) =>
   ["path", { d, stroke: "currentColor", strokeLinecap: "round", strokeLinejoin: "round", key }] as const;
 
-// volume-02 at 1.1x: the stock one draws short beside Copy.
 export const ReadAloudIcon = [
   path(
     "M14.2 15.0948V8.9051C14.2 5.4454 14.2 3.7155 13.1822 3.285C12.1643 2.8545 10.9663 4.0777 8.5706 6.5241C7.3298 7.791 6.6219 8.0716 4.8566 8.0716C3.3128 8.0716 2.5409 8.0716 1.9864 8.4499C0.8354 9.2352 1.0094 10.7702 1.0094 12C1.0094 13.2298 0.8354 14.7647 1.9864 15.5501C2.5409 15.9284 3.3128 15.9284 4.8566 15.9284C6.6219 15.9284 7.3298 16.209 8.5706 17.4759C10.9663 19.9223 12.1643 21.1455 13.1822 20.715C14.2 20.2844 14.2 18.5546 14.2 15.0948Z",
@@ -24,7 +23,6 @@ export const ReadAloudIcon = [
   ),
 ] as unknown as IconSvgElement;
 
-// arrow-right-02 at 1.25x: the stock one draws small and thin.
 export const ContinueArrowIcon = [
   path("M20.125 12L3.25 12", "0"),
   path("M13.25 19.5C13.25 19.5 20.75 13.9764 20.75 12C20.75 10.0235 13.25 4.5 13.25 4.5", "1"),

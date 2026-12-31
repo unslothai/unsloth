@@ -207,6 +207,7 @@ def _release_with(*kinds):
     rows = {
         "windows-vulkan": ("windows-vulkan-x64", 60),
         "windows-cpu": ("windows-cpu-x64", 1000),
+        "linux-vulkan": ("linux-vulkan-x64", 60),
     }
     extra = []
     for kind in kinds:
@@ -342,3 +343,126 @@ class TestAStoredCudaChoiceBelowTheFloorFallsBackToDetection:
         with pytest.raises(m.PrebuiltFallback) as excinfo:
             self._select(monkeypatch, (12, 8))
         assert not isinstance(excinfo.value, m.BackendUnavailable)
+
+    def test_the_vulkan_bundle_does_not_hide_the_driver(self, monkeypatch):
+        monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
+        monkeypatch.setattr(m, "_nvcc_available", lambda: False)
+        monkeypatch.setattr(
+            m, "_vulkan_gpu_devices", lambda: (m._VulkanGpuName("card", 0x10DE, 4),)
+        )
+        monkeypatch.setattr(m, "apply_approved_hashes", lambda attempts, _checksums: attempts)
+        monkeypatch.setattr(
+            m,
+            "iter_resolved_published_releases",
+            lambda *_a, **_k: iter(
+                [m.ResolvedPublishedRelease(_release_with("linux-vulkan"), None)]
+            ),
+        )
+        select = {
+            "llama_tag": "latest",
+            "published_repo": "unslothai/llama.cpp",
+            "published_release_tag": "",
+            "host": host("Linux", (12, 2)),
+        }
+        with pytest.raises(m.BackendUnavailable, match = "NVIDIA driver reports CUDA 12.2"):
+            m.select_backend_install(backend = "cuda", **select)
+        assert m.select_backend_install(backend = "auto", **select).choice.install_kind == (
+            "linux-vulkan"
+        )
+
+
+class TestLinuxBelowTheFloorTakesTheVulkanBundle:
+    """A Linux PC with driver 535 compiled llama.cpp for the processor; Windows already took Vulkan."""
+
+    @staticmethod
+    def _kinds(
+        monkeypatch,
+        driver = (12, 2),
+        vendors = (0x10DE,),
+        nvcc = False,
+        **changes,
+    ):
+        monkeypatch.setattr(m, "_nvcc_available", lambda: nvcc)
+        monkeypatch.setattr(
+            m, "_vulkan_gpu_devices", lambda: tuple(m._VulkanGpuName("card", v, 4) for v in vendors)
+        )
+        pc = m.dataclasses_replace(host("Linux", driver), **changes)
+        return [
+            a.install_kind for a in m._linux_published_attempts(pc, _release_with("linux-vulkan"))
+        ]
+
+    @pytest.mark.parametrize("driver", [(12, 0), (12, 2), (12, 3), (11, 4)])
+    def test_with_a_working_vulkan_driver(self, monkeypatch, driver):
+        monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
+        assert self._kinds(monkeypatch, driver) == ["linux-vulkan"]
+
+    def test_else_the_source_build_as_before(self, monkeypatch):
+        monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
+        assert self._kinds(monkeypatch, vendors = ()) == []
+        # Only the integrated GPU answers Vulkan.
+        assert self._kinds(monkeypatch, vendors = (0x8086,)) == []
+        # A CUDA toolkit builds an engine that loads on this driver.
+        assert self._kinds(monkeypatch, nvcc = True) == []
+        assert self._kinds(monkeypatch, is_x86_64 = False, is_arm64 = True) == []
+        monkeypatch.setenv("GGML_VK_VISIBLE_DEVICES", "0")
+        assert self._kinds(monkeypatch) == []
+
+    @pytest.mark.parametrize("driver", [(12, 4), (12, 8), (13, 0)])
+    def test_newer_drivers_keep_cuda(self, monkeypatch, driver):
+        monkeypatch.delenv("GGML_VK_VISIBLE_DEVICES", raising = False)
+        assert set(self._kinds(monkeypatch, driver)) == {"linux-cuda"}
+
+
+@pytest.mark.parametrize("system", ["Windows", "Linux"])
+def test_settings_name_the_driver_that_brings_cuda_back(system):
+    hint = m._old_driver_hint(host(system, (12, 2)))
+    assert "supports CUDA 12.2" in hint and "550 or newer" in hint
+    assert m._old_driver_hint(host(system, (12, 4))) is None
+    assert m._old_driver_hint(host(system, None)) is None
+
+
+@pytest.mark.parametrize(
+    "driver_library, absent, named",
+    [
+        (True, {"libEGL.so.1", "libXext.so.6"}, "or install libegl1 libxext6 "),
+        (True, set(), None),
+        # A driver without its Vulkan half: these packages would not help.
+        (False, {"libEGL.so.1", "libXext.so.6"}, None),
+    ],
+)
+def test_the_sentence_names_the_packages_vulkan_lacks(
+    monkeypatch, tmp_path, driver_library, absent, named
+):
+    import ctypes
+
+    if driver_library:
+        (tmp_path / "libGLX_nvidia.so.0").touch()
+
+    def load(name, *_args, **_kwargs):
+        if name in absent:
+            raise OSError(name)
+
+    monkeypatch.setattr(ctypes, "CDLL", load)
+    monkeypatch.setattr(m, "_NVIDIA_VULKAN_LIBRARY_DIRS", (str(tmp_path),))
+    hint = m._old_driver_hint(host("Linux", (12, 2)))
+    assert "550 or newer" in hint
+    assert (named in hint) if named else ("install" not in hint)
+    assert "install" not in m._old_driver_hint(host("Windows", (12, 2)))
+
+
+@pytest.mark.parametrize("vulkan", [False, True])
+def test_setup_names_the_driver_only_without_a_working_vulkan(tmp_path, monkeypatch, capfd, vulkan):
+    """setup.sh prints the sentence after this marker when its build ends on the processor."""
+    monkeypatch.setattr(m, "detect_host", lambda *a, **k: host("Linux", (12, 2)))
+    monkeypatch.setattr(m, "_old_nvidia_driver_takes_vulkan", lambda _host: vulkan)
+
+    def no_bundle(*a, **k):
+        raise m.PrebuiltFallback("no prebuilt")
+
+    monkeypatch.setattr(m, "resolve_simple_install_release_plans", no_bundle)
+    with pytest.raises(SystemExit) as stop:
+        m.install_prebuilt(tmp_path / "llama.cpp", "latest", "unslothai/llama.cpp", "")
+    assert stop.value.code == m.EXIT_FALLBACK
+    out = "".join(capfd.readouterr())
+    assert out.count(m.NO_CUDA_PREBUILT_NOTICE) == (0 if vulkan else 1)
+    assert ("550 or newer" in out) is not vulkan

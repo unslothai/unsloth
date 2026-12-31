@@ -15,7 +15,6 @@ export function parseImage(
     name,
     drop: column.drop === true,
     prompt: readString(column.prompt) ?? "",
-    // biome-ignore lint/style/useNamingConvention: api schema
     model_alias: readString(column.model_alias) ?? "",
   };
 }

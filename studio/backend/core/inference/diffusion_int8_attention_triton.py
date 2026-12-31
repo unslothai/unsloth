@@ -1,32 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""INT8 attention in Triton, for cards the CUDA kernel cannot reach: ROCm (gfx1151 and gfx1201 have a config) and NVIDIA
-cards where the CUDA kernel cannot be built or loaded (no NVRTC, a failed compile or module load), sm80 and newer.
-
-Same quantisation as ``diffusion_int8_attention`` (written from scratch, ideas from QuaRot arXiv 2404.00456,
-SageAttention arXiv 2410.02367 / 2411.10958, INT-FlashAttention arXiv 2409.16997):
-
-* Q and K rotated by fixed signs and a 16-point Hadamard transform per 16 channels, K shifted by its per-channel mean
-  over every 8th key, one scale per query row and one per key (the CUDA kernel groups keys by accumulator lane; a
-  Triton tile can apply a per-key vector at no cost).
-* ``pv = "int8"``: P rounded to 0..127 per (query row, key tile), V centred, divided by a per-channel gain and
-  rounded with one scale per key tile; the softmax denominator is summed over the rounded P.
-  ``pv = "half"``: P and V in the inputs' 16-bit type (V read in place, no quantiser).
-
-Rounding is round-half-even through the fp32 1.5 * 2**23 constant, so nothing depends on a libdevice
-``float2int_rn`` (ROCm's libdevice has none).
-
-Inputs are the strided ``[B, S, H, D]`` views; the output is ``[B, S, H, D]`` in V's dtype.
-
-On NVIDIA sm_8x the attention kernel's 8-bit dots compile through ``diffusion_triton_prefetch`` (Triton >= 3.8 would
-otherwise spill them); ``PREFETCH_FIX`` keeps cubins compiled with and without that fix apart in Triton's cache.
-"""
+"""INT8 attention in Triton; ideas from arXiv 2404.00456, 2410.02367, 2411.10958 and 2409.16997."""
 
 from __future__ import annotations
 
 import contextlib
 import math
+import threading
 import types
 from typing import Any, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
@@ -59,7 +40,6 @@ def _rocm_build() -> bool:
 
 
 def triton_version() -> Optional[tuple]:
-    """(major, minor) of the imported Triton, or None (no Triton, or a version string that does not parse)."""
     try:
         return tuple(int(x) for x in triton.__version__.split(".")[:2])
     except Exception:  # noqa: BLE001
@@ -67,15 +47,11 @@ def triton_version() -> Optional[tuple]:
 
 
 def join_free_rotation() -> bool:
-    """True where the rotation is built without ``tl.join``: NVIDIA Triton 3.3, whose layout-conversion pass gives
-    the join a result layout its own type inference rejects ("'tt.join' op failed to infer returned types"). The
-    rotation's bits are the join's; the int8 Q codes can differ by one at a rounding tie (21 of 16.8M at Qwen-Image
-    1024 px on Triton 3.7.1, same accuracy). Every other Triton (and ROCm 3.3, which compiles the join) keeps it."""
+    """NVIDIA Triton 3.3 fails to infer the type of tl.join here; ROCm 3.3 compiles it."""
     return triton is not None and triton_version() == (3, 3) and not _rocm_build()
 
 
-# Sequence lengths stay out of the attention kernel's compile key except on ROCm, where the % 16 facts are worth 3%
-# at 75k tokens on gfx1151 and a run keeps one resolution.
+# On ROCm the sequence lengths stay in the compile key: their % 16 facts make the kernel faster.
 _ATTN_NO_SPECIALIZE = (
     ["n_heads"] if triton is not None and _rocm_build() else ["sq", "sk", "n_heads"]
 )
@@ -101,8 +77,7 @@ if triton is not None:
             return x
 
     else:
-        # Chosen in Python, not by a constexpr global: Triton 3.2 / 3.3 leave a global's value out of the cache key, so
-        # both bodies behind one ``if`` would share compiled kernels. Its own source keeps this one apart.
+        # Chosen in Python: Triton 3.2 / 3.3 leave a constexpr global's value out of the cache key.
         @triton.jit
         def _rotate(x, R: tl.constexpr, D: tl.constexpr):
             cols = tl.arange(0, D)
@@ -311,8 +286,6 @@ if triton is not None:
         else:
             tl.store(o_ptr + base + cols[None, :].to(tl.int64) * n_pad + rows[:, None], x)
 
-    # One launch per quantiser: kept for tests and tools.
-
     @triton.jit
     def stats_kernel(
         x_ptr,
@@ -450,8 +423,7 @@ if triton is not None:
             VB,
         )
 
-    # Token, block and head counts stay out of the compile key (Triton would otherwise specialise them on
-    # % 16 and == 1), so one compile per head dim serves every sequence length and head count.
+    # Token, block and head counts stay out of the compile key, so one compile per head dim serves all lengths.
     @triton.jit(do_not_specialize = ["sq", "sk", "n_heads", "n_qblk"])
     def prep_kernel(
         q_ptr,
@@ -874,7 +846,6 @@ _PREFETCH_FIX_ON: Optional[bool] = None
 
 
 def prefetch_fix() -> bool:
-    """True once the sm_8x 8-bit prefetch fix is installed in this process (NVIDIA builds of torch only)."""
     global _PREFETCH_FIX_ON
     if _PREFETCH_FIX_ON is None:
         on = False
@@ -918,9 +889,8 @@ def _pad(n: int, multiple: int) -> int:
 
 
 PV_MODES = {"half_strided": 0, "half": 1, "int8": 2, "half_t": 3, "int8_t": 4, "f16_t": 3}
-# blocks along y in one launch; a call whose fused launch would need more runs one launch per quantiser
+# Max blocks along y in one launch; larger calls run one launch per quantiser.
 GRID_LIMIT = 65535
-# Launch arithmetic (padded lengths, grids, non-tensor args) cached per call signature: short calls are mostly glue.
 _PLAN_LIMIT = 256
 _PLANS: dict = {}
 
@@ -1049,8 +1019,7 @@ _NO_SCOPE = contextlib.nullcontext()
 
 
 def _on_card(t: Any) -> Any:
-    """Triton launches on the current device: run the launches of a call on another card under that card. One
-    check per public call; the same card (every single-card render) never switches."""
+    """Triton launches on the current device, so a call on another card must run under that card."""
     import torch
 
     d = t.device
@@ -1062,7 +1031,6 @@ def _on_card(t: Any) -> Any:
 
 
 def _quantise(plan: dict, q: Any, k: Any, v: Any) -> dict:
-    """The operands of ``attend`` for one call: two launches (``prep_kernel``, ``kv_kernel``) on the current card."""
     import torch
 
     kk = kernels()
@@ -1104,7 +1072,6 @@ def _quantise(plan: dict, q: Any, k: Any, v: Any) -> dict:
 
 
 def _quantise_unfused(kk: Any, plan: dict, q: Any, k: Any, v: Any, out: dict, kc: Any) -> None:
-    """One launch per quantiser, for grids past ``GRID_LIMIT``."""
     BH, n_qpad, n_kpad, D = plan["BH"], plan["n_qpad"], plan["n_kpad"], plan["shape"][4]
     Sq, Sk, H = plan["shape"][1], plan["shape"][2], plan["shape"][3]
     sq_, sk_, sv_ = plan["strides"]
@@ -1176,7 +1143,7 @@ _FAST_LAUNCH: dict = {"ok": None}
 
 
 def _fast_launch_ok() -> bool:
-    if triton is None:  # no Triton (or a test's stand-in kernels): only the regular launch exists
+    if triton is None:
         return False
     if _FAST_LAUNCH["ok"] is None:
         import os
@@ -1197,8 +1164,7 @@ def _launch_hooks() -> tuple:
 def _launcher(
     kernel: Any, compiled: Any, tensors: tuple, scalars: tuple, meta: dict
 ) -> Optional[tuple]:
-    """(compiled kernel, every argument in parameter order with the tensors' positions left open) for the launch
-    JITFunction.run makes, or None when this Triton does not expose it (the call keeps kernel[grid](...))."""
+    """Returns None when this Triton does not expose the launch; the call then keeps kernel[grid](...)."""
     try:
         if compiled is None or not all(
             hasattr(compiled, x) for x in ("run", "function", "packed_metadata")
@@ -1223,13 +1189,32 @@ def _launcher(
         return None
 
 
+# BUILD.on (per thread): _launch only compiles, so the next launch finds the kernel in Triton's cache.
+BUILD = threading.local()
+
+
+def _build(kernel: Any, name: str, tensors: tuple, scalars: tuple, grid: tuple, meta: dict) -> None:
+    """Threads share the dict BUILD.seen so calls of different shapes do not build one Triton binary twice."""
+    params = [p for p in getattr(kernel, "params", ()) if not p.is_constexpr][len(tensors) :]
+    free = [getattr(p, "do_not_specialize", False) for p in params] or [False] * len(scalars)
+    ints = tuple(
+        (abs(s) >> 31 != 0, not same and (s == 1, s % 16 == 0))
+        for s, same in zip(scalars, free)
+        if type(s) is int
+    )
+    key = (name, tuple(t.dtype for t in tensors), ints, tuple(sorted(meta.items())))
+    me = object()
+    seen = getattr(BUILD, "seen", None)
+    if seen is None or seen.setdefault(key, me) is me:
+        kernel.warmup(*tensors, *scalars, grid = grid, **meta)
+
+
 def _launch(kernel: Any, plan: dict, name: str, tensors: tuple) -> None:
-    """``kernel[grid](*tensors, *scalars, **meta)`` of the plan. The first call per device goes through Triton's
-    launch (compile or cache lookup, argument specialisation); later calls on that device hand the same arguments
-    straight to the compiled kernel's launcher, as JITFunction.run does after its lookup, so a short call does not
-    pay the per-argument specialisation again. Taken only while every tensor is 16-byte aligned, as at the first
-    call (the alignment is part of what was compiled); any failure falls back to the regular launch for good."""
+    """Later calls skip Triton's specialisation, which is valid only while every tensor is 16-byte aligned."""
     grid, scalars, meta = plan[name + "_grid"], plan[name + "_args"], plan[name + "_meta"]
+    if getattr(BUILD, "on", False):
+        _build(kernel, name, tensors, scalars, grid, meta)
+        return
     # TRITON_INTERPRET or no Triton: no compiled JITFunction to hand arguments to
     if (
         triton is not None
@@ -1287,17 +1272,12 @@ def quantise(
     pv: Optional[str] = None,
     scale: Optional[float] = None,
 ) -> dict:
-    """Quantised operands for ``attend`` from ``[B, S, H, D]`` q / k / v (last dim stride 1).
-
-    ``config``: ``bm`` / ``bn`` (query rows / keys per tile), ``warps``, ``stages``, ``pv`` (``int8``, ``half``:
-    16-bit P.V on a heads-major copy of V, ``half_strided``: 16-bit P.V reading V in place) and ``kscale``
-    (``key``: one K scale per key, ``tile``: one per key tile)."""
+    """q, k and v are [B, S, H, D] with last dim stride 1; kscale is one K scale per key or per key tile."""
     with _on_card(q):
         return _quantise(_plan(q, k, v, config, pv, scale), q, k, v)
 
 
 def _attend(p: dict) -> Any:
-    """The attention launch on ``_quantise``'s operands, on the current card."""
     import torch
 
     kk = kernels()
@@ -1328,7 +1308,6 @@ def _attend(p: dict) -> Any:
 
 
 def attend(p: dict) -> Any:
-    """``[B, Sq, H, D]`` attention on ``quantise``'s operands, launched on their card."""
     with _on_card(p["qi"]):
         return _attend(p)
 
@@ -1341,8 +1320,7 @@ def int8_attention(
     pv: Optional[str] = None,
     scale: Optional[float] = None,
 ) -> Any:
-    """``softmax(q k^T * scale) v`` with int8 Q.K^T (and int8 P.V for ``pv="int8"``) on ``[B, S, H, D]``: three
-    launches, their arithmetic planned once per call signature, on the card of ``q``."""
+    """softmax(q k^T * scale) v on [B, S, H, D] with int8 Q.K^T; P.V is int8 for pv="int8"."""
     with _on_card(q):
         return _int8_attention(q, k, v, config, pv, scale)
 
@@ -1355,8 +1333,7 @@ def _int8_attention(
     pv: Optional[str] = None,
     scale: Optional[float] = None,
 ) -> Any:
-    """``int8_attention`` on the current card: for callers that already hold ``torch.cuda.device(q.device)``
-    (Studio's dispatcher), so a call pays no device check."""
+    """Callers must already hold torch.cuda.device(q.device)."""
     import torch
 
     if q.stride(3) != 1:
@@ -1377,7 +1354,7 @@ def half_attention(
     config: Optional[dict] = None,
     scale: Optional[float] = None,
 ) -> Any:
-    """The same kernel without quantisation (16-bit Q.K^T and P.V, inputs read in place): the Triton baseline."""
+    """Unquantised baseline of the Triton kernel: 16-bit Q.K^T and P.V, inputs read in place."""
     import torch
 
     kk = kernels()
@@ -1441,8 +1418,7 @@ def _launch_options(config: dict) -> dict:
 
 
 def select_config(config: dict, keys: int) -> dict:
-    """``config`` with its ``long`` overrides applied from ``long_keys`` keys on (more query rows per program once
-    one head's K / V no longer stay in L2)."""
+    """From long_keys keys on, one head's K / V no longer stay in L2, so the long overrides apply."""
     long_keys = config.get("long_keys")
     if long_keys and keys >= int(long_keys):
         return {**config, **config.get("long", {})}

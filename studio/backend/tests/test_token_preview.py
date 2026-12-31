@@ -266,8 +266,7 @@ def test_the_worker_loads_no_tokenizer_without_the_transformers_backports(monkey
 
 
 def test_a_quit_that_races_the_spawn_reaps_the_new_worker(monkeypatch):
-    """The latch is checked before the spawn, but a quit can land between that check and adopt_pid,
-    after the shutdown sweep took its snapshot. The worker must not outlive it."""
+    """A quit can land between the latch check and adopt_pid."""
     import multiprocessing as mp_module
 
     from core.training import account_jobs
@@ -335,7 +334,9 @@ def test_the_worker_env_hides_every_accelerator_only_in_the_child(monkeypatch):
     service._spawn_locked(("k",), {})
     assert envs, "the worker was not spawned"
     env = envs[0]
-    assert env["CUDA_VISIBLE_DEVICES"] == "" and env["HIP_VISIBLE_DEVICES"] == ""
+    from utils.hidden_cuda import hidden_cuda
+
+    assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda() and env["HIP_VISIBLE_DEVICES"] == ""
     assert env["ONEAPI_DEVICE_SELECTOR"] == "opencl:cpu"
     assert env.get("ZE_AFFINITY_MASK") != ""
     assert "ONEAPI_DEVICE_SELECTOR" not in os.environ
@@ -517,14 +518,15 @@ def test_viewer_is_not_asked_offline_or_behind_a_mirror(monkeypatch):
     assert calls == []
 
 
-def test_only_the_token_preview_asks_the_viewer(monkeypatch):
+def test_only_the_token_preview_takes_viewer_rows_unchecked(monkeypatch):
     import inspect
 
     from hub.services.datasets import formatting
     from routes import training as training_routes
 
     assert "viewer_rows = True" in inspect.getsource(training_routes._token_preview_rows)
-    assert "viewer_rows" not in inspect.getsource(formatting.check_format_response)
+    check = inspect.getsource(formatting.check_format_response)
+    assert "viewer_rows" not in check and "viewer_if_same = True" in check
 
 
 def _scripted_service(monkeypatch, alive_key = None):

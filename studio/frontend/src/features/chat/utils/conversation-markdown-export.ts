@@ -48,7 +48,7 @@ export function createConversationMarkdownBuilder<
     const normalizedMessages: ConversationMarkdownMessage[] = messages.map(
       (message) => ({
         role: String(message.role ?? ""),
-        // Strip renderer tokens here, not in the exporter, so the copy chord strips them too.
+        // Strip here so the copy chord strips renderer tokens too.
         content: stripSearchImageTokens(renderMessage(message)),
       }),
     );
@@ -58,14 +58,13 @@ export function createConversationMarkdownBuilder<
   };
 }
 
-// UTF-8 bytes, leaving room under the usual 255-byte name limit for " (YYYY-MM-DD).jsonl".
 const MAX_EXPORT_BASENAME_BYTES = 200;
 
 function filenamePart(text: string): string {
   return (
     text
       .replace(/\s+/g, " ")
-      // Bidi controls too: `x\u202egpj.exe` would display as `xexe.jpg`.
+      // Bidi controls too: they can disguise a file extension.
       // eslint-disable-next-line no-control-regex
       .replace(/[\\/:*?"<>|\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "_")
       .trim()
@@ -77,8 +76,6 @@ function localDateStamp(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-/** `<model> - <title> (YYYY-MM-DD)`, dropping a missing part; model = its display name. */
-/** A stored model id as users know it: no external-provider prefix, no local folder path. */
 export function conversationModelLabel(modelId: string | null | undefined): string {
   return modelDisplayName(parseExternalModelId(modelId)?.modelId ?? modelId ?? "");
 }
@@ -90,11 +87,10 @@ export function conversationExportBasename(
     | undefined,
   date: Date,
 ): string {
-  // Not split("/"): a Windows local path has no "/" and would put the whole path in the name.
+  // split("/") would keep a whole Windows path.
   const model = filenamePart(conversationModelLabel(thread?.modelId));
   const title = filenamePart(thread?.title ?? "");
   const name = [model, title].filter(Boolean).join(" - ") || "conversation";
-  // Cut on a code point (no lone surrogate); Windows refuses a trailing dot or space.
   const encoder = new TextEncoder();
   let capped = "";
   let bytes = 0;
@@ -107,12 +103,10 @@ export function conversationExportBasename(
   return `${capped || "conversation"} (${localDateStamp(date)})`;
 }
 
-/** A title safe to interpolate into a heading: a line break would end it. */
 function headingText(title: string): string {
   return title.replace(/\s+/g, " ").trim();
 }
 
-/** Named headings so the two halves of a compare row can be told apart. */
 export async function buildNamedConversationsMarkdown(
   conversations: readonly { readonly id: string; readonly title: string }[],
   build: (threadId: string) => Promise<string | null>,

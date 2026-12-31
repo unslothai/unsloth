@@ -101,7 +101,7 @@ export function withoutWhitespaceChanges(rows: readonly DiffRow[]): DiffRow[] {
       !gained.length ||
       removed.length * gained.length > MAX_CELLS
     ) {
-      out.push(...removed, ...gained);
+      for (const row of rows.slice(start, at)) out.push(row);
       continue;
     }
     const a = removed.map((row) => bare(row.text));
@@ -120,7 +120,8 @@ export function withoutWhitespaceChanges(rows: readonly DiffRow[]): DiffRow[] {
     while (i < a.length || j < b.length) {
       const [old, now] = [removed[i], gained[j]];
       if (old && now && a[i] === b[j]) {
-        out.push(...waiting, {
+        for (const row of waiting) out.push(row);
+        out.push({
           kind: "same",
           text: now.text,
           before: old.before,
@@ -137,7 +138,7 @@ export function withoutWhitespaceChanges(rows: readonly DiffRow[]): DiffRow[] {
         j++;
       }
     }
-    out.push(...waiting);
+    for (const row of waiting) out.push(row);
   }
   return out;
 }

@@ -12,7 +12,7 @@ import {
   providerSearchTerms,
 } from "../src/features/hub/lib/provider-search.ts";
 import { parseOwnerSearchQuery } from "../src/features/hub/lib/search-text.ts";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { readSrc } from "./helpers/kit.ts";
 
 test("owner/model searches stay scoped, including an owner-only trailing slash", () => {

@@ -1,21 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** The backend's per-family `step_guidance`: a step count a training sweep measured, on a set of `items`. */
 export interface StepGuidance {
   steps: number;
   items: number;
   batch_size?: number;
 }
 
-// Scaling past these from one measured set is a guess, so the estimate stays near the measured run.
 const MIN_FACTOR = 0.5;
 const MAX_FACTOR = 4;
 
-/**
- * Steps that keep the measured passes per item (steps x batch / items) on a set of `itemCount` items at
- * `batchSize`, rounded to 10 and kept within 0.5x to 4x of the measured count. null without guidance or items.
- */
+/** Keeps passes per item, clamped to 0.5x-4x of measured steps. */
 export function scaledRecommendedSteps(
   guidance: StepGuidance | null | undefined,
   itemCount: number,
@@ -28,7 +23,6 @@ export function scaledRecommendedSteps(
   return Math.max(10, Math.round(clamped / 10) * 10);
 }
 
-/** The sentence under the Steps hint for a family with measured guidance; null keeps the generic hint alone. */
 export function stepGuidanceText(
   familyLabel: string,
   guidance: StepGuidance | null | undefined,

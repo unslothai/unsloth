@@ -4,6 +4,7 @@
 """Cold startup must stay cold until an authenticated feature needs hardware."""
 
 import asyncio
+import sys
 import threading
 import types
 from contextlib import nullcontext
@@ -39,6 +40,38 @@ def test_cold_health_and_liveness_do_not_start_detection(cold, monkeypatch):
                 assert reply.status_code == 200
                 assert reply.json()["hardware_detection_deferred"] is True
     assert starts == []
+
+
+@pytest.mark.parametrize(
+    "platform, absent, light, reason",
+    [
+        ("win32", True, True, "no_torch"),
+        ("linux", True, True, "no_torch"),
+        ("linux", False, True, None),
+        ("linux", True, False, None),
+        # An MLX repair or an Intel CPU can still change what a Mac is told.
+        ("darwin", True, True, None),
+    ],
+)
+def test_deferred_health_already_names_a_light_install(
+    cold, monkeypatch, platform, absent, light, reason
+):
+    from core.inference import torch_free
+
+    async def subject(request):
+        return "owner"
+
+    monkeypatch.setattr(cold, "_health_subject", subject)
+    monkeypatch.setattr(cold.sys, "platform", platform)
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: absent)
+    monkeypatch.setattr(cold._hw_module, "_installed_without_torch", lambda: light)
+    monkeypatch.setattr(cold, "start_background_detection", lambda: pytest.fail("detected"))
+    app = FastAPI()
+    app.add_api_route("/api/health", cold.health_check)
+    with TestClient(app) as client:
+        reply = client.get("/api/health").json()
+    assert reply["hardware_detection_deferred"] is True and reply["chat_only"] is True
+    assert reply.get("chat_only_reason") == reason
 
 
 def test_deferred_authed_health_still_names_the_host_platform(cold, monkeypatch):
@@ -213,6 +246,8 @@ def test_media_capabilities_are_probed_only_for_the_picker(cold, monkeypatch, pr
         raise HardwareSnapshotReached
 
     monkeypatch.setattr(cold, "_get_cached_system_gpu_info", snapshot)
+    monkeypatch.setattr(cold, "_refresh_media_offers", lambda: None)
+    monkeypatch.setattr(cold, "_media_stack_ready", lambda *_more: False)
     monkeypatch.setattr(cold, "background_media_import", lambda: nullcontext(window_open))
     monkeypatch.setattr(cold, "gate_torch_stack_import", lambda *args: calls.append("gate"))
     monkeypatch.setattr(cold, "_refresh_dense_quant_capability", lambda: calls.append("dense"))
@@ -224,6 +259,55 @@ def test_media_capabilities_are_probed_only_for_the_picker(cold, monkeypatch, pr
     assert calls == (["gate"] if probe else []) + (
         ["dense", "streaming"] if probe and window_open else []
     )
+
+
+def test_a_probe_that_cannot_run_is_an_answer_for_the_picker(cold, monkeypatch):
+    class HardwareSnapshotReached(Exception):
+        pass
+
+    def snapshot(*args, **kwargs):
+        raise HardwareSnapshotReached
+
+    def broken():
+        raise ImportError("diffusers")
+
+    monkeypatch.setattr(cold, "_get_cached_system_gpu_info", snapshot)
+    monkeypatch.setattr(cold, "_refresh_media_offers", lambda: None)
+    monkeypatch.setattr(cold, "background_media_import", lambda: nullcontext(True))
+    monkeypatch.setattr(cold, "gate_torch_stack_import", lambda *args: None)
+    monkeypatch.setattr(cold, "_refresh_dense_quant_capability", lambda: None)
+    monkeypatch.setattr(cold, "_dense_quant_capability", None)
+    monkeypatch.setattr(cold, "_quantised_streaming_capability", None)
+    monkeypatch.setattr(cold, "_media_probe_failed", False)
+    assert cold._media_capabilities_pending() is True
+    monkeypatch.setattr(cold, "_refresh_quantised_streaming_capability", broken)
+    with pytest.raises(HardwareSnapshotReached):
+        cold.get_system_info(current_subject = "owner", probe_media = True)
+    assert cold._media_capabilities_pending() is False
+
+
+@pytest.mark.parametrize("importing", [True, False])
+def test_the_picker_is_answered_after_a_load_took_the_imports(cold, monkeypatch, importing):
+    class HardwareSnapshotReached(Exception):
+        pass
+
+    def snapshot(*args, **kwargs):
+        raise HardwareSnapshotReached
+
+    monkeypatch.setattr(cold, "_get_cached_system_gpu_info", snapshot)
+    monkeypatch.setattr(cold, "background_media_import", lambda: nullcontext(False))
+    monkeypatch.setattr(cold, "gate_torch_stack_import", lambda *args: None)
+    for name in ("_dense_quant_capability", "_quantised_streaming_capability"):
+        monkeypatch.setattr(cold, name, None)
+        monkeypatch.setattr(cold, f"_refresh{name}", lambda name = name: setattr(cold, name, False))
+    monkeypatch.setattr(cold, "_media_probe_failed", False)
+    for name in ("torch", "diffusers", "diffusers.hooks", "diffusers.hooks.group_offloading"):
+        module = types.ModuleType(name)
+        module.__spec__ = types.SimpleNamespace(_initializing = importing)
+        monkeypatch.setitem(sys.modules, name, module)
+    with pytest.raises(HardwareSnapshotReached):
+        cold.get_system_info(current_subject = "owner", probe_media = True)
+    assert cold._media_capabilities_pending() is importing
 
 
 @pytest.mark.parametrize("mask", range(32))

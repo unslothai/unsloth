@@ -1,17 +1,40 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Kept free of store and React imports so it stays unit-testable.
-
-// Manual-mode gpu_layers sentinel: -1 = Auto, letting llama.cpp --fit size layers and context.
+// -1 = Auto: llama.cpp --fit sizes layers and context.
 export const GPU_LAYERS_AUTO = -1;
 
-/** --n-cpu-moe moves experts off the GPU; with no GPU layers they already run on the CPU. */
 export function moeCpuOffloadApplies(gpuLayers: number): boolean {
   return gpuLayers > 0;
 }
 
-/** 0 layers zeroes nCpuMoe, not undefined: load paths fall back to the resident count on undefined. */
+let cardCount = 0;
+let plansAutoLayers = true;
+
+/** Mirrors _gpu_card_count: an integrated GPU beside a discrete one is not used. */
+export function noteGpuCards(
+  devices:
+    | readonly { shared_memory?: boolean; unified_memory?: boolean }[]
+    | null
+    | undefined,
+  plansManualAutoLayers = true,
+): void {
+  plansAutoLayers = plansManualAutoLayers;
+  if (!devices?.length) return;
+  const discrete = devices.filter((d) => !d.shared_memory && !d.unified_memory);
+  cardCount = discrete.length || devices.length;
+}
+
+export function plannedGpuMemoryMode(
+  mode: "auto" | "manual",
+  gpuLayers: number,
+  gpuIds?: readonly number[] | null,
+): "auto" | "manual" {
+  if (mode !== "manual" || gpuLayers >= 0 || !plansAutoLayers) return mode;
+  return (gpuIds?.length || cardCount) > 1 ? mode : "auto";
+}
+
+/** 0, as undefined means resident nCpuMoe. */
 export function gpuLayersPatch(gpuLayers: number): {
   gpuLayers: number;
   tensorSplit?: null;
@@ -22,8 +45,13 @@ export function gpuLayersPatch(gpuLayers: number): {
   return { gpuLayers };
 }
 
-/** Why an automatic GGUF load runs on the CPU (`cpu_fallback_reason`); every reason is the same
- *  CPU replay. Here, not in types/api.ts, because this module stays import-free for node:test. */
+export const DEFAULT_GPU_PLACEMENT: {
+  gpuMemoryMode: "auto" | "manual";
+  gpuLayers: number;
+  nCpuMoe: number;
+  splitRatio: number[] | null;
+} = { gpuMemoryMode: "auto", gpuLayers: GPU_LAYERS_AUTO, nCpuMoe: 0, splitRatio: null };
+
 export const CPU_FALLBACK_REASONS = [
   "vulkan_startup_crash",
   "vulkan_no_device",
@@ -44,7 +72,6 @@ export function shouldHydrateGpuPlacementControls(
   return !isCpuFallbackReason(cpuFallbackReason);
 }
 
-/** A diffusion pane never inherits the shared snapshot: a leaked layer count masks devices. */
 export function resolveComparePlacement(
   own: { gpuMemoryMode?: "auto" | "manual"; gpuLayers?: number },
   shared: { gpuMemoryMode: "auto" | "manual"; gpuLayers: number },
@@ -58,7 +85,6 @@ export function resolveComparePlacement(
   };
 }
 
-/** Unclassified GGUFs count: an undownloaded one reports `diffusion_unknown` but may be diffusion. */
 export function shouldPinDiffusionPlacement(
   targetIsGguf: boolean,
   isDiffusion: boolean | undefined,
@@ -68,7 +94,6 @@ export function shouldPinDiffusionPlacement(
   return isDiffusion === true || diffusionUnknown;
 }
 
-/** Split an older shim dropped, restored from `diffusion_requested_ngl`. Zero is a real ask. */
 export function recoverDroppedDiffusionSplit(
   isDiffusion: boolean | undefined,
   mode: "auto" | "manual",
@@ -78,7 +103,6 @@ export function recoverDroppedDiffusionSplit(
   return requestedNgl ?? null;
 }
 
-/** undefined means unknown; never collapse it to false or the pane inherits another split. */
 export function resolveStagedDiffusionClassification(
   knownDiffusion: boolean | undefined,
   staged:

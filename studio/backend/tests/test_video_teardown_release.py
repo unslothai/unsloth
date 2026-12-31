@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A video teardown frees the old pipeline's components even when the pipeline object outlives it (a load replacing
-the resident model kept ~35 GB of pinned / host copies of MiniMax-H3 held through its own sizing on a 52 GB host)."""
-
 from __future__ import annotations
 
 import gc
@@ -81,6 +78,27 @@ def test_unload_frees_components_while_a_pipe_reference_survives():
     gc.collect()
     assert survivor[0] is not None
     assert {name: ref() is None for name, ref in held.items()} == dict.fromkeys(held, True)
+
+
+@pytest.mark.parametrize("holder", ["_all_hooks", "_unsloth_background_pins"])
+def test_offload_hooks_and_background_pins_do_not_keep_the_modules(holder):
+    from core.inference import diffusion_memory as dm
+    from core.inference.video_teardown import release_pipe_references
+
+    hooks = pytest.importorskip("accelerate.hooks")
+    pipe = _Pipe()
+    pipe.transformer = torch.nn.Linear(8, 8)
+    pipe.transformer.__dict__[dm._KEEP_ATTR] = {}
+    held = weakref.ref(pipe.transformer.weight)
+    if holder == "_all_hooks":
+        pipe._all_hooks = [hooks.UserCpuOffloadHook(pipe.transformer, hooks.CpuOffload("cpu"))]
+    else:
+        assert dm._PENDING_PINS_ATTR == holder
+        pipe._unsloth_background_pins = [dm._ModulePinner([pipe.transformer], 0)]
+    release_pipe_references(pipe)
+    gc.collect()
+    assert held() is None
+    assert getattr(pipe, holder) == []
 
 
 def test_a_module_shared_with_a_live_owner_keeps_its_state():

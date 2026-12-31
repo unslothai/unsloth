@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Lift the GRPO hidden-states helpers with ast so tests stay CPU-only and track the shipped code."""
+"""Lifts helpers with ast so tests stay CPU-only and track the shipped code."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ HELPER_NAMES = (
     "_unsloth_seq_packing_verify_verdict",
     "_unsloth_seq_packing_moe_noise",
     "_unsloth_seq_packing_shape_noise",
+    "_unsloth_seq_packing_rounding",
     "_unsloth_seq_packing_rope_switch",
     "_unsloth_seq_packing_verify_rows",
     "_unsloth_seq_packing_trusted_bound",
@@ -26,7 +27,6 @@ HELPER_NAMES = (
 
 
 def load_dispatch_helpers():
-    """Return ``{name: function}`` for the helpers, exec'd from the live source."""
     text = SOURCE_PATH.read_text(encoding = "utf-8")
     tree = ast.parse(text, filename = str(SOURCE_PATH))
     wanted = []
@@ -42,13 +42,12 @@ def load_dispatch_helpers():
             )
         wanted.append(found[0])
 
-    namespace: dict = {}
+    namespace: dict = {"UNSLOTH_ENABLE_LOGGING": False}
     exec(compile(ast.Module(body = wanted, type_ignores = []), str(SOURCE_PATH), "exec"), namespace)
     return {name: namespace[name] for name in HELPER_NAMES}
 
 
 def load_padded_loop_source():
-    """Dedented source of the padded logprob loop, found by AST structure, not text search."""
     text = SOURCE_PATH.read_text(encoding = "utf-8")
     tree = ast.parse(text, filename = str(SOURCE_PATH))
     functions = [

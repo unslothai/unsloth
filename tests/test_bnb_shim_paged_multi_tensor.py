@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""An installed bitsandbytes' paged state (CUDA managed memory behind a CPU-typed tensor marked is_paged) is accepted
-by the multi-tensor launch only on the weight's own device and only while free memory holds the part of it not
-known to be on the card plus a margin (else bitsandbytes' own paged step runs), and is prefetched through
-bitsandbytes before the launch."""
+"""Paged state needs the weight's device and enough free memory, else bitsandbytes' paged step runs."""
 
 import os
 import subprocess
@@ -112,6 +109,7 @@ assert not O._paged_fits(new(), [big], 0, cuda0)      # cannot tell: bitsandbyte
 # concurrent managed access (0 on native Windows and WSL2): queried once per device, platform check without it
 import platform
 real_uname, real_platform = platform.uname, sys.platform
+sys.platform = "linux"
 platform.uname = lambda: types.SimpleNamespace(release = "5.15.167.4-microsoft-standard-WSL2")
 assert O._wsl_or_windows()
 platform.uname = lambda: types.SimpleNamespace(release = "6.8.0-1020-aws")

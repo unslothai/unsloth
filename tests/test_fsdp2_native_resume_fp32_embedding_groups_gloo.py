@@ -1,16 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Native FSDP2 (gloo, 2 CPU ranks, full optimizer.pt) resume when the checkpoint and this run disagree on
-whether AdamW4bit's embedding_bits = 32 group exists. The 32-bit choice moves the embedding and lm_head
-into their own trailing group, so the saved groups no longer line up with the live ones:
-
-* FSDP2 AdamW4bit (embedding_bits = 32) -> torch AdamW raised KeyError 'param_groups.0.optim_bits'
-* FSDP2 torch AdamW -> AdamW4bit (32 / 8 / 4) raised KeyError 'param_groups.0.amsgrad'
-* one-GPU / DDP AdamW4bit (embedding_bits = 32) -> FSDP2 AdamW4bit 8 / 4 or torch AdamW refused the group
-  sizes [7, 6, 2]
-
-Now every group follows the saved schedule and keeps its saved eps / weight decay, float32 moments are
-restored bit for bit, and quantized ones stay within the codec's error of the saved float32 moments."""
 
 from __future__ import annotations
 
@@ -286,7 +275,7 @@ def _run(tmp_path, layout, plan, extra_env):
     return [json.loads(f.read_text()) for f in files]
 
 
-# 8-bit embedding state from float32 moments: blockwise error ~1%; 4-bit tables / weights: the codec's own error
+# Tolerances against float32 moments: quantized state carries its codec's error.
 _BOUND = {"table8": 0.03, "table4": 0.25, "other4": 0.25}
 
 
@@ -302,7 +291,7 @@ def _check(results, expect):
                 assert r["exact"] == r["dense"] > 0, (rank, tag, r)
                 assert all(v <= _BOUND[k] for k, v in r["rel_l2"].items()), (rank, tag, r)
                 if tag.endswith("to0"):
-                    assert not r["rel_l2"], (rank, tag, r)  # torch AdamW: every moment exact
+                    assert not r["rel_l2"], (rank, tag, r)
                 assert r["groups"] == expect[tag], (rank, tag, r)
 
 
@@ -319,7 +308,7 @@ def test_native_fsdp2_resume_across_fp32_embedding_groups(tmp_path):
     fs32, fs0 = ["fsdp2_bits32", "fsdp2", 32], ["fsdp2_bits0", "fsdp2", 0]
     _run(tmp_path, "ddp", [[32]], {})
     plan = [[32], [0], [0, fs32], [32, fs0], [8, fs0], [4, fs0], [8, ddp32], [4, ddp32], [0, ddp32]]
-    plan += [[32, fs32], [8, fs32], [0, fs0], [32, ddp32]]  # worked before: unchanged
+    plan += [[32, fs32], [8, fs32], [0, fs0], [32, ddp32]]
     results = _run(tmp_path, "fsdp2", plan, {"UNSLOTH_FSDP2": "1", "UNSLOTH_FSDP2_DCP_OPTIM": "0"})
     _check(
         results,

@@ -1,6 +1,5 @@
 #!/bin/bash
-# setup.sh must tell an unreadable install tree apart from somebody else's, and not abort with a
-# raw rm error. Marker probes need search (+x), not read, so probe search.
+# SPDX-License-Identifier: AGPL-3.0-only
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -19,7 +18,6 @@ echo "=== setup.sh: the guards exist and probe the right permission ==="
 
 assert_contains "defines the unsearchable-directory probe" \
     "$SETUP_SH" "_studio_dir_unsearchable() {"
-# cd needs +x, what the marker probes need; ls needs +r. Pin the cd form.
 assert_contains "the probe tests search (cd), not read (ls)" \
     "$SETUP_SH" '( cd -- "$1" ) 2>/dev/null && return 1'
 assert_contains "defines the denial reporter" \
@@ -29,7 +27,7 @@ assert_contains "the ownership guard checks readability before blaming ownership
 assert_contains "an unverifiable tree is never described as not ours" \
     "$SETUP_SH" "Unsloth cannot confirm this folder is its own install while it is unreadable"
 
-# The custom-home ownership guard misses the default cache, so the prebuilt path checks it.
+# The custom-home ownership guard misses the default cache.
 PREBUILT_BLOCK="$(awk '/substep "installing prebuilt llama.cpp\.\.\."/,/_PREBUILT_CMD=\(/' "$SETUP_SH")"
 if printf '%s' "$PREBUILT_BLOCK" | grep -qF '_studio_dir_unreadable "$LLAMA_CPP_DIR"' &&
    printf '%s' "$PREBUILT_BLOCK" | grep -qF '_path_access_denied "$LLAMA_CPP_DIR" "llama.cpp install"'; then
@@ -37,7 +35,6 @@ if printf '%s' "$PREBUILT_BLOCK" | grep -qF '_studio_dir_unreadable "$LLAMA_CPP_
 else
     bad "the default-home prebuilt install stops on an unreadable tree"
 fi
-# The source build only guards after building, so check before the prebuilt/source branch.
 PRE_BRANCH="$(awk '/^if \[ "\$_LOCAL_LLAMA_CPP_LINKED" != true \]; then/,/^fi$/' "$SETUP_SH")"
 if printf '%s' "$PRE_BRANCH" | grep -qF '_studio_dir_unreadable "$LLAMA_CPP_DIR"' &&
    printf '%s' "$PRE_BRANCH" | grep -qF '_assert_studio_owned_or_absent "$LLAMA_CPP_DIR"'; then
@@ -53,7 +50,6 @@ else
     bad "the early guard precedes the branch it protects"
 fi
 
-# Ownership guard first, to keep its cautious wording.
 OWNED_LINE="$(printf '%s' "$PREBUILT_BLOCK" | grep -n '_assert_studio_owned_or_absent' | cut -d: -f1 | head -1)"
 UNREADABLE_LINE="$(printf '%s' "$PREBUILT_BLOCK" | grep -n '_studio_dir_unreadable' | cut -d: -f1 | head -1)"
 if [ -n "$OWNED_LINE" ] && [ -n "$UNREADABLE_LINE" ] && [ "$OWNED_LINE" -lt "$UNREADABLE_LINE" ]; then
@@ -71,13 +67,12 @@ if [ "$(grep -c 'rm -rf "$LLAMA_CPP_DIR" || true' "$SETUP_SH")" -ge 2 ]; then
 else
     bad "both replace sites tolerate a failing rm instead of aborting raw"
 fi
-# rm names the exact failing subpath; our messages only name the install root.
+# rm's stderr names the exact failing subpath.
 if grep -q 'rm -rf "$LLAMA_CPP_DIR" 2>/dev/null' "$SETUP_SH"; then
     bad "the failing rm keeps its stderr"
 else
     ok "the failing rm keeps its stderr"
 fi
-# Mode 111 defeats rm but stays searchable.
 if [ "$(grep -c '_studio_dir_unsearchable "\$LLAMA_CPP_DIR"' "$SETUP_SH")" = 0 ]; then
     ok "no replace site still uses the search-only probe"
 else
@@ -98,7 +93,7 @@ else
     ok "no unguarded rm -rf of the install dir remains"
 fi
 
-# A bare $(cd ...) assignment aborts under errexit; it must sit in an if condition.
+# A bare $(cd ...) assignment aborts under errexit; it must sit in an if.
 if grep -qE '^\s*_RESOLVED_LOCAL="\$\(CDPATH= cd' "$SETUP_SH"; then
     bad "a denied UNSLOTH_LOCAL_LLAMA_CPP_DIR reports instead of tripping errexit"
 else
@@ -111,7 +106,7 @@ else
 fi
 assert_contains "a denied install parent stops rather than continuing" \
     "$SETUP_SH" '_path_access_denied "$_LLAMA_CPP_PARENT" "Unsloth install directory" owner-unverified'
-# An unsearchable ancestor makes a real path unstattable, so [ ! -d ] would call it missing.
+# An unsearchable ancestor makes [ ! -d ] call a real path missing.
 assert_contains "a denied ancestor is reported before the missing-path guard" \
     "$SETUP_SH" '_report_denied_ancestor "$UNSLOTH_LOCAL_LLAMA_CPP_DIR" "UNSLOTH_LOCAL_LLAMA_CPP_DIR"'
 
@@ -121,7 +116,7 @@ echo "=== behaviour against a genuinely unsearchable tree ==="
 WORK="$(mktemp -d)"
 trap 'chmod -R u+rwX "$WORK" 2>/dev/null; rm -rf "$WORK"' EXIT
 
-# setup.sh runs install steps at load, so extract the real functions instead.
+# setup.sh runs install steps at load, so extract the real functions.
 python3 - "$SETUP_SH" "$WORK/helpers.sh" <<'PY'
 import sys, pathlib
 src = pathlib.Path(sys.argv[1]).read_text()
@@ -164,7 +159,6 @@ case "$out" in
 esac
 
 chmod 000 "$OURS"
-# As root the checks below pass vacuously.
 if [ -f "$OURS/.unsloth-studio-owned" ]; then
     echo "  SKIP: this host cannot make a directory unsearchable (running as root?)"
 else
@@ -185,14 +179,14 @@ else
 fi
 chmod 755 "$OURS"
 
-# Test the two setup_fail gate variables separately: a joined case subject lets a comma alias.
+# Test each gate variable separately: a joined case subject lets a comma alias.
 python3 - "$SETUP_SH" "$WORK/gate.sh" <<'PY'
 import sys, pathlib
 src = pathlib.Path(sys.argv[1]).read_text()
 i = src.index("setup_fail() {")
 pathlib.Path(sys.argv[2]).write_text(src[i:src.index("\n}\n", i) + 3])
 PY
-gate_marker() {  # $1=MODE ("-" for unset), $2=UPDATE ("-" for unset)
+gate_marker() {  # $1=MODE, $2=UPDATE, "-" for unset
     env -u UNSLOTH_TAURI_MODE -u UNSLOTH_TAURI_UPDATE \
         ${1:+$([ "$1" = - ] || echo UNSLOTH_TAURI_MODE="$1")} \
         ${2:+$([ "$2" = - ] || echo UNSLOTH_TAURI_UPDATE="$2")} \
@@ -262,7 +256,6 @@ case "$out" in
     *) bad "a genuinely missing path is not reported as denied (got: $out)" ;;
 esac
 
-# Runs the reporter over $2 from dir $1, with errexit on like the real script.
 rda() {
     ( cd "$1" && bash -c 'set -e
         . "$1"
@@ -273,7 +266,7 @@ rda() {
         echo "NOT_REPORTED"' _ "$WORK/helpers.sh" "$2" 2>&1 )
 }
 
-# A symlink under a denied ancestor is unstattable, so a lexical walk alone would say missing.
+# A lexical walk alone would call a symlink under a denied ancestor missing.
 SYM="$WORK/sym"; mkdir -p "$SYM/shared/denied/build/llama.cpp" "$SYM/tmp"
 ln -s "$SYM/shared/denied/build" "$SYM/tmp/local"
 chmod 000 "$SYM/shared/denied"
@@ -318,7 +311,6 @@ case "$(rda "$WORK" "$SYM/tmp/a/llama.cpp")" in
     *) bad "a symlink cycle terminates without reporting" ;;
 esac
 
-# A leading-dash path must not be eaten as a dirname option.
 DASH="$WORK/dash"; mkdir -p "$DASH"
 ( cd "$DASH" && mkdir -p -- "-denied/llama.cpp" && chmod 000 -- "-denied" )
 if [ -d "$DASH/-denied/llama.cpp" ]; then

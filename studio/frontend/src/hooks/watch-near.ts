@@ -72,7 +72,6 @@ export function watchNear(): WatchNear {
       root = scrollerOf(element);
       observer = new IntersectionObserver(
         (entries) => {
-          // A hidden view (zero width) is not told, so it returns as it was left.
           for (const { target, isIntersecting, boundingClientRect } of entries)
             if (isIntersecting || boundingClientRect.width)
               waiting.set(target, isIntersecting);

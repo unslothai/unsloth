@@ -9,7 +9,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Spinner } from "@/components/ui/spinner";
+import { useBrowserStore } from "@/features/browser";
 import { formatBytes } from "@/features/hub";
+import { isImeComposing } from "@/features/settings";
 import "@/i18n/en/surfaces";
 import { useT } from "@/i18n";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
@@ -31,10 +33,13 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactElement,
   type ReactNode,
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -45,9 +50,12 @@ import {
   type ProjectFileSearch,
   getProjectChanges,
   listProjectFiles,
+  searchAllProjectFiles,
   searchProjectFiles,
 } from "../api/chat-api";
+import { attachProjectFile } from "../api/project-file";
 import { useChatArtifactsStore } from "../artifacts/store";
+import { useChatProjects } from "../hooks/use-chat-projects";
 import {
   CHANGE_STATUS_LETTERS,
   type ChangeTone,
@@ -63,6 +71,7 @@ import {
 } from "../utils/project-files";
 import { CHAT_FILE_ICON_BUTTON, ChatFileIcon } from "./chat-file-icon";
 import { RowAction } from "./edits";
+import { MissingProjectFolder } from "./folder-chooser";
 
 type Loadable<T> =
   | { status: "loading" }
@@ -152,7 +161,7 @@ function RetryButton({ onClick }: { onClick: () => void }): ReactElement {
     <button
       type="button"
       onClick={onClick}
-      className="rounded-full px-2 py-0.5 text-ui-12 font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="rounded-full px-2 py-0.5 text-ui-12 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       {t("messageActions.retry")}
     </button>
@@ -201,6 +210,7 @@ function FileBody({
   return (
     <button
       type="button"
+      data-project-row={path}
       onClick={() => onOpen(path)}
       onMouseEnter={titleWhenCut(path)}
       className={cn(
@@ -231,37 +241,37 @@ function ChatMark({ mark }: { mark?: "A" | "M" }): ReactElement | null {
   );
 }
 
-function FlatFileRow({
+const FlatFileRow = memo(function FlatFileRow({
   path,
-  leading,
+  status,
   mark,
   onCopy,
   onAdd,
   onOpen,
 }: {
   path: string;
-  leading?: ReactNode;
+  status?: ProjectChangeStatus;
   mark?: "A" | "M";
   onCopy: (path: string) => void;
   onAdd: (path: string) => void;
-  onOpen?: (path: string) => void;
+  onOpen?: (path: string, status?: ProjectChangeStatus) => void;
 }): ReactElement {
   return (
     <div className={ROW_CLASS}>
       <FileBody
         path={path}
-        onOpen={onOpen}
+        onOpen={onOpen && (() => onOpen(path, status))}
         className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-1.5 text-sm [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))]"
       >
-        {leading}
+        {status && <ChangeStatusLabel status={status} />}
         <FileIcon path={path} />
         <PathLabel path={path} />
-        {leading ? null : <ChatMark mark={mark} />}
+        {status ? null : <ChatMark mark={mark} />}
       </FileBody>
       <RowActions path={path} file={true} onCopy={onCopy} onAdd={onAdd} />
     </div>
   );
-}
+});
 
 function ChangeStatusLabel({
   status,
@@ -284,21 +294,156 @@ function ChangeStatusLabel({
   );
 }
 
-export function ProjectFilesPanel({
-  projectId,
-  className,
-  changedByChat,
-  refreshKey = 0,
-  onOpenFile,
-  onOpenChange,
+const indentOf = (depth: number) => ({
+  paddingLeft: `calc((${depth} * 1rem + 0.75rem) * var(--ui-space-scale, 1))`,
+});
+
+const TreeDirRow = memo(function TreeDirRow({
+  path,
+  name,
+  hidden,
+  depth,
+  open,
+  loading,
+  onToggle,
+  onCopy,
+  onAdd,
 }: {
+  path: string;
+  name: string;
+  hidden: boolean;
+  depth: number;
+  open: boolean;
+  loading: boolean;
+  onToggle: (path: string) => void;
+  onCopy: (path: string) => void;
+  onAdd: (path: string) => void;
+}): ReactElement {
+  return (
+    <div className={ROW_CLASS}>
+      <button
+        type="button"
+        data-project-row={path}
+        aria-expanded={open}
+        onClick={() => onToggle(path)}
+        className={cn(
+          "peer flex min-w-0 flex-1 self-stretch items-center gap-2.5 rounded-full py-1.5 pe-3 [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))] text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          hidden && "text-muted-foreground",
+        )}
+        style={indentOf(depth)}
+      >
+        <HugeiconsIcon
+          icon={ChevronRightStandardIcon}
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground/70 transition-transform",
+            open && "rotate-90",
+          )}
+        />
+        <HugeiconsIcon
+          icon={open ? FolderOpenIcon : Folder02Icon}
+          strokeWidth={1.75}
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+        {loading && <Spinner className="size-3 text-muted-foreground" />}
+      </button>
+      <RowActions
+        path={path}
+        file={false}
+        onCopy={onCopy}
+        onAdd={onAdd}
+      />
+    </div>
+  );
+});
+
+const TreeFileRow = memo(function TreeFileRow({
+  path,
+  name,
+  size,
+  hidden,
+  depth,
+  mark,
+  onCopy,
+  onAdd,
+  onOpen,
+}: {
+  path: string;
+  name: string;
+  size?: number | null;
+  hidden: boolean;
+  depth: number;
+  mark?: "A" | "M";
+  onCopy: (path: string) => void;
+  onAdd: (path: string) => void;
+  onOpen?: (path: string) => void;
+}): ReactElement {
+  return (
+    <div className={ROW_CLASS}>
+      <FileBody
+        path={path}
+        onOpen={onOpen}
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2.5 py-1.5 pe-3 text-sm [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))]",
+          hidden && "text-muted-foreground",
+        )}
+        style={indentOf(depth)}
+      >
+        <span className="size-3.5 shrink-0" />
+        <FileIcon path={path} />
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+        <ChatMark mark={mark} />
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground [@media(hover:hover)]:group-focus-visible/open:hidden [@media(hover:hover)]:group-hover:hidden">
+          {size == null ? "" : formatBytes(size)}
+        </span>
+      </FileBody>
+      <RowActions
+        path={path}
+        file={true}
+        onCopy={onCopy}
+        onAdd={onAdd}
+      />
+    </div>
+  );
+});
+
+type PanelProps = {
   projectId: string;
   className?: string;
   changedByChat?: ReadonlyMap<string, "A" | "M">;
   refreshKey?: number | string;
   onOpenFile?: (path: string) => void;
   onOpenChange?: (path: string, status: ProjectChangeStatus) => void;
-}): ReactElement {
+};
+
+export function ProjectFilesPanel(props: PanelProps): ReactElement {
+  const { projects } = useChatProjects();
+  const project = projects.find(({ id }) => id === props.projectId);
+  const { workingFolder, workingFolderStatus } = project ?? {};
+  if (project && workingFolder && (workingFolderStatus ?? "ok") !== "ok")
+    return <MissingProjectFolder project={project} />;
+  return (
+    <ProjectFiles
+      key={`${props.projectId}|${workingFolder ?? ""}`}
+      {...props}
+    />
+  );
+}
+
+const ROW = "[data-project-row]";
+
+function rowsIn(list: HTMLElement | null): HTMLElement[] {
+  return Array.from(list?.querySelectorAll<HTMLElement>(ROW) ?? []);
+}
+
+function ProjectFiles({
+  projectId,
+  className,
+  changedByChat,
+  refreshKey = 0,
+  onOpenFile,
+  onOpenChange,
+}: PanelProps): ReactElement {
   const t = useT();
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
   const [open, setOpen] = useState<Set<string>>(() => new Set());
@@ -310,6 +455,7 @@ export function ProjectFilesPanel({
   const [search, setSearch] = useState<Loadable<ProjectFileSearch> | null>(
     null,
   );
+  const [foundFor, setFoundFor] = useState("");
   const [searchNonce, setSearchNonce] = useState(0);
   const [showHidden, setShowHidden] = useState(false);
   const dirControllers = useRef(new Map<string, AbortController>());
@@ -363,9 +509,12 @@ export function ProjectFilesPanel({
         if (!controller.signal.aborted) setChanges({ status: "ready", data });
       },
       (error) => {
-        if (!controller.signal.aborted) {
-          setChanges({ status: "error", message: errorMessage(error) });
-        }
+        if (controller.signal.aborted) return;
+        setChanges((prev) =>
+          prev.status === "ready"
+            ? prev
+            : { status: "error", message: errorMessage(error) },
+        );
       },
     );
   }, [projectId]);
@@ -399,9 +548,12 @@ export function ProjectFilesPanel({
       prev?.status === "ready" ? prev : { status: "loading" },
     );
     const timer = window.setTimeout(() => {
-      searchProjectFiles(projectId, trimmed, controller.signal).then(
+      const find = showHidden ? searchAllProjectFiles : searchProjectFiles;
+      find(projectId, trimmed, controller.signal).then(
         (data) => {
-          if (!controller.signal.aborted) setSearch({ status: "ready", data });
+          if (controller.signal.aborted) return;
+          setSearch({ status: "ready", data });
+          setFoundFor(trimmed);
         },
         (error) => {
           if (!controller.signal.aborted) {
@@ -414,7 +566,7 @@ export function ProjectFilesPanel({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [projectId, trimmed, searchNonce]);
+  }, [projectId, trimmed, searchNonce, showHidden]);
 
   const refresh = useCallback(() => {
     for (const controller of dirControllers.current.values()) {
@@ -462,12 +614,62 @@ export function ProjectFilesPanel({
   );
 
   const addToChat = useCallback(
-    (path: string) => {
-      useChatArtifactsStore.getState().stageFixPrompt(addToChatText(path));
-      toast.success(t("chatExtras.projectFiles.addedToMessage"));
+    async (path: string) => {
+      const { attachToChat, chat } = useBrowserStore.getState();
+      try {
+        if (!attachToChat) useChatArtifactsStore.getState().stageFixPrompt(addToChatText(path));
+        else {
+          const attach = async (file: File) => (useBrowserStore.getState().chat === chat ? attachToChat(file) : undefined);
+          if (!(await attachProjectFile(chat, projectId, path, attach))) return;
+        }
+        toast.success(t("chatExtras.projectFiles.addedToMessage"));
+      } catch (error) {
+        toast.error(errorMessage(error));
+      }
     },
-    [t],
+    [projectId, t],
   );
+
+  const opens = useRef({ onOpenFile, onOpenChange });
+  useLayoutEffect(() => {
+    opens.current = { onOpenFile, onOpenChange };
+  });
+  const openFile = useCallback((path: string) => opens.current.onOpenFile?.(path), []);
+  const openChange = useCallback((path: string, status?: ProjectChangeStatus) => {
+    const { onOpenChange: change, onOpenFile: file } = opens.current;
+    if (change && status) change(path, status);
+    else file?.(path);
+  }, []);
+
+  const list = useRef<HTMLDivElement>(null);
+  const searchBox = useRef<HTMLInputElement>(null);
+  const navigateRows = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = rowsIn(list.current);
+    const row = (event.target as HTMLElement).closest<HTMLElement>(ROW);
+    const at = row ? items.indexOf(row) : -1;
+    if (!row || at < 0 || event.altKey || event.ctrlKey || event.metaKey)
+      return;
+    const expanded = row.getAttribute("aria-expanded");
+    const path = row.dataset.projectRow ?? "";
+    let next: HTMLElement | null | undefined;
+    if (event.key === "ArrowDown") next = items[at + 1];
+    else if (event.key === "ArrowUp") next = items[at - 1] ?? searchBox.current;
+    else if (event.key === "Home") next = items[0];
+    else if (event.key === "End") next = items.at(-1);
+    else if (event.key === "ArrowRight" && expanded) {
+      if (expanded === "false") toggleDir(path);
+      else if (items[at + 1]?.dataset.projectRow?.startsWith(`${path}/`))
+        next = items[at + 1];
+    } else if (event.key === "ArrowLeft") {
+      if (expanded === "true") toggleDir(path);
+      else {
+        const { dir } = splitProjectPath(path);
+        next = items.find((item) => item.dataset.projectRow === dir);
+      }
+    } else return;
+    event.preventDefault();
+    next?.focus();
+  };
 
   const rows = useMemo(() => flattenFileTree(dirs, open), [dirs, open]);
   const rootState = dirs[""];
@@ -505,7 +707,7 @@ export function ProjectFilesPanel({
                 mark={changedByChat?.get(result.path)}
                 onCopy={copyPath}
                 onAdd={addToChat}
-                onOpen={onOpenFile}
+                onOpen={onOpenFile && openFile}
               />
             ))
           )}
@@ -526,16 +728,13 @@ export function ProjectFilesPanel({
             <FlatFileRow
               key={`${change.status}:${change.path}`}
               path={change.path}
-              leading={<ChangeStatusLabel status={change.status} />}
-              mark={changedByChat?.get(change.path)}
+              status={change.status}
               onCopy={copyPath}
               onAdd={addToChat}
               onOpen={
-                onOpenChange
-                  ? (path) => onOpenChange(path, change.status)
-                  : change.status === "deleted"
-                    ? undefined
-                    : onOpenFile
+                onOpenChange || (change.status !== "deleted" && onOpenFile)
+                  ? openChange
+                  : undefined
               }
             />
           ))
@@ -581,88 +780,47 @@ export function ProjectFilesPanel({
         );
       }
       const { entry, path, depth } = row;
-      const indent = {
-        paddingLeft: `calc((${depth} * 1rem + 0.75rem) * var(--ui-space-scale, 1))`,
-      };
-      if (entry.kind === "dir") {
-        const loading =
-          row.open && dirStateAt(dirs, path)?.status === "loading";
-        return (
-          <div key={key} className={ROW_CLASS}>
-            <button
-              type="button"
-              aria-expanded={row.open}
-              onClick={() => toggleDir(path)}
-              className={cn(
-                "peer flex min-w-0 flex-1 self-stretch items-center gap-2.5 rounded-full py-1.5 pe-3 [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))] text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                entry.hidden && "text-muted-foreground",
-              )}
-              style={indent}
-            >
-              <HugeiconsIcon
-                icon={ChevronRightStandardIcon}
-                className={cn(
-                  "size-3.5 shrink-0 text-muted-foreground/70 transition-transform",
-                  row.open && "rotate-90",
-                )}
-              />
-              <HugeiconsIcon
-                icon={row.open ? FolderOpenIcon : Folder02Icon}
-                strokeWidth={1.75}
-                className="size-4 shrink-0 text-muted-foreground"
-              />
-              <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-              {loading && <Spinner className="size-3 text-muted-foreground" />}
-            </button>
-            <RowActions
-              path={path}
-              file={false}
-              onCopy={copyPath}
-              onAdd={addToChat}
-            />
-          </div>
-        );
-      }
-      return (
-        <div key={key} className={ROW_CLASS}>
-          <FileBody
-            path={path}
-            onOpen={onOpenFile}
-            className={cn(
-              "flex min-w-0 flex-1 items-center gap-2.5 py-1.5 pe-3 text-sm [@media(hover:hover)]:group-hover:pe-[calc(68px*var(--ui-space-scale,1))] [@media(hover:hover)]:focus-visible:pe-[calc(68px*var(--ui-space-scale,1))]",
-              entry.hidden && "text-muted-foreground",
-            )}
-            style={indent}
-          >
-            <span className="size-3.5 shrink-0" />
-            <FileIcon path={path} />
-            <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-            <ChatMark mark={changedByChat?.get(path)} />
-            <span className="shrink-0 text-xs tabular-nums text-muted-foreground [@media(hover:hover)]:group-focus-visible/open:hidden [@media(hover:hover)]:group-hover:hidden">
-              {entry.size == null ? "" : formatBytes(entry.size)}
-            </span>
-          </FileBody>
-          <RowActions
-            path={path}
-            file={true}
-            onCopy={copyPath}
-            onAdd={addToChat}
-          />
-        </div>
+      return entry.kind === "dir" ? (
+        <TreeDirRow
+          key={key}
+          path={path}
+          name={entry.name}
+          hidden={entry.hidden}
+          depth={depth}
+          open={row.open}
+          loading={row.open && dirStateAt(dirs, path)?.status === "loading"}
+          onToggle={toggleDir}
+          onCopy={copyPath}
+          onAdd={addToChat}
+        />
+      ) : (
+        <TreeFileRow
+          key={key}
+          path={path}
+          name={entry.name}
+          size={entry.size}
+          hidden={entry.hidden}
+          depth={depth}
+          mark={changedByChat?.get(path)}
+          onCopy={copyPath}
+          onAdd={addToChat}
+          onOpen={onOpenFile && openFile}
+        />
       );
     });
   }
 
   return (
-    <div className={cn("mt-8 rounded-2xl bg-muted/30 px-4 py-4", className)}>
+    <div className={cn("mt-8 rounded-2xl bg-muted px-4 py-4 dark:bg-muted/30", className)}>
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex h-[calc(32px*var(--ui-space-scale,1))] min-w-0 flex-1 basis-36 items-center gap-2 rounded-full bg-muted ps-3 pe-2">
+        <div className="flex h-[calc(32px*var(--ui-space-scale,1))] min-w-0 flex-1 basis-36 items-center gap-2 rounded-full bg-wash-5 ps-3 pe-2 dark:bg-muted">
           <HugeiconsIcon
             icon={Search01Icon}
             strokeWidth={1.75}
             className="size-4 shrink-0 text-muted-foreground"
           />
           <input
+            ref={searchBox}
             type="text"
             aria-label={t("chatExtras.projectFiles.search")}
             placeholder={t("chatExtras.projectFiles.search")}
@@ -677,6 +835,14 @@ export function ProjectFilesPanel({
                 event.preventDefault();
                 setQuery("");
               }
+              if (isImeComposing(event.nativeEvent)) return;
+              const [first] = rowsIn(list.current);
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                first?.focus();
+              }
+              if (event.key === "Enter" && trimmed && foundFor === trimmed)
+                first?.click();
             }}
             className="h-full min-w-0 flex-1 bg-transparent text-ui-14 outline-none placeholder:text-muted-foreground"
           />
@@ -779,7 +945,9 @@ export function ProjectFilesPanel({
           ) : null}
         </p>
       )}
-      <div className="mt-2 flex flex-col">{body}</div>
+      <div ref={list} onKeyDown={navigateRows} className="mt-2 flex flex-col">
+        {body}
+      </div>
     </div>
   );
 }

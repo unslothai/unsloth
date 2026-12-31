@@ -7,10 +7,6 @@ export type StreamFetcher = (
   options?: { retryNetworkErrors?: boolean },
 ) => Promise<Response>;
 
-/**
- * Quick tunnels hold a streamed GET until it closes, so POST is used. The GET retry on 405 only
- * covers a newer desktop UI with an older loopback backend. Not on 404, which would double misses.
- */
 export async function openStreamResponse(
   fetcher: StreamFetcher,
   url: string,

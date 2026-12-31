@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { lastSeedOf } from "../src/features/images/lib/seed-controls.ts";
-import { createGalleryIdleRefresh } from "../src/features/images/lib/gallery-idle-refresh.ts";
+import { createFinishedImageWatch, createGalleryIdleRefresh } from "../src/features/images/lib/gallery-idle-refresh.ts";
 
 test("a pending POST refreshes once when generation goes idle, never on startup idle", () => {
   let calls = 0;
@@ -60,4 +60,20 @@ test("lost-response recovery remembers activity even after the gallery goes idle
   pending.poll(false);
   pending.poll(false);
   assert.equal(pending.sawActive, true);
+});
+
+test("each newly finished image of a batch refreshes once and names the first one", () => {
+  const shown: string[] = [];
+  const watch = createFinishedImageWatch((first) => shown.push(first));
+  watch(undefined); // an older backend
+  watch([]);
+  watch(["a"]);
+  watch(["a"]);
+  watch(["a", "b", "c"]);
+  watch([]); // the last image is being saved
+  watch(["a", "b", "c"]);
+  assert.deepEqual(shown, ["a", "a"]);
+  // "Runs": the next batch starts its own list.
+  watch(["d"]);
+  assert.deepEqual(shown, ["a", "a", "d"]);
 });

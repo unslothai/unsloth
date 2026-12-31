@@ -1,4 +1,4 @@
-"""Contracts for the complete Linux AppImage release path."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import json
 import os
@@ -384,8 +384,6 @@ def _fake_complete_appdir(tmp_path: Path) -> Path:
 
 
 def _write_foreign_arch_elf(path: Path) -> None:
-    """An i386 ELF header, the shape a multilib build host contributes."""
-
     header = bytearray(52)
     header[0:8] = b"\x7fELF\x01\x01\x01\x00"
     header[16:18] = (3).to_bytes(2, "little")  # e_type = ET_DYN
@@ -557,7 +555,6 @@ source "$this_dir"/apprun-hooks/"linuxdeploy-plugin-gstreamer.sh"
 exec {_POSIX_SH or ""} "$this_dir"/AppRun.wrapped "$@"
 """
 
-# The bundled stand-in reports its exec target, cwd and argv before its environment.
 _FAKE_BUNDLED_BINARY = (
     "#!/bin/sh\n"
     "echo EXE=bundled\n"
@@ -566,8 +563,7 @@ _FAKE_BUNDLED_BINARY = (
     "exec /usr/bin/env\n"
 )
 
-# The host-mode stand-in answers the WebKitGTK probe from FAKE_PROBE_* knobs and records that it
-# ran, with the probe's cwd and environment, in FAKE_PROBE_MARKER.
+# The host stand-in answers the WebKitGTK probe via FAKE_PROBE_* and logs to FAKE_PROBE_MARKER.
 _FAKE_HOST_BINARY = (
     "#!/bin/sh\n"
     'if [ "$#" -eq 1 ] && [ "$1" = --unsloth-webkit-probe ]; then\n'
@@ -591,11 +587,7 @@ def _apprun_mount(
     host_copy: bool = False,
     hooked: bool = False,
 ) -> Path:
-    """An AppDir holding just what AppRun itself touches.
-
-    host_copy adds the usr/bin/host executable; hooked wraps AppRun the way linuxdeploy does,
-    sourcing the gtk then gstreamer hooks before it execs AppRun.wrapped.
-    """
+    """host_copy adds usr/bin/host; hooked wraps AppRun to source the gtk and gstreamer hooks, as linuxdeploy does."""
 
     appdir = tmp_path / name
     binary = appdir / "usr/bin/unsloth-studio"
@@ -712,8 +704,6 @@ def test_apprun_bundled_relaunch_redecides_the_atk_bridge_default(tmp_path):
 
 
 def test_apprun_retires_only_the_font_policies_whose_mount_is_gone(tmp_path):
-    """A later launch preserves live-mount policies and removes departed ones."""
-
     state = tmp_path / "state"
     env = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(state)}
     live = _apprun_mount(tmp_path, "mount-live")
@@ -740,7 +730,6 @@ def test_apprun_retires_only_the_font_policies_whose_mount_is_gone(tmp_path):
 def test_apprun_encodes_a_mount_path_carrying_xml_and_sed_metacharacters(tmp_path):
     """The AppImage runtime copies the file's own name into the mount path."""
 
-    # An AppImage named "R&D<x>.AppImage" mounts under /tmp/.mount_R&D<x>XXXXXX.
     appdir = _apprun_mount(tmp_path, "mount-R&D<x>|y\\z")
     state = tmp_path / "state"
 
@@ -757,7 +746,7 @@ def test_apprun_encodes_a_mount_path_carrying_xml_and_sed_metacharacters(tmp_pat
     policy = materialized.read_text(encoding = "utf-8")
     assert "@APPDIR@" not in policy
 
-    # Fontconfig drops a whole policy it cannot parse, which puts host COLRv1 fonts back in front of Skia.
+    # Fontconfig drops an unparseable policy, which puts host COLRv1 fonts back in front of Skia.
     root = ElementTree.fromstring(policy)
     directories = [element.text for element in root.findall("dir")]
     assert directories == [f"{appdir}/usr/share/unsloth/fonts"]
@@ -781,8 +770,6 @@ def test_apprun_keeps_a_live_policy_whose_mount_path_needed_encoding(tmp_path):
 
 
 def test_apprun_falls_back_to_the_shipped_font_policy_when_it_cannot_write(tmp_path):
-    """A policy that rejects host color fonts still beats no policy at all."""
-
     appdir = _apprun_mount(tmp_path)
     apprun = appdir / "AppRun"
     template = appdir / "usr/etc/fonts/unsloth-appimage.conf"
@@ -797,6 +784,75 @@ def test_apprun_falls_back_to_the_shipped_font_policy_when_it_cannot_write(tmp_p
         env = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(unwritable / "state")},
     )
     assert f"FONTCONFIG_FILE={template}" in result.stdout.splitlines()
+
+
+def _gst_env(run):
+    return {key: value for key, value in run["env"].items() if key.startswith("GST_")}
+
+
+def _gst_mount(tmp_path, name, **kwargs):
+    appdir = _apprun_mount(tmp_path, name, hooked = True, **kwargs)
+    (appdir / "usr/lib/gstreamer-1.0").mkdir(parents = True)
+    core = appdir / "usr/lib/libgstreamer-1.0.so.0"
+    core.write_bytes(b"core")
+    os.utime(core, (1_700_000_000, 1_700_000_000))
+    return appdir
+
+
+def test_every_launch_names_the_media_plugins_the_same_way(tmp_path):
+    cache = tmp_path / "cache"
+    launches = [
+        _launch(_gst_mount(tmp_path, name), tmp_path, XDG_CACHE_HOME = str(cache))
+        for name in ("mount-1", "mount-2")
+    ]
+    first, second = map(_gst_env, launches)
+    for name in ("GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_PATH_1_0", "GST_REGISTRY_1_0"):
+        assert first[name] == second[name], name
+    assert first["GST_PLUGIN_SYSTEM_PATH_1_0"] == "/proc/self/cwd/lib/gstreamer-1.0"
+    assert [run["cwd"] for run in launches] == [
+        str(tmp_path / name / "usr") for name in ("mount-1", "mount-2")
+    ]
+    registry = Path(first["GST_REGISTRY_1_0"])
+    assert registry.parent == cache / "unsloth-studio"
+    assert registry.parent.is_dir()
+
+
+def test_another_bundle_gets_another_media_plugin_list(tmp_path):
+    cache = tmp_path / "cache"
+    old = _gst_mount(tmp_path, "mount-old")
+    before = Path(_gst_env(_launch(old, tmp_path, XDG_CACHE_HOME = str(cache)))["GST_REGISTRY_1_0"])
+    before.write_bytes(b"list")
+    _launch(old, tmp_path, XDG_CACHE_HOME = str(cache))
+    assert before.read_bytes() == b"list"
+    other = cache / "unsloth-studio/other.txt"
+    other.write_text("kept", encoding = "utf-8")
+
+    (cache / "unsloth-studio/gstreamer-folder").mkdir()
+
+    new = _gst_mount(tmp_path, "mount-new")
+    os.utime(new / "usr/lib/libgstreamer-1.0.so.0", (1_800_000_000, 1_800_000_000))
+    after = Path(_gst_env(_launch(new, tmp_path, XDG_CACHE_HOME = str(cache)))["GST_REGISTRY_1_0"])
+    assert after != before
+    assert not before.exists(), "the old bundle's list was kept"
+    assert other.exists()
+
+
+def test_media_plugins_keep_their_mount_path_without_a_place_for_the_list(tmp_path):
+    appdir = _gst_mount(tmp_path, "mount-1")
+    blocked = tmp_path / "file"
+    blocked.write_text("not a folder", encoding = "utf-8")
+    env = _gst_env(_launch(appdir, tmp_path, XDG_CACHE_HOME = str(blocked)))
+    assert env["GST_PLUGIN_SYSTEM_PATH_1_0"] == f"{appdir}/usr/lib/gstreamer-1.0"
+    assert "GST_REGISTRY_1_0" not in env
+
+
+def test_host_mode_uses_the_hosts_own_media_plugin_list(tmp_path):
+    appdir = _gst_mount(tmp_path, "mount-1", host_copy = True)
+    cache = tmp_path / "cache"
+    inherited = {"GST_REGISTRY_1_0": str(cache / "unsloth-studio/gstreamer-1.bin")}
+    run = _launch(appdir, tmp_path, XDG_CACHE_HOME = str(cache), **inherited)
+    assert run["exe"] == "host"
+    assert _gst_env(run) == {}
 
 
 def test_complete_appimage_verifier_rejects_a_launcher_that_keeps_the_host_library_path(tmp_path):
@@ -861,7 +917,6 @@ def test_managed_appimage_children_preserve_host_library_paths():
     source_root = REPO_ROOT / "studio/src-tauri/src"
     process_source = (source_root / "process.rs").read_text(encoding = "utf-8")
     child_process_calls = {
-        source_root / "commands.rs": ("scrub_appimage_python_env_tokio(&mut cmd)", 1),
         source_root / "desktop_auth.rs": ("scrub_appimage_python_env_tokio(&mut cmd)", 1),
         source_root / "install.rs": ("scrub_appimage_python_env(&mut cmd)", 1),
         source_root / "preflight/managed.rs": ("scrub_appimage_python_env_tokio(&mut cmd)", 2),
@@ -875,7 +930,7 @@ def test_managed_appimage_children_preserve_host_library_paths():
     assert 'cmd.env_remove("PYTHONHOME")' in process_source
     assert 'cmd.env_remove("PYTHONPATH")' in process_source
 
-    # The AppRun parks the host value under the name process.rs restores it from.
+    # AppRun parks the host value under the name process.rs restores it from.
     assert "UNSLOTH_HOST_LD_LIBRARY_PATH" in APPRUN.read_text(encoding = "utf-8")
     assert "UNSLOTH_HOST_LD_LIBRARY_PATH" in process_source
 
@@ -926,7 +981,7 @@ def test_release_notes_recommend_native_deb_without_claiming_universality():
     assert "universal" not in notes.lower()
 
 
-# Every variable the hooks point into the bundle; host mode must not hand any of them to host GTK.
+# Every variable the hooks point into the bundle; host mode must pass none to host GTK.
 _HOOK_PINNED = (
     "GTK_DATA_PREFIX",
     "GTK_EXE_PREFIX",
@@ -952,8 +1007,6 @@ def _launch(
     args = (),
     **env,
 ):
-    """Run the mount like the AppImage runtime does: APPDIR set, AppRun as the entry point."""
-
     base = {
         "PATH": "/usr/bin:/bin",
         "APPDIR": str(appdir),
@@ -1023,7 +1076,6 @@ def test_apprun_runs_the_host_copy_with_the_hook_environment_undone(tmp_path, in
     assert run["env"]["UNSLOTH_HOST_LD_LIBRARY_PATH"] == "/opt/lib"
     assert not (tmp_path / "state/unsloth-studio").exists()
 
-    # The probe saw the same cleaned environment from /, with no library path.
     probe = (tmp_path / "probe-ran").read_text(encoding = "utf-8").splitlines()
     assert probe[0] == "cwd=/"
     probe_env = dict(line.split("=", 1) for line in probe[1:] if "=" in line)
@@ -1159,7 +1211,6 @@ def test_apprun_overrides_skip_the_probe(tmp_path):
     assert bundled["exe"] == "bundled"
     assert not bundled["probed"]
 
-    # Forced host runs the host copy even where auto would refuse it.
     forced = _launch(
         appdir,
         tmp_path,
@@ -1266,8 +1317,6 @@ def test_bundled_mode_matches_the_launcher_before_host_mode(
 
 
 def _host_capable_appdir(tmp_path: Path) -> Path:
-    """A verifier fixture whose real launcher can run a host-mode copy."""
-
     appdir = _fake_complete_appdir(tmp_path)
     (appdir / "AppRun.wrapped").write_bytes(APPRUN.read_bytes())
     host = appdir / "usr/bin/host/unsloth-studio"
@@ -1283,7 +1332,6 @@ def _verify(appdir: Path):
 
 
 def _path_without(tmp_path: Path, missing: str) -> str:
-    """A PATH holding every executable on the current one except ``missing``."""
     shadow = tmp_path / f"path-without-{missing}"
     shadow.mkdir()
     for directory in os.environ.get("PATH", "").split(os.pathsep):
@@ -1376,8 +1424,6 @@ def test_complete_appimage_verifier_rejects_a_hook_export_host_mode_does_not_und
 
 
 def _finalizer_tools(tmp_path: Path) -> Path:
-    """The finalizer beside the assets prepare-complete-appimage-tools.sh stages next to it."""
-
     tools = tmp_path / "tools"
     tools.mkdir()
     shutil.copy2(FINALIZER, tools / FINALIZER.name)
@@ -1442,7 +1488,6 @@ def test_finalizer_aliases_the_ayatana_name_to_the_bundled_tray_library(tmp_path
     bundled = appdir_with("bundled")
     (bundled / "usr/lib/libappindicator3.so.1").write_bytes(b"legacy appindicator")
     alias = bundled / "usr/lib/libayatana-appindicator3.so.1"
-    # linuxdeploy runs the finalizer once from each of the gtk and gstreamer plugins.
     for _ in range(2):
         subprocess.run([finalizer, bundled], check = True, capture_output = True, text = True)
         assert alias.is_symlink()

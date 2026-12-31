@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Token counts and spatial sizes that change with the resolution / frame count stay out of the Triton compile key
-(do_not_specialize), so a render at a resolution whose sizes are not multiples of 16 does not recompile every kernel."""
+"""Resolution-dependent sizes stay out of the Triton compile key (do_not_specialize)."""
 
 import ast
 import pathlib

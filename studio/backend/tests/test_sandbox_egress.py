@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sandboxed curl/wget reach the network only through a per-call proxy that refuses metadata and local addresses."""
-
 from __future__ import annotations
 
 import http.server
@@ -165,7 +163,6 @@ def test_the_proxy_dials_the_address_it_checked(
 
     monkeypatch.setattr(socket, "getaddrinfo", rebinding)
     assert _get(f"http://rebind.test:{port}/", proxy) == (200, "hello from the host")
-    # The second answer would have been the rebind; it was never asked for.
     assert next(answers) == "169.254.169.254"
 
 
@@ -462,7 +459,7 @@ def test_closing_an_idle_proxy_does_not_wait_out_the_accept_timeout(tmp_path, mo
     proxy.close()
     elapsed = time.perf_counter() - started
     assert not proxy._thread.is_alive()
-    # Every proxied curl/wget call paid up to the 0.25 s accept timeout here.
+    # close() must not wait out the accept timeout.
     assert elapsed < 0.15, elapsed
 
 

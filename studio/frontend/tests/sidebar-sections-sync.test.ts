@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import type { SidebarDropPlace } from "../src/features/chat/lib/sidebar-drag.ts";
 import * as rowQuery from "../src/features/chat/utils/sidebar-row-query.ts";
@@ -118,6 +118,21 @@ test("a large saved sidebar keeps its pending sync operation within browser stor
   assert.ok(store.getState().pendingLayoutEdit?.layout === pendingLayoutEdit.layout);
   assert.equal(store.getState().customSections[0].name, renamed);
   assert.equal(store.getState().sectionByChatId[chatIds.at(-1)!], section.id);
+});
+
+test("imported sections appear without waiting for the next poll", async (t) => {
+  const initial = layouts.sidebarLayout(store.getInitialState());
+  let remote = initial;
+  mount(t, async () => Response.json(remote));
+  await setImmediate();
+  remote = {
+    ...initial,
+    sections: { trip: { name: "Trip", sort: "manual" } },
+    sectionByChatId: { chat: "trip" },
+  };
+  window.dispatchEvent(new Event(layouts.SIDEBAR_SECTIONS_IMPORTED_EVENT));
+  await setImmediate();
+  assert.equal(store.getState().sectionByChatId.chat, "trip");
 });
 
 test("sidebar sync survives its account marker upgrade and rejects a different account", async (t) => {

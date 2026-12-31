@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""float8_training under native FSDP2 (UNSLOTH_FSDP2=1), gloo world of 2 on the CPU with torchao's
-emulated fp8: the converted Float8Linear layers survive shard_model, their weights become DTensors,
-and four AdamW steps give exactly the losses of the same fp8 model trained unsharded."""
-
 import importlib.util
 import json
 import multiprocessing
@@ -35,11 +31,16 @@ def _load(name, path):
     return module
 
 
-def _native():
+def _packages():
+    """Relative imports work in the files loaded here, without importing Unsloth itself."""
     for name in ("unsloth", "unsloth.models"):
         pkg = types.ModuleType(name)
         pkg.__path__ = [os.path.join(REPO, *name.split("."))]
         sys.modules.setdefault(name, pkg)
+
+
+def _native():
+    _packages()
     _load("unsloth.fsdp2_launch", os.path.join(REPO, "unsloth", "fsdp2_launch.py"))
     return _load(
         "unsloth.models.fsdp2_native", os.path.join(REPO, "unsloth", "models", "fsdp2_native.py")
@@ -50,8 +51,9 @@ def _build():
     from torchao.float8 import Float8LinearConfig
     from transformers import LlamaConfig, LlamaForCausalLM
 
+    _packages()
     f8t = _load(
-        "_unsloth_float8_training_fsdp2",
+        "unsloth.models.float8_training",
         os.path.join(REPO, "unsloth", "models", "float8_training.py"),
     )
     torch.manual_seed(0)
@@ -124,8 +126,7 @@ def test_float8_linear_trains_under_native_fsdp2(tmp_path):
     import torch.multiprocessing as mp
     from test_fsdp2_frozen_dtypes_gloo import _free_port
 
-    # The unsharded reference runs in a fresh process: inside the pytest worker it inherited earlier
-    # tests' state and gave step-4 loss 5.603441 instead of 5.603824 from a clean process.
+    # The reference runs in a fresh process: the pytest worker's inherited state shifts the loss.
     ref_out = str(tmp_path / "unsharded_fp8.json")
     mp.spawn(_reference_worker, args = (ref_out,), nprocs = 1, join = True)
     reference = json.load(open(ref_out, encoding = "utf-8"))

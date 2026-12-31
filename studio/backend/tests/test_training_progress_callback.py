@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Callbacks distinguish loop startup from measured training; the parent preserves non-empty statuses."""
-
 from __future__ import annotations
 
 import importlib
@@ -31,7 +29,6 @@ _TRAINER_PRE_IMPORTED = "core.training.trainer" in sys.modules
 
 
 def _stub_if_missing(name, attrs):
-    """Stub ``name`` unless the real package is installed."""
     if name in sys.modules:
         return
     try:
@@ -62,20 +59,16 @@ from core.training.worker import (  # noqa: E402
     _create_trainer_progress_callback,
 )
 
+# The trainer stays loaded: worker.py imports from it while the callbacks run.
 if not _TRAINER_PRE_IMPORTED:
     for _name in _STUBBED:
         sys.modules.pop(_name, None)
-    # Drop the stub-bound module so later tests re-import against the real packages.
-    sys.modules.pop("core.training.trainer", None)
-    sys.modules.pop("core.training", None)
 
 ACTIVE = "Training in progress..."
 STARTING = "Starting training loop..."
 
 
 class _FakeQueue:
-    """Stands in for the mp.Queue the worker sends events on."""
-
     def __init__(self):
         self.events: list[dict] = []
 
@@ -93,7 +86,6 @@ def _drive(
     control = None,
     on_step = None,
 ):
-    """Run the HuggingFace callback lifecycle the way Trainer.train() does."""
     state = _state()
     control = control if control is not None else SimpleNamespace(should_training_stop = False)
     callback.on_train_begin(None, state, control)
@@ -105,7 +97,7 @@ def _drive(
         callback.on_step_end(None, state, control)
         if on_step is not None:
             on_step(step)
-    # Once at the end: HuggingFace calls on_epoch_end per epoch, not per step.
+    # HuggingFace calls on_epoch_end per epoch, not per step.
     callback.on_epoch_end(None, state, control)
     return state, control
 
@@ -139,6 +131,59 @@ def test_logging_reports_an_empty_status_so_the_active_one_is_sent_once():
     assert owner.training_progress.step == 3
     assert owner.training_progress.loss == pytest.approx(1 / 3)
     assert owner.training_progress.num_tokens == 384
+
+
+def test_tokens_come_from_trl_when_transformers_counts_none():
+    owner = _make_owner()
+    callback = owner._create_progress_callback()
+    state = _state()
+    callback.on_train_begin(None, state, SimpleNamespace())
+    seen = []
+    for step, logs in (
+        (1, {"loss": 0.5, "rewards/chosen": 0.1, "num_tokens": 1942.0}),
+        (2, {"loss": 0.4, "rewards/chosen": 0.1, "num_tokens": 3968.0}),
+        (2, {"eval_loss": 0.4, "eval_num_tokens": 20.0}),
+        (2, {"train_loss": 0.45, "train_runtime": 1.0}),
+    ):
+        state.global_step = step
+        callback.on_log(None, state, None, logs = logs)
+        seen.append(owner.training_progress.num_tokens)
+    assert seen == [1942, 3968, 3968, 3968]
+
+
+@pytest.mark.parametrize(
+    "step, in_memory, restored",
+    [(2, 0, 3968), (0, 0, 0), (2, 50, 50), (2, None, None)],
+)
+def test_a_resumed_run_continues_trls_token_count(step, in_memory, restored):
+    owner = _make_owner()
+    owner.trainer = SimpleNamespace(_total_train_tokens = in_memory)
+    if in_memory is None:
+        del owner.trainer._total_train_tokens
+    state = _state()
+    state.global_step = step
+    state.log_history = [{"num_tokens": 1942.0}, {"num_tokens": 3968.0}, {"eval_loss": 0.4}]
+    owner._create_progress_callback().on_train_begin(None, state, SimpleNamespace())
+    assert getattr(owner.trainer, "_total_train_tokens", None) == restored
+
+
+def test_transformers_token_count_goes_before_trls():
+    owner = _make_owner()
+    state = _state()
+    state.global_step, state.num_input_tokens_seen = 1, 300
+    owner._create_progress_callback().on_log(
+        None, state, None, logs = {"loss": 0.5, "num_tokens": 260.0}
+    )
+    assert owner.training_progress.num_tokens == 300
+
+
+@pytest.mark.parametrize("logged", [{}, {"num_tokens": float("nan")}, {"num_tokens": 0.0}])
+def test_a_trainer_that_counts_no_tokens_reports_none_instead_of_zero(logged):
+    owner = _make_owner()
+    state = _state()
+    state.global_step = 1
+    owner._create_progress_callback().on_log(None, state, None, logs = {"loss": 0.5, **logged})
+    assert owner.training_progress.num_tokens is None
 
 
 def test_unbounded_run_reports_the_trainer_epoch():
@@ -440,7 +485,6 @@ def test_status_follows_a_keep_decision_core_makes_after_the_first_loss():
 
 
 def _drive_warmup(callback):
-    """First step ends at 400 s (compile + autotune), then one step every 30 s."""
     state = SimpleNamespace(global_step = 0, epoch = 0.0, num_input_tokens_seen = 0)
     control = SimpleNamespace(should_training_stop = False)
     with patch("time.time", return_value = 0):
@@ -476,8 +520,7 @@ def test_embedding_eta_leaves_out_the_first_step_warmup():
 
 
 def _substep_hook_is_trainer_default(callback):
-    # The test Core's layer-major windows apply to every callback (unsloth/models/_layer_major_ga.py, _window_blocker):
-    # the on_substep_end Transformers dispatches must be TrainerCallback's own no-op.
+    # Mirrors _window_blocker in unsloth/models/_layer_major_ga.py: on_substep_end must be the no-op.
     from transformers import TrainerCallback
     fn = getattr(callback, "on_substep_end")
     return getattr(fn, "__func__", fn) is TrainerCallback.on_substep_end
@@ -499,7 +542,6 @@ def test_substep_hook_retires_after_the_first_step_and_returns_on_the_next_train
     for run in range(2):
         state = _state()
         callback.on_train_begin(args, state, control)
-        # The first step reports each micro-batch, so its hook is the callback's own.
         assert not _substep_hook_is_trainer_default(callback)
         callback.on_step_begin(args, state, control)
         before = len(event_queue.events)
@@ -507,7 +549,6 @@ def test_substep_hook_retires_after_the_first_step_and_returns_on_the_next_train
         assert len(event_queue.events) == before + 1
         state.global_step = 1
         callback.on_step_end(args, state, control)
-        # From the second step on it has nothing to report, and layer-major windows may run.
         assert _substep_hook_is_trainer_default(callback)
         before = len(event_queue.events)
         callback.on_substep_end(args, state, control)
@@ -523,7 +564,7 @@ def test_substep_hook_stays_until_the_first_step_ends():
     args = SimpleNamespace(gradient_accumulation_steps = 2)
     state, control = _state(), SimpleNamespace(should_training_stop = False)
     callback.on_train_begin(args, state, control)
-    # A step_end before any optimizer step (a resumed run's first callback) leaves the first-step reports on.
+    # A step_end before any optimizer step (resumed run) leaves the first-step reports on.
     callback.on_step_end(args, state, control)
     assert not _substep_hook_is_trainer_default(callback)
 

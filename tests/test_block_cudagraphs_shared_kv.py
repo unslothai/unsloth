@@ -141,6 +141,48 @@ def test_forced_graphs_copy_stored_kv_out_and_match_eager(monkeypatch):
     assert bc._CUDAGRAPH_STATE["shared_kv_writes"] == 1
 
 
+def test_kv_nobody_reads_are_not_copied_out(monkeypatch):
+    """A Gemma 4 layer that does not store its K/V runs the graph of the layers that do; its K/V are thrown away."""
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", "on")
+    copied = []
+    clone = bc._clone_outputs
+    monkeypatch.setattr(bc, "_clone_outputs", lambda out: copied.append(type(out)) or clone(out))
+
+    class Gemma4TextAttention(torch.nn.Module):
+        def __init__(self, store):
+            super().__init__()
+            self.is_kv_shared_layer, self.store_full_length_kv = False, store
+            self.k = torch.nn.Linear(H, H)
+
+    class KVDecoderLayer(torch.nn.Module):
+        def __init__(self, store):
+            super().__init__()
+            self.self_attn = Gemma4TextAttention(store)
+
+        def forward(
+            self,
+            hidden_states,
+            shared_kv_states = None,
+            **kwargs,
+        ):
+            k = self.self_attn.k(hidden_states)
+            if self.self_attn.store_full_length_kv:
+                shared_kv_states["full_attention"] = (k, k * 2)
+            return hidden_states + k.tanh()
+
+    bc._wrap(KVDecoderLayer, {**bc._COMPILE_OPTIONS, "triton.cudagraphs": True})
+    for store in (False, True):
+        shared = {}
+        copied.clear()
+        KVDecoderLayer(store).train()(
+            torch.randn(2, 4, H, requires_grad = True), shared_kv_states = shared
+        )
+        assert list(shared) == (["full_attention"] if store else [])
+        assert copied.count(tuple) == int(store)
+    assert bc._CUDAGRAPH_STATE["shared_kv_writes"] == 1
+
+
 def _gpu_init(self, reader, layer_type):
     torch.nn.Module.__init__(self)
     self.self_attn = torch.nn.Module()

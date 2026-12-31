@@ -51,14 +51,21 @@ def enabled() -> bool:
 
 def _is_rocm() -> bool:
     import torch
-    return getattr(torch.version, "hip", None) is not None
+
+    from .rocm_bf16 import is_rocm_torch
+    return is_rocm_torch(torch)
 
 
 def _known(kind: str) -> bool:
     """Asked once per kind outside a trace; a trace only reads the answer (``install`` asks for all of them)."""
     import torch
 
-    if kind not in _KNOWN and not torch.compiler.is_dynamo_compiling():
+    # a torch without ``compiler`` (a stand-in) gets no pin, and its answer is not kept for the real one
+    if (
+        kind not in _KNOWN
+        and hasattr(torch, "compiler")
+        and not torch.compiler.is_dynamo_compiling()
+    ):
         torch.compiler.assume_constant_result(_ampere_or_newer)
         name, arguments = _OPERATORS[kind]
         ok = enabled() and not _is_rocm() and hasattr(torch, name)

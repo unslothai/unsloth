@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Lifetime Xet notice count, kept server-side: localStorage reset with each origin change."""
+"""Server-side because localStorage resets with each origin change."""
 
 from __future__ import annotations
 
@@ -10,12 +10,10 @@ from typing import Any
 
 XET_NOTICE_COUNT_KEY = "xet_notice_shown_count"
 
-# Enforced where the count is stored, so the two cannot disagree.
 XET_NOTICE_LIMIT = 3
 
 
 def _coerce_count(value: Any) -> int:
-    """Anything unparseable reads as zero, matching a fresh install."""
     if isinstance(value, bool):
         return 0
     if isinstance(value, int):
@@ -29,7 +27,6 @@ def _coerce_count(value: Any) -> int:
 
 
 def get_xet_notice_count() -> int:
-    """Read the count. A missing or unreadable row means none have been shown."""
     try:
         from storage.studio_db import get_app_setting
         stored = get_app_setting(XET_NOTICE_COUNT_KEY, 0)

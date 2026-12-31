@@ -69,16 +69,15 @@ test("a long path keeps its tail, cut at a separator", () => {
   assert.ok(long.endsWith(short.slice(1)));
 });
 
-test("the landing page and the edit dialog both read the live folder state", () => {
+test("the landing page and the Settings tab both read the live folder state", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(
     page,
-    /<ProjectFolderChip\n\s*project=\{currentProject\}\n\s*onChange=\{\(\) => setEditingProject\(true\)\}/,
+    /<ProjectFolderChip\n\s*project=\{currentProject\}\n\s*onChange=\{\(\) => openProjectSettings\(projectId, true\)\}/,
   );
-  const dialog = readSrc("features/chat/components/edit-project-dialog.tsx");
-  assert.match(dialog, /const folder = projectFolderState\(saved\);/);
-  assert.match(dialog, /detail=\{folder\}/);
-  assert.match(dialog, /project\.workingFolderStatus \?\? ""/);
+  const settings = readSrc("features/chat/components/project-settings-panel.tsx");
+  assert.match(settings, /const folder = projectFolderState\(draft\);/);
+  assert.match(settings, /detail=\{folder\}/);
 });
 
 test("an unsent working-folder grant is dropped when it lapses", () => {
@@ -102,14 +101,9 @@ test("a failed project load is not shown as an empty list", () => {
 test("the web picks a working folder by path, and only when the backend allows it", () => {
   const picker = readSrc("features/chat/components/working-folder-picker.tsx");
   assert.match(picker, /const browse = useServerFolderPick\(!isTauri && isOwner\);/);
-  assert.match(picker, /const available = native \|\| browse;/);
-  assert.match(picker, /if \(choose && !native && !picked\) \{\n\s*setBrowsing\(true\);/);
+  assert.match(picker, /const available = pickNative !== null \|\| browse;/);
+  assert.match(picker, /if \(choose && !pickNative\) \{\n\s*setBrowsing\(true\);/);
   const api = readSrc("features/chat/api/chat-api.ts");
   assert.match(api, /body: JSON\.stringify\(\{ serverPath \}\)/);
   assert.match(api, /serverPath: body\?\.serverPath === true/);
-  const create = readSrc("features/chat/components/new-project-dialog.tsx");
-  assert.match(
-    create,
-    /if \(serverFolder\) \{\n\s*(?:try \{\n\s*)?project = await setChatProjectWorkingFolderPath\(/,
-  );
 });

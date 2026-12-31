@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Settings > Chat tool output limit: how many characters of one tool result the model reads; a set env var wins."""
-
 from __future__ import annotations
 
 import os
@@ -12,7 +10,7 @@ MAX_CHARS_ENV = "UNSLOTH_TOOL_RESULT_MAX_CHARS"
 MAX_CHARS_SETTING_KEY = "tool_result_max_chars"
 DEFAULT_MAX_CHARS = 16000
 MIN_MAX_CHARS = 2000
-# Below UNSLOTH_TOOL_RESULT_HARD_CAP_CHARS (256,000), so a saved value never outgrows the floor cap on every tool.
+# Keep below UNSLOTH_TOOL_RESULT_HARD_CAP_CHARS (256,000).
 MAX_MAX_CHARS = 200000
 
 
@@ -34,7 +32,6 @@ def locked_by_environment() -> bool:
 
 
 def environment_max_chars() -> int:
-    """The env value as tools._env_int reads it: garbage or non-positive falls back to the default."""
     try:
         value = int(os.environ.get(MAX_CHARS_ENV, "") or DEFAULT_MAX_CHARS)
     except (TypeError, ValueError):
@@ -43,12 +40,9 @@ def environment_max_chars() -> int:
 
 
 def saved_max_chars() -> int | None:
-    """The owner's saved value, or None when there is none (or the store cannot be read)."""
     try:
         from storage.studio_db import get_app_setting
         from utils.account_context import OWNER, run_as
-
-        # Installation-wide: the owner's store, whichever account's tool call is asking.
         stored = run_as(OWNER, get_app_setting, MAX_CHARS_SETTING_KEY, None)
     except Exception:  # noqa: BLE001 - an unreadable store keeps the shipped default
         return None
@@ -56,7 +50,6 @@ def saved_max_chars() -> int | None:
 
 
 def effective_max_chars() -> int:
-    """The cap before a small context window lowers it."""
     if locked_by_environment():
         return environment_max_chars()
     return saved_max_chars() or DEFAULT_MAX_CHARS

@@ -6,15 +6,16 @@ import {
   inFlightThreadReads,
   type InFlightThreadRead,
 } from "./thread-read-cache.ts";
-import { skillLoadCardEvent } from "./skill-load-event";
+import { normalizeChatGenerationChunkPayload } from "./chat-generation-api";
 import { authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
-// These helpers are deliberately API-layer-only, not part of their features' public barrels.
 // eslint-disable-next-line no-restricted-imports
 import {
   abortError,
   combineAbortSignals,
   disposableTimeoutSignal,
+  pollSignal,
+  withAbort,
 } from "@/features/hub/lib/abort-signals";
 // eslint-disable-next-line no-restricted-imports
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
@@ -25,12 +26,14 @@ import { dismissCarveoutAdviceForModel, showCarveoutAdvice } from "@/features/ig
 import { consumeNativePathToken } from "@/features/native-intents/api";
 // eslint-disable-next-line no-restricted-imports
 import { checkDiskSpace } from "@/features/settings/low-disk-check";
+import type { GgufReviewResponse } from "@/features/security";
 import { formatApiErrorBody, readFastApiError } from "@/lib/format-fastapi-error";
 import {
   type ModelRuntime,
   withModelLoadNotice,
 } from "@/lib/model-lifecycle-events";
 import { takeSseFrame } from "@/lib/sse-framing";
+import type { EditedFile, NetChange } from "../lib/chat-edits";
 import type { AgentsMdRecord } from "../utils/agents-md";
 import { showLoadWarning } from "../utils/load-warning-toast";
 import { readAdvertisedPatchGuards } from "../utils/openapi-support";
@@ -38,6 +41,8 @@ import { validateRequestBody, wireLoadRequest } from "../lib/load-request";
 import type {
   MessageRecord,
   ModelType,
+  MovedFiles,
+  ProjectPatch,
   ProjectRecord,
   ThreadRecord,
 } from "../types";
@@ -74,7 +79,6 @@ import {
 } from "./generation-length.ts";
 
 export const CHAT_HISTORY_UPDATED_EVENT = "unsloth-chat-history-updated";
-// Bumped with that event so other tabs, which never receive it, can drop stale caches.
 export { CHAT_HISTORY_REVISION_KEY } from "../utils/chat-history-revision";
 export const CHAT_PROJECTS_UPDATED_EVENT = "unsloth-chat-projects-updated";
 
@@ -84,7 +88,6 @@ export type ChatHistoryUpdatedDetail = {
   coalesce?: boolean;
 };
 
-// bounds the request itself so a wedged socket cannot stall every reader waiting on the write
 const THREAD_WRITE_TIMEOUT_MS = 30_000;
 
 export type OwnChatHistoryWrite = {
@@ -94,6 +97,8 @@ export type OwnChatHistoryWrite = {
 };
 
 const CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision";
+const CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source";
+const CHAT_AFTER_HEADER = "X-Unsloth-Chat-After";
 const ownChatHistoryWriteListeners = new Set<
   (write: OwnChatHistoryWrite) => void
 >();
@@ -127,7 +132,7 @@ function publishOwnChatHistoryWrite(
     try {
       listener(write);
     } catch {
-      // A listener failing must not fail the write that already landed.
+      // A failing listener must not fail the landed write.
     }
   }
 }
@@ -152,7 +157,7 @@ async function threadWriteFetch(
       forgetThreadReads(affected);
     }
   }
-  // Either reason ends the request. Linked by hand rather than with AbortSignal.any, which Safari only got in 17.4.
+  // AbortSignal.any needs Safari 17.4: link signals by hand.
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (caller.aborted) abort();
@@ -172,7 +177,7 @@ async function threadWriteFetch(
   }
 }
 
-/** Stream ended without [DONE] or a finish_reason: the connection dropped mid-generation. */
+/** Stream ended without [DONE] or a finish_reason. */
 export class StreamInterruptedError extends Error {
   constructor() {
     super(
@@ -183,17 +188,56 @@ export class StreamInterruptedError extends Error {
   }
 }
 
+type StreamErrorFrame = {
+  message?: string;
+  type?: string;
+  code?: unknown;
+  retry_after?: string;
+  metadata?: { retry_after?: string; terminal?: boolean };
+};
+
+export class TokenLimitReachedError extends Error {}
+
+const isTokenLimitError = (error?: { code?: unknown }) =>
+  error?.code === "token_limit_reached";
+
+export async function* endingAtTokenLimit(
+  chunks: AsyncIterable<OpenAIChatChunk>,
+): AsyncGenerator<OpenAIChatChunk> {
+  try {
+    yield* chunks;
+  } catch (error) {
+    if (!(error instanceof TokenLimitReachedError)) throw error;
+    yield { token_limit: true };
+  }
+}
+
+const NAMES_RATE_LIMIT =
+  /(?:^|\()(?:rate_limit_(?:exceeded|error)|slow_down)(?:$|\)\.?$)/;
+const NAMES_USED_UP_QUOTA = /\(insufficient_quota\)$/;
+
+class ProviderStreamError extends Error {
+  /** Undefined when no wait clears the error. */
+  readonly providerStatus: number | undefined;
+  readonly retryAfter: string | undefined;
+  constructor({ message = "", type, code, retry_after, metadata }: StreamErrorFrame) {
+    super(message || "Stream error");
+    const limited = [type, code, message].some((name) => NAMES_RATE_LIMIT.test(String(name)));
+    if (!metadata?.terminal && !NAMES_USED_UP_QUOTA.test(message))
+      this.providerStatus = limited ? 429 : Number(code);
+    this.retryAfter = retry_after ?? metadata?.retry_after;
+  }
+}
+
 const LENGTH_STOP_ADVICE: Record<LengthStopCause, string> = {
   max_tokens:
     "The model reached the Max Tokens limit before producing a final answer. " +
     "Increase Max Tokens or disable thinking, then retry.",
-  // The context window can bind even when Max Tokens is finite.
   context_length:
     "The model ran out of room to answer: thinking used what the context window " +
     "had left after the prompt, before any answer was written. Raising Max " +
     "Tokens cannot create room the window does not have -- increase the " +
     "Context in Model settings, or disable thinking, then retry.",
-  // No Studio setting controls a connected model's window.
   context_window:
     "The conversation filled the model's context window before an answer was " +
     "written. Start a new chat, or shorten this one, then retry.",
@@ -206,7 +250,6 @@ const KV_CACHE_HINT =
   " A q8_0 KV Cache Dtype in Model settings fits more context in the same memory.";
 const FULL_PRECISION_KV = new Set(["f16", "bf16", "f32"]);
 
-/** FastFlowLM and providers have no KV cache setting; an already quantized cache gains nothing. */
 export function offersKvCacheHint(
   loadedIsGguf: boolean | null,
   loadedKvCacheDtype: string | null,
@@ -214,7 +257,6 @@ export function offersKvCacheHint(
   return loadedIsGguf === true && FULL_PRECISION_KV.has(loadedKvCacheDtype ?? "f16");
 }
 
-/** A reasoning model spent its output budget before emitting any standard content. */
 export class GenerationLengthError extends Error {
   readonly stopCause: LengthStopCause;
 
@@ -228,20 +270,17 @@ export class GenerationLengthError extends Error {
   }
 }
 
-/** Notifies this document and, via localStorage, other tabs. `coalesce` is for per-chunk
- *  streaming saves only; structural changes must not use it. */
+/** `coalesce` is only for per-chunk streaming saves, never structural changes. */
 export function notifyChatHistoryUpdated(
   detail: ChatHistoryUpdatedDetail = {},
 ): void {
   if (typeof window !== "undefined") {
     const coalesce = detail.coalesce === true;
-    // detail lets a listener tell a chunk save from a structural change (isCoalescedHistoryEvent)
     window.dispatchEvent(
       new CustomEvent<ChatHistoryUpdatedDetail>(CHAT_HISTORY_UPDATED_EVENT, {
         detail: { ...detail, coalesce },
       }),
     );
-    // The event above is same-document; a storage write is what crosses.
     publishChatHistoryRevision(coalesce);
   }
 }
@@ -358,7 +397,6 @@ function deferredError(
   };
 }
 
-/** Keeps the server's `detail`, so a structured audio.cpp failure (`{code, message}`) reaches the caller. */
 export class LoadModelError extends Error {
   readonly status: number;
   readonly detail: unknown;
@@ -369,8 +407,20 @@ export class LoadModelError extends Error {
   }
 }
 
-/** `paddedLabel` opts a caller into `assertCompletedPaddedBody`; only the two padded routes may,
- *  since a truncated body means unfinished there but is legitimate elsewhere. */
+function ggufReviewOf(detail: unknown): GgufReviewResponse | null {
+  const review = detail as Partial<GgufReviewResponse> | null | undefined;
+  return (review?.error_kind === "gguf_review_required" ||
+    review?.error_kind === "gguf_blocked") &&
+    Array.isArray(review.findings)
+    ? (review as GgufReviewResponse)
+    : null;
+}
+
+export const isChatNotArchived = (error: unknown): boolean =>
+  error instanceof LoadModelError &&
+  (error.detail as { code?: unknown } | null)?.code === "chat_not_archived";
+
+/** Only the two padded routes may pass `paddedLabel`: elsewhere truncation is valid. */
 async function parseJsonOrThrow<T>(
   response: Response,
   paddedLabel?: string,
@@ -414,9 +464,28 @@ export async function getInferenceStatus(
   return parseJsonOrThrow<InferenceStatusResponse>(response);
 }
 
-export async function getApiMonitor(): Promise<ApiMonitorResponse> {
-  const response = await authFetch("/api/inference/monitor");
-  return parseJsonOrThrow<ApiMonitorResponse>(response);
+function isApiMonitorEntry(
+  entry: ApiMonitorEntry | null | undefined,
+): entry is ApiMonitorEntry {
+  return typeof entry?.id === "string" && typeof entry.endpoint === "string";
+}
+
+// Reject truncated 2xx here: callers merge in a React state updater, where a throw replaces the page.
+export async function getApiMonitor(
+  windowSeconds?: number,
+  since?: number,
+): Promise<ApiMonitorResponse> {
+  const params = new URLSearchParams();
+  if (windowSeconds) params.set("window_seconds", String(windowSeconds));
+  if (since != null) params.set("since", String(since));
+  const response = await authFetch(
+    `/api/inference/monitor${params.size ? `?${params}` : ""}`,
+  );
+  const snapshot = await parseJsonOrThrow<ApiMonitorResponse | null>(response);
+  if (!Array.isArray(snapshot?.entries) || !snapshot.entries.every(isApiMonitorEntry)) {
+    throw new Error("Invalid API monitor response");
+  }
+  return snapshot;
 }
 
 export async function getApiMonitorEntry(
@@ -426,7 +495,11 @@ export async function getApiMonitorEntry(
   const response = await authFetch(
     `/api/inference/monitor/${encodeURIComponent(id)}${includePrompt ? "" : "?include_prompt=false"}`,
   );
-  return parseJsonOrThrow<ApiMonitorEntry>(response);
+  const entry = await parseJsonOrThrow<ApiMonitorEntry | null>(response);
+  if (!isApiMonitorEntry(entry)) {
+    throw new Error("Invalid API monitor entry");
+  }
+  return entry;
 }
 
 export async function clearApiMonitor(): Promise<void> {
@@ -445,16 +518,13 @@ export async function deleteApiMonitorEntry(id: string): Promise<void> {
 
 export interface ActiveGenerationsResponse {
   count: number;
-  /** Conversations with a generation in flight. Shorter than `count` when a first turn started
-   *  before its thread id was persisted. */
+  /** May lag `count` until a first turn's thread id persists. */
   thread_ids: string[];
-  /** One per in-flight request; `kind` is "chat" unless it is a non-conversation call. */
   active?: { thread_id: string | null; kind?: string }[];
   parallel_slots: number;
 }
 
-/** Chats generating on the backend right now. Authoritative where `runningByThreadId` is not: that
- *  map is per-tab, empty after a reload and blind to a second tab, and /load 409s on these. */
+/** Unlike runningByThreadId, sees chats after a reload and in other tabs. */
 export async function getActiveGenerations(
   model?: string,
 ): Promise<ActiveGenerationsResponse> {
@@ -468,15 +538,13 @@ export async function loadModel(
   options?: {
     signal?: AbortSignal;
     onRequestStart?: () => void;
-    /** Awaited once the load is going out, after the token prompt and abort check. */
     beforeRequest?: () => Promise<void>;
-    /** What is taking the slot. Chat ignores its own loads when reconciling, so an Audio load
-     *  announced as "chat" left chat naming a model it had evicted. */
+    /** Chat ignores its own loads on reconcile, so name the slot's new runtime. */
     runtime?: ModelRuntime;
   },
 ): Promise<LoadModelResponse> {
   const preparedToken = await prepareHfTokenForUse(payload.hf_token);
-  // Tagged so auto-load can tell a user cancellation from a backend rejection.
+  // Tagged so auto-load can tell user cancels from backend rejections.
   if (!preparedToken.proceed)
     throw Object.assign(new Error("Model load cancelled."), {
       unslothUserCancelled: true,
@@ -494,20 +562,30 @@ export async function loadModel(
       // the download manager's disk check, so check here (throttled).
       void checkDiskSpace();
       try {
-        const response = await authFetch("/api/inference/load", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
-          signal: options?.signal,
+        const load = async () => {
+          const response = await authFetch("/api/inference/load", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
+            signal: options?.signal,
+          });
+          return parseJsonOrThrow<LoadModelResponse>(response, "Model load");
+        };
+        const loaded = await load().catch(async (error: unknown) => {
+          const review = error instanceof LoadModelError ? ggufReviewOf(error.detail) : null;
+          if (!review) throw error;
+          const { confirmGgufReview, ggufNotLoadedMessage } = await import("@/features/security");
+          if (await confirmGgufReview(review)) return load();
+          throw new LoadModelError(
+            ggufNotLoadedMessage(review.model_name),
+            (error as LoadModelError).status,
+            review,
+          );
         });
-        const loaded = await parseJsonOrThrow<LoadModelResponse>(response, "Model load");
-        // Pass both identities: a cached Hub candidate loads by loadId while the runtime keeps `loaded.model`.
         showCarveoutAdvice(loaded.carveout_advice, loaded.model, payload.model_path);
         showLoadWarning(loaded.memory_warning);
         return loaded;
       } finally {
-        // Forced, and in finally: the reading must follow the write, and a failed load is the likeliest
-        // to have filled the disk.
         void checkDiskSpace({ force: true });
       }
     },
@@ -528,7 +606,7 @@ export async function countChatInputTokens(payload: {
   studio_tool_history?: boolean;
   run_tools_locally?: boolean;
   breakdown?: boolean;
-  // `model` is informational: the endpoint counts with whatever is resident and reports which.
+  // `model` is informational: the endpoint counts with the resident one.
 }, serializedPayload = JSON.stringify(payload)): Promise<ChatCountTokensResponse> {
   const response = await authFetch("/api/inference/chat/count_tokens", {
     method: "POST",
@@ -578,7 +656,6 @@ export async function validateModel(
   return parseJsonOrThrow<ValidateModelResponse>(response);
 }
 
-/** Reads GGUF header dims locally; all null when not downloaded, not a GGUF, or gated. */
 export async function fetchGgufStagedMetadata(payload: {
   model_path: string;
   gguf_variant?: string | null;
@@ -589,8 +666,7 @@ export async function fetchGgufStagedMetadata(payload: {
   layerCount: number | null;
   moeLayerCount: number | null;
   isDiffusion: boolean;
-  /** Unclassifiable, so `isDiffusion: false` above means "not known to be diffusion": callers
-   *  picking a GPU split must assume possibly-diffusion. */
+  /** If true, GPU split pickers must assume possible diffusion. */
   diffusionUnknown: boolean;
 }> {
   let nativePathLease: string | null = null;
@@ -600,7 +676,7 @@ export async function fetchGgufStagedMetadata(payload: {
         await consumeNativePathToken(payload.nativePathToken, "validate-model")
       ).nativePathLease;
     } catch {
-      // Lease expired: return no metadata (load can re-mint); diffusion is unknown, not false.
+      // Lease expired: diffusion is unknown, not false.
       return {
         contextLength: null,
         layerCount: null,
@@ -627,7 +703,6 @@ export async function fetchGgufStagedMetadata(payload: {
     layerCount: res.layer_count ?? null,
     moeLayerCount: res.moe_layer_count ?? null,
     isDiffusion: res.is_diffusion ?? false,
-    // Absent on a pre-#7575 backend, which never reported the inconclusive case.
     diffusionUnknown: res.diffusion_unknown ?? false,
   };
 }
@@ -639,12 +714,9 @@ export async function unloadModel(payload: UnloadModelRequest): Promise<void> {
     body: JSON.stringify(payload),
   });
   await parseJsonOrThrow<unknown>(response, "Model unload");
-  // Only after a confirmed unload; a rejected one leaves the model resident.
   dismissCarveoutAdviceForModel(payload.model_path);
 }
 
-/** The approval is no longer waiting (expired, cancelled, backend restarted); unlike a failed
- *  post, retrying can never succeed. */
 export class ToolApprovalGoneError extends Error {
   constructor(message = "No pending tool call confirmation") {
     super(message);
@@ -670,28 +742,57 @@ export async function resolveToolConfirmation(
       ...(fullAccess ? { permission_mode: "full" } : {}),
     }),
   });
-  // Ahead of parseJsonOrThrow, which folds every non-ok status into one bare Error.
   if (response.status === 404) throw new ToolApprovalGoneError();
   const parsed = await parseJsonOrThrow<{ resolved?: boolean; full_access_granted?: boolean }>(response);
-  // An older server may allow this call while ignoring the requested upgrade.
+  // Older servers may ignore the full-access upgrade.
   return getAuthSessionEpoch() === epoch && parsed.resolved === true &&
     (!fullAccess || parsed.full_access_granted === true);
+}
+
+export async function sitesToAsk(hosts: string[]): Promise<string[]> {
+  const response = await authFetch("/api/inference/network-sites", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hosts }),
+  });
+  return (await parseJsonOrThrow<{ sites: string[] }>(response)).sites;
+}
+
+export async function resolveNetworkRequest(
+  sessionId: string,
+  requestId: string,
+  decision: "allow" | "always" | "deny",
+  clicked = false,
+  sourceMessageId?: string,
+): Promise<boolean> {
+  const response = await authFetch("/api/inference/network-decision", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      session_id: sessionId,
+      request_id: requestId,
+      decision,
+      clicked,
+      source_message_id: sourceMessageId,
+    }),
+  });
+  if (response.status === 404) throw new ToolApprovalGoneError();
+  return (await parseJsonOrThrow<{ resolved?: boolean }>(response)).resolved === true;
 }
 
 export interface CachedGgufRepo {
   repo_id: string;
   load_id?: string | null;
   size_bytes: number;
+  total_size_bytes?: number | null;
   cache_path: string;
   last_modified?: number;
-  /** True when the repo ships an mmproj adapter (image inputs). Optional for older-backend compatibility. */
   has_vision?: boolean;
-  /** HF pipeline task from the GGUF architecture, so the Images picker shows diffusion only. */
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   umbrella_folder?: boolean;
-  /** True when some quant has a download manifest or cancel marker. Optional for older-backend compatibility. */
   has_variant_state?: boolean;
   partial?: boolean;
   /** Whether that partial can be continued byte for byte. False on a GGUF repo row by design:
@@ -702,7 +803,6 @@ export interface CachedGgufRepo {
 
 export interface CachedRepoCapabilities {
   can_chat?: boolean;
-  /** Only precision folders are cached: a load must name one. */
   requires_variant?: boolean;
 }
 
@@ -711,7 +811,6 @@ export async function getGgufDownloadProgress(
   variant: string,
   expectedBytes: number,
   hfToken?: string | null,
-  /** The standalone Engram table the load fetches, so the bar counts it. */
   engramPrecision?: string | null,
 ): Promise<{
   downloaded_bytes: number;
@@ -735,15 +834,11 @@ export async function getGgufDownloadProgress(
 
 export interface DownloadProgressResponse {
   downloaded_bytes: number;
-  /** Finalized-blob bytes only. Bytes still landing in a `.incomplete` blob count toward
-   *  `downloaded_bytes` but not here, so the two are equal exactly when nothing is in flight. */
+  /** Excludes bytes still landing in `.incomplete` blobs. */
   completed_bytes: number;
-  /** True once the backend verified a usable snapshot on disk; `progress` is capped at 0.99 until then. */
   complete_on_disk: boolean;
   expected_bytes: number;
   progress: number;
-  /** On-disk path of the snapshot dir (or the cache repo root if there is no snapshot yet); null
-   *  when nothing has been written to the cache for this repo. */
   cache_path: string | null;
 }
 
@@ -772,21 +867,17 @@ export async function getDatasetDownloadProgress(
   return parseJsonOrThrow(response);
 }
 
-export type ModelLoadPhase = "fit" | "mmap" | "ready" | null;
+export type ModelLoadPhase = "fit" | "mmap" | "check" | "ready" | null;
 
 export interface LoadProgressResponse {
-  /** Load phase: "fit" while llama-server's --fit searches for a layer placement (no weights read
-   *  yet), "mmap" while it pages weight shards into RAM, "ready" once healthy, or null when no
-   *  load is in flight; "downloading" has bytes while a managed engine downloads the model. */
   phase: ModelLoadPhase | "starting" | "downloading" | "loading_weights" | "warming_up";
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;
-  /** Advisory recorded before the launch (Windows GPU commit), shown while the load runs. */
+  file?: string | null;
   warning?: string | null;
 }
 
-/** GGUF load mmap/upload progress, covering the download-to-ready window for large models. */
 export async function getLoadProgress(): Promise<LoadProgressResponse> {
   const response = await authFetch("/api/inference/load-progress");
   return parseJsonOrThrow(response);
@@ -795,19 +886,20 @@ export async function getLoadProgress(): Promise<LoadProgressResponse> {
 export interface LocalModelInfo {
   is_strata_ple?: boolean;
   id: string;
+  /** Tells the rows of a folder with two formats apart; they share path and id. */
+  inventory_id?: string | null;
   display_name: string;
   path: string;
   source: "models_dir" | "hf_cache" | "lmstudio" | "omlx" | "ollama" | "hermes" | "custom";
   model_id?: string | null;
-  // Backend-detected weights format ("gguf" when known), for folders whose name lacks -GGUF.
   model_format?: string | null;
   opaque?: boolean;
-  // Set when a cached snapshot holds an incomplete download, so consumers skip unloadable weights.
   partial?: boolean;
   updated_at?: number | null;
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
 }
 
 interface LocalModelListResponse {
@@ -832,26 +924,41 @@ export async function listCachedGguf(
   return data.cached;
 }
 
+export async function listCachedStrataModels(
+  signal?: AbortSignal,
+): Promise<{ repo_id: string; quant: string }[]> {
+  const request = signal ? pollSignal(signal, 5000) : disposableTimeoutSignal(5000);
+  try {
+    return await withAbort(
+      authFetch("/api/engines/strata/cached-models", { signal: request.signal })
+        .then(parseJsonOrThrow<{ repo_id: string; quant: string }[]>),
+      request.signal,
+    );
+  } finally {
+    request.dispose();
+  }
+}
+
 export interface CachedModelRepo {
   repo_id: string;
   load_id?: string | null;
   size_bytes: number;
-  /** Weights format; "adapter" is a LoRA with no base weights of its own. Optional for older-backend compatibility. */
+  total_size_bytes?: number | null;
   model_format?: string | null;
   opaque?: boolean;
   last_modified?: number;
-  /** HF pipeline task; "text-to-image" lets the chat picker hide it. Absent = chat. */
   task?: string | null;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
-  /** Incomplete snapshot: must not count as downloaded, or a click re-downloads everything. */
+  audio_tools?: string[] | null;
+  /** Incomplete: if treated as downloaded, a click re-downloads it all. */
   partial?: boolean;
   partial_resumable?: boolean;
-  /** Single-file diffusion checkpoint (no model_index.json); not a pipeline load unless curated. */
+  /** A single-file checkpoint is not a pipeline load unless curated. */
   single_file?: boolean;
-  /** sd.cpp companion mirror (VAE/text encoders): listed for deletion, never loadable. */
+  /** sd.cpp companion mirror: listed for deletion, never loadable. */
   companion?: boolean;
-  /** Owning cache dir; sent so a delete targets this copy, not the active cache. */
+  /** Sent so a delete targets this copy, not the active cache. */
   cache_path?: string | null;
   capabilities?: CachedRepoCapabilities | null;
   tags?: string[];
@@ -963,6 +1070,9 @@ function noteAdvertisedPatchGuards(data: unknown): void {
   if (advertised !== null) advertisedPatchGuards = advertised;
 }
 
+let askedNow: { url: string; threads: Promise<ThreadRecord[]> } | null = null;
+
+/** Callers share a request only until current code has run: none misses its change. */
 export async function listChatThreads(
   args: {
     modelType?: ModelType;
@@ -979,10 +1089,20 @@ export async function listChatThreads(
     params.set("include_archived", String(args.includeArchived));
   }
   const qs = params.toString();
-  const response = await authFetch(`/api/chat/threads${qs ? `?${qs}` : ""}`);
+  const url = `/api/chat/threads${qs ? `?${qs}` : ""}`;
+  if (askedNow?.url !== url) {
+    askedNow = { url, threads: readChatThreads(url) };
+    queueMicrotask(() => {
+      askedNow = null;
+    });
+  }
+  return [...(await askedNow.threads)];
+}
+
+async function readChatThreads(url: string): Promise<ThreadRecord[]> {
+  const response = await authFetch(url);
   const data = await parseJsonOrThrow<{ threads: ThreadRecord[] }>(response);
   noteAdvertisedPatchGuards(data);
-  // Always hand back an array: an older or misbehaving backend may omit it or send a non-array.
   return Array.isArray(data.threads) ? data.threads : [];
 }
 
@@ -997,7 +1117,6 @@ export interface SidebarRowRecord {
   modelIds?: string[] | null;
   isFork?: boolean | null;
   isScheduled?: boolean | null;
-  /** Compare rows: each pane's own title, by `threadIds` position. */
   threadTitles?: string[] | null;
   projectId?: string | null;
   sleepUntil?: number | null;
@@ -1033,7 +1152,6 @@ export class SidebarCursorRejectedError extends Error {
   }
 }
 
-/** Null on a server without the route: the caller falls back to the full list. */
 export async function fetchSidebarRows(
   request: SidebarRowsRequest,
 ): Promise<SidebarRowsPage | null> {
@@ -1052,7 +1170,7 @@ export async function fetchSidebarRows(
     limit: request.limit,
     cursor: request.cursor,
   };
-  // Only when asked for: a server without sleep rejects a field it does not know.
+  // Only when asked: servers without sleep reject unknown fields.
   const sent = request.sleeping ? body : { ...body, sleeping: undefined };
   const response = await authFetch("/api/chat/sidebar/rows", {
     method: "POST",
@@ -1072,7 +1190,7 @@ export async function fetchSidebarRows(
   };
 }
 
-// under the route's 500 cap: 500 ids make a ~24 KB request line, past h11's 16 KiB head limit
+// 500 ids would exceed h11's 16 KiB request head limit.
 const SIDEBAR_THREAD_ROWS_MAX = 200;
 
 export async function fetchSidebarThreadRows(
@@ -1094,7 +1212,6 @@ export async function fetchSidebarThreadRows(
   return out;
 }
 
-/** One chat message attachment, as listed for the settings uploaded-files view. */
 export interface ChatAttachmentRecord {
   id: string;
   messageId: string;
@@ -1199,7 +1316,6 @@ export async function getChatThread(
     share?: boolean;
   } = {},
 ): Promise<ThreadRecord | null> {
-  // Bounded so a delete reconciliation cannot hang; `timeoutMs` and `signal` let callers end it sooner.
   const timeout =
     options.bounded || options.timeoutMs !== undefined
       ? disposableTimeoutSignal(options.timeoutMs ?? THREAD_WRITE_TIMEOUT_MS)
@@ -1220,11 +1336,11 @@ export async function getChatThread(
 }
 
 export type ChatHistoryRevision = {
+  source?: string;
   revision: number;
   threads: Record<string, number>;
 };
 
-/** Null when the server predates the endpoint. */
 export async function getChatHistoryRevision(
   threadIds: readonly string[],
   signal?: AbortSignal,
@@ -1237,7 +1353,8 @@ export async function getChatHistoryRevision(
     { signal },
   );
   if (response.status === 404 || response.status === 405) return null;
-  return parseJsonOrThrow<ChatHistoryRevision>(response);
+  const data = await parseJsonOrThrow<ChatHistoryRevision>(response);
+  return { ...data, source: response.headers?.get(CHAT_SOURCE_HEADER) ?? undefined };
 }
 
 export class ChatThreadDeletedError extends Error {
@@ -1247,7 +1364,6 @@ export class ChatThreadDeletedError extends Error {
   }
 }
 
-/** Carries the status so writers can tell a rejected row from an unreachable backend. */
 export class ChatThreadWriteError extends Error {
   readonly status: number;
   constructor(message: string, status: number) {
@@ -1286,33 +1402,29 @@ export async function saveChatThread(
 }
 
 export interface UpdateChatThreadOptions {
-  /** Apply only while the row still holds this title, else 409. */
   expectedTitle?: string;
-  /** Regenerate a title without changing conversation recency. */
   preserveTitleModifiedAt?: boolean;
-  /** And only while this is still the thread's opening user message. */
   expectedOpeningMessageId?: string;
-  /** Off inside bulk actions, which announce once: each notification wakes every other tab. */
   notify?: boolean;
-  /** Give up on the write; used to stand a superseded settings PATCH down. */
   signal?: AbortSignal;
 }
 
-/** `settings` replaces the chat's whole snapshot; `settingsPatch` applies only the fields it
- *  names, for a writer that knows what changed but not what else the row holds. */
+/** `settings` replaces the whole snapshot; `settingsPatch` applies only its named fields. */
 export type ChatThreadWritePatch = Partial<ThreadRecord> & {
   settingsPatch?: ThreadRecord["settings"];
   settingsDefaults?: ThreadRecord["settings"];
-  /** Orders a writer's snapshot writes against its own earlier ones, never across tabs. */
+  /** Orders one writer's snapshot writes only, never across tabs. */
   settingsSeq?: number;
   settingsWriter?: string;
 };
+
+export type PatchedThreadRecord = ThreadRecord & { movedFiles?: MovedFiles | null };
 
 export async function updateChatThread(
   threadId: string,
   patch: ChatThreadWritePatch,
   options: UpdateChatThreadOptions = {},
-): Promise<ThreadRecord> {
+): Promise<PatchedThreadRecord> {
   const body: Record<string, unknown> = { ...patch };
   if (options.expectedTitle !== undefined) {
     body.expectedTitle = options.expectedTitle;
@@ -1333,7 +1445,7 @@ export async function updateChatThread(
     [threadId],
     options.signal,
   );
-  const thread = await parseJsonOrThrow<ThreadRecord>(response);
+  const thread = await parseJsonOrThrow<PatchedThreadRecord>(response);
   if (options.notify !== false) notifyChatHistoryUpdated({ thread });
   return thread;
 }
@@ -1346,8 +1458,6 @@ export interface ForkChatThreadResult {
 
 export async function forkChatThread(
   threadId: string,
-  /** Omit `messageId` to fork at the tip, which the route resolves after its own check that
-   *  the chat is not generating. */
   args: { messageId?: string; newThreadId: string; createdAt: number },
 ): Promise<ForkChatThreadResult> {
   let response: Response;
@@ -1373,7 +1483,6 @@ export async function forkChatThread(
   return data;
 }
 
-/** Fork counts for a whole thread, keyed by message id. One request per thread, not per message. */
 export async function getThreadForkCounts(
   threadId: string,
 ): Promise<ReadonlyMap<string, number>> {
@@ -1387,10 +1496,10 @@ export async function getThreadForkCounts(
   return new Map(Object.entries(data.counts ?? {}));
 }
 
-/** Thread ids whose sandbox still holds files, for a caller that never asked. */
+/** Returns thread ids whose sandbox still holds files. */
 export async function deleteChatThreads(
   threadIds: string[],
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ): Promise<string[]> {
   if (threadIds.length === 0) return [];
   const response = await threadWriteFetch(
@@ -1398,11 +1507,16 @@ export async function deleteChatThreads(
     {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: threadIds, delete_files: !!args.deleteFiles }),
+      body: JSON.stringify({
+        ids: threadIds,
+        delete_files: !!args.deleteFiles,
+        archived_only: !!args.archivedOnly,
+      }),
     },
     threadIds,
   );
   const data = await parseJsonOrThrow<{ sandboxes_kept?: string[] }>(response);
+  for (const threadId of threadIds) heldByThread.delete(threadId);
   notifyChatHistoryUpdated();
   return Array.isArray(data?.sandboxes_kept) ? data.sandboxes_kept : [];
 }
@@ -1438,6 +1552,21 @@ export async function getChatAgentsMd(
   const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
   const response = await authFetch(`/api/chat/agents-md${query}`);
   return parseJsonOrThrow<AgentsMdRecord>(response);
+}
+
+export type ProjectInstructionsRecord = {
+  text: string;
+  source: "text" | "file";
+  fileError?: string | null;
+};
+
+export async function getChatProjectInstructions(
+  projectId: string,
+): Promise<ProjectInstructionsRecord> {
+  const response = await authFetch(
+    `/api/chat/projects/${encodeURIComponent(projectId)}/instructions`,
+  );
+  return parseJsonOrThrow<ProjectInstructionsRecord>(response);
 }
 
 export type ProjectFileEntry = {
@@ -1504,8 +1633,22 @@ export async function searchProjectFiles(
   projectId: string,
   q: string,
   signal?: AbortSignal,
+  limit?: number,
 ): Promise<ProjectFileSearch> {
-  const query = new URLSearchParams({ q });
+  const query = new URLSearchParams({ q, ...(limit ? { limit: String(limit) } : {}) });
+  const response = await authFetch(
+    `${projectFilesUrl(projectId, "files/search")}?${query}`,
+    { signal },
+  );
+  return parseJsonOrThrow<ProjectFileSearch>(response);
+}
+
+export async function searchAllProjectFiles(
+  projectId: string,
+  q: string,
+  signal?: AbortSignal,
+): Promise<ProjectFileSearch> {
+  const query = new URLSearchParams({ q, show_hidden: "true" });
   const response = await authFetch(
     `${projectFilesUrl(projectId, "files/search")}?${query}`,
     { signal },
@@ -1516,33 +1659,46 @@ export async function searchProjectFiles(
 export async function readProjectFile(
   projectId: string,
   path: string,
-  signal?: AbortSignal,
+  folder?: number,
 ): Promise<Blob> {
   const query = new URLSearchParams({ path });
-  const response = await authFetch(
-    `${projectFilesUrl(projectId, "files/content")}?${query}`,
-    { signal },
-  );
+  if (folder !== undefined) query.set("folder", String(folder));
+  const response = await authFetch(`${projectFilesUrl(projectId, "files/content")}?${query}`);
   if (!response.ok) {
     throw new Error(
       response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
+      { cause: response.status },
     );
   }
   return response.blob();
 }
 
-export type ProjectChangeScope = "uncommitted" | "branch";
+export type ProjectChangeScope = "uncommitted" | "branch" | `commit:${string}`;
+
+function changesUrl(
+  projectId: string,
+  scope: ProjectChangeScope | undefined,
+  path?: string,
+): string {
+  const commit = scope?.startsWith("commit:")
+    ? `git/commits/${scope.slice("commit:".length)}`
+    : null;
+  const query = new URLSearchParams({
+    ...(scope && !commit ? { scope } : {}),
+    ...(path === undefined ? (scope && !commit ? { counts: "true" } : {}) : { path }),
+  }).toString();
+  return projectFilesUrl(
+    projectId,
+    `${commit ?? "changes"}${path === undefined ? "" : "/diff"}${query && `?${query}`}`,
+  );
+}
 
 export async function getProjectChanges(
   projectId: string,
   signal?: AbortSignal,
   counted?: ProjectChangeScope,
 ): Promise<ProjectChanges> {
-  const query = counted ? `?scope=${counted}&counts=true` : "";
-  const response = await authFetch(
-    projectFilesUrl(projectId, `changes${query}`),
-    { signal },
-  );
+  const response = await authFetch(changesUrl(projectId, counted), { signal });
   return parseJsonOrThrow<ProjectChanges>(response);
 }
 
@@ -1558,15 +1714,32 @@ export async function getProjectFileDiff(
   scope: ProjectChangeScope = "uncommitted",
   signal?: AbortSignal,
 ): Promise<ProjectFileDiff> {
-  const response = await authFetch(
-    `${projectFilesUrl(projectId, "changes/diff")}?${new URLSearchParams({ path, scope })}`,
-    { signal },
-  );
+  const response = await authFetch(changesUrl(projectId, scope, path), { signal });
   return parseJsonOrThrow<ProjectFileDiff>(response);
+}
+
+export async function getNetChanges(
+  threadId: string,
+  files: readonly EditedFile[],
+  latestReply: { turn_id: string; ids: string[] },
+): Promise<{ files: NetChange[]; latest: NetChange[] }> {
+  const edits = files.flatMap(({ path, edits }) =>
+    edits.map((edit) => ({ turn_id: edit.turnId, path })),
+  );
+  const response = await authFetch(
+    `/api/chat/threads/${encodeURIComponent(threadId)}/net-changes`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ edits, latest_reply: latestReply }),
+    },
+  );
+  return parseJsonOrThrow(response);
 }
 
 export type SaveChatProjectOptions = {
   reuseExisting?: boolean;
+  serverPath?: string;
 };
 
 export async function saveChatProject(
@@ -1580,7 +1753,8 @@ export async function saveChatProject(
     body: JSON.stringify({
       ...project,
       ...(nativePathLease ? { nativePathLease } : {}),
-      ...(nativePathLease && options.reuseExisting ? { reuseExisting: true } : {}),
+      ...(options.reuseExisting ? { reuseExisting: true } : {}),
+      ...(options.serverPath ? { serverPath: options.serverPath } : {}),
     }),
   });
   const saved = await parseJsonOrThrow<ProjectRecord>(response);
@@ -1590,7 +1764,7 @@ export async function saveChatProject(
 
 export async function updateChatProject(
   projectId: string,
-  patch: Partial<ProjectRecord>,
+  patch: ProjectPatch,
 ): Promise<ProjectRecord> {
   const response = await authFetch(
     `/api/chat/projects/${encodeURIComponent(projectId)}`,
@@ -1605,7 +1779,6 @@ export async function updateChatProject(
   return project;
 }
 
-/** A null lease reverts to Studio's folder; the user's folder is never moved or deleted. */
 export async function setChatProjectWorkingFolder(
   projectId: string,
   nativePathLease: string | null,
@@ -1657,7 +1830,7 @@ export async function getProjectFolderAccess(): Promise<{
   return { serverPath: body?.serverPath === true };
 }
 
-/** Member thread ids whose sandbox still holds files, from the route. */
+/** Returns member thread ids whose sandbox still holds files. */
 export async function deleteChatProject(
   projectId: string,
   args: { deleteFiles?: boolean } = {},
@@ -1696,50 +1869,282 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
   return new Set(confirmedMessageIdsByThread.get(threadId));
 }
 
-export async function listChatMessages(
-  threadId: string,
-): Promise<MessageRecord[]> {
-  const response = await authFetch(
-    `/api/chat/threads/${encodeURIComponent(threadId)}/messages`,
-  );
-  if (response.status === 404) return [];
-  const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
-  confirmChatMessages(threadId, data.messages);
-  return data.messages;
+// WebKit takes seconds to receive one very large answer, and the page stands still meanwhile.
+const MESSAGES_PAGE_BYTES = 4_000_000;
+
+type MessagesPage = {
+  messages: MessageRecord[];
+  digests?: string[];
+  more?: boolean;
+  at?: { revision: number; source: string };
+};
+type MessagesRead = Pick<MessagesPage, "messages" | "at">;
+
+type HeldMessages = Map<string, { digest: string; message: MessageRecord }>;
+
+const heldByThread = new Map<string, HeldMessages>();
+let heldInSession = 0;
+// An export reads every chat, which would otherwise all stay in memory.
+const MAX_HELD_CHATS = 4;
+
+/** Read in pages, so its server is not an older one. */
+export function isLongChat(threadId: string): boolean {
+  return heldByThread.has(threadId);
 }
 
-/**
- * Batch fetch; falls back to per-thread listChatMessages on 404/405 from older servers.
- * view "search" trims messages to what the search index reads; older backends ignore it.
- */
-export async function batchListChatMessages(
+function hold(messages: HeldMessages, page: MessagesPage): void {
+  page.messages.forEach((message, i) => {
+    messages.set(message.id, { digest: page.digests?.[i] ?? "", message });
+  });
+}
+
+function keepHeld(threadId: string, messages: HeldMessages, session: number): void {
+  if (session !== getAuthSessionEpoch()) return;
+  heldByThread.delete(threadId);
+  heldByThread.set(threadId, messages);
+  if (heldByThread.size > MAX_HELD_CHATS) heldByThread.delete(heldByThread.keys().next().value!);
+}
+
+async function parseMessagesPage<T extends MessagesPage>(response: Response): Promise<T> {
+  const page = await parseJsonOrThrow<T>(response);
+  if (page == null) {
+    throw Object.assign(new Error("The chat history response was incomplete."), {
+      unslothTransportFailure: true,
+    });
+  }
+  const revision = response.headers?.get(CHAT_REVISION_HEADER);
+  const source = response.headers?.get(CHAT_SOURCE_HEADER);
+  if (source && revision && Number.isSafeInteger(Number(revision))) {
+    page.at = { revision: Number(revision), source };
+  }
+  return page;
+}
+
+async function fetchAllMessages(threadId: string): Promise<MessagesPage | null> {
+  const response = await authFetch(`/api/chat/threads/${encodeURIComponent(threadId)}/messages`);
+  return response.status === 404 ? null : parseMessagesPage<MessagesPage>(response);
+}
+
+/** Null: no such chat, or not on this server. */
+async function* messagePages(threadId: string): AsyncGenerator<MessagesPage | null> {
+  const url = `/api/chat/threads/${encodeURIComponent(threadId)}/messages`;
+  const askAfter = (after: string) =>
+    authFetch(`${url}:after`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ after, pageBytes: MESSAGES_PAGE_BYTES }),
+    });
+  let asked = authFetch(`${url}?pageBytes=${MESSAGES_PAGE_BYTES}`);
+  for (;;) {
+    const response = await asked;
+    // 405: the page's own catch-all GET route matches the address.
+    if (response.status === 404 || response.status === 405) {
+      yield null;
+      return;
+    }
+    const after = response.headers?.get(CHAT_AFTER_HEADER);
+    const next = after ? askAfter(decodeURIComponent(after)) : undefined;
+    // This page may fail before anyone waits for the next one.
+    next?.catch(() => undefined);
+    const page = await parseMessagesPage<MessagesPage>(response);
+    yield page;
+    const last = page.messages.at(-1);
+    if (!page.more || !last) return;
+    asked = next ?? askAfter(last.id);
+  }
+}
+
+async function readChangedMessages(threadId: string, messages: HeldMessages): Promise<MessagesRead | null> {
+  for (;;) {
+    const known = Object.fromEntries(Array.from(messages, ([id, { digest }]) => [id, digest]));
+    const response = await authFetch(
+      `/api/chat/threads/${encodeURIComponent(threadId)}/messages:changed`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ known, pageBytes: MESSAGES_PAGE_BYTES }),
+      },
+    );
+    if (!response.ok) return null;
+    const page = await parseMessagesPage<MessagesPage & { ids: string[] }>(response);
+    hold(messages, page);
+    if (page.more) continue;
+    const order = new Set(page.ids);
+    for (const id of [...messages.keys()]) if (!order.has(id)) messages.delete(id);
+    const found = page.ids.flatMap((id) => messages.get(id)?.message ?? []);
+    return found.length === page.ids.length ? { messages: found, at: page.at } : null;
+  }
+}
+
+async function readMessages(threadId: string): Promise<MessagesRead> {
+  const session = getAuthSessionEpoch();
+  if (heldInSession !== session) heldByThread.clear();
+  heldInSession = session;
+  const held = heldByThread.get(threadId);
+  if (held) {
+    // Its own copy: the late answer of another read must not land in this one.
+    const messages = new Map(held);
+    const changed = await readChangedMessages(threadId, messages);
+    if (changed) {
+      keepHeld(threadId, messages, session);
+      return changed;
+    }
+  }
+  heldByThread.delete(threadId);
+  const messages: HeldMessages = new Map();
+  let first: MessagesPage | undefined;
+  let same = true;
+  for await (const page of messagePages(threadId)) {
+    if (!page) return (first && (await fetchAllMessages(threadId))) ?? { messages: [] };
+    // An older server ignores the query and sends everything, without `more`.
+    if (!first && !page.more) return page;
+    first ??= page;
+    hold(messages, page);
+    same &&= first.at !== undefined && page.at?.revision === first.at.revision;
+  }
+  const read = same
+    ? { messages: Array.from(messages.values(), ({ message }) => message), at: first?.at }
+    : await readChangedMessages(threadId, messages);
+  if (read) keepHeld(threadId, messages, session);
+  return read ?? (await fetchAllMessages(threadId)) ?? { messages: [] };
+}
+
+export async function listChatMessages(
+  threadId: string,
+  options: { onRevision?: (revision: number, source: string) => void } = {},
+): Promise<MessageRecord[]> {
+  const { messages, at } = await readMessages(threadId);
+  confirmChatMessages(threadId, messages);
+  if (at) options.onRevision?.(at.revision, at.source);
+  // Callers reorder the list and set fields on its records.
+  return messages.map((message) => ({ ...message }));
+}
+
+type MessagesBatch = {
+  messagesByThreadId: Record<string, MessageRecord[]>;
+  revisions?: Record<string, string> | null;
+  rest?: string[];
+  after?: string | null;
+};
+
+async function fetchMessagesBatch(
   threadIds: string[],
-  options: { view?: "search" } = {},
-): Promise<Map<string, MessageRecord[]>> {
-  const out = new Map<string, MessageRecord[]>();
-  if (threadIds.length === 0) return out;
+  options: {
+    view?: "search";
+    knownRevisions?: Record<string, string>;
+    pageBytes?: number;
+    after?: string | null;
+  },
+): Promise<MessagesBatch> {
   const response = await authFetch("/api/chat/messages:batch", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(
-      options.view ? { threadIds, view: options.view } : { threadIds },
-    ),
+    body: JSON.stringify({ threadIds, ...options }),
   });
   if (response.status === 404 || response.status === 405) {
     const per = await Promise.all(
       threadIds.map(async (id) => [id, await listChatMessages(id)] as const),
     );
-    for (const [id, msgs] of per) out.set(id, msgs);
-    return out;
+    return { messagesByThreadId: Object.fromEntries(per) };
   }
-  const data = await parseJsonOrThrow<{
-    messagesByThreadId: Record<string, MessageRecord[]>;
-  }>(response);
+  return parseJsonOrThrow<MessagesBatch>(response);
+}
+
+export async function batchListChatMessages(
+  threadIds: string[],
+): Promise<Map<string, MessageRecord[]>> {
+  const out = new Map<string, MessageRecord[]>();
+  if (threadIds.length === 0) return out;
+  const data = await fetchMessagesBatch(threadIds, {});
   for (const id of threadIds) {
     out.set(id, data.messagesByThreadId[id] ?? []);
     confirmChatMessages(id, out.get(id) ?? []);
   }
   return out;
+}
+
+export interface ChatSearchMessages {
+  /** Omits threads still at their known revision. */
+  messages: Map<string, MessageRecord[]>;
+  revisions: Map<string, string>;
+}
+
+export async function batchListChatSearchMessages(
+  threadIds: string[],
+  known: ReadonlyMap<string, string>,
+  obsolete = () => false,
+): Promise<ChatSearchMessages> {
+  const messages = new Map<string, MessageRecord[]>();
+  const revisions = new Map<string, string>();
+  if (threadIds.length === 0) return { messages, revisions };
+  const knownRevisions: [string, string][] = [];
+  for (const id of threadIds) {
+    const revision = known.get(id);
+    if (revision !== undefined) knownRevisions.push([id, revision]);
+  }
+  const knownThreads = Object.fromEntries(knownRevisions);
+  let asked = threadIds;
+  let after: string | null | undefined;
+  while (asked.length > 0 && !obsolete()) {
+    const data = await fetchMessagesBatch(asked, {
+      view: "search",
+      knownRevisions: knownThreads,
+      pageBytes: MESSAGES_PAGE_BYTES,
+      after,
+    });
+    const rest = data.rest ?? [];
+    for (const id of asked) {
+      const list = data.messagesByThreadId[id];
+      if (!list && rest.includes(id)) continue;
+      const revision = data.revisions?.[id];
+      const goesOn = Boolean(after) && id === asked[0];
+      const begun = goesOn ? messages.get(id) : undefined;
+      if (goesOn && revision !== revisions.get(id)) {
+        // Written to between its pages: left out, the caller reads it on its own.
+        messages.delete(id);
+        revisions.delete(id);
+        continue;
+      }
+      if (typeof revision === "string") revisions.set(id, revision);
+      if (!list && typeof revision === "string" && revision === known.get(id)) {
+        continue;
+      }
+      messages.set(id, begun ? begun.concat(list ?? []) : list ?? []);
+      confirmChatMessages(id, list ?? []);
+    }
+    asked = rest;
+    after = data.after;
+    if (after && !messages.has(asked[0])) {
+      asked = asked.slice(1);
+      after = undefined;
+    }
+  }
+  return { messages, revisions };
+}
+
+interface TermMatches {
+  userThreadIds: string[];
+  otherThreadIds: string[];
+}
+
+export async function searchChatMessages(
+  terms: string[],
+  signal: AbortSignal,
+  threadIds?: string[],
+): Promise<TermMatches[]> {
+  const matches: TermMatches[] = [];
+  const batchSize = 64;
+  for (let i = 0; i < terms.length; i += batchSize) {
+    signal.throwIfAborted();
+    const response = await authFetch("/api/chat/messages:search", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ terms: terms.slice(i, i + batchSize), threadIds }),
+      signal,
+    });
+    matches.push(...(await parseJsonOrThrow<{ matches: TermMatches[] }>(response)).matches);
+  }
+  return matches;
 }
 
 export async function batchCountChatMessages(
@@ -1771,18 +2176,17 @@ export async function getChatMessage(
   return message;
 }
 
-/** Set by routes/chat_history.py; exposed through the CORS middleware in main.py. */
+/** Must match routes/chat_history.py and CORS in main.py. */
 const CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind";
 const CONFLICT_KIND_PROTECTED = "protected";
 const CONFLICT_KIND_MISSING = "missing";
 
-/** The server owns this message and rejects every save; callers must stop, not back off. */
+/** Callers must stop saving this message, not back off. */
 export class ChatMessageProtectedError extends Error {
   readonly messageId: string;
   readonly threadId: string;
 
   constructor(threadId: string, messageId: string, detail?: string) {
-    // Keep the server's wording: a manual edit surfaces this text to the user.
     super(detail || `Message ${messageId} is server-managed and cannot be edited`);
     this.name = "ChatMessageProtectedError";
     this.threadId = threadId;
@@ -1813,13 +2217,11 @@ export async function saveChatMessage(
     },
     [message.threadId],
   );
-  // Two failures share this status: a protected message, where the autosave must stop, and a
-  // thread-id collision, which the caller must see. Only the header separates them.
+  // 409: protected message or thread-id collision; only the header tells.
   if (
     response.status === 409 &&
     response.headers?.get(CONFLICT_KIND_HEADER) === CONFLICT_KIND_PROTECTED
   ) {
-    // Read here, not in parseJsonOrThrow: a body is single-use.
     const body = await response.json().catch(() => null);
     throw new ChatMessageProtectedError(
       message.threadId,
@@ -1829,7 +2231,6 @@ export async function saveChatMessage(
   }
   const savedMessage = await parseJsonOrThrow<MessageRecord>(response);
   confirmChatMessages(message.threadId, [message]);
-  // Only the per-chunk streaming autosave coalesces; manual edits publish at once.
   notifyChatHistoryUpdated({
     savedMessageThreadId: message.threadId,
     coalesce: options.coalesce === true,
@@ -1844,15 +2245,14 @@ export async function syncChatMessages(
     pruneMissing?: boolean;
     deletedMessageIds?: string[];
     echo?: boolean;
-    /** Ids of messages left out because already stored; the backend refuses the save if it lacks one. */
+    /** Ids omitted as already stored; the backend refuses the save if it lacks one. */
     storedMessageIds?: string[];
   } = {},
 ): Promise<MessageRecord[]> {
-  // Deletes always echo: publishForkBoundary reads the stored rows back.
-  const skipEcho =
-    options.echo === false &&
-    options.pruneMissing !== true &&
-    (options.deletedMessageIds?.length ?? 0) === 0;
+  const deletes =
+    options.pruneMissing === true || (options.deletedMessageIds?.length ?? 0) > 0;
+  const readBack = deletes && isLongChat(threadId);
+  const skipEcho = readBack || (options.echo === false && !deletes);
   const response = await threadWriteFetch(
     `/api/chat/threads/${encodeURIComponent(threadId)}/messages${skipEcho ? "?echoMessages=false" : ""}`,
     {
@@ -1874,23 +2274,18 @@ export async function syncChatMessages(
     throw new ChatMessagesMissingError(threadId);
   }
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
-  confirmChatMessages(threadId, skipEcho ? messages : data.messages);
-  // Pruning deletes messages, which other tabs must see immediately, so it does not coalesce.
+  // The delete is stored: a failed read must not report it as failed.
+  const stored = readBack
+    ? await listChatMessages(threadId).catch(() => messages)
+    : skipEcho ? messages : data.messages;
+  confirmChatMessages(threadId, stored);
   notifyChatHistoryUpdated({
-    savedMessageThreadId: (skipEcho ? messages : data.messages).length ? threadId : undefined,
+    savedMessageThreadId: stored.length ? threadId : undefined,
     coalesce: options.pruneMissing !== true,
   });
-  // An older backend ignores the flag and echoes as before; either answer resolves the same.
-  return skipEcho ? messages : data.messages;
+  return stored;
 }
 
-export async function countBackendChats(): Promise<number> {
-  const response = await authFetch("/api/chat/count");
-  const data = await parseJsonOrThrow<{ count: number }>(response);
-  return data.count;
-}
-
-/** Thread ids whose sandbox still holds files, passed through from the route. */
 export async function clearBackendChats(
   options: {
     notify?: boolean;
@@ -1915,6 +2310,7 @@ export async function clearBackendChats(
     deletedThreadIds?: string[];
     sandboxes_kept?: string[];
   }>(response);
+  heldByThread.clear();
   if (options.notify !== false) {
     notifyChatHistoryUpdated();
   }
@@ -1978,10 +2374,8 @@ export async function buildBackendChatExport(
   return data;
 }
 
-// Server-side legacy-Dexie import ledger, so a studio.db wipe keeps the import recoverable.
 export async function listChatImportLedger(): Promise<Set<string>> {
   const response = await authFetch("/api/chat/import-ledger");
-  // Old backends act as an empty ledger; syncChatMessages upserts prevent duplicates.
   if (response.status === 404 || response.status === 405) return new Set();
   const data = await parseJsonOrThrow<{ threadIds: string[] }>(response);
   return new Set(data.threadIds);
@@ -1990,7 +2384,7 @@ export async function listChatImportLedger(): Promise<Set<string>> {
 export interface RecordChatImportLedgerResult {
   accepted: number;
   inserted: number;
-  // False on old backends so the caller does not poison the localStorage perf hint.
+  // False on old backends, to not poison the localStorage hint.
   supported: boolean;
 }
 
@@ -2072,7 +2466,6 @@ export async function browseFolders(
   if (showHidden) params.set("show_hidden", "true");
   if (!modelHints) params.set("model_hints", "false");
   const qs = params.toString();
-  // Forward the signal so a cancelled navigation also cancels the server-side walk.
   const response = await authFetch(
     `/api/models/browse-folders${qs ? `?${qs}` : ""}`,
     signal ? { signal } : undefined,
@@ -2110,36 +2503,25 @@ export async function listGgufVariants(
 export interface KvCacheEstimate {
   kv_bytes: number | null;
   weights_bytes: number | null;
-  /** Host / disk lookup tables, part of weights_bytes but never on the GPU; null when none. */
+  /** In weights_bytes but never on the GPU. */
   lookup_table_bytes?: number | null;
   native_context: number | null;
-  /** Extra MTP draft reserve; null for ngram or a model with no MTP head. */
   spec_bytes: number | null;
-  /** Context the estimate was computed at, which is the native length when the request omitted one. */
   n_ctx: number | null;
-  /** Vision projector bytes at worst-case VRAM multiple; null when absent or disabled. */
   projector_bytes: number | null;
-  /** True when the configured speculative mode attaches a drafter the route did not price (dspark/
-   *  dflash, and Auto where it promotes to one). The total is then a floor, not an answer. */
+  /** An unpriced drafter makes the total only a floor. */
   spec_unpriced: boolean;
-  /** The share of kv_bytes llama.cpp keeps in HOST heap rather than on the card: the SWA checkpoint
-   *  snapshots. Included in kv_bytes, so a VRAM figure has to subtract it. */
+  /** Host-heap share of kv_bytes; VRAM figures must subtract it. */
   kv_checkpoint_bytes: number | null;
-  /** The share of spec_bytes no shorter context can reduce, being the separate drafter's resident
-   *  weights. Auto-fit softening must not cover it. */
+  /** Drafter weights within spec_bytes; auto-fit softening must not cover them. */
   spec_fixed_bytes: number | null;
-  /** Planner compute buffers reserved on top of weights and cache; scale with slots and batch. */
   compute_bytes: number | null;
-  /** The planner's complete GPU-resident figure, and its everything-total. */
   gpu_bytes: number | null;
   total_bytes: number | null;
-  /** What still lands on the card at the shortest context: the share no context reduction can recover. */
   gpu_floor_bytes: number | null;
-  /** False only when the loader is free to shrink the context to fit. An inherited
-   *  LLAMA_ARG_CTX_SIZE is kept, not fitted. */
+  /** False only if the loader may shrink context; inherited LLAMA_ARG_CTX_SIZE is kept. */
   context_is_pinned: boolean | null;
-  /** An inherited LLAMA_ARG_DEVICE confines the launch to the cards it names, so an aggregate VRAM
-   *  budget describes a pool it will not open. */
+  /** Inherited LLAMA_ARG_DEVICE confines the launch to its named cards. */
   inherited_device_pin: boolean | null;
 }
 
@@ -2147,23 +2529,16 @@ export interface KvCacheEstimateOptions {
   cacheTypeKv?: string | null;
   nParallel?: number | null;
   speculativeType?: string | null;
-  /** --spec-draft-n-max; a Hybrid Mamba target keeps one rollback state per drafted token, which
-   *  dominates its reserve. */
   specDraftNMax?: number | null;
-  /** Draft KV dtype, quantized independently of the main cache. */
   specDraftCacheType?: string | null;
-  /** --ctx-checkpoints; each adds an SWA snapshot per slot. */
   ctxCheckpoints?: number | null;
   nBatch?: number | null;
   nUbatch?: number | null;
-  /** Tensor mode replicates buffers on every device in the pool. */
   tensorParallel?: boolean | null;
-  /** Vision off frees the projector, so it is not charged. */
   disableVision?: boolean;
   signal?: AbortSignal;
 }
 
-/** Omit `nCtx` to size against the model's own context length; the response says which. */
 export async function estimateKvCache(
   repoId: string,
   quant: string,
@@ -2186,17 +2561,16 @@ export async function estimateKvCache(
   const params = new URLSearchParams({ repo_id: repoId, quant });
   if (nCtx && nCtx > 0) params.set("n_ctx", String(nCtx));
   if (cacheTypeKv) params.set("cache_type_kv", cacheTypeKv);
-  // Send any positive value including 1: omission means the server's multi-slot default.
+  // Send 1 too: omission means the server's multi-slot default.
   if (nParallel && nParallel > 0) params.set("n_parallel", String(nParallel));
   if (speculativeType) params.set("speculative_type", speculativeType);
-  // Zero is a real choice for both of these, so they are sent whenever set rather than when truthy.
+  // Zero is valid for both: no truthiness test.
   if (specDraftNMax != null && specDraftNMax >= 0)
     params.set("spec_draft_n_max", String(specDraftNMax));
   if (specDraftCacheType)
     params.set("spec_draft_cache_type", specDraftCacheType);
   if (ctxCheckpoints != null && ctxCheckpoints >= 0)
     params.set("ctx_checkpoints", String(ctxCheckpoints));
-  // Compute buffers scale with these; omitting them underprices a raised config.
   if (nBatch && nBatch > 0) params.set("n_batch", String(nBatch));
   if (nUbatch && nUbatch > 0) params.set("n_ubatch", String(nUbatch));
   if (tensorParallel) params.set("tensor_parallel", "true");
@@ -2273,7 +2647,6 @@ function classifyStructuredDeltaContent(content: unknown): {
   return { hasAssistantContent, hasReasoningContent };
 }
 
-/** Detects a reasoning-only length stop; shared by the direct stream and durable chat runs. */
 export function createReasoningOnlyLengthCheck({
   cap,
   contextLength,
@@ -2289,15 +2662,16 @@ export function createReasoningOnlyLengthCheck({
   let terminalFinishReason: string | null = null;
   let sawAssistantContent = false;
   let sawReasoningContent = false;
-  // Needed to tell the walls apart: a Max Tokens below context did not necessarily stop it.
   let promptTokens: number | null = null;
   let windowCount: number | null = null;
-  // Anthropic's explicit model_context_window_exceeded signal.
   let providerReportedWindow = false;
+  let endedByStudio = false;
 
   return {
     observe(chunk: unknown) {
       if (!chunk || typeof chunk !== "object") return;
+      const { repeating, token_limit } = chunk as OpenAIChatChunk;
+      endedByStudio ||= repeating === true || token_limit === true;
       const {
         reasoning_checkpoint,
         usage: parsedUsage,
@@ -2343,10 +2717,11 @@ export function createReasoningOnlyLengthCheck({
       if (
         terminalFinishReason === "length" &&
         !checkpoint &&
+        !endedByStudio &&
         sawReasoningContent &&
         !sawAssistantContent
       ) {
-        // Backend substitutes the context length for Max Tokens "Max", so equal means unset.
+        // Backend sends Max Tokens "Max" as context length: equal means unset.
         throw new GenerationLengthError(
           providerReportedWindow
             ? "context_window"
@@ -2366,14 +2741,13 @@ export function createReasoningOnlyLengthCheck({
 const RESUMABLE_STREAM_HEADER = "X-Unsloth-Resumable-Stream";
 const RESUME_WINDOW_MS = 10 * 60_000;
 
-/** getRandomValues, not randomUUID: plain-http LAN pages are not a secure context. */
+/** Plain-http LAN pages lack randomUUID: not secure contexts. */
 export function newResumableStreamId(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** authFetch marks a request that never reached the backend instead of rethrowing the TypeError. */
 function isTransportFailure(error: unknown): boolean {
   return (
     error instanceof TypeError ||
@@ -2381,12 +2755,11 @@ function isTransportFailure(error: unknown): boolean {
   );
 }
 
-/** The rest of a dropped stream, "ended" once the server says it was read to its end, else null. */
 async function resumeChatStream(
   streamId: string,
   offset: number,
   signal: AbortSignal,
-  // A POST lost while queued (e.g. behind a model load) is not reserved yet, so its 404 is not final.
+  // Queued POSTs aren't reserved yet: their 404 isn't final.
   notYetReserved = false,
   deadline = Date.now() + RESUME_WINDOW_MS,
 ): Promise<ReadableStreamDefaultReader<Uint8Array> | "ended" | null> {
@@ -2410,11 +2783,9 @@ async function resumeChatStream(
 export async function* streamChatCompletions(
   payload: OpenAIChatCompletionsRequest,
   signal: AbortSignal,
-  /** Served context window for length-stop attribution; null or omitted when unknown. */
   loadedContextLength?: number | null,
   kvCacheHint = false,
   options?: {
-    /** A dropped connection reattaches; the server keeps generating, so `stop` ends it on Stop or giving up. */
     resumable?: { id: string; stop: () => void };
     useChatModel?: boolean;
   },
@@ -2434,7 +2805,6 @@ export async function* streamChatCompletions(
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          // Opt into UI control frames; the endpoint defaults to a clean OpenAI stream.
           "X-Unsloth-Events": "1",
           ...chatModelHeader(payload, options?.useChatModel),
           ...(streamId ? { [RESUMABLE_STREAM_HEADER]: streamId } : {}),
@@ -2442,13 +2812,16 @@ export async function* streamChatCompletions(
         body: JSON.stringify(payload),
         signal,
       },
-      // A resent POST would start a second generation; a lost response is recovered by reattaching.
+      // A resent POST starts a second generation.
       streamId ? { retryNetworkErrors: false } : undefined,
     );
 
     if (!response.ok) {
       const body = await response.json().catch(() => null);
-      throw new Error(parseErrorText(response.status, body));
+      const message = parseErrorText(response.status, body);
+      throw isTokenLimitError(body?.error)
+        ? new TokenLimitReachedError(message)
+        : new Error(message);
     }
 
     if (!response.body) {
@@ -2470,14 +2843,12 @@ export async function* streamChatCompletions(
   const decoder = new TextDecoder();
   let buffer = "";
   let completed = false;
-  // EOF without `[DONE]` or a finish_reason chunk means the stream was cut mid-generation.
   let sawTerminalSignal = false;
   let received = 0;
   let resumedAt: number | null = null;
   let deadline = 0;
   const reattach = async (): Promise<boolean | "ended"> => {
     if (!streamId) return "ended";
-    // A resumed stream cut again before any byte backs off and keeps its deadline.
     if (resumedAt === received) await new Promise((resolve) => setTimeout(resolve, 1_000));
     else deadline = Date.now() + RESUME_WINDOW_MS;
     const next = await resumeChatStream(streamId, received, signal, false, deadline);
@@ -2499,7 +2870,6 @@ export async function* streamChatCompletions(
       try {
         chunk = await reader.read();
       } catch (error) {
-        // A dropped socket rejects with TypeError: treat it as a cut stream.
         if (!signal.aborted && error instanceof TypeError) {
           if ((await reattach()) === true) continue;
           throw new StreamInterruptedError();
@@ -2508,7 +2878,7 @@ export async function* streamChatCompletions(
       }
       const { done, value } = chunk;
       if (done) {
-        // A proxy can close a stream cleanly mid-reply, and a tool loop sends a finish_reason per round.
+        // A clean close may be a proxy cut; finish_reason also ends tool rounds.
         const reattached = await reattach();
         if (reattached === true) continue;
         if (!reattached || !sawTerminalSignal) {
@@ -2545,65 +2915,19 @@ export async function* streamChatCompletions(
 
         const parsed = JSON.parse(dataText) as
           | OpenAIChatChunk
-          | { type?: string; content?: string; error?: { message?: string } };
+          | { type?: string; content?: string; error?: StreamErrorFrame };
         if ("error" in parsed && parsed.error) {
-          throw new Error(parsed.error.message || "Stream error");
+          const error = new ProviderStreamError(parsed.error);
+          throw isTokenLimitError(parsed.error)
+            ? new TokenLimitReachedError(error.message)
+            : error;
         }
-        if ("type" in parsed && parsed.type === "skill_load") {
-          yield { _toolEvent: skillLoadCardEvent(parsed) } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if ("type" in parsed && parsed.type === "admission_status") {
-          yield { _admissionStatus: parsed } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if ("type" in parsed && parsed.type === "tool_status") {
-          yield {
-            _toolStatus: parsed.content ?? "",
-          } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if ("type" in parsed && parsed.type === "diffusion_frame") {
-          yield {
-            _diffusionFrame: parsed,
-          } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if (
-          "type" in parsed &&
-          (parsed.type === "tool_start" ||
-            parsed.type === "tool_end" ||
-            parsed.type === "tool_output" ||
-            parsed.type === "tool_args" ||
-            parsed.type === "tool_model_note" ||
-            parsed.type === "tool_approved")
-        ) {
-          yield { _toolEvent: parsed } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if (
-          parsed &&
-          typeof parsed === "object" &&
-          "type" in parsed &&
-          parsed.type === "reasoning_summary"
-        ) {
-          yield {
-            _reasoningDurationMs: (parsed as { duration_ms?: number })
-              .duration_ms,
-          } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        // A tool loop's context as it hands off to a tool, so the meter moves mid-turn.
-        if ("type" in parsed && parsed.type === "context_usage") {
-          yield { _contextUsage: parsed } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if ("type" in parsed && parsed.type === "generation_progress") {
-          yield { _generationProgress: parsed } as unknown as OpenAIChatChunk;
+        const chunk = normalizeChatGenerationChunkPayload(parsed);
+        if (chunk !== parsed) {
+          yield chunk as OpenAIChatChunk;
           continue;
         }
         lengthCheck.observe(parsed);
-        // finish_reason is a valid terminal signal for providers that close without a [DONE] sentinel.
         const finishReason = (
           parsed as { choices?: Array<{ finish_reason?: string | null }> }
         ).choices?.[0]?.finish_reason;
@@ -2615,7 +2939,7 @@ export async function* streamChatCompletions(
     }
   } finally {
     signal.removeEventListener("abort", stopStream);
-    // Abort only on early exit: cancelling after [DONE] can mark a finished request cancelled.
+    // Cancel after [DONE] may mark a finished request cancelled.
     if (!completed) {
       if (!signal.aborted) stopStream();
       try {
@@ -2635,7 +2959,6 @@ function chatModelHeader(
   return { "X-Unsloth-Chat-Model": useChatModel ? "1" : "0" };
 }
 
-/** One non-streamed local completion's text; a failure throws the server's message, else `${failure} (status)`. */
 export async function completeChat(
   payload: Omit<OpenAIChatCompletionsRequest, "stream">,
   options: { signal?: AbortSignal; failure: string },
@@ -2645,7 +2968,7 @@ export async function completeChat(
     signal: options.signal,
     headers: {
       "Content-Type": "application/json",
-      // A speech model would echo the prompt back as content; refuse instead.
+      // Speech models would echo the prompt as content.
       "X-Unsloth-Require-Text": "1",
       ...chatModelHeader(payload),
     },

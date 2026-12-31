@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Opens the file chooser. Call from a click handler (needs user activation). */
+/** Needs user activation. */
 export function openFilePicker(
   accept: string,
   onFiles: (files: File[]) => void,

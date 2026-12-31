@@ -1,8 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// The POST only starts a background load; the notice settles from load-progress. Two loading
-// announcements per load are deliberate: before the POST, and after the arbiter evicts.
+// Two loading announcements per load are deliberate: before the POST and after eviction.
 class FakeWindow extends EventTarget {}
 
 const originalWindow = (globalThis as { window?: unknown }).window;
@@ -289,7 +289,7 @@ test("a long but healthy download is never abandoned", async () => {
 
 const STALL_MS = 400;
 
-/** One poll run; healthy for `healthyAfterMs`, then unreadable. Timed in ms, not read counts. */
+/** Healthy for `healthyAfterMs`, then unreadable. */
 async function settlingRun(healthyAfterMs: number): Promise<{
   totalMs: number;
   resetAtMs: number | null;
@@ -328,7 +328,7 @@ test("a healthy read resets the stall window", async (t) => {
   const run = await settlingRun(STALL_MS / 2);
   assert.ok(run.resetAtMs !== null, "the fixture never got to report progress");
 
-  // The deadline is checked at poll boundaries, so subtract the observed gap; a huge gap voids the run.
+  // The deadline is checked at poll boundaries, so subtract the gap; a huge gap voids the run.
   if (run.maxGapMs > STALL_MS / 8) {
     t.skip(
       `runner stalled ${run.maxGapMs}ms mid-loop, which is too close to the ` +

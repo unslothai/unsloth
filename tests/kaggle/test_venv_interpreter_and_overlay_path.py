@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pin the venv interpreter, and name the overlay site-packages so dill pickles by reference."""
-
 from __future__ import annotations
 
 import pathlib
@@ -20,7 +18,6 @@ from kaggle_t4_ci import build_kernel, legs  # noqa: E402
 
 
 def _driver_source() -> str:
-    """The driver as the kernel will actually run it, overlays included."""
     names = ("default", "canary")
     payloads = {
         f"t4_{legs.LEGS[n].name}.ipynb": build_kernel.build_payload_notebook(
@@ -38,8 +35,7 @@ def _driver_source() -> str:
 
 
 def test_the_venv_is_built_on_the_drivers_own_interpreter():
-    """`--system-site-packages` on a different python version is a silent
-    no-op, so the flag alone is not the guard. The interpreter is."""
+    """--system-site-packages is a silent no-op on a different Python, so pin the interpreter."""
     source = _driver_source()
     body = source.split("def _make_venv(")[1].split("def run_one(")[0]
     cmd = re.search(r"venv_cmd = \[([^\]]*)\]", body)
@@ -53,13 +49,11 @@ def test_the_venv_is_built_on_the_drivers_own_interpreter():
 
 
 def test_the_system_site_flag_is_still_passed():
-    """The pin does not replace it: without inheritance the whole stack resolves from PyPI."""
     body = _driver_source().split("def _make_venv(")[1].split("def run_one(")[0]
     assert '"--system-site-packages"' in body
 
 
 def test_the_resulting_python_version_is_REPORTED():
-    """A venv on the wrong interpreter is invisible unless its python version is reported."""
     body = _driver_source().split("def _make_venv(")[1].split("def run_one(")[0]
     sentinel = body.split("_VENV ")[1]
     assert '"python"' in sentinel, (
@@ -72,7 +66,6 @@ def test_the_resulting_python_version_is_REPORTED():
 
 
 def _overlay_dir_from_generated_source() -> pathlib.Path:
-    """Evaluates the driver's generated _ov_dir expression, so the rule fails if that expression changes."""
     source = _driver_source()
     line = [ln.strip() for ln in source.splitlines() if ln.strip().startswith("_ov_dir = ")]
     assert len(line) == 1, f"expected one _ov_dir assignment, found {len(line)}"
@@ -86,7 +79,6 @@ def _overlay_dir_from_generated_source() -> pathlib.Path:
 
 
 def test_the_overlay_lands_where_dill_will_pickle_by_reference():
-    """Real dill `_is_builtin_module` on the overlay path; a stand-in pyarrow only needs `__file__`."""
     dill_dill = pytest.importorskip("dill._dill")
     ov = _overlay_dir_from_generated_source()
 
@@ -100,10 +92,8 @@ def test_the_overlay_lands_where_dill_will_pickle_by_reference():
 
 
 def test_the_mutation_this_rule_exists_for_is_actually_caught():
-    """Negative control: the rule must not pass just because dill answers True for everything."""
     dill_dill = pytest.importorskip("dill._dill")
     before = types.ModuleType("pyarrow")
-    # The old --target path: neither under a sys prefix nor named site-packages.
     before.__file__ = "/tmp/t4ci_venvs/overlay_t4_Default/pyarrow/__init__.py"
     assert not dill_dill._is_builtin_module(before), (
         "dill no longer distinguishes the two paths, so the fix above may have "
@@ -112,7 +102,7 @@ def test_the_mutation_this_rule_exists_for_is_actually_caught():
 
 
 def test_the_path_is_not_merely_a_string_containing_site_packages():
-    """The overlay --target must end in site-packages, or dill still reads modules by value."""
+    """dill pickles modules by value unless the --target ends in site-packages."""
     ov = _overlay_dir_from_generated_source()
     assert ov.name == "site-packages", (
         f"the overlay --target is {ov}, whose last component is {ov.name!r}; "
@@ -121,7 +111,6 @@ def test_the_path_is_not_merely_a_string_containing_site_packages():
 
 
 def test_the_overlay_target_flag_uses_that_directory():
-    """The path can be right and unused. This is the link between them."""
     source = _driver_source()
     install = source.split('"--target", str(_ov_dir)')
     assert len(install) == 2, (

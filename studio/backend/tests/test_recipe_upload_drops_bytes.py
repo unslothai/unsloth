@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An unstructured seed upload waiting for text extraction must not hold its bytes in memory."""
-
 import asyncio
 import gc
 import weakref
@@ -11,7 +9,7 @@ from routes.data_recipe import seed
 
 
 class _Bytes:
-    """Stands in for the uploaded bytes: weak-referenceable, sized like a real upload."""
+    """Weak-referenceable stand-in for the uploaded bytes."""
 
     def __len__(self):
         return 500 * 1024 * 1024

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A chat teardown must drop the CHAT claim, or every other account sees a phantom resident."""
+"""A chat teardown must drop the CHAT claim, or other accounts see a phantom resident."""
 
 import asyncio
 import sys
@@ -40,8 +40,6 @@ def client_for(account):
 
 
 class FakeLlama:
-    """Only the surface /unload and /status read; teardown flips residency like the real one."""
-
     def __init__(self):
         self.is_active = True
         self.is_loaded = True
@@ -95,7 +93,7 @@ def test_manual_unload_releases_chat_ownership(chat_resident, accounts):
     response = bob_status(accounts)
     assert response.status_code == 200, response.text
     body = response.json()
-    # 'yours' is the load-bearing key: the hidden mask also has an empty 'loaded'.
+    # The hidden mask also has an empty 'loaded', so check 'yours'.
     assert "yours" not in body, f"phantom resident after unload: {body}"
     assert body.get("loaded") == [], f"phantom resident after unload: {body}"
     assert body.get("active_model") is None, body
@@ -104,7 +102,6 @@ def test_manual_unload_releases_chat_ownership(chat_resident, accounts):
 
 
 def arm_the_idle_loop(monkeypatch):
-    """Everything the idle loop reads, set so one tick unloads."""
     monkeypatch.setattr(llama_keepwarm, "_is_idle", lambda ttl: True)
     monkeypatch.setattr(llama_keepwarm, "_note_activity", lambda: None)
     monkeypatch.setattr(
@@ -115,7 +112,6 @@ def arm_the_idle_loop(monkeypatch):
 
 
 def test_only_the_yours_key_separates_the_two_answers(chat_resident, accounts):
-    """Pin the masked body, since an empty loaded list also reads as a free GPU and hides a phantom."""
     assert gpu_arbiter.current_owner() == gpu_arbiter.CHAT
     assert bob_status(accounts).json() == {"loaded": [], "loading": [], "yours": False}
 
@@ -123,7 +119,6 @@ def test_only_the_yours_key_separates_the_two_answers(chat_resident, accounts):
 def test_a_torn_down_backend_does_not_yet_mean_a_released_claim(
     chat_resident, accounts, monkeypatch
 ):
-    """Between unload and release the claim is still held, so a status read there sees the mask."""
     arm_the_idle_loop(monkeypatch)
 
     reached_release = threading.Event()
@@ -173,7 +168,7 @@ def test_idle_auto_unload_releases_chat_ownership(chat_resident, accounts, monke
         task = asyncio.ensure_future(llama_keepwarm.idle_unload_loop(poll_seconds = 0.01))
         for _ in range(500):
             await asyncio.sleep(0.01)
-            # Wait for the claim release, not just unloaded: the claim is dropped several awaits later.
+            # The claim is dropped several awaits after unload, so wait for both.
             if chat_resident.unloaded and gpu_arbiter.current_owner() is None:
                 break
         task.cancel()
@@ -188,7 +183,6 @@ def test_idle_auto_unload_releases_chat_ownership(chat_resident, accounts, monke
     response = bob_status(accounts)
     assert response.status_code == 200, response.text
     body = response.json()
-    # 'yours' is the load-bearing key: the hidden mask also has an empty 'loaded'.
     assert "yours" not in body, f"phantom resident after idle unload: {body}"
     assert body.get("loaded") == [], f"phantom resident after idle unload: {body}"
     assert body.get("active_model") is None, body

@@ -81,7 +81,7 @@ test("nothing that can cover a native page renders inside the thread", () => {
   assert.match(native, /for \(const element of outsideThread(?:<HTMLElement>)?\(selector\)\)/);
   assert.match(native, /for \(const dock of outsideThread\(\s*"\.chat-full-view-dock, \.chat-full-view-dock-minimized, \[data-native-inset\]",\s*\)\)/);
   assert.doesNotMatch(native, /document\.querySelectorAll/, "a document-wide scan walked every message of a long thread on each 300 ms recheck, about 10 ms a time beside a native page");
-  for (const wrapper of ["dialog", "sheet", "alert-dialog", "popover", "dropdown-menu", "select", "tooltip", "hover-card", "context-menu", "combobox", "menubar"]) {
+  for (const wrapper of ["dialog", "sheet", "alert-dialog", "popover", "dropdown-menu", "select", "tooltip", "hover-card", "context-menu", "combobox"]) {
     assert.match(readSrc(`components/ui/${wrapper}.tsx`), /Portal/, `${wrapper} renders into a portal`);
   }
   assert.match(readSrc("components/assistant-ui/image.tsx"), /createPortal\(\s*<button[\s\S]*?data-slot="image-zoom-overlay"[\s\S]*?document\.body,?\s*\)/, "the image zoom overlay leaves the thread");

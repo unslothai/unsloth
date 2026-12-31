@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qsl, urlsplit
 
-from core.inference.mcp_client import parse_stdio_command
 from core.inference.mcp_config_import import ParsedMcpEntry, parse_mcp_config
 
 _REVISION_KEY = secrets.token_bytes(32)
@@ -29,6 +28,23 @@ def _app_data(name: str) -> Path:
     if sys.platform == "win32":
         return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / name
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / name
+
+
+def _claude_desktop_config() -> Path:
+    folders = [_app_data("Claude")]
+    if sys.platform == "win32":
+        local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        # The claude.ai download, then the Microsoft Store build.
+        packages = ("Claude_pzs8sxrjxfjjc", "AnthropicPBC.Claude_fnn82j28hfe8t")
+        moved = [local / "Claude-Data" / package for package in packages]
+        folders[:0] = [
+            local / "Packages" / package / "LocalCache" / "Roaming" / "Claude"
+            for package in packages
+        ]
+        # Once Claude has moved to Claude-Data it ignores the older files left behind.
+        folders = [folder for folder in moved if os.path.isdir(folder)] or folders
+    paths = [folder / "claude_desktop_config.json" for folder in folders]
+    return next((path for path in paths if os.path.isfile(path)), paths[-1])
 
 
 def _codex_servers(config: dict, warnings: list[str]) -> dict:
@@ -84,7 +100,7 @@ def _sources() -> dict[str, tuple[str, Path]]:
     claude_config = Path(claude).expanduser() / ".claude.json" if claude else home / ".claude.json"
     return {
         "claude-code": ("Claude Code", claude_config),
-        "claude-desktop": ("Claude", _app_data("Claude") / "claude_desktop_config.json"),
+        "claude-desktop": ("Claude", _claude_desktop_config()),
         "cursor": ("Cursor", home / ".cursor" / "mcp.json"),
         "codex": ("Codex", codex / "config.toml"),
     }
@@ -265,12 +281,10 @@ def replacement_revision(revision: str, row: dict) -> str:
 
 
 def _target(entry: ParsedMcpEntry) -> str:
-    """Enough to recognise the server, never its arguments, path, query or credentials."""
+    """Never its other arguments, path, query or credentials."""
     if entry.is_stdio:
-        try:
-            return Path(parse_stdio_command(entry.url)[0]).name
-        except (ValueError, IndexError):
-            return ""
+        from core.inference.mcp_paste import program
+        return program(entry.url, True)
     return urlsplit(entry.url).hostname or ""
 
 
@@ -282,7 +296,7 @@ def discover(env, warnings: list[str], sources: dict[str, str]):
             for name, spec in config["mcpServers"].items():
                 try:
                     entries, errors = parse_local({name: spec}, env)
-                    if errors:
+                    if errors or entries[0].missing:
                         warnings.append(
                             f"{app} · {name} could not be imported. Check variables and supported options."
                         )

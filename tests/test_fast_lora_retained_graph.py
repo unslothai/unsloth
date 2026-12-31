@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""Fused LoRA backward over a retained graph: the SwiGLU backward writes df / de over the saved e / g and
-dX may reuse X, so a second traversal (retain_graph = True, or two autograd.grad calls on one forward)
-read overwritten activations. Each traversal must match an fp64 eager oracle, and an ordinary single
-backward must keep reusing the saved buffers (no extra allocation)."""
+"""SwiGLU backward overwrites saved e / g and dX may reuse X, so a second traversal must not reuse them."""
 
 import json
 import os
@@ -255,7 +252,7 @@ def test_retained_traversal_keeps_saved_input(results):
 
 
 def test_single_backward_still_reuses_buffers(results):
-    # Without retain_graph the SwiGLU backward writes into the saved e / g, and dX into X when inplace.
+    # Without retain_graph, SwiGLU backward writes into saved e / g, and dX into X when inplace.
     bad = []
     for key, r in results[1].items():
         if "retain0" not in key:

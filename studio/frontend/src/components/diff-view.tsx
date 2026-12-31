@@ -14,6 +14,7 @@ import { type WatchNear, watchNear } from "@/hooks/watch-near";
 import { useT } from "@/i18n";
 import {
   ChevronDownStandardIcon,
+  ChevronUpDownStandardIcon,
   ChevronUpStandardIcon,
 } from "@/lib/chevron-icons";
 import {
@@ -32,7 +33,6 @@ import {
 } from "@/lib/diff-rows";
 import { cn } from "@/lib/utils";
 import { markedPieces, wordRanges } from "@/lib/word-diff";
-import { UnfoldMoreIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { HighlightResult } from "@streamdown/code";
 import {
@@ -92,7 +92,6 @@ const Rows = memo(function Rows({
   onOpen: ((at: number) => void) | null;
 }) {
   const t = useT();
-  // No-break spaces, so a long word wraps as if the number were in a column of its own.
   const number = (value: number | null) =>
     digits
       ? `${`${value ?? ""}`.padStart(digits + 1, "\u00a0")}\u00a0\u00a0`
@@ -271,7 +270,7 @@ function Gap({
                 ? ChevronUpStandardIcon
                 : at < 0
                   ? ChevronDownStandardIcon
-                  : UnfoldMoreIcon
+                  : ChevronUpDownStandardIcon
             }
             strokeWidth={1.75}
             className="size-4 shrink-0"

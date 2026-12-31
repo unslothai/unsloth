@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""#3459: a DDP rank on its own card gets no dispatch hooks; one process on a non-default card (#5068) keeps them."""
+"""#3459: DDP ranks get no dispatch hooks; one cuda:N process (#5068) keeps them."""
 
 import types
 

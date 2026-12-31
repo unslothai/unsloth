@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Drops text-encoder decoder layers and an unread head after the last hidden state encode_prompt
-reads; outputs bit-identical; any surprise keeps the full encoder; kill
-UNSLOTH_DIFFUSION_TE_TRUNCATE=0"""
+"""Drops decoder layers and a head that encode_prompt never reads; UNSLOTH_DIFFUSION_TE_TRUNCATE=0 disables."""
 
 from __future__ import annotations
 
@@ -44,8 +42,7 @@ _MODULE_INTERNALS = frozenset(
         "forward",
     }
 )
-# Shared with the replaced layer: transformers >= 5 installs hidden-state recorders once per model as forward hooks,
-# so sharing keeps restored layers and passthrough slots recording.
+# transformers >= 5 installs hidden-state recorders once per model as forward hooks; share the layer's hooks.
 _SHARED_HOOK_DICTS = (
     "_forward_hooks",
     "_forward_hooks_with_kwargs",
@@ -63,8 +60,7 @@ def is_passthrough(module: Any) -> bool:
 
 @lru_cache(maxsize = None)
 def _passthrough_class(layer_cls: type) -> type:
-    """Weightless identity subclass of ``layer_cls`` with the same name, so output recorders treat it as the layer.
-    Cached per class (stable dynamo type guard)."""
+    """Keeps the layer's class name so output recorders match it; cached for a stable dynamo type guard."""
     import torch
 
     def forward(self, *args: Any, **kwargs: Any) -> Any:
@@ -257,7 +253,7 @@ def _bytes_of(modules: list) -> int:
 
 
 def probe_consumption(pipe: Any, encode_kwargs: Optional[dict] = None) -> dict:
-    """Returns ``{attr: {"layers": N, "last_consumed": L, "head_consumed": bool}}``; always restores, raises on failure."""
+    """Always restores the encoders; raises on failure."""
     import torch
 
     targets: list[_Target] = []
@@ -397,7 +393,6 @@ def probe_consumption(pipe: Any, encode_kwargs: Optional[dict] = None) -> dict:
 
 
 def apply_truncation(pipe: Any, plan: dict) -> dict:
-    """Swap dead slots for passthroughs and an unread head for ``NoLogitsHead``; returns per-encoder savings."""
     from .diffusion_text_encoder_trim import _no_logits_head_class
 
     report: dict = {}
@@ -474,8 +469,7 @@ def _preloaded(encoder: Any) -> Optional[dict]:
 
 
 def _preload_disagreements(pipe: Any, plan: Optional[dict]) -> list:
-    """Encoders built without their tail whose probe verdict does not confirm it: no verdict, a stack that reads
-    nothing, or a read at or past the first slot that was never loaded."""
+    """Preloaded encoders whose probe gives no verdict, reads nothing, or reads a slot that was never loaded."""
     bad = []
     for attr in _TEXT_ENCODER_ATTRS:
         encoder = getattr(pipe, attr, None)
@@ -512,7 +506,7 @@ def _probe_candidates(pipe: Any) -> set:
 
 
 def _cached_plan(pipe: Any, family: Optional[str]) -> tuple[Optional[dict], Optional[dict]]:
-    """``(fingerprint, stored plan)``; either is None on a miss, an unkeyable pipeline or the cache switched off."""
+    """Returns (fingerprint, stored plan); either is None on a miss, an unkeyable pipeline or a disabled cache."""
     try:
         from . import diffusion_te_truncate_cache as cache
 
@@ -552,10 +546,7 @@ def truncate_text_encoders(
     encode_kwargs: Optional[dict] = None,
     family: Optional[str] = None,
 ) -> dict:
-    """Probe + apply. Any failure keeps every encoder whole and returns ``{"skipped": reason}``.
-    The generic probe's verdict is reused from disk when nothing it depends on changed (diffusion_te_truncate_cache).
-    An encoder built without its tail (diffusion_te_preload) the verdict does not confirm is reloaded whole first and
-    probed again; only a reload that cannot happen raises, as that encoder would encode wrongly."""
+    """Failures keep encoders whole; raises only when an unconfirmed preloaded encoder cannot be reloaded."""
     if pipe is None:
         return {"skipped": "no pipeline"}
     if not truncate_enabled():
@@ -598,7 +589,7 @@ def truncate_text_encoders(
             logger.warning("diffusion.text_encoder: dead-tail truncation failed (%s)", exc)
         return {"skipped": f"apply: {exc}", "plan": plan}
     for attr in report:
-        # Confirmed by the probe: the whole-reload closure (and the load arguments it holds) is no longer needed.
+        # The probe confirmed the truncation, so free the reload closure and the load arguments it holds.
         encoder = getattr(pipe, attr, None)
         if encoder is not None and "_unsloth_te_full_reload" in vars(encoder):
             delattr(encoder, "_unsloth_te_full_reload")

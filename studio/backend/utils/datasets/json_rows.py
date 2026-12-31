@@ -3,8 +3,11 @@
 
 """datasets types a JSON file from its first block, so a later row adding a key fails the whole load."""
 
+import hashlib
 import json
 import os
+import time
+import uuid
 
 _CHUNK_ROWS = 10_000
 _CHUNK_BYTES = 16 << 20
@@ -36,7 +39,7 @@ def _row_chunks(path, size = _CHUNK_ROWS):
 
 
 def json_rows_features(files):
-    """One schema every row of ``files`` fits (missing keys become nulls), or None if none does."""
+    """One schema fitting every row (missing keys become nulls), or None."""
     import pyarrow as pa
     from datasets import Features
 
@@ -79,7 +82,6 @@ def head_rows(path, count):
 
 
 def timestamps_as_strings(data_type):
-    """``data_type`` with every timestamp, at any depth, read as the string written."""
     import pyarrow as pa
 
     if isinstance(data_type, pa.Schema):
@@ -101,20 +103,98 @@ def _rows(files):
             yield from rows
 
 
-def json_rows_dataset(files, cache_dir = None):
-    """Every row of ``files`` as parsed by ``json``, so strings stay strings; None if no schema fits."""
-    from datasets import Dataset
+def _file_states(files):
+    stats = [os.stat(path) for path in files]
+    return [
+        (str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)
+        for path, stat in zip(files, stats)
+    ]
 
+
+def _saved_features(files, cache_dir):
+    """json_rows_features, saved beside the prepared rows: it parses every row."""
+    import datasets
+    import pyarrow as pa
+    from datasets import Features
+    from utils.datasets.cache_safe import PREPARATION_VERSION
+
+    started = time.time_ns()
+    try:
+        states = _file_states(files)
+    except OSError:
+        return json_rows_features(files)
+    key = repr((states, PREPARATION_VERSION, pa.__version__, datasets.__version__))
+    name = f"schema-{hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:32]}"
+    folder = os.path.join(cache_dir or datasets.config.HF_DATASETS_CACHE, "generator")
+    path = os.path.join(folder, name)
+
+    def read(data):
+        if hashlib.sha256(data[32:]).digest() != data[:32]:
+            raise ValueError("damaged schema file")
+        return Features.from_arrow_schema(pa.ipc.read_schema(pa.py_buffer(data[32:])))
+
+    try:
+        with open(path, "rb") as file:
+            return read(file.read())
+    except (OSError, ValueError, TypeError, KeyError, pa.ArrowException):
+        pass
     features = json_rows_features(files)
+    # A write within the clock's resolution of our first look would leave the same times.
+    settled = all(started - max(state[2:4]) > 2_000_000_000 for state in states)
+    if features is None or not settled or _file_states(files) != states:
+        return features
+    part = f"{path}.{uuid.uuid4().hex}"
+    try:
+        schema = features.arrow_schema.serialize().to_pybytes()
+        data = hashlib.sha256(schema).digest() + schema
+        if repr(read(data)) == repr(features):
+            os.makedirs(folder, exist_ok = True)
+            with open(part, "wb") as file:
+                file.write(data)
+            os.replace(part, path)
+    except (OSError, ValueError, TypeError, KeyError, pa.ArrowException):
+        # Saving is only for speed.
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+    return features
+
+
+def json_rows_dataset(files, cache_dir = None):
+    from datasets import Dataset
+    from utils.datasets.cache_safe import PREPARATION_VERSION
+
+    features = _saved_features(files, cache_dir)
     if features is None:
         return None
-    # Size and mtime key the cache, so an edited file is reread.
-    stats = [(str(path), os.stat(path).st_size, os.stat(path).st_mtime_ns) for path in files]
+    # These key the cache, so an edited file or a raised version is reread.
+    stats = [
+        (str(path), os.stat(path).st_size, os.stat(path).st_mtime_ns, PREPARATION_VERSION)
+        for path in files
+    ]
     return Dataset.from_generator(
         _rows,
         features = features,
         cache_dir = cache_dir,
         gen_kwargs = {"files": stats},
-        # Long-context rows: a 1000-row writer batch held ~0.5 GB where the json loader held none.
+        # A large writer batch of long-context rows holds too much RAM.
         writer_batch_size = 100,
+    )
+
+
+def json_rows_in_memory(files):
+    from datasets import Dataset, concatenate_datasets
+
+    features = json_rows_features(files)
+    if features is None:
+        return None
+    chunks = (rows for path in files for rows in _row_chunks(path))
+    return concatenate_datasets(
+        [
+            Dataset.from_dict(
+                {name: [row.get(name) for row in rows] for name in features}, features = features
+            )
+            for rows in chunks
+        ]
     )

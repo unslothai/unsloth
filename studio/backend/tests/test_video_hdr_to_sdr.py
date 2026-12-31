@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import functools
+import gc
 import io
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -170,12 +171,12 @@ def test_cached_training_latents_follow_the_conversion(tmp_path, monkeypatch):
 
 
 def test_an_hlg_tag_in_the_frame_data_alone_is_converted_and_keyed(tmp_path):
-    from core.training.diffusion_h3_trainer import _hdr_key
+    from core.training.diffusion_h3_trainer import _reading_key
 
     path = _clip(tmp_path / "c.mp4", 14, codec = "libx265")
     expected = np.array([row[1] for row in _CHART])
     assert np.abs(_bands(_READERS["restyle"](path)) - expected).max() <= 6
-    assert _hdr_key(path) == (f"sdr{HLG}",)
+    assert _reading_key(path) == (f"sdr{HLG}",)
 
 
 def _stream(transfer):
@@ -214,13 +215,13 @@ def test_a_stream_without_tags_is_left_alone():
 
 @pytest.mark.parametrize("reader", _READERS)
 def test_an_ffmpeg_without_the_filter_reads_the_coded_values(tmp_path, monkeypatch, reader):
-    from core.training.diffusion_h3_trainer import _hdr_key
+    from core.training.diffusion_h3_trainer import _reading_key
 
     path = _clip(tmp_path / "c.mp4", HLG, audio = reader == "h3_training")
     monkeypatch.setenv(HDR_TO_SDR_ENV, "0")
     coded = _pixels(_READERS[reader](path))
     monkeypatch.delenv(HDR_TO_SDR_ENV)
-    assert _hdr_key(path)
+    assert _reading_key(path)
 
     def missing(*_args):
         raise ValueError("no filter 'haldclut'")
@@ -230,7 +231,7 @@ def test_an_ffmpeg_without_the_filter_reads_the_coded_values(tmp_path, monkeypat
     monkeypatch.setattr(video_color, "_hdr_graph", missing)
     video_color._idle_graph.clear()
     np.testing.assert_array_equal(_pixels(_READERS[reader](path)), coded)
-    assert _hdr_key(path) == ()
+    assert _reading_key(path) == ("rgb",)
 
 
 def test_a_large_frame_is_not_kept_alive():
@@ -238,3 +239,53 @@ def test_a_large_frame_is_not_kept_alive():
     assert len(video_color._idle_graph) == 1
     sdr_image(Image.new("RGB", (3840, 2160)), _stream(HLG))
     assert not video_color._idle_graph
+
+
+def _live_graphs():
+    return sum(issubclass(type(o), av.filter.Graph) for o in gc.get_objects())
+
+
+@pytest.fixture
+def _no_collector():
+    video_color._idle_graph.clear()
+    gc.collect()
+    gc.disable()
+    yield
+    gc.enable()
+
+
+def _hdr(index):
+    sdr_image(Image.new("RGB", ((64, 48), (48, 64))[index % 2]), _stream(HLG))
+
+
+def _h3_padding(index):
+    VM.h3_video_frame_rgb(av.VideoFrame((50, 70)[index % 2], 32, "yuv420p"))
+
+
+@pytest.mark.parametrize("use", [_hdr, _h3_padding])
+def test_frames_of_changing_size_leave_no_filter_graph_behind(_no_collector, use):
+    before = _live_graphs()
+    for index in range(12):
+        use(index)
+    assert _live_graphs() <= before + 1
+
+
+@pytest.mark.parametrize("filters", [["haldclut"], ["no such filter"]])
+def test_a_graph_that_fails_is_not_left_behind(_no_collector, filters):
+    before = _live_graphs()
+    for _ in range(3):
+        with pytest.raises(Exception), video_color.filter_graph() as graph:
+            graph.add_buffer(width = 64, height = 48, format = "rgb24", time_base = 1)
+            for name in filters:
+                graph.add(name)
+        del graph
+    assert _live_graphs() == before
+
+
+def test_a_gif_export_leaves_no_filter_graph_behind(tmp_path, _no_collector):
+    if not video_gallery._gif_palette_supported():
+        pytest.skip("no palette filters")
+    path = _clip(tmp_path / "c.mp4", 1, 1)
+    before = _live_graphs()
+    assert video_gallery._transcode_gif(path).startswith(b"GIF8")
+    assert _live_graphs() == before

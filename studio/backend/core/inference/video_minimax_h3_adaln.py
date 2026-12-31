@@ -1,29 +1,31 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 AdaLN. Curve form: apply_h3_adaln_curve runs between from_config and load_state_dict; no SiLU; raw
-timestep indexes the table, linearly interpolated as the reference does; b_curve = b_dense + W_dense @ mean.
-Dense form: install_h3_reference_temb rounds the time embedding to the compute dtype before the SiLU."""
-
 from __future__ import annotations
 
+import os
 import types
+from pathlib import Path
 from typing import Any, Optional
 
-# Three modalities x six chunks; mirrors MINIMAX_H3_MODALITY_NUM, hardcoded to avoid diffusers.
+# Mirrors diffusers' MINIMAX_H3_MODALITY_NUM.
 MINIMAX_H3_MODALITY_NUM = 3
 
-# Metadata keys the offline prequant builder bakes into a curve-form checkpoint.
 ADALN_FORM_KEY = "adaln_form"
 ADALN_CURVE_FORM = "curve"
 CURVE_DIM_KEY = "curve_dim"
 CURVE_GRID_KEY = "curve_grid"
-# Dtype of the block stack; see `_curve_modulation_forward` for why chunks are cast to it.
 ADALN_OUT_DTYPE_KEY = "adaln_out_dtype"
+
+H3_TIME_EMBED_DIM = 2688
+H3_MODULATION_LORA_ENV = "UNSLOTH_H3_INT8_MODULATION_LORA"
+_TIME_EMBEDDER_FILE = "diffusion_pytorch_model-00001-of-00014.safetensors"
+_TIME_EMBEDDER_LAYERS = ("linear_1.weight", "linear_1.bias", "linear_2.weight", "linear_2.bias")
+# Either released time embedder fits a hosted table to 2e-5, so this cannot tell a wrong ``component``.
+_TIME_BASIS_TOLERANCE = 1e-3
 
 
 def _resolve_torch_dtype(name: Any) -> Any:
-    """Maps bfloat16 to torch.bfloat16; unknown names return None rather than guess a precision."""
     if not isinstance(name, str) or not name:
         return None
     import torch
@@ -33,17 +35,142 @@ def _resolve_torch_dtype(name: Any) -> Any:
 
 
 def is_curve_checkpoint(metadata: Any) -> bool:
-    """True only for a curve-form checkpoint that declares its form; a table alone is not enough."""
     if not isinstance(metadata, dict):
         return False
     if metadata.get(ADALN_FORM_KEY) != ADALN_CURVE_FORM:
         return False
-    # Both dimensions are required: without them the reshape would have to guess the basis rank.
     return bool(metadata.get(CURVE_DIM_KEY)) and bool(metadata.get(CURVE_GRID_KEY))
 
 
+def h3_modulation_lora_enabled() -> bool:
+    return (os.environ.get(H3_MODULATION_LORA_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def h3_curve_table(transformer: Any) -> Any:
+    return getattr(getattr(transformer, "time_embedder", None), "table", None)
+
+
+def _time_basis_path(table_bytes: bytes, component: str) -> Optional[Path]:
+    import hashlib
+
+    try:
+        from utils.paths.storage_roots import cache_root
+    except ImportError:
+        return None
+    name = f"{component}-{hashlib.sha256(table_bytes).hexdigest()}.npy"
+    return cache_root() / "minimax_h3_time_basis" / name
+
+
+def _released_time_embedder(component: str) -> dict:
+    import json
+    import struct
+
+    import torch
+    from huggingface_hub import try_to_load_from_cache
+
+    from hub.utils.gguf_header_delta import hub_range_fetcher
+    from utils.hf_cache_settings import active_hf_hub_cache
+
+    from .diffusion_prequant import _LOCAL_FILES_ONLY
+
+    filename = f"{component}/{_TIME_EMBEDDER_FILE}"
+    names = {name: f"time_embedder.{name}" for name in _TIME_EMBEDDER_LAYERS}
+    for repo_id in ("unsloth/MiniMax-H3", "MiniMaxAI/MiniMax-H3"):
+        cached = try_to_load_from_cache(repo_id, filename, cache_dir = active_hf_hub_cache())
+        if isinstance(cached, str):
+            from safetensors import safe_open
+            with safe_open(cached, framework = "pt", device = "cpu") as f:
+                return {name: f.get_tensor(key).double() for name, key in names.items()}
+    if _LOCAL_FILES_ONLY.get():
+        raise ConnectionError("this load reads local files only")
+    # The mirror is public: a stored token that expired must not refuse it.
+    fetch = hub_range_fetcher("unsloth/MiniMax-H3", filename, False)
+    start = 8 + struct.unpack("<Q", fetch(0, 7))[0]
+    header = json.loads(fetch(8, start - 1))
+    out = {}
+    for name, key in names.items():
+        first, last = header[key]["data_offsets"]
+        raw = bytearray(fetch(start + first, start + last - 1))
+        dtype = getattr(torch, {"F32": "float32", "BF16": "bfloat16"}[header[key]["dtype"]])
+        out[name] = torch.frombuffer(raw, dtype = dtype).reshape(header[key]["shape"]).double()
+    return out
+
+
+def _fit_time_basis(table: Any, embedder: dict) -> tuple:
+    import torch
+    from diffusers.models.embeddings import Timesteps
+
+    silu = torch.nn.functional.silu
+    times = torch.linspace(0, 1, table.shape[0])
+    freqs = Timesteps(256, flip_sin_to_cos = True, downscale_freq_shift = 0)(times).double()
+    hidden = silu(freqs @ embedder["linear_1.weight"].T + embedder["linear_1.bias"])
+    want = silu(hidden @ embedder["linear_2.weight"].T + embedder["linear_2.bias"])
+    rows = torch.cat([table.double(), torch.ones(table.shape[0], 1, dtype = torch.float64)], 1)
+    basis = torch.linalg.lstsq(rows, want).solution
+    return basis.float(), float((rows @ basis - want).norm() / want.norm())
+
+
+def h3_time_basis(table: Any, component: str) -> Any:
+    """Rows X with silu(time embedding) = [table row, 1] @ X, for the released embedder of ``component``."""
+    import numpy as np
+    import torch
+
+    table = table.detach().to("cpu", torch.float32).contiguous()
+    path = _time_basis_path(table.numpy().tobytes(), component)
+    shape = (table.shape[1] + 1, H3_TIME_EMBED_DIM)
+    if path is not None:
+        try:
+            kept = np.load(path, allow_pickle = False)
+            if kept.shape == shape and np.isfinite(kept).all():
+                return torch.from_numpy(kept).float()
+        except (OSError, ValueError, EOFError):
+            pass
+    try:
+        embedder = _released_time_embedder(component)
+    except Exception as exc:
+        raise ValueError(
+            "This LoRA adapts MiniMax-H3's modulation layers, which needs 32 MB of the released model once, and "
+            f"they could not be read ({type(exc).__name__}). Connect to the internet and load again, or load with "
+            "transformer_quant 'none'."
+        ) from exc
+    basis, error = _fit_time_basis(table, embedder)
+    if not error < _TIME_BASIS_TOLERANCE:
+        raise ValueError(
+            "This LoRA adapts MiniMax-H3's modulation layers, and this Unsloth version does not know the pruned "
+            "modulation of the denoiser file. Update Unsloth, or load with transformer_quant 'none'."
+        )
+    _keep_time_basis(path, basis.numpy())
+    return basis
+
+
+def _keep_time_basis(path: Optional[Path], basis: Any) -> None:
+    if path is None:
+        return
+    import secrets
+
+    import numpy as np
+
+    part = path.with_name(f"{path.name}.{secrets.token_hex(4)}.part")
+    try:
+        path.parent.mkdir(parents = True, exist_ok = True)
+        with open(part, "wb") as f:
+            np.save(f, basis)
+        os.replace(part, path)
+    except OSError:
+        part.unlink(missing_ok = True)
+
+
+def fold_modulation_lora(a: Any, basis: Any) -> Any:
+    return a.float() @ basis.t()
+
+
 def _curve_modulation_forward(self: Any, temb: Any) -> tuple:
-    """Curve-form adaLN, no SiLU; cast chunks to stream dtype (float32 breaks matmul) while modality axis is explicit (torch 2.12-2.14 Inductor illegal access)."""
+    """No SiLU in curve form; the explicit modality axis avoids a torch 2.12-2.14 Inductor illegal access."""
     temb = self.linear(temb.to(self.linear.weight.dtype))
     temb = temb.view(-1, MINIMAX_H3_MODALITY_NUM, 6 * self.hidden_size)
     out_dtype = getattr(self, "_unsloth_adaln_out_dtype", None)
@@ -54,7 +181,7 @@ def _curve_modulation_forward(self: Any, temb: Any) -> tuple:
 
 
 def _curve_norm_out_forward(self: Any, hidden_states: Any, temb: Any, timestep_indices: Any) -> Any:
-    """Curve-form final adaLN, no SiLU; no cast down, as the float32 output heads expect promotion."""
+    """No SiLU, and no cast down: the float32 output heads expect promotion."""
     shift, scale = self.linear(temb.to(self.linear.weight.dtype)).chunk(2, dim = -1)
     hidden_states = self.norm(hidden_states)
     return hidden_states * (1.0 + scale.index_select(0, timestep_indices)) + shift.index_select(
@@ -63,14 +190,13 @@ def _curve_norm_out_forward(self: Any, hidden_states: Any, temb: Any, timestep_i
 
 
 def _build_curve_time_embedder(curve_grid: int, curve_dim: int) -> Any:
-    """Curve-form timestep embedder: interpolates the table, clamping so t=1.0 stays in bounds."""
     import torch
     from torch import nn
 
     class _MiniMaxH3CurveTimeEmbedder(nn.Module):
         def __init__(self) -> None:
             super().__init__()
-            # Persistent: this IS the checkpoint's `time_embedder.table`; float32 like the reference.
+            # Persistent: this is the checkpoint's `time_embedder.table`.
             self.register_buffer("table", torch.empty(curve_grid, curve_dim, dtype = torch.float32))
             # Forward reads linear_1.weight.dtype; a non-persistent stand-in keeps strict=True exact.
             self.linear_1 = nn.Module()
@@ -81,7 +207,6 @@ def _build_curve_time_embedder(curve_grid: int, curve_dim: int) -> Any:
         def forward(self, timestep: Any) -> Any:
             table = self.table
             grid = table.shape[0]
-            # Out-of-range timesteps clamp to the curve's ends rather than extrapolating.
             pos = timestep.to(torch.float32).clamp(0.0, 1.0) * (grid - 1)
             i0 = pos.floor().long().clamp(max = grid - 2)
             return torch.lerp(table[i0], table[i0 + 1], (pos - i0).unsqueeze(1))
@@ -90,9 +215,7 @@ def _build_curve_time_embedder(curve_grid: int, curve_dim: int) -> Any:
 
 
 def _passthrough_time_proj() -> Any:
-    """Raw timestep feeds curve embedder; Timesteps is parameter-free, so no state keys change."""
     from torch import nn
-
     class _MiniMaxH3RawTimestep(nn.Module):
         def forward(self, timestep: Any) -> Any:
             return timestep
@@ -105,7 +228,7 @@ def apply_h3_adaln_curve(
     metadata: Any,
     logger: Any = None,
 ) -> bool:
-    """Must run between from_config and load_state_dict; an odd model raises rather than half-converting."""
+    """Must run between from_config and load_state_dict."""
     if not is_curve_checkpoint(metadata):
         return False
 
@@ -123,7 +246,6 @@ def apply_h3_adaln_curve(
         )
 
     def _reshape(linear: Any, where: str) -> Any:
-        # Rebuild as a float32 Linear on the real device (not meta); assign=True then fills it.
         if not isinstance(linear, nn.Linear):
             raise ValueError(f"MiniMax-H3 curve conversion expected a Linear at {where}.")
         import torch
@@ -139,7 +261,7 @@ def apply_h3_adaln_curve(
         if proj is None:
             raise ValueError(f"MiniMax-H3 curve conversion: block {index} has no `adaln_proj`.")
         proj.linear = _reshape(proj.linear, f"transformer_blocks.{index}.adaln_proj.linear")
-        # Plain attribute, not a buffer: keep it out of the state dict and `.to(device)`.
+        # Not a buffer: keep it out of the state dict and `.to(device)`.
         proj._unsloth_adaln_out_dtype = out_dtype
         # Bind per instance: the dense class is shared with dense loads in the same process.
         proj.forward = types.MethodType(_curve_modulation_forward, proj)
@@ -167,12 +289,11 @@ _REFERENCE_TEMB_MARK = "_unsloth_h3_reference_temb"
 
 
 def _dense_compute_dtype(transformer: Any) -> Any:
-    """Dense time-embedding rounding dtype (AdaLN proj dtype); None unless a reduced float."""
     import torch
 
     blocks = getattr(transformer, "transformer_blocks", None) or ()
     first = blocks[0] if len(blocks) else None
-    # a quantized projection stores codes, so the text stream's dtype (the packed sequence's) decides then
+    # A quantized projection stores codes, so the text stream's dtype decides.
     for module in (
         getattr(getattr(first, "adaln_proj", None), "linear", None),
         getattr(transformer, "context_embedder", None),
@@ -188,8 +309,7 @@ def _dense_compute_dtype(transformer: Any) -> Any:
 
 
 def install_h3_reference_temb(transformer: Any, logger: Any = None) -> bool:
-    """Dense checkpoints round the time embedding to the compute dtype before AdaLN SiLU, as the
-    reference does (diffusers keeps float32); curve-form untouched; idempotent per instance."""
+    """The reference rounds the time embedding to the compute dtype before the SiLU."""
     embedder = getattr(transformer, "time_embedder", None)
     if embedder is None or getattr(embedder, _REFERENCE_TEMB_MARK, False):
         return embedder is not None
@@ -213,8 +333,6 @@ def install_h3_reference_temb(transformer: Any, logger: Any = None) -> bool:
 
 
 def h3_prepare_prequant_model(logger: Any = None) -> Any:
-    """Reshapes a curve-form model before load_state_dict; the loader builds it from the dense config."""
-
     def _prepare(transformer: Any, metadata: Optional[dict]) -> None:
         apply_h3_adaln_curve(transformer, metadata, logger = logger)
 

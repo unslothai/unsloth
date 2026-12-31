@@ -2,10 +2,12 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import * as React from "react";
+import { flushSync } from "react-dom";
 import * as RechartsPrimitive from "recharts";
 
 import { roundIfSingleLine } from "@/lib/tooltip-pill";
 import { cn } from "@/lib/utils";
+import { watchCanBeSeen } from "@/lib/watch-can-be-seen";
 
 const THEMES = { light: "", dark: ".dark" } as const;
 
@@ -35,6 +37,34 @@ function useChart() {
   return context;
 }
 
+function useCanBeSeen(ref: React.RefObject<HTMLElement | null>): boolean {
+  const [canBeSeen, setCanBeSeen] = React.useState(true);
+
+  React.useEffect(() => {
+    if (!ref.current) return;
+    return watchCanBeSeen(ref.current, (next) => {
+      // Show synchronously: a later frame would still have the old drawing.
+      if (next) flushSync(() => setCanBeSeen(true));
+      else setCanBeSeen(false);
+    });
+  }, [ref]);
+
+  return canBeSeen;
+}
+
+const DrawWhileSeen = React.memo(
+  function DrawWhileSeen({
+    children,
+  }: {
+    canBeSeen: boolean;
+    children: React.ReactNode;
+  }) {
+    return children;
+  },
+  (previous, next) =>
+    !next.canBeSeen || previous.children === next.children,
+);
+
 function ChartContainer({
   id,
   className,
@@ -54,6 +84,8 @@ function ChartContainer({
     width: number;
     height: number;
   } | null>(null);
+  const canBeSeen = useCanBeSeen(containerRef);
+  const context = React.useMemo(() => ({ config }), [config]);
 
   React.useEffect(() => {
     const element = containerRef.current;
@@ -114,7 +146,7 @@ function ChartContainer({
   }, []);
 
   return (
-    <ChartContext.Provider value={{ config }}>
+    <ChartContext.Provider value={context}>
       <div
         ref={containerRef}
         data-slot="chart"
@@ -134,7 +166,7 @@ function ChartContainer({
             minHeight={1}
             initialDimension={containerSize}
           >
-            {children}
+            <DrawWhileSeen canBeSeen={canBeSeen}>{children}</DrawWhileSeen>
           </RechartsPrimitive.ResponsiveContainer>
         ) : null}
       </div>

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A pick's recipe claim must settle on every exit, including cancel and eject. Source-level.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -31,7 +29,7 @@ for (const [page, source] of [
   });
 
   test(`${page}: every pick baselines supersession on itself`, () => {
-    // A second pick reuses the first's rollback object, so the counter is read outside the claim.
+    // A second pick reuses the rollback object, so read the counter outside the claim.
     const apply = source.slice(
       source.indexOf("ModelDefaults = useCallback("),
       source.indexOf("const recommended = defaultsFor(repoId);"),
@@ -70,6 +68,27 @@ for (const [page, source] of [
   });
 }
 
+test("closing Images at download consent keeps the recipe of the model Generate recalls", () => {
+  assert.match(IMAGES, /const planningPick = pickInFlight && busy !== "loading";/);
+  assert.match(IMAGES, /planningPick && !pickRecipeSuperseded\.current\?\.\(\)/);
+  assert.match(IMAGES, /useMediaGenerationPresets\(\{\s*deferRecipeSave,/);
+  assert.match(VIDEO, /useMediaGenerationPresets\(\{\s*deferRecipeSave,/);
+  const video = VIDEO.match(/const deferRecipeSave = useCallback\(\s*(\(\) => [^\n]*),\s*\[busy, pickOnTrial\]/)?.[1];
+  assert.ok(video);
+  const deferred = (pickOnTrial: boolean, busy: string | null, superseded: boolean) =>
+    new Function("pickOnTrial", "busy", "pickRecipeSuperseded", `return (${video})()`)(
+      pickOnTrial, busy, { current: () => superseded },
+    );
+  assert.equal(deferred(true, null, false), true);
+  assert.equal(deferred(true, "loading", false), false, "a started load saves its settings");
+  assert.equal(deferred(true, null, true), false, "a preset chosen after the pick is the user's own");
+  assert.equal(deferred(false, null, false), false);
+  // Both the 400 ms timer and the beforeunload flush write currentParams.
+  assert.match(HOOK, /if \(!deferRecipeSave\?\.\(\)\) latestSettingsRef\.current = settings;/);
+  assert.match(HOOK, /if \(!presetsReady \|\| deferRecipeSave\?\.\(\)\) \{\s*return;\s*\}\s*const timer/);
+  assert.match(HOOK, /\[deferRecipeSave, kind, presetsReady, queueWrite, settings\]/);
+});
+
 test("the form claim counter is readable, so a pick can tell it was superseded", () => {
   assert.match(HOOK, /const formClaimId = useCallback\(\(\) => formClaim\.current, \[\]\);/);
   assert.match(HOOK, /^\s+formClaimId,$/m, "and returned from the hook");
@@ -88,7 +107,7 @@ test("a preset write that failed gives its form claim back", () => {
 });
 
 test("state writes go out one at a time, newest last", () => {
-  // Concurrent PUTs land in arbitrary order and the store keeps the last.
+  // Concurrent PUTs land in any order and the store keeps the last.
   assert.match(
     HOOK,
     /inflightWriteRef\.current = inflightWriteRef\.current\s*\n?\s*\.catch\(\(\) => undefined\)\s*\n?\s*\.then\(write\);/,
@@ -125,7 +144,7 @@ test("a delete clears the selection even when a pick took the form meanwhile", (
 });
 
 test("a store with presets but no recipe still hydrates the library", () => {
-  // saved:false means recipe defaults, not that named presets are gone.
+  // saved:false means recipe defaults; named presets may still exist.
   assert.match(
     HOOK,
     /hydrateLocalSettings\("fresh", settings\.customPresets \?\? \[\]\)/,
@@ -135,7 +154,7 @@ test("a store with presets but no recipe still hydrates the library", () => {
 });
 
 test("video defers both status seeds to a preset picked during the load", () => {
-  // Duration and steps/guidance seed independently, so both must ask.
+  // Duration and steps/guidance seed separately, so both must ask.
   const asks = VIDEO.match(/pickRecipeSuperseded\.current\?\.\(\) \?\? false,/g) ?? [];
   assert.equal(asks.length, 2);
   const seed = VIDEO.slice(VIDEO.indexOf("const applyDefaults = shouldApplyModelDefaults("));

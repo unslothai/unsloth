@@ -1,8 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# The Intel XPU bitsandbytes pass must run on both install paths, including migrated envs,
-# and fire only on the xpu leaf.
+# Both install paths, xpu only
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -54,7 +53,6 @@ run_case() {
     fi
 }
 
-# [migrated, fresh] x [xpu, mirrored xpu, cuda, rocm, cpu, none] x [torch, no-torch].
 for m in true false; do
     for s in false true; do
         want_xpu=yes
