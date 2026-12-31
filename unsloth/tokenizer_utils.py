@@ -596,7 +596,7 @@ def _repair_chat_template(tokenizer):
 
 
 def _apply_post_load_template_fixes(tokenizer, config = None):
-    """The repairs that change rendered text. Studio renders training rows with a tokenizer loaded before the model."""
+    """The repairs that change rendered text; Studio also makes them on the tokenizer it loads before the model."""
     tokenizer = _fix_gemma4_base_bos_token(tokenizer, config = config)
     tokenizer = _mark_inline_reasoning_split(tokenizer)
     tokenizer = _fix_mistral_tools_chat_template(tokenizer)

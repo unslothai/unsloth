@@ -349,7 +349,6 @@ def test_tagged_calls_without_a_catalog_follow_the_template():
     (json_calls,) = _texts([_turns()], _QWEN3)
 
     assert own == _Tokenizer(_QWEN35).apply_chat_template(_native(), tools = _TOOLS)
-    # These calls are already written as this template writes them, down to the last byte.
     assert _call("Oslo") + "\n" + _call("Rome") + "\n<|im_end|>" in json_calls
 
 

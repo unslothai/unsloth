@@ -10,7 +10,7 @@ from itertools import groupby
 
 from .cells import content_text, only_text_parts
 
-# The Hermes instructions around the catalog. Text in any other wording is the user's own and is kept.
+# The Hermes instructions around the catalog. Any other wording is the user's own.
 _BEFORE_CATALOG = re.compile(
     r"You are a function calling AI model\.\s*"
     r"You are provided with function signatures within <tools>\s*</tools> XML tags\.\s*"
@@ -74,7 +74,7 @@ def _definitions(tools):
 
 
 def _split_tag(text, tag):
-    """[outside, inside, outside, ...] of the tag, or None where one is not closed."""
+    """[outside, inside, outside, ...], or None where a tag is not closed."""
     parts = []
     first, *rest = text.split(f"<{tag}>")
     parts.append(first)
@@ -249,7 +249,7 @@ def _shape(turns, tools):
 
 
 def _probed(tokenizer, render, turns, tools):
-    """(rendered probe, markers it leaves out) for the shape of these turns; no text where the template refuses it."""
+    """(rendered probe, markers it leaves out); no text where the template refuses the shape."""
     key = (str(getattr(tokenizer, "chat_template", None)), *_shape(turns, tools))
     if key not in _SHAPES:
         probe, schemas, markers = _probe(turns, tools)
