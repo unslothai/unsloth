@@ -7835,7 +7835,7 @@ class _AsAutoPlan(Exception):
         if (
             self.now.auto_slots
             and not self.now.fewer_chats
-            and own.slots < auto.slots
+            and max(own.slots, _MOE_SPILL_DEFAULT_SLOTS) < auto.slots
             and not auto.resident
         ):
             rest = (self.now._replace(fewer_chats = True), *rest)
