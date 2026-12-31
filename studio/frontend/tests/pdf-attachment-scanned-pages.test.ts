@@ -153,9 +153,10 @@ for (const [edge, y] of [["footer", 5], ["header", 190]] as const) {
 
 // A Letter page printed with one-inch margins. The heading is below the
 // top tenth of the page, but above the image, which covers 54% of the page.
-function expensePdf(y: number) {
+function expensePdf(y: number, pageLabel?: number) {
+  const stamp = pageLabel ? ` BT /F1 9 Tf 290 ${pageLabel} Td (Page 1) Tj ET` : "";
   const page = {
-    content: `q 468 0 0 563.25 72 126 cm /Im1 Do Q BT /F1 18 Tf 72 ${y} Td (August expense receipts) Tj ET`,
+    content: `q 468 0 0 563.25 72 126 cm /Im1 Do Q BT /F1 18 Tf 72 ${y} Td (August expense receipts) Tj ET${stamp}`,
     resources: "<< /XObject << /Im1 6 0 R >> /Font << /F1 5 0 R >> >>",
   };
   return new File([pdf([page], [FONT, IMAGE], "612 792")], "expense.pdf", { type: "application/pdf" });
@@ -166,6 +167,16 @@ for (const [label, y] of [["heading", 703.5], ["footer", 88.5]] as const) {
     const text = "## Page 1\n\nAugust expense receipts\nAmount due $223.00";
     const requests = serve({ text, truncated: false });
     assert.equal(await extractPdfAttachmentText(expensePdf(y)), text);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(recordedToasts, []);
+  });
+}
+
+for (const [edge, y] of [["footer", 36], ["header", 756]] as const) {
+  test(`a page number in the ${edge} does not hide a scan below a typed heading`, async () => {
+    const text = "## Page 1\n\nAugust expense receipts\nAmount due $223.00\nPage 1";
+    const requests = serve({ text, truncated: false });
+    assert.equal(await extractPdfAttachmentText(expensePdf(703.5, y)), text);
     assert.equal(requests.length, 1);
     assert.deepEqual(recordedToasts, []);
   });

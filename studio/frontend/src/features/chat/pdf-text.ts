@@ -784,7 +784,7 @@ export async function readPdfText(file: Blob, password?: string): Promise<PdfTex
         if (width >= high - low || (at > low + 2 * margin && at < high - 2 * margin)) return [];
         let em = 0;
         for (const item of page) {
-          if (!item.str.trim()) continue;
+          if (!item.str.trim() || baseline(item) <= low + margin || baseline(item) >= high - margin) continue;
           if (baseline(item) !== at) return [];
           em = Math.max(em, item.height);
         }
