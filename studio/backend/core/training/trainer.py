@@ -115,7 +115,11 @@ from utils.models.unsloth_mirror import unsloth_public_mirror
 from utils.utils import hf_env_offline
 from utils.datasets import format_and_template_dataset
 from utils.datasets.cells import cell_text, csv_as_text_kwargs
-from utils.datasets.chat_templates import allow_null_thinking, get_training_chat_template
+from utils.datasets.chat_templates import (
+    allow_null_thinking,
+    get_training_chat_template,
+    with_loader_repairs,
+)
 from utils.datasets.completion_masking import (
     apply_completion_masking,
     count_truncated_drops,
@@ -913,7 +917,7 @@ class UnslothTrainer:
         tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
         if tokenizer is None:
             tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only = True)
-        self.tokenizer = tokenizer
+        self.tokenizer = with_loader_repairs(tokenizer)
         logger.info("Pre-loaded tokenizer for GGUF %s", self.gguf_file)
 
     def _load_gguf_model(self, max_seq_length, device_map, use_gradient_checkpointing):
@@ -1137,6 +1141,7 @@ class UnslothTrainer:
                     f"{model_name} has no tokenizer files at revision {model_revision}, the revision of "
                     "its cached copy. Delete the cached model and retry to use the latest revision."
                 )
+            self.tokenizer = with_loader_repairs(self.tokenizer)
 
         # Probe and tokenizer load are separate reads; a transient 5xx may affect only one.
         def _retry_audio_detection() -> bool:
