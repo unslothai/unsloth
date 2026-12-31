@@ -327,6 +327,10 @@ export async function chatWithModel(
     void navigate({ to: "/audio" });
     return;
   }
+  if (scanned?.is_embedding || scanned?.is_decision) {
+    toast(translate("library.toast.notChatModel", { name: item.name }));
+    return;
+  }
   const requestId = createModelConfigHandoffRequestId();
   resetToNewChat();
   requestModelConfigHandoff({

@@ -7674,6 +7674,7 @@ export const he = {
       chatFilesWaiting: "{count} יצורפו לאחר טעינת מודל שיכול לקרוא אותם.",
       openFilesFailed: "לא ניתן לפתוח את הקבצים",
       editImageFailed: "לא ניתן לפתוח את התמונה לעריכה",
+      notChatModel: "{name} אינו מודל צ׳אט",
       speechModel: "{name} הוא מודל דיבור",
       speechModelDescription: "בחר אותו מתפריט המודלים בדף האודיו.",
       noMediaLink: "השרת לא החזיר קישור להפעלת קובץ זה.",
