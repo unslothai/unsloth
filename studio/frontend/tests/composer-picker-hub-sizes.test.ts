@@ -155,7 +155,9 @@ test("a Chat only host lists local checkpoints beyond GGUF only where it serves 
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  const loop = picker.slice(picker.indexOf("for (const lora of loraModels ?? [])"));
+  const loop = picker.slice(
+    picker.indexOf("for (const lora of localAndLoraModels)"),
+  );
   assert.match(
     loop.slice(0, loop.indexOf("device.push")),
     /lora\.source === "local" &&\s*!lora\.audioType &&\s*hidesCheckpoints &&\s*format !== "gguf"\s*\)/,

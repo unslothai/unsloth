@@ -516,7 +516,8 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   const from = picker.indexOf("  const quantReads = useRef");
-  const end = "  }, [open, prefetch, rows, cachedRefresh, loraList]);";
+  const end =
+    "  }, [open, prefetch, rows, cachedRefresh, localModelsRefresh, loraList]);";
   const to = picker.indexOf(end, from);
   assert.ok(from > 0 && to > from);
   const render = new Function(
@@ -545,6 +546,7 @@ test("quants are read once per refresh, reread on reopen when stale or failed, a
       prefetch: false,
       rows,
       cachedRefresh,
+      localModelsRefresh: 1,
       loraList,
       mergeChanged,
       INVENTORY_FRESHNESS_WINDOW_MS: 30_000,
