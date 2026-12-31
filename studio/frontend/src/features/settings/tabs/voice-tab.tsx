@@ -127,7 +127,6 @@ import {
   sttPickerModels,
   sttShownVariant,
   type SttDevice,
-  type TtsEngine,
   useVoiceSettingsStore,
 } from "../stores/voice-settings-store";
 
