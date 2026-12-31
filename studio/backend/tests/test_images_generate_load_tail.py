@@ -6,7 +6,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 import core.inference.diffusion as diffusion_module
+from utils.account_context import current_account_id
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_diffusion_routes import client  # noqa: E402,F401 -- the route fixture with a faked backend
@@ -117,7 +120,8 @@ def test_every_image_commit_site_publishes_through_the_helper():
     assert src.count("self._publish_state_locked(state)") >= 2
 
 
-def test_a_stop_during_the_tail_wait_cancels_the_run(client, monkeypatch):
+@pytest.mark.parametrize("run", ["", "phone"])
+def test_a_stop_during_the_tail_wait_cancels_the_run(client, monkeypatch, run):
     """A Stop in the load tail has no generation ticket, so the wait must cancel."""
     import routes.inference as inference_routes
 
@@ -129,11 +133,15 @@ def test_a_stop_during_the_tail_wait_cancels_the_run(client, monkeypatch):
     def _tail_only_then_stop():
         seen.append(1)
         if len(seen) == 2:
-            inference_routes._direct_stops += 1  # what /images/generate/cancel does
+            if run:
+                assert inference_routes._stop_direct_run((current_account_id(), run))
+            else:
+                inference_routes._direct_stops += 1  # what /images/generate/cancel does
         return real_tail_only()
 
     monkeypatch.setattr(inference_routes, "_image_load_tail_only", _tail_only_then_stop)
-    resp = client.post("/api/inference/images/generate", json = {"prompt": "p"})
+    headers = {"X-Unsloth-Run-Sequence": run} if run else {}
+    resp = client.post("/api/inference/images/generate", json = {"prompt": "p"}, headers = headers)
     assert resp.status_code == 409, resp.text
     assert "cancel" in resp.json()["detail"].lower()
     assert calls == []

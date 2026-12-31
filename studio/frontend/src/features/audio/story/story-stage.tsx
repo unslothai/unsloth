@@ -791,7 +791,7 @@ function Writing({
         if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
         if (event.metaKey || event.ctrlKey) {
           event.preventDefault();
-          onRead();
+          if (!event.repeat) onRead();
           return;
         }
         if (event.shiftKey) return;
