@@ -26,6 +26,8 @@ def save(
 
         params = _nemochonk_reference.params(idx_topk = 6)
         params["vocab_size"] = vocab_size
+        if wide:  # tensor parallelism halves whole 4-bit blocks
+            params["hidden_dim"] = 128
         _nemochonk_reference.make(path + "_released", params)
         convert_checkpoint(path + "_released", path)
     else:

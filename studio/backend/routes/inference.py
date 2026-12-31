@@ -158,6 +158,7 @@ from core.inference.context_window import (
     truncate_oldest_messages as _truncate_oldest_messages,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
+from core.inference.media_folder import load_folder as media_load_folder, plan_in_best_folder
 from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.memory_contract import (
     build_memory_estimate,
@@ -30050,7 +30051,8 @@ async def _run_audio_convert(
             continue
         try:
             resolved[role] = await asyncio.to_thread(
-                audio_inputs.resolve_source, ref.model_dump(exclude_none = True)
+                audio_inputs.resolve_voice if role == "target" else audio_inputs.resolve_source,
+                ref.model_dump(exclude_none = True),
             )
         except audio_inputs.AudioInputError as exc:
             # Names the side so the page marks only the card that expired.
@@ -31279,9 +31281,9 @@ async def openai_audio_transcriptions(
             if path is not None:
                 await asyncio.to_thread(path.unlink, True)
         text = str(result.get("text", ""))
-        # OpenAI's schema requires a language: null fails validation in official clients.
+        # OpenAI's schema requires a language: null fails validation in official clients. Silence has "".
         detected = str(result.get("language") or (language if has_language else "")).strip()
-        if fmt == "verbose_json" and not detected:
+        if fmt == "verbose_json" and not detected and text:
             raise HTTPException(
                 status_code = 501,
                 detail = "This model did not report the language of the audio. Send the "
@@ -60122,7 +60124,9 @@ def _plan_image_files(
 @hub_replay.replays_plan("image")
 @media_plan_route
 async def diffusion_download_plan(
-    request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
+    request: DiffusionLoadRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """The repos + files this pick needs, so the frontend can stage them through the Hub
     download manager (one mechanism, one panel) instead of the loader downloading inline.
@@ -60267,7 +60271,17 @@ async def diffusion_download_plan(
                     transformer_prequant_path = request.transformer_prequant_path,
                 )
         plan = await asyncio.to_thread(
-            _plan_image_files, request, planner, kind, gpu_ordinal, memory_verdict = not training
+            plan_in_best_folder,
+            functools.partial(
+                _plan_image_files,
+                request,
+                planner,
+                kind,
+                gpu_ordinal,
+                memory_verdict = not training,
+            ),
+            request,
+            via_api_key,
         )
         if fam is not None and planner is backend:
             from utils.torch_warmup import warm_media_imports_on_page_open
@@ -60400,8 +60414,12 @@ async def load_diffusion_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("image", request.load_token), hub_replay.load_request("image", request):
-            loaded = await load_diffusion_model_gated(request, current_subject, user_initiated = True)
+        with preparing_load("image", request.load_token):
+            folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
+            with folder, hub_replay.load_request("image", request):
+                loaded = await load_diffusion_model_gated(
+                    request, current_subject, user_initiated = True
+                )
     except HTTPException as exc:
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
@@ -63665,10 +63683,15 @@ async def transcribe_audio_input(
     }
 
     def _prepare() -> bytes:
-        source = audio_inputs.resolve_source(ref)
         if body.purpose == "convert":
+            source = audio_inputs.resolve_source(ref)
             cap = CONVERT_SOURCE_MAX_SECONDS
         else:
+            source = (
+                audio_inputs.resolve_source(ref)
+                if body.purpose == "edit"
+                else audio_inputs.resolve_voice(ref)
+            )
             cap = None if source.kind == "voice" else audio_inputs.REFERENCE_MAX_SECONDS
         path = audio_inputs.prepared_path(source, 16000, max_seconds = cap)
         return path.read_bytes()
@@ -63808,7 +63831,7 @@ async def create_audio_voice(
     from core.inference import audio_inputs, audio_voices
 
     def _create() -> dict:
-        source = audio_inputs.resolve_source(body.source.model_dump(exclude_none = True))
+        source = audio_inputs.resolve_voice(body.source.model_dump(exclude_none = True))
         return audio_voices.create(source.path, body.model_dump(exclude = {"source"}))
 
     try:

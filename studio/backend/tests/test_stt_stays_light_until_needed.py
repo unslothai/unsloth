@@ -31,7 +31,7 @@ import core.inference.stt_ggml_sidecar as ggml
 
 ggml.ensure_engine_available = lambda: "whisper-server"
 ggml._cached_model_path = lambda *args, **kwargs: "ggml.bin"
-ggml._decode_audio_bounded = lambda audio, cancel_event = None: np.zeros(16000, dtype = np.float32)
+ggml._decode_audio_bounded = lambda audio, cancel_event = None: np.full(16000, 0.1, dtype = np.float32)
 sidecar = ggml.GgmlSttSidecar()
 sidecar.load = lambda *args, **kwargs: None
 sidecar._post_inference = lambda *args, **kwargs: {"text": "hello"}
@@ -90,7 +90,7 @@ def dictate(monkeypatch):
     monkeypatch.setattr(
         ggml_module,
         "_decode_audio_bounded",
-        lambda audio, cancel_event = None: np.zeros(16000, dtype = np.float32),
+        lambda audio, cancel_event = None: np.full(16000, 0.1, dtype = np.float32),
     )
     sidecar = GgmlSttSidecar()
     monkeypatch.setattr(sidecar, "load", lambda *args, **kwargs: None)

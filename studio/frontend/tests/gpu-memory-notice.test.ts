@@ -10,6 +10,7 @@ import {
   NEXT_CHECK_MS,
   type SqueezeCause,
   type SqueezeStatus,
+  reloadsTheSlowModel,
   watchGpuMemory,
 } from "../src/features/chat/lib/gpu-memory-notice.ts";
 
@@ -170,4 +171,23 @@ test("the text says what to do", () => {
   assert.match(en.gpuMemoryNotice.ownDescription, /then load the chat model again/);
   assert.match(en.gpuMemoryNotice.reloadDescription, /Load the model again/);
   assert.match(en.gpuMemoryNotice.description, /Close it to get the full speed back/);
+});
+
+test("the reload is offered only when the chat's model is the slow one", () => {
+  const local = {
+    checkpoint: "unsloth/m-GGUF",
+    isExternalModel: false,
+    residentCheckpoint: "unsloth/m-GGUF",
+    loadedModels: [{ id: "unsloth/m-GGUF" }],
+  };
+  assert.equal(reloadsTheSlowModel(local), true);
+  for (const other of [
+    { checkpoint: "external::openai::gpt", isExternalModel: true },
+    { checkpoint: "" },
+    { residentCheckpoint: null },
+    { modelLoading: true },
+    { loadedModels: [{ id: "a" }, { id: "b" }] },
+  ]) {
+    assert.equal(reloadsTheSlowModel({ ...local, ...other }), false);
+  }
 });

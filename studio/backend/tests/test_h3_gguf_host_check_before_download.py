@@ -144,7 +144,6 @@ def test_auto_switch_and_training_plans_are_not_judged(host):
         # No CUDA build exists for Windows arm64.
         (dict(platform = ("Windows", "ARM64")), None),
         (dict(backend = "cpu"), None),
-        (dict(backend = "xpu"), None),
         # Locked pages exceed RAM, but these builds may keep them pageable.
         (dict(backend = "rocm", total = 15.5, available = 13.0, swap = 24.0), None),
         (
@@ -267,6 +266,33 @@ def _vulkan_card(monkeypatch, name, gb, shares_ram):
 
 CARD, CHIP, MEASURED = "AMD Radeon RX 7600", "AMD Radeon 780M Graphics", "AMD Radeon 8060S Graphics"
 ARC = "Intel(R) Arc(TM) B580 Graphics"
+
+
+@pytest.mark.parametrize(
+    "setup, needs",
+    [
+        (dict(total = 16.0, available = 12.0, swap = 64.0), "17.3 GiB"),  # locked in RAM, never swapped
+        (dict(total = 32.0, available = 28.0, swap = 2.0), "34.3 GiB"),
+        (dict(total = 32.0, available = 28.0, swap = 12.0), None),
+        (dict(total = 64.0, available = 60.0), None),
+    ],
+)
+def test_an_arc_card_with_pytorch_is_told_before_the_download(host, monkeypatch, setup, needs):
+    host(backend = "xpu", **setup)
+    _vulkan_card(monkeypatch, ARC, 12, False)
+    refused = v.h3_gguf_host_shortfall(REPO, Q3)
+    assert refused == _plan().get("incompatible_reason")
+    assert (needs in refused) if needs else refused is None
+
+
+@pytest.mark.parametrize("names", [(), (CARD,)])
+def test_an_arc_pc_whose_render_card_is_unknown_or_a_radeon_goes_on(host, monkeypatch, names):
+    host(backend = "xpu")
+    _vulkan_card(monkeypatch, ARC, 12, False)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+    rows = [dict(name = n, total_mib = 8192, is_igpu = False, type_known = True) for n in names]
+    monkeypatch.setattr(v, "_h3_vulkan_rows", lambda: rows)
+    assert v.h3_gguf_host_shortfall(REPO, Q3) is None
 
 
 @pytest.mark.parametrize(

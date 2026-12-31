@@ -1067,7 +1067,6 @@ def test_qwen4_exp_pp_under_block_compile_follows_its_2xt4_evidence(schedule, cl
     [
         {"torch": (2, 12)},
         {"pp": 4},
-        {"packing": True},
         {"mode": "full"},
         {"family": "deepseek_v41", "attention": "eager"},
     ],

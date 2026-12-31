@@ -53,6 +53,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
 from utils.hardware import clear_gpu_cache, lost_card
+from utils.hf_cache_settings import carry_media_hub_cache
 
 from .damaged_files import damaged_load_message
 from .diffusion_content import (
@@ -109,6 +110,7 @@ from .diffusion_families import (
     comfy_flow_shift_for,
     comfy_shift_node_for,
     default_generation_params,
+    fast_build_steps,
     generation_params_with_grid,
     names_another_family,
     detect_family,
@@ -665,7 +667,9 @@ from .diffusion_fp16_variant import (
     twin_of,
 )
 from .diffusion_file_recipe import (
+    apply_few_step_grid,
     apply_file_recipe,
+    few_step_lora_scheduler,
     gguf_is_released_model,
     loaded_model,
     named_base,
@@ -685,8 +689,10 @@ from .diffusion_mask import (
     blur_mask,
     fix_crop_overlay_scale,
     inpaint_class_accepts_padding_mask_crop,
+    keep_outside_mask,
     klein_crop_inputs,
     mask_is_empty,
+    overlay_blended,
     overlay_with_mask,
     resolve_padding,
 )
@@ -1953,6 +1959,26 @@ def decode_b64_image_sized(
     return (flattened_rgb(img) if mode == "RGB" else img.convert(mode)), (w, h)
 
 
+def picture_to_keep(data: str, flat: Any) -> Any:
+    """``flat`` as uploaded: with its transparency, if it has any."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.inference.image_color import condition_srgb
+
+    raw = data.strip()
+    raw = raw.partition(",")[2] if raw.startswith("data:") else raw
+    with Image.open(io.BytesIO(base64.b64decode(raw))) as head:
+        if "A" not in head.getbands() and "transparency" not in head.info:
+            return flat
+    image = decode_b64_image(data, mode = "RGBA")
+    if image.getchannel("A").getextrema()[0] == 255:
+        return flat
+    return condition_srgb(image, in_place = True)
+
+
 def _snap_to_multiple(img: Any, multiple: int = 16) -> Any:
     """Image-conditioned pipelines reject sizes not divisible by 16."""
     from PIL import Image
@@ -3209,6 +3235,17 @@ def _default_negative_prompt(
     )
 
 
+def _recipe_ids(
+    repo_id: Optional[str], gguf_filename: Optional[str], base_repo: Optional[str], family: Any
+) -> tuple[Optional[str], ...]:
+    return _family_default_ids(family, gguf_filename, repo_id) + (
+        gguf_filename,
+        content_variant_hint(repo_id, gguf_filename),
+        repo_id,
+        base_repo,
+    )
+
+
 def _generation_defaults_for(
     repo_id: Optional[str],
     gguf_filename: Optional[str],
@@ -3219,15 +3256,9 @@ def _generation_defaults_for(
 ) -> Optional[dict[str, float]]:
     """(steps, guidance) the OpenAI route renders with; header variant goes before base (FLUX.1's base is schnell)."""
     try:
-        identifiers = _family_default_ids(family, gguf_filename, repo_id) + (
-            gguf_filename,
-            content_variant_hint(repo_id, gguf_filename),
-            repo_id,
-            base_repo,
-        )
         steps, guidance = generation_params_with_grid(
             grid,
-            *identifiers,
+            *_recipe_ids(repo_id, gguf_filename, base_repo, family),
             family = recipe_family(family, gguf_filename, repo_id),
             loaded = loaded,
         )
@@ -9540,7 +9571,7 @@ class DiffusionBackend:
             )
 
         account_thread(
-            target = carry_load_budget(hub_replay.carry(self._run_load)),
+            target = carry_media_hub_cache(carry_load_budget(hub_replay.carry(self._run_load))),
             kwargs = dict(
                 **picked,
                 local_files_only = local_files_only,
@@ -9651,6 +9682,7 @@ class DiffusionBackend:
                         self._restore_card_after_replica, state = state, primary = record.plan.primary
                     ),
                     load_account = getattr(record, "load_account", None),
+                    hub_cache = getattr(record, "hub_cache", None),
                 )
                 self._card_replica_pool = pool
         if stale is not None:
@@ -9883,12 +9915,14 @@ class DiffusionBackend:
         release_token = failed_load_cleanup.request()
         try:
             from .._gtx10_attention import attend_in_float32_on_gtx10
+            from .diffusion_slow_half import float32_where_half_is_slow
             from .._triton_guard import ensure_triton_builds
 
             ensure_triton_builds(
                 logger, kwargs.get("gpu_ordinal"), "image", replaces = self._state is not None
             )
             attend_in_float32_on_gtx10(kwargs.get("gpu_ordinal"), logger)
+            float32_where_half_is_slow(kwargs.get("gpu_ordinal"), logger)
             fam = detect_family_for_pick(
                 kwargs["repo_id"], kwargs.get("gguf_filename"), kwargs.get("family_override")
             )
@@ -17446,9 +17480,19 @@ class DiffusionBackend:
                         if compile_ctx is not None and getattr(target, "device", None) == "cuda":
                             bg_compile.start_deferred_prewarm(logger)
 
-                    if kind in ("single_file", "gguf"):
-                        apply_file_recipe(
-                            pipe, fam, base, gguf_filename, display_repo_id, repo_id, logger = logger
+                    if kind not in ("single_file", "gguf") or not apply_file_recipe(
+                        pipe, fam, base, gguf_filename, display_repo_id, repo_id, logger = logger
+                    ):
+                        apply_few_step_grid(
+                            pipe,
+                            fam,
+                            fast_build_steps(
+                                *_recipe_ids(repo_id, gguf_filename, base, fam),
+                                family = recipe_family(fam, gguf_filename, repo_id),
+                                loaded = loaded,
+                            ),
+                            gguf_filename,
+                            logger,
                         )
                     self._raise_if_load_cancelled(_load_token)
                     # A shipped grid was tuned on the shipped scheduler: no ComfyUI shift.
@@ -22614,6 +22658,7 @@ class DiffusionBackend:
         mask_blur: Optional[int] = None,
         inpaint_only_masked: Optional[bool] = None,
         inpaint_padding: Optional[int] = None,
+        extending: bool = False,
         # Upscale workflow: a model upscaler id replaces the Lanczos resize.
         upscale_model: Optional[str] = None,
         cfg_interval_end: Optional[float] = None,
@@ -22838,7 +22883,7 @@ class DiffusionBackend:
 
                 pipe = state.pipe
                 fam = state.family
-                init_pil = mask_pil = None
+                init_pil = mask_pil = kept_pil = None
                 advice_size: dict = {}
                 control_pil = None
                 cn_scale = cn_gstart = cn_gend = cn_mode = None
@@ -23090,7 +23135,9 @@ class DiffusionBackend:
                         # Fit to the requested size so Resolution caps output; img2img only, as shrinking inpaint breaks its mask.
                         init_pil = _fit_within(init_pil, min(2048, width), min(2048, height))
                     elif workflow == "inpaint":
+                        kept_pil = _clamp_max_side(picture_to_keep(init_image, init_pil), 2048)
                         init_pil = _clamp_max_side(init_pil, 2048)
+                        kept_mask = mask_pil
                     init_pil = _snap_to_multiple(init_pil, 16)
                     if mask_pil is not None and mask_pil.size != init_pil.size:
                         from PIL import Image as _PILImage
@@ -23105,6 +23152,10 @@ class DiffusionBackend:
                     schedule_type,
                     flow_solvers = _state_flow_solvers(state),
                 )
+                if swapped is None:
+                    # Workflow pipes do not carry the LoRA list.
+                    loras = getattr(state.pipe, "_unsloth_loras", ())
+                    swapped = few_step_lora_scheduler(pipe, state.family, steps, guidance, loras)
                 if swapped is not None:
                     restore_scheduler = (pipe, pipe.scheduler)
                     pipe.scheduler = swapped
@@ -23127,9 +23178,20 @@ class DiffusionBackend:
                     if inpaint_padding_applied is not None and mask_is_empty(mask_pil):
                         inpaint_padding_applied = None
                     if mask_blur:
-                        # The pipeline binarizes the mask, so an overlay carries the blur; padding_mask_crop already does its own.
-                        if inpaint_padding_applied is None and init_pil is not None:
-                            soft_overlay = (init_pil, mask_pil)
+                        # The pipeline binarizes the mask, so an overlay carries the blur.
+                        if kept_pil is not None:
+                            soft_overlay = (kept_pil, mask_pil)
+                            put_back = (
+                                overlay_with_mask
+                                if inpaint_padding_applied is None
+                                else overlay_blended
+                            )
+                    elif kept_pil is not None and not aux_pass:
+                        # The Detailer feathers its crops itself.
+                        if kept_mask.size != kept_pil.size:
+                            kept_mask = kept_mask.resize(kept_pil.size, Image.NEAREST)
+                        soft_overlay = (kept_pil, kept_mask, extending)
+                        put_back = keep_outside_mask
 
                 if (
                     workflow in ("img2img", "inpaint", "upscale")
@@ -24806,7 +24868,7 @@ class DiffusionBackend:
                             per_image_seeds.extend(s for _, s in chunk)
                         else:
                             if soft_overlay is not None:
-                                out = [overlay_with_mask(o, *soft_overlay) for o in out]
+                                out = [put_back(o, *soft_overlay) for o in out]
                             if row_order:
                                 _append_flux3_rows(
                                     images, per_image_seeds, row_order, ready_rows, chunk, out

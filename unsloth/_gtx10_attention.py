@@ -35,6 +35,7 @@ SLICE_BYTES = 64 << 20
 # The backward takes more heads at once: with few of them its kernel leaves most of the chip idle.
 BACKWARD_SLICE_BYTES = 512 << 20
 _ATTR = "_unsloth_gtx10_attention"
+TIMED_SLOW: set = set()
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,8 @@ def _in_half(query: Any, key: Any, value: Any) -> bool:
         half = all(t.dtype in (torch.float16, torch.float32) for t in tensors)
     else:
         half = all(t.dtype == torch.float16 for t in tensors)
-    return half and _slow_half(query.device.index)
+    index = query.device.index
+    return half and (index in TIMED_SLOW or _slow_half(index))
 
 
 def _parts(heads: int, one_head: int, limit: int) -> list:
