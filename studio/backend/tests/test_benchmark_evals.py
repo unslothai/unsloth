@@ -250,6 +250,26 @@ def test_run_records_the_starting_account(monkeypatch):
     assert backend._result_account == alice
 
 
+def test_eval_key_stays_on_the_direct_studio_client(monkeypatch):
+    pytest.importorskip("lm_eval.models.gguf")
+    import lm_eval
+
+    from core.benchmark.gguf_client import StudioGGUFLM
+
+    def evaluate(model, model_args, **kwargs):
+        assert isinstance(model, StudioGGUFLM)
+        assert model._session.trust_env is False
+        assert model._session.headers["Authorization"] == "Bearer test-only"
+        assert model_args["model"] == "m.gguf"
+        assert "test-only" not in repr((model_args, kwargs))
+        return {"results": {}}
+
+    monkeypatch.setattr(lm_eval, "simple_evaluate", evaluate)
+    params = resolve_model_details("m.gguf", server_url = "http://127.0.0.1:8888")
+    params["_api_key"] = "test-only"
+    assert orch._run_benchmark_task(params) == {"results": {}}
+
+
 def test_studio_gguf_backend_authenticates_and_uses_v1_tokenize():
     pytest.importorskip("lm_eval.models.gguf")
     from core.benchmark.gguf_client import StudioGGUFLM

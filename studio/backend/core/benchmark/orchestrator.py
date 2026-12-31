@@ -112,7 +112,7 @@ def _run_benchmark_task(params: dict) -> dict:
 
     import lm_eval as _lm_eval
 
-    from core.benchmark import gguf_client  # noqa: F401
+    from core.benchmark import gguf_client
 
     _install_tqdm_progress_patch()
     try:
@@ -121,6 +121,11 @@ def _run_benchmark_task(params: dict) -> dict:
             kwargs.get("tasks"),
             kwargs.get("model"),
         )
+        # lm_eval logs model_args and copies them into task metadata. Give only the client the key.
+        if params.get("_api_key"):
+            kwargs["model"] = gguf_client.StudioGGUFLM(
+                api_key = params["_api_key"], **kwargs["model_args"]
+            )
         results = _lm_eval.simple_evaluate(**kwargs)
         logger.info("lm_eval completed")
         return results

@@ -48,6 +48,8 @@ class StudioGGUFLM(GGUFLM):
         self._request = threading.local()
         self.tokenize_url = self.server_url + "/v1/tokenize"
         self._session = requests.Session()
+        # These authenticated calls go back to Studio, even when downloads use a proxy.
+        self._session.trust_env = False
         if api_key:
             self._session.headers["Authorization"] = f"Bearer {api_key}"
 

@@ -289,7 +289,7 @@ _LM_EVAL_INSTALL_HINT = (
 
 
 def _without_api_keys(value: Any) -> Any:
-    """lm_eval copies model_args (with the run's key) into its results; keep it off disk."""
+    """Remove keys from older results and nested task metadata before saving or exporting."""
     if isinstance(value, dict):
         return {
             k: ("<redacted>" if k == "api_key" else _without_api_keys(v)) for k, v in value.items()
@@ -426,7 +426,6 @@ async def run_benchmark(
     """Run a benchmark on the specified model using lm_eval."""
     backend = get_benchmark_backend()
 
-    api_key_raw: str | None = None
     api_key_id: int | None = None
     run_seq: int | None = None
     lease_holder: str | None = None
@@ -530,9 +529,8 @@ async def run_benchmark(
                 expires_at = expires_at,
                 internal = True,
             )
-            api_key_raw = raw_key
             api_key_id = row["id"]
-            lm_eval_kwargs["model_args"]["api_key"] = raw_key
+            lm_eval_kwargs["_api_key"] = raw_key
             logger.info("Minted ephemeral API key for benchmark run")
 
         loop = asyncio.get_event_loop()
