@@ -1717,6 +1717,7 @@ def _openai_stream_usage_chunk(
                 _usage.get("completion_tokens_details")
             ),
             context_tokens = _usage.get("context_tokens"),
+            prior_tool_prompts = _usage.get("prior_tool_prompts"),
         ),
         timings = stream_timings,
     )
@@ -19298,6 +19299,7 @@ def _mlx_estimate_offload(
         ),
         drafter or None,
         auto = mlx_speculative.mlx_spec_mode(request.speculative_type) == "auto",
+        fast_verify = getattr(request, "mlx_fast_verify", None),
         pinned = request.max_seq_length or None,
         load_in_4bit = load_in_4bit,
         # As in the load, any mlx-vlm route keeps no history without the snapshot store.
@@ -19365,10 +19367,16 @@ def _mlx_estimate_drafter(
 ):
     """Returns (drafter, fitted context, speculates, fits only by spending the prompt cache share)."""
     from core.inference import mlx_speculative
-    from core.inference.mlx_inference import mlx_drafter_fit
+    from core.inference.mlx_inference import (
+        mlx_drafter_fit,
+        mlx_expected_fast_verify,
+        mlx_priced_drafter,
+    )
 
     if not _mlx_estimate_speculates(request, model_dir):
         return None, None, False, False
+    # Only a load request carries it; an estimate without it prices zoo's own default.
+    fast_verify = mlx_expected_fast_verify(model_dir, getattr(request, "mlx_fast_verify", None))
     mode = mlx_speculative.mlx_spec_mode(request.speculative_type)
     resolution = mlx_speculative.resolve_speculation(
         request.speculative_type,
@@ -19388,6 +19396,7 @@ def _mlx_estimate_drafter(
             costless = mode == "auto",
             baseline = baseline,
             kv_bits = kv_bits,
+            fast_verify = fast_verify,
             **kwargs,
             **(offload_route or {}),
         )
@@ -19395,12 +19404,12 @@ def _mlx_estimate_drafter(
     for source in resolution.sources:
         attaches, fitted = fit(source)
         if attaches:
-            return (source.path, source.builtin), fitted, True, False
+            return mlx_priced_drafter(source, fast_verify), fitted, True, False
     # Like the load: a chosen mode with none that fits attaches the first MLX's own cap admits.
     for source in resolution.sources if mode != "auto" else ():
         attaches, fitted = fit(source, reserve = False)
         if attaches is not False:
-            return (source.path, source.builtin), fitted, True, True
+            return mlx_priced_drafter(source, fast_verify), fitted, True, True
     return None, None, True, False
 
 
@@ -19492,6 +19501,7 @@ def _priced_mlx_load_estimate(
             SimpleNamespace(path = drafter[0], builtin = drafter[1]),
             load_in_4bit = load_in_4bit,
             kv_bits = kv_bits,
+            fast_verify = next(iter(drafter[2:]), None),
             **offload,
         )
     if breakdown is None:
@@ -32045,6 +32055,7 @@ async def _transcribe_audio_result(
     context_length: int = 0,
     prompt: Optional[str] = None,
     options: Optional[dict[str, Any]] = None,
+    temporary: bool = False,
 ) -> dict:
     """audio.cpp reads source_path in place; only the Whisper engines honour translate."""
     if not engine:
@@ -32134,21 +32145,20 @@ async def _transcribe_audio_result(
             )
             # Start with the aligner now, or transcribe_path would restart it.
             load_options["timestamps"] = True
-        await asyncio.to_thread(
-            holds_inference(
-                functools.partial(
-                    load_stt, model, serving_engine, cancel_event, device = device, **load_options
-                )
-            )
-        )
-        loaded = getattr(sidecar, "loaded_model", None)
-        if loaded is not None and loaded == _stt_resolved_model_id(model, serving_engine):
-            account_access.note_resident_account(f"stt:{serving_engine}", loaded)
-        if source_path is not None:
-            result = await asyncio.to_thread(
-                holds_inference(
-                    functools.partial(
-                        sidecar.transcribe_path,
+        if temporary:
+            load_options["temporary"] = True
+            transcribe = functools.partial(transcribe, preloaded = True)
+
+        # Cancelling the await does not stop a worker thread. Keep cleanup with the work.
+        @holds_inference
+        def run():
+            release = load_stt(model, serving_engine, cancel_event, device = device, **load_options)
+            try:
+                loaded = getattr(sidecar, "loaded_model", None)
+                if loaded is not None and loaded == _stt_resolved_model_id(model, serving_engine):
+                    account_access.note_resident_account(f"stt:{serving_engine}", loaded)
+                if source_path is not None:
+                    return sidecar.transcribe_path(
                         source_path,
                         model,
                         language,
@@ -32157,31 +32167,18 @@ async def _transcribe_audio_result(
                         on_phase = on_phase,
                         **asked,
                     )
-                )
-            )
-        elif on_progress is not None and serving_engine in ("transformers", "mtmd"):
-            result = await asyncio.to_thread(
-                holds_inference(transcribe),
-                raw,
-                model,
-                language,
-                fast,
-                cancel_event,
-                on_progress = on_progress,
-            )
-        elif cancel_event is None:
-            result = await asyncio.to_thread(
-                holds_inference(transcribe), raw, model, language, fast
-            )
-        else:
-            result = await asyncio.to_thread(
-                holds_inference(transcribe),
-                raw,
-                model,
-                language,
-                fast,
-                cancel_event,
-            )
+                if on_progress is not None and serving_engine in ("transformers", "mtmd"):
+                    return transcribe(
+                        raw, model, language, fast, cancel_event, on_progress = on_progress
+                    )
+                if cancel_event is None:
+                    return transcribe(raw, model, language, fast)
+                return transcribe(raw, model, language, fast, cancel_event)
+            finally:
+                if temporary and release is not None:
+                    release()
+
+        result = await asyncio.to_thread(run)
     except asyncio.CancelledError:
         if cancel_event is not None:
             # cancel_transcription takes a lock a load can hold, so inline would stall the loop.
@@ -35176,8 +35173,9 @@ def _external_token_counter(
         estimate_messages, image_parts = _openai_llama_admission_messages_for_estimate(fitted)
         media_tokens = _openai_llama_admission_media_tokens(
             payload,
-            message_image_parts = image_parts,
-            message_video_clips = _conversation_video_clips(fitted),
+            # A clip counts like a picture: by file size, any real one would fill the window.
+            message_image_parts = image_parts + len(_conversation_video_clips(fitted)),
+            message_video_clips = [],
         )
         return (
             estimate_messages_tokens_conservative(
@@ -36280,6 +36278,18 @@ async def _proxy_to_external_provider(
         apply_to_request(payload, payload.context_window)
         size_memory = False
     if _request_has_video(payload):
+        if (
+            saved_provider_snapshot is not None
+            and "provider_base_url" in payload.model_fields_set
+            and (
+                (payload.provider_base_url or "").strip() != (base_url or "").strip()
+                or payload.provider_api_type != api_type
+            )
+        ):
+            raise HTTPException(
+                status_code = 409,
+                detail = "The video connection changed. Refresh and check the destination before retrying.",
+            )
         if provider_type not in _VIDEO_URL_PROVIDER_TYPES or (
             provider_type == "custom" and api_type == "responses"
         ):
@@ -41987,6 +41997,11 @@ async def produce_openai_chat_completions(
 
                         if event["type"] == "metadata":
                             _stream_usage = event.get("usage")
+                            if _ui_events and _stream_usage and event.get("prior_tool_prompts"):
+                                _stream_usage = {
+                                    **_stream_usage,
+                                    "prior_tool_prompts": event["prior_tool_prompts"],
+                                }
                             _stream_timings = event.get("timings")
                             _stream_finish = event.get("finish_reason")
                             checkpoint = event.get("reasoning_checkpoint")
@@ -62128,15 +62143,27 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     if temporary_media.temporary_chat.get() is not None:
         # A temporary chat leaves nothing the user sent on the disk.
         return {"init": {"id": source_id}} if source_id else None
-    return image_sources.record(
+    viewer_marked = (
+        request.init_has_marks
+        and request.workflow in ("edit", "reference")
+        and request.localized_edit is None
+        and request.mask_image is None
+    )
+    if viewer_marked and not (source_id or request.source_image):
+        return None
+    marks = request.localized_edit.image if request.localized_edit is not None else None
+    sources = image_sources.record(
         image_gallery.gallery_dir(),
         init_image = request.source_image or request.init_image,
         init_id = source_id,
         mask_image = request.mask_image,
-        marks = request.localized_edit.image if request.localized_edit is not None else None,
+        marks = request.init_image if viewer_marked else marks,
         reference_images = request.reference_images or (),
         init_is_built = request.workflow == "outpaint",
     )
+    if viewer_marked and sources and "marks" in sources:
+        sources["viewer_marked"] = True
+    return sources
 
 
 def _picture_before_marks(request: DiffusionGenerateRequest, size: tuple[int, int]) -> Any:
@@ -63435,6 +63462,7 @@ async def transcribe_audio_input(
         request,
         body.device,
         context_length = body.context_length,
+        temporary = body.purpose == "edit",
     )
     return AudioInputTranscript(
         text = str(result.get("text") or "").strip(),

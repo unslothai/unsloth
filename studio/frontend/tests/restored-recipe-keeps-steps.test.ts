@@ -16,6 +16,8 @@ import { overrideAfterFamilyChange, promptUpsamplerCapability } from "../src/fea
 import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
 import { EMPTY_SHIFT, shiftFromRecipe } from "../src/features/images/lib/shift-choice.ts";
 import { shouldApplyModelDefaults } from "../src/features/generation-presets/preset-policy.ts";
+import * as loadedControls from "../src/features/images/lib/loaded-controls.ts";
+import { clipLorasNotLoaded } from "../src/features/video/video-lora.ts";
 import { keptNumFrames, videoDurationOptions, videoFpsOptions } from "../src/features/video/video-fps.ts";
 import { reseedAction } from "../src/lib/failed-load-reseed.ts";
 import { resolvedSelectValue } from "../src/lib/resolved-precision.ts";
@@ -591,6 +593,9 @@ function video() {
         Math.abs(b.seconds - seconds) < Math.abs(a.seconds - seconds) ? b : a).seconds),
     keptNumFrames,
     shouldApplyModelDefaults,
+    clipLorasNotLoaded,
+    ...loadedControls,
+    cloudBeforePick: { current: "" },
   };
   Object.assign(form, restoredPrecisionOver(form));
   const page = openPage(

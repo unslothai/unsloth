@@ -186,6 +186,19 @@ def test_length_finish_never_reports_a_successful_transcript(monkeypatch, stream
         )
 
 
+@pytest.mark.parametrize("seconds, timeout", [(None, 600.0), (30.0, 600.0), (1200.0, 7200.0)])
+def test_a_longer_recording_gets_a_longer_time_limit(monkeypatch, seconds, timeout):
+    wire, waits = _Wire(), []
+
+    def connection(*args, **kwargs):
+        waits.append(kwargs["timeout"])
+        return wire.connection(*args, **kwargs)
+
+    monkeypatch.setattr(mtmd.http.client, "HTTPConnection", connection)
+    mtmd.MtmdSttSidecar(keep_alive_seconds = 0)._post_transcribe(12345, MODEL, b"RIFFwav", seconds)
+    assert waits == [timeout]
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_normal_stop_still_returns_complete_transcript(monkeypatch, stream):
     wire = _Wire()

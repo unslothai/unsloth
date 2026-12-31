@@ -1331,7 +1331,7 @@ def _symlink(name):
         lambda manifest, members: members.update({"library/unlisted": b"x"}),
         lambda manifest, members: members.pop("AGENTS.md"),
         lambda manifest, members: members.update({"AGENTS.md": b"tampered"[:6]}),
-        lambda manifest, members: manifest.update(format_version = 3),
+        lambda manifest, members: manifest.update(format_version = archive.FORMAT_VERSION + 1),
     ],
 )
 def test_a_bad_backup_is_refused_and_changes_nothing(root, change):
@@ -1607,6 +1607,29 @@ def test_only_a_backup_with_chat_files_needs_the_new_version(root, monkeypatch):
         archive.inspect(made)
 
 
+@pytest.fixture
+def pronunciations(monkeypatch):
+    from core.inference import audio_gallery, audio_pronounce
+    from utils.paths import studio_root
+
+    monkeypatch.setattr(audio_gallery, "studio_root", studio_root)
+    return audio_pronounce
+
+
+def test_only_a_backup_with_pronunciations_asks_older_versions_to_update(
+    root, monkeypatch, pronunciations
+):
+    _setting("saved")
+    _chat_makes("chat", {"a.txt": b"a"})
+    without = _back_up(root)
+    pronunciations.save([{"word": "SQL", "say": "sequel"}])
+    made = _back_up(root)
+    monkeypatch.setattr(archive, "FORMAT_VERSION", 2)
+    assert archive.inspect(without)
+    with pytest.raises(BackupError, match = "Update Unsloth"):
+        archive.inspect(made)
+
+
 def _free(monkeypatch, megabytes):
     usage = shutil.disk_usage(".")
     free = archive._SPARE_BYTES + int(megabytes * 1024**2)
@@ -1859,3 +1882,98 @@ def test_a_backup_with_damaged_client_preferences_restores_with_defaults(root, d
     assert _restart()["ok"]
     assert _setting() == "before"
     assert list(sync.get_client_preferences()) == ["restoreId"]
+
+
+@pytest.mark.parametrize("media", [False, True])
+@pytest.mark.parametrize("moved", [False, True])
+def test_pronunciations_restore_without_needing_the_gallery(
+    root, tmp_path, monkeypatch, media, moved, pronunciations
+):
+    _setting("before")
+    if moved:
+        external = tmp_path / "external"
+        external.mkdir()
+        relocations.set_chosen("audio", external)
+    words = pronunciations.save([{"word": "SQL", "say": "sequel"}])
+    clip = _write(pronunciations._path().parent / "sample.wav", b"sample")
+    backup = _back_up(root, media = media)
+    with zipfile.ZipFile(backup) as z:
+        assert sum(name.endswith("pronunciations.json") for name in z.namelist()) == 1
+        assert any(name.endswith("sample.wav") for name in z.namelist()) == media
+    dest = tmp_path / "destination"
+    _use_home(dest, monkeypatch)
+    _setting("after")
+    location = tmp_path / "other" if moved else dest / "audio"
+    existing = _write(location / "voices" / "existing.wav", b"existing")
+    if moved:
+        relocations.set_chosen("audio", location)
+    restore.stage(backup)
+    assert _restart()["ok"]
+    assert pronunciations.load() == words
+    assert pronunciations.spoken("Learn SQL") == "Learn sequel"
+    assert clip.read_bytes() == b"sample"
+    if not media:
+        assert existing.read_bytes() == b"existing"
+        assert not (location / "voices" / "sample.wav").exists()
+        assert relocations.chosen("audio") == (location if moved else None)
+
+
+@pytest.mark.parametrize("media", [False, True])
+def test_old_backup_keeps_current_pronunciations(root, tmp_path, media, pronunciations):
+    alice = _account("alice")
+    run_as(alice, _setting, "alice")
+    _setting("before")
+    old = _back_up(root, media = media)
+    drive = tmp_path / "external"
+    drive.mkdir()
+    relocations.set_chosen("audio", drive)
+    words = pronunciations.save([{"word": "SQL", "say": "sequel"}])
+    other = run_as(alice, pronunciations.save, [{"word": "API", "say": "ay pee eye"}])
+    restore.stage(old)
+    assert _restart()["ok"]
+    assert pronunciations.load() == words
+    assert run_as(alice, pronunciations.load) == other
+
+
+def test_pronunciation_settings_survive_repeated_and_legacy_restores(root, pronunciations):
+    _setting("before")
+    old_default = _back_up(root)
+    original = pronunciations.save([{"word": "SQL", "say": "sequel"}])
+    old_media = _back_up(root, media = True)
+    restore.stage(_back_up(root))
+    assert _restart()["ok"]
+    updated = pronunciations.save([{"word": "API", "say": "ay pee eye"}])
+    restore.stage(old_default)
+    assert _restart()["ok"]
+    assert pronunciations.load() == updated
+    for media in (False, True):
+        new = _back_up(root, media = media)
+        with zipfile.ZipFile(new) as z:
+            assert sum(name.endswith("pronunciations.json") for name in z.namelist()) == 1
+        restore.stage(new)
+        assert _restart()["ok"]
+        assert pronunciations.load() == updated
+    restore.stage(old_media)
+    assert _restart()["ok"]
+    assert pronunciations.load() == original
+
+
+@pytest.mark.parametrize("arrived", [False, True])
+def test_the_pronunciations_in_use_are_saved_during_an_unfinished_move(
+    root, tmp_path, monkeypatch, arrived, pronunciations
+):
+    _setting("before")
+    words = pronunciations.save([{"word": "SQL", "say": "sequel"}])
+    target = tmp_path / "drive"
+    if arrived:
+        target.mkdir()
+    relocations.set_chosen("audio", target, moving_from = root / "audio")
+    if arrived:
+        words = pronunciations.save([{"word": "API", "say": "ay pee eye"}])
+    assert pronunciations.load() == words
+    backup = _back_up(root)
+    _use_home(tmp_path / "destination", monkeypatch)
+    _setting("after")
+    restore.stage(backup)
+    assert _restart()["ok"]
+    assert pronunciations.load() == words
