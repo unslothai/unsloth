@@ -93,8 +93,7 @@ pub(crate) enum OwnedBackendProbe {
     Verified(VerifiedOwnedBackend),
 }
 
-/// A port answered in full but named another owner. Unlike `owned_backend_not_found` (which
-/// includes silence), this proves the adopted backend is gone, so the watchdog skips the busy budget.
+/// Unlike silence, a full answer naming another owner proves the adopted backend is gone.
 pub(crate) const OWNED_BACKEND_OWNER_MISMATCH: &str = "owned_backend_owner_mismatch";
 
 pub(crate) fn probe_saw_a_different_owner(probe: &OwnedBackendProbe) -> bool {
@@ -277,8 +276,7 @@ fn ensure_studio_root_id_at_with_blank_observer(
         return Ok(None);
     }
 
-    // No lock for an existing id: it is published atomically, and locking would let a read-only
-    // share/ block startup.
+    // No lock for an existing id: locking would let a read-only share/ block startup.
     if let Some(existing) = read_studio_root_id_file(path)? {
         set_private_dir_permissions(parent);
         return Ok(Some(existing));
@@ -345,8 +343,7 @@ fn is_blank_studio_root_id(raw: &str) -> bool {
     raw.trim().is_empty()
 }
 
-// During publish's hard-link + unlink, Windows denies opening either name (ERROR_ACCESS_DENIED)
-// though the file is intact, so retry.
+// Windows may deny opening the file while publish hard-links and unlinks it, so retry.
 const STUDIO_ROOT_ID_READ_ATTEMPTS: usize = 5;
 const STUDIO_ROOT_ID_READ_BACKOFF: Duration = Duration::from_millis(20);
 
@@ -1020,8 +1017,6 @@ pub(crate) async fn probe_owned_backend_state(
         .await
 }
 
-/// With an explicit per-request budget: the watchdog's probes must survive multi-second GIL
-/// stalls during ML imports, which the default 2s does not.
 pub(crate) async fn probe_owned_backend_state_with_timeout(
     owner: BackendOwnerState,
     port: Option<u16>,
@@ -1095,8 +1090,7 @@ async fn probe_owned_backend_state_on_ports(
                 Err(reason) => return OwnedBackendProbe::Unmanageable { port, reason },
             }
         } else {
-            // Spawned backends come from the probed install; later watchdog checks need only
-            // ownership and liveness.
+            // Spawned backends come from the probed install, so ownership and liveness suffice.
             OwnedBackendReadiness::Ready
         };
         verified.push((port, readiness));
@@ -1223,8 +1217,7 @@ fn verified_owned_backend_metadata_at_path_with_expected(
     Ok(VerifiedOwnedBackendMetadata::NeedsProbe { owner, port })
 }
 
-/// False only when the pid is provably gone. An unresolvable pid counts as running (on Windows
-/// OpenProcess failing usually means another owner); callers treat running as the safe answer.
+/// An unresolvable pid counts as running, which callers treat as the safe answer.
 pub(crate) fn pid_is_not_dead(pid: u32) -> bool {
     process_liveness(pid) != PreviousAppPidStatus::Dead
 }
@@ -1293,8 +1286,7 @@ pub(crate) fn exact_port_http_shutdown_blocking(port: u16) -> Result<(), String>
     })
 }
 
-/// The port can change hands between connections, so the secret goes only over the connection whose
-/// liveness named this install's root id and no desktop owner.
+/// Send the secret only over the connection whose liveness was verified; the port can change hands.
 pub(crate) fn verified_port_http_shutdown_blocking(port: u16) -> Result<(), String> {
     let expected = read_expected_studio_root_id()
         .ok_or_else(|| "this install's studio root id is unavailable".to_string())?;
@@ -1857,8 +1849,6 @@ mod tests {
         }
     }
 
-    /// Answers the first request then goes quiet. Later connections are parked, not closed (a reset
-    /// would be a different failure).
     async fn owned_backend_that_stalls_after_the_first_request() -> u16 {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
@@ -1896,9 +1886,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_stall_after_the_first_request_is_indistinguishable_from_a_foreign_port() {
-        // The probe cannot tell a stall from other failures, so the watchdog classifies its own
-        // read (`commands::adopted_failure_is_a_stall`). Only a full answer from another owner is
-        // decidable here.
         let port = owned_backend_that_stalls_after_the_first_request().await;
         let owner = BackendOwnerState::from_metadata(
             std::env::temp_dir().join("unsloth-stall-after-first-request.json"),
@@ -2000,9 +1987,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_port_taken_over_by_another_backend_is_reported_as_an_owner_mismatch() {
-        // A rebound port answers the pre-probe in full, so the probe must report the mismatch (the
-        // watchdog then keeps the normal strike budget). No `desktop_owner` key or a different token
-        // hash are both takeovers.
         for body in [
             r#"{"status":"alive","service":"Unsloth UI Backend","studio_root_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","supports_desktop_auth":true,"supports_desktop_backend_ownership":true}"#,
             r#"{"status":"alive","service":"Unsloth UI Backend","studio_root_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","supports_desktop_auth":true,"supports_desktop_backend_ownership":true,"desktop_owner":{"kind":"tauri","token_sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}"#,

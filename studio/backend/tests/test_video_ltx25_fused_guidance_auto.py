@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 dev fused guidance under Auto: UNSLOTH_LTX25_FUSED_GUIDANCE 1 / 0 force it, unset fuses only with a passing
-G2c verdict for the card class and a promoted speed race for the load and canvas. Without either the render installs
-nothing (bit-identical to main), the 4-row peak is priced in the planner, an OOM falls back and stops Auto retrying,
-and the video status reports the block."""
-
 from __future__ import annotations
 
 import types
@@ -22,8 +17,6 @@ CANVAS = dict(width = 768, height = 512, frames = 49, steps = 30, guidance = 4.0
 
 
 class _Store:
-    """The probe-cache namespace as the module uses it (path, get, put), in memory."""
-
     def __init__(self, path):
         self.path = path
         self.table: dict = {}
@@ -76,7 +69,7 @@ def _state(
 
 
 SHIPPED_AT_IMPORT = dict(bq.SHIPPED)
-# A passing G2c verdict for the A100 classes, so the Auto rules are tested apart from the measured entries.
+# Stub a passing verdict so the Auto rules are tested apart from the shipped entries.
 PASSING = {"verdict": "PASS", "n": 48, "upper": 0.005, "mean": 0.0, "eps": bq.EPS, "path": "any"}
 
 
@@ -207,11 +200,10 @@ def test_both_a100_classes_ship_the_measured_n48_verdict():
     for device in (A100_40, A100_80):
         found = SHIPPED_AT_IMPORT[(fg.QUALITY_FAMILY, device, fg.QUALITY_PATH)]
         assert found["n"] >= bq.MIN_PAIRS and found["eps"] == bq.EPS
-        # above EPS on its own, inside the kernel-swap floor on both metrics: the floor rule admits it
+        # Above EPS alone, but inside the kernel-swap floor on both metrics.
         assert found["upper"] > bq.EPS and found["rule"] == "kernel_floor" and bq.passes(found)
         assert found["worst_upper"] <= found["kernel_floor_worst_upper"]
     assert (fg.QUALITY_FAMILY, L4, fg.QUALITY_PATH) not in SHIPPED_AT_IMPORT
-    # the image side's batching families never read this token
     assert all(k[0] != "ltx-2.5" for k in SHIPPED_AT_IMPORT)
 
 
@@ -290,7 +282,7 @@ def test_the_stg_prefix_reuse_state_is_part_of_the_load_key(monkeypatch):
     monkeypatch.setenv(stg.STG_PREFIX_ENV, "1")
     on = fg.load_key(_state())
     assert off != on
-    # Auto serves the reuse only with a passing card verdict: then it is the same incumbent as forced on.
+    # Auto serves the reuse only with a passing card verdict, and then matches forced on.
     monkeypatch.delenv(stg.STG_PREFIX_ENV)
     monkeypatch.setattr(stg, "auto_decline", lambda runner: None)
     assert fg.load_key(_state()) == on
@@ -343,7 +335,7 @@ def test_oom_in_the_4_row_call_falls_back_and_stops_auto_retrying(_clean):
 def test_extra_rows_scale_with_the_canvas():
     small = fg.extra_rows_mib(768, 512, 49)
     assert 287 < small < 1024  # above the measured +287 MiB peak at this canvas
-    # linear in video tokens: 7 latent frames at 49, 13 at 97; 4x the pixels is 4x the tokens
+    # Linear in video tokens: 7 latent frames at 49 frames, 13 at 97.
     slack = fg._EXTRA_SLACK_MIB
     assert (fg.extra_rows_mib(768, 512, 97) - slack) / (small - slack) == pytest.approx(
         13 / 7, rel = 0.01
@@ -372,7 +364,7 @@ def test_planner_prices_the_4_row_peak_and_declines_when_it_does_not_fit():
     roomy = 20000 + vm.DEFAULT_BASE_OVERHEAD_MIB + extra + 64
     decision, denoise = vm._ltx25_fused_budget(dict(on), available_mib = roomy, **kw)
     assert decision["on"] and denoise == vm.DEFAULT_BASE_OVERHEAD_MIB + extra
-    # Room for the unfused render only: the request runs unfused (never refused for the lever).
+    # Room for the unfused render only: the request runs unfused, never refused for the lever.
     tight = 20000 + vm.DEFAULT_BASE_OVERHEAD_MIB + 1
     assert (
         vm.video_offload_shortfall_message(available_mib = tight, **{k: v for k, v in kw.items()})
@@ -412,9 +404,7 @@ def test_the_fused_budget_prices_the_decode_like_admission():
     decision, denoise = vm._ltx25_fused_budget(
         dict(on), available_mib = room, denoise_mib = None, decode_mib = tiled, **kw
     )
-    assert (
-        decision["on"] and denoise == fused
-    )  # the tiled decode admission uses also admits the 4-row call
+    assert decision["on"] and denoise == fused
 
 
 def test_generate_wires_the_decision_into_the_render_and_the_planner():
@@ -425,7 +415,6 @@ def test_generate_wires_the_decision_into_the_render_and_the_planner():
     src = inspect.getsource(vm.VideoBackend.generate)
     assert "ltx25_fused_decide(" in src and "fused_guidance = ltx25_fused" in src
     assert "_ltx25_fused_budget(" in src and '"fused_guidance", 4' in src
-    # Auto never fuses where the planner did not price it; a fused fallback does not record a fused peak
     assert (
         "not ltx25_fused_priced" in src
         and "vram_split_cards" in src
@@ -455,10 +444,8 @@ def test_status_block_reports_mode_decision_quality_and_counters(monkeypatch, _c
         and block["decision"]["on"] is True
         and block["stats"]["fused_calls"] == 30
     )
-    # the next clip ran unfused: engaged follows the last clip, not the process counters
     fg._note_outcome(dict(d, engaged = False))
     assert fg.status(state)["engaged"] is False
-    # another load sees no decision of this one
     other = _state()
     assert fg.status(other)["decision"] is None and fg.status(other)["engaged"] is False
     monkeypatch.setenv(fg.FUSED_GUIDANCE_ENV, "0")
@@ -516,7 +503,6 @@ def test_race_promotes_records_and_auto_then_fuses(_clean):
     report, renders = _race(state)
     v = report["verdict"]
     assert v["promoted"] and v["serves"] and v["speedup_lb"] >= 1.05 and report["recorded"]
-    # warm both arms at few steps first, then alternate the order per repeat
     assert renders[:2] == [(False, fg.RACE_WARM_STEPS), (True, fg.RACE_WARM_STEPS)]
     assert [r[0] for r in renders[2:]] == [False, True, True, False, False, True]
     assert _decide(state)["on"]
@@ -619,7 +605,6 @@ def test_auto_without_verdicts_renders_main_bit_for_bit(monkeypatch):
         pytest.skip("this Diffusers' LTX2Pipeline has no STG / modality guidance")
     pipe.transformer = base._transformer()
     pipe._unsloth_ltx25_dev = True
-    # A separate-pass lever (as STG prefix reuse would be) wired through the render's one seam.
     entered: list = []
     real_seam = fg.dev_guidance
 
@@ -658,7 +643,7 @@ def test_auto_without_verdicts_renders_main_bit_for_bit(monkeypatch):
             out.audio[0] if isinstance(out.audio, (list, tuple)) else out.audio
         )
 
-    frames_main, audio_main = run(None)  # the env unset, no decision: main's render
+    frames_main, audio_main = run(None)
     blocks.clear()
     state = _state(pipe = pipe)
     decision = _decide(state, width = 64, height = 64, frames = 9, steps = steps, guidance = 3.0)
@@ -666,14 +651,11 @@ def test_auto_without_verdicts_renders_main_bit_for_bit(monkeypatch):
     frames_auto, audio_auto = run(decision)
     assert blocks == [2, 1, 1] * steps
     assert np.array_equal(frames_auto, frames_main) and np.array_equal(audio_auto, audio_main)
-    assert (
-        len(entered) == 2
-    )  # main's render and Auto-off both ran the separate passes with the lever
+    assert len(entered) == 2
     assert fg.FUSED_STATS["renders"] == 0
     assert decision["engaged"] is False and decision["fell_back"] is False
     assert fg.status(state)["engaged"] is False
     assert [type(a.processor) for a in fg._cross_modal_attentions(pipe.transformer)] == procs
-    # forced on, the same decision path engages and the status says so
     monkeypatch.setenv(fg.FUSED_GUIDANCE_ENV, "1")
     forced = _decide(state, width = 64, height = 64, frames = 9, steps = steps, guidance = 3.0)
     blocks.clear()
@@ -681,9 +663,7 @@ def test_auto_without_verdicts_renders_main_bit_for_bit(monkeypatch):
     assert (
         blocks == [4] * steps and forced["engaged"] is True and fg.status(state)["engaged"] is True
     )
-    assert (
-        len(entered) == 2
-    )  # fused engaged: the separate-pass lever was not entered on this render
+    assert len(entered) == 2
     assert type(pipe.transformer).__name__ == "LTX2VideoTransformer3DModel"
 
 
@@ -717,13 +697,11 @@ def test_seam_enters_separate_levers_only_when_fused_does_not_engage(monkeypatch
     assert entered == []
     with fg.dev_guidance(runner, {}, decision = {"on": False}, separate = (lever,)) as path:
         assert path == "separate"
-    # the lever sees the stock class: nothing of fused guidance is installed under it
     assert entered == [False]
     monkeypatch.setenv(fg.FUSED_GUIDANCE_ENV, "0")
     with fg.dev_guidance(runner, {}, separate = (lever,)) as path:
         assert path == "separate"
     assert entered == [False, False]
-    # declined at install (a step cache): the separate passes and their levers run
     monkeypatch.setenv(fg.FUSED_GUIDANCE_ENV, "1")
     monkeypatch.setattr(type(t), "is_cache_enabled", property(lambda self: True), raising = False)
     with fg.dev_guidance(runner, {}, separate = (lever,)) as path:
@@ -732,7 +710,6 @@ def test_seam_enters_separate_levers_only_when_fused_does_not_engage(monkeypatch
 
 
 def test_oom_while_building_the_4_row_inputs_falls_back(_clean, monkeypatch):
-    """An OOM in the fused input expansion falls back to the separate calls."""
     import torch
 
     from . import test_video_ltx25_fused_guidance as base
@@ -778,7 +755,7 @@ def test_race_whose_fused_arm_fell_back_records_nothing(_clean):
         n = n or CANVAS["steps"]
         d = fg.decide(state, **dict(CANVAS, steps = n))
         if d["on"]:
-            fg.FUSED_STATS["fallbacks"] += 1  # the 4-row call ran out of memory and fell back
+            fg.FUSED_STATS["fallbacks"] += 1
             fg.FUSED_STATS["oom_fallbacks"] += 1
         clock[0] += 3.0
 

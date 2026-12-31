@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The torchao pick must match the resident torch, since its C++ extensions target one release."""
-
 from __future__ import annotations
 
 import importlib
@@ -18,7 +16,6 @@ _EXTRAS_REQUIREMENTS = Path(__file__).resolve().parent.parent / "requirements" /
 
 
 def _load_module(monkeypatch):
-    """(Re-)import install_python_stack and return it (mirrors test_pytorch_mirror)."""
     sys.modules.pop("install_python_stack", None)
     monkeypatch.syspath_prepend(str(_INSTALL_SCRIPT.parent))
     import install_python_stack
@@ -29,40 +26,37 @@ def _load_module(monkeypatch):
 @pytest.mark.parametrize(
     "torch_version, expected",
     [
-        # torch 2.10 on CUDA <= 12 -> 0.16.0 (cpp built for 2.10.0, CUDA-12).
         ("2.10.0+cu128", "torchao==0.16.0"),
         ("2.10.0+cu126", "torchao==0.16.0"),
         ("2.10.0+rocm6.4", "torchao==0.16.0"),
         ("2.10.0+cpu", "torchao==0.16.0"),
         ("2.10.1", "torchao==0.16.0"),
         ("2.10.0", "torchao==0.16.0"),
-        # torch 2.10 on CUDA >= 13: 0.16.0's CUDA-12 cpp fails (libcudart.so.12), use 0.17.0.
+        # torch 2.10 on CUDA >= 13: 0.16.0's CUDA-12 cpp fails to load, so use 0.17.0.
         ("2.10.0+cu130", "torchao==0.17.0"),
         ("2.10.0+cu140", "torchao==0.17.0"),
         ("2.10.0rc1", "torchao==0.16.0"),
         ("2.10.0.dev20250804+cu130", "torchao==0.17.0"),
         ("2.10.0.dev20250804+cu128", "torchao==0.16.0"),
         ("2.10rc1", "torchao==0.16.0"),
-        # torchao 0.17.0 cpp is built for torch 2.11.
         ("2.11.0+cu130", "torchao==0.17.0"),
         ("2.11.0", "torchao==0.17.0"),
         ("2.11.1+cu126", "torchao==0.17.0"),
-        # torchao 0.18.0 CI targets torch 2.13; torchao 0.17.0 supports only through torch 2.11.
+        # torchao 0.17.0 supports only through torch 2.11.
         ("2.12.0", "torchao==0.18.0"),
         ("2.12.1+cu130", "torchao==0.18.0"),
         ("2.13.0+cu132", "torchao==0.18.0"),
         ("2.14.0+cu130", "torchao==0.18.0"),
         ("2.14.0+xpu", "torchao==0.18.0"),
         ("2.99.0", "torchao==0.18.0"),
-        # CUDA 13 selection applies only to torch 2.10.
         ("2.12.0+cu126", "torchao==0.18.0"),
         ("2.12.0.dev20260801+cu132", "torchao==0.18.0"),
-        # torchao 0.15.0 is the floor for diffusers 0.41's unconditional import (#13244).
+        # 0.15.0 is the floor for diffusers 0.41's unconditional import (#13244).
         ("2.9.0+cu126", "torchao==0.15.0"),
         ("2.9.0+cu128", "torchao==0.15.0"),
         ("2.9.1", "torchao==0.15.0"),
         ("2.9.1+rocm6.4", "torchao==0.15.0"),
-        # torch <= 2.8 gets 0.15.0 too: transformers 5 and diffusers 0.41 refuse TorchAoConfig on 0.14.
+        # transformers 5 and diffusers 0.41 refuse TorchAoConfig on torchao 0.14.
         ("2.8.0", "torchao==0.15.0"),
         ("2.8.0+cu128", "torchao==0.15.0"),
         ("2.7.1+cu126", "torchao==0.15.0"),
@@ -70,7 +64,6 @@ def _load_module(monkeypatch):
         # torchao 0.15 dropped torch <= 2.5, so those keep 0.14.0.
         ("2.5.1+cu124", "torchao==0.14.0"),
         ("2.4.0", "torchao==0.14.0"),
-        # malformed, missing, and non-2.x versions use the conservative default.
         (None, "torchao==0.15.0"),
         ("", "torchao==0.15.0"),
         ("garbage", "torchao==0.15.0"),
@@ -84,7 +77,6 @@ def test_select_torchao_spec(monkeypatch, torch_version, expected):
 
 
 def test_default_spec_matches_table(monkeypatch):
-    """torch 2.6-2.8 shares torch 2.9's torchao: below 0.15 transformers and diffusers refuse TorchAoConfig."""
     mod = _load_module(monkeypatch)
     assert mod._TORCHAO_DEFAULT_SPEC == "torchao==0.15.0"
     assert mod._select_torchao_spec("2.8.0") == mod._TORCHAO_DEFAULT_SPEC
@@ -93,8 +85,6 @@ def test_default_spec_matches_table(monkeypatch):
 
 @pytest.mark.parametrize("installed", ["0.14.0", "0.14.0+cu128", "0.14.1+cu128", "0.13.0"])
 def test_an_old_torch_install_on_torchao_014_is_repinned(monkeypatch, installed):
-    """An existing torch <= 2.8 install keeps torchao 0.14 until its next dependency pass, which
-    must force 0.15.0 over it even when the pass has evidence to skip satisfied steps."""
     mod = _load_module(monkeypatch)
     monkeypatch.setattr(mod, "IS_WINDOWS", False)
     monkeypatch.setattr(mod, "_installed_distribution_version", lambda _name: installed)
@@ -124,7 +114,7 @@ def test_matching_torchao_pin_does_not_need_force_reinstall(monkeypatch):
         ("2.12.0+cu126", "cu126"),
         ("2.13.0+cu132", "cu132"),
         ("2.14.0+cu130", "cu130"),
-        ("2.11.0+rocm7.2", "rocm7.2"),  # rocm DOES publish torchao, unlike torchcodec
+        ("2.11.0+rocm7.2", "rocm7.2"),
         ("2.9.0+rocm6.4", "rocm6.4"),
         ("2.14.0+xpu", "xpu"),
         ("2.12.0+cpu", "cpu"),
@@ -137,7 +127,7 @@ def test_matching_torchao_pin_does_not_need_force_reinstall(monkeypatch):
     ],
 )
 def test_the_torchao_index_follows_the_resident_torch_build(monkeypatch, torch_version, leaf):
-    """The torchao index must follow the resident torch build; PyPI's default torchao is CUDA-12."""
+    """PyPI's default torchao is CUDA-12."""
     mod = _load_module(monkeypatch)
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL", raising = False)
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_FAMILY", raising = False)
@@ -153,14 +143,12 @@ _TORCHAO_INDEX_GAPS = {
         range(8, 14),
     ),
     "rocm7.0": ({16: "0.16.0"}, range(9, 11)),
-    # Legacy leaves frozen before torchao 0.10 / 0.11: neither 0.14.0 nor 0.15.0 was ever there.
     "cu124": ({m: f"0.{m}.0" for m in range(3, 10)}, range(4, 7)),
     "rocm6.1": ({m: f"0.{m}.0" for m in range(7, 10)}, range(4, 7)),
 }
 
 
 def test_the_index_pin_starves_only_where_the_retry_covers_it(monkeypatch):
-    """the default-index retry must cover every leaf missing its selected torchao release."""
     mod = _load_module(monkeypatch)
     starved = set()
     for leaf, (published, torch_minors) in _TORCHAO_INDEX_GAPS.items():
@@ -171,7 +159,6 @@ def test_the_index_pin_starves_only_where_the_retry_covers_it(monkeypatch):
             if wanted not in published.values():
                 starved.add((leaf, minor, wanted))
     assert starved == {
-        # cu118 lacks every selected torchao release for torch 2.5 through 2.7.
         ("cu118", 5, "0.14.0"),
         ("cu118", 6, "0.15.0"),
         ("cu118", 7, "0.15.0"),
@@ -181,10 +168,9 @@ def test_the_index_pin_starves_only_where_the_retry_covers_it(monkeypatch):
         ("rocm6.1", 4, "0.14.0"),
         ("rocm6.1", 5, "0.14.0"),
         ("rocm6.1", 6, "0.15.0"),
-        # cu129 lacks releases after 0.17.0 (it does carry 0.15.0, which torch 2.8 now selects).
+        # cu129 lacks releases after 0.17.0, but does carry 0.15.0.
         ("cu129", 12, "0.18.0"),
         ("cu129", 13, "0.18.0"),
-        # rocm7.0 provides only torchao 0.16.0.
         ("rocm7.0", 9, "0.15.0"),
     }, sorted(starved)
 
@@ -196,27 +182,22 @@ def _torchao_installer_source():
 
 
 def test_the_torchao_step_pins_the_index_and_retries_without_it():
-    """a lagging accelerator leaf retries the default index, but failure there remains fatal."""
     body = _torchao_installer_source()
     assert "index = None if default_index else _torchao_index_url(torch_version)" in body
     assert '"--index-url", index, spec' in body
     assert "retrying from the default index" in body
-    # The unpinned attempt is pip_install, not pip_install_try: still fatal on failure.
     retry = body.split("retrying from the default index", 1)[1]
     assert 'pip_install("Installing dependency overrides", *args, spec)' in retry
     assert "--index-url" not in retry
-    # And the printed line redacts, since a mirror URL can carry credentials.
+    # A mirror URL can carry credentials.
     assert "_strip_index_url_credentials(index)" in body
 
 
 def test_the_fallback_is_never_conditioned_on_the_accelerator(monkeypatch):
-    """A wrong-accelerator torchao costs its kernels, not its import, so the fallback stays
-    unconditional -- guarding it on the CUDA major regressed CUDA-13/ROCm/XPU hosts from a
-    slow torchao to none. torchao/__init__.py has wrapped the cpp load since 0.12.0."""
+    """Never guard the fallback on the accelerator: a wrong one costs torchao's kernels, not import."""
     body = _torchao_installer_source()
     fallback = body.split("retrying from the default index", 1)[1]
     assert 'pip_install("Installing dependency overrides", *args, spec)' in fallback
-    # No branch between the failed pin and the retry. Comments carry the word; compare code.
     between = body.split("if pip_install_try(", 1)[1].split("retrying from the default index", 1)[0]
     code = [l for l in between.split("\n") if not l.strip().startswith("#")]
     assert not any(l.strip().startswith(("if ", "elif ")) for l in code), between
@@ -250,7 +231,6 @@ def test_pin_needs_reinstall(monkeypatch, installed, spec, want_tag, expected):
 
 
 def test_the_wanted_tag_follows_the_index_that_will_be_pinned(monkeypatch):
-    """The wanted tag must come from the index the pin resolves to, or pip skips the cu130 build."""
     mod = _load_module(monkeypatch)
     monkeypatch.delenv("UNSLOTH_TORCH_INDEX_URL", raising = False)
     monkeypatch.setenv("UNSLOTH_TORCH_INDEX_FAMILY", "cu130")
@@ -286,7 +266,6 @@ _MIRROR_WHL = "https://mirror.example/whl"
         (True, "2.14.0+xpu", "", "", _PYTORCH_WHL, f"{_PYTORCH_WHL}/xpu"),
         (True, "2.13.0+cu130", "cpu", "", _PYTORCH_WHL, f"{_PYTORCH_WHL}/cpu"),
         (True, "2.13.0", "", "", _PYTORCH_WHL, None),
-        # Mirrors and explicit indexes stay pinned.
         (True, "2.13.0+cu130", "", "", _MIRROR_WHL, f"{_MIRROR_WHL}/cu130"),
         (True, "2.13.0+cu130", "", f"{_MIRROR_WHL}/cu130", _PYTORCH_WHL, f"{_MIRROR_WHL}/cu130"),
         # Not a CUDA leaf, though it starts with "cu".
@@ -334,8 +313,6 @@ def test_a_windows_cuda_update_leaves_the_installed_torchao_alone(monkeypatch):
 
 
 def test_every_torchao_call_site_asks_for_the_pinned_tag():
-    """Passing the torch version rather than the pinned tag would reintroduce the drift the
-    helper exists to remove, so no call site may spell it any other way."""
     source = _INSTALL_SCRIPT.read_text(encoding = "utf-8")
     assert source.count("_pin_needs_reinstall(") == 3  # the def plus both call sites
     assert '_torch_index_tag(torch_version) if index else ""' in source
@@ -344,11 +321,9 @@ def test_every_torchao_call_site_asks_for_the_pinned_tag():
 
 
 def test_no_torchao_install_can_resolve_a_dependency():
-    """Both call sites pass --no-deps; the post-repair one runs right after step 13 fixed the torch
-    build; no torchao release needs torch today, so keep it if one ever does."""
+    """No torchao release needs torch today; --no-deps matters if one ever does."""
     body = _torchao_installer_source()
     assert 'args = ["--no-deps", "--no-cache-dir"]' in body
-    # --force-reinstall must not be able to widen the install back out.
     for call in ("pip_install(", "pip_install_try("):
         for fragment in body.split(call)[1:]:
             assert "*args" in fragment.split(")")[0], fragment[:120]
@@ -359,13 +334,12 @@ def test_no_torchao_install_can_resolve_a_dependency():
 
 
 def test_torchao_is_re_selected_after_the_linux_torch_repair():
-    """torchao is re-selected after the Linux torch repair, since only the Windows repair resyncs it."""
+    """Only the Windows torch repair resyncs torchao."""
     source = _INSTALL_SCRIPT.read_text(encoding = "utf-8")
     step = source.split('_progress(_torch_step_label("final"))', 1)[1]
     step = step.split("# 13w.", 1)[0]
     assert '_torch_before_repair = str(_probe_installed_torch_version() or "")' in step
     assert "_install_torchao_for_torch(_torch_after_repair)" in step
-    # Guarded on an actual move, so an install where nothing shifted pays no second resolve.
     assert "if _torch_after_repair and _torch_after_repair != _torch_before_repair:" in step
     assert '"torch>=2.6,<2.11.0",' in source
 
@@ -394,9 +368,7 @@ def test_installs_pypi_torchao_on_windows_rocm(
     installed_torch_is_windows_rocm,
     torchao_install_ok,
 ):
-    """Windows ROCm gets the torch-matched torchao from PyPI (download.pytorch.org's rocm leaves
-    serve Linux only); the export worker loads it through unsloth/_torchao_nodist.py. A failed
-    torchao install does not fail the install: only export needs it."""
+    """download.pytorch.org's rocm leaves serve Linux only, so Windows ROCm uses PyPI."""
     mod = _load_module(monkeypatch)
     pip_calls: list[list[str]] = []
     progress_labels: list[str] = []
@@ -423,17 +395,14 @@ def test_installs_pypi_torchao_on_windows_rocm(
     monkeypatch.setattr(
         mod, "_installed_torch_is_windows_rocm", lambda: installed_torch_is_windows_rocm
     )
-    # require_present refuses when a managed distribution is absent (SKIP_STUDIO_BASE
-    # guarantees that here); stub it so the test does not depend on the env.
+    # require_present refuses when a managed distribution is absent, as here.
     monkeypatch.setattr(mod, "_repair_damaged_core_payload", lambda *a, **k: True)
     monkeypatch.setattr(mod, "_bootstrap_uv", lambda: False)
     monkeypatch.setattr(mod, "_repair_bad_anyio", lambda: None)
     monkeypatch.setattr(mod, "_repair_bad_accelerate", lambda: None)
     monkeypatch.setattr(mod, "_ensure_rocm_torch", lambda: None)
     monkeypatch.setattr(mod, "_ensure_cuda_torch", lambda: None)
-    # A Windows ROCm box has no NVIDIA GPU; _expected_torch_flavor_tag reads this flag.
     monkeypatch.setattr(mod, "_has_usable_nvidia_gpu", lambda: False)
-    # The installed torch is ambient; pin it so the verdict does not depend on the host.
     monkeypatch.setattr(mod, "_RECORDED_TORCH_TAG", "")
     monkeypatch.setattr(
         mod, "_probe_torch_runtime", lambda *args, **kwargs: (True, True, "2.9.1+cpu", "", "")
@@ -441,7 +410,6 @@ def test_installs_pypi_torchao_on_windows_rocm(
     monkeypatch.setattr(mod, "run", lambda *args, **kwargs: None)
 
     def _fatal_pip_install(*args, **kwargs):
-        # pip_install exits the installer on failure.
         _record_pip_install(*args, **kwargs)
         if not torchao_install_ok and any(str(a).startswith("torchao") for a in args):
             raise SystemExit(1)
@@ -461,7 +429,6 @@ def test_installs_pypi_torchao_on_windows_rocm(
     monkeypatch.setattr(mod, "LOCAL_DD_GITHUB_PLUGIN", github_plugin)
     monkeypatch.setattr(mod.subprocess, "run", lambda *args, **kwargs: subprocess_result)
 
-    # Checked first so a regression names its cause instead of `assert 1 == 0` below.
     assert mod._expected_torch_flavor_tag() == "", (
         "no CUDA expectation may exist on a Windows ROCm host: a non-empty tag means "
         "the Windows flavor invariant will demand a cu* build, not find one, and fail "
@@ -476,8 +443,6 @@ def test_installs_pypi_torchao_on_windows_rocm(
     assert "dependency overrides (Windows ROCm)" in progress_labels
 
 
-# Windows ROCm torchao export: real torchao via unsloth/_torchao_nodist.py, the stub as fallback.
-
 import types
 
 import core._torchao_stub as _stub
@@ -487,7 +452,7 @@ _EXPORT_HELPERS = ("_torchao_export_supported", "_torchao_runtime_unavailable", 
 
 
 def _export_helpers():
-    """Exec the gate helpers alone, avoiding export.py's heavy import chain."""
+    """Avoids export.py's heavy import chain."""
     import ast
 
     src = (_BACKEND / "core" / "export" / "export.py").read_text(encoding = "utf-8")
@@ -555,7 +520,6 @@ def test_is_torchao_alias_recognizes_all_forms(monkeypatch):
 
 
 def _load_export_module_no_torch(monkeypatch):
-    """Import core.export.export with torch/unsloth blocked, so the guard runs without a GPU."""
     import builtins
     import importlib
 
@@ -614,7 +578,6 @@ def test_torchao_export_not_rejected_with_real_torchao_on_windows_rocm(monkeypat
     [
         ("win32", True, False, False),
         ("win32", True, True, True),
-        # torchao_export_loadable is asked everywhere now: it also says no to torchao < 0.15.
         ("win32", False, False, False),
         ("win32", False, True, True),
         ("linux", True, False, False),
@@ -667,7 +630,6 @@ def test_export_capability_fails_open_off_windows_rocm(monkeypatch, platform, is
     ],
 )
 def test_torchao_export_loadable_needs_015_on_every_platform(monkeypatch, installed, too_old):
-    """transformers 5 refuses torchao < 0.15 with "requires torchao to be installed"."""
     import importlib.metadata as md
 
     def version(name):
@@ -682,15 +644,13 @@ def test_torchao_export_loadable_needs_015_on_every_platform(monkeypatch, instal
     for name in saved:
         monkeypatch.delitem(sys.modules, name)
     assert _stub.torchao_export_loadable() is (too_old is None)
-    # metadata only: never imports torchao.
     assert "torchao" not in sys.modules
     assert _stub.torchao_too_old_for_export() == too_old
 
 
 @pytest.mark.parametrize("floor", ["0.4.0", None])
 def test_torchao_014_stays_exportable_where_transformers_accepts_it(monkeypatch, floor):
-    """transformers 4.57.6 (the Python 3.9 pin, torch 2.4 / 2.5 keep torchao 0.14) has a 0.4 floor;
-    an unreadable floor never hides the formats either."""
+    """transformers 4.57.6 (Python 3.9 pin) accepts torchao 0.14."""
     monkeypatch.setattr(_stub, "_is_windows_rocm", lambda: False)
     monkeypatch.setattr(_stub, "_transformers_torchao_min", lambda: floor)
     monkeypatch.setattr(_stub.importlib.metadata, "version", lambda name: "0.14.0")
@@ -746,7 +706,6 @@ def test_too_old_torchao_does_not_block_other_formats(monkeypatch):
 
 
 def test_torchao_export_loadable_ignores_the_stub(monkeypatch):
-    # The main process has already stubbed torchao; only an installed torchao counts.
     monkeypatch.setattr(_stub, "_is_windows_rocm", lambda: True)
     _set_torchao(monkeypatch, "stub")
     real = importlib.machinery.PathFinder.find_spec
@@ -822,7 +781,7 @@ def test_real_or_stub_replaces_a_stub_inherited_from_run_py(monkeypatch, consume
     """spawn re-runs run.py as __mp_main__, which stubs torchao before the export worker starts."""
     monkeypatch.setattr(_stub, "_is_windows_rocm", lambda: True)
     monkeypatch.setattr(_stub, "torchao_export_loadable", lambda: True)
-    # Simulated "already imported" consumer: json is always loaded; none of the real ones is required.
+    # json stands in for an already imported consumer, since it is always loaded.
     monkeypatch.setattr(_stub, "_STUB_CONSUMERS", ("json",) if consumer_loaded else ())
     saved = {n: m for n, m in sys.modules.items() if n == "torchao" or n.startswith("torchao.")}
     for name in saved:
@@ -855,7 +814,6 @@ def test_real_or_stub_replaces_a_stub_inherited_from_run_py(monkeypatch, consume
 
 
 def test_real_or_stub_keeps_the_stub_when_torchao_is_not_loadable(monkeypatch):
-    """an install still on torchao 0.14 (transformers 5 rejects it) never loads it."""
     monkeypatch.setattr(_stub, "_is_windows_rocm", lambda: True)
     monkeypatch.setattr(_stub, "torchao_export_loadable", lambda: False)
     monkeypatch.delitem(sys.modules, "torchao", raising = False)
@@ -869,7 +827,6 @@ def test_real_or_stub_keeps_the_stub_when_torchao_is_not_loadable(monkeypatch):
 
 
 def test_shim_found_through_an_editable_finder(monkeypatch, tmp_path):
-    """setuptools editable installs can expose unsloth only through a meta-path finder."""
     (tmp_path / "unsloth").mkdir()
     (tmp_path / "unsloth" / "_torchao_nodist.py").write_text(
         "def fix_torchao_without_torch_distributed():\n    return 'ok'\n"

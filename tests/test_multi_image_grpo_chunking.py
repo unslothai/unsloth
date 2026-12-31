@@ -1,5 +1,4 @@
-"""Static + behavioral checks for multi-image GRPO chunking and the zoo
-compatibility guard in unsloth/models/rl_replacements.py."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -13,7 +12,6 @@ SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl_replacements.py")
 
 
 def _zoo_vision_helpers(*names):
-    """Skip rather than fail when the installed unsloth_zoo predates the multi-image helpers."""
     zoo = pytest.importorskip("unsloth_zoo.rl_replacements")
     missing = [name for name in names if not hasattr(zoo, name)]
     if missing:

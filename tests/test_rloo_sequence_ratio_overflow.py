@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""RLOO's sequence ratio exp(sum of token log-ratios) must not overflow into NaN loss or gradients."""
 
 from __future__ import annotations
 
@@ -33,7 +32,7 @@ def _ppo_lines(source):
 
 
 def _trl_source():
-    # Importing unsloth may swap RLOOTrainer for the generated class: read TRL's own file.
+    # Importing unsloth may swap RLOOTrainer: read TRL's own file.
     text = open(rloo.__file__, encoding = "utf-8").read()
     cls = next(
         n for n in ast.parse(text).body if isinstance(n, ast.ClassDef) and n.name == "RLOOTrainer"
@@ -98,13 +97,11 @@ def test_ordinary_ratios_match_trl_and_float64(dtype):
 @pytest.mark.parametrize("big", [89.0, 119.0, 1000.0])
 def test_overflowing_ratio_stays_finite(dtype, big):
     code = _rewritten()
-    # One normal row next to one row whose sequence log-ratio overflows exp in float32.
     for adv in (1.0, 0.0, -1.0):
         loss, grad = _run(code, [0.1, big], [0.5, adv], dtype)
         assert torch.isfinite(loss), (big, adv, loss)
         assert torch.isfinite(grad).all(), (big, adv, grad)
         ref_loss, ref_grad = _reference([0.1], [0.5])
-        # The normal row's gradient is untouched by its neighbour.
         torch.testing.assert_close(grad[0].double(), ref_grad[0] / 2, rtol = 1e-2, atol = 0)
         assert grad[1].item() == 0.0
         if adv > 0:

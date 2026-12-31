@@ -41,7 +41,6 @@ export type SectionSort = { key: SectionSortKey; desc: boolean };
 export type ChatGroupBy = "none" | "project" | "section" | "date";
 
 export type ChatFlag = "favorite" | "pinned" | "forks" | "compare";
-export const CHAT_FLAGS: ChatFlag[] = ["favorite", "pinned", "forks", "compare"];
 
 export const NO_PROJECT = "none";
 export const NO_SECTION = "none";

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The H3 video download planner asks the RDNA int8 route about the SELECTED card, not card 0.
-
-The planner runs outside the device scope, so ``resolve_diffusion_device_target()`` without an ordinal answers for
-the current device (card 0). On a mixed-arch ROCm host (an RDNA APU plus a dGPU) a non-zero selection then picked
-the wrong hosted file. CPU only: the target resolver and the RDNA verdict are faked."""
+"""The planner runs outside the device scope, so no ordinal means the current card."""
 
 from __future__ import annotations
 
@@ -51,7 +47,7 @@ def rdna_only_on_card_1(monkeypatch):
 def test_rdna_reads_without_torchao_uses_selected_ordinal(rdna_only_on_card_1):
     assert V._h3_video_rdna_reads_without_torchao(H3, "int8", gpu_ordinal = 1) is True
     assert rdna_only_on_card_1 == [1]
-    # No selection keeps the old default answer (current device).
+    # No selection asks about the current device.
     assert V._h3_video_rdna_reads_without_torchao(H3, "int8") is False
     assert rdna_only_on_card_1[-1] is None
 

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Up-front pinned slabs come from registered host memory; ``UNSLOTH_DIFFUSION_REGISTERED_SLABS=0`` restores torch's."""
-
 import numpy as np
 import pytest
 import torch
@@ -12,8 +10,6 @@ from core.inference import diffusion_pinned_arena as arena_mod
 
 
 class _FakeHolder:
-    """CPU-only stand-in for ``_RegisteredHostBuffer``."""
-
     made: list = []
 
     def __init__(self, nbytes):
@@ -108,8 +104,7 @@ def test_h3_conditioner_pin_in_place_uses_registered_arenas(fake_registered):
 
 
 def test_h3_conditioner_pin_fills_each_arena_before_registering(fake_registered, monkeypatch):
-    """The copies write the arena before it is registered (they fault its pages, no separate zero pass); the bytes
-    no tensor uses are zeroed, as the zero fill left them."""
+    """The copies fault the arena's pages before it is registered; unused bytes are zeroed."""
     from core.inference import video_minimax_h3_te as te
 
     zeroed = []

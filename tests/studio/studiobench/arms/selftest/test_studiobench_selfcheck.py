@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every integrity gate is tested in both directions, since a gate that cannot fail is decoration."""
-
 from __future__ import annotations
 
 import sys
@@ -102,7 +100,7 @@ def test_three_agreeing_clocks_keep_the_window():
 
 
 def test_an_unscheduled_raf_loop_reads_as_no_measurement_not_as_no_dropped_frames():
-    """The trap this gate exists for: no frames looks exactly like a perfectly smooth window."""
+    """No frames looks exactly like a perfectly smooth window."""
 
     verdict = evaluate_tri_clock(
         wall_ms = 10_000.0,
@@ -211,8 +209,6 @@ def test_partial_recovery_is_reported_as_a_fraction_not_rounded_up():
 
 
 def test_under_recovery_FAILS_rather_than_being_called_close_enough():
-    """THE FAILURE DIRECTION. A metric reading back a quarter of a known cost under-reports an
-    unknown one by the same factor, and the gate exists to say so out loud."""
     gate = _recovery(110.0, 135.0)
     assert gate.measured.value == pytest.approx(0.25)
     assert not gate.passed
@@ -243,6 +239,6 @@ def test_the_injection_script_burns_only_on_sse_chunks():
 
     js = stream_cost_injection_init_script(3.0)
     assert 'indexOf("data:")' in js
-    # Queued, not inline, so the burn lands in the measured chain whichever TextDecoder wraps last.
+    # Queued so the burn lands in the measured chain whichever TextDecoder wraps last.
     assert "queueMicrotask" in js
     assert "3.0" in js

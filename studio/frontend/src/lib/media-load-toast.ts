@@ -6,11 +6,9 @@ import { type ExternalToast, toast } from "@/lib/toast";
 type ToastId = string | number;
 
 export interface MediaLoadToast<P> {
-  /** Raise this load's toast, on a handed-over toast id when given, replacing any earlier one. */
   open: (progress: P, id?: ToastId) => void;
   update: (progress: P) => void;
   dismiss: () => void;
-  /** What the toast's Cancel runs; set after render, since the handler is built after the toast. */
   setCancel: (onCancel: () => void) => void;
 }
 
@@ -19,7 +17,6 @@ export function createMediaLoadToast<P>({
   onClosedChange,
 }: {
   toastOptions: (progress: P, cancel: () => void) => ExternalToast;
-  /** The progress for the inline status while the user has the toast closed, else null. */
   onClosedChange: (progress: P | null) => void;
 }): MediaLoadToast<P> {
   let id: ToastId | null = null;
@@ -28,9 +25,8 @@ export function createMediaLoadToast<P>({
   let onCancel: (() => void) | null = null;
   const cancel = () => onCancel?.();
 
-  // Sonner shows a closed toast again when its id is raised again, so a user close must stop the raises.
+  // Raising a closed toast's id re-shows it, so a user close must stop raises.
   const onDismiss = (dismissed: { id: ToastId }) => {
-    // dismiss() clears `id` first, so only a user close gets past this.
     if (dismissed.id !== id) {
       return;
     }

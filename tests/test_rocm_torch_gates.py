@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm gates in these files go through is_rocm_torch (torch.version.hip, with the +rocm version tag as a fallback)."""
-
 import ast
 import importlib.util
 import pathlib
@@ -14,6 +12,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 _GUARDED = (
     "unsloth/bnb_shim/__init__.py",
     "unsloth/bnb_shim/bitsandbytes/_quantize.py",
+    "unsloth/bnb_shim/bitsandbytes/autograd/_functions.py",
     "unsloth/bnb_shim/bitsandbytes/cextension.py",
     "unsloth/bnb_shim/bitsandbytes/optim/optimizer.py",
     "unsloth/kernels/adam8bit_blockwise.py",
@@ -33,6 +32,7 @@ _GUARDED = (
     "unsloth/models/_windows_safetensors.py",
     "unsloth/models/float8_training.py",
     "unsloth/models/onthefly_quant.py",
+    "unsloth/optimizers/muon.py",
     "unsloth/optimizers/state_offload.py",
     "unsloth/parallel_auto.py",
     "unsloth/utils/prefix_grouper_kernel.py",
@@ -140,6 +140,7 @@ def test_is_rocm_torch_sees_sdk_wheels_without_version_hip():
         _load("unsloth/models/_uma_safetensors.py")._is_rocm_torch,
         _load("unsloth/models/_windows_safetensors.py")._is_rocm_torch,
         _load("unsloth/models/float8_training.py")._is_rocm_torch,
+        _load("unsloth/optimizers/muon.py")._is_rocm_torch,
         _load("unsloth/bnb_shim/bitsandbytes/cextension.py")._is_rocm_torch,
         _load("unsloth/bnb_shim/__init__.py")._is_rocm_torch,
     ]
@@ -151,13 +152,13 @@ def test_is_rocm_torch_sees_sdk_wheels_without_version_hip():
 
 
 def test_is_rocm_torch_traces_under_fullgraph():
-    # Called from compiled code (fp8 gates, routers): torch.__version__ is a TorchVersion whose C str() Dynamo
-    # cannot trace, so the version-tag fallback must read the plain-str torch.version.__version__.
+    # Dynamo cannot trace str(torch.__version__), so the fallback must read torch.version.__version__.
     import torch
     helpers = [
         _load("unsloth/rocm_build.py").is_rocm_torch,
         _load("unsloth/models/_uma_safetensors.py")._is_rocm_torch,
         _load("unsloth/models/_windows_safetensors.py")._is_rocm_torch,
+        _load("unsloth/optimizers/muon.py")._is_rocm_torch,
     ]
     for is_rocm in helpers:
         torch._dynamo.reset()
@@ -170,7 +171,7 @@ def test_is_rocm_torch_traces_under_fullgraph():
 
 
 def test_nf4_quantize_takes_the_ieee_path_on_rocm_tagged_builds():
-    # _EXACT selects PTX inline asm at import; a +rocm build with torch.version.hip unset must not take it.
+    # _EXACT selects PTX inline asm at import; a +rocm build with hip unset must not take it.
     import os
 
     source = (ROOT / "unsloth/kernels/nf4_quantize.py").read_text(encoding = "utf-8")
@@ -196,3 +197,55 @@ def test_adam8bit_takes_the_ieee_path_on_rocm_tagged_builds():
     env["torch"] = _torch(None, "2.11.0+cu130")
     exec(line, env)
     assert env["_EXACT"] is (os.environ.get("TRITON_INTERPRET", "0") != "1")
+
+
+def test_muon_gates_recognise_rocm_tagged_builds(monkeypatch):
+    # A +rocm wheel with torch.version.hip unset must still take the ROCm branch in Muon's CUDA-only gates.
+    import torch
+
+    muon = _load("unsloth/optimizers/muon.py")
+    monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch, "__version__", "2.11.0+rocm7.14.0")
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (7, 5))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = None: "NVIDIA A100-SXM4-40GB")
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(muon, "_on_cuda", lambda Y: True)
+    monkeypatch.setattr(muon, "_capturing", lambda device: False)
+    monkeypatch.setattr(muon, "_half_gram_kernel", lambda: object())
+    muon._HALF_GRAM_ROWS_BY_DEVICE.clear()
+
+    dev = torch.device("cuda", 0)
+    assert muon._per_matrix_device(dev) is False
+    assert muon._ns_dtype(dev, None) == torch.bfloat16
+    assert muon._gram_stack_bytes(dev, 512, 2048, torch.bfloat16) == 0
+    assert muon._gram_gpu_planned_rows(dev) is None
+    assert muon._fused_apply_ok(dev, [torch.zeros(1024, 1024)]) is False
+    with torch.no_grad():
+        assert (
+            muon._use_half_gram(torch.empty(2048, 2056, dtype = torch.bfloat16), torch.bfloat16)
+            is False
+        )
+    opt = muon.UnslothMuon([torch.nn.Parameter(torch.zeros(4, 4))])
+    monkeypatch.setattr(muon, "_graph_device", lambda device: True)
+    reached = []
+    monkeypatch.setattr(muon, "_graph_enabled", lambda: (reached.append(True), False)[1])
+    t = torch.zeros(4, 4)
+    assert opt._graph_step({}, [t], [t], [t], 1e-3) is False
+    assert reached == []
+
+    monkeypatch.setattr(torch, "__version__", "2.11.0+cu130")
+    muon._HALF_GRAM_ROWS_BY_DEVICE.clear()
+    assert muon._per_matrix_device(dev) is True
+    assert muon._ns_dtype(dev, None) == torch.float16
+    assert muon._gram_stack_bytes(dev, 512, 2048, torch.bfloat16) > 0
+    assert muon._gram_gpu_planned_rows(dev) is not None
+    assert muon._fused_apply_ok(dev, [torch.zeros(1024, 1024)]) is True
+    with torch.no_grad():
+        assert (
+            muon._use_half_gram(torch.empty(2048, 2056, dtype = torch.bfloat16), torch.bfloat16)
+            is True
+        )
+    assert opt._graph_step({}, [t], [t], [t], 1e-3) is False
+    assert reached == [True]

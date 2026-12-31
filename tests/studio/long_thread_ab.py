@@ -3,19 +3,15 @@
 
 """Base vs head: does a change make a long chat cost more than its base build does?
 
-playwright_long_thread_gate.py compares a build with itself (40 vs 200 turns), so a cost both
-lengths pay alike passes it: #17504 left the viewport blank while a reply streamed under a reader
-who had scrolled away, and every within-build ratio stayed green. This runs areas of the area
-matrix (_area_matrix.py) on production builds of both refs, ABBA on fresh pages in one browser. An
-area fails when head's median main-thread or long-task time is over --max-ratio times base's with no
-overlap, or (stream_scroll) when any head reading leaves the viewport blank and no base one does.
+Runs areas of _area_matrix.py on production builds of both refs, ABBA in one browser; a cost that all
+lengths share passes playwright_long_thread_gate.py (#17504). An area fails when head's median time is
+over --max-ratio times base's with no overlap, or only head leaves the viewport blank.
 
   python tests/studio/long_thread_ab.py --base-ref origin/main --head-ref HEAD
   python tests/studio/long_thread_ab.py --base DIST_A --head DIST_B      # prebuilt dists
   python tests/studio/long_thread_ab.py --base-ref X --head-ref X        # A/A noise
 
-Exit 0 no regression, 1 regression, 2 void (a page or area that did not run), 3 not comparable (a
-build failed, e.g. the base needs other node_modules).
+Exit 0 no regression, 1 regression, 2 void (a page or area did not run), 3 a build failed.
 """
 
 from __future__ import annotations
@@ -46,13 +42,10 @@ METRICS = (
     "elements",
     "longest_task_ms",
 )
-# Renderer main thread only (raster/compositor swing with the runner); floors in ms.
 GATES = {"main_ms": 50.0, "blocked_ms": 100.0}
 
 
 def _split_with_blocking(events: list) -> dict[str, dict]:
-    """The area matrix's counters plus the part of each main-thread task over 50 ms (Long Tasks):
-    total time can fall while a change bunches it into tasks the reader feels."""
     out = _split_trace(events)
     names, windows = {}, {}
     for e in events:
@@ -96,7 +89,6 @@ def sh(cmd: list[str], cwd: Path) -> str:
 
 
 def build_ref(ref: str) -> tuple[Path, str]:
-    """Production build of `ref` in a scratch worktree sharing this checkout's node_modules."""
     sha = sh(["git", "rev-parse", f"{ref}^{{commit}}"], REPO)
     out = SCRATCH / f"dist-{sha[:12]}"
     if (out / "index.html").exists():
@@ -132,7 +124,6 @@ def build_ref(ref: str) -> tuple[Path, str]:
 
 
 def lengthen_stream(chars: int) -> None:
-    """Stream about `chars` more characters: the gate's own reply is a few hundred."""
     short = areas.stream_frames
 
     def frames() -> list[dict]:
@@ -189,7 +180,6 @@ STREAM_DONE = (
 COVERAGE_MIN = 0.5
 WHEEL_STEPS, WHEEL_PX, WHEEL_GAP_MS = 12, -600, 60
 
-# #17504: every chunk restarted the window's transition commit. Runs on a page no stream has used.
 areas.AREAS["stream_scroll"] = {
     "setup": ("compose", areas.STREAM_PROMPT),
     "open": ("stream_scroll", None),
@@ -261,8 +251,6 @@ class ABPage(areas.Page):
 
 
 def tall_turns(repeat: int) -> None:
-    """Each reply's answer block (prose, code, table, math) `repeat` times: rows slower to render
-    than the gap between two streamed chunks, as long agent replies are."""
     short = areas.turn
 
     def turn(tid: str, t: int, parent):
@@ -279,7 +267,6 @@ def tall_turns(repeat: int) -> None:
 
 
 def open_page(browser, base: str, turns: int, mode: dict):
-    """One retry: a fresh browser's first page can miss the load timeout on a loaded runner."""
     try:
         return ABPage(browser, base, turns, mode, [])
     except Exception:  # noqa: BLE001 - the second failure is the one reported
@@ -349,8 +336,6 @@ def fmt(x: float) -> str:
 def judge(
     readings: dict, wanted: list[str], max_ratio: float, gated: list[str]
 ) -> tuple[list[dict], bool]:
-    """Per area and gated metric: SLOWER when head's median is over max_ratio times base's (each
-    floored) and every head reading is above every base reading."""
     rows, regressed = [], False
     for a in wanted:
         n_b, n_h = len(readings["base"][a]), len(readings["head"][a])
@@ -380,7 +365,6 @@ def judge(
                     slower.append(m)
             row["metrics"][m] = info
         cov = row["metrics"].get("coverage_min")
-        # One blank moment is visible, so any head reading counts; a base that blanks too is not the change's.
         if cov and min(cov["head"]) < COVERAGE_MIN <= min(cov["base"]):
             slower.append("coverage_min")
         verdict = f"SLOWER ({', '.join(slower)})" if slower else "ok"
@@ -449,7 +433,6 @@ def main() -> int:
             else:
                 ap.error(f"give --{side} or --{side}-ref")
     except subprocess.CalledProcessError as exc:
-        # Usually a dependency change: the base cannot build with this node_modules.
         print(f"NOT_COMPARABLE: build failed: {exc}", flush = True)
         return 3
     for side, d in dists.items():

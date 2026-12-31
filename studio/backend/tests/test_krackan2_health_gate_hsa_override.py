@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""lone Linux gfx1153 (Krackan Point 2), nameless DRM record, no rocminfo/amd-smi,
-CPU torch. With HSA_OVERRIDE_GFX_VERSION=11.0.0 the installers judge gfx1100 (covered) and
-install generic ROCm torch (install_python_stack._linux_host_only_uncovered_amd), so the
-health gate must keep the adapter eligible for a torch_cpu_build mismatch. Without the
-override the gfx1153 exemption (#13931/#14022) must still apply.
-
-"""
+"""HSA_OVERRIDE_GFX_VERSION=11.0.0 makes gfx1153 get ROCm torch, so it stays eligible."""
 
 import os
 import sys

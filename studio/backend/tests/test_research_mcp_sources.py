@@ -161,6 +161,21 @@ def test_research_drops_mcp_servers_the_account_does_not_have(notes_server):
     assert config["mcpSources"] == [{"serverId": "notes", "tool": "search_notes"}]
 
 
+def test_research_takes_a_list_of_knowledge_bases_and_no_other():
+    from fastapi import HTTPException
+    from routes.research_runs import CreateResearchRun, _sanitize_config
+
+    def sanitize(**rag_scope):
+        payload = CreateResearchRun(
+            threadId = "t", userMessageId = "u", inferenceRequest = {"model": "m"}, ragScope = rag_scope
+        )
+        return _sanitize_config(payload, {"modelId": "m"})["ragScope"]
+
+    assert sanitize(kb_ids = ["a", "b"]) == {"kb_ids": ["a", "b"]}
+    with pytest.raises(HTTPException):
+        sanitize(kb_ids = [{"id": "b"}])
+
+
 def test_mcp_evidence_keeps_content_from_every_source():
     from core.research_runs import _mcp_evidence
 
@@ -272,7 +287,7 @@ def test_selected_mcp_tools_search_every_step_and_are_cited(notes_server, monkey
         ("mcp", "Project Notes · search_notes"),
         ("mcp", "Project Notes · search_notes"),
     ]
-    assert "Citation: [MCP: Project Notes · search_notes]" in synthesis_prompts[-1]
+    assert "\n[MCP: Project Notes · search_notes]\n</document_source" in synthesis_prompts[-1]
     assert "14 March 2031" in synthesis_prompts[-1]
     assert not any("14 March 2031" in prompt for prompt in decision_prompts)
     assert "[MCP: Project Notes · search_notes]" in completed["report"]
@@ -349,9 +364,74 @@ def test_resumed_run_keeps_mcp_sources_citable(notes_server, monkeypatch):
     completed = research_db.get_run("run-1")
     assert completed["status"] == "completed"
     assert [s["kind"] for s in completed["documentSources"]] == ["mcp"]
-    assert "Citation: [MCP: Project Notes · search_notes]" in synthesis_prompts[-1]
+    assert "\n[MCP: Project Notes · search_notes]\n</document_source" in synthesis_prompts[-1]
     assert "14 March 2031" in synthesis_prompts[-1]
     assert "[MCP: Project Notes · search_notes]" in completed["report"]
+
+
+def test_many_mcp_results_keep_the_sent_catalog_within_its_budget(notes_server, monkeypatch):
+    from core import research_runs as worker
+
+    tools = [f"search_library_{index}" for index in range(12)]
+    mcp_servers_db.create_server(
+        id = "library", display_name = "Library " + "x" * 140, url = "https://library.example/mcp"
+    )
+    mcp_client.cache_tools("library", [_tool(name, "query") for name in tools])
+    research_db.create_run(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = None,
+        config = {
+            "model": "local-model",
+            "inferenceRequest": {"model": "local-model"},
+            "mcpSources": [{"serverId": "library", "tool": name} for name in tools],
+            "budgets": {
+                "maxSteps": 4,
+                "maxSources": 40,
+                "modelTimeoutSeconds": 30,
+                "toolTimeoutSeconds": 10,
+            },
+        },
+        created_at = 10,
+    )
+    steps = [{"title": f"Launch {n}", "query": f"zephyr launch {n}"} for n in range(4)]
+    plan = research_db.set_plan("run-1", {"title": "Zephyr", "steps": steps})
+    research_db.approve("run-1", plan["planRevision"], plan["planHash"])
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+    sent = {}
+
+    async def fake_stream_completion(run, messages, **kwargs):
+        phase = kwargs.get("phase")
+        if phase in ("synthesis_audit", "synthesis"):
+            sent[phase] = messages
+        if phase == "synthesis":
+            return "# Zephyr", "", "stop", None
+        return "not json", "", "stop", None
+
+    def fake_tool(name, arguments, *args, **kwargs):
+        return "No results found." if name == "web_search" else f"Notes on {arguments['query']}"
+
+    monkeypatch.setattr(worker, "_loaded_context_length", lambda _inference = None: 4_096)
+    monkeypatch.setattr(supervisor, "_stream_completion", fake_stream_completion)
+    monkeypatch.setattr(worker, "execute_tool", fake_tool)
+    monkeypatch.setattr(worker, "execute_mcp_tool", fake_tool)
+    asyncio.run(supervisor._process(research_db.claim_next(supervisor.worker_id)))
+
+    completed = research_db.get_run("run-1")
+    allowed = set(map(worker._document_source_citation, completed["documentSources"]))
+    assert completed["status"] == "completed"
+    assert len(completed["documentSources"]) == 40
+    budget = worker._prompt_char_budget(worker._SYNTHESIS_CONTEXT_RESERVE_TOKENS)
+    longest_system = max(len(messages[0]["content"]) for messages in sent.values())
+    for messages in sent.values():
+        prompt = messages[1]["content"]
+        catalog = prompt.split("<document_source_catalog>\n")[1].split("\n</document_source")[0]
+        assert 0 < len(catalog) <= (budget - longest_system) // 2
+        citations = catalog.splitlines()
+        assert set(citations) <= allowed
+        assert len(set(citations)) == len(citations)
 
 
 def test_mcp_sources_only_accept_the_mcp_citation():
@@ -439,7 +519,9 @@ def test_identically_named_mcp_sources_have_distinct_citations(monkeypatch):
     monkeypatch.setattr(
         worker, "execute_mcp_tool", lambda name, *args, **kwargs: f"Evidence from {name}"
     )
-    sources = asyncio.run(supervisor._search_mcp_tools({"id": "r"}, tools, "query", 0, 10))
+    sources = asyncio.run(
+        supervisor._search_mcp_tools({"id": "r", "threadId": "thread-1"}, tools, "query", 0, 10)
+    )
     assert len({_document_source_citation(source) for source in sources}) == 2
 
 
@@ -571,3 +653,167 @@ def test_side_lookups_are_told_to_stop_when_the_web_search_fails(notes_server, m
 
     assert research_db.get_run("run-1")["status"] == "failed"
     assert mcp_stopped.wait(5)
+
+
+def _add_drive():
+    mcp_servers_db.create_server(id = "drive", display_name = "Drive", url = "https://drive.example/mcp")
+    mcp_client.cache_tools("drive", [_tool("search", "query")])
+
+
+def _limit_project_to_notes(server_ids = ("notes",)):
+    studio_db.upsert_chat_project({"id": "proj", "name": "P", "createdAt": 1, "updatedAt": 2})
+    studio_db.update_chat_project("proj", {"mcpServerIds": list(server_ids)})
+    studio_db.update_chat_thread("thread-1", {"projectId": "proj"})
+
+
+def _limit_assistant_to_notes():
+    from core.characters.cards import ASSISTANT_EXTENSION
+    from storage import characters_db
+
+    assistant = characters_db.create_character(
+        {
+            "name": "Helper",
+            "extensions": {ASSISTANT_EXTENSION: {"mcpTools": True, "mcpServers": ["notes"]}},
+        }
+    )
+    characters_db.update_chat_scene("thread-1", add = [assistant["id"]])
+
+
+def _limit_assistant_inside_project():
+    _limit_project_to_notes(("drive", "notes"))
+    _limit_assistant_to_notes()
+
+
+BOTH_SOURCES = [
+    {"serverId": "drive", "tool": "search"},
+    {"serverId": "notes", "tool": "search_notes"},
+]
+APP_LIMITS = pytest.mark.parametrize(
+    "limit",
+    [_limit_project_to_notes, _limit_assistant_to_notes, _limit_assistant_inside_project],
+)
+
+
+def _approved_run():
+    from routes.research_runs import CreateResearchRun, _sanitize_config
+
+    config = _sanitize_config(
+        CreateResearchRun(
+            threadId = "thread-1",
+            userMessageId = "user-1",
+            inferenceRequest = {"model": "local-model"},
+            mcpSources = BOTH_SOURCES,
+        ),
+        {"modelId": "local-model"},
+    )
+    research_db.create_run(
+        run_id = "run-1",
+        owner_subject = "alice",
+        thread_id = "thread-1",
+        user_message_id = "user-1",
+        assistant_message_id = None,
+        config = config,
+        created_at = 10,
+    )
+    plan = research_db.set_plan("run-1", PLAN)
+    research_db.approve("run-1", plan["planRevision"], plan["planHash"])
+
+
+def _mcp_queries(monkeypatch, after_first_search = lambda: None):
+    from core import research_runs as worker
+
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+    decisions = iter(
+        (
+            json.dumps({"action": "search", "title": "Launch", "query": "zephyr beta launch"}),
+            json.dumps({"action": "search", "title": "Languages", "query": "zephyr languages"}),
+            json.dumps({"action": "finish", "title": "Enough"}),
+        )
+    )
+    report = "# Zephyr\n\nShipped [MCP: Project Notes · search_notes]."
+    calls = []
+
+    async def fake_stream_completion(run, messages, **kwargs):
+        if "iterative research process" in messages[0]["content"]:
+            if calls:
+                after_first_search()
+            return next(decisions), "", "stop", None
+        research_db.set_report_progress(run["id"], report)
+        return report, "", "stop", None
+
+    def fake_tool(name, arguments, *args, **kwargs):
+        if name == "web_search":
+            return "No results found."
+        calls.append((name, arguments["query"]))
+        return f"Evidence from {name}."
+
+    monkeypatch.setattr(supervisor, "_stream_completion", fake_stream_completion)
+    monkeypatch.setattr(worker, "execute_tool", fake_tool)
+    monkeypatch.setattr(worker, "execute_mcp_tool", fake_tool)
+    asyncio.run(supervisor._process(research_db.claim_next(supervisor.worker_id)))
+    assert research_db.get_run("run-1")["status"] == "completed"
+    return sorted(calls)
+
+
+DRIVE_FIRST, DRIVE_SECOND, NOTES_FIRST, NOTES_SECOND = (
+    (name, query)
+    for name in ("mcp__drive__search", "mcp__notes__search_notes")
+    for query in ("zephyr beta launch", "zephyr languages")
+)
+
+
+@APP_LIMITS
+def test_run_never_searches_an_app_the_chat_may_not_use(notes_server, monkeypatch, limit):
+    _add_drive()
+    limit()
+    _approved_run()
+
+    assert _mcp_queries(monkeypatch) == [NOTES_FIRST, NOTES_SECOND]
+
+
+@APP_LIMITS
+def test_run_stops_searching_an_app_once_the_chat_may_not_use_it(notes_server, monkeypatch, limit):
+    _add_drive()
+    _approved_run()
+
+    assert _mcp_queries(monkeypatch, limit) == [DRIVE_FIRST, NOTES_FIRST, NOTES_SECOND]
+
+
+def test_run_searches_every_app_again_once_the_chat_leaves_the_project(notes_server, monkeypatch):
+    _add_drive()
+    _limit_project_to_notes()
+    _approved_run()
+    studio_db.update_chat_thread("thread-1", {"projectId": None})
+
+    assert _mcp_queries(monkeypatch) == [DRIVE_FIRST, DRIVE_SECOND, NOTES_FIRST, NOTES_SECOND]
+
+
+def test_research_mcp_search_runs_under_the_chats_project(notes_server, monkeypatch):
+    from core import research_runs as worker
+    from core.inference import tools
+
+    _add_drive()
+    _limit_project_to_notes()
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+    sessions = []
+
+    def fake_tool(name, arguments, **kwargs):
+        sessions.append(kwargs.get("session_id"))
+        return "Evidence."
+
+    monkeypatch.setattr(worker, "execute_mcp_tool", fake_tool)
+    found = asyncio.run(
+        supervisor._search_mcp_tools(
+            {"id": "r", "threadId": "thread-1"},
+            asyncio.run(tools.mcp_search_tools(server_ids = {"notes"}))[:1],
+            "query",
+            0,
+            10,
+        )
+    )
+
+    assert len(found) == 1
+    assert sessions == [tools.project_session_id("proj")]
+    assert "not enabled for this project" in tools.execute_mcp_tool(
+        "mcp__drive__search", {"query": "q"}, session_id = sessions[0]
+    )

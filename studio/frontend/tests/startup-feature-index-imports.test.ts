@@ -87,11 +87,25 @@ test("the markdown renderer (Streamdown, KaTeX, Shiki) is not in the startup gra
   assert.deepEqual(reached, []);
 });
 
+test("the markdown parser (marked, micromark) and the chat exporter are not in the startup graph", () => {
+  const parent = startupGraph();
+  const reached = [
+    "features/chat/utils/conversation-markdown.ts",
+    "components/assistant-ui/citation-refs.ts",
+    "lib/latex.ts",
+    "lib/parse-markdown-blocks.ts",
+  ].flatMap((file) => {
+    assert.ok(existsSync(join(SRC, file)), `${file} was renamed: update this list`);
+    return parent.has(join(SRC, file)) ? [chain(parent, join(SRC, file))] : [];
+  });
+  assert.deepEqual(reached, []);
+});
+
 test("the project dialogs load on first open, not in the startup graph", () => {
   const parent = startupGraph();
   const reached = [
     "features/chat/components/new-project-dialog.tsx",
-    "features/chat/components/edit-project-dialog.tsx",
+    "features/chat/components/project-settings-panel.tsx",
     "features/chat/components/project-memory.tsx",
   ].flatMap((file) => (parent.has(join(SRC, file)) ? [chain(parent, join(SRC, file))] : []));
   assert.deepEqual(reached, []);

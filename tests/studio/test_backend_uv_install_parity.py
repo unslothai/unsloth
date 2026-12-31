@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Backend CI installs moved from pip to uv without changing what gets installed.
-
-That holds only while uv is told to resolve like pip: pick the best version across both
-indexes (pip's --extra-index-url) and compile bytecode. Its cache stays in the runner's temp
-dir, outside every saved cache, so the pip cache entries keep their size. Dropping any of these
-settings changes the environment the tests run in, or grows a saved cache, without failing a step.
-"""
+"""uv must resolve like pip and keep its cache out of saved caches."""
 
 import pathlib
 import re
@@ -22,8 +16,23 @@ WORKFLOWS = REPO / ".github" / "workflows"
 STEPS = [
     ("studio-backend-ci.yml", "pytest", "Install backend test dependencies (CPU only)"),
     (
-        "studio-backend-ci.yml",
-        "repo-cpu-tests",
+        "studio-cross-tests-ci.yml",
+        "studio-cross-tests",
+        "Install backend test dependencies (CPU only)",
+    ),
+    (
+        "studio-contract-tests-ci.yml",
+        "studio-contract-tests",
+        "Install deps (shared shape with backend pytest job)",
+    ),
+    (
+        "studio-installer-tests-ci.yml",
+        "studio-installer-tests",
+        "Install deps (shared shape with backend pytest job)",
+    ),
+    (
+        "core-repo-tests-ci.yml",
+        "core-repo-tests",
         "Install deps (shared shape with backend pytest job)",
     ),
     (
@@ -37,7 +46,7 @@ PARITY_ENV = {
     "UV_COMPILE_BYTECODE": "1",
     "UV_LINK_MODE": "copy",
     "UV_CACHE_DIR": "${{ runner.temp }}/uv-cache",
-    # No uv.toml / user config can add an index or change resolution (pip reads none either here).
+    # No uv.toml or user config may add an index or change resolution.
     "UV_NO_CONFIG": "1",
 }
 PIP_ALLOWED = (["--upgrade", "pip"], ["--target", "$RUNNER_TEMP/uv-tool", "uv"])
@@ -47,7 +56,6 @@ _SEPARATORS = {";", "&&", "||", "|", "(", ")", "then", "do", "if", "!", "else", 
 
 
 def _installs(run: str):
-    """(installer, args) for every `pip install` command in a run block, comments dropped."""
     out = []
     for line in run.replace("\\\n", " ").splitlines():
         lexer = shlex.shlex(line, posix = True, punctuation_chars = True)
@@ -134,7 +142,6 @@ def test_the_parser_sees_through_comments_and_continuations():
 
 @pytest.mark.parametrize("workflow,job,name", STEPS)
 def test_the_uv_cache_is_never_saved(workflow, job, name):
-    """uv's cache would grow the pip cache entries (unpacked wheels) if it sat inside them."""
     _, steps = _step(workflow, job, name)
     for s in steps:
         path = str((s.get("with") or {}).get("path", ""))

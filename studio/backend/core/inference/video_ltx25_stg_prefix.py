@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 dev: the STG call reuses the CFG call's positive rows at the first perturbed block, skipping the prefix.
-
-Served only when the STG call directly follows the CFG call of the same render with inputs equal to its positive rows;
-else the stock prefix. Not bit-identical (batch-2 GEMM tiling), so quality-gated. Declines group offloading (skipped
-blocks would not prefetch), step caches, a compiled whole DiT, other routers, grad checkpointing with grad on.
-``UNSLOTH_LTX25_STG_PREFIX``: 0 off, 1 on, unset Auto (needs a passing ``diffusion_batch_quality`` verdict for the
-card). ``UNSLOTH_LTX25_STG_PREFIX_CHECK=1`` also recomputes the prefix and records the error. No heavy imports here."""
+"""Reuses the CFG call's positive rows for the STG prefix; not bit-identical (batch-2 GEMM tiling)."""
 
 from __future__ import annotations
 
@@ -32,11 +26,11 @@ STATS: dict[str, Any] = {
     "renders": 0,
     "captured": 0,
     "reused": 0,
-    "computed": 0,  # STG calls that ran the stock prefix while installed (reason in decline_reasons)
+    "computed": 0,  # STG calls that ran the stock prefix while installed
     "declined": 0,  # renders the lever was not installed on, plus STG calls that ran the stock prefix
     "decline_reasons": {},
     "skipped_blocks": 0,
-    "check": [],  # UNSLOTH_LTX25_STG_PREFIX_CHECK=1: one record per reused call (last 256)
+    "check": [],
     "check_calls": 0,
     "check_max_video_rel_l2": 0.0,
     "check_max_video_max_abs": 0.0,
@@ -50,7 +44,7 @@ QUALITY_PATH = "any"
 
 
 def stg_prefix_mode() -> Optional[bool]:
-    """True: forced on (``1``), False: off (``0``), None: Auto (unset or any other value)."""
+    """None means Auto (unset or any other value)."""
     raw = (os.environ.get(STG_PREFIX_ENV) or "").strip().lower()
     if raw in _ON:
         return True
@@ -60,12 +54,10 @@ def stg_prefix_mode() -> Optional[bool]:
 
 
 def stg_prefix_enabled() -> bool:
-    """Not turned off (forced on or Auto)."""
     return stg_prefix_mode() is not False
 
 
 def auto_decline(runner: Any) -> Optional[str]:
-    """Auto: why the denoiser's card has no passing verdict for this lever, else None."""
     from .diffusion_batch_quality import lookup, passes, pipe_device_class
 
     device = pipe_device_class(runner)
@@ -80,7 +72,6 @@ def auto_decline(runner: Any) -> Optional[str]:
 
 
 def incumbent_token(runner: Any) -> str:
-    """``on`` if the incumbent CFG + STG path reuses the STG prefix (forced, or Auto with a card verdict), else ``off``."""
     mode = stg_prefix_mode()
     if mode is None:
         try:
@@ -114,7 +105,6 @@ def _decline(reason: str, *, call: bool = False) -> None:
     reasons[reason] = reasons.get(reason, 0) + 1
 
 
-# ── input matching ───────────────────────────────────────────────────────────
 def _same(a: Any, b: Any) -> bool:
     import torch
 
@@ -141,7 +131,6 @@ def _blocks(value: Any) -> tuple:
 
 
 def _rows(kwargs: dict, total: int, rows: slice) -> dict:
-    """The inputs the positive rows saw: per-row tensors (leading dim ``total``) sliced, the rest as passed."""
     import torch
 
     out = {}
@@ -169,10 +158,8 @@ def _mismatch(expected: dict, kwargs: dict) -> Optional[str]:
     return None
 
 
-# ── block views (iterated by the DiT forward; never registered as modules) ──
+# Iterated by the DiT forward; never registered as modules.
 class _Capture:
-    """Calls the real block after keeping the positive rows of its (video, audio) inputs."""
-
     __slots__ = ("block", "state", "rows")
 
     def __init__(self, block: Any, state: "StgPrefixState", rows: slice):
@@ -193,8 +180,6 @@ class _Capture:
 
 
 class _Skip:
-    """A skipped prefix block: hands the kept states to the next block without running anything."""
-
     __slots__ = ("states",)
 
     def __init__(self, states: tuple):
@@ -205,7 +190,7 @@ class _Skip:
 
 
 class _Check:
-    """CHECK mode, first perturbed block: compare the recomputed prefix with the kept one, then run on the kept one."""
+    """CHECK mode: compares the recomputed prefix with the kept one, then runs on the kept one."""
 
     __slots__ = ("block", "states", "step")
 
@@ -245,15 +230,17 @@ def _record_check(step: int, reused: tuple, computed: tuple) -> None:
 
 
 class _BlocksView:
-    """What the DiT forward iterates for one call: same length and indices, some entries replaced."""
+    """What the DiT forward iterates: same length and indices, some entries replaced."""
 
-    __slots__ = ("_items",)
+    __slots__ = ("_blocks", "_items")
 
-    def __init__(self, items: list):
+    def __init__(self, blocks: Any, items: list):
+        self._blocks = blocks
         self._items = items
 
     def __iter__(self):
-        return iter(self._items)
+        # In step with the DiT's own list, whose loop checks a Stop (stop_between_blocks).
+        return (item for _, item in zip(self._blocks, self._items))
 
     def __len__(self) -> int:
         return len(self._items)
@@ -263,18 +250,15 @@ class _BlocksView:
 
 
 @contextlib.contextmanager
-def _blocks_view(module: Any, items: list):
-    module.__dict__[_BLOCKS_ATTR] = _BlocksView(items)
+def _blocks_view(module: Any, blocks: Any, items: list):
+    module.__dict__[_BLOCKS_ATTR] = _BlocksView(blocks, items)
     try:
         yield
     finally:
         module.__dict__.pop(_BLOCKS_ATTR, None)
 
 
-# ── per-render state ─────────────────────────────────────────────────────────
 class StgPrefixState:
-    """One render: the STG blocks it was called with and the positive rows the last CFG call kept."""
-
     def __init__(
         self,
         runner: Any,
@@ -334,9 +318,7 @@ class StgPrefixState:
             return False
 
     def _positive_rows(self, total: int) -> Optional[slice]:
-        # LTX2Pipeline / LTX2ConditionPipeline: ``torch.cat([negative_prompt_embeds, prompt_embeds])`` under CFG, so
-        # the positive rows are the second half; without CFG every row is positive. The STG call's inputs are then
-        # checked against exactly these rows, so a different layout only costs the reuse.
+        # LTX2 pipelines concatenate [negative, positive] under CFG, so the positive rows are the second half.
         try:
             cfg = bool(self.runner.do_classifier_free_guidance)
         except Exception:  # noqa: BLE001
@@ -362,10 +344,10 @@ class StgPrefixState:
         blocks = module._modules.get(_BLOCKS_ATTR)
         if blocks is None or len(blocks) != self.num_blocks:
             return base_call(module, **kwargs)
-        items = list(blocks)
+        items = [blocks[i] for i in range(len(blocks))]
         items[self.first] = _Capture(items[self.first], self, rows)
         self.step += 1
-        with _blocks_view(module, items):
+        with _blocks_view(module, blocks, items):
             out = base_call(module, **kwargs)
         if self.captured is not None:
             self.expected = _rows(kwargs, total, rows)
@@ -409,14 +391,14 @@ class StgPrefixState:
         if reason is not None:
             _decline(reason, call = True)
             return None
-        items = list(blocks)
+        items = [blocks[i] for i in range(len(blocks))]
         if self.check:
             items[self.first] = _Check(items[self.first], captured, self.step)
         else:
             skip = _Skip(captured)
             for index in range(self.first):
                 items[index] = skip
-        with _blocks_view(module, items):
+        with _blocks_view(module, blocks, items):
             out = base_call(module, **kwargs)
         STATS["reused"] += 1
         if not self.check:
@@ -428,7 +410,7 @@ _ROUTED_CLASSES: dict[type, type] = {}
 
 
 def _routed_class(base: type) -> type:
-    """``base`` whose ``__call__`` consults the render's state first (same name, so name checks still match)."""
+    """Subclass whose __call__ consults the render's state first; same class name, so name checks still match."""
     cls = _ROUTED_CLASSES.get(base)
     if cls is not None:
         return cls
@@ -496,8 +478,7 @@ def decline_reason(runner: Any, transformer: Any, stg_blocks: tuple) -> Optional
     if getattr(transformer, "is_cache_enabled", False):
         return "a step cache is on"
     if _group_offloaded(transformer):
-        # Diffusers group offloading prefetches the next group from each group's post-forward hook (and learns the
-        # order on the first forward): skipped blocks would leave the first perturbed block un-onloaded.
+        # Group offload prefetches from post-forward hooks; skipping blocks leaves the first perturbed one off-card.
         return "group offloading (streamed denoiser: block prefetch order)"
     if getattr(transformer, "_compiled_call_impl", None) is not None:
         return "the whole DiT is compiled"
@@ -514,9 +495,7 @@ def stg_prefix_reuse(
     logger: Any = None,
     speed_mode: Optional[str] = None,
 ):
-    """Around one dev ``runner(**call)``: the STG call starts from the CFG call's positive rows. A no-op when off or
-    declined (Auto without a passing verdict for the card included). ``speed_mode`` ``off`` (bit-exact)
-    declines: reuse matches the stock prefix only to rounding."""
+    """``speed_mode`` off (bit-exact) declines: reuse matches the stock prefix only to rounding."""
     mode = stg_prefix_mode()
     if mode is False:
         yield None

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""#24472: a Windows Strix Halo with 96 GB set aside for the GPU in the BIOS (128 GB, the OS sees
-about 32 GB). Vulkan reads 114507 MiB total, 108782 MiB free; about 22 GB of RAM is available."""
-
 from __future__ import annotations
 
 import sys
@@ -64,7 +61,6 @@ def _plan(tmp_path, monkeypatch):
 
 def test_admission_trusts_the_registry_carve_out(monkeypatch):
     _carve_out(monkeypatch, CARVE_OUT_FREE)
-    # main credited free - total RAM + host RAM: the 96086 MiB of the report.
     assert LlamaCppBackend._igpu_backed_free_mib(VK_FREE, headroom_mib = 2048) == VK_FREE
 
 
@@ -88,7 +84,6 @@ def test_vulkan_fit_target_is_the_margin_not_the_host_ram_gap(tmp_path, monkeypa
     cmd, targets = _plan(tmp_path, monkeypatch)
     assert len(targets) == 1, cmd
     margin = max(lc._unified_fit_margin_mib(p, env = {}) for p in (VK_ROW, VK_TOTAL))
-    # The fitter may fill the carve-out: llama.cpp keeps only the unified margin free.
     assert targets[0] <= margin + 1, targets
 
 
@@ -103,7 +98,7 @@ def test_vulkan_fit_target_without_a_carve_out_reading_is_unchanged(tmp_path, mo
 
 def test_spawn_passes_one_fit_target_the_last(monkeypatch):
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
-    # The integrity margin, then the paged-load headroom appended after it.
+    # The integrity margin, then the appended paged-load headroom.
     cmd = ["llama-server", "-m", "x.gguf", "--fit-target", "89559", "-c", "155904"]
     cmd += ["--fit-target", "104919"]
     out = backend._device_fit_target_argv(cmd, {}, None)

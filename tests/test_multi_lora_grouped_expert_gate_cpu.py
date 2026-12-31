@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Grouped multi-LoRA MoE must run the experts' own clamped ``_apply_gate`` (probe rows stay below the clamp)."""
-
 from __future__ import annotations
 
 import importlib
@@ -18,7 +16,7 @@ E, H, I, T, k = 4, 32, 16, 16, 2
 LIMIT = 1.0
 
 
-# Zoo's MoE forward launches Triton whenever CUDA is up, so on a GPU host everything runs on the GPU.
+# Zoo's MoE forward launches Triton whenever CUDA is up, so GPU hosts run on the GPU.
 DEVICE = torch.device("cuda" if has_real_cuda() else "cpu")
 
 
@@ -36,8 +34,6 @@ def _tol(dtype):
 
 
 class _ClampedExperts(torch.nn.Module):
-    """Fused experts in transformers' layout with a clamped SwiGLU epilogue, as DeepSeek V4."""
-
     def __init__(self):
         super().__init__()
         g = torch.Generator().manual_seed(0)
@@ -67,7 +63,7 @@ def _transformers_experts(model_type):
     try:
         module = importlib.import_module(f"{name}.modeling_{model_type}")
     except ModuleNotFoundError as exc:
-        # Only an absent model skips; a model that is present but fails to import or configure is a failure.
+        # Only an absent model skips; one that fails to import or configure is a failure.
         if exc.name not in (name, f"{name}.modeling_{model_type}"):
             raise
         pytest.skip(f"transformers {transformers.__version__} has no {model_type}")
@@ -126,7 +122,7 @@ def _wrapped(base, ids):
 def _inputs(dtype = torch.float32):
     g = torch.Generator().manual_seed(1)
     hidden = torch.randn(T, H, generator = g) * 0.05
-    # The probe reads each adapter's first rows (tokens 0-7 here) below the clamp; tokens 8+ cross it.
+    # The probe reads tokens 0-7 below the clamp; tokens 8+ cross it.
     hidden[8:] *= 200.0
     index = torch.randint(0, E, (T, k), generator = g)
     weights = torch.rand(T, k, generator = g)
@@ -159,7 +155,7 @@ def _oracle(experts, hidden, index, weights, ids):
                 A = experts.adapters[name].lora_A[u][e].double().cpu()
                 B = experts.adapters[name].lora_B[u][e].double().cpu()
                 delta = B @ A
-                # PEFT before 0.19 reads axis 1 of the (E, out, in) stack as in_features: B @ A is then (in, out).
+                # PEFT before 0.19 reads axis 1 of (E, out, in) as in_features, so B @ A is (in, out).
                 if experts.transposed:
                     delta = delta.t()
                 return x @ (W + 2.0 * delta).t()
@@ -192,7 +188,7 @@ def test_grouped_matches_one_adapter_at_a_time(monkeypatch, model_type):
     experts = _wrapped(base, ids)
     hidden, index, weights = _inputs(dtype)
     out, grads = _run(experts, hidden, index, weights)
-    # Zoo's own-gate flag (its Step 3.7 backend) runs grouped too, through the class's _apply_gate.
+    # Zoo's own-gate flag (its Step 3.7 backend) runs grouped too, via _apply_gate.
     assert experts.mode == "grouped"
     monkeypatch.setenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", "0")
     experts.mode = experts.peft_mode = None
@@ -217,9 +213,7 @@ class _OwnGateFp32Experts(_ClampedExperts):
         self.gate_dtypes = []
 
     def _apply_gate(self, gate_up):
-        if (
-            torch.is_grad_enabled()
-        ):  # the grouped training call (the mode probes run without autograd)
+        if torch.is_grad_enabled():  # The mode probes run without autograd.
             self.gate_dtypes.append(gate_up.dtype)
         gate, up = gate_up.chunk(2, dim = -1)
         return torch.nn.functional.silu(gate.clamp(max = self.limit)) * up.clamp(
@@ -230,7 +224,7 @@ class _OwnGateFp32Experts(_ClampedExperts):
 def test_own_gate_experts_run_grouped_in_fp32(monkeypatch):
     dtype = _dtype()
     if dtype == torch.float32:
-        # A half compute dtype shows the fp32 upcast; fp32 is the fallback when no half grouped GEMM exists.
+        # A half compute dtype shows the fp32 upcast; fp32 is the fallback.
         for half in (torch.bfloat16, torch.float16):
             if (
                 DEVICE.type == "cuda"
@@ -266,7 +260,7 @@ def test_own_gate_experts_run_grouped_in_fp32(monkeypatch):
         monkeypatch.setattr(moe_utils, name, record)
     out, _ = _run(experts, hidden, index, weights)
     assert experts.mode == "grouped"
-    # Zoo's _apply_own_gate hands fp32-reference experts an fp32 gate_up, and its combine takes fp32 routing weights.
+    # Zoo gives fp32-reference experts an fp32 gate_up and fp32 routing weights.
     assert set(base.gate_dtypes) == {torch.float32}
     assert combine_dtypes and set(combine_dtypes) == {torch.float32}
     want = _oracle(experts, hidden.cpu(), index.cpu(), weights.cpu(), ids)

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Real route over loopback: pydantic v2 marks setattr as set, so writes must follow the reads."""
+"""pydantic v2 marks setattr as set, so writes must follow the reads."""
 
 from __future__ import annotations
 
@@ -66,13 +66,10 @@ _OPENAI_DOCUMENTED = frozenset(
 
 
 class _Server:
-    """A live OpenAI-compatible endpoint that keeps every body it was posted."""
-
     def __init__(self, handler = None) -> None:
         self._handler = handler or _Handler
 
     def __enter__(self) -> "_Server":
-        # port 0: the OS assigns, so no free-port race on a busy runner
         self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), self._handler)
         self._httpd.recorded = []  # type: ignore[attr-defined]
         self._thread = threading.Thread(target = self._httpd.serve_forever, daemon = True)
@@ -145,7 +142,6 @@ def _route_capture(
     full_body = False,
     **payload_fields,
 ) -> dict:
-    """POST through `_proxy_to_external_provider`, not around it."""
     import routes.inference as ri
     from starlette.requests import Request
 
@@ -310,7 +306,7 @@ def test_the_tool_loop_continuation_keeps_the_same_sampling():
 
 
 def test_a_stale_frontend_bundle_does_not_start_400ing_a_custom_gateway():
-    # old bundles in open tabs still send top_k on custom; strict endpoints 400 without the guard
+    # Old bundles in open tabs still send top_k on custom; strict endpoints 400.
     class _Strict(_Handler):
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length") or 0)

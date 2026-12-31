@@ -68,3 +68,57 @@ def test_rocm_status_can_resolve_architectures_after_explicit_hardware_use(monke
     monkeypatch.setitem(install.sys.modules, "torch", SimpleNamespace())
     monkeypatch.setattr(install, "_rocm_gpu_arches", lambda: {1: "gfx1200"})
     assert install._known_rocm_gpu_arches(wait = False) == {1: "gfx1200"}
+
+
+@pytest.mark.parametrize(
+    "absent, vendors, unanswered, platform",
+    [
+        (True, ["amd"], [], "rocm"),
+        (True, ["amd", "nvidia"], [], "cuda"),
+        (True, ["amd"], ["nvidia"], "cuda"),
+        (True, [], [], "cuda"),
+        (False, ["amd"], [], "cuda"),
+    ],
+)
+@pytest.mark.parametrize("detected", [False, True])
+def test_windows_without_torch_takes_the_vendor_from_the_cards(
+    monkeypatch, absent, vendors, unanswered, platform, detected
+):
+    from core.inference import torch_free
+
+    complete = threading.Event()
+    if detected:
+        complete.set()
+    monkeypatch.setattr(install.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(hardware, "DETECTION_COMPLETE", complete)
+    monkeypatch.setattr(hardware, "IS_ROCM", False)
+    monkeypatch.delitem(install.sys.modules, "torch", raising = False)
+    monkeypatch.setattr(_torchao_stub, "_installed_torch_is_rocm", lambda: False)
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: absent)
+    monkeypatch.setattr(
+        hardware,
+        "get_physical_gpu_inventory",
+        lambda **_: {"devices": [{"vendor": v} for v in vendors], "unanswered": unanswered},
+    )
+    assert install.gpu_platform() == platform
+
+
+def test_strata_on_a_windows_radeon_without_torch_offers_the_full_install(monkeypatch):
+    from core.inference import engine_specs, engine_strata, torch_free
+
+    inventory = {"devices": [{"vendor": "amd", "name": "AMD Radeon RX 7900 XTX", "gfx": "gfx1100"}]}
+    monkeypatch.setattr(install.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(engine_specs.platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(hardware, "DETECTION_COMPLETE", threading.Event())
+    monkeypatch.setattr(hardware, "_installed_without_torch", lambda: True)
+    monkeypatch.setattr(hardware, "_physical_gpu_inventory_cache", (0.0, inventory))
+    monkeypatch.setattr(hardware, "get_physical_gpu_inventory", lambda **_: inventory)
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    monkeypatch.setattr(install, "_rocm_arches", {})
+    monkeypatch.setattr("utils.hardware.amd.amd_kfd_gpu_gfx_targets", lambda: [])
+    monkeypatch.delitem(install.sys.modules, "torch", raising = False)
+    monkeypatch.setattr(_torchao_stub, "_installed_torch_is_rocm", lambda: False)
+    reason = install.support_reason("strata")
+    assert reason == engine_strata.FULL_INSTALL_REQUIRED
+    assert "needs PyTorch, which this install does not have" in reason
+    assert "upgrade to the full install" in reason

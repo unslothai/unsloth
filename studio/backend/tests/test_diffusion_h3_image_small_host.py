@@ -50,6 +50,30 @@ def test_a_30gib_host_loads_with_the_mapped_int8_encoder():
     assert plan.as_dict()["te_mapped"] is True
 
 
+def test_an_input_image_past_the_free_ram_names_the_cause(monkeypatch):
+    from types import SimpleNamespace
+
+    from routes import inference as routes
+
+    monkeypatch.setattr(h3i, "_host_available_gb", lambda: None)
+    # RTX 5070 Ti: at 19.0 GB the model loads, and one input image needs three more blocks in system memory.
+    plan = h3i.plan_placement(
+        vram_gb = 16.36, host_gb = 19.0, h2d_gib_s = 26.5, block_tops = 218.0, te_mapped = True, **INT8
+    )
+    pipe = SimpleNamespace(
+        _unsloth_h3_plan = plan,
+        _unsloth_h3_streamers = [SimpleNamespace(_unsloth_role = "transformer")],
+        text_encoder = None,
+    )
+    assert h3i.MiniMaxH3ImagePipeline._fit_render(pipe, 2048, 2048, 0) == {
+        "resident": plan.dit_resident_blocks
+    }
+    with pytest.raises(RuntimeError) as err:
+        h3i.MiniMaxH3ImagePipeline._fit_render(pipe, 2048, 2048, 1)
+    detail = routes._generate_failure_detail(str(err.value))
+    assert "more system memory than is free" in detail and "fewer input images" in detail
+
+
 def test_a_12gb_card_on_the_rented_3060_box_loads_too():
     # section 6 of the C8 report: 26.9 GB available
     with pytest.raises(RuntimeError, match = "free system memory"):
@@ -147,3 +171,71 @@ def test_file_mapped_bytes_sees_safetensors_views(tmp_path):
     assert total == 256 * 256 * 2 + 64 * 4 and mapped == total
     copied = torch.nn.Linear(64, 64)
     assert h3i.file_mapped_bytes(copied) == (0, (64 * 64 + 64) * 4)
+
+
+@pytest.fixture
+def computer(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_memory
+    from core.inference.diffusion_transformer_quant import normalize_transformer_quant
+
+    monkeypatch.setattr(
+        h3i,
+        "planned_dit_scheme",
+        lambda dit, *_a: "int8" if (dit or "auto") == "auto" else normalize_transformer_quant(dit),
+    )
+
+    def of(
+        card_gib,
+        ram_gib,
+        kind = "discrete_vram",
+    ):
+        memory = diffusion_memory.DeviceMemory("cuda", "cuda", kind, 1024, card_gib * 1024)
+        monkeypatch.setattr(diffusion_memory, "snapshot_device_memory", lambda _t: memory)
+        monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: ram_gib * 1024)
+        return SimpleNamespace(device = "cuda", backend = "cuda")
+
+    return of
+
+
+@pytest.mark.parametrize("card_gib", [8, 12])
+def test_a_16_gb_pc_is_told_before_the_download_that_no_layout_fits(computer, card_gib):
+    refusal = h3i.ram_refusal(computer(card_gib, 16))
+    assert "this computer has 16.0 GB. Choose the GGUF instead." in refusal
+    assert h3i.ram_refusal(computer(card_gib, 32)) is None
+    assert h3i.ram_refusal(computer(card_gib, 16, "unified_memory")) is None
+
+
+def test_the_16_bit_build_is_refused_where_8_bits_load(computer):
+    target = computer(12, 32)
+    refusal = h3i.ram_refusal(target, transformer_quant = "none", text_encoder_quant = "none")
+    assert "Set Precision to Auto and Text encoder precision to Default." in refusal
+    assert h3i.ram_refusal(computer(12, 128), transformer_quant = "none") is None
+
+
+@pytest.mark.parametrize("vram_gb", [6.4, 8.6, 10.7, 12.9, 17.2, 25.8, 34.4, 51.5])
+def test_the_refusal_is_the_loads_own_for_every_link_speed(computer, vram_gb):
+    refused = 0
+    for ram_gib in range(8, 49, 2):
+        target = computer(vram_gb * 1e9 / 2**30, ram_gib)
+        said = h3i.ram_refusal(target) is not None
+        loads = []
+        for h2d, tops in ((None, None), (3.0, 60.0), (12.0, 60.0), (26.0, 400.0)):
+            for park in (None, True, False):
+                try:
+                    h3i.plan_placement(
+                        vram_gb = vram_gb,
+                        host_gb = ram_gib * 2**30 / 1e9,
+                        h2d_gib_s = h2d,
+                        block_tops = tops,
+                        te_mapped = True,
+                        park = park,
+                        **INT8,
+                    )
+                    loads.append(True)
+                except RuntimeError:
+                    loads.append(False)
+        assert not (said and any(loads)), (vram_gb, ram_gib)
+        refused += said
+    assert refused or vram_gb > 25

@@ -95,7 +95,7 @@ test("the host advertises each server method the bridge proxies", () => {
 test("Always allow is granted only after the approved call went through", () => {
   assert.match(
     frame,
-    /const result = await send\(true\);[\s\S]{0,300}if \(always\) \{\n\s*useChatRuntimeStore\.getState\(\)\.allowToolAlways\(scope, toolKey, connection\);/,
+    /const choiceVersion = [^\n]+\n\s*if \(!allow\) \{[\s\S]{0,120}const result = await send\(true\);[\s\S]{0,300}if \(always && runtime\.chatPermissionChoiceVersion === choiceVersion\) \{\n\s*runtime\.allowToolAlways\(scope, toolKey, connection\);/,
   );
   assert.equal(frame.match(/allowToolAlways\(/g)?.length, 1);
 });

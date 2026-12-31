@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Imports real torchao on torch builds without torch.distributed (AMD Windows ROCm); only imports
-and c10d lookups made by torchao code get inert stand-ins, all else sees the real absence. Stdlib
-and torch only; Studio loads it without importing unsloth."""
+"""Imports torchao on torch without torch.distributed (AMD Windows ROCm). Stdlib and torch only."""
 
 import importlib
 import importlib.abc
@@ -39,8 +37,7 @@ def _passthrough(fn):
 
 def _unavailable(qualname):
     def fn(*args, **kwargs):
-        # torchao applies distributed decorators (register_sharding(op), ...) while loading;
-        # there they wrap nothing. Any later call is real distributed work.
+        # torchao applies distributed decorators while loading; there they wrap nothing.
         if _IMPORTING[0]:
             if len(args) == 1 and not kwargs and isinstance(args[0], types.FunctionType):
                 return args[0]
@@ -191,8 +188,7 @@ class _WindowedLoader(importlib.abc.Loader):
 
 
 class _TorchaoWindowFinder(importlib.abc.MetaPathFinder):
-    """Every torchao module, including ones transformers imports lazily later
-    (quantizer_torchao -> torchao.prototype.mx_formats), loads inside the window."""
+    """Loads every torchao module inside the window, including ones transformers imports lazily later."""
 
     def __init__(self, window):
         self.window = window
@@ -219,9 +215,6 @@ class _TorchaoWindowFinder(importlib.abc.MetaPathFinder):
 
 
 def fix_torchao_without_torch_distributed():
-    """True once real torchao is imported through the window. False, leaving nothing behind,
-    where torch.distributed exists, torchao is absent or already imported (e.g. Studio's
-    stub), or torchao still fails to import."""
     if any(type(f).__name__ == "_TorchaoWindowFinder" for f in sys.meta_path):
         return "torchao" in sys.modules
     if "torchao" in sys.modules:

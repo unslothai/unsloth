@@ -1,18 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tensor parallel over Gemma 4 E2B / E4B style KV-shared layers (num_kv_shared_layers): the last layers have no
-key / value projections and read the keys / values of an earlier layer of their type. With one key / value head
-(E2B) at tp 2 the source layer replicates it on every rank, so the shared layers shard only their query heads.
-gloo CPU world vs one process, fp32."""
-
 import multiprocessing
 import os
 
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -40,7 +35,6 @@ def tiny_e2b(
     lora = True,
     dtype = torch.float32,
 ):
-    """Gemma4 with E2B's shape: per-layer inputs, last `shared` layers KV-shared, vision/audio towers."""
     from transformers import Gemma4Config, Gemma4ForConditionalGeneration
 
     text = dict(
@@ -86,8 +80,7 @@ def tiny_e2b(
     torch.manual_seed(seed)
     model = Gemma4ForConditionalGeneration(config).to(dtype)
     with torch.no_grad():
-        # Unit-variance activations: at the default std 0.02 the per-layer-input and value RMSNorms rescale
-        # ~1e-3 vectors to unit size, so fp32 rounding alone moves the gradients by O(1) within a few steps.
+        # At the default std 0.02, RMSNorms rescale tiny vectors and fp32 rounding alone moves gradients by O(1).
         for name, p in model.named_parameters():
             if p.ndim == 2 and "embed" not in name:
                 p.normal_(0, p.shape[1] ** -0.5)
@@ -122,7 +115,7 @@ def _clip_fp64(params, max_norm):
 def _train(model, steps, clip):
     ids, labels = _batch()
     params = [p for p in model.parameters() if p.requires_grad]
-    # SGD: Adam's per-element normalisation turns ~1e-8 differences in near-zero gradients into full steps.
+    # SGD, because Adam turns ~1e-8 differences in near-zero gradients into full steps.
     opt = torch.optim.SGD(params, lr = 0.01)
     losses, grads = [], []
     for _ in range(steps):
@@ -143,7 +136,6 @@ def _train(model, steps, clip):
 
 
 def _drop_shared_regions(monkeypatch_target):
-    """Fault: the KV-shared attentions are left out of the plan (whole query heads on every rank)."""
     derive = monkeypatch_target.derive_tp_plan
 
     def derive_without_shared(
@@ -258,8 +250,7 @@ def _spawn(
 
 
 def _grad_error(got, want):
-    """Largest |difference| over a tensor's largest |entry|: fp32 TP reorders the head / row reductions, which on
-    this model alone moves gradients by up to ~2e-4 of their scale (one process, o_proj summed in two halves)."""
+    """fp32 TP reorders reductions, which alone can move gradients by up to ~2e-4 of their scale."""
     assert set(got) == set(want) and want, sorted(set(got) ^ set(want))[:6]
     return max(
         (float((got[n] - want[n]).abs().max() / want[n].abs().max().clamp_min(1e-12)), n)
@@ -279,7 +270,7 @@ def _check_parity(
             worst = max(worst, _grad_error(got, want))
         assert worst[0] < grad_tol, worst
         assert losses == pytest.approx(ref_losses, rel = 0, abs = loss_tol), (losses, ref_losses)
-        assert len(set(ref_losses)) == len(ref_losses)  # the steps train
+        assert len(set(ref_losses)) == len(ref_losses)
     return worst
 
 
@@ -288,14 +279,14 @@ def test_kv_shared_layers_are_planned_as_replicated_kv():
     plan = tpn.derive_tp_plan(model, 2)
     attn = {r.path.split(".")[-2]: r for r in plan.regions if r.kind == "attention"}
     assert len(attn) == 6
-    for index in ("4", "5"):  # the KV-shared layers: no key / value projections of their own
+    for index in ("4", "5"):
         region = attn[index]
         assert region.kv_replicated and (region.heads, region.kv_heads) == (4, 1)
         assert {p.name: p.style for p in region.projs} == {
             "q_proj": tpn.COLWISE,
             "o_proj": tpn.ROWWISE,
         }
-    for index in ("2", "3"):  # their sources (last sliding / full layer before the shared ones)
+    for index in ("2", "3"):
         assert attn[index].kv_replicated and attn[index].module.store_full_length_kv
         assert {p.name: p.style for p in attn[index].projs}["k_proj"] == tpn.KV_REPLICATED
 
@@ -303,11 +294,7 @@ def test_kv_shared_layers_are_planned_as_replicated_kv():
 def test_kv_shared_layer_without_a_matching_source_is_refused():
     model = tiny_e2b(lora = False)
     layers = model.model.language_model.layers
-    layers[
-        2
-    ].self_attn.store_full_length_kv = (
-        False  # the sliding source no longer stores its keys / values
-    )
+    layers[2].self_attn.store_full_length_kv = False
     with pytest.raises(ValueError, match = "KV-shared attention"):
         tpn.derive_tp_plan(model, 2)
 
@@ -321,7 +308,7 @@ def test_tp2_kv_shared_matches_one_process(kv_heads):
         for path, replicated, styles, heads in res["layout"]:
             assert replicated == (kv_heads < 2), path
             assert styles == [("o_proj", tpn.ROWWISE), ("q_proj", tpn.COLWISE)], styles
-            assert heads == (2, 1, 2), (rank, path, heads)  # 4 / 2 query heads over 1 local KV head
+            assert heads == (2, 1, 2), (rank, path, heads)
 
 
 def test_tp2_kv_shared_parity_detects_unsharded_query_heads():
@@ -331,4 +318,4 @@ def test_tp2_kv_shared_parity_detects_unsharded_query_heads():
         _check_parity(results)
     worst = max(_grad_error(g, w) for res in results for g, w in zip(res["tp"][1], res["ref"][1]))
     print("fault gradient error", worst)
-    assert worst[0] > 0.05, worst  # far outside the fp32 tolerance, not a near miss
+    assert worst[0] > 0.05, worst

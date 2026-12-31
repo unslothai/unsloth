@@ -36,7 +36,8 @@ QWEN4_IDS = [
 PRESERVE_TEMPLATE = (
     "{%- for message in messages %}{{- message.content }}{%- endfor %}\n"
     "{%- if enable_thinking is defined and enable_thinking %}{{- '<think>' }}{%- endif %}\n"
-    "{%- if preserve_thinking %}{{- 'keep' }}{%- endif %}"
+    "{%- for m in messages %}{%- if preserve_thinking is undefined or preserve_thinking %}"
+    "{{- m.reasoning_content }}{%- endif %}{%- endfor %}"
 )
 
 
@@ -85,37 +86,35 @@ def test_unrelated_families_are_untouched():
     assert get_family_inference_params("org/qwq-test")["temperature"] == 0.6
 
 
-@pytest.mark.parametrize(
-    "model_id",
-    [
-        "org/qwen4-test-gguf",
-        "org/qwen4_moe-test",
-        "/data/models/qwen4-test-gguf/qwen4-test.gguf",
-    ],
-)
-def test_qwen4_defaults_preserve_thinking_on(model_id):
+def test_preserve_thinking_default_follows_the_template_not_the_name():
     from core.inference.llama_cpp import detect_reasoning_flags
 
-    flags = detect_reasoning_flags(PRESERVE_TEMPLATE, model_id)
-    assert flags["supports_preserve_thinking"] is True
-    assert flags["preserve_thinking_default"] is True
-
-
-@pytest.mark.parametrize("model_id", ["org/qwen40-test", "org/myqwen4-test", "org/qwen3-4b-test"])
-def test_preserve_thinking_default_stays_family_scoped(model_id):
-    from core.inference.llama_cpp import detect_reasoning_flags
-
-    flags = detect_reasoning_flags(PRESERVE_TEMPLATE, model_id)
-    assert flags["supports_preserve_thinking"] is True
-    assert flags["preserve_thinking_default"] is False
+    drops = PRESERVE_TEMPLATE.replace(
+        "preserve_thinking is undefined or preserve_thinking", "preserve_thinking"
+    )
+    # Keeps the thoughts whatever the argument says, so there is nothing to turn on.
+    fixed = PRESERVE_TEMPLATE.replace(
+        "preserve_thinking is undefined or preserve_thinking", "true or preserve_thinking"
+    )
+    for model_id in ("org/qwen4-test-gguf", "org/qwen40-test", None):
+        for template, on in (
+            (PRESERVE_TEMPLATE, True),
+            ("{{ bos_token + 'x' + eos_token }}" + PRESERVE_TEMPLATE, True),
+            (drops, True),
+            (fixed, False),
+        ):
+            flags = detect_reasoning_flags(template, model_id)
+            assert flags["supports_preserve_thinking"] is True
+            assert flags["preserve_thinking_default"] is on, (model_id, template)
 
 
 EFFORT_TEMPLATE = (
     "{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}\n"
     "{%- if enable_thinking is defined and enable_thinking %}{{- '<think>' }}{%- endif %}\n"
-    "{%- if reasoning_effort == 'off' %}{%- elif reasoning_effort not in ['xhigh', 'high', 'low'] %}"
+    "{%- if reasoning_effort == 'off' %}{%- elif reasoning_effort is defined and reasoning_effort not in ['xhigh', 'high', 'low'] %}"
     "{{- raise_exception('Supported efforts are xhigh, high, low and off.') }}{%- endif %}\n"
-    "{%- if preserve_thinking %}{{- 'keep' }}{%- endif %}"
+    "{%- for m in messages %}{%- if preserve_thinking is undefined or preserve_thinking %}"
+    "{{- m.reasoning_content }}{%- endif %}{%- endfor %}"
 )
 
 
@@ -198,12 +197,13 @@ def test_qwen4_low_bit_quants_get_loop_guard_sampling(model_id, variant):
         ("unsloth/Qwen4-35B-A3B-GGUF", None),
         ("unsloth/Qwen4-35B-A3B-MLX-4bit", None),
         ("/data/models/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", None),
+        ("/data/models/UD-IQ1_S/Qwen4-35B-A3B-UD-Q4_K_XL.gguf", None),
         # Other families keep their own defaults even at the same quant.
-        ("unsloth/Qwen3.6-35B-A3B-GGUF", "UD-IQ1_S"),
+        ("unsloth/Qwen3-30B-A3B-GGUF", "UD-IQ1_S"),
         ("unsloth/gemma-4-26b-a4b-it-GGUF", "UD-IQ2_XXS"),
     ],
 )
-def test_loop_guard_stays_scoped_to_qwen4_low_bit(model_id, variant):
+def test_loop_guard_stays_scoped_to_low_bit_quants(model_id, variant):
     from utils.inference.inference_config import load_inference_config
 
     from utils.inference.inference_config import with_low_bit_sampling
@@ -234,8 +234,7 @@ def test_request_sampling_uses_the_low_bit_recommendation():
 
 
 def test_anthropic_and_defaults_route_pass_the_loaded_quant():
-    """Every GGUF sampling resolver gets the loaded variant, so Hub loads of the low-bit quants are guarded on
-    /v1/messages and the sampling-defaults route as on chat completions."""
+    """Hub loads need the loaded variant to guard low-bit quants."""
     src = (_backend_root / "routes" / "inference.py").read_text(encoding = "utf-8")
     import re
 
@@ -274,3 +273,15 @@ def test_nested_template_aliases_do_not_change_request_reasoning():
     assert (request.enable_thinking, request.reasoning_effort) == (False, "none")
     with pytest.raises(ValidationError, match = "reasoning_effort"):
         ChatCompletionRequest(**body, reasoning_effort = "off")
+
+
+def test_a_template_that_keeps_only_the_thoughts_of_tool_turns_takes_its_own_default():
+    from core.inference.chat_templates import load_bundled_chat_template
+    from core.inference.llama_cpp import _template_shows_thoughts, detect_reasoning_flags
+
+    template = load_bundled_chat_template("gemma-4.jinja")
+    assert _template_shows_thoughts(template, True) == (False, True)
+    flags = detect_reasoning_flags(template, "unsloth/gemma-4-31B-it-GGUF")
+    assert flags["supports_preserve_thinking"] and not flags["preserve_thinking_default"]
+    keeps = "{% for m in messages %}{% if m.tool_calls and (preserve_thinking is undefined or preserve_thinking) %}{{ m.reasoning_content }}{% endif %}{{ m.content }}{% endfor %}"
+    assert detect_reasoning_flags(keeps, "m")["preserve_thinking_default"] is True

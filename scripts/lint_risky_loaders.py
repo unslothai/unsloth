@@ -74,8 +74,7 @@ DYNAMIC_IMPORTS = {
     "pydoc.locate": "pydoc.locate",
     "pkgutil.resolve_name": "pkgutil.resolve_name",
 }
-# Matched on the last name alone: distinctive enough, and reached through several
-# import paths (`transformers.dynamic_module_utils`, `sentence_transformers.util`).
+# Matched on the last name alone: reached through several import paths.
 DYNAMIC_IMPORT_TAILS = {
     "import_from_string": "import_from_string",
     "get_class_from_dynamic_module": "get_class_from_dynamic_module",
@@ -113,7 +112,6 @@ PIN_WORDS = {"checkout", "--revision", "reset"}
 
 
 def _imports(tree: ast.AST) -> dict:
-    """Local name -> dotted origin, so aliases (`import importlib as il`) resolve."""
     table = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module and not node.level:
@@ -210,7 +208,7 @@ def _unsafe_deserialize(call: ast.Call, qualified: str):
     if qualified in PICKLE_LIKE:
         return qualified
     if qualified == "torch.load":
-        # Omitted is unsafe too: torch < 2.6, still supported, defaults to weights_only=False.
+        # Omitted is unsafe too: torch < 2.6 defaults to weights_only=False.
         if not _is_true(_keyword(call, "weights_only")):
             return "torch.load"
     elif qualified == "numpy.load":
@@ -226,7 +224,6 @@ def _unsafe_deserialize(call: ast.Call, qualified: str):
 
 
 def _true_field_default(value: ast.AST) -> bool:
-    """`Field(True, ...)` / `field(default = True)`: the schema default Studio's request models use."""
     if not (
         isinstance(value, ast.Call) and _dotted(value.func).split(".")[-1] in ("Field", "field")
     ):
@@ -235,7 +232,6 @@ def _true_field_default(value: ast.AST) -> bool:
 
 
 def _trust_remote_code(node: ast.AST):
-    """`trust_remote_code` turned on by the code itself."""
     if isinstance(node, ast.Call):
         if _is_true(_keyword(node, "trust_remote_code")):
             return "keyword"
@@ -290,7 +286,6 @@ def _trust_remote_code(node: ast.AST):
 
 
 def _git_words(command) -> list:
-    """The written-out words of a git command, from an argv list or a shell string; [] otherwise."""
     if isinstance(command, (ast.List, ast.Tuple)):
         first = command.elts[0] if command.elts else None
         if not (isinstance(first, ast.Constant) and first.value == "git"):
@@ -308,14 +303,12 @@ def _git_words(command) -> list:
             or "git " not in command.value
         ):
             return []
-        # The first git command in a chain, so `cd llama.cpp && git reset --hard X` counts.
         segments = (part.split() for part in re.split(r"&&|;|\|\|", command.value))
         words = next((w for w in segments if w[:1] == ["git"]), [])
     return words if words[:1] == ["git"] else []
 
 
 def _unpinned_fetches(calls: list, git_commands: list) -> list:
-    """Per function: a clone with no pin, or a revision-less Hub download feeding a code loader."""
     found = []
     loads_code = any(qualified in CODE_LOADERS for _, qualified in calls)
     for call, qualified in calls:
@@ -348,7 +341,6 @@ _TRUST_SHAPES = (ast.Call, ast.Lambda, ast.Assign, ast.AnnAssign, ast.Dict) + _F
 
 
 def _notebook_source(path: Path, relative: str) -> str:
-    """A notebook's code cells as one module; `%magic` / `!command` lines are blanked to keep line numbers."""
     try:
         document = json.loads(path.read_text(encoding = "utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -487,7 +479,6 @@ def main() -> int:
     baseline_rel = BASELINE_PATH.relative_to(REPO_ROOT).as_posix()
 
     if arguments.update:
-        # Carry reasons over so a reviewed entry never becomes unreviewed.
         reasons = {_identity(e): e.get("reason", "") for e in document["entries"]}
         document["entries"] = sorted(
             (
@@ -546,7 +537,7 @@ def main() -> int:
         print(f"\nSay why the input is trusted in the entry's `reason` field in {baseline_rel}.")
         return 1
 
-    # Fewer calls than allowed counts too, so a removed duplicate cannot make room for a new one.
+    # Fewer calls also fail, so a removed one cannot make room for a new one.
     stale = sorted(k for k in allowed if observed.get(k, 0) < allowed[k])
     if stale:
         print(f"{len(stale)} baseline entr(y/ies) match fewer calls than recorded:\n")
@@ -648,7 +639,6 @@ def codec():
 
 
 def self_test() -> int:
-    """Each rule fires on its bad shapes and stays quiet on the good ones, on a runner with nothing but Python."""
     import tempfile
 
     failures = []

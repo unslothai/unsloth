@@ -32,14 +32,13 @@ function readWithStall(
   return reader.read().finally(() => clearTimeout(stall));
 }
 
-/** `stallMs` abandons silent streams (proxies like Cloudflare can buffer SSE); ends without throwing. */
+/** `stallMs` ends silent streams without throwing. */
 export async function* readSseJsonEvents<T>(
   body: ReadableStream<Uint8Array>,
   stallMs?: number,
 ): AsyncGenerator<T> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  // Cancelling resolves the pending read as done, so the generator ends without an error.
   const cancel = () => {
     reader.cancel().catch(() => undefined);
   };
@@ -57,12 +56,11 @@ export async function* readSseJsonEvents<T>(
         try {
           yield JSON.parse(data) as T;
         } catch {
-          // ignore unparseable frames; [DONE] still ends the loop
+          // skip unparseable frames
         }
       }
     }
   } finally {
-    // Release the stream lock now instead of leaking the reader until GC.
     cancel();
   }
 }

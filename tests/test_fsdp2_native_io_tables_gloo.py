@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2 keeps frozen, untied input / output embeddings out of the root unit (which never reshards,
-so its gather of both OOMed a T4 on Qwen3.8-27B 4-bit and on gpt-oss-20b 4-bit)."""
+"""The root unit never reshards, so frozen untied I/O tables must stay out of it."""
 
 import multiprocessing
 import os
@@ -45,13 +44,12 @@ def _model(tied = False):
     torch.manual_seed(0)
     model = transformers.Qwen3ForCausalLM(config).float()
     for name, p in model.named_parameters():
-        # LoRA-like: only the MLP projections train; embeddings, head, attention and norms are frozen.
+        # LoRA-like: only the MLP projections train.
         p.requires_grad_(".mlp." in name)
     return model
 
 
 def _group_bytes(module):
-    """Unsharded bytes of `module`'s FSDP2 parameter group."""
     state = module._get_fsdp_state()
     group = getattr(state, "_fsdp_param_group", None)
     total = 0
@@ -75,13 +73,12 @@ def test_frozen_untied_io_tables_are_picked_by_size():
     assert native._frozen_root_io_tables(model, units, nbytes, 0) == []
 
 
-# gpt-oss-20b on a T4: untied embed + lm_head bytes vs the device (14.56 GiB). 14.8% < the old 0.15 floor.
+# gpt-oss-20b on a T4: untied embed + lm_head bytes and device bytes (14.8%).
 GPTOSS_TABLES = 2_316_533_760
 T4_BYTES = 15_636_037_632
 
 
 def test_default_keeps_tables_whole_below_the_old_fraction(monkeypatch):
-    # Flip: the old 0.15 floor kept gpt-oss's tables in the root (OOM on a T4); the default replicates them.
     monkeypatch.delenv("UNSLOTH_FSDP2_REPLICATE_IO_TABLES", raising = False)
     native = _load_native()
     model = _model()
@@ -93,7 +90,7 @@ def test_default_keeps_tables_whole_below_the_old_fraction(monkeypatch):
     default = native.FSDP2Config().replicate_io_tables
     assert default is True
     assert native._frozen_root_io_tables(model, units, device, default) == [embed, head]
-    assert native._frozen_root_io_tables(model, units, device, 0.15) == []  # old rule: missed
+    assert native._frozen_root_io_tables(model, units, device, 0.15) == []
     assert native._frozen_root_io_tables(model, units, nbytes * 1000, default) == [embed, head]
     assert native._frozen_root_io_tables(model, units, nbytes * 4, 0.25) == [embed, head]
     assert native._frozen_root_io_tables(model, units, nbytes * 4 + 1, 0.25) == []
@@ -176,7 +173,7 @@ def _worker(
 
         native = _load_native()
         if device_bytes is not None:
-            # A CPU mesh has no device size; give it a T4's so the default rule sees an accelerator.
+            # A CPU mesh has no device size; fake a T4's so the default rule sees an accelerator.
             import importlib
             perf = importlib.import_module("unsloth.models.fsdp2_perf")
             perf._device_bytes = lambda device = None: device_bytes
@@ -202,7 +199,7 @@ def _worker(
         torch.manual_seed(1)
         ids = torch.randint(0, VOCAB, (2, 16))
         if gather != "float32":
-            # float32 tables, 16-bit gathers: the head must still see what the root unit's cast gave it.
+            # float32 tables, 16-bit gathers: the head must still see the root unit's cast.
             logits = model(input_ids = ids, use_cache = False).logits
             out.put(
                 {
@@ -287,7 +284,6 @@ def _gptoss_share_device():
 
 
 def test_default_keeps_gptoss_share_tables_out_of_the_root_and_matches_one_process():
-    # No env var: tables at gpt-oss's share of a T4 leave the root (flip of the old 0.15 floor below).
     tables = 2 * VOCAB * HIDDEN * 4
     for r in _run(None, device_bytes = _gptoss_share_device()):
         assert r["sharded"] == {"embed": False, "head": False}, r
@@ -390,7 +386,7 @@ def test_sliced_chunk_gather_is_exact():
 
 
 def test_io_tables_stay_in_the_root_when_the_gather_casts_them():
-    # Replicating would skip the root's cast and feed bfloat16 hidden states into a float32 lm_head.
+    # Replicating would skip the root's cast and feed bfloat16 into a float32 lm_head.
     for r in _run("1", "bfloat16"):
         assert r["sharded"] == {"embed": True, "head": True}, r
         assert r["logits_dtype"] == "torch.bfloat16" and r["finite"], r

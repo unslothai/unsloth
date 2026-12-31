@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Inside a GGUF load, metadata is read with large arrays in bulk, and every reader returns what the stock one does."""
 
 import copy
 from pathlib import Path
@@ -92,6 +91,26 @@ def test_load_gguf_checkpoint_reads_the_vocabulary_in_bulk(tiny, monkeypatch):
     assert len(fast["tokenizer"]["tokens"]) == VOCAB
     # Element by element the vocabulary alone is over 10k calls; in bulk it is one per short field.
     assert len(parts) < 100
+
+
+def test_legacy_reader_sees_output_on_a_later_shard(tiny, tmp_path):
+    module, path = tiny
+    first = tmp_path / "tiny-00001-of-00002.gguf"
+    Path(path).rename(first)
+    # Reading just the tokenizer must not need the other shard.
+    with gp._gguf_metadata_memo():
+        assert len(module.load_gguf_checkpoint(str(first))["tokenizer"]["tokens"]) == VOCAB
+
+    second = tmp_path / "tiny-00002-of-00002.gguf"
+    writer = gguf.GGUFWriter(str(second), arch = "llama")
+    writer.add_tensor("output.weight", np.ones((VOCAB, 64), dtype = np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    with gp._scanning_gguf_splits(), gp._gguf_metadata_memo():
+        config = module.load_gguf_checkpoint(str(first))["config"]
+    assert config["tie_word_embeddings"] is False
 
 
 def test_fast_reader_fields_match_the_stock_reader(tiny):

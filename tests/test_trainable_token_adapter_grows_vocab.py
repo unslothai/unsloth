@@ -35,7 +35,7 @@ def test_the_table_grows_to_the_highest_trained_token(tmp_path, indices, rows):
     base = _model()
     assert _grow_vocab_for_adapter(base, str(tmp_path)) is (rows > 32)
     assert base.get_input_embeddings().weight.shape[0] == rows
-    peft.PeftModel.from_pretrained(base, tmp_path)
+    peft.PeftModel.from_pretrained(base, tmp_path, torch_device = "cpu")
 
 
 def test_added_tokens_that_were_not_trained_get_rows_too(tmp_path):

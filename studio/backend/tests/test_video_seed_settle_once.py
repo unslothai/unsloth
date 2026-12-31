@@ -1,13 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The pre-download auto denoiser planner settles the card once for both of its seed checks."""
-
 import itertools
 import time
 import types
 
 import pytest
+from own_thread_sleep import own_thread_sleep
 
 torch = pytest.importorskip("torch")
 
@@ -22,15 +21,13 @@ WAN5B = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
 
 
 class _Card:
-    """Fake device-memory provider under the real settle loop: counts reads and settle sleeps."""
-
     def __init__(self, monkeypatch, free_mib, total_mib):
         self.reads = 0
         self.sleeps = 0
         self.free_mib = free_mib
         self.total_mib = total_mib
         monkeypatch.setattr(dm, "snapshot_device_memory", self._read)
-        monkeypatch.setattr(time, "sleep", self._sleep)
+        monkeypatch.setattr(time, "sleep", own_thread_sleep(self._sleep))
 
     def _read(self, _target):
         self.reads += 1
@@ -82,8 +79,7 @@ def _main_arm(monkeypatch):
 
 
 def test_auto_seed_settles_once_per_planner_call(monkeypatch):
-    # 16 GiB card with another tenant holding 6 GiB: free is below the settle reserve, so each settle sleeps twice.
-    # An auto fp8 seed first asks whether bf16 stays resident (no), then whether fp8 does: two seed checks.
+    # Free memory is below the settle reserve, so each settle sleeps twice.
     card = _Card(monkeypatch, free_mib = 10 * MIB_PER_GIB, total_mib = 16 * MIB_PER_GIB)
     backend, fam = _backend(monkeypatch, scheme = "fp8", resident_mib = 0)
     _plan(backend, fam, "auto")
@@ -95,8 +91,8 @@ def test_auto_seed_settles_once_per_planner_call(monkeypatch):
         _plan(backend, fam, "auto")
         main = (card.reads, card.sleeps)
 
-    assert main == (6, 4)  # two settles, three reads and two 1 s sleeps each
-    assert head == (3, 2)  # one settle shared by both checks
+    assert main == (6, 4)
+    assert head == (3, 2)
 
 
 _FREE_GIB = (2, 6, 10, 14, 20, 30, 40, 78)
@@ -114,7 +110,6 @@ _TOTAL_GIB = (16, 24, 32, 48, 80)
 def test_planner_decisions_match_the_two_settle_planner(
     monkeypatch, scheme, requested, resident_mib
 ):
-    """Same free/total reading on every read: head (one settle) and main (two settles) choose alike."""
     card = _Card(monkeypatch, free_mib = 0, total_mib = 0)
     backend, fam = _backend(monkeypatch, scheme = scheme, resident_mib = resident_mib)
     head, main = [], []
@@ -141,7 +136,6 @@ def test_planner_decisions_match_the_two_settle_planner(
 
 
 def test_reader_failure_still_answers_none(monkeypatch):
-    """A settle that raises leaves the planner's contract unchanged: an unanswerable probe keeps the dense shards."""
     backend, fam = _backend(monkeypatch, scheme = "nvfp4", resident_mib = 0)
 
     def _boom(_target, **_kw):

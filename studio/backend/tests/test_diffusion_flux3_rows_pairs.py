@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 multi-image requests on two cards: where the batch split can run, the rows of a request reach the denoiser
-two at a time and each card renders one image at batch 1, from the first step on, so every image is the one-card
-render of that image. An odd last image, one card, or the kill switch keep one image per call. CPU only."""
-
 from __future__ import annotations
 
 import sys
@@ -51,9 +47,6 @@ def _clean(monkeypatch):
         monkeypatch.delenv(env, raising = False)
     for k in list(sp.STATS):
         sp.STATS[k] = None if k == "last_error" else 0
-
-
-# ----------------------------------------------------------------------------------------------- the pairing plan
 
 
 def _jobs(n, prompt = "a"):
@@ -176,9 +169,6 @@ def test_without_pairs_rows_stay_alone_and_without_rows_alone_the_batch_is_whole
     assert D._generation_chunks(fam, jobs, 1, rows_pairs = True) == [jobs]
 
 
-# ------------------------------------------------------------------------------------ the backend's pairing decision
-
-
 class _Pipe:
     pass
 
@@ -210,7 +200,7 @@ def test_kill_switch_keeps_one_image_per_call(monkeypatch):
 
 def test_guided_base_keeps_one_image_per_call(monkeypatch):
     monkeypatch.setattr(mg, "flux3_rows_pair_refusal", lambda pipe: None)
-    # the base runs CFG above its guidance threshold: two calls per step, the replica takes the guidance branch
+    # The base runs CFG above its guidance threshold: two calls per step.
     assert not _pairs(_state(FLUX3_KLEIN_BASE_FAMILY_NAME), guidance = 4.0)
     assert _pairs(_state(FLUX3_KLEIN_FAMILY_NAME), guidance = 4.0)
 
@@ -222,9 +212,6 @@ def test_generate_wires_pairs_only_behind_rows_alone():
     assert "rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)" in src
     assert "rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)" in src
     assert "flux3_rows_pair_render(state.pipe, rows_pairs and len(chunk) == 2)" in src
-
-
-# -------------------------------------------------------------------------------------- the router on two "cards"
 
 
 def _model():
@@ -267,7 +254,7 @@ def _loop(
     emb,
     extra = None,
 ):
-    """The distilled denoise loop: one call per step, ids shared by every sample (``[S, 4]``)."""
+    """ids are shared by every sample ([S, 4])."""
     img_ids, txt_ids = _ids()
     n = latents.shape[0]
     for i in range(STEPS):
@@ -292,7 +279,6 @@ def _one_card_rows(
     emb,
     extra_rows = None,
 ):
-    """Each image rendered alone on one card (batch 1): the reference every paired image must equal."""
     model = _model()
     return torch.cat(
         [
@@ -438,7 +424,7 @@ def test_an_edit_pair_carries_its_own_references():
 
 @needs_flux3
 def test_a_pair_the_replica_cannot_take_runs_its_rows_one_by_one_on_the_source():
-    """A refused split must not run the pair at batch 2 on one card: each row runs alone, still the one-card render."""
+    """A refused split must not run the pair at batch 2 on one card."""
     latents, emb = _inputs(2)
     ref = _one_card_rows(latents, emb)
 
@@ -500,7 +486,7 @@ def test_refusals_name_why(monkeypatch):
 
 @needs_flux3
 def test_outside_a_pair_scope_the_router_is_unchanged():
-    """No hint: a two-row call still learns one call per step at step 1 (main's behaviour)."""
+    """No hint: a two-row call still learns one call per step at step 1."""
     latents, emb = _inputs(2)
     pipe, model, router, _ = _armed()
     _loop(model, latents, emb)

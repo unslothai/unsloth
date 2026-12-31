@@ -15,6 +15,8 @@ safetensors_torch = pytest.importorskip("safetensors.torch")
 import core.inference.diffusion_comfy_quant as cq  # noqa: E402
 from core.inference.diffusion_convrot import build_convrot_hadamard  # noqa: E402
 
+from ._whole_model_files import write_whole  # noqa: E402
+
 
 def _conf(**conf) -> torch.Tensor:
     return torch.tensor(list(json.dumps(conf).encode("utf-8")), dtype = torch.uint8)
@@ -597,7 +599,7 @@ def test_an_anima_single_file_takes_only_configs_for_what_it_carries(tmp_path):
     (base / "modular_model_index.json").write_text(json.dumps(index))
     files = tmp_path / "files"
     files.mkdir()
-    (files / "anima.safetensors").write_bytes(b"\0" * 16)
+    write_whole(files / "anima.safetensors")
     DiffusionBackend().validate_load_request(
         str(files),
         gguf_filename = "anima.safetensors",

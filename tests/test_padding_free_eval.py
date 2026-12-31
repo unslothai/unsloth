@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Evaluation under auto padding-free (#3470): compute_metrics must block it (the generated trainer sets
-UNSLOTH_RETURN_LOGITS only after the decision), and packed eval batches must run without a KV cache,
-which would make transformers drop its packed-sequence mask."""
+"""compute_metrics must block padding-free: UNSLOTH_RETURN_LOGITS is set only after the decision."""
 
 from __future__ import annotations
 

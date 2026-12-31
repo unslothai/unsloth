@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// WebKitGTK stops drawing a Glass surface's own backdrop blur while a hidden (opacity 0) child of it
-// still carries a backdrop-filter. The composer's and files panel's drop overlays sit inside those
-// surfaces at opacity 0 until a file is dragged, so they may only blur while they show.
+// WebKitGTK drops a Glass surface's blur if a hidden child has backdrop-filter.
 
 import assert from "node:assert/strict";
 import test from "node:test";

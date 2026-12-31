@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Module routes replace unsloth.exe, which Application Control blocks; argv[0] must stay 'unsloth'."""
-
 from __future__ import annotations
 
 import os
@@ -35,7 +33,6 @@ _REPO_PACKAGE = _REPO_ROOT / "unsloth_cli"
 
 
 def _installed_package_dir() -> Path | None:
-    """Probe must strip the cwd from sys.path as the trampoline does, or it checks the wrong search path."""
     probe = _run(
         [
             *INTERPRETER,
@@ -50,7 +47,6 @@ def _installed_package_dir() -> Path | None:
 
 
 def _run(argv: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    """Run *argv* with captured bytes. Text mode would hide an encoding fault."""
     return subprocess.run(
         argv,
         capture_output = True,
@@ -94,7 +90,6 @@ PARITY_CASES = [
 
 @requires_this_checkout_installed
 def test_the_module_entry_point_exists():
-    """A missing __main__.py degrades to a confusing "cannot be directly executed"."""
     result = _run(_module_argv("--version"))
     assert result.returncode == 0, (
         f"`python -m unsloth_cli --version` failed ({result.returncode}):\n"
@@ -118,7 +113,6 @@ def test_module_entry_matches_the_console_script(args):
 @requires_this_checkout_installed
 @pytest.mark.parametrize("args", PARITY_CASES)
 def test_trampoline_matches_the_console_script(args):
-    """The form install.ps1 and the Tauri app use, pinned against the real thing."""
     reference = _run(_console_argv(*args))
     trampoline = _run(_trampoline_argv(*args))
     assert trampoline.returncode == reference.returncode
@@ -133,7 +127,6 @@ def test_trampoline_matches_the_console_script(args):
     ids = ["module", "trampoline"],
 )
 def test_the_program_name_is_unsloth_not_the_launcher(argv_builder):
-    """Without the argv[0] rewrite, usage strings read `__main__.py` or `-c`."""
     result = _run(argv_builder("--help"))
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
     text = result.stdout.decode("utf-8", "replace")
@@ -143,7 +136,6 @@ def test_the_program_name_is_unsloth_not_the_launcher(argv_builder):
 
 
 def test_the_attached_np_short_is_still_canonicalised(monkeypatch):
-    """`-np8` must become `-np 8` before typer; click otherwise reads `-p` as --port, moving the port."""
     import runpy
 
     import unsloth_cli
@@ -177,8 +169,6 @@ def test_the_attached_np_short_is_still_canonicalised(monkeypatch):
     ids = ["module", "trampoline"],
 )
 def test_help_matches_the_console_script_under_a_narrow_encoding(argv_builder):
-    """rich draws box characters cp1252 cannot encode, so --help must still match; -X utf8 is
-    dropped since it would give the child a utf stream unsloth_cli/__init__ need not guard."""
     strip = ("-X", "utf8")
     argv = [arg for arg in argv_builder("--help") if arg not in strip]
     env = dict(os.environ)
@@ -196,7 +186,6 @@ def test_help_matches_the_console_script_under_a_narrow_encoding(argv_builder):
 
 
 def test_the_module_entry_source_keeps_its_two_load_bearing_details():
-    """Checks __main__.py's argv[0] and import order as source text, so it runs even when parity skips."""
     source = (_REPO_PACKAGE / "__main__.py").read_text(encoding = "utf-8")
 
     argv_assignment = source.find('sys.argv[0] = "unsloth"')
@@ -215,9 +204,7 @@ def test_the_module_entry_source_keeps_its_two_load_bearing_details():
 
 @requires_this_checkout_installed
 def test_the_advertised_module_route_ignores_a_shadowing_directory(tmp_path):
-    """-m resolves the package before __main__.py runs, so -I is load-bearing: without it a
-    shadowing unsloth_cli folder in the cwd wins and the printed recovery command drives the
-    wrong install."""
+    """-I is required: -m resolves the package before __main__.py runs, so a cwd folder can win."""
     shadow = tmp_path / "unsloth_cli"
     shadow.mkdir()
     (shadow / "__init__.py").write_text("app = None\n", encoding = "utf-8")
@@ -239,7 +226,6 @@ def test_the_advertised_module_route_ignores_a_shadowing_directory(tmp_path):
 
 
 def test_every_advertised_module_route_is_isolated():
-    """Advertised commands naming the managed interpreter must keep `-I`, or a user-site copy shadows it."""
     advertised = {
         "studio/backend/routes/auth.py",
         "studio/backend/run.py",
@@ -256,7 +242,6 @@ def test_every_advertised_module_route_is_isolated():
 
 
 def test_the_module_docstring_documents_the_user_site_exception():
-    """`-I` implies `-s`, so a --user install is invisible to the advertised `-I -m` form."""
     source = (_REPO_PACKAGE / "__main__.py").read_text(encoding = "utf-8")
     assert "pip install --user" in source
     assert "-I implies -s" in source
@@ -269,14 +254,6 @@ def test_the_module_docstring_documents_the_user_site_exception():
 @requires_console_script
 @requires_this_checkout_installed
 def test_safe_path_leaves_an_explicit_pythonpath_alone(tmp_path):
-    """Under -P / PYTHONSAFEPATH there is no implicit entry to strip.
-
-    Python then puts the first PYTHONPATH entry at sys.path[0], and the console
-    script honours it. A filter that removed index 0 regardless would import a
-    different package than the console script for the same environment, which is
-    the one thing this change is not allowed to do. Measured before the guard
-    existed: the console script loaded the shadow, the trampoline did not.
-    """
     shadow = tmp_path / "shadow"
     (shadow / "unsloth_cli").mkdir(parents = True)
     (shadow / "unsloth_cli" / "__init__.py").write_text(
@@ -297,7 +274,6 @@ def test_safe_path_leaves_an_explicit_pythonpath_alone(tmp_path):
 @requires_console_script
 @requires_this_checkout_installed
 def test_the_working_directory_is_still_stripped_without_safe_path(tmp_path):
-    """The other half: the guard must not disarm the filter it guards."""
     shadow = tmp_path / "shadow"
     (shadow / "unsloth_cli").mkdir(parents = True)
     (shadow / "unsloth_cli" / "__init__.py").write_text(
@@ -319,7 +295,6 @@ def test_the_working_directory_is_still_stripped_without_safe_path(tmp_path):
 
 
 def test_the_stream_reconfigure_happens_once_per_process(monkeypatch):
-    """The console script reaches stream setup twice; streams must only be reconfigured once per process."""
     import unsloth_cli
 
     calls = []

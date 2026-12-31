@@ -15,7 +15,6 @@ import { useStageFocus } from "../stage-focus";
 import type { Character } from "../types";
 import { useAskToReply } from "./ask-bridge";
 
-// Enough figures to read as a scene; a bigger cast shows the speaker and the members nearest them.
 const MAX_FIGURES = 4;
 
 function shownCast(cast: Character[], focus: Character): Character[] {
@@ -25,11 +24,10 @@ function shownCast(cast: Character[], focus: Character): Character[] {
   return cast.slice(start, start + MAX_FIGURES);
 }
 
-/** Visual novel view: speaker in front, the rest a step behind, over the chat wallpaper or a plain stage. */
 export function NovelScene({ threadId, cast }: { threadId: string | null; cast: Character[] }) {
   const t = useT();
   const { focus, speaking } = useStageFocus(threadId, cast);
-  // The chat background at full strength, not behind the chat's scrim.
+  // Full strength, without the chat's scrim.
   const wallpaper = useObjectUrl(useBackgroundStore((s) => s.value?.blob ?? null));
   const ask = useAskToReply();
   const running = useAuiState(({ thread }) => thread.isRunning);
@@ -67,7 +65,7 @@ export function NovelScene({ threadId, cast }: { threadId: string | null; cast: 
   );
 }
 
-/** Lets the current breath finish before stopping, so the figure settles instead of snapping. */
+/** Finishes the breath before stopping so the figure doesn't snap. */
 function useSettlingBreath(on: boolean) {
   const [breathing, setBreathing] = useState(on);
   const stopping = useRef(false);
@@ -115,7 +113,7 @@ function NovelFigure({
     <button
       type="button"
       onClick={onClick}
-      // Nothing to do (no picture to view, or a reply running): not a control.
+      // No picture to view or a reply running: not a control.
       disabled={!onClick}
       aria-label={viewing ? t("characters.actions.viewPicture") : t("characters.chat.replyNow", { name: character.name })}
       title={active ? character.name : t("characters.chat.replyNow", { name: character.name })}
@@ -161,7 +159,6 @@ function Dots({ className = "bg-white/90" }: { className?: string }) {
   );
 }
 
-/** onPage: drawn over the page rather than a dark scrim. */
 export function SpeakingDots({ name, onPage = false }: { name: string; onPage?: boolean }) {
   const t = useT();
   return (
@@ -178,10 +175,8 @@ function NovelBackdrop({ wallpaper }: { wallpaper: string | null }) {
       {wallpaper ? (
         <img src={wallpaper} alt="" className="absolute inset-0 size-full object-cover animate-in fade-in-0 duration-500" />
       ) : (
-        // No wallpaper: the chat's own background, with a soft shadow under the cast.
         <div className="absolute inset-0 bg-[radial-gradient(70%_40%_at_50%_70%,rgb(0_0_0/0.06),transparent)] dark:bg-[radial-gradient(70%_40%_at_50%_70%,rgb(0_0_0/0.25),transparent)]" />
       )}
-      {/* Seats the dialogue panel and keeps the header readable over any picture. */}
       <div className="absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-background/70 to-transparent" />
       <div className="absolute inset-x-0 bottom-0 h-[45%] bg-gradient-to-t from-background/60 to-transparent" />
     </div>

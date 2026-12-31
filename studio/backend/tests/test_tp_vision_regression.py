@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Guards silent tensor-parallel drops: tensor is tried first, latched only on a real abort."""
-
 from __future__ import annotations
 
 import ast
@@ -68,7 +66,7 @@ _GB = 1024**3
 
 
 def _load_inference_routes_module():
-    """Loads routes/inference.py to skip routes/__init__.py's router deps (Codex #6659)."""
+    """Load by path to skip routes/__init__.py's router dependencies."""
     route_path = Path(_BACKEND_DIR) / "routes" / "inference.py"
     spec = importlib.util.spec_from_file_location(
         "tp_vision_regression_inference_routes", route_path
@@ -81,14 +79,11 @@ def _load_inference_routes_module():
 
 
 def _load_model_ast() -> ast.FunctionDef:
-    """Parse load_model into an AST FunctionDef (no import side effects)."""
     src = textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model))
     return ast.parse(src).body[0]
 
 
 def _tensor_parallel_false_drop_guards() -> list[str]:
-    """Source of the guard expression for every `if ...: tensor_parallel = False`
-    (the LOCAL variable, not self._tensor_parallel) inside load_model."""
     fn = _load_model_ast()
 
     def _body_drops_tp(body) -> bool:
@@ -109,30 +104,21 @@ def _tensor_parallel_false_drop_guards() -> list[str]:
     ]
 
 
-# Every condition that may flip a requested tensor_parallel back to False. Adding one
-# must be deliberate: keep multi-GPU and strip the extras split-mode group.
+# Adding a TP drop guard must be deliberate: keep multi-GPU and strip split-mode extras.
 _ALLOWED_TP_DROP_GUARDS = {
-    # Capability: --split-mode tensor aborted for this (binary, model); self-healing.
     "tensor_parallel and self._tensor_split_aborts(binary, model_identifier, _planned_cache_pair)",
-    # Capability: pre-b9455 llama.cpp refused quantized KV under tensor split; binary-wide.
     "tensor_parallel and self._tensor_quant_kv_unsupported_binary(binary, _planned_cache_pair)",
-    # Capability: llama.cpp has no --split-mode tensor for this architecture on this build.
     "tensor_parallel and _tp_arch_refused",
-    # Capacity: >= 2 GPUs clearing the reserve; gated on plan_tp so manual mode skips it.
     "plan_tp and len(tp_gpus) < 2",
     "_tp_weight_budget_mib <= _tp_required_mib or _tp_explicit_ctx_short",
-    # Manual mode, Auto layers: --fit is incompatible with a tensor split.
     "tensor_parallel and gpu_memory_mode == 'manual' and (gpu_layers < 0)",
     "tensor_parallel and gpu_memory_mode == 'manual' and (gpu_layers >= 0) and (self._effective_gpu_count(sorted(gpu_ids) if gpu_ids else None) < 2)",
-    # Manual mode, zero layers: tensor mode under the CPU-only mask aborts the server.
     "gpu_memory_mode == 'manual' and gpu_layers == 0",
-    # Virtualised Metal: offload returns corrupt tokens, so the load is rewritten to manual/0.
     "_paravirtual_cpu_forced",
 }
 
 
 def test_tensor_parallel_drop_sites_match_allowlist():
-    """A new drop site fails this set-equality until allowlisted; it would catch #6416."""
     found = set(_tensor_parallel_false_drop_guards())
     assert found == _ALLOWED_TP_DROP_GUARDS, (
         "tensor_parallel drop sites changed.\n"
@@ -146,7 +132,6 @@ def test_tensor_parallel_drop_sites_match_allowlist():
 
 
 def test_every_tp_drop_is_logged_not_silent():
-    """Each tensor_parallel downgrade must log why, so it never disappears silently."""
     fn = _load_model_ast()
 
     def _body_drops_tp(body):
@@ -178,17 +163,15 @@ def test_every_tp_drop_is_logged_not_silent():
 
 
 def test_tensor_split_gate_is_self_healing_not_blanket():
-    """Skip only on a recorded (binary, model) abort, not a blanket is_vision disable."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert "self._tensor_split_aborts(" in src
-    # Since llama.cpp#23792 a tensor abort can be cache-type specific, so key by the pair.
+    # llama.cpp#23792: a tensor abort can be cache-type specific, so key by the pair.
     assert "binary, model_identifier, _planned_cache_pair" in src
     assert "if tensor_parallel and is_vision:" not in src
     assert "if tensor_parallel and effective_is_vision:" not in src
 
 
 def test_tensor_split_skip_documents_layer_split_fallback():
-    """When the skip fires (known-bad binary+model), it states the fallback."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     gate = src.find("self._tensor_split_aborts(")
     assert gate != -1
@@ -197,24 +180,20 @@ def test_tensor_split_skip_documents_layer_split_fallback():
 
 
 def test_tensor_split_abort_recorded_early_on_first_spawn():
-    """Record on first spawn; flash-attn-off retry drops the marker, else it loops (#6659)."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     idx = src.find("LlamaCppBackend._record_tensor_split_abort(")
     assert idx != -1, "load_model must record a (binary, model) tensor-split abort"
-    # 900, not 600: the block explains why the pre-b9455 quantized-KV refusal is latched here.
+    # 900, not 600: the block explains why the quantized-KV refusal is latched here.
     guard = src[max(0, idx - 900) : idx]
     assert "self._tensor_parallel" in guard
     assert (
         "_should_record_tensor_split_abort" in guard
     ), "record must be gated on the marker-plus-hard-crash decision helper"
-    # Recorded before the flash-attn-off retry, not after the full ladder.
     fa_off = src.find("_with_flash_attn_off")
     assert 0 <= idx < fa_off, "recording must latch on the first spawn, before flash-off"
 
 
 def test_vision_downgrade_preserves_multi_gpu_intent():
-    """The vision downgrade raises _layer_min_gpus and threads it into both the
-    _select_gpus and auto-context layer paths, so a fitting model still spreads."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert "_layer_min_gpus = max(_layer_min_gpus, len(gpus))" in src
     assert src.count("min_gpus = _layer_min_gpus") >= 2
@@ -224,14 +203,12 @@ def test_vision_downgrade_preserves_multi_gpu_intent():
 
 
 def test_tensor_attempted_by_default_for_unknown_binary():
-    """A (binary, model) not seen to abort -> tensor is attempted (not skipped)."""
     assert LlamaCppBackend._tensor_split_aborts("/never/seen/llama-server", "m") is False
     assert LlamaCppBackend._tensor_split_aborts(None, "m") is False
     assert LlamaCppBackend._tensor_split_aborts("/x", None) is False
 
 
 def test_recorded_tensor_abort_is_per_model():
-    """A recorded (binary, model) abort gates only that model, not the whole binary."""
     b = f"/tmp/llama-server-{id(object())}"
     try:
         assert LlamaCppBackend._tensor_split_aborts(b, "model-a") is False
@@ -245,36 +222,31 @@ def test_recorded_tensor_abort_is_per_model():
 
 
 def test_select_gpus_collapses_to_single_gpu_when_model_fits():
-    """A 39 GB model on four 183 GB GPUs pins one GPU at min_gpus=1: the single-GPU symptom."""
-    gpus = [(0, 180000), (1, 180000), (2, 180000), (3, 180000)]  # (idx, free MiB)
+    gpus = [(0, 180000), (1, 180000), (2, 180000), (3, 180000)]
     gpu_indices, _use_fit = LlamaCppBackend._select_gpus(int(39 * _GB), gpus)
     assert gpu_indices is not None and len(gpu_indices) == 1
 
 
 def test_select_gpus_min_gpus_keeps_multi_gpu_for_fitting_model():
-    """min_gpus>=2 must NOT collapse to one GPU for a model that fits on one."""
     gpus = [(0, 180000), (1, 180000), (2, 180000), (3, 180000)]
     gpu_indices, _ = LlamaCppBackend._select_gpus(int(39 * _GB), gpus, min_gpus = 2)
     assert gpu_indices is not None and len(gpu_indices) >= 2
 
 
 def test_select_gpus_min_gpus_capped_to_available():
-    """min_gpus larger than the GPU count is capped, not an error."""
     gpus = [(0, 180000), (1, 180000)]
     gi, _ = LlamaCppBackend._select_gpus(int(10 * _GB), gpus, min_gpus = 8)
     assert gi is not None and len(gi) == 2
 
 
 def test_select_gpus_uses_multiple_gpus_when_model_does_not_fit():
-    """Sanity: selection spreads across GPUs when one card can't hold the model."""
     gpus = [(0, 40000), (1, 40000), (2, 40000), (3, 40000)]
     gpu_indices, _use_fit = LlamaCppBackend._select_gpus(int(120 * _GB), gpus)
     assert gpu_indices is not None and len(gpu_indices) >= 2
 
 
 def test_select_gpus_min_gpus_excludes_unusable_gpu():
-    """min_gpus caps to usable cards; a nearly-full GPU is skipped rather than OOM (#6659)."""
-    gpus = [(0, 180000), (1, 180000), (2, 500)]  # GPU 2 is nearly full
+    gpus = [(0, 180000), (1, 180000), (2, 500)]
     total = {0: 180000, 1: 180000, 2: 180000}
     gi, _ = LlamaCppBackend._select_gpus(
         int(39 * _GB),
@@ -289,7 +261,6 @@ def test_select_gpus_min_gpus_excludes_unusable_gpu():
 
 
 def test_tensor_abort_cache_invalidated_on_binary_mtime_change(tmp_path):
-    """Cache keys on (path, mtime, model): a binary swapped in place is re-probed."""
     binp = tmp_path / "llama-server"
     binp.write_text("v1")
     p = str(binp)
@@ -301,7 +272,7 @@ def test_tensor_abort_cache_invalidated_on_binary_mtime_change(tmp_path):
         assert (
             LlamaCppBackend._tensor_split_aborts(p, "m") is False
         ), "a binary swapped in place (new mtime) must be re-probed"
-        # A sub-second mtime bump must re-probe. Bump 1ms, not 1ns: NTFS mtime has 100ns ticks.
+        # Bump 1ms, not 1ns: NTFS mtime has 100ns ticks.
         sec_ns = (binp.stat().st_mtime_ns // 1_000_000_000) * 1_000_000_000
         os.utime(p, ns = (sec_ns, sec_ns))
         LlamaCppBackend._record_tensor_split_abort(p, "m")
@@ -319,14 +290,10 @@ def test_tensor_abort_cache_invalidated_on_binary_mtime_change(tmp_path):
 
 
 def test_tensor_split_abort_raises_early_to_layer_fallback():
-    """The first-spawn abort raises to the route's layer fallback (not the text-only
-    mmproj strip), before the flash-attn-off retry, preserving the projector (#6659)."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     raise_idx = src.find("(split-axis geometry); retrying with layer split")
     assert raise_idx != -1, "the split-axis abort must raise to trigger a layer retry"
 
-    # Raises before both the flash-attn-off retry and the text-only mmproj strip.
-    # Each landmark must exist before it is ordered, so a moved landmark fails clearly.
     # `cmd = ` skips the extra-args strip, whose --mmproj the managed flag re-emits.
     for label, needle in (
         ("the flash-attn-off retry", "_with_flash_attn_off"),
@@ -341,7 +308,6 @@ def test_tensor_split_abort_raises_early_to_layer_fallback():
             f"the split-axis abort no longer raises before {label}, so the layer "
             f"retry runs after the projector has already been discarded (#6659)"
         )
-    # gated on the marker-plus-crash helper, which also drives the record just above
     guard = src[max(0, raise_idx - 900) : raise_idx]
     assert "_should_record_tensor_split_abort" in guard
     rec_idx = src.find("LlamaCppBackend._record_tensor_split_abort(")
@@ -349,8 +315,6 @@ def test_tensor_split_abort_raises_early_to_layer_fallback():
 
 
 def test_budget_downgrade_preserves_multi_gpu_intent():
-    """The pooled-VRAM downgrade raises _layer_min_gpus from the usable tensor GPUs
-    too, symmetric with the vision downgrade (reviewer.py asymmetric fix, #6659)."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     budget = src.find("_tp_weight_budget_mib <= _tp_required_mib")
     assert budget != -1
@@ -362,9 +326,6 @@ def test_budget_downgrade_preserves_multi_gpu_intent():
 
 
 def test_compute_buffer_downgrade_preserves_multi_gpu_intent():
-    """The len(tp_gpus) < 2 compute-buffer downgrade raises _layer_min_gpus from the
-    full GPU set too, so it is symmetric with the budget/geometry downgrades and
-    doesn't collapse a multi-GPU layer load to one card (reviewer.py P1 on #6659)."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     gate = src.find("plan_tp and len(tp_gpus) < 2")
     assert gate != -1
@@ -378,9 +339,6 @@ def test_compute_buffer_downgrade_preserves_multi_gpu_intent():
 
 
 def test_tensor_split_layer_min_gpus_bump_requires_tensor_request():
-    """Every guard that bumps _layer_min_gpus off the abort cache also tests
-    tensor_parallel, so a non-tensor load on a known-bad binary doesn't grab every
-    GPU for a fitting model (#6659)."""
     fn = _load_model_ast()
     checked = 0
     for node in ast.walk(fn):
@@ -399,7 +357,6 @@ def test_tensor_split_layer_min_gpus_bump_requires_tensor_request():
 
 
 def test_layer_fallback_retry_preserves_multi_gpu_intent():
-    """The intent carries the preservation hint into the placement planner."""
     assert GgufLoadIntent.__dataclass_fields__["preserve_multi_gpu_on_layer"].default is False
     fn = _load_model_ast()
     found = any(
@@ -412,14 +369,12 @@ def test_layer_fallback_retry_preserves_multi_gpu_intent():
 
 
 def test_auto_context_layer_loops_capped_to_usable_gpus():
-    """Auto-context loops skip _select_gpus; cap _layer_min_gpus to usable cards (#6659)."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert (
         "range(max(1, _layer_min_gpus), len(ranked) + 1)" not in src
     ), "auto-context loops must cap _layer_min_gpus to usable GPUs, not use it raw"
     assert "_auto_min_gpus" in src
     assert re.search(r"_tiered_subsets\(\s*ranked,\s*_auto_min_gpus[,)]", src)
-    # the eligibility threshold is the per-device layer overhead, not bare > 0
     auto = src.find("_auto_min_gpus = max(")
     assert auto != -1
     block = src[auto : auto + 400]
@@ -430,8 +385,6 @@ def test_auto_context_layer_loops_capped_to_usable_gpus():
 
 
 def test_fallback_hint_uses_effective_tensor_request_not_just_toggle():
-    """Tensor intent keys off _effective_tensor_parallel (toggle + extras + env), not
-    just the toggle, so extra/env-driven tensor users keep multi-GPU (#6659)."""
     route = Path(_BACKEND_DIR) / "routes" / "inference.py"
     src = route.read_text(encoding = "utf-8")
     idx = src.find("_effective_tensor = _effective_tensor_parallel(")
@@ -447,7 +400,6 @@ def test_fallback_hint_uses_effective_tensor_request_not_just_toggle():
 
 
 def test_carry_preserved_tensor_intent_truth_table():
-    """Carry the preserved tensor intent only for the same model and not an explicit drop."""
     inference_routes = _load_inference_routes_module()
     f = inference_routes._carry_preserved_tensor_intent
     assert f(preserved = True, same_model = True, explicit_drop = False) is True
@@ -457,7 +409,6 @@ def test_carry_preserved_tensor_intent_truth_table():
 
 
 def test_preserved_fallback_carried_across_non_drop_reload():
-    """A ctx-only reload keeps the preserved fallback, but a model switch or drop must not."""
     route = Path(_BACKEND_DIR) / "routes" / "inference.py"
     src = route.read_text(encoding = "utf-8")
     idx = src.find("_effective_tensor = _effective_tensor_parallel(")
@@ -470,7 +421,6 @@ def test_preserved_fallback_carried_across_non_drop_reload():
 
 
 def test_same_model_guard_checks_path_and_variant():
-    """The same-model guard matches the resolved identifier, then the quant by path or variant."""
     route = (Path(_BACKEND_DIR) / "routes" / "inference.py").read_text(encoding = "utf-8")
     assert "same_loaded_model = llama_backend.matches_load_source(gguf_intent)" in route
     matcher = inspect.getsource(LlamaCppBackend.matches_load_source)
@@ -480,7 +430,6 @@ def test_same_model_guard_checks_path_and_variant():
 
 
 def test_diffusion_load_clears_preserved_tensor_flag():
-    """The diffusion early return must still clear the preserved-fallback flag (#6659)."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     diff = src.find("if self._is_diffusion:")
     assert diff != -1
@@ -490,9 +439,8 @@ def test_diffusion_load_clears_preserved_tensor_flag():
 
 
 def test_is_tensor_split_assert_marker():
-    """Only the split-axis assert counts; unrelated ggml asserts are not cached."""
     f = LlamaCppBackend._is_tensor_split_assert
-    # the real #6415 warmup assert (split-axis enum, in ggml-backend-meta)
+    # The real #6415 warmup assert.
     assert (
         f(
             "ggml-backend-meta.cpp:541: GGML_ASSERT(src_ss[0].axis != "
@@ -501,7 +449,7 @@ def test_is_tensor_split_assert_marker():
         is True
     )
     assert f("GGML_ASSERT(x.axis != GGML_BACKEND_SPLIT_AXIS_1) failed") is True
-    # Unrelated asserts must not match, even in the same file: the token alone decides.
+    # The split-axis token alone decides, even for asserts in the same file.
     assert f("ggml-backend-meta.cpp:99: GGML_ASSERT(buf != NULL) failed") is False
     assert f("/x/ggml.c:1234: GGML_ASSERT(ne == 1) failed") is False
     assert f("ggml_abort: something else entirely") is False
@@ -511,14 +459,12 @@ def test_is_tensor_split_assert_marker():
 
 
 def test_layer_preserve_hint_replayed_on_respawn():
-    """The preserve hint is in the immutable replay intent, so respawn keeps multi-GPU."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert "preserve_multi_gpu_on_layer = intent.preserve_multi_gpu_on_layer" in src
     assert "self._last_load_intent = replace(intent" in src
 
 
 def test_should_record_tensor_split_abort_decision():
-    """Only marker AND (signal crash OR Windows abort) records; an or/and typo must fail here."""
     f = LlamaCppBackend._should_record_tensor_split_abort
     marker = "ggml-backend-meta.cpp:541: GGML_ASSERT(x.axis != GGML_BACKEND_SPLIT_AXIS_0) failed"
     assert f(-6, marker) is True  # POSIX SIGABRT
@@ -528,14 +474,12 @@ def test_should_record_tensor_split_abort_decision():
     assert f(0, marker) is False
     assert f(-9, marker) is False  # SIGKILL (OOM / unload), not a fault
     assert f(None, marker) is False
-    # hard crash but not the split-axis marker -> not recorded (no over-caching)
     assert f(3, "some other failure") is False
     assert f(-6, "GGML_ASSERT(buf != NULL) failed") is False
     assert f(0xC0000005, "") is False
 
 
 def test_fit_off_retry_skipped_on_a_tensor_capability_crash():
-    """No --fit off retry after a tensor capability crash: a second spawn cannot help and costs a load."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     retry = src.find('run_cmd = [*run_cmd, "--fit", "off"]')
     assert retry != -1
@@ -550,16 +494,15 @@ def test_fit_off_retry_skipped_on_a_tensor_capability_crash():
 
 
 def test_is_abort_exit_recognizes_windows_crt_abort():
-    """exit code 3 (MSVC abort()) counts as a crash; signals / clean exits do not."""
     f = LlamaCppBackend._is_abort_exit
     assert f(3) is True
     assert f(0) is False
-    assert f(-6) is False  # POSIX SIGABRT is handled by _is_signal_crash, not here
+    assert f(-6) is False
     assert f(None) is False
 
 
 class _NoopProcess:
-    """Stand-in for Popen so is_loaded is True and atexit cleanup doesn't crash."""
+    """Makes is_loaded True and lets atexit cleanup run without crashing."""
 
     def terminate(self):
         pass
@@ -575,7 +518,6 @@ class _NoopProcess:
 
 
 def _fallback_loaded_backend(layer_preserves_tensor_intent: bool) -> LlamaCppBackend:
-    """A tensor-to-layer fallback backend, differing only in the preserved-multi-GPU flag."""
     b = LlamaCppBackend()
     b._model_identifier = "owner/repo"
     b._requested_n_ctx = 0
@@ -627,13 +569,11 @@ def _matches_request(request, backend) -> bool:
 
 
 def test_tensor_off_echo_preserves_multi_gpu_fallback():
-    """A tensor_parallel=false echo after a fallback must not collapse the multi-GPU placement."""
     from models.inference import LoadRequest
 
     req = LoadRequest(model_path = "owner/repo", tensor_parallel = False)
     assert "tensor_parallel" in req.model_fields_set, "the UI always sends the field"
 
-    # Preserved fallback + bare tensor=false echo: dedupe, keep multi-GPU (no collapse).
     assert (
         _matches_request(req, _fallback_loaded_backend(layer_preserves_tensor_intent = True)) is True
     )
@@ -664,7 +604,6 @@ def test_route_dedupe_ignores_swa_full_for_diffusion(monkeypatch):
 
 
 def test_explicit_split_mode_layer_extras_reloads_after_multi_gpu_fallback():
-    """Explicit --split-mode layer in extras drops tensor intent, so it must reload (#6659)."""
     from models.inference import LoadRequest
 
     req = LoadRequest(model_path = "owner/repo", llama_extra_args = ["--split-mode", "layer"])
@@ -675,8 +614,6 @@ def test_explicit_split_mode_layer_extras_reloads_after_multi_gpu_fallback():
 
 
 def test_tensor_off_reload_requires_explicit_toggle():
-    """An Apply that doesn't touch the toggle (e.g. a context change) isn't churned
-    by the preserved-fallback reload -- the working server is kept (Codex #6659)."""
     from models.inference import LoadRequest
 
     req = LoadRequest(model_path = "owner/repo")
@@ -687,26 +624,22 @@ def test_tensor_off_reload_requires_explicit_toggle():
 
 
 def test_tensor_off_under_env_tensor_does_not_reload_loop(monkeypatch):
-    """With LLAMA_ARG_SPLIT_MODE=tensor set, a tensor-off request can't drop tensor
-    intent, so the env-aware guard dedupes instead of reload-looping (Codex #6659)."""
     from models.inference import LoadRequest
 
     monkeypatch.setenv("LLAMA_ARG_SPLIT_MODE", "tensor")
 
     req = LoadRequest(model_path = "owner/repo", tensor_parallel = False)
     assert "tensor_parallel" in req.model_fields_set
-    # env still forces tensor -> not a real drop -> dedupe (no reload loop).
+    # The env var still forces tensor, so this is not a real drop.
     assert (
         _matches_request(req, _fallback_loaded_backend(layer_preserves_tensor_intent = True)) is True
     )
 
 
 def test_is_explicit_tensor_drop_truth_table():
-    """Only an explicit non-tensor --split-mode drops a fallback; a bare tensor_parallel does not."""
     from models.inference import LoadRequest
 
     f = _load_inference_routes_module()._is_explicit_tensor_drop
-    # A non-tensor split-mode override is the one deliberate departure -> drop.
     assert (
         f(LoadRequest(model_path = "owner/repo", llama_extra_args = ["--split-mode", "layer"])) is True
     )
@@ -714,7 +647,7 @@ def test_is_explicit_tensor_drop_truth_table():
         f(LoadRequest(model_path = "owner/repo", llama_extra_args = ["--split-mode", "tensor"]))
         is False
     )
-    # A bare tensor_parallel field is the UI echo, not a drop (would collapse on reload).
+    # A bare tensor_parallel field is the UI echo, not a drop.
     assert f(LoadRequest(model_path = "owner/repo", tensor_parallel = False)) is False
     assert f(LoadRequest(model_path = "owner/repo", tensor_parallel = True)) is False
     assert f(LoadRequest(model_path = "owner/repo", llama_extra_args = ["--top-k", "20"])) is False
@@ -723,7 +656,6 @@ def test_is_explicit_tensor_drop_truth_table():
 
 
 def test_explicit_tensor_drop_uses_shared_helper_in_both_readers():
-    """The resolved intent carries the route's tensor decision into dedupe and load."""
     src = (Path(_BACKEND_DIR) / "routes" / "inference.py").read_text(encoding = "utf-8")
     assert "explicit_drop = _is_explicit_tensor_drop(request)" in src
     assert "preserve_multi_gpu_on_layer = (" in src
@@ -733,8 +665,6 @@ def test_explicit_tensor_drop_uses_shared_helper_in_both_readers():
 
 
 def test_layer_preserves_tensor_intent_set_only_on_preserved_downgrade():
-    """load_model latches the flag from _layer_min_gpus (raised only when a tensor
-    request is downgraded but kept multi-GPU), and clears it when tensor stays on."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     on = src.find("self._tensor_parallel = True")
     off = src.find("self._tensor_parallel = False")
@@ -744,8 +674,6 @@ def test_layer_preserves_tensor_intent_set_only_on_preserved_downgrade():
 
 
 def test_layer_min_gpus_bound_before_gpu_selection_try():
-    """_layer_min_gpus is bound before the GPU-selection try, so the --fit-on except
-    path can't UnboundLocalError when the command builder reads it (Codex #6659)."""
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert src.count("_layer_min_gpus = 1") == 1, "exactly one init, before the try"
     init = src.find("_layer_min_gpus = 1")
@@ -758,10 +686,6 @@ def test_layer_min_gpus_bound_before_gpu_selection_try():
 
 
 def test_already_in_target_state_reloads_on_tensor_off_after_fallback():
-    """The backend fast path mirrors the route dedup: a preserved fallback reloads on
-    an EXPLICIT tensor-off request, but an implicit same-settings reload (carry-forward
-    preserve_multi_gpu_on_layer=True) still dedupes (Codex #6659)."""
-
     def _backend(layer_preserves: bool) -> LlamaCppBackend:
         b = _fallback_loaded_backend(layer_preserves_tensor_intent = layer_preserves)
         b._process = _NoopProcess()
@@ -794,7 +718,6 @@ def test_already_in_target_state_reloads_on_tensor_off_after_fallback():
 
 
 def _dedup_loaded_backend(*, extra_args):
-    """A loaded GGUF backend for route dedup tests."""
     b = LlamaCppBackend()
     b._model_identifier = "owner/repo"
     b._requested_n_ctx = 0
@@ -810,7 +733,6 @@ def _dedup_loaded_backend(*, extra_args):
 
 
 def test_explicit_gpu_ids_dedupes_when_device_already_stripped():
-    """A repeat request re-sending a stripped --device must dedupe under explicit gpu_ids, not reload."""
     from models.inference import LoadRequest
 
     req = LoadRequest(

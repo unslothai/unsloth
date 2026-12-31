@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Long chats on a cloud connection are summarised, not cut: the summary fit, its fallback,
-/compact, the per-connection trigger and the retry after a provider's overflow refusal."""
-
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from starlette.requests import Request
 
 import routes.inference as ri
@@ -34,7 +32,7 @@ from test_external_auto_compaction import (  # noqa: E402
     _SummaryRefusingHandler,
     _truncations,
 )
-from test_external_provider_sampling_over_the_wire import _Handler  # noqa: E402
+from test_external_provider_sampling_over_the_wire import _Handler, _Server  # noqa: E402
 
 _SUMMARY = "## Goal\nThe user asked twelve questions about words."
 
@@ -1507,8 +1505,7 @@ def test_turns_trimmed_after_a_summary_are_archived_before_the_summarised_backlo
     assert "4417" in str(sent["messages"][-1]["content"])
 
 
-# Native Anthropic, OpenAI and Claude Agent (local CLI) have their own tests; Lemonade is a managed
-# engine. Subscription logins (`auth_kind`) route to a fixed host this fake server cannot stand in for.
+# Native and managed engines are excluded; subscription logins use fixed hosts.
 _NATIVE_PATHS = {"anthropic", "openai", "lemonade", "claude_agent"}
 _SUMMARISED_PROVIDERS = sorted(
     name
@@ -1838,6 +1835,48 @@ def test_a_summarised_plain_chat_gets_the_room_its_fitted_prompt_leaves(monkeypa
         None,
     )
     assert abs(sent["max_tokens"] - room) < 256
+
+
+def test_video_request_stops_if_the_saved_address_changed_before_send(monkeypatch):
+    with _Server() as other:
+        saved = dict(id = "one", provider_type = "vllm", base_url = other.base_url, is_enabled = True)
+        monkeypatch.setattr(ri.providers_db, "get_provider", lambda _: saved)
+        monkeypatch.setattr(ri, "resolve_provider_api_key_or_400", lambda *a, **kw: None)
+        chat = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,QUJD"}}
+                ],
+            },
+            {"role": "assistant", "content": "OK"},
+            {"role": "user", "content": "What colour?"},
+        ]
+        with pytest.raises(HTTPException) as error:
+            _proxy("vllm", chat, provider_id = "one", reaches_provider = False)
+        assert error.value.status_code == 409
+        assert not other.bodies
+
+
+@pytest.mark.parametrize("too_long", [False, True])
+def test_a_clip_on_an_earlier_turn_is_summarised_only_if_the_server_refuses_it(too_long):
+    class Handler(_SummarisingHandler):
+        overflow_chars = 100_000 if too_long else None
+
+    clip = {"type": "video_url", "video_url": {"url": "data:video/mp4;base64," + "AAAA" * 50_000}}
+    chat = [
+        {"role": "user", "content": [{"type": "text", "text": "Which colour is it?"}, clip]},
+        {"role": "assistant", "content": "Red."},
+        {"role": "user", "content": "Light or dark?"},
+    ]
+    chunks, summaries, chats = _bodies(
+        Handler, provider_type = "vllm", messages = chat, **_SMALL_TRIGGER
+    )
+    assert not [chunk for chunk in chunks if "error" in chunk]
+    assert ["video_url" in json.dumps(sent["messages"]) for sent in chats] == (
+        [True, False] if too_long else [True]
+    )
+    assert bool(summaries) == too_long
 
 
 def test_a_prompt_the_fit_cannot_shrink_below_the_threshold_still_fits_with_its_reply(monkeypatch):

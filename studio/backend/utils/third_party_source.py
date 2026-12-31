@@ -15,7 +15,6 @@ import stat
 import subprocess
 import sys
 import tarfile
-import tempfile
 import threading
 import time
 import urllib.error
@@ -30,6 +29,7 @@ from filelock import FileLock, Timeout
 from hub.utils.hf_tokens import HfTokenArg
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.paths.storage_roots import cache_root
+from utils.staging_dir import make_staging_dir
 from utils.subprocess_compat import (
     windows_hidden_subprocess_kwargs as _windows_hidden_subprocess_kwargs,
 )
@@ -507,7 +507,7 @@ def _replace_owned_directory(staging: Path, destination: Path) -> None:
 
 
 def _install_checkout(destination: Path, spec: PinnedSource) -> None:
-    workspace = Path(tempfile.mkdtemp(prefix = ".source-", dir = destination.parent))
+    workspace = make_staging_dir(destination.parent, ".source-")
     checkout = workspace / "checkout"
     hooks = workspace / "hooks"
     hooks.mkdir()
@@ -655,7 +655,7 @@ class _BoundedArchiveReader:
 def _install_archive_source(destination: Path, spec: PinnedSource) -> None:
     if spec.archive_url is None or spec.source_tree_digest is None:
         raise RuntimeError(f"The pinned {spec.name} source archive is not configured")
-    workspace = Path(tempfile.mkdtemp(prefix = ".archive-", dir = destination.parent))
+    workspace = make_staging_dir(destination.parent, ".archive-")
     archive = workspace / "source.tar.gz"
     staging = workspace / "source"
     staging.mkdir()
@@ -766,7 +766,7 @@ def _valid_runtime(
 
 
 def _install_runtime(runtime: Path, checkout: Path, spec: PinnedSource) -> None:
-    workspace = Path(tempfile.mkdtemp(prefix = ".runtime-", dir = runtime.parent))
+    workspace = make_staging_dir(runtime.parent, ".runtime-")
     staging = workspace / "runtime"
     staging.mkdir()
     try:
@@ -932,7 +932,7 @@ def ensure_deepseek_ocr_source(hf_token: HfTokenArg = None) -> Path:
                     "The pinned DeepSeek-OCR source is not cached and Unsloth is offline"
                 )
 
-            workspace = Path(tempfile.mkdtemp(prefix = ".install-", dir = parent))
+            workspace = make_staging_dir(parent, ".install-")
             try:
                 staging = workspace / runtime.name
                 package = staging / _DEEPSEEK_OCR_PACKAGE
@@ -1001,7 +1001,7 @@ def _artifact_matches(path: Path, *, expected_size: int, expected_sha256: str) -
 
 
 def _install_verified_artifact(source: Path, destination: Path) -> None:
-    workspace = Path(tempfile.mkdtemp(prefix = ".artifact-", dir = destination.parent))
+    workspace = make_staging_dir(destination.parent, ".artifact-")
     staging = workspace / destination.name
     try:
         shutil.copyfile(source, staging)

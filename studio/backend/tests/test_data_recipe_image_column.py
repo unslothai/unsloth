@@ -199,7 +199,7 @@ def test_a_full_run_writes_images_that_dataset_pages_show(tmp_path, provider, mo
         zip_path.unlink()
         assert filename.endswith(".zip")
         assert sorted(n for n in names if n.startswith("images/")) == [
-            str(p.relative_to(dataset_dir)) for p in images
+            p.relative_to(dataset_dir).as_posix() for p in images
         ]
 
 
@@ -315,13 +315,25 @@ def test_an_image_only_local_recipe_gets_a_key_and_the_image_route(inject):
     assert painter["skip_health_check"] is True
     assert painter["inference_parameters"] == {
         "generation_type": "image",
-        "timeout": 600,
+        "timeout": 2400,
         "extra_body": {"steps": 1, "response_format": "b64_json"},
     }
     writer = recipe["model_configs"][1]
     assert writer["inference_parameters"]["extra_body"] == {
         "chat_template_kwargs": {"enable_thinking": False}
     }
+
+
+def test_the_image_timeout_covers_the_requests_queued_ahead(inject):
+    recipe = _local_recipe()
+    recipe["model_configs"][0]["inference_parameters"].update(max_parallel_requests = 2, timeout = None)
+    inject(recipe, chat_loaded = False)
+    assert recipe["model_configs"][0]["inference_parameters"]["timeout"] == 1200
+
+    recipe = _local_recipe()
+    recipe["model_configs"][0]["inference_parameters"]["timeout"] = 30
+    inject(recipe, chat_loaded = False)
+    assert recipe["model_configs"][0]["inference_parameters"]["timeout"] == 30
 
 
 def test_a_local_image_column_with_no_image_model_loaded_is_refused(inject):
@@ -382,3 +394,33 @@ def test_a_preview_counts_image_columns_and_shows_thumbnails_but_downloads_origi
     finally:
         path.unlink()
     assert rows == [{"photo": cell, "subject": "mug"}]
+
+
+def test_a_running_job_decodes_each_generated_picture_once(tmp_path, monkeypatch):
+    from core.data_recipe import jsonable
+
+    images = tmp_path / "images"
+    images.mkdir()
+    for i in range(3):
+        (images / f"{i}.png").write_bytes(base64.b64decode(_png(color = (i, 0, 0), size = (600, 500))))
+    rows = [{"photo": [f"images/{i}.png"], "id": i} for i in range(3)]
+    decoded = []
+    real = jsonable._open_pil_image_from_bytes
+    monkeypatch.setattr(
+        jsonable, "_open_pil_image_from_bytes", lambda raw: decoded.append(1) or real(raw)
+    )
+
+    first = render_image_columns(rows, ["photo"], dataset_dir = tmp_path)
+    assert [row["photo"]["width"] for row in first] == [384] * 3
+    assert len(decoded) == 3
+    first[0]["photo"]["count"] = 9
+    again = render_image_columns(rows, ["photo"], dataset_dir = tmp_path)
+    assert len(decoded) == 3
+    assert "count" not in again[0]["photo"]
+    assert again[1:] == first[1:]
+
+    (images / "1.png").write_bytes(base64.b64decode(_png(color = (9, 9, 9), size = (500, 600))))
+    (images / "2.png").unlink()
+    last = render_image_columns(rows, ["photo"], dataset_dir = tmp_path)
+    assert last[1]["photo"]["height"] == 384
+    assert last[2] == rows[2]

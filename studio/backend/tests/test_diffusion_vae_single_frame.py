@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Qwen-Image VAE single-frame 2D path: same image as the stock causal-3D walk, stock path for video/tiles."""
-
 import copy
 import types
 
@@ -49,7 +47,6 @@ def test_single_frame_decode_and_encode_match_the_stock_walk():
 
 
 def test_encoder_stays_stock_and_only_the_decoder_is_folded():
-    """Only the decoder takes the 2D path; the encoder stays 3D."""
     stock = _tiny_vae()
     vae = copy.deepcopy(stock)
     stock_encode = vae._encode
@@ -71,7 +68,7 @@ def test_multi_frame_and_tiled_calls_take_the_stock_path(monkeypatch):
     sf.install(fast)
     z = torch.randn(1, 4, 3, 16, 16)
     with torch.no_grad():
-        # bit-identical: the first chunk also hits every conv with no cache and one frame
+        # The first chunk also hits every conv with no cache and one frame.
         assert torch.equal(fast.decode(z).sample, stock.decode(z).sample)
         x = torch.rand(1, 3, 5, 64, 64) * 2 - 1
         assert torch.equal(fast.encode(x).latent_dist.mean, stock.encode(x).latent_dist.mean)
@@ -107,8 +104,7 @@ def test_install_is_idempotent_and_marks_the_vae():
 @pytest.mark.parametrize("single_frame", ["1", "0"])
 @pytest.mark.parametrize("compile_env", [None, "1"])
 def test_compile_cache_key_matches_the_later_vae_compile(monkeypatch, single_frame, compile_env):
-    """The loader keys the compile bundle on vae_decode_compile_allowed() BEFORE apply_speed_optims installs the
-    single-frame path; the key must still equal what that later pass compiles."""
+    """The loader keys the compile bundle before apply_speed_optims installs the single-frame path."""
     from core.inference import diffusion_speed as ds
 
     monkeypatch.setenv(sf.SINGLE_FRAME_ENV, single_frame)
@@ -134,8 +130,6 @@ def test_compile_cache_key_matches_the_later_vae_compile(monkeypatch, single_fra
 
 
 def test_a_coalesced_call_decodes_each_image_like_its_own_request():
-    """Several requests in one call: one image per decoder pass (one feature map at a time), each bit-identical to the
-    image decoded alone; a single user's multi-image call keeps its one batched pass."""
     from core.inference import diffusion_cuda_graph as cg
 
     fast = _tiny_vae()

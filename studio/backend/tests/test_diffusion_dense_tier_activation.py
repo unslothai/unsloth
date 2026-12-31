@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Measured activations for DENSE fp16 denoisers on the default / max speed tiers (``diffusion_memory.py``).
-
-Pre-Ampere cards (T4, V100, Turing) load the denoiser dense in fp16, so ``measured_image_runtime_mib`` takes its dense
-branch. That branch only knew the eager tier: on the default tier (Studio's default) it returned None and the load
-placed from the flat 8 GiB per megapixel estimate (6.8 GiB for a turbo / distilled model), against measured peaks of
-about 2.5 GiB. For a family the dense table measured at that DiT size, the default / max tiers now take the larger of the
-dense table and the per-phase table's worst phase for the tier. CPU-only; the loaded sizes and the torchao check are stubbed.
-"""
-
 from __future__ import annotations
 
 import types
@@ -75,7 +66,7 @@ def _pipe(
     return types.SimpleNamespace(
         transformer = types.SimpleNamespace(dtype = getattr(torch, dtype_name)),
         _unsloth_phase_seeds = phase_seeds,
-        # NVIDIA with a sub-quadratic SDPA kernel (diffusion._measured_target), as on the T4
+        # NVIDIA with a sub-quadratic SDPA kernel, as on the T4.
         _unsloth_dense_tier_seeds = tier_seeds,
     )
 
@@ -95,20 +86,18 @@ def _refine(pipe, plan, family: str, speed: str):
 def test_t4_klein_compiled_tiers_keep_the_dit_resident(monkeypatch, speed):
     pipe = _pipe(monkeypatch, KLEIN_LOADED)
     plan = _flat_plan(KLEIN_FLAT, "flux.2-klein")
-    # flat: 8192 MiB of activations, every DiT block streamed
     assert plan.estimates["runtime_headroom_mib"] == 8192
     assert plan.offload_policy == dm.OFFLOAD_GROUP and plan.stream_transformer
     new = _refine(pipe, plan, "flux.2-klein", speed)
     assert new is not plan
     headroom = new.estimates["measured_runtime_headroom_mib"]
     assert headroom == (3072 if speed == "default" else 3328)
-    # default: the whole DiT; max (the larger compiled-tier peak): all but the last few blocks
     assert new.resident_transformer_mib == (7393 if speed == "default" else 7222)
     assert 160 + new.resident_transformer_mib + headroom + dm.DEFAULT_BASE_OVERHEAD_MIB <= T4_BUDGET
 
 
 def test_t4_zimage_keeps_the_flat_plan(monkeypatch):
-    """No dense table entry for Z-Image: a partly resident 11.5 GiB DiT ran slower than streaming it whole on a T4."""
+    """No Z-Image dense entry: partly resident ran slower than streaming whole on a T4."""
     plan = _flat_plan(ZIMAGE_FLAT, "z-image-turbo")
     assert plan.estimates["runtime_headroom_mib"] == 6963
     for phase_seeds in (False, True):
@@ -128,9 +117,7 @@ def test_seed_never_below_a_measured_phase_or_the_eager_seed():
                 continue
             assert seed >= max(phases[column][:3]) * dm._MEASURED_PEAK_MARGIN, (family, speed)
             assert seed >= m(family, "off", dense_transformer_mib = max_dit), (family, speed)
-            # off the measured target (math-only attention, ROCm) the tiers keep the flat estimate
             assert m(family, speed, dense_transformer_mib = max_dit) is None, (family, speed)
-            # fp32 compute doubles it, never shrinks it
             assert (
                 m(
                     family,
@@ -145,12 +132,10 @@ def test_seed_never_below_a_measured_phase_or_the_eager_seed():
 
 def test_larger_dit_bf16_and_kill_switch_keep_the_flat_plan(monkeypatch):
     m = dm.measured_image_runtime_mib
-    # klein-9B is above the size the dense table measured
+    # Above the size the dense table measured.
     assert m("flux.2-klein", "default", dense_transformer_mib = 17300) is None
-    # an unmeasured family, with or without phase evidence
     assert m("sdxl", "default", dense_transformer_mib = 4900, phase_seeds = True) is None
     plan = _flat_plan(KLEIN_FLAT, "flux.2-klein")
-    # bf16 (every Ampere+ card): no static seed, learned peaks only
     assert (
         _refine(_pipe(monkeypatch, KLEIN_LOADED, "bfloat16"), plan, "flux.2-klein", "default")
         is plan
@@ -158,7 +143,6 @@ def test_larger_dit_bf16_and_kill_switch_keep_the_flat_plan(monkeypatch):
     pipe = _pipe(monkeypatch, KLEIN_LOADED)
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MEASURED_ACTIVATION_DENSE_TIERS", "0")
     assert _refine(pipe, plan, "flux.2-klein", "default") is plan
-    # the eager tier is not behind the new switch
     assert _refine(pipe, plan, "flux.2-klein", "off") is not plan
 
 
@@ -177,15 +161,14 @@ def test_guard_charges_bigger_requests_past_the_default_tier_reserve(monkeypatch
         _unsloth_dense_tier_seeds = True,
     )
     assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024) == 0
-    # 2048 x 2048 is four megapixels: the seed scales with the pixels, so resident groups stream again
+    # Four megapixels: the seed scales with pixels, so groups stream again.
     assert dm.measured_request_extra_mib(pipe, width = 2048, height = 2048) == 12288 - 3072
     assert dm.measured_request_extra_mib(pipe, width = 1024, height = 1024, batch_size = 2) > 0
 
 
 @pytest.mark.parametrize("speed", ["default", "max"])
 def test_unmeasured_target_keeps_the_flat_plan(monkeypatch, speed):
-    """Math-only attention or ROCm: the phase table was not measured there, so a dense fp16 load keeps the flat
-    reserve on the compiled tiers (the eager dense table is unchanged)."""
+    """Unmeasured under math attention or ROCm, compiled tiers keep the flat reserve."""
     pipe = _pipe(monkeypatch, KLEIN_LOADED, tier_seeds = False)
     plan = _flat_plan(KLEIN_FLAT, "flux.2-klein")
     assert _refine(pipe, plan, "flux.2-klein", speed) is plan
@@ -201,7 +184,6 @@ def test_measured_target_needs_nvidia_and_a_subquadratic_kernel(monkeypatch):
     assert diffusion._measured_target(nvidia) is True
     assert diffusion._measured_target(rocm) is False
     assert diffusion._measured_target(types.SimpleNamespace(backend = "mps", vendor = "apple")) is False
-    # math-only attention (no fused kernel ran) and a probe that raised are not the measured target
     monkeypatch.setattr(diffusion, "sdpa_subquadratic_confirmed", lambda target: False)
     assert diffusion._measured_target(nvidia) is False
 
@@ -213,9 +195,7 @@ def test_measured_target_needs_nvidia_and_a_subquadratic_kernel(monkeypatch):
 
 
 def test_unpriced_reference_request_sizes_from_the_flat_estimate(monkeypatch):
-    """A FLUX.2 Klein reference render adds the source image's latents to the denoiser's sequence, which the guard does
-    not count in condition_pixels and the text-to-image tier seed never measured: it falls back to the flat estimate,
-    so the resident DiT groups stream again exactly as the flat plan would have placed them."""
+    """Reference latents are unpriced and unmeasured, so use the flat estimate."""
     for name in ENVS:
         monkeypatch.delenv(name, raising = False)
     pipe = types.SimpleNamespace(
@@ -226,9 +206,7 @@ def test_unpriced_reference_request_sizes_from_the_flat_estimate(monkeypatch):
     assert flat == 8192
     extra = dm.measured_request_extra_mib
     assert extra(pipe, width = 1024, height = 1024, unpriced_references = True) == flat - 3072
-    # text-to-image keeps the seed
     assert extra(pipe, width = 1024, height = 1024) == 0
-    # the eager dense table is unaffected
     eager = types.SimpleNamespace(
         _unsloth_measured_reserve = (3072, "flux.2-klein", "off", 7393, 2),
         _unsloth_dense_tier_seeds = True,

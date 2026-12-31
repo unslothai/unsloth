@@ -37,6 +37,22 @@ BAD = [
     {"enabled": True, "style": "thinking", "extra": 1},
     {"style": "thinking"},
     ["thinking"],
+    *[
+        {"enabled": True, "style": "reasoning_effort", "effort_levels": levels}
+        for levels in (
+            {},
+            ["high"],
+            {"none": "off"},
+            {"ultra": "ultra"},
+            {"high": ""},
+            {"high": " high"},
+            {"high": "high "},
+            {"high": "hi\ngh"},
+            {"high": "x" * 65},
+            {"high": 3},
+            {"low": "low", "high": {"effort": "high"}},
+        )
+    ],
 ]
 KEYS = {"reasoning_effort", "reasoning", "thinking", "chat_template_kwargs", "enable_thinking"}
 PROVIDER = {"provider_type": "custom", "display_name": "Gateway"}
@@ -66,6 +82,15 @@ def reasoning(body):
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_GET(self):  # noqa: N802
+        self.server.listed = getattr(self.server, "listed", 0) + 1
+        models = getattr(self.server, "models", None)
+        data = json.dumps({"data": models or []}).encode()
+        self.send_response(503 if models is None else 200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -149,6 +174,7 @@ def harness(tmp_path, monkeypatch, request):
             api = api,
             send = lambda *args, **kwargs: asyncio.run(send(*args, **kwargs)),
             recorded = server.bodies,
+            server = server,
         )
     root = os.environ.get("UNSLOTH_REASONING_EVIDENCE_DIR")
     if root:
@@ -203,6 +229,32 @@ def test_style_controls_real_http(harness, style, mode):
     ]:
         body = harness.send(mode, config(style), **controls)
         assert reasoning(body) == (expected(style, effort) if effort else {}), controls
+
+
+@pytest.mark.parametrize("style", ("reasoning_effort", "reasoning"))
+def test_wider_levels_go_out_only_when_the_server_lists_them(harness, monkeypatch, style):
+    monkeypatch.setattr(ep, "_custom_controls", {})
+    server, wide = harness.server._httpd, {"reasoning_effort": "xhigh"}
+
+    def sent(model = "test-model", **controls):
+        return reasoning(harness.send("route", config(style), model = model, **controls))
+
+    assert sent(**wide) == {}
+    server.models = [
+        {"id": "plain"},
+        {"id": "test-model", "reasoning": {"efforts": ["low", "xhigh"], "default": "xhigh"}},
+        {"id": "gateway", "reasoning": {"supported_efforts": ["minimal", "max"]}},
+    ]
+    assert sent(**wide) == expected(style, "xhigh"), "a failed read is not kept"
+    assert sent(reasoning_effort = "max") == {}
+    assert sent("plain", **wide) == {}
+    for level in ("minimal", "max"):
+        assert sent("gateway", reasoning_effort = level) == expected(style, level)
+    listed = server.listed
+    assert sent(**wide) == expected(style, "xhigh")
+    assert sent(enable_thinking = False, **wide) == expected(style, "none")
+    assert sent(reasoning_effort = "high") == expected(style, "low"), "a server can refuse high"
+    assert server.listed == listed, "the listing is kept"
 
 
 def test_fail_closed_and_legacy_body(harness):
@@ -311,3 +363,43 @@ def test_responses_legacy_semantics(harness):
     ]
     assert bodies[0] == bodies[1]
     assert bodies[0]["reasoning"] == {"effort": "high", "summary": "auto"}
+
+
+@pytest.mark.parametrize("style", ("reasoning_effort", "reasoning"))
+@pytest.mark.parametrize("mode", ["client", "route"])
+def test_own_levels_send_their_api_value(harness, monkeypatch, style, mode):
+    monkeypatch.setattr(ep, "_custom_controls", {})
+    harness.server._httpd.models = [
+        {"id": "test-model", "reasoning": {"supported_efforts": ["low", "max"]}}
+    ]
+    levels = {"low": "low", "high": "Très élevé", "xhigh": "x-high"}
+    cfg = {**config(style), "effort_levels": levels}
+    for controls, value in [
+        *[({"reasoning_effort": level}, value) for level, value in levels.items()],
+        ({"reasoning_effort": "max"}, "x-high"),
+        ({"reasoning_effort": "minimal"}, "low"),
+        ({}, "low"),
+        ({"reasoning_effort": "none"}, "none"),
+        ({"enable_thinking": False, "reasoning_effort": "xhigh"}, "none"),
+    ]:
+        assert reasoning(harness.send(mode, cfg, **controls)) == expected(style, value), controls
+    top = {"high": "high", "max": "5"}
+    body = harness.send(mode, {**cfg, "effort_levels": top}, reasoning_effort = "xhigh")
+    assert reasoning(body) == expected(style, "5")
+
+
+def test_own_levels_are_saved_and_absent_when_unset(harness):
+    own = {**config(), "effort_levels": {"xhigh": "x-high", "low": "low"}}
+    created = harness.api(
+        "POST", status = 201, **PROVIDER, base_url = harness.url, reasoning_config = own
+    )
+    path = f"/{created['id']}"
+    providers_db.reset_schema_state_for_tests()
+    assert harness.api("GET")[0]["reasoning_config"] == own
+    assert harness.api("PUT", path, display_name = "Renamed")["reasoning_config"] == own
+    body = harness.send("route", None, provider_id = created["id"], reasoning_effort = "xhigh")
+    assert reasoning(body) == {"reasoning_effort": "x-high"}
+    assert harness.api("PUT", path, reasoning_config = config())["reasoning_config"] == config()
+    thinking = {**own, "style": "thinking"}
+    assert reasoning(harness.send(cfg = thinking)) == expected("thinking")
+    assert reasoning(harness.send(cfg = thinking, reasoning_effort = "xhigh")) == {}

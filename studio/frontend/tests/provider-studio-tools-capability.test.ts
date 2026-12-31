@@ -14,7 +14,7 @@ const {
   setProviderModelCapabilities,
 } = await import("../src/features/chat/external-providers.ts");
 
-// Self-hosted models have no per-model registry entry, so the wildcard capability must apply.
+// Self-hosted models have no registry entry, so the wildcard capability must apply.
 
 test("a provider-level capability applies to any model on that provider", () => {
   setProviderModelCapabilities("llama_cpp", {
@@ -53,6 +53,5 @@ test("a known provider answers even before a model is chosen", () => {
     [PROVIDER_CAPABILITY_WILDCARD]: { studio_tools: true },
   });
 
-  // The composer asks before a model is picked; null would grey out the pills.
   assert.equal(providerModelSupportsStudioTools("ollama", null), true);
 });

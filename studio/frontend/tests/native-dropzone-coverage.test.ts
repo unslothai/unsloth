@@ -6,7 +6,7 @@ import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
-// Tauri suppresses webview drop events, so every file zone must claim or defer native drops.
+// Tauri suppresses webview drops, so file zones claim or defer.
 const NATIVE_MARKERS = [
   "useNativeFileDrop",
   "useNativeDropTarget",
@@ -14,7 +14,7 @@ const NATIVE_MARKERS = [
   "isTauri",
 ];
 
-// getData/types alone is an in-app drag, which the webview delivers itself.
+// getData/types alone is an in-app drag, which the webview delivers.
 const FILE_DROP_MARKERS = [
   "dataTransfer.files",
   "dataTransfer.items",
@@ -43,8 +43,6 @@ test("every file drop zone is reachable from the desktop app", async () => {
   for (const file of files) {
     const source = await readFile(file, "utf8");
     if (!FILE_DROP_MARKERS.some((marker) => source.includes(marker))) continue;
-    // The shared readers themselves (the DataTransfer walker, the hook) are not
-    // drop zones; their callers are the ones that have to be reachable.
     if (/export (async )?function (filesFromDataTransfer|filesFromDrop)\b/.test(source)) continue;
     if (NATIVE_MARKERS.some((marker) => source.includes(marker))) continue;
     dead.push(path.relative(new URL(".", SRC).pathname, file.pathname));
@@ -66,11 +64,9 @@ test("the project sources panel shows a drag-over state", async () => {
   assert.match(source, /ref=\{dropRef\}/);
   assert.match(source, /\{\.\.\.dragHandlers\}/);
   assert.match(source, /dragging &&\s*"border-wash-30 bg-wash-3 dark:border-wash-60/);
-  // The native reader only serves media inline, so documents upload by lease.
   assert.match(source, /onNativeIntents: handleNativeIntents/);
 });
 
-// A disabled zone still owns the drop, so it must say why it refuses.
 test("a claimed drop zone that refuses a drop says so", async () => {
   const source = await readFile(
     new URL("features/rag/components/project-source-dropzone.tsx", SRC),
@@ -103,7 +99,7 @@ test("a refusing view loads no model either", async () => {
   );
 });
 
-// Hit testing skips pointer-events-none, which would effectively unregister the zone.
+// Hit testing skips pointer-events-none, unregistering the zone.
 test("a native drop zone stays hit-testable while disabled", async () => {
   const files = await sourceFiles(SRC);
   const hidden: string[] = [];

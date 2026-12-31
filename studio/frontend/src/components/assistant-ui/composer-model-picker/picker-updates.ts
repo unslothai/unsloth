@@ -17,7 +17,6 @@ interface VariantUpdate {
   update_available?: boolean;
 }
 
-/** The quant an answer records for a downloaded checkpoint with no variants. */
 export const WHOLE_CHECKPOINT = "";
 
 type StoredUpdate = {
@@ -29,7 +28,7 @@ type StoredUpdate = {
 };
 const NO_STORED_UPDATES: StoredUpdate[] = [];
 
-/** A row with no listed variants, rebuilt from its stored answer; folder names come back lowercased. */
+/** Folder names come back lowercased. */
 export function storedUpdates(
   answer: UpdateAnswer | undefined,
   sizeBytes = 0,
@@ -159,7 +158,7 @@ export function createPickerUpdates(
     return !inFlight.has(key) && !failed.has(key) && !fresh(repoId);
   }
 
-  /** *partial*: the list leaves the root weights unchecked, so their verdict and the answer's age stand. */
+  /** partial: root weights are unchecked, so their verdict and the answer's age stand. */
   function record(
     repoId: string,
     variants: readonly VariantUpdate[],
@@ -245,7 +244,7 @@ export function createPickerUpdates(
         } else if (variants) {
           record(repoId, variants, requestedAt, partial);
           if (partial) {
-            failed.add(key); // the root check failed: no retry this session, as for a failed scan
+            failed.add(key); // The root check failed: no retry this session.
           }
         } else {
           failed.add(key);

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Turns llama-server /metrics into periodic vLLM-style stats lines, only while busy; needs --metrics."""
-
 import json
 import math
 import os
@@ -11,18 +9,11 @@ import threading
 import time
 import urllib.request
 
-# Prometheus body lines: "llamacpp:<name>[{labels}] <value>" (skip "#" HELP/TYPE).
 _METRIC_RE = re.compile(r"^llamacpp:(\w+)(?:\{[^}]*\})?\s+([0-9.eE+-]+)", re.MULTILINE)
 _OFF = {"0", "false", "no", "off"}
 
 
 class LlamaServerStatsLogger:
-    """Daemon poller that logs vLLM-style engine stats from llama-server.
-
-    Keeps retrying through transient scrape failures; the backend stops it via
-    stop() on unload/reload, so a brief /metrics stall does not silence stats.
-    """
-
     def __init__(
         self,
         base_url,
@@ -47,7 +38,6 @@ class LlamaServerStatsLogger:
         self._interval = max(1.0, float(interval_s))
         self._stop = threading.Event()
         self._thread = None
-        # Stall reporting: a held slot that is not calling llama_decode() at all.
         self._stall_timeout = max(0.0, float(stall_timeout_s))
         self._last_decode = None
         self._stall_since = None
@@ -81,11 +71,10 @@ class LlamaServerStatsLogger:
             return None
         out = {}
         for k, v in _METRIC_RE.findall(body):
-            try:  # a malformed value must not kill the daemon thread
+            try:
                 value = float(v)
             except ValueError:
                 continue
-            # float() turns huge digit strings into inf without raising.
             if math.isfinite(value):
                 out[k] = value
         return out
@@ -109,16 +98,16 @@ class LlamaServerStatsLogger:
 
     @staticmethod
     def _prompt_rate(base, tokens, seconds):
-        """Prompt tokens/s over the prompt time the engine measures; baseline held until both totals move, as /metrics rounds to six digits."""
+        """Baseline is held until both totals move, as /metrics rounds to six digits."""
         if base is None or tokens < base[0] or seconds < base[1]:
-            return 0.0, (tokens, seconds)  # first reading, or counters that went backwards
+            return 0.0, (tokens, seconds)
         d_tokens, d_seconds = tokens - base[0], seconds - base[1]
         if d_tokens <= 0.0 or d_seconds <= 0.0:
             return 0.0, base
         return d_tokens / d_seconds, (tokens, seconds)
 
     def _stalled_for(self, now, running, decode_calls):
-        """Progress is n_decode_total, not token counters, which stall in healthy prefill and decode; spec/multimodal decode can look static."""
+        """Progress is n_decode_total, as token counters stall when healthy; spec/multimodal decode can look static."""
         if not running or decode_calls != self._last_decode:
             self._last_decode = decode_calls
             self._stall_since = now if running else None
@@ -130,7 +119,7 @@ class LlamaServerStatsLogger:
         return now - self._stall_since
 
     def _report_stall(self, running, waiting, stalled_for, decode_calls):
-        """Log only: a scrape cannot prove the engine will not resume, so cancelling it is unsafe."""
+        """Log only: a scrape cannot prove the engine will not resume."""
         self._stall_reported = True
         self._log.warning(
             "engine_no_decode_progress",
@@ -145,21 +134,20 @@ class LlamaServerStatsLogger:
     def _run(self):
         misses = 0
         prev = None  # (monotonic_t, n_decode_total)
-        gen_base = prompt_base = None  # (tokens, seconds) at the last tick that carried both
+        gen_base = prompt_base = None
         while not self._stop.wait(self._interval):
             m = self._scrape()
             if not m:
                 misses += 1
-                if misses == 3:  # transient stall (load/GC); keep polling
+                if misses == 3:
                     self._log.debug("engine_stats: /metrics scrape failing, still retrying")
-                continue  # real shutdown is driven by stop() from _kill_process
+                continue
             misses = 0
             now = time.monotonic()
             predicted = m.get("tokens_predicted_total", 0.0)
             prompt = m.get("prompt_tokens_total", 0.0)
             predicted_s = m.get("tokens_predicted_seconds_total", 0.0)
             prompt_s = m.get("prompt_seconds_total", 0.0)
-            # A build without n_decode_total reads None; wedge message chosen at report time.
             decode_calls = m.get("n_decode_total")
             running, waiting = (
                 int(m.get("requests_processing", 0)),
@@ -168,12 +156,12 @@ class LlamaServerStatsLogger:
             prompt_delta, prompt_base = self._prompt_rate(prompt_base, prompt, prompt_s)
             gen_moved = gen_base is not None and (predicted, predicted_s) != gen_base
             gen_base = (predicted, predicted_s)
-            # Calls, not tokens, never feed tok/s; they are the only counter that moves within a tick.
+            # Decode calls are not tokens, so never report them as tok/s.
             decode_rate = None
             if prev is not None and now > prev[0] and None not in (decode_calls, prev[1]):
                 decode_rate = max(0.0, (decode_calls - prev[1]) / (now - prev[0]))
             prev = (now, decode_calls)
-            # The bucket empties on every /metrics read, from any client, so a zero gauge is a reading; counters read a free first token against a millisecond.
+            # The bucket empties on every /metrics read, from any client, so a zero gauge is a reading.
             gen_tps = m.get("predicted_tokens_seconds")
             # The gauge only counts a reply once its slot is released, so a long one reads 0 until it ends.
             live_gen = self._live_gen_rate(now, running)
@@ -182,7 +170,6 @@ class LlamaServerStatsLogger:
                     gen_tps = live_gen
                 elif decode_rate:
                     gen_tps = None
-            # /metrics renders one table, so a scrape with no prompt metric measured none.
             prompt_measured = "prompt_tokens_seconds" in m or (
                 "prompt_tokens_total" in m and "prompt_seconds_total" in m
             )
@@ -201,7 +188,6 @@ class LlamaServerStatsLogger:
                         )
                 elif not self._stall_reported:
                     self._report_stall(running, waiting, stalled_for, decode_calls)
-            # Gate on real activity this tick, so an idle engine stays quiet.
             if running or waiting or gen_tps or gen_moved or prompt_tps:
                 # Absent, not 0.0: an unmeasured metric must not read as zero.
                 fields = {}
@@ -254,11 +240,9 @@ def maybe_start_stats_logger(
     logger,
     headers = None,
 ):
-    """Start a stats logger unless UNSLOTH_STUDIO_ENGINE_STATS disables it."""
     if (os.environ.get("UNSLOTH_STUDIO_ENGINE_STATS", "1") or "").strip().lower() in _OFF:
         return None
     interval = _env_float("UNSLOTH_STUDIO_ENGINE_STATS_INTERVAL_S", 10.0, logger)
-    # Default 600s is generously above any legitimate pause between decode calls; 0 disables the stall line and keeps the poller stats-only.
     stall_timeout = _env_float("UNSLOTH_STUDIO_ENGINE_STALL_TIMEOUT_S", 600.0, logger)
     sl = LlamaServerStatsLogger(
         base_url,

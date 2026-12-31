@@ -68,12 +68,10 @@ export interface TrainingMethodProvenance {
 
 export type DatasetManualMapping = Record<string, string>;
 
-/** "auto" retrains a native MTP head when the model has one, else trains an EAGLE-3 drafter. */
 export type DrafterStrategy = "auto" | "mtp" | "eagle3" | "dspark";
-/** "dataset" trains on the dataset's answers; "regenerate" on the fine-tuned model's own answers. */
 export type DrafterDataSource = "dataset" | "regenerate";
 
-/** Decoder layers kept in host RAM during LoRA training: a count (0 = off) or "auto". */
+/** Decoder layers kept in host RAM in LoRA training; 0 = off. */
 export type OffloadLayers = number | "auto";
 export type PrefetchDepth = number | "auto";
 
@@ -86,9 +84,8 @@ export interface TrainingConfigState {
   modelFormat: ModelInventoryFormat | null;
   modelSubfolder: string | null;
   decisionCheckpoints: DecisionCheckpoint[] | null;
-  // The user's choice to train a text or vision LLM as a decision model.
   trainAsDecision: boolean;
-  /** "laya" for Laya, "clef" for Cloudflare Clef, "llm" for an LLM trained as a decision model; the last two take QLoRA. */
+  /** "llm" is an LLM trained as a decision model; "clef" and "llm" take QLoRA. */
   decisionLayout: DecisionLayout | null;
   settingsBeforeDecision: {
     trainingMethod: TrainingMethod;
@@ -131,13 +128,14 @@ export interface TrainingConfigState {
   gradientAccumulation: number;
   weightDecay: number;
   warmupSteps: number;
+  /** Embedding runs warm up over this share of the run; null once steps are picked or imported. */
+  warmupRatio: number | null;
   maxSteps: number;
   saveSteps: number;
   saveTotalLimit: number;
   evalSteps: number;
-  /** Evaluations without a lower eval loss before the run stops; 0 = off. */
+  /** Evals without lower eval loss before stopping; 0 = off. */
   earlyStoppingPatience: number;
-  /** Train a speculative-decoding drafter (MTP head or EAGLE-3) after fine-tuning. */
   drafterEnabled: boolean;
   drafterStrategy: DrafterStrategy;
   drafterDataSource: DrafterDataSource;
@@ -148,24 +146,23 @@ export interface TrainingConfigState {
   drafterDraftSteps: number;
   grpo: GrpoConfig;
   preference: PreferenceConfig;
-  /** Last /api/train/drafter-capability answer (its `model_name` says which model it is for). */
   drafterCapability: DrafterCapability | null;
   packing: boolean;
   trainOnCompletions: boolean;
-  /** Explicit user/YAML choices, separate from automatic model and dataset defaults. */
+  /** Explicit user/YAML choices, not automatic defaults. */
   trainingToggleChoices: { packing?: boolean; trainOnCompletions?: boolean };
   gradientCheckpointing: GradientCheckpointing;
   ggufInt8Base: GgufInt8Base;
   loraBasePrecision: LoraBasePrecision;
   qatScheme: QatScheme;
-  /** QAT distillation weight (0 = off): (1 - w) * CE + w * KD from the 16-bit base. LoRA with a QAT scheme only. */
+  /** QAT distill weight w: (1-w)*CE + w*KD from 16-bit base; 0 = off; LoRA with QAT only. */
   qatDistill: number;
   fullFinetuningPrecision: FullFinetuningPrecision;
   offloadOptimizerState: boolean;
   asyncCheckpoint: boolean;
   offloadLayers: OffloadLayers;
   offloadVramGb: number | null;
-  /** Per-GPU budget in GiB keyed by the GPU index /api/system reports; used when several GPUs are visible. */
+  /** GiB per GPU, keyed by /api/system GPU index; used when several GPUs are visible. */
   offloadVramGbPerDevice: Record<string, number | null>;
   offloadExpertLoraLowerRank: boolean;
   prefetchDepth: PrefetchDepth;
@@ -180,6 +177,8 @@ export interface TrainingConfigState {
   isVisionModel: boolean;
   isEmbeddingModel: boolean;
   isAudioModel: boolean;
+  // Hears audio through a tower of its own; isAudioModel also covers speech output.
+  isAudioInputModel: boolean;
   audioCapabilityUnknown: boolean;
   isLoadingModelDefaults: boolean;
   modelDefaultsError: string | null;
@@ -188,7 +187,6 @@ export interface TrainingConfigState {
   trainOnCompletionsDefaultPendingFor: string | null;
   isCheckingDataset: boolean;
   isDatasetImage: boolean | null;
-  /** Train split row count from the dataset check; null until checked or when unknown. */
   datasetTotalRows: number | null;
   isDatasetAudio: boolean;
   datasetCheckFailed: boolean;
@@ -198,9 +196,18 @@ export interface TrainingConfigState {
   finetuneLanguageLayers: boolean;
   finetuneAttentionModules: boolean;
   finetuneMLPModules: boolean;
+  finetuneAudioLayers: boolean;
   targetModules: string[];
+  // Picked or imported by the user, not a preset's.
+  targetModulesTyped: boolean;
   maxPositionEmbeddings: number | null;
   trainingGguf: { model: string; file: string; quant: string | null } | null;
+  // Repos Unsloth loads in place of the picked one; null = the picked one.
+  modelLoadRepos: {
+    model: string;
+    in4Bit: string | null;
+    in16Bit: string | null;
+  } | null;
   visionImageSize: number | null;
   s3Config: S3Config | null;
 }
@@ -224,6 +231,7 @@ export type AdvancedSettingsBaseline = Partial<
     | "finetuneLanguageLayers"
     | "finetuneAttentionModules"
     | "finetuneMLPModules"
+    | "finetuneAudioLayers"
     | "loraRank"
     | "loraAlpha"
     | "loraDropout"
@@ -345,6 +353,7 @@ export interface TrainingConfigActions {
   setFinetuneLanguageLayers: (value: boolean) => void;
   setFinetuneAttentionModules: (value: boolean) => void;
   setFinetuneMLPModules: (value: boolean) => void;
+  setFinetuneAudioLayers: (value: boolean) => void;
   setTargetModules: (value: string[]) => void;
   setS3Config: (value: S3Config | null) => void;
   restoreRunConfig: (config: Record<string, unknown>) => void;

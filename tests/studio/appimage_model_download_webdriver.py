@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -96,8 +98,6 @@ def _wait_for(
     raise AssertionError(f"Timed out waiting for {description}; last result: {last!r}")
 
 
-# The quant list fetch has no automatic retry and the row shows a Retry button, so a transient
-# blip needs a click. Bounded, so a genuinely unreachable backend still fails.
 _VARIANT_RETRY_ATTEMPTS = 3
 _VARIANT_ERROR_TEXT = (
     "const box=[...document.querySelectorAll('div')].find("
@@ -148,6 +148,30 @@ def _wait_for_quantization(
     )
 
 
+def backend_list_routes() -> list[str]:
+    """GET routes of the real backend that answer a list; the app crashes on ``{}`` there."""
+    backend = REPO_ROOT / "studio" / "backend"
+    main = (backend / "main.py").read_text(encoding = "utf-8")
+    # These two answer a list but declare no response_model.
+    routes = {"/api/engines", "/api/mcp/servers/research-tools"}
+    for name, prefix in re.findall(r'include_router\((\w+)_router, prefix = "([^"]+)"', main):
+        source = backend / "routes" / f"{name}.py"
+        if not source.is_file():
+            continue
+        for node in ast.walk(ast.parse(source.read_text(encoding = "utf-8"))):
+            if not (
+                isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "get" and node.args
+            ):
+                continue
+            model = next((k.value for k in node.keywords if k.arg == "response_model"), None)
+            path = getattr(node.args[0], "value", None)
+            if model is None or not isinstance(path, str) or "{" in path:
+                continue
+            if ast.unparse(model).lower().startswith("list["):
+                routes.add(prefix + path)
+    return sorted(routes)
+
+
 def _write_backend_fixture(home: Path, request_log: Path) -> None:
     fixture_dir = ART_DIR / "fixture"
     fixture_dir.mkdir(parents = True, exist_ok = True)
@@ -172,6 +196,7 @@ def _write_backend_fixture(home: Path, request_log: Path) -> None:
             REPO_ID = {REPO_ID!r}
             FILENAME = {FILENAME!r}
             MODEL_BYTES = {MODEL_BYTES}
+            LIST_ROUTES = {backend_list_routes()!r}
             REQUEST_LOG = {str(request_log.resolve())!r}
             token = os.environ.get("UNSLOTH_STUDIO_DESKTOP_OWNER_TOKEN", "")
             root_path = os.path.expanduser("~/.unsloth/studio/share/studio_install_id")
@@ -351,7 +376,7 @@ def _write_backend_fixture(home: Path, request_log: Path) -> None:
                         self.send_header("Access-Control-Allow-Origin", "tauri://localhost")
                         self.end_headers()
                         return
-                    return self.send_json({{}})
+                    return self.send_json([] if path in LIST_ROUTES else {{}})
 
                 def do_POST(self):
                     path = urlparse(self.path).path
@@ -606,8 +631,7 @@ def main() -> None:
         created = _request(base, "POST", "/session", capabilities, timeout = 60)
         session_id = str(created["value"]["sessionId"])
 
-        # The splash can finish before the session attaches, so the app shell counts as rendered too;
-        # the handoff wait below still has to see the splash gone.
+        # The splash can finish before the session attaches, so the app shell counts as rendered.
         _wait_for(
             base,
             session_id,
@@ -688,15 +712,16 @@ def main() -> None:
         _wait_for(
             base,
             session_id,
-            "return [...document.querySelectorAll('button')].some((b) => (b.innerText || b.getAttribute('aria-label') || '').includes('Select image model'))",
+            "return /Select (image )?model/.test(document.querySelector('[data-tour=images-model]')?.innerText||'')",
+            # The scheduled run drives the last release, which still says "Select image model".
             "the Images model picker",
         )
         clicked = _execute(
             base,
             session_id,
-            "const b=[...document.querySelectorAll('button')].find((e)=>(e.innerText||e.getAttribute('aria-label')||'').includes('Select image model')); if(b)b.click(); return !!b;",
+            "const b=document.querySelector('[data-tour=images-model]'); if(b)b.click(); return !!b;",
         )
-        assert clicked, "Could not click Select image model"
+        assert clicked, "Could not click Select model"
         _wait_for(
             base,
             session_id,
@@ -706,7 +731,8 @@ def main() -> None:
         clicked = _execute(
             base,
             session_id,
-            "const root=document.querySelector('.unsloth-model-selector-menu'); const rows=[...root.querySelectorAll('button')].filter((b)=>/FLUX\\.2[\\s-]klein[\\s-]4B/i.test(b.innerText||'')).sort((a,b)=>(a.innerText||'').length-(b.innerText||'').length); const row=rows[0]; if(row)row.click(); return row?.innerText||false;",
+            # A release may have one row for the model, without "GGUF".
+            "const root=document.querySelector('.unsloth-model-selector-menu'); const rows=[...root.querySelectorAll('button')].filter((b)=>/FLUX\\.2[\\s-]klein[\\s-]4B/i.test(b.innerText||'')).sort((a,b)=>(a.innerText||'').length-(b.innerText||'').length); const row=rows.find((b)=>/GGUF/i.test(b.innerText||''))||rows[0]; if(row)row.click(); return row?.innerText||false;",
         )
         assert clicked, "Could not click the seeded FLUX model row"
 
@@ -741,6 +767,12 @@ def main() -> None:
         while time.monotonic() < deadline and not _request_log_contains(
             request_log, "/api/hub/download"
         ):
+            # Older releases start without asking when the model file is all they need.
+            _execute(
+                base,
+                session_id,
+                "const b=[...document.querySelectorAll('[role=dialog] button')].find((e)=>/^Download/.test((e.innerText||'').trim())); if(b)b.click(); return !!b;",
+            )
             time.sleep(0.25)
         assert _request_log_contains(
             request_log, "/api/hub/download"

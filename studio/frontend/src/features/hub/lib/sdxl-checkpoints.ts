@@ -6,7 +6,7 @@ import type { ImageCheckpointFile } from "../download-manager/required-assets";
 import { IMAGE_CHECKPOINT_PATH_RE, type ModelSizeInfo } from "./dataset-size";
 import { hubTokenHeader } from "./hub-token-header";
 
-// ModelSizeInfo is already cached by endpoint, repo and token. Keep only confirmed header verdicts.
+// Keep only confirmed header verdicts.
 const headers = new WeakMap<ModelSizeInfo, Map<string, boolean>>();
 
 export async function confirmedSdxlCheckpoints(
@@ -34,14 +34,14 @@ export async function confirmedSdxlCheckpoints(
           if (typeof verdict === "boolean") verdicts.set(filename, verdict);
         }
       } catch {
-        // A failed header read can be retried on the next visit.
+        // Stays retryable.
       }
     }));
   }
   return candidates.filter(({ filename }) => verdicts.get(filename) === true);
 }
 
-// Offline reopen has no metadata to rediscover from; without this, Run falls back to a pipeline pick.
+// Else offline Run falls back to a pipeline pick.
 const STORAGE_KEY = "unsloth.hub.sdxlCheckpoints";
 const MAX_REPOS = 50;
 
@@ -66,7 +66,7 @@ export function rememberSdxlCheckpoints(repoId: string, files: ImageCheckpointFi
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
-    // Storage full or disabled: online discovery still works.
+    // No storage: online works.
   }
 }
 

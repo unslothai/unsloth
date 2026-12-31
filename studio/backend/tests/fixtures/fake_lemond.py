@@ -57,6 +57,13 @@ CATALOG = [
         "size": 9.0,
     },
     {
+        # FastFlowLM 1.0.17 adds rerankers; lemond labels them chat too.
+        "id": "qwen3-reranker-8b-FLM",
+        "checkpoint": "qwen3-reranker:8b",
+        "labels": ["reranking", "chat"],
+        "size": 5.98,
+    },
+    {
         "id": "embed-gemma-300m-FLM",
         "checkpoint": "embed-gemma:300m",
         "labels": ["embeddings"],
@@ -85,6 +92,12 @@ ONNX_CATALOG = [
         "checkpoint": "amd/Llama-3.2-1B-Instruct-onnx-ryzenai-npu",
         "labels": ["chat"],
         "size": 1.96,
+    },
+    {
+        "id": "Qwen3-1.7B-NPU",
+        "checkpoint": "amd/Qwen3-1.7B_rai_1.9.0_npu",
+        "labels": ["chat", "reasoning"],
+        "size": 2.66,
     },
     {
         "id": "Qwen2.5-0.5B-Instruct-CPU",

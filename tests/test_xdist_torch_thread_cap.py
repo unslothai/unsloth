@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""tests/conftest.py gives each xdist worker one share of the CPUs for torch.
-
-Without it every worker's torch pool is as wide as the machine, and CPU training tests
-thrash each other on CI's 4 vCPU runners (test_decision_model's Clef training went past
-the 330 s timeout). The end-to-end check only means something under xdist; the rules it
-relies on (explicit settings win, cgroup quotas count) are checked directly below.
-"""
-
 import importlib.util
 import os
 from pathlib import Path

@@ -1,0 +1,432 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
+
+
+from __future__ import annotations
+
+import functools
+import gc
+import os
+import re
+import sys
+import traceback
+import types
+import weakref
+
+import pytest
+import torch
+from torch.utils.checkpoint import checkpoint
+
+import unsloth  # noqa: F401
+from unsloth.models import _utils, rl
+from unsloth.models.loader_utils import _release_traceback_locals
+from unsloth_zoo import gradient_checkpointing as zoo_gc
+
+
+def _wrapped(run, reset):
+    source = open(rl.__file__, encoding = "utf-8").read()
+    body = source[source.index("def prepare_for_training_mode(f):") :]
+    body = body[: re.search(r"\n    return wrapper\n", body).end()]
+    scope = dict(functools = functools, os = os, _unsloth_reset_stray_compile_cache = lambda self: None)
+    scope["reset_unsloth_gradient_checkpointing_buffers"] = reset
+    scope["_inside_training_step"] = _utils._inside_training_step
+    scope.update(torch = torch, _unsloth_release_traceback_locals = _release_traceback_locals)
+    exec(body, scope)
+    return scope["prepare_for_training_mode"](run)
+
+
+def _trainer():
+    return types.SimpleNamespace(model = None, args = types.SimpleNamespace())
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError, SystemExit])
+@pytest.mark.parametrize(
+    "resets, wanted",
+    [
+        ([None], 1),
+        ([RuntimeError("reset failed")], 1),
+        ([KeyboardInterrupt(), None], 2),
+        ([KeyboardInterrupt()] * 3, 3),
+    ],
+)
+def test_a_stopped_run_frees_the_buffers_and_keeps_its_error(monkeypatch, error, resets, wanted):
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    stop, calls = error("stopped"), []
+
+    def reset():
+        calls.append(1)
+        outcome = resets[len(calls) - 1]
+        if outcome is not None:
+            raise outcome
+
+    def run(self):
+        raise stop
+
+    trainer = _trainer()
+    with pytest.raises(error) as caught:
+        _wrapped(run, reset)(trainer)
+    assert caught.value is stop and len(calls) == wanted
+    assert not hasattr(trainer, "_unsloth_training_completed")
+
+
+def test_several_processes_do_not_wait_for_the_gpu_after_an_error(monkeypatch):
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    calls = []
+
+    def run(self):
+        raise RuntimeError("one rank failed")
+
+    with pytest.raises(RuntimeError, match = "one rank failed"):
+        _wrapped(run, lambda: calls.append(1))(_trainer())
+    assert calls == []
+
+
+def test_a_finished_run_resets_once(monkeypatch):
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    calls, trainer = [], _trainer()
+    assert _wrapped(lambda self: "metrics", lambda: calls.append(1))(trainer) == "metrics"
+    assert calls == [1] and trainer._unsloth_training_completed
+
+
+@pytest.mark.parametrize("unfinished", [0, 7])
+def test_the_next_run_starts_an_unfinished_count_again(monkeypatch, unfinished):
+    calls = []
+    monkeypatch.setattr(zoo_gc, "CURRENT_GC_INDEX", unfinished, raising = False)
+    monkeypatch.setattr(
+        zoo_gc, "reset_unsloth_gradient_checkpointing_buffers", lambda: calls.append(1)
+    )
+    # The entry every Trainer.train() passes, plain Transformers included.
+    _utils._unsloth_reset_stray_compile_cache(types.SimpleNamespace(model = types.SimpleNamespace()))
+    assert len(calls) == (unfinished > 0)
+
+
+def _stopped(trainer):
+    def run(self):
+        raise RuntimeError("inner run failed")
+
+    with pytest.raises(RuntimeError, match = "inner run failed"):
+        _wrapped(run, zoo_gc.reset_unsloth_gradient_checkpointing_buffers)(trainer)
+
+
+@pytest.mark.parametrize("inner", [_utils._unsloth_reset_stray_compile_cache, _stopped])
+@pytest.mark.parametrize("step", ["training_step", "_unsloth_training_step", "on_step_end"])
+def test_a_run_inside_a_step_keeps_the_buffers_of_the_outer_backward(monkeypatch, inner, step):
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    calls = []
+    monkeypatch.setattr(zoo_gc, "CURRENT_GC_INDEX", 7, raising = False)
+    monkeypatch.setattr(
+        zoo_gc, "reset_unsloth_gradient_checkpointing_buffers", lambda: calls.append(1)
+    )
+    trainer = types.SimpleNamespace(model = types.SimpleNamespace(), args = types.SimpleNamespace())
+    scope = {}
+    exec(f"def {step}(run, trainer):\n    run(trainer)\n", scope)
+    scope[step](inner, trainer)
+    assert len(calls) == (step == "on_step_end")
+
+
+def test_transformers_steps_are_recognised_by_name():
+    from transformers import Trainer
+
+    step = Trainer.training_step
+    names = [step.__code__.co_name]
+    while hasattr(step, "__wrapped__"):
+        step = step.__wrapped__
+        names.append(step.__code__.co_name)
+    assert any("training_step" in name for name in names)
+
+
+def _stopped_step(
+    error,
+    seen,
+    cause = None,
+):
+    def forward():
+        hidden = torch.ones(4)
+        seen.append(weakref.ref(hidden))
+        if cause is not None:
+            try:
+                raise cause
+            except type(cause):
+                raise error
+        raise error
+
+    def run(self):
+        loss = torch.ones(2)
+        seen.append(weakref.ref(loss))
+        forward()
+
+    return run
+
+
+def _depth(error):
+    return len(list(traceback.walk_tb(error.__traceback__)))
+
+
+@pytest.mark.parametrize(
+    "error, world, freed",
+    [
+        (KeyboardInterrupt(), "1", True),
+        (torch.OutOfMemoryError("CUDA out of memory"), "1", True),
+        (ValueError("a mistake in a callback"), "1", False),
+        (torch.OutOfMemoryError("CUDA out of memory"), "2", False),
+    ],
+)
+def test_a_kept_traceback_does_not_keep_the_stopped_step(monkeypatch, error, world, freed):
+    monkeypatch.setenv("WORLD_SIZE", world)
+    seen = []
+    try:
+        _wrapped(_stopped_step(error, seen), lambda: None)(_trainer())
+    except BaseException as caught:
+        assert caught is error
+    assert _depth(error) == 4 and len(seen) == 2
+    assert [ref() is None for ref in seen] == [freed, freed]
+
+
+def test_an_error_that_replaced_another_frees_both(monkeypatch):
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    error, cause, seen = KeyboardInterrupt(), RuntimeError("first"), []
+    with pytest.raises(KeyboardInterrupt):
+        _wrapped(_stopped_step(error, seen, cause), lambda: None)(_trainer())
+    assert error.__context__ is cause and all(ref() is None for ref in seen)
+
+
+@pytest.mark.parametrize("name", ["last_exc", "last_value"])
+def test_the_next_run_frees_what_the_last_error_holds(monkeypatch, name):
+    for key in ("last_exc", "last_value"):
+        monkeypatch.setattr(sys, key, None, raising = False)
+    error, seen = ValueError("a mistake in a callback"), []
+    try:
+        _stopped_step(error, seen)(None)
+    except ValueError:
+        pass
+    monkeypatch.setattr(sys, name, error, raising = False)
+    assert all(ref() is not None for ref in seen)
+    _utils._unsloth_reset_stray_compile_cache(types.SimpleNamespace(model = types.SimpleNamespace()))
+    assert all(ref() is None for ref in seen) and getattr(sys, name) is error and _depth(error) == 3
+
+
+class _Stops(torch.nn.Module):
+    def forward(self, hidden):
+        raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("hooked", [False, True])
+@pytest.mark.parametrize("shown", [False, True])
+def test_the_graph_before_the_stopped_module_goes(hooked, shown):
+    module, seen = _Stops(), []
+    if hooked:
+        module.register_forward_pre_hook(lambda module, args: None)
+
+    def run():
+        hidden = torch.ones(4, requires_grad = True) * 2
+        seen.append(weakref.ref(hidden))
+        module(hidden)
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        run()
+    error = caught.value
+    if shown:
+        for frame, _ in traceback.walk_tb(error.__traceback__):
+            frame.f_locals
+    assert seen[0]() is not None
+    _release_traceback_locals(error)
+    assert seen[0]() is None
+
+
+def test_a_closure_of_the_user_still_works():
+    kept = torch.ones(4, requires_grad = True) * 2
+
+    def reward():
+        if kept.sum() > 0:
+            raise KeyboardInterrupt
+        return kept
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        reward()
+    _release_traceback_locals(caught.value)
+    with pytest.raises(KeyboardInterrupt):
+        reward()
+
+
+class _Root(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, hidden, seen):
+        ctx.mark = _Stops()
+        seen.append(weakref.ref(ctx.mark))
+        return hidden.clone()
+
+    @staticmethod
+    def backward(ctx, grad):
+        return grad, None
+
+
+def _stopped_with_graph(run, kept = None):
+    seen = []
+
+    def step():
+        hidden = _Root.apply(torch.ones(4, requires_grad = True), seen)
+        if kept is not None:
+            kept.append(hidden)
+        run(hidden)
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        step()
+    assert seen[0]() is not None
+    _release_traceback_locals(caught.value)
+    gc.collect()
+    return seen[0]() is None
+
+
+class _Block(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.linear = torch.nn.Linear(4, 4)
+
+    def forward(self, hidden):
+        return hidden + self.linear(hidden)
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("stage", ["trace", "backend", "guards"])
+def test_a_stop_while_torch_compiles_a_layer_frees_the_graph_before_it(monkeypatch, stage, held):
+    from torch._dynamo import guards, output_graph
+
+    torch._dynamo.reset()
+    stopped = []
+
+    def stop():
+        stopped.append(1)
+        raise KeyboardInterrupt
+
+    def backend(graph, inputs):
+        return graph if stopped or stage != "backend" else stop()
+
+    def stops_at(owner, name, call):
+        real, calls = getattr(owner, name), []
+
+        def counted(*args, **kwargs):
+            calls.append(1)
+            return stop() if len(calls) == call else real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, counted)
+
+    if stage == "trace":
+        stops_at(output_graph.SubgraphTracer, "create_graph_input", 1)
+    elif stage == "guards":
+        stops_at(guards.GuardBuilder, "get_guard_manager", 12)
+    block, kept = _Block(), [] if held else None
+    layer = torch.compile(block.forward, backend = backend)
+    assert _stopped_with_graph(layer, kept) is not held
+    assert not held or kept[0].grad_fn is not None
+    assert stopped and torch.equal(layer(torch.ones(4)), block(torch.ones(4)))
+
+
+@pytest.mark.parametrize("held", [False, True])
+@pytest.mark.parametrize("reentrant", [False, True])
+@pytest.mark.parametrize("stop_at", [1, 2, 3])
+def test_a_stop_in_a_checkpointed_layer_frees_the_graph_before_it(stop_at, reentrant, held):
+    calls = []
+
+    class Layer(torch.nn.Module):
+        def forward(self, hidden):
+            hidden = hidden.sin()
+            calls.append(1)
+            if len(calls) == stop_at:
+                raise KeyboardInterrupt
+            return hidden.exp()
+
+    layer = Layer()
+    layer.register_forward_pre_hook(lambda module, args: None)
+
+    def run(hidden):
+        for _ in range(2):
+            hidden = checkpoint(layer, hidden, use_reentrant = reentrant)
+        hidden.sum().backward()
+
+    kept = [] if held else None
+    assert _stopped_with_graph(run, kept) is not held
+    assert not held or kept[0].grad_fn is not None
+
+
+def test_tensors_in_frames_of_the_user_keep_their_graph():
+    kept = torch.ones(4, requires_grad = True) * 2
+
+    def step(batch):
+        raise ValueError
+
+    with pytest.raises(ValueError) as caught:
+        step(dict(hidden = kept))
+    _release_traceback_locals(caught.value)
+    assert kept.grad_fn is not None
+
+
+def test_an_input_of_a_failed_torch_call_stays_trainable(monkeypatch):
+    monkeypatch.setattr(sys, "last_exc", None, raising = False)
+    kept = torch.ones(4, requires_grad = True) * 2
+    with pytest.raises(RuntimeError) as caught:
+        torch.nn.Linear(3, 3)(kept)
+    monkeypatch.setattr(sys, "last_value", caught.value, raising = False)
+    _utils._unsloth_reset_stray_compile_cache(types.SimpleNamespace(model = types.SimpleNamespace()))
+    assert kept.requires_grad and kept.grad_fn is not None
+
+
+def _keeping_layers():
+    planner = _utils._AutoCheckpointSkip(None, [])
+    planner.sizing, planner.planned, planner.applied, planner.forward_count = (
+        dict(target = (1, 8192)),
+        20,
+        20,
+        20,
+    )
+    planner.count_for = lambda batch, tokens: 20 if tokens > 4096 else 28
+    planner._fit_to_peak = planner._recount_offload = lambda: None
+    planner._apply = lambda count: setattr(planner, "applied", count)
+    planner.backward_seen = True
+    trainer, layer = _trainer(), torch.nn.Identity()
+    trainer.model = types.SimpleNamespace(_unsloth_auto_skip = planner)
+    return trainer, planner, lambda n: planner._resize_pre_hook(layer, (torch.ones(1, n),), {})
+
+
+@pytest.mark.parametrize(
+    "error, backward",
+    [
+        (KeyboardInterrupt(), False),
+        (
+            torch.OutOfMemoryError("CUDA out of memory"),
+            False,
+        ),
+        (ValueError("a mistake in compute_loss"), False),
+        (ValueError("a mistake in a callback"), True),
+    ],
+)
+def test_the_plan_that_keeps_layers_adapts_again_after_a_stop(monkeypatch, error, backward):
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    trainer, planner, forward = _keeping_layers()
+
+    def stopped(self):
+        forward(8192)
+        planner.backward_seen = backward
+        raise error
+
+    def train(run):
+        wrapped = _wrapped(run, lambda: None)
+        wrapped.__globals__["_unsloth_reset_stray_compile_cache"] = (
+            _utils._unsloth_reset_stray_compile_cache
+        )
+        wrapped(trainer)
+
+    with pytest.raises(type(error)):
+        train(stopped)
+    train(lambda self: forward(2048))
+    assert planner.sizing is not None and planner.applied == 28
+
+
+def test_a_nested_run_leaves_the_outer_step_waiting_for_its_backward():
+    trainer, planner, forward = _keeping_layers()
+
+    def training_step():
+        forward(8192)
+        _utils._unsloth_reset_stray_compile_cache(trainer)
+
+    training_step()
+    assert not planner.backward_seen

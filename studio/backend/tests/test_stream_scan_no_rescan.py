@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""UNSLOTH_STUDIO_STREAM_FUNCTION_CLOSE and UNSLOTH_STUDIO_STREAM_JSON_DATA skip per-token full rescans.
-
-Both are default on. Visible text and tool dispatch must match the kill-switched path exactly, including
-on turns that do carry a real call after the text that used to trigger the rescan."""
+"""Kill-switched and default paths must match in visible text and tool dispatch."""
 
 import json
 import os

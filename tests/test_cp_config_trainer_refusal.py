@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPOConfig / DPOConfig / SFTConfig(context_parallel_size = N) with no UNSLOTH_CP_SIZE: if the context
-parallel wrapper never reached the trainer class (patch_rl_trainer raised, which rl.py only logs), every rank
-trained on the whole sequence as plain data parallel. Trainer init now refuses, as it does for the env request."""
-
 import types
 
 import pytest
@@ -27,7 +23,6 @@ def no_parallel_env(monkeypatch):
 
 
 def _grpo_like(wrapped):
-    """The generated GRPO trainer as it is left when patch_rl_trainer raised (wrapped = False)."""
     import trl
 
     class UnslothGRPOTrainer(trl.GRPOTrainer):
@@ -47,7 +42,7 @@ def _pre(
     trainer = object.__new__(trainer_cls)
     config = types.SimpleNamespace(context_parallel_size = cp)
     if positional == "generic":
-        # Trainer.__init__ wrapped without functools.wraps: the signature hides `args`.
+        # Wrapped without functools.wraps, so the signature hides `args`.
         def init(self, *args, **kwargs):
             pass
 
@@ -171,7 +166,6 @@ def test_patch_failure_guards_the_public_constructor_without_the_trainer_hook():
 
 
 def test_rl_patch_failure_installs_the_guard():
-    # rl.py's handler for a raising patch_rl_trainer: logged, then the class guard (not only the log line).
     import inspect
 
     from unsloth.models import rl

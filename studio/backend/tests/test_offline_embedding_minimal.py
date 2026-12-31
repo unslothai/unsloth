@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Offline the studio must never call the Hub, since a DNS-dead session hangs on retries."""
-
 import sys
 import types
 from pathlib import Path
@@ -25,7 +23,6 @@ MODULES_JSON = (
 
 
 def _modules_json(*paths):
-    """modules.json listing one Transformer module per path (a load root)."""
     import json
     return json.dumps(
         [
@@ -44,8 +41,7 @@ _COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
 def _fs_case_sensitive(root):
-    """Whether root's filesystem is case-sensitive (Linux yes; macOS/Windows usually no). The gate
-    mirrors the loader, whose file lookups follow the same rule, so some cases only exist on one."""
+    """The gate follows the loader's file lookups, so some cases exist only on one case sensitivity."""
     probe = Path(root) / "_case_probe"
     probe.write_text("x")
     try:
@@ -70,8 +66,6 @@ def _make_cache(
     files,
     commit = _COMMIT,
 ):
-    """Build a canonical HF-cache snapshot (refs/main + snapshots/<commit>/) for repo_id under
-    root from {relpath: contents}; returns the snapshot dir."""
     from huggingface_hub.file_download import repo_folder_name
 
     repo_dir = Path(root) / repo_folder_name(repo_id = repo_id, repo_type = "model")
@@ -87,7 +81,6 @@ def _make_cache(
 
 
 def _no_network():
-    """Patch model_info to fail loudly if any offline path reaches the network."""
     return patch("huggingface_hub.model_info", side_effect = AssertionError("hit the network"))
 
 
@@ -98,7 +91,7 @@ def _is_embedding_model(*args, **kwargs):
 
 @pytest.fixture
 def hf_cache(tmp_path, monkeypatch):
-    """get_hf_cache_paths reads an import-time env snapshot, so the temp root must be pointed there too."""
+    """get_hf_cache_paths reads an import-time env snapshot, so patch it to the temp root too."""
     root = tmp_path / "hub"
     root.mkdir()
     monkeypatch.setenv("HF_HOME", str(tmp_path))
@@ -112,7 +105,6 @@ def hf_cache(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _clean_env(monkeypatch):
-    """Start each test online with an empty detection cache; offline tests opt in."""
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
     from utils.models import model_config as mc
@@ -383,7 +375,7 @@ def test_offline_slashless_resolves_via_alias(hf_cache, monkeypatch):
 
 
 def test_offline_ignores_stale_online_memo(hf_cache, monkeypatch):
-    # Offline must reclassify an uncached repo from the empty cache, not reuse the online memo.
+    # Offline must reclassify an uncached repo, not reuse the online memo.
     with patch(
         "huggingface_hub.model_info",
         side_effect = lambda *a, **k: SimpleNamespace(
@@ -550,7 +542,7 @@ _UPPER_INDEX_FILES = {
 
 
 def test_gate_blocks_uppercase_index_on_case_insensitive_fs(hf_cache):
-    # Case-insensitive FS: from_pretrained opens an oddly-cased index, so it must block.
+    # On a case-insensitive FS, from_pretrained opens an oddly-cased index.
     _requires_case_insensitive_fs(hf_cache)
     _make_cache(hf_cache, "org/upper-index", _UPPER_INDEX_FILES)
     with _no_network():
@@ -836,7 +828,6 @@ def test_gate_allows_adapter_pickle_with_adapter_safetensors(hf_cache):
 
 
 def test_gate_blocks_base_pickle_with_only_adapter_safetensors_decoy(hf_cache):
-    # A decoy adapter safetensors must not suppress a base pytorch_model.bin.
     _make_cache(hf_cache, "org/decoy", {"pytorch_model.bin": "x", "adapter_model.safetensors": "y"})
     with _no_network():
         assert _offline_decision("org/decoy").blocked is True
@@ -922,7 +913,6 @@ def test_get_offline_loads_from_local_snapshot(hf_cache, monkeypatch):
     snapshot = _make_cache(
         hf_cache, "org/st", {"modules.json": MODULES_JSON, "model.safetensors": "x"}
     )
-    # TRANSFORMERS_OFFLINE: cached models load from the local snapshot path, any ST version.
     monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.setattr(embeddings, "_model", None, raising = False)
@@ -979,7 +969,6 @@ def test_get_online_omits_local_files_only(monkeypatch):
 
 
 def test_an_unrelated_incomplete_blob_does_not_condemn_a_complete_snapshot(hf_cache):
-    """A stray partial in the shared blob dir must not mark a complete snapshot as not downloaded."""
     snapshot = _make_cache(
         hf_cache, "org/stray-blob", {"config.json": "{}", "model.safetensors": "x"}
     )
@@ -991,7 +980,6 @@ def test_an_unrelated_incomplete_blob_does_not_condemn_a_complete_snapshot(hf_ca
 
 
 def test_a_snapshot_linking_to_an_unfinished_blob_is_still_pending(hf_cache):
-    """Narrowing must still treat a link to an unfinished blob in this snapshot as pending."""
     snapshot = Path(
         _make_cache(hf_cache, "org/dangling", {"config.json": "{}", "model.safetensors": "x"})
     )
@@ -1003,7 +991,7 @@ def test_a_snapshot_linking_to_an_unfinished_blob_is_still_pending(hf_cache):
 
 
 def test_get_online_loads_the_snapshot_settings_called_cached(hf_cache, monkeypatch):
-    """Hand SentenceTransformer the cached snapshot, not the repo id: the id can fetch a newer revision."""
+    """Pass the cached snapshot, since loading by repo id can fetch a newer revision."""
     from core.rag import embeddings
 
     snapshot = _make_cache(
@@ -1027,7 +1015,6 @@ def test_get_online_loads_the_snapshot_settings_called_cached(hf_cache, monkeypa
 
 
 def test_an_uncached_model_online_still_loads_by_repo_id(monkeypatch):
-    """An uncached model still loads by repo id, since there is no snapshot to prefer."""
     from core.rag import embeddings
 
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
@@ -1048,7 +1035,6 @@ def test_an_uncached_model_online_still_loads_by_repo_id(monkeypatch):
 
 
 def test_a_module_declared_but_absent_makes_the_snapshot_incomplete(monkeypatch, tmp_path):
-    """Declared modules without weights went unvalidated, so a missing 0_Transformer passed."""
     import utils.utils as utils
 
     from utils import utils
@@ -1073,9 +1059,7 @@ def test_a_module_declared_but_absent_makes_the_snapshot_incomplete(monkeypatch,
 
 
 def test_an_eviction_between_the_check_and_the_snapshot_keeps_the_marker(monkeypatch):
-    """Retired off the loadable check alone, an eviction landing before
-    hf_cache_snapshot_dir cleared the marker AND raised, freeing the next attempt
-    to reach the Hub."""
+    """An eviction between the check and the snapshot must not clear the marker and raise."""
     from core.rag import embeddings
     import utils.embedding_model_settings as ems
     import utils.utils as utils
@@ -1108,9 +1092,7 @@ def test_an_eviction_between_the_check_and_the_snapshot_keeps_the_marker(monkeyp
 
 
 def test_a_gguf_only_cache_does_not_retire_the_pending_st_marker(monkeypatch, tmp_path):
-    """hf_cache_snapshot_is_loadable counts .gguf, so a hybrid repo whose GGUF is
-    cached while its sentence-transformers snapshot is still downloading retired
-    the marker and handed SentenceTransformer a GGUF-only snapshot."""
+    """hf_cache_snapshot_is_loadable counts .gguf, which must not retire the ST pending marker."""
     from core.rag import embeddings
     import utils.embedding_model_settings as ems
     import utils.utils as utils
@@ -1188,7 +1170,6 @@ def test_a_partial_st_transfer_keeps_the_pending_marker(monkeypatch, tmp_path):
 
 
 def test_the_alias_snapshot_is_the_one_loaded(monkeypatch, tmp_path):
-    """Load the valid sentence-transformers alias snapshot, not a stale literal-name cache entry."""
     from core.rag import embeddings
     import utils.utils as utils
 
@@ -1343,7 +1324,7 @@ def test_a_failed_st_constructor_keeps_the_pending_marker(monkeypatch, tmp_path)
 
 
 def test_a_local_path_is_not_replaced_by_a_hub_cache_of_the_same_name(monkeypatch, tmp_path):
-    """A slashless local folder must not resolve to a same-named Hub cache, which would swap the weights."""
+    """A slashless local folder must not resolve to a same-named Hub cache."""
     from core.rag import embeddings
     import utils.utils as utils
 
@@ -1386,7 +1367,7 @@ def test_a_local_path_is_not_replaced_by_a_hub_cache_of_the_same_name(monkeypatc
 
 
 def test_an_alias_cache_hit_names_the_namespace_that_supplied_it(monkeypatch, tmp_path):
-    """An alias cache hit must report the namespace that supplied it, so the PUT verifies that repo."""
+    """The reported namespace must be the supplying one, so the PUT verifies that repo."""
     import utils.utils as utils
 
     hub = tmp_path / "hub"

@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Portal ScreenCast frames read from PipeWire via ctypes in a stdlib-only helper process, so a
-fault cannot kill the Studio server; the helper copies a stream's newest buffer only when asked,
-so an unchanged screen sends no new buffers."""
+"""Runs in a helper process so a PipeWire fault cannot kill the Studio server."""
 
 from __future__ import annotations
 
@@ -20,8 +18,7 @@ from typing import Any, Callable, Optional
 
 _LIBRARY = "libpipewire-0.3.so.0"
 
-# spa/utils/type.h, spa/param/param.h, spa/param/format.h, spa/param/video/raw.h,
-# spa/param/buffers.h, spa/buffer/buffer.h, spa/pod/pod.h
+# Values from PipeWire's spa/ headers.
 _POD_INT, _POD_ID, _POD_RECTANGLE, _POD_FRACTION = 4, 3, 10, 11
 _POD_OBJECT, _POD_CHOICE = 15, 19
 _CHOICE_NONE, _CHOICE_RANGE, _CHOICE_ENUM, _CHOICE_FLAGS = 0, 1, 3, 4
@@ -53,6 +50,12 @@ _FORMATS = {
 
 class GrabError(RuntimeError):
     """The message says why in a few words."""
+
+
+def _readable(fd: int, deadline: float) -> bool:
+    poller = select.poll()  # select() refuses descriptors from 1024 on
+    poller.register(fd, select.POLLIN)
+    return bool(poller.poll(max(0.0, deadline - time.monotonic()) * 1000))
 
 
 def available() -> Optional[str]:
@@ -459,7 +462,7 @@ class Grabber:
         fd = helper.stdout.fileno()
         chunks, left = [], size
         while left:
-            if not select.select([fd], [], [], max(0.0, deadline - time.monotonic()))[0]:
+            if not _readable(fd, deadline):
                 raise GrabError("the screen capture helper stopped answering")
             chunk = os.read(fd, min(left, 1 << 20))
             if not chunk:
@@ -472,7 +475,7 @@ class Grabber:
         fd = self._helper.stdout.fileno()
         line = b""
         while not line.endswith(b"\n"):
-            if not select.select([fd], [], [], max(0.0, deadline - time.monotonic()))[0]:
+            if not _readable(fd, deadline):
                 raise GrabError("the screen capture helper stopped answering")
             byte = os.read(fd, 1)
             if not byte:

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""One DDP rank for test_q_galore_ddp_requant: rank-sized batches make global RNG use differ per rank."""
-
 import importlib.util
 import inspect
 import os
@@ -22,7 +20,7 @@ def _load(name, path):
 
 
 def main(root, out, steps, weight_quant):
-    # Stub unsloth_zoo: the real package import needs an accelerator; only device_synchronize is used.
+    # Stub unsloth_zoo: importing the real package needs an accelerator.
     zoo = types.ModuleType("unsloth_zoo")
     device_type = types.ModuleType("unsloth_zoo.device_type")
     device_type.device_synchronize = lambda: None

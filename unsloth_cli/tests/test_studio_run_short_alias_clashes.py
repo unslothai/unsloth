@@ -30,8 +30,6 @@ def _decls_for(param_name):
 
 
 def test_model_short_aliases_removed():
-    """`-m` / `-hfr` removed from --model; `-hf` kept (multi-char,
-    doesn't cluster)."""
     decls = _decls_for("model")
     assert "-m" not in decls, "`-m` re-added; brings back `-mg`/`-md` clustering"
     assert "-hfr" not in decls, "`-hfr` was re-added; remove it"
@@ -41,7 +39,6 @@ def test_model_short_aliases_removed():
 
 
 def test_frontend_short_alias_removed_from_run():
-    """`-f` must not be on `run` (eats `-fa`/`-fit`/`-fitt`/`-fitc`)."""
     decls = _decls_for("frontend")
     assert "-f" not in decls, "`-f` re-added on run(); brings back `-fa` clustering"
     assert "--frontend" in decls
@@ -123,7 +120,6 @@ _PREVIOUSLY_BROKEN = [
 
 @pytest.mark.parametrize("flag,value,llama_long_name", _PREVIOUSLY_BROKEN)
 def test_previously_broken_short_flag_now_passes_through(monkeypatch, flag, value, llama_long_name):
-    """Each of these was eaten by typer pre-cleanup; must pass through verbatim now."""
     extras = [flag] if value is None else [flag, value]
     captured = _invoke(monkeypatch, ["--model", "X"] + extras)
     assert len(captured) == 1, f"parent did not re-exec for {extras}"
@@ -140,7 +136,6 @@ def test_previously_broken_short_flag_now_passes_through(monkeypatch, flag, valu
 
 
 def test_dash_hf_documented_alias_still_works(monkeypatch):
-    """`-hf` must keep working: multi-char shorts don't cluster in Click."""
     captured = _invoke(
         monkeypatch,
         ["-hf", "unsloth/gemma-4-26B-A4B-it-GGUF:UD-Q4_K_XL"],
@@ -161,7 +156,6 @@ def test_dash_hf_documented_alias_still_works(monkeypatch):
     ],
 )
 def test_legacy_model_aliases_still_promote_to_model(monkeypatch, legacy_args, expected_model):
-    """Pre-PR `-m X` / `-hfr X` set --model X; preprocessor preserves that."""
     captured = _invoke(monkeypatch, legacy_args)
     assert len(captured) == 1, f"parent did not re-exec for {legacy_args}"
     argv = captured[0]
@@ -172,7 +166,6 @@ def test_legacy_model_aliases_still_promote_to_model(monkeypatch, legacy_args, e
 
 
 def test_legacy_frontend_alias_still_promotes_to_frontend(monkeypatch):
-    """Pre-PR `-f dist` set --frontend dist; preprocessor preserves it."""
     captured = _invoke(monkeypatch, ["--model", "X", "-f", "/tmp/dist"])
     assert len(captured) == 1
     argv = captured[0]
@@ -182,13 +175,11 @@ def test_legacy_frontend_alias_still_promotes_to_frontend(monkeypatch):
 
 
 def test_legacy_model_alias_conflicts_with_long_form(monkeypatch):
-    """`--model X` plus `-m Y` is ambiguous; must error pre-re-exec."""
     captured = _invoke(monkeypatch, ["--model", "X", "-m", "Y"])
     assert len(captured) == 0, f"expected error before re-exec, got launch with argv = {captured}"
 
 
 def test_clustered_tokens_are_not_promoted(monkeypatch):
-    """llama-server flags -mg, -fa and -fitt must survive, though they start with -m or -f."""
     captured = _invoke(
         monkeypatch,
         ["--model", "X", "-mg", "0", "-fa", "-fitt", "1024"],
@@ -201,8 +192,6 @@ def test_clustered_tokens_are_not_promoted(monkeypatch):
 
 
 def test_legacy_m_with_repo_variant_syntax(monkeypatch):
-    """`-m repo:variant` must round-trip through preprocessor +
-    _split_repo_variant into --model + --gguf-variant."""
     captured = _invoke(
         monkeypatch,
         ["-m", "unsloth/Qwen3-1.7B-GGUF:UD-Q4_K_XL"],
@@ -214,13 +203,11 @@ def test_legacy_m_with_repo_variant_syntax(monkeypatch):
 
 
 def test_missing_model_after_preprocessor_errors(monkeypatch):
-    """Neither --model nor a legacy alias → clean exit(2) before re-exec."""
     captured = _invoke(monkeypatch, ["--parallel", "8"])
     assert len(captured) == 0, f"expected exit before re-exec, got launch with argv = {captured}"
 
 
 def test_legacy_m_inline_value_form(monkeypatch):
-    """`-m=foo` is promoted like `-m foo`."""
     captured = _invoke(monkeypatch, ["-m=unsloth/Qwen3-1.7B-GGUF"])
     assert len(captured) == 1
     argv = captured[0]
@@ -365,16 +352,14 @@ def test_expand_np_handles_signed_attached_forms(monkeypatch, attached, expected
     [("-np8x", "8x"), ("-np-1foo", "-1foo"), ("-np9bar", "9bar")],
 )
 def test_expand_np_rewrites_numeric_prefix_even_with_junk(monkeypatch, attached, expected_suffix):
-    """Rewrite -np8x as -np 8x so errors cite the typed -np, not a baffling --port."""
+    """Junk like -np8x is rewritten too, so errors cite the typed -np, not --port."""
     monkeypatch.setattr(sys, "argv", ["unsloth", "run", attached])
     _studio_mod()._expand_attached_np_short()
     assert sys.argv == ["unsloth", "run", "-np", expected_suffix]
 
 
 def test_consume_helper_rejects_empty_inline_value():
-    """`-m=` must error, not silently become --model ''."""
     import typer as _typer
-
     helper = _studio_mod()._consume_legacy_short_aliases
     with pytest.raises(_typer.BadParameter, match = "non-empty"):
         helper(["-m="], ("-m",), None, "--model")
@@ -393,7 +378,6 @@ def test_consume_helper_rejects_empty_inline_value():
     ],
 )
 def test_third_party_importers_do_not_trigger_np_rewrite(monkeypatch, third_party_argv0):
-    """Only unsloth and unsloth.exe may run the canonicaliser; third-party scripts keep argv."""
     import os as _os
     import importlib
 
@@ -406,18 +390,17 @@ def test_third_party_importers_do_not_trigger_np_rewrite(monkeypatch, third_part
         f"third-party argv[0]={third_party_argv0!r} triggered the "
         f"unsloth -np canonicaliser; sys.argv was mutated to {sys.argv}"
     )
-    _ = _os  # silence unused-import linters when monkeypatch lazy-binds
+    _ = _os
 
 
 def test_attached_np8_no_longer_silently_sets_port(monkeypatch):
-    """After the gate runs, `-np8` produces --parallel=8 (not --port=8)."""
     monkeypatch.setattr(
         sys,
         "argv",
         ["unsloth", "studio", "run", "--model", "X", "-np8"],
     )
     _studio_mod()._expand_attached_np_short()
-    captured = _invoke(monkeypatch, sys.argv[2:])  # drop "unsloth studio"
+    captured = _invoke(monkeypatch, sys.argv[2:])
     assert len(captured) == 1, "parent did not re-exec"
     argv = captured[0]
     assert argv[argv.index("--parallel") + 1] == "8", argv
@@ -425,7 +408,6 @@ def test_attached_np8_no_longer_silently_sets_port(monkeypatch):
 
 
 def test_expand_np_stops_at_double_dash(monkeypatch):
-    """Tokens after `--` are positional; `-np8` stays raw."""
     monkeypatch.setattr(
         sys,
         "argv",
@@ -436,7 +418,6 @@ def test_expand_np_stops_at_double_dash(monkeypatch):
 
 
 def test_consume_helper_stops_at_double_dash():
-    """Alias promotion must not reach past `--`."""
     helper = _studio_mod()._consume_legacy_short_aliases
     value, remaining = helper(
         ["--top-k", "20", "--", "-m", "FOO"],
@@ -449,9 +430,7 @@ def test_consume_helper_stops_at_double_dash():
 
 
 def test_consume_helper_rejects_long_flag_as_value():
-    """`-m --flash-attn` errors; `--xxx` is unambiguously a flag."""
     import typer as _typer
-
     helper = _studio_mod()._consume_legacy_short_aliases
     with pytest.raises(_typer.BadParameter, match = "--flash-attn"):
         helper(["-m", "--flash-attn"], ("-m",), None, "--model")
@@ -466,8 +445,7 @@ def test_consume_helper_allows_bare_dash_as_value():
 
 
 def test_consume_helper_allows_short_dash_value():
-    """`-foo` may be a path or a leading-dash model name; only `--long`
-    tokens are rejected as values."""
+    """Only `--long` tokens are rejected as values, since `-foo` may be a path or model name."""
     helper = _studio_mod()._consume_legacy_short_aliases
     value, remaining = helper(["-m", "-foo", "--top-k", "20"], ("-m",), None, "--model")
     assert value == "-foo"

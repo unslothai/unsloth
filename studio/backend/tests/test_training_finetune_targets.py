@@ -89,7 +89,7 @@ def test_worker_rejects_vision_vlm_with_no_targets():
 
 
 def test_worker_rejects_audio_vlm_with_a_module_type_but_no_layer_family():
-    # get_peft_regex's first guard: mlp alone is not enough, some family must be on.
+    # get_peft_regex needs a layer family; mlp alone is not enough.
     from core.training.worker import _check_finetune_targets_after_detect
     config = _config(**{**_ALL_OFF, "finetune_mlp_modules": True})
 
@@ -104,7 +104,6 @@ def test_worker_allows_audio_vlm_with_a_family_and_a_module_type():
 
 
 def test_worker_rejects_vision_family_with_no_module_type():
-    # A family with neither attention nor mlp still raises.
     from core.training.worker import _check_finetune_targets_after_detect
     config = _config(**{**_ALL_OFF, "finetune_vision_layers": True})
 
@@ -120,8 +119,38 @@ def test_worker_allows_vision_family_with_a_module_type():
     _check_finetune_targets_after_detect(_Trainer(is_vlm = True), config)
 
 
+def test_worker_counts_the_audio_tower_as_a_layer_family():
+    from core.training.worker import _check_finetune_targets_after_detect
+
+    off = dict(finetune_vision_layers = False, finetune_language_layers = False)
+    trainer = _Trainer(is_audio_vlm = True)
+    _check_finetune_targets_after_detect(trainer, _config(**off, finetune_audio_layers = True))
+    for more in (
+        dict(finetune_audio_layers = False),
+        # Without images the vision tower gets no gradient.
+        dict(finetune_audio_layers = False, finetune_vision_layers = True),
+        dict(finetune_audio_layers = None),
+    ):
+        with pytest.raises(ValueError, match = "Nothing to train"):
+            _check_finetune_targets_after_detect(trainer, _config(**{**off, **more}))
+    images = {**off, "finetune_vision_layers": True, "is_dataset_image": True}
+    _check_finetune_targets_after_detect(trainer, _config(**images, finetune_audio_layers = False))
+    # An image run has no audio tower to train.
+    with pytest.raises(ValueError, match = "Nothing to train"):
+        _check_finetune_targets_after_detect(
+            _Trainer(is_vlm = True), _config(**off, finetune_audio_layers = True)
+        )
+
+
+def test_requests_without_the_audio_switch_leave_it_unset():
+    from core.training.training import _build_training_worker_config
+    assert _request().finetune_audio_layers is None
+    for value in (None, True, False):
+        config = _build_training_worker_config(_request(finetune_audio_layers = value).model_dump())
+        assert config["finetune_audio_layers"] is value
+
+
 def test_worker_defaults_count_as_selected():
-    # Omitted selectors default on for the three language-side flags.
     from core.training.worker import _check_finetune_targets_after_detect
     _check_finetune_targets_after_detect(_Trainer(is_audio_vlm = True), _config())
 

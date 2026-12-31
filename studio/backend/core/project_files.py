@@ -1,18 +1,27 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+from __future__ import annotations
+
+import contextvars
+import difflib
+import hashlib
 import heapq
 import os
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
-from collections import deque
-from typing import Optional
+from array import array
+from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Iterator, Optional
 
+from utils.account_context import is_owner_context
 from utils.paths.sensitive import is_sensitive_path_component
 
 LIST_MAX_ENTRIES = 500
@@ -24,6 +33,7 @@ SEARCH_BUDGET_SECONDS = 2.0
 SEARCH_MAX_LIMIT = 200
 CHANGES_MAX = 500
 GIT_TIMEOUT_SECONDS = 5.0
+GIT_AT_ONCE = 4
 DIFF_MAX_BYTES = 512 * 1024
 COUNT_MAX_BYTES = 8 * 1024 * 1024
 _MAX_SEGMENT = 255
@@ -243,6 +253,8 @@ def search_files(
     query: str,
     limit: int = 50,
     *,
+    show_hidden: bool = False,
+    skip_names: frozenset = frozenset(),
     clock = time.monotonic,
 ) -> dict:
     terms = fold_search_text((query or "").replace("\\", "/")).split()
@@ -275,7 +287,9 @@ def search_files(
                     truncated = True
                     break
                 name = entry.name
-                if name.startswith(".") or _hidden_name(name):
+                if name == ".git" or _hidden_name(name) or (name[0] == "." and not show_hidden):
+                    continue
+                if not rel_dir and name in skip_names:
                     continue
                 rel = f"{rel_dir}/{name}" if rel_dir else name
                 try:
@@ -325,18 +339,24 @@ def _git_env(root: str) -> dict:
     return env
 
 
+class GitUnconfinable(PermissionError):
+    pass
+
+
 def _account_confinement():
-    """A managed account's tools write this folder, so its git runs under their confinement too;
-    None for the owner (unchanged) and where the account's tools cannot run anyway."""
-    if os.name == "nt":
+    """A managed account's git runs under its tools' confinement, or not at all."""
+    if is_owner_context():
         return None
     try:
         from core.inference.tool_confinement import account_confinement
         from core.inference.tools import _SANDBOX_SITE_DIR
         confinement = account_confinement(_SANDBOX_SITE_DIR)
-    except Exception:
-        return None
-    return confinement if confinement is not None and confinement.confines else None
+    except Exception as exc:
+        # The account can point .git at any repository the server can read.
+        raise GitUnconfinable(
+            "Git is unavailable for this account: this host cannot confine it to your workspace."
+        ) from exc
+    return confinement if confinement.confines else None
 
 
 def _read_capped(argv: list[str], options: dict, remaining: float, max_bytes: int) -> bytes:
@@ -388,6 +408,9 @@ def _run_git(
     confinement = _account_confinement()
     preexec = None
     if confinement is not None:
+        if confinement.mechanism == "sandbox-exec" and git == "/usr/bin/git":
+            from core.inference.sandbox_macos import xcode_tools_first
+            argv[0] = shutil.which("git", path = xcode_tools_first("/usr/bin")) or git
         argv = confinement.wrap(argv)
         preexec = confinement.preexec
         # The confined child cannot read the service user's git config or ignore file; unreadable is fatal.
@@ -416,6 +439,14 @@ def _run_git(
     if result.returncode != 0:
         raise subprocess.CalledProcessError(result.returncode, args)
     return result.stdout
+
+
+def _together(*asks: Callable[[], Any]) -> list:
+    """Answers of the reads in order; each thread copies this context so ``_run_git`` sees the account."""
+    workers = min(GIT_AT_ONCE, len(asks), os.cpu_count() or 1)
+    with ThreadPoolExecutor(max_workers = workers) as pool:
+        asked = [pool.submit(contextvars.copy_context().run, ask) for ask in asks]
+    return [answer.result() for answer in asked]
 
 
 def _disabled_filters(git: str, root: str, deadline: float) -> list[str]:
@@ -476,6 +507,9 @@ def parse_porcelain(data: bytes) -> list[dict]:
     return changes
 
 
+_DIFF_CONTEXT = 3
+_DIFF_STEPS_MAX = 2_000_000
+_NET_DIFF_FILE_MAX = 1024 * 1024
 _DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv"]
 _BASE_REFS = ("origin/main", "origin/master", "main", "master")
 
@@ -536,8 +570,6 @@ def _with_renames(root: str, changes: list[dict], counts: dict, renames: dict) -
         path = change["path"]
         if path in renames:
             change = {"path": path, "status": "renamed", "oldPath": renames[path]}
-        elif change["status"] == "renamed":
-            change = {"path": path, "status": "added"}
         elif path in gone and change["status"] == "deleted":
             continue
         out.append(change)
@@ -607,6 +639,7 @@ def git_changes(
     scope: str = "uncommitted",
     counts: bool = False,
 ) -> dict:
+    """Lets ``TimeoutExpired`` escape rather than report a slow repository as missing."""
     none = {"repo": False, "branch": None, "changes": [], "truncated": False}
     if not os.path.isdir(root):
         return none
@@ -631,13 +664,17 @@ def git_changes(
                 "--untracked-files=all",
                 "--ignore-submodules=dirty",
             ],
-            filters,
+            [*filters, "status.renames=false"] if counts else filters,
             deadline,
         )
         found = parse_porcelain(out)
         base = None
         if counts or scope == "branch":
-            base = _branch_base(git, root, filters, deadline)
+            try:
+                base = _branch_base(git, root, filters, deadline)
+            except subprocess.TimeoutExpired:
+                if scope == "branch":
+                    raise
         if base and scope == "branch":
             untracked = [c for c in found if c["status"] == "untracked"]
             found = _changes_since(git, root, base[1], filters, deadline)
@@ -645,6 +682,8 @@ def git_changes(
             found = sorted(
                 [*found, *(c for c in untracked if c["path"] not in known)], key = lambda c: c["path"]
             )
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError, ValueError):
         return none
     tallies: dict = {}
@@ -685,7 +724,7 @@ def git_changes(
     }
 
 
-def _capped_text(data: bytes) -> tuple[str, bool]:
+def _capped_text(data: bytes | bytearray) -> tuple[str, bool]:
     truncated = len(data) > DIFF_MAX_BYTES
     if truncated:
         data = data[:DIFF_MAX_BYTES].rpartition(b"\n")[0]
@@ -706,6 +745,145 @@ def _added_diff(root: str, path: str) -> dict:
         "binary": False,
         "truncated": truncated,
     }
+
+
+def _text_lines(data: Optional[bytes]) -> list[str]:
+    text = (data or b"").decode("utf-8", "replace").replace("\r\n", "\n")
+    return text.removesuffix("\n").split("\n") if text else []
+
+
+def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
+    """Equal (old, new, length) index runs of a shortest diff, by Myers' algorithm; None if too slow."""
+    shared = set(old).intersection(new)
+    if not shared:
+        return []
+    left = array("q", (index for index, line in enumerate(old) if line in shared))
+    right = array("q", (index for index, line in enumerate(new) if line in shared))
+    ends, trace, steps = {1: 0}, [], 0
+    for depth in range(len(left) + len(right) + 1):
+        trace.append(array("q", (ends.get(k, -1) for k in range(-depth - 1, depth + 2))))
+        for k in range(-depth, depth + 1, 2):
+            down = k == -depth or (k != depth and ends[k - 1] < ends[k + 1])
+            x = start = ends[k + 1] if down else ends[k - 1] + 1
+            while x < len(left) and x - k < len(right) and old[left[x]] == new[right[x - k]]:
+                x += 1
+            ends[k] = x
+            steps += x - start + 1
+            if x >= len(left) and x - k >= len(right):
+                break
+        else:
+            if steps > _DIFF_STEPS_MAX:
+                return None
+            continue
+        break
+    runs: list[tuple] = []
+    x, y = len(left), len(right)
+    for depth in range(len(trace) - 1, -1, -1):
+        reached, k = trace[depth], x - y
+        before, after = reached[k + depth], reached[k + depth + 2]
+        down = k == -depth or (k != depth and before < after)
+        start = after if down else before + 1
+        for at in range(x - 1, start - 1, -1):
+            i, j = left[at], right[at - k]
+            if runs and runs[-1][:2] == (i + 1, j + 1):
+                runs[-1] = (i, j, runs[-1][2] + 1)
+            else:
+                runs.append((i, j, 1))
+        x, y = (start, start - k - 1) if down else (start - 1, start - k)
+    return runs[::-1]
+
+
+def _diff_rows(old: list[str], new: list[str], runs: list[tuple]) -> Iterator[str]:
+    matcher = difflib.SequenceMatcher()
+    matcher.matching_blocks = [*runs, (len(old), len(new), 0)]
+    for group in matcher.get_grouped_opcodes(_DIFF_CONTEXT):
+        (_, a, _, c, _), (_, _, b, _, d) = group[0], group[-1]
+        yield f"@@ -{a + (b > a)},{b - a} +{c + (d > c)},{d - c} @@\n"
+        for tag, a, b, c, d in group:
+            if tag == "equal":
+                yield from (f" {old[at]}\n" for at in range(a, b))
+            else:
+                yield from (f"-{old[at]}\n" for at in range(a, b))
+                yield from (f"+{new[at]}\n" for at in range(c, d))
+
+
+def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) -> Optional[dict]:
+    """Status, counts and diff of a change to a file; None if too large to compare.
+    The diff is None when nothing can be shown: binary, empty, endings only, or too much changed."""
+    if before == after:
+        return {"path": path, "status": "unchanged"}
+    status = "added" if before is None else "deleted" if after is None else "modified"
+    unclear = {"path": path, "status": status, "diff": None}
+    if any(b"\0" in (data or b"")[:8000] for data in (before, after)):
+        return unclear
+    if max(len(data or b"") for data in (before, after)) > _NET_DIFF_FILE_MAX:
+        return None
+    old, new = _text_lines(before), _text_lines(after)
+    head = len(os.path.commonprefix([old, new]))
+    tail = 0
+    if head < min(len(old), len(new)):
+        tail = len(os.path.commonprefix([old[head:][::-1], new[head:][::-1]]))
+    old_end, new_end = len(old) - tail, len(new) - tail
+    runs = [(0, 0, head)]
+    if head < min(old_end, new_end):
+        middle = _fewest_changes(old[head:old_end], new[head:new_end])
+        if middle is None:
+            return unclear
+        runs.extend((head + i, head + j, size) for i, j, size in middle)
+    runs.append((old_end, new_end, tail))
+    rows = bytearray()
+    for row in _diff_rows(old, new, runs):
+        rows.extend(row.encode())
+        if len(rows) > DIFF_MAX_BYTES:
+            break
+    if not rows:
+        return unclear
+    text, truncated = _capped_text(rows)
+    kept = sum(run[2] for run in runs)
+    return {
+        "path": path,
+        "status": status,
+        "added": len(new) - kept,
+        "removed": len(old) - kept,
+        "diff": text,
+        "truncated": truncated,
+    }
+
+
+_NET_DIFFS_KEPT_BYTES = 16 * 1024 * 1024
+_net_diffs: OrderedDict[tuple, dict] = OrderedDict()
+_net_diffs_bytes = 0
+_net_diffs_lock = threading.Lock()
+
+
+def _kept_bytes(change: dict) -> int:
+    return 512 + sys.getsizeof(change["path"]) + sys.getsizeof(change["diff"])
+
+
+def kept_net_file_diff(
+    path: str, before: Optional[bytes], after: Optional[bytes]
+) -> Optional[dict]:
+    """``net_file_diff``, kept for the same contents: a running chat asks for all of its files after
+    each tool call, and lines that moved take over a second to compare."""
+    global _net_diffs_bytes
+    if before == after:
+        return net_file_diff(path, before, after)
+    key = (path, *(data and hashlib.sha256(data).digest() for data in (before, after)))
+    with _net_diffs_lock:
+        change = _net_diffs.get(key)
+        if change is not None:
+            _net_diffs.move_to_end(key)
+            return dict(change)
+    change = net_file_diff(path, before, after)
+    if change is not None:
+        with _net_diffs_lock:
+            if key not in _net_diffs:
+                _net_diffs[key] = change
+                _net_diffs_bytes += _kept_bytes(change)
+            while _net_diffs_bytes > _NET_DIFFS_KEPT_BYTES:
+                _net_diffs_bytes -= _kept_bytes(_net_diffs.popitem(last = False)[1])
+        change = dict(change)
+    return change
 
 
 def _renamed_from(

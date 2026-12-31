@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 PDD checkpoints: detection, the without-heads refusal, and the stacked head bank against a direct port of
-ComfyUI's ``FinalLayer`` PDD math and a float64 oracle, per step (the last one included), through the real loader,
-under torch.compile, a CUDA graph replaying changing sigmas, and diffusers group offload.
-
-The model is a tiny random ``MiniMaxH3Transformer3DModel`` (no checkpoint, no network); the CUDA cases skip on a host
-without a GPU."""
-
 from __future__ import annotations
 
 import json
@@ -25,7 +18,7 @@ AUDIO_DIM = 32
 SHIFT_V, SHIFT_A = 12.0, 3.0
 
 
-# ── a direct port of ComfyUI's MiniMax-H3 PDD head math (comfy/ldm/minimax_h3/model.py) ──
+# Direct port of ComfyUI's PDD head math (comfy/ldm/minimax_h3/model.py).
 
 
 def comfy_time_shift_sigma(sigma, from_shift, to_shift):
@@ -59,7 +52,6 @@ def comfy_pdd_head(weight, bias, h, n, start, stop, flow_shift):
 
 
 def oracle_head(weight, bias, h, n, start, stop, flow_shift):
-    """The same blend entirely in float64 (weights, activations and the matmul)."""
     grid = torch.linspace(1.0, 0.0, n + 1, dtype = torch.float64)
     dt = (1.0 - flow_shift * grid / (1.0 + (flow_shift - 1.0) * grid)).diff()[start:stop]
     w = dt / dt.sum()
@@ -74,7 +66,7 @@ def oracle_head(weight, bias, h, n, start, stop, flow_shift):
 
 
 def comfy_simple_sigmas(steps, shift = SHIFT_V):
-    """ComfyUI's ``simple`` scheduler over ModelSamplingDiscreteFlow (1000 timesteps, multiplier 1000)."""
+    """ComfyUI's simple scheduler over ModelSamplingDiscreteFlow (1000 timesteps, multiplier 1000)."""
     t = torch.arange(1, 1001, dtype = torch.float32) / 1000.0
     table = shift * t / (1 + (shift - 1) * t)
     ss = len(table) / steps
@@ -111,9 +103,6 @@ def _state(
     return torch.tensor(
         [float(sigma), float(sigma_next), select, stream], dtype = torch.float64, device = device
     )
-
-
-# ── detection and refusal ──
 
 
 def _header(
@@ -211,7 +200,7 @@ def test_the_with_heads_file_passes_the_name_refusals():
     except (
         ValueError,
         ImportError,
-    ) as exc:  # later probes may refuse on this host; never a PDD refusal
+    ) as exc:  # Later probes may refuse on this host, but never for PDD.
         assert "PDD" not in str(exc) and "single .safetensors checkpoint" not in str(exc)
 
 
@@ -243,9 +232,6 @@ def test_the_default_grid_is_comfyuis_simple_schedule():
     assert len(sched.timesteps) == 8  # 8 model evaluations, as in ComfyUI
 
 
-# ── head selection and the blend, per step ──
-
-
 @pytest.mark.parametrize("steps", [8, 4, 6, 20])
 def test_head_selection_matches_comfyui_at_every_step(steps):
     sigmas = h3_sigmas(steps)
@@ -258,7 +244,7 @@ def test_head_selection_matches_comfyui_at_every_step(steps):
         assert picked == [k for k in range(max(start, 1), stop)], (steps, i)
         if steps == 8:
             assert (start, stop) == (4 * i, 4 * i + 4)
-    # the last step lands on sigma_next = 0 and spans to the end of the bank
+    # The last step lands on sigma_next = 0 and spans to the bank's end.
     last = comfy_span(sigmas[-2], sigmas, HEADS, SHIFT_V)
     assert float(sigmas[-1]) == 0.0 and last[1] == HEADS
 
@@ -285,7 +271,7 @@ def test_sigma_pair_comes_off_the_device_schedule_like_comfyui():
     sigmas = h3_sigmas(8)
     timestep = (1.0 - sigmas[:-1]).float()
     for i in range(8):
-        # three conditioning video rows pinned near clean, then the generated rows at this step
+        # Three conditioning video rows pinned near clean, then the generated rows.
         uniq = torch.unique(torch.tensor([float(timestep[i]), 0.999, 1.0]))
         rows_t = torch.tensor([0.999] * 3 + [float(timestep[i])] * 5 + [1.0] * 2)
         indices = torch.searchsorted(uniq, rows_t)
@@ -295,8 +281,6 @@ def test_sigma_pair_comes_off_the_device_schedule_like_comfyui():
         assert float(pair[1]) == float(sigmas[i + 1])
     assert float(pdd.h3_pdd_sigma_pair(uniq, indices, torch.arange(8), sigmas)[1]) == 0.0
 
-
-# ── the real denoiser: tiny random MiniMaxH3Transformer3DModel ──
 
 TINY = dict(
     num_attention_heads = 2,
@@ -477,9 +461,6 @@ def test_the_render_binding_finds_the_partition_and_sizes_the_grid():
     assert pdd.bind_h3_pdd_render(_Pipe(_tiny(heads = 1), _Sched(None)), SHIFT_V, SHIFT_A) == 0
 
 
-# ── the real loader: a ComfyUI-layout file built from the tiny model ──
-
-
 def _comfy_key(name):
     from core.inference.video_minimax_h3_comfy import _RENAMES
 
@@ -586,9 +567,6 @@ def test_a_without_heads_bake_is_refused_by_the_comfy_loader(tmp_path):
     assert isinstance(_load(plain, base).proj_out, torch.nn.Linear)
 
 
-# ── torch.compile and CUDA graphs ──
-
-
 def test_the_bank_compiles_with_no_graph_break_and_no_recompile_across_steps():
     import torch._dynamo as dynamo
 
@@ -670,8 +648,7 @@ def test_a_cuda_graph_of_the_denoiser_replays_with_changing_sigmas(monkeypatch):
         stats = dict(handle.stats)
     finally:
         handle.uninstall()
-    # one recording per distinct input shape (step 0's audio t equals its video t, so its timestep table is shorter);
-    # every other call is a replay with that step's sigmas
+    # One capture per input shape; step 0's timestep table is shorter as audio t equals video t.
     shapes = {tuple(_inputs("cuda", 1.0 - float(sigmas[i]))["timestep"].shape) for i in range(8)}
     assert stats["captures"] == len(shapes), stats
     assert stats["replays"] >= 16 - len(shapes) * 2, stats
@@ -679,7 +656,7 @@ def test_a_cuda_graph_of_the_denoiser_replays_with_changing_sigmas(monkeypatch):
     for k, out in enumerate(replayed):
         ref = eager[k % 8]
         assert torch.equal(out[0], ref[0]) and torch.equal(out[1], ref[1]), k
-    # the steps really differ: a graph that baked the first step's heads would repeat it
+    # A graph that baked in the first step's heads would repeat it.
     assert not torch.equal(eager[0][0], eager[7][0])
 
 
@@ -694,7 +671,7 @@ def test_the_denoiser_under_group_offload_matches_resident():
     for kind in ("leaf_level", "block_level"):
         model = _tiny()
         _bound(model)
-        # block_level as Studio's streamed H3 denoiser applies it (stream, record_stream, non_blocking)
+        # block_level uses the settings of Studio's streamed H3 denoiser.
         kwargs = (
             {"num_blocks_per_group": 1, "record_stream": True, "non_blocking": True}
             if kind == "block_level"
@@ -715,8 +692,7 @@ def test_the_denoiser_under_group_offload_matches_resident():
 
 
 def test_the_whole_pdd_denoiser_forward_compiles_fullgraph_without_recompiles():
-    """The pre-hook runs eager in ``Module.__call__`` (Studio compiles the forward / its repeated blocks, never the
-    call), so the compiled forward reads the step's sigmas as a tensor: one graph for every step."""
+    """The pre-hook runs eager, so the compiled forward reads each step's sigmas as a tensor."""
     import torch._dynamo as dynamo
 
     model = _tiny()
@@ -732,7 +708,7 @@ def test_the_whole_pdd_denoiser_forward_compiles_fullgraph_without_recompiles():
     dynamo.utils.counters.clear()
     model.__dict__["forward"] = torch.compile(model.forward, fullgraph = True, backend = "eager")
     with torch.no_grad():
-        # steps 1..7 share one input shape (step 0's timestep table is shorter, a different shape by design)
+        # Steps 1..7 share one input shape; step 0's timestep table is shorter.
         for i in range(1, 8):
             kw = _inputs("cpu", 1.0 - float(sigmas[i]), seed = i)
             out, ref = model(**kw), eager(**kw)
@@ -744,7 +720,7 @@ def test_the_whole_pdd_denoiser_forward_compiles_fullgraph_without_recompiles():
 
 
 def test_studio_regional_fullgraph_compile_keeps_the_pdd_hook_eager():
-    """Regional compile keeps the root eager, so the pre-hook (``is_inference()``, untraceable) stays out of fullgraph."""
+    """The pre-hook's is_inference() is untraceable, so it must stay out of fullgraph."""
     import torch._dynamo as dynamo
 
     model = _tiny()
@@ -782,7 +758,7 @@ def test_the_denoiser_under_model_cpu_offload_matches_resident():
 
 
 def test_a_bound_render_reads_the_schedule_the_pipeline_sets_afterwards():
-    """Studio binds the pipeline's scheduler before the call; the modular loop's set_timesteps runs inside it."""
+    """The modular loop calls set_timesteps inside the pipeline call, after Studio binds the scheduler."""
     diffusers = _diffusers()
     model = _tiny()
     scheduler = diffusers.MiniMaxH3Scheduler(shift = 1.0)
@@ -802,8 +778,7 @@ def test_a_bound_render_reads_the_schedule_the_pipeline_sets_afterwards():
 
 
 def test_a_second_render_can_rebind_a_bank_its_first_render_moved_in_inference_mode():
-    """The pipeline runs under inference_mode, so the first render's device move made pdd_state an inference tensor
-    and the second render's set_shifts (outside it) raised. A pdd_state left as an inference tensor is replaced too."""
+    """A move under inference_mode makes pdd_state an inference tensor, which set_shifts must replace."""
     bank = _bank()
     with torch.inference_mode():
         bank.pdd_state = bank.pdd_state.clone()
@@ -824,7 +799,6 @@ def test_a_second_render_can_rebind_a_bank_its_first_render_moved_in_inference_m
 
 
 def test_pdd_defaults_apply_only_to_minimax_h3():
-    """A Wan or Hunyuan checkpoint under a path naming "pdd" keeps its family defaults."""
     from core.inference.video_families import default_video_generation_params
 
     h3 = "/models/minimax_h3_ref2va_pruned_pdd_acc_8step_baked_with_heads_int8_convrot.safetensors"
@@ -836,7 +810,7 @@ def test_pdd_defaults_apply_only_to_minimax_h3():
         other, fallback = (50, 6.0), family = "hunyuanvideo-1.5"
     ) == (50, 6.0)
     assert default_video_generation_params(other, fallback = (50, 6.0)) == (50, 6.0)
-    # A stock H3 checkpoint in a folder named pdd keeps the stock recipe: only the file name decides.
+    # Only the file name decides, not a folder named pdd.
     stock = "/models/pdd/minimax_h3_fl2va_int8_convrot.safetensors"
     assert default_video_generation_params(stock, fallback = (30, 1.0), family = "minimax-h3") == (
         30,
@@ -870,7 +844,7 @@ def test_an_unreadable_xpu_counts_as_without_fp64(monkeypatch):
 
 
 def test_the_denoiser_never_puts_float64_on_a_device_without_it(monkeypatch):
-    """CUDA spoofed as an fp64-less XPU (float64 on it raises like Arc A-series): the blend still matches every step."""
+    """The spoofed XPU raises on device float64, like Arc A-series."""
     _cuda()
     from torch.utils._python_dispatch import TorchDispatchMode
     from torch.utils._pytree import tree_flatten

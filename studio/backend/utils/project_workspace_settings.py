@@ -15,6 +15,7 @@ from utils.account_context import OWNER, is_owner_context, run_as
 
 PROJECTS_HOME_SETTING_KEY = "projects_home"
 PROJECTS_HOME_HISTORY_SETTING_KEY = "projects_home_history"
+PROJECT_FOLDER_NAMES_SETTING_KEY = "project_folder_names"
 PROJECTS_HOME_ENV = "UNSLOTH_STUDIO_PROJECTS_HOME"
 _settings_lock = threading.RLock()
 
@@ -27,9 +28,7 @@ def _default_projects_home() -> Path:
 def _stored_settings() -> dict:
     from utils.paths.storage_roots import studio_db_path
 
-    # Resolving paths must not create a database during installation or a first launch.
-    # Only an absent database means defaults: permission/I/O errors must not silently
-    # reroute a new project or remove a private location from confinement.
+    # Only an absent DB means defaults; I/O errors must not reroute or unconfine projects.
     try:
         os.stat(run_as(OWNER, studio_db_path))
     except FileNotFoundError:
@@ -106,6 +105,7 @@ def _validate_projects_home(value: str) -> Path:
     from core.inference.tool_confinement import project_home_overlaps_tool_read_roots
     from core.inference.tools import shared_sandbox_root
     from storage.studio_db import contains_sensitive_path_component, is_denied_system_path
+    from utils.docker_data import lost_with_container
     from utils.hf_cache_settings import known_hf_cache_homes, known_hf_hub_caches
     from utils.paths.path_utils import is_network_or_device_path, is_path_within
     from utils.paths.storage_roots import (
@@ -113,6 +113,7 @@ def _validate_projects_home(value: str) -> Path:
         shared_tmp_root,
         studio_root,
     )
+    from utils.update_status import detect_install_source
 
     if is_network_or_device_path(value.strip()):
         raise ValueError("Choose a local projects folder.")
@@ -154,11 +155,20 @@ def _validate_projects_home(value: str) -> Path:
             raise ValueError(
                 "Choose a projects folder outside Unsloth's internal, account and model cache folders."
             )
-    # Deleting a project recursively removes its managed workspace. Nesting a new
-    # project's home there would also remove the new project's files.
+    # Deleting a project removes its workspace, including homes nested inside.
     for root in reserved_project_workspace_roots():
         if root and is_path_within(str(candidate), os.path.realpath(root), allow_root = True):
             raise ValueError("Choose a projects folder outside existing project workspaces.")
+    # The Studio data volume does not protect a custom folder elsewhere in the container.
+    if (
+        detect_install_source() == "docker"
+        and lost_with_container(str(candidate))
+        and not lost_with_container(str(_default_projects_home()))
+    ):
+        raise ValueError(
+            "Docker will lose this folder when the container is replaced. "
+            "Choose a folder on a persistent volume or use the default."
+        )
     try:
         with tempfile.NamedTemporaryFile(prefix = ".unsloth-write-test-", dir = candidate):
             pass

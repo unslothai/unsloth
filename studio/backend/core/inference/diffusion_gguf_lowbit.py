@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Torch dequant for GGUF IQ types diffusers lacks (IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS,
-IQ3_S), matching gguf-py op for op; types diffusers handles are never replaced;
-UNSLOTH_DIFFUSION_GGUF_LOWBIT_IQ=0 keeps the refusal."""
+"""Dequant for GGUF IQ types diffusers lacks, matching gguf-py op for op."""
 
 from __future__ import annotations
 
@@ -74,7 +72,7 @@ def _const(name: str, device: Any) -> Any:
 
 
 def prepare_lowbit_iq_tables(device: Any, *modules: Any) -> list:
-    """Build on ``device`` before compile so graphs hold a device constant; with ``modules``, only what their IQ weights need."""
+    """Call before compile so graphs hold a device constant."""
     try:
         import torch
 
@@ -107,7 +105,7 @@ def _shifts(values: tuple, like: Any) -> Any:
 
 
 def _words(raw: Any, width: int) -> Any:
-    """Little-endian ``width``-byte unsigned words of a uint8 tensor, as int64 (last dim / width words)."""
+    """``width``-byte little-endian unsigned words as int64."""
     b = raw.reshape(*raw.shape[:-1], -1, width).long()
     out = b[..., 0]
     for i in range(1, width):
@@ -310,7 +308,7 @@ _added: list = []
 
 
 def install_lowbit_iq(logger: Any = None) -> list:
-    """Add the missing IQ types to diffusers' table in place (the loader reads the same dict); never replaces one."""
+    """Edits diffusers' table in place because the loader reads the same dict; never replaces a type."""
     if not lowbit_iq_enabled():
         return []
     try:
@@ -345,7 +343,6 @@ def install_lowbit_iq(logger: Any = None) -> list:
 
 
 def uninstall_lowbit_iq() -> None:
-    """Take back exactly the types ``install_lowbit_iq`` added. Idempotent."""
     try:
         from diffusers.quantizers.gguf import utils as gguf_utils
     except Exception:  # noqa: BLE001

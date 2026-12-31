@@ -58,11 +58,11 @@ def _run(tmp_path, tp):
 def test_grpo_tensor_parallel_custom_rollout_matches_single_process(tmp_path):
     for name in ("datasets", "torch"):
         pytest.importorskip(name, reason = f"real GRPO training needs {name}")
-    # TRL 1.0+ passes rollout_func(prompts, trainer) outside vLLM; earlier releases have no such path.
+    # Only TRL 1.0+ calls rollout_func outside vLLM.
     pytest.importorskip("trl", minversion = "1.0.0")
     (single,) = _run(tmp_path, 1)
     a, b = _run(tmp_path, 2)
-    # TRL counts each tp rank as a data rank: buffered rollouts used to reach half the prompts.
+    # TRL counts each tp rank as a data rank.
     seen = sorted({p for event in single["rewards"] for p in event["pid"]})
     assert seen == list(range(8)), single["rewards"]
     for rank in (a, b):
@@ -75,3 +75,8 @@ def test_grpo_tensor_parallel_custom_rollout_matches_single_process(tmp_path):
             assert max(abs(x - y) for x, y in zip(got, want)) < 1e-5
         assert len(rank["weights"]) == len(single["weights"])
         assert max(abs(x - y) for x, y in zip(rank["weights"], single["weights"])) < 1e-5
+    if "tools" in single:  # both processes read the answers of the first one's tools
+        for rank in (a, b):
+            assert rank["tools"] == single["tools"], rank["tools"]
+        assert single["tools"][0] == ["answer of rank 0", "{'error': 'down'}"], single["tools"]
+        assert single["tools"][2][0].endswith("answer of rank 0")

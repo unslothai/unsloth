@@ -14,7 +14,7 @@ export type GpuRenderingNote =
   | { kind: "oldDriverWarning"; version: string }
   | { kind: "restartPending" };
 
-/** Notes shown under the GPU rendering row, in display order. */
+/** In display order. */
 export function gpuRenderingNotes(
   status: GpuRenderingStatus,
   selected: GpuRenderingSetting,
