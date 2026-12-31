@@ -59,6 +59,22 @@ class _Setup:
         self.blocks = self.tpn.moe_blocks_with_experts(self.model)
         self.items = ep_export._expert_items(self.model)
         self.shards = self._stacks()
+        params = (*self.ref.parameters(), *self.model.parameters())
+        self.built = [(p, p.detach().clone()) for p in params]
+
+    def spy_on_the_stacks(self):
+        """For each generation: whether it reads what a gather made for this test holds, bit for bit."""
+        call, equal, group = self.rollout._call, [], self.epn._mesh(self.model).get_group()
+
+        def spy(prior, args, kwargs, whole):
+            if whole:
+                fresh = [self.epn._gather_expert(p, group) for _, _, p in self.shards]
+                read = [m._parameters[n] for m, n, _ in self.shards]
+                equal.append(all(map(torch.equal, read, fresh)))
+            return call(prior, args, kwargs, whole)
+
+        self.rollout._call = spy
+        return equal
 
     def _stacks(self):
         return [(m, n, m._parameters[n]) for _, owners in self.items for m, n in owners]
@@ -73,6 +89,9 @@ class _Setup:
 
     def report(self, **found):
         with torch.no_grad():
+            # Weights that a case scaled up turn one rounding step into 3e-4 of the logits, those as built into 3e-7.
+            for p, built in self.built:
+                p.copy_(built)
             logits = [m(input_ids = torch.arange(1, 6)[None]).logits for m in (self.ref, self.model)]
         back = all(m._parameters[n] is p for m, n, p in self.shards)
         marks = any(self.epn._EP_WHOLE in b.__dict__ for b in self.blocks)
@@ -201,6 +220,7 @@ def _case_state_of_the_moment(rank, world, inference):
     _decode_graphs.release = lambda *a, **k: released.append(
         all(m._parameters[n] is p for m, n, p in s.shards)
     ) or release(*a, **k)
+    equal = s.spy_on_the_stacks()
     exchanged, sharded = [], s.epn._ep_experts
     s.epn._ep_experts = lambda *a: exchanged.append(1) or sharded(*a)
     same, alive, tables, first = [], [], [], s.generate(s.ref)
@@ -230,6 +250,7 @@ def _case_state_of_the_moment(rank, world, inference):
         tables = tables,
         released = released,
         exchanged = len(exchanged),
+        equal = equal,
     )
 
 
@@ -261,6 +282,7 @@ def _case_kept_experts(rank, world, event):
     hooks = [m.register_forward_hook(cache) for m in leaves.values()]
     places, release, released = [], _decode_graphs.release, []
     _decode_graphs.release = lambda *a, **k: released.append(len(places)) or release(*a, **k)
+    equal = s.spy_on_the_stacks()
     call, same, errors, trains = s.rollout._call, [], [], []
 
     def spy(prior, args, kwargs, whole):
@@ -307,6 +329,7 @@ def _case_kept_experts(rank, world, event):
         tables = len(places[0][1]),
         trains = all(t == trains[0] for t in trains) and len(trains[0]) > 0,
         released = released,
+        equal = equal,
     )
 
 
@@ -383,12 +406,14 @@ def test_each_generation_reads_the_experts_of_the_moment(inference):
         assert r["alive"] == r["tables"] == [0, 0, 0], r
         assert r["released"] == [True] * 3, r
         assert r["exchanged"] == 0, r
+        assert len(r["equal"]) >= 3 and all(r["equal"]), r
 
 
 @pytest.mark.parametrize("event", [None, "lost", "written", "export", "raises"])
 def test_the_next_rollout_uses_the_experts_of_the_last_one(event):
     for r in _spawn("_case_kept_experts", event = event):
         assert r["tables"] > 0 and r["trains"], r
+        assert len(r["equal"]) >= 4 and all(r["equal"]), r
         if event is None:
             assert r["same"] == [True] * 5 and not r["errors"], r
             assert r["stats"] == {
