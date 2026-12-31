@@ -124,6 +124,9 @@ trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(str(out / f"{name}_adapter"))
 if "vocab" in mode:
     model.save_pretrained(str(out / f"{name}_embeddings"), save_embedding_layers = True)
+if "merged" in mode:
+    model.save_pretrained_merged(str(out / f"{name}_merged"), tok, save_method = "merged_16bit")
+    trainer.save_model(str(out / f"{name}_after_adapter"))  # every process holds its own experts again
 logits = []
 if "logits" in mode:  # the trained model's, and in one process also those of the adapters named in TEST_ADAPTERS
     ids = torch.tensor([[1] + [(5 * i + (2 + i % 7) * j) % 120 + 4 for j in range(15)] for i in range(4)])

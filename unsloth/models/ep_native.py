@@ -1461,7 +1461,7 @@ def _apply_expert_parallel(model, mesh, preflight):
             if callable(level.__dict__.get("generate")) or hasattr(type(level), "generate"):
                 _sync_generate(level)
             _ep_save_entrypoints(level)
-            _ep_refuse_exports(level)  # a custom training loop never reaches ep_trainer_setup
+            _ep_exports(level)  # a custom training loop never reaches ep_trainer_setup
         names = [n for n, _ in _ep_params(level)]
         # Expert buffers are rank-local; DDP's broadcast from rank 0 would overwrite them.
         modules = {id(m): n for n, m in level.named_modules()}
@@ -1722,6 +1722,9 @@ def _sync_generate(level):
     level.generate = generate
 
 
+_EP_PRIOR = (
+    "_unsloth_ep_prior_methods"  # the level's own save_pretrained / push_to_hub (None: its class's)
+)
 _SAVING = []  # inside an expert parallel save_pretrained: inner saves write what they are given
 
 
@@ -1764,8 +1767,14 @@ def _ep_save_entrypoints(level):
             return result
 
         save_pretrained._unsloth_ep_save = True
+        level.__dict__.setdefault(_EP_PRIOR, {})["save_pretrained"] = level.__dict__.get(
+            "save_pretrained"
+        )
         level.save_pretrained = save_pretrained
     if callable(getattr(level, "push_to_hub", None)):
+        level.__dict__.setdefault(_EP_PRIOR, {}).setdefault(
+            "push_to_hub", level.__dict__.get("push_to_hub")
+        )
 
         def push_to_hub(*args, **kwargs):
             raise NotImplementedError(_EP_PUSH_REFUSAL)
@@ -2562,11 +2571,14 @@ def _load_rank_optimizer(
         optimizer.load_state_dict(_adapt_torchao_adam(inner, saved))
 
 
-def _refuse(what):
-    def refused(*args, **kwargs):
-        raise NotImplementedError(f"Unsloth: {what} is not supported under expert parallel.")
+def _export(level, what, prior):
+    @functools.wraps(prior)
+    def export(*args, **kwargs):
+        from .ep_export import ep_collective
+        return ep_collective(level, what, lambda: prior(*args, **kwargs))
 
-    return refused
+    export._unsloth_ep_export = True
+    return export
 
 
 _EP_EXPORTS = (
@@ -2578,14 +2590,12 @@ _EP_EXPORTS = (
 )
 
 
-def _ep_refuse_exports(level):
-    """Merged, GGUF and torchao exports read all weights, which no EP rank holds."""
+def _ep_exports(level):
+    """These read all weights, and a rank holds its own experts only: called on every rank, rank 0 writes."""
     for attr in _EP_EXPORTS:
         prior = getattr(level, attr, None)
-        if callable(prior) and not getattr(prior, "_unsloth_ep_refused", False):
-            refused = _refuse(attr)
-            refused._unsloth_ep_refused = True
-            setattr(level, attr, refused)
+        if callable(prior) and not getattr(prior, "_unsloth_ep_export", False):
+            setattr(level, attr, _export(level, attr, prior))
 
 
 _MODEL_INIT_REFUSAL = (
@@ -2910,5 +2920,5 @@ def ep_trainer_setup(trainer):
     trainer._load_best_model = ep_load_best_model
     trainer._load_optimizer_and_scheduler = ep_load_optimizer_and_scheduler
     for level in _levels(model):
-        _ep_refuse_exports(level)
+        _ep_exports(level)
     return True
