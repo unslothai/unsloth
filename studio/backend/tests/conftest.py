@@ -30,6 +30,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import types
 from pathlib import Path
 
@@ -942,14 +943,22 @@ def _no_sandbox_mover_outlives_its_test(monkeypatch):
     _drain_sandbox_movers()
 
 
+_REAL_WAITS = tuple((cls, cls.wait) for cls in (threading.Condition, threading.Event))
+
+
 @pytest.fixture(autouse = True)
 def _no_token_count_outlives_its_test(monkeypatch):
     yield
-    usage_cap = sys.modules.get("core.inference.usage_cap")
-    if usage_cap is not None:
+    ledger = getattr(sys.modules.get("core.inference.usage_cap"), "_ledger", None)
+    if ledger is None or not ledger._threads:
+        return
+    with pytest.MonkeyPatch.context() as real:
+        # Some tests make every wait raise, and their patches are still in place here.
+        for cls, wait in _REAL_WAITS:
+            real.setattr(cls, "wait", wait)
         # Twice: a call cancelled while it opens books its refund from the ledger thread.
         for _ in range(2):
-            usage_cap._ledger.submit(lambda: None).result(timeout = 30)
+            ledger.submit(lambda: None).result(timeout = 30)
 
 
 @pytest.fixture(autouse = True)
