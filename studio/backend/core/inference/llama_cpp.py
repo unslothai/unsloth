@@ -19069,6 +19069,7 @@ class _PromptFreeFloor(NamedTuple):
     sets: tuple = ()
     low_rest: bool = False
     min_fit_target: int = 0
+    # (free MiB, tokens per MiB above it): from this context on no expert cache fits
     cacheless_ctx: Optional[tuple] = None
 
 
@@ -21686,6 +21687,7 @@ _PROMPT_FREE_FLOORS = (
             ((0, 13 * 1024), "f16", False, False, 1024, 384, ()),
             # Four micro-batches of a prompt in one graph need up to 113 MiB, two 32 to 49: with 32 most ran alone.
             ((0, 7 * 1024), None, False, True, 896, 240, ((_LM_GROW_ENV, "112"),)),
+            # Above 8 GB a chat that grew to 32K tokens lost 13%.
             ((7 * 1024, 8 * 1024), None, False, True, 912, 240, ((_LM_GROW_ENV, "112"),)),
             ((0, 1 << 20), None, False, False, 912, 240, ((_LM_GROW_ENV, "32"),)),
         )
