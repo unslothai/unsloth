@@ -6298,6 +6298,16 @@ _torch_spec_with_extra() {
 }
 
 _install_torch_default_index() {
+    # ROCm 7 torch has no metadata file on PyTorch's index, and the server often sends uv all 6 GB when it asks for a part:
+    # downloaded twice. --no-deps needs no metadata; the install below keeps this torch, or does it all if this failed.
+    if [ $# -eq 0 ]; then
+        case "${_torch_index_leaf:-}" in
+            rocm*)
+                _pinned_attempt "install PyTorch" uv pip install --python "$_VENV_PY" --no-deps \
+                    "$(_torch_spec_with_extra "$TORCH_CONSTRAINT")" --default-index "$TORCH_INDEX_URL" || true
+                ;;
+        esac
+    fi
     if [ -n "$_PREV_TORCH_PIN" ]; then
         _itdi_base="${_PREV_TORCH_PIN#torch==}"
         _itdi_minor="${_itdi_base#*.}"

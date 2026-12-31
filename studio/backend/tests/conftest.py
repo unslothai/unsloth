@@ -31,6 +31,7 @@ import shutil
 import socketserver
 import sys
 import tempfile
+import threading
 import types
 from pathlib import Path
 
@@ -954,6 +955,36 @@ def _no_sandbox_mover_outlives_its_test(monkeypatch):
     _drain_sandbox_movers()
     yield
     _drain_sandbox_movers()
+
+
+_REAL_WAITS = tuple((cls, cls.wait) for cls in (threading.Condition, threading.Event))
+
+
+@pytest.fixture(autouse = True)
+def _no_token_count_outlives_its_test(monkeypatch):
+    yield
+    ledger = getattr(sys.modules.get("core.inference.usage_cap"), "_ledger", None)
+    if ledger is None or not ledger._threads:
+        return
+    with pytest.MonkeyPatch.context() as real:
+        # Some tests make every wait raise, and their patches are still in place here.
+        for cls, wait in _REAL_WAITS:
+            real.setattr(cls, "wait", wait)
+        # Twice: a call cancelled while it opens books its refund from the ledger thread.
+        for _ in range(2):
+            ledger.submit(lambda: None).result(timeout = 30)
+
+
+@pytest.fixture(autouse = True)
+def _no_idle_gc_outlives_its_test():
+    """A media load collects garbage a moment later, which would stop a later test for a second."""
+    yield
+    settle = sys.modules.get("core.inference.diffusion_gc_settle")
+    if settle is not None and settle._STATE[0]:
+        with settle._LOCK:
+            settle._STATE[0] = False
+            if settle._HOLD[0] == 0:
+                settle._give_threshold_back_locked()
 
 
 @pytest.fixture(autouse = True)
