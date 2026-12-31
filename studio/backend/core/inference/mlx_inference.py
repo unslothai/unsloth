@@ -15,7 +15,7 @@ import threading
 import time
 import weakref
 from collections import Counter, OrderedDict
-from contextlib import ExitStack, closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from typing import Optional, Generator
 from core.inference.worker import RowRefused
 from core.inference.lfm3_speech import (
@@ -6949,6 +6949,7 @@ _PROMPT_SPEED_MIN_TOKENS = 512
 class MLXInferenceBackend:
     _last_generation_stats = None
     _prompt_speed = None
+    _resumed_from = None
 
     @property
     def last_generation_stats(self):
@@ -6968,10 +6969,38 @@ class MLXInferenceBackend:
         if tokens >= longest and speed > 0:
             self._prompt_speed = (tokens, speed)
 
-    def _reads_again_quickly(self, items):
+    def _reads_again_quickly(
+        self,
+        items,
+        known = 0,
+    ):
         if not items or not self._prompt_speed:
             return False
-        return max(len(i[1]) for i in items) / self._prompt_speed[1] < slot_save_min_read_s()
+        tokens = max(len(i[1]) for i in items) - known
+        return tokens / self._prompt_speed[1] < slot_save_min_read_s()
+
+    def _resumed_save_still_serves(self, kept):
+        if (
+            self._resumed_from is None
+            or not os.path.isdir(self._resumed_from[0]["dir"])
+            or self._resumed_from[0]["fingerprint"] != self._resume_fingerprint()
+        ):
+            return False
+        for name, items in kept:
+            if not items or self._reads_again_quickly(items):
+                continue
+            key, tokens = max(items, key = lambda i: len(i[1]))[:2]
+            known = max(
+                (
+                    len(saved)
+                    for store, saved_key, saved in self._resumed_from[1]
+                    if (store, saved_key) == (name, key) and list(tokens[: len(saved)]) == saved
+                ),
+                default = 0,
+            )
+            if not self._reads_again_quickly(items, known):
+                return False
+        return True
 
     def __init__(self):
         self.models = {}
@@ -7142,6 +7171,9 @@ class MLXInferenceBackend:
         try:
             # llama-slots' bounds: a cap, and 1 GiB of disk left after it.
             free = shutil.disk_usage(directory).free
+            if self._resumed_from is not None:
+                with suppress(OSError), os.scandir(self._resumed_from[0]["dir"]) as old:
+                    free += sum(file.stat().st_size for file in old)
             fits = lambda total: total <= _resume_save_max_bytes() and free >= total + (1 << 30)
             for held, replays in ((True, True), (True, False), (False, True), (False, False)):
                 kept = [
@@ -7155,6 +7187,13 @@ class MLXInferenceBackend:
                         "MLX prompt cache: not saved, the model reads the chat again quickly"
                     )
                     return None
+                if self._resumed_save_still_serves(kept) and any(items for _, items in kept):
+                    logger.info("MLX prompt cache: not written again, the last save still serves")
+                    own = ("engine", "dir", "fingerprint", "window", "slots")
+                    # The caller owns the files again: a second save must not name them too.
+                    (saved, _), self._resumed_from = self._resumed_from, None
+                    manifest = {key: saved[key] for key in own}
+                    return {**manifest, "prompt_speed": self._prompt_speed}
                 kept = [
                     (
                         name,
@@ -7170,6 +7209,9 @@ class MLXInferenceBackend:
             else:
                 logger.debug("MLX prompt cache: nothing to save fits the save budget")
                 return None
+            if self._resumed_from is not None:
+                shutil.rmtree(self._resumed_from[0]["dir"], ignore_errors = True)
+                self._resumed_from = None
             slots = []
             for store_name, items in kept:
                 for index, (key, tokens, entries, replay) in enumerate(items):
@@ -7210,6 +7252,7 @@ class MLXInferenceBackend:
             logger.info("MLX prompt cache: the saved context belongs to another load; not restored")
             return 0
         restored = 0
+        chats = []
         if self._prompt_speed is None:
             self._prompt_speed = manifest.get("prompt_speed")
         with self._generation_lock:
@@ -7240,6 +7283,8 @@ class MLXInferenceBackend:
                 else:
                     store.store(key, tokens, entries, replay = bool(slot.get("replay")), lineage = True)
                 restored += 1
+                chats.append((slot["store"], key, list(tokens)))
+        self._resumed_from = (dict(manifest), chats) if chats else None
         return restored
 
     def _release_vlm_snapshots(self):
@@ -8581,6 +8626,7 @@ class MLXInferenceBackend:
 
         self.active_model_name = model_name
         self._prompt_speed = None
+        self._resumed_from = None
         self._reasoning_budget = -1 if reasoning_budget is None else int(reasoning_budget)
         self._reasoning_budget_message = reasoning_budget_message or ""
         try:
