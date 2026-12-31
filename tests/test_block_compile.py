@@ -4050,9 +4050,16 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     ):
         monkeypatch.delenv(key, raising = False)
     monkeypatch.delitem(sys.modules, "unsloth.models._utils", raising = False)
+    hidden = torch.zeros(1, 3, 4)
+    for recomputed, all_layers, leaves in ((4, 4, 2), (5, 5, 0), (2, 4, 2), (2, 5, 0)):
+        model = [layer(n >= all_layers - recomputed) for n in range(all_layers)]
+        M._set_block_peers(model)
+        for item in model:
+            M._experts_outside(item, hidden)
+        assert sum(map(outside, model)) == leaves, (recomputed, all_layers)
+    monkeypatch.setattr(M, "_KEEP_BASE_MIN_SHARE", 0.0)
     layers = [layer(), layer(), layer(False), layer(), layer()]
     M._set_block_peers(layers)
-    hidden = torch.zeros(1, 3, 4)
     assert M._kept_bytes_per_layer(layers[0], layers[0].mlp.experts, hidden) == 240
     for item in layers:
         M._experts_outside(item, hidden)
@@ -4083,6 +4090,17 @@ def test_keep_base_experts_leave_the_block_only_where_the_budget_keeps_them(monk
     for item in split[:2]:
         M._experts_outside(item, hidden)
     assert [outside(item) for item in split[:2]] == [True, True]
+    monkeypatch.setattr(M, "_KEEP_BASE_MIN_SHARE", 0.5)
+    for here, leaves in ((2, 2), (5, 0)):
+        split = [layer() for _ in range(here + 4)]
+        for item in split[here:]:
+            item.mlp.experts.gate_up_proj = Params4bit(
+                torch.zeros(48, 1, device = "meta"), requires_grad = False
+            )
+        M._set_block_peers(split)
+        for item in split[:here]:
+            M._experts_outside(item, hidden)
+        assert sum(map(outside, split)) == leaves, here
     kept = layer(False)
     M._set_block_peers([kept])
     M._experts_outside(kept, hidden)
