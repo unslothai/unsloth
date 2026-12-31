@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -206,14 +207,22 @@ def h3_default_file(
     return _h3_pick(names, task)
 
 
+def _ltx2_q4(pick: Optional[str], names: Iterable[str]) -> Optional[str]:
+    """LTX-2's UD-Q2_K_XL leads the general order, but keeps the prompt and sound layers in 2 bits."""
+    if not re.search(r"(^|[/\\])ltx-2-19b-\w+-UD-Q2_K_XL\.gguf$", pick or "", re.IGNORECASE):
+        return pick
+    wanted = re.sub(r"UD-Q2_K_XL", "Q4_K_M", pick, flags = re.IGNORECASE).lower()
+    return next((name for name in names if name.lower() == wanted), pick)
+
+
 def default_for_this_pc(
     pick: Optional[str],
     names: Iterable[str],
     repo_id: Optional[str] = None,
 ) -> Optional[str]:
-    if not pick or not _h3_task_of(pick):
-        return pick
     names = list(names)
+    if not pick or not _h3_task_of(pick):
+        return _ltx2_q4(pick, names)
     return (
         h3_default_file(names, "fl2va", repo_id)
         or h3_default_file(names, "ref2va", repo_id)
@@ -240,8 +249,6 @@ def _is_denoiser_name(path: str, h3_task: Optional[str]) -> bool:
 
 
 def _first_split_shard_only(names: Iterable[str]) -> list[str]:
-    import re
-
     shard = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
     out = []
     for name in names:
@@ -268,7 +275,7 @@ def pick_default_denoiser(
     if h3 := h3_default_file(names, h3_task, repo_id):
         return h3
     scope = default_gguf_scope(names, repo_id)
-    return pick_best_gguf(list(scope)) or pick_best_gguf(names)
+    return _ltx2_q4(pick_best_gguf(list(scope)) or pick_best_gguf(names), names)
 
 
 def _local_names(root: Path) -> list[str]:
