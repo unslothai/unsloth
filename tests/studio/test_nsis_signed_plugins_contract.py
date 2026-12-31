@@ -77,3 +77,12 @@ def test_the_unsigned_language_plugin_is_packed_only_with_the_language_question(
         assert lines.count(macro) == 1
         at = lines.index(macro)
         assert (lines[at - 1], lines[at + 1]) == (guard, "!endif"), macro
+
+
+def test_the_webview2_setup_runs_from_the_folder_that_nsis_deletes(template: str) -> None:
+    code = [line for line in template.splitlines() if not line.strip().startswith((";", "#"))]
+    assert not [line for line in code if "$TEMP" in line]
+    section = template[template.index("Section WebView2") :]
+    assert section.index("InitPluginsDir") < section.index("$PLUGINSDIR\\MicrosoftEdge")
+    # Quoted: the folder can hold a space, and Windows would try the part before it first.
+    assert """ExecWait '"$6" ${WEBVIEW2INSTALLERARGS} /install' $1""" in section

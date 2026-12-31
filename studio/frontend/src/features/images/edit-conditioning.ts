@@ -191,8 +191,32 @@ function isIdeogram46(family: string | null | undefined): boolean {
   return (family ?? "").trim().toLowerCase() === "ideogram-4.6";
 }
 
+/** An edit comes back at the picture's exact size; one with a side under 256 px is enlarged first. */
+export function ideogram46OutputSize(width: number, height: number): { width: number; height: number } {
+  const short = Math.min(width, height);
+  if (short >= MIN_DIM || Math.max(width, height) > 6 * short) return { width, height };
+  const scale = MIN_DIM / short;
+  return { width: Math.round(width * scale), height: Math.round(height * scale) };
+}
+
+/** Omitted, the model decides; it restores only an edit that keeps the source's size. */
+export function snapbackRequest(wanted: boolean, shownDefault: boolean, modelRestores: boolean): boolean | undefined {
+  return wanted === shownDefault && wanted === modelRestores ? undefined : wanted;
+}
+
+export function editOutputSize(
+  sizing: EditSizing,
+  source: { width: number; height: number } | null,
+  rendered: { width: number; height: number },
+  family: string | null | undefined,
+): { width: number; height: number } {
+  if (sizing !== "source" || !source || !isIdeogram46(family)) return rendered;
+  return ideogram46OutputSize(source.width, source.height);
+}
+
 /** Mirrors diffusion_ideogram4_6.reference_snap_size; the backend reads it as no size given. */
-export function ideogram46SourceSize(width: number, height: number): { width: number; height: number } {
+export function ideogram46SourceSize(sourceWidth: number, sourceHeight: number): { width: number; height: number } {
+  const { width, height } = ideogram46OutputSize(sourceWidth, sourceHeight);
   const m = 32;
   const scale = Math.min(1, Math.sqrt((4096 * 4096) / Math.max(1, width * height)));
   return {

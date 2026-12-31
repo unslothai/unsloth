@@ -293,6 +293,28 @@ def test_engine_prediction_runs_off_the_event_loop(client, monkeypatch, post):
     assert on_loop and not any(on_loop)
 
 
+def test_download_plan_reads_as_a_plan_and_prepares_the_load_as_a_load(client, monkeypatch):
+    import core.inference.diffusion_engine_router as engine_router
+    from core.inference.media_plan import _MEDIA_PLAN
+    from utils import torch_warmup
+
+    seen = {}
+
+    def predict(fam, **kwargs):
+        seen["plan"] = _MEDIA_PLAN.get()
+        return "diffusers"
+
+    monkeypatch.setattr(engine_router, "predict_engine", predict)
+    monkeypatch.setattr(
+        torch_warmup,
+        "warm_media_imports_on_page_open",
+        lambda **_kwargs: seen.setdefault("warm", _MEDIA_PLAN.get()),
+    )
+    body = dict(model_path = "unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z-image-turbo-Q4_K_S.gguf")
+    assert _post_download_plan(client, **body).status_code == 200
+    assert seen == {"plan": True, "warm": False}
+
+
 def test_download_plan_names_the_engine_its_files_are_for(client, monkeypatch):
     import core.inference.diffusion_engine_router as engine_router
 
@@ -383,6 +405,25 @@ def test_an_edit_is_kept_beside_its_original_under_the_users_words(client):
     assert kept["sources"] == {"init": {"id": made["id"]}}
     assert client.post(url, json = {**copy, "source_image_id": "x"}).json()["sources"] is None
     assert client.post(url, json = {**copy, "image": "not a picture"}).status_code == 400
+
+
+def test_extend_recipe_keeps_the_sides_and_percent(client):
+    from core.inference.remote_unsloth_images import peer_body
+    from models.inference import DiffusionGenerateRequest
+
+    _post_load(client, model_path = "unsloth/Z-Image-Turbo")
+    choice = dict(percent = 45, left = True, right = False, top = False, bottom = True)
+    ask = dict(prompt = "more sky", workflow = "outpaint", init_image = "built", mask_image = "area")
+    assert "extend_canvas" not in peer_body(DiffusionGenerateRequest(**ask, extend_canvas = choice))
+    made = _post_generate(client, **ask, extend_canvas = choice).json()["images"][0]
+    assert made["workflow"] == "outpaint" and made["extend_canvas"] == choice
+    assert (
+        client.get("/api/inference/images/gallery").json()["images"][0]["extend_canvas"] == choice
+    )
+    assert _post_generate(client, **ask).json()["images"][0]["extend_canvas"] is None
+    invalid = [dict(percent = 1), dict(percent = 21), dict(left = False, bottom = False)]
+    for change in invalid:
+        assert _post_generate(client, **ask, extend_canvas = choice | change).status_code == 422
 
 
 def test_gallery_serve_refuses_unowned_id(client):
@@ -654,6 +695,19 @@ def test_generate_legacy_batch_still_records_the_base_seed_and_size(client):
     assert all(i["batch_seed"] == 5 for i in images)
     assert all(i["batch_size"] == 3 for i in images)
     assert [i["batch_index"] for i in images] == [0, 1, 2]
+
+
+@pytest.mark.parametrize("endpoint", ["generate", "queue"])
+@pytest.mark.parametrize(
+    "given", [{}, {"init_image": "i"}, {"mask_image": "m"}, {"init_image": "i", "mask_image": ""}]
+)
+def test_outpaint_without_both_pictures_is_refused(client, endpoint, given):
+    response = client.post(
+        f"/api/inference/images/{endpoint}",
+        json = {"prompt": "a wider view", "workflow": "outpaint", **given},
+    )
+    assert response.status_code == 422
+    assert "outpaint needs init_image" in response.text
 
 
 def test_generate_request_rejects_zero_denoise_strength():
@@ -1897,6 +1951,23 @@ def test_images_info_lists_every_family(client):
     est = sample["estimated_resident_gb"]
     assert est["int8"] < est["bf16"]
     assert est["nvfp4"] < est["int8"]
+
+
+def test_model_tools_names_what_each_model_can_run(client):
+    ids = [
+        "unsloth/Qwen-Image-2.1-GGUF",
+        "unsloth/Z-Image-Turbo-GGUF",
+        "unsloth/flux-3-image-klein-GGUF",
+        "someone/SeedVR2-GGUF",
+    ]
+    resp = client.post("/api/inference/images/model-tools", json = {"repo_ids": ids})
+    assert resp.status_code == 200
+    models = resp.json()["models"]
+    redraws = {"img2img", "upscale", "inpaint", "outpaint"}
+    assert set(models[ids[0]]) == {"txt2img", "reference", "edit"}
+    assert set(models[ids[1]]) == {"txt2img"} | redraws
+    assert redraws < set(models[ids[2]])
+    assert ids[3] not in models
 
 
 def test_status_passes_through_resolved(client, monkeypatch):

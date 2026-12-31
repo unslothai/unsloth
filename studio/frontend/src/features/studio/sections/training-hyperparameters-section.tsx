@@ -26,6 +26,9 @@ import {
   OPTIMIZER_OPTIONS,
 } from "@/config/training";
 import {
+  evalStepsForField,
+  evalStepsFromField,
+  shownWarmupSteps,
   trainerHooksSupported,
   trainsOnGguf,
   useTrainingConfigStore,
@@ -124,7 +127,7 @@ export function TrainingHyperparametersSection({
       batchSize: state.batchSize,
       gradientAccumulation: state.gradientAccumulation,
       weightDecay: state.weightDecay,
-      warmupSteps: state.warmupSteps,
+      warmupSteps: shownWarmupSteps(state),
       saveSteps: state.saveSteps,
       saveTotalLimit: state.saveTotalLimit,
       asyncCheckpoint: state.asyncCheckpoint,
@@ -404,9 +407,11 @@ export function TrainingHyperparametersSection({
                 step="0.01"
                 min="0.0"
                 max="1.0"
-                value={store.evalSteps}
+                value={evalStepsForField(store.evalSteps)}
                 onChange={(event) =>
-                  store.setEvalSteps(Number(event.target.value))
+                  store.setEvalSteps(
+                    evalStepsFromField(Number(event.target.value)),
+                  )
                 }
                 className="w-28 font-mono"
               />

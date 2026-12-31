@@ -972,6 +972,15 @@ def _save_pretrained_gguf(
     inner_model = self[0].auto_model
     if hasattr(inner_model, "_orig_mod"):
         inner_model = inner_model._orig_mod
+    architectures = getattr(getattr(inner_model, "config", None), "architectures", None) or ()
+    if (
+        getattr(self, "_unsloth_fast_encoder", False)
+        and hasattr(inner_model, "merge_and_unload")
+        and any(name.endswith("ForMaskedLM") for name in architectures)
+    ):
+        # The saver's merge copies the base's config: llama.cpp converts RobertaModel, not RobertaForMaskedLM.
+        dtype = self._dtype if isinstance(self._dtype, torch.dtype) else torch.float16
+        inner_model = _copy_sentence_encoder_for_merge(inner_model, dtype)
     # The GGUF saver reads the load's remote-code consent off the model it converts.
     if getattr(self, "_unsloth_trust_remote_code", False) is True:
         try:
@@ -1779,8 +1788,13 @@ class FastSentenceTransformer(FastModel):
                     return tokenizer
                 return original_tokenizer_from_pretrained(*args, **kwargs)
 
+            trained_length = None
+
             def return_existing_processor(*args, **kwargs):
+                nonlocal trained_length
                 if is_requested_model_name(args, kwargs):
+                    # Sentence Transformers 6 hands the saved length to the tokenizer instead of keeping it.
+                    trained_length = kwargs.get("model_max_length")
                     return tokenizer
                 return original_processor_from_pretrained(*args, **kwargs)
 
@@ -1895,6 +1909,12 @@ class FastSentenceTransformer(FastModel):
                 max_seq_length = tokenizer.model_max_length
             else:
                 max_seq_length = 512
+
+            # Cap the default at the trained length: the decoder's context may far exceed it.
+            if has_modules_json:
+                length = trained_length or getattr(transformer_module, "max_seq_length", None)
+                if type(length) is int and length > 0:
+                    max_seq_length = min(length, max_seq_length or length)
 
         transformer_module.max_seq_length = max_seq_length
         config_keys = list(getattr(transformer_module, "config_keys", []) or [])

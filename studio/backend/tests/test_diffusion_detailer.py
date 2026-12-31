@@ -1271,6 +1271,26 @@ def test_route_passes_sd_controls_submitted_negative_and_account(monkeypatch):
     assert (controls.prompt_weighting, controls.clip_skip, controls.cfg_rescale) == (False, 2, 0.7)
     assert controls.variation_seed is None and not controls.variation_strength
     assert captured["negative_prompt"] == "blurry" and captured["account"] == "acct-1"
+    result["negative_prompt"] = "smudges"
+    for named, sent in ((None, "smudges"), ("", "")):
+        asked = request.model_copy(update = {"negative_prompt": named})
+        routes._run_detailer(_Backend(), asked, result, enhancement, det.DetailerSettings())
+        assert captured["negative_prompt"] == sent
+    status = {
+        **_Backend().status(),
+        "default_negative_prompt": "text, watermark",
+        "default_negative_prompt_workflows": ["txt2img"],
+    }
+    monkeypatch.setattr(_Backend, "status", lambda self: status)
+    unnamed = request.model_copy(update = {"negative_prompt": None})
+    for made, sent in (
+        ({"workflow": "txt2img"}, "text, watermark"),
+        ({"workflow": "img2img"}, ""),
+        ({"workflow": "txt2img", "hires": {"scale": 2}}, ""),
+    ):
+        picture = {**result, "negative_prompt": None, **made}
+        routes._run_detailer(_Backend(), unnamed, picture, enhancement, det.DetailerSettings())
+        assert captured["negative_prompt"] == sent
 
 
 def test_a_low_denoise_still_schedules_one_inpaint_timestep(monkeypatch):

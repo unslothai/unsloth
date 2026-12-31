@@ -5134,6 +5134,21 @@ def _unsloth_rollout_share(self, rows):
     return one.expand(-1, copies, *one.shape[2:]).reshape(rows.shape)
 
 
+def _unsloth_extend_rollout_log(self, columns, key, rows):
+    """The completion table takes one copy of world-gathered rows; equal answers of one rank all stay."""
+    copies = _unsloth_rollout_copies(self)
+    world = self.accelerator.num_processes
+    if copies > 1 and rows and len(rows) % world == 0:
+        local = len(rows) // world
+        rows = [row for i, row in enumerate(rows) if i // local % copies == 0]
+        # TRL sizes the window for every rank, so the previous step's rows would stay in it.
+        replicas = 1 if self.accelerator.split_batches else world // copies
+        size = self.args.per_device_train_batch_size * self.args.steps_per_generation * replicas
+        if columns[key].maxlen is not None and size < columns[key].maxlen:
+            columns[key] = type(columns[key])(columns[key], maxlen = size)
+    columns[key].extend(rows)
+
+
 def _unsloth_keep_shared_rng(self):
     """Called before the rewards. Context parallel broadcasts its shuffled batch, so it needs no state."""
     if (
@@ -5154,6 +5169,83 @@ def _unsloth_shuffle_like_peers(self):
         return None
     torch.set_rng_state(shared)
     return own
+
+
+def _unsloth_same_tool_results(
+    self,
+    results,
+    failures,
+    blocks = True,
+):
+    """Tensor parallel peers build one conversation: they all read the answers the first one got from its tools."""
+    if not getattr(self, "_unsloth_tensor_parallel", False) or _unsloth_own_rollouts(self):
+        return results, failures
+    from types import SimpleNamespace
+
+    from unsloth.context_parallel import _broadcast_from_group_root
+    from unsloth.models.tp_native import _tp_meshes
+
+    mesh = _tp_meshes(self.model)[0]
+    if mesh is None or mesh.size() == 1:
+        return results, failures
+
+    def as_text(value):  # what TRL writes into the message; content blocks (images) stay lists
+        return value if blocks and isinstance(value, list) else str(value)
+
+    if mesh.get_local_rank() == 0:
+        results = [
+            (row[0], as_text(row[1]))
+            if isinstance(row, tuple)
+            else [(name, as_text(value)) for name, value in row]
+            for row in results
+        ]
+    return _broadcast_from_group_root(
+        (results, failures), SimpleNamespace(group = mesh.get_group()), self.accelerator.device
+    )
+
+
+_TOOL_ANSWER_LOOPS = (
+    # Grouped (GRPO of TRL 1.20+): the answers of all rows are there before the first message.
+    (
+        r"^([ \t]*)for idx in range\(len\(idxs_with_tool\)\):\n(?:\1[ \t]+\S.*\n|[ \t]*\n)*?"
+        r"\1[ \t]+for name, result in tool_call_results\[idx\]:",
+        "tool_call_results",
+        "tool_call_results",
+    ),
+    # Row by row (TRL 0.28+).
+    (
+        r"^([ \t]*)for name, result in tool_call_results:",
+        "tool_call_results",
+        "tool_call_results",
+    ),
+    # Call by call (TRL 0.26 and 0.27).
+    (
+        r'^([ \t]*)tool_message = \{"role": "tool", "name": name, "content": str\(result\)\}',
+        "((name, result),)",
+        "[(name, result)]",
+    ),
+)
+
+
+def grpo_trainer_tp_tool_results(function_name, function):
+    """A loop of another shape stays as TRL wrote it."""
+    if (
+        function_name != "_tool_call_loop"
+        or "_unsloth_same_tool_results(" in function
+        or "tool_failure_count = 0" not in function
+    ):
+        return function
+    blocks = "" if "isinstance(result, list)" in function else ", blocks = False"
+    for loop, target, answers in _TOOL_ANSWER_LOOPS:
+        found = list(re.finditer(loop, function, re.MULTILINE))
+        if len(found) == 1:
+            start = found[0].start()
+            return (
+                f"{function[:start]}{found[0].group(1)}{target}, tool_failure_count = "
+                f"_unsloth_same_tool_results(self, {answers}, tool_failure_count{blocks})\n"
+                f"{function[start:]}"
+            )
+    return function
 
 
 def grpo_trainer_tp_rollout_statistics(function_name, function):
@@ -5188,6 +5280,15 @@ def grpo_trainer_tp_rollout_statistics(function_name, function):
     )
     if function_name != "_generate_and_score_completions":
         return function
+    table, found = re.subn(
+        r"^([ \t]+)(self\._logs(?:\[\"(?:rewards|extra)\"\])?)\[([^\]\n]+)\]\.extend\((.+)\)$",
+        r"\1_unsloth_extend_rollout_log(self, \2, \3, \4)",
+        function,
+        flags = re.MULTILINE,
+    )
+    # Every column or none: log() fails on columns of unequal length.
+    if found == len(re.findall(r"self\._logs\b[^\n]*\.extend\(", function)):
+        function = table
     for rows in ("rewards", "advantages", "rewards_per_func[:, i]"):
         one = f"_unsloth_rollout_copy(self, {rows})"
         function = function.replace(f"nanstd({rows})", f"nanstd({one})")
@@ -5203,6 +5304,7 @@ for _trainer in ("grpo_trainer", "rloo_trainer"):
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_pipeline_peers))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_copy))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_rollout_share))
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_extend_rollout_log))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_keep_shared_rng))
     RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_shuffle_like_peers))
     RL_FUNCTIONS[_trainer].append(grpo_trainer_tp_rollout_statistics)
@@ -5619,6 +5721,11 @@ def trainer__tool_call_loop(function_name, function):
 
 RL_FUNCTIONS["grpo_trainer"].append(trainer__tool_call_loop)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
+# After the rewrite that runs the async tools of all rows together, which must see TRL's own loop.
+RL_PRE_ITEMS["distillation_trainer"].append(inspect.getsource(_unsloth_own_rollouts))
+for _trainer in ("grpo_trainer", "distillation_trainer"):
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_same_tool_results))
+    RL_FUNCTIONS[_trainer].append(grpo_trainer_tp_tool_results)
 
 
 # TRL 0.26-1.14.0 vLLM server keeps only prompts[::num_generations], so tool regen needs num_generations=1.
@@ -6133,6 +6240,12 @@ def _unsloth_vllm_tuner_groups(model):
 
 def _unsloth_vllm_peft_merge_out_of_place(base, layers):
     """Runs PEFT's own merge on copies of the base tensors; the live parameters keep their exact bytes."""
+    from unsloth.models.lora_merge import onloaded_tensors
+    with onloaded_tensors(base):  # else the merge writes into a layer in RAM or on disk
+        return _unsloth_vllm_peft_merge_of_copies(base, layers)
+
+
+def _unsloth_vllm_peft_merge_of_copies(base, layers):
     params = list(base.parameters(recurse = False))
     originals = [param.data for param in params]
     fp8 = base.__dict__.get("_unsloth_fp8_lora")
@@ -12178,6 +12291,49 @@ def gkd_trainer_prepare_teacher(function_name, function):
 
 
 RL_FUNCTIONS["gkd_trainer"].append(gkd_trainer_prepare_teacher)
+
+
+def _unsloth_teacher_head_beside_student(trainer, teacher_head, student_head):
+    device = student_head.weight.device
+    weight = teacher_head.weight
+    # Offloaded weights are on meta: TRL's own error names that better than a failed copy.
+    if weight.device == device or weight.is_meta or student_head.weight.is_meta:
+        return teacher_head
+    copies = trainer.__dict__.setdefault("_unsloth_teacher_head_copies", {})
+    if teacher_head not in copies:
+        from types import SimpleNamespace
+
+        bias = getattr(teacher_head, "bias", None)
+        print(
+            f"Unsloth: the teacher ends on {weight.device}, so its output head "
+            f"({weight.nbytes / 2**30:.2f} GiB) is copied to the student's {device}."
+        )
+        copies[teacher_head] = SimpleNamespace(
+            weight = weight.detach().to(device),
+            bias = None if bias is None else bias.detach().to(device),
+        )
+    return copies[teacher_head]
+
+
+def distillation_trainer_teacher_on_other_card(function_name, function):
+    # device_map = "auto" (TRL's default for a teacher given by name) spreads the teacher over all visible cards.
+    head = r"\n([ \t]*)teacher_lm_head = unwrapped_teacher\.get_output_embeddings\(\)[^\n]*\n"
+    heads = list(re.finditer(head, function))
+    if len(heads) != 1 or "student_lm_head = " not in function[: heads[0].start(1)]:
+        return function
+    aligned = re.compile(r"\n([ \t]*)with align_module_device\(teacher_lm_head\):[^\n]*\n").search(
+        function, heads[0].end() - 1
+    )
+    found = aligned or heads[0]
+    indent = found.group(1) + ("    " if aligned else "")
+    lines = f"{indent}teacher_lm_head = _unsloth_teacher_head_beside_student(self, teacher_lm_head, student_lm_head)\n"
+    if "teacher_hidden_states.to(teacher_lm_head.weight.device)" not in function:
+        lines += f"{indent}teacher_hidden_states = teacher_hidden_states.to(teacher_lm_head.weight.device)\n"
+    return function[: found.end()] + lines + function[found.end() :]
+
+
+RL_FUNCTIONS["distillation_trainer"].append(distillation_trainer_teacher_on_other_card)
+RL_PRE_ITEMS["distillation_trainer"].append(inspect.getsource(_unsloth_teacher_head_beside_student))
 
 
 def gkd_trainer_compute_loss(function_name, function):

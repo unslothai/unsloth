@@ -6,6 +6,7 @@
 import contextlib
 import functools
 import os
+import types
 
 import torch
 import weakref
@@ -25,6 +26,10 @@ _STATE_KEYS = ("state1", "state2")
 # gnorm_vec holds the last 100 squared gradient norms of this rank's shard; unorm_vec is for max_unorm > 0.
 _AUX_KEYS = {"gnorm_vec": 100, "unorm_vec": 1}
 _GNORM_UNSEEDED = "_unsloth_gnorm_vec_unseeded"
+_TWIN = "_unsloth_one_card_twin"
+_NO_OVERRIDES = types.SimpleNamespace(
+    index2config = {}, pid2config = {}, module_weight_config_triple = ()
+)
 _TORCH_ADAM_KEYS = {"state1": "exp_avg", "state2": "exp_avg_sq"}
 
 
@@ -452,6 +457,23 @@ def _quantize_blocks(padded, sorted_code, min_code):
     return best_index.long(), best_scale
 
 
+def _launch_for(optimizer, base):
+    """What steps all weights of a plain `base` optimizer in one launch, or None."""
+    adam = issubclass(base, _bnb_base_classes()[0])
+    if _is_stand_in():
+        from bitsandbytes.optim.optimizer import _multi_tensor_launch
+        return _multi_tensor_launch if adam else getattr(base, "_step_all", None)
+    if not adam:
+        return None
+    try:
+        from ..optimizers.own_8bit import multi_tensor_launch
+    except Exception:
+        return None
+    params = (p for group in optimizer.param_groups for p in group["params"])
+    device = next((p.device for p in params if p.device.type == "cuda"), None)
+    return multi_tensor_launch(device) if device is not None else None
+
+
 class _LocalShardMixin:
     _unsloth_fsdp2_local_shards = True
 
@@ -471,6 +493,86 @@ class _LocalShardMixin:
             # Flat CUDA/XPU kernels share an absmax slot between EMAs when numel % 256 != 0: keep 32-bit.
             config["min_8bit_size"] = tensor.numel() + 1
         return config
+
+    def _carry_v_floor(self, group, p, gindex, pindex, state, alias):
+        """`alias` steps with the same floor under its second moment as p."""
+        own = _v_floor_module(p)
+        if own is None:
+            import sys
+            if (
+                sys.modules.get("unsloth.optimizers.own_8bit") is not None
+                and torch.is_tensor(state.get("state1"))
+                and state["state1"].dtype == torch.uint8
+                and callable(getattr(self, "get_config", None))
+                and gindex < len(getattr(self, "param_groups", ()))
+                and pindex < len(self.param_groups[gindex].get("params", ()))
+            ):
+                self.get_config(gindex, pindex, group)
+                own = _v_floor_module(p)
+        if own is not None:
+            own._mark_v_floor(alias)
+
+    def _step_in_one_launch(self):
+        """Steps the local shards of all weights like one card's weights. False: nothing changed."""
+        own = vars(self)
+        if (
+            torch.compiler.is_compiling()  # no launch takes it, and trying adds a graph break
+            or any(k in own for k in ("update_step", "init_state", "get_config"))
+            # Overrides of the state's kind (32-bit embeddings) are settled once the state exists.
+            or any(
+                set(override) - {"optim_bits", "min_8bit_size"}
+                for known in (self.mng.index2config, self.mng.pid2config)
+                for override in known.values()
+            )
+        ):
+            return False
+        base = next(c for c in type(self).__mro__ if not issubclass(c, _LocalShardMixin))
+        launch = _launch_for(self, base)
+        if launch is None:
+            return False
+        DTensor = _dtensor_class()
+        groups, states, empty, aliases = [], {}, [], []
+        try:
+            for gindex, group in enumerate(self.param_groups):
+                members = []
+                for pindex, p in enumerate(group["params"]):
+                    if p.grad is None:
+                        continue
+                    if len(self.state[p]) == 0:
+                        self.init_state(group, p, gindex, pindex)
+                    state, local = self.state[p], _local(p, DTensor)
+                    if local is None:
+                        members.append(p)
+                        states[p] = state
+                        continue
+                    if local.numel() == 0:
+                        empty.append(state)
+                        continue
+                    if not local.is_contiguous() or _GNORM_UNSEEDED in state:
+                        return False
+                    alias = _shard_alias(local)
+                    alias.grad = _local_grad(p.grad, DTensor).detach()
+                    aliases.append(alias)
+                    self._carry_v_floor(group, p, gindex, pindex, state, alias)
+                    members.append(alias)
+                    states[alias] = state
+                groups.append({**group, "params": members})
+            # Keeps the launch's plans; own attributes (options, code maps) are this optimizer's.
+            twin = own.get(_TWIN)
+            if twin is None:
+                twin = own[_TWIN] = object.__new__(base)
+            vars(twin).update({k: v for k, v in own.items() if k != _TWIN})
+            twin.param_groups, twin.state = groups, states
+            # Its positions skip weights: an override found by position would hit another weight.
+            twin.mng = _NO_OVERRIDES
+            if not launch(twin):
+                return False
+        finally:
+            for alias in aliases:
+                alias.grad = None
+        for state in empty:
+            state["step"] += 1
+        return True
 
     def _shard_call(
         self,
@@ -501,21 +603,7 @@ class _LocalShardMixin:
             alias.grad = _local_grad(p.grad, DTensor).detach()
         self.state[alias] = state
         if method == "update_step":
-            own = _v_floor_module(p)
-            if own is None:
-                import sys
-                if (
-                    sys.modules.get("unsloth.optimizers.own_8bit") is not None
-                    and torch.is_tensor(state.get("state1"))
-                    and state["state1"].dtype == torch.uint8
-                    and callable(getattr(self, "get_config", None))
-                    and gindex < len(getattr(self, "param_groups", ()))
-                    and pindex < len(self.param_groups[gindex].get("params", ()))
-                ):
-                    self.get_config(gindex, pindex, group)
-                    own = _v_floor_module(p)
-            if own is not None:
-                own._mark_v_floor(alias)
+            self._carry_v_floor(group, p, gindex, pindex, state, alias)
         try:
             if step is not None:
                 return step(plain, group, alias, gindex, pindex)
@@ -544,6 +632,10 @@ class _LocalShardMixin:
         # Unsloth's stand-in keeps paged state in GPU memory: no prefetch to wait for.
         paged = bool(getattr(self, "is_paged", False)) and not _is_stand_in()
         fence = paged or _off_default_stream(self)
+        if self._step_in_one_launch():
+            if fence:
+                _sync_device(next(p for group in self.param_groups for p in group["params"]))
+            return loss
         p = None
         for gindex, group in enumerate(self.param_groups):
             for pindex, p in enumerate(group["params"]):
@@ -832,6 +924,7 @@ class _LocalShardMixin:
         **kwargs,
     ):
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
+        vars(self).pop(_TWIN, None)  # its launch plans hold the old state
         saved_groups = state_dict["param_groups"]
         torch.optim.Optimizer.load_state_dict(self, {"state": {}, "param_groups": saved_groups})
         # Resolve Trainer's per-module overrides (FP32 embeddings) before init_state allocates state.

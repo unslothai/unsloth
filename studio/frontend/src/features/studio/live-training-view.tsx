@@ -77,6 +77,7 @@ export function LiveTrainingView(): ReactElement {
       projectName: state.projectName,
       trainingMethod: state.trainingMethod,
       modelType: state.modelType,
+      isEmbeddingModel: state.isEmbeddingModel,
     })),
   );
 
@@ -101,7 +102,7 @@ export function LiveTrainingView(): ReactElement {
     const attempts = fetchAttempt?.jobId === jobId ? fetchAttempt.count : 0;
     const controller = new AbortController();
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    getTrainingRun(jobId, controller.signal)
+    getTrainingRun(jobId, controller.signal, { metrics: false })
       .then((detail) => {
         setFetchedRunConfig({
           jobId,
@@ -159,6 +160,9 @@ export function LiveTrainingView(): ReactElement {
       runConfigOverride?.trainingMethod ?? config.trainingMethod ?? "",
     isDecision:
       runConfigOverride?.isDecision ?? config.modelType === "decision",
+    isEmbedding:
+      runConfigOverride?.isEmbedding ??
+      (config.isEmbeddingModel || config.modelType === "embeddings"),
     lossHistory: runtime.lossHistory,
     lrHistory: runtime.lrHistory,
     gradNormHistory: runtime.gradNormHistory,

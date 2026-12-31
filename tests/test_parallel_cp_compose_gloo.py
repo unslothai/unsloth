@@ -887,9 +887,9 @@ def _case_train(
         original_shard = cpm.ContextParallelManager._ulysses_shard
 
         def recorded_shard(self, inputs):
-            packed_seen.append(
-                [int(x) for x in torch.as_tensor(inputs["packed_seq_lengths"]).tolist()]
-            )
+            lengths = inputs.get("packed_seq_lengths")
+            if lengths is not None:
+                packed_seen.append([int(x) for x in torch.as_tensor(lengths).tolist()])
             return original_shard(self, inputs)
 
         cpm.ContextParallelManager._ulysses_shard = recorded_shard
@@ -1312,13 +1312,80 @@ def test_cp_x_tp_from_unsloth_parallel_matches_one_process(world, flag, bs, ref_
         _close(res, ref, what = (flag, rank), state_atol = _STATE_ATOL[arch])
 
 
-@pytest.mark.parametrize("flag", ["pp=2,cp=2", "pp=2,tp=2,cp=2"])
-def test_cp_x_pp_is_refused_by_the_registry_before_the_split(flag):
-    world = 8 if "tp" in flag else 4
-    for res in _spawn("train", world, {"UNSLOTH_PARALLEL": flag}, bs = 2, cp = 2, sft_cp = False):
-        error = res.get("error") or ""
-        assert "cp x pp" in error and "Instead:" in error, error or res["losses"]
-        assert res.get("stage") is None
+_CP_PP_RUNS = {
+    "lora": {},
+    "ga1": dict(ga = 1),
+    "pack": dict(packed = "pack"),
+    "padfree": dict(packed = "padfree"),
+}
+
+
+@_CP_TP_ARCHES
+@pytest.mark.parametrize(
+    "world, flag, bs, ref_bs",
+    [
+        (4, "pp=2,cp=2", 2, 2),
+        (8, "pp=2,cp=2", 2, 4),
+        (8, "pp=2,tp=2,cp=2", 2, 2),
+    ],
+    ids = ["pp2_cp2", "pp2_dp2_cp2", "pp2_cp2_tp2"],
+)
+def test_cp_x_pp_matches_one_process(world, flag, bs, ref_bs, arch):
+    ref = _ref(ref_bs, arch = arch)
+    results = _spawn(
+        "train", world, {"UNSLOTH_PARALLEL": flag}, bs = bs, cp = 2, sft_cp = False, arch = arch
+    )
+    _check_cp_pp(results, ref, (flag, arch), "tp=2" in flag)
+
+
+@pytest.mark.parametrize("run", ["ga1", "pack", "padfree"])
+def test_cp_x_pp_runs_match_one_process(run):
+    kw = dict(_CP_PP_RUNS[run])
+    bs = 1 if "packed" in kw else 2
+    ref = _ref(bs, **kw)
+    results = _spawn("train", 4, {"UNSLOTH_PARALLEL": "pp=2,cp=2"}, bs = bs, cp = 2, sft_cp = False, **kw)
+    _check_cp_pp(results, ref, run, False)
+
+
+def _check_cp_pp(results, ref, what, tp):
+    layers = {}
+    for rank, res in enumerate(results):
+        assert "error" not in res, (what, rank, res.get("error"), res.get("trace"))
+        assert "pp 2" in res["layout"] and "cp 2" in res["layout"], res["layout"]
+        assert res["is_tp"] == tp and res["stage"] == rank // (len(results) // 2)
+        assert res["ulysses_calls"] > 0, (what, rank)
+        assert res["stage"] or max(res["seen_lengths"]) <= SEQ // 2, (what, res["seen_lengths"])
+        layers.setdefault(res["stage"], set()).update(res["grads"])
+        _close(res, ref, what = (what, rank), state_atol = 1e-5)
+    assert layers[0] | layers[1] == set(ref["grads"]) and not layers[0] & layers[1]
+
+
+@_CP_TP_ARCHES
+@pytest.mark.skipif(
+    tuple(int(x) for x in torch.__version__.split("+")[0].split(".")[:2]) < (2, 13),
+    reason = "block compile cells need torch >= 2.13 (the registry runs them eager below)",
+)
+def test_cp_x_pp_block_compile_matches_one_process(arch):
+    from unsloth.utils.compile_counters import not_above
+
+    ref, single = _ref(2, arch = arch), _ref(2, arch = arch, compile = True)
+    env = {"UNSLOTH_PARALLEL": "pp=2,cp=2"}
+    results = _spawn("train", 4, env, bs = 2, cp = 2, sft_cp = False, compile = True, arch = arch)
+    for rank, res in enumerate(results):
+        assert "error" not in res, (rank, res.get("error"), res.get("trace"))
+        assert res["compiled_classes"] and res["blocks_compiled"] > 0, res["compiled_classes"]
+        assert res["compile"]["unique_graphs"] > 0, res["compile"]
+        assert not not_above(res["compile"], single["compile"]), (res["compile"], single["compile"])
+        _close(res, ref, what = (arch, rank), state_atol = 1e-5)
+
+
+def test_cp_x_pp_evaluation_matches_one_process():
+    ref = _ref(2, eval_only = True)
+    for res in _spawn(
+        "train", 4, {"UNSLOTH_PARALLEL": "pp=2,cp=2"}, bs = 2, cp = 2, sft_cp = False, eval_only = True
+    ):
+        assert "error" not in res, res.get("trace")
+        assert res["eval_loss"] == pytest.approx(ref["eval_loss"], rel = 1e-5)
 
 
 # Mirrors the registry's BLOCK_COMPILE_TORCH without importing unsloth.
@@ -1559,6 +1626,17 @@ def test_dense_qwen3_under_cp_matches_one_process():
         _close(res, ref, what = ("qwen3", rank))
 
 
+def _needs_expert_lora(ref):
+    """target_modules = "all-linear" reaches fused experts from PEFT 0.20 on: these tests compare their gradients."""
+    from packaging.version import Version
+
+    if any(".experts." in k and "lora_" in k for k in ref["grads"]):
+        return
+    peft = importlib.metadata.version("peft")
+    assert Version(peft) < Version("0.20"), sorted(ref["grads"])
+    pytest.skip(f"PEFT {peft} puts no LoRA on fused experts here")
+
+
 # transformers 4.x per-expert MoE modules are refused under cp.
 _TRANSFORMERS_MAJOR = int(importlib.metadata.version("transformers").split(".")[0])
 _cp_moe_needs_fused_experts = pytest.mark.skipif(
@@ -1582,6 +1660,8 @@ _cp_moe_needs_fused_experts = pytest.mark.skipif(
 def test_moe_under_data_and_context_parallel_matches_one_process(mode, world, env, cp):
     ref = _ref(2 * world // cp, arch = "qwen3_moe", mode = mode)
     assert not ref["output_router_logits"]
+    if mode == "lora" and _TRANSFORMERS_MAJOR >= 5:
+        _needs_expert_lora(ref)
     results = _spawn("train", world, env, bs = 2, cp = cp, arch = "qwen3_moe", mode = mode)
     _same_rows(results, ref, what = (mode, world, env, cp))
     for rank, res in enumerate(results):
@@ -1649,9 +1729,9 @@ def test_moe_with_router_aux_loss_under_cp_is_refused(config_flag):
     ):
         error = res.get("error") or ""
         if _TRANSFORMERS_MAJOR < 5 and not config_flag:
-            assert "does not support sparse MoE layers with per-expert modules" in error, (
-                error or res["losses"]
-            )
+            assert (
+                "per-expert modules" in error and "pip install -U transformers, or drop cp" in error
+            ), error or res["losses"]
             continue
         assert "MoE x pp / cp" in error and "router_aux_loss_coef = 0.0" in error, (
             error or res["losses"]
@@ -1784,6 +1864,8 @@ def test_cp_with_native_fsdp2_and_unsloth_checkpointing_matches_one_process(env,
 )
 def test_moe_under_cp_with_unsloth_checkpointing_matches_one_process(mode, world, env, gc):
     ref = _ref(2 * world // 2, arch = "qwen3_moe", mode = mode)
+    if mode == "lora":
+        _needs_expert_lora(ref)
     results = _spawn("train", world, env, bs = 2, cp = 2, arch = "qwen3_moe", mode = mode, gc = gc)
     _same_rows(results, ref, what = (mode, world, env, gc))
     for rank, res in enumerate(results):

@@ -211,7 +211,6 @@ import type {
   ResearchWebsitePolicy,
 } from "../types/research";
 import {
-  CHAT_GPU_MEMORY_MODE_KEY,
   CHAT_SPECULATIVE_TYPE_KEY,
 } from "./chat-runtime-keys";
 import { useExternalProvidersStore } from "./external-providers-store";
@@ -228,7 +227,6 @@ import {
 } from "../lib/engine-launch-fields";
 
 export {
-  CHAT_GPU_MEMORY_MODE_KEY,
   CHAT_SPECULATIVE_TYPE_KEY,
 } from "./chat-runtime-keys";
 
@@ -978,7 +976,6 @@ const MIRRORED_SETTINGS = {
   ragOcrScanned: { storageKey: CHAT_RAG_OCR_KEY, ...BOOLEAN_SETTING },
   ragCaptionFigures: { storageKey: CHAT_RAG_CAPTION_KEY, ...BOOLEAN_SETTING },
   speculativeType: { storageKey: CHAT_SPECULATIVE_TYPE_KEY, ...STRING_SETTING },
-  gpuMemoryMode: { storageKey: CHAT_GPU_MEMORY_MODE_KEY, ...STRING_SETTING },
   expandQuantizations: {
     storageKey: CHAT_EXPAND_QUANTIZATIONS_KEY,
     ...BOOLEAN_SETTING,
@@ -3363,26 +3360,6 @@ export function saveSpeculativeType(value: string | null): void {
   }
 }
 
-export function readPersistedGpuMemoryMode(): "auto" | "manual" {
-  return loadString(CHAT_GPU_MEMORY_MODE_KEY, "auto") === "manual" ? "manual" : "auto";
-}
-
-export function saveGpuMemoryMode(value: "auto" | "manual"): void {
-  persistLoadDerivedSetting(
-    CHAT_GPU_MEMORY_MODE_KEY,
-    value,
-    useChatRuntimeStore.getState().gpuMemoryMode === value,
-  );
-}
-
-/** Only non-diffusion GGUF: others report "auto" and must not clobber the preference. */
-export function persistGpuMemoryModeOnLoad(
-  resp: { is_gguf?: boolean; is_diffusion?: boolean },
-  mode: "auto" | "manual",
-): void {
-  if (resp.is_gguf && !resp.is_diffusion) saveGpuMemoryMode(mode);
-}
-
 export { GPU_LAYERS_AUTO } from "../lib/gpu-placement";
 
 function largestRemainder(shares: number[], total: number): number[] {
@@ -4211,8 +4188,7 @@ type ScalarSettingKey =
   | "expandQuantizations"
   | "showAllQuantizations"
   | "fitOnDeviceOnly"
-  | "speculativeType"
-  | "gpuMemoryMode";
+  | "speculativeType";
 
 type PresetHydrationVersions = {
   customPresets: number;
@@ -4267,7 +4243,6 @@ const SCALAR_SETTING_KEYS = [
   "showAllQuantizations",
   "fitOnDeviceOnly",
   "speculativeType",
-  "gpuMemoryMode",
 ] as const satisfies readonly ScalarSettingKey[];
 
 const locallyRememberedModels = new Set<string>();
@@ -5944,6 +5919,7 @@ function unloadedModelState() {
     supportsBuiltinImageGeneration: false,
     supportsBuiltinWebFetch: false,
     kvCacheDtype: null,
+    gpuMemoryMode: "auto" as const,
     mlxKvQuant: null,
     loadedMlxKvQuantRequested: null,
     mlxKvQuantReason: null,
@@ -6010,7 +5986,6 @@ function unloadedModelState() {
     disableVision: false,
     loadedVisionDisabledByUser: null,
     loadedVisionNeedsGpu: false,
-    gpuMemoryMode: readPersistedGpuMemoryMode(),
     loadedGpuMemoryMode: null,
     loadedCpuFallback: false,
     gpuLayers: GPU_LAYERS_AUTO,

@@ -1461,7 +1461,7 @@ def _apply_expert_parallel(model, mesh, preflight):
             if callable(level.__dict__.get("generate")) or hasattr(type(level), "generate"):
                 _sync_generate(level)
             _ep_save_entrypoints(level)
-            _ep_refuse_exports(level)  # a custom training loop never reaches ep_trainer_setup
+            _ep_exports(level)  # a custom training loop never reaches ep_trainer_setup
         names = [n for n, _ in _ep_params(level)]
         # Expert buffers are rank-local; DDP's broadcast from rank 0 would overwrite them.
         modules = {id(m): n for n, m in level.named_modules()}
@@ -1722,6 +1722,7 @@ def _sync_generate(level):
     level.generate = generate
 
 
+_EP_PRIOR = "_unsloth_ep_prior_methods"
 _SAVING = []  # inside an expert parallel save_pretrained: inner saves write what they are given
 
 
@@ -1764,8 +1765,14 @@ def _ep_save_entrypoints(level):
             return result
 
         save_pretrained._unsloth_ep_save = True
+        level.__dict__.setdefault(_EP_PRIOR, {})["save_pretrained"] = level.__dict__.get(
+            "save_pretrained"
+        )
         level.save_pretrained = save_pretrained
     if callable(getattr(level, "push_to_hub", None)):
+        level.__dict__.setdefault(_EP_PRIOR, {}).setdefault(
+            "push_to_hub", level.__dict__.get("push_to_hub")
+        )
 
         def push_to_hub(*args, **kwargs):
             raise NotImplementedError(_EP_PUSH_REFUSAL)
@@ -2562,11 +2569,17 @@ def _load_rank_optimizer(
         optimizer.load_state_dict(_adapt_torchao_adam(inner, saved))
 
 
-def _refuse(what):
-    def refused(*args, **kwargs):
-        raise NotImplementedError(f"Unsloth: {what} is not supported under expert parallel.")
+def _export(level, what, prior):
+    @functools.wraps(prior)
+    def export(*args, **kwargs):
+        from .ep_export import ep_collective
 
-    return refused
+        save = sys.modules.get("unsloth.save")
+        in_place = save and save._is_in_place_merge(prior, args, kwargs)
+        return ep_collective(level, what, lambda: prior(*args, **kwargs), in_place)
+
+    export._unsloth_ep_export = True
+    return export
 
 
 _EP_EXPORTS = (
@@ -2578,14 +2591,11 @@ _EP_EXPORTS = (
 )
 
 
-def _ep_refuse_exports(level):
-    """Merged, GGUF and torchao exports read all weights, which no EP rank holds."""
+def _ep_exports(level):
     for attr in _EP_EXPORTS:
         prior = getattr(level, attr, None)
-        if callable(prior) and not getattr(prior, "_unsloth_ep_refused", False):
-            refused = _refuse(attr)
-            refused._unsloth_ep_refused = True
-            setattr(level, attr, refused)
+        if callable(prior) and not getattr(prior, "_unsloth_ep_export", False):
+            setattr(level, attr, _export(level, attr, prior))
 
 
 _MODEL_INIT_REFUSAL = (
@@ -2849,13 +2859,15 @@ def ep_trainer_setup(trainer):
     def ep_load_from_checkpoint(resume_from_checkpoint, model_ = None):
         refuse_other_reference(trainer, resume_from_checkpoint)
         if mode_of(resume_from_checkpoint) == "portable":
-            portable_resume.portable_load_weights(
-                model, resume_from_checkpoint, lambda saved: _float32_lora_for(model, saved)
-            )
+            with portable_resume.rescored_reference(trainer):
+                portable_resume.portable_load_weights(
+                    model, resume_from_checkpoint, lambda saved: _float32_lora_for(model, saved)
+                )
         else:
             payload = rank_payload(resume_from_checkpoint, weights = True)
             _load_rank_weights(model, resume_from_checkpoint, payload)
             staged[resume_from_checkpoint] = {"optimizer": payload["optimizer"]}
+            portable_resume.restore_reference_adapter(trainer, resume_from_checkpoint)
 
     def ep_load_optimizer_and_scheduler(checkpoint):
         # On the saved layout the rank state is authoritative: an older checkpoint's optimizer.pt is rank 0's only.
@@ -2881,6 +2893,7 @@ def ep_trainer_setup(trainer):
                     trainer.optimizer, _tpn()._resume_torch_load(path)
                 )
             )
+        portable_resume.load_entropy_control(trainer, checkpoint)
         return None
 
     if getattr(trainer.args, "load_best_model_at_end", False) and getattr(
@@ -2907,5 +2920,5 @@ def ep_trainer_setup(trainer):
     trainer._load_best_model = ep_load_best_model
     trainer._load_optimizer_and_scheduler = ep_load_optimizer_and_scheduler
     for level in _levels(model):
-        _ep_refuse_exports(level)
+        _ep_exports(level)
     return True

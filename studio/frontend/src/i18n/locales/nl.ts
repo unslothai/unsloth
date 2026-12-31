@@ -3284,7 +3284,7 @@ export const nl = {
           "Een GGUF ophalen die in een API-verzoek wordt genoemd en nog niet is gedownload. Iedereen met een API-sleutel kan dan schijfruimte en bandbreedte gebruiken.",
         idleUnload: "Automatisch ontladen bij inactiviteit",
         idleUnloadDescription:
-          "VRAM vrijmaken na dit aantal seconden inactiviteit. 0 houdt het model geladen, minimaal 60.",
+          "VRAM vrijmaken na dit aantal seconden inactiviteit. Het volgende bericht laadt het model opnieuw. 0 houdt het model geladen, minimaal 60.",
         idleSecondsAriaLabel:
           "Seconden tot automatisch ontladen bij inactiviteit",
         mediaEnable: "Afbeeldings- en videomodel wisselen per verzoek",
@@ -3298,8 +3298,6 @@ export const nl = {
           "Seconden tot automatisch ontladen bij inactiviteit voor afbeelding en video",
         mediaIdlePaused:
           "Gepauzeerd zolang Model in GPU-geheugen houden aan staat.",
-        idleNeedsEnable: "Schakel eerst Model wisselen per verzoek in.",
-        idleActiveViaEnv: "Actief via UNSLOTH_MODEL_IDLE_TTL.",
         loadError:
           "Kan de instellingen voor automatisch van model wisselen niet laden.",
         saveError:
@@ -3647,18 +3645,20 @@ export const nl = {
         descriptionCpu:
           "Lichte installatie (GGUF). Er is geen ondersteunde GPU gevonden, dus de volledige installatie voegt training op de CPU toe.",
         action: "Upgraden naar volledige installatie",
+        enableFast: "Snelle generatie inschakelen",
         confirmTitle: "PyTorch moet worden geïnstalleerd",
         confirmDescription:
-          "Training, export, video en snelle beeldgeneratie hebben PyTorch nodig, dat 5 GB schijfruimte inneemt.",
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt.",
         confirmDescriptionCpu:
           "Training op de CPU van deze computer heeft PyTorch nodig, dat 5 GB schijfruimte inneemt. Het is veel trager dan op een grafische kaart.",
         runCommand: "Sluit Unsloth af en voer dit uit op de computer waarop het is geïnstalleerd:",
         modelTitle: "Dit model heeft PyTorch nodig",
-        modelDescription: "PyTorch neemt 5 GB schijfruimte in. De GGUF-versie werkt zonder.",
+        modelDescription:
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt. De GGUF-versie werkt zonder.",
         modelDescriptionNoGguf:
-          "PyTorch neemt 5 GB schijfruimte in. Dit model heeft geen GGUF-versie.",
+          "4x snellere video- en beeldgeneratie, training en export hebben PyTorch nodig, dat 5 GB schijfruimte inneemt. Dit model heeft geen GGUF-versie.",
         useGguf: "GGUF gebruiken",
-        installPyTorch: "PyTorch installeren",
+        install: "Installeren",
         keywords:
           "volledige installatie upgraden installeren installatietype alleen chat gguf training trainen finetunen fine-tune pytorch torch export exporteren video afbeeldingen genereren safetensors",
       },
@@ -4299,7 +4299,7 @@ export const nl = {
         keepResident: "Model in GPU-geheugen houden",
         keepResidentDescription: "Tussen prompts in VRAM blijven.",
         keepResidentHint:
-          "De gewichten niet teruggeven aan het systeem-RAM zolang het model geladen blijft. Schakelt automatisch ontladen bij inactiviteit uit, en wanneer de gewichten wel in het host-RAM staan (unified memory of een gedeeltelijke GPU-offload), wordt ook --mlock doorgegeven, zodat het besturingssysteem ze niet kan wegschrijven en bij je volgende prompt opnieuw hoeft te uploaden.",
+          "De gewichten niet teruggeven aan het systeem-RAM zolang het model geladen blijft. Schakelt automatisch ontladen bij inactiviteit uit, en wanneer de gewichten wel in het host-RAM staan (unified memory of een gedeeltelijke GPU-offload), wordt ook --mlock doorgegeven, zodat het besturingssysteem ze niet kan wegschrijven en bij je volgende prompt opnieuw hoeft te uploaden. Windows kan het model nog steeds naar het RAM verplaatsen als de pc in slaapstand gaat.",
         noRamReserve: "Geen systeem-RAM reserveren voor het model",
         noRamReserveDescription:
           "Minder host-RAM vasthouden voor modelgewichten.",
@@ -6278,6 +6278,7 @@ export const nl = {
         "Dropout-kans voor LoRA-lagen om overfitting te verminderen.",
       visionLayers: "Visielagen",
       languageLayers: "Taallagen",
+      audioLayers: "Audiolagen",
       attentionModules: "Attention-modules",
       mlpModules: "MLP-modules",
       targetModules: "Doelmodules",
@@ -6445,6 +6446,8 @@ export const nl = {
         preferencePromptLength: "De maximale promptlengte moet korter zijn dan de contextlengte.",
         embeddingLearningRateRange:
           "Voer een embedding-leersnelheid groter dan 0 en kleiner dan 1 in.",
+        audioLoraTargetRequired:
+          "Niets om te trainen. Zet taal- of audiolagen aan, en attention- of MLP-modules.",
         imageLoraTargetRequired:
           "Niets om te trainen. Zet visie- of taallagen aan, en attention- of MLP-modules.",
         cptLoraTargetRequired:
@@ -7149,6 +7152,7 @@ export const nl = {
       descriptionPlaceholder: "{{char}} is een gepensioneerde vuurtorenwachter die...",
       greetings: "Begroetingen",
       greetingsHint: "Hoe een nieuwe chat begint.",
+      greetingsOpenWith: "Nieuwe chats beginnen met ‘{greeting}’. Met de pijlen eronder wissel je naar de andere.",
       mainGreeting: "Hoofd",
       alternateGreeting: "Alt {number}",
       addGreeting: "Begroeting toevoegen",
@@ -8018,6 +8022,7 @@ export const nl = {
         "{count} wordt toegevoegd zodra een model is geladen dat ze kan lezen.",
       openFilesFailed: "Kan de bestanden niet openen",
       editImageFailed: "Kan de afbeelding niet openen om te bewerken",
+      notChatModel: "{name} is geen chatmodel",
       speechModel: "{name} is een spraakmodel",
       speechModelDescription: "Kies het in het modelmenu op de pagina Audio.",
       noMediaLink:

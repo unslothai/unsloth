@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -23,6 +24,7 @@ from real_accelerator import has_real_cuda  # noqa: E402
 _PRELUDE = """
 import contextlib, json, logging, os, sys, types
 sys.path.insert(0, {backend!r})
+sys.path.append({root!r})  # the Radeon repair is in unsloth/, which need not be installed
 import torch
 import torch._dynamo
 records = []
@@ -70,7 +72,11 @@ healthy = types.SimpleNamespace(utils = types.SimpleNamespace(launch = 1))
 
 
 def _run(body: str, env: dict | None = None) -> dict:
-    code = _PRELUDE.format(backend = str(_BACKEND)) + textwrap.dedent(body)
+    if importlib.util.find_spec("torch") is None:
+        pytest.skip("the guard works on PyTorch, which is not installed")
+    code = _PRELUDE.format(backend = str(_BACKEND), root = str(_BACKEND.parents[1])) + textwrap.dedent(
+        body
+    )
     done = subprocess.run(
         [sys.executable, "-c", code],
         capture_output = True,
@@ -334,6 +340,7 @@ import functools
 holder = types.ModuleType("core.inference.holder")
 holder.triton = stub
 holder._HAVE_TRITON = True
+holder._triton_available = lambda: "asked"
 def _kernels():
     try:
         import triton
@@ -369,6 +376,7 @@ thread = threading.Thread(target = on_render_thread)
 thread.start()
 thread.join()
 out(before = before, verdicts = verdicts, retried = len(builds) - tries, held = holder.triton is None, flag = holder._HAVE_TRITON,
+    asked = holder._triton_available(),
     kernels = holder._kernels(), imports = [imports("triton"), imports("triton.runtime")],
     eager = f(torch.zeros(1)).item(), render = render, native_off = native_off, warnings = records, platform = sys.platform)
 """
@@ -376,6 +384,7 @@ out(before = before, verdicts = verdicts, retried = len(builds) - tries, held = 
     assert got["before"] == "kernels"
     assert got["verdicts"] == [False, False] and got["retried"] == 0
     assert got["held"] and got["flag"] is False and got["kernels"] is None
+    assert got["asked"] == "asked", "the function of a core module was overwritten"
     assert got["imports"] == [False, False]
     assert got["eager"] == 1.0
     assert got["render"] == [2.0], "a compile on the render thread would still build Triton kernels"

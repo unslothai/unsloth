@@ -268,6 +268,25 @@ def test_only_masked_passes_padding_mask_crop(fake_runtime, tmp_path, monkeypatc
     assert out["inpaint_only_masked"] is None
 
 
+def test_klein_refuses_reference_pictures_that_a_mask_would_ignore(
+    fake_runtime, tmp_path, monkeypatch
+):
+    import diffusers
+    from test_diffusion_backend import _FakePipeline, _FakeTransformer
+
+    monkeypatch.setattr(diffusers, "Flux2KleinPipeline", _FakePipeline, raising = False)
+    monkeypatch.setattr(diffusers, "Flux2KleinInpaintPipeline", _CropInpaintPipeline, raising = False)
+    monkeypatch.setattr(diffusers, "Flux2Transformer2DModel", _FakeTransformer, raising = False)
+    backend = _loaded_backend(tmp_path, family_override = "flux.2-klein")
+    picture = _tiny_png_b64()
+    with pytest.raises(ValueError, match = "cannot use reference_images"):
+        _inpaint(backend, reference_images = [picture])
+    for none in ([], [""], None):
+        assert _inpaint(backend, reference_images = none)["workflow"] == "inpaint"
+    out = backend.generate(prompt = "x", steps = 4, init_image = picture, reference_images = [picture])
+    assert out["workflow"] == "reference"
+
+
 def test_klein_only_masked_matches_the_one_megapixel_overlay_canvas(
     fake_runtime, tmp_path, monkeypatch
 ):

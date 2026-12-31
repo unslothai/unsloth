@@ -474,6 +474,28 @@ if (typeof window !== "undefined") {
   });
 }
 
+export function resetVoicePreferences(): void {
+  // Another window may have added or cleared history since our last storage event.
+  const { name, version } = useVoiceSettingsStore.persist.getOptions();
+  if (!name) return;
+  const raw = localStorage.getItem(name);
+  if (raw === null) return;
+
+  let saved: { state?: { recentDictations?: unknown } } | null;
+  try {
+    saved = JSON.parse(raw);
+  } catch {
+    saved = null;
+  }
+  const recentDictations = normalizeRecentDictations(saved?.state?.recentDictations);
+  if (!recentDictations.length) {
+    localStorage.removeItem(name);
+    return;
+  }
+  // Replace in one write so other windows never see the history disappear.
+  localStorage.setItem(name, JSON.stringify({ state: { recentDictations }, version }));
+}
+
 function asString(value: unknown, fallback: string): string {
   return typeof value === "string" && value ? value : fallback;
 }
