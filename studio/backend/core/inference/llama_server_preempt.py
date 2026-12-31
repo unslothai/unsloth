@@ -291,16 +291,21 @@ def full_cache_replays(
     if extra_args_preempt_ram(args, env):
         return True  # Parked in RAM instead.
 
-    def toggle(flag: str, name: str) -> Optional[bool]:
+    def toggle(flag: str) -> Optional[bool]:
         value = last_toggle(args, (f"--{flag}",), (f"--no-{flag}",))
-        raw = str(env.get(name) or "").strip().lower()
-        return value if value is not None or not raw else raw in _ON_VALUES
+        if value is not None:
+            return value
+        name = flag.upper().replace("-", "_")
+        if env.get(f"LLAMA_ARG_NO_{name}") is not None:
+            return False  # llama-server reads only whether it is there.
+        raw = str(env.get(f"LLAMA_ARG_{name}") or "").strip().lower()
+        return raw in _ON_VALUES if raw else None
 
-    asked = toggle("kv-unified-preempt", "LLAMA_ARG_KV_UNIFIED_PREEMPT")
+    asked = toggle("kv-unified-preempt")
     if asked is not None:
         return asked
     # With context shift llama-server ends a request unless the pause was asked for by name.
-    return not toggle("context-shift", "LLAMA_ARG_CONTEXT_SHIFT")
+    return not toggle("context-shift")
 
 
 def extra_args_preempt_ram(extra_args, env: Optional[Mapping[str, str]] = None) -> Optional[int]:

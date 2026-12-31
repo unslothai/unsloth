@@ -2302,6 +2302,9 @@ def _openai_llama_admission_request_replays(payload, messages) -> bool:
         getattr(payload, name, None) for name in ("image_base64", "video_base64", "audio_base64")
     ):
         return False
+    # Pictures a tool returned travel in its text until they are promoted.
+    if _messages_mention_mcp_images(messages):
+        return False
     media = (
         *_ADMISSION_IMAGE_PART_TYPES,
         *_ADMISSION_VIDEO_PART_TYPES,
@@ -2314,11 +2317,6 @@ def _openai_llama_admission_request_replays(payload, messages) -> bool:
 
     for message in messages or ():
         content = field(message, "content")
-        if isinstance(content, str):
-            # Pictures a tool returned travel in its text until they are promoted.
-            if field(message, "role") == "tool" and split_mcp_images(content)[1]:
-                return False
-            continue
         for part in content if isinstance(content, list) else ():
             if field(part, "type") in media:
                 return False
@@ -2342,8 +2340,7 @@ def _openai_llama_admission_output_allowance(
     if cap is not None and cap < window:
         if not replayable or share is None or prompt_tokens + cap <= share:
             return cap
-        # A client default such as Claude Code's 32000 is a ceiling, not a forecast (#28668). Without a
-        # replay the full cache would end a request, so there it is charged in full.
+        # A client default such as Claude Code's 32000 is a ceiling, not a forecast (#28668).
         return min(cap, max(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, share - prompt_tokens))
     # Clamped to the window: a request cannot occupy more KV than its slot holds.
     allowance = min(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, max(0, window - prompt_tokens))

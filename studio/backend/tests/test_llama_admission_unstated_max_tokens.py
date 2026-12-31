@@ -397,6 +397,14 @@ class TestWhereAFullCacheEndsARequest:
         assert self._cost([{"role": "tool", "content": content}]) == self.PROMPT + self.CAP
         assert self._cost([{"role": "tool", "content": "done"}]) == self.SHARE
 
+    def test_a_tool_picture_is_not_parsed_on_the_event_loop(self, monkeypatch):
+        def parsed(_content):
+            raise AssertionError("parsed")
+
+        monkeypatch.setattr(inference, "split_mcp_images", parsed)
+        content = f"done\n{SENTINEL}" + json.dumps([{"data": "AA==", "mimeType": "image/png"}])
+        assert self._cost([{"role": "tool", "content": content}]) == self.PROMPT + self.CAP
+
     @pytest.mark.parametrize(
         "fields", [{"image_base64": "AA=="}, {"audio_base64": "AA=="}, {"n": 2}]
     )
@@ -437,6 +445,8 @@ class TestWhetherTheServerReplays:
             (["--preempt-ram", "0"], {}, True),
             ([], {"LLAMA_ARG_KV_UNIFIED_PREEMPT": "0"}, False),
             (["--kv-unified-preempt"], {"LLAMA_ARG_KV_UNIFIED_PREEMPT": "0"}, True),
+            ([], {"LLAMA_ARG_NO_KV_UNIFIED_PREEMPT": ""}, False),
+            (["--kv-unified-preempt"], {"LLAMA_ARG_NO_KV_UNIFIED_PREEMPT": "1"}, True),
             ([], {"LLAMA_ARG_CONTEXT_SHIFT": "1"}, True),
         ],
     )
