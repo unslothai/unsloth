@@ -4802,7 +4802,7 @@ html[data-chat-font] .aui-root {
 		top: calc(0.25rem * var(--ui-space-scale, 1) + 0.5px);
 	}
 
-	/* Clip, not auto: a scroll container would keep the bar from sticking to the chat. */
+	/* Clip, not auto: a scroll container breaks the sticky bar. */
 	@media screen {
 		.aui-thread-root [data-streamdown="code-block"] {
 			overflow: clip;

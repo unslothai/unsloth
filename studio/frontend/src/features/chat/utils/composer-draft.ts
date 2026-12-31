@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { addDraftFiles, draftFiles, savedFilesAreOurs, forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
+import { addDraftFiles, adoptDraftFiles, draftFiles, savedFilesAreOurs, forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
 
 // account-transition.ts clears chat-draft prefix on account switch.
 const DRAFT_KEY = "chat-draft:latest";
@@ -191,11 +191,13 @@ export async function saveDraftFiles(key: string, files: readonly File[], append
 
 export function moveDraftMemoryOff(from: string, to: string): void {
   const off = draftMemoryIsOff(from);
-  const filesOff = !off && draftMemoryIsOff(to);
   keepDraftMemoryOff(from, false);
-  if (!filesOff) return keepDraftMemoryOff(to, off);
+  if (off || !draftMemoryIsOff(to)) return keepDraftMemoryOff(to, off);
+  keepMemoryOffForFiles(to, draftFiles(to));
+}
+
+function keepMemoryOffForFiles(to: string, pending: Promise<readonly File[]>): void {
   memoryOff.set(to, false);
-  const pending = draftFiles(to);
   pendingFiles.set(to, pending);
   void pending.then((files) => {
     if (pendingFiles.get(to) === pending) keepDraftMemoryOff(to, files.length > 0);
@@ -236,12 +238,37 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
     latest = text ?? "";
     seeded = null;
     latestPastes = parsePastes(pastes);
-    moveDraftMemoryOff(textKey, DRAFT_KEY);
-    dropPerChatDraft(id);
+    const off = draftMemoryIsOff(textKey);
+    const adopted = adoptDraftFiles(textKey, DRAFT_KEY);
+    dropPerChatDraft(id, true);
+    if (off) {
+      keepDraftMemoryOff(DRAFT_KEY, true);
+      void keepMemoryOffWithFiles(textKey, adopted);
+    } else {
+      const stored = MEMORY_OFF_PREFIX + slotId(DRAFT_KEY);
+      const sharedOff = draftMemoryIsOff(DRAFT_KEY) || readComposerDraft(stored) !== null;
+      keepMemoryOffForFiles(DRAFT_KEY, adopted.then((files) =>
+        sharedOff || readComposerDraft(stored) !== null ? files : [],
+      ));
+    }
     return true;
   } catch {
     return false;
   }
+}
+
+// Files that could not move stay private in the first chat.
+async function keepMemoryOffWithFiles(key: string, adopted: Promise<unknown>): Promise<void> {
+  keepDraftMemoryOff(key, true);
+  const stored = MEMORY_OFF_PREFIX + slotId(key);
+  const token = readComposerDraft(stored);
+  await adopted;
+  if (memoryOff.get(DRAFT_KEY)) storeMemoryOff(DRAFT_KEY);
+  if (hasDraftFiles(key) || readComposerDraft(stored) !== token) return;
+  memoryOff.delete(key);
+  try {
+    storageFor(stored).removeItem(stored);
+  } catch {}
 }
 
 type DraftListener = (text: string, source: symbol) => void;
@@ -321,7 +348,7 @@ export function reopenComposerDraft(threadId: string): void {
   deletedDraftIds.delete(threadId);
 }
 
-function dropPerChatDraft(threadId: string): void {
+function dropPerChatDraft(threadId: string, movingFiles = false): void {
   if (lastTypedDraftId === threadId) lastTypedDraftId = null;
   const textKey = composerDraftKey(threadId);
   const pasteKey = composerPasteDraftKey(threadId);
@@ -329,7 +356,7 @@ function dropPerChatDraft(threadId: string): void {
   perChatPastes.delete(pasteKey);
   memoryOff.delete(textKey);
   pendingFiles.delete(textKey);
-  void keepDraftFiles(textKey, []);
+  if (!movingFiles) void keepDraftFiles(textKey, []);
   try {
     for (const key of [textKey, pasteKey, MEMORY_OFF_PREFIX + threadId]) storageFor(key).removeItem(key);
   } catch {}
