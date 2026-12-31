@@ -64,7 +64,8 @@ def short_token_half(x: Any) -> int:
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Keeps the compiled linear's peak memory (6 B per element) within eager's.
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
-# Cards whose cuBLAS refused an int8 product: a GTX 1660 Ti takes rows and out_features in multiples of 32 only.
+# (card, in, out) whose int8 product cuBLAS refused. A GTX 1660 Ti needs rows and out in multiples of 32, a T4 only
+# where in or out is no multiple of 16.
 _INT_MM_IN_32S: set = set()
 # Rotated fp16 + int8 codes: 3 bytes per input feature per row.
 _CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
@@ -355,13 +356,14 @@ def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
     def run(self: Any, x: Any) -> Any:
         if _thread_compiling() or x.numel() < _INT_MM_MIN_ROWS * self.in_features:
             return forward(self, x)
-        if x.device not in _INT_MM_IN_32S:
+        key = (x.device, self.in_features, self.out_features)
+        if key not in _INT_MM_IN_32S:
             try:
                 return forward(self, x)
             except RuntimeError as exc:
                 if not product_refused(exc):
                     raise
-            _INT_MM_IN_32S.add(x.device)
+            _INT_MM_IN_32S.add(key)
         if self.out_features % 32:
             return None
         import torch

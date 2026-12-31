@@ -78,7 +78,7 @@ def test_a_refused_product_comes_in_32s_and_gives_the_same_bits(
         assert torch.equal(got, want) and got.shape == (2, rows // 2, 64)
         if first[0] % 32:
             assert refusing == first + then
-            assert nq._INT_MM_IN_32S == {CPU}
+            assert nq._INT_MM_IN_32S == {(CPU, 32, 64)}
         else:
             assert refusing == then and not nq._INT_MM_IN_32S
         refusing.clear()
@@ -88,7 +88,7 @@ def test_a_refused_product_comes_in_32s_and_gives_the_same_bits(
 
 
 def test_a_few_rows_keep_their_own_way(monkeypatch, refusing):
-    nq._INT_MM_IN_32S.add(CPU)
+    nq._INT_MM_IN_32S.add((CPU, 32, 64))
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     assert _int8_layer()._forward_fused(torch.randn(1, 16, 32)) is None
     assert refusing == []
@@ -171,12 +171,23 @@ def test_a_card_that_takes_the_product_is_asked_once(monkeypatch):
     assert asked == [200] and not nq._INT_MM_IN_32S
 
 
-def test_another_card_that_refused_changes_nothing_here(monkeypatch):
+def test_only_the_refused_shape_on_the_refusing_card_changes(monkeypatch):
+    # As a T4: 72 columns are refused, 48 and 64 are taken with any number of rows.
     asked = []
-    monkeypatch.setattr(torch, "_int_mm", lambda a, b: (asked.append(a.shape[0]), INT_MM(a, b))[1])
-    nq._INT_MM_IN_32S.add(torch.device("cuda", 1))
-    _int8_layer()._forward_int_mm(torch.randn(1, 200, 32))
-    assert asked == [200] and CPU not in nq._INT_MM_IN_32S
+
+    def int_mm(a, b):
+        asked.append((a.shape[0], b.shape[1]))
+        if b.shape[1] == 72:
+            raise RuntimeError(REFUSED)
+        return INT_MM(a, b)
+
+    monkeypatch.setattr(torch, "_int_mm", int_mm)
+    nq._INT_MM_IN_32S.add((torch.device("cuda", 1), 32, 64))
+    x = torch.randn(1, 200, 32)
+    assert _int8_layer(out = 72)._forward_int_mm(x) is None
+    for out in (48, 64):
+        assert _int8_layer(out = out)._forward_int_mm(x) is not None
+    assert asked == [(200, 72), (200, 48), (200, 64)]
 
 
 @pytest.mark.parametrize("route", ["eager", "compiled"])
