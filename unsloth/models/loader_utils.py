@@ -6506,6 +6506,7 @@ def _prepare_compressed_tensors_full_finetuning(model):
             # A persistent buffer keeps the state_dict key for recompression on save but is not trainable.
             delattr(module, param_name)
             module.register_buffer(param_name, param.data, persistent = True)
+            vars(module).setdefault("_unsloth_fixed_buffers", set()).add(param_name)
             moved += 1
     print(
         f"Unsloth: `{name}` is a compressed-tensors checkpoint ({fmt}), so full finetuning trains "

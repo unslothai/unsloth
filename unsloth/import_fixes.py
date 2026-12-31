@@ -17334,6 +17334,7 @@ def _ct_prepare_packed_embeddings(model, buffers):
             value = module._parameters.pop(name, None)
             if value is not None:
                 module.register_buffer(name, value.data, persistent = False)
+                vars(module).setdefault("_unsloth_fixed_buffers", set()).add(name)
         placeholder = torch.empty(0)
         placeholder._is_hf_initialized = True
         module.__dict__["weight"] = placeholder

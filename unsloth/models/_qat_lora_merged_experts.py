@@ -737,6 +737,8 @@ def install_merged_expert_stack(
         _STATS["host_master_bytes"] += p.numel() * p.element_size()
     else:
         owner.register_buffer(_MASTER + attr, p.detach().clone(), persistent = False)
+    # On the host too: each rank decides for itself.
+    vars(owner).setdefault("_unsloth_fixed_buffers", set()).add(_MASTER + attr)
     state = plan[attr] = _MergedStack(owner, attr, wrapper, quantizer, transposed)
     state.refresh(force = True)
     merge = wrapper.__dict__.get("merge")
