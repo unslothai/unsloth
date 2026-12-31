@@ -3334,9 +3334,8 @@ def _run_pays_for_graphs():
 
 
 def _auto_restart_probe(auto):
-    for (
-        key
-    ) in "detail saving launch careful shapes note pending late collated wary tokens worth".split():
+    learned = "detail saving launch careful shapes note pending late collated wary tokens worth"
+    for key in learned.split():
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
