@@ -750,7 +750,7 @@ _PP2 = dict(pp = 2, pp_schedule = "1f1b")
         (dict(_PP2, family = "qwen3_moe"), dict(mode = "full")),
         (dict(_CP2, family = "qwen3_moe"), dict(cp = 4)),
         (dict(_PP2, family = "qwen3_moe"), dict(pp = 4)),
-        (dict(_PP2, family = "gemma4"), dict(family = "deepseek_v41")),
+        (dict(_PP2, family = "deepseek_v41"), dict(family = "glm4_moe")),
         (dict(_CP2, family = "qwen4_moe"), dict(compile = "block")),
         (dict(_CP2, family = "qwen4_exp", router_aux_loss = True), dict(compile = "block")),
     ],
