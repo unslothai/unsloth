@@ -444,3 +444,26 @@ def test_delete_leaves_nothing_of_the_agent(api, client, monkeypatch):
     again = api("POST", "start", {})
     assert again["thread_id"] != started["thread_id"] and again["timezone"] == "UTC"
     assert "private" not in (Path(again["workspace"]) / "MEMORY.md").read_text(encoding = "utf-8")
+
+
+def test_clearing_all_chats_keeps_the_images_the_agents_conversation_shows(api, client):
+    from core.inference import search_images
+
+    thread = api("POST", "start", {})["thread_id"]
+    assert _own_chat(client).status_code == 200
+    kept, gone = "a1b2c3d4e5f6", "0f9e8d7c6b5a"
+    for chat, image in ((thread, kept), ("mine", gone)):
+        result = json.dumps({"images": [{"id": image, "title": "t"}]})
+        studio_db.upsert_chat_message(
+            {
+                "id": str(uuid.uuid4()),
+                "threadId": chat,
+                "role": "assistant",
+                "content": [{"type": "tool-call", "toolName": "web_search", "result": result}],
+                "createdAt": store.now_ms(),
+            }
+        )
+        (search_images._cache_dir() / f"{image}.json").write_text("{}")
+    client.request("DELETE", "/api/chat")
+    assert (search_images._cache_dir() / f"{kept}.json").exists()
+    assert not (search_images._cache_dir() / f"{gone}.json").exists()

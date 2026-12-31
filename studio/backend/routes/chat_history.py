@@ -3287,7 +3287,11 @@ def record_import_ledger(
 
 def _snapshot_chat_images() -> Optional[set[str]]:
     from core.inference.search_images import snapshot_and_fence_registrations
-    return snapshot_and_fence_registrations()
+    from storage.studio_db import system_project_image_ids
+
+    snapshot = snapshot_and_fence_registrations()
+    # The clear keeps the agent's conversations, and so the images they show.
+    return None if snapshot is None else snapshot - system_project_image_ids(snapshot)
 
 
 @router.delete("")

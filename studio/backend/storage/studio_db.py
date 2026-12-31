@@ -4742,6 +4742,30 @@ def ensure_chat_project_workspace(id: str) -> Optional[dict]:
     return get_chat_project(id)
 
 
+# A search-image id (search_images.py): 12 hex characters, matched against the cache's own ids.
+_HEX_TOKEN = re.compile(r"(?<![0-9a-f])[0-9a-f]{12}(?![0-9a-f])")
+
+
+def system_project_image_ids(candidates: set[str]) -> set[str]:
+    """The cached search images among `candidates` that the agent's conversations show."""
+    if not candidates:
+        return set()
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT content_json, metadata_json FROM chat_messages WHERE thread_id IN"
+            f" (SELECT id FROM chat_threads WHERE project_id IN {_SYSTEM_PROJECT_IDS_SQL})"
+        )
+        found: set[str] = set()
+        for row in rows:
+            for text in row:
+                if text:
+                    found.update(candidates.intersection(_HEX_TOKEN.findall(text)))
+        return found
+    finally:
+        conn.close()
+
+
 def thread_system_project(thread_id: str) -> Optional[str]:
     conn = get_connection()
     try:
