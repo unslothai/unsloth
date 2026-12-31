@@ -2408,7 +2408,7 @@ _CP_MOE_LAYOUT_CELLS = tuple(
     )
 )
 _PP_MOE_TRAINERS = "tests/test_moe_pp_trainers_gloo.py::test_pp2_moe_trainers_match_one_process"
-_PP_MOE_RL_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
+_PP_MOE_RL_FAMILIES = _CP_MOE_FAMILIES
 _PP_MOE_CELLS = tuple(
     Cell(
         f"MoE x pp, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
