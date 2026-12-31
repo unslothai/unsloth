@@ -581,6 +581,7 @@ import {
   type ImportedRecipe,
   importedRecipe,
   importNotApplied,
+  completeImport,
   literalPromptNotApplied,
   variationApplies,
   textualInversionLabel,
@@ -3659,7 +3660,13 @@ export function ImagesPage({
         tagged.loras.length > 0
           ? { ...recipe, loras: [...(Array.isArray(recipe.loras) ? recipe.loras : []), ...tagged.loras] }
           : recipe;
-      const settings = recipeSettings(merged, { width, height, steps, guidance });
+      const { settings, missed: notInFile } = completeImport(
+        recipe,
+        recipeSettings(merged, { width, height, steps, guidance }),
+        (tool) => isWorkflowEnabled(tool, supported),
+        latestPrompts.current[useImageWorkflowStore.getState().workflow],
+        (tool) => latestPrompts.current[recipeWorkflowTab(tool)],
+      );
       const localized = settings.localized_edit;
       const restoredOk = restoreSettings(
         {
@@ -3716,6 +3723,7 @@ export function ImagesPage({
         ...hiresNotApplied(hiresFromRecipe(settings), status?.loaded ? status.hires : null),
         ...unknownRecipeKeys(recipe),
       ];
+      notApplied.unshift(...notInFile);
       notApplied.unshift(...detailerNotApplied(Boolean(settings.detailer), detailerReady));
       if (tiMatch) {
         const { installed, missing } = tiMatch;
@@ -3774,7 +3782,7 @@ export function ImagesPage({
       }
       return true;
     },
-    [restoreSettings, width, height, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
+    [restoreSettings, width, height, supported, steps, guidance, status, samplerOptions, availableLoras, loraCapable, loraCatalogFamily, sdCaps, embeddingsEnabled, shiftControl, cfgIntervalSupported, detailerReady],
   );
   const importSettingsFromFile = useCallback(
     async (file: File | Uint8Array) => {
