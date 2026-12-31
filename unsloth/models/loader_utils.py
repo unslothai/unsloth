@@ -7934,7 +7934,7 @@ def gpt_oss_checkpoint_has_fused_experts(
     model_name = None,
     **hub_kwargs,
 ):
-    """True when a gpt-oss checkpoint stores fused experts, which zoo's bnb split classes cannot load."""
+    """True for fused gpt-oss experts, which zoo's bnb split classes cannot load; None if unknown."""
     if config is None:
         return None
     quantization_config = getattr(config, "quantization_config", None)
@@ -7987,7 +7987,7 @@ def gpt_oss_checkpoint_has_fused_experts(
             "without their bitsandbytes quantization state, so the experts cannot be restored. Reload the "
             "original 16-bit checkpoint with `load_in_4bit = True` instead."
         )
-    return layout == "fused"
+    return None if layout is None else layout == "fused"
 
 
 def quantization_config_is_bnb_4bit(quantization_config):
