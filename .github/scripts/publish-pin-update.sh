@@ -20,7 +20,10 @@ if git diff --quiet -- "$PINS"; then
 fi
 
 # A pull request from this branch is being reviewed: what was read must be what gets merged.
-if [ -n "$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json isCrossRepository --jq '.[] | select(.isCrossRepository | not)')" ]; then
+# Assigned first: inside the test, a failed lookup would count as "no pull request".
+pulls="$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json isCrossRepository \
+  --jq '.[] | select(.isCrossRepository | not)')"
+if [ -n "$pulls" ]; then
   echo "A pull request from ${BRANCH} is open; the next update waits for it."
   exit 0
 fi

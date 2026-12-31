@@ -4,9 +4,11 @@
 
 """Move studio/lemonade_prebuilt_pins.json to the latest stable Lemonade and FastFlowLM releases.
 
-A release is taken once it has been public and unchanged for MIN_AGE_DAYS: GitHub's digest shows that a download
-is intact, not who built it, so a hacked release needs time to be noticed. One whose Linux build needs a system library newer than LINUX_ABI_LIMITS is skipped for the
-newest one that does not, since a lemond that cannot start breaks the NPU for every Linux user on that distro.
+A release is taken once it has been public and unchanged for MIN_AGE_DAYS: GitHub's digest shows that a
+download is intact, not who built it, so a hacked release needs time to be noticed.
+
+One whose Linux build needs a system library newer than LINUX_ABI_LIMITS is skipped for the newest one
+that does not, since a lemond that cannot start breaks the NPU for every Linux user on that distro.
 
 Exit codes: 0 = current (or updated with --write); 1 = --check found a newer release; 2 = error.
 """

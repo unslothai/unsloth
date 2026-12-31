@@ -29,6 +29,7 @@ def value(flag): return args[args.index(flag) + 1]
 if args[0] == "api" and "/compare/" in args[1]:
     print(state["compare"])
 elif args[:2] == ["pr", "list"]:
+    if state["pulls"] is None: sys.exit("HTTP 502")
     print("\\n".join(state["pulls"]))
 elif args[0] == "api" and "--method" not in args:
     print("\\n".join("\\t".join((str(n), i["state"], i["title"])) for n, i in reversed(issues.items())))
@@ -148,6 +149,15 @@ def test_the_branch_stays_as_it_is_while_its_pull_request_is_open(job):
     job.github(pulls = [])
     job("3")
     assert job.pinned() == "3"
+
+
+def test_the_branch_stays_as_it_is_when_the_pull_requests_cannot_be_read(job):
+    job("2")
+    tip = job.tip()
+    job.github(pulls = None)
+    with pytest.raises(subprocess.CalledProcessError):
+        job("3")
+    assert job.tip() == tip
 
 
 @pytest.mark.parametrize("compare", ["2 pins.json", "1 pins.json setup.sh", "1 other.json", ""])
