@@ -23068,7 +23068,11 @@ _PIN_OPT_INS = (
             min_link_gbps = _PCIE_4_X8_GBPS,
         )
         for when, free_mib, rows in (
-            (_qwen4_16gb_mapped_prompts, _KV_LEND_FREE_MIB_16, 2),
+            (
+                _qwen4_16gb_mapped_prompts,
+                (_FREE_MIB_16_DESKTOP[0], _KV_LEND_FREE_MIB_16[1]),
+                2,
+            ),
             (_qwen4_12gb_mapped_prompts, _KV_LEND_FREE_MIB, 1),
         )
         for name, requires, sets in (

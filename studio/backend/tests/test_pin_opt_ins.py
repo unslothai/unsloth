@@ -4803,8 +4803,11 @@ def test_a_16_gb_windows_card_reads_prompts_faster_from_a_mapped_file(tmp_path, 
     assert _mapped_prompts(tmp_path, chat, **timed) == {}
     monkeypatch.setattr(sys, "platform", "win32")
     assert _mapped_prompts(tmp_path, chat, **timed) == want
+    # A desktop that holds about 1.4 GB.
+    assert _mapped_prompts(tmp_path, chat, **{**timed, "gpu_free_mib": (14900,)}) == want
     for case in (
         {"lacks": MAPPED},
+        {"gpu_free_mib": (14800,)},
         {"cuda_sm": 89},
         {"cuda_sm": 86},
         {"link_gbps": 7.88},
