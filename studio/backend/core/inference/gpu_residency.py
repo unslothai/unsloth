@@ -457,9 +457,7 @@ def _media_busy(owner: str) -> tuple[bool, bool]:
 def media_load_need_mib(kind: str, request: Any, gpu_ordinal: Optional[int]) -> Optional[MediaNeed]:
     """MiB a media load holds, from disk files; None if unknown or automatic on several GPUs."""
     try:
-        from utils.hardware.hardware import get_parent_visible_gpu_ids
-
-        parent = list(get_parent_visible_gpu_ids() or ()) or _gpus_without_torch()
+        parent = _media_gpu_ids()
         alike = None
         if gpu_ordinal is None:
             alike = _alike_cards_without_torch() if len(parent) > 1 else None
@@ -1340,9 +1338,53 @@ def _alike_cards_without_torch() -> Optional[dict[int, dict]]:
     return _pool_without_torch() if torch_absent() and auto_cuda_ranking_possible() else None
 
 
-def _gpus_without_torch() -> list[int]:
+def _media_gpu_ids() -> list[int]:
     from core.inference.torch_free import torch_absent
-    return list(_pool_without_torch() or ()) if torch_absent() else []
+    from utils.hardware.hardware import get_parent_visible_gpu_ids
+
+    if not torch_absent() and (intel := _intel_pool()):
+        return list(intel)
+    parent = list(get_parent_visible_gpu_ids() or ())
+    return parent or (list(_pool_without_torch() or ()) if torch_absent() else [])
+
+
+def _intel_pool() -> Optional[dict[int, dict]]:
+    """The one Intel GPU PyTorch sees, under the chat engine's number; None when it is not certain."""
+    from utils.hardware import DeviceType, get_device
+
+    torch = sys.modules.get("torch")
+    if get_device() != DeviceType.XPU or torch is None:
+        return None
+    from core.inference.diffusion_memory import _is_wsl2, _xpu_memory
+    from core.inference.host_pinning import xpu_is_integrated
+    from core.inference.llama_cpp import _INTEL_GPU_NAME_RE, LlamaCppBackend
+    from utils.hardware.hardware import get_parent_visible_gpu_ids
+
+    if torch.xpu.device_count() != 1:
+        return None
+    integrated = xpu_is_integrated()
+    # Only native Linux says how much of the shared RAM is free.
+    if integrated and (not sys.platform.startswith("linux") or _is_wsl2()):
+        return None
+    free, total = _xpu_memory()
+    if free is None or not total:
+        return None
+    if LlamaCppBackend._is_vulkan_backend():
+        seen = LlamaCppBackend._run_vulkan_probe()
+        ours = [
+            card["index"]
+            for card in seen
+            if card["is_igpu"] == integrated and _INTEL_GPU_NAME_RE.search(card["name"])
+        ]
+    else:
+        seen, ours = LlamaCppBackend._get_gpu_memory(for_llama_server = True), []
+    if len(ours) != 1 and seen:
+        return None
+    gpu = ours[0] if ours else next(iter(get_parent_visible_gpu_ids() or ()), 0)
+    row: dict[str, Any] = {"free_mib": free, "total_mib": total}
+    if integrated:
+        row["apu_pool"] = True
+    return {gpu: row}
 
 
 def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
@@ -1359,7 +1401,7 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
         if get_device() == DeviceType.MLX:
             return _metal_pool()
         if get_device() != DeviceType.CUDA:
-            rows = _pool_without_torch() if torch_absent() else None
+            rows = _pool_without_torch() if torch_absent() else _intel_pool()
             return rows, None if rows else "non_accelerator"
         util = get_visible_gpu_utilization() or {}
     except Exception as exc:  # noqa: BLE001
@@ -1392,6 +1434,9 @@ def _free_mib_by_gpu() -> tuple[Optional[dict[int, dict]], Optional[str]]:
 def _apu_media_memory(gpu: int):
     from core.inference.diffusion_memory import DeviceMemory, _cuda_memory_reading
 
+    intel = (_intel_pool() or {}).get(gpu)
+    if intel is not None:
+        return DeviceMemory("xpu", "xpu", "unified_memory", intel["free_mib"], intel["total_mib"])
     ordinal = _ordinal_for_physical(gpu)
     free, total, kind, _ = _cuda_memory_reading("rocm", ordinal = ordinal)
     if free is None or total is None:

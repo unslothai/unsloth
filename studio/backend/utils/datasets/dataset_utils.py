@@ -930,6 +930,7 @@ def format_and_template_dataset(
         roles = custom_format_mapping or {}
         vlm_structure = None
         mapping_error = None
+        left_out = []
 
         system_col = system_column([c for c in first if roles.get(c) in (None, "system")])
         if system_col and tokenizer is not None and not takes_system_beside_image(tokenizer):
@@ -1057,6 +1058,7 @@ def format_and_template_dataset(
                         seed = seed,
                         system_column = system_col,
                         pictures = pictures,
+                        left_out = left_out,
                     )
                     require_own_message_images(dataset)
                     warnings.append(
@@ -1074,7 +1076,8 @@ def format_and_template_dataset(
                         "vlm_instruction": instruction,
                         "success": True,
                         "requires_manual_mapping": False,
-                        "warnings": warnings,
+                        "warnings": warnings + left_out,
+                        "dropped_rows_warning": left_out[-1] if left_out else None,
                         "errors": [],
                     }
                 except AmbiguousImageNameError as e:
@@ -1099,6 +1102,7 @@ def format_and_template_dataset(
                     warnings.append(f"{mapping_error} — falling back to auto-detection")
                     logger.info(f"⚠️ User VLM mapping failed, falling back to auto-detection...")
                     custom_format_mapping = None
+                    left_out.clear()
             else:
                 errors.append(
                     f"Invalid VLM mapping: need 'image' and 'text' roles. Got: {custom_format_mapping}"
@@ -1152,6 +1156,7 @@ def format_and_template_dataset(
                     progress_callback = progress_callback,
                     dataset_revision = dataset_revision,
                     system_column = system_col,
+                    left_out = left_out,
                     tokenizer = tokenizer,
                     pictures = pictures,
                 )
@@ -1311,6 +1316,7 @@ def format_and_template_dataset(
                     seed = seed,
                     system_column = system_col,
                     pictures = pictures,
+                    left_out = left_out,
                 )
 
                 if vlm_instruction:
@@ -1384,7 +1390,8 @@ def format_and_template_dataset(
             "vlm_instruction": instruction,
             "success": True,
             "requires_manual_mapping": False,
-            "warnings": warnings,
+            "warnings": warnings + left_out,
+            "dropped_rows_warning": left_out[-1] if left_out else None,
             "errors": errors,
         }
 
