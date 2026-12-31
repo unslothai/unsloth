@@ -26,15 +26,13 @@ import {
   OPTIMIZER_OPTIONS,
 } from "@/config/training";
 import {
+  evalStepsForField,
+  evalStepsFromField,
   shownWarmupSteps,
   trainerHooksSupported,
   trainsOnGguf,
   useTrainingConfigStore,
 } from "@/features/training";
-import {
-  evalStepsForField,
-  evalStepsFromField,
-} from "@/features/training/lib/eval-steps-field";
 import { useSystemInfo } from "@/hooks/use-system";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
