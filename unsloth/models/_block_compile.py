@@ -336,10 +336,16 @@ def _mark_piece_dynamic(frame):
         return
     try:
         batch, seq_len = _RUNNING_SIZE[0]
-        inputs = list(frame.f_locals.values())
+        named = dict(frame.f_locals)
+        inputs = list(named.values())
         _mark_seq_dynamic(seq_len, inputs, batch)
         if _DYNAMIC_BATCH and batch > 1:
             _mark_batch_dynamic(batch, inputs)
+        _mark_batch_dynamic(
+            batch * seq_len, inputs
+        )  # experts and MLPs work on [batch * length, width]
+        for kwargs in (named, *(v for v in inputs if type(v) is dict)):
+            _mark_packed_dynamic(kwargs, seq_len)
     except Exception:
         pass  # the piece compiles as before
 

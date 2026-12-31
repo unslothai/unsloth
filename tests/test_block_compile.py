@@ -1146,7 +1146,8 @@ def test_the_pieces_of_a_split_block_compile_once_for_all_sizes(monkeypatch):
 
         def forward(self, hidden_states):
             carried = torch.tanh(self.up(hidden_states))
-            return hidden_states + self.down(mixer(carried) * carried)
+            mixed = mixer(carried) * carried
+            return hidden_states + self.down(mixer(mixed.flatten(0, 1)).view_as(mixed))
 
     original = SplitDecoderLayer.forward
     torch._dynamo.reset()
@@ -1158,7 +1159,7 @@ def test_the_pieces_of_a_split_block_compile_once_for_all_sizes(monkeypatch):
             x = torch.randn(batch, length, 8, requires_grad = True)
             torch.testing.assert_close(layer(x), original(layer, x))
             built.append(len(graphs))
-        assert built[0] >= 2 and built == built[:1] * 3
+        assert built[0] >= 3 and built == built[:1] * 3
     finally:
         torch._dynamo.reset()
 
