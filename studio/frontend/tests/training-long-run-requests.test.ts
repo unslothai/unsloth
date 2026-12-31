@@ -65,6 +65,38 @@ test("more than 200 loaded cards are read again in pages the server accepts", as
   assert.equal(urls.length, 3, "a short list is still one request");
 });
 
+test("a list that moved between two requests is read again from the top, three times at most", async () => {
+  const named = (count: number) => Array.from({ length: count }, (_, i) => ({ id: `run-${i}` }));
+  const offsets = (urls: string[]) =>
+    urls.map((path) => Number(new URL(path, "http://studio").searchParams.get("offset")));
+  let all = named(260);
+  let moves = 1;
+  const { api, urls } = historyApi((url) => {
+    const at = Number(url.searchParams.get("offset"));
+    const page = { runs: all.slice(at, at + 200), total: all.length };
+    if (at === 0 && moves-- > 0) all = [{ id: `new-${moves}` }, ...all];
+    return page;
+  });
+  const moved = await api.listNewestTrainingRuns(300);
+  assert.deepEqual(moved, { runs: all, total: 261 });
+  assert.deepEqual(offsets(urls), [0, 200, 0, 200]);
+
+  urls.length = 0;
+  moves = 9;
+  const { runs } = await api.listNewestTrainingRuns(300);
+  assert.deepEqual(offsets(urls), [0, 200, 0, 200, 0, 200]);
+  assert.equal(new Set(runs.map((run) => run.id)).size, runs.length, "no run twice");
+
+  // One run started and one deleted: the count is the same, a run comes twice.
+  const { api: swapped, urls: asked } = historyApi((url) => {
+    const at = Number(url.searchParams.get("offset"));
+    const from = asked.length === 2 ? at - 1 : at;
+    return { runs: named(260).slice(from, from + 200), total: 260 };
+  });
+  assert.deepEqual((await swapped.listNewestTrainingRuns(300)).runs, named(260));
+  assert.deepEqual(offsets(asked), [0, 200, 0, 200]);
+});
+
 function lifecycle(patch: Record<string, unknown>) {
   const calls = { status: 0, metrics: 0, streamedFrom: [] as unknown[] };
   const cleanups: (() => void)[] = [];
