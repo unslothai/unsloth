@@ -117,8 +117,6 @@ def _scenario(
             stage.model.train()
             assert "graphs" not in calls, calls
     auto = bc._CUDAGRAPH_STATE["auto"]
-    # A trainer with another layout, then the first one again.
-    # Then one whose steps are too few to compile the layers (pp_env._compile_long_runs).
     trainer = type("Trainer", (), {})()
     later = []
     for trainer._unsloth_pipeline_parallel in (None, stage):
@@ -147,7 +145,6 @@ def _worker(rank, port, out):
     res["one_reason"] = _scenario(bc, "one_reason", why = "torch < 2.7" if rank else None)
     res["no_blocks"] = _scenario(bc, "no_blocks", odd = "no blocks" if rank else None)
     res["error"] = _scenario(bc, "error", odd = "error" if rank else None)
-    # The first step's peak leaves one stage 1 GiB.
     res["near_limit"] = _scenario(bc, "near_limit", free = lambda i: 1 if rank and i else 40)
     res["window"] = _scenario(bc, "window", window = 16)
     res["evaluation"] = _scenario(bc, "evaluation", steps = 14, evaluate_after = (0, 3, 8))
@@ -194,7 +191,7 @@ def test_one_stage_that_must_not_keeps_graphs_off_everywhere(ranks, name):
         assert res[name]["phase"] == "off", res[name]
         assert not any("graphs" in tags for tags in res[name]["steps"]), res[name]
         assert res[name]["rows"][-1] == 100
-        if name != "one_gpu_bound":  # nobody pads before every stage has shown that it has room
+        if name != "one_gpu_bound":
             assert res[name]["rows"] == [100] * 12
     assert ranks[0][name]["rows"] == ranks[1][name]["rows"]
 

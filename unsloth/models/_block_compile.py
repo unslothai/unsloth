@@ -3046,7 +3046,6 @@ def _watch_graph_captures():
 
 
 def steps_left(state):
-    """Optimizer steps ahead, for the rules that compile and that record (None: unknown)."""
     return int(state.max_steps) - int(state.global_step) if state.max_steps > 0 else None
 
 
@@ -3870,18 +3869,15 @@ def _pipeline_session():
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
     if trainer is None:
         return session
-    # A later trainer with another layout, or with uncompiled layers, keeps its own rules.
     ours = getattr(trainer, "_unsloth_pipeline_parallel", None) is session["owner"]()
     return session if ours and not _pipeline_uncompiled(trainer) else None
 
 
 def _pipeline_uncompiled(trainer):
-    """pp_env._compile_long_runs left the layers of every stage uncompiled: the run is too short."""
     return bool(getattr(trainer, "_unsloth_compile_from_steps", 0))
 
 
 def _pipeline_pads(session):
-    """Changes at a vote only: every stage lays out the batch itself, and all must make the same rows."""
     return session["why"] is None and not session["done"] and session["count"] > 1
 
 
@@ -3910,7 +3906,7 @@ def _pipeline_low_memory(device):
         free, total = torch.cuda.mem_get_info(device)
     except Exception:
         return "free memory unknown"
-    try:  # cached beyond the peak: nothing needed it
+    try:
         free += max(0, torch.cuda.memory_reserved(device) - torch.cuda.max_memory_allocated(device))
     except Exception:
         pass
@@ -3980,7 +3976,7 @@ def pipeline_step_begins(stage, trainer = None):
     if session is None:
         session = _pipeline_enroll(stage)
     if session["done"] or (session["count"] and not session["ran"]):
-        return  # a batch that only waited for its accumulation window is no step
+        return
     session["ran"] = session["switching"] = False
     session["count"] += 1
     if session["count"] >= session["next"]:
@@ -4268,7 +4264,7 @@ def _auto_observe(layer, hidden_states, args, kwargs):
 def _auto_decide(auto, device):
     host, gpu = sum(auto["host"]), sum(auto["gpu"])
     if _pipeline_session():
-        # One timed call that compiles would hide the launches: DPO compiles in several of its first passes.
+        # A timed call that compiles would hide the launches (DPO compiles in several first passes).
         host, gpu = (len(auto[k]) * statistics.median(auto[k]) for k in ("host", "gpu"))
     ratio = host / max(gpu, 1e-9)
     detail = f"block launch {host * 1e3 / len(auto['host']):.2f} ms vs GPU {gpu * 1e3 / len(auto['gpu']):.2f} ms"
