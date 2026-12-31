@@ -118,11 +118,18 @@ def _scenario(
             assert "graphs" not in calls, calls
     auto = bc._CUDAGRAPH_STATE["auto"]
     # A trainer with another layout, then the first one again.
+    # Then one whose steps are too few to compile the layers (pp_env._compile_long_runs).
     trainer = type("Trainer", (), {})()
     later = []
     for trainer._unsloth_pipeline_parallel in (None, stage):
         bc._TRAINER[0] = weakref.ref(trainer)
         later.append(bc.pipeline_row_length(100))
+    trainer._unsloth_compile_from_steps = 150
+    votes = session["count"] if (session := auto["ddp"]) else None
+    bc.pipeline_step_begins(stage, trainer)
+    later.append(bc.pipeline_row_length(100))
+    with bc.pipeline_schedule_step(stage, 1):
+        assert not session["active"] and session["count"] == votes
     bc._TRAINER[0] = None
     return dict(steps = tags, rows = rows, phase = auto["phase"], why = auto["why"], later = later)
 
@@ -176,7 +183,7 @@ def test_launch_bound_stages_replay_graphs_together(ranks, name):
 
 def test_a_trainer_with_another_layout_does_not_pad(ranks):
     for res in ranks:
-        assert res["agree"]["later"] == [100, 112]
+        assert res["agree"]["later"] == [100, 112, 100]
 
 
 @pytest.mark.parametrize(
@@ -216,3 +223,12 @@ def test_the_stages_make_the_same_rows_when_one_gives_up_late(ranks):
         assert ["graphs"] in res["late"]["steps"] and res["late"]["steps"][-1] == ["plain"], res[
             "late"
         ]
+
+
+def test_memory_that_is_only_cached_does_not_refuse(monkeypatch):
+    bc, gib = _load("_ublock_compile_cg_pp_room"), 2**30
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (1 * gib, 12 * gib))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 10 * gib)
+    for peak, room in ((5, True), (9.5, False)):
+        monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device: peak * gib)
+        assert (bc._pipeline_low_memory(torch.device("cuda", 0)) is None) == room

@@ -14,16 +14,21 @@ from unsloth.models import pp_native, pp_pieces
 free = [float(x) for x in os.environ["TEST_FREE_GIB"].split(",")][int(os.environ.get("RANK", "0"))]
 pp_pieces._usable_bytes = lambda stage: int(free * (1 << 30))
 pp_pieces.LAUNCH_WORK = float(os.environ["TEST_LAUNCH_WORK"])
-ran, step = [], pp_native.PipelineParallel.step
+stats, step = {"ran": [], "widths": [], "seen": []}, pp_native.PipelineParallel.step
 def recorded(self, *args, **kwargs):
-    ran.append(int(kwargs.get("n_microbatches") or self.n_microbatches))
-    self.__dict__["_unsloth_driver_stats"] = {"ran": list(ran)}
+    stats["ran"].append(int(kwargs.get("n_microbatches") or self.n_microbatches))
+    stats["widths"].append(args[0].shape[1])
+    self.__dict__["_unsloth_driver_stats"] = stats
     return step(self, *args, **kwargs)
 pp_native.PipelineParallel.step = recorded
 """
 
 
-def _two(
+def _two(*args, **kwargs):
+    return _driver(*args, **kwargs)["ran"]
+
+
+def _driver(
     tmp_path,
     monkeypatch,
     free = "64,64",
@@ -32,6 +37,8 @@ def _two(
     family = "llama",
     both = "",
     stages = "",
+    gc = True,
+    compile = False,
     **args,
 ):
     pytest.importorskip("trl")
@@ -42,7 +49,7 @@ def _two(
     assert run.count("\ntrainer.train(") == 1
     run = run.replace("\ntrainer.train(", both + "\ntrainer.train(")
     monkeypatch.setattr(pp_gloo_train, "RUN", run)
-    kw = dict(trainer = "sft", gc = True, rows = 80, eval = True, args = args)
+    kw = dict(trainer = "sft", gc = gc, rows = 80, eval = True, compile = compile, args = args)
     [one] = train(str(tmp_path), "one", path, **kw)
     monkeypatch.setattr(
         pp_gloo_train, "RUN", run.replace("\ntrainer.train(", PATCH + stages + "\ntrainer.train(")
@@ -51,7 +58,7 @@ def _two(
     two = train(str(tmp_path), "two", path, "pp=2", 2, env = env, **kw)
     same_training(two, one)
     assert two[0]["driver"] == two[1]["driver"]
-    return two[0]["driver"]["ran"]
+    return two[0]["driver"]
 
 
 @pytest.mark.parametrize(
@@ -99,13 +106,7 @@ trainer.data_collator = no_mask
 GRAPH_ROWS = """
 from unsloth.models import pp_env
 from unsloth.models._block_compile import graph_bucket_length
-padded = []
-def row_length(length):
-    padded.append(graph_bucket_length(length) - length)
-    return length + padded[-1]
-pp_env.pipeline_row_length = row_length
-import atexit
-atexit.register(lambda: os.write(2, b"" if any(padded) else b"NOTHING PADDED"))
+pp_env.pipeline_row_length = graph_bucket_length
 """
 
 
@@ -120,8 +121,46 @@ atexit.register(lambda: os.write(2, b"" if any(padded) else b"NOTHING PADDED"))
     ids = ["padded", "packed", "router", "router_no_mask"],
 )
 def test_rows_at_a_graph_length_train_the_same(family, both, args, tmp_path, monkeypatch):
-    ran = _two(tmp_path, monkeypatch, family = family, both = both, stages = GRAPH_ROWS, **args)
-    assert ran == [1] * 3, ran
+    from unsloth.models._block_compile import graph_bucket_length
+
+    driver = _driver(tmp_path, monkeypatch, family = family, both = both, stages = GRAPH_ROWS, **args)
+    assert driver["ran"] == [1] * 3, driver
+    assert [graph_bucket_length(n) for n in driver["widths"]] == driver["widths"], driver
+
+
+LAUNCH_BOUND = """
+from unsloth.models import _block_compile as bc
+bc._CUDAGRAPH_MODE, bc._CUDAGRAPH_STATE = "auto", bc._new_cudagraph_state()
+bc._auto_platform_reason = bc._auto_static_reason = lambda *args: None
+bc._pipeline_local_reason = lambda layers, device: None if layers else "no layers"
+bc._auto_time = lambda call, device: (call(), 3e-3, 1e-3)
+bc._run_pays_for_graphs = lambda: True
+torch.cuda.mem_get_info = lambda device = None: (40 << 30, 80 << 30)
+observe, order = bc._auto_observe, {}
+def observed(layer, *args):
+    verdict = observe(layer, *args)
+    if torch._C._current_graph_task_id() == -1 and layer.training:
+        stats["seen"].append([trainer.state.global_step, order.setdefault(id(layer), len(order)), verdict])
+    return "plain" if verdict == "graphs" else verdict  # nothing records on a CPU
+bc._auto_observe = observed
+"""
+
+
+def test_every_layer_of_both_stages_takes_the_graphs(tmp_path, monkeypatch):
+    """The whole way from the trainer to the layers, not the vote alone."""
+    if torch.__version__ < "2.11":
+        pytest.skip("one micro-batch over two stages")
+    driver = _driver(
+        tmp_path,
+        monkeypatch,
+        env = {"UNSLOTH_PP_MICROBATCHES": "1"},
+        stages = LAUNCH_BOUND,
+        gc = False,
+        compile = True,
+        max_steps = 10,
+    )
+    late = [(layer, verdict) for step, layer, verdict in driver["seen"] if step >= 7]
+    assert late == [(0, "graphs"), (1, "graphs")] * 3, driver["seen"]
 
 
 def test_the_count_follows_the_measured_step_times():

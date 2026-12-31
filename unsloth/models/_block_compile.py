@@ -3045,11 +3045,16 @@ def _watch_graph_captures():
         pass
 
 
+def steps_left(state):
+    """Optimizer steps ahead, for the rules that compile and that record (None: unknown)."""
+    return int(state.max_steps) - int(state.global_step) if state.max_steps > 0 else None
+
+
 def _forwards_left():
     """Forward passes the running Trainer still has (None: no Trainer, or its length is unknown)."""
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
     try:
-        steps = int(trainer.state.max_steps) - int(trainer.state.global_step)
+        steps = steps_left(trainer.state) or 0
         merged = sys.modules.get("unsloth.models._merged_accumulation")
         per_step = merged._calls_per_step(trainer) if merged is not None else None
         per_step = per_step or int(trainer.args.gradient_accumulation_steps)
@@ -3863,9 +3868,16 @@ def _pipeline_session():
     if not session or session.get("kind") != "PP":
         return None
     trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
-    stage = getattr(trainer, "_unsloth_pipeline_parallel", None)
-    # A later trainer with another layout keeps its own rules.
-    return session if trainer is None or stage is session["owner"]() else None
+    if trainer is None:
+        return session
+    # A later trainer with another layout, or with uncompiled layers, keeps its own rules.
+    ours = getattr(trainer, "_unsloth_pipeline_parallel", None) is session["owner"]()
+    return session if ours and not _pipeline_uncompiled(trainer) else None
+
+
+def _pipeline_uncompiled(trainer):
+    """pp_env._compile_long_runs left the layers of every stage uncompiled: the run is too short."""
+    return bool(getattr(trainer, "_unsloth_compile_from_steps", 0))
 
 
 def _pipeline_pads(session):
@@ -3898,6 +3910,10 @@ def _pipeline_low_memory(device):
         free, total = torch.cuda.mem_get_info(device)
     except Exception:
         return "free memory unknown"
+    try:  # cached beyond the peak: nothing needed it
+        free += max(0, torch.cuda.memory_reserved(device) - torch.cuda.max_memory_allocated(device))
+    except Exception:
+        pass
     return f"{free / 2**30:.1f} GiB free" if free < _graph_memory_need(total) else None
 
 
@@ -3945,12 +3961,15 @@ def _pipeline_enroll(stage):
 
 
 @_DISABLE_DYNAMO
-def pipeline_step_begins(stage):
+def pipeline_step_begins(stage, trainer = None):
     """Collective: every stage calls it each step, before its rows are padded."""
+    if trainer is not None:
+        _TRAINER[0] = weakref.ref(trainer)
     world = _auto_world()
     if (
         _CUDAGRAPH_MODE != "auto"
         or not _AUTO_DDP
+        or _pipeline_uncompiled(trainer)
         or world < 2
         or world != stage.num_stages
         or getattr(getattr(stage, "spec", None), "multi", False)
@@ -3979,7 +3998,12 @@ def pipeline_schedule_step(stage, micro_batches):
     session = _AUTO_DDP_SESSIONS.get(stage)
     if session is not None:
         session["ran"] = True
-    if session is None or session["count"] < 2 or micro_batches != 1:
+    if (
+        session is None
+        or session is not _pipeline_session()
+        or session["count"] < 2
+        or micro_batches != 1
+    ):
         yield
         return
     session["active"] += 1

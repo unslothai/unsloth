@@ -15,7 +15,7 @@ import types
 import torch
 import torch.nn as nn
 
-from ._block_compile import pipeline_row_length, pipeline_step_begins
+from ._block_compile import pipeline_row_length, pipeline_step_begins, steps_left
 from .pp_pieces import forget_pieces, launch_tokens, plan_pieces, planned_pieces, planned_tokens
 
 __all__ = [
@@ -1719,7 +1719,7 @@ def _pack_pays(stage, best, floor, lengths, per_mb, plan, one_step, m0, seq):
         and bool(started or lengths[-1] < (seq or lengths[0]))
     )
     packed = best[0]
-    if one_form:
+    if one_form and lengths[0] < _ONE_FORM_TOKENS:  # rounding up to a bucket does not count
         packed -= (max(best[1], floor) + p - 1) * (_PACK_BUCKET - 1)
     if packed > cost or (packed == cost and not one_form):
         return False
@@ -2197,7 +2197,7 @@ def _add_fold_reset(trainer):
 def _compile_long_runs(trainer, stage, state):
     """Compiles the layers paused by settle_pipeline_moe_defaults when the steps ahead pay for it, on all ranks or none."""
     least = trainer.__dict__["_unsloth_compile_from_steps"]
-    ahead = state.max_steps - state.global_step if state.max_steps > 0 else None  # None: unknown
+    ahead = steps_left(state)
     pays = torch.tensor(int(ahead is None or ahead >= least), device = _comm_device(stage))
     _dist().all_reduce(pays, op = _dist().ReduceOp.MIN)
     if pays:
@@ -2250,7 +2250,7 @@ def _pp_training_step(
     from .int8_lora_stage import settle
 
     settle(self, stage, inputs)
-    pipeline_step_begins(stage)
+    pipeline_step_begins(stage, self)
     _note_trained(stage)
     driver = stage.__dict__.get("_unsloth_pp_driver")
     if driver is not None and driver.keeper is not None:
