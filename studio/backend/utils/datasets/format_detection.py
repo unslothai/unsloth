@@ -325,14 +325,22 @@ def hidden_option_columns(dataset, sample, mapping) -> tuple[str, ...]:
     return ()
 
 
+_MARKS = {"score", "rating", "grade"}
+_REASONS = {"reasoning", "reason", "rationale", "explanation", "feedback", "comment"}
+
+
 def _is_grade(value) -> bool:
-    """The report of a judge or a validator: {"Correctness": {"score": ..., "reasoning": ...}}."""
+    """The report of a judge or a validator: {"Correctness": {"score": ..., "reasoning": ...}}.
+
+    Marks and their reasons only: {"team": ..., "score": ...} is an answer with a score in it.
+    """
     if not isinstance(value, dict) or not value:
         return False
-    marks = {"score", "rating", "grade", "is_valid"}
-    return bool(marks & value.keys()) or all(
-        isinstance(part, dict) and marks & part.keys() for part in value.values()
-    )
+
+    def is_mark(part):
+        return isinstance(part, dict) and part.keys() & _MARKS and part.keys() <= _MARKS | _REASONS
+
+    return "is_valid" in value or bool(is_mark(value)) or all(map(is_mark, value.values()))
 
 
 def detect_custom_format_heuristic(dataset):

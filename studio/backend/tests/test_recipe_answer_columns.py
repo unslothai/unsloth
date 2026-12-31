@@ -184,6 +184,16 @@ def test_a_grade_is_never_the_answer(grade):
     }
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [{"team": "A", "score": 3}, {"first": {"name": "x", "rating": 1}, "second": {"name": "y"}}],
+)
+def test_an_answer_with_a_score_in_it_stays_the_answer(answer):
+    rows = [{"question": "Who won?", "answer": answer}] * 3
+    checked = check_dataset_format(Dataset.from_list(rows))
+    assert checked["suggested_mapping"] == {"question": "user", "answer": "assistant"}
+
+
 def test_a_run_without_a_mapping_trains_the_same_columns(monkeypatch):
     trainer_module = pytest.importorskip("core.training.trainer")
     recipe = json.loads((_RECIPES / "text-to-python.json").read_text(encoding = "utf-8"))["recipe"]
