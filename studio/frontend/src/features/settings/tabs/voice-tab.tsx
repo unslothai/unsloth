@@ -113,7 +113,6 @@ import {
   RECENT_DICTATION_LIMIT_OPTIONS,
   RECOMMENDED_STT_MODELS,
   STT_KEEP_ALIVE_OPTIONS,
-  STT_CONTEXT_LENGTHS,
   type SttModel,
   type TtsEngine,
   getSttModelRepo,
@@ -121,7 +120,6 @@ import {
   isSttModelId,
   isSttModelLanguageCompatible,
   sttListedQuantDownloaded,
-  normalizeSttContextLength,
   sttModelName,
   sttModelSize,
   sttModelVariant,
@@ -605,8 +603,6 @@ export function VoiceTab() {
   const sttVariant = sttModelVariant(sttModel, sttGgufVariant);
   const sttDevicePreference = useVoiceSettingsStore((s) => s.sttDevice);
   const setSttDevicePreference = useVoiceSettingsStore((s) => s.setSttDevice);
-  const sttContextLength = useVoiceSettingsStore((s) => s.sttContextLength);
-  const setSttContextLength = useVoiceSettingsStore((s) => s.setSttContextLength);
   const sttProviderId = useVoiceSettingsStore((s) => s.sttProviderId);
   const setSttProviderId = useVoiceSettingsStore((s) => s.setSttProviderId);
   const sttProviderModel = useVoiceSettingsStore((s) => s.sttProviderModel);
@@ -1907,60 +1903,6 @@ export function VoiceTab() {
               </Select>
             </SettingsRow>
           </>
-        ) : null}
-
-        {isLocalEngine && modelSttSupported && MTMD_STT_MODELS.has(sttModel) ? (
-          <SettingsRow
-            label={t("settings.voice.dictation.sttContextLabel")}
-            description={
-              sttContextLength === 0
-                ? t("settings.voice.dictation.sttContextAutoDescription")
-                : t("settings.voice.dictation.sttContextFixedDescription")
-            }
-          >
-            <Select
-              value={String(sttContextLength)}
-              onValueChange={(value) => {
-                const next = normalizeSttContextLength(Number(value));
-                if (next === sttContextLength) return;
-                // Keep an active transcription; the next request applies the new preference.
-                void unloadSttModel(sttEngineFor(sttModel), sttModel, {
-                  wait: false,
-                }).catch(() => {});
-                setSttPhase("on-demand");
-                setSttContextLength(next);
-              }}
-            >
-              <SelectTrigger
-                data-testid="stt-context-trigger"
-                aria-label={t("settings.voice.dictation.sttContextLabel")}
-                className="w-56"
-                size="sm"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="0" data-testid="stt-context-auto">
-                  {t("settings.voice.dictation.sttContextAuto")}
-                </SelectItem>
-                {STT_CONTEXT_LENGTHS.map((length) => (
-                  <SelectItem key={length} value={String(length)}>
-                    {t("settings.voice.dictation.sttContextTokens", {
-                      count: length.toLocaleString(),
-                    })}
-                  </SelectItem>
-                ))}
-                {sttContextLength > 0 &&
-                !STT_CONTEXT_LENGTHS.some((length) => length === sttContextLength) ? (
-                  <SelectItem value={String(sttContextLength)}>
-                    {t("settings.voice.dictation.sttContextTokens", {
-                      count: sttContextLength.toLocaleString(),
-                    })}
-                  </SelectItem>
-                ) : null}
-              </SelectContent>
-            </Select>
-          </SettingsRow>
         ) : null}
 
         <SettingsRow

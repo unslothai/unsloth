@@ -100,7 +100,10 @@ import {
   isStudioDictationAvailable,
   notifyStudioDictationUnavailable,
 } from "@/features/chat/adapters/studio-dictation-adapter";
-import { appendTranscriptText } from "@/features/chat/adapters/dictation-text";
+import {
+  appendTranscriptText,
+  fitDictationToContext,
+} from "@/features/chat/adapters/dictation-text";
 import { setInAppDictationActive } from "@/features/chat/adapters/dictation-activity";
 import {
   playInAppDictationCue,
@@ -455,7 +458,9 @@ function useDictation(
       // Not trimmed: a spoken "new paragraph" can be the whole segment.
       const transcript = result.transcript ?? "";
       if (transcript) {
-        setText((prev) => appendTranscriptText(prev, transcript));
+        setText((prev) =>
+          appendTranscriptText(prev, fitDictationToContext(prev, transcript)),
+        );
       }
     });
     session.onEnd?.(() => {

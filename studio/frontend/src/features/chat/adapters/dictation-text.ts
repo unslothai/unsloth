@@ -9,6 +9,8 @@
 // per segment, so the composer sees clean text as each segment finishes and the
 // system-wide controller can insert the same text without a second pass.
 
+import { ensureTerminalPunctuation } from "../../voice-typing/terminal-punctuation.ts";
+
 /** Filler tokens that are not lexical words in any language the dictation
  *  models can output. Anything that is a real word somewhere ("um" in
  *  Portuguese, "ah" in Spanish) is language-gated below. */
@@ -258,6 +260,32 @@ export function cleanDictationText(
     result = removeFillerWords(result, options.language ?? "");
   }
   return normalizeTranscriptionOutput(result);
+}
+
+const SENTENCE_END = /[.!?…\u061F\u06D4\u0964\u3002\uFF01\uFF1F\uFF61]["')\]\p{Pf}\p{Pe}\p{Cf}]*\s*$/u;
+const TERMINAL_MARK = /[.!?…\u061F\u06D4\u0964\u3002\uFF01\uFF1F\uFF61]/u;
+
+// Match a dictated correction to the text it is inserted into: capitalise only
+// after a sentence end, downcase a mid-sentence title-case word, and avoid
+// stacking punctuation or forcing a full stop inside an existing sentence.
+export function fitDictationToContext(base: string, text: string): string {
+  const part = text.trim();
+  if (!base.trim() || !part) return text;
+  const sentenceEnd = SENTENCE_END.test(base);
+  let fitted = part;
+
+  if (sentenceEnd) {
+    fitted = fitted.replace(/^(\p{Ll})/u, (c) => c.toUpperCase());
+  } else if (!/^\n/.test(base) && /^\p{Lu}\p{Ll}/u.test(fitted)) {
+    fitted = fitted.replace(/^(\p{Lu})/u, (c) => c.toLowerCase());
+  }
+  if (TERMINAL_MARK.test(base.trimEnd()) && TERMINAL_MARK.test(fitted[0] ?? "")) {
+    fitted = fitted.slice(1).trimStart();
+  }
+  if (!sentenceEnd && !TERMINAL_MARK.test(fitted)) {
+    return fitted;
+  }
+  return sentenceEnd ? ensureTerminalPunctuation(fitted) : fitted;
 }
 
 /** Append one transcript to text the user already has, preserving that text's
