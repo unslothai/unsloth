@@ -307,6 +307,38 @@ def is_active() -> bool:
 WARM_ENV = "UNSLOTH_DIFFUSION_ROCM_MIOPEN_WARM"
 WARM_THREAD = "unsloth-miopen-warm"
 _WARM: dict = {"started": False, "thread": None}
+# Caps the warm-up's wait on the one-time signed download, so a slow one cannot hold up the first image.
+SIGN_WAIT_S = 30.0
+_SIGNING: dict = {}  # by arch: the page warms GPU 0, the load may pick another card
+
+
+def _sign_conv_library(device: Any = None) -> Optional[threading.Thread]:
+    """MIOpen itself loads MIOpenCKGroupedConv, so our import hook cannot swap a refused one; without it half-precision convs are 2.5 to 6 times slower."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import torch
+        from utils.code_integrity import smart_app_control_is_on
+        from utils.wheel_utils import use_signed_copies
+
+        if not is_rocm_torch(torch) or not smart_app_control_is_on():
+            return None
+        arch = _arch(device)
+        if arch is None:
+            return None
+        with _LOCK:
+            if arch not in _SIGNING:
+                thread = threading.Thread(
+                    target = use_signed_copies,
+                    args = (sys.executable, f"rocm_sdk_device_{arch}"),
+                    name = "unsloth-miopen-sign",
+                    daemon = True,
+                )
+                thread.start()
+                _SIGNING[arch] = thread
+            return _SIGNING[arch]
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _warm_conv(device: Any) -> None:
@@ -320,6 +352,7 @@ def _warm_conv(device: Any) -> None:
 
 def warm_ahead(device: Any = None, logger: Any = None) -> bool:
     """HIP blocks other card work while the libraries load, so warm up before a load needs the card."""
+    _sign_conv_library(device)
     try:
         if (
             sys.platform != "win32"
@@ -348,6 +381,7 @@ def warm_ahead(device: Any = None, logger: Any = None) -> bool:
 
 
 def start_conv_warmup(device: Any = None, logger: Any = None) -> bool:
+    signing = _sign_conv_library(device)
     try:
         if sys.platform != "win32" or (os.environ.get(WARM_ENV) or "").strip().lower() in (
             "0",
@@ -367,6 +401,8 @@ def start_conv_warmup(device: Any = None, logger: Any = None) -> bool:
         def _run() -> None:
             import time
 
+            if signing is not None:
+                signing.join(SIGN_WAIT_S)
             t0 = time.perf_counter()
             try:
                 _warm_conv(dev)

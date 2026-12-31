@@ -274,6 +274,12 @@ def host_with_enough_ram(monkeypatch):
     monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *_a, **_k: 1 << 20)
 
 
+@pytest.fixture(autouse = True)
+def _ample_cpu_host_ram(monkeypatch):
+    """Other test files import this fixture: importing it switches it on for the whole file."""
+    host_with_enough_ram(monkeypatch)
+
+
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     backend = _FakeBackend()
@@ -290,7 +296,6 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(
         devmod, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cpu")
     )
-    host_with_enough_ram(monkeypatch)
 
     monkeypatch.setattr(gallery_module, "gallery_dir", lambda: tmp_path)
 

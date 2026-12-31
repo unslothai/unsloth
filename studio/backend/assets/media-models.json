@@ -40,6 +40,7 @@
           "repoId": "unsloth/flux-3-image-klein-GGUF",
           "companionBytes": 4616620366,
           "variants": [
+            { "quant": "UD-Q4_K_XL", "filename": "flux-3-image-klein-UD-Q4_K_XL.gguf", "sizeBytes": 3929944992 },
             { "quant": "Q4_K_M", "filename": "flux-3-image-klein-Q4_K_M.gguf", "sizeBytes": 3666908064 },
             { "quant": "Q3_K_M", "filename": "flux-3-image-klein-Q3_K_M.gguf", "sizeBytes": 3012400032 },
             { "quant": "Q6_K", "filename": "flux-3-image-klein-Q6_K.gguf", "sizeBytes": 4799886240 }
@@ -89,6 +90,7 @@
           "repoId": "unsloth/MiniMax-H3-Image-GGUF",
           "companionBytes": 20555029696,
           "variants": [
+            { "quant": "UD-Q4_K_XL", "filename": "minimax_h3_image_pruned-UD-Q4_K_XL.gguf", "sizeBytes": 13607428832 },
             { "quant": "Q4_K_M", "filename": "minimax_h3_image_pruned-Q4_K_M.gguf", "sizeBytes": 12721119968 },
             { "quant": "Q3_K_M", "filename": "minimax_h3_image_pruned-Q3_K_M.gguf", "sizeBytes": 10422256352 },
             { "quant": "Q2_K", "filename": "minimax_h3_image_pruned-Q2_K.gguf", "sizeBytes": 7748879072 },
@@ -132,8 +134,8 @@
       "width": 832,
       "height": 480,
       "files": [
-        { "repoId": "nvidia/Cosmos3-Edge-FP8", "downloadBytes": 6344346647 },
-        { "repoId": "nvidia/Cosmos3-Edge", "downloadBytes": 9162096451 }
+        { "repoId": "nvidia/Cosmos3-Edge-FP8", "downloadBytes": 5365606767 },
+        { "repoId": "nvidia/Cosmos3-Edge", "downloadBytes": 8183356571 }
       ]
     },
     {
@@ -153,6 +155,7 @@
           "companionBytes": 22218334940,
           "torchFreeCompanionBytes": 29076773396,
           "variants": [
+            { "quant": "UD-Q4_K_XL", "filename": "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf", "sizeBytes": 14000234880 },
             { "quant": "Q4_K_M", "filename": "distilled/ltx-2.5-22b-distilled-Q4_K_M.gguf", "sizeBytes": 13584703872 },
             { "quant": "Q3_K_M", "filename": "distilled/ltx-2.5-22b-distilled-Q3_K_M.gguf", "sizeBytes": 11298283904 },
             { "quant": "Q2_K", "filename": "distilled/ltx-2.5-22b-distilled-Q2_K.gguf", "sizeBytes": 8459002240 }
@@ -171,8 +174,8 @@
       "width": 1280,
       "height": 720,
       "files": [
-        { "repoId": "nvidia/Cosmos3-Nano-FP8", "downloadBytes": 21100000000 },
-        { "repoId": "nvidia/Cosmos3-Nano", "downloadBytes": 35000000000 }
+        { "repoId": "nvidia/Cosmos3-Nano-FP8", "downloadBytes": 17893852960 },
+        { "repoId": "nvidia/Cosmos3-Nano", "downloadBytes": 31784539320 }
       ]
     }
   ]
