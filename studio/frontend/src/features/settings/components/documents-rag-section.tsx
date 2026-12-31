@@ -10,7 +10,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useChatRuntimeStore } from "@/features/chat";
-import { formatBytes, listCachedGguf, listCachedModels } from "@/features/hub";
+import {
+  formatBytes,
+  listCachedGguf,
+  listCachedModels,
+  listLocalModels,
+} from "@/features/hub";
 import { toastEmbeddingModelSaved } from "@/features/rag";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -114,13 +119,17 @@ export function DocumentsRagSection(): ReactElement {
         listCachedModels(hfToken || undefined),
         listCachedGguf(hfToken || undefined),
       ]);
-      setCachedRepos(
-        new Set(
-          [...models, ...gguf]
-            .filter((repo) => !repo.partial)
-            .map((repo) => repo.repo_id),
-        ),
-      );
+      const repos = [...models, ...gguf]
+        .filter((repo) => !repo.partial)
+        .map((repo) => repo.repo_id);
+      setCachedRepos(new Set(repos));
+      // Custom folders can hold Hub downloads too, and can be slow to list.
+      for (const row of (await listLocalModels()).models) {
+        if (row.source === "hf_cache" && !row.partial && row.model_id) {
+          repos.push(row.model_id);
+        }
+      }
+      setCachedRepos(new Set(repos));
     } catch {
     }
   }, [hfToken]);
