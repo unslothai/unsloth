@@ -264,7 +264,6 @@ def estimate_dense_quant(
 
 
 def free_disk_bytes(folder: Any) -> int:
-    """Free room where ``folder`` is, or where it will be made."""
     import shutil
 
     probe = str(folder)
@@ -275,7 +274,7 @@ def free_disk_bytes(folder: Any) -> int:
 
 def _hf_cache_free_mib() -> Optional[int]:
     try:
-        # The folder the download goes to: huggingface_hub's constant keeps the one from the start.
+        # Not huggingface_hub's constant: it is fixed when Studio starts.
         from utils.hf_cache_settings import active_hf_hub_cache
         return free_disk_bytes(active_hf_hub_cache()) // (1024 * 1024)
     except Exception:  # noqa: BLE001 -- disk probing must never sink the candidate
@@ -368,7 +367,6 @@ def resolve_dense_quant_candidate(
             else estimate.download_transformer_mib
         )
         free_mib = _hf_cache_free_mib()
-        # A smaller file is not given up for a larger download: that fits even less.
         smallest = (
             other_on_disk is not None
             and estimate.prequant
