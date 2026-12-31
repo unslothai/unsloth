@@ -16,6 +16,7 @@ import {
 } from "@/config/training";
 import {
   isTrainingLoraVariantSupportedOnDevice,
+  showsImageLoraSwitches,
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
@@ -37,7 +38,9 @@ export function LoraParamsSection(): ReactElement | null {
   const store = useTrainingConfigStore(
     useShallow((state) => ({
       trainingMethod: state.trainingMethod,
+      modelType: state.modelType,
       isDecision: state.modelType === "decision",
+      isEmbeddingModel: state.isEmbeddingModel,
       isEmbedding: state.isEmbeddingModel || state.modelType === "embeddings",
       isVisionModel: state.isVisionModel,
       isDatasetImage: state.isDatasetImage,
@@ -66,7 +69,7 @@ export function LoraParamsSection(): ReactElement | null {
   // Only mounted in advanced mode, so start expanded.
   const [open, setOpen] = useState(true);
   const isCpt = store.trainingMethod === "cpt";
-  const showVisionLora = store.isVisionModel && store.isDatasetImage === true;
+  const showVisionLora = showsImageLoraSwitches(store);
   // `isVisionModel` can go stale, so this blocks only a NEW selection.
   const doraNeedsVisionOff =
     deviceType === "mac" && showVisionLora && store.finetuneVisionLayers;

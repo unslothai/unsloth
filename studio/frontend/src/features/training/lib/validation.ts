@@ -16,6 +16,7 @@ import { isUntrainableModelFormat } from "./model-support";
 import { grpoValidationError } from "./grpo-config";
 import { preferenceValidationError } from "./preference-config";
 import {
+  imageLoraTrainsNothing,
   isGrpoSupported,
   isTextDataset,
   isTrainingLoraVariantSupportedOnDevice,
@@ -283,6 +284,16 @@ export function validateTrainingConfig(
     if (preferenceError) {
       return { ok: false, errorKey: preferenceError };
     }
+  }
+  if (
+    deviceType !== "mac" &&
+    config.modelFormat !== "adapter" &&
+    imageLoraTrainsNothing(config)
+  ) {
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.imageLoraTargetRequired",
+    };
   }
   if (
     config.trainingMethod === "cpt" &&

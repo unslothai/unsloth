@@ -1704,8 +1704,9 @@ def _final_assistant(value: Any) -> Optional[str]:
 
 _ALPACA_PROMPT = ("instruction", "input")
 _CONTEXT_QA = ("context", "question")
-_READING_PAIRS = (("passage", "question"), ("article", "question"))
-_OPTION_CONTEXTS = ("premise", "goal", "sentence", "startphrase", "context", "passage", "article")
+_READING_COLUMNS = ("passage", "article", "paragraph")
+_READING_PAIRS = tuple((name, "question") for name in _READING_COLUMNS)
+_OPTION_CONTEXTS = ("premise", "goal", "sentence", "startphrase", "context", *_READING_COLUMNS)
 _OPTION_PAIRS = tuple((name, "question") for name in _OPTION_CONTEXTS[:4])
 _PROMPT_PAIRS = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS, *_OPTION_PAIRS)
 _CHOICE_COLUMNS = ("choices", "options")
@@ -1916,7 +1917,10 @@ def build_prompt_dataset(
         elif prompt_col == "question" and answer_col not in (None, "context"):
             pair = _CONTEXT_QA
             if "context" not in columns:
+                # `paragraph` counts only when no other name for the text is there.
+                older = any(c in columns for c in _OPTION_CONTEXTS if c != "paragraph")
                 sources = [p for p in _READING_PAIRS if p[0] in columns and p[0] != answer_col]
+                sources = [p for p in sources if not (older and p[0] == "paragraph")]
                 pair = sources[0] if len(sources) == 1 else None
     if pair and not all(
         key in columns and isinstance((first_row or {}).get(key), (str, type(None))) for key in pair
