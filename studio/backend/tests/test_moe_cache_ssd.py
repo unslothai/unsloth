@@ -75,6 +75,7 @@ def _launch(
         **model,
     )
     monkeypatch.setattr(placement, "_moe_backend", make)
+    _launch.backend = _backend
     return _flag(cmd, "--moe-cache-mib"), cmd
 
 
@@ -84,6 +85,7 @@ def test_q4_on_a_16gb_pc_gets_the_cache(
 ):
     value, cmd = _launch(tmp_path, monkeypatch, avail_gib = avail_gib, total_gib = total_gib)
     assert value == "auto", cmd
+    assert _launch.backend._moe_cache_ssd
     # An earlier chat stays in RAM.
     assert _flag(cmd, "--cache-ram") == "1024", cmd
 
@@ -125,6 +127,7 @@ def test_q4_on_a_16gb_pc_gets_the_cache(
 )
 def test_todays_plan_stays(tmp_path, _moe_cache_host, monkeypatch, case):
     after, cmd = _launch(tmp_path, monkeypatch, **case)
+    assert not _launch.backend._moe_cache_ssd
     before, today = _launch(tmp_path, monkeypatch, **{**case, "switch": "off"})
     assert after == before != "auto", cmd
     assert _flag(cmd, "--spec-type") == _flag(today, "--spec-type")
@@ -239,3 +242,36 @@ def test_no_cache_without_the_guard(tmp_path, monkeypatch, env):
     assert lc._llama_lib_guards_mapped_experts(str(tmp_path / "llama-server"))
     monkeypatch.setenv(env, "0")
     assert not lc._llama_lib_guards_mapped_experts(str(tmp_path / "llama-server"))
+
+
+@pytest.mark.parametrize(
+    "planned, switches, want",
+    [
+        (True, {}, True),
+        (False, {}, False),
+        (False, {"UNSLOTH_MOE_CACHE_SSD": "1"}, True),
+        (False, {"UNSLOTH_MOE_CACHE_MAP_FIT": "1"}, True),
+        (True, {"UNSLOTH_MOE_CACHE_MAP_FIT": "0"}, False),
+    ],
+)
+def test_a_typed_cache_on_another_card_starts_as_before(
+    tmp_path, monkeypatch, planned, switches, want
+):
+    (tmp_path / "libllama.so").write_bytes(b"\x7fELF\0LLAMA_MOE_CACHE_MAP_FIT\0")
+    server = tmp_path / "llama-server"
+    server.write_bytes(b"\x7fELF")
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_host_memory_capacity_mib", staticmethod(lambda: 16 * 1024)
+    )
+    for name in ("UNSLOTH_MOE_CACHE_SSD", "UNSLOTH_MOE_CACHE_MAP_FIT", "LLAMA_MOE_CACHE_MAP_FIT"):
+        monkeypatch.delenv(name, raising = False)
+    for name, value in switches.items():
+        monkeypatch.setenv(name, value)
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "qwen4exp"
+    backend._mtp_draft_gpu_backend = lambda _binary: "cuda"
+    backend._moe_cache_ssd = planned
+    model = "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+    cmd = [str(server), "-m", model, "--moe-cache-mib", "auto"]
+    env = backend._pin_opt_in_spawn_env(cmd, {}, (0,)) or {}
+    assert (env.get("LLAMA_MOE_CACHE_MAP_FIT") == "1") is want

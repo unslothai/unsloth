@@ -27782,6 +27782,7 @@ class LlamaCppBackend:
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
         self._moe_cache_no_copy_env: Optional[str] = None
+        self._moe_cache_ssd = False
         # -ub pair (raised, fallback), swapped when the cache that kept the raise is dropped.
         self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
         self._moe_cache_cache_ram_swap: Optional[tuple[str, str]] = None
@@ -51825,6 +51826,15 @@ class LlamaCppBackend:
             rows = tuple(
                 r for r in rows if not r.split_gpus or timed and ("rocm" in r.backends) == radeon
             )
+        if (
+            not getattr(self, "_moe_cache_ssd", False)
+            and _moe_switch(_MOE_CACHE_SSD_ENV) != "on"
+            and _moe_cache_ssd_launch(cmd, _env)
+        ):
+            # A typed --moe-cache-mib auto on a card or PC that was not measured starts as before.
+            rows = tuple(
+                r for r in rows if r.env != _MOE_CACHE_MAP_FIT_ENV or _moe_switch(r.switch) == "on"
+            )
         _set = _pin_opt_in_env(
             cmd,
             _env,
@@ -54421,6 +54431,7 @@ class LlamaCppBackend:
                 # A path that never prices the launch must not commit the previous one's plan.
                 self._pending_plan_mib = {}
                 self._host_peak_estimate_bytes = None
+                self._moe_cache_ssd = False
                 self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
                 self._qwen4_f16_graph_room = False
                 _gemma_pair = False
@@ -54459,7 +54470,7 @@ class LlamaCppBackend:
                 _pin_ram_probes: list[tuple[dict, int]] = []
                 _pin_ram_notice: Optional[str] = None
                 _pin_cache_ram_cap = False
-                _moe_cache_on_mmap = _moe_cache_uncopied = _moe_cache_ssd = False
+                _moe_cache_on_mmap = _moe_cache_uncopied = False
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
                 _rocm_pin_spare_bytes = 0
@@ -65425,7 +65436,7 @@ class LlamaCppBackend:
                         ):
                             _moe_cache_ram_ok = True
                             _moe_cache_lazy_table = _moe_table_bytes > 0
-                            _moe_cache_on_mmap = _moe_cache_ssd = True
+                            _moe_cache_on_mmap = self._moe_cache_ssd = True
                             _pin_cache_ram_cap = True
                             if (
                                 n_batch is None
@@ -65860,7 +65871,7 @@ class LlamaCppBackend:
                                 else:
                                     _hi = _mid - 1
                             _planned_cache_ram = _lo if _lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
-                            if _moe_cache_ssd:
+                            if self._moe_cache_ssd:
                                 _planned_cache_ram = max(
                                     _planned_cache_ram, _MOE_CACHE_SSD_CACHE_RAM_MIB
                                 )
