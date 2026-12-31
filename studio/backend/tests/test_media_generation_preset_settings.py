@@ -60,6 +60,15 @@ def test_image_and_video_presets_persist_independently(monkeypatch):
     assert video["customPresets"] == []
 
 
+def test_a_cleared_negative_prompt_is_not_an_untouched_one(monkeypatch):
+    client = _client(monkeypatch)
+    url = "/api/settings/generation-presets/video"
+    for sent, kept in (({"negativeCleared": True}, True), ({}, None)):
+        state = {"currentParams": {"negativePrompt": "", **sent}, "activePreset": "Default"}
+        assert client.put(url, json = state).status_code == 200
+        assert client.get(url).json()["currentParams"]["negativeCleared"] is kept
+
+
 def test_preset_payload_rejects_per_run_or_unknown_fields(monkeypatch):
     client = _client(monkeypatch)
     payload = {
@@ -695,3 +704,23 @@ def test_a_save_of_another_server_on_this_home_is_kept(monkeypatch, save, read):
     monkeypatch.setattr(studio_db, "get_app_setting", read_then_another_server_saves)
     save("ours")
     assert read() == {"ours", "theirs"}
+
+
+@pytest.mark.parametrize("kind", ["image", "video", "training"])
+def test_save_copy_allocates_a_name_from_stored_presets(monkeypatch, kind):
+    client = _client(monkeypatch)
+    url = f"/api/settings/generation-presets/{kind}"
+    stale = {"name": "Default 1", "params": {"steps": 11}}
+    first = client.put(url + "/custom?copy=true", json = stale)
+    stale["params"]["steps"] = 21
+    second = client.put(url + "/custom?copy=true", json = stale)
+    assert first.status_code == second.status_code == 200
+    assert [first.json()["name"], second.json()["name"]] == ["Default 1", "Default 2"]
+
+    def saved():
+        return {p["name"]: p["params"]["steps"] for p in client.get(url).json()["customPresets"]}
+
+    assert saved() == {"Default 1": 11, "Default 2": 21}
+    stale["params"]["steps"] = 31
+    assert client.put(url + "/custom", json = stale).json() == {"saved": True}
+    assert saved() == {"Default 1": 31, "Default 2": 21}

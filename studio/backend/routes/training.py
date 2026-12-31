@@ -1821,6 +1821,7 @@ _RESUME_CHECKPOINT_STRUCTURE_FIELDS = (
     "finetune_language_layers",
     "finetune_attention_modules",
     "finetune_mlp_modules",
+    "finetune_audio_layers",
     "optim",
     "lr_scheduler_type",
     "embedding_learning_rate",
@@ -1924,6 +1925,9 @@ def _prepare_resume_resource_provenance(
             continue
         value = stored[field]
         setattr(request, field, list(value) if isinstance(value, list) else value)
+    if "finetune_audio_layers" not in stored:
+        # A run from before the switch: its target modules chose the layers.
+        request.finetune_audio_layers = None
     if "rl_method" not in stored:
         # Runs without a stored rl_method predate GRPO and resume as supervised.
         request.rl_method = None
@@ -3103,6 +3107,7 @@ async def _admit_training_request(
         "finetune_language_layers": request.finetune_language_layers,
         "finetune_attention_modules": request.finetune_attention_modules,
         "finetune_mlp_modules": request.finetune_mlp_modules,
+        "finetune_audio_layers": request.finetune_audio_layers,
         "is_dataset_image": request.is_dataset_image,
         "is_dataset_audio": request.is_dataset_audio,
         "is_embedding": request.is_embedding,
@@ -3137,6 +3142,11 @@ async def _admit_training_request(
     if training_kwargs["gguf_file"]:
         # gguf_packed trains on the GGUF's own packed blocks, which have no 4-bit load.
         training_kwargs["load_in_4bit"] = False
+    from core.training.training import embedding_ignores_4bit
+
+    if embedding_ignores_4bit(training_kwargs):
+        training_kwargs["load_in_4bit"] = False
+        training_kwargs["load_in_4bit_forced_16bit"] = True
 
     # Latest-sidecar models train 16-bit (4-bit is disabled), so VRAM checks must not underestimate.
     from core.training.provenance import (
@@ -3212,6 +3222,7 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
     keys = (
         "model_name",
         "training_type",
+        "rl_method",
         "load_in_4bit",
         "batch_size",
         "max_seq_length",
@@ -3233,6 +3244,7 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
         "gguf_file",
     )
     values = {key: training_kwargs.get(key) for key in keys}
+    values["use_vllm"] = bool((training_kwargs.get("grpo") or {}).get("use_vllm"))
     values["batch_members"] = _PENDING_BATCH.get() is not None
     values["parallel_mode"] = request.parallel_mode
     values["parallel_spec"] = request.parallel_spec
@@ -4219,13 +4231,15 @@ async def stream_training_progress(
             elapsed_seconds = getattr(progress, "elapsed_seconds", None) if progress else None
             eta_seconds = getattr(progress, "eta_seconds", None) if progress else None
             session_start_step = getattr(progress, "session_start_step", None) if progress else None
+            # The snapshot's metrics belong to its own step: a replayed step without a value gets none.
+            snapshot = progress if getattr(progress, "step", None) == step else None
             grad_norm = grad_norm_override
-            if grad_norm is None and progress:
-                grad_norm = getattr(progress, "grad_norm", None)
+            if grad_norm is None:
+                grad_norm = getattr(snapshot, "grad_norm", None)
             num_tokens = getattr(progress, "num_tokens", None) if progress else None
             eval_loss = eval_loss_override
-            if eval_loss is None and progress:
-                eval_loss = getattr(progress, "eval_loss", None)
+            if eval_loss is None:
+                eval_loss = getattr(snapshot, "eval_loss", None)
 
             return TrainingProgress(
                 job_id = job_id,
@@ -4244,7 +4258,7 @@ async def stream_training_progress(
                 memory_peaks = getattr(progress, "memory_peaks", None) if progress else None,
                 rl_metrics = rl_metrics_override
                 if rl_metrics_override is not None
-                else (getattr(progress, "rl_metrics", None) if progress else None),
+                else getattr(snapshot, "rl_metrics", None),
             )
 
         def format_sse(
@@ -4277,6 +4291,12 @@ async def stream_training_progress(
                     getattr(backend, "grad_norm_history", []),
                 )
             }
+            eval_loss_by_step = dict(
+                zip(
+                    getattr(backend, "eval_step_history", []),
+                    getattr(backend, "eval_loss_history", []),
+                )
+            )
             rl_by_step = {
                 record.get("step"): {k: v for k, v in record.items() if k != "step"}
                 for record in getattr(backend, "rl_metric_history", [])
@@ -4302,6 +4322,7 @@ async def stream_training_progress(
                         epoch_replay,
                         progress = tp_replay,
                         grad_norm_override = grad_norm_by_step.get(step_val),
+                        eval_loss_override = eval_loss_by_step.get(step_val),
                         rl_metrics_override = rl_by_step.get(step_val),
                     )
                     if not is_current_job():

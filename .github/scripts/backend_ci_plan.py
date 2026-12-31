@@ -60,6 +60,7 @@ LOADED_THROUGH_OTHERS = frozenset(
         "_cpu_allocator_env",
         "_fsspec_reference_guard",
         "_gpu_init",
+        "_gtx10_attention",
         "_import_gc",
         "_linux_cc",
         "_triton_off",
@@ -84,7 +85,12 @@ def loaded_by_the_backend() -> frozenset[str]:
             continue
         text = path.read_text(encoding = "utf-8")
         if re.search(r"spec\w*\(\s*[\"']unsloth[\"']", text):
-            named = re.findall(r"[\"']((?:\w+/)*\w+\.py)[\"']", text)
+            # Folders in front, as in join(root, "models", "x.py"), belong to the name.
+            parts = re.findall(r"((?:[\"']\w+[\"']\s*[,/]\s*)*)[\"']((?:\w+/)*\w+\.py)[\"']", text)
+            named = [
+                "/".join([*re.findall(r"\w+", folders), name]).removeprefix("unsloth/")
+                for folders, name in parts
+            ]
             # Also when it does not exist: a pull request may delete a file the backend still loads.
             found |= {f"unsloth/{name}" for name in named}
     return frozenset(found)

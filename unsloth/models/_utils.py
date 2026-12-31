@@ -3456,6 +3456,28 @@ def _convert_qwen3_asr_package_config(config):
     return new, dict(_QWEN3_ASR_PACKAGE_KEY_MAPPING)
 
 
+_QWEN3_ASR_ASSISTANT_TURNS = (
+    "{%- for m in messages if m.role == 'assistant' -%}"
+    "{{- '<|im_start|>assistant\n' -}}{% generation %}"
+    "{%- if m.content is string -%}{{- m.content -}}{%- else -%}"
+    "{%- for c in m.content if c.type == 'text' and c.text is string -%}{{- c.text -}}{%- endfor -%}"
+    "{%- endif -%}"
+    "{{- '<|im_end|>\n' -}}{% endgeneration %}"
+    "{%- endfor -%}"
+)
+
+
+def _add_qwen3_asr_assistant_turns(processor):
+    user = r"{{- '<|im_start|>user\n' + ns2.audio_tokens + '<|im_end|>\n' -}}"
+    for owner in (processor, getattr(processor, "tokenizer", None)):
+        template = getattr(owner, "chat_template", None)
+        if not isinstance(template, str):
+            continue
+        before, marker, after = template.rpartition("{%- if add_generation_prompt -%}")
+        if before.rstrip().endswith(user) and "assistant" not in before:
+            owner.chat_template = before + _QWEN3_ASR_ASSISTANT_TURNS + marker + after
+
+
 def _apply_text_only_key_mapping(kwargs, parent_config, text_config):
     mapping = _get_text_only_key_mapping(parent_config, text_config)
     if not mapping:
@@ -4264,14 +4286,21 @@ def resolve_encoder_attention_implementation(
 TEMPORARY_PATCH_OUTCOMES = {}
 
 
-def _run_temporary_patches(phase):
+def _run_temporary_patches(phase, patches = None):
     import inspect
 
     # Nothing here may raise: this loop runs inside import unsloth.
-    completed = []
-    raised = []
-    TEMPORARY_PATCH_OUTCOMES[phase] = {"completed": completed, "raised": raised}
-    for temporary_patch in TEMPORARY_PATCHES:
+    if patches is None:
+        TEMPORARY_PATCH_OUTCOMES[phase] = {"completed": [], "raised": []}
+        try:
+            from unsloth_zoo.model_patches_on_import import is_waiting, run_with
+            run_with(lambda patch: _run_temporary_patches("model import", [patch]))
+            patches = [patch for patch in TEMPORARY_PATCHES if not is_waiting(patch)]
+        except ImportError:
+            patches = TEMPORARY_PATCHES
+    outcome = TEMPORARY_PATCH_OUTCOMES.setdefault(phase, {"completed": [], "raised": []})
+    completed, raised = outcome["completed"], outcome["raised"]
+    for temporary_patch in patches:
         # Only the signature probe is guarded; a raising patch is logged, never re-run or fatal.
         try:
             accepts_phase = "phase" in inspect.signature(temporary_patch).parameters
@@ -5111,7 +5140,7 @@ except:
     pass
 
 try:
-    from transformers.models.gemma4.modeling_gemma4 import logger as gemma4_logger
+    gemma4_logger = logging.getLogger("transformers.models.gemma4.modeling_gemma4")
     gemma4_logger.addFilter(HideLoggingMessage("strongly recommended"))
     del gemma4_logger
 except:
@@ -5867,7 +5896,9 @@ try:
         xformers._set_use_fa3(False)
     del _xformers_build
 
-    xformers_attention = xformers.memory_efficient_attention
+    from .._gtx10_attention import xformers_for_these_cards
+
+    xformers_attention = xformers_for_these_cards(xformers.memory_efficient_attention)
 except ModuleNotFoundError:
     xformers = None
     xformers_attention = None
@@ -7945,7 +7976,7 @@ def _warn_micro_mean_loss(trainer, batch_samples):
     )
 
 
-def _mask_pad_predicted_targets(batch):
+def _mask_pad_predicted_targets(batch, trainer = None):
     """Ignore targets predicted from a pad: that pad's hidden state differs between attention backends."""
     if not isinstance(batch, collections.abc.Mapping):
         return batch
@@ -7961,26 +7992,32 @@ def _mask_pad_predicted_targets(batch):
         or labels.is_floating_point()
     ):
         return batch
+    from .fused_label_smoothing import ignore_index_in_force
+
+    ignore_index = ignore_index_in_force(trainer, labels)
+    if ignore_index is None:
+        return batch
     pad_before = attention_mask[:, :-1].to(labels.device) == 0
     # Out of place: a collator may hand back labels sharing storage with input_ids.
     batch["labels"] = torch.cat(
-        (labels[:, :1], labels[:, 1:].masked_fill(pad_before, -100)),
+        (labels[:, :1], labels[:, 1:].masked_fill(pad_before, ignore_index)),
         dim = 1,
     )
     return batch
 
 
 class _PadTargetMaskingIterator:
-    __slots__ = ("_iterator",)
+    __slots__ = ("_iterator", "_trainer")
 
-    def __init__(self, iterator):
+    def __init__(self, iterator, trainer):
         self._iterator = iterator
+        self._trainer = trainer
 
     def __iter__(self):
         return self
 
     def __next__(self):
-        return _mask_pad_predicted_targets(next(self._iterator))
+        return _mask_pad_predicted_targets(next(self._iterator), self._trainer)
 
 
 def _trains_shifted_causal_labels(trainer):
@@ -8019,7 +8056,12 @@ def eval_rows_kept(trainer):
     return int((accelerator.gather_for_metrics(mine) == rank).sum()), rows
 
 
-def score_kept_eval_rows(inputs, kept, rows):
+def score_kept_eval_rows(
+    inputs,
+    kept,
+    rows,
+    trainer = None,
+):
     """Rows flattened into one (padding-free) cannot be told apart: drop their targets together or not at all."""
     inputs = dict(inputs)
     for key in ("labels", "shift_labels"):
@@ -8032,8 +8074,13 @@ def score_kept_eval_rows(inputs, kept, rows):
         ):
             continue
         if kept == 0 or targets.shape[0] == rows:
+            from .fused_label_smoothing import ignore_index_in_force
+
+            ignore_index = ignore_index_in_force(trainer, targets)
+            if ignore_index is None:
+                continue
             inputs[key] = targets.clone()
-            inputs[key][kept:] = -100
+            inputs[key][kept:] = ignore_index
     return inputs
 
 
@@ -8068,9 +8115,10 @@ def _with_pad_target_masking(trainer, args, kwargs):
     if not _trains_shifted_causal_labels(trainer):
         return args, kwargs
     if "epoch_iterator" in kwargs:
-        kwargs = dict(kwargs, epoch_iterator = _PadTargetMaskingIterator(kwargs["epoch_iterator"]))
+        iterator = _PadTargetMaskingIterator(kwargs["epoch_iterator"], trainer)
+        kwargs = dict(kwargs, epoch_iterator = iterator)
     elif len(args) > 0:
-        args = (_PadTargetMaskingIterator(args[0]),) + tuple(args[1:])
+        args = (_PadTargetMaskingIterator(args[0], trainer),) + tuple(args[1:])
     return args, kwargs
 
 
@@ -8151,8 +8199,8 @@ def patch_gradient_accumulation_fix(Trainer):
                     function = "\n".join(x[where:] for x in function)
 
                     function = re.sub(
-                        r"loss[\s]{0,}\*\=",
-                        "loss = loss *",
+                        r"loss[ \t]*\*=[ \t]*(.+)",
+                        r"loss = loss * (\1)",
                         function,
                     )
                     namespace = trainer_source_namespace(globals())
@@ -9174,7 +9222,12 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     from ..parallel_capabilities import check_layout, settle_pipeline_moe_defaults
 
     cp = env_cp_size()
-    if cp > 1 and not getattr(type(trainer), "__unsloth_context_parallel__", False):
+    # Over pipeline stages the stages cut the rows (pp_env._attach_context_parallel), whatever the trainer.
+    if (
+        cp > 1
+        and not pp_env_set
+        and not getattr(type(trainer), "__unsloth_context_parallel__", False)
+    ):
         raise NotImplementedError(_cp_trainer_refusal(type(trainer), cp))
     from .tp_env import env_layout
 
@@ -18390,8 +18443,26 @@ def replan_auto_offload_for_trainer(trainer):
     fits_itself = getattr(args, "unsloth_grpo_mini_batch", 0) is None and any(
         c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__
     )
+    # DDP holds the gradients from the first step to the last. The load's plan has them only in the backward pass,
+    # which a small LoRA can bear (the same limit as _LARGE_LORA_GRAD_BYTES of _ddp_defaults).
+    # Its adapters stay float32, and the experts' grouped products keep a bf16 copy of theirs until the backward pass.
+    buckets = copies = 0
+    if ddp:
+        for name, p in model.named_parameters():
+            if p.requires_grad:
+                buckets += p.nbytes
+                copies += p.nbytes // 2 if ".experts." in name and p.element_size() == 4 else 0
+    large = False
+    if buckets >= 2**30 and not fits_itself:
+        from ._ddp_defaults import _cut_by_a_layout
+        large = not _cut_by_a_layout(
+            model
+        )  # layout_offload.py marks its "auto" plans like DDP ones
+    if not large:
+        copies = 0
     if optim_only and not (
         (grows and not fits_itself and _outgrows_load_plan(model, rows, seq_len))
+        or (grows and large)
         or head_decoded
         or _optimizer_outgrows_load_plan(model, optim, args, options)
         or _load_plan_left_out_expert_lora(model)
@@ -18399,9 +18470,12 @@ def replan_auto_offload_for_trainer(trainer):
         return swapper
     priced = dict(optim = optim, args = args, options = options)
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
-    # DDP's buckets hold a second copy of the gradients.
-    buckets = sum(p.nbytes for p in model.parameters() if p.requires_grad) if ddp else 0
-    reserve += buckets
+
+    def held():
+        # Short rows peak in the optimizer step, after the copies are gone.
+        return buckets + int(copies * min(1, max(rows * seq_len, 512) / 2048))
+
+    reserve += held()
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
     picks = home = step = None
@@ -18418,7 +18492,7 @@ def replan_auto_offload_for_trainer(trainer):
         if longest < seq_len:
             seq_len = longest
             shorter, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
-            reserve = min(reserve, shorter + buckets)
+            reserve = min(reserve, shorter + held())
         # A dataset shorter than the batch is one smaller batch.
         count = getattr(getattr(trainer, "train_dataset", None), "num_rows", None) or batch_size
         train_rows = min(train_rows, count * (train_rows // batch_size))

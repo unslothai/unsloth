@@ -173,12 +173,11 @@ export function SafetensorsDownloadCard({
     if (activeFilename) setPicked({ key: sizeKey, filename: activeFilename });
   }, [sizeKey, activeFilename]);
   const builtIn = loadSpecFor(repoId, VIDEO_CATALOG);
-  const planFilename =
-    checkpoint?.filename ?? (builtIn?.kind === "single_file" ? builtIn.filename : undefined);
   const discovering = discoverCheckpoints && online && info === undefined;
   const assets = useRequiredAssetsDownload({
     repoId,
-    filename: planFilename,
+    filename: checkpoint?.filename,
+    loadedFile: builtIn?.kind === "single_file" ? builtIn.filename : undefined,
     runtime: discovering ? undefined : assetRuntime,
     modelLabel: checkpoint?.filename,
   });
@@ -269,7 +268,7 @@ export function SafetensorsDownloadCard({
     partialResumable,
     partialsResumable,
   });
-  const hubPlan = useHubDownloadPlan(repoId, planFilename);
+  const hubPlan = useHubDownloadPlan(repoId, checkpoint?.filename);
   const repositoryBytes = info?.weightsBytes ?? null;
   const plannedHere = (planned?.required_bytes ?? 0) - (planned?.total_bytes ?? 0);
   const ownBytes = checkpoint

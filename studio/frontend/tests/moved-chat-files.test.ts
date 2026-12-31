@@ -376,3 +376,25 @@ test("the toast names the files and says why they stayed", () => {
     ["Not copied: b.md", text.filesKeptOwnFolder],
   ]);
 });
+
+test("copy follows the Python table preview or the selected text view", () => {
+  const table: sandboxFiles.TablePreview = {
+    shape: [100, 1],
+    index: ["", "row"],
+    columns: ["Product"],
+    dtypes: ["object"],
+    rows: Array.from({ length: 60 }, (_, i) => ["A", String(i), `V${i}`]),
+  };
+  const summary = "V0 ... V99";
+  const copy = sandboxFiles.pythonOutputForCopy;
+  const lines = copy(summary, table, false).split("\n");
+  assert.equal(lines.length, 61);
+  assert.equal(lines[0], "\trow\tProduct");
+  assert.equal(lines[60], "A\t59\tV59");
+  assert.equal(copy(summary, table, true), summary);
+  assert.equal(copy(summary, undefined, false), summary);
+  table.rows = [["A", "1", 'red\t"large"\nitem']];
+  assert.equal(copy(summary, table, false), '\trow\tProduct\nA\t1\t"red\t""large""\nitem"');
+  table.rows = [];
+  assert.equal(copy("Empty DataFrame", table, false), "Empty DataFrame");
+});

@@ -205,6 +205,7 @@ const FIELDS: FieldCase[] = [
     statusKey: "gpu_memory_mode",
     same: "manual",
     different: "auto",
+    live: { config: { gpuLayers: 20 }, status: { gpu_layers: 20 } },
   },
   {
     key: "gpuLayers",

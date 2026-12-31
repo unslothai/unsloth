@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -54,7 +53,6 @@ def test_switch_defaults_on(raw, expected):
 def _run(tmp_path: Path, cids: list[str], extra_env: dict[str, str]) -> dict:
     H.needs_fork()
     models_dir = tmp_path / "models"
-    H.materialize(str(models_dir), [_cell(cid) for cid in cids])
     by_group: dict[str, list[dict]] = {}
     for cid in cids:
         by_group.setdefault(cid.split("|")[0], []).append(_cell(cid))
@@ -67,8 +65,6 @@ def _run(tmp_path: Path, cids: list[str], extra_env: dict[str, str]) -> dict:
         env = dict(os.environ)
         env["LAUNCH_PLAN_ENV"] = json.dumps(extra_env)
         cmd = [
-            sys.executable,
-            str(_TESTS_DIR / "_launch_plan_harness.py"),
             "--group",
             group,
             "--cells",
@@ -80,8 +76,7 @@ def _run(tmp_path: Path, cids: list[str], extra_env: dict[str, str]) -> dict:
             "-j",
             "1",
         ]
-        res = subprocess.run(cmd, capture_output = True, text = True, env = env, timeout = 600)
-        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
+        H.run(cmd, env = env)
         loaded = json.loads((cdir / "results.json").read_text(encoding = "utf-8"))
         for cid, row in loaded.items():
             row["env_added"] = {

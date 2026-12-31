@@ -29,7 +29,7 @@ from utils.process_lifetime import (
 )
 from utils.windows_power import full_speed_without_window
 
-from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes
+from core.inference.stt_ggml_sidecar import _pcm_to_wav_bytes, _transcribe_timeout
 from core.inference.stt_sidecar import (
     STT_KEEP_ALIVE_SECONDS,
     SttContextSizeError,
@@ -154,7 +154,6 @@ def _cold_start_context(model_id: str, audio_seconds: Optional[float]) -> int:
 
 
 _SERVER_START_TIMEOUT_SECONDS = 180.0
-_TRANSCRIBE_TIMEOUT_SECONDS = 600.0
 
 
 def resolve_mtmd_model_id(model: Optional[str]) -> str:
@@ -1346,7 +1345,7 @@ class MtmdSttSidecar:
         if on_progress is not None:
             payload["stream"] = True
         connection = http.client.HTTPConnection(
-            "127.0.0.1", port, timeout = _TRANSCRIBE_TIMEOUT_SECONDS
+            "127.0.0.1", port, timeout = _transcribe_timeout(audio_seconds)
         )
         gpu_stop.begin_work(f"port {port}")
         cancel_done = threading.Event()

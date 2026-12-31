@@ -9,6 +9,8 @@ export interface ModelOffers {
   offers: readonly OfferKind[];
   /** A video model on a PC without a graphics card. */
   needsCard: boolean;
+  fullIn8Bits: boolean;
+  weighEngines: boolean;
 }
 
 export type MediaOffers = Readonly<Record<string, ModelOffers>>;
@@ -24,11 +26,13 @@ export function normalizeMediaOffers(raw: unknown): MediaOffers | null {
   const known = read.get(text);
   if (known) return known;
   const offers: Record<string, ModelOffers> = {};
-  for (const row of raw as { offers?: unknown; needs_card?: unknown; models?: unknown }[]) {
+  for (const row of raw as { offers?: unknown; needs_card?: unknown; full_in_8_bits?: unknown; weigh_engines?: unknown; models?: unknown }[]) {
     if (!Array.isArray(row?.offers) || !Array.isArray(row.models)) continue;
     const model: ModelOffers = {
       offers: row.offers.filter((kind): kind is OfferKind => KINDS.includes(kind)),
       needsCard: row.needs_card === true,
+      fullIn8Bits: row.full_in_8_bits === true,
+      weighEngines: row.weigh_engines === true,
     };
     for (const id of row.models) if (typeof id === "string") offers[id.trim().toLowerCase()] = model;
   }
@@ -48,6 +52,17 @@ export function offersOf(
     if (found) return found;
   }
   return null;
+}
+
+interface ModelBuilds {
+  canonicalId: string;
+  artifacts: readonly { repoId: string; format: string }[];
+}
+
+export function offersInGroup(all: MediaOffers | null | undefined, group: ModelBuilds, id: string): ModelOffers | null {
+  const wanted = id.trim().toLowerCase();
+  const shared = group.artifacts.some((a) => a.format === "gguf" && a.repoId.toLowerCase() === wanted);
+  return offersOf(all, ...(shared ? [group.canonicalId, id] : [id, group.canonicalId]));
 }
 
 const KEY = "unsloth:media-offers";

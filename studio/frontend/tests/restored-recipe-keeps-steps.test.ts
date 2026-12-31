@@ -16,6 +16,8 @@ import { overrideAfterFamilyChange, promptUpsamplerCapability } from "../src/fea
 import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
 import { EMPTY_SHIFT, shiftFromRecipe } from "../src/features/images/lib/shift-choice.ts";
 import { shouldApplyModelDefaults } from "../src/features/generation-presets/preset-policy.ts";
+import * as loadedControls from "../src/features/images/lib/loaded-controls.ts";
+import { clipLorasNotLoaded } from "../src/features/video/video-lora.ts";
 import { keptNumFrames, videoDurationOptions, videoFpsOptions } from "../src/features/video/video-fps.ts";
 import { reseedAction } from "../src/lib/failed-load-reseed.ts";
 import { resolvedSelectValue } from "../src/lib/resolved-precision.ts";
@@ -591,6 +593,9 @@ function video() {
         Math.abs(b.seconds - seconds) < Math.abs(a.seconds - seconds) ? b : a).seconds),
     keptNumFrames,
     shouldApplyModelDefaults,
+    clipLorasNotLoaded,
+    ...loadedControls,
+    cloudBeforePick: { current: "" },
   };
   Object.assign(form, restoredPrecisionOver(form));
   const page = openPage(
@@ -799,7 +804,7 @@ test("Video: leaving the page at the download question undoes the pick, a newer 
       pickSeq: { current: 0 },
       quantRevert: { current: picked },
       revertPick: (revert: unknown) => reverted.push(revert),
-      dismissLoadAnyway: () => undefined,
+      dismissLoadAnyway: () => undefined, holdForLoad: () => ({}), releaseLoad: () => undefined,
       pendingStagedLoad: { current: null }, stagedLoadDeferred: { current: false },
       stagedQuantRevert: { current: null }, pendingConsent: { current: null },
       pickToast: { dismissAll: () => undefined, dismiss: () => undefined, show: () => "toast" },
@@ -815,7 +820,7 @@ test("Video: leaving the page at the download question undoes the pick, a newer 
         return null;
       },
     };
-    const page = openPage("features/video/video-page.tsx", /^loadOrStage$/, {}, form);
+    const page = openPage("features/video/video-page.tsx", /^(planLoad|loadOrStage)$/, {}, form);
     assert.equal(await page.loadOrStage("org/one", { kind: "pipeline" }, "hub", pickGuard.claim()), true);
     assert.equal(reverted.length, undone, end);
     assert.equal(form.quantRevert.current, undone ? null : picked, end);

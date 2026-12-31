@@ -202,7 +202,7 @@ test("the page queues on submit, cancels by id and resumes the queue on mount", 
 
 test("Generate waits for tab recovery, and stale probes cannot change the current view", () => {
   const page = readSrc("features/video/video-page.tsx");
-  assert.match(page, /const runHeld = recoveringVideo \|\| /);
+  assert.match(page, /const runHeld =\s*recoveringVideo \|\| /);
   assert.equal(page.match(/disabled=\{!canRun \|\| ideas\.writing\}/g)?.length, 2);
   assert.match(page, /getVideoGenerateProgress\(id, signal\)/);
   assert.match(page, /if \(signal\.aborted\) return;\s*if \(recovery\.kind/);
