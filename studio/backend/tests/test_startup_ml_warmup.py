@@ -246,6 +246,8 @@ def test_media_capabilities_are_probed_only_for_the_picker(cold, monkeypatch, pr
         raise HardwareSnapshotReached
 
     monkeypatch.setattr(cold, "_get_cached_system_gpu_info", snapshot)
+    monkeypatch.setattr(cold, "_refresh_media_offers", lambda: None)
+    monkeypatch.setattr(cold, "_media_stack_ready", lambda *_more: False)
     monkeypatch.setattr(cold, "background_media_import", lambda: nullcontext(window_open))
     monkeypatch.setattr(cold, "gate_torch_stack_import", lambda *args: calls.append("gate"))
     monkeypatch.setattr(cold, "_refresh_dense_quant_capability", lambda: calls.append("dense"))
@@ -270,6 +272,7 @@ def test_a_probe_that_cannot_run_is_an_answer_for_the_picker(cold, monkeypatch):
         raise ImportError("diffusers")
 
     monkeypatch.setattr(cold, "_get_cached_system_gpu_info", snapshot)
+    monkeypatch.setattr(cold, "_refresh_media_offers", lambda: None)
     monkeypatch.setattr(cold, "background_media_import", lambda: nullcontext(True))
     monkeypatch.setattr(cold, "gate_torch_stack_import", lambda *args: None)
     monkeypatch.setattr(cold, "_refresh_dense_quant_capability", lambda: None)

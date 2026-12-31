@@ -40,6 +40,7 @@ NATIVE_AUDIO_MODEL_TYPES = {
 # audio.cpp speech and music models ride the same worker path; their weights run in audiocpp_server.
 from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES  # noqa: E402
 from core.inference.stop_pacing import StopRequested, quiet_modular_stop  # noqa: E402
+from utils.scan_listing import scan_bytes  # noqa: E402
 
 NATIVE_AUDIO_TYPES = frozenset(NATIVE_AUDIO_MODEL_TYPES.values()) | AUDIO_CPP_AUDIO_TYPES
 REMOTE_CODE_AUDIO_TYPES = frozenset(("moss_tts_local", "moss_tts_nano", "higgs_tts3"))
@@ -229,8 +230,7 @@ def _read_local_audio_metadata(
     metadata_path = path / filename
     if not metadata_path.is_file():
         return {}
-    with metadata_path.open("rb") as handle:
-        raw = handle.read(max_bytes + 1)
+    raw = scan_bytes(metadata_path, max_bytes + 1)
     if len(raw) > max_bytes:
         if reject_oversized:
             raise _AudioMetadataTooLarge(

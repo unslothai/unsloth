@@ -229,6 +229,7 @@ export const ja = {
     noResult: "モデルが画像を返しませんでした。もう一度お試しください。",
     loadFailed: "{model} を読み込めませんでした。画像ページで一度開いてから、もう一度お試しください。",
     cannotEdit: "{model} は新しい画像の作成のみに対応しています。この画像を編集するには別のモデルを選んでください。",
+    pickGone: "{model} は現在利用できません。この編集には別のモデルを選んでください。",
     notExtended: "画像を拡張できませんでした",
     notExtendedHint: "モデルが新しい端を空のまま残しました。何も変更されていません。",
     notExtendedPaid: "モデルが新しい端を空のまま残しました。この注文の料金はプロバイダーから請求されます。画像は数分後に「{mark}」の印付きでギャラリーに表示されます。",
@@ -5853,6 +5854,7 @@ export const ja = {
       dropoutTooltip: "過学習を抑えるための LoRA レイヤーのドロップアウト確率。",
       visionLayers: "ビジョンレイヤー",
       languageLayers: "言語レイヤー",
+      audioLayers: "音声レイヤー",
       attentionModules: "Attention モジュール",
       mlpModules: "MLP モジュール",
       targetModules: "ターゲットモジュール",
@@ -6032,6 +6034,10 @@ export const ja = {
         preferencePromptLength: "最大プロンプト長はコンテキスト長より短くしてください。",
         embeddingLearningRateRange:
           "0 より大きく 1 より小さい埋め込み学習率を入力してください。",
+        audioLoraTargetRequired:
+          "学習する対象がありません。言語レイヤーまたは音声レイヤーと、Attention モジュールまたは MLP モジュールをオンにしてください。",
+        imageLoraTargetRequired:
+          "学習する対象がありません。ビジョンレイヤーまたは言語レイヤーと、Attention モジュールまたは MLP モジュールをオンにしてください。",
         cptLoraTargetRequired:
           "q_proj などのプロジェクションモジュールを 1 つ以上選択してください。embed_tokens と lm_head は LoRA と一緒に学習され、単独では学習できません。",
         decisionColumnsMissing:
@@ -9545,6 +9551,10 @@ export const ja = {
       localCounting: "このモデルのファイルを確認しています…",
       localFiles: "削除されるファイル: {count} ({size})",
       localKept: "このモデルのものではないため、フォルダーに残ります: {names}",
+      foreign: "このフォルダーには Unsloth が作成したものではないファイルも含まれています: {names}。これらも削除されます。",
+      foreignMore: "{names}、ほか {count} 件",
+      foreignFolder: "{name} (フォルダー、{count} ファイル)",
+      foreignFolderOne: "{name} (フォルダー、1 ファイル)",
       namesPair: "{first} と {second}",
       namesMore: "{first}、{second} ほか {count} 件",
       blocked: "これらは {models} がまだ必要とする共有アセットのため、まだ削除できません。先にそれらのモデルを削除してください。",
@@ -9556,6 +9566,8 @@ export const ja = {
       ownParts: "{assets} にあるこのモデルのファイル ({size}) も含まれます。",
       retained: "{size} の共有アセットはディスクに残ります: {assets} は {models} がまだ必要としています。",
       freeable: "これにより、ほかに必要とされていない共有アセット ({assets}) が {size} 残ります。「デバイス上」タブの「空き容量を確保」で削除できます。",
+      unread: "現在 Unsloth は {path} を読み取れません。そこにあるモデルがこれらのファイルを必要としている可能性があります。",
+      ownFiles: "{names} はご自身のフォルダーにあります。そのフォルダーをモデルフォルダーから外した場合も、Unsloth はこのファイルを対象に含めなくなります。",
     },
     transport: {
       title: "転送方式が異なります",

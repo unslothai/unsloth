@@ -109,6 +109,16 @@
     },
     {
       "file": "install.ps1",
+      "code": "$Package",
+      "reason": "The unsloth spec of the install right after it, which is read."
+    },
+    {
+      "file": "install.sh",
+      "code": "$1",
+      "reason": "The unsloth spec of the install right after it, which is read."
+    },
+    {
+      "file": "install.ps1",
       "code": "$_keptTorch",
       "reason": "Reinstalls the torch release the user already has."
     },
@@ -237,6 +247,16 @@
     },
     {
       "file": "studio/install_python_stack.py",
+      "code": "wanted",
+      "reason": "The unsloth and unsloth-zoo specs of the core update right after it, which is read. A dry run."
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "f'{name}=={_dist_version(name)}'",
+      "reason": "Keeps the installed torch, torchvision and torchaudio during the core update."
+    },
+    {
+      "file": "studio/install_python_stack.py",
       "code": "f\"{name}=={version.partition('+')[0]}\"",
       "reason": "Puts back the CPU torch, torchvision and torchaudio that were installed; their specs are read at the installs."
     },
@@ -355,6 +375,14 @@
       "reason": "The newest transformers on PyPI, when the user asks for it.",
       "packages": [
         "transformers"
+      ]
+    },
+    {
+      "file": "studio/install_python_stack.py",
+      "code": "next((row.partition(';')[0].strip() for row in rows if re.match('triton\\\\b', row)), 'triton')",
+      "reason": "The triton that the installed torch asks for, after a move away from ROCm or XPU torch.",
+      "packages": [
+        "triton"
       ]
     },
     {

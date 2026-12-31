@@ -11,11 +11,14 @@ import { readSrc } from "./helpers/kit.ts";
 test("changing tools keeps an uploaded picture, and otherwise takes the one on the stage", () => {
   const from = { open: "edit", stageId: "a", next: "inpaint", source: null } as const;
   for (const [change, takes] of [
-    [{ source: { id: null, onStage: true } }, false],
+    [{ source: { id: null, onStage: true, aside: false } }, false],
+    // Another picture is only looked at, or a run made the one on the stage.
+    [{ source: { id: null, onStage: false, aside: true } }, false],
+    [{ source: { id: null, onStage: false, aside: false } }, true],
     [{}, true],
-    [{ source: { id: "a", onStage: false } }, false],
-    [{ source: { id: "b", onStage: false } }, true],
-    [{ source: { id: "b", onStage: false }, next: "edit" }, false],
+    [{ source: { id: "a", onStage: false, aside: false } }, false],
+    [{ source: { id: "b", onStage: false, aside: false } }, true],
+    [{ source: { id: "b", onStage: false, aside: false }, next: "edit" }, false],
     [{ next: "create" }, false],
     [{ stageId: null, next: "edit" }, false],
   ] as const)
@@ -32,7 +35,7 @@ test("an upscale shows the size it really comes out at", () => {
     assert.deepEqual(upscaledSize({ width, height }, scale), expected);
 });
 
-test("in Reference a picked strip picture is only shown, other tools work on it", () => {
+test("a picked strip picture is only shown in Reference or beside an upload, else worked on", () => {
   for (const [workflow, showsOnly] of [
     ["reference", true],
     ["create", false],
@@ -41,28 +44,50 @@ test("in Reference a picked strip picture is only shown, other tools work on it"
     ["inpaint", false],
     ["extend", false],
     ["upscale", false],
-  ] as const)
-    assert.equal(stripPickShowsOnly(workflow), showsOnly, workflow);
+  ] as const) {
+    assert.equal(stripPickShowsOnly(workflow, false), showsOnly, workflow);
+    assert.equal(stripPickShowsOnly(workflow, true), true, workflow);
+  }
 
   const page = readSrc("features/images/images-page.tsx");
-  const show = page.slice(page.indexOf("const showItem ="), page.indexOf("const pickStripItem ="));
+  const show = page.slice(page.indexOf("const previewRecord ="), page.indexOf("const pickStripItem ="));
   assert.match(show, /const edit = editRequest\.current;\s*const claimed = \+\+previewRequest\.current;/);
   assert.match(
     show,
-    /edit === editRequest\.current &&\s*claimed === previewRequest\.current &&\s*stripPickShowsOnly\(useImageWorkflowStore\.getState\(\)\.workflow\) &&\s*pickVersion\(image\)/,
+    /if \(edit === editRequest\.current && claimed === previewRequest\.current\) show\(image\);/,
   );
+  assert.match(
+    show,
+    /if \(!stripPickShowsOnly\(useImageWorkflowStore\.getState\(\)\.workflow, upload\)\) return;\s*uploadAside\.current = upload;\s*pickVersion\(image\);/,
+  );
+  // The source's own thumbnail follows the same order.
+  assert.match(show, /const showSourceAgain = \(\) => \{\s*if \(initSourceId !== null\)\s*return previewRecord\(initSourceId,/);
+  // An example has its own tile in the strip, so it is not an upload.
+  assert.match(page, /const holdsUpload = Boolean\(initImage\) && initSourceId === null && !onExample;/);
 });
 
-test("the picture on the stage can become the reference while a run is in progress", () => {
-  const at = { hasSource: true, sourceOnStage: false, generating: true } as const;
-  assert.equal(offersStagePicture({ ...at, workflow: "reference" }), true);
-  assert.equal(offersStagePicture({ ...at, workflow: "reference", hasSource: false }), true);
-  assert.equal(offersStagePicture({ ...at, workflow: "reference", sourceOnStage: true }), false);
-  assert.equal(offersStagePicture({ ...at, workflow: "edit" }), false);
-  assert.equal(offersStagePicture({ ...at, workflow: "edit", generating: false }), true);
-  assert.equal(offersStagePicture({ ...at, workflow: "edit", generating: false, hasSource: false }), false);
+test("an uploaded picture that left the stage can be shown again, and returns when nothing else is shown", () => {
   const page = readSrc("features/images/images-page.tsx");
-  assert.match(page, /const stageButton = stagePicture &&\s*offersStagePicture\(\{ workflow,/);
+  assert.match(
+    page,
+    /const stageUpload = uploadOnStage \|\| \(initSourceId === null && selected\?\.id !== selectedId\) \? initImage : null;/,
+  );
+  // The live preview covers the source, so its thumbnail stays.
+  assert.match(page, /const sourceOnStage =\s*!stagePreviewShown && \(stageUpload !== null \|\|/);
+  assert.match(page, /onShow: at === 0 && !sourceOnStage \? showSourceAgain : undefined,/);
+  assert.match(readSrc("features/create/composer-pictures.tsx"), /type="button"[\s\S]*?onClick=\{onShow\}/);
+});
+
+test("where the strip only shows pictures, the one on the stage can be used while a run is in progress", () => {
+  const at = { hasSource: true, sourceOnStage: false, generating: true } as const;
+  assert.equal(offersStagePicture({ ...at, pickShowsOnly: true }), true);
+  assert.equal(offersStagePicture({ ...at, pickShowsOnly: true, hasSource: false }), true);
+  assert.equal(offersStagePicture({ ...at, pickShowsOnly: true, sourceOnStage: true }), false);
+  assert.equal(offersStagePicture({ ...at, pickShowsOnly: false }), false);
+  assert.equal(offersStagePicture({ ...at, pickShowsOnly: false, generating: false }), true);
+  assert.equal(offersStagePicture({ ...at, pickShowsOnly: false, generating: false, hasSource: false }), false);
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(page, /const stageButton = stagePicture &&\s*offersStagePicture\(\{ pickShowsOnly,/);
   // In one column with the progress card, so it never covers it.
   assert.match(
     page,

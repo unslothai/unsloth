@@ -228,6 +228,7 @@ export const de = {
     noResult: "Das Modell hat kein Bild geliefert. Versuche es erneut.",
     loadFailed: "{model} konnte nicht geladen werden. Öffne es einmal auf der Seite „Bilder“ und versuche es dann erneut.",
     cannotEdit: "{model} kann nur neue Bilder erstellen. Wähle ein anderes Modell, um dieses zu bearbeiten.",
+    pickGone: "{model} ist gerade nicht verfügbar. Wähle für diese Bearbeitung ein anderes Modell.",
     notExtended: "Bild konnte nicht erweitert werden",
     notExtendedHint: "Das Modell hat die neuen Ränder leer gelassen. Es wurde nichts geändert.",
     notExtendedPaid: "Das Modell hat die neuen Ränder leer gelassen. Der Anbieter berechnet diese Bestellung trotzdem. Das Bild erscheint in ein paar Minuten in deiner Galerie, markiert als „{mark}“.",
@@ -5986,6 +5987,7 @@ export const de = {
         "Dropout-Wahrscheinlichkeit für LoRA-Schichten, um Overfitting zu reduzieren.",
       visionLayers: "Vision-Schichten",
       languageLayers: "Sprach-Schichten",
+      audioLayers: "Audio-Schichten",
       attentionModules: "Attention-Module",
       mlpModules: "MLP-Module",
       targetModules: "Ziel-Module",
@@ -6166,6 +6168,10 @@ export const de = {
         preferencePromptLength: "Die maximale Prompt-Länge muss kürzer als die Kontextlänge sein.",
         embeddingLearningRateRange:
           "Geben Sie eine Embedding-Lernrate größer als 0 und kleiner als 1 ein.",
+        audioLoraTargetRequired:
+          "Nichts zu trainieren. Aktivieren Sie Sprach- oder Audio-Schichten und Attention- oder MLP-Module.",
+        imageLoraTargetRequired:
+          "Nichts zu trainieren. Aktivieren Sie Vision- oder Sprach-Schichten und Attention- oder MLP-Module.",
         cptLoraTargetRequired:
           "Wählen Sie mindestens ein Projektionsmodul aus, etwa q_proj. embed_tokens und lm_head trainieren zusammen mit LoRA, nicht allein.",
         decisionColumnsMissing:
@@ -9756,6 +9762,10 @@ export const de = {
       localCounting: "Es wird geprüft, welche Dateien zu diesem Modell gehören…",
       localFiles: "Dateien, die gelöscht werden: {count} ({size})",
       localKept: "Gehört nicht zu diesem Modell und bleibt im Ordner: {names}",
+      foreign: "Dieser Ordner enthält auch Dateien, die nicht von Unsloth stammen: {names}. Sie werden ebenfalls gelöscht.",
+      foreignMore: "{names} und {count} weitere",
+      foreignFolder: "{name} (Ordner, {count} Dateien)",
+      foreignFolderOne: "{name} (Ordner, 1 Datei)",
       namesPair: "{first} und {second}",
       namesMore: "{first}, {second} und {count} weitere",
       blocked: "Dies sind gemeinsam genutzte Dateien, die {models} noch benötigt, daher können sie noch nicht entfernt werden. Lösche zuerst diese Modelle.",
@@ -9767,6 +9777,8 @@ export const de = {
       ownParts: "Darin enthalten sind die Dateien dieses Modells in {assets} ({size}).",
       retained: "{size} an gemeinsam genutzten Dateien bleiben auf der Festplatte: {assets} wird noch von {models} benötigt.",
       freeable: "Dabei bleiben außerdem {size} an gemeinsam genutzten Dateien ({assets}) zurück, die nichts anderes mehr benötigt. Entferne sie mit „Speicherplatz freigeben“ im Tab „Auf dem Gerät“.",
+      unread: "Unsloth kann {path} gerade nicht lesen. Ein Modell dort braucht diese Dateien vielleicht.",
+      ownFiles: "{names} liegt in einem deiner eigenen Ordner. Unsloth zählt die Datei auch dann nicht mehr mit, wenn du diesen Ordner aus den Modellordnern entfernst.",
     },
     transport: {
       title: "Anderer Übertragungsmodus",

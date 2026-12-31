@@ -181,6 +181,61 @@ def test_version_1_weights(bias):
         table[check] = ours
 
 
+@pytest.fixture
+def card_products(monkeypatch):
+    if inspect.signature(Int8WeightOnlyConfig).parameters["version"].default != 1:
+        pytest.skip(reason = "torchao 0.18 removed version 1")
+    from torchao.dtypes.uintx import plain_layout
+
+    seen = []
+
+    def multiply(a, b, scales):
+        seen.append(torch.is_autocast_enabled("cpu"))
+        return torch.matmul(a.float(), b.float()).to(torch.int32) * scales
+
+    monkeypatch.setattr(plain_layout, "int_scaled_matmul", multiply)
+    return seen
+
+
+def _version_1_dynamic_chain(dtype):
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(*(torch.nn.Linear(1024, 1024, bias = i % 2 == 0) for i in range(4)))
+    quantize_(model.to(dtype), Int8DynamicActivationInt8WeightConfig(version = 1))
+    return model
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+def test_version_1_dynamic_under_float16_autocast(dtype, card_products):
+    model, x = _version_1_dynamic_chain(dtype), _input()[:, :8].to(dtype)
+    want = model(x)
+    with torch.autocast("cpu", dtype = torch.float16):
+        got = model(x)
+    assert torch.isfinite(want).all() and got.dtype == dtype and torch.equal(got, want)
+    assert card_products == [False] * 8
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("autocast", [False, True])
+def test_version_1_dynamic_is_torchaos_own_in_bfloat16(autocast, dtype, card_products, monkeypatch):
+    from torchao.dtypes import affine_quantized_tensor_ops as ops
+
+    model, x = _version_1_dynamic_chain(dtype), _input()[:, :8].to(dtype)
+    table, check = ops._AQT_QLINEAR_DISPATCH_TABLE, ops._linear_int8_act_int8_weight_check
+    with torch.autocast("cpu", dtype = torch.bfloat16, enabled = autocast):
+        got = model(x)
+        monkeypatch.setitem(table, check, table[check]._unsloth_original)
+        assert torch.equal(got, model(x))
+    assert card_products == [autocast] * 8
+
+
+@pytest.mark.parametrize("autocast", [torch.float16, torch.bfloat16])
+def test_version_1_dynamic_compiles_without_a_graph_break(autocast, card_products):
+    model, x = _version_1_dynamic_chain(torch.float16), _input()[:, :8].half()
+    with torch.no_grad(), torch.autocast("cpu", dtype = autocast):
+        got = torch.compile(model, backend = "aot_eager", fullgraph = True)(x)
+        assert torch.equal(got, model(x))
+
+
 @pytest.mark.parametrize("rows", [1, 16, 17, 40])
 def test_compiled_short_batches_pad_and_long_ones_do_not(rows, monkeypatch):
     from types import SimpleNamespace

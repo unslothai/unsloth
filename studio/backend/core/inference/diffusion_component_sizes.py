@@ -438,31 +438,44 @@ def hub_disabled() -> bool:
     return hf_env_offline()
 
 
-def _hub_header(
+# Holds the whole header of most shards, so a header is one request.
+_FIRST_READ_BYTES = 32768
+
+
+def hub_header_bytes(
     repo_id: str, filename: str, revision: str, token: Any, size: int, deadline: float
-) -> Optional[dict]:
+) -> Optional[bytes]:
+    """The start of a safetensors file on the Hub: the length and the header, as they are stored."""
     try:
         from huggingface_hub import hf_hub_url
         from huggingface_hub.utils import build_hf_headers
 
-        from .prequant_header_probe import (
-            MAX_SAFETENSORS_HEADER_BYTES,
-            _hub_range_reader,
-            _json_within,
-        )
+        from .prequant_header_probe import MAX_SAFETENSORS_HEADER_BYTES, _hub_range_reader
 
         reader = _hub_range_reader(
             hf_hub_url(repo_id, filename, revision = revision),
             dict(build_hf_headers(token = token)),
             deadline,
         )
-        (length,) = struct.unpack("<Q", reader(0, 7))
-        if not 0 < length <= MAX_SAFETENSORS_HEADER_BYTES or 8 + length > size:
+        start = reader(0, min(size, _FIRST_READ_BYTES) - 1)
+        end = 8 + struct.unpack_from("<Q", start)[0]
+        if not 8 < end <= min(size, 8 + MAX_SAFETENSORS_HEADER_BYTES):
             return None
-        raw = reader(8, 8 + length - 1)
-        if not _json_within(raw):
+        return start[:end] if end <= len(start) else start + reader(len(start), end - 1)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _hub_header(
+    repo_id: str, filename: str, revision: str, token: Any, size: int, deadline: float
+) -> Optional[dict]:
+    try:
+        from .prequant_header_probe import _json_within
+
+        raw = hub_header_bytes(repo_id, filename, revision, token, size, deadline)
+        if raw is None or not _json_within(raw[8:]):
             return None
-        header = json.loads(raw.decode("utf-8"))
+        header = json.loads(raw[8:].decode("utf-8"))
         return header if isinstance(header, dict) else None
     except Exception:  # noqa: BLE001
         return None

@@ -20,6 +20,7 @@ import type {
   TrainingMethodProvenance,
 } from "../types/config";
 import { drafterStateFrom } from "../lib/drafter-config";
+import { EMBEDDING_WARMUP_RATIO } from "../lib/embedding-warmup";
 import {
   createHfBrowseDatasetSelection,
   createUploadBrowseDatasetSelection,
@@ -477,6 +478,15 @@ export function mergeTrainingConfig(
     wandbToken: current.wandbToken,
     trainOnCompletions,
     trainingToggleChoices,
+    // Saved before the ratio was: steps unlike the preset's are the user's.
+    warmupRatio:
+      persistedState.warmupRatio !== undefined
+        ? persistedState.warmupRatio
+        : advancedSettingsBaseline?.warmupSteps !== undefined &&
+            persistedState.warmupSteps !== undefined &&
+            persistedState.warmupSteps !== advancedSettingsBaseline.warmupSteps
+          ? null
+          : EMBEDDING_WARMUP_RATIO,
     modelDefaultsAppliedFor,
     advancedSettingsBaseline,
     trainOnCompletionsDefaultPendingFor,

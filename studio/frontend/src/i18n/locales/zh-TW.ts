@@ -227,6 +227,7 @@ export const zhTW = {
     noResult: "模型沒有傳回圖片。請再試一次。",
     loadFailed: "無法載入 {model}。請先在圖片頁面開啟一次，然後再試一次。",
     cannotEdit: "{model} 只能產生新圖片。請選擇其他模型來編輯這張圖片。",
+    pickGone: "{model} 目前無法使用。請為這次編輯選擇其他模型。",
     notExtended: "無法擴展圖片",
     notExtendedHint: "模型沒有填滿新的邊緣。未做任何變更。",
     notExtendedPaid: "模型沒有填滿新的邊緣。供應商仍會對此訂單收費。圖片會在幾分鐘後出現在圖庫中，並標記為「{mark}」。",
@@ -5958,6 +5959,7 @@ export const zhTW = {
       dropoutTooltip: "LoRA 層的 dropout 機率，用來減少過度擬合。",
       visionLayers: "視覺層",
       languageLayers: "語言層",
+      audioLayers: "音訊層",
       attentionModules: "注意力模組",
       mlpModules: "MLP 模組",
       targetModules: "目標模組",
@@ -6115,6 +6117,10 @@ export const zhTW = {
         preferenceKtoBatchSize: "KTO 需要至少 2 的批次大小。",
         preferencePromptLength: "最大提示長度必須小於上下文長度。",
         embeddingLearningRateRange: "請輸入大於 0 且小於 1 的嵌入學習率。",
+        audioLoraTargetRequired:
+          "沒有可訓練的內容。請開啟語言層或音訊層，以及注意力模組或 MLP 模組。",
+        imageLoraTargetRequired:
+          "沒有可訓練的內容。請開啟視覺層或語言層，以及注意力模組或 MLP 模組。",
         cptLoraTargetRequired:
           "請至少選擇一個投影模組，例如 q_proj。embed_tokens 和 lm_head 需要與 LoRA 一起訓練，無法單獨訓練。",
         decisionColumnsMissing:
@@ -9648,6 +9654,10 @@ export const zhTW = {
       localCounting: "正在檢查哪些檔案屬於此模型…",
       localFiles: "將刪除的檔案：{count} 個（{size}）",
       localKept: "不屬於此模型，會留在資料夾中：{names}",
+      foreign: "此資料夾中還有不是由 Unsloth 建立的檔案：{names}。它們也會被刪除。",
+      foreignMore: "{names} 以及另外 {count} 項",
+      foreignFolder: "{name}（資料夾，{count} 個檔案）",
+      foreignFolderOne: "{name}（資料夾，1 個檔案）",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 及其他 {count} 個",
       blocked: "這些是 {models} 仍需要的共用資源，因此暫時無法移除。請先刪除那些模型。",
@@ -9659,6 +9669,8 @@ export const zhTW = {
       ownParts: "其中包括此模型在 {assets} 中的檔案（{size}）。",
       retained: "{size} 的共用資源會保留在磁碟上：{models} 仍需要 {assets}。",
       freeable: "這也會留下 {size} 不再被其他項目需要的共用資源（{assets}）。可在「裝置上」分頁中使用「釋放空間」將其移除。",
+      unread: "Unsloth 目前無法讀取 {path}。其中的模型可能需要這些檔案。",
+      ownFiles: "{names} 位於您自己的資料夾中。將該資料夾從模型資料夾中移除後，Unsloth 也不再計入它。",
     },
     transport: {
       title: "傳輸模式不同",

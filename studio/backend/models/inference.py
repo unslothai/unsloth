@@ -2350,6 +2350,10 @@ class _InferenceRuntimeFields(BaseModel):
             "repo labels it; None when it runs with the table its quant ships with."
         ),
     )
+    vision_needs_gpu: bool = Field(
+        False,
+        description = "Whether only the text part of a vision model is loaded because there is no GPU.",
+    )
     vision_disabled_by_user: bool = Field(
         False,
         description = (
@@ -2651,7 +2655,8 @@ class LoadProgressResponse(BaseModel):
         description = (
             "Load phase: 'fit' (llama-server's --fit is searching for a layer "
             "placement and reads no weights yet), 'mmap' (weights paging into "
-            "RAM via mmap), 'downloading' (a managed engine such as Strata is "
+            "RAM via mmap), 'check' (llama-server is up and the rest of the files is "
+            "still compared with their checksums), 'downloading' (a managed engine such as Strata is "
             "downloading the model itself, or the load is fetching the projector "
             "or drafter named in 'file'; bytes are of that download), 'ready' "
             "(llama-server reported healthy), or null "
@@ -3576,6 +3581,10 @@ class ChatCompletionRequest(BaseModel):
     )
     image_generator: Optional[str] = Field(
         None, min_length = 1, description = "Downloaded image generator for this local chat request."
+    )
+    image_generator_build: Optional[Literal["full", "diffusers", "sd_cpp"]] = Field(
+        None,
+        description = "Build of image_generator to load: the 16-bit model, or its GGUF on one engine. Unset: Auto.",
     )
     confirm_paid_images: Optional[bool] = Field(
         None,
@@ -7131,6 +7140,9 @@ class DiffusionDownloadPlanResponse(BaseModel):
         "check refused the pick (send allow_oversized_load to attempt it anyway), 'no-engine-package' when "
         "stable-diffusion.cpp has no build for this system and accelerator, 'needs_pytorch' when the pick needs "
         "PyTorch and this install has none; null otherwise.",
+    )
+    engine: Optional[Literal["diffusers", "sd_cpp", "mlx"]] = Field(
+        None, description = "Engine the files are planned for; null when no family was resolved."
     )
     precision_options: Optional[Dict[str, Optional[str]]] = Field(
         None,

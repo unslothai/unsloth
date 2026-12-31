@@ -4562,8 +4562,14 @@ def _cuda_resident(state: Any) -> bool:
     return getattr(state, "device", None) == "cuda" and flags[:3] == _CUDA_RESIDENT_START
 
 
+def _picture_model_resident(state: Any) -> bool:
+    return _cuda_resident(state) or _weights_on_card(getattr(state, "offload_flags", ()))
+
+
 def _reports_offload(state: Any) -> bool:
-    return not _cuda_resident(state) and bool(without_device_backend_flags(state.offload_flags))
+    if _picture_model_resident(state) and "--vae-on-cpu" not in state.offload_flags:
+        return False
+    return bool(without_device_backend_flags(state.offload_flags))
 
 
 def _cuda_resident_flags(
@@ -4864,12 +4870,17 @@ def _batch_one_by_one(state: Any) -> bool:
         "off",
     ):
         return False
-    if state.vram_budget is not None or without_device_backend_flags(state.offload_flags):
+    if state.vram_budget is not None:
+        return False
+    if without_device_backend_flags(state.offload_flags) and not _picture_model_resident(state):
         return False
     # Short of memory, the engine rereads what it dropped or could not place for every request.
     if getattr(state.server, "model_dropped", False):
         return False
-    return state.device == "cpu" or getattr(state.server, "weights_on_device", None) is True
+    if state.device == "cpu" or _weights_on_card(state.offload_flags):
+        # With the encoder in RAM the engine names no placement; it keeps the encoded prompt for the next request.
+        return True
+    return getattr(state.server, "weights_on_device", None) is True
 
 
 def _estimate_eta(total_steps: int, step: int, first_step_at: float, now: float) -> Optional[float]:
