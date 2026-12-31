@@ -4825,20 +4825,24 @@ export function ImagesPage({
   // Only the newest click applies: the gallery fetch can outlive a second one.
   const editRequest = useRef(0);
   const showSource = useCallback(
-    (galleryId?: string, then?: (image: GalleryImage) => void) => {
+    (galleryId?: string, forUpscale = false) => {
       if (!galleryId) return;
       const claimed = editRequest.current;
+      const before = latestPrompts.current.upscale;
       void imageRecord(galleryId).then(
         (image) => {
           if (claimed !== editRequest.current) return;
           pickVersion(image);
           setStageView("paint");
-          then?.(image);
+          // Do not replace words typed while the gallery record was loading.
+          if (forUpscale && latestPrompts.current.upscale === before) {
+            replacePrompt("upscale", image.prompt);
+          }
         },
         () => undefined,
       );
     },
-    [pickVersion],
+    [pickVersion, replacePrompt],
   );
   const applyEditSource = useCallback(
     (dataUrl: string, galleryId?: string, tool?: ImageEditTool, instruction = "", references?: string[]) => {
@@ -4875,7 +4879,7 @@ export function ImagesPage({
         });
       }
       handleInitChange(dataUrl, galleryId);
-      showSource(galleryId, tool === "upscale" ? (image) => setPromptFor("upscale", image.prompt) : undefined);
+      showSource(galleryId, tool === "upscale");
       if (!tool && target === "transform") {
         toast.success("Image added to Transform", {
           description: "The loaded model cannot follow edit instructions, so it redraws the image from your prompt.",
