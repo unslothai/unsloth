@@ -164,11 +164,16 @@ def _remaining_main_gguf_variants(
         for snap, _blob, name in _repo_file_matches(repo_info, lambda name: name in package_files)
         if name not in protected
     }
+    # The text encoder of MiniMax-H3 is a GGUF too.
+    parts = companion_assets.hosted_supporting_names(str(repo_info.repo_id))
     # deletion keys keep sibling builds with the same quant distinct
     return {
         key.lower()
         for path, key in _main_gguf_variant_keys(repo_info, preferred_path).items()
-        if path not in removed_package_paths and key and key.lower() not in skip
+        if path not in removed_package_paths
+        and key
+        and key.lower() not in skip
+        and path.name.lower() not in parts
     }
 
 
@@ -361,6 +366,13 @@ def _delete_impact_blocking(
                 freeable.append(entry)
 
         # The orphan list is table-only, so never advertise a base known only by a recorded link.
+    parts = companion_assets.hosted_supporting_names(stored_id) if variant else ()
+    if parts and removes_last_checkpoint:
+        left = sum(_repo_blob_bytes(r, only = lambda n, _path: n.lower() in parts) for r in repos)
+        holders = sorted(required_after.get(stored_id.strip().lower(), ()))
+        if left and (holders or not own.unread):
+            entry = {"repo_id": stored_id, "size_bytes": left, "needed_by": holders}
+            (retained if holders else freeable).append(entry)
     target_ids = [repo_id, stored_id]
     shared = is_base and (
         variant is None or _variant_is_a_required_companion_asset(repo_id, variant, own.files)

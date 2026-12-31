@@ -197,7 +197,10 @@ _HOSTED_DENOISER = "denoiser"
 _HOSTED_PIPELINE_ENCODER = "pipeline_encoder"
 # Read by a GGUF, and by the others while the released VAE is not on disk.
 _HOSTED_SPARE_VAE = "spare_vae"
-_HOSTED_GGUF_PART = "gguf_part"
+_HOSTED_GGUF_VAE = "gguf_vae"
+# Parts that lie in the repository of a GGUF, or in one that only GGUFs of the family read.
+_NATIVE_PART = "native_part"
+_LTX23_PART = "ltx23_part"
 # One family with LTX-2.0, which brings its own parts.
 _LTX23 = ("video", "ltx-2.3")
 
@@ -327,9 +330,9 @@ def _build_hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, s
 
         pipeline_reads_it = h3_te_auto_scheme() == H3_TE_Q4_K_M
         for owner in by_name.get("minimax-h3", ()):
-            kind = "text_encoder" if pipeline_reads_it else _HOSTED_GGUF_PART
+            kind = "text_encoder" if pipeline_reads_it else _NATIVE_PART
             add(H3_GGUF_REPO, [H3_QWEN_Q2, H3_QWEN_Q4], owner, kind)
-        for name, kind in ((H3_VIDEO_VAE, _HOSTED_SPARE_VAE), (H3_AUDIO_VAE, _HOSTED_GGUF_PART)):
+        for name, kind in ((H3_VIDEO_VAE, _HOSTED_SPARE_VAE), (H3_AUDIO_VAE, _HOSTED_GGUF_VAE)):
             repo = h3_component_source(name)
             for owner in by_name.get("minimax-h3", ()):
                 add(repo, [name], owner, kind)
@@ -345,10 +348,10 @@ def _build_hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, s
     try:
         for registry, fam in families:
             if registry == "video":
-                owner, kind = (registry, str(fam.name)), _HOSTED_GGUF_PART
+                owner, kind = (registry, str(fam.name)), _NATIVE_PART
                 if fam.name == "ltx-2":
                     # A .safetensors file of LTX-2.3 reads these too.
-                    owner, kind = _LTX23, "part"
+                    owner, kind = _LTX23, _LTX23_PART
                 for repo, name in _native_video_parts(fam):
                     add(repo, [name], owner, kind)
     except Exception as exc:  # noqa: BLE001
@@ -1123,7 +1126,7 @@ def _add_hosted_dependents(
             ggufs.add(key)
     for own, (repo_id, families, reads_denoisers) in dependents.items():
         gguf = own in ggufs
-        unread = set() if gguf else {_HOSTED_GGUF_PART}
+        unread = set() if gguf else {_HOSTED_GGUF_VAE, _NATIVE_PART}
         if not reads_denoisers:
             unread |= {_HOSTED_DENOISER, _HOSTED_PIPELINE_ENCODER}
         for repo_key, owners in listed.items():

@@ -96,6 +96,9 @@ class PartRepos:
         key, ids = assets._normalise(repo_id), _ids(models)
         if key not in self._table or key in map(assets._normalise, models):
             return False
+        # Free up space offers these. Nobody asked to delete them with the model.
+        if self._kinds.get(key, set()) & {assets._NATIVE_PART, assets._LTX23_PART}:
+            return False
         # Delete keeps a repository with weights it does not know, so its row has to stay too.
         if any(map(assets.repo_holds_denoiser, self._here._repos.get(key, ()))):
             return False

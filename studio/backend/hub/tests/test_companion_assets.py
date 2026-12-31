@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from hub.services.models import cache_inventory, companion_cleanup, deletion
 from hub.utils import companion_assets
+from hub.utils.gguf import gguf_variant_key
 
 GGUF_REPO = "unsloth/FLUX.2-klein-4B-GGUF"
 BASE_REPO = "black-forest-labs/FLUX.2-klein-4B"
@@ -1396,6 +1397,36 @@ def test_a_deleted_h3_gguf_is_no_model_of_the_list(tmp_path):
     assert listed() == []
     (snapshot / H3_QUANT_GGUF[0]).write_bytes(b"x")
     assert listed() == [H3_GGUF]
+
+
+@pytest.mark.parametrize("case", list(NATIVE_PARTS))
+def test_the_last_model_file_points_at_the_parts_and_leaves_them(monkeypatch, case):
+    left, model = _parts(case)
+    _install(monkeypatch, left, _repo("someone/tune", [(model, 9)]))
+    impact = asyncio.run(companion_cleanup.delete_impact_response("someone/tune"))
+    assert impact["own_parts"] == impact["retained_companions"] == []
+    assert [row["repo_id"] for row in impact["freeable_companions"]] == [left.repo_id]
+
+
+def test_deleting_the_last_h3_quant_names_the_parts_it_leaves(monkeypatch):
+    quants = [H3_QUANT_GGUF, ("minimax_h3_ref2va_pruned-Q2_K.gguf", 7)]
+    parts = [(H3_QWEN, 100), H3_AUDIO]
+    left = {"repo_id": H3_GGUF, "size_bytes": 100 + H3_AUDIO[1], "needed_by": []}
+
+    def ask(variant: str, *repos) -> dict:
+        _install(monkeypatch, *repos)
+        return asyncio.run(companion_cleanup.delete_impact_response(H3_GGUF, variant))
+
+    last = gguf_variant_key(H3_QUANT_GGUF[0])
+    both = ask(last, _repo(H3_GGUF, [*quants, *parts]))
+    assert both["freeable_companions"] == both["retained_companions"] == []
+    alone = ask(last, _repo(H3_GGUF, [H3_QUANT_GGUF, *parts]))
+    assert alone["freeable_companions"] == [left] and alone["retained_companions"] == []
+    assert alone["reclaimed_bytes"] == H3_QUANT_GGUF[1]
+    image = _repo("unsloth/MiniMax-H3-Image-GGUF", [("minimax_h3_image_pruned-Q4_K_M.gguf", 9)])
+    shared = ask(last, _repo(H3_GGUF, [H3_QUANT_GGUF, *parts]), image)
+    assert shared["freeable_companions"] == []
+    assert shared["retained_companions"] == [{**left, "needed_by": [image.repo_id]}]
 
 
 def test_only_ltx_2_3_reads_the_parts_of_ltx_2_3(monkeypatch):
