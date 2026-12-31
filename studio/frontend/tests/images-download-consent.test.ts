@@ -205,7 +205,7 @@ test("selecting INT8 replans the same settings, stages only the accepted files a
   assert.deepEqual(flow.notifications, ["prepare", "dismiss", "prompt", "prepare", "downloading"]);
   assert.equal(flow.loads.length, 0);
   assert.deepEqual(flow.pendingStagedLoad.current?.advanced, {
-    ...flow.plans[1], require_cached_text_encoder: "int8", local_files_only: true,
+    ...flow.plans[1], require_cached_text_encoder: "int8", local_files_only: true, download_dir: "",
   });
 });
 
@@ -309,7 +309,7 @@ test("explicit encoder or native picks keep their settings and never offer an up
     assert.equal(flow.prompts.length, 1);
     assert.equal(flow.prompts[0].getUpgrade, undefined);
     assert.equal(flow.pendingStagedLoad.current?.advanced.require_cached_text_encoder, undefined);
-    assert.deepEqual(flow.pendingStagedLoad.current?.advanced, { ...flow.plans[0], local_files_only: true });
+    assert.deepEqual(flow.pendingStagedLoad.current?.advanced, { ...flow.plans[0], local_files_only: true, download_dir: "" });
   }
 });
 
@@ -506,7 +506,7 @@ test("a remembered model or LoRA reload preserves its precision and files throug
     assert.deepEqual(flow.plans[0], { ...advanced, engine: "auto" });
     if (accept) {
       assert.deepEqual(flow.pendingStagedLoad.current?.advanced, {
-        ...advanced, engine: "auto", local_files_only: true,
+        ...advanced, engine: "auto", local_files_only: true, download_dir: "",
       });
     } else {
       assert.equal(pending.current, null);
@@ -641,5 +641,15 @@ test("another build taken in the window loads with the precisions it was planned
     assert.deepEqual(shownFor("fast_fp8", "auto", "none"), [{ transformerQuant: "auto", textEncoderQuant: "auto" }]);
     assert.deepEqual(shownFor("full", "none", "none", "none"), []);
     assert.deepEqual(shownFor("full", "auto", "auto"), []);
+  }
+});
+
+test("the files and the load after them go to the folder the plan names", async () => {
+  for (const entries of [[{ ...companion, download_dir: "/mnt/usb" }], []]) {
+    const flow = setup({ ...cached, entries, download_dir: "/mnt/usb" });
+    await flow.run(repo, gguf);
+    const [advanced] = entries.length ? [flow.pendingStagedLoad.current?.advanced] : flow.loads;
+    assert.equal(advanced?.download_dir, "/mnt/usb");
+    assert.deepEqual(flow.staged.flat().map((entry) => entry.downloadDir), entries.map(() => "/mnt/usb"));
   }
 });

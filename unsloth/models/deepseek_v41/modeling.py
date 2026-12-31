@@ -56,11 +56,10 @@ from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
 from ._fused_streams import (
     fuse_streams_now,
-    fused_mixing,
-    read_streams,
     weigh_run,
-    write_streams,
 )
+from ._fused_streams import mixing as _mixing
+from ._segments import sequence_segments
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
 from ...out_of_memory import out_of_memory_errors
 
@@ -487,51 +486,6 @@ class DeepseekV41HyperConnection(nn.Module):
         return pre, post, comb
 
 
-_MIXING_ROUNDS = {"kernel": None, "failed": False}
-
-
-def _token_mixing(hc, x):
-    """Runs hc's rounds in one kernel for a one-token step; hc keeps its loop for unsloth_zoo's compiler and training"""
-    if (
-        not x.is_cuda
-        or torch.version.hip is not None
-        or _MIXING_ROUNDS["failed"]
-        or hc.hc_mult & (hc.hc_mult - 1)
-        or hc.fn.is_meta  # offloaded: accelerate loads the weights in the module's forward hook
-    ):
-        return hc(x)
-    try:
-        if _MIXING_ROUNDS["kernel"] is None:
-            from ._mixing_kernel import mixing_rounds
-            _MIXING_ROUNDS["kernel"] = mixing_rounds
-        with torch.cuda.device(x.device):
-            return _mixing_in_one_kernel(hc, x, _MIXING_ROUNDS["kernel"])
-    except out_of_memory_errors():
-        raise
-    except Exception:
-        _MIXING_ROUNDS["failed"] = True
-        return hc(x)
-
-
-def _mixing_in_one_kernel(hc, x, rounds):
-    n, eps = hc.hc_mult, hc.hc_eps
-    flat = x.flatten(2).float()
-    rsqrt = torch.rsqrt(flat.square().mean(-1, keepdim = True) + hc.norm_eps)
-    mixes = fp32_linear(flat, hc.fn) * rsqrt
-    scale, base = hc.scale.float(), hc.base.float()
-    pre = torch.sigmoid(mixes[..., :n] * scale[0] + base[:n]) + eps
-    post = 2 * torch.sigmoid(mixes[..., n : 2 * n] * scale[1] + base[n : 2 * n])
-    comb = (mixes[..., 2 * n :] * scale[2] + base[2 * n :]).unflatten(-1, (n, n))
-    return pre, post, rounds(comb.softmax(dim = -1) + eps, hc.sinkhorn_iters, eps)
-
-
-def _mixing(hc, x, one_token, fuse):
-    if one_token:
-        return _token_mixing(hc, x), hc_pre, hc_post
-    out = fused_mixing(hc, x, fuse)
-    return (hc(x), hc_pre, hc_post) if out is None else (out, _fused_pre, _fused_post)
-
-
 def _hc_pre_upcast(x, pre_mix):
     return torch.sum(pre_mix.unsqueeze(-1) * x.float(), dim = 2).to(x.dtype)
 
@@ -558,16 +512,6 @@ def hc_post(x, residual, post, comb):
     for i in range(1, comb.shape[-2]):
         mix = mix + comb[..., i, :].unsqueeze(-1) * residual[..., i, :].unsqueeze(-2)
     return (y + mix).type_as(x)
-
-
-def _fused_pre(x, pre_mix):
-    out = read_streams(x, pre_mix)
-    return hc_pre(x, pre_mix) if out is None else out
-
-
-def _fused_post(x, residual, post, comb):
-    out = write_streams(x, residual, post, comb)
-    return hc_post(x, residual, post, comb) if out is None else out
 
 
 def _window_idxs(
@@ -978,13 +922,7 @@ def _lora_grouped_mm():
     return _apply_lora_grouped_mm
 
 
-def _add_expert_lora(
-    out,
-    x,
-    lora,
-    counts,
-    sizes = None,
-):
+def _add_expert_lora(out, x, lora, counts, sizes):
     if lora is None:
         return out
     first, second, scaling = lora
@@ -995,8 +933,6 @@ def _add_expert_lora(
         delta = grouped(x, first.to(x.dtype), second.to(x.dtype), offsets, 1.0)
         return out + delta.float() * scaling
     _count("expert_lora_loop")
-    if sizes is None:
-        sizes = counts.tolist()
     deltas = []
     for expert_idx, rows in enumerate(torch.split(x, sizes)):
         if rows.shape[0]:
@@ -1867,57 +1803,6 @@ def _forward_segments_call(model, *args, **kwargs):
     return model._forward_segments(*args, **kwargs)
 
 
-def sequence_segments(position_ids, attention_mask, bsz, seqlen):
-    """[(row, start, length)] of each sequence when rows are packed or left padded; None for the plain path."""
-    pos = None
-    if position_ids is not None and seqlen > 1:
-        pos = position_ids if position_ids.dim() == 2 else position_ids.view(1, -1)
-        if pos.shape[0] == 1 and bsz > 1:
-            pos = pos.expand(bsz, -1)
-    mask = (
-        attention_mask.bool() if attention_mask is not None and attention_mask.dim() == 2 else None
-    )
-    if pos is None and mask is None:
-        return None
-    flags = []
-    if pos is not None:
-        flags.append((pos != torch.arange(seqlen, device = pos.device)).any())
-    if mask is not None:
-        flags.append((~mask[:, 0]).any() | (mask[:, 1:] & ~mask[:, :-1]).any())
-    if not bool(torch.stack(flags).any()):
-        return None
-    pos_rows = pos.tolist() if pos is not None else None
-    mask_rows = mask.tolist() if mask is not None else None
-    segments = []
-    for row in range(bsz):
-        start = None
-        for col in range(seqlen + 1):
-            live = col < seqlen and (mask_rows is None or mask_rows[row][col])
-            begins = live and (
-                start is None
-                or (pos_rows is not None and pos_rows[row][col] != pos_rows[row][col - 1] + 1)
-            )
-            if start is not None and (not live or begins):
-                segments.append((row, start, col - start))
-                start = None
-            if begins:
-                if pos_rows is not None and pos_rows[row][col] != 0:
-                    raise NotImplementedError(
-                        "Unsloth: DeepSeek-V4.1 needs every sequence's position_ids to start at 0 (packed sequences "
-                        "and left padding are fine). Offset positions continue an earlier prefix, which needs the "
-                        "compressor / engram state of that prefix; pass the whole sequence instead."
-                    )
-                start = col
-    return segments
-
-
-def _has_packed_rows(position_ids, attention_mask, bsz, seqlen):
-    if position_ids is None:
-        return False
-    segments = _sequence_segments_outside_trace(position_ids, attention_mask, bsz, seqlen)
-    return segments is not None and len(segments) > bsz
-
-
 _LORA_KV_TARGETS = (
     "self_attn.kv_proj",
     "compressor.kv_proj",
@@ -2401,7 +2286,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                 and not output_hidden_states
                 and not torch.is_grad_enabled()
                 and not (fresh and kwargs.get("engram_left_context") is not None)
-                and not (fresh and _has_packed_rows(position_ids, attention_mask, bsz, seqlen))
+                and not (fresh and self._has_packed_rows(position_ids, attention_mask, bsz, seqlen))
             ):
                 out = self._cached_forward(
                     input_ids, inputs_embeds, attention_mask, past_key_values
@@ -2651,6 +2536,12 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             return 1
         ratios = self.config.compress_ratios[: len(self.layers)]
         return math.lcm(*(ratio for ratio in ratios if ratio))
+
+    def _has_packed_rows(self, position_ids, attention_mask, bsz, seqlen):
+        if position_ids is None:
+            return False
+        segments = _sequence_segments_outside_trace(position_ids, attention_mask, bsz, seqlen)
+        return segments is not None and len(segments) > bsz
 
     def _rows_to_widen(self, attention_mask, bsz, seqlen):
         """Segments of a plain training batch whose width _row_multiple does not divide, else None."""
