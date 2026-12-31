@@ -344,15 +344,35 @@ def test_a_vision_file_comes_back_soon_after_the_connection_does(hub, down, seco
     assert _pick(hub)[0] == [MAIN, VISION]
 
 
-def test_a_line_that_stays_silent_costs_one_quick_question_a_minute(hub, monkeypatch):
+def test_a_line_that_stays_silent_costs_one_quick_question_a_load(hub, monkeypatch):
     (hub.snapshot / VISION).unlink()
     hub.down = httpx.ReadTimeout
     _pick(hub)
-    assert _pick(hub) == ([MAIN], 0)
     monkeypatch.setattr(hub_replay, "_HASTY_WAIT_SECONDS", 0.5)
     hub.down = "silent"
-    _time_passes(61)
     assert _pick(hub) == ([MAIN], 1)
+
+
+@pytest.mark.parametrize("down", [httpx.ReadTimeout, httpx.ConnectError, 503])
+def test_the_very_next_load_fetches_a_missing_vision_file(hub, down):
+    (hub.snapshot / VISION).unlink()
+    hub.down = down
+    assert _pick(hub) == ([MAIN], 1)
+    hub.down = None
+    assert _pick(hub)[0] == [MAIN, VISION]
+    assert hub.fetched == [VISION]
+
+
+@pytest.mark.parametrize("down", [httpx.ReadTimeout, httpx.ConnectError, 503])
+def test_a_vision_file_in_an_older_snapshot_is_used_without_an_answer(hub, down):
+    new = hub.snapshot.parent / NEW
+    new.mkdir()
+    (hub.snapshot / MAIN).rename(new / MAIN)
+    (hub.snapshot.parent.parent / "refs" / "main").write_text(NEW)
+    hub.sha, hub.down = NEW, down
+    for _ in range(2):
+        assert _pick(hub)[0] == [MAIN, VISION]
+    assert hub.fetched == []
 
 
 def test_a_download_record_without_a_vision_file_answers_for_it(hub):
@@ -568,14 +588,13 @@ def test_a_first_load_asks_for_one_listing(hub):
 
 
 @pytest.mark.parametrize("status,headers", [(429, {"ratelimit": '"api";r=0;t=200'}), (503, {})])
-def test_after_a_refusal_every_model_on_disk_loads_without_a_question(hub, status, headers):
-    _text_model(hub)
+def test_after_a_refusal_only_a_vision_file_that_may_be_missing_is_asked_for(hub, status, headers):
     who = hub_replay._who(None)
     hub_pause.note_answer(who, hub_pause.LISTINGS, status, headers, 0.1)
-    assert _pick(hub) == ([MAIN], 0)
-    hub_pause.reset()
-    hub.files[VISION] = _gguf("clip")
+    assert _pick(hub) == ([MAIN, VISION], 0)
+    (hub.snapshot / VISION).unlink()
     assert _pick(hub)[0] == [MAIN, VISION]
+    assert hub.fetched == [VISION]
 
 
 def test_after_a_slow_answer_only_what_the_disk_cannot_tell_is_asked(hub):

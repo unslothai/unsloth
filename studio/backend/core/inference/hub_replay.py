@@ -69,6 +69,7 @@ _HASTY_WAIT_SECONDS = 5.0
 # A load follows its own check at once and does not repeat the question that got no answer.
 _SAME_STEP_SECONDS = 5.0
 _gave_up: dict[str, tuple[float, bool]] = {}
+_checks_that_gave_up: set[str] = set()
 
 
 class _Session:
@@ -96,27 +97,34 @@ class _ChatSession(_Session):
     """With the quant on disk one unanswered question leaves the load to the files there; ``_ask_again`` then
     asks in the background, so that a file missing on disk comes with the next load."""
 
-    paused = False
-
-    def __init__(self, repo: str, opened: _Session, hf_token: Any, known: Optional[bool]) -> None:
+    def __init__(
+        self,
+        repo: str,
+        opened: _Session,
+        hf_token: Any,
+        known: Optional[bool],
+        check: bool = False,
+    ) -> None:
         from .hub_reachability import TTL_SECONDS
         from utils.models.model_config import _HUB_SILENT_S
 
         super().__init__(opened.key, opened.token, None)
         self.replaying, self.answers = opened.replaying, opened.answers
-        self.repo, self.hf_token = repo, hf_token
+        self.repo, self.hf_token, self.check = repo, hf_token, check
         self.complete = False
         when, waited = _gave_up.get(self.key, (float("-inf"), False))
         ago = time.monotonic() - when
         self.hasty = known is not None and (known or ago < TTL_SECONDS)
         self.patience = None if known is None else 1
-        paused = hub_pause.holding(_who(self.token), hub_pause.LISTINGS)
-        # A vision file that may be missing is asked for again as soon as the Hub may answer.
-        if paused is not None and (known or not paused.everything):
-            self.paused = True
-        if self.patience and (
-            self.paused or ago < (_HUB_SILENT_S if waited else _SAME_STEP_SECONDS)
-        ):
+        recent = ago < (_HUB_SILENT_S if waited else _SAME_STEP_SECONDS)
+        self.paused = bool(known) and (
+            hub_pause.holding(_who(self.token), hub_pause.LISTINGS) is not None
+        )
+        if known is False:
+            # A vision file may be missing: only the load right after its own check asks nothing.
+            recent = recent and not check and self.key in _checks_that_gave_up
+            _checks_that_gave_up.discard(self.key)
+        if self.patience and (self.paused or recent):
             self.patience = 0
 
     @property
@@ -129,6 +137,8 @@ class _ChatSession(_Session):
         self.patience -= 1
         if self.gave_up:
             _gave_up[self.key] = (time.monotonic(), waited)
+            if self.check:
+                _checks_that_gave_up.add(self.key)
             logger.info("Hugging Face does not answer; loading %s from this computer", self.repo)
 
 
@@ -716,12 +726,14 @@ def replays_plan(
     return decorate
 
 
-def replays_chat_load(route: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+def replays_chat_load(
+    route: Callable[..., Awaitable[Any]], *, check: bool = False
+) -> Callable[..., Awaitable[Any]]:
     @functools.wraps(route)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
         request = kwargs["request"] if "request" in kwargs else args[0]
         repo, variant = (getattr(request, name, None) for name in ("model_path", "gguf_variant"))
-        opened = await asyncio.to_thread(_open_chat, repo, variant, request)
+        opened = await asyncio.to_thread(_open_chat, repo, variant, request, check)
         with _joined(opened) as session:
             response = await route(*args, **kwargs)
             if session is not None:
@@ -750,7 +762,15 @@ def _joined(session: Optional[_ChatSession]) -> Iterator[Optional[_ChatSession]]
         _settle(session, session.complete or not session.asked)
 
 
-def _open_chat(repo: Any, variant: Optional[str], request: Any) -> Optional[_ChatSession]:
+replays_chat_check = functools.partial(replays_chat_load, check = True)
+
+
+def _open_chat(
+    repo: Any,
+    variant: Optional[str],
+    request: Any,
+    check: bool = False,
+) -> Optional[_ChatSession]:
     try:
         from utils.paths import is_local_path
         from utils.utils import force_hf_offline_state
@@ -770,7 +790,7 @@ def _open_chat(repo: Any, variant: Optional[str], request: Any) -> Optional[_Cha
             known = known or _nothing_missing(opened.older, repo)
         if force_hf_offline_state()[1]:
             known = None  # HF_HUB_OFFLINE=0 is the user's word to stay online.
-        session = _ChatSession(repo, opened, getattr(request, "hf_token", None), known)
+        session = _ChatSession(repo, opened, getattr(request, "hf_token", None), known, check)
         if session.replaying and not variant and not _default_quant_on_disk(session):
             session.replaying, session.answers = False, {}
         return session

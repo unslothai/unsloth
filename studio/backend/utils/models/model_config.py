@@ -3402,16 +3402,15 @@ def _iter_hf_cache_snapshots(repo_id: str, cache_dir: Optional[str | Path] = Non
 
 
 def _list_gguf_variants_from_hf_cache(repo_id: str) -> Optional[tuple[list[GgufVariantInfo], bool]]:
-    """Scan older snapshots too: a projector-only newest one must not hide quants."""
+    """Quants and projector may sit in different snapshots: one commit downloaded after the other."""
+    found: list[GgufVariantInfo] = []
     any_vision = False
     for snap in _iter_hf_cache_snapshots(repo_id):
         variants, has_vision = list_local_gguf_variants(str(snap))
-        any_vision = any_vision or has_vision
-        if variants:
-            return variants, any_vision
-    if any_vision:
-        return [], True
-    return None
+        found, any_vision = found or variants, any_vision or has_vision
+        if found and any_vision:
+            break
+    return (found, any_vision) if found or any_vision else None
 
 
 def list_gguf_variants(

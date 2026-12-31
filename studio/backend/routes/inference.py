@@ -25301,7 +25301,7 @@ def _gguf_review_for_validate(
 
 
 @router.post("/validate", response_model = ValidateModelResponse)
-@hub_replay.replays_chat_load
+@hub_replay.replays_chat_check
 async def validate_model(
     request: ValidateModelRequest,
     fastapi_request: Request = None,
