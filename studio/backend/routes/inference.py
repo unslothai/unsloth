@@ -17757,6 +17757,9 @@ async def _plan_manual_auto_layers(request, *, probe: bool = True):
     gpu_ids = getattr(request, "gpu_ids", None) or getattr(request, "selected_gpu_ids", None)
     try:
         cards = await asyncio.to_thread(_gpu_card_count, gpu_ids, probe = probe)
+        if cards is None and not probe:
+            # Priced before anything listed the GPUs: the count its tensor split is priced with.
+            cards = await asyncio.to_thread(LlamaCppBackend._effective_gpu_count)
     except Exception as exc:  # noqa: BLE001 -- the load itself reports a failing probe
         logger.debug("GPU count for Manual with Auto layers failed: %s", exc)
         return request
