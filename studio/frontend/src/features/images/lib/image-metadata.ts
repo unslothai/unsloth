@@ -1566,9 +1566,11 @@ export function parseComfyPrompt(text: string, family?: string | null): Imported
     if (depth > 4) {
       return undefined;
     }
+    const given = linked.inputs;
+    if (!given || typeof given !== "object") return undefined;
     for (const key of keys) {
-      if (linked.inputs && key in linked.inputs) {
-        return value(linked.inputs[key], keys, depth + 1);
+      if (key in given) {
+        return value(given[key], keys, depth + 1);
       }
     }
     return undefined;

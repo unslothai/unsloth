@@ -273,6 +273,19 @@
   }
  },
  {
+  "name": "a damaged node behind a number",
+  "prompt": "a boat",
+  "negative": "blurry",
+  "notes": [],
+  "graph": {
+   "1": ["UNETLoader", {"unet_name": "video-model.safetensors"}],
+   "2": ["CLIPTextEncode", {"text": "a boat", "clip": ["1", 1]}],
+   "3": ["CLIPTextEncode", {"text": "blurry", "clip": ["1", 1]}],
+   "4": ["PrimitiveFloat", 7],
+   "9": ["KSampler", {"seed": 18, "steps": 20, "cfg": ["4", 0], "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0]}]
+  }
+ },
+ {
   "name": "a text of its own on top of a conditioning",
   "prompt": "",
   "negative": "blurry",
