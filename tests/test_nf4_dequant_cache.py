@@ -497,7 +497,6 @@ def test_oom_retry_does_not_refill_from_the_old_transient(monkeypatch):
     dc.clear_dequant_cache(oom = True)
     fake["allocated"] = 3 * GiB
     dc._on_optimizer_step(None, (), {})
-    # The failed attempt peaked at 6 GiB. A retry below it measured no new peak.
     assert dc._BUDGET[None] == 3 * GiB and dc.STATS["stale_peak_bound"] == 1
     assert dc._TRANSIENT[None] == GiB and not dc._DISABLED
     fake["peak"] = 7 * GiB

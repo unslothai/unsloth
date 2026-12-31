@@ -963,7 +963,6 @@ def test_block_mask_calls_are_recorded_for_the_fsdp2_keep(monkeypatch):
 
 
 def test_a_pooled_output_lets_go_of_its_recompute():
-    """Its grad_fn pinned the saved input of every replayed recompute until the same graph ran again."""
     import gc
     import weakref
 

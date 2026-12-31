@@ -1244,13 +1244,11 @@ def test_oom_gives_back_kept_layers_once_and_then_the_graph_pool(monkeypatch, wh
 
     model, planner, left, step = case(1)
     assert _checkpointed(model) == [True] * 6 and graphs.held == [pool]
-    # The next failure of the run takes the graphs and leaves the plan of kept layers alone.
     planner.oom_seen, left[0] = True, 1
     planner._apply(6)
     model.zero_grad()
     step(ids)
     assert graphs.held == [0] and _checkpointed(model) == [False] * 6
-    # Recomputing was not enough for this batch.
     model = case(2)[0]
     assert _checkpointed(model) == [True] * 6 and graphs.held == [0]
 
@@ -1279,7 +1277,7 @@ def test_oom_gives_the_graph_pool_back_whatever_the_plan_and_the_held_gradients(
     graphs.drop_graphs_after_oom = drop
     if held:
         model(input_ids = ids, labels = ids).loss.backward()
-        # Known since an earlier failure: a backward adds to held gradients only if they are set aside.
+        # Known since an earlier failure: a failed backward can only be undone for gradients set aside.
         trainer.__dict__[ns["_OOM_SEEN"]] = True
     loss = step(ids)
     assert given == [trainer.steps - 1] == [2 if plan == "kept" else 1]
@@ -1308,17 +1306,14 @@ def test_layers_kept_beside_the_graph_pool_are_counted_without_its_memory(monkey
     assert short == 8 and long == 5
     room = planner.pool_room()
     graphs = _graphs(monkeypatch, 2 * gib, lambda tokens, room: tokens <= 16)
-    # All layers of the short batch live in the pool; the long one keeps its own beside it.
     assert planner.count_for(1, 16) == 8 and graphs.asked[-1] == (16, room)
     assert planner.count_for(1, longer) < long
-    # The driver's own memory for the graphs is gone for every batch, and for the pool to come.
     counts = planner.count_for(1, 16), planner.count_for(1, longer)
     graphs.driver[0] = gib
     assert planner.pool_room() < room
     assert planner.count_for(1, 16) == 8 and planner.count_for(1, longer) < counts[1]
     graphs.held[0] = graphs.driver[0] = 0
     assert (planner.count_for(1, 16), planner.count_for(1, longer)) == (short, long)
-    # What the pool may hold leaves a step of the longest batch its memory.
     s = planner.sizing
     longest = planner._terms(*s["target"])[0] + s["optimizer"] + s["margin"]
     assert planner.held[-1] * room / 16 * planner.POOL_SHARE + longest == pytest.approx(s["usable"])

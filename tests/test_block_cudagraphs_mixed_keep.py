@@ -298,21 +298,18 @@ def _pass(layers, calls, length):
 
 
 def test_a_kept_batch_whose_replay_saves_nothing_stays_out_of_the_pool(monkeypatch):
-    """What kept layers save for backward stays in the pool, so only lengths where launches cost time may go there."""
     layers, calls = _harness(monkeypatch)
     for layer in layers:
         _keep(layer)
     for _ in range(6):
         _pass(layers, calls, 16)
     state = bc._CUDAGRAPH_STATE
-    # 3 ms of launches against 1 ms of GPU for 32 tokens: a replay of more than three times as many saves nothing.
     assert state["auto"]["worth"] == pytest.approx(1.5 * 32 * 3 / bc._auto_ratio(None))
     assert _pass(layers, calls, 48) == {"graphs"}
     shapes = set(state["shapes"])
     assert _pass(layers, calls, 96) == {"plain"}
     assert state["off"] is None and state["shapes"] == shapes
     assert _pass(layers, calls, 16) == {"graphs"}
-    # A checkpointed layer saves next to nothing between its forward and its recompute.
     for layer in layers:
         layer.__dict__.pop("_unsloth_skip_checkpoint")
         layer.gradient_checkpointing = True
@@ -337,7 +334,7 @@ def test_a_kept_batch_leaves_the_longest_one_its_memory(monkeypatch):
 
 def test_out_of_memory_frees_the_pool_although_a_backward_is_missing(monkeypatch):
     state = bc._CUDAGRAPH_STATE
-    assert not bc.drop_graphs_after_oom()  # nothing was recorded
+    assert not bc.drop_graphs_after_oom()
     manager = types.SimpleNamespace(running_forwards_with_pending_backwards = True)
     state["managers"][0] = manager
     seen = []
@@ -352,7 +349,6 @@ def test_out_of_memory_frees_the_pool_although_a_backward_is_missing(monkeypatch
 
 
 def test_idle_memory_leaves_out_the_pool(monkeypatch):
-    """Between two replays torch counts the pool as reserved and not as allocated, so it looked free."""
     gib, state = 1 << 30, bc._CUDAGRAPH_STATE
     state["managers"][0] = types.SimpleNamespace(cuda_graphs_thread_pool = (0, 7))
     segments = [
@@ -375,7 +371,6 @@ def test_idle_memory_leaves_out_the_pool(monkeypatch):
         5 * gib,
         gib,
     ]
-    # 1 GiB free and half a GiB idle; with the pool it looked like 6.5.
     assert not bc._graph_memory_ok(torch.device("cuda", 0))
     from unsloth._graph_pool import idle_reserved_bytes
 
@@ -385,7 +380,6 @@ def test_idle_memory_leaves_out_the_pool(monkeypatch):
     assert bc.graph_pool_bytes(0) == 5 * gib  # read again only after another recording
     bc._GRAPH_COSTS["graphs"] += 1
     assert bc.graph_pool_bytes(0) == 0 == bc.graph_driver_bytes(0)
-    # Of 12 GiB 1 is free and 9 are torch's: 2 are outside, and there was half a GiB before the first graph.
     state["outside"] = {0: gib // 2, 1: gib // 2}
     segments[0]["total_size"] = 5 * gib
     bc._GRAPH_COSTS["graphs"] += 1
@@ -411,15 +405,14 @@ def test_a_batch_that_finds_no_room_in_the_pool_runs_plain_and_the_graphs_stay(m
         lambda device, growth = 0: asked.append(growth) or growth < free[0],
     )
     monkeypatch.setattr(bc, "graph_pool_bytes", lambda device = None: gib)
-    assert _pass(layers, calls, 32) == {"graphs"}  # 2 x 32 tokens, one layer at a time
+    assert _pass(layers, calls, 32) == {"graphs"}
     assert asked[1] == pytest.approx(1.25 * 2 * gib - gib, rel = 0.01)
     for layer in layers:
         _keep(layer)
     assert _pass(layers, calls, 48) == {"plain"} and state["off"] is None
     seen = len(asked)
-    assert _pass(layers, calls, 48) == {"plain"} and len(asked) == seen  # not asked again
+    assert _pass(layers, calls, 48) == {"plain"} and len(asked) == seen
     assert _pass(layers, calls, 16) == {"graphs"}
-    # Under the margin: a plan that counts the pool lets the recorded shapes go on, without one all graphs go.
     free[0] = 0
     room = [1000]
     monkeypatch.setattr(bc, "_planned_room", lambda layer: room[0])
@@ -437,5 +430,4 @@ def test_a_batch_no_longer_than_a_recorded_one_needs_no_room(monkeypatch):
         _pass(layers, calls, 16)
     state = bc._CUDAGRAPH_STATE
     assert state["kept_tokens"] == 32
-    # The pool holds that much for good, also when later graphs left less room than that.
     assert bc.kept_layers_replay(32, 10) and not bc.kept_layers_replay(33, 10)

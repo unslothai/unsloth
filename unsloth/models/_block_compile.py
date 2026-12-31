@@ -986,10 +986,10 @@ def _new_cudagraph_state():
         "gc_kinds": weakref.WeakSet(),
         "shared_kv_writes": 0,
         "plan": _new_shape_plan(),
-        "kept_tokens": 0,  # the longest batch whose layers were all kept in the pool
-        "outside": {},  # per card: memory in use outside torch before the first graph
-        "refused": set(),  # (pool, run, batch shape, recomputed) that found no room in the pool
-        "pool_bytes": (None, {}),  # per card: what the pools held after that many recordings
+        "kept_tokens": 0,
+        "outside": {},
+        "refused": set(),
+        "pool_bytes": (None, {}),
     }
 
 
@@ -2318,9 +2318,7 @@ def _clone_outputs(out):
 
 
 def _drop_pool_grad_fns(out):
-    """A replay returns the same tensors for good: a grad_fn left on them keeps the inputs of that recompute alive.
-
-    That is one hidden state per layer and batch shape. The clones hold the backward until it ran."""
+    """A replay returns the same tensors for good, so a grad_fn left on them would pin that recompute's inputs."""
     import torch.utils._pytree as pytree
     for x in pytree.tree_leaves(out):
         if torch.is_tensor(x) and x.grad_fn is not None and not x._is_view():
@@ -2820,7 +2818,6 @@ _MEMORY_NOTE = (
 
 
 def _graph_memory_ok(device, growth = 0):
-    """Free plus idle reserved memory outside the pool, less its growth, must cover the margin (non-CUDA passes)."""
     if getattr(device, "type", None) != "cuda":
         return True
     try:
@@ -2876,9 +2873,6 @@ def _measure_saved(layer, hidden_states, call):
 
 
 def _graph_pool_bytes(shapes, most_kept = math.inf):
-    """Estimated graph pool for these batch shapes (0: no block call was measured).
-
-    most_kept: a longer batch (in tokens) keeps nothing in the pool: it recomputes its layers or runs plain."""
     plan = _CUDAGRAPH_STATE["plan"]
     if not shapes or plan["saved_per_token"] <= 0:
         return 0
@@ -2892,19 +2886,16 @@ def _graph_pool_bytes(shapes, most_kept = math.inf):
 
 
 def _pool_verdict(layer, shape, device):
-    """Whether the first graphs of this batch shape may go into the pool: "graphs", "plain" (this shape), "off"."""
     state = _CUDAGRAPH_STATE
     recomputed = _gc_kind(layer) == "recompute" or _checkpoint_keep_mixed(layer)
     asked = state["pool"], state["run"], shape, recomputed
     if asked in state["refused"]:
-        return "plain"  # the allocator's counters are slow to read
+        return "plain"
     if not _graph_memory_ok(device) and _planned_room(layer) is None:
         return "off"
-    # All shapes share the pool, so only what this one needs beyond it counts.
     growth = _graph_pool_bytes({shape}, 0 if recomputed else math.inf) - graph_pool_bytes(device)
     if _graph_memory_ok(device, max(0, growth)):
         return "graphs"
-    # The plan of kept layers counts the pool, so the shapes recorded so far go on.
     state["refused"].add(asked)
     return "plain"
 
@@ -2931,7 +2922,6 @@ def _outside_torch(card):
 
 
 def _graph_memory(device):
-    """(pool, driver) bytes that recorded blocks hold on a card, also while none of them runs."""
     state = _CUDAGRAPH_STATE
     if not state["managers"] or not torch.cuda.is_available():
         return 0, 0
@@ -2964,19 +2954,14 @@ def _graph_memory(device):
 
 
 def graph_pool_bytes(device = None):
-    """What torch holds for the graphs alone: reserved, but between two replays not allocated."""
     return _graph_memory(device)[0]
 
 
 def graph_driver_bytes(device = None):
-    """What the driver holds for them, over 1 MB per graph (900 graphs of Llama 3.2 3B: 1.1 GB)."""
     return _graph_memory(device)[1]
 
 
 def kept_layers_replay(tokens, room = None):
-    """Whether a batch that recomputes no layer is replayed: all it saves for backward then stays in the pool.
-
-    room: the tokens whose activations the pool may hold and still leave a step of the longest batch what it needs."""
     state = _CUDAGRAPH_STATE
     if _CUDAGRAPH_MODE == "off" or state["off"] is not None:
         return False
@@ -2993,7 +2978,6 @@ def _planned_room(layer):
 
 
 def _kept_batch_stays_plain(layer, hidden_states):
-    """A kept layer of a batch whose activations are too much for the pool, or whose replay saves no time."""
     if (
         _gc_kind(layer) != "kept"
         or not torch.is_grad_enabled()
@@ -4258,7 +4242,6 @@ def _auto_decide(auto, device):
     auto["saving"] = _SAVING_PER_LAUNCH * max(0.0, host - gpu)
     auto["launch"] = host
     if _AUTO_RATIO is None and auto.get("tokens"):
-        # GPU time grows with the tokens, launches do not: past this a replay saves nothing.
         auto["worth"] = _WORTH_MARGIN * statistics.median(auto["tokens"]) * host / max(gpu, 1e-9)
         auto["worth"] /= _auto_ratio(device)
     auto["careful"] = (

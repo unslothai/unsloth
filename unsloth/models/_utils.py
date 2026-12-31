@@ -14539,7 +14539,7 @@ class _AutoCheckpointSkip:
     RETRY_NO, RETRY_MOSTLY, RETRY_ALWAYS = 0, 1, 2
     _warned_no_cuda = False
     LIVE = None  # WeakSet of installed planners (checkpoint_skip_pending)
-    OWNERS = None  # layer -> its planner (graph_pool_room)
+    OWNERS = None
     POOL_SHARE = 1.25  # recorded batches of other lengths leave gaps in the pool
 
     def __init__(
@@ -16043,7 +16043,6 @@ class _AutoCheckpointSkip:
         return s["step"] * scale + s["persistent"], self.layer_bytes * scale
 
     def _graph_bytes(self):
-        """(pool, driver) memory of the recorded CUDA graphs."""
         import sys
 
         graphs = sys.modules.get("unsloth.models._block_compile")
@@ -16053,7 +16052,6 @@ class _AutoCheckpointSkip:
         return graphs.graph_pool_bytes(device), graphs.graph_driver_bytes(device)
 
     def _beside_graphs(self, batch, seq, count):
-        """Bytes of the CUDA graphs that a batch cannot use: without the pool when all its layers are replayed."""
         import sys
 
         pool, driver = self._graph_bytes()
@@ -16074,7 +16072,6 @@ class _AutoCheckpointSkip:
 
     def count_for(self, batch, seq):
         count = self._count_beside(batch, seq, self._graph_bytes()[1])
-        # Layers of a batch that recomputes some run without graphs, so their activations need room beside the pool.
         beside = self._beside_graphs(batch, seq, count)
         return self._count_beside(batch, seq, beside) if beside else count
 
@@ -16304,7 +16301,6 @@ def _holds_graph_pool():
 
 
 def _graphs_after_oom(trainer, planner, marks):
-    """The CUDA graphs keep their memory between steps, also between smaller ones."""
     if (
         marks is None
         or not _holds_graph_pool()
@@ -16473,7 +16469,6 @@ def _grad_marks(params):
 
 
 def _held_grad_marks(trainer, planner):
-    """The gradients that a repeated micro-batch must not change; None if nothing could be freed for a repeat."""
     marks = None if planner is None else planner.grad_marks()
     if marks is None and _holds_graph_pool():
         marks = _grad_marks(p for p in trainer.model.parameters() if p.requires_grad)
@@ -16544,13 +16539,11 @@ def _retry_step_on_oom(training_step):
 
 
 def graph_pool_room(layer):
-    """Tokens a batch of this layer's model may keep in the CUDA graph pool; None where nothing limits it."""
     import weakref
 
     def installed(planner):
         return planner is not None and getattr(planner.model, "_unsloth_auto_skip", None) is planner
 
-    # Asked by every kept layer of every step, so the search runs once per layer and planner.
     owners = _AutoCheckpointSkip.OWNERS
     if owners is None:
         return None
