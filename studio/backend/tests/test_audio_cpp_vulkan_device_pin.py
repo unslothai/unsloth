@@ -178,6 +178,19 @@ def test_runs_off_torch_gpu(host, monkeypatch, device, rocm, backend, vendors, r
     assert srv.runs_off_torch_gpu() is off
 
 
+def test_a_failed_device_list_is_read_once_per_check(host, monkeypatch):
+    _torch(monkeypatch, "CUDA")
+    monkeypatch.setattr(srv, "find_audio_cpp_server_binary", lambda: host.binary)
+
+    def fail(command, **kwargs):
+        host.listed += 1
+        return types.SimpleNamespace(stdout = "", returncode = 1)
+
+    monkeypatch.setattr(srv.subprocess, "run", fail)
+    assert srv.runs_off_torch_gpu() is False
+    assert host.listed == 1
+
+
 def test_a_vulkan_mask_decides_the_card(host, monkeypatch):
     _torch(monkeypatch, "CUDA")
     monkeypatch.setattr(srv, "find_audio_cpp_server_binary", lambda: host.binary)

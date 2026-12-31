@@ -420,10 +420,12 @@ _BACKEND_VENDORS = {"cuda": "nvidia", "hip": "amd", "rocm": "amd", "sycl": "inte
 
 
 def _vulkan_vendor(binary: str) -> Optional[str]:
+    rows = _vulkan_device_rows(binary)
+    if not rows:
+        return None
     if vulkan_amd_device(binary, warn = False) is not None:
         return "amd"
-    rows = _vulkan_device_rows(binary)
-    name = rows[0][1] if rows else ""
+    name = rows[0][1]
     for vendor, pattern in (
         ("amd", _AMD_DEVICE_NAME),
         ("nvidia", _NVIDIA_DEVICE_NAME),
