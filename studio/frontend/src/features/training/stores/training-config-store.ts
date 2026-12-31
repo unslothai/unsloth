@@ -37,7 +37,11 @@ import {
 import { resolveDeletedLocalDatasetSelection } from "../lib/dataset-selection";
 import { requiresExplicitCachedDatasetSplit } from "../lib/dataset-split-policy";
 import { isMissingLocalDatasetCacheError } from "../lib/local-cache-errors";
-import { mapBackendModelConfigToTrainingPatch } from "../lib/model-defaults";
+import { EMBEDDING_WARMUP_RATIO } from "../lib/embedding-warmup";
+import {
+  mapBackendModelConfigToTrainingPatch,
+  warmupRatioPatch,
+} from "../lib/model-defaults";
 import {
   MODEL_DEFAULT_STATE_KEYS,
   type ModelDefaultsPatch,
@@ -444,6 +448,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 isVisionModel: modelDetails.is_vision,
                 isEmbeddingModel: !!modelDetails.is_embedding,
                 isAudioModel: !!modelDetails.is_audio,
+                isAudioInputModel: modelDetails.audio_type === "audio_vlm",
                 audioCapabilityUnknown: modelDetails.audio_type_known === false,
                 isLoadingModelDefaults: false,
                 isCheckingVision: false,
@@ -686,6 +691,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               ...patch,
               ...cptOverrides,
               ...cptTargetOverrides,
+              ...(patch.warmupSteps !== undefined
+                ? { warmupRatio: EMBEDDING_WARMUP_RATIO }
+                : {}),
+              ...(modelDefaultsPatch.targetModules !== undefined &&
+              (shouldApplyTrainingDefaults || shouldApplyCptTargetDefaults)
+                ? { targetModulesTyped: false }
+                : {}),
               ...deferredCompletionDefault,
               ...lateAdapterLearningRate,
               ...(isDecision ? { datasetStreaming: false } : {}),
@@ -737,6 +749,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               isVisionModel: modelDetails.is_vision,
               isEmbeddingModel: isEmbedding,
               isAudioModel: isAudio,
+              isAudioInputModel: modelDetails.audio_type === "audio_vlm",
               audioCapabilityUnknown: modelDetails.audio_type_known === false,
               isLoadingModelDefaults: autoSelectionPromise !== null,
               isCheckingVision: false,
@@ -1192,6 +1205,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           approvedRemoteCodeFingerprint?: string | null;
           isVisionModel?: boolean;
           isAudioModel?: boolean;
+          isAudioInputModel?: boolean;
           audioCapabilityUnknown?: boolean;
           isEmbeddingModel?: boolean;
           modelDefaultsAppliedFor?: string | null;
@@ -1223,6 +1237,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           patch.audioCapabilityUnknown = false;
           patch.isAudioModel =
             options?.isAudio ?? effectiveModelType === "audio";
+          patch.isAudioInputModel = false;
           patch.isEmbeddingModel =
             options?.isEmbedding ?? effectiveModelType === "embeddings";
           patch.modelDefaultsAppliedFor = null;
@@ -1251,6 +1266,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             isVisionModel: false,
             isEmbeddingModel: false,
             isAudioModel: false,
+            isAudioInputModel: false,
             audioCapabilityUnknown: false,
             isDatasetAudio: false,
             isLoadingModelDefaults: false,
@@ -1716,7 +1732,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         setGradientAccumulation: (gradientAccumulation) =>
           setUserEdit({ gradientAccumulation }),
         setWeightDecay: (weightDecay) => setUserEdit({ weightDecay }),
-        setWarmupSteps: (warmupSteps) => setUserEdit({ warmupSteps }),
+        setWarmupSteps: (warmupSteps) =>
+          setUserEdit({ warmupSteps, warmupRatio: null }),
         setMaxSteps: (maxSteps) => {
           const state = get();
           const streamingPatch = streamingCompatiblePatch({
@@ -1834,16 +1851,22 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         setTensorboardDir: (tensorboardDir) => setUserEdit({ tensorboardDir }),
         setLogFrequency: (logFrequency) => setUserEdit({ logFrequency }),
         setFinetuneVisionLayers: (finetuneVisionLayers) =>
-          setUserEdit({ finetuneVisionLayers }),
+          setUserEdit({ finetuneVisionLayers, targetModulesTyped: false }),
         setFinetuneLanguageLayers: (finetuneLanguageLayers) =>
-          setUserEdit({ finetuneLanguageLayers }),
+          setUserEdit({ finetuneLanguageLayers, targetModulesTyped: false }),
         setFinetuneAttentionModules: (finetuneAttentionModules) =>
-          setUserEdit({ finetuneAttentionModules }),
+          setUserEdit({ finetuneAttentionModules, targetModulesTyped: false }),
         setFinetuneMLPModules: (finetuneMLPModules) =>
-          setUserEdit({ finetuneMLPModules }),
+          setUserEdit({ finetuneMLPModules, targetModulesTyped: false }),
+        setFinetuneAudioLayers: (finetuneAudioLayers) =>
+          setUserEdit({ finetuneAudioLayers, targetModulesTyped: false }),
         setTargetModules: (targetModules) => {
           _targetModulesEditGeneration += 1;
-          setUserEdit({ targetModules });
+          setUserEdit((state) => ({
+            targetModules,
+            targetModulesTyped:
+              state.trainingMethod !== "cpt" || state.targetModulesTyped,
+          }));
         },
         setS3Config: (s3Config) => setUserEdit({ s3Config }),
         restoreRunConfig: (config) => {
@@ -1858,8 +1881,18 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           _trainingMethodEditGeneration += 1;
           _trainOnCompletionsManuallySet = true;
           _trainOnCompletionsExplicitModel = selections.selectedModel;
+          // That run sent no list, so its switches chose the layers.
+          const switchesPickLayers =
+            hyperparameters.targetModules === undefined &&
+            typeof config.finetune_audio_layers === "boolean" &&
+            selections.trainingMethod !== "cpt";
           setUserEdit({
             ...hyperparameters,
+            ...(switchesPickLayers ? { targetModules: ["all-linear"] } : {}),
+            ...warmupRatioPatch(config),
+            targetModulesTyped:
+              hyperparameters.targetModules !== undefined &&
+              selections.trainingMethod !== "cpt",
             trainingToggleChoices: {
               ...(typeof config.packing === "boolean" ? { packing: config.packing } : {}),
               ...(typeof config.train_on_completions === "boolean" ? { trainOnCompletions: config.train_on_completions } : {}),
@@ -1910,7 +1943,17 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         },
         applyConfigPatch: (config: BackendModelConfig) => {
           const patch = mapBackendModelConfigToTrainingPatch(config);
-          if (patch.targetModules !== undefined) {
+          // A save writes an empty list for a preset's all-linear with a switch off.
+          const switchesPickLayers =
+            config.lora?.target_modules?.length === 0 &&
+            [
+              patch.finetuneVisionLayers,
+              patch.finetuneLanguageLayers,
+              patch.finetuneAttentionModules,
+              patch.finetuneMLPModules,
+              patch.finetuneAudioLayers,
+            ].includes(false);
+          if (patch.targetModules !== undefined || switchesPickLayers) {
             _targetModulesEditGeneration += 1;
           }
           for (const key of LORA_PARAM_KEYS) {
@@ -1935,6 +1978,14 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               patch.trainOnCompletions !== undefined;
             return {
               ...patch,
+              ...warmupRatioPatch(config.training),
+              ...(state.trainingMethod === "cpt"
+                ? {}
+                : patch.targetModules !== undefined
+                  ? { targetModulesTyped: true }
+                  : switchesPickLayers
+                    ? { targetModules: ["all-linear"], targetModulesTyped: false }
+                    : {}),
               ...(patch.packing !== undefined || patch.trainOnCompletions !== undefined
                 ? {
                     trainingToggleChoices: {

@@ -1146,6 +1146,29 @@ def _named_match(
     return None if _all_close(sorted(found), sorted(values), tolerance) else False
 
 
+_INFINITY = _re.compile(
+    r"(?:(?:[a-z']+,?\s+){0,4}(?:answer|limit|value|result|sum|integral)\s*(?:is\b|equals\b|[:=])\s*|\\lim(?![A-Za-z])[^=]*=\s*)?"
+    r"(?:([-\N{MINUS SIGN}]|minus\s|negative\s)|\+|(?:plus|positive)\s)?\s*(?:\\infty|∞|infinity)",
+    _re.I,
+)
+
+
+def _infinity_sign(text: str, is_reference: bool) -> Optional[int]:
+    """1 or -1 if the answer is only an infinity, 0 without any infinity, else None."""
+    if "∞" not in text and "inf" not in text.lower():
+        return 0
+    text = _re.sub(r"[*`]", "", _MATH_LAYOUT.sub(" ", text)).strip(" \r\n\t.")
+    earlier, _, line = text.rpartition("\n")
+    # An expected answer with several lines may hold several answers.
+    if len(line) > 256 or (is_reference and earlier):
+        return None
+    before, box, inside = line.partition("\\boxed{")
+    if box and inside.endswith("}"):
+        line = before + inside[:-1]
+    found = _INFINITY.fullmatch(line.strip())
+    return (-1 if found[1] else 1) if found else None
+
+
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
     tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
@@ -1161,6 +1184,11 @@ def _numeric_match(spec: dict) -> Callable:
             reference = _numeric_answer(answer, "auto") if answer is not None else ""
             # last_number takes the full text: parse_number needs the context around the number.
             text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
+            if mode != "last_number":
+                signs = _infinity_sign(reference, True), _infinity_sign(text, False)
+                if None not in signs and any(signs):
+                    scores.append(1.0 if signs[0] == signs[1] else 0.0)
+                    continue
             named = _named_values(reference, True) if mode != "last_number" else None
             same = _named_match(named, text, completion, mode, tolerance) if named else None
             if same is not None:
@@ -1676,8 +1704,9 @@ def _final_assistant(value: Any) -> Optional[str]:
 
 _ALPACA_PROMPT = ("instruction", "input")
 _CONTEXT_QA = ("context", "question")
-_READING_PAIRS = (("passage", "question"), ("article", "question"))
-_OPTION_CONTEXTS = ("premise", "goal", "sentence", "startphrase", "context", "passage", "article")
+_READING_COLUMNS = ("passage", "article", "paragraph")
+_READING_PAIRS = tuple((name, "question") for name in _READING_COLUMNS)
+_OPTION_CONTEXTS = ("premise", "goal", "sentence", "startphrase", "context", *_READING_COLUMNS)
 _OPTION_PAIRS = tuple((name, "question") for name in _OPTION_CONTEXTS[:4])
 _PROMPT_PAIRS = (_ALPACA_PROMPT, _CONTEXT_QA, *_READING_PAIRS, *_OPTION_PAIRS)
 _CHOICE_COLUMNS = ("choices", "options")
@@ -1888,7 +1917,10 @@ def build_prompt_dataset(
         elif prompt_col == "question" and answer_col not in (None, "context"):
             pair = _CONTEXT_QA
             if "context" not in columns:
+                # `paragraph` counts only when no other name for the text is there.
+                older = any(c in columns for c in _OPTION_CONTEXTS if c != "paragraph")
                 sources = [p for p in _READING_PAIRS if p[0] in columns and p[0] != answer_col]
+                sources = [p for p in sources if not (older and p[0] == "paragraph")]
                 pair = sources[0] if len(sources) == 1 else None
     if pair and not all(
         key in columns and isinstance((first_row or {}).get(key), (str, type(None))) for key in pair

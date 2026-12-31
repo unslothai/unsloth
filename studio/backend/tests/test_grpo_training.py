@@ -835,6 +835,66 @@ def test_small_powers_of_e_are_not_all_equal():
     assert _score(spec, replies, ["0.0000005"] * 3) == [1] * 3
 
 
+@pytest.mark.parametrize(
+    "reply, sign",
+    [
+        (r"\boxed{\infty}", 1),
+        (r"$\boxed{+\infty}$.", 1),
+        ("**Final Answer:** $+\\infty$", 1),
+        ("The limit is infinity.", 1),
+        (r"\lim_{n\to\infty} \sqrt[n]{n!} = \infty", 1),
+        ("<think>2</think><answer>∞</answer>", 1),
+        ("Step 2\nAnswer: ∞", 1),
+        (r"\boxed{-\infty}", -1),
+        ("minus infinity", -1),
+        ("−∞", -1),
+        ("There are infinitely many.", 0),
+        ("The limit is not infinity.", 0),
+        ("2 as n goes to infinity", 0),
+        (r"\infty - \infty", 0),
+        (r"(2, \infty)", 0),
+        (r"<think>\boxed{\infty}", 0),
+        (r"\ln 0", 0),
+        ("1/0", 0),
+        ("inf", 0),
+        ("1e99999", 0),
+    ],
+)
+def test_numeric_match_compares_an_infinite_answer_by_its_sign(reply, sign):
+    spec = {"type": "numeric_match"}
+    answers = [r"\(+\infty\)", "∞", r"$-\infty$"]
+    assert _score(spec, [_chat(reply)] * 3, answers) == [sign == 1, sign == 1, sign == -1]
+
+
+def test_numeric_match_keeps_finite_answers_next_to_an_infinity():
+    spec = {"type": "numeric_match"}
+    right = [r"As x tends to \infty, the answer is 2", "Answer: 2\n(as n goes to infinity)"]
+    right += [r"\lim_{x\to\infty} f(x) = 2", "The answer is 2 when n = ∞"]
+    assert _score(spec, right, ["2"] * 4) == [1] * 4
+    assert _score(spec, ["Step 2\nAnswer: ∞", r"\ln 0"], ["2", "0"]) == [0, 0]
+    assert _score(dict(spec, extract = "last_number"), ["Step 2\n∞"], ["2"]) == [1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "full"])
+@pytest.mark.parametrize(
+    "answer, reply",
+    [
+        (r"2, \infty", "Answers:\n2\n$\\infty$"),
+        (r"(2, \infty)", "The interval is\n(2, ∞)\nUpper limit: ∞"),
+        (r"\{1, \infty\}", "1\n∞"),
+        ("2\n\\infty", r"2, \infty"),
+        ("2\n\\infty", r"\boxed{2}"),
+    ],
+)
+def test_numeric_match_keeps_several_answers_with_an_infinity(mode, answer, reply):
+    spec = {"type": "numeric_match", "extract": mode}
+    assert _score(spec, [reply, "∞"], [answer] * 2) == [1, 0]
+
+
+def test_numeric_match_reads_an_expected_infinity_in_display_math():
+    assert _score({"type": "numeric_match"}, ["∞", "-∞"], ["\\[\n\\infty\n\\]"] * 2) == [1, 0]
+
+
 def test_numeric_match_reads_scientific_notation_answers():
     cases = [
         (r"3.086 \times 10^{13}", "3.086e13", "13"),
@@ -3095,13 +3155,15 @@ def test_prepare_grpo_dataset_keeps_qa_context():
         g.build_prompt_dataset(held.remove_columns("context"), g.build_prompt_dataset(train)[1])
 
 
-def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
+def test_prepare_grpo_dataset_keeps_boolq_race_and_multirc_reading_material():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     g = _grpo_module()
     rewards = [{"type": "exact_match"}]
     for source, extra, suffix in (
         ("passage", {}, ""),
         ("article", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
+        ("paragraph", {}, ""),
+        ("paragraph", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
     ):
         rows = dataset(
             [
@@ -3125,6 +3187,14 @@ def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
         ({"passage": "Read.", "context": "Original."}, "Original.\n\nWho?"),
         ({"passage": ["metadata"]}, "Who?"),
         ({"passage": "Read.", "article": "Other."}, "Who?"),
+        ({"paragraph": "Other.", "passage": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "article": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "context": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "passage": ["metadata"]}, "Who?"),
+        (
+            {"paragraph": "Other.", "premise": "Read.", "choice1": "Ann", "choice2": "Bob"},
+            "Read.\n\nWho?\n\nA. Ann\nB. Bob",
+        ),
         ({"article": "Read.", "question": "Read. Who?"}, "Read. Who?"),
     ):
         source = dataset([{"question": "Who?", "answer": "B", **row}])

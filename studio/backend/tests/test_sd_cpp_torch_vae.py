@@ -330,8 +330,7 @@ def _backend(
 ):
     _vae, path = _tiny_vae_file(tmp_path)
     fam = detect_family(family)
-    b = bk.SdCppDiffusionBackend.__new__(bk.SdCppDiffusionBackend)
-    b._on_log = lambda *_a, **_k: None
+    b = bk.SdCppDiffusionBackend()
     state = bk._SdState(
         repo_id = "unsloth/FLUX.2-klein-4B-GGUF",
         base_repo = fam.base_repo,
