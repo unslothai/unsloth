@@ -2366,6 +2366,20 @@ def _fast_steps(identifiers: tuple[Optional[str], ...]) -> Optional[int]:
     return fast_name_steps("image", names, _names_model)
 
 
+def fast_build_steps(
+    *identifiers: Optional[str],
+    family: Optional[str] = None,
+    loaded: Any = None,
+) -> Optional[int]:
+    """The steps of a distilled build of a full-length model, else None: steps, guidance and noise grid follow one table."""
+    row = recipe_of_loaded_model(loaded, *identifiers, family = family) or _generation_defaults_row(
+        *identifiers, family = family
+    )
+    if row is not None and fast_guidance(row) is None:
+        return None
+    return _fast_steps(identifiers)
+
+
 def named_generation_params(
     *identifiers: Optional[str], family: Optional[str] = None
 ) -> Optional[tuple[int, float]]:
