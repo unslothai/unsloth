@@ -15,6 +15,7 @@ import {
   SquareRoundCornerIcon,
   PanelLeftIcon,
   ApiIcon,
+  ZapIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
@@ -47,6 +48,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { usePlatformStore } from "@/config/env";
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
@@ -56,9 +58,11 @@ import {
   type MediaRailKind,
   useMediaRailWidth,
 } from "@/hooks/use-media-rail-width";
+import { useFullInstallBringsVideo, usePyTorchCanBeAdded } from "@/hooks/use-full-install-upgrade";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { useT } from "@/i18n";
+import { openFullInstall } from "@/lib/full-install-prompt";
 import { isTauri } from "@/lib/api-base";
 import type { GalleryKind } from "@/lib/gallery-flags";
 import {
@@ -670,11 +674,35 @@ export function CreateHeader({
           {!back && search && <WallSearch kind={kind} name={searchName} onUse={onHome} />}
         </div>
         <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 grow items-center justify-end gap-2 @max-[44rem]/header:gap-1 [&>*]:pointer-events-auto">
+          <FastGenerationButton kind={kind} />
           {subject}
           {children}
         </div>
       </div>
     </div>
+  );
+}
+
+/** Only on an install without PyTorch that can add it; a click asks before anything is installed. */
+function FastGenerationButton({ kind }: { kind: MediaRailKind }) {
+  const t = useT();
+  const measured = useFullInstallBringsVideo() !== null;
+  const canBeAdded = usePyTorchCanBeAdded();
+  // Before the hardware check only the server's word counts, or an install with PyTorch would show it for a moment.
+  const light = usePlatformStore((s) => s.lightInstall === true);
+  if (!measured && !(light && canBeAdded)) return null;
+  const label = t("settings.general.fullInstall.enableFast");
+  return (
+    <button
+      type="button"
+      title={label}
+      data-fast-generation=""
+      onClick={() => openFullInstall(`/${kind}`, undefined, false)}
+      className="flex h-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-primary/10 px-3 text-ui-13 font-medium text-primary outline-none transition-colors hover:bg-primary/15 focus-visible:ring-2 focus-visible:ring-ring @max-[52rem]/header:px-2"
+    >
+      <HugeiconsIcon icon={ZapIcon} strokeWidth={1.75} className="size-icon shrink-0" />
+      <span className="@max-[52rem]/header:sr-only">{label}</span>
+    </button>
   );
 }
 

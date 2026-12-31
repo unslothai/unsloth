@@ -62,7 +62,7 @@ test("Settings search finds the row by what a Chat only user would type", () => 
 test("the question is one short sentence: what PyTorch is for, and its size", () => {
   const full = en.settings.general.fullInstall;
   assert.equal(full.confirmTitle, "PyTorch needs to be installed");
-  for (const word of ["Training", "exporting", "video", "image generation", "PyTorch", "5 GB of disk space"]) {
+  for (const word of ["4x faster", "training", "exporting", "video", "image generation", "PyTorch", "5 GB of disk space"]) {
     assert.ok(full.confirmDescription.includes(word), word);
   }
   assert.ok(full.confirmDescription.length < 110);

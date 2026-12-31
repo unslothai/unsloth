@@ -34,7 +34,9 @@ const PAGE = {
   "@/hooks/use-full-install-upgrade": {
     useFullInstallUpgrade: () => null,
     useFullInstallBringsVideo: () => null,
+    usePyTorchCanBeAdded: () => false,
   },
+  "@/config/env": { usePlatformStore: (select: (state: object) => unknown) => select({ lightInstall: false }) },
   "@/lib/toast-offset": { watchComposerClearance: () => undefined },
   "./example-marks": {
     useLoadedExampleMarks: () => ({ marks: { cat: "starred" } }),

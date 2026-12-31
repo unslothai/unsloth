@@ -92,7 +92,7 @@ test("a picked model that needs PyTorch asks before anything loads, and offers i
   assert.match(readSrc("hooks/use-full-install-upgrade.ts"), /return bringsVideo \|\| \(offered && capabilitiesUnknown\);/);
   assert.match(readSrc("components/app-sidebar.tsx"), /const videoInstall = useFullInstallBringsVideo\(\);/);
   const dialog = readSrc("features/settings/components/full-install-dialog.tsx");
-  assert.match(dialog, /fullInstall\.useGguf[\s\S]*?"common\.cancel"[\s\S]*?fullInstall\.installPyTorch/);
+  assert.match(dialog, /fullInstall\.useGguf[\s\S]*?"common\.cancel"[\s\S]*?fullInstall\.install"/);
 });
 
 test("the pages name what waits for the full install instead of hiding it", () => {

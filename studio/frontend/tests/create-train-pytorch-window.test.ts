@@ -56,10 +56,12 @@ const { load, view } = createShell({
     // As canUpgradeForVideo: what a Mac lacks for training does not stop it.
     useFullInstallBringsVideo: () =>
       host.chatOnlyReason === "no_torch" && !host.detectionDeferred && (host.deviceType === "mac" || !host.chatOnlyHint) ? {} : null,
+    usePyTorchCanBeAdded: () => host.detectionDeferred || (host.chatOnlyReason === "no_torch" && !host.chatOnlyHint),
   },
   "@/lib/full-install-prompt": prompt,
   "@/lib/toast": { toast: { info: say, error: say } },
   "@tanstack/react-router": {
+    useNavigate: () => () => Promise.resolve(),
     useRouterState: ({ select }: { select: (state: object) => unknown }) => select({ location: { pathname } }),
   },
 });
@@ -420,4 +422,49 @@ test("Restyle asks for PyTorch on a server too old to say whether that is all it
   // A server that answers is believed.
   assert.equal(await read({ video_native_only: true, video_restyle_needs_pytorch: false }), false);
   assert.equal(await read({ video_native_only: false, video_restyle_needs_pytorch: true }), true);
+});
+
+const { CreateHeader } = load<typeof import("../src/features/create/create-layout.tsx")>("create-layout.tsx");
+const fastButton = async (kind: string) => {
+  prompt.useFullInstallPrompt.setState({ open: false, openAfter: undefined, model: undefined });
+  const header = open(CreateHeader as (props: object) => unknown, () => ({ kind, search: false, tools: { tools: [], value: null } }));
+  await header.settle();
+  return header.find("button").find((button) => button.props["data-fast-generation"] !== undefined);
+};
+
+test("Images, Video and Audio offer fast generation at the top without PyTorch, and the click asks first", async () => {
+  on({ lightInstall: true });
+  for (const kind of ["images", "video", "audio"]) {
+    const button = await fastButton(kind);
+    assert.equal(button?.props.title, "settings.general.fullInstall.enableFast");
+    (button?.props.onClick as () => void)();
+    const { open: asked, openAfter, model, forTraining } = prompt.useFullInstallPrompt.getState();
+    assert.deepEqual({ asked, openAfter, model, forTraining }, { asked: true, openAfter: `/${kind}`, model: undefined, forTraining: false });
+  }
+  prompt.closeFullInstall();
+});
+
+test("the fast generation button is not there with PyTorch, not even before the hardware check", async () => {
+  on({ chatOnlyReason: null, lightInstall: false });
+  assert.equal(await fastButton("images"), undefined);
+  for (const lightInstall of [false, null]) {
+    on({ chatOnlyReason: null, detectionDeferred: true, lightInstall });
+    assert.equal(await fastButton("images"), undefined);
+  }
+  on({ detectionDeferred: true, lightInstall: true });
+  assert.ok(await fastButton("images"));
+  // Where PyTorch cannot be added, or would not make anything faster, there is nothing to offer.
+  on({ chatOnlyHint: AMD_HINT, lightInstall: true });
+  assert.equal(await fastButton("images"), undefined);
+});
+
+test("the window offers Cancel and Install, and both of its texts name what PyTorch brings", async () => {
+  const { default: en } = await import("../src/i18n/locales/en.ts").then((m) => ({ default: Object.values(m).find((v) => typeof v === "object" && v && "settings" in v) as never }));
+  const texts = (en as { settings: { general: { fullInstall: Record<string, string> } } }).settings.general.fullInstall;
+  const brings = "4x faster video and image generation, training and exporting need PyTorch, which takes 5 GB of disk space.";
+  assert.equal(texts.enableFast, "Enable Fast Generation");
+  assert.equal(texts.install, "Install");
+  assert.equal(texts.confirmTitle, "PyTorch needs to be installed");
+  assert.equal(texts.confirmDescription, brings);
+  for (const key of ["modelDescription", "modelDescriptionNoGguf"]) assert.ok(texts[key].startsWith(`${brings} `), key);
 });
