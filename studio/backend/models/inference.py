@@ -164,6 +164,8 @@ class LoadRequest(BaseModel):
         "'vllm' and 'sglang' require an installed optional engine.",
     )
     model_path: str = Field(..., description = "Model identifier or local path")
+    # Sent as Manual without a layer count and planned as Auto.
+    _planned_from_manual: bool = PrivateAttr(default = False)
     _gguf_companion_roots: tuple[str, ...] = PrivateAttr(default = ())
     # `()` also means "do not widen", so this marks unset vs explicitly empty.
     _gguf_companion_roots_set: bool = PrivateAttr(default = False)
@@ -853,6 +855,7 @@ class ValidateModelRequest(BaseModel):
     )
     engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
+    _planned_from_manual = PrivateAttr(default = False)
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
     _strip_named_quant = model_validator(mode = "after")(strip_named_quant)
@@ -7793,6 +7796,14 @@ class DiffusionInferenceInfo(BaseModel):
     )
 
 
+class ImageModelToolsRequest(BaseModel):
+    repo_ids: List[Annotated[str, Field(max_length = 512)]] = Field(..., max_length = 1000)
+
+
+class ImageModelToolsResponse(BaseModel):
+    models: Dict[str, List[str]]
+
+
 class DiffusionInferenceInfoResponse(BaseModel):
     """Static per-family footprint summary for the Advanced Dtype tradeoff (GET
     /api/inference/images/info). Hardware-independent: no GPU probing, so it is served
@@ -8666,7 +8677,9 @@ class VideoJobCreateRequest(BaseModel):
         "it on the job.",
     )
     negative_prompt: Optional[str] = Field(
-        None, description = "What the video should avoid, on models that take a negative prompt."
+        None,
+        description = "What the video should avoid, on models that take a negative prompt. Omitted: the text the "
+        "model's makers recommend, if there is one. An empty string: none.",
     )
     steps: Optional[int] = Field(
         None, ge = 1, le = 100, description = "Number of denoising steps (default per model)."
@@ -9071,7 +9084,9 @@ class VideoGenerateRequest(BaseModel):
 
     prompt: str = Field(..., min_length = 1, description = "Text prompt")
     negative_prompt: Optional[str] = Field(
-        None, description = "What to avoid (if the model supports it)"
+        None,
+        description = "What to avoid (if the model supports it). Omitted: the model's own text "
+        "(defaults.negative_prompt of GET /video/status), if it has one. An empty string: none.",
     )
     generator: Optional[str] = Field(
         None,
@@ -9590,6 +9605,10 @@ class VideoGenerationDefaults(BaseModel):
 
     steps: int = Field(..., description = "Default denoising steps")
     guidance: float = Field(..., description = "Default guidance scale")
+    negative_prompt: Optional[str] = Field(
+        None,
+        description = "The negative prompt a guided request gets when it names none, or null for no text",
+    )
     fixed_recipe: bool = Field(
         False,
         description = "Whether every clip runs at these steps and guidance, whatever a request asks",

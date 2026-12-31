@@ -137,6 +137,7 @@ from .diffusion_step_skip import (
 )
 from .diffusion_device import (
     physical_gpu_id_for_ordinal,
+    planned_mem_get_info,
     apply_cpu_render_threads,
     DiffusionDeviceTarget,
     apply_diffusion_device_ordinal,
@@ -244,6 +245,7 @@ from .diffusion_memory import (
 from .diffusion_torchao_patches import install_torchao_int_mm_patch
 from .media_decode_phase import decode_phase as _decode_phase
 from .media_decode_phase import denoise_phase as _denoise_phase
+from .media_plan import media_plan_scope
 from . import diffusion_bg_compile
 from . import media_load_ids
 from . import video_lora, video_lora_swap, video_sd_cpp
@@ -1236,6 +1238,15 @@ def _generation_defaults(state: Any) -> tuple[int, float]:
         turbo = _h3_turbo_recipe(fam, pipe)
         return (turbo.steps if turbo else default_steps), default_guidance
     return video_lora.recommended_params(pipe) or (default_steps, default_guidance)
+
+
+def _default_negative_prompt(state: Any) -> Optional[str]:
+    from .video_dmd import state_dmd_timesteps
+
+    fam = state.family
+    if not fam.supports_cfg or state_dmd_timesteps(state) is not None:
+        return None
+    return getattr(fam, "default_negative_prompt", None)
 
 
 def _h3_turbo_recipe(fam: Any, pipe: Any) -> Any:
@@ -5595,7 +5606,7 @@ def _h3_signed_free_device_bytes(device: str) -> Optional[int]:
         from .diffusion_memory import _user_budget_reserve_mib, credit_page_cache
 
         # Windows ROCm over-reports free VRAM (#8403), hence the trusted reading.
-        free, total = credit_page_cache(*trusted_mem_get_info())
+        free, total = credit_page_cache(*planned_mem_get_info(trusted_mem_get_info))
         own = rocm_windows_apu_own_memory()
         if own is not None:
             free, total = min(free, own[0]), own[1]
@@ -5855,7 +5866,7 @@ def _h3_device_capacity_bytes(device: str) -> Optional[int]:
 
         from .diffusion_memory import _user_budget_reserve_mib
 
-        total = int(torch.cuda.mem_get_info()[1])
+        total = int(planned_mem_get_info(torch.cuda.mem_get_info)[1])
         return max(0, total - (_user_budget_reserve_mib(total >> 20) << 20))
     except Exception:  # noqa: BLE001 -- an unreadable card decides nothing
         return None
@@ -14263,6 +14274,7 @@ class VideoBackend:
 
     @replans_on_linux_apu_pool
     @vram_budget_scope("video", load = True)
+    @media_plan_scope()
     def download_plan(
         self,
         repo_id: str,
@@ -17326,11 +17338,12 @@ class VideoBackend:
             if kind == "gguf":
                 from .diffusion_gguf_exact import install_exact_dequant
                 from .diffusion_gguf_lowbit import install_lowbit_iq
-                from .diffusion_gguf_mmap import install_gguf_mmap
+                from .diffusion_gguf_mmap import install_gguf_mmap, refuse_cast_without_ram
 
                 install_lowbit_iq(logger)
                 install_exact_dequant(logger)
                 install_gguf_mmap(logger)
+                refuse_cast_without_ram(checkpoint_path, dtype)
                 sf_kwargs["quantization_config"] = diffusers.GGUFQuantizationConfig(
                     compute_dtype = dtype
                 )
@@ -22560,6 +22573,12 @@ class VideoBackend:
                             len(dmd_ts),
                         )
                     steps, guidance, negative_prompt = len(dmd_ts), 1.0, None
+                # None is "not named", an empty text is "none".
+                unnamed_negative = (
+                    _default_negative_prompt(state) if max(guidance, guidance_2 or 0) > 1 else None
+                )
+                if negative_prompt is None:
+                    negative_prompt = unnamed_negative
                 if isinstance(state.pipe, video_sd_cpp.NativeVideoRuntime):
                     return video_sd_cpp.generate(
                         self,
@@ -23429,6 +23448,9 @@ class VideoBackend:
                     kwargs["prompt"] = [prompt] + [rider.prompt for rider in riders]
                     row_seeds = [int(seed)] + [int(rider.seed) for rider in riders]
                     kwargs["generator"] = row_generators(row_seeds, generator_device)
+                    for rider in riders:
+                        if rider.negative_prompt is None:
+                            rider.negative_prompt = unnamed_negative
                     negatives = [negative_prompt] + [rider.negative_prompt for rider in riders]
                     if not fam.supports_cfg:
                         for rider in riders:
@@ -25520,6 +25542,7 @@ class VideoBackend:
             "defaults": {
                 "steps": default_steps,
                 "guidance": default_guidance,
+                "negative_prompt": _default_negative_prompt(state),
                 "fixed_recipe": state_dmd_timesteps(state) is not None,
                 "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
                 "num_frames": fam.default_num_frames,

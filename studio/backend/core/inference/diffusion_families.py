@@ -917,6 +917,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             int8_exclude_tokens = _QWENIMAGE_INT8_EXCLUDES,
             int8_runtime_quant_tokens = _QWENIMAGE_TEXT_STREAM_INT8,
             int8_streamed_weight_only_tokens = _QWENIMAGE_MOD_WEIGHT_ONLY,
+            int8_ram_copies_mib = 6480,
             scheme_deny = _QWENIMAGE_SCHEME_DENY,
             train_scheme_deny = _QWENIMAGE_TRAIN_SCHEME_DENY,
             auto_prefer = _GATED_AUTO_PREFER,
@@ -2118,7 +2119,7 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     # From the tencent/HunyuanImage-2.1 README.
     ("hunyuanimage-2.1-distilled", 8, 3.25),
     ("hunyuanimage2.1-distilled", 8, 3.25),
-    ("hunyuanimage", 50, 3.25),
+    ("hunyuanimage", 50, 3.5),
     ("hidream-i1-dev", 28, 0.0),
     ("hidream-i1-fast", 16, 0.0),
     ("hidream", 50, 5.0),

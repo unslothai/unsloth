@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import re
-import sys
 from contextlib import nullcontext
 from functools import lru_cache
 from typing import Any, NamedTuple, Optional
@@ -374,16 +373,6 @@ def _disk_mib_per_step(
     return streamed if streamed > total - _RAM_IN_USE_MIB - held - locked else 0
 
 
-def _linux_refuses_to_map(name: Optional[str], auto: Optional[str]) -> bool:
-    """The load maps its 8-bit file private and writable; Linux refuses that for a file larger than RAM and swap."""
-    if auto != FAST_FP8 or name != "qwen-image" or not sys.platform.startswith("linux"):
-        return False
-    import psutil
-
-    room = psutil.virtual_memory().total + psutil.swap_memory().total
-    return _HOSTED_GB[name] * 1e9 > room
-
-
 def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool:
     """The first offer cannot be loaded, or is read from the disk in every step and the GGUF hardly or not."""
     from . import diffusion_memory as memory
@@ -396,8 +385,6 @@ def _gguf_suits_the_ram(model: _Model, target: Any, auto: Optional[str]) -> bool
         return h3_host_total_bytes() / 1e9 + 0.5 < H3_RELEASED_LOAD_HOST_GB
     if not memory._host_ram_capacity_mib() or _empty_card(target).is_unified:
         return False
-    if _linux_refuses_to_map(name, auto):
-        return True
     first = _first_denoiser_mib(model, target, auto)
     if not first:
         return False
@@ -445,6 +432,12 @@ def _order(
 
 def media_offers(target: Any, *, native_gpu: bool = False) -> list[dict]:
     """Models with the same offers share a row. ``target`` is None without PyTorch, where ``native_gpu`` tells whether the native engine has a card."""
+    from .media_plan import media_plan_scope
+    with media_plan_scope():
+        return _offer_rows(target, native_gpu)
+
+
+def _offer_rows(target: Any, native_gpu: bool) -> list[dict]:
     no_card = not native_gpu if target is None else getattr(target, "backend", None) == "cpu"
     rows: dict[tuple, dict] = {}
     for model in _models():

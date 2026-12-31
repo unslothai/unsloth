@@ -196,6 +196,8 @@ class VideoFamily:
     # A valid frame count is k*frame_step + frame_offset.
     default_steps: int = 40
     default_guidance: float = 4.0
+    # Used when a guided request names no negative prompt.
+    default_negative_prompt: Optional[str] = None
     default_num_frames: int = 121
     default_fps: int = 24
     fps_range: Optional[tuple[int, int]] = None
@@ -434,6 +436,13 @@ _WAN21_VAE_UNTILED = UntiledVae(bytes_per_latent_pixel = 0.6 * 2**20, output_sca
 _LTX2_VAE_UNTILED = UntiledVae(bytes_per_frame_latent_pixel = 0.11 * 2**20, temporal_scale = 8)
 _WAN_UMT5_TE_PREQUANT = (("fp8", "text_encoder", "unsloth/Wan2.2-TI2V-5B-FP8"),)
 
+# Wan's sample_neg_prompt (wan/configs/shared_config.py), which its own code uses when a request names none.
+_WAN_NEGATIVE_PROMPT = (
+    "色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，低质量，"
+    "JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，毁容的，"
+    "形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走"
+)
+
 _FAMILIES: tuple[VideoFamily, ...] = (
     VideoFamily(
         name = "minimax-h3",
@@ -659,6 +668,7 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         has_audio = False,
         default_steps = 20,
         default_guidance = 5.0,
+        default_negative_prompt = _WAN_NEGATIVE_PROMPT,
         default_num_frames = 121,
         default_fps = 24,
         frame_step = 4,

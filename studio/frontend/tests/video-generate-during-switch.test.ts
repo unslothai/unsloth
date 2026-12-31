@@ -138,7 +138,7 @@ function openDownloads(over: Scope = {}) {
     SWITCHING_MODELS: "Switching models", gpuSelectionKey: () => "auto", videoLoraRefusal: () => null, pinnedPipelinePath() {},
     diffusionStagingEntries: (entries: unknown[]) => entries, stagedDownloadRepoId: () => "repo", stage() {},
     getVideoDownloadPlan: async () => PLAN, requestConsent: async () => ({}), readAllowOversizedLoad: () => false,
-    needsOnlyAssets: () => true, agreedOffer: { current: null }, askedModelName: (repoId: string) => repoId,
+    needsOnlyAssets: () => true, h3TaskOfFile() {}, refusalOf: () => null, offersInstead: async () => null, offersOf: async () => null, agreedOffer: { current: null }, askedModelName: (repoId: string) => repoId,
     ...over,
   });
   page.state.handleLoadRef = { current: async (repoId: string) => {
