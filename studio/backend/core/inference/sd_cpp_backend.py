@@ -3195,7 +3195,6 @@ class _NativeRedraw:
     # The picture and its mask at their own size, to put back outside the mask.
     kept: Any = None
     kept_mask: Any = None
-    extending: bool = False
 
     @property
     def size(self) -> tuple[int, int]:
@@ -3211,11 +3210,16 @@ class _NativeRedraw:
     def finish(self, image: Any) -> Any:
         if self.kept is None:
             return image
-        from core.inference.diffusion_mask import blur_mask, keep_outside_mask, overlay_with_mask
+        from core.inference.diffusion_mask import blur_mask, overlay_with_mask
+        return overlay_with_mask(image, self.kept, blur_mask(self.kept_mask, self.mask_blur))
 
-        if self.mask_blur:
-            return overlay_with_mask(image, self.kept, blur_mask(self.mask, self.mask_blur))
-        return keep_outside_mask(image, self.kept, self.kept_mask, self.extending)
+
+def _extend_blur(mask: Any) -> int:
+    from PIL import ImageOps
+
+    kept = ImageOps.invert(mask).getbbox()
+    short = min(kept[2] - kept[0], kept[3] - kept[1]) if kept else 0
+    return min(64, round(short * 0.05))
 
 
 _REDRAW_STRENGTH = {"img2img": 0.75, "inpaint": 1.0, "upscale": 0.35}
@@ -3267,7 +3271,6 @@ def _native_redraw(
     mask_blur: Optional[int],
     width: Optional[int],
     height: Optional[int],
-    extending: bool = False,
 ) -> _NativeRedraw:
     from PIL import Image
 
@@ -3319,7 +3322,6 @@ def _native_redraw(
         mask_blur = mask_blur,
         kept = kept,
         kept_mask = kept_mask,
-        extending = extending,
     )
 
 
@@ -6965,8 +6967,9 @@ class SdCppDiffusionBackend:
                         mask_blur,
                         width,
                         height,
-                        extending,
                     )
+                    if extending and redraw.mask is not None and mask_blur is None:
+                        redraw = replace(redraw, mask_blur = _extend_blur(redraw.kept_mask))
                     if diffusion_bg_compile.auxiliary():
                         # The Detailer feathers its crops itself.
                         redraw = replace(redraw, kept = None)

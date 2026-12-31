@@ -2739,7 +2739,7 @@ def test_native_upscale_levels_are_for_flux3_klein_upscale_only():
         assert _server_redraw_steps(server.payloads[-1]) == 6
 
 
-def test_native_inpaint_restores_the_picture_beyond_a_strip_around_the_mask():
+def test_native_inpaint_restores_everything_outside_the_mask():
     mask = Image.new("L", (512, 384), 0)
     mask.paste(255, (0, 0, 200, 384))
     b, _server = _redraw_backend()
@@ -2747,23 +2747,21 @@ def test_native_inpaint_restores_the_picture_beyond_a_strip_around_the_mask():
     picture = out["images"][0]
     assert out["workflow"] == "inpaint"
     assert picture.getpixel((199, 100)) == (0, 0, 255)
-    # What the model draws a little beyond the mask is not cut off at it.
-    reds = [picture.getpixel((x, 100))[0] for x in range(200, 226)]
-    assert reds == sorted(reds) and reds[2] < 60 and reds[-1] == 255
-    assert picture.crop((225, 0, 512, 384)).getcolors() == [(287 * 384, (255, 0, 0))]
+    assert picture.getpixel((200, 100)) == (255, 0, 0)
 
 
-def test_native_extend_fades_only_inside_the_new_area():
+def test_native_extend_fades_into_the_kept_picture():
     mask = Image.new("L", (512, 384), 255)
     mask.paste(0, (128, 0, 384, 384))
     b, _server = _redraw_backend()
     job = dict(prompt = "x", steps = 4, seed = 1, init_image = _RED, mask_image = _data_url(mask))
     out = b.generate(**job, extending = True)
-    reds = [out["images"][0].getpixel((x, 192))[0] for x in range(110, 129)]
-    assert reds == sorted(reds) and len(set(reds)) > 4
-    assert (reds[0], reds[-1]) == (0, 255)
-    assert out["images"][0].crop((128, 0, 384, 384)).getcolors() == [(256 * 384, (255, 0, 0))]
+    reds = [out["images"][0].getpixel((x, 192))[0] for x in range(80, 170)]
+    assert reds == sorted(reds) and len(set(reds)) > 20
+    assert (reds[0], out["images"][0].getpixel((256, 192))) == (0, (255, 0, 0))
     assert "mask_blur" not in out
+    hard = b.generate(**job)["images"][0]
+    assert (hard.getpixel((127, 192))[0], hard.getpixel((128, 192))[0]) == (0, 255)
 
 
 def test_native_inpaint_keeps_the_size_and_the_pixels_of_the_picture():
@@ -2774,7 +2772,7 @@ def test_native_inpaint_keeps_the_size_and_the_pixels_of_the_picture():
     job = dict(prompt = "x", steps = 4, seed = 1, mask_image = _data_url(mask))
     out = b.generate(**job, init_image = _data_url(picture))["images"][0]
     assert (server.payloads[-1]["width"], server.payloads[-1]["height"]) == (496, 368)
-    rest = (226, 0, 500, 375)
+    rest = (200, 0, 500, 375)
     assert out.size == picture.size
     assert out.crop(rest).tobytes() == picture.crop(rest).tobytes()
 
@@ -2787,7 +2785,7 @@ def test_native_inpaint_keeps_the_transparency_of_the_picture():
     b, _server = _redraw_backend()
     job = dict(prompt = "x", steps = 4, seed = 1, mask_image = _data_url(mask))
     out = b.generate(**job, init_image = _data_url(picture))["images"][0]
-    rest = (226, 0, 500, 375)
+    rest = (200, 0, 500, 375)
     assert out.mode == "RGBA" and out.crop(rest).tobytes() == picture.crop(rest).tobytes()
     assert out.getpixel((100, 5)) == (0, 0, 255, 255)
 
