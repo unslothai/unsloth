@@ -3941,7 +3941,8 @@ def _stored_latency(index: int, slot: str) -> Optional[tuple]:
 
 
 # The two sides round differently, so a seed draws another picture on each: a near tie always goes to cuBLAS.
-_LATENCY_LEAD = 0.05
+# Noise on one RTX 3060 was up to 2.1 %; cards that always win were at least 4.7 % ahead.
+_LATENCY_LEAD = 0.03
 
 
 def _latency_sane(timing: dict) -> bool:

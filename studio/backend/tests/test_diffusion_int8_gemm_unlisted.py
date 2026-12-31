@@ -138,8 +138,11 @@ def test_kill_switches(monkeypatch, env):
     "timing, ok",
     [
         ({"fused": 10.0, "stock": 20.0}, True),
-        ({"fused": 19.0, "stock": 20.0}, True),
-        ({"fused": 19.1, "stock": 20.0}, False),  # a near tie: every such card runs cuBLAS
+        (
+            {"fused": 19.06, "stock": 20.0},
+            True,
+        ),  # the smallest lead of an RTX 3060 that always wins
+        ({"fused": 19.5, "stock": 20.0}, False),  # a near tie: every such card runs cuBLAS
         ({"fused": 20.0, "stock": 20.0}, False),
         ({"fused": 30.0, "stock": 20.0}, False),
         ({"fused": 0.0, "stock": 0.0}, False),
@@ -526,7 +529,7 @@ def test_rotation_without_gemm_reaches_only_sm86(monkeypatch, cap, armed):
         ("lost the latency check", True, {"fused": 11.0, "stock": 10.0}, True),
         ("failed probe", False, None, False),
         ("timer raised", True, RuntimeError("timer"), False),
-        ("near tie", True, {"fused": 9.6, "stock": 10.0}, True),
+        ("near tie", True, {"fused": 9.8, "stock": 10.0}, True),
         ("passes the check", True, {"fused": 9.0, "stock": 10.0}, False),
     ],
 )
