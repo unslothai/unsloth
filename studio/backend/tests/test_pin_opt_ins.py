@@ -47,7 +47,7 @@ ALL = (
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB",
-    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 41,
+    *("LLAMA_MOE_LAYER_MAJOR_POOL_MIB",) * 42,
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
@@ -1124,6 +1124,41 @@ def test_qwen36_prompt_groups_stop_sooner(tmp_path, monkeypatch, args, free, wan
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
     assert value() is None
+
+
+def test_gpt_oss_20b_prompt_groups_stop_sooner(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    binary = _build(tmp_path, GRAPH_LIBS)
+
+    def room(
+        free = 11700,
+        model = "/m/gpt-oss-20b-UD-Q4_K_XL.gguf",
+        ft = "512",
+        more = CACHE,
+        **kw,
+    ):
+        kw = {"arch": "gpt-oss", "gpu_free_mib": [free], **kw}
+        got = _run(binary, _qwen36(model, ft, more), **kw)[1]
+        return got.get(FLOOR), got.get(GRAPHS)
+
+    for free in (8450, 9900, 11700, 12900):
+        assert room(free) == ("320", "320"), free
+    assert room(model = "/m/gpt-oss-20b-F16.gguf") == ("320", "320")
+    none = (None, None)
+    assert room(7800) == room(16000) == none
+    # A small --fit-target set by hand leaves no room for the CUDA graphs: Qwen3.6 then wrote at half speed.
+    assert room(ft = "256") == none
+    assert room(ft = "736") == ("320", "320")
+    assert room(more = []) == none
+    assert room(more = [*CACHE, *MTP]) == none
+    assert room(model = "/m/gpt-oss-120b-UD-Q4_K_XL.gguf") == none
+    assert room(backend = "rocm") == none
+    assert room(env = {FLOOR: "128", GRAPHS: "128"}) == ("128", "128")
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert room() == none
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_FREE_FLOOR", "0")
+    assert room() == none
 
 
 def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp_path, monkeypatch):
