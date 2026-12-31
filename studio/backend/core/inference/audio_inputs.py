@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import shutil
 import threading
@@ -307,9 +308,7 @@ def _transcode(
                             break
                         if missing and due > frames:
                             count = due - frames
-                            # Only a voice sample reads these.
-                            if frames - silence < _DENSE_SECONDS * rate:
-                                gaps.append([frames, count])
+                            gaps.append([frames, count])
                             silence += count
                             if add(count):
                                 break
@@ -471,6 +470,25 @@ async def save_stream(
         tmp.unlink(missing_ok = True)
 
 
+def _voice_gaps(
+    info: dict[str, Any],
+    first: int = 0,
+    last: float = math.inf,
+) -> list[list[int]]:
+    """The gaps of transcode() inside [first, last), as far as a voice sample reads."""
+    kept: list[list[int]] = []
+    silence = 0
+    for start, count in info.get("gaps", ()):
+        begin, end = max(start, first), min(start + count, last)
+        if end <= begin:
+            continue
+        if begin - first - silence >= _DENSE_SECONDS * info["sample_rate"]:
+            break
+        kept.append([begin - first, end - begin])
+        silence += end - begin
+    return kept
+
+
 def save_from_media(
     src: Path,
     name: Optional[str],
@@ -517,6 +535,7 @@ def save_from_media(
             "duration_s": round((last - first) / rate, 3),
             "sample_rate": rate,
             "channels": channels,
+            "gaps": _voice_gaps(info, first, last),
         }
         return _finish_upload(
             directory,
@@ -572,8 +591,8 @@ def _finish_upload(
         now = _now()
         meta = {
             "name": name,
-            "gaps": [],
             **info,
+            "gaps": _voice_gaps(info),
             "sha256": sha,
             "bytes": size,
             "created_at": _iso(now),

@@ -881,6 +881,35 @@ def test_a_voice_sample_from_a_video_has_no_added_silence(client, tmp_path):
     assert not list(audio_inputs.inputs_dir().glob(f"{record['id']}*"))
 
 
+@pytest.mark.parametrize(
+    "start_s, end_s, clock, sample",
+    [
+        (0.0, None, [40.0, 45.0, 50.0], [0.0]),
+        (42.0, None, [3.0, 8.0], [0.0]),
+        (40.1, 47.0, [0.0, 4.9], [0.0]),
+    ],
+)
+def test_a_voice_sample_from_a_gallery_clip_has_no_added_silence(
+    tmp_path, start_s, end_s, clock, sample
+):
+    src = tmp_path / "clip.webm"
+    src.write_bytes(_video([40, 45, 50], seconds = 52))
+    record, _created = audio_inputs.save_from_media(src, "clip", start_s, end_s)
+    source, path = audio_inputs.prepare_reference({"input_id": record["id"]})
+    assert _heard(audio_inputs.resolve_source({"input_id": record["id"]}).path) == clock
+    assert _heard(path) == sample
+
+
+def test_the_gaps_kept_for_a_voice_sample_start_with_the_cut():
+    second = 1000
+    gaps = [[n * 20 * second, 5 * second] for n in range(1, 50)]
+    info = {"sample_rate": second, "gaps": gaps}
+    assert audio_inputs._voice_gaps(info) == gaps[:1]
+    assert audio_inputs._voice_gaps(info, 500 * second)[0] == [0, 5 * second]
+    assert len(audio_inputs._voice_gaps(info, 500 * second)) == 3
+    assert audio_inputs._voice_gaps(info, 42 * second, 44 * second) == [[0, 2 * second]]
+
+
 def test_sound_before_the_picture_and_plain_audio_stay_as_they_are(tmp_path):
     dst = tmp_path / "out.wav"
     for name, data in (
