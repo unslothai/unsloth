@@ -27,7 +27,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useRouterState } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
   type ManagedDownload,
   downloadManager,
@@ -182,7 +182,7 @@ function StatusLine({ job }: { job: ManagedDownload }) {
   return null;
 }
 
-function DownloadRow({
+const DownloadRow = memo(function DownloadRow({
   jobKey,
   pendingStart,
 }: {
@@ -300,7 +300,7 @@ function DownloadRow({
       ) : null}
     </li>
   );
-}
+});
 
 export function DownloadManagerPanel({
   positioned = true,

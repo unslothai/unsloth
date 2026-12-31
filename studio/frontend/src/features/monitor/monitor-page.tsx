@@ -1759,14 +1759,14 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
 
 /** Another open monitor keeps the store moving while this view is paused. */
 function useLiveReadings(paused: boolean) {
-  const live = useLiveMonitorStore();
-  const [wasPaused, setWasPaused] = useState(false);
-  const [held, setHeld] = useState<typeof live | null>(null);
-  if (paused !== wasPaused) {
-    setWasPaused(paused);
-    setHeld(paused ? live : null);
+  const [held, setHeld] = useState<ReturnType<
+    typeof useLiveMonitorStore.getState
+  > | null>(null);
+  const readings = useLiveMonitorStore((state) => held ?? state);
+  if (paused !== (held !== null)) {
+    setHeld(paused ? readings : null);
   }
-  return held ?? live;
+  return readings;
 }
 
 export function useMonitorCards(
