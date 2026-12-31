@@ -2953,6 +2953,17 @@ def _resolve_mlx_local_dataset_files(
     return all_files
 
 
+def _mlx_pictures_beside(
+    hf_dataset,
+    file_paths,
+    splits: tuple[str, ...] = ("train",),
+):
+    from utils.datasets.own_pictures import own_pictures
+    if hf_dataset or not file_paths:
+        return None
+    return own_pictures(_resolve_mlx_local_dataset_files(file_paths, splits))
+
+
 def _mlx_local_dataset_loader_for_files(files: list[str]) -> str:
     first_ext = Path(files[0]).suffix.lower()
     if first_ext in (".json", ".jsonl"):
@@ -3841,7 +3852,10 @@ def _run_mlx_training(
                 custom_format_mapping = custom_format_mapping,
                 progress_callback = _fmt_progress,
                 seed = mlx_max_train_rows_seed,
+                pictures = _mlx_pictures_beside(hf_dataset, config.get("local_datasets")),
             )
+            if vlm_info.get("dropped_rows_warning"):
+                _send("warning", message = vlm_info["dropped_rows_warning"])
             if vlm_info.get("success"):
                 vision_image_layout = (
                     _mlx_vlm_resized_image_layout(tokenizer)
@@ -3860,6 +3874,8 @@ def _run_mlx_training(
                 errors = vlm_info.get("errors", [])
                 raise ValueError(f"VLM dataset format conversion failed: {'; '.join(errors)}")
             if eval_dataset is not None:
+                from utils.paths import EVAL_SPLITS
+
                 ev_info = format_and_template_dataset(
                     eval_dataset,
                     model_name = model_name,
@@ -3870,7 +3886,12 @@ def _run_mlx_training(
                     dataset_revision = config.get("dataset_revision"),
                     custom_format_mapping = custom_format_mapping,
                     seed = mlx_max_train_rows_seed,
+                    pictures = _mlx_pictures_beside(
+                        hf_dataset, config.get("local_eval_datasets"), EVAL_SPLITS
+                    ),
                 )
+                if ev_info.get("dropped_rows_warning"):
+                    _send("warning", message = f"Eval dataset: {ev_info['dropped_rows_warning']}")
                 if ev_info.get("success"):
                     vision_image_layout = (
                         _mlx_vlm_resized_image_layout(tokenizer)
@@ -6254,6 +6275,8 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
         return False
     try:
         ckpt_dir.mkdir(parents = True, exist_ok = True)
+        import json
+
         from unsloth_zoo.mlx.utils import (
             save_optimizer_state,
             save_trainable_adapters,
@@ -6262,13 +6285,17 @@ def _write_mlx_stop_checkpoint(trainer, optimizer, output_dir) -> bool:
 
         save_trainable_adapters(trainer.model, str(ckpt_dir))
         save_optimizer_state(optimizer, str(ckpt_dir))
-        save_trainer_state(
-            {
-                "global_step": step,
-                "train_loss_history": list(getattr(trainer, "_train_loss_history", [])),
-            },
-            str(ckpt_dir),
-        )
+        state = {
+            "global_step": step,
+            "train_loss_history": list(getattr(trainer, "_train_loss_history", [])),
+        }
+        stopped_state = getattr(trainer, "stopped_state", None) or {}
+        if stopped_state.get("global_step") == step:
+            try:
+                state = json.loads(json.dumps(stopped_state, default = lambda value: value.tolist()))
+            except Exception:
+                logger.warning("The stop checkpoint has no best-model state", exc_info = True)
+        save_trainer_state(state, str(ckpt_dir))
         logger.info("Saved stop checkpoint to %s", ckpt_dir)
     except Exception:
         logger.exception("Failed to write stop checkpoint under %s", output_dir)
