@@ -4,7 +4,6 @@
 import importlib.util
 import json
 import os
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +13,9 @@ import torch
 import transformers
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tests._rendezvous_port import free_port  # noqa: E402
+
 _spec = importlib.util.spec_from_file_location(
     "_streamed_pictures", ROOT / "unsloth" / "models" / "_streamed_pictures.py"
 )
@@ -247,15 +249,16 @@ def two_process_cases(path):
         "evaluated": evaluated(UNEVEN),
         "evaluated_dispatch_off": evaluated(UNEVEN, dispatch = False),
         "evaluated_short": evaluated(SHORT),
+        "evaluated_short_workers": evaluated(
+            ((0, 4), (4, ROWS - 1)), dataloader_num_workers = 2, dataloader_persistent_workers = True
+        ),
     }
 
 
 @pytest.fixture(scope = "module")
 def two_processes(tmp_path_factory):
     path = tmp_path_factory.mktemp("two")
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = str(probe.getsockname()[1])
+    port = str(free_port())
     ranks = []
     for rank in "01":
         env = dict(
@@ -315,9 +318,11 @@ def test_training_with_dispatch_off_keeps_a_file_per_process(two_processes):
     assert len(second[1]) == 5
 
 
-@pytest.mark.parametrize("case", ["evaluated", "evaluated_dispatch_off", "evaluated_short"])
+@pytest.mark.parametrize(
+    "case", ["evaluated", "evaluated_dispatch_off", "evaluated_short", "evaluated_short_workers"]
+)
 def test_two_processes_evaluate_each_row_once(two_processes, case):
-    rows = ROWS - 1 if case == "evaluated_short" else ROWS
+    rows = ROWS - 1 if "short" in case else ROWS
     (loss, first), (other, second) = two_processes[0][case]
     assert len(first) == len(second) == 3
     assert loss == other

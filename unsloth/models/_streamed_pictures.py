@@ -67,7 +67,7 @@ def _same_in_every_process(stream):
     return all(states == every[0] for states in every)
 
 
-def _share_one_stream(accelerator, dispatch):
+def _share_one_stream(accelerator, dispatch, training):
     prepare = accelerator.prepare_data_loader
 
     @functools.wraps(prepare)
@@ -77,6 +77,11 @@ def _share_one_stream(accelerator, dispatch):
             if _same_in_every_process(loader.dataset):
                 # DataLoader refuses a plain assignment; Accelerate builds a new one from this attribute.
                 loader.__dict__["dataset"] = _OneStream(loader.dataset)
+                if not training:
+                    # Each worker fills its own last batch, and only filler at the very end is cut from the metrics.
+                    loader.__dict__.update(
+                        num_workers = 0, prefetch_factor = None, persistent_workers = False
+                    )
             else:
                 logger.warning(
                     "Unsloth: this streamed dataset is shuffled without a seed, so each process reads it in another "
@@ -110,7 +115,7 @@ def keep_streamed_pictures_whole(Trainer):
                 )
             before = vars(accelerator).get("prepare_data_loader")
             config.dispatch_batches = False
-            accelerator.prepare_data_loader = _share_one_stream(accelerator, dispatch)
+            accelerator.prepare_data_loader = _share_one_stream(accelerator, dispatch, training)
             try:
                 return original(self, *args, **kwargs)
             finally:
