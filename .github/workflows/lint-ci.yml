@@ -120,6 +120,16 @@ jobs:
               python scripts/lint_no_parallel_clamp.py --self-test
               python scripts/lint_no_parallel_clamp.py
 
+          - name: Studio's copies of Unsloth's torchao fixes are equal
+            run: |
+              python scripts/lint_studio_copies.py --self-test
+              python scripts/lint_studio_copies.py
+
+          - name: Files that Studio's backend tests name start Backend CI
+            run: |
+              python scripts/lint_backend_test_paths.py --self-test
+              python scripts/lint_backend_test_paths.py
+
           - name: No duplicate TypeScript import bindings
             # A duplicate import fails tsc with TS2300 (#8470), and CI does not run eslint.
             run: |

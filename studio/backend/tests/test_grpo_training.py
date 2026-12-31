@@ -699,6 +699,50 @@ def test_numeric_match_reads_eulers_number(answer, equal, wrong):
     assert _score(spec, [answer], [equal]) == [1]
 
 
+@pytest.mark.parametrize(
+    "answer, equal, wrong",
+    [
+        (r"\(\ln 2\)", "0.69314718", "2"),
+        (r"\frac{\pi}{8} \ln 2", r"\boxed{\dfrac{\pi \ln 2}{8}}", "2"),
+        (r"2\ln\frac{3}{2}", r"ln(2.25)", "2"),
+        (r"\frac{12}{\text{ln } 2}", r"\frac{12}{\ln 2}", "2"),
+        (r"\ln\sqrt{2}", r"\frac{\ln 2}{2}", "2"),
+        (r"\ln{1}", "0", "1"),
+        (r"\ln(e^{-2})", "-2", "2"),
+        (r"e^{\ln 3}", "3", "1"),
+    ],
+)
+def test_numeric_match_reads_natural_logarithms(answer, equal, wrong):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [_chat(equal), _chat(wrong)], [answer] * 2) == [1, 0]
+    assert _score(spec, [answer], [equal]) == [1]
+
+
+def test_numeric_match_ln_domain_and_scope():
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [r"\ln(0)", "ln(-1)", r"\ln 2\pi"], ["0", "-1", "2.17758609"]) == [0, 0, 0]
+    assert _score(spec, [r"\ln 2", "kiln 2"], [r"\log 2", "2"]) == [1, 1]
+    assert _score(spec, ["ln(" * 10 + "2" + ")" * 10], ["2"]) == [0]
+    assert _score(spec, ["Try log 2.\nAnswer: 0.69314718"], [r"\ln 2"]) == [1]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["**ln 2**", "**Answer: ln 2**", "The integral equals ln 2.", "ln 2 square units"]
+    + ["`ln(2)`", "Ln 2", "ln|2|", "the natural logarithm of 2"],
+)
+def test_numeric_match_ln_in_words_keeps_its_points(reply):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [_chat(reply)], [r"\ln 2"]) == [1]
+    assert _score(spec, [_chat(r"\ln 2")], [reply]) == [1]
+
+
+def test_numeric_match_reads_bold_answers_by_value():
+    spec = {"type": "numeric_match"}
+    replies = ["**2 pi**", r"**\ln 5**", r"**\frac{\ln 4}{2}**"]
+    assert _score(spec, replies, [r"2\pi", r"\ln 2", r"\ln 2"]) == [1, 0, 1]
+
+
 def test_eulers_number_does_not_replace_scientific_notation_or_prose():
     spec = {"type": "numeric_match"}
     assert (
@@ -789,6 +833,66 @@ def test_small_powers_of_e_are_not_all_equal():
     endings = ["", " e pronto.", "\nPortanto, e isso é tudo."]
     replies = [f"The answer is 0.00000050001{end}" for end in endings]
     assert _score(spec, replies, ["0.0000005"] * 3) == [1] * 3
+
+
+@pytest.mark.parametrize(
+    "reply, sign",
+    [
+        (r"\boxed{\infty}", 1),
+        (r"$\boxed{+\infty}$.", 1),
+        ("**Final Answer:** $+\\infty$", 1),
+        ("The limit is infinity.", 1),
+        (r"\lim_{n\to\infty} \sqrt[n]{n!} = \infty", 1),
+        ("<think>2</think><answer>∞</answer>", 1),
+        ("Step 2\nAnswer: ∞", 1),
+        (r"\boxed{-\infty}", -1),
+        ("minus infinity", -1),
+        ("−∞", -1),
+        ("There are infinitely many.", 0),
+        ("The limit is not infinity.", 0),
+        ("2 as n goes to infinity", 0),
+        (r"\infty - \infty", 0),
+        (r"(2, \infty)", 0),
+        (r"<think>\boxed{\infty}", 0),
+        (r"\ln 0", 0),
+        ("1/0", 0),
+        ("inf", 0),
+        ("1e99999", 0),
+    ],
+)
+def test_numeric_match_compares_an_infinite_answer_by_its_sign(reply, sign):
+    spec = {"type": "numeric_match"}
+    answers = [r"\(+\infty\)", "∞", r"$-\infty$"]
+    assert _score(spec, [_chat(reply)] * 3, answers) == [sign == 1, sign == 1, sign == -1]
+
+
+def test_numeric_match_keeps_finite_answers_next_to_an_infinity():
+    spec = {"type": "numeric_match"}
+    right = [r"As x tends to \infty, the answer is 2", "Answer: 2\n(as n goes to infinity)"]
+    right += [r"\lim_{x\to\infty} f(x) = 2", "The answer is 2 when n = ∞"]
+    assert _score(spec, right, ["2"] * 4) == [1] * 4
+    assert _score(spec, ["Step 2\nAnswer: ∞", r"\ln 0"], ["2", "0"]) == [0, 0]
+    assert _score(dict(spec, extract = "last_number"), ["Step 2\n∞"], ["2"]) == [1]
+
+
+@pytest.mark.parametrize("mode", ["auto", "full"])
+@pytest.mark.parametrize(
+    "answer, reply",
+    [
+        (r"2, \infty", "Answers:\n2\n$\\infty$"),
+        (r"(2, \infty)", "The interval is\n(2, ∞)\nUpper limit: ∞"),
+        (r"\{1, \infty\}", "1\n∞"),
+        ("2\n\\infty", r"2, \infty"),
+        ("2\n\\infty", r"\boxed{2}"),
+    ],
+)
+def test_numeric_match_keeps_several_answers_with_an_infinity(mode, answer, reply):
+    spec = {"type": "numeric_match", "extract": mode}
+    assert _score(spec, [reply, "∞"], [answer] * 2) == [1, 0]
+
+
+def test_numeric_match_reads_an_expected_infinity_in_display_math():
+    assert _score({"type": "numeric_match"}, ["∞", "-∞"], ["\\[\n\\infty\n\\]"] * 2) == [1, 0]
 
 
 def test_numeric_match_reads_scientific_notation_answers():
@@ -3051,13 +3155,15 @@ def test_prepare_grpo_dataset_keeps_qa_context():
         g.build_prompt_dataset(held.remove_columns("context"), g.build_prompt_dataset(train)[1])
 
 
-def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
+def test_prepare_grpo_dataset_keeps_boolq_race_and_multirc_reading_material():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     g = _grpo_module()
     rewards = [{"type": "exact_match"}]
     for source, extra, suffix in (
         ("passage", {}, ""),
         ("article", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
+        ("paragraph", {}, ""),
+        ("paragraph", {"options": ["yes", "no"]}, "\n\nA. yes\nB. no"),
     ):
         rows = dataset(
             [
@@ -3081,6 +3187,14 @@ def test_prepare_grpo_dataset_keeps_boolq_and_race_reading_material():
         ({"passage": "Read.", "context": "Original."}, "Original.\n\nWho?"),
         ({"passage": ["metadata"]}, "Who?"),
         ({"passage": "Read.", "article": "Other."}, "Who?"),
+        ({"paragraph": "Other.", "passage": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "article": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "context": "Read."}, "Read.\n\nWho?"),
+        ({"paragraph": "Other.", "passage": ["metadata"]}, "Who?"),
+        (
+            {"paragraph": "Other.", "premise": "Read.", "choice1": "Ann", "choice2": "Bob"},
+            "Read.\n\nWho?\n\nA. Ann\nB. Bob",
+        ),
         ({"article": "Read.", "question": "Read. Who?"}, "Read. Who?"),
     ):
         source = dataset([{"question": "Who?", "answer": "B", **row}])

@@ -35,20 +35,18 @@ async function askFor(reason: string) {
   const effects: (() => void)[] = [];
   const toasts: string[] = [];
   let slot = 0;
+  let callback = 0;
+  const callbacks: unknown[] = [];
   const { useRequiredAssetsDownload } = loadWithStubs<{ useRequiredAssetsDownload: (props: object) => Hook }>(
     new URL("../src/features/hub/catalog/use-required-assets-download.tsx", import.meta.url),
     {
       "react/jsx-runtime": { jsx: () => null, jsxs: () => null },
       react: {
-        useCallback: (() => {
-          const kept: unknown[] = [];
-          let n = 0;
-          return (fn: unknown) => {
-            const i = n++ % 2;
-            kept[i] ??= fn;
-            return kept[i];
-          };
-        })(),
+        useCallback: (fn: unknown) => {
+          const i = callback++;
+          callbacks[i] ??= fn;
+          return callbacks[i];
+        },
         useEffect: (run: () => void) => effects.push(run),
         useRef: (current: unknown) => ({ current }),
         useState: (init: unknown) => {
@@ -66,10 +64,16 @@ async function askFor(reason: string) {
       "../download-manager/required-assets": {},
       "../download-manager/required-assets-dialog": {},
       "../download-manager/use-hub-download-queue": {},
+      "../../images/lib/engine-choice": {},
+      "@/features/media-catalog": { useDownloadOffers: () => () => null },
+      "@/hooks/use-host-class": { useMediaHost: () => ({ mediaOffers: null }) },
+      "@/lib/diffusion-pipeline-load-target": {},
+      "@/lib/media-offers": { offersOf: () => null },
     },
   );
   const Render = () => {
     slot = 0;
+    callback = 0;
     return useRequiredAssetsDownload({ repoId: "org/model", runtime: "images" });
   };
   const first = Render();

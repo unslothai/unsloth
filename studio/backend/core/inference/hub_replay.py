@@ -23,6 +23,8 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from loggers import get_logger
 
+from . import hub_pause
+
 logger = get_logger(__name__)
 
 ENV = "UNSLOTH_STUDIO_HUB_REPLAY"
@@ -39,6 +41,9 @@ _PATHS_INFO = re.compile(r"^/api/models/([^/]+/[^/]+)/paths-info/([^/]+)$")
 _RESOLVE = re.compile(r"^/([^/]+/[^/]+)/resolve/([^/]+)/(.+)$")
 _RESOLVE_CACHE = re.compile(r"^/api/resolve-cache/models/([^/]+/[^/]+)/([0-9a-f]{40})/(.+)$")
 _FIXED_REVISION = re.compile(r"[0-9a-f]{40}")
+_TOLD_TO_ONE = frozenset(
+    ("pinned_path", "local_files_only", "planned_te_bf16_auto", "require_cached_text_encoder")
+)
 # The body is stored decoded; the rest names a connection or a session.
 _DROPPED_HEADERS = frozenset(
     ("content-encoding", "transfer-encoding", "connection", "set-cookie", "authorization")
@@ -66,6 +71,7 @@ _gave_up: dict[str, tuple[float, bool]] = {}
 
 class _Session:
     gave_up = hasty = keeps = shares = False
+    pause: Optional[hub_pause.Load] = None
 
     def __init__(self, key: str, token: Optional[str], record: Optional[dict]) -> None:
         self.key, self.token = key, token
@@ -261,13 +267,16 @@ def _replay_through(client: Any) -> bool:
         if (session.replaying or session.hasty) and _hub_path(request.url) == _AGENT_PATH:
             # huggingface_hub's own daily telemetry refresh; it falls back to its cached copy.
             return response_type(404, request = request)
+        if session.pause is not None:
+            _ask_with_sizes(request)
         key = _request_key(request)
         if key is None:
             return send(request, **kwargs)
         # Not HEAD while files are still fetched: a kept address has lost its signature.
         kept = session.replaying or (request.method != "HEAD" and session.keeps)
-        answer = session.answers.get(key) if kept else None
-        if answer is None and session.shares and request.method != "HEAD":
+        held = session.pause is not None and _held(request)
+        answer = session.answers.get(key) if kept or (held and request.method != "HEAD") else None
+        if answer is None and (session.shares or held) and request.method != "HEAD":
             answer = _shared_answer(session, key)
         if answer is not None:
             return response_type(
@@ -278,6 +287,10 @@ def _replay_through(client: Any) -> bool:
             )
         if request.method != "HEAD" and isinstance(session, _ChatSession):
             response = _ask_for_files(session, send, request, kwargs)
+        elif session.pause is not None:
+            absent, response = _ask_unless_paused(session, send, request, kwargs)
+            if absent is not None:
+                return response_type(404, headers = absent, request = request)
         else:
             response = send(request, **kwargs)
         answer = _pack(response)
@@ -294,6 +307,63 @@ def _replay_through(client: Any) -> bool:
     client.send = replayed
     client._studio_replay = True
     return True
+
+
+def _ask_with_sizes(request: Any) -> None:
+    """The listing with sizes answers a question without them too, so a slow Hub is asked once per repo."""
+    if request.method == "GET" and not urlsplit(str(request.url)).query:
+        if _LISTING.match(_hub_path(request.url)) and hasattr(request.url, "copy_merge_params"):
+            request.url = request.url.copy_merge_params({"blobs": "true"})
+
+
+def _question(request: Any) -> tuple[str, str, tuple[str, str, Optional[str]]]:
+    path = _hub_path(request.url)
+    file = _RESOLVE.match(path) or _RESOLVE_CACHE.match(path)
+    kind = hub_pause.FILES if request.method == "HEAD" else hub_pause.LISTINGS
+    sent = request.headers.get("authorization") or ""
+    who = f"{_endpoint().geturl()} {hashlib.sha256(sent.encode()).hexdigest() if sent else '-'}"
+    name = unquote(file.group(3)) if file and request.method == "HEAD" else None
+    return who, kind, (*_asked_for(request.method, path), name)
+
+
+def _listings(session: _Session, repo: str) -> Iterator[bytes]:
+    with session.lock:
+        answers = dict(session.answers)
+    with _sharing:
+        answers.update((key, answer) for key, (_until, answer) in _shared.items())
+    for key, answer in answers.items():
+        method, url = _split_key(key)
+        match = _LISTING.match(_hub_path(url)) if method == "GET" else None
+        if match is not None and unquote(match.group(1)) == repo:
+            yield base64.b64decode(answer["body"])
+
+
+def _held(request: Any) -> bool:
+    who, kind, _asked = _question(request)
+    return hub_pause.holding(who, kind) is not None
+
+
+def _ask_unless_paused(
+    session: _Session, send: Callable, request: Any, kwargs: dict
+) -> tuple[Optional[dict], Any]:
+    who, kind, asked = _question(request)
+    url = str(request.url)
+    absent = session.pause.ask(url, kind, asked, who, functools.partial(_listings, session))
+    if absent is not None:
+        return absent, None
+    start = time.monotonic()
+    try:
+        response = send(request, **kwargs)
+    except Exception as exc:
+        hub_pause.note_failure(who, kind, exc)
+        session.pause.refused(url, asked)
+        raise
+    hub_pause.note_answer(
+        who, kind, response.status_code, response.headers, time.monotonic() - start
+    )
+    if response.status_code == 429 or response.status_code >= 500:
+        session.pause.refused(url, asked)
+    return None, response
 
 
 def _shared_answer(session: _Session, key: str) -> Optional[dict]:
@@ -385,6 +455,11 @@ def _key(kind: str, settings: dict, token: Optional[str]) -> str:
         "studio": _build_stamp(),
     }
     return hashlib.sha256(json.dumps(parts, sort_keys = True, default = str).encode()).hexdigest()
+
+
+def _same_load(kind: str, settings: dict, token: Optional[str]) -> str:
+    told = {name: value for name, value in settings.items() if name not in _TOLD_TO_ONE}
+    return _key(kind.removesuffix("-plan"), told, token)
 
 
 def _repo_state(repo: str) -> list[dict]:
@@ -635,7 +710,16 @@ def _open(
             )
         key = _key(kind, settings, token)
         record = _read(key) if replay else None
-        return _Session(key, token, record) if _install() else None
+        if not _install():
+            return None
+        session = _Session(key, token, record)
+        if kind != "chat":
+            session.pause = hub_pause.Load(
+                getattr(request, "model_path", None),
+                getattr(request, "gguf_filename", None),
+                _same_load(kind, settings, token),
+            )
+        return session
     except Exception as exc:  # noqa: BLE001
         logger.debug("diffusion.hub_replay: skipped (%r)", exc)
         return None
@@ -648,6 +732,8 @@ def _settle(session: _Session, complete: bool) -> None:
             if session.replaying:
                 _forget(session.key)
             return
+        if session.pause is not None:
+            session.pause.finished()
         if session.answers and (session.asked or not session.replaying):
             try:
                 _write(session)

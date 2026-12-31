@@ -238,3 +238,45 @@ def test_user_owned_load_mode_none_is_never_stripped(tmp_path, monkeypatch):
     assert len(cmds) == 1
     assert _flag(cmds[0], "--load-mode") == "none"
     assert not cmds.loaded
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "plays a start on Linux")
+@pytest.mark.parametrize(
+    "machine,modes",
+    [
+        ("x86_64", ["none", "mmap+mlock"]),
+        ("aarch64", ["mmap+mlock"]),
+    ],
+)
+def test_keep_model_in_memory_locks_the_weights_unless_the_driver_does(
+    tmp_path, monkeypatch, machine, modes
+):
+    import platform
+
+    import utils.model_memory_settings as mms
+
+    monkeypatch.setattr(mms, "capture_model_memory_settings", lambda publish: (True, False))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    monkeypatch.setattr(
+        placement,
+        "_launch",
+        lambda backend, gguf, model_identifier, **kw: {
+            "cmd": h.spawns(
+                backend,
+                gguf,
+                healthy = lambda _i, cmd: _flag(cmd, "--load-mode") != "none",
+                crash = lambda _i, cmd: 1 if _flag(cmd, "--load-mode") == "none" else None,
+                stdout = lambda _i, cmd: (
+                    R142_SYSMEM_REFUSAL if _flag(cmd, "--load-mode") == "none" else ()
+                ),
+                **kw,
+            )
+        },
+    )
+    _backend, cmds = _qwen4_24g_plan(
+        tmp_path, monkeypatch, avail_gib = 58.0, total_gib = 64.0, n_ctx = 32768
+    )
+    assert (_flag(cmds[0], "--moe-cache-mib") is not None) == (modes[0] == "none"), cmds
+    assert [_flag(cmd, "--load-mode") for cmd in cmds] == modes, cmds
+    assert cmds.loaded is True

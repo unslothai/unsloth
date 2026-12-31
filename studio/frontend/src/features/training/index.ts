@@ -26,6 +26,7 @@ export {
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
   parseBackendTrainingMethod,
+  showsImageLoraSwitches,
   trainingTakesContextLength,
 } from "./lib/training-methods";
 export { datasetCheckWarning, readsOwnColumns } from "./lib/fresh-dataset-check";

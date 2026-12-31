@@ -19,6 +19,7 @@ from hub.services.models import account_access
 from utils.account_context import OWNER_ACCOUNT_ID, account_thread, current_account_id
 
 from hub.schemas.downloads import ActiveDownload, DownloadJobState
+from hub.utils import download_digests
 from hub.utils import download_heartbeat
 from hub.utils import download_manifest
 from hub.utils import download_registry
@@ -636,6 +637,12 @@ def finalize_worker_exit(
                 forget()
             except Exception:
                 logger.debug("audio.cpp resolve cache was not cleared", exc_info = True)
+            # Queued before a delete can be accepted, so a delete always finds and stops it.
+            download_digests.digest_download_soon(
+                repo_id,
+                download_registry.variant_from_key(key),
+                metadata.hub_cache if metadata is not None else None,
+            )
         registry.set_job(key, "complete")
         # /v1 resolves from a cached scan; models only, so dataset ids don't become local models.
         if repo_type == "model":

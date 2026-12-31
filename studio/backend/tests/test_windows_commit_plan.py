@@ -27,6 +27,7 @@ GEMMA = "cuda-win|gemma4_26b_a4b_q4kxl|v12|g4|r32"
 QWEN4 = "cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r32"
 DENSE = "cuda-win|qwen38_27b_q4kxl|v32|g4|r32"
 COMMIT_GB = {"small": 18, "fixed": 33, "large": 90}
+SIZES = ("--cache-ram", "--fit-target")
 KEPT = ("-c", "--parallel", "--spec-type", "--cache-type-k", "--ctx-checkpoints", "--moe-cache-mib")
 
 
@@ -205,9 +206,11 @@ def test_enough_commit_changes_nothing(plans):
 def test_a_dense_model_beside_little_commit_only_loses_prompt_cache(plans):
     off, on = plans
     cell = f"{DENSE}|small"
-    i = off[cell][2].index("--cache-ram") + 1
-    assert int(on[cell][2][i]) < int(off[cell][2][i])
-    assert on[cell][2][:i] + on[cell][2][i + 1 :] == off[cell][2][:i] + off[cell][2][i + 1 :]
+    argv = {"on": list(on[cell][2]), "off": list(off[cell][2])}
+    values = {side: [a.pop(a.index(f) + 1) for f in SIZES] for side, a in argv.items()}
+    assert argv["on"] == argv["off"]
+    assert int(values["on"][0]) < int(values["off"][0])
+    assert 0 <= int(values["on"][1]) - int(values["off"][1]) <= 1024
 
 
 def test_the_prompt_cache_gives_way_before_the_page_lock(plans):
@@ -308,6 +311,14 @@ QWEN16 = "cuda-win|qwen4_35b_a3b_iq3xxs|v16|g4|r32"
 PC32 = {"avail_mib": 25 * 1024, "commit_mib": (26 * 1024, 36 * 1024)}
 
 
+def _rest(plan):
+    argv = list(plan[2])
+    while "--cache-ram" in argv:
+        at = argv.index("--cache-ram")
+        del argv[at : at + 2]
+    return argv
+
+
 def test_a_page_file_with_room_to_grow_or_unread_changes_nothing(tmp_path):
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
@@ -319,11 +330,16 @@ def test_a_page_file_with_room_to_grow_or_unread_changes_nothing(tmp_path):
     cells = [f"{cell}|{name}" for cell in (GEMMA16, QWEN16) for name in growth]
     off, on = H.plan_variants(tmp_path, [(cells, OFF), (cells, {})], profiles)
     for cell in cells:
-        same = (on[cell][2], on[cell][0]["env_added"]) == (off[cell][2], off[cell][0]["env_added"])
+        same = (_rest(on[cell]), on[cell][0]["env_added"]) == (
+            _rest(off[cell]),
+            off[cell][0]["env_added"],
+        )
         assert same == (not cell.endswith("fixed")), cell
+        if not cell.endswith("fixed"):
+            assert _cache_ram(on[cell]) <= min(2048, _cache_ram(off[cell])), cell
 
 
-def test_a_radeon_card_keeps_its_launch(tmp_path):
+def test_a_radeon_card_keeps_a_launch_that_fits(tmp_path):
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
     profiles = {"fixed": {**PC32, "commit_mib": (18 * 1024, 36 * 1024), "pagefile_growth": 0}}
@@ -334,8 +350,13 @@ def test_a_radeon_card_keeps_its_launch(tmp_path):
     ]
     off, on = H.plan_variants(tmp_path, [(cells, OFF), (cells, {})], profiles)
     for cell in cells:
-        assert on[cell][2] == off[cell][2], cell
+        if "gemma4" in cell:
+            new, old = (_flags(row[cell], *KEPT) for row in (on, off))
+            assert new[1:3] == old[1:3] and int(new[0]) >= int(old[0]), cell
+            continue
+        assert _rest(on[cell]) == _rest(off[cell]), cell
         assert on[cell][0]["env_added"] == off[cell][0]["env_added"], cell
+        assert _cache_ram(on[cell]) == 0, cell
 
 
 def test_a_load_that_no_longer_fits_loaded_keeps_its_page_lock(tmp_path):
@@ -425,7 +446,10 @@ def test_the_context_stays_when_the_lock_goes(tmp_path):
     off, on = H.plan_variants(tmp_path, [(cells, OFF, RELEASE), (cells, {}, RELEASE)], profiles)
     kept = KEPT[:-1]
     for cell in cells:
-        assert _flags(on[cell], *kept) == _flags(off[cell], *kept), cell
+        new, old = (_flags(row[cell], *kept) for row in (on, off))
+        # Qwen3.6 fills the card and is 0.7 to 1 GB over the commit limit.
+        assert int(new[0]) >= int(old[0]) * (0.9 if "qwen36" in cell else 1), cell
+        assert new[1:] == old[1:] or cell.endswith("|auto"), cell
     for cell in cells[:3]:
         assert _flags(off[cell], "--load-mode") == ["none"]
         assert _flags(on[cell], "--load-mode") == [None]
