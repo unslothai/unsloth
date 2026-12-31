@@ -11,6 +11,8 @@ import * as defaults from "../src/features/images/image-generation-defaults.ts";
 import * as saved from "../src/features/media-catalog/saved-settings-store.ts";
 import * as sizes from "../src/features/images/image-size.ts";
 import * as connected from "../src/features/images/lib/connected-models.ts";
+import { jsxRuntime, open, type Props, react } from "./helpers/component-view.ts";
+import { loose } from "./helpers/loose-stubs.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -642,6 +644,86 @@ test("leaving a tool drops what was painted for it and keeps the written notes",
   set({ shrink: 0.4 });
   useEditSession.getState().clear();
   assert.deepEqual([useEditSession.getState().shrink, useEditSession.getState().pins], [0.4, []], "the layer of the shown picture sets the scale");
+});
+
+test("the viewer restores each picture's annotations across bar remounts and retires only applied work", async (t) => {
+  const session = loadWithStubs<typeof import("../src/features/images/edit-bar/edit-session.ts")>(
+    new URL("../src/features/images/edit-bar/edit-session.ts", import.meta.url),
+    { zustand, "./edit-geometry": edit },
+  );
+  const state = session.useEditSession.getState;
+  const { set } = state();
+  const previous = globalThis.document;
+  Object.assign(globalThis, { document: { body: { toggleAttribute() {}, removeAttribute() {} } } });
+  t.after(() => Object.assign(globalThis, { document: previous }));
+  let finish: (ok: boolean) => void;
+  const pending = () => new Promise<boolean>((resolve) => { finish = resolve; });
+  const { default: Bar } = loadWithStubs<{ default: (props: Props) => unknown }>(
+    new URL("../src/features/images/edit-bar/image-edit-bar.tsx", import.meta.url),
+    loose({
+      react,
+      "react/jsx-runtime": jsxRuntime,
+      "@/i18n": { useT: () => (key: string) => key },
+      "@/components/image-viewer": { holdMessage: () => () => {} },
+      "./edit-session": { ...session, useEditSession: Object.assign(() => state(), { getState: state }) },
+      "./edit-models": { useEditModels: () => ({ models: [], model: { kind: "loaded" } }) },
+      "./edit-job": { useEditJob: () => null, setEditHost: () => () => {}, startEdit: pending, keepCopy: pending },
+      "./edit-canvas": { openPicture: () => ({}), onWhite: () => ({ width: 4, height: 4 }) },
+      "../edit-conditioning": { ANNOTATION_COLORS: [] },
+    }),
+  );
+  const annotations = new Map();
+  let itemKey = "a";
+  const bar = open(Bar, () => ({ itemKey, annotations, title: itemKey, editor: { galleryId: itemKey, read: async () => ({}) } }));
+  const show = async (key: string) => {
+    itemKey = key;
+    await bar.settle();
+  };
+  const submit = async () => {
+    bar.find("form")[0].props.onSubmit({ preventDefault() {} });
+    await bar.settle();
+  };
+  const at = { x: 0.28, y: 0.5 };
+  const marks = [{ points: [at], color: "red", width: 0.02 }];
+  const pins = [{ id: 1, at, text: "orange" }];
+  await show("a");
+  set({ marks, mode: "erase", erased: marks, openPin: 1, pins: [{ id: 1, at, text: " " }, { ...pins[0], id: 2 }] });
+  bar.close(); // Chat removes the bar while the next file loads.
+  await show("b");
+  assert.deepEqual([state().marks, state().pins, state().erased, state().mode, state().openPin], [[], [], [], null, null]);
+  const blue = [{ id: 1, at, text: "blue" }];
+  set({ pins: blue });
+  await show("a");
+  assert.deepEqual([state().marks, state().pins], [marks, pins]);
+  await submit();
+  await show("b");
+  finish!(false);
+  await show("a");
+  assert.deepEqual([state().marks, state().pins], [marks, pins], "failed or stopped");
+  await submit();
+  await show("b");
+  finish!(true);
+  await bar.settle();
+  assert.deepEqual(state().pins, blue);
+  await show("a");
+  assert.deepEqual([state().marks, state().pins], [[], []], "applied while viewing b");
+  set({ mode: "markup", marks });
+  await bar.settle();
+  await bar.click("imageEdit.saveCopycommon.save");
+  set({ marks: [...marks, ...marks] });
+  finish!(true);
+  await bar.settle();
+  assert.equal(state().marks.length, 2, "drawing continued during save");
+  await bar.click("imageEdit.saveCopycommon.save");
+  finish!(true);
+  await bar.settle();
+  assert.deepEqual(state().marks, [], "successful save");
+  await show("b");
+  set({ pins: [] });
+  await show("a");
+  await show("b");
+  assert.deepEqual(state().pins, [], "explicit Clear");
+  bar.close();
 });
 
 test("a queued edit the server no longer knows is reported, and one lost answer does not end a load", async () => {
