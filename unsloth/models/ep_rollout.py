@@ -286,7 +286,7 @@ def _alone(model, blocks, prior, args, kwargs):
     buffers = _reuses(model, items, fresh, kept, ep, args, kwargs)
     again = buffers is not False
     short = not again and _short_of(model, items, ep, args, kwargs)
-    # Every rank takes part in both votes, also one that kept nothing or offloads layers.
+    # Every rank votes, even one that kept nothing or offloads layers.
     lost, mixed, short = _worst(not again, again, short)
     if lost:
         seen = blocks[0].__dict__.get(tp_replica._SEEN)

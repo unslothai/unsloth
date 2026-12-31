@@ -223,7 +223,7 @@ def _whole_experts(model, what):
     mesh = epn._mesh(model)
     group, ep, keep = mesh.get_group(), mesh.size(), dist.get_rank() == 0
     items, swaps, error = _expert_items(model), [], None
-    ep_rollout.drop_kept(model)  # an export needs the room
+    ep_rollout.drop_kept(model)
     device = _pick_device(model, items, ep, keep)
     if device is None:
         raise RuntimeError(
