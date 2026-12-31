@@ -449,13 +449,15 @@ def before_cache_growth(model, layers, swapper, kv_len, past_key_values):
 
 
 def _expert_cache_on():
-    """UNSLOTH_DECODE_EXPERT_CACHE unset: on only for Linux with an NVIDIA card; Windows and AMD are not measured."""
+    """UNSLOTH_DECODE_EXPERT_CACHE unset: on for NVIDIA cards on Linux and native Windows; AMD is not measured."""
     value = os.environ.get("UNSLOTH_DECODE_EXPERT_CACHE", "auto").strip().lower()
     if value in ("0", "false", "no", "off"):
         return False
     if value in ("1", "true", "yes", "on"):
         return True
-    return sys.platform.startswith("linux") and getattr(torch.version, "hip", None) is None
+    return (
+        sys.platform.startswith(("linux", "win32")) and getattr(torch.version, "hip", None) is None
+    )
 
 
 def _lift_experts(
