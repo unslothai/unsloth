@@ -597,6 +597,20 @@ for (const file of [true, false]) {
   });
 }
 
+for (const off of [false, true]) {
+  test(`a file shared by another tab during adoption keeps its Memory choice, off=${off}`, async () => {
+    const tab = await openTab({ coldFiles: true });
+    await tab.write({ text: "New text" });
+    const finish = holdFiles();
+    await tab.setShare(true);
+    if (off) localStorage.setItem("chat-draft-memory-off:latest", "other tab");
+    savedFiles = [new File(["x"], "brief.pdf")];
+    await finish();
+    await tab.restoreFiles();
+    assert.equal(tab.isOff(), off);
+  });
+}
+
 test("New chat pressed again while the files are read does not switch Memory back on", async () => {
   const tab = await openTab();
   await tab.switchMemory(true);

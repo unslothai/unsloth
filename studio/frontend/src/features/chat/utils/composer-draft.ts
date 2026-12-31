@@ -239,13 +239,18 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
     seeded = null;
     latestPastes = parsePastes(pastes);
     const off = draftMemoryIsOff(textKey);
-    // Another tab may have saved private files here since this one read the choice.
-    const sharedOff = draftMemoryIsOff(DRAFT_KEY) || readComposerDraft(MEMORY_OFF_PREFIX + slotId(DRAFT_KEY)) !== null;
     const adopted = adoptDraftFiles(textKey, DRAFT_KEY);
     dropPerChatDraft(id, true);
-    if (off || !sharedOff) keepDraftMemoryOff(DRAFT_KEY, off);
-    else keepMemoryOffForFiles(DRAFT_KEY, adopted);
-    if (off) void keepMemoryOffWithFiles(textKey, adopted);
+    if (off) {
+      keepDraftMemoryOff(DRAFT_KEY, true);
+      void keepMemoryOffWithFiles(textKey, adopted);
+    } else {
+      const stored = MEMORY_OFF_PREFIX + slotId(DRAFT_KEY);
+      const sharedOff = draftMemoryIsOff(DRAFT_KEY) || readComposerDraft(stored) !== null;
+      keepMemoryOffForFiles(DRAFT_KEY, adopted.then((files) =>
+        sharedOff || readComposerDraft(stored) !== null ? files : [],
+      ));
+    }
     return true;
   } catch {
     return false;

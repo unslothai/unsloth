@@ -58,7 +58,7 @@ export function useDraftMemoryOff(draftId: string | null, shareDraft: boolean, c
     if (same) {
       const off = choices.includes("");
       if (run && choices !== run.choices) reading.current = null;
-      else if (run) run.added ||= off && content !== "" && content !== run.initial;
+      else if (run && key && !pendingMemoryFiles(key)) run.added ||= off && content !== "" && content !== run.initial;
       if (key && (!reading.current || run?.added)) keepDraftMemoryOff(key, off);
       return;
     }
