@@ -21,6 +21,7 @@ function polls(calls: string[]): { image: Poll; video: Poll } {
       },
     },
     "@/lib/api-base": { apiUrl: (path: string) => path },
+    "@/lib/download-folder": { withDownloadFolder: (body: object) => body },
     "@/lib/format-fastapi-error": { readFastApiError: async () => "" },
     "@/lib/multi-model-refusal": { parseLoadJson: async () => ({}) },
     "@/lib/padded-reply": paddedReply,

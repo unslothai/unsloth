@@ -241,3 +241,25 @@ test("Resume from the card after a failed GGUF update keeps the selected copy", 
     Object.assign(win, saved);
   }
 });
+
+test("a plan is asked with the chosen folder, and its entries go where it says", async () => {
+  const { withDownloadFolder } = await import("../src/lib/download-folder.ts");
+  const { diffusionStagingEntries } = await import("../src/lib/diffusion-pipeline-load-target.ts");
+  const body = { model_path: "Org/Model" };
+  storage.setItem(DOWNLOAD_DIR_STORAGE_KEY, "/mnt/usb");
+  assert.deepEqual(withDownloadFolder(body), { ...body, download_dir: "/mnt/usb" });
+  storage.removeItem(DOWNLOAD_DIR_STORAGE_KEY);
+  assert.deepEqual(withDownloadFolder(body), body);
+
+  const staged = (folder: { download_dir?: string | null }) =>
+    diffusionStagingEntries(
+      [{ repo_id: "Org/Model", files: ["a"], bytes: 1, gguf_filename: null, ...folder }],
+      "Org/Model",
+      {},
+    )[0];
+  assert.equal(staged({ download_dir: "/mnt/usb" }).downloadDir, "/mnt/usb");
+  // The Models folder lacks less: null pins it, whatever is chosen when the download starts.
+  assert.equal(staged({ download_dir: null }).downloadDir, null);
+  // An older backend does not say: the choice at the start of the download counts, as before.
+  assert.equal("downloadDir" in staged({}), false);
+});

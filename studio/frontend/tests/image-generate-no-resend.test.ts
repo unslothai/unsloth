@@ -45,6 +45,7 @@ function loadApis(): ImagesApi {
         setVramBudgetLocked: () => {},
       },
       "@/features/auth": { authFetch: auth.authFetch },
+      "@/lib/download-folder": { withDownloadFolder: (body: object) => body },
       "@/lib/format-fastapi-error": { readFastApiError: async () => "" },
       "@/lib/multi-model-refusal": { parseLoadJson: async () => ({}) },
       "@/lib/padded-reply": paddedReply,

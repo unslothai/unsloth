@@ -31,6 +31,7 @@ function setup() {
     typeof import("../src/features/settings/api/vram-budget")
   >(new URL("../src/features/settings/api/vram-budget.ts", import.meta.url), {
     "@/features/auth": { authFetch },
+    "@/lib/download-folder": { withDownloadFolder: (body: object) => body },
     "@/lib/format-fastapi-error": {
       readFastApiError: async () => "Budget save failed",
     },
@@ -50,6 +51,7 @@ function setup() {
           run: () => unknown,
         ) => run(),
       },
+      "@/lib/download-folder": { withDownloadFolder: (body: object) => body },
       "@/lib/format-fastapi-error": {},
       "@/lib/padded-reply": paddedReply,
       "@/lib/multi-model-refusal": {

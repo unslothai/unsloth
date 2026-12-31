@@ -158,6 +158,7 @@ from core.inference.context_window import (
     truncate_oldest_messages as _truncate_oldest_messages,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
+from core.inference.media_folder import load_folder as media_load_folder, plan_in_best_folder
 from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.memory_contract import (
     build_memory_estimate,
@@ -60085,7 +60086,17 @@ async def diffusion_download_plan(
                     transformer_prequant_path = request.transformer_prequant_path,
                 )
         plan = await asyncio.to_thread(
-            _plan_image_files, request, planner, kind, gpu_ordinal, memory_verdict = not training
+            plan_in_best_folder,
+            functools.partial(
+                _plan_image_files,
+                request,
+                planner,
+                kind,
+                gpu_ordinal,
+                memory_verdict = not training,
+            ),
+            request.model_path,
+            request.download_dir,
         )
         if fam is not None and planner is backend:
             from utils.torch_warmup import warm_media_imports_on_page_open
@@ -60218,8 +60229,11 @@ async def load_diffusion_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("image", request.load_token), hub_replay.load_request("image", request):
-            loaded = await load_diffusion_model_gated(request, current_subject, user_initiated = True)
+        with media_load_folder("image", request), preparing_load("image", request.load_token):
+            with hub_replay.load_request("image", request):
+                loaded = await load_diffusion_model_gated(
+                    request, current_subject, user_initiated = True
+                )
     except HTTPException as exc:
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)

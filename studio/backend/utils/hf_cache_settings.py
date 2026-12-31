@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import stat
 import sys
@@ -12,9 +13,10 @@ import shutil
 import tempfile
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Literal, Mapping, Optional
+from typing import Any, Callable, Iterator, Literal, Mapping, Optional
 
 
 CACHE_HOME_SETTING_KEY = "hugging_face_cache_home"
@@ -210,7 +212,39 @@ def _scan_memoized(name: str, compute):
     return memoized(key, compute)
 
 
+# The Hub cache one picture or video load reads in place of the Models folder.
+_media_hub_cache: ContextVar[Optional[Path]] = ContextVar("media_hub_cache", default = None)
+
+
+@contextmanager
+def media_hub_cache(hub_cache: Optional[Path]) -> Iterator[None]:
+    token = _media_hub_cache.set(hub_cache)
+    try:
+        yield
+    finally:
+        _media_hub_cache.reset(token)
+
+
+def carry_media_hub_cache(run: Callable[..., Any]) -> Callable[..., Any]:
+    """For a load thread, which starts without the context of its request."""
+    hub_cache = _media_hub_cache.get()
+    if hub_cache is None:
+        return run
+
+    @functools.wraps(run)
+    def carried(*args: Any, **kwargs: Any) -> Any:
+        with media_hub_cache(hub_cache):
+            return run(*args, **kwargs)
+
+    return carried
+
+
 def get_hf_cache_paths() -> HuggingFaceCachePaths:
+    hub_cache = _media_hub_cache.get()
+    return models_folder_paths() if hub_cache is None else paths_for_known_hub_cache(hub_cache)
+
+
+def models_folder_paths() -> HuggingFaceCachePaths:
     return _scan_memoized("hf_cache_paths", _get_hf_cache_paths_uncached)
 
 
@@ -279,7 +313,7 @@ def child_environment_for_spawn(environment: Mapping[str, str]) -> Iterator[None
 
 
 def initialize_hf_cache_environment() -> HuggingFaceCachePaths:
-    paths = get_hf_cache_paths()
+    paths = models_folder_paths()
     # Keep an explicit HF_HOME; else use the platform default, where credentials stay.
     if not os.environ.get("HF_HOME", "").strip():
         os.environ["HF_HOME"] = str(_default_cache_home())
@@ -405,12 +439,12 @@ def set_hf_cache_home(cache_home: Optional[str]) -> HuggingFaceCachePaths:
             }
         )
     _invalidate_cache_views()
-    return get_hf_cache_paths()
+    return models_folder_paths()
 
 
 def download_cache_paths(download_dir: Optional[str]) -> HuggingFaceCachePaths:
     """Raises ValueError for a folder the Models setting would refuse."""
-    active = get_hf_cache_paths()
+    active = models_folder_paths()
     if download_dir is None or not download_dir.strip():
         return active
     home = _validate_cache_home(download_dir)
@@ -426,7 +460,7 @@ def download_cache_paths(download_dir: Optional[str]) -> HuggingFaceCachePaths:
 
 
 def paths_for_known_hub_cache(hub_cache: Path) -> HuggingFaceCachePaths:
-    active = get_hf_cache_paths()
+    active = models_folder_paths()
     if _canonical(active.hub_cache) == hub_cache:
         return active
     home = hub_cache.parent
@@ -484,7 +518,7 @@ def known_hf_cache_homes() -> list[Path]:
 
 
 def _known_hf_cache_homes() -> list[Path]:
-    paths = get_hf_cache_paths()
+    paths = models_folder_paths()
     stored = _stored_cache_home()
     candidates: list[Path] = []
     if paths.source != "environment":
@@ -515,7 +549,7 @@ def known_hf_hub_caches() -> list[Path]:
 
 def known_hf_hub_cache_candidates() -> list[Path]:
     """Never resolves or touches paths (a dead mount hangs); may list one directory twice."""
-    paths = get_hf_cache_paths()
+    paths = models_folder_paths()
     homes: list[Path] = []
     if paths.source != "environment":
         homes.append(Path(paths.cache_home))
@@ -542,7 +576,7 @@ def known_hf_hub_cache_candidates() -> list[Path]:
 
 
 def _known_hf_hub_caches() -> list[Path]:
-    active = get_hf_cache_paths()
+    active = models_folder_paths()
     out = [active.hub_cache]
     seen = {os.path.normcase(str(_canonical(active.hub_cache)))}
     for home in known_hf_cache_homes():
@@ -555,7 +589,7 @@ def _known_hf_hub_caches() -> list[Path]:
 
 
 def cache_status(paths: Optional[HuggingFaceCachePaths] = None) -> dict:
-    paths = paths or get_hf_cache_paths()
+    paths = paths or models_folder_paths()
     available = paths.cache_home.is_dir()
     writable = available and os.access(paths.cache_home, os.W_OK | os.X_OK)
     free_bytes: Optional[int] = None

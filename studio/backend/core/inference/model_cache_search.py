@@ -262,3 +262,26 @@ def find_in_hub_caches(repo: str, lookup: Callable[[Path], Optional[_T]]) -> Opt
     if found is not None:
         return found
     return search_other_locations(lambda listing: listing.caches_holding(repo), lookup)
+
+
+def folder_answers(folder: Path) -> bool:
+    """False for a folder that is gone or whose drive does not answer in time."""
+    return bool(_bounded(str(folder), folder.is_dir))
+
+
+def known_caches_holding(repos: Iterable[str]) -> list[Path]:
+    """The folders Unsloth downloads to that have any of these repos, the Models folder left out."""
+    from utils.hf_cache_settings import known_hf_hub_cache_candidates
+
+    names = list(dict.fromkeys(repos))
+    known = {_norm_key(path) for path in known_hf_hub_cache_candidates()}
+    found: dict[str, Path] = {}
+
+    def note(root: Path) -> None:
+        if _norm_key(root) in known:
+            found.setdefault(_norm_key(root), root)
+
+    search_other_locations(
+        lambda listing: (root for name in names for root in listing.caches_holding(name)), note
+    )
+    return list(found.values())

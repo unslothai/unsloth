@@ -5,6 +5,7 @@ import { statusAfterUnload, unloadRequest, withBackgroundLoadNotice } from "@/li
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { dropVramBudgetRetry, loadVramBudgetSettings, settleVramBudgetSave, setVramBudgetLocked } from "@/features/settings/api/vram-budget";
 import { authFetch } from "@/features/auth";
+import { withDownloadFolder } from "@/lib/download-folder";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { parseLoadJson } from "@/lib/multi-model-refusal";
 import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
@@ -201,6 +202,8 @@ export interface DiffusionLoadRequest {
   text_encoder_file?: string | string[];
   vae_file?: string;
   local_files_only?: boolean;
+  /** The plan's download_dir; "" is the Models folder. */
+  download_dir?: string;
   require_cached_text_encoder?: "fp8" | "int8" | null;
   planned_te_bf16_auto?: boolean;
   speed_mode?: "off" | "eager" | "default" | "max";
@@ -581,7 +584,10 @@ export interface DiffusionDownloadPlan {
     gguf_filename: string | null;
     checkpoint?: boolean;
     hosted_denoiser?: boolean;
+    download_dir?: string | null;
   }[];
+  /** Where the entries go and the load reads; null is the Models folder. */
+  download_dir?: string | null;
   total_bytes: number;
   required_bytes?: number;
   checkpoint_bytes?: number;
@@ -600,7 +606,7 @@ export async function getDiffusionDownloadPlan(
     await authFetch("/api/inference/images/download-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(withAllowOversizedLoad(body)),
+      body: JSON.stringify(withDownloadFolder(withAllowOversizedLoad(body))),
     }),
   );
 }

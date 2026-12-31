@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from loggers import get_logger
+from utils.hf_cache_settings import media_hub_cache
 from utils.scan_memo import in_scan_memo
 
 logger = get_logger(__name__)
@@ -32,6 +33,8 @@ class MediaModelPick:
     gguf_filename: Optional[str] = None
     model_kind: Optional[str] = None
     ambiguous: bool = False
+    # Set when the files are in another folder than the Models folder.
+    hub_cache: Optional[Path] = None
 
 
 # A name two different models answer to; resolution treats it as no match.
@@ -72,10 +75,18 @@ def _name_keys(info) -> tuple[str, ...]:
     )
 
 
+def _other_hub_cache(info) -> Optional[Path]:
+    """The cache of a row outside the Models folder: a load by repo id has to be told where it is."""
+    if info.source != "hf_cache" or getattr(info, "active_cache", None) is not False:
+        return None
+    path = Path(info.path).expanduser()
+    return next((p.parent for p in (path, *path.parents) if p.name.startswith("models--")), None)
+
+
 def _gguf_load_path(info, on_disk: Path, load_dir: Path) -> str:
     """An HF cache repo loads by repo id, since snapshot symlinks into blobs/ are refused by the loader."""
     repo_id = getattr(info, "model_id", None)
-    if load_dir != on_disk and isinstance(repo_id, str) and repo_id:
+    if (load_dir != on_disk or _other_hub_cache(info)) and isinstance(repo_id, str) and repo_id:
         return repo_id
     return str(load_dir)
 
@@ -140,11 +151,13 @@ def _add_gguf_picks(
     if not by_quant:
         return False
     load_path = _gguf_load_path(info, on_disk, load_dir)
-    openable = {
-        quant: variant
-        for quant, variant in by_quant.items()
-        if _loader_can_open(load_path, variant.filename)
-    }
+    hub_cache = _other_hub_cache(info) if load_path != str(load_dir) else None
+    with media_hub_cache(hub_cache):
+        openable = {
+            quant: variant
+            for quant, variant in by_quant.items()
+            if _loader_can_open(load_path, variant.filename)
+        }
     if not openable:
         return True
     primary_keys: dict[str, str] = {}
@@ -154,7 +167,7 @@ def _add_gguf_picks(
         _register(
             index,
             names,
-            MediaModelPick(keys[0], load_path, variant.filename, "gguf"),
+            MediaModelPick(keys[0], load_path, variant.filename, "gguf", hub_cache = hub_cache),
         )
     for quant, variant in openable.items():
         legacy_quant = legacy_quants.get(variant.filename)
@@ -167,7 +180,7 @@ def _add_gguf_picks(
             _register(
                 index,
                 names,
-                MediaModelPick(keys[0], load_path, variant.filename, "gguf"),
+                MediaModelPick(keys[0], load_path, variant.filename, "gguf", hub_cache = hub_cache),
             )
     # a build's stem or filename key keeps naming it after a sibling's removal re-keys it
     claims: dict[str, list[str]] = {}
@@ -184,7 +197,9 @@ def _add_gguf_picks(
             for name in (f"{key}:{spelling}" for key in keys)
             if primary_keys.get(name.strip().lower(), files[0]) == files[0]
         ]
-        _register(index, names, MediaModelPick(keys[0], load_path, files[0], "gguf"))
+        _register(
+            index, names, MediaModelPick(keys[0], load_path, files[0], "gguf", hub_cache = hub_cache)
+        )
     scope = default_gguf_scope(list(openable), *keys, getattr(info, "id", None), str(on_disk))
     best = None
     legacy_groups: dict[str, int] = {}
@@ -222,7 +237,7 @@ def _add_gguf_picks(
     _register(
         index,
         keys,
-        MediaModelPick(keys[0], load_path, openable[best].filename, "gguf"),
+        MediaModelPick(keys[0], load_path, openable[best].filename, "gguf", hub_cache = hub_cache),
     )
     return True
 
@@ -356,7 +371,11 @@ def _task_picks(rows: list[_Row], task: str) -> dict[str, MediaModelPick]:
                 continue
             if not _loadable_directory(load_dir):
                 continue
-            _register(picks, keys, MediaModelPick(keys[0], str(load_dir)))
+            _register(
+                picks,
+                keys,
+                MediaModelPick(keys[0], str(load_dir), hub_cache = _other_hub_cache(info)),
+            )
         except Exception as exc:  # noqa: BLE001 -- one unreadable model must not hide the rest
             logger.debug("media auto-switch: skipped %s: %s", getattr(info, "id", "?"), exc)
     for name, pick in active_picks.items():

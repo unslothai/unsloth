@@ -207,6 +207,8 @@ export function ImageDownloadConsentDialog({
     !entries.some((e) => e.hostedDenoiser);
   const canConfirm = !blocked && !!selected;
   const fullInstall = saysPyTorchIsMissing(plan.incompatible_reason) ? upgradeAction(undefined, false) : undefined;
+  // Only named when it is not the Models folder.
+  const folder = canConfirm && selected.entries.length > 0 ? selected.plan.download_dir : null;
   const license = blocked ? null : licenseNoteFor(repoId, currentMediaCatalog());
 
   async function checkUpgrade() {
@@ -266,6 +268,11 @@ export function ImageDownloadConsentDialog({
             canConfirm={canConfirm}
             lookup={upgrade ? lookup : null}
           />
+        )}
+        {folder && (
+          <p className="text-sm [overflow-wrap:anywhere]">
+            <span className="font-medium">Saved to:</span> {folder}
+          </p>
         )}
         {license && (
           <p className="text-sm">
