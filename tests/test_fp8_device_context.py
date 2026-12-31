@@ -74,6 +74,8 @@ class _LaunchVisitor(ast.NodeVisitor):
     def _triton_launch_name(node: ast.Call) -> str | None:
         if isinstance(node.func, ast.Name) and node.func.id == "triton_quantize_fp8_block":
             return node.func.id
+        if isinstance(node.func, ast.Name) and node.func.id == "launch_eager":
+            return getattr(node.args[0], "id", None)
         if not isinstance(node.func, ast.Subscript):
             return None
         if not isinstance(node.func.value, ast.Name):
