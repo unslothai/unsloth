@@ -164,6 +164,7 @@ import {
   residentPlacementGpuIds,
 } from "../model-config/memory-fit";
 import {
+  estimateBatchSettings,
   resolveResidentEstimateRequest,
   selectResidentEstimateSettings,
 } from "../model-config/resident-memory-request";
@@ -4037,8 +4038,10 @@ export function ModelConfigPage({
           ggufVariant: target.ggufVariant ?? null,
           hfToken: hfToken || null,
           nativePathToken,
-          // Price the context Load sends, not the displayed one.
-          nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? activeLoadedContext),
+          nCtx: resolveEstimateContext(
+            runtimeConfig.customContextLength,
+            pricingResident ? activeLoadedContext : null,
+          ),
           engramPrecision: runtimeConfig.engramPrecision ?? null,
           cacheTypeKv: (pricingResident ? effectiveKv : null) ?? runtimeConfig.kvCacheDtype,
           maxSeqLength: target.isGguf
@@ -4047,10 +4050,12 @@ export function ModelConfigPage({
           mlxKvQuant: runtimeConfig.mlxKvQuant ?? null,
           mlxPleOffload: targetIsMlx ? (runtimeConfig.mlxPleOffload ?? null) : null,
           mlxExpertOffload: targetIsMlx ? (runtimeConfig.mlxExpertOffload ?? null) : null,
-          nParallel:
-            runtimeConfig.nParallel ?? (activeLoadedContext != null ? loadedParallelSlots : null),
-          nBatch: runtimeConfig.nBatch,
-          nUbatch: runtimeConfig.nUbatch,
+          ...estimateBatchSettings(
+            runtimeConfig,
+            pricingResident && target.isGguf
+              ? { loadedParallelSlots, loadedEffectiveNBatch, loadedEffectiveNUbatch }
+              : null,
+          ),
           ctxCheckpoints: runtimeConfig.ctxCheckpoints ?? null,
           cacheRam: targetIsMlx ? (runtimeConfig.cacheRam ?? null) : null,
           // Match applyPerModelConfigToRuntime, where a null override falls back to the global choice.

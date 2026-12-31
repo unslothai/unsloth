@@ -16,6 +16,13 @@ test("Auto prices the fit (0), not the displayed 32k", () => {
   assert.equal(resolveEstimateContext(null), 0);
 });
 
+test("a fitted GGUF uses its served context until a new load is previewed", () => {
+  assert.equal(resolveEstimateContext(131072, 65536), 65536);
+  assert.equal(resolveEstimateContext(null, 65536), 65536);
+  assert.equal(resolveEstimateContext(131072, null), 131072);
+  assert.equal(resolveEstimateContext(null, null), 0);
+});
+
 test("an explicit length is priced as itself", () => {
   assert.equal(resolveEstimateContext(8192), 8192);
   assert.equal(resolveEstimateContext(524288), 524288);

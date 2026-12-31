@@ -46,6 +46,9 @@ const loaded = {
   loadedSpecDraftNMax: 3,
   tensorParallel: false,
   loadedTensorParallel: false,
+  loadedParallelSlots: 1,
+  loadedEffectiveNBatch: 512,
+  loadedEffectiveNUbatch: 128,
   loadedNParallel: 2,
   loadedNBatch: 512,
   loadedNUbatch: 128,
@@ -74,6 +77,7 @@ const status = {
 function checkBaselines(state: typeof loaded) {
   const settings = selectResidentEstimateSettings(state);
   assert.equal(settings?.cacheTypeKv, "q8_0");
+  assert.equal(settings?.nParallel, 1);
   assert.equal(settings?.speculativeType, "mtp");
   assert.equal(settings?.specDraftNMax, 8);
   assert.equal(settings?.tensorParallel, true);

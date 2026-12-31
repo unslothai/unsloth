@@ -10,6 +10,9 @@ type ResidentState = Pick<
   | "loadedEngramPrecision"
   | "loadedEffectiveKvCacheDtype"
   | "loadedKvCacheDtype"
+  | "loadedParallelSlots"
+  | "loadedEffectiveNBatch"
+  | "loadedEffectiveNUbatch"
   | "loadedNParallel"
   | "loadedNBatch"
   | "loadedNUbatch"
@@ -31,6 +34,21 @@ type ResidentState = Pick<
   | "mmprojFallbackReason"
 >;
 
+// The loader can adjust even an explicit request. Keep the original controls for a reload.
+export function estimateBatchSettings(
+  requested: Pick<MemoryEstimateRequest, "nParallel" | "nBatch" | "nUbatch">,
+  running: Pick<
+    ResidentState,
+    "loadedParallelSlots" | "loadedEffectiveNBatch" | "loadedEffectiveNUbatch"
+  > | null,
+) {
+  return {
+    nParallel: running?.loadedParallelSlots ?? requested.nParallel,
+    nBatch: running?.loadedEffectiveNBatch ?? requested.nBatch,
+    nUbatch: running?.loadedEffectiveNUbatch ?? requested.nUbatch,
+  };
+}
+
 export function selectResidentEstimateSettings(state: ResidentState) {
   if (
     state.modelLoading ||
@@ -49,9 +67,14 @@ export function selectResidentEstimateSettings(state: ResidentState) {
   return {
     engramPrecision: state.loadedEngramPrecision,
     cacheTypeKv: state.loadedEffectiveKvCacheDtype ?? state.loadedKvCacheDtype,
-    nParallel: state.loadedNParallel,
-    nBatch: state.loadedNBatch,
-    nUbatch: state.loadedNUbatch,
+    ...estimateBatchSettings(
+      {
+        nParallel: state.loadedNParallel,
+        nBatch: state.loadedNBatch,
+        nUbatch: state.loadedNUbatch,
+      },
+      state,
+    ),
     ctxCheckpoints: state.loadedCtxCheckpoints,
     speculativeType: state.loadedSpeculativeType,
     specDraftNMax: state.loadedSpecDraftNMax,

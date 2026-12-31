@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import {
+  estimateBatchSettings,
   resolveResidentEstimateRequest,
   selectResidentEstimateSettings,
 } from "../src/features/model-picker/model-config/resident-memory-request.ts";
@@ -14,6 +15,9 @@ const loaded: Parameters<typeof selectResidentEstimateSettings>[0] = {
   loadedKvCacheDtype: null,
   loadedEffectiveKvCacheDtype: "q8_0",
   loadedEngramPrecision: "IQ4_NL",
+  loadedParallelSlots: null,
+  loadedEffectiveNBatch: null,
+  loadedEffectiveNUbatch: null,
   loadedNParallel: 2,
   loadedNBatch: 512,
   loadedNUbatch: 128,
@@ -99,6 +103,38 @@ test("pending controls cannot change the loaded placement or memory requirements
   );
   assert.equal(defaults?.nParallel, null);
   assert.equal(defaults?.llamaExtraArgs, null);
+});
+
+test("the panel uses served sizes only while showing the unchanged model", () => {
+  const requested = { nParallel: 2, nBatch: null, nUbatch: 2048 };
+  const running = {
+    loadedParallelSlots: 1,
+    loadedEffectiveNBatch: 1024,
+    loadedEffectiveNUbatch: 512,
+  };
+  assert.deepEqual(estimateBatchSettings(requested, running), {
+    nParallel: 1,
+    nBatch: 1024,
+    nUbatch: 512,
+  });
+  assert.deepEqual(estimateBatchSettings(requested, loaded), requested);
+  assert.deepEqual(estimateBatchSettings(requested, null), requested);
+});
+
+test("a reduced slot count and batch sizes also reduce the resident estimate", () => {
+  const settings = selectResidentEstimateSettings({
+    ...loaded,
+    loadedNParallel: 2,
+    loadedNBatch: 4096,
+    loadedNUbatch: 2048,
+    loadedParallelSlots: 1,
+    loadedEffectiveNBatch: 2048,
+    loadedEffectiveNUbatch: 512,
+  });
+  const request = resolveResidentEstimateRequest({ modelPath: "model" }, settings, 131072);
+  assert.equal(request?.nParallel, 1);
+  assert.equal(request?.nBatch, 2048);
+  assert.equal(request?.nUbatch, 512);
 });
 
 test("missing baselines and recorded fallbacks withhold resident credit", () => {
