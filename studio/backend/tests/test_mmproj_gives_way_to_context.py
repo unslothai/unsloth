@@ -148,6 +148,7 @@ def test_a_projector_that_costs_over_a_quarter_of_the_context_stays_in_ram(tmp_p
         for f in (24600, 24800, 25200, 25600)
     }
     profiles["kept"] = {**profiles["f24800"], "extra_args": ["--mmproj-offload"]}
+    profiles["typed"] = {**profiles["f24800"], "extra_args": ["--image-max-tokens", "4096"]}
     cell = "cuda-linux|qwen36_35b_a3b_q4kxl|v32|g4|r64|"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
     cells = [cell + p for p in profiles]
@@ -166,6 +167,7 @@ def test_a_projector_that_costs_over_a_quarter_of_the_context_stays_in_ram(tmp_p
         assert old[p]["ctx"] < 0.75 * old["f24600"]["ctx"] and not old[p]["cpu"], old[p]
         assert plan[p]["ctx"] > plan["f24600"]["ctx"] and plan[p]["cpu"], plan[p]
         assert _plan(no_visit[cell + p]) == old[p]
+    assert plan["typed"] == plan["f24800"]
     assert old["f25600"]["ctx"] >= 131072
     assert plan["f25600"] == old["f25600"] and plan["kept"] == old["kept"]
     assert not plan["f25600"]["cpu"] and not plan["kept"]["cpu"]

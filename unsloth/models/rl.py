@@ -508,6 +508,9 @@ def PatchRL(FastLanguageModel):
             return_loss = self.can_return_loss
         loss_without_labels = True if len(self.label_names) == 0 and return_loss else False
 
+        from unsloth.models._gc_train_scope import drop_whole_weights
+
+        drop_whole_weights(self)
         inputs = self._prepare_inputs(inputs)
         # With a cache, transformers drops its packed-sequence mask and packed rows attend across (#3470).
         if "packed_seq_lengths" in inputs and "use_cache" not in inputs:
@@ -2943,6 +2946,25 @@ def _install_grpo_hidden_states_forward_wrapper(model):
     return True
 
 
+def _calls_the_trained_model(model, trained):
+    if not isinstance(model, torch.nn.Module) or not isinstance(trained, torch.nn.Module):
+        return False
+    if (
+        model is trained
+        or any(True for _ in model.children())
+        or any(True for _ in model.parameters())
+    ):
+        return False
+    try:
+        head = model.get_output_embeddings()
+    except Exception:
+        return False
+    inside = {id(module) for module in trained.modules()}
+    # object.__setattr__ modules are not children; a held one outside the trained model is a teacher of its own.
+    held = [value for value in vars(model).values() if isinstance(value, torch.nn.Module)]
+    return id(head) in inside and all(id(module) in inside for module in held)
+
+
 def _wrap_grpo_hidden_states_fallback(trainer_cls, attributes = ("model", "ref_model")):
     original_init = trainer_cls.__init__
     if getattr(original_init, "_unsloth_grpo_hidden_states_init_wrapped", False):
@@ -2951,7 +2973,10 @@ def _wrap_grpo_hidden_states_fallback(trainer_cls, attributes = ("model", "ref_m
     def wrapped_init(self, *args, **kwargs):
         original_init(self, *args, **kwargs)
         for attribute in attributes:
-            _install_grpo_hidden_states_forward_wrapper(getattr(self, attribute, None))
+            model = getattr(self, attribute, None)
+            # The trained model already returns the head input; a wrapper would find no hidden states and rerun it.
+            if not _calls_the_trained_model(model, getattr(self, "model", None)):
+                _install_grpo_hidden_states_forward_wrapper(model)
 
     wrapped_init._unsloth_grpo_hidden_states_init_wrapped = True
     trainer_cls.__init__ = wrapped_init

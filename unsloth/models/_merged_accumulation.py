@@ -446,7 +446,6 @@ def _short(free, need):
 
 
 def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, size):
-    """An "auto" plan sends further layers to RAM where the larger batch they make room for still copies fewer bytes per step."""
     from . import _utils as u
 
     if (
@@ -455,7 +454,7 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
     ) or not hasattr(swapper, "more_layers"):
         return False
     if os.environ.get("UNSLOTH_OFFLOAD_HOST_TO_VRAM", "1").strip().lower() in _OFF:
-        return False  # they could not return
+        return False
     free, held = _usable(model, layers), swapper.host_bytes()
     least, best = held * (-(-n // size) if size else n) * (1 - _FEWER_COPIES), None
     budget = u.host_offload_budget_bytes() if u.host_offload_budget_bytes is not None else None
@@ -464,7 +463,6 @@ def _move_layers_for_a_larger_batch(state, trainer, model, layers, swapper, n, s
             if larger <= size or not free:
                 break
             short = _short(free, _step_bytes(trainer, model, larger))
-            # Room to spare: a card found nearly full after the first step would go back to smaller batches.
             target = min(free.values()) + short + _LEAST_ROOM
             picks, room = swapper.more_layers(layers, target, free)
             if not picks or min(room.values()) < target:
@@ -590,7 +588,6 @@ def _out_of_the_swap_again(trainer, state, moved):
 
 
 def _moved_layers_back(trainer, state):
-    """Without the larger batch, the layers that made room for it return to the GPU, where the plan had them."""
     swapper = state.get("swapper")
     moved = None if swapper is None else swapper.__dict__.pop(_MOVED, None)
     if moved is None:
@@ -610,7 +607,6 @@ def _moved_layers_back(trainer, state):
         for i in moved["layers"]:
             for device, nbytes in blocks[i].sizes.items():
                 room[device] = room.get(device, 0) + nbytes
-        # The larger slot pool stays, so its bytes are not free.
         back = getattr(swapper, "_host_vram_promoted_bytes", 0) + moved["pool"]
         kept = list(swapper.__dict__.get("_host_promoted") or ())
         room = {device: int(min(n - back, spare)) for device, n in room.items()}
@@ -622,7 +618,6 @@ def _moved_layers_back(trainer, state):
 
 
 def _moved_for_nothing(state):
-    """The size that fitted before the move, or rows of very different lengths that stay apart: more layers in RAM only mean more copies."""
     moved = state["swapper"].__dict__.get(_MOVED)
     return moved is not None and (
         state["size"] <= moved["size"]
@@ -631,7 +626,6 @@ def _moved_for_nothing(state):
 
 
 def _size_before_the_move(state, failed):
-    """0 where no smaller batch fitted without the move."""
     moved = state["swapper"].__dict__.get(_MOVED)
     if moved is None or "moved" not in state or not 0 < moved["size"] < failed:
         return 0
