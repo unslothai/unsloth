@@ -17,6 +17,7 @@ def keep_rope_out_of_ddp(model):
             # FSDP1 reads no ignore list, and a later PEFT wrap renames the modules: a fixed order holds for both.
             for name in sorted(names):
                 module._buffers[name] = module._buffers.pop(name)
+        # Buffers that never change, listed even if this rank lacks one: DDP hangs when the ranks' lists differ.
         if skip_fixed:
             names += sorted(vars(module).get("_unsloth_fixed_buffers", ()))
         for name in names:
