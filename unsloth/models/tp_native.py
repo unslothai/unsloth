@@ -10497,7 +10497,7 @@ def _tp_resume_payload(self, checkpoint):
     from ._stale_rank_files import older_run_line, older_run_reason, older_run_refusal
 
     older = None
-    if error is None and not self.__dict__.get("_unsloth_tp_best_load"):
+    if error is None:
         older = older_run_reason(self.model, checkpoint, _CKPT_DIR, payload["trainables"])
         if older is not None:
             error = RuntimeError(older_run_refusal(checkpoint, _CKPT_DIR, older))
