@@ -5645,7 +5645,6 @@ def _caption_text(path: Path) -> Optional[str]:
 
 
 def _overwritten_captions(folder: Path, staged: list[tuple[Path, Path]]) -> list[str]:
-    """Caption files in folder that the staged ones would replace with another text."""
     if not any(dest.suffix in _DIFFUSION_DATASET_TEXT_EXTS for _tmp, dest in staged):
         return []
     folds_case = _dataset_folder_is_case_insensitive(folder)

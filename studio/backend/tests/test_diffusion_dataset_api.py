@@ -656,7 +656,6 @@ def test_upload_that_keeps_captions_never_overwrites_an_edited_one(client, ds_ro
     assert sorted(p.name for p in folder.iterdir()) == ["sample.png", "sample.txt"]
     assert client.get(f"{url}/images").json()["caption_files"] == ["sample.txt"]
 
-    # Without the field the upload replaces, as scripts expect.
     assert _upload(client, "styleset", again).status_code == 200
     assert (folder / "sample.txt").read_text(encoding = "utf-8") == "old export"
 

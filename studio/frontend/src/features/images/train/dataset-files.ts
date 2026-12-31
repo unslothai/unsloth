@@ -213,7 +213,6 @@ interface HeldDataset {
   caption_files?: string[];
 }
 
-/** The picked files that would overwrite another caption, or take its place for the same picture. */
 export async function replacedCaptions(files: File[], held: HeldDataset, foldCase: boolean): Promise<File[]> {
   const key = (name: string) => (foldCase ? name.toLowerCase() : name);
   const stem = (name: string) => key(name.slice(0, name.length - extensionOf(name).length));
