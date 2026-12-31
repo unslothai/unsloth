@@ -23,6 +23,7 @@ def _wrapped(run, reset):
     body = body[: re.search(r"\n    return wrapper\n", body).end()]
     scope = dict(functools = functools, os = os, _unsloth_reset_stray_compile_cache = lambda self: None)
     scope["reset_unsloth_gradient_checkpointing_buffers"] = reset
+    scope["_inside_training_step"] = _utils._inside_training_step
     exec(body, scope)
     return scope["prepare_for_training_mode"](run)
 
@@ -90,3 +91,38 @@ def test_the_next_run_starts_an_unfinished_count_again(monkeypatch, unfinished):
     # The entry every Trainer.train() passes, plain Transformers included.
     _utils._unsloth_reset_stray_compile_cache(types.SimpleNamespace(model = types.SimpleNamespace()))
     assert len(calls) == (unfinished > 0)
+
+
+def _stopped(trainer):
+    def run(self):
+        raise RuntimeError("inner run failed")
+
+    with pytest.raises(RuntimeError, match = "inner run failed"):
+        _wrapped(run, zoo_gc.reset_unsloth_gradient_checkpointing_buffers)(trainer)
+
+
+@pytest.mark.parametrize("inner", [_utils._unsloth_reset_stray_compile_cache, _stopped])
+@pytest.mark.parametrize("step", ["training_step", "_unsloth_training_step", "on_step_end"])
+def test_a_run_inside_a_step_keeps_the_buffers_of_the_outer_backward(monkeypatch, inner, step):
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    calls = []
+    monkeypatch.setattr(zoo_gc, "CURRENT_GC_INDEX", 7, raising = False)
+    monkeypatch.setattr(
+        zoo_gc, "reset_unsloth_gradient_checkpointing_buffers", lambda: calls.append(1)
+    )
+    trainer = types.SimpleNamespace(model = types.SimpleNamespace(), args = types.SimpleNamespace())
+    scope = {}
+    exec(f"def {step}(run, trainer):\n    run(trainer)\n", scope)
+    scope[step](inner, trainer)
+    assert len(calls) == (step == "on_step_end")
+
+
+def test_transformers_steps_are_recognised_by_name():
+    from transformers import Trainer
+
+    step = Trainer.training_step
+    names = [step.__code__.co_name]
+    while hasattr(step, "__wrapped__"):
+        step = step.__wrapped__
+        names.append(step.__code__.co_name)
+    assert any("training_step" in name for name in names)

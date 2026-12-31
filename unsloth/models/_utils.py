@@ -774,13 +774,25 @@ def _unsloth_reset_stray_compile_cache(self):
         _m["seen"] = False
 
 
+def _inside_training_step():
+    """An outer run's step is on the stack: its backward may still read the checkpoint buffers."""
+    import sys
+
+    frame = sys._getframe(1)
+    while frame is not None:
+        # Unsloth's own copy is called _unsloth_training_step.
+        if "training_step" in frame.f_code.co_name:
+            return True
+        frame = frame.f_back
+    return False
+
+
 def _restart_unfinished_checkpoint_count():
-    """A forward that never reached its backward leaves a partial layer count: the next run would then
-    keep the wrong layer on the GPU, and its large host buffers."""
+    """A partial layer count, left by a forward without backward, keeps the wrong layer on the GPU."""
     import sys
 
     zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
-    if not getattr(zoo_gc, "CURRENT_GC_INDEX", 0):
+    if not getattr(zoo_gc, "CURRENT_GC_INDEX", 0) or _inside_training_step():
         return
     try:
         zoo_gc.reset_unsloth_gradient_checkpointing_buffers()
