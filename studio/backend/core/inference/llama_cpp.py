@@ -24389,7 +24389,7 @@ _PIN_OPT_INS = (
         when = _idle_chats_stay_on_the_card,
         host = _x86_64_windows,
         gpu_only = True,
-        # The low end was timed at 27,000 MiB.
+        # Timed at 27,000 and about 31,600 MiB free, not at the edges.
         free_mib = (25 * 1024, 33 * 1024),
         cuda_sms = frozenset({120}),
     ),
