@@ -763,6 +763,7 @@ def _unsloth_reset_stray_compile_cache(self):
             "reset the torch.compile graph cache it poisoned so training starts clean. "
             "To avoid this, run any pre-train probe under `with torch.no_grad():`."
         )
+    _release_last_error_frames()
     _restart_unfinished_checkpoint_count()
     for _m in markers:
         hook = _m.pop("hook", None)
@@ -785,6 +786,21 @@ def _inside_training_step():
             return True
         frame = frame.f_back
     return False
+
+
+def _release_last_error_frames():
+    """A notebook keeps its last error, whose frames can hold a stopped step on the GPU. The error and its
+    traceback stay; only the variables of functions that already ended go."""
+    import sys
+
+    error = getattr(sys, "last_exc", None) or getattr(sys, "last_value", None)
+    if not isinstance(error, BaseException):
+        return
+    try:
+        from .loader_utils import _release_traceback_locals
+        _release_traceback_locals(error)
+    except Exception:
+        pass
 
 
 def _restart_unfinished_checkpoint_count():

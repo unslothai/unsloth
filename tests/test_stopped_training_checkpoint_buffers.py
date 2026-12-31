@@ -1,19 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
 
-"""train() stopped by Ctrl-C or an error frees the smart checkpointing buffers, and the next run counts its layers anew."""
+"""train() stopped by Ctrl-C or an error frees the smart checkpointing buffers and the stopped step's variables, and the
+next run counts its layers anew."""
 
 from __future__ import annotations
 
 import functools
 import os
 import re
+import sys
 import types
+import weakref
 
 import pytest
+import torch
 
 import unsloth  # noqa: F401
 from unsloth.models import _utils, rl
+from unsloth.models.loader_utils import _release_traceback_locals
 from unsloth_zoo import gradient_checkpointing as zoo_gc
 
 
@@ -24,6 +29,7 @@ def _wrapped(run, reset):
     scope = dict(functools = functools, os = os, _unsloth_reset_stray_compile_cache = lambda self: None)
     scope["reset_unsloth_gradient_checkpointing_buffers"] = reset
     scope["_inside_training_step"] = _utils._inside_training_step
+    scope.update(torch = torch, _unsloth_release_traceback_locals = _release_traceback_locals)
     exec(body, scope)
     return scope["prepare_for_training_mode"](run)
 
@@ -126,3 +132,79 @@ def test_transformers_steps_are_recognised_by_name():
         step = step.__wrapped__
         names.append(step.__code__.co_name)
     assert any("training_step" in name for name in names)
+
+
+def _stopped_step(
+    error,
+    seen,
+    cause = None,
+):
+    """Two frames deep, like a forward: each holds a tensor nothing else holds."""
+
+    def forward():
+        hidden = torch.ones(4)
+        seen.append(weakref.ref(hidden))
+        if cause is not None:
+            try:
+                raise cause
+            except type(cause):
+                raise error
+        raise error
+
+    def run(self):
+        loss = torch.ones(2)
+        seen.append(weakref.ref(loss))
+        forward()
+
+    return run
+
+
+def _depth(error):
+    traceback, depth = error.__traceback__, 0
+    while traceback is not None:
+        traceback, depth = traceback.tb_next, depth + 1
+    return depth
+
+
+@pytest.mark.parametrize(
+    "error, world, freed",
+    [
+        (KeyboardInterrupt(), "1", True),
+        (torch.OutOfMemoryError("CUDA out of memory"), "1", True),
+        (ValueError("a mistake in a callback"), "1", False),
+        (torch.OutOfMemoryError("CUDA out of memory"), "2", False),
+    ],
+)
+def test_a_kept_traceback_does_not_keep_the_stopped_step(monkeypatch, error, world, freed):
+    monkeypatch.setenv("WORLD_SIZE", world)
+    seen = []
+    try:
+        _wrapped(_stopped_step(error, seen), lambda: None)(_trainer())
+    except BaseException as caught:
+        assert caught is error
+    # The user still sees every line of the traceback: test, wrapper, run, forward.
+    assert _depth(error) == 4 and len(seen) == 2
+    assert [ref() is None for ref in seen] == [freed, freed]
+
+
+def test_an_error_that_replaced_another_frees_both(monkeypatch):
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    error, cause, seen = KeyboardInterrupt(), RuntimeError("first"), []
+    with pytest.raises(KeyboardInterrupt):
+        _wrapped(_stopped_step(error, seen, cause), lambda: None)(_trainer())
+    assert error.__context__ is cause and all(ref() is None for ref in seen)
+
+
+@pytest.mark.parametrize("name", ["last_exc", "last_value"])
+def test_the_next_run_frees_what_the_last_error_holds(monkeypatch, name):
+    for key in ("last_exc", "last_value"):
+        monkeypatch.setattr(sys, key, None, raising = False)
+    error, seen = ValueError("a mistake in a callback"), []
+    try:
+        _stopped_step(error, seen)(None)
+    except ValueError:
+        pass
+    monkeypatch.setattr(sys, name, error, raising = False)
+    assert all(ref() is not None for ref in seen)
+    _utils._unsloth_reset_stray_compile_cache(types.SimpleNamespace(model = types.SimpleNamespace()))
+    assert all(ref() is None for ref in seen) and getattr(sys, name) is error and _depth(error) == 3
