@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""DDP copies every buffer from rank 0 at each step: packed weights kept as buffers never change."""
+"""DDP copies every buffer from rank 0 at each step, also those that never change."""
 
 import importlib.util
 import os
 import subprocess
 import sys
+import types
 
 import pytest
 import torch
@@ -35,27 +36,31 @@ def _gguf_linear():
     return layer, {"input_permutation", "input_inverse"}
 
 
-def _compressed_tensors_embedding():
-    from unsloth.import_fixes import _ct_prepare_packed_embeddings
+def _compressed_tensors_full_finetuning():
+    from unsloth.models.loader_utils import _prepare_compressed_tensors_full_finetuning
 
-    embedding = torch.nn.Embedding(16, 64)
-    del embedding.weight
-    names = {"weight_packed", "weight_scale"}
-    for name in names:
-        embedding.register_parameter(name, torch.nn.Parameter(torch.zeros(16, 32)))
-    _ct_prepare_packed_embeddings(embedding, {embedding: names})
-    return embedding, names
+    layer = torch.nn.Linear(8, 4, bias = False)
+    layer.weight_shape = torch.nn.Parameter(torch.tensor([4, 8]), requires_grad = False)
+    root = torch.nn.ModuleList([layer])
+    root.config = types.SimpleNamespace(
+        quantization_config = {"quant_method": "compressed-tensors", "format": "pack-quantized"}
+    )
+    assert _prepare_compressed_tensors_full_finetuning(root) == 1
+    return layer, {"weight_shape"}
 
 
-@pytest.mark.parametrize("make", [_gguf_linear, _compressed_tensors_embedding])
-def test_packed_weights_in_buffers_are_left_out(make):
+@pytest.mark.parametrize("sync", ["0", "1"])
+@pytest.mark.parametrize("make", [_gguf_linear, _compressed_tensors_full_finetuning])
+def test_fixed_buffers_are_left_out_unless_frozen_weights_are_synced(monkeypatch, make, sync):
     from unsloth.models.loader_utils import _exclude_rope_inv_freq_from_ddp
 
+    monkeypatch.setenv("UNSLOTH_DDP_SYNC_FROZEN", sync)
     layer, names = make()
     assert names <= {name for name, _ in layer.named_buffers()}
     model = _exclude_rope_inv_freq_from_ddp(_Model(layer))
-    ignored = set(model._ddp_params_and_buffers_to_ignore)
-    assert {f"layer.{name}" for name in names} <= ignored
+    ignored = set(getattr(model, "_ddp_params_and_buffers_to_ignore", ()))
+    found = {f"layer.{name}" for name in names} & ignored
+    assert len(found) == (len(names) if sync == "0" else 0)
     assert "running_mean" not in ignored  # this one changes
 
 
@@ -73,6 +78,7 @@ def test_expert_masters_are_not_sent_and_the_ranks_agree(places):
         WORLD_SIZE = "2",
         LOCAL_WORLD_SIZE = "2",
         CUDA_VISIBLE_DEVICES = "",
+        UNSLOTH_DDP_SYNC_FROZEN = "0",
         PYTHONPATH = os.pathsep.join([ROOT, os.environ.get("PYTHONPATH", "")]),
     )
     ranks = [
