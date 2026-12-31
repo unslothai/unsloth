@@ -536,7 +536,7 @@ def _comfy_settings(graph: Any) -> dict[str, Any]:
             "steps": (inputs_of(sampler.get("sigmas")) or {}).get("steps"),
         }
     positive, negative = sampler.get("positive"), sampler.get("negative")
-    if isinstance(embeds := sampler.get("text_embeds"), list) and embeds:
+    if isinstance(embeds := source(sampler.get("text_embeds")), list) and embeds:
         # One output that carries both texts.
         positive, negative = embeds, [embeds[0], 1]
     guidance = value(sampler.get("cfg"), ("cfg", "value"))

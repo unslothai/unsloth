@@ -231,7 +231,8 @@ def test_what_does_not_come_over_is_told_beside_the_settings(client):
     ]
 
 
-def test_one_output_with_both_texts():
+@pytest.mark.parametrize("switched", [False, True])
+def test_one_output_with_both_texts(switched):
     graph = {
         "1": _node("WanVideoTextEncode", positive_prompt = "a fox", negative_prompt = "blurry"),
         "2": _node("WanVideoSampler", text_embeds = ["1", 0], model = ["3", 0], cfg = 6),
@@ -239,6 +240,9 @@ def test_one_output_with_both_texts():
         "4": _node("WanVideoLoraSelect", lora = "style.safetensors", prev_lora = ["5", 0]),
         "5": _node("WanVideoLoraSelect", lora = "fast.safetensors"),
     }
+    if switched:
+        graph["6"] = _node("ComfySwitchNode", switch = True, on_true = ["1", 0], on_false = ["7", 0])
+        graph["2"]["inputs"]["text_embeds"] = ["6", 0]
     found = video_metadata._comfy_settings(graph)
     assert [found[k] for k in ("prompt", "negative_prompt", "model")] == [
         *("a fox", "blurry", "wan.safetensors")
