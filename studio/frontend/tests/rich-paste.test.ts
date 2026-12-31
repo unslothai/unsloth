@@ -39,9 +39,9 @@ function clipboard(html: string, plain: string, types: string[] = ["text/html", 
   };
 }
 
-function katex(expression: PasteNode, visible: string, tex?: string) {
+function katex(expression: PasteNode, visible: string, tex?: string, attrs: Record<string, string> = {}) {
   const annotation = tex ? [el("annotation", { encoding: "application/x-tex" }, tex)] : [];
-  const math = el("math", el("semantics", el("mrow", expression), ...annotation));
+  const math = el("math", attrs, el("semantics", el("mrow", expression), ...annotation));
   return el(
     "span", { class: "katex" },
     el("span", { class: "katex-mathml" }, math),
@@ -104,15 +104,27 @@ test("everyday KaTeX formulas paste once when Chromium drops the TeX", () => {
   assert.equal(htmlNodeToMarkdown(katex(matrix, "1")), "11");
 });
 
-test("KaTeX set braces, underscores and binomials keep their meaning without the TeX", () => {
+test("KaTeX words, set braces, dollars and binomials keep their meaning without the TeX", () => {
+  const mi = (value: string) => el("mi", value);
   const mo = (value: string) => el("mo", value);
-  const set = el("mrow", mo("{"), el("mn", "1"), mo(","), el("mn", "2"), mo("}"));
-  assert.equal(htmlNodeToMarkdown(katex(set, "{1,2}")), "$\\{1,2\\}$");
+  const row = (...parts: PasteNode[]) => el("mrow", ...parts);
+  const square = (base: PasteNode) => el("msup", base, el("mn", "2"));
+  const choose = el("mfrac", { linethickness: "0px" }, mi("n"), mi("k"));
+  for (const [shown, math] of [
+    ["{1,2}", row(mo("{"), el("mn", "1"), mo(","), el("mn", "2"), mo("}"))],
+    ["$x^{2}∈\\{1\\}$", row(square(mi("x")), mo("∈"), mo("{"), el("mn", "1"), mo("}"))],
+    ["$\\operatorname{sin}x^{2}$", row(mi("sin"), mo("\u2061"), square(mi("x")))],
+    ["$\\text{my\\_var is }x^{2}$", row(el("mtext", "my_var is "), square(mi("x")))],
+    ["$\\textdollar 5x^{2}$", row(mi("$"), el("mn", "5"), square(mi("x")))],
+    ["$({n \\atop k})$", row(mo("("), choose, mo(")"))],
+  ] as const) assert.equal(htmlNodeToMarkdown(katex(math, "drawn")), shown);
+});
+
+test("KaTeX TeX with a dollar or a display equation still renders after a paste", () => {
   const square = el("msup", el("mi", "x"), el("mn", "2"));
-  const named = el("mrow", el("mtext", "my_var"), mo("\\"), square);
-  assert.equal(htmlNodeToMarkdown(katex(named, "drawn")), "$my\\_var\\backslash x^{2}$");
-  const choose = el("mfrac", { linethickness: "0px" }, el("mi", "n"), el("mi", "k"));
-  assert.equal(htmlNodeToMarkdown(katex(el("mrow", mo("("), choose, mo(")")), "drawn")), "$({n \\atop k})$");
+  assert.equal(htmlNodeToMarkdown(katex(square, "drawn", "\\$5x^2")), "$\\textdollar 5x^2$");
+  const equation = katex(square, "drawn", "x^2\\tag{1}", { display: "block" });
+  assert.equal(htmlNodeToMarkdown(el("p", "So ", equation, " holds")), "So\n\n$$\nx^2\\tag{1}\n$$\n\nholds");
 });
 
 test("partial KaTeX and unrelated spans still use normal rich paste", () => {

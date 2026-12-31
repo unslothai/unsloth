@@ -304,22 +304,27 @@ function resolve(node: PasteNode, parent: Ctx): Ctx {
   return space === parent.space ? parent : { ...parent, space };
 }
 
-// Chromium can omit the TeX annotation. Only reconstruct MathML shapes whose
-// grouping we can preserve, so a power or fraction never becomes "12".
-function simpleMath(node: PasteNode): string | null {
+// Chromium drops the TeX from a copy. A formula in one row is read as shown, and
+// powers and fractions are rebuilt; null for any shape that would change meaning.
+function mathText(node: PasteNode, asShown: boolean): string | null {
   const tag = node.nodeName.toUpperCase();
   const parts = elements(node);
   if (tag === "MSPACE") return " ";
   if (/^M(?:N|I|O|TEXT)$/.test(tag)) {
     if (parts.length) return null;
-    const literal = text(node).replaceAll("\u2212", "-").replaceAll("\u2061", " ");
-    return literal.replaceAll("\\", "\\backslash ").replace(/[%#&$_{}]/g, "\\$&");
+    const shown = text(node).replaceAll("\u2212", "-").replaceAll("\u2061", asShown ? " " : "");
+    if (asShown || !shown.trim()) return shown;
+    if (/[\\^~]/.test(shown)) return null;
+    const tex = shown.replace(/[%#&_{}]/g, "\\$&").replaceAll("$", "\\textdollar ");
+    if (tag === "MTEXT") return `\\text{${tex}}`;
+    return tag === "MI" && /^\p{L}{2}/u.test(shown) ? `\\operatorname{${tex}}` : tex;
   }
-  const inner = parts.map(simpleMath);
+  const inner = parts.map((part) => mathText(part, asShown));
   if (inner.includes(null)) return null;
-  const [left, right, power] = inner as string[];
   if (tag === "MROW" || tag === "MSTYLE") return inner.join("");
+  if (asShown) return null;
   if (tag === "MSQRT") return `\\sqrt{${inner.join("")}}`;
+  const [left, right, power] = inner as string[];
   if (!left || !right) return null;
   // A binomial is a fraction without a bar.
   if (tag === "MFRAC" && Number.parseFloat(attr(node, "linethickness")) === 0) return `{${left} \\atop ${right}}`;
@@ -345,11 +350,13 @@ function katex(node: PasteNode): string | null {
   const tex = annotation?.nodeName.toUpperCase() === "ANNOTATION" && attr(annotation, "encoding") === "application/x-tex"
     ? text(annotation).trim()
     : "";
-  const value = tex || simpleMath(expression)?.trim();
-  if (!value) return null;
   // As when an answer is copied: simple formulas as shown, the rest as TeX.
-  const shown = tex || value.replace(/\\([%#&$])/g, "$1");
-  return /[\^_\\{]/.test(shown) ? `$${value}$` : shown;
+  const shown = tex ? !/[\^_\\{]/.test(tex) && tex : mathText(expression, true)?.trim();
+  if (shown) return shown;
+  // Even an escaped dollar would end the formula.
+  const value = tex ? tex.replaceAll("\\$", "\\textdollar ") : mathText(expression, false)?.trim();
+  if (!value) return null;
+  return attr(math, "display") === "block" ? `\n\n$$\n${value}\n$$\n\n` : `$${value}$`;
 }
 
 function convert(node: PasteNode, parent: Ctx): string {
