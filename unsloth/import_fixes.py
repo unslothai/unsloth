@@ -12978,7 +12978,10 @@ def patch_peft_weight_converter_compatibility():
         return
 
     _patch_peft_moe_target_conversion(twc)
+    _patch_peft_weight_converter_init(twc)
 
+
+def _patch_peft_weight_converter_init(twc):
     if getattr(twc, "_unsloth_weight_converter_compat_patch", False):
         return
 
@@ -13845,6 +13848,8 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             return _retarget_numbered_experts(peft_config, model, numbered)
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
+        if isinstance(before, str) and not hasattr(twc, "_resolve_string_target_modules"):
+            return  # PEFT 0.19 would turn the pattern into a set of its characters
         given = {
             key: copy.copy(getattr(peft_config, key, None))
             for key in ("target_modules", "target_parameters", "rank_pattern", "alpha_pattern")

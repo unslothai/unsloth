@@ -12,7 +12,6 @@ import importlib.machinery
 import importlib.util
 import inspect
 import json
-import shutil
 import math
 import sys
 import types
@@ -463,25 +462,46 @@ def test_is_cosmos3_listing(listing, expected):
     assert vc3.is_cosmos3_listing(iter(sorted(listing))) is expected
 
 
-@pytest.mark.parametrize("repo", [NANO, EDGE])
+@pytest.mark.parametrize("repo", [NANO, EDGE, NANO_FP8, EDGE_FP8])
 def test_the_download_plan_stages_every_component_the_pipeline_reads(tmp_path, repo):
     # The root modular_model_index.json once made the planner read it as H3's layout and drop text_tokenizer/.
     planned = _planned_files(repo)
     assert "model_index.json" in planned
     for folder in ("scheduler/", "text_tokenizer/", "transformer/", "vae/"):
-        wanted = {name for name in _listing(repo) if name.startswith(folder)}
+        # modelopt_state.pth is training state.
+        wanted = {n for n in _listing(repo) if n.startswith(folder) and not n.endswith(".pth")}
         assert wanted and wanted <= set(planned), folder
     root = _write_planned_tree(tmp_path / "snapshot", repo)
     assert local_pipeline_components_are_complete(root, "model_index.json")
-    # sound_tokenizer is passed as None, so diffusers' hub-id load skips it too; vision_encoder it still demands.
-    assert not any(name.startswith("sound_tokenizer/") for name in planned)
-    vision = {name for name in _listing(repo) if name.startswith("vision_encoder/")}
-    assert vision <= set(planned)
-    for unused in ("sound_tokenizer", "vision_encoder"):
-        shutil.rmtree(root / unused, ignore_errors = True)
-    assert local_pipeline_components_are_complete(root, "model_index.json")
+    # The video pipeline opens neither; the vision encoder alone is about 1 GB.
+    assert any(name.startswith("vision_encoder/") for name in _listing(repo))
+    assert not any(name.startswith(("sound_tokenizer/", "vision_encoder/")) for name in planned)
     _write_json(root / "sound_tokenizer" / "config.json", {})
     assert local_pipeline_components_are_complete(root, "model_index.json")
+
+
+@pytest.mark.parametrize("repo", [NANO, EDGE, NANO_FP8, EDGE_FP8])
+@pytest.mark.parametrize("network", ["offline", "lost"])
+def test_a_planned_download_loads_without_the_hub(tmp_path, monkeypatch, repo, network):
+    """By Hub id, diffusers refuses it: the cached file list names the vision encoder."""
+    import huggingface_hub
+    from core.inference import diffusion
+
+    monkeypatch.setattr(diffusion, "hub_cache_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
+    commit = _pinned(repo)[0]
+    folder = tmp_path / f"models--{repo.replace('/', '--')}"
+    snapshot = _write_planned_tree(folder / "snapshots" / commit, repo)
+    (folder / "refs").mkdir()
+    (folder / "refs" / "main").write_text(commit)
+
+    def _no_route(*_args, **_kwargs):
+        raise ConnectionError("no route to the Hub")
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", _no_route)
+    offline = network == "offline"
+    found = VideoBackend()._predownload_base(repo, None, "pipeline", local_files_only = offline)
+    assert found == str(snapshot)
 
 
 class _FakeScheduler:
