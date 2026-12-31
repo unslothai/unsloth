@@ -746,7 +746,8 @@ def test_more_layers_in_ram_for_a_larger_batch(
 
 
 @pytest.mark.parametrize(
-    "why", ["out of memory", "slower", "rows", "field", "second run", "joined"]
+    "why",
+    ["out of memory", "slower", "rows", "field", "refused", "second run", "little room", "joined"],
 )
 def test_layers_return_when_the_larger_batch_does_not_come(room, tmp_path, monkeypatch, why):
     """They would stay in RAM for the whole run, which main's plan runs with fewer."""
@@ -771,20 +772,31 @@ def test_layers_return_when_the_larger_batch_does_not_come(room, tmp_path, monke
 
     step, model, swap = [0], _model(), Swap()
     model._unsloth_offload_layers_auto = 2
-    monkeypatch.setattr(
-        merge,
-        "_usable",
-        lambda model, layers: {torch.device("cpu"): (96 + 2 * len(swap.indices)) * GIB},
-    )
+    left = [0]
+
+    def usable(model, layers):
+        free = 80 + left[0] if left[0] else 96 + 2 * len(swap.indices)
+        return dict.fromkeys((torch.device("cpu"), torch.device("cuda:0")), free * GIB)
+
+    monkeypatch.setattr(merge, "_usable", usable)
 
     class Counts(transformers.TrainerCallback):
         def on_step_end(self, args, state, control, **kwargs):
             step[0] = state.global_step
 
-    real = merge._run_group
-    if why == "out of memory":
+    real, fits = merge._run_group, merge._fitting_size
+    if why in ("out of memory", "little room"):
+
+        def fail(*args):
+            left[0] = 3 if why == "little room" else 0
+            raise torch.OutOfMemoryError("CUDA out of memory")
+
+        monkeypatch.setattr(merge, "_run_group", fail)
+    elif why == "refused":
         monkeypatch.setattr(
-            merge, "_run_group", lambda *a: (_ for _ in ()).throw(torch.OutOfMemoryError("CUDA"))
+            merge,
+            "_fitting_size",
+            lambda *args: (0, GIB) if len(swap.indices) > 2 else fits(*args),
         )
     elif why == "slower":
 
@@ -811,10 +823,23 @@ def test_layers_return_when_the_larger_batch_does_not_come(room, tmp_path, monke
         monkeypatch.setattr(merge, "_blocker", lambda *args: "a reason")
         _train(tmp_path, True, monkeypatch, model = model, swap = swap, **kwargs)
     assert swap.indices == [0, 1, 2, 3]
-    first = {"out of memory": 1, "slower": 1, "rows": 4, "field": 4, "second run": 0}.get(why)
-    # Both layers at once, and never again. An evaluation must not send them to RAM.
-    assert back == ([] if first is None else [(first, {"cuda:0": 4 * GIB})])
+    first = {"rows": 4, "field": 4, "refused": 0, "second run": 0, "joined": None}.get(why, 1)
+    # Both layers at once, or what the free memory holds beside a step, and never again.
+    room = 3 if why == "little room" else 4
+    assert back == ([] if first is None else [(first, {"cuda:0": room * GIB})])
+    # An evaluation must not send them to RAM.
     assert not swap.__dict__.get("_host_promoted")
+
+
+@pytest.mark.parametrize("done", [False, True])
+def test_the_failed_batch_does_not_count_as_the_peak(monkeypatch, done):
+    """The second step's peak decides which layers return to the GPU: the failed batch had filled it."""
+    seen = []
+    monkeypatch.setattr(merge, "_cards", lambda state: ["cuda:0"])
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", seen.append)
+    state = {"swapper": _Swap(), "planned": ({"tokens": 8, "done": done}, 4)}
+    merge._apart_again(types.SimpleNamespace(), state, {"counters": {}}, _model())
+    assert seen == ([] if done else ["cuda:0"])
 
 
 def test_no_layers_move_beyond_the_free_ram(room, tmp_path, monkeypatch):

@@ -500,20 +500,30 @@ def _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
     return True
 
 
-def _moved_layers_back(swapper):
+def _moved_layers_back(trainer, state, swapper):
     """Without the larger batch, the layers that made room for it return to the GPU, where the plan had them."""
     moved = None if swapper is None else swapper.__dict__.pop(_MOVED, None)
     if moved is None:
         return
     _empty_cache()
     try:
+        from ._layer_major_ga import _block_swap_layers
+
+        model = trainer.model
+        layers, _ = _block_swap_layers(model)
         blocks, room = dict(zip(swapper.indices, swapper.blocks)), {}
         for i in moved["layers"]:
             for device, nbytes in blocks[i].sizes.items():
                 room[device] = room.get(device, 0) + nbytes
         back = getattr(swapper, "_host_vram_promoted_bytes", 0)
         kept = list(swapper.__dict__.get("_host_promoted") or ())
-        swapper.promote_host_to_vram({device: n - back for device, n in room.items() if n > back})
+        # All of them where the memory free now holds them beside a step, else as many as fit.
+        need, free = _step_bytes(trainer, model, max(1, state["size"])), _usable(model, layers)
+        room = {
+            device: min(n - back, free.get(torch.device(device), 0) - need)
+            for device, n in room.items()
+        }
+        swapper.promote_host_to_vram({device: n for device, n in room.items() if n > 0})
         # An evaluation sends promoted layers to RAM for its own room. The plan counted these on the GPU then too.
         swapper.__dict__["_host_promoted"] = kept
     except Exception as error:
@@ -671,10 +681,10 @@ def _plan_step(trainer, samples, items):
     state["step"], swapper = None, state.get("swapper")
     if state["size"] and _moved_for_nothing(swapper):
         state["size"] = swapper.__dict__[_MOVED]["size"]
-        _moved_layers_back(swapper)
+        _moved_layers_back(trainer, state, swapper)
     if not state["size"]:
         _own_room_again(state)
-        _moved_layers_back(swapper)
+        _moved_layers_back(trainer, state, swapper)
     if not state["size"] and "planned" in state:
         _layers_back_for_apart(trainer, state)
     if not state["size"] or len(samples) < 2:
