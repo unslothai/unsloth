@@ -13,7 +13,9 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 registerBundlerResolver();
 installLocalStorageFake();
 Object.assign((globalThis.window as { location: object }).location, { href: "http://localhost/" });
-const { fallbackTitleFromUserText } = await import("../src/features/chat/utils/chat-title.ts");
+const { answeringCheckpoint, fallbackTitleFromUserText, titleCheckpoint } = await import(
+  "../src/features/chat/utils/chat-title.ts"
+);
 const { attachmentsSample } = await import("../src/features/chat/utils/pasted-text.ts");
 
 type Args = [string | undefined, unknown, Record<string, unknown>, boolean];
@@ -63,8 +65,8 @@ async function titled(
       return generated;
     },
     attachmentsSample,
-    answeringCheckpoint: (custom?: { answeredBy?: string }) => custom?.answeredBy ?? null,
-    titleCheckpoint: (answeredBy: string | null, loaded: string) => answeredBy ?? loaded,
+    answeringCheckpoint,
+    titleCheckpoint,
     inflightTitleByKey: new Set(),
     pairId: undefined,
   };
@@ -105,12 +107,12 @@ const untitled = { cast: [], title: "New Chat" };
 
 test("an ordinary chat is titled from its first question and the first reply after it", async () => {
   const reply = said("assistant", "A lock.");
-  Object.assign(reply.metadata.custom, { answeredBy: "answering-model" });
+  Object.assign(reply.metadata.custom, { responseDetails: { modelId: "external::conn-a::m" } });
   const chat = [said("assistant", "Welcome."), said("user", "What is a mutex?"), reply, said("assistant", "More.")];
   const { title, asked } = await titled(chat, { ...untitled, autoTitle: true, generated: "Mutex" });
   assert.equal(title, "Mutex");
   assert.deepEqual(asked, [
-    { checkpoint: "answering-model", userText: "What is a mutex?", assistantText: "A lock." },
+    { checkpoint: "external::conn-a::m", userText: "What is a mutex?", assistantText: "A lock." },
   ]);
 });
 
