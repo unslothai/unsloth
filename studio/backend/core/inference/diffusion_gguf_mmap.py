@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import errno
 import functools
 import inspect
 import os
@@ -122,6 +123,72 @@ def _threaded_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = True):
     return parsed_parameters
 
 
+def _open_mapped(reader_cls: Any, path: Any) -> tuple[Any, Any]:
+    """(reader, None), or (read-only reader, the file's bytes) when Linux refuses the map for its size."""
+    try:
+        # "c" = MAP_PRIVATE: writable views, the file is never written.
+        return reader_cls(path, "c"), None
+    except OSError as exc:
+        if exc.errno != errno.ENOMEM or sys.platform != "linux":
+            raise
+    import torch
+    from utils.large_file_maps import private_view
+
+    with open(path, "rb") as handle:
+        view = private_view(handle.fileno(), os.path.getsize(path))
+    return reader_cls(path, "r"), torch.frombuffer(view, dtype = torch.uint8)
+
+
+def _cast_mib(path: Any, dtype: Any) -> int:
+    """RAM that diffusers' conversion of unquantized tensors of another type than ``dtype`` takes."""
+    import gguf
+    import torch
+
+    kinds = gguf.GGMLQuantizationType
+    held = {kinds.F16: torch.float16, kinds.F32: torch.float32}
+    if hasattr(kinds, "BF16"):
+        held[kinds.BF16] = torch.bfloat16
+    reader, _whole = _open_mapped(gguf.GGUFReader, path)
+    count = sum(
+        int(t.n_elements) for t in reader.tensors if held.get(t.tensor_type, dtype) != dtype
+    )
+    return count * dtype.itemsize >> 20
+
+
+def refuse_cast_without_ram(path: Any, dtype: Any) -> None:
+    """The weights of an F16 file leave the file for RAM; Linux ends the whole server when they do not fit.
+
+    No reserve: a load that got through before is never refused."""
+    from .diffusion_memory import linux_host_room_mib
+
+    try:
+        room = linux_host_room_mib() if gguf_mmap_enabled() else None
+        if room is None or sum(room) >= os.path.getsize(path) >> 20:
+            return
+        need = _cast_mib(path, dtype)
+        better = "The BF16 file of the same model" if "bfloat16" in str(dtype) else "A Q8_0 file"
+    except Exception:  # noqa: BLE001 - uncounted: the load goes on and reports what is wrong
+        return
+    if sum(room) >= need:
+        return
+    from .diffusion_batched import HostMemoryLoadError
+
+    raise HostMemoryLoadError(
+        f"{os.path.basename(str(path))} needs {need / 1024:.1f} GB of free system memory, because its weights are "
+        f"converted while it loads, and {sum(room) / 1024:.1f} GB are free with swap. {better} is not converted and needs less."
+    )
+
+
+def _from_uncounted(whole: Any, tensor: Any) -> Any:
+    import numpy as np
+    import torch
+
+    data = tensor.data
+    start = int(tensor.data_offset)
+    dtype = torch.from_numpy(np.empty(0, dtype = data.dtype)).dtype
+    return whole[start : start + int(data.nbytes)].view(dtype).reshape(tuple(data.shape))
+
+
 def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = True):
     stock = _STATE.get("stock")
     if not gguf_mmap_enabled() and stock is not None:
@@ -131,8 +198,7 @@ def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = True):
     from diffusers.quantizers.gguf.utils import GGUFParameter
     from gguf import GGUFReader
 
-    # "c" = MAP_PRIVATE: writable views, the file is never written.
-    reader = GGUFReader(gguf_checkpoint_path, "c")
+    reader, uncounted = _open_mapped(GGUFReader, gguf_checkpoint_path)
     parsed_parameters = _empty_state_dict(reader)
     if not return_tensors and hasattr(parsed_parameters, "metadata"):
         return parsed_parameters
@@ -147,7 +213,11 @@ def _mapped_load_gguf_checkpoint(gguf_checkpoint_path, return_tensors = True):
         is_gguf_quant = quant_type not in unquantized and not is_bf16
         if is_gguf_quant:
             _check_quant_type(name, quant_type)
-        weights = torch.from_numpy(tensor.data)
+        weights = (
+            torch.from_numpy(tensor.data)
+            if uncounted is None
+            else _from_uncounted(uncounted, tensor)
+        )
         if is_bf16:
             weights = weights.view(torch.bfloat16)
         nbytes += int(tensor.data.nbytes)

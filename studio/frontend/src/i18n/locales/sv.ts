@@ -3547,18 +3547,20 @@ export const sv = {
         descriptionCpu:
           "Lätt installation (GGUF). Ingen GPU som stöds hittades, så den fullständiga installationen lägger till träning på CPU:n.",
         action: "Uppgradera till fullständig installation",
+        enableFast: "Aktivera snabb generering",
         confirmTitle: "PyTorch behöver installeras",
         confirmDescription:
-          "Träning, export, video och snabb bildgenerering behöver PyTorch, som tar 5 GB diskutrymme.",
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme.",
         confirmDescriptionCpu:
           "Träning på den här datorns CPU behöver PyTorch, som tar 5 GB diskutrymme. Det går mycket långsammare än på ett grafikkort.",
         runCommand: "Avsluta Unsloth och kör sedan detta på datorn där det är installerat:",
         modelTitle: "Den här modellen behöver PyTorch",
-        modelDescription: "PyTorch tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
+        modelDescription:
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
         modelDescriptionNoGguf:
-          "PyTorch tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
+          "4x snabbare video- och bildgenerering, träning och export behöver PyTorch, som tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
         useGguf: "Använd GGUF",
-        installPyTorch: "Installera PyTorch",
+        install: "Installera",
         keywords:
           "full install upgrade installationstyp fullständig installation uppgradera endast chatt chat only gguf add training träning träna train fine-tune pytorch torch export video bildgenerering safetensors",
       },
@@ -6113,6 +6115,7 @@ export const sv = {
         "Dropout-sannolikhet för LoRA-lager som minskar överanpassning.",
       visionLayers: "Bildlager",
       languageLayers: "Språklager",
+      audioLayers: "Ljudlager",
       attentionModules: "Uppmärksamhetsmoduler",
       mlpModules: "MLP-moduler",
       targetModules: "Målmoduler",
@@ -6275,6 +6278,10 @@ export const sv = {
         preferencePromptLength: "Den maximala promptlängden måste vara kortare än kontextlängden.",
         embeddingLearningRateRange:
           "Ange en inlärningshastighet för inbäddning som är större än 0 och mindre än 1.",
+        audioLoraTargetRequired:
+          "Inget att träna. Slå på språk- eller ljudlager, och uppmärksamhets- eller MLP-moduler.",
+        imageLoraTargetRequired:
+          "Inget att träna. Slå på bild- eller språklager, och uppmärksamhets- eller MLP-moduler.",
         cptLoraTargetRequired:
           "Välj minst en projektionsmodul, till exempel q_proj. embed_tokens och lm_head tränas tillsammans med LoRA, inte på egen hand.",
         decisionColumnsMissing:

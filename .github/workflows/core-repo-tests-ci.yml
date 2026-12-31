@@ -33,6 +33,7 @@ on:
       - 'studio/install_manifest.py'
       - 'studio/launchd/**'
       - 'studio/systemd/**'
+      - 'studio/backend/core/training/audio_lora.py'
       - 'studio/backend/vendor/laya/**'
       - 'studio/backend/utils/bnb_stand_in.py'
       - 'studio/backend/utils/datasets/online_tokenization.py'
@@ -65,6 +66,7 @@ on:
       - 'studio/install_manifest.py'
       - 'studio/launchd/**'
       - 'studio/systemd/**'
+      - 'studio/backend/core/training/audio_lora.py'
       - 'studio/backend/vendor/laya/**'
       - 'studio/backend/utils/bnb_stand_in.py'
       - 'studio/backend/utils/datasets/online_tokenization.py'
@@ -298,6 +300,9 @@ jobs:
               tests/kaggle
               tests/test_cpu*.py
               tests/test_m[!u]*.py
+              tests/test_bl*[!o].py
+              tests/test_bl*[!o]o.py
+              tests/test_bnb*.py
               --deselect tests/test_model_registry.py::test_model_registration
               --deselect tests/test_model_registry.py::test_all_model_registration
               --deselect tests/kaggle/test_studio_gpu_harness.py
@@ -305,6 +310,7 @@ jobs:
               --deselect tests/kaggle/test_studio_tabs.py
               --deselect tests/test_cpu_backend_init.py
               --deselect tests/test_managed_tools_master_root.py
+              --deselect tests/test_moe_pp_composed_trainers_gloo.py
           # Gloo files d/i/m/s/u run here, rest in distributed-cpu-ci.yml; slow first so light fill other workers.
           - shard: rest-2
             selection: >-
@@ -346,21 +352,18 @@ jobs:
               tests/test_lor*[!o].py
               tests/test_gc_skip_auto_dist_c*.py
               tests/test_pyt*.py
-          # About a fifth of each of the four above.
           - shard: rest-5
             selection: >-
               tests/test_int*.py
-              tests/test_bl*[!o].py
-              tests/test_bl*[!o]o.py
               tests/test_laz*.py
               tests/test_rl*[!o].py
               tests/test_to*.py
-              tests/test_bnb*.py
               tests/test_qat*.py
               tests/test_dp*.py
               tests/test_gra*.py
               tests/test_w*.py
               tests/test_y*.py
+              tests/test_moe_pp_composed_trainers_gloo.py
               --deselect tests/test_torch_config_guard.py
               --deselect tests/test_windows_no_sentencepiece.py
     steps: &shard_steps

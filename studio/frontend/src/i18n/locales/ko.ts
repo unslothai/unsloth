@@ -3372,17 +3372,17 @@ export const ko = {
         descriptionCpu:
           "가벼운 설치(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
         action: "전체 설치로 업그레이드",
+        enableFast: "빠른 생성 켜기",
         confirmTitle: "PyTorch를 설치해야 합니다",
-        confirmDescription:
-          "학습, 내보내기, 동영상, 빠른 이미지 생성에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
+        confirmDescription: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
         confirmDescriptionCpu:
           "이 컴퓨터의 CPU로 학습하려면 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 그래픽 카드보다 훨씬 느립니다.",
         runCommand: "Unsloth를 종료한 다음 설치된 컴퓨터에서 다음 명령을 실행하세요:",
         modelTitle: "이 모델에는 PyTorch가 필요합니다",
-        modelDescription: "PyTorch는 디스크 공간 5 GB를 사용합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
-        modelDescriptionNoGguf: "PyTorch는 디스크 공간 5 GB를 사용합니다. 이 모델에는 GGUF 버전이 없습니다.",
+        modelDescription: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
+        modelDescriptionNoGguf: "4배 빠른 동영상 및 이미지 생성, 학습, 내보내기에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 이 모델에는 GGUF 버전이 없습니다.",
         useGguf: "GGUF 사용",
-        installPyTorch: "PyTorch 설치",
+        install: "설치",
         keywords:
           "full install upgrade 설치 유형 전체 설치 업그레이드 채팅 전용 chat only gguf add training 학습 훈련 train fine-tune pytorch torch 내보내기 동영상 이미지 생성 safetensors",
       },
@@ -5880,6 +5880,7 @@ export const ko = {
         "과적합을 줄이기 위한 LoRA 레이어의 드롭아웃 확률입니다.",
       visionLayers: "비전 레이어",
       languageLayers: "언어 레이어",
+      audioLayers: "오디오 레이어",
       attentionModules: "어텐션 모듈",
       mlpModules: "MLP 모듈",
       targetModules: "대상 모듈",
@@ -6066,6 +6067,10 @@ export const ko = {
         preferencePromptLength: "최대 프롬프트 길이는 컨텍스트 길이보다 짧아야 합니다.",
         embeddingLearningRateRange:
           "0보다 크고 1보다 작은 임베딩 학습률을 입력하세요.",
+        audioLoraTargetRequired:
+          "학습할 대상이 없습니다. 언어 또는 오디오 레이어와 어텐션 또는 MLP 모듈을 켜세요.",
+        imageLoraTargetRequired:
+          "학습할 대상이 없습니다. 비전 또는 언어 레이어와 어텐션 또는 MLP 모듈을 켜세요.",
         cptLoraTargetRequired:
           "q_proj 같은 프로젝션 모듈을 하나 이상 선택하세요. embed_tokens와 lm_head는 LoRA와 함께 학습되며 단독으로는 학습되지 않습니다.",
         decisionColumnsMissing:

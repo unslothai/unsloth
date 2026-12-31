@@ -3430,19 +3430,20 @@ export const es = {
         descriptionCpu:
           "Instalación ligera (GGUF). No se ha encontrado una GPU compatible, así que la instalación completa añade entrenamiento en la CPU.",
         action: "Actualizar a la instalación completa",
+        enableFast: "Activar generación rápida",
         confirmTitle: "Hay que instalar PyTorch",
         confirmDescription:
-          "El entrenamiento, la exportación, el vídeo y la generación rápida de imágenes necesitan PyTorch, que ocupa 5 GB de espacio en disco.",
+          "La generación de vídeo e imágenes 4 veces más rápida, el entrenamiento y la exportación necesitan PyTorch, que ocupa 5 GB de espacio en disco.",
         confirmDescriptionCpu:
           "El entrenamiento en la CPU de este ordenador necesita PyTorch, que ocupa 5 GB de espacio en disco. Es mucho más lento que en una tarjeta gráfica.",
         runCommand: "Cierra Unsloth y después ejecuta esto en el ordenador donde está instalado:",
         modelTitle: "Este modelo necesita PyTorch",
         modelDescription:
-          "PyTorch ocupa 5 GB de espacio en disco. La versión GGUF funciona sin él.",
+          "La generación de vídeo e imágenes 4 veces más rápida, el entrenamiento y la exportación necesitan PyTorch, que ocupa 5 GB de espacio en disco. La versión GGUF funciona sin él.",
         modelDescriptionNoGguf:
-          "PyTorch ocupa 5 GB de espacio en disco. Este modelo no tiene versión GGUF.",
+          "La generación de vídeo e imágenes 4 veces más rápida, el entrenamiento y la exportación necesitan PyTorch, que ocupa 5 GB de espacio en disco. Este modelo no tiene versión GGUF.",
         useGguf: "Usar GGUF",
-        installPyTorch: "Instalar PyTorch",
+        install: "Instalar",
         keywords:
           "full install upgrade tipo de instalación instalación completa actualizar solo chat chat only gguf add training entrenamiento entrenar train fine-tune pytorch torch exportar vídeo generación de imágenes safetensors",
       },
@@ -5981,6 +5982,7 @@ export const es = {
         "Probabilidad de dropout para las capas de LoRA para reducir el sobreajuste.",
       visionLayers: "Capas de visión",
       languageLayers: "Capas de lenguaje",
+      audioLayers: "Capas de audio",
       attentionModules: "Módulos de atención",
       mlpModules: "Módulos MLP",
       targetModules: "Módulos objetivo",
@@ -6160,6 +6162,10 @@ export const es = {
         preferencePromptLength: "La longitud máxima del prompt debe ser menor que la longitud de contexto.",
         embeddingLearningRateRange:
           "Introduce una tasa de aprendizaje de embeddings mayor que 0 y menor que 1.",
+        audioLoraTargetRequired:
+          "No hay nada que entrenar. Activa las capas de lenguaje o de audio, y los módulos de atención o MLP.",
+        imageLoraTargetRequired:
+          "No hay nada que entrenar. Activa las capas de visión o de lenguaje, y los módulos de atención o MLP.",
         cptLoraTargetRequired:
           "Selecciona al menos un módulo de proyección, como q_proj. embed_tokens y lm_head se entrenan junto con LoRA, no por sí solos.",
         decisionColumnsMissing:

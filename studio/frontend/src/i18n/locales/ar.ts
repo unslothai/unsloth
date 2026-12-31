@@ -3397,18 +3397,20 @@ export const ar = {
         descriptionCpu:
           "تثبيت خفيف (GGUF). لم يُعثر على وحدة معالجة رسومات مدعومة، لذا يضيف التثبيت الكامل التدريب على المعالج المركزي.",
         action: "الترقية إلى التثبيت الكامل",
+        enableFast: "تفعيل التوليد السريع",
         confirmTitle: "يجب تثبيت PyTorch",
         confirmDescription:
-          "يتطلب التدريب والتصدير والفيديو وتوليد الصور السريع PyTorch، الذي يحتاج إلى مساحة 5 غيغابايت على القرص.",
+          "يتطلب توليد الفيديو والصور بسرعة 4 أضعاف والتدريب والتصدير PyTorch، الذي يحتاج إلى مساحة 5 غيغابايت على القرص.",
         confirmDescriptionCpu:
           "يتطلب التدريب على معالج هذا الكمبيوتر PyTorch، الذي يحتاج إلى مساحة 5 غيغابايت على القرص. وهو أبطأ بكثير من بطاقة الرسومات.",
         runCommand: "أغلق Unsloth، ثم شغّل هذا الأمر على الكمبيوتر المثبَّت عليه:",
         modelTitle: "يتطلب هذا النموذج PyTorch",
-        modelDescription: "يشغل PyTorch مساحة 5 غيغابايت على القرص. يعمل إصدار GGUF بدونه.",
+        modelDescription:
+          "يتطلب توليد الفيديو والصور بسرعة 4 أضعاف والتدريب والتصدير PyTorch، الذي يحتاج إلى مساحة 5 غيغابايت على القرص. يعمل إصدار GGUF بدونه.",
         modelDescriptionNoGguf:
-          "يشغل PyTorch مساحة 5 غيغابايت على القرص. لا يتوفر إصدار GGUF لهذا النموذج.",
+          "يتطلب توليد الفيديو والصور بسرعة 4 أضعاف والتدريب والتصدير PyTorch، الذي يحتاج إلى مساحة 5 غيغابايت على القرص. لا يتوفر إصدار GGUF لهذا النموذج.",
         useGguf: "استخدام GGUF",
-        installPyTorch: "تثبيت PyTorch",
+        install: "تثبيت",
         keywords:
           "full install upgrade نوع التثبيت التثبيت الكامل ترقية دردشة فقط chat only gguf add training تدريب train fine-tune pytorch torch تصدير فيديو توليد الصور safetensors",
       },
@@ -5916,6 +5918,7 @@ export const ar = {
         "احتمال Dropout لطبقات LoRA لتقليل فرط التخصيص.",
       visionLayers: "طبقات الرؤية",
       languageLayers: "طبقات اللغة",
+      audioLayers: "طبقات الصوت",
       attentionModules: "وحدات الانتباه",
       mlpModules: "وحدات MLP",
       targetModules: "الوحدات المستهدفة",
@@ -6092,6 +6095,10 @@ export const ar = {
         preferencePromptLength: "يجب أن يكون الطول الأقصى للموجّه أقصر من طول السياق.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
+        audioLoraTargetRequired:
+          "لا يوجد ما يُدرَّب. فعّل طبقات اللغة أو الصوت، ووحدات الانتباه أو وحدات MLP.",
+        imageLoraTargetRequired:
+          "لا يوجد ما يُدرَّب. فعّل طبقات الرؤية أو اللغة، ووحدات الانتباه أو وحدات MLP.",
         cptLoraTargetRequired:
           "حدد وحدة إسقاط واحدة على الأقل، مثل q_proj. يتدرب embed_tokens وlm_head مع LoRA، وليس بمفردهما.",
         decisionColumnsMissing:

@@ -181,12 +181,19 @@ export function engineWeightsPrompt(
   return Boolean(status?.loaded && isNativeEngineStatus(status) && status.parses_prompt_attention !== false);
 }
 
+/** A bitsandbytes name keeps the spelling the model list uses. */
+export function storedPrecisionLabel(value: string | null | undefined): string | null {
+  if (!value) return null;
+  return value.startsWith("bnb-") ? value : value.toUpperCase();
+}
+
 export function denseTransformerBuildLabel(status: {
   model_kind?: string | null;
   dtype?: string | null;
+  transformer_stored_precision?: string | null;
 }): string {
   if (status.model_kind === "gguf" || status.dtype === "gguf") return "GGUF (as-is)";
-  return denseDtypeLabel(status.dtype);
+  return storedPrecisionLabel(status.transformer_stored_precision) ?? denseDtypeLabel(status.dtype);
 }
 
 /** The name of the precision that runs: INT8 and FP8 are the build Studio lists as Fast FP8. */
@@ -209,6 +216,7 @@ export function loadedTransformerPrecisionLabel(status: {
   dtype?: string | null;
   gguf_variant?: string | null;
   resolved?: Record<string, ResolvedControl> | null;
+  transformer_stored_precision?: string | null;
 } | null | undefined): string | null {
   if (!status?.loaded) return null;
   const engaged = engagedQuantLabel(status);
@@ -216,7 +224,7 @@ export function loadedTransformerPrecisionLabel(status: {
   if (status.model_kind === "gguf" || status.dtype === "gguf") {
     return status.gguf_variant ? `GGUF · ${status.gguf_variant}` : "GGUF";
   }
-  return denseDtypeLabel(status.dtype);
+  return storedPrecisionLabel(status.transformer_stored_precision) ?? denseDtypeLabel(status.dtype);
 }
 
 function denseDtypeLabel(dtype: string | null | undefined): string {
@@ -229,8 +237,12 @@ function denseDtypeLabel(dtype: string | null | undefined): string {
 }
 
 /** "gguf" means as stored, not BF16: sd.cpp has no runtime TE quant. */
-export function denseTextEncoderBuildLabel(status: { dtype?: string | null }): string {
-  return status.dtype === "gguf" ? "As in checkpoint" : denseDtypeLabel(status.dtype);
+export function denseTextEncoderBuildLabel(status: {
+  dtype?: string | null;
+  text_encoder_stored_precision?: string | null;
+}): string {
+  if (status.dtype === "gguf") return "As in checkpoint";
+  return storedPrecisionLabel(status.text_encoder_stored_precision) ?? denseDtypeLabel(status.dtype);
 }
 
 const DENOISER_PLACEMENTS: Record<string, { label: string; detail: string }> = {

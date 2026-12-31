@@ -3365,17 +3365,17 @@ export const ja = {
         descriptionCpu:
           "軽量インストール (GGUF)。対応 GPU が見つからないため、フルインストールでは CPU でのトレーニングが追加されます。",
         action: "フルインストールにアップグレード",
+        enableFast: "高速生成を有効にする",
         confirmTitle: "PyTorch のインストールが必要です",
-        confirmDescription:
-          "トレーニング、エクスポート、動画、高速な画像生成には PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
+        confirmDescription: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。",
         confirmDescriptionCpu:
           "このコンピュータの CPU でのトレーニングには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。グラフィックカードよりもかなり遅くなります。",
         runCommand: "Unsloth を終了し、インストール先のコンピューターで次のコマンドを実行してください:",
         modelTitle: "このモデルには PyTorch が必要です",
-        modelDescription: "PyTorch は 5 GB のディスク容量を使います。GGUF 版は PyTorch なしで動作します。",
-        modelDescriptionNoGguf: "PyTorch は 5 GB のディスク容量を使います。このモデルに GGUF 版はありません。",
+        modelDescription: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。GGUF 版は PyTorch なしで動作します。",
+        modelDescriptionNoGguf: "4 倍高速な動画・画像生成、トレーニング、エクスポートには PyTorch が必要です。PyTorch には 5 GB のディスク容量が必要です。このモデルに GGUF 版はありません。",
         useGguf: "GGUF を使う",
-        installPyTorch: "PyTorch をインストール",
+        install: "インストール",
         keywords:
           "full install upgrade インストールの種類 フルインストール アップグレード チャット専用 chat only gguf add training トレーニング 学習 train fine-tune pytorch torch エクスポート 動画 画像生成 safetensors",
       },
@@ -5854,6 +5854,7 @@ export const ja = {
       dropoutTooltip: "過学習を抑えるための LoRA レイヤーのドロップアウト確率。",
       visionLayers: "ビジョンレイヤー",
       languageLayers: "言語レイヤー",
+      audioLayers: "音声レイヤー",
       attentionModules: "Attention モジュール",
       mlpModules: "MLP モジュール",
       targetModules: "ターゲットモジュール",
@@ -6033,6 +6034,10 @@ export const ja = {
         preferencePromptLength: "最大プロンプト長はコンテキスト長より短くしてください。",
         embeddingLearningRateRange:
           "0 より大きく 1 より小さい埋め込み学習率を入力してください。",
+        audioLoraTargetRequired:
+          "学習する対象がありません。言語レイヤーまたは音声レイヤーと、Attention モジュールまたは MLP モジュールをオンにしてください。",
+        imageLoraTargetRequired:
+          "学習する対象がありません。ビジョンレイヤーまたは言語レイヤーと、Attention モジュールまたは MLP モジュールをオンにしてください。",
         cptLoraTargetRequired:
           "q_proj などのプロジェクションモジュールを 1 つ以上選択してください。embed_tokens と lm_head は LoRA と一緒に学習され、単独では学習できません。",
         decisionColumnsMissing:

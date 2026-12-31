@@ -72,8 +72,6 @@ def test_after_an_int8_load_the_settings_that_need_the_16_bit_weights_lack_them(
     root, hosted = cache
     _snapshot(root, KLEIN)
     hosted.append("int8")
-    assert not _image_lacks()
-    assert not _image_lacks(speed_mode = "eager")
     assert _image_lacks(**settings)
     folder = root / f"models--{KLEIN.replace('/', '--')}" / "snapshots" / COMMIT
     (folder / "transformer/diffusion_pytorch_model.safetensors").write_bytes(b"x")
@@ -92,13 +90,37 @@ def test_balanced_takes_the_int8_file_where_the_load_streams_it(cache, monkeypat
     assert not _image_lacks(memory_mode = "balanced")
 
 
-def test_a_named_precision_needs_its_own_file_or_the_16_bit_weights(cache):
+def test_a_named_precision_needs_its_own_file_or_the_16_bit_weights(cache, monkeypatch):
     root, hosted = cache
     _snapshot(root, KLEIN)
     hosted.append("int8")
+    monkeypatch.setattr(
+        diffusion_module.DiffusionBackend,
+        "_pipeline_planned_denoiser_scheme",
+        lambda self, fam, **kw: kw["transformer_quant"],
+    )
     assert not _image_lacks(transformer_quant = "int8")
     assert _image_lacks(transformer_quant = "fp8")
     assert _image_lacks(transformer_quant = "none")
+
+
+@pytest.mark.parametrize("quant", [None, "int8"])
+@pytest.mark.parametrize("planned, lacks", [("int8", False), (None, True), ("fp8", True)])
+def test_with_a_lora_the_loads_own_plan_decides(cache, monkeypatch, quant, planned, lacks):
+    root, hosted = cache
+    _snapshot(root, KLEIN)
+    hosted.append("int8")
+    asked = []
+    monkeypatch.setattr(
+        diffusion_module.DiffusionBackend,
+        "_pipeline_planned_denoiser_scheme",
+        lambda self, fam, **kw: asked.append((kw["loras"], kw["local_files_only"])) or planned,
+    )
+    monkeypatch.setattr(
+        diffusion_module, "fp16_card_hosted_int8_planned_scheme", lambda *_a, **_kw: None
+    )
+    assert _image_lacks(transformer_quant = quant, loras = [("sketch", 1.0)]) is lacks
+    assert asked == [([("sketch", 1.0)], True)]
 
 
 def test_a_float16_card_reads_the_int8_file_for_an_int8_pick_under_any_memory_setting(
@@ -111,7 +133,9 @@ def test_a_float16_card_reads_the_int8_file_for_an_int8_pick_under_any_memory_se
     monkeypatch.setattr(
         diffusion_module,
         "fp16_card_hosted_int8_planned_scheme",
-        lambda fam, target, quant, **kw: asked.append(quant) or "int8",
+        lambda fam, target, quant, **kw: (
+            asked.append(quant) or (None if quant is None and kw["forces_offload"] else "int8")
+        ),
     )
     assert not _image_lacks(transformer_quant = "int8", memory_mode = "low_vram")
     assert asked == ["int8"]
@@ -139,6 +163,28 @@ def test_doubt_leaves_the_load_as_it_was(cache, tmp_path):
     assert not _image_lacks()
     assert not _image_lacks(kind = "gguf")
     assert not _image_lacks(transformer_prequant_path = "/models/own.safetensors")
+
+
+def test_a_precision_chosen_for_a_gguf_needs_the_hosted_file_or_the_full_weights(cache):
+    root, hosted = cache
+    folder = _snapshot(root, KLEIN)
+
+    def lacks(quant, **more):
+        return _image_lacks(
+            kind = "gguf",
+            base_repo = KLEIN,
+            gguf_filename = "flux-2-klein-4b-Q4_K_M.gguf",
+            transformer_quant = quant,
+            **more,
+        )
+
+    assert not lacks("auto") and not lacks("none")
+    assert lacks("int8") and lacks("fp8")
+    hosted.append("int8")
+    assert not lacks("int8") and lacks("fp8")
+    assert lacks("int8", loras = [("a/lora", 1.0)])
+    (folder / "transformer/diffusion_pytorch_model.safetensors").write_bytes(b"x")
+    assert not lacks("fp8") and not lacks("int8", loras = [("a/lora", 1.0)])
 
 
 def test_a_video_model_needs_both_of_its_denoisers(cache):
@@ -303,4 +349,34 @@ def test_an_answer_nobody_can_give_leaves_the_load_as_it_was(route, monkeypatch)
     for cls in base:
         monkeypatch.setattr(cls, "asked", broken, raising = False)
     answer, _backend = load()
+    assert answer.status_code == 200, answer.text
+
+
+def test_a_precision_too_large_for_the_card_is_refused_before_anything_goes(
+    image_client, monkeypatch
+):
+    evicted: list = []
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    monkeypatch.setitem(gpu_arbiter._EVICTORS, gpu_arbiter.CHAT, lambda: evicted.append(True))
+    backend = _backend(_FakeBackend, lacks = False)
+    monkeypatch.setattr(diffusion_module, "get_diffusion_backend", lambda: backend)
+    body = {
+        "model_path": "unsloth/Z-Image-GGUF",
+        "gguf_filename": "z-image-Q4_K_M.gguf",
+        "transformer_quant": "int8",
+    }
+    asked: list = []
+    said = "transformer_quant='int8' could not be used: too large. Set Precision to Auto."
+
+    def refusal(fam, repo_id, **pick):
+        asked.append({**pick, "repo_id": repo_id})
+        return said
+
+    backend.precision_refusal_before_unload = refusal
+    answer = image_client.post("/api/inference/images/load", json = body)
+    assert answer.status_code == 409 and answer.json()["detail"] == said
+    assert evicted == [] and not getattr(backend, "last_load_kwargs", None)
+    assert asked[0]["gguf_filename"] == body["gguf_filename"] and asked[0]["kind"] == "gguf"
+    backend.precision_refusal_before_unload = lambda *a, **k: None
+    answer = image_client.post("/api/inference/images/load", json = body)
     assert answer.status_code == 200, answer.text

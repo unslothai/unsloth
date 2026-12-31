@@ -164,6 +164,8 @@ class LoadRequest(BaseModel):
         "'vllm' and 'sglang' require an installed optional engine.",
     )
     model_path: str = Field(..., description = "Model identifier or local path")
+    # Sent as Manual without a layer count and planned as Auto.
+    _planned_from_manual: bool = PrivateAttr(default = False)
     _gguf_companion_roots: tuple[str, ...] = PrivateAttr(default = ())
     # `()` also means "do not widen", so this marks unset vs explicitly empty.
     _gguf_companion_roots_set: bool = PrivateAttr(default = False)
@@ -587,8 +589,9 @@ class LoadRequest(BaseModel):
             "selects GPUs and caps context to fit VRAM. 'manual': you own the "
             "offload. Leave gpu_layers at -1 (Auto) to hand memory management to "
             "llama.cpp's --fit (no device masking, no context auto-reduce, no "
-            "gpu-layer/tensor-split planning); set gpu_layers >= 0 to pin layers "
-            "and n_cpu_moe yourself (--fit off), with tensor_parallel still "
+            "gpu-layer/tensor-split planning), which uses every GPU; with one GPU, or "
+            "one picked, such a load is planned as 'auto'. Set gpu_layers >= 0 to pin "
+            "layers and n_cpu_moe yourself (--fit off), with tensor_parallel still "
             "applying (split by free VRAM unless tensor_split is set, no planner). "
             "Ignored for non-GGUF."
         ),
@@ -600,7 +603,8 @@ class LoadRequest(BaseModel):
             "Manual mode only: number of layers to offload to the GPU "
             "(--gpu-layers, with --fit off). A value >= the model's layer count "
             "offloads all of them. -1 = Auto: hand layer + context sizing to "
-            "llama.cpp's --fit. Ignored unless gpu_memory_mode is 'manual'."
+            "llama.cpp's --fit, or with one GPU plan as gpu_memory_mode 'auto'. "
+            "Ignored unless gpu_memory_mode is 'manual'."
         ),
     )
     cpu_fallback: bool = Field(
@@ -851,6 +855,7 @@ class ValidateModelRequest(BaseModel):
     )
     engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
+    _planned_from_manual = PrivateAttr(default = False)
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
     _strip_named_quant = model_validator(mode = "after")(strip_named_quant)
@@ -893,7 +898,8 @@ class ValidateModelRequest(BaseModel):
         description = (
             "GGUF GPU-memory strategy intended for the follow-up load. Manual "
             "placement bypasses the training coexistence estimate: Auto layers "
-            "delegate fitting to llama.cpp, while explicit layers are user-owned."
+            "delegate fitting to llama.cpp, while explicit layers are user-owned. With "
+            "one GPU, Auto layers are planned as 'auto' and get its estimate."
         ),
     )
     gpu_layers: int = Field(
@@ -2933,6 +2939,15 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
             "every GGUF request to manual / zero layers / no split / no MoE before the "
             "duplicate-load comparators run. Placement cannot tell two requests apart "
             "here. None on a backend too old to report it."
+        ),
+    )
+    gpu_card_count: Optional[int] = Field(
+        None,
+        description = (
+            "GPUs a load with these gpu_ids could be placed on, not the ones it uses: the "
+            "picked ones, else all, without an integrated GPU beside a discrete one. With "
+            "one, manual without gpu_layers is planned as 'auto'. None when unknown, or "
+            "when UNSLOTH_PLAN_MANUAL_AUTO_LAYERS turns that off."
         ),
     )
     audio_probe_pending: bool = Field(
@@ -6034,7 +6049,9 @@ class DiffusionGenerateRequest(BaseModel):
 
     prompt: str = Field(..., min_length = 1, description = "Text prompt")
     negative_prompt: Optional[str] = Field(
-        None, description = "What to avoid (if the model supports it)"
+        None,
+        description = "What to avoid (if the model supports it). Omitted: the model's own text "
+        "(default_negative_prompt of the status), if it has one. An empty string: none.",
     )
     width: int = Field(
         1024,
@@ -6164,6 +6181,11 @@ class DiffusionGenerateRequest(BaseModel):
         description = "The picture before notes were drawn on it or its canvas was enlarged, kept as the original "
         "when init_image is not it. Unused with source_image_id.",
     )
+    init_has_marks: bool = Field(
+        False,
+        description = "init_image is the picture in source_image_id or source_image with notes drawn on it. Marks "
+        "the model copies into its result are replaced with that picture's own pixels.",
+    )
     temporary_chat: Optional[str] = Field(
         None,
         max_length = 128,
@@ -6221,7 +6243,8 @@ class DiffusionGenerateRequest(BaseModel):
     snapback: Optional[bool] = Field(
         None,
         description = "Edit workflow: put the original pixels back where the picture barely changed. Leave it off "
-        "for edits meant to change the whole picture's color or light.",
+        "for edits meant to change the whole picture's color or light. Omitted, only models made for it "
+        "(Ideogram 4.6) do this, when the output has the source's size.",
     )
     connection_options: Optional[Dict[str, str]] = Field(
         None,
@@ -7202,6 +7225,7 @@ class RemoteImageConditioning(BaseModel):
     unified_edit: bool = False
     multi_image_edit: bool = False
     localized_edit_modes: list[Literal["annotate", "paint", "mask"]] = Field(default_factory = list)
+    restores_unchanged_areas: bool = False
     notes: list[str] = Field(default_factory = list, max_length = 10)
 
     @model_validator(mode = "before")
@@ -7230,6 +7254,8 @@ class RemoteImageModel(BaseModel):
     max_images: int = Field(1, ge = 1, le = 32)
     supports_negative_prompt: bool = False
     negative_prompt_min_guidance: Optional[float] = None
+    default_negative_prompt: Optional[str] = Field(None, max_length = 20000)
+    default_negative_prompt_workflows: list[str] = Field(default_factory = list, max_length = 32)
     supports_guidance: bool = True
     supports_inpaint_only_masked: bool = False
     prompt_hint: Optional[str] = Field(None, max_length = 1000)
@@ -7495,6 +7521,15 @@ class DiffusionStatusResponse(BaseModel):
         description = "Transformer quant engaged on the dense fast path: int8 | fp8 | "
         "nvfp4 | mxfp8 | null (null = the GGUF transformer was loaded)",
     )
+    transformer_stored_precision: Optional[str] = Field(
+        None,
+        description = "Precision a pre-quantized checkpoint is published in (bnb-4bit, fp8, ...), "
+        "or null for a dense or GGUF one. `dtype` is the compute dtype.",
+    )
+    text_encoder_stored_precision: Optional[str] = Field(
+        None,
+        description = "bnb-4bit or bnb-8bit when the loaded text encoder is a pre-quantized one, else null.",
+    )
     transformer_quant_backend: Optional[str] = Field(
         None,
         description = "Which NVFP4 kernel path the loaded DiT actually runs: flashinfer | "
@@ -7659,6 +7694,15 @@ class DiffusionStatusResponse(BaseModel):
         description = "The guidance Unsloth passes a negative prompt above (1 for classifier-free guidance, 0 "
         "for Z-Image and Krea 2 on diffusers); null when guidance does not gate it. Drives the Negative prompt hint.",
     )
+    default_negative_prompt: Optional[str] = Field(
+        None,
+        description = "The negative prompt a guided request gets when it names none, or null for no text",
+    )
+    default_negative_prompt_workflows: list[str] = Field(
+        default_factory = list,
+        description = "The workflows that get default_negative_prompt; `hires` stands for Hires fix. Every other "
+        "request that names no negative prompt runs without one.",
+    )
     supports_guidance: bool = Field(
         True,
         description = "Whether the loaded model reads the guidance value on this engine (drives the Guidance "
@@ -7781,6 +7825,14 @@ class DiffusionInferenceInfo(BaseModel):
     )
 
 
+class ImageModelToolsRequest(BaseModel):
+    repo_ids: List[Annotated[str, Field(max_length = 512)]] = Field(..., max_length = 1000)
+
+
+class ImageModelToolsResponse(BaseModel):
+    models: Dict[str, List[str]]
+
+
 class DiffusionInferenceInfoResponse(BaseModel):
     """Static per-family footprint summary for the Advanced Dtype tradeoff (GET
     /api/inference/images/info). Hardware-independent: no GPU probing, so it is served
@@ -7854,7 +7906,9 @@ class ImageGenerationRequest(BaseModel):
         "each image derives its own seed from it.",
     )
     negative_prompt: Optional[str] = Field(
-        None, description = "[x-unsloth] What to avoid, on models that take a negative prompt."
+        None,
+        description = "[x-unsloth] What to avoid, on models that take a negative prompt. Omitted: the model's own "
+        "text, if it has one. An empty string: none.",
     )
     loras: Optional[list[LoraSpec]] = Field(
         None,
@@ -8654,7 +8708,9 @@ class VideoJobCreateRequest(BaseModel):
         "it on the job.",
     )
     negative_prompt: Optional[str] = Field(
-        None, description = "What the video should avoid, on models that take a negative prompt."
+        None,
+        description = "What the video should avoid, on models that take a negative prompt. Omitted: the text the "
+        "model's makers recommend, if there is one. An empty string: none.",
     )
     steps: Optional[int] = Field(
         None, ge = 1, le = 100, description = "Number of denoising steps (default per model)."
@@ -9059,7 +9115,9 @@ class VideoGenerateRequest(BaseModel):
 
     prompt: str = Field(..., min_length = 1, description = "Text prompt")
     negative_prompt: Optional[str] = Field(
-        None, description = "What to avoid (if the model supports it)"
+        None,
+        description = "What to avoid (if the model supports it). Omitted: the model's own text "
+        "(defaults.negative_prompt of GET /video/status), if it has one. An empty string: none.",
     )
     generator: Optional[str] = Field(
         None,
@@ -9578,6 +9636,10 @@ class VideoGenerationDefaults(BaseModel):
 
     steps: int = Field(..., description = "Default denoising steps")
     guidance: float = Field(..., description = "Default guidance scale")
+    negative_prompt: Optional[str] = Field(
+        None,
+        description = "The negative prompt a guided request gets when it names none, or null for no text",
+    )
     fixed_recipe: bool = Field(
         False,
         description = "Whether every clip runs at these steps and guidance, whatever a request asks",
@@ -9798,6 +9860,15 @@ class VideoStatusResponse(BaseModel):
         description = "Dense transformer quant engaged on a pipeline load: int8 | fp8 | nvfp4 | "
         "mxfp8 | null (null = the DiT(s) run at their loaded bf16 precision). For a dual-expert "
         "MoE family both experts share the reported scheme.",
+    )
+    transformer_stored_precision: Optional[str] = Field(
+        None,
+        description = "Precision a pre-quantized checkpoint is published in (bnb-4bit, fp8, ...), "
+        "or null for a dense or GGUF one. `dtype` is the compute dtype.",
+    )
+    text_encoder_stored_precision: Optional[str] = Field(
+        None,
+        description = "bnb-4bit or bnb-8bit when the loaded text encoder is a pre-quantized one, else null.",
     )
     transformer_quant_backend: Optional[str] = Field(
         None,

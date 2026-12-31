@@ -3926,6 +3926,8 @@ def _tp_lora_first(self, base, W, x, bias, rows):
         shard.weight = W
         shard.compute_dtype = getattr(base, "compute_dtype", None)
         shard.compute_type_is_set = getattr(base, "compute_type_is_set", False)
+        if compiling and x.dtype is torch.float32 is shard.compute_dtype:
+            x2 = x.reshape(-1, x.shape[-1])  # multiplied in float32, as on one GPU
         add = _nf4_lora_add(shard, x2)
     elif (
         _is_float8_linear(base)
@@ -9178,7 +9180,8 @@ def _tp_length_grouped_sampler_class(base):
     if cls is None:
 
         def set_epoch(self, epoch):
-            self.epoch = int(epoch)
+            # Never back: Accelerate < 1.15 sends set_epoch(0) late.
+            self.epoch = max(int(epoch), self.epoch)
 
         def __iter__(self):
             self.generator = torch.Generator().manual_seed(self.seed + self.epoch)
@@ -9219,9 +9222,9 @@ def _tp_forward_set_epoch(data_loader):
     rebalance = getattr(trainer_pt_utils, "BatchRebalanceSampler", None)
     targets, monotone = [], True
     for x in (inner, getattr(inner, "sampler", None)):
-        if getattr(type(x), "_unsloth_tp_epoch_seeded", False) or (
-            rebalance is not None and type(x) is rebalance
-        ):
+        if getattr(type(x), "_unsloth_tp_epoch_seeded", False):
+            targets.append(x.set_epoch)
+        elif rebalance is not None and type(x) is rebalance:
             targets.append(x.set_epoch)
             monotone = False
         elif _tp_repeat_sampler_hook(x) is not None:
@@ -9407,6 +9410,11 @@ def _tp_repeated_rows(data_loader, dp_size, split_batches):
     )
 
 
+def _cp_trainer_sizes_the_rows(trainer):
+    from .pp_native import is_pipeline_parallel
+    return _env_data_layout() is not None and not is_pipeline_parallel(trainer.model)
+
+
 def _tp_own_rollouts(trainer):
     rollout = getattr(trainer, "rollout_func", None)
     if rollout is not None:
@@ -9426,7 +9434,7 @@ def _tp_refuse_split_groups(trainer, dp_size):
         or not num_generations
         or not steps
         or _tp_own_rollouts(trainer)
-        or _env_data_layout() is not None
+        or _cp_trainer_sizes_the_rows(trainer)
     ):
         return
     rows = (getattr(trainer, "_train_batch_size", None) or args.per_device_train_batch_size) * steps
@@ -9455,7 +9463,7 @@ def _tp_grpo_eval_batch(
             c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
         )
         or _tp_own_rollouts(trainer)  # also vLLM's, until _tp_share_vllm ran
-        or _env_data_layout() is not None
+        or _cp_trainer_sizes_the_rows(trainer)
     ):
         return
     generations = (
@@ -10439,9 +10447,11 @@ def _tp_load_from_checkpoint(
     _release_inference_replica(self.model, target)
     payload = _tp_resume_payload(self, resume_from_checkpoint)
     if payload is _PORTABLE:
-        from .portable_resume import portable_load_weights
+        from .portable_resume import portable_load_weights, rescored_reference
 
-        n = portable_load_weights(target, resume_from_checkpoint)
+        best = self.__dict__.get("_unsloth_tp_best_load")
+        with contextlib.nullcontext() if best else rescored_reference(self):
+            n = portable_load_weights(target, resume_from_checkpoint)
         _print_rank0(
             f"Unsloth: parallel resume: every rank took its slices of {n} trainable tensors from "
             f"{resume_from_checkpoint}'s 1-GPU adapter."
@@ -10455,6 +10465,9 @@ def _tp_load_from_checkpoint(
             if p.requires_grad and p is not copy:
                 local = p._local_tensor if _is_dtensor(p) else p
                 local.copy_(payload["trainables"][name].to(local.device))
+    if not self.__dict__.get("_unsloth_tp_best_load"):
+        from .portable_resume import restore_reference_adapter
+        restore_reference_adapter(self, resume_from_checkpoint)
     _print_rank0(
         f"Unsloth: tensor parallel resume: every rank restored its local shards from {resume_from_checkpoint}."
     )
@@ -10535,6 +10548,9 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
         from .portable_resume import remap_scheduler_state
         state = local if local is not None else _resume_torch_load(path)
         self.lr_scheduler.load_state_dict(remap_scheduler_state(self.optimizer, state))
+    from .portable_resume import load_entropy_control
+
+    load_entropy_control(self, checkpoint)
     self.__dict__.pop("_unsloth_tp_resume", None)
     return None
 
@@ -10646,7 +10662,8 @@ def _forward_weights_router_aux(owner):
                 break
             if fn not in seen:
                 seen.append(fn)
-                if "unsloth_ga_scale_aux_loss" in code.co_names:
+                # Without a GPU Zoo's forward is a closure: the name is in co_freevars.
+                if "unsloth_ga_scale_aux_loss" in code.co_names + code.co_freevars:
                     return True
                 scope = getattr(fn, "__globals__", None) or {}
                 if depth > 0:

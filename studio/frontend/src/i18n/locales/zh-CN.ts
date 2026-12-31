@@ -3353,15 +3353,16 @@ export const zhCN = {
         descriptionCpu:
           "轻量安装 (GGUF)。未找到受支持的 GPU，因此完整安装会添加 CPU 训练。",
         action: "升级到完整安装",
+        enableFast: "启用快速生成",
         confirmTitle: "需要安装 PyTorch",
-        confirmDescription: "训练、导出、视频和快速图像生成需要 PyTorch，它需要 5 GB 磁盘空间。",
+        confirmDescription: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。",
         confirmDescriptionCpu: "在这台电脑的 CPU 上训练需要 PyTorch，它需要 5 GB 磁盘空间。速度比显卡慢得多。",
         runCommand: "退出 Unsloth，然后在安装它的电脑上运行：",
         modelTitle: "此模型需要 PyTorch",
-        modelDescription: "PyTorch 占用 5 GB 磁盘空间。GGUF 版本无需 PyTorch 即可运行。",
-        modelDescriptionNoGguf: "PyTorch 占用 5 GB 磁盘空间。此模型没有 GGUF 版本。",
+        modelDescription: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。GGUF 版本无需 PyTorch 即可运行。",
+        modelDescriptionNoGguf: "4 倍速的视频和图像生成、训练和导出需要 PyTorch，它需要 5 GB 磁盘空间。此模型没有 GGUF 版本。",
         useGguf: "使用 GGUF",
-        installPyTorch: "安装 PyTorch",
+        install: "安装",
         keywords:
           "full install upgrade 安装类型 完整安装 升级 仅聊天 chat only gguf add training 训练 微调 train fine-tune pytorch torch 导出 视频 图像生成 safetensors",
       },
@@ -5802,6 +5803,7 @@ export const zhCN = {
       dropoutTooltip: "LoRA 层的 dropout 概率，用于减少过拟合。",
       visionLayers: "视觉层",
       languageLayers: "语言层",
+      audioLayers: "音频层",
       attentionModules: "注意力模块",
       mlpModules: "MLP 模块",
       targetModules: "目标模块",
@@ -5980,6 +5982,10 @@ export const zhCN = {
         preferencePromptLength: "最大提示长度必须小于上下文长度。",
         embeddingLearningRateRange:
           "请输入大于 0 且小于 1 的 Embedding 学习率。",
+        audioLoraTargetRequired:
+          "没有可训练的内容。请开启语言层或音频层，以及注意力模块或 MLP 模块。",
+        imageLoraTargetRequired:
+          "没有可训练的内容。请开启视觉层或语言层，以及注意力模块或 MLP 模块。",
         cptLoraTargetRequired:
           "请至少选择一个投影模块，例如 q_proj。embed_tokens 和 lm_head 需要与 LoRA 一起训练，不能单独训练。",
         decisionColumnsMissing:

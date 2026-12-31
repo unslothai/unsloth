@@ -3595,19 +3595,20 @@ export const fa = {
         descriptionCpu:
           "نصب سبک (GGUF). هیچ GPU پشتیبانی‌شده‌ای پیدا نشد، بنابراین نصب کامل آموزش روی CPU را اضافه می‌کند.",
         action: "ارتقا به نصب کامل",
+        enableFast: "فعال کردن تولید سریع",
         confirmTitle: "PyTorch باید نصب شود",
         confirmDescription:
-          "آموزش، خروجی گرفتن، ویدیو و تولید سریع تصویر به PyTorch نیاز دارند که ۵ گیگابایت فضای دیسک می‌خواهد.",
+          "تولید ویدیو و تصویر با سرعت ۴ برابر، آموزش و خروجی گرفتن به PyTorch نیاز دارند که ۵ گیگابایت فضای دیسک می‌خواهد.",
         confirmDescriptionCpu:
           "آموزش روی پردازندهٔ این رایانه به PyTorch نیاز دارد که ۵ گیگابایت فضای دیسک می‌خواهد. بسیار کندتر از کارت گرافیک است.",
         runCommand: "از Unsloth خارج شوید و سپس این دستور را روی رایانه‌ای که روی آن نصب شده اجرا کنید:",
         modelTitle: "این مدل به PyTorch نیاز دارد",
         modelDescription:
-          "PyTorch به ۵ گیگابایت فضای دیسک نیاز دارد. نسخهٔ GGUF بدون آن کار می‌کند.",
+          "تولید ویدیو و تصویر با سرعت ۴ برابر، آموزش و خروجی گرفتن به PyTorch نیاز دارند که ۵ گیگابایت فضای دیسک می‌خواهد. نسخهٔ GGUF بدون آن کار می‌کند.",
         modelDescriptionNoGguf:
-          "PyTorch به ۵ گیگابایت فضای دیسک نیاز دارد. این مدل نسخهٔ GGUF ندارد.",
+          "تولید ویدیو و تصویر با سرعت ۴ برابر، آموزش و خروجی گرفتن به PyTorch نیاز دارند که ۵ گیگابایت فضای دیسک می‌خواهد. این مدل نسخهٔ GGUF ندارد.",
         useGguf: "استفاده از GGUF",
-        installPyTorch: "نصب PyTorch",
+        install: "نصب",
         keywords:
           "نصب کامل ارتقا نوع نصب فقط گفتگو افزودن آموزش تنظیم دقیق خروجی ویدیو تولید تصویر full install upgrade chat only gguf training fine-tune pytorch torch export video image generation safetensors",
       },
@@ -6208,6 +6209,7 @@ export const fa = {
       dropoutTooltip: "احتمال دراپ‌اوت برای لایه‌های LoRA جهت کاهش بیش‌برازش.",
       visionLayers: "لایه‌های بینایی",
       languageLayers: "لایه‌های زبانی",
+      audioLayers: "لایه‌های صوتی",
       attentionModules: "ماژول‌های توجه",
       mlpModules: "ماژول‌های MLP",
       targetModules: "ماژول‌های هدف",
@@ -6374,6 +6376,10 @@ export const fa = {
         preferencePromptLength: "حداکثر طول پرامپت باید از طول زمینه کوتاه‌تر باشد.",
         embeddingLearningRateRange:
           "نرخ یادگیری embedding را بزرگ‌تر از 0 و کوچک‌تر از 1 وارد کنید.",
+        audioLoraTargetRequired:
+          "چیزی برای آموزش نیست. لایه‌های زبانی یا صوتی، و ماژول‌های توجه یا MLP را روشن کنید.",
+        imageLoraTargetRequired:
+          "چیزی برای آموزش نیست. لایه‌های بینایی یا زبانی، و ماژول‌های توجه یا MLP را روشن کنید.",
         cptLoraTargetRequired:
           "دست‌کم یک ماژول projection، مانند q_proj، را انتخاب کنید. embed_tokens و lm_head همراه با LoRA آموزش می‌بینند، نه به‌تنهایی.",
         decisionColumnsMissing:

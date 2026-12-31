@@ -3614,19 +3614,20 @@ export const vi = {
         descriptionCpu:
           "Bản cài đặt nhẹ (GGUF). Không tìm thấy GPU được hỗ trợ, nên bản cài đặt đầy đủ bổ sung huấn luyện trên CPU.",
         action: "Nâng cấp lên bản cài đặt đầy đủ",
+        enableFast: "Bật tạo nhanh",
         confirmTitle: "Cần cài đặt PyTorch",
         confirmDescription:
-          "Huấn luyện, xuất, video và tạo ảnh nhanh cần PyTorch, vốn cần 5 GB dung lượng đĩa.",
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa.",
         confirmDescriptionCpu:
           "Huấn luyện trên CPU của máy tính này cần PyTorch, vốn cần 5 GB dung lượng đĩa. Cách này chậm hơn nhiều so với card đồ họa.",
         runCommand: "Thoát Unsloth, sau đó chạy lệnh này trên máy tính đã cài đặt:",
         modelTitle: "Mô hình này cần PyTorch",
         modelDescription:
-          "PyTorch chiếm 5 GB dung lượng đĩa. Bản GGUF chạy được mà không cần PyTorch.",
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa. Bản GGUF chạy được mà không cần PyTorch.",
         modelDescriptionNoGguf:
-          "PyTorch chiếm 5 GB dung lượng đĩa. Mô hình này không có bản GGUF.",
+          "Tạo video và ảnh nhanh gấp 4 lần, huấn luyện và xuất cần PyTorch, vốn cần 5 GB dung lượng đĩa. Mô hình này không có bản GGUF.",
         useGguf: "Dùng GGUF",
-        installPyTorch: "Cài đặt PyTorch",
+        install: "Cài đặt",
         keywords:
           "cài đặt đầy đủ nâng cấp loại cài đặt chỉ trò chuyện huấn luyện tinh chỉnh xuất tạo ảnh full install upgrade install type chat only gguf add training train fine-tune pytorch torch export video image generation safetensors",
       },
@@ -6228,6 +6229,7 @@ export const vi = {
       dropoutTooltip: "Xác suất dropout cho các lớp LoRA để giảm quá khớp.",
       visionLayers: "Lớp thị giác",
       languageLayers: "Lớp ngôn ngữ",
+      audioLayers: "Lớp âm thanh",
       attentionModules: "Mô-đun attention",
       mlpModules: "Mô-đun MLP",
       targetModules: "Mô-đun đích",
@@ -6393,6 +6395,10 @@ export const vi = {
         preferencePromptLength: "Độ dài prompt tối đa phải ngắn hơn độ dài ngữ cảnh.",
         embeddingLearningRateRange:
           "Hãy nhập tốc độ học embedding lớn hơn 0 và nhỏ hơn 1.",
+        audioLoraTargetRequired:
+          "Không có gì để huấn luyện. Bật lớp ngôn ngữ hoặc lớp âm thanh, và mô-đun attention hoặc MLP.",
+        imageLoraTargetRequired:
+          "Không có gì để huấn luyện. Bật lớp thị giác hoặc lớp ngôn ngữ, và mô-đun attention hoặc MLP.",
         cptLoraTargetRequired:
           "Hãy chọn ít nhất một mô-đun chiếu, chẳng hạn q_proj. embed_tokens và lm_head được huấn luyện cùng LoRA, không thể tự huấn luyện riêng.",
         decisionColumnsMissing:
