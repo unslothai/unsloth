@@ -501,12 +501,13 @@ def _default_packing_batch(
     batch_size,
     grad_accum,
     drop_last = False,
+    max_batch = None,
 ):
     """(batch size, gradient accumulation) for `rows` packed rows holding `documents` documents that keeps the
     documents per optimizer step near batch_size x grad_accum, or None when even 1 x 1 packs too many.
 
     Neither value grows, and the real (integer) optimizer steps per epoch drop by at most
-    `_DEFAULT_PACKING_MAX_FEWER_STEPS`."""
+    `_DEFAULT_PACKING_MAX_FEWER_STEPS`. Below `max_batch`, the accumulation may grow to make up for it."""
     if documents <= 0 or rows <= 0 or batch_size < 1 or grad_accum < 1:
         return None
     unpacked = _steps_per_epoch(documents, batch_size, grad_accum, drop_last)
@@ -514,8 +515,11 @@ def _default_packing_batch(
         batch_size * grad_accum * rows / documents
     )  # packed rows per step at the unpacked docs per step
     best = None
-    for new_batch in range(1, batch_size + 1):
-        for new_accum in range(1, grad_accum + 1):
+    if max_batch is None:
+        max_batch = batch_size
+    max_accum = max(grad_accum, batch_size * grad_accum // max_batch)
+    for new_batch in range(1, max_batch + 1):
+        for new_accum in range(1, max_accum + 1):
             steps = _steps_per_epoch(rows, new_batch, new_accum, drop_last)
             if steps < 1 or unpacked > _DEFAULT_PACKING_MAX_FEWER_STEPS * steps:
                 continue
@@ -524,6 +528,16 @@ def _default_packing_batch(
             if best is None or key < best[0]:
                 best = (key, (new_batch, new_accum))
     return None if best is None else best[1]
+
+
+def _packed_documents(packed, documents):
+    """How many of `documents` are in the packed rows: those with no trained token left were dropped before."""
+    if "seq_lengths" not in (getattr(packed, "column_names", None) or ()):
+        return documents
+    import pyarrow.compute as pc
+
+    lengths = packed.select_columns("seq_lengths").with_format("arrow")[:]["seq_lengths"]
+    return min(documents, pc.sum(pc.list_value_length(lengths)).as_py() or documents)
 
 
 def _restore_default_packing_batch(config):
@@ -653,9 +667,15 @@ def _guard_default_packing_steps(trainer):
             batch_size = int(config.per_device_train_batch_size)
             grad_accum = int(config.gradient_accumulation_steps)
             drop_last = bool(getattr(config, "dataloader_drop_last", False))
+            kept = _packed_documents(packed, documents)
         except Exception:
             return packed
         chosen = _default_packing_batch(documents, rows, batch_size, grad_accum, drop_last)
+        if chosen is not None and kept < documents:
+            chosen = _default_packing_batch(
+                kept, rows, batch_size, grad_accum, drop_last, max_batch = chosen[0]
+            )
+        documents = kept
         unpacked_steps = _steps_per_epoch(documents, batch_size, grad_accum, drop_last)
         if chosen is None:
             packed_steps = _steps_per_epoch(rows, batch_size, grad_accum, drop_last)
