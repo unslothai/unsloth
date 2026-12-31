@@ -21,8 +21,7 @@ export function splitProjectPath(path: string): { dir: string; name: string } {
     : { dir: trimmed.slice(0, slash), name: trimmed.slice(slash + 1) };
 }
 
-// Mirror core/project_files.py's name, path and subsequence ranking for Git
-// rows, including deleted paths which a directory search cannot return.
+// Ranks like core/project_files.py, whose folder search cannot return deleted paths.
 function pathRank(path: string, term: string): number {
   const subject = term.includes("/") ? path : splitProjectPath(path).name;
   if (subject === term) return 0;
