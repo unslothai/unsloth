@@ -6464,6 +6464,15 @@ class DiffusionGenerateRequest(BaseModel):
         return value
 
     @model_validator(mode = "after")
+    def _outpaint_has_its_pictures(self) -> "DiffusionGenerateRequest":
+        if self.workflow == "outpaint" and not (self.init_image and self.mask_image):
+            raise ValueError(
+                "workflow outpaint needs init_image, the picture with its padded border, and mask_image, "
+                "white where the border is"
+            )
+        return self
+
+    @model_validator(mode = "after")
     def _local_image_count(self) -> "DiffusionGenerateRequest":
         if not self.provider_id and len(self.reference_images or []) > MAX_REQUEST_IMAGES - 1:
             raise ValueError(

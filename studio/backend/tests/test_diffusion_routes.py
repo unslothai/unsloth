@@ -678,6 +678,19 @@ def test_generate_legacy_batch_still_records_the_base_seed_and_size(client):
     assert [i["batch_index"] for i in images] == [0, 1, 2]
 
 
+@pytest.mark.parametrize("endpoint", ["generate", "queue"])
+@pytest.mark.parametrize(
+    "given", [{}, {"init_image": "i"}, {"mask_image": "m"}, {"init_image": "i", "mask_image": ""}]
+)
+def test_outpaint_without_both_pictures_is_refused(client, endpoint, given):
+    response = client.post(
+        f"/api/inference/images/{endpoint}",
+        json = {"prompt": "a wider view", "workflow": "outpaint", **given},
+    )
+    assert response.status_code == 422
+    assert "outpaint needs init_image" in response.text
+
+
 def test_generate_request_rejects_zero_denoise_strength():
     # Strength 0 leaves zero denoising steps, which crashes or raises in pipelines.
     import pydantic
