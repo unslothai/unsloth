@@ -116,3 +116,11 @@ def test_the_saved_chats_keep_a_gib_of_ram(plans):
     assert kept == today
     new, today, _ = plans["prompt_cache_over_1_gib"]
     assert 1024 <= int(H.flag(new, "--cache-ram")) < int(H.flag(today, "--cache-ram"))
+
+
+def test_three_and_four_writing_chats_draft_one_token(plans):
+    """Timed on an RTX 5080 only."""
+    for name, (_, _, summary) in plans.items():
+        assert ("LLAMA_SPEC_DEPTH_LOAD=3:1" in summary) == name.startswith(
+            ("rtx5080", "prompt_cache_over")
+        ), name

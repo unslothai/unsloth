@@ -19950,6 +19950,18 @@ def _spec_verifies_three_rows(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     return depth == 2
 
 
+def _four_chats_draft_after_ngrams(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Two drafts of a separate MTP drafter behind n-gram drafts, four chats, all on the card."""
+    return (
+        _accumulated_spec_types(cmd, env) == {"ngram-mod", "draft-mtp"}
+        and bool(_extra_args_mtp_draft_path(cmd, env = env))
+        and _extra_args_n_parallel(cmd, env) == 4
+        and _spec_verifies_three_rows(cmd, env)
+        and "--spec-draft-adaptive" not in cmd
+        and _argv_fully_gpu_resident(cmd, env)
+    )
+
+
 _DFLASH_COPY_DRAFTS_ENV = "LLAMA_DFLASH2_P_CUM"
 _DFLASH_COPY_DRAFTS = "2:1e-6,7:0.8"
 _DFLASH_COPY_DRAFTS_N_MAX = 7
@@ -25344,6 +25356,17 @@ _PIN_OPT_INS = (
         min_link_gbps = 31.0,
         table_in_ram = True,
         measured_card_only = True,
+    ),
+    # Gemma-4-26B, RTX 5080: one draft per chat while three or four write gives 1.10x together.
+    _PinOptIn(
+        "LLAMA_SPEC_DEPTH_LOAD",
+        "UNSLOTH_SPEC_DEPTH_LOAD",
+        _LLAMA_SERVER_GLOBS,
+        _GEMMA4_ARCHS,
+        when = _four_chats_draft_after_ngrams,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        value = "3:1",
+        cuda_sms = frozenset({120}),
     ),
     # M5 Max, Studio's llama-server: first three kernels 1.33x-1.41x at 8K-96K prompts; two expert kernels add 1.07x.
     *(
