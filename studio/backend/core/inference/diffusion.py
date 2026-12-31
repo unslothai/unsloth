@@ -1940,6 +1940,26 @@ def decode_b64_image_sized(
     return (flattened_rgb(img) if mode == "RGB" else img.convert(mode)), (w, h)
 
 
+def picture_to_keep(data: str, flat: Any) -> Any:
+    """``flat`` as uploaded: with its transparency, if it has any."""
+    import base64
+    import io
+
+    from PIL import Image
+
+    from core.inference.image_color import condition_srgb
+
+    raw = data.strip()
+    raw = raw.partition(",")[2] if raw.startswith("data:") else raw
+    with Image.open(io.BytesIO(base64.b64decode(raw))) as head:
+        if "A" not in head.getbands() and "transparency" not in head.info:
+            return flat
+    image = decode_b64_image(data, mode = "RGBA")
+    if image.getchannel("A").getextrema()[0] == 255:
+        return flat
+    return condition_srgb(image, in_place = True)
+
+
 def _snap_to_multiple(img: Any, multiple: int = 16) -> Any:
     """Image-conditioned pipelines reject sizes not divisible by 16."""
     from PIL import Image
@@ -22977,7 +22997,8 @@ class DiffusionBackend:
                         # Fit to the requested size so Resolution caps output; img2img only, as shrinking inpaint breaks its mask.
                         init_pil = _fit_within(init_pil, min(2048, width), min(2048, height))
                     elif workflow == "inpaint":
-                        init_pil = kept_pil = _clamp_max_side(init_pil, 2048)
+                        kept_pil = _clamp_max_side(picture_to_keep(init_image, init_pil), 2048)
+                        init_pil = _clamp_max_side(init_pil, 2048)
                         kept_mask = mask_pil
                     init_pil = _snap_to_multiple(init_pil, 16)
                     if mask_pil is not None and mask_pil.size != init_pil.size:

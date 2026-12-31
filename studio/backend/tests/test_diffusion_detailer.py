@@ -236,6 +236,22 @@ def test_pass_changes_only_inside_the_feathered_masks():
     assert "prompt" not in record["detections"][0]
 
 
+def test_a_transparent_picture_stays_transparent():
+    image = _scene().convert("RGBA")
+    image.putalpha(Image.linear_gradient("L").resize(image.size))
+    out = det.detail_image(
+        image,
+        [_face((40, 30, 80, 80))],
+        det.DetailerSettings(),
+        base_seed = 1,
+        prompt = "p",
+        negative_prompt = None,
+        inpaint = _FakeInpaint(),
+    ).image
+    assert out.mode == "RGBA"
+    assert out.getchannel("A").tobytes() == image.getchannel("A").tobytes()
+
+
 def test_pass_is_deterministic():
     image = _scene()
     detections = [_face((40, 30, 80, 80)), _face((150, 60, 200, 120))]

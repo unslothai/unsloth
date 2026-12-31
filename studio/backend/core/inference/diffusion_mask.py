@@ -20,6 +20,13 @@ def blur_mask(mask: Any, radius: Optional[int]) -> Any:
     return mask.filter(ImageFilter.GaussianBlur(int(radius)))
 
 
+def _opaque(image: Any) -> Any:
+    if image.mode != "RGBA":
+        return image.convert("RGB")
+    from .mcp_images import flattened_rgb
+    return flattened_rgb(image)
+
+
 def extend_fade(mask: Any) -> Any:
     """Fades a join inside the mask only: the strip Extend redraws is as wide, and still holds the picture."""
     from PIL import ImageChops, ImageFilter, ImageOps
@@ -86,7 +93,8 @@ def keep_outside_mask(image: Any, source: Any, mask: Any) -> Any:
         return image
     if image.size != source.size:
         image = image.resize(source.size, Image.LANCZOS)
-    return overlay_with_mask(match_join(image.convert("RGB"), source, mask), source, mask)
+    image = match_join(image.convert("RGB"), _opaque(source), mask)
+    return overlay_with_mask(image, source, mask)
 
 
 def mask_is_empty(mask: Any) -> bool:
@@ -104,8 +112,13 @@ def overlay_with_mask(image: Any, source: Any, mask: Any) -> Any:
         image = image.resize(size, Image.LANCZOS)
     if mask.size != size:
         mask = mask.resize(size, Image.BILINEAR)
-    mode = image.mode
-    out = Image.composite(image.convert("RGB"), source.convert("RGB"), mask.convert("L"))
+    mode, mask = image.mode, mask.convert("L")
+    out = Image.composite(image.convert("RGB"), _opaque(source), mask)
+    if source.mode == "RGBA":
+        # What was transparent stays so; what the model drew is opaque.
+        out.putalpha(Image.composite(Image.new("L", size, 255), source.getchannel("A"), mask))
+        out.paste(source, mask = mask.point(lambda v: 0 if v else 255))
+        return out
     return out if mode == "RGB" else out.convert(mode)
 
 

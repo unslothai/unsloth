@@ -500,6 +500,38 @@ def test_extend_fade_leaves_the_kept_picture_alone():
     assert diffusion_mask.extend_fade(small) is small
 
 
+@pytest.mark.parametrize("mask_blur", [None, 2])
+def test_a_transparent_picture_stays_transparent_outside_the_mask(
+    fake_runtime, tmp_path, monkeypatch, mask_blur
+):
+    import base64
+    import io
+
+    import diffusers
+    import numpy as np
+    from PIL import Image
+
+    monkeypatch.setattr(diffusers, "ZImageInpaintPipeline", _PilInpaintPipeline, raising = False)
+    backend = _loaded_backend(tmp_path)
+    job, picture, mask = _picture_job((75, 50), (30, 10, 60, 40))
+    picture = np.dstack([picture, np.zeros(mask.shape, np.uint8)])
+    picture[:, :45, 3] = 180
+    buf = io.BytesIO()
+    Image.fromarray(picture).save(buf, format = "PNG")
+    job["init_image"] = base64.b64encode(buf.getvalue()).decode()
+    image = backend.generate(**job, mask_blur = mask_blur)["images"][0]
+    assert _FakeInpaintPipe.last_kwargs["image"].mode == "RGB"
+    out = np.asarray(image)
+    assert image.mode == "RGBA" and tuple(out[25, 45]) == (0, 200, 0, 255)
+    far = np.ones(mask.shape, bool)
+    far[:, 20:70] = False
+    assert np.array_equal(out[far], picture[far])
+    if mask_blur is None:
+        assert np.array_equal(out[mask == 0], picture[mask == 0])
+    opaque, _, _ = _picture_job((64, 64), (0, 0, 32, 32))
+    assert backend.generate(**opaque)["images"][0].mode == "RGB"
+
+
 def test_a_colour_shift_of_the_decoder_leaves_no_edge_at_the_mask():
     import numpy as np
     from PIL import Image
