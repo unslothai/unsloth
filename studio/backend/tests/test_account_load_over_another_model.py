@@ -23,6 +23,7 @@ from test_account_inference_isolation import ALICE, BOB, OWNER, client_for
 from test_diffusion_routes import _FakeBackend as _ImageFake
 from test_diffusion_routes import _unloaded_status as _no_image
 from test_video_lora_load_identity import H3, h3_route_env  # noqa: F401
+from test_video_routes import _ample_cpu_host_ram  # noqa: F401 -- fixture
 from test_video_routes import _FakeBackend as _VideoFake
 from test_video_routes import _unloaded_status as _no_video
 from utils.account_context import run_as
