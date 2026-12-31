@@ -88,6 +88,7 @@ export function diffusionStagingEntries(
     gguf_filename: string | null;
     checkpoint?: boolean;
     hosted_denoiser?: boolean;
+    download_dir?: string | null;
   }[],
   repoId: string,
   opts: { filename?: string; displayRepoId?: string },
@@ -103,6 +104,7 @@ export function diffusionStagingEntries(
       checkpoint:
         e.checkpoint ?? (opts.filename ? e.files.includes(opts.filename) : e.repo_id === planRepoId),
       hostedDenoiser: e.hosted_denoiser,
+      ...(e.download_dir !== undefined && { downloadDir: e.download_dir }),
     }))
     .filter((e) => planRepoId === repoId || !e.checkpoint || e.hostedDenoiser);
 }
