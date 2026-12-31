@@ -10230,6 +10230,7 @@ def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
 
 
 def _cached_file_quant_override(load_path: str, repo: str) -> tuple[Optional[str], dict]:
+    """The picker already chose the weights. Only infer keys for this exact snapshot."""
     from hub.utils.gguf import gguf_shard_set, gguf_variant_key
     from utils.models.model_config import (
         _hf_cache_snapshot,
@@ -10243,7 +10244,6 @@ def _cached_file_quant_override(load_path: str, repo: str) -> tuple[Optional[str
         return None, {}
     selected = Path(load_path).relative_to(snapshot).as_posix()
     quant = gguf_variant_key(selected)
-    # Multiple builds can share a quant. Shards of the same build count once.
     try:
         files = _main_gguf_rel_files(snapshot)
     except OSError:
@@ -10289,7 +10289,6 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         load_path = local[0]
         alias = local[2] or alias
     key, override = await asyncio.to_thread(resolve_override_for_load, load_path, alias, variant)
-    # A resolver's bare-repo pick may not be the file that loads.
     if (
         not variant
         and not request._override_alias_id
