@@ -30,8 +30,14 @@ _FIRST_ROWS = 128
 _ROWS_TO_LOOK_AT = 1024
 _TOKENS_TO_SPARE = 8
 _LETTERS_AROUND = 48
-# These make no text of ASCII letters longer.
-_NORMALIZERS = ("NFC()", "NFKC()", 'Replace(pattern=String(" "), content="\u2581")')
+_SPACES = 'Replace(pattern=String(" "), content="\u2581")'
+# These make no text of ASCII letters longer, but for one space.
+_NORMALIZERS = (
+    "NFC()",
+    "NFKC()",
+    _SPACES,
+    f'Sequence(normalizers=[Prepend(prepend="\u2581"), {_SPACES}])',
+)
 _ROWS_IN_MEMORY = 2_000
 _DATA_METHODS = (
     "_prepare_dataset",
@@ -313,14 +319,37 @@ class _Preparation:
         rows = self._prepared(self.source)
         return rows if self.mask_all is None else self.mask_all(rows)
 
-    def longest_texts(self):
+    def _limit(self):
+        return getattr(self.args, "max_length", None) or getattr(self.args, "max_seq_length", None)
+
+    def _normalizer(self):
+        """The tokenizer's, and if it is one that makes no text longer."""
+        tokenizer = getattr(self.tokenizer, "tokenizer", self.tokenizer)
+        normalizer = tokenizer._tokenizer.normalizer
+        return normalizer, normalizer is None or repr(normalizer) in _NORMALIZERS
+
+    def longest_row(self):
+        """Never fewer tokens than the longest row has. None if nothing limits them."""
         import pyarrow.compute as pc
 
+        limit = self._limit()
+        if not self._normalizer()[1]:
+            return limit
         field = getattr(self.args, "dataset_text_field", None) or "text"
         sizes = pc.binary_length(self.source.data.column(field)).to_numpy()
         if self.source._indices is not None:
             sizes = sizes[self.source._indices.column(0).to_numpy()]
-        return self.some(np.argsort(-sizes, kind = "stable")[:_FIRST_ROWS])[0]
+        order = np.argsort(-sizes, kind = "stable")
+        longest = max(map(len, self.some(order[:_FIRST_ROWS])[0]["input_ids"]))
+        # No text has more tokens than bytes: only these can be longer rows.
+        more = int((sizes + _TOKENS_TO_SPARE > longest).sum())
+        if more <= _FIRST_ROWS or (limit and longest >= limit):
+            return longest
+        if more > _ROWS_IN_MEMORY:
+            most = int(sizes[order[0]]) + _TOKENS_TO_SPARE
+            return min(most, limit or most)
+        rows = self.some(order[_FIRST_ROWS:more])[0]
+        return max(longest, *map(len, rows["input_ids"]))
 
     def rows_to_train_on(self):
         if self.kept is None:
@@ -335,7 +364,7 @@ class _Preparation:
         return self.kept
 
     def _without_a_sure_answer(self):
-        limit = getattr(self.args, "max_length", None) or getattr(self.args, "max_seq_length", None)
+        limit = self._limit()
         tokenizer = getattr(self.tokenizer, "tokenizer", self.tokenizer)
         if not limit:
             return None
@@ -344,8 +373,7 @@ class _Preparation:
         threads = getattr(zoo, "_tokenizer_threads", contextlib.nullcontext)
         limit -= _TOKENS_TO_SPARE + tokenizer.num_special_tokens_to_add()
         field = getattr(self.args, "dataset_text_field", None) or "text"
-        normalizer = tokenizer._tokenizer.normalizer
-        known = normalizer is None or repr(normalizer) in _NORMALIZERS
+        normalizer, known = self._normalizer()
 
         def most_tokens(text):
             """No text has more tokens than bytes, once it is normalized."""
@@ -497,18 +525,16 @@ class RowsOnRequest(_Unprepared):
         return None if empty.any() else rows
 
     def _unsloth_token_lengths(self):
-        """Enough to plan the memory of a run: of 512 rows from everywhere, and the longest known."""
+        """Enough to plan the memory of a run: of 512 rows from everywhere, and at least the longest."""
         preparation = self._preparation
         with preparation.lock:
             if preparation.lengths is None:
+                longest = preparation.longest_row()
                 rows = self._unsloth_rows_at(np.linspace(0, len(self) - 1, 512, dtype = np.int64))
-                if rows is None:
+                if rows is None or longest is None:
                     return None
-                longest = max(map(len, preparation.longest_texts()["input_ids"]))
-                preparation.lengths = [*map(len, rows["input_ids"]), longest]
-            *lengths, longest = preparation.lengths
-            read = preparation.run.rows["input_ids"] if preparation.run else []
-        return np.array([*lengths, max(longest, *map(len, read), 0)])
+                preparation.lengths = np.array([*map(len, rows["input_ids"]), longest])
+        return preparation.lengths
 
     @property
     def cache_files(self):

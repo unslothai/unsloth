@@ -212,12 +212,46 @@ def test_planning_a_run_on_a_card_prepares_no_more_rows(monkeypatch, tmp_path, m
     for trainer in (ours, theirs):
         rows = trainer.train_dataset
         longest, usual = _utils._known_row_tokens(trainer, BATCH, 2048)
-        exact = longest, _longest_row_tokens(rows, 80), _mean_document_length(rows), len(rows)
-        plans.append((exact, usual))
+        exact = _longest_row_tokens(rows, 80), _mean_document_length(rows), len(rows)
+        plans.append((exact, usual, longest))
     assert plans[0][0] == plans[1][0]
     assert plans[0][1] == pytest.approx(plans[1][1], rel = 0.1)
+    assert plans[1][2] <= plans[0][2] <= 80
     assert ours.train_dataset.num_rows == ROWS - len(lost) * mask
     assert _kind(ours) == "RowsOnRequest"
+
+
+@pytest.mark.parametrize("others", ["short", "long", "normalizer"])
+def test_the_planned_memory_fits_the_longest_row(monkeypatch, tmp_path, others):
+    from datasets import Dataset
+    from tokenizers import normalizers
+
+    from unsloth.models._utils import _tokenized_row_lengths
+
+    texts = [f"row {i}" if others == "short" else _text(i) for i in range(ROWS)]
+    for i in range(10, ROWS, 10):
+        texts[i] = "please " * 60
+    # Not the longest text, but the most tokens.
+    texts[1235] = "0123456789" * 7
+    try:
+        _loaded.clear()
+        if others == "normalizer":
+            backend = _model()[1].backend_tokenizer
+            parts = [normalizers.Replace("7", "7 7 7 ")]
+            parts += [backend.normalizer] if backend.normalizer else []
+            backend.normalizer = normalizers.Sequence(parts)
+        ours, theirs = _both(
+            monkeypatch,
+            tmp_path,
+            dataset = Dataset.from_dict({"text": texts}),
+            mask = False,
+        )
+        planned, exact = (_tokenized_row_lengths(t.train_dataset).max() for t in (ours, theirs))
+        assert _kind(ours) == "RowsOnRequest"
+        assert planned == (exact if others == "short" else 80)
+        assert exact > 70
+    finally:
+        _loaded.clear()
 
 
 def test_iterating_reads_the_first_rows_only(monkeypatch, tmp_path):
