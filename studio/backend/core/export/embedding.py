@@ -3,6 +3,7 @@
 
 """What the export of an embedding (Sentence Transformers) run can write."""
 
+import json
 import os
 from typing import Optional
 
@@ -26,6 +27,19 @@ def is_embedding_folder(path) -> bool:
     return bool(path) and os.path.isfile(
         os.path.join(os.path.expanduser(str(path)), "modules.json")
     )
+
+
+def trained_max_length(path) -> Optional[int]:
+    """The text length of the run: without it a Qwen3 or Gemma encoder gets the longest its config allows."""
+    try:
+        with open(
+            os.path.join(os.path.expanduser(str(path)), "sentence_bert_config.json"),
+            encoding = "utf-8",
+        ) as file:
+            length = json.load(file).get("max_seq_length")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return length if type(length) is int and length > 0 else None
 
 
 def gguf_refusal(model_type: Optional[str]) -> Optional[str]:

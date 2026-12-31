@@ -1664,7 +1664,7 @@ class ExportBackend:
             if refusal:
                 return False, refusal
 
-            from core.export.embedding import is_embedding_folder
+            from core.export.embedding import is_embedding_folder, trained_max_length
 
             # A causal LM fits none of an embedding run's LoRA and drops its pooling.
             sentence_model = None
@@ -1726,6 +1726,7 @@ class ExportBackend:
                 _device_map_kw, trust_remote_code = {}, False
                 sentence_model = FastSentenceTransformer.from_pretrained(
                     model_name = checkpoint_path,
+                    max_seq_length = trained_max_length(checkpoint_path),
                     token = token,
                     trust_remote_code = False,
                     local_files_only = local_files_only,

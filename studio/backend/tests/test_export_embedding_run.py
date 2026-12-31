@@ -27,6 +27,7 @@ def _run_folder(
 ):
     folder.mkdir(parents = True, exist_ok = True)
     (folder / "modules.json").write_text("[]")
+    (folder / "sentence_bert_config.json").write_text('{"max_seq_length": 128}')
     if adapter:
         base = folder / "base"
         base.mkdir()
@@ -85,6 +86,7 @@ def exporter(monkeypatch, tmp_path):
         def from_pretrained(**kwargs):
             # The scan does not read the code that modules.json can name.
             assert kwargs["trust_remote_code"] is False
+            assert kwargs["max_seq_length"] == 128
             return model
 
         monkeypatch.setattr(
@@ -113,6 +115,21 @@ def test_an_embedding_run_loads_as_sentence_model_with_its_pooling(exporter, ada
     assert backend.is_peft is adapter and backend.is_embedding
     assert not backend.adapter_only
     assert backend.trust_remote_code is False
+
+
+@pytest.mark.parametrize(
+    "text, length",
+    [
+        ('{"max_seq_length": 256}', 256),
+        ('{"max_seq_length": null}', None),
+        ("[]", None),
+        ("", None),
+    ],
+)
+def test_the_text_length_of_the_run_is_read_from_its_folder(tmp_path, text, length):
+    assert embedding.trained_max_length(tmp_path) is None
+    (tmp_path / "sentence_bert_config.json").write_text(text)
+    assert embedding.trained_max_length(tmp_path) == length
 
 
 def test_formats_an_embedding_model_has_not_are_refused_with_the_alternative(exporter, tmp_path):
