@@ -14,6 +14,7 @@ os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 
 triton = pytest.importorskip("triton")
 import unsloth  # noqa: E402, F401
+from unsloth.utils import prefix_grouper_hf  # noqa: E402
 from unsloth.utils.prefix_grouper_hf import use_fla_autotuner  # noqa: E402
 
 
@@ -101,6 +102,7 @@ def test_trl_delta_rule_kernels_compile_the_measured_config(kernels, fla_cache, 
         pytest.skip("this unsloth_zoo has no measured configs")
     monkeypatch.setattr(fla_cache, "_operand_device", lambda *a: torch.device("cuda", 0))
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 6))
+    monkeypatch.setattr(prefix_grouper_hf, "_launch_card", lambda operands: (8, 6))
     tuner, plain = kernels.recompute_w_u_fwd_kernel, kernels.not_tuned
     assert use_fla_autotuner(use_fla_autotuner(kernels)) is kernels
     assert type(tuner) is fla_cache.CachedAutotuner and kernels.not_tuned is plain
@@ -120,6 +122,7 @@ def test_every_layer_launches_the_settled_config(kernels, fla_cache, monkeypatch
     monkeypatch.setenv("UNSLOTH_FLA_FULL_AUTOTUNE", full)
     monkeypatch.setattr(fla_cache, "_operand_device", lambda *a: torch.device("cuda", 0))
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 6))
+    monkeypatch.setattr(prefix_grouper_hf, "_launch_card", lambda operands: (8, 6))
     timed_kernels = (
         "prepare_wy_repr_bwd_kernel",
         "chunk_bwd_kernel_dv_local",
@@ -157,6 +160,40 @@ def test_every_layer_launches_the_settled_config(kernels, fla_cache, monkeypatch
         layer = [("chunk_local_cumsum_scalar_kernel", 1, 3), ("recompute_w_u_fwd_kernel", 4, 3)]
         layer += [(name, 4, 4) for name in timed_kernels]
         assert launched == layer * 3
+
+
+@pytest.mark.skipif(torch.version.hip is not None, reason = "the measured configs are NVIDIA's")
+def test_each_card_has_its_own_picks(kernels, fla_cache, monkeypatch):
+    if not hasattr(fla_cache, "_measured_pick"):
+        pytest.skip("this unsloth_zoo has no measured configs")
+    monkeypatch.delenv("UNSLOTH_FLA_AUTOTUNE_PRUNE", raising = False)
+    monkeypatch.delenv("UNSLOTH_FLA_FULL_AUTOTUNE", raising = False)
+    card = [None]
+    monkeypatch.setattr(fla_cache, "_operand_device", lambda *a: torch.device("cuda", 0))
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: card[0])
+    monkeypatch.setattr(prefix_grouper_hf, "_launch_card", lambda operands: card[0])
+    name = "chunk_bwd_kernel_dv_local"
+    picks = {(8, 6): {name: None}, (8, 9): {name: ({}, 4, 2)}, (12, 0): {}}
+    monkeypatch.setattr(prefix_grouper_hf, "_TRL_PICKS", picks)
+    tuner = use_fla_autotuner(kernels).chunk_bwd_kernel_dv_local
+    tuner.nargs = {}
+
+    def stages(size = 128):
+        return [c.num_stages for c in tuner.prune_configs({"K": size, "V": size})]
+
+    # Timed, TRL's own pick, fla's table, and a card without measurements; twice, as cards can alternate.
+    for _ in range(2):
+        for card[0], left in (
+            ((8, 6), [2, 3, 4]),
+            ((8, 9), [2]),
+            ((12, 0), [3]),
+            ((9, 0), [2, 3, 4]),
+        ):
+            assert stages() == left
+    card[0] = (8, 9)
+    assert stages(64) == [2, 3, 4]
+    monkeypatch.setenv("UNSLOTH_FLA_FULL_AUTOTUNE", "1")
+    assert stages() == [2, 3, 4]
 
 
 def test_amd_cards_tune_as_before(kernels, fla_cache, monkeypatch):

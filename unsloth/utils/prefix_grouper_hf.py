@@ -488,10 +488,41 @@ def torch_tree_chunk_gated_delta_rule(
     return torch.cat(outs, dim = 1), None
 
 
-# TRL's copies where the table's pick is 3 to 6% slower than the best (RTX 3060, 3090): they time their variants.
-_TRL_TIMED_KERNELS = frozenset(
+# Where fla's table does not fit TRL's copies, per card (RTX 30 / 40 / 50): the variant to take, None: time them all.
+_TRL_TIMED = dict.fromkeys(
     ("prepare_wy_repr_bwd_kernel", "chunk_fwd_kernel_o", "chunk_bwd_kernel_dv_local")
 )
+_TRL_PICKS = {(8, 6): {**_TRL_TIMED}, (8, 9): {**_TRL_TIMED}, (12, 0): {**_TRL_TIMED}}
+
+
+def _launch_card(operands):
+    device = next((v.device for v in operands if isinstance(v, torch.Tensor)), None)
+    return (
+        torch.cuda.get_device_capability(device) if getattr(device, "type", "") == "cuda" else None
+    )
+
+
+def _pick_per_card(tuner, name):
+    trl_prune = tuner.early_config_prune
+
+    def prune(configs, nargs, **kwargs):
+        configs = trl_prune(configs, nargs, **kwargs) if trl_prune else configs
+        call = {**(nargs or {}), **kwargs}
+        picks = _TRL_PICKS.get(_launch_card(call.values()), {})
+        # fla looks its table up by this name, after this prune.
+        tuner.kernel_name = f"tree_{name}" if name in picks else name
+        if (
+            picks.get(name) is None
+            or any(call.get(k, 128) != 128 for k in ("K", "V", "D"))
+            or os.environ.get("UNSLOTH_FLA_FULL_AUTOTUNE", "0") == "1"
+            or os.environ.get("UNSLOTH_FLA_AUTOTUNE_PRUNE", "1") == "0"
+        ):
+            return configs
+        return [
+            c for c in configs if (c.kwargs, c.num_warps, c.num_stages) == picks[name]
+        ] or configs
+
+    return prune
 
 
 def use_fla_autotuner(kernels):
@@ -509,7 +540,8 @@ def use_fla_autotuner(kernels):
             tuner = kernel if type(kernel) is plain else getattr(kernel, "fn", None)
             if type(tuner) is plain and hasattr(tuner, "keys"):
                 name = tuner.fn.fn.__name__
-                tuner.kernel_name = f"tree_{name}" if name in _TRL_TIMED_KERNELS else name
+                tuner.kernel_name = name
+                tuner.early_config_prune = _pick_per_card(tuner, name)
                 tuner.__class__ = CachedAutotuner
     except Exception:
         pass  # TRL's own autotune
