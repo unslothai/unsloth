@@ -16558,7 +16558,8 @@ class _ResidentGguf(NamedTuple):
     backend: LlamaCppBackend
     # The one card holding every layer, else empty: a CPU attention layer brings the full mask back.
     cards: tuple[int, ...]
-    draft_ubatch: Optional[int]
+    # Flash attention came back off although the load asked for it, so a reload expects the same.
+    flash_attn_failed: bool
 
 
 def _resident_gguf(
@@ -16569,7 +16570,7 @@ def _resident_gguf(
 ) -> Optional[_ResidentGguf]:
     from core.inference.llama_cpp import (
         _device_selection_is_cpu,
-        _draft_n_ubatch,
+        _flash_attn_enabled_from_args,
         _kv_offload_from_args,
     )
 
@@ -16585,28 +16586,77 @@ def _resident_gguf(
         return None
     cards = tuple(getattr(backend, "_child_gpu_physical_ids", None) or ())
     layers = getattr(backend, "offloaded_layers", None)
+    flash_attn = getattr(backend, "_flash_attn_enabled", True)
     if (
         len(cards) != 1
         or list(selected_gpu_ids or cards) != list(cards)
         or not layers
         or layers != getattr(backend, "offload_total_layers", None)
         or 0 <= (layers if gpu_layers is None else gpu_layers) < layers
-        or not getattr(backend, "_flash_attn_enabled", True)
+        or not flash_attn
         or not _kv_offload_from_args(extras)
         or _device_selection_is_cpu(extras, os.environ)
     ):
         cards = ()
-    # The drafter runs at its own micro-batch, which Studio can pin below the target's.
-    draft_ubatch = _draft_n_ubatch(extras) or _draft_n_ubatch(
-        getattr(backend, "_launched_argv", None), {}
+    flash_attn_failed = not flash_attn and _flash_attn_enabled_from_args(
+        getattr(backend, "requested_extra_args", None)
     )
-    return _ResidentGguf(backend, cards, draft_ubatch)
+    return _ResidentGguf(backend, cards, flash_attn_failed)
 
 
 def _adopt_resident_sizing(probe: LlamaCppBackend, resident: Optional[_ResidentGguf]) -> None:
     if resident is not None:
         probe._qsa_kv_rows_ids = getattr(resident.backend, "_qsa_kv_rows_ids", frozenset())
-        probe._qsa_compact = getattr(resident.backend, "_qsa_compact", False)
+        for name in ("_qsa_compact", "_metal_ubatch_raise", "_hip_ubatch_raise"):
+            setattr(probe, name, getattr(resident.backend, name, False))
+
+
+def _resident_spec_mode(
+    resident: Optional[_ResidentGguf], speculative_type: Optional[str]
+) -> Optional[str]:
+    """Auto picks a drafter from the VRAM free at launch, so price the one a loaded Auto model runs."""
+    from core.inference.llama_cpp import _canonicalize_spec_mode
+
+    if (
+        resident is None
+        or (_canonicalize_spec_mode(speculative_type) or "auto") != "auto"
+        or getattr(resident.backend, "requested_spec_mode", None) != "auto"
+    ):
+        return speculative_type
+    return {"draft-mtp": "mtp", "draft-dflash": "dflash", "draft-dspark": "dspark"}.get(
+        getattr(resident.backend, "speculative_type", None), speculative_type
+    )
+
+
+def _launch_draft_n_ubatch(
+    probe: LlamaCppBackend,
+    drafter_path: Optional[str],
+    drafter_kind: str,
+    runtime: _GgufRuntimeBytes,
+    extras: Optional[list[str]],
+    n_batch: Optional[int],
+    n_ubatch: Optional[int],
+) -> Optional[int]:
+    """The drafter's micro-batch: named in the extras, else the pin load_model adds below the target's."""
+    from core.inference.llama_cpp import (
+        _block_draft_n_ubatch,
+        _capped_draft_n_ubatch,
+        _child_spec_env,
+        _gemma_shared_mtp_n_ubatch,
+    )
+
+    named = _capped_draft_n_ubatch(
+        extras, _child_spec_env(extras), runtime.n_ctx, n_batch, n_ubatch
+    )
+    if named or not runtime.n_ubatch:
+        return named or runtime.n_ubatch
+    caps = LlamaCppBackend.probe_server_capabilities() or {}
+    if drafter_path:
+        pin = _gemma_shared_mtp_n_ubatch if drafter_kind == "mtp" else _block_draft_n_ubatch
+        pinned = pin(drafter_path, runtime.n_parallel, caps, extras, os.environ)
+    else:
+        pinned = probe._qwen4_pinned_draft_n_ubatch(caps, extras, os.environ)
+    return min(pinned or runtime.n_ubatch, runtime.n_ubatch)
 
 
 def _inherited_ctx_size() -> int:
@@ -16907,7 +16957,7 @@ def _gguf_runtime_bytes(
             tensor_parallel = bool(tensor_parallel),
             architecture = getattr(probe, "_architecture", None),
             env = os.environ,
-        )
+        ) and not (resident is not None and resident.flash_attn_failed)
         if reserve_no_flash_respawn:
             # The guard reserves for a flash-attention-off respawn; the panel keeps the plan.
             flash_attn = _reserved_flash_attn_state(
@@ -18563,6 +18613,7 @@ def _gguf_memory_breakdown(
         _gguf_requested_gpu_layers(gpu_memory_mode, gpu_layers, llama_extra_args),
         llama_extra_args,
     )
+    speculative_type = _resident_spec_mode(resident, speculative_type)
     runtime = _gguf_runtime_bytes(
         gguf_path,
         n_ctx,
@@ -18779,8 +18830,9 @@ def _gguf_memory_breakdown(
         if resident is not None:
             # The draft context inherits the target's --flash-attn.
             layout["flash_attn"] = runtime.flash_attn
-            if resident.draft_ubatch and runtime.n_ubatch:
-                layout["n_ubatch"] = min(resident.draft_ubatch, runtime.n_ubatch)
+            layout["n_ubatch"] = _launch_draft_n_ubatch(
+                probe, drafter_path, drafter_kind, runtime, extras, n_batch, n_ubatch
+            )
         # Charge the draft decode graph floor on top; the helper prices only the graph's growth past it.
         drafter_runtime_bytes = getattr(probe, "_MTP_DRAFT_COMPUTE_BYTES", 0) + (
             probe._estimate_mtp_overhead_bytes(

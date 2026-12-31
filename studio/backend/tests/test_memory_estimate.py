@@ -488,9 +488,10 @@ class TestMemoryBreakdown:
         live._launched_argv = ["llama-server", "--spec-draft-n-ubatch", "512"]
         monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: live)
         monkeypatch.setattr(ri.LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
-        monkeypatch.setattr(ri.LlamaCppBackend, "probe_server_capabilities", lambda *a: {})
+        monkeypatch.setattr(ri.LlamaCppBackend, "probe_server_capabilities", lambda *a: caps)
         monkeypatch.setattr(ri.LlamaCppBackend, "reserves_micro_batch_outputs", lambda *a: False)
         monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **kw: True)
+        caps = {"supports_spec_draft_n_ubatch": True}
         ctx = 786432
 
         def price(**kw):
@@ -511,9 +512,61 @@ class TestMemoryBreakdown:
             {"llama_extra_args": ["--no-kv-offload"]},
         ):
             assert price(**moved)[0] >= mask, moved
+        # The draft micro-batch follows the edited settings, not the running command line.
+        named = price(llama_extra_args = ["--spec-draft-n-ubatch", "1024"])
+        assert named[1] == price(n_ubatch = 1024, llama_extra_args = ["--spec-draft-n-ubatch=1024"])[1]
+        assert named[1] > loaded[1]
+        caps.clear()
+        assert price()[1] > named[1]
+        # A launch that crashed with flash attention on runs without it, and so does its drafter.
+        live._flash_attn_enabled = False
+        failed = price()
+        assert failed == price(llama_extra_args = ["--flash-attn", "off"])
+        assert failed[0] > 2 * mask and failed[1] > 2 * mask
+        # Turned off by the user instead: an edit can turn it back on.
+        live._extra_args = ["--flash-attn", "off"]
+        assert price()[1] < failed[1]
         live._healthy = False
         unloaded = price()
         assert unloaded[0] > mask and unloaded[1] > mask
+
+    def test_a_loaded_auto_model_is_priced_with_the_drafter_it_runs(self, tmp_path, monkeypatch):
+        fields = {**_kv_mod.TestQwen4IndexerKV._FIELDS, "nextn_predict_layers": 1}
+        path = _write_gguf(tmp_path, "qwen4exp", fields)
+        dflash = tmp_path / "dflash-model.gguf"
+        dflash.write_bytes(b"\0" * 4096)
+        config = SimpleNamespace(
+            identifier = "local/qwen4", gguf_file = path, is_gguf = True, gguf_dflash_file = str(dflash)
+        )
+        live = ri.LlamaCppBackend(manages_processes = False)
+        live._process = SimpleNamespace(poll = lambda: None)
+        live._healthy = True
+        live._gguf_path = path
+        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: live)
+        modes = []
+
+        def files(config, **kw):
+            modes.append(kw["speculative_type"])
+            return 1.0
+
+        monkeypatch.setattr(ri, "_gguf_resident_file_gb", files)
+
+        def priced(mode):
+            modes.clear()
+            ri._gguf_memory_breakdown(config, path, n_ctx = 8192, speculative_type = mode)
+            return set(modes)
+
+        live._requested_spec_mode = "auto"
+        for running, mode in (("draft-mtp", "mtp"), ("draft-dflash", "dflash"), (None, "auto")):
+            live._speculative_type = running
+            assert priced("auto") == {mode}
+        live._speculative_type = "draft-mtp"
+        assert priced("dflash") == {"dflash"}
+        live._requested_spec_mode = "mtp"
+        assert priced("auto") == {"auto"}
+        live._requested_spec_mode = "auto"
+        live._healthy = False
+        assert priced("auto") == {"auto"}
 
     def test_weights_do_not_move_with_context(self, config, gqa_gguf):
         small = ri._gguf_memory_breakdown(config, gqa_gguf, n_ctx = 2048)
