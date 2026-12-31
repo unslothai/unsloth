@@ -359,11 +359,13 @@ def test_a_model_whose_paths_are_too_long_for_ryzenai_server_keeps_the_loaded_on
     folder.mkdir(parents = True, exist_ok = True)
     file = folder / "model.onnx"
     file.write_text("x", encoding = "utf-8")
-    monkeypatch.setattr("sys.platform", "win32")
-    monkeypatch.setattr(nb, "_WINDOWS_PATH_LIMIT", len(str(file)) + 1)
-    assert npu.loadable_model("Qwen3-1.7B-NPU").id == "Qwen3-1.7B-NPU"
-    monkeypatch.setattr(nb, "_WINDOWS_PATH_LIMIT", len(str(file)))
-    for refused in (npu.loadable_model, npu.load):
-        with pytest.raises(nb.NpuError, match = "UNSLOTH_STUDIO_HOME"):
-            refused("Qwen3-1.7B-NPU")
-    assert npu.loaded_model.id == model_id
+    # Undone before the fixture's teardown, which stops the server the platform's own way.
+    with monkeypatch.context() as patch:
+        patch.setattr("sys.platform", "win32")
+        patch.setattr(nb, "_WINDOWS_PATH_LIMIT", len(str(file)) + 1)
+        assert npu.loadable_model("Qwen3-1.7B-NPU").id == "Qwen3-1.7B-NPU"
+        patch.setattr(nb, "_WINDOWS_PATH_LIMIT", len(str(file)))
+        for refused in (npu.loadable_model, npu.load):
+            with pytest.raises(nb.NpuError, match = "UNSLOTH_STUDIO_HOME"):
+                refused("Qwen3-1.7B-NPU")
+        assert npu.loaded_model.id == model_id
