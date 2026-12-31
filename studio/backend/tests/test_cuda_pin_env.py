@@ -895,6 +895,12 @@ POOL = {"LLAMA_MOE_CPU_POOL": "1", "GGML_CPU_EXPERT_PIN": "0"}
 SHARE_CMD = [*QWEN4_CMD, "--moe-cache-cpu-share", "0.75"]
 
 
+@pytest.fixture
+def _linux(monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+
+
+@pytest.mark.usefixtures("_linux")
 def test_planned_cpu_share_gets_cpu_pool():
     assert _pin(SHARE_CMD, cpu_share = True) == POOL
     assert _pin([*QWEN4_CMD, "--moe-cache-cpu-share=0.75"], cpu_share = True) == POOL
@@ -911,6 +917,7 @@ def test_cpu_pool_needs_a_positive_share_in_argv(tail):
 
 
 @pytest.mark.parametrize("value", ["0", "off", "false"])
+@pytest.mark.usefixtures("_linux")
 def test_cpu_pool_kill_switch(value):
     assert _pin(SHARE_CMD, cpu_share = True, switch = {"UNSLOTH_MOE_CPU_POOL": value}) is None
     assert (
@@ -919,6 +926,7 @@ def test_cpu_pool_kill_switch(value):
     assert _pin(SHARE_CMD, cpu_share = True, switch = {"UNSLOTH_MOE_DOWN_OVERLAP": value}) == POOL
 
 
+@pytest.mark.usefixtures("_linux")
 def test_cpu_pool_kill_switch_read_from_process_env(monkeypatch):
     def run():
         return lc._cuda_pin_env(
@@ -942,6 +950,7 @@ def test_inherited_cpu_pool_value_wins(value):
 
 
 @pytest.mark.parametrize("value", ["0", "", "1"])
+@pytest.mark.usefixtures("_linux")
 def test_inherited_expert_pin_wins(value):
     env = {"GGML_CPU_EXPERT_PIN": value}
     assert _pin(SHARE_CMD, env, cpu_share = True) == {"LLAMA_MOE_CPU_POOL": "1", **env}

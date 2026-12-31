@@ -3975,8 +3975,11 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
         )
     # Text encoders and VAE load dense whatever the quant, so past this floor no quant fits.
     floor = int(companions or 0) + int(overhead or 0)
-    largest = float(estimates.get("largest_gguf_gib") or 0)
-    if largest:
+    # The same number as the page's own limit for this model, see mac_native_route.
+    largest = estimates.get("largest_gguf_gib")
+    if largest is not None and largest <= 0:
+        advice = "No GGUF of this model loads on this device with the default options: use a smaller model."
+    elif largest is not None:
         advice = (
             f"A quant whose own GGUF file has at most {int(largest * 1.024**3 * 10) / 10:.1f} GB loads on this "
             "device with the default options; if this model has none, use a smaller model."

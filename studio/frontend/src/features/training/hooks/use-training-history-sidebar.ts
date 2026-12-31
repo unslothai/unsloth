@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "@/lib/toast";
-import { listTrainingRuns } from "../api/history-api";
+import { listNewestTrainingRuns, listTrainingRuns } from "../api/history-api";
 import {
   onTrainingRunDeleted,
   onTrainingRunsChanged,
@@ -12,7 +12,6 @@ import {
 import type { TrainingRunSummary } from "../types/history";
 
 const SIDEBAR_LIMIT = 20;
-const MAX_REQUEST_LIMIT = 200;
 const RUNNING_POLL_MS = 5000;
 const INITIAL_RETRY_DELAYS_MS = [500, 1500, 3500];
 const LOAD_FAILURE_TOAST_ID = "training-history-load-failure";
@@ -39,30 +38,10 @@ export function useTrainingHistorySidebarItems(enabled: boolean) {
     controllerRef.current = controller;
     try {
       const wanted = Math.max(SIDEBAR_LIMIT, loadedCountRef.current);
-      let runs: TrainingRunSummary[] = [];
-      let runTotal = 0;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        runs = [];
-        let offset = 0;
-        let firstTotal: number | null = null;
-        let shifted = false;
-        while (offset < wanted) {
-          const result = await listTrainingRuns(
-            Math.min(MAX_REQUEST_LIMIT, wanted - offset),
-            offset,
-            controller.signal,
-          );
-          offset += result.runs.length;
-          firstTotal ??= result.total;
-          const seen = new Set(runs.map((run) => run.id));
-          const fresh = result.runs.filter((run) => !seen.has(run.id));
-          shifted ||= result.total !== firstTotal || fresh.length < result.runs.length;
-          runs.push(...fresh);
-          runTotal = result.total;
-          if (result.runs.length === 0 || offset >= result.total) break;
-        }
-        if (!shifted) break;
-      }
+      const { runs, total: runTotal } = await listNewestTrainingRuns(
+        wanted,
+        controller.signal,
+      );
       if (controller.signal.aborted) {
         return;
       }

@@ -140,6 +140,81 @@ def test_epoch_run_packs_at_matched_documents_per_step(monkeypatch, capsys):
     assert "2 x 4 -> 1 x 1" in out and "89 steps per epoch, 75 unpacked" in out
 
 
+@pytest.mark.parametrize(
+    "asked, lengths, expected, updates",
+    [
+        ((2, 4), [[128]] * 13, (2, 4), 2),  # 3 of 16 answers cut off, nothing packed together
+        (
+            (1, 8),
+            [[64]] * 156 + [[32, 32]] * 13,
+            (1, 7),
+            25,
+        ),  # 182 of 256 chats, unpacked 23 updates
+        ((2, 4), [[64]] * 17 + [[32, 32]] * 34, (1, 5), 11),  # 85 of 120 chats, unpacked 11 updates
+        ((2, 4), [[64]] * 24, (1, 8), 3),
+    ],
+)
+def test_dropped_chats_do_not_count_as_packed(asked, lengths, expected, updates):
+    given = {13: 16, 169: 256, 51: 120, 24: 150}[len(lengths)]
+    packed = datasets.Dataset.from_dict({"input_ids": [[1]] * len(lengths), "seq_lengths": lengths})
+    trainer = SimpleNamespace(_prepare_dataset = lambda *args: packed)
+    trainer_module._guard_default_packing_steps(trainer)
+    config = _config(*asked)
+    trainer._prepare_dataset(_docs(given), None, config, True, None, "train")
+    batch, accum = config.per_device_train_batch_size, config.gradient_accumulation_steps
+    assert (batch, accum) == expected
+    assert trainer_module._steps_per_epoch(len(packed), batch, accum) == updates
+    kept = sum(map(len, lengths))
+    assert (
+        f"{kept} documents -> {len(lengths)} packed rows" in trainer._unsloth_default_packing_note
+    )
+
+
+@pytest.mark.parametrize(
+    "given, lengths, reason",
+    [
+        (40, [[64]] * 30, "only 30 of 40 documents have tokens to train on"),
+        (90, [[8] * 8] * 10, "would train 10 optimizer steps per epoch instead of 80"),
+    ],
+)
+def test_a_skip_with_dropped_chats_names_a_true_reason(given, lengths, reason):
+    packed = datasets.Dataset.from_dict({"input_ids": [[1]] * len(lengths), "seq_lengths": lengths})
+    trainer = SimpleNamespace(_prepare_dataset = lambda *args: packed)
+    trainer_module._guard_default_packing_steps(trainer)
+    config = _config(1, 1)
+    with pytest.raises(trainer_module._DefaultPackingSkipped, match = reason):
+        trainer._prepare_dataset(_docs(given), None, config, True, None, "train")
+    assert (config.per_device_train_batch_size, config.gradient_accumulation_steps) == (1, 1)
+
+
+def test_documents_of_a_filtered_packed_dataset():
+    packed = datasets.Dataset.from_dict({"seq_lengths": [[1, 2], [3], [4, 5, 6]] * 5})
+    assert trainer_module._packed_documents(packed, 40) == 30
+    assert trainer_module._packed_documents(packed, 20) == 20
+    assert trainer_module._packed_documents(packed.select([2, 0, 5]), 40) == 8
+    assert trainer_module._packed_documents(_docs(7), 9) == 9
+
+
+def test_plan_for_the_kept_documents_never_does_worse():
+    plan, steps = trainer_module._default_packing_batch, trainer_module._steps_per_epoch
+    for given in (40, 97, 300):
+        for kept in range(given // 4, given, 7):
+            for rows in range(max(1, kept // 3), kept + 1, 5):
+                for asked in ((1, 8), (2, 4), (4, 4), (3, 2)):
+                    before = plan(given, rows, *asked)
+                    if before is None:
+                        continue
+                    after = plan(kept, rows, *asked, max_batch = before[0])
+                    wanted = math.prod(asked) * rows / kept
+
+                    def off(shape):
+                        return abs(math.log(math.prod(shape) / wanted))
+
+                    assert after[0] <= before[0] and math.prod(after) <= math.prod(asked)
+                    assert off(after) <= off(before) + 1e-9
+                    assert steps(kept, *asked) <= 1.25 * steps(rows, *after)
+
+
 def test_epoch_run_that_cannot_keep_its_steps_stays_unpacked(monkeypatch, capsys):
     SFT, seen = _patched(monkeypatch, docs_per_row = 6.75)
     config = _config(batch_size = 1, grad_accum = 1)
