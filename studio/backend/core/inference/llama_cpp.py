@@ -20723,6 +20723,7 @@ _QWEN4_16GB_LEND_ROOM = (
     ("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "288"),
     (_CUDA_GRAPH_RESERVE_ENV, "224"),
 )
+_QWEN4_16GB_LEND_PROMPTS = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")
 _QWEN4_16GB_LEND_FIT_TARGET_MIB = 736
 # Not "auto": the drafter's experts need a size, which --fit shrinks to what is free.
 _QWEN4_16GB_LEND_CACHE = "16384"
@@ -20773,8 +20774,10 @@ def _qwen4_16gb_can_lend_fast(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     """Behind a fast link the missing experts go to the card: the processor computes none of them."""
     return (
         _LLAMA_MOE_CPU_MISS_ENV not in env
+        and _extra_args_n_parallel(cmd, env) in (1, 2)
         # Without the room of the measured launch, long prompts get too little memory.
-        and env.get(_LM_POOL_ENV, "288") == "288"
+        and all(env.get(name, value) == value for name, value in _QWEN4_16GB_LEND_ROOM)
+        and all(env.get(name, "1") == "1" for name in _QWEN4_16GB_LEND_PROMPTS)
         and _qwen4_16gb_lend_launch(cmd, env, _QWEN4_16GB_LEND_FAST_SETS)
     )
 
@@ -51716,6 +51719,10 @@ class LlamaCppBackend:
                     _qwen4_16gb_can_lend_fast_f16,
                 )
             )
+        if max(getattr(self, "_detected_gpu_total_mib", None) or (0,)) > _KV_LEND_FREE_MIB_16[1]:
+            # A larger card with 14 to 17 GB left was not timed.
+            fast = (_qwen4_16gb_can_lend_fast, _qwen4_16gb_can_lend_fast_f16)
+            rows = tuple(r for r in rows if r.when not in fast)
         if (
             sys.platform == "win32"
             and not getattr(self, "_qwen4_f16_graph_room", False)
@@ -71096,7 +71103,7 @@ class LlamaCppBackend:
                     _may_lend_one_chat = (
                         self._is_qwen4_model(model_path)
                         and not _long_ctx
-                        and not args_that_plan(extra_args)
+                        and not args_that_plan(intent.extra_args)
                         and not _b_named
                         and (not _ub_named or _ub_asked == _QWEN4_SEVERAL_CHATS_UBATCH)
                     )
@@ -71518,7 +71525,7 @@ class LlamaCppBackend:
                                 pinned = _argv_loads_pinned(run_cmd, env),
                             )
                         )
-                        _plain_ubatch = None
+                        _plain_ubatch, _lent_one_chat = None, False
                         _grow_plain = _plain_window and _kv_resident_now == [
                             "--kv-resident",
                             str(_QWEN4_PLAIN_WINDOW_CELLS),
@@ -72317,6 +72324,7 @@ class LlamaCppBackend:
                         ):
                             _grow_plain, _grow_ctx, _plain_base = True, effective_ctx, run_cmd
                             _plain_ubatch, n_ubatch = n_ubatch, _QWEN4_SEVERAL_CHATS_UBATCH
+                            _lent_one_chat = True
                             logger.info(
                                 "One Qwen4 chat: --ubatch-size %s -> %d, so that its unused K/V cache holds "
                                 "experts (set %s=off to keep the larger micro-batch).",
@@ -72576,7 +72584,17 @@ class LlamaCppBackend:
                             and _crashed_proc.poll() is not None
                             and _crashed_proc.returncode != 0
                         )
-                        if (_grow_plain or _lend_now) and _startup_crashed:
+                        if (
+                            (_grow_plain or _lend_now)
+                            and _startup_crashed
+                            # The projector is at fault, not the memory: the caller starts once more without it.
+                            and not (
+                                _lent_one_chat
+                                and self._is_projector_incompatibility(
+                                    "\n".join(self._stdout_lines)
+                                )
+                            )
+                        ):
                             logger.warning(
                                 "The launch with the grown context failed. Retrying the stock plan. Crash log: %s",
                                 self._llama_log_path,

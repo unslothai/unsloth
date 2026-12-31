@@ -1597,6 +1597,65 @@ def test_one_chat_needs_a_fast_link_and_no_larger_micro_batch_of_the_user(typed_
         assert H.flag(on[2], "--ubatch-size") == "2048", name
 
 
+RTX5070TI = {"cuda_card": ("NVIDIA GeForce RTX 5070 Ti", "12.0"), "width": 16}
+TYPED_65536 = {"n_parallel": 1, "ctx": 65536}
+NO_LENDING = {
+    "kv": {**TYPED_65536, "extra_args": ["-ctk", "q8_0", "-ctv", "q8_0"]},
+    "cache": {**TYPED_65536, "extra_args": ["--moe-cache-mib", "auto"]},
+    "drafter": {**TYPED_65536, "extra_args": ["--spec-type", "draft-mtp"]},
+    "room": {**TYPED_65536, "extra_args": ["--fit-target", "1024"], "free_mib": 14700},
+    "three": {"n_parallel": 3, "ctx": 65536, "free_mib": 14500},
+    "four": {"n_parallel": 4, "ctx": 65536, "free_mib": 15360},
+    "graphs": {"env": {"GGML_CUDA_GRAPH_RESERVE_MIB": "0"}},
+    "chain": {"env": {"LLAMA_MOE_PROMPT_CHAIN": "0"}},
+    "laptop": {
+        "cuda_card": ("NVIDIA GeForce RTX 5090 Laptop GPU", "12.0"),
+        "total_mib": 24463,
+        "free_mib": 15000,
+    },
+    "larger": {
+        "cuda_card": ("NVIDIA GeForce RTX 5090", "12.0"),
+        "total_mib": 32607,
+        "free_mib": 15300,
+    },
+}
+
+
+@pytest.fixture(scope = "module")
+def fast_link(tmp_path_factory):
+    H.needs_fork()
+    profiles = {name: {**RTX5060TI, **RTX5070TI, **more} for name, more in NO_LENDING.items()}
+    profiles["one"] = {**RTX5060TI, **RTX5070TI, "n_parallel": 1}
+    cells = [QWEN4_16 + name for name in profiles]
+    off, no_pictures = {"UNSLOTH_QWEN4_16GB_LEND": "off"}, {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
+    return H.plan_variants(
+        tmp_path_factory.mktemp("fast_link"),
+        [
+            (cells, {}, RELEASE),
+            (cells, off, RELEASE),
+            ([QWEN4_16 + "one"], {}, {**RELEASE, **no_pictures}),
+            ([QWEN4_16 + "one"], off, {**RELEASE, **no_pictures}),
+        ],
+        profiles,
+    )
+
+
+@pytest.mark.parametrize("name", NO_LENDING)
+def test_launches_that_were_not_timed_do_not_lend_behind_a_fast_link(fast_link, name):
+    on, off = (rows[QWEN4_16 + name] for rows in fast_link[:2])
+    assert on[2] == off[2] and on[0]["env_added"] == off[0]["env_added"]
+    assert "LLAMA_KV_LEND" not in on[0]["env_added"]
+
+
+def test_one_chat_keeps_its_context_when_the_projector_cannot_load(fast_link):
+    on, off = (rows[QWEN4_16 + "one"][0] for rows in fast_link[2:])
+    assert on["env_added"]["LLAMA_KV_LEND"] == "8192"
+    for flag in ("-c", "--parallel", "--ubatch-size", "--fit-target", "--moe-cache-mib"):
+        assert H.flag(on["retry_argv"], flag) == H.flag(off["retry_argv"], flag), flag
+    assert "--mmproj" not in on["retry_argv"]
+    assert H.flag(on["retry_argv"], "-c") == "65536"
+
+
 def test_8_bit_kv_keeps_autos_launch_on_a_16_gb_rtx_40(typed_kv):
     (auto, _), (own, off) = typed_kv["rtx40"], typed_kv["rtx40_q8"]
     assert own[0]["env_added"] == auto[0]["env_added"]
