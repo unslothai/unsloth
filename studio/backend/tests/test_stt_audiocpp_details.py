@@ -894,22 +894,40 @@ def test_a_long_silence_is_cut_out_and_the_times_stay_those_of_the_file(fake, si
     assert not heard[16000:32000].any() and not list(stt._stt_tmp_dir().glob("stt-*"))
 
 
+_CUT = [(40 * 16000, 41 * 16000), (55 * 16000, 56 * 16000)]
+
+
 @pytest.mark.parametrize(
-    "heard, meant",
+    "key, heard, meant",
     [
-        ((2.0, 2.5), (55.0, 55.5)),
-        ((2.0, 2.0), (55.0, 55.0)),
-        ((1.92, 2.5), (54.92, 55.5)),
-        ((1.9, 1.95), (54.9, 54.9)),
-        ((0.5, 1.1), (40.5, 41.1)),
-        ((0.5, 2.0), (40.5, 42.0)),
-        ((0.5, 2.5), (40.5, 55.5)),
+        ("words", (2.0, 2.5), (55.0, 55.5)),
+        ("words", (2.0, 2.0), (55.0, 55.0)),
+        ("words", (1.92, 2.5), (55.0, 55.5)),
+        ("words", (0.5, 1.1), (40.5, 41.0)),
+        ("words", (0.5, 2.16), (40.5, 41.0)),
+        ("words", (2.5, 3.2), (55.5, 56.0)),
+        ("segments", (0.5, 2.16), (40.5, 41.0)),
+        ("segments", (0.5, 2.9), (40.5, 55.9)),
+        ("speaker_turns", (0.0, 3.0), (40.0, 56.0)),
     ],
 )
-def test_times_beside_a_cut_go_to_the_part_that_was_heard(heard, meant):
-    spans = {"words": [dict(zip(("start", "end"), heard))]}
-    stt._back_on_the_clock(spans, [(40 * 16000, 41 * 16000), (55 * 16000, 56 * 16000)], 16000)
-    assert tuple(spans["words"][0].values()) == meant
+def test_times_beside_a_cut_go_to_the_part_that_was_heard(key, heard, meant):
+    spans = {key: [dict(zip(("start", "end"), heard))]}
+    stt._back_on_the_clock(spans, _CUT, 16000)
+    assert tuple(spans[key][0].values()) == meant
+
+
+def test_a_line_across_a_cut_is_split_at_the_silence():
+    words = [("ask", 0.2, 0.6), ("not", 0.6, 2.1), ("what", 2.1, 2.5), ("your", 2.5, 2.8)]
+    result = {
+        "segments": [{"start": 0.2, "end": 2.8, "text": "ask not what your"}],
+        "words": [{"word": word, "start": start, "end": end} for word, start, end in words],
+    }
+    stt._back_on_the_clock(result, _CUT, 16000)
+    assert result["segments"] == [
+        {"start": 40.2, "end": 41.0, "text": "ask not"},
+        {"start": 55.1, "end": 55.8, "text": "what your"},
+    ]
 
 
 def test_the_first_word_of_every_part_keeps_its_time_after_many_cuts():

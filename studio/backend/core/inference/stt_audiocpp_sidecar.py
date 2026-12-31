@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import bisect
 import functools
 import json
 import math
@@ -260,20 +261,31 @@ def _without_long_silence(source: Path, parts: list[tuple[int, int]], target: Pa
 
 
 def _back_on_the_clock(result: dict, parts: list[tuple[int, int]], rate: int) -> None:
-    begin, moves = 0, []
+    begin, begins = 0, []
     for start, end in parts:
-        moves.append((round(begin / rate, 3), (start - begin) / rate))
+        begins.append(begin / rate)
         begin += end - start + rate
 
-    def moved(time: float, end: bool = False) -> float:
-        # Models place words a few frames early, so a start late in the added second is the next part's.
-        shift = [by for at, by in moves if (at < time if end else at - 0.5 <= time)]
-        return round(time + (shift or [moves[0][1]])[-1], 3)
+    def part_of(time: float) -> int:
+        return max(0, bisect.bisect_right(begins, time) - 1)
 
+    def moved(time: float, part: int) -> float:
+        return time + parts[part][0] / rate - begins[part]
+
+    crossed = False
     for key in ("segments", "words", "speaker_turns"):
         for span in result.get(key) or ():
-            start, end = moved(span["start"]), moved(span["end"], end = True)
-            span["start"], span["end"] = start, max(start, end)
+            # Models are a few frames early or late, so half of the added second goes to each side.
+            first = part_of(span["start"] + 0.5)
+            last = first if key == "words" else max(first, part_of(span["end"] - 0.5))
+            crossed |= key == "segments" and last > first
+            start = max(moved(span["start"], first), parts[first][0] / rate)
+            end, stop = moved(span["end"], last), parts[last][1] / rate
+            # Parakeet lets a word last until the next one, here across the silence.
+            end = max(start, min(end, stop) if start < stop else end)
+            span["start"], span["end"] = round(start, 3), round(end, 3)
+    if crossed and result.get("words"):
+        result["segments"] = stt_details.group_words(result["words"])
 
 
 def _notify(on_phase: Optional[Callable[[str], None]], phase: str) -> None:
