@@ -9428,7 +9428,7 @@ export function ImagesPage({
                 {negativeCapable && (
                   <NegativePromptField
                     value={shownNegative(negativeChoice, modelNegative)}
-                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative))}
+                    onChange={(value) => setNegativeChoice(editedNegative(value, modelNegative, familyNegative))}
                     open={negativeOpen}
                     onOpenChange={setNegativeOpen}
                     hint={
