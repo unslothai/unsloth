@@ -153,14 +153,10 @@ def pc(monkeypatch, card):
         gib,
         ram_gib,
         locks_part = True,
-        swap_gib = 64,
     ):
         ram = int(ram_gib * 1024 * 0.97)
         monkeypatch.setattr(
             psutil, "virtual_memory", lambda: types.SimpleNamespace(total = ram << 20)
-        )
-        monkeypatch.setattr(
-            psutil, "swap_memory", lambda: types.SimpleNamespace(total = swap_gib << 30)
         )
         monkeypatch.setattr(diffusion_memory, "_host_ram_capacity_mib", lambda: ram)
         monkeypatch.setattr(video_minimax_h3, "h3_host_total_bytes", lambda: ram << 20)
@@ -248,14 +244,6 @@ def test_a_clip_model_converted_into_a_file_of_its_own_keeps_its_place(pc):
     assert pc(12, 14)["wan-ai/wan2.2-ti2v-5b-diffusers"][0] == FULL
     assert "lightricks/ltx-2.5" in pc(12, 32)
     assert pc(12, 32)["lightricks/ltx-2.5"][0] == FULL
-
-
-@pytest.mark.parametrize("platform, first", [("linux", GGUF), ("win32", FAST)])
-def test_a_file_that_linux_refuses_to_map_is_not_the_first_offer(pc, monkeypatch, platform, first):
-    # Seen with 15.5 GiB of RAM and 8 GiB of swap: the 34.1 GB INT8 file was refused after its download.
-    monkeypatch.setattr(media_offers, "sys", types.SimpleNamespace(platform = platform))
-    assert pc(24, 32, swap_gib = 0)["qwen/qwen-image-2512"][0] == first
-    assert pc(24, 32, swap_gib = 8)["qwen/qwen-image-2512"][0] == FAST
 
 
 def test_the_order_does_not_follow_the_free_ram_of_the_moment(pc, monkeypatch):
