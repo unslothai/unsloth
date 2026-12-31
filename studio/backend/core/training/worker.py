@@ -270,6 +270,11 @@ FORCED_16BIT_WARNING = (
     "This uses more VRAM than a 4-bit load."
 )
 
+EMBEDDING_LORA_WARNING = (
+    "QLoRA is not available for embedding models, so this run trains with LoRA. "
+    "This uses more VRAM than a 4-bit load."
+)
+
 
 def _effective_training_load_in_4bit(
     config: dict, model_load_target: str, hf_token: str | None
@@ -980,6 +985,16 @@ def _requests_all_linear(config: dict) -> bool:
     if isinstance(target_modules, (list, tuple)):
         return list(target_modules) == ["all-linear"]
     return False
+
+
+def _embedding_target_modules(config: dict):
+    """PEFT expands only the string "all-linear"; beside other names the names win, as for text models."""
+    if _requests_all_linear(config):
+        return "all-linear"
+    targets = config.get("target_modules")
+    if not isinstance(targets, str):
+        targets = [module for module in targets or () if module != "all-linear"]
+    return targets or ["q_proj", "k_proj", "v_proj", "o_proj"]
 
 
 def _check_finetune_targets_after_detect(trainer, config: dict) -> None:
@@ -6345,7 +6360,7 @@ def _create_embedding_progress_callback(
                     "eta_seconds": eta,
                     "session_start_step": self._start_step,
                     "grad_norm": logs.get("grad_norm"),
-                    "num_tokens": getattr(state, "num_input_tokens_seen", None),
+                    "num_tokens": getattr(state, "num_input_tokens_seen", None) or None,
                     "eval_loss": logs.get("eval_loss"),
                     "status_message": "" if should_stop() else startup.log(logs) or "",
                     "ts": time.time(),
@@ -6505,6 +6520,10 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         return
 
     loaded_model_for_provenance = model
+    from core.training.provenance import _loaded_model_is_4bit
+
+    if use_lora and config.get("load_in_4bit_forced_16bit") and not _loaded_model_is_4bit(model):
+        event_queue.put({"type": "warning", "message": EMBEDDING_LORA_WARNING, "ts": time.time()})
     if _should_stop:
         event_queue.put({"type": "complete", "output_dir": None, "ts": time.time()})
         return
@@ -6543,8 +6562,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             model = FastSentenceTransformer.get_peft_model(
                 model,
                 r = config.get("lora_r", 32),
-                target_modules = config.get("target_modules")
-                or ["q_proj", "k_proj", "v_proj", "o_proj"],
+                target_modules = _embedding_target_modules(config),
                 lora_alpha = config.get("lora_alpha", 64),
                 lora_dropout = config.get("lora_dropout", 0.0),
                 bias = "none",

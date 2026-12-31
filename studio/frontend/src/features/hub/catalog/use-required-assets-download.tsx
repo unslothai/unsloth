@@ -112,7 +112,7 @@ export function useRequiredAssetsDownload({
             const plan = await readPlan(inventory, {
               ...offer,
               kind: offer.loadKind,
-              dense: offer.kind === "full",
+              dense: offer.precision === "none",
               engine,
             });
             return { plan, entries: diffusionStagingEntries(plan.entries, offer.repoId, offer) };
@@ -138,6 +138,8 @@ export function useRequiredAssetsDownload({
       }
       throw refusal;
     }
+    const weighed = offers?.picked === "gguf" && offers.offers.find((o) => o.weighEngines);
+    if (offers && weighed) return { plan: (await offers.planOf(weighed)).plan, offers };
     return { plan: await readPlan(inventory, { repoId, filename, dense }), offers };
   }, [repoId, filename, runtime, mediaRuntime, offersFor, readPlan]);
   const cached = useRef<{
