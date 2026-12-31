@@ -294,6 +294,8 @@ ALL = (
     "GGML_METAL_GDN_BLOCKS",
     "GGML_METAL_MM_ID_SUB",
     "GGML_METAL_MM_ID_MAP_CHUNKS",
+    # NemoChonk on an Apple M5
+    "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {

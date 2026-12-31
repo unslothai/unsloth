@@ -9929,6 +9929,7 @@ def _metal_mtp_p_min_flags(
     caps: Optional[Mapping[str, Any]],
     extra_args: Optional[Sequence[str]],
     env: Optional[Mapping[str, str]] = None,
+    p_min: str = _METAL_MTP_P_MIN,
 ) -> list[str]:
     """The caller checks Auto and Metal; any draft length the user set wins."""
     env = os.environ if env is None else env
@@ -9940,7 +9941,7 @@ def _metal_mtp_p_min_flags(
         return []
     if _extra_args_set_any_flag(extra_args, _SPEC_DRAFT_LENGTH_FLAGS):
         return []
-    return ["--spec-draft-p-min", _METAL_MTP_P_MIN]
+    return ["--spec-draft-p-min", p_min]
 
 
 def _extra_args_set_spec_type(extra_args: Optional[Iterable[str]]) -> bool:
@@ -20100,6 +20101,47 @@ def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+# On an M5 a wrong draft costs NemoChonk more than elsewhere, so only sure ones are checked.
+_NEMOCHONK_M5_P_MIN = "0.8"
+_NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER = b"LLAMA_MTP_DRAFT_HEAD_EXTRA"
+
+
+def _nemochonk_m5_draft_head(
+    model: Optional[str], draft: Optional[str], binary: Optional[str]
+) -> bool:
+    """The launch timed on an M5 Max: UD-IQ2_XXS with the Q8_0 drafter wrote 1.08x with both."""
+    name = _model_file_name(model)
+    if (
+        not name.startswith("nemochonk-nano-95b")
+        or "ud-iq2_xxs" not in name
+        or "q8_0" not in _model_file_name(draft)
+        or _moe_switch("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD") == "off"
+        or not binary
+        or not _apple_m5()
+    ):
+        return False
+    try:
+        lib_dir = _llama_lib_dir(binary)
+        return _lib_reads_env(
+            lib_dir, _LLAMA_LIB_GLOBS, "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK"
+        ) and _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("NemoChonk draft head probe failed: %s", exc)
+        return False
+
+
+def _nemochonk_m5_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        "draft-mtp" in _accumulated_spec_types(cmd, env)
+        and _last_flag_value(cmd, frozenset({"--spec-draft-p-min"})) == _NEMOCHONK_M5_P_MIN
+        and _nemochonk_m5_draft_head(
+            _last_flag_value(cmd, frozenset({"-m", "--model"})),
+            _last_flag_value(cmd, _LOCAL_DRAFT_FLAGS),
+            cmd[0] if cmd else None,
+        )
+    )
+
+
 # Auto's context for two chats starts at 235,264 tokens on this card.
 _NEMOCHONK_DRAFT_HEAD_24GB_MIN_CTX = 235_000
 
@@ -25215,6 +25257,17 @@ _PIN_OPT_INS = (
             host = lambda: _apple_m5_runs_metal_tensors(),  # late bound: tests swap the probe
         )
         for kernel, switch in _METAL_PROMPT_KERNELS
+    ),
+    # M5 Max: writing 1.08x with drafts that are at least 80 % sure (1.08x to 1.12x by kind of text).
+    _PinOptIn(
+        "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
+        "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
+        _LLAMA_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        backends = frozenset({"metal"}),
+        when = _nemochonk_m5_draft_head_plan,
+        sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
+        markers = (_NEMOCHONK_DRAFT_HEAD_EXTRA_MARKER,),
     ),
 )
 
@@ -30565,18 +30618,11 @@ class LlamaCppBackend:
                 cls._build_number_cache[cache_key] = build
         return build
 
-    def _nemochonk_drafter_slows_an_m5(self) -> bool:
-        """Measured on an M5 Max, where the drafter is slower than no speculation."""
-        name = _model_file_name(getattr(self, "_gguf_path", None))
-        return name.startswith("nemochonk-nano-95b") and "ud-iq2_xxs" in name and _apple_m5()
-
     def _auto_mtp_slower_than_ngram(self, binary: Optional[str] = None) -> bool:
         if getattr(self, "_architecture", None) not in _SLOW_AUTO_MTP_ARCHS:
             return False
         if _slow_arch_mtp_auto_enabled():
             return False
-        if self._nemochonk_drafter_slows_an_m5():
-            return True
         try:
             binary = self._exec_path_for_launch(binary or self._find_llama_server_binary())
         except Exception as exc:  # noqa: BLE001
@@ -76277,7 +76323,14 @@ class LlamaCppBackend:
                 and not spilled
                 and _llama_backend_is_metal(binary)
             ):
-                flags.extend(_metal_mtp_p_min_flags(caps, extra_args))
+                sure = getattr(self, "_architecture", None) == "nemochonk" and (
+                    _nemochonk_m5_draft_head(model_path, mtp_draft_path, binary)
+                )
+                flags.extend(
+                    _metal_mtp_p_min_flags(
+                        caps, extra_args, p_min = _NEMOCHONK_M5_P_MIN if sure else _METAL_MTP_P_MIN
+                    )
+                )
             self._speculative_type = "draft-mtp"
             chain_label = "chained ngram-mod" if chain_ngram else "MTP-only"
             logger.info(f"Spec decoding: {mtp_token} ({chain_label})")
@@ -76372,11 +76425,9 @@ class LlamaCppBackend:
             # The reason is reused: its generic "slower than standard decoding" copy fits.
             self._spec_fallback_reason = "mla_mtp_disabled"
             logger.info(
-                "Auto: NemoChonk MTP is slower than no speculation on %s; using %s instead. Choose MTP in the "
+                "Auto: NemoChonk MTP is slower than no speculation on this llama.cpp "
+                "(no recurrent-state rollback); using %s instead. Choose MTP in the "
                 "Speculative Decoding dropdown or set UNSLOTH_NEMOCHONK_AUTO_MTP=1 to force it.",
-                "an Apple M5"
-                if self._nemochonk_drafter_slows_an_m5()
-                else "this llama.cpp (no recurrent-state rollback)",
                 "ngram-mod" if caps.get("supports_ngram_mod") else "no speculative decoding",
             )
             if caps.get("supports_ngram_mod"):
