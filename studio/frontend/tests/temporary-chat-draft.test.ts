@@ -954,3 +954,52 @@ for (const place of ["shared", "first chat"]) {
     });
   }
 }
+
+for (const together of [false, true]) {
+  test(`a private file another tab shares keeps Memory off, both sharing together=${together}`, async () => {
+    const open = async () => {
+      const tab = `?tab=${++tabs}`;
+      return {
+        drafts: await import(`../src/features/chat/utils/composer-draft.ts${tab}`),
+        files: await import(`../src/features/chat/utils/draft-files.ts${tab}`),
+      };
+    };
+    const [mine, other] = [await open(), await open()];
+    const shared = mine.drafts.composerDraftKey("", true);
+    const [from, theirs] = ["saved", "private"].map((id) => mine.drafts.composerDraftKey(id));
+    assert.equal(mine.drafts.draftMemoryIsOff(shared), false);
+    await mine.files.draftFiles(shared);
+    mine.drafts.stageComposerDraft(from, "Review this");
+    await mine.files.keepDraftFiles(from, [file("brief.pdf")]);
+    other.drafts.keepDraftMemoryOff(theirs, true);
+    other.drafts.stageComposerDraft(theirs, "Private");
+    await other.files.keepDraftFiles(theirs, [file("private.pdf")]);
+    assert.equal(other.drafts.adoptCurrentDraft(), true);
+    if (!together) await other.files.draftFiles(shared);
+    assert.equal(mine.drafts.adoptCurrentDraft(), true);
+    await Promise.all([mine, other].map(({ files }) => files.draftFiles(shared)));
+    for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+    const reopened = await open();
+    const saved = (await reopened.files.draftFiles(shared)).map((f: File) => f.name).sort();
+    assert.deepEqual(saved, ["brief.pdf", "private.pdf"]);
+    assert.equal(reopened.drafts.draftMemoryIsOff(shared), true);
+    if (!together) assert.equal(mine.drafts.draftMemoryIsOff(shared), true);
+  });
+}
+
+test("Send waits for files moving into a shared draft that was read before", async () => {
+  const tab = `?tab=${++tabs}`;
+  const drafts = await import(`../src/features/chat/utils/composer-draft.ts${tab}`);
+  const files = await import(`../src/features/chat/utils/draft-files.ts${tab}`);
+  const from = drafts.composerDraftKey("saved");
+  const shared = drafts.composerDraftKey("", true);
+  await files.draftFiles(shared);
+  drafts.stageComposerDraft(from, "Review this");
+  await files.keepDraftFiles(from, [file("brief.pdf")]);
+  assert.equal(files.draftFilesRead(shared), true);
+  assert.equal(drafts.adoptCurrentDraft(), true);
+  assert.equal(files.draftFilesRead(shared), false);
+  await files.draftFiles(shared);
+  await new Promise(setImmediate);
+  assert.equal(files.draftFilesRead(shared), true);
+});

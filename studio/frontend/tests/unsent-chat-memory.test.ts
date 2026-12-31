@@ -32,7 +32,7 @@ async function openTab({ share = false, coldFiles = false, ...start }: { link?: 
   const tab = ++tabs;
   const drafts = coldFiles
     ? loadWithStubs<Drafts>(new URL("utils/composer-draft.ts", CHAT), {
-        "./draft-files.ts": { ...await import("../src/features/chat/utils/draft-files.ts"), draftFiles: async () => (await reading, savedFiles) },
+        "./draft-files.ts": { ...await import("../src/features/chat/utils/draft-files.ts"), draftFiles: async () => (await reading, savedFiles), adoptDraftFiles: async () => (await reading, savedFiles) },
         "./typed-sites.ts": await import("../src/features/chat/utils/typed-sites.ts"),
       })
     : (await import(`${CHAT}utils/composer-draft.ts?tab=${tab}`)) as Drafts;

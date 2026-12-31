@@ -34,9 +34,10 @@ let writes = Promise.resolve();
 const revisions = new Map<string, string | number | undefined>();
 const revisionOf = (row?: SavedFiles) => row?.revision ?? row?.savedAt;
 const moves = new Map<string, Promise<unknown>>();
+const adopting = new Set<string>();
 
 export function draftFilesRead(key: string): boolean {
-  return kept.has(key);
+  return kept.has(key) && !adopting.has(key);
 }
 
 async function readDraftRecord(key: string) {
@@ -181,8 +182,10 @@ export function takeDraftFiles(from: string, to: string): Promise<readonly File[
 
 // A preference change can adopt an off-screen draft. Make both readers wait
 // for the copy, and only clear the source revision we actually copied.
-export async function adoptDraftFiles(from: string, to: string): Promise<void> {
-  if (from === to || UNSAVED_KEY.test(from)) return;
+// Resolves to the files the target has from elsewhere.
+export async function adoptDraftFiles(from: string, to: string): Promise<readonly File[]> {
+  if (from === to || UNSAVED_KEY.test(from)) return [];
+  adopting.add(to);
   const incoming = Promise.all([draftFiles(from), draftFiles(to)]).then(([files]) => files);
   const copied = returnDraftFiles(to, incoming, async (saved) => {
     const copiedFiles = (await incoming).map(latestFile);
@@ -202,6 +205,9 @@ export async function adoptDraftFiles(from: string, to: string): Promise<void> {
   });
   moves.set(from, copied);
   await copied;
+  adopting.delete(to);
+  const moved = (await incoming).map(latestFile);
+  return (kept.get(to) ?? []).filter((file) => !moved.includes(file));
 }
 
 function withAdopted(existing: readonly File[], files: readonly File[]): File[] {

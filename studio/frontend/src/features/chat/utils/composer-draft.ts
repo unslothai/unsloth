@@ -191,11 +191,13 @@ export async function saveDraftFiles(key: string, files: readonly File[], append
 
 export function moveDraftMemoryOff(from: string, to: string): void {
   const off = draftMemoryIsOff(from);
-  const filesOff = !off && draftMemoryIsOff(to);
   keepDraftMemoryOff(from, false);
-  if (!filesOff) return keepDraftMemoryOff(to, off);
+  if (off || !draftMemoryIsOff(to)) return keepDraftMemoryOff(to, off);
+  keepMemoryOffForFiles(to, draftFiles(to));
+}
+
+function keepMemoryOffForFiles(to: string, pending: Promise<readonly File[]>): void {
   memoryOff.set(to, false);
-  const pending = draftFiles(to);
   pendingFiles.set(to, pending);
   void pending.then((files) => {
     if (pendingFiles.get(to) === pending) keepDraftMemoryOff(to, files.length > 0);
@@ -237,9 +239,12 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
     seeded = null;
     latestPastes = parsePastes(pastes);
     const off = draftMemoryIsOff(textKey);
-    moveDraftMemoryOff(textKey, DRAFT_KEY);
+    // Another tab may have saved private files here since this one read the choice.
+    const sharedOff = draftMemoryIsOff(DRAFT_KEY) || readComposerDraft(MEMORY_OFF_PREFIX + slotId(DRAFT_KEY)) !== null;
     const adopted = adoptDraftFiles(textKey, DRAFT_KEY);
     dropPerChatDraft(id, true);
+    if (off || !sharedOff) keepDraftMemoryOff(DRAFT_KEY, off);
+    else keepMemoryOffForFiles(DRAFT_KEY, adopted);
     if (off) void keepMemoryOffWithFiles(textKey, adopted);
     return true;
   } catch {
@@ -248,7 +253,7 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
 }
 
 // Files that could not move stay private in the first chat.
-async function keepMemoryOffWithFiles(key: string, adopted: Promise<void>): Promise<void> {
+async function keepMemoryOffWithFiles(key: string, adopted: Promise<unknown>): Promise<void> {
   keepDraftMemoryOff(key, true);
   const stored = MEMORY_OFF_PREFIX + slotId(key);
   const token = readComposerDraft(stored);
