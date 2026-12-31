@@ -114,6 +114,7 @@ import {
   type Preset,
   applyPresetForProvider,
   getBuiltinVariantName,
+  getDeletablePreset,
   getOrderedPresets,
   getPresetSaveState,
   getPresetSource,
@@ -694,10 +695,9 @@ export function ChatSettingsPanel({
     () => presets.find((preset) => preset.name === activePreset) ?? null,
     [activePreset, presets],
   );
-  const activeCustomPreset = useMemo(
-    () => customPresets.find((preset) => preset.name === activePreset) ?? null,
-    [activePreset, customPresets],
-  );
+  const deletablePreset = settingsHydrated
+    ? getDeletablePreset(customPresets, activePreset, presetNameInput)
+    : null;
   const activeBuiltinPreset = useMemo(
     () =>
       BUILTIN_PRESETS.find((preset) => preset.name === activePreset) ?? null,
@@ -934,6 +934,7 @@ export function ChatSettingsPanel({
         applyPresetLoadConfig(p.loadConfig);
       }
       setActivePreset(name);
+      setPresetNameInput(name);
       setActivePresetSource(getPresetSource(name));
       if (p.loadConfig && params.checkpoint) {
         toast.info(translate("runSettings.preset.reloadToApply"));
@@ -978,32 +979,23 @@ export function ChatSettingsPanel({
     setPresetNameInput(saveName);
   }
 
-  function deletePreset(name: string) {
-    if (!settingsHydrated) {
-      return;
-    }
-    const hasCustomPreset = customPresets.some(
-      (preset) => preset.name === name,
-    );
-    if (!hasCustomPreset) {
-      return;
-    }
+  function deletePreset() {
+    if (!deletablePreset) return;
+    const { name } = deletablePreset;
     const fallbackPreset =
       BUILTIN_PRESETS.find((preset) => preset.name === "Default") ?? null;
     const next = customPresets.filter((preset) => preset.name !== name);
     setCustomPresets(next);
-    if (activePreset === name) {
-      if (fallbackPreset) {
-        setParams(
-          applyPresetParamsWithinCurrentLimits(fallbackPreset),
-          { minPChoiceEdited: true, fromPreset: true },
-        );
-        if (fallbackPreset.loadConfig) {
-          applyPresetLoadConfig(fallbackPreset.loadConfig);
-        }
-        setActivePreset(fallbackPreset.name);
-        setActivePresetSource("builtin-default");
+    if (fallbackPreset) {
+      setParams(
+        applyPresetParamsWithinCurrentLimits(fallbackPreset),
+        { minPChoiceEdited: true, fromPreset: true },
+      );
+      if (fallbackPreset.loadConfig) {
+        applyPresetLoadConfig(fallbackPreset.loadConfig);
       }
+      setActivePreset(fallbackPreset.name);
+      setActivePresetSource("builtin-default");
     }
   }
 
@@ -1339,13 +1331,13 @@ export function ChatSettingsPanel({
               </Button>
               <Button
                 type="button"
-                onClick={() => deletePreset(activePreset)}
-                disabled={!(settingsHydrated && activeCustomPreset)}
+                onClick={deletePreset}
+                disabled={!deletablePreset}
                 variant="ghost"
                 size="sm"
                 className="text-muted-foreground hover:text-destructive"
                 title={
-                  activeCustomPreset
+                  deletablePreset
                     ? activeBuiltinPreset
                       ? t("runSettings.preset.resetBuiltin")
                       : t("runSettings.preset.deleteSelected")

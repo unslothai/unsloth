@@ -223,6 +223,16 @@ export function applyPresetForProvider(
   };
 }
 
+// Typing a name changes the Save target without changing the selected preset.
+export function getDeletablePreset(
+  customPresets: readonly Preset[],
+  activePreset: string,
+  rawName: string,
+): Preset | null {
+  if (rawName.trim() !== activePreset) return null;
+  return customPresets.find((preset) => preset.name === activePreset) ?? null;
+}
+
 export type PresetSaveMode =
   | "disabled"
   | "overwrite-active"
