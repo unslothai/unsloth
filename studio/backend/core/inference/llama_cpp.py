@@ -7230,6 +7230,90 @@ def _plan_again_with_projector_in_ram(load: Callable):
     return wrapped
 
 
+class _LeastCtxPlan(Exception):
+    """Plan again as for a typed context of ``goal`` tokens; ``on=False`` starts ``today`` unchanged."""
+
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        goal: int,
+        on: bool = True,
+        cards: int = 1,
+        kv_type: Optional[str] = None,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.goal = goal
+        self.on = on
+        self.cards = cards
+        # Auto's step for ``today``: planned as typed, 16-bit K/V would take the memory of the experts.
+        self.kv_type = kv_type
+
+    def settle(
+        self,
+        plan: _one_card.Plan,
+        experts: Optional[float],
+        cached: bool = False,
+        cards: int = 1,
+    ) -> None:
+        """``experts``: the share on the card; ``cached``: the others are read through the expert cache."""
+        if not self.on:
+            return
+        if (
+            experts is None
+            or experts < _LEAST_CTX_EXPERTS[cached]
+            or plan.ctx < self.goal
+            or plan.slots < self.today.slots
+            or plan.drafter < self.today.drafter
+            or cards > self.cards
+        ):
+            raise _LeastCtxPlan(self.today, self.goal, on = False)
+        logger.info(
+            "Auto: %d tokens of context with some experts in system RAM, instead of %d with the whole model in "
+            "VRAM. For the shorter context, set Context Length, or %s=0.",
+            plan.ctx,
+            self.today.ctx,
+            _LEAST_CTX_ENV,
+        )
+
+
+_LEAST_CTX_PLAN = threading.local()
+
+
+def _plan_again_with_least_ctx(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            _LEAST_CTX_PLAN.plan = None
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _LeastCtxPlan as again:
+                        if self._cancel_event.is_set() or (
+                            load_cancel_event is not None and load_cancel_event.is_set()
+                        ):
+                            logger.info("Load cancelled while Auto compared two contexts")
+                            return False
+                        _LEAST_CTX_PLAN.plan = again
+                    except GgufDownloadCancelled:
+                        raise
+                    except (RuntimeError, ValueError, OSError, MemoryError) as exc:
+                        plan = _LEAST_CTX_PLAN.plan
+                        if plan is None or not plan.on or self._cancel_event.is_set():
+                            raise
+                        logger.info("No launch with %d tokens of context: %s", plan.goal, exc)
+                        _LEAST_CTX_PLAN.plan = _LeastCtxPlan(plan.today, plan.goal, on = False)
+            finally:
+                _LEAST_CTX_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_with_table_in_ram(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -7914,6 +7998,7 @@ def _trial_backend(backend):
         _INKLING_MASK_PLAN,
         _SMALL_MMPROJ_PLAN,
         _PROJECTOR_IN_RAM_PLAN,
+        _LEAST_CTX_PLAN,
         _WHOLE_CARD_PLAN,
         _SHARED_TABLE_PLAN,
         _UNUSED_HEAD_PLAN,
@@ -11889,6 +11974,26 @@ _MMPROJ_CTX_CPU_MAX_BYTES = 2_000_000_000
 # "0" turns the move off, "1" also allows it on Radeon.
 _MMPROJ_KEEPS_CTX_ENV = "UNSLOTH_MMPROJ_KEEPS_CONTEXT"
 _MMPROJ_KEEPS_CTX_SHARE = 0.75
+# Whole on an NVIDIA card with a context this far under the goal, Auto keeps some experts in RAM instead.
+_LEAST_CTX_ENV = "UNSLOTH_MOE_LEAST_CONTEXT"
+_LEAST_CTX_GAIN = 1.5
+# gpt-oss-20b writes 0.95x with the expert cache. Without it, 0.77x on an RTX 3060 and 0.38x on an RTX 3090.
+_LEAST_CTX_GOAL = {"gpt-oss": 131072, "qwen35moe": 65536}
+# The sizes that were timed, 41 with an MTP head: gpt-oss-120b has 36 layers, Qwen3.5-122B 48.
+_LEAST_CTX_MAX_LAYERS = {"gpt-oss": 24, "qwen35moe": 41}
+# Least share of the experts on the card, without and with the expert cache.
+_LEAST_CTX_EXPERTS = {False: 0.95, True: 0.7}
+
+
+def _least_ctx_goal_of(arch: Optional[str], layers: Optional[int]) -> int:
+    """0: this model keeps its launch."""
+    return (
+        _LEAST_CTX_GOAL.get(arch, 0)
+        if 0 < (layers or 0) <= _LEAST_CTX_MAX_LAYERS.get(arch, 0)
+        else 0
+    )
+
+
 _MMPROJ_QUANT_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0)$", re.IGNORECASE)
 
 
@@ -15115,6 +15220,10 @@ _QWEN4_TYPED_CTX_1024_MIN_FREE_MIB = 590
 _RESIDENT_MOE_UBATCH_PINNED_TODAY_SHARE = 0.9
 # From this context on, 2048 with the one-bit mask needs less VRAM than 512 with the fp16 mask.
 _HIP_BIT_MASK_UBATCH_MIN_CTX = 184320
+# "0" lets picked 8-bit K/V on a Radeon read long prompts at 512 again.
+_HIP_Q8_KV_UBATCH_ENV = "UNSLOTH_HIP_Q8_KV_UBATCH"
+# Beside a whole Auto context on an R9700: 499 MiB stayed free, 508 with 512. 1280 left 143.
+_HIP_Q8_KV_UBATCH = 1024
 # An Auto context may shrink for the resident micro-batch, but keeps this share of itself and the floor.
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
@@ -19868,8 +19977,26 @@ def _hip_bit_mask_argv_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _hip_q8_raised_argv_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """8-bit K/V with the larger micro-batch of _hip_bit_mask_raise: there the mask of the drafter pays for it."""
+    return (
+        _moe_switch(_HIP_Q8_KV_UBATCH_ENV) != "off"
+        and _hip_prompt_kernels_resident(cmd, env)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _flash_attn_enabled_from_args(cmd, default = True, env = env)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and (parse_ctx_override(cmd) or 0) >= _HIP_BIT_MASK_UBATCH_MIN_CTX
+        and (_extra_args_n_ubatch(cmd) or 0) > _DEFAULT_LLAMA_N_UBATCH
+        and _draft_n_ubatch(cmd, env) is not None
+        and _extra_args_requests_mtp(cmd, env)
+        and _hip_bit_mask_env_free(env)
+    )
+
+
 def _hip_qsa_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    return _hip_bit_mask_argv_ok(cmd, env) and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
+    return (
+        _hip_bit_mask_argv_ok(cmd, env) or _hip_q8_raised_argv_ok(cmd, env)
+    ) and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
 
 
 def _hip_q8_grouped_prompts_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -21416,6 +21543,16 @@ _PROMPT_FREE_FLOORS = (
         320,
         no_drafter = True,
         min_fit_target = 736,
+    ),
+    # A prompt that filled 131,072 tokens left 153 MiB on an RTX 3060, and 345 MiB with these at the same speed.
+    _PromptFreeFloor(
+        frozenset({"gpt-oss"}),
+        "gpt-oss-20b-",
+        (8 * 1024, 15 * 1024),
+        320,
+        320,
+        no_drafter = True,
+        min_fit_target = 512,
     ),
     _PromptFreeFloor(
         _QWEN4_ARCHS,
@@ -43693,7 +43830,8 @@ class LlamaCppBackend:
         cache_type_kv: Optional[str],
         env: Mapping[str, str],
     ) -> bool:
-        """Whether a Qwen4 launch planned at ub 512 may read prompts at 2048 in planned VRAM, using the one-bit mask."""
+        """Whether a Qwen4 launch planned at ub 512 may read prompts in larger parts, using the one-bit mask."""
+        q8 = (cache_type_kv or "").strip().lower() == "q8_0"
         argv = [
             "--fit",
             "off",
@@ -43707,7 +43845,8 @@ class LlamaCppBackend:
             len(gpu_ids) != 1
             or gpu_count != 1
             or int(n_ctx) < _HIP_BIT_MASK_UBATCH_MIN_CTX
-            or (cache_type_kv or "f16").strip().lower() != "f16"
+            or (not q8 and (cache_type_kv or "f16").strip().lower() != "f16")
+            or (q8 and _moe_switch(_HIP_Q8_KV_UBATCH_ENV) == "off")
             or _extra_args_set_any_flag(extra_args, _CTX_OVERRIDE_FLAGS)
             or any(str(env.get(name) or "").strip() for name in _CTX_OVERRIDE_ENVS)
             or _moe_switch(_QSA_BIT_MASK_SWITCH) == "off"
@@ -51836,6 +51975,7 @@ class LlamaCppBackend:
     @_retry_failed_auto_tensor_split
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
+    @_plan_again_with_least_ctx
     @_plan_again_with_projector_in_ram
     @_plan_again_with_small_mmproj
     @_plan_again_whole_on_card
@@ -51946,6 +52086,13 @@ class LlamaCppBackend:
             cache_type_kv = _as_auto_try.keep_kv_type
         _small_mmproj_plan = getattr(_SMALL_MMPROJ_PLAN, "plan", None)
         _projector_plan = getattr(_PROJECTOR_IN_RAM_PLAN, "plan", None)
+        _least_ctx_plan = getattr(_LEAST_CTX_PLAN, "plan", None)
+        _least_ctx_on = _least_ctx_plan is not None and _least_ctx_plan.on
+        if _least_ctx_on:
+            n_ctx = _least_ctx_plan.goal
+            if 0 < _least_ctx_plan.today.slots < n_parallel:
+                n_parallel, _slots_from_default = _least_ctx_plan.today.slots, False
+            cache_type_kv = cache_type_kv or _least_ctx_plan.kv_type
         _whole_card_plan = getattr(_WHOLE_CARD_PLAN, "plan", None)
         if _whole_card_plan is not None and _whole_card_plan.on:
             n_parallel, _slots_from_default = _whole_card_plan.today.slots, False
@@ -52200,6 +52347,7 @@ class LlamaCppBackend:
                 and _whole_card_plan is None
                 and _small_mmproj_plan is None
                 and _projector_plan is None
+                and _least_ctx_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
                 and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                 and not _within_commit
@@ -61952,6 +62100,8 @@ class LlamaCppBackend:
                             else 0
                         )
 
+                        _res_draft_ub = None
+
                         def _res_footprint_mib(cb_delta: int, ctx: int) -> float:
                             # Chosen-card footprint; KV/compute terms read _effective_ubatch
                             return (
@@ -61960,7 +62110,7 @@ class LlamaCppBackend:
                                 + (_res_n - 1) * _pipeline_overhead_bytes
                                 - _discrete_host_only(_res_on)
                                 + _kv_bytes(ctx)
-                                + _mtp_bytes(ctx, n_parallel, _effective_ubatch)
+                                + _mtp_bytes(ctx, n_parallel, _res_draft_ub or _effective_ubatch)
                                 + _cc_bytes(ctx, _res_n)
                             ) / (1024 * 1024)
 
@@ -62544,6 +62694,49 @@ class LlamaCppBackend:
                                     effective_ctx,
                                 )
                                 effective_ctx = _res_ctx
+                        _res_hip_ub = 0
+                        if (
+                            _res_grows
+                            and not _res_fits
+                            and _res_arch == "qwen4exp"
+                            and _res_ub_switch == "auto"
+                            and not _res_by_opt_in
+                            and self._hip_bit_mask_raise(
+                                binary,
+                                gpu_ids = [g[0] for g in _res_on],
+                                gpu_count = len(_detected_gpus or ()),
+                                n_ctx = effective_ctx,
+                                n_parallel = int(n_parallel or 1),
+                                flash_attn = planned_flash_attn,
+                                extra_args = extra_args,
+                                cache_type_kv = cache_type_kv,
+                                env = os.environ,
+                            )
+                        ):
+                            self._hip_ubatch_raise = True
+                            _res_draft_ub = (
+                                self._qwen4_pinned_draft_n_ubatch(
+                                    server_caps, extra_args, os.environ
+                                )
+                                if _mtp_will_engage
+                                else None
+                            )
+                            if (cache_type_kv or "").strip().lower() == "q8_0":
+                                # Only the mask of the built-in drafter on the card pays for this.
+                                if (
+                                    _res_draft_ub
+                                    and _engaged_is_mtp
+                                    and not _draft_on_cpu
+                                    and _mtp_draft_for_budget is None
+                                ):
+                                    _res_hip_ub = (
+                                        int(n_ubatch)
+                                        if _res_fit_at(effective_ctx)[0]
+                                        else min(int(n_ubatch), _HIP_Q8_KV_UBATCH)
+                                    )
+                            elif _res_draft_ub or not _mtp_will_engage:
+                                _res_hip_ub = int(n_ubatch)
+                            self._hip_ubatch_raise = bool(_res_hip_ub)
                         if _res_grows and (_res_fits or _res_ub_switch == "on"):
                             logger.info(
                                 "%s on GPU: raising --ubatch-size %s -> %s for faster "
@@ -62582,31 +62775,11 @@ class LlamaCppBackend:
                                 _compute_buffer_pipeline,
                                 _compute_buffer_tensor,
                             ) = _pre_raise
-                            if (
-                                _res_grows
-                                and _res_arch == "qwen4exp"
-                                and _res_ub_switch == "auto"
-                                and not _res_by_opt_in
-                                and self._hip_bit_mask_raise(
-                                    binary,
-                                    gpu_ids = [g[0] for g in _res_on],
-                                    gpu_count = len(_detected_gpus or ()),
-                                    n_ctx = effective_ctx,
-                                    n_parallel = int(n_parallel or 1),
-                                    flash_attn = planned_flash_attn,
-                                    extra_args = extra_args,
-                                    cache_type_kv = cache_type_kv,
-                                    env = os.environ,
-                                )
-                            ):
-                                self._hip_ubatch_raise = True
-                                if _mtp_will_engage and not self._qwen4_pinned_draft_n_ubatch(
-                                    server_caps, extra_args, os.environ
-                                ):
-                                    self._hip_ubatch_raise = False
                             if self._hip_ubatch_raise:
                                 # The plan keeps the prices of 512, an upper bound for this launch.
-                                n_batch, n_ubatch = _res_n_batch, _res_n_ubatch
+                                if _res_hip_ub == _res_n_ubatch:
+                                    n_batch = _res_n_batch
+                                n_ubatch = _res_hip_ub
                                 self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
                                 logger.info(
                                     "%s on GPU: --ubatch-size %s -> %s for faster prompt processing at the same "
@@ -66219,11 +66392,11 @@ class LlamaCppBackend:
                         and not _extra_args_set_any_flag(
                             _as_auto_try.extra_args, _CACHE_TYPE_V_FLAGS
                         )
-                    )
+                    ) or bool(_least_ctx_on and _least_ctx_plan.kv_type)
                     self._cache_type_kv_auto_stepped = not _kv_asked and (
                         _kv_step_chosen is not None or _kv_kept_from_auto
                     )
-                    if _kv_step_for_slots or _typed_kv:
+                    if _kv_step_for_slots or _typed_kv or _least_ctx_on:
                         _kv_step_note = None
                     elif _kv_step_chosen is not None and explicit_ctx:
                         _kv_step_note = (
@@ -66466,6 +66639,47 @@ class LlamaCppBackend:
                             _this_plan,
                             int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
                             cache_mib = _cache_mib,
+                        )
+                    _least_ctx_goal = _least_ctx_goal_of(
+                        getattr(self, "_architecture", None), self._n_layers
+                    )
+                    _least_ctx_cards = len(gpu_indices or _detected_gpus or ())
+                    if _least_ctx_plan is not None:
+                        _least_ctx_plan.settle(
+                            _this_plan,
+                            1.0
+                            if not use_fit
+                            else _moe_resident_share_now and _moe_resident_share_now(),
+                            bool(
+                                use_fit
+                                and _moe_cache_candidate
+                                and _moe_cache_ram_ok
+                                and _placed_by_fitter
+                                and not _moe_cache_on_mmap
+                            ),
+                            _least_ctx_cards,
+                        )
+                    elif (
+                        not use_fit
+                        and not explicit_ctx
+                        and 0 < _this_plan.ctx * _LEAST_CTX_GAIN <= _least_ctx_goal
+                        and _least_ctx_goal <= (self._context_length or 0)
+                        and _moe_edge_gpu == "cuda"
+                        # Windows keeps more of the card free and was not timed.
+                        and _x86_64_linux()
+                        # A load mode set by hand can leave no expert cache.
+                        and _normalized_load_mode(intent.load_mode) is None
+                        and not extra_args_select_load_mode(intent.extra_args)
+                        and _kv_offload_from_args(intent.extra_args)
+                        and gpu_memory_mode != "manual"
+                        and not tensor_parallel
+                        and _moe_switch(_LEAST_CTX_ENV) != "off"
+                    ):
+                        raise _LeastCtxPlan(
+                            _this_plan,
+                            _least_ctx_goal,
+                            cards = _least_ctx_cards,
+                            kv_type = _kv_step_chosen,
                         )
                     if (
                         _moe_resident_share_now is not None
@@ -72490,6 +72704,14 @@ class LlamaCppBackend:
                     )
                     self._kill_process()
                     raise _ProjectorInRamPlan(_projector_plan.today, on = False)
+                if not healthy and _least_ctx_on and not _load_cancelled():
+                    logger.warning(
+                        "llama-server did not start with %d tokens of context; starting it with %d.",
+                        _least_ctx_plan.goal,
+                        _least_ctx_plan.today.ctx,
+                    )
+                    self._kill_process()
+                    raise _LeastCtxPlan(_least_ctx_plan.today, _least_ctx_plan.goal, on = False)
                 # Stalled auto-Vulkan launch (#142): every rung below relaunches the same driver.
                 if not healthy and _vulkan_stall_pending():
                     _stalled_cmd = list(_last_spawn_cmd)

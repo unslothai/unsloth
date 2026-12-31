@@ -50,6 +50,8 @@ function assertRunsHere(plan: DiffusionDownloadPlan): void {
 const DENSE = { transformer_quant: "none", text_encoder_quant: "none" } as const;
 // What the two plan routes answer for a family Studio has no pipeline for (ERNIE-Image, Wan 2.2 I2V A14B).
 const UNKNOWN_FAMILY = /is not a supported (?:diffusion image|text-to-video) model/;
+// The image route's refusal of a GGUF or single file for a family that loads only as a full repository.
+const FULL_REPOSITORY_ONLY = /^Unsloth cannot run .+ from a GGUF or a single file\./;
 const NOTHING_PLANNED: CardPlan = { plan: { entries: [], total_bytes: 0, required_bytes: 0 }, offers: null };
 /** The plan of the best build that is not refused. */
 async function firstPlan(offers: DownloadOffersRequest): Promise<CardPlan> {
@@ -68,6 +70,8 @@ async function firstPlan(offers: DownloadOffersRequest): Promise<CardPlan> {
 }
 const isUnknownFamily = (e: unknown): boolean =>
   e instanceof Error && UNKNOWN_FAMILY.test(e.message);
+const cannotRunFile = (e: unknown): e is Error =>
+  e instanceof NoEnginePackageError || (e instanceof Error && FULL_REPOSITORY_ONLY.test(e.message));
 
 export function useRequiredAssetsDownload({
   repoId,
@@ -210,7 +214,7 @@ export function useRequiredAssetsDownload({
         .catch((e: unknown) => {
           // Download then takes the repository itself, so its size is the right one.
           if (current) setKnown({ asked: resolvePlan, plan: isUnknownFamily(e) ? NOTHING_PLANNED : null });
-          if (current && e instanceof NoEnginePackageError)
+          if (current && cannotRunFile(e))
             setNote({ plan: resolvePlan, text: e.message });
           else if (current && isUnknownFamily(e))
             setNote({
@@ -266,7 +270,9 @@ export function useRequiredAssetsDownload({
       toast.error(
         e instanceof NoEnginePackageError
           ? "This file cannot run on this PC"
-          : "Could not check required files",
+          : cannotRunFile(e)
+            ? "This file cannot run in Unsloth"
+            : "Could not check required files",
         { description: e instanceof Error ? e.message : "Please try again." },
       );
     } finally {

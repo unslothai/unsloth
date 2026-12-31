@@ -9,6 +9,7 @@ import {
   TRAIN_TOOL,
   useTrainBlocked,
   useTrainNeedsPyTorch,
+  useTrainUnchecked,
   useOverPictures,
   CreateHeader,
   CreateNews,
@@ -519,8 +520,9 @@ export function AudioPage({
   useEffect(() => onAudioModelRefused(() => void refreshStatus()), [refreshStatus]);
 
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
-  const trainBlocked = useTrainBlocked();
-  const trainNeedsPyTorch = useTrainNeedsPyTorch();
+  const trainBlocked = useTrainBlocked("audio");
+  const trainNeedsPyTorch = useTrainNeedsPyTorch("audio");
+  const trainUnchecked = useTrainUnchecked("audio");
   const audioCatalog = useAudioCatalog(active);
   const pagePrefs = useMemo<PageModelPrefs>(
     () => ({ isMac, catalog: audioCatalog.byId }),
@@ -2518,13 +2520,18 @@ export function AudioPage({
   };
   const tools = {
     label: "Tools",
+    page: "/audio" as const,
     apart: {
       ...TRAIN_TOOL,
-      blocked: trainBlocked,
+      // The rest cannot be trained on any install, and openTraining says so.
+      blocked: workflowTab.createTrain ? trainBlocked : undefined,
       needsPyTorch: trainNeedsPyTorch,
+      unchecked: workflowTab.createTrain && trainUnchecked,
       onOpen: openTraining,
     },
     value: wallOpen ? "" : tabOf(activeIntent),
+    workflow: activeIntent,
+    making: busy === "generating",
     onPick: (id: string) => {
       const pillar = id as AudioPillarId;
       if (!voicesOpen && storyOpen === null) keepSide(toolKey);
