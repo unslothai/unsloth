@@ -749,6 +749,9 @@ class TestListing:
         assert listed == [("Q5_1", True, False), ("IQ4_NL", False, False)]
         (other / own).write_bytes(b"\0" * 300)
         assert tables()[0].engram_ready == ["IQ4_NL", "Q5_1"]
+        # This revision bundled another table than the one listed last.
+        (other / own).write_bytes(b"\0" * self.SIZES["Q5_1"])
+        assert tables()[0].engram_precision == "Q5_1"
 
         monkeypatch.setattr(gv.account_access, "managed_account", lambda: "someone")
         monkeypatch.setattr(gv.account_access, "require_model_access", lambda *a, **k: None)

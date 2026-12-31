@@ -281,6 +281,20 @@ def _hub_snapshot_of(path: str) -> Optional[tuple[str, Path]]:
     return repo_id, snapshot
 
 
+def _bundled_precisions(snapshot: Path, variants: list, tables: list) -> dict[str, str]:
+    """Quant -> precision of the table shard this revision holds; another revision may bundle another."""
+    from core.inference.engram_tables import bundled_table
+    from hub.utils.gguf_lookup_tables import shard_names
+
+    found = {}
+    for v in variants:
+        paths = [snapshot.joinpath(*name.split("/")) for name in shard_names(v.filename or "")]
+        match = bundled_table([(p.name, p.stat().st_size) for p in paths if p.is_file()], tables)
+        if match:
+            found[(v.quant or "").lower()] = match[1].precision
+    return found
+
+
 def _with_remembered_engram(
     repo_id: str,
     response: GgufVariantsResponse,
@@ -300,6 +314,8 @@ def _with_remembered_engram(
     tables, own_by_quant = remembered
     if path is not None:
         from core.inference.llama_cpp import _cached_engram_table
+
+        own_by_quant = own_by_quant | _bundled_precisions(pinned_to, response.variants, tables)
         near = str(pinned_to / ENGRAM_FOLDER)
         cached = {t.precision: _cached_engram_table(repo_id, t, near) is not None for t in tables}
     else:
