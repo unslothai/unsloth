@@ -139,6 +139,7 @@ import {
   offeredFamilies,
   trainsOnClips,
 } from "./train-families";
+import { usePlatformStore } from "@/config/env";
 import { MAX_UPLOAD_IMAGE_SIDE } from "@/lib/image-fit";
 import { fitDatasetPhotos } from "./fit-dataset-photos";
 import { useDiffusionTrainingStatus } from "./use-diffusion-training-status";
@@ -1278,7 +1279,8 @@ const TrainPanel = memo(function TrainPanel({
             );
             return;
           }
-          const replaced = replacedItems(files, held);
+          const foldCase = ["mac", "windows"].includes(usePlatformStore.getState().deviceType);
+          const replaced = replacedItems(files, held, foldCase);
           if (replaced.length > 0) {
             const agreed = await new Promise<boolean>((answer) =>
               setReplaceAsk({ names: replaced, dataset: folder.name, answer }),

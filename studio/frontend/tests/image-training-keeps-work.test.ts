@@ -19,7 +19,9 @@ const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 test("a photo that takes another one's place is named, also when both are as large", () => {
   const files = [new File(["other"], "IMG_1.bmp"), new File(["x"], "IMG_3.jpg"), new File(["a cat"], "IMG_1.txt")];
-  assert.deepEqual(replacedItems(files, ["IMG_1.bmp", "IMG_2.jpg"]), ["IMG_1.bmp"]);
+  assert.deepEqual(replacedItems(files, ["IMG_1.bmp", "IMG_2.jpg"], false), ["IMG_1.bmp"]);
+  assert.deepEqual(replacedItems(files, ["img_1.BMP"], false), []);
+  assert.deepEqual(replacedItems(files, ["img_1.BMP"], true), ["img_1.BMP"]);
 });
 
 test("a photo over the server's limit goes up smaller, under its own name", async () => {

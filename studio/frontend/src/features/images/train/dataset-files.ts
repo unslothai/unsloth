@@ -201,9 +201,11 @@ export function existingStemClash(files: File[], existing: string[]): DatasetCol
   return null;
 }
 
-export function replacedItems(files: File[], held: string[]): string[] {
-  const taken = new Set(held);
-  return files.map(destinationName).filter((name) => taken.has(name));
+/** `foldCase`: the server's disk holds one file for `a.jpg` and `A.JPG`. */
+export function replacedItems(files: File[], held: string[], foldCase: boolean): string[] {
+  const key = (name: string) => (foldCase ? name.toLowerCase() : name);
+  const taken = new Map(held.map((name) => [key(name), name]));
+  return files.flatMap((file) => taken.get(key(destinationName(file))) ?? []);
 }
 
 export function existingDatasetName(name: string, datasets: { name: string }[]): string | null {
