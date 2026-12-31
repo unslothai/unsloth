@@ -24,7 +24,7 @@ test("a gguf tag on a full diffusers model does not make it a GGUF repo", () => 
 test("the memory line for chat models stays off picture, video and speech models", () => {
   assert.match(
     readSrc("features/hub/catalog/model-inspector.tsx"),
-    /vramInfo=\{runsOnMediaRuntime \? null : vramInfo\}/,
+    /vramInfo=\{runsOnMediaRuntime \|\| cpuRunsHere \? null : vramInfo\}/,
   );
 });
 
