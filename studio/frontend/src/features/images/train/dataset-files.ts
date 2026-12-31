@@ -208,6 +208,34 @@ export function replacedItems(files: File[], held: string[], foldCase: boolean):
   return files.flatMap((file) => taken.get(key(destinationName(file))) ?? []);
 }
 
+interface HeldDataset {
+  images: { filename: string; caption: string | null; caption_source: string }[];
+  caption_files?: string[];
+}
+
+/** The picked files that would overwrite another caption, or take its place for the same picture. */
+export async function replacedCaptions(files: File[], held: HeldDataset, foldCase: boolean): Promise<File[]> {
+  const key = (name: string) => (foldCase ? name.toLowerCase() : name);
+  const stem = (name: string) => key(name.slice(0, name.length - extensionOf(name).length));
+  const names = new Set(held.caption_files?.map((name) => key(storedName(name))));
+  const items = new Map(held.images.map((item) => [stem(item.filename), item]));
+  const replaced: File[] = [];
+  for (const file of files) {
+    const name = storedName(destinationName(file));
+    const ext = extensionOf(name);
+    if (!DATASET_TEXT_EXTS.includes(ext)) continue;
+    const item = items.get(stem(name));
+    // The order in which the server reads captions: .txt, .caption, metadata.
+    const isRead = ext === ".txt" || (ext === ".caption" && item?.caption_source === "metadata");
+    const differs =
+      isRead && typeof item?.caption === "string"
+        ? (await file.text()).replace(/\r\n?/g, "\n").replace(PY_STRIP, "") !== item.caption.replace(PY_STRIP, "")
+        : names.has(key(name));
+    if (differs) replaced.push(file);
+  }
+  return replaced;
+}
+
 export function existingDatasetName(name: string, datasets: { name: string }[]): string | null {
   const folded = name.trim().toLowerCase();
   return datasets.find((d) => d.name.toLowerCase() === folded)?.name ?? null;

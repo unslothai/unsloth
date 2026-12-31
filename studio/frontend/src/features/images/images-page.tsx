@@ -8342,7 +8342,7 @@ export function ImagesPage({
     startRun("image");
     setWorkflow("create");
     const ownLoras = lorasFromRecipe(image.loras);
-    const sameModel = !image.model || image.model === (status?.display_repo_id ?? status?.repo_id);
+    const sameModel = image.model_kind !== "connection" && recipeModelToReload(image, status, ggufQuantLabel) === null;
     setEnhanceQueued({
       workflow: "upscale",
       prompt: image.prompt,

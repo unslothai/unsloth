@@ -74,14 +74,14 @@ def test_many_media_files_list_the_folder_once_before_commit(client, ds_root, mo
     assert sorted(p.name for p in folder.iterdir() if p.name.startswith("new_")) == []
 
 
-def test_captions_only_batch_does_not_list_the_folder(client, ds_root, monkeypatch):
+def test_captions_only_batch_skips_the_stem_check(client, ds_root, monkeypatch):
     folder = ds_root / "styleset"
     folder.mkdir()
     calls = _count_folder_listings(monkeypatch, folder)
     r = _upload(client, ["a.txt", "b.caption"])
     assert r.status_code == 200
-    # The summary lists the folder; the stem check skips caption files.
-    assert len(calls) == 1
+    # One listing for the captions it could overwrite, one for the summary, none for stems.
+    assert len(calls) == 2
 
 
 def test_existing_clash_reports_the_first_listed_match(client, ds_root):

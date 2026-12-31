@@ -627,6 +627,46 @@ def test_upload_allows_exact_name_overwrite_and_caption_sidecar(client, ds_root)
     assert (folder / "sample.txt").read_text(encoding = "utf-8") == "a caption"
 
 
+@pytest.mark.parametrize("sent", ["sample.txt", "sample.TXT"])
+def test_upload_never_overwrites_an_edited_caption_unasked(client, ds_root, sent):
+    first = [("sample.png", _png_bytes()), ("sample.txt", b"old export\r\n")]
+    assert _upload(client, "styleset", first).status_code == 200
+    assert _upload(client, "styleset", first).status_code == 200
+    edited = {"caption": "hand edit"}
+    url = "/api/train/diffusion/dataset/styleset"
+    assert client.put(f"{url}/caption/sample.png", json = edited).status_code == 200
+
+    again = [
+        ("sample.png", _png_bytes((1, 2, 3))),
+        (sent, b"old export"),
+        ("new.png", _png_bytes()),
+    ]
+    r = _upload(client, "styleset", again)
+    assert r.status_code == 409
+    assert "sample.txt" in r.json()["detail"]
+    folder = ds_root / "styleset"
+    assert (folder / "sample.txt").read_text(encoding = "utf-8") == "hand edit"
+    assert (folder / "sample.png").read_bytes() == _png_bytes()
+    assert sorted(p.name for p in folder.iterdir()) == ["sample.png", "sample.txt"]
+    assert client.get(f"{url}/images").json()["caption_files"] == ["sample.txt"]
+
+    files = [("files", (n, data, "application/octet-stream")) for n, data in again]
+    data = {"name": "styleset", "replace_captions": "true"}
+    assert client.post(url.rsplit("/", 1)[0], data = data, files = files).status_code == 200
+    assert (folder / "sample.txt").read_text(encoding = "utf-8") == "old export"
+
+
+def test_upload_asks_before_it_replaces_metadata_or_an_uppercase_caption(client, ds_root):
+    folder = ds_root / "styleset"
+    folder.mkdir()
+    (folder / "metadata.jsonl").write_text('{"file_name": "a.png", "text": "mine"}', "utf-8")
+    (folder / "b.TXT").write_text("mine too", "utf-8")
+    for name in ("Metadata.jsonl", "b.txt"):
+        r = _upload(client, "styleset", [(name, b"{}")])
+        assert r.status_code == 409, name
+    assert sorted(p.name for p in folder.iterdir()) == ["b.TXT", "metadata.jsonl"]
+
+
 def test_upload_stores_a_caption_sidecar_of_any_case_as_its_caption(client, ds_root):
     r = _upload(
         client,
@@ -837,7 +877,8 @@ def test_upload_rolls_back_when_a_later_promotion_fails(ds_root, monkeypatch):
         ("files", ("a.txt", b"NEW-A", "application/octet-stream")),
         ("files", ("b.txt", b"NEW-B", "application/octet-stream")),
     ]
-    r = noraise.post("/api/train/diffusion/dataset", data = {"name": "styleset"}, files = parts)
+    data = {"name": "styleset", "replace_captions": "true"}
+    r = noraise.post("/api/train/diffusion/dataset", data = data, files = parts)
     assert r.status_code == 500
     monkeypatch.setattr(Path, "replace", real_replace)
 
