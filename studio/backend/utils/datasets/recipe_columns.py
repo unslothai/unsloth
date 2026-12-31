@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The question and answer columns of a Data Recipes run, from the recipe saved beside its rows."""
-
 import json
 import re
 from itertools import islice
@@ -17,13 +15,12 @@ _PREVIEW_ROWS = 10
 
 
 def _saved_columns(source) -> dict[str, dict]:
-    """{name: column} of the recipe that wrote this folder or one of its files."""
     try:
         path = resolve_dataset_path(str(source))
         for folder in (path, *path.parents[:2]):
             file = folder / "builder_config.json"
             if own_entry(file):
-                # Refuses a link that leaves the dataset folders; own_entry lets the owner follow it.
+                # Refuses a link out of the dataset folders; own_entry lets the owner follow it.
                 text = resolve_dataset_path(str(file)).read_text(encoding = "utf-8")
                 columns = json.loads(text)["data_designer"]["columns"]
                 return {column["name"]: column for column in columns}
@@ -44,7 +41,6 @@ def _reads(column: dict) -> set[str]:
 
 
 def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
-    """{question: user, answer: assistant}, or None if this is no recipe or it writes no such pair."""
     from .format_detection import detect_custom_format_heuristic
 
     columns = _saved_columns(source) if source else {}
@@ -65,7 +61,6 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
         return mapping if mapping and {"user", "assistant"} <= set(mapping.values()) else None
 
     def is_random(name, seen = ()):
-        """Drawn from a list, or put together from such columns only: a topic, not a question."""
         if kind(name) == "expression":
             seen = (*seen, name)
             used = _reads(columns[name]) & columns.keys()
@@ -78,7 +73,6 @@ def recipe_mapping(source, dataset) -> Optional[dict[str, str]]:
         mapping = by_name([*system, *written])
         if mapping:
             return mapping
-        # No telling names: the last text the model wrote answers the first one it was shown.
         for answer in reversed(written):
             shown = [name for name in written if name in _reads(columns[answer]) and name != answer]
             if shown:
@@ -94,10 +88,7 @@ def run_mapping(
     dataset,
     trained = None,
 ) -> Optional[dict[str, str]]:
-    """What the page suggests, for a run that is started through the API without columns.
-
-    ``trained``: the columns of the training rows, for eval rows that have them too.
-    """
+    """For an API run without columns; ``trained`` applies to eval rows that have its columns."""
     from .format_detection import detect_dataset_format
 
     mapping = recipe_mapping(sources[0], dataset) if sources and len(sources) == 1 else None

@@ -330,10 +330,7 @@ _REASONS = {"reasoning", "reason", "rationale", "explanation", "feedback", "comm
 
 
 def _is_grade(value) -> bool:
-    """The report of a judge or a validator: {"Correctness": {"score": ..., "reasoning": ...}}.
-
-    Marks and their reasons only: {"team": ..., "score": ...} is an answer with a score in it.
-    """
+    """Judge marks and reasons, or ``is_valid``: {"team": ..., "score": ...} is an answer."""
     if not isinstance(value, dict) or not value:
         return False
 

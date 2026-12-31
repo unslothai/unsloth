@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Auto trains the answer that a Data Recipes run wrote, not its grade or its topic."""
-
 import ast
 import json
 from pathlib import Path
@@ -48,7 +46,6 @@ def _run(
     columns,
     seed = None,
 ):
-    """The folder that a finished run leaves, with one text per column."""
     row = dict(seed or {})
     for column in columns:
         if not column.get("drop"):
@@ -128,7 +125,6 @@ def _text(
 @pytest.mark.parametrize(
     "columns, mapping",
     [
-        # Names of your own: the prompts say which column answers which.
         (
             [
                 {"name": "area", "column_type": "sampler"},
@@ -138,7 +134,6 @@ def _text(
             ],
             {"aufgabe": "user", "programm": "assistant"},
         ),
-        # Clear names win over a later column that is made from the answer.
         (
             [
                 _text("question", "Ask something."),
@@ -234,7 +229,6 @@ def test_a_recipe_outside_the_dataset_folders_is_not_read(tmp_path):
 
 
 def test_a_grade_that_was_not_suggested_changes_nothing():
-    """Two short candidates: neither was suggested before, so the page still asks."""
     row = {"instruction": "Write a sort.", "result": {"score": 2}, "answer": "sorted(x)"}
     assert check_dataset_format(Dataset.from_list([row]))["suggested_mapping"] is None
 
@@ -302,7 +296,6 @@ def test_a_run_without_a_mapping_trains_the_same_columns(monkeypatch):
 
 
 def _files(train, evals):
-    """A recipe folder to train on, and rows without a recipe to evaluate on."""
     file = recipe_datasets_root().parent / "uploads" / "eval.jsonl"
     file.parent.mkdir(parents = True, exist_ok = True)
     file.write_text("".join(json.dumps(evals) + "\n" for _ in range(3)), encoding = "utf-8")
