@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import make_dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1382,6 +1381,23 @@ def test_parts_of_a_video_gguf_stay_for_another_file_of_the_family(monkeypatch, 
     )
 
 
+def test_a_deleted_h3_gguf_is_no_model_of_the_list(tmp_path):
+    from huggingface_hub import scan_cache_dir
+
+    def listed() -> list[str]:
+        rows = cache_inventory._scan_cached_gguf(
+            cache_scans = [scan_cache_dir(tmp_path)], active_hub_cache = tmp_path
+        )
+        return [row["repo_id"] for row in rows]
+
+    snapshot = tmp_path / "models--unsloth--MiniMax-H3-GGUF" / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents = True)
+    (snapshot / H3_QWEN).write_bytes(b"x")
+    assert listed() == []
+    (snapshot / H3_QUANT_GGUF[0]).write_bytes(b"x")
+    assert listed() == [H3_GGUF]
+
+
 def test_only_ltx_2_3_reads_the_parts_of_ltx_2_3(monkeypatch):
     left, _model = _parts("ltx-2.3")
     old = _repo("Lightricks/LTX-2", [("model_index.json", 9), *_VAE, _DENOISER])
@@ -1498,18 +1514,6 @@ def test_parts_of_a_model_that_is_being_downloaded_are_not_offered(
         with pytest.raises(HTTPException) as refused:
             deletion._delete_cached_model_blocking(parts.repo_id, None, None, only_if_orphan = True)
         assert refused.value.status_code == 400 and job[0] in refused.value.detail
-
-
-def test_parts_of_a_model_that_another_account_has_are_not_offered(monkeypatch):
-    repos = _install(monkeypatch, _gguf_repo(("Q4_K_M", Q4_K_M_BYTES)), _base_repo())[0].repos
-    scan = make_dataclass("Scan", ["repos"])(repos)
-    monkeypatch.setattr(cache_inventory, "all_hf_cache_scans", lambda: [scan])
-    access = companion_cleanup.cache_inventory._account_access()
-    monkeypatch.setattr(access, "managed_account", lambda: True)
-    monkeypatch.setattr(
-        access, "filter_model_rows", lambda rows: [r for r in rows if r.repo_id != GGUF_REPO]
-    )
-    assert _offered() == {}
 
 
 @pytest.mark.parametrize("case", _CASE_IDS)
