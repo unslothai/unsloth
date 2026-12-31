@@ -2678,7 +2678,6 @@ def _mlx_training_size(model, processor, resize):
     )
 
 
-# Their converters try the tool calls and tools of a row on the chat template.
 _TURN_FIELD_FORMATS = ("sharegpt_with_images", "vlm_messages_llava")
 
 

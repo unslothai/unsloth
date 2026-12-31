@@ -2121,7 +2121,6 @@ def convert_llava_to_vlm_format(
 
         new_messages = []
         for msg in messages:
-            # An assistant that only calls a tool may have no content at all.
             fields = _kept_turn_fields(msg) if len(msg) > 2 or "content" not in msg else {}
             message_content = msg.get("content")
             if message_content is None and fields:
