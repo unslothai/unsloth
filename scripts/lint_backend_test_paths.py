@@ -25,36 +25,83 @@ TEST = re.compile(r"studio/backend/(?:tests|hub/tests)/.+\.py")
 BASES = ("", "studio/", "studio/backend/", "studio/frontend/", "studio/frontend/src/")
 PATH = re.compile(r"[\w@.-]+(?:/[\w@.-]+)+")
 QUOTED = re.compile(r"""["'](?:[\w@.-]+/)*([\w@.-]+)["']""")
+MANY = re.compile(r"""\.glob\(|/ f["']""")
+
+
+def _matcher(name: str) -> re.Pattern:
+    return re.compile(
+        "".join("[^/]*" if part == "*" else re.escape(part) for part in re.split(r"(\*)", name))
+    )
 
 
 def _resolve(name: str, files: set[str]) -> list[str]:
-    return [] if name.startswith(".") else [b + name for b in BASES if b + name in files]
+    if name.startswith("."):
+        return []
+    if "*" not in name:
+        return [b + name for b in BASES if b + name in files]
+    # images/*.png is mostly a folder that the test makes itself.
+    if name.split("*")[0].count("/") < 2:
+        return []
+    matchers = [_matcher(b + name) for b in BASES]
+    return sorted(file for file in files if any(m.fullmatch(file) for m in matchers))
 
 
-def _written(node: ast.AST) -> str:
-    """The path in "a/b.ts", or at the end of ROOT / "a" / "b.ts"."""
+def _written(node: ast.AST, assigned: dict[str, ast.AST]) -> str:
+    """The path in "a/b.ts", or at the end of ROOT / "a" / "b.ts"; * for what only a run knows."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(
+            part.value if isinstance(part, ast.Constant) else "*" for part in node.values
+        )
+    if isinstance(node, ast.Name) and node.id in assigned:
+        rest = {name: value for name, value in assigned.items() if name != node.id}
+        return _written(assigned[node.id], rest)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        folder = _written(node.func.value, assigned)
+        if folder and node.func.attr == "glob" and node.args:
+            pattern = _written(node.args[0], assigned)
+            return pattern and f"{folder}/{pattern}"
+        return ""
     parts: list[str] = []
     while isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        part = _written(node.right)
+        part = _written(node.right, assigned)
         if not part:
-            break
+            return "/".join(parts)
         parts.insert(0, part)
         node = node.left
+    if parts and isinstance(node, ast.Name) and (folder := _written(node, assigned)):
+        parts.insert(0, folder)
     return "/".join(parts)
 
 
-def named_files(source: str, files: set[str], names: set[str]) -> dict[str, int]:
+def _assigned(tree: ast.Module) -> dict[str, ast.AST]:
+    values: dict[str, list[ast.AST]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    values.setdefault(target.id, []).append(node.value)
+    return {name: found[0] for name, found in values.items() if len(found) == 1}
+
+
+def named_files(source: str, files: set[str], names: set[str], folders: set[str]) -> dict[str, int]:
     # To parse all the tests takes half a minute.
-    if names.isdisjoint(QUOTED.findall(source)):
+    quoted = set(QUOTED.findall(source))
+    if names.isdisjoint(quoted) and (folders.isdisjoint(quoted) or not MANY.search(source)):
         return {}
     found: dict[str, int] = {}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         tree = ast.parse(source)
+    assigned = _assigned(tree)
     for node in ast.walk(tree):
-        if isinstance(node, (ast.BinOp, ast.Constant)) and PATH.fullmatch(name := _written(node)):
+        if not isinstance(node, (ast.BinOp, ast.Constant, ast.Call)):
+            continue
+        name = _written(node, assigned)
+        if PATH.fullmatch(name.replace("*", "x")) and not (
+            "*" in name and isinstance(node, ast.Constant)
+        ):
             for file in _resolve(name, files):
                 found.setdefault(file, node.lineno)
     return found
@@ -65,10 +112,14 @@ def findings(
 ) -> list[str]:
     unlisted = {name: set(untriggered(sorted(tracked), p)) for name, p in patterns.items()}
     names = {name: {file.rsplit("/", 1)[-1] for file in files} for name, files in unlisted.items()}
+    folders = {
+        name: {file.rsplit("/", 2)[-2] for file in files if "/" in file}
+        for name, files in unlisted.items()
+    }
     out = []
     for path, source in sorted(tests.items()):
         workflow = ELSEWHERE if path.removeprefix("studio/backend/") in elsewhere else WORKFLOW
-        named = named_files(source, unlisted[workflow], names[workflow])
+        named = named_files(source, unlisted[workflow], names[workflow], folders[workflow])
         for file, line in sorted(named.items()):
             out.append(
                 f"{path}:{line}: names {file}, which is not in the pull_request paths of "
@@ -97,6 +148,18 @@ def self_test() -> int:
         ("a path in parts", found('P = ROOT.parent / "frontend" / "src" / "a" / "c.ts"'), 1),
         ("a listed path in parts", found('P = ROOT / "frontend" / "src/a" / "b.ts"'), 0),
         ("parts after a variable", found('P = ROOT / name / "a" / "c.ts"'), 1),
+        (
+            "a file of a folder in a variable",
+            found('D = ROOT / "frontend/src/a"\nP = D / "c.ts"'),
+            1,
+        ),
+        ("a listed file of such a folder", found('D = ROOT / "frontend/src/a"\nP = D / "b.ts"'), 0),
+        ("a variable set twice", found('D = R / "src/a"\nD = R / "b"\nP = D / "c.ts"'), 0),
+        ("a name put together", found('D = ROOT / "frontend/src/a"\nP = D / f"{x}.ts"'), 1),
+        ("all files of a folder", found('D = ROOT / "frontend/src/a"\nP = D.glob("*.ts")'), 1),
+        ("other files of a folder", found('D = ROOT / "frontend/src/a"\nP = D.glob("*.json")'), 0),
+        ("a folder of one name", found('P = tmp_path / "a" / f"{x}.ts"'), 0),
+        ("a folder that is only named", found('P = ROOT / "frontend/src/a"'), 0),
         ("a file that does not exist", found('P = ROOT / "frontend/src/a/e.ts"'), 0),
         (
             "a comment and a sentence",

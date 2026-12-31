@@ -27343,7 +27343,8 @@ def _windows_amd_others_bytes(card_bytes: Optional[int] = None) -> Optional[int]
 def _windows_amd_slow_note(held_mib: float, total_mib: float) -> str:
     return (
         f"Other programs or models use {held_mib / 1024:.1f} GB of the GPU's "
-        f"{total_mib / 1024:.0f} GB. This model may be slow until they are closed."
+        f"{total_mib / 1024:.0f} GB. This model may be slow. Close them, then load the "
+        "model again for full speed."
     )
 
 
@@ -39741,7 +39742,7 @@ class LlamaCppBackend:
             logger.warning(
                 "Windows: other programs and loaded models hold %d MiB of the AMD GPU's %d MiB. The %d "
                 "MiB left are too few for this model, so the load is planned as if the card were free. "
-                "It may be slow until they are closed.",
+                "It may be slow; loading it again after they are closed gives full speed.",
                 held_mib,
                 total_mib,
                 left_mib,
