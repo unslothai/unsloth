@@ -35,6 +35,7 @@ let probes = 0;
 async function requestFor(
   candidate: { id: string; loadId?: string; kind: "gguf" | "model"; ggufVariant: string | null },
   saved: Record<string, unknown>,
+  modes: { store: string; standing: string } = { store: "auto", standing: "auto" },
 ): Promise<Request> {
   let sent: Request | undefined;
   probes = 0;
@@ -52,7 +53,8 @@ async function requestFor(
     hfToken: null,
     trustRemoteCode: false,
     specSettings: { speculativeType: "auto", specDraftNMax: null },
-    useChatRuntimeStore: { getState: () => ({ gpuMemoryMode: "auto" }) },
+    useChatRuntimeStore: { getState: () => ({ gpuMemoryMode: modes.store }) },
+    readPersistedGpuMemoryMode: () => modes.standing,
     usePlatformStore: { getState: () => ({}) },
     failureLabelFor: () => candidate.id,
     resolveInitialConfig: () => ({ config }),
@@ -157,6 +159,15 @@ test("a GGUF never auto-loads on vLLM or SGLang, which cannot read it", async ()
   for (const engine of ["vllm", "sglang"]) {
     assert.equal((await requestFor(QWEN4, { engine })).engine, "auto");
   }
+});
+
+test("an auto-load follows the standing GPU memory mode, not the last model's own Manual", async () => {
+  const leftover = { store: "manual", standing: "auto" };
+  assert.equal((await requestFor(QWEN4, {}, leftover)).gpu_memory_mode, "auto");
+  const standing = { store: "auto", standing: "manual" };
+  assert.equal((await requestFor(QWEN4, {}, standing)).gpu_memory_mode, "manual");
+  const own = await requestFor(QWEN4, { gpuMemoryMode: "manual" });
+  assert.equal(own.gpu_memory_mode, "manual");
 });
 
 test("only a GGUF load names the tokens of the open chat", async () => {

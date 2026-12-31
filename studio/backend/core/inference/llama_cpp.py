@@ -7141,6 +7141,89 @@ def _plan_again_with_small_mmproj(load: Callable):
     return wrapped
 
 
+class _ProjectorInRamPlan(Exception):
+    def __init__(
+        self,
+        today: _one_card.Plan,
+        ubatch: int = 0,
+        on: bool = True,
+        cache_mib: int = 0,
+    ):
+        super().__init__(today)
+        self.today = today
+        self.ubatch = ubatch
+        self.on = on
+        self.cache_mib = cache_mib
+
+    def settle(
+        self,
+        plan: _one_card.Plan,
+        spilled: bool,
+        ubatch: int = 0,
+        cache_mib: int = 0,
+    ) -> None:
+        if not self.on:
+            return
+        if (
+            spilled
+            or self.today.ctx >= plan.ctx * _MMPROJ_KEEPS_CTX_SHARE
+            or plan.slots < self.today.slots
+            or plan.drafter < self.today.drafter
+            or ubatch < self.ubatch
+            # The projector took the RAM of the saved chats.
+            or (self.cache_mib and not cache_mib)
+        ):
+            raise _ProjectorInRamPlan(self.today, on = False)
+        logger.info(
+            "Auto: the vision projector stays in system RAM for %d tokens of context; in VRAM it would leave "
+            "%d. Pictures are still read on the GPU. For the shorter context, pass --mmproj-offload in the "
+            "advanced arguments, or set %s=0.",
+            plan.ctx,
+            self.today.ctx,
+            _MMPROJ_KEEPS_CTX_ENV,
+        )
+
+
+_PROJECTOR_IN_RAM_PLAN = threading.local()
+
+
+def _plan_again_with_projector_in_ram(load: Callable):
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        def _cancelled() -> bool:
+            return self._cancel_event.is_set() or bool(
+                load_cancel_event is not None and load_cancel_event.is_set()
+            )
+
+        with self._serial_load_lock:
+            _PROJECTOR_IN_RAM_PLAN.plan = None
+            try:
+                while True:
+                    try:
+                        return load(self, intent, load_cancel_event = load_cancel_event)
+                    except _ProjectorInRamPlan as again:
+                        if _cancelled():
+                            logger.info("Load cancelled while Auto placed the vision projector")
+                            return False
+                        _PROJECTOR_IN_RAM_PLAN.plan = again
+                    except GgufDownloadCancelled:
+                        raise
+                    except (RuntimeError, ValueError, OSError, MemoryError) as exc:
+                        plan = _PROJECTOR_IN_RAM_PLAN.plan
+                        if plan is None or not plan.on or _cancelled():
+                            raise
+                        logger.info("No launch with the vision projector in system RAM: %s", exc)
+                        _PROJECTOR_IN_RAM_PLAN.plan = _ProjectorInRamPlan(plan.today, on = False)
+            finally:
+                _PROJECTOR_IN_RAM_PLAN.plan = None
+
+    return wrapped
+
+
 def _plan_again_with_table_in_ram(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -7824,6 +7907,7 @@ def _trial_backend(backend):
     inner = (
         _INKLING_MASK_PLAN,
         _SMALL_MMPROJ_PLAN,
+        _PROJECTOR_IN_RAM_PLAN,
         _WHOLE_CARD_PLAN,
         _SHARED_TABLE_PLAN,
         _UNUSED_HEAD_PLAN,
@@ -11868,6 +11952,10 @@ _MMPROJ_DRAFTER_FLOOR_ENV = "UNSLOTH_MMPROJ_DRAFTER_FLOOR"
 _MMPROJ_MIN_CTX = 65536
 # Projectors above this stay on the GPU: encoding a picture on the CPU is too slow.
 _MMPROJ_CTX_CPU_MAX_BYTES = 2_000_000_000
+# Auto moves the projector to RAM past a quarter of the context; LLAMA_MMPROJ_VISIT keeps pictures on the GPU.
+# "0" turns the move off, "1" also allows it on Radeon.
+_MMPROJ_KEEPS_CTX_ENV = "UNSLOTH_MMPROJ_KEEPS_CONTEXT"
+_MMPROJ_KEEPS_CTX_SHARE = 0.75
 _MMPROJ_QUANT_TAG_RE = re.compile(r"[-_.](bf16|f16|f32|q8_0)$", re.IGNORECASE)
 
 
@@ -18089,6 +18177,32 @@ def _cuda_expert_pin_bytes(expert_bytes: int, total_mib: Optional[int], avail_mi
     avail = avail_mib * 1024**2
     half = avail if total_mib is None else total_mib * 1024**2 // 2
     return max(0, min(expert_bytes, half - 4 * 1024**3, avail - 4 * 1024**3))
+
+
+def _cuda_lookups_overfill_windows(expert_bytes: int, total_mib: Optional[int]) -> bool:
+    """GPU lookups lock every mapped expert; past the half of the RAM that Windows lends a GPU, CUDA crashes."""
+    if not _cuda_pins_mapped_experts() or not total_mib:
+        return False
+    half = total_mib * 1024**2 // 2
+    # Smaller PCs: no crash is known just past the half (#28094), so only from a third over it.
+    return expert_bytes > (half if total_mib >= 60 * 1024 else half * 4 // 3)
+
+
+def _expert_lookup_crash(
+    model_path: str, binary: Optional[str], ram_mib: Optional[int], pinned: bool
+) -> tuple[str, Callable]:
+    def held_for() -> list:
+        from utils.hardware.nvidia import driver_versions
+        parts = (
+            LlamaCppBackend._binary_stamp(Path(model_path)),
+            LlamaCppBackend._binary_revision(binary),
+            driver_versions()[0],
+            platform.version(),
+        )
+        return [hashlib.sha256(repr(parts).encode("utf-8", "replace")).hexdigest()]
+
+    mode = "pinned" if pinned else "mapped"
+    return f"expert lookups|{Path(model_path).name}|{ram_mib}|{mode}", held_for
 
 
 def _skip_mapped_experts_copy(cmd: Sequence[str], env: dict, name: Optional[str]) -> bool:
@@ -24949,6 +25063,14 @@ _MOE_CACHE_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CUDA_LOOKUPS_ON_MARKER = "MoE cache lookups of small batches run on the device"
+
+
+def _cuda_lookups_crashed(lines: Sequence[str]) -> bool:
+    at = next((i for i, line in enumerate(lines) if _CUDA_LOOKUPS_ON_MARKER in line), None)
+    return at is not None and any("CUDA error" in line for line in list(lines)[at:])
+
+
 _LAZY_READ_TENSORS = _LOOKUP_LAZY_READ_TENSORS
 _LAZY_READ_AUTO_MIN_BYTES = _LOOKUP_LAZY_READ_AUTO_MIN_BYTES
 _LAZY_RESIDENT_MARGIN_FRAC = 0.10
@@ -26276,7 +26398,7 @@ def _windows_amd_limits() -> dict:
             (studio_root() / _WINDOWS_AMD_LIMITS_FILE).read_text(encoding = "utf-8-sig")
         )
         return found if isinstance(found, dict) else {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -42072,6 +42194,63 @@ class LlamaCppBackend:
         except Exception:  # noqa: BLE001
             return False
 
+    def _cuda_lookups_crashed_before(
+        self,
+        model: Optional[str],
+        binary: Optional[str],
+        pinned: bool = False,
+    ) -> bool:
+        if not model or not _cuda_pins_mapped_experts():
+            return False
+        key, held_for = _expert_lookup_crash(
+            model, binary, self._host_memory_capacity_mib(), pinned
+        )
+        kept = _windows_amd_limits().get(key)
+        return kept is not None and kept == held_for()
+
+    def _cuda_lookups_leave_gpu(
+        self, expert_bytes: int, model: Optional[str], binary: Optional[str], env: Mapping[str, str]
+    ) -> bool:
+        return _MOE_CACHE_DEVICE_ENV not in env and (
+            _cuda_lookups_overfill_windows(expert_bytes, self._host_memory_capacity_mib())
+            or self._cuda_lookups_crashed_before(model, binary)
+        )
+
+    def _cuda_lookups_on_host_env(self, cmd: Sequence[str], env: dict) -> bool:
+        model = _last_flag_value(cmd, ("-m", "--model"))
+        if (
+            not model
+            or not _cuda_pins_mapped_experts()
+            or _MOE_CACHE_DEVICE_ENV in env
+            or not _moe_cache_on(cmd, env)
+            or not self._cuda_copies_mapped_experts(cmd[0], self._llama_server_runs_on_rocm(cmd[0]))
+        ):
+            return False
+        pinned = _argv_loads_pinned(cmd, env)
+        if self._cuda_lookups_crashed_before(model, cmd[0], pinned):
+            why = "the last start with the expert lookups on the GPU crashed"
+        else:
+            cache = _last_flag_value(cmd, ("--moe-cache-mib",)) or env.get(
+                "LLAMA_ARG_MOE_CACHE_MIB"
+            )
+            if (
+                cache != "auto"
+                or pinned
+                or _extra_args_set_any_flag(cmd, _MOE_CACHE_USER_OWNED_FLAGS - {"--moe-cache-mib"})
+            ):
+                return False
+            experts = (self._gguf_tensor_scan(model) or (None, {}, 0))[2]
+            if not _cuda_lookups_overfill_windows(experts, self._host_memory_capacity_mib()):
+                return False
+            why = f"the GPU lookups would lock {experts / 1024**3:.1f} GB of RAM, more than Windows lends a GPU"
+        env[_MOE_CACHE_DEVICE_ENV] = "0"
+        logger.info(
+            "MoE cache: launching with %s=0, because %s; llama.cpp looks the experts up on the CPU.",
+            _MOE_CACHE_DEVICE_ENV,
+            why,
+        )
+        return True
+
     def _mapped_expert_copy_has_room(
         self,
         binary: Optional[str],
@@ -51184,6 +51363,29 @@ class LlamaCppBackend:
             _set = _set or room
         return _env if _set else None
 
+    def _pictures_read_on_gpu_from_ram(
+        self,
+        binary: Optional[str],
+        mmproj_path: Optional[str],
+        extra_args: Optional[Iterable[str]],
+        gpu_ids: Sequence[int],
+    ) -> bool:
+        switch = _moe_switch(_MMPROJ_KEEPS_CTX_ENV)
+        if switch == "off" or len(gpu_ids) != 1 or not mmproj_path:
+            return False
+        rows = tuple(r for r in _PIN_OPT_INS if r.env == "LLAMA_MMPROJ_VISIT")
+        cmd = [str(binary), *(str(a) for a in extra_args or ())]
+        cmd += ["--mmproj", str(mmproj_path), "--no-mmproj-offload"]
+        try:
+            # On a full Radeon a long prompt's work buffers can leave a picture no room (#25479): unmeasured, so opt-in.
+            if switch != "on" and self._mtp_draft_gpu_backend(str(binary)) != "cuda":
+                return False
+            env = self._pin_opt_in_spawn_env(cmd, os.environ, tuple(gpu_ids), rows = rows)
+        except Exception as exc:  # noqa: BLE001 -- unknown build or card: today's plan
+            logger.debug("Projector probe failed: %s", exc)
+            return False
+        return (env or os.environ).get("LLAMA_MMPROJ_VISIT") == "1"
+
     def _plan_inkling2_hip_prompts(
         self,
         binary: Optional[str],
@@ -51588,6 +51790,7 @@ class LlamaCppBackend:
             self._llama_log_path = None
 
         _guard_moe_cache_direct_io(cmd, env)
+        self._cuda_lookups_on_host_env(cmd, env)
         _skip_mapped_experts_copy(cmd, env, getattr(self, "_moe_cache_no_copy_env", None))
         if getattr(self, "_architecture", None) == "nemochonk":
             try:
@@ -51689,6 +51892,7 @@ class LlamaCppBackend:
     @_retry_failed_auto_tensor_split
     @_plan_again_within_assumed_limit
     @_plan_again_as_auto
+    @_plan_again_with_projector_in_ram
     @_plan_again_with_small_mmproj
     @_plan_again_whole_on_card
     @_plan_again_with_inkling_mask
@@ -51797,6 +52001,7 @@ class LlamaCppBackend:
         if _as_auto_trial and _as_auto_try.keep_kv_type:
             cache_type_kv = _as_auto_try.keep_kv_type
         _small_mmproj_plan = getattr(_SMALL_MMPROJ_PLAN, "plan", None)
+        _projector_plan = getattr(_PROJECTOR_IN_RAM_PLAN, "plan", None)
         _whole_card_plan = getattr(_WHOLE_CARD_PLAN, "plan", None)
         if _whole_card_plan is not None and _whole_card_plan.on:
             n_parallel, _slots_from_default = _whole_card_plan.today.slots, False
@@ -52050,6 +52255,7 @@ class LlamaCppBackend:
                 and _shared_table_plan is None
                 and _whole_card_plan is None
                 and _small_mmproj_plan is None
+                and _projector_plan is None
                 and not getattr(_CPU_REPLAN, "active", False)
                 and not getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                 and not _within_commit
@@ -55577,9 +55783,12 @@ class LlamaCppBackend:
 
                     # When the load does not fit, the projector goes to host RAM first; vision is never dropped.
                     _mm_pin_deferred = False
+                    _mm_may_go_to_ram = False
 
                     def _apply_mmproj_cpu_pin(
-                        floor_ctx: int, ctx_beside: Optional[tuple] = None
+                        floor_ctx: int,
+                        ctx_beside: Optional[tuple] = None,
+                        quiet: bool = False,
                     ) -> None:
                         nonlocal _mmproj_cpu_pinned, _mmproj_pinned_bytes
                         nonlocal mmproj_size, model_size
@@ -55589,6 +55798,8 @@ class LlamaCppBackend:
                         model_size = gguf_size
                         # Set after the per-load reset and before recovery paths, which override it with a more specific reason.
                         self._mmproj_fallback_reason = "cpu_offload"
+                        if quiet:
+                            return
                         if ctx_beside is not None:
                             logger.info(
                                 "Auto: running the vision projector on the CPU (--no-mmproj-offload). "
@@ -55858,6 +56069,16 @@ class LlamaCppBackend:
                             return False
 
                         _mm_small_orig: Optional[tuple] = None
+                        _mm_may_go_to_ram = (
+                            not explicit_ctx
+                            and not tensor_parallel
+                            and not _mm_needs_fit
+                            and mmproj_size <= _MMPROJ_CTX_CPU_MAX_BYTES
+                            and _own_vram([i for i, _f in gpus])
+                        )
+                        _mm_kept_in_ram = bool(
+                            _mm_may_go_to_ram and _projector_plan and _projector_plan.on
+                        )
                         if (
                             _mm_needs_fit
                             and not tensor_parallel
@@ -55900,7 +56121,10 @@ class LlamaCppBackend:
                                 _mm_need = _mm_need_sib
                                 _mm_needs_fit = False
                                 break
-                        if _mm_needs_fit:
+                        if _mm_kept_in_ram:
+                            _apply_mmproj_cpu_pin(_mm_floor_ctx, quiet = True)
+                            _mm_needs_fit = True
+                        elif _mm_needs_fit:
                             if tensor_parallel:
                                 # Held, not applied: layer-split numbers would misprice a tensor load; the tensor downgrade needs this.
                                 _mm_pin_deferred = True
@@ -56198,6 +56422,8 @@ class LlamaCppBackend:
 
                         def _mm_placement(chain: bool) -> tuple:
                             # Mirrors the projector decisions above; any drift stands the chain down.
+                            if _mm_kept_in_ram:
+                                return (launch_mmproj_path, "cpu")
                             _was = _chain_gate["force"]
                             _chain_gate["force"] = chain
                             try:
@@ -66490,6 +66716,33 @@ class LlamaCppBackend:
                         _small_mmproj_plan.settle(_this_plan, intent.open_chat_tokens)
                     elif getattr(self, "_dflash_small_mmproj_hit", False):
                         raise _SmallMmprojPlan(_this_plan)
+                    if _projector_plan is not None:
+                        _projector_plan.settle(
+                            _this_plan,
+                            bool(use_fit),
+                            int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
+                            _cache_mib,
+                        )
+                    elif (
+                        _mm_may_go_to_ram
+                        and _this_plan.gpu_projector
+                        and not use_fit
+                        and gpu_memory_mode != "manual"
+                        and 0 < _this_plan.ctx < _KV_STEP_AUTO_TARGET_CTX
+                        and _kv_bytes(int(_this_plan.ctx / _MMPROJ_KEEPS_CTX_SHARE))
+                        - _kv_bytes(_this_plan.ctx)
+                        <= mmproj_size * self._MMPROJ_VRAM_SAFETY
+                        and (self._available_system_memory_mib() or 0) - mmproj_size // 1024**2
+                        >= 2 * _HOST_RAM_HEADROOM_MIB
+                        and self._pictures_read_on_gpu_from_ram(
+                            binary, launch_mmproj_path, extra_args, [i for i, _f in gpus]
+                        )
+                    ):
+                        raise _ProjectorInRamPlan(
+                            _this_plan,
+                            int(n_ubatch or _DEFAULT_LLAMA_N_UBATCH),
+                            cache_mib = _cache_mib,
+                        )
                     if (
                         _moe_resident_share_now is not None
                         and use_fit
@@ -67726,7 +67979,12 @@ class LlamaCppBackend:
                             and _mem_env.get(_CUDA_REGISTER_HOST_ENV) != "0"
                             # GPU lookups lock every expert, host lookups only what this budget holds.
                             and (
-                                _moe_cache_copy_cuda
+                                (
+                                    _moe_cache_copy_cuda
+                                    and not self._cuda_lookups_leave_gpu(
+                                        _lock_experts, model_path, binary, _mem_env
+                                    )
+                                )
                                 or _cuda_expert_pin_bytes(
                                     _lock_experts,
                                     self._host_memory_capacity_mib(),
@@ -68249,8 +68507,14 @@ class LlamaCppBackend:
                 if self._moe_cache_flags and (_moe_cache_on_mmap_rocm or _moe_cache_copy_cuda):
                     _mapped_peak = self._host_peak_estimate_bytes
                     _copy_peak: Optional[int] = None
+                    _lookups_leave_gpu = _moe_cache_copy_cuda and self._cuda_lookups_leave_gpu(
+                        _moe_copied_bytes, model_path, binary, env
+                    )
+                    # --mlock keeps every expert in RAM: the prompt cache stays as small as beside the GPU lookups.
+                    _locked = _argv_locks_pages(cmd) and not _lookups_leave_gpu
+                    _cram_grows = _lookups_leave_gpu and not _argv_locks_pages(cmd)
                     if _mapped_peak is not None:
-                        if _argv_locks_pages(cmd) or _rocm_copy_peak is None:
+                        if _locked or _rocm_copy_peak is None:
                             # A libllama without the locked-page release keeps both copies.
                             _copy_peak = _mapped_peak + _moe_copied_bytes
                         else:
@@ -68302,18 +68566,23 @@ class LlamaCppBackend:
                         )
 
                         def _copy_fits_with(extra: int) -> bool:
-                            return _copy_peak is not None and self._rocm_expert_copy_fits(
-                                _copy_peak + _copy_table - _copy_surplus + extra,
-                                _moe_copied_bytes,
-                                _copy_budget,
-                                _copy_commit,
-                                _rocm_copy_growth,
+                            return (
+                                _copy_peak is not None
+                                and not _cram_grows
+                                and self._rocm_expert_copy_fits(
+                                    _copy_peak + _copy_table - _copy_surplus + extra,
+                                    _moe_copied_bytes,
+                                    _copy_budget,
+                                    _copy_commit,
+                                    _rocm_copy_growth,
+                                )
                             )
 
                         _copy_allowed = _copy_fits_with(_copy_extra)
                         _sized_cache = list(self._sized_cache_ram_flags or ())
                         if (
                             not _copy_allowed
+                            and not _cram_grows
                             and _copy_budget is not None
                             and (_moe_cache_copy_cuda or _rocm_copies_mapped_experts())
                             and _rocm_cache_fit is not None
@@ -68321,7 +68590,6 @@ class LlamaCppBackend:
                             and _sized_cache[1].isdigit()
                             and _sized_cache[0] in cmd
                         ):
-                            _locked = _argv_locks_pages(cmd)
 
                             def _cache_cap_with(extra: int) -> Optional[int]:
                                 return self._rocm_copy_cache_cap(
@@ -68385,6 +68653,7 @@ class LlamaCppBackend:
                                 _copy_table / (1024**3),
                                 _ROCM_COPY_COUNT_TABLE_ENV,
                             )
+                        _copy_allowed = _copy_allowed and not _lookups_leave_gpu
                         self._moe_cache_no_copy_env = (
                             None
                             if _copy_allowed
@@ -70184,7 +70453,7 @@ class LlamaCppBackend:
                     # A start within the assumed limit takes the place of the --fit on retry.
                     _did_fit_retry = not label and getattr(_ASSUMED_LIMIT_PLAN, "active", False)
                     _did_fit_load_mode_retry = False
-                    _did_moe_cache_retry = False
+                    _did_moe_cache_retry = _did_lookup_retry = False
                     _did_ubatch_retry = False
                     _did_keep_tail_retry = False
                     _ctx_halvings = 0
@@ -70509,6 +70778,7 @@ class LlamaCppBackend:
                                 _ckpt_flag,
                             )
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
+                        self._cuda_lookups_on_host_env(run_cmd, env)
                         _skip_mapped_experts_copy(run_cmd, env, self._moe_cache_no_copy_env)
                         self._follow_swapped_cache_ram(run_cmd)
                         if _spill_chain_batch_pair:
@@ -71539,6 +71809,14 @@ class LlamaCppBackend:
                                 and self._windows_amd_assumed
                             ):
                                 _remember_windows_amd_limit(*self._windows_amd_assumed[:2])
+                            if _did_lookup_retry and _moe_cache_on(run_cmd, env):
+                                _key, _held_for = _expert_lookup_crash(
+                                    model_path,
+                                    binary,
+                                    self._host_memory_capacity_mib(),
+                                    _argv_loads_pinned(run_cmd, env),
+                                )
+                                _remember_windows_amd_limit(_key, _held_for())
                             if _did_rocm_retry and not _rocm_retry_undone:
                                 self._remember_bundle_only_rocm(binary)
                             if _grow_plain:
@@ -71558,6 +71836,8 @@ class LlamaCppBackend:
                             return True
                         if getattr(self, "_health_wait_cancelled", False):
                             return False
+                        # Only a start right after the switch proves that it was the cure.
+                        _did_lookup_retry = False
                         if _grow_plain:
                             run_cmd = _plain_base
                             _last_spawn_cmd = list(run_cmd)
@@ -71779,6 +72059,23 @@ class LlamaCppBackend:
                                 run_cmd = _unraised
                                 _did_ubatch_retry = True
                                 continue
+                        if (
+                            _startup_crashed
+                            and _cuda_pins_mapped_experts()
+                            and _MOE_CACHE_DEVICE_ENV not in env
+                            and _moe_cache_on(run_cmd, env)
+                            and _cuda_lookups_crashed(self._stdout_lines)
+                        ):
+                            env[_MOE_CACHE_DEVICE_ENV] = "0"
+                            _did_lookup_retry = True
+                            logger.warning(
+                                "llama-server crashed during startup (exit code %s) with the expert lookups on "
+                                "the GPU; retrying once with %s=0, which keeps the expert cache. Crash log: %s",
+                                _crashed_proc.returncode,
+                                _MOE_CACHE_DEVICE_ENV,
+                                self._llama_log_path,
+                            )
+                            continue
                         if (
                             not _did_moe_cache_retry
                             and _startup_crashed
@@ -72447,6 +72744,19 @@ class LlamaCppBackend:
                     "Load cancelled during the llama-server health wait"
                 ):
                     return False
+                if (
+                    not healthy
+                    and _projector_plan is not None
+                    and _projector_plan.on
+                    and not _load_cancelled()
+                ):
+                    # The rungs below would cut the drafter or the pictures from the longer plan.
+                    logger.warning(
+                        "llama-server did not start with the vision projector in system RAM; "
+                        "starting it with the projector in VRAM."
+                    )
+                    self._kill_process()
+                    raise _ProjectorInRamPlan(_projector_plan.today, on = False)
                 # Stalled auto-Vulkan launch (#142): every rung below relaunches the same driver.
                 if not healthy and _vulkan_stall_pending():
                     _stalled_cmd = list(_last_spawn_cmd)
