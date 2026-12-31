@@ -1069,6 +1069,32 @@ def _peak_probe_start(model):
     return {device: torch.cuda.memory_allocated(device) for device in _cuda_devices(model)}
 
 
+def _loaded_bytes(swapper):
+    """Card bytes of the swapped layers that are on the card right now: copied ahead, or not yet released."""
+    try:
+        return sum(
+            b.nbytes()
+            for b in swapper.blocks
+            if b.resident and b.slot is not None and not b.in_vram()
+        )
+    except Exception:
+        return 0
+
+
+def _peak_with_layers(trainer, swapper):
+    """A standard step's peak above what is allocated now, for a window: the swapped layers it had loaded when it began may
+    be off the card now (host layers were just promoted), and a window holds one more of them than a standard step."""
+    state = _auto_state(trainer)
+    if not state["peak"]:
+        return state["peak"]
+    try:
+        one = max((b.nbytes() for b in swapper.blocks if not b.in_vram()), default = 0)
+    except Exception:
+        one = 0
+    more = max(0, state["loaded"] - _loaded_bytes(swapper)) + one
+    return {device: peak + more for device, peak in state["peak"].items()}
+
+
 def _peak_probe_end(start):
     """Upper bound per card on what the step allocated: the process-wide peak may come from an earlier phase."""
     if not start:
@@ -1161,7 +1187,7 @@ def _fits(
 def _auto_state(trainer):
     return trainer.__dict__.setdefault(
         "_unsloth_layer_major_auto",
-        {"steps": 0, "since": None, "on": None, "peak_start": None, "peak": None},
+        {"steps": 0, "since": None, "on": None, "peak_start": None, "peak": None, "loaded": 0},
     )
 
 
@@ -1179,6 +1205,7 @@ def _auto_ready(
     if state["steps"] == _AUTO_PROBE_STEPS:
         state["since"] = swap_totals(swapper) if timing else None
         state["peak_start"] = _peak_probe_start(model) if model is not None else None
+        state["loaded"] = _loaded_bytes(swapper)
     if state["steps"] <= _AUTO_PROBE_STEPS:
         return False
     state["peak"] = _peak_probe_end(state["peak_start"])
@@ -1343,7 +1370,7 @@ def _plan(trainer, model, ddp, samples, mode):
             )
     if mode == "auto" and not _auto_ready(trainer, swapper, model):
         return None, None, None
-    peak = _auto_state(trainer)["peak"] if mode == "auto" else None
+    peak = _peak_with_layers(trainer, swapper) if mode == "auto" else None
     router = _requests_router_logits(trainer, samples)
     ok, need = _fits(model, layers, samples, peak, router)
     trainer.__dict__.pop("_unsloth_layer_major_group", None)

@@ -1950,3 +1950,39 @@ def test_a_later_group_that_rolls_back_leaves_the_earlier_group_and_runs_the_res
     assert engine.layer_major_stats()["windows"] == 2
     assert filed and not any(filed), filed
     _same(base, run)
+
+
+def test_the_fit_counts_swapped_layers_that_are_off_the_card(ga):
+    """A window after a host promotion ran out of memory: the layers a step loads ahead had just been released."""
+    mod, _ = ga
+    card = torch.device("cuda", 0)
+
+    class Block:
+        def __init__(
+            self,
+            resident,
+            vram = False,
+        ):
+            self.resident, self.slot, self.vram = resident, 0 if resident else None, vram
+
+        def nbytes(self):
+            return 400
+
+        def in_vram(self):
+            return self.vram
+
+    swapper = types.SimpleNamespace(
+        blocks = [Block(True), Block(True), Block(False), Block(True, vram = True)]
+    )
+    trainer = types.SimpleNamespace()
+    state = mod._auto_state(trainer)
+    assert mod._peak_with_layers(trainer, swapper) is None
+    state.update(peak = {card: 1000}, loaded = mod._loaded_bytes(swapper))
+    assert state["loaded"] == 800
+    assert mod._peak_with_layers(trainer, swapper) == {
+        card: 1400
+    }  # one more layer than a standard step
+    for block in swapper.blocks[:2]:
+        block.resident, block.slot = False, None
+    assert mod._peak_with_layers(trainer, swapper) == {card: 2200}
+    assert mod._peak_with_layers(trainer, types.SimpleNamespace()) == {card: 1000 + 800}
