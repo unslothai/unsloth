@@ -1820,7 +1820,6 @@ def test_model_clear_keeps_hub_datasets_and_counts_only_reclaimable_model_bytes(
     model = hub / "models--org--model"
     _write(model / "blobs" / "weight.incomplete", "m" * 20)
     dataset = _write(hub / "datasets--org--data" / "blobs" / "train", "data")
-    os.link(dataset, model / "blobs" / "shared")
     metadata = _write(hub / ".locks" / "lock", "lock")
     processed = _write(isolated_caches / "datasets" / "data" / "train.arrow", "rows")
 
@@ -1840,6 +1839,20 @@ def test_model_clear_keeps_hub_datasets_and_counts_only_reclaimable_model_bytes(
     assert remaining["size_bytes"] == remaining["system_disk_bytes"] == 8
     assert remaining["entry_count"] == 2
     assert remaining["clear_entry_count"] == remaining["clear_size_bytes"] == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "a directory listing has no link count on Windows")
+def test_model_clear_does_not_count_a_file_that_a_dataset_hard_links(isolated_caches):
+    hub = isolated_caches / "hub"
+    dataset = _write(hub / "datasets--org--data" / "blobs" / "train", "data")
+    model = hub / "models--org--model" / "blobs"
+    _write(model / "weights", "m" * 20)
+    os.link(dataset, model / "shared")
+
+    entry = describe_cache(definition_for("hf_hub"))
+    assert (entry["size_bytes"], entry["clear_size_bytes"]) == (24, 20)
+    assert purge_caches(["hf_hub"])["results"][0]["freed_bytes"] == 20
+    assert dataset.read_bytes() == b"data"
 
 
 def test_model_clear_with_only_hub_datasets_is_a_no_op(isolated_caches):
