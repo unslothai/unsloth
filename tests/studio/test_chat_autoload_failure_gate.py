@@ -736,6 +736,7 @@ function reconcilePersistedGpuIds(ids: any) { return ids; }
 function reconcileTensorSplit(..._a: any[]) { return null; }
 function saveSpeculativeType(_x: any) {}
 function persistGpuMemoryModeOnLoad(..._a: any[]) {}
+function readPersistedGpuMemoryMode() { return "auto"; }
 function reasoningCapsFromLoad(_x: any) { return {}; }
 function noteLoadedModelReasoningMode(..._a: any[]) {}
 function openChatTokens(..._a: any[]) { return undefined; }
