@@ -1732,7 +1732,7 @@ _TOOLS_LEFT_OUT = (
 
 
 def _plain_turns(tokenizer, turns):
-    """Role and content only. Gemma 3 has no tool role: there the results become user turns."""
+    """Gemma 3 has no tool role, so tool results become user turns."""
     from .chat_templates import accepted_tool_turns
 
     plain = [{key: turn[key] for key in ("role", "content")} for turn in turns]

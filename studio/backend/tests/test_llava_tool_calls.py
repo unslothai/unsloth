@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Chats that place their pictures by index keep the tool calls and tools of the row."""
-
 import json
 
 import pytest
@@ -16,8 +14,6 @@ _CALL = {"id": "call1", "type": "function", "function": {"name": "zoom", "argume
 
 
 class _Template:
-    """Renders tool calls, or refuses them like Llama 3.2 Vision's template."""
-
     chat_template = "x"
 
     def __init__(self, takes_tools):
@@ -85,8 +81,6 @@ def test_a_template_without_tools_gets_plain_turns(takes_tools):
 
 
 class _Alternating(_Template):
-    """Refuses tools and any chat that does not alternate, like Gemma 3's template."""
-
     def __init__(self):
         super().__init__(False)
 
