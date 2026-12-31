@@ -4038,10 +4038,8 @@ export function ModelConfigPage({
           ggufVariant: target.ggufVariant ?? null,
           hfToken: hfToken || null,
           nativePathToken,
-          nCtx: resolveEstimateContext(
-            runtimeConfig.customContextLength,
-            pricingResident ? activeLoadedContext : null,
-          ),
+          // 0 prices the native window, not the fit. The served window can be one slot's share of a pin.
+          nCtx: resolveEstimateContext(runtimeConfig.customContextLength ?? activeLoadedContext),
           engramPrecision: runtimeConfig.engramPrecision ?? null,
           cacheTypeKv: (pricingResident ? effectiveKv : null) ?? runtimeConfig.kvCacheDtype,
           maxSeqLength: target.isGguf
@@ -4051,7 +4049,12 @@ export function ModelConfigPage({
           mlxPleOffload: targetIsMlx ? (runtimeConfig.mlxPleOffload ?? null) : null,
           mlxExpertOffload: targetIsMlx ? (runtimeConfig.mlxExpertOffload ?? null) : null,
           ...estimateBatchSettings(
-            runtimeConfig,
+            {
+              ...runtimeConfig,
+              nParallel:
+                runtimeConfig.nParallel ??
+                (activeLoadedContext != null ? loadedParallelSlots : null),
+            },
             pricingResident && target.isGguf
               ? { loadedParallelSlots, loadedEffectiveNBatch, loadedEffectiveNUbatch }
               : null,

@@ -67,11 +67,17 @@ test("opening the ring counts the split on demand, so /context need not be typed
   assert.match(bar, /if \(open && !renderPanel\) onOpen\?\.\(\)/);
 });
 
+test("the memory estimate for the loaded model prices its real context and slots, not the native window", () => {
+  const page = readSrc("features/model-picker/components/model-config-page.tsx");
+  assert.match(page, /nCtx: resolveEstimateContext\(runtimeConfig\.customContextLength \?\? activeLoadedContext\)/);
+  assert.match(page, /runtimeConfig\.nParallel \?\?\s*\(activeLoadedContext != null \? loadedParallelSlots : null\)/);
+});
+
 test("only the unchanged GGUF passes its running slots and batches to the panel estimate", () => {
   const page = readSrc("features/model-picker/components/model-config-page.tsx");
   assert.match(
     page,
-    /estimateBatchSettings\(\s*runtimeConfig,\s*pricingResident && target\.isGguf\s*\? \{ loadedParallelSlots, loadedEffectiveNBatch, loadedEffectiveNUbatch \}\s*: null/,
+    /estimateBatchSettings\(\s*\{\s*\.\.\.runtimeConfig,[^}]*\},\s*pricingResident && target\.isGguf\s*\? \{ loadedParallelSlots, loadedEffectiveNBatch, loadedEffectiveNUbatch \}\s*: null/,
   );
 });
 

@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Only an unchanged running model has a served context. Auto on a new load sends 0. */
-export function resolveEstimateContext(
-  contextPin: number | null,
-  servedContext?: number | null,
-): number {
-  if (servedContext && servedContext > 0) return servedContext;
+/** The load's pin or 0, not shown or resident context. Keep import-free. */
+export function resolveEstimateContext(contextPin: number | null): number {
   return contextPin && contextPin > 0 ? contextPin : 0;
 }
 
