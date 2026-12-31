@@ -205,6 +205,54 @@ def test_real_workers_share_what_they_import(monkeypatch):
     assert own["1"] < own["0"] / 2
 
 
+@pytest.mark.parametrize("error", ["ImportError", "RuntimeError", "SystemExit"])
+def test_a_module_that_does_not_load_ahead_is_loaded_by_the_worker(monkeypatch, tmp_path, error):
+    (tmp_path / "sitecustomize.py").write_text(
+        f"""
+import os, sys
+class Broken:
+    helper = os.getpid()
+    def find_spec(self, name, path = None, target = None):
+        if name in {workers._PRELOAD!r} and os.getpid() == self.helper:
+            raise {error}(name)
+sys.meta_path.insert(0, Broken())
+"""
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    pool = _pool(2)
+    try:
+        name = "torch._inductor.runtime.triton_heuristics"
+        loaded = f"{name!r} in __import__('sys').modules"
+        assert pool.submit(eval, loaded).result(120) is False
+        assert pool.submit(eval, f"bool(__import__({name!r}))").result(120) is True
+    finally:
+        pool.shutdown()
+
+
+# Read in a worker: what the helper had loaded and opened before the fork.
+_HELPER = (
+    "(__import__('torch').cuda.is_initialized(), [l.split()[-1] for l in open('/proc/%d/maps' % __import__('os')"
+    ".getppid()) if '/dev/nvidia' in l or '/dev/kfd' in l or l.rstrip().endswith(('.safetensors', '.gguf'))],"
+    " sorted(__import__('sys').modules))"
+)
+
+
+def test_the_helper_starts_no_gpu_and_opens_no_model(monkeypatch):
+    modules = {}
+    for value in ("1", "0"):
+        monkeypatch.setenv(workers.PRELOAD_ENV, value)
+        pool = _pool(1)
+        try:
+            started, opened, modules[value] = pool.submit(eval, _HELPER).result(120)
+            assert started is False and opened == []
+        finally:
+            pool.shutdown()
+    added = {name.partition(".")[0] for name in set(modules["1"]) - set(modules["0"])}
+    # utils: the helper's own folder has a file of that name
+    allowed = {"torch", "triton", "core", "utils"} | set(sys.stdlib_module_names)
+    assert not added - allowed, added - allowed
+
+
 def test_real_workers_end_after_the_last_job_and_start_again(monkeypatch):
     monkeypatch.setattr(workers, "ram_is_short", lambda: True)
     pool = _pool(3)

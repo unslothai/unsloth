@@ -22,13 +22,13 @@ PRELOAD_ENV = "UNSLOTH_DIFFUSION_COMPILE_WORKERS_PRELOAD"
 # Idle seconds before the workers may end; 0 keeps PyTorch's 60 s.
 IDLE_ENV = "UNSLOTH_DIFFUSION_COMPILE_WORKERS_IDLE_S"
 _IDLE_S = 3.0
-# What a worker imports for its first kernel.
+# What a worker imports for its first kernel. Imports only: a compile in the helper would set PyTorch's torch_key before
+# the helper's own main() does, which ends it.
 _PRELOAD = (
     "torch._inductor.runtime.triton_heuristics",
     "torch._inductor.runtime.triton_helpers",
     "torch._inductor.heuristics.triton_codegen.pointwise",
     "torch._inductor.heuristics.triton_codegen.reduction",
-    "triton.language",
     "triton.compiler.code_generator",
 )
 
@@ -38,11 +38,13 @@ class PreloadedPickler(SubprocPickler):
 
     def __init__(self) -> None:
         for name in _PRELOAD:
-            with contextlib.suppress(Exception):
+            # What fails here is imported by each worker, as without this file: an error would end every compile.
+            with contextlib.suppress(BaseException):
                 importlib.import_module(name)
         # A collection in a worker writes to every object it inherited: its own copy of 75 MB.
-        gc.collect()
-        gc.freeze()
+        with contextlib.suppress(Exception):
+            gc.collect()
+            gc.freeze()
 
 
 def _preload_enabled() -> bool:
@@ -61,9 +63,12 @@ def _idle_seconds() -> float:
 def _helper_finds_this_file() -> bool:
     """The helper process ends, and every compile fails, when it cannot import the pickler's module."""
     try:
+        import torch._inductor.compile_worker as helper
         from torch._inductor.utils import python_subprocess_env
 
-        path = python_subprocess_env()["PYTHONPATH"].split(os.pathsep)
+        # The helper is run as a file: its own folder comes first.
+        path = [os.path.dirname(helper.__file__ or helper.__path__[0])]
+        path += python_subprocess_env()["PYTHONPATH"].split(os.pathsep)
         top = __name__.partition(".")[0]
         spec = PathFinder.find_spec(top, path)
         here = os.path.realpath(__file__)
