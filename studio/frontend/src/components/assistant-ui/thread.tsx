@@ -8938,6 +8938,7 @@ const MessageError: FC = () => {
   const reloadUnavailableReason = useContext(ReplyReloadUnavailableContext);
   const researchRunId = useResearchMessageRunId();
   const researchActive = useThreadResearchActive();
+  const inClawThread = useInClawThread();
   const error = useAuiState(({ message }) =>
     message.status?.type === "incomplete" ? String(message.status.error ?? "") : "",
   );
@@ -8962,7 +8963,7 @@ const MessageError: FC = () => {
             {t("settings.general.rag.openSettings")}
           </button>
         )}
-        {!researchRunId && !researchActive && (
+        {!researchRunId && !researchActive && !inClawThread && (
           <ActionBarPrimitive.Reload asChild={true} disabled={Boolean(reloadUnavailableReason)}>
             <button
               type="button"
@@ -9333,12 +9334,14 @@ const ContinueMessageBarForLastMessage: FC = () => {
   const chatActive = useChatActive();
   const threadKey = useAuiState(({ threadListItem }) => threadListItem.id);
   const reloadUnavailable = useContext(ReplyReloadUnavailableContext) !== undefined;
+  // Resume, Retry and the automatic continue send a Chat request, with Chat's tools and permissions.
+  const inClawThread = useInClawThread();
   const retryable = atTokenLimit && !resumable && !reloadUnavailable;
   const goOn = useCallback(
     () => (resumable ? startContinuation() : retryable ? aui.message().reload() : undefined),
     [aui, resumable, retryable, startContinuation],
   );
-  const offered = atTokenLimit && chatActive;
+  const offered = atTokenLimit && chatActive && !inClawThread;
   useEffect(
     () => (offered ? offerStoppedReply(threadKey, goOn) : undefined),
     [offered, threadKey, goOn],
@@ -9365,6 +9368,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
   const claimHeldElsewhere = heldElsewhereFor === messageId;
   const runThreadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
   const autoContinuing =
+    !inClawThread &&
     !claimHeldElsewhere &&
     resumable &&
     shouldAutoContinueMessage(messageId, reason, parentId, {
@@ -9431,7 +9435,7 @@ const ContinueMessageBarForLastMessage: FC = () => {
       <span className="min-w-0 flex-1 text-muted-foreground">
         {t(incompleteNoticeKey(reason))}{remedy ? ` ${t(remedy)}` : ""}
       </span>
-      {(resumable || retryable) && !refused && (!remedy || reason === "repeating") ? (
+      {(resumable || retryable) && !inClawThread && !refused && (!remedy || reason === "repeating") ? (
         <GoOnButton retry={!resumable} onClick={goOn} />
       ) : null}
     </div>

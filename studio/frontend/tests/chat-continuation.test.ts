@@ -485,7 +485,7 @@ test("the bar offers the way out in place of a Continue that cannot help", () =>
   );
   assert.match(
     thread,
-    /\{\(resumable \|\| retryable\) && !refused && \(!remedy \|\| reason === "repeating"\) \? \(\n\s*<GoOnButton/,
+    /\{\(resumable \|\| retryable\) && !inClawThread && !refused && \(!remedy \|\| reason === "repeating"\) \? \(\n\s*<GoOnButton/,
     "the resume button is offered again for a cut it cannot help",
   );
 });

@@ -10,6 +10,7 @@ registerBundlerResolver();
 
 const { createGenerationToolRecovery } =
   await import("../src/features/chat/utils/generation-tool-recovery.ts");
+const { approvalForCall } = await import("../src/features/claw/approval-text.ts");
 
 type Registered = { partId: string; approvalId: string; sessionId: string };
 
@@ -59,6 +60,20 @@ test("a call that parks after the tab reattaches arms its own card", async () =>
     approvalId: "appr-1",
     sessionId: "sess-1",
   });
+});
+
+test("a card finds the Agent's own approval for its call, and no other run's", () => {
+  const carried: { at: number; part: unknown }[] = [];
+  createGenerationToolRecovery(carried, "claw-1").apply(parkedStart("appr-1"), 0, 1, "sess-1");
+  const card = (carried[0].part as { toolCallId: string }).toolCallId;
+  const approval = { tool_call_id: "call-1", run_id: "claw-1", outcome: null };
+  const others = [
+    { ...approval, run_id: "claw-2" },
+    { ...approval, tool_call_id: null },
+    { ...approval, outcome: "denied" as const },
+  ];
+  assert.equal(approvalForCall([...others, approval], card), approval);
+  assert.equal(approvalForCall(others, card), undefined);
 });
 
 test("a re-armed approval names the tool it is for, not the one the card was drawn with", () => {

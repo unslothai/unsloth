@@ -3568,10 +3568,6 @@ html[data-chat-font] .aui-root {
 		mask-image: linear-gradient(to right, #000 calc(100% - 1.5rem), transparent);
 	}
 
-	[data-composer-pill="true"] .unsloth-composer-input:placeholder-shown:dir(rtl) {
-		mask-image: linear-gradient(to left, #000 calc(100% - 1.5rem), transparent);
-	}
-
 	[data-composer-pill="true"] .unsloth-composer-input::placeholder {
 		white-space: nowrap;
 	}

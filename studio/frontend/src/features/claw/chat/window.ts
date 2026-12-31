@@ -16,6 +16,7 @@ export {
   ClawAskBubble,
   ClawBubble,
   ClawBubbleActions,
+  ClawHostAccess,
   ClawJobNotice,
   ClawMadeMedia,
   ClawMessageGap,

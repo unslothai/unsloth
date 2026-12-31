@@ -38,6 +38,7 @@ export const ClawUserBubble = inThread((window) => window.ClawUserBubble);
 export const ClawAskBubble = inThread((window) => window.ClawAskBubble);
 export const ClawBubble = inThread((window) => window.ClawBubble);
 export const ClawBubbleActions = inThread((window) => window.ClawBubbleActions);
+export const ClawHostAccess = inThread((window) => window.ClawHostAccess);
 export const ClawJobNotice = inThread((window) => window.ClawJobNotice);
 export const ClawMadeMedia = inThread((window) => window.ClawMadeMedia);
 export const ClawMessageGap = inThread((window) => window.ClawMessageGap);

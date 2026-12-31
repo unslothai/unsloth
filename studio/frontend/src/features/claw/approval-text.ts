@@ -3,6 +3,19 @@
 
 import type { ClawApproval } from "./types";
 
+/** A card's id is the call's id plus its run and event: `call_0:claw-1f2e:7`. */
+export function approvalForCall<T extends Pick<ClawApproval, "tool_call_id" | "run_id" | "outcome">>(
+  approvals: readonly T[] | undefined,
+  toolCallId: string | undefined,
+): T | undefined {
+  return approvals?.find(
+    (entry) =>
+      entry.outcome === null &&
+      entry.tool_call_id !== null &&
+      toolCallId?.startsWith(`${entry.tool_call_id}:${entry.run_id}:`),
+  );
+}
+
 export type ApprovalActionId = "terminal" | "python" | "editFile" | "webSearch" | "mcp" | "browser" | "stopTraining" | "createSkill" | "other";
 export type ApprovalOriginId = "chat" | "job" | "heartbeat" | "browser";
 

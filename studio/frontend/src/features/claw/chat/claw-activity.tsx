@@ -112,8 +112,8 @@ function useConversations() {
   };
 }
 
-const FADE_END =
-  "[mask-image:linear-gradient(to_right,#000_calc(100%-2.5rem),transparent)] rtl:[mask-image:linear-gradient(to_left,#000_calc(100%-2.5rem),transparent)]";
+// No rtl: variant: the build turns it into a language match, and the page stays left to right in every language.
+const FADE_END = "[mask-image:linear-gradient(to_right,#000_calc(100%-2.5rem),transparent)]";
 
 function Row({
   state,

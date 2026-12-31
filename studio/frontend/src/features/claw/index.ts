@@ -12,6 +12,7 @@ export {
   ClawComposerTop,
   ClawDeliveryHeader,
   ClawHeader,
+  ClawHostAccess,
   ClawJobNotice,
   ClawMadeMedia,
   ClawMenuGroups,

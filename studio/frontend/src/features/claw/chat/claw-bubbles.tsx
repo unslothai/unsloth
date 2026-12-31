@@ -25,7 +25,7 @@ import { formatWorkedFor } from "@/lib/format-worked-for";
 import { messageTimestamp } from "@/lib/message-timestamp";
 import { useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
-import { approvalAction } from "../approval-text";
+import { approvalAction, approvalForCall } from "../approval-text";
 import { useClawThread } from "../claw-thread-context";
 import { jobTitle } from "../jobs/job-name";
 import { useClawStore } from "../store";
@@ -263,11 +263,15 @@ function askedFor(args: unknown): string {
   return values.length === 1 && typeof values[0] === "string" ? values[0] : JSON.stringify(args ?? {}, null, 2);
 }
 
+export function ClawHostAccess({ toolCallId }: { toolCallId?: string }): ReactElement | null {
+  const t = useT();
+  const shown = useClawStore((state) => approvalForCall(state.status?.approvals, toolCallId)?.host_access);
+  return shown ? <span className="w-full text-ui-12 text-destructive">{t("claw.approvals.hostAccess")}</span> : null;
+}
+
 export const ClawAskBubble: ToolCallMessagePartComponent = ({ toolCallId, toolName, args, result, status }) => {
   const t = useT();
-  const approval = useClawStore((state) =>
-    state.status?.approvals.find((entry) => entry.tool_call_id === toolCallId && entry.outcome === null),
-  );
+  const approval = useClawStore((state) => approvalForCall(state.status?.approvals, toolCallId));
   const action = approvalAction({ kind: "tool", tool: toolName });
   const [open, setOpen] = useState(false);
   const whole = approval?.detail ?? askedFor(args);
@@ -299,9 +303,6 @@ export const ClawAskBubble: ToolCallMessagePartComponent = ({ toolCallId, toolNa
         ) : null}
         {approval?.detail_cut ? (
           <span className="text-ui-12 text-destructive">{t("claw.approvals.detailCut")}</span>
-        ) : null}
-        {approval?.host_access ? (
-          <span className="text-ui-12 text-destructive">{t("claw.approvals.hostAccess")}</span>
         ) : null}
         <div className="[&_button]:rounded-full! [&_button]:px-3!">
           <ToolConfirmationControls toolCallId={toolCallId} toolName={toolName} result={result} status={status} />

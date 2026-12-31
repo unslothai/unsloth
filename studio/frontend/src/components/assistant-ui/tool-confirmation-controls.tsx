@@ -3,7 +3,7 @@
 
 "use client";
 
-import { useInClawThread } from "@/features/claw";
+import { ClawHostAccess, useInClawThread } from "@/features/claw";
 import { Button } from "@/components/ui/button";
 import { AlertDialog } from "@/components/ui/alert-dialog";
 import {
@@ -297,6 +297,7 @@ export function ToolConfirmationControls({
             : t("toolApproval.sandboxedNoPaths")}
         </p>
       ) : null}
+      <ClawHostAccess toolCallId={toolCallId} />
       <div className="inline-flex gap-px">
         <Button
           size="xs"
