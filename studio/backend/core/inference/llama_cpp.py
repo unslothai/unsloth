@@ -6257,6 +6257,50 @@ def _cached_file_checksum(
     return blob if os.path.lexists(blobs / blob) else None
 
 
+def _hub_checksum_key(path: Path, snapshot: Path) -> Optional[str]:
+    repo = hf_cache_repo_id(str(snapshot))
+    if not repo or not re.fullmatch("[0-9a-f]{40}", snapshot.name):
+        return None
+    name = Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
+    return f"hub|{repo}|{snapshot.name}|{name}"
+
+
+# Who asked last. A refusal or no answer is asked again after a new start of Studio or with another token.
+_HUB_CHECKSUMS_ASKED: dict[str, int] = {}
+
+
+def _ask_hub_for_checksums(keys: Collection[str], hf_token: Optional[str]) -> dict[str, str]:
+    """An answer is kept for good, also "" for a file without a checksum. A refusal is no answer."""
+    from huggingface_hub.errors import OfflineModeIsEnabled
+    from hub.utils.hf_tokens import call_with_anonymous_retry
+    from hub.utils.snapshot_reuse import _remember_digests, digest_kind, hub_remote_digests
+
+    answers: dict[str, str] = {}
+    commits: dict[tuple[str, str], list[str]] = {}
+    for key in keys:
+        _, repo, commit, name = key.split("|", 3)
+        commits.setdefault((repo, commit), []).append(name)
+    for (repo, commit), names in commits.items():
+        asked = {name: f"hub|{repo}|{commit}|{name}" for name in names}
+        try:
+            with hub_replay.always_live():
+                found = call_with_anonymous_retry(
+                    lambda token: hub_remote_digests("model", repo, token)(commit, names),
+                    hf_token,
+                )
+        except OfflineModeIsEnabled:
+            for key in asked.values():
+                _HUB_CHECKSUMS_ASKED.pop(key, None)
+            continue
+        except Exception as exc:  # noqa: BLE001 - no verdict on the file
+            logger.info("The Hub named no checksum for %s: %s", ", ".join(names), exc)
+            continue
+        for name, key in asked.items():
+            answers[key] = found[name] if digest_kind(found.get(name)) == "sha256" else ""
+    _remember_digests(answers)
+    return answers
+
+
 def _snapshot_variant(path: str) -> Optional[str]:
     from utils.models.model_config import _gguf_variant_key
     snapshot = _snapshot_dir_of(path)
@@ -6327,8 +6371,15 @@ class _FileCheck:
     It begins before the server and reads each file from its start, so on a slow disk the server follows from the
     page cache. Nothing is announced ready before ``wait`` returns."""
 
-    def __init__(self, cancelled: Callable[[], bool]):
+    def __init__(
+        self,
+        cancelled: Callable[[], bool],
+        hf_token: Optional[str] = None,
+    ):
         self._cancelled = cancelled
+        self._hf_token = hf_token
+        # An answer of the Hub counts until the load has nothing else to wait for.
+        self._server_began = self._settled = False
         self._closed = False
         self._changed = threading.Condition()
         self._expected: dict[Path, str] = {}
@@ -6351,18 +6402,13 @@ class _FileCheck:
         """Raises at once for a file that is missing or already known as damaged."""
         from core.inference.offload_layout import split_shard_paths
         from hub.utils.download_manifest import read_manifest
-        from hub.utils.snapshot_reuse import (
-            _load_digest_cache,
-            cached_file_digest,
-            digest_kind,
-            digest_workers,
-        )
+        from hub.utils.snapshot_reuse import _load_digest_cache
         from utils.scan_memo import scan_memo
 
         files = (file for path in filter(None, paths) for file in split_shard_paths(path) or [path])
         known = functools.cache(_load_digest_cache)
         read_record = functools.cache(read_manifest)
-        unread = []
+        checksums, unlisted = {}, {}
         with scan_memo():
             for path in map(Path, dict.fromkeys(files)):
                 if path in self._expected or (
@@ -6371,22 +6417,42 @@ class _FileCheck:
                     continue
                 snapshot = _snapshot_dir_of(str(path))
                 checksum = snapshot and _cached_file_checksum(path, snapshot, variant, read_record)
-                kind = digest_kind(checksum)
-                if kind in (None, "git-sha1"):
-                    continue
+                # No link and no record: what a load itself downloads on Windows.
+                if snapshot and not checksum and path.is_file():
+                    key = _hub_checksum_key(path, snapshot)
+                    checksum = key and known().get(key)
+                    if key and checksum is None:
+                        unlisted[key] = path
+                if checksum:
+                    checksums[path] = checksum
+            unread = self._expect(checksums, known)
+        self._refuse_damaged()
+        if unread:
+            self._read_files(unread, None if self._sizes else _seek_ms(unread))
+        self._ask_hub(unlisted)
+
+    def _expect(self, checksums: Mapping[Path, str], known: Callable[[], Mapping]) -> list[Path]:
+        from hub.utils.snapshot_reuse import cached_file_digest, digest_kind
+
+        unread = []
+        for path, checksum in checksums.items():
+            kind = digest_kind(checksum)
+            if kind in (None, "git-sha1"):
+                continue
+            self._stamps[path] = _file_stamp(path)
+            digest, _ = cached_file_digest(path, kind, compute = False, persisted = known)
+            with self._changed:
                 self._expected[path] = checksum
-                self._stamps[path] = _file_stamp(path)
-                digest, _ = cached_file_digest(path, kind, compute = False, persisted = known)
                 if digest is None and path.is_file():
                     unread.append(path)
-                    continue
-                with self._changed:
+                else:
                     self._found[path] = digest
-        self._refuse_damaged()
-        if not unread:
-            return
+        return unread
+
+    def _read_files(self, unread: list[Path], seek: Optional[float]) -> None:
+        from hub.utils.snapshot_reuse import digest_workers
+
         if not self._sizes:  # later the check itself keeps the drive busy
-            seek = _seek_ms(unread)
             self._reads_alone = seek is not None and seek >= _HARD_DISK_SEEK_MS
             logger.info(
                 "llama-server starts %s the file check (random reads: %s)",
@@ -6404,6 +6470,48 @@ class _FileCheck:
             self._readers += start
         for _ in range(start):
             threading.Thread(target = self._read, daemon = True, name = "gguf-check").start()
+
+    def _ask_hub(self, unlisted: Mapping[str, Path]) -> None:
+        """Beside the load, which never waits for the answer: a late one serves the next load."""
+        from hub.utils.hf_tokens import _sent_credential
+        from utils.utils import hf_user_offline, hub_offline_scope
+
+        if not unlisted or hf_user_offline() or hub_offline_scope() or hub_replay.gave_up():
+            return
+        asker = hash(_sent_credential(self._hf_token))
+        wanted = {k: v for k, v in unlisted.items() if _HUB_CHECKSUMS_ASKED.get(k) != asker}
+        if not wanted:
+            return
+        _HUB_CHECKSUMS_ASKED.update(dict.fromkeys(wanted, asker))
+
+        def ask() -> None:
+            answers = _ask_hub_for_checksums(wanted, self._hf_token)
+            checksums = {wanted[key]: checksum for key, checksum in answers.items() if checksum}
+            if checksums:
+                self._take_answer(checksums)
+
+        self.pending = True
+        threading.Thread(
+            target = contextvars.copy_context().run,
+            args = (ask,),
+            daemon = True,
+            name = "gguf-checksums",
+        ).start()
+
+    def _take_answer(self, checksums: Mapping[Path, str]) -> None:
+        from hub.utils.snapshot_reuse import _load_digest_cache
+
+        seek = None if self._sizes else _seek_ms(list(checksums))
+        slow = self._reads_alone or (seek is not None and seek >= _HARD_DISK_SEEK_MS)
+        with self._changed:
+            # On a hard disk the check would now read against llama-server.
+            if self._stopped() or self._settled or (slow and self._server_began):
+                logger.info("The files are checked at the next load: the Hub's answer came late")
+                return
+            new = {path: v for path, v in checksums.items() if path not in self._expected}
+            unread = self._expect(new, functools.cache(_load_digest_cache))
+            if unread:
+                self._read_files(unread, seek)
 
     def _stopped(self) -> bool:
         return self._closed or self._cancelled()
@@ -6488,6 +6596,7 @@ class _FileCheck:
         """Until every file matches, one is damaged (raises) or the load is cancelled. Whether that took any time."""
         waited, self.awaited = False, True
         with self._changed:
+            self._settled = True
             for thread in self._yielding:
                 _set_check_priority(thread, False)
         while not self._stopped():
@@ -6505,7 +6614,10 @@ class _FileCheck:
 
     def before_server(self) -> None:
         """On a hard disk the check ends first: two readers make it seek, and the load took up to four times as long."""
-        if self._reads_alone:
+        with self._changed:
+            self._server_began = True
+            alone = self._reads_alone
+        if alone:
             self.wait()
 
     def log_times(self, server_began: float, server_ended: float) -> None:
@@ -6536,7 +6648,8 @@ def _with_gguf_load_marker(load: Callable):
         check = _FILE_CHECK.now = _FileCheck(
             lambda: self._cancel_event.is_set()
             or bool(load_cancel_event is not None and load_cancel_event.is_set())
-            or self._spawn_is_stale()
+            or self._spawn_is_stale(),
+            intent.hf_token,
         )
         # Must not leak: polling outside a load needs LIVE VRAM, never this snapshot.
         with (
