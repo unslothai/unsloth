@@ -57,7 +57,10 @@ class TelegramChannel(Channel):
         self.client = None
         known = store.get_state(BOT_STATE_KEY) or {}
         same = isinstance(known, dict) and known.get("token") == _token_key(token)
-        self.bot_id: Optional[int] = known.get("id") if same else None
+        # A token starts with its bot's id: known before the first connection, so nothing is lost until then.
+        prefix = token.partition(":")[0]
+        of_token = int(prefix) if prefix.isdecimal() else None
+        self.bot_id: Optional[int] = known.get("id") if same else of_token
         self.bot_username = known.get("username", "") if same else ""
         self.connected = False
         self.last_error: Optional[str] = None
@@ -148,7 +151,11 @@ class TelegramChannel(Channel):
         if self.client is None or not self.connected:
             raise ChannelUnreachable("not connected")
         try:
-            if "file" in step:
+            if "approval" in step:
+                request = self.claw.broker.requests.get(step["approval"])
+                if request is not None and request.outcome is None:
+                    await self.ask_approval(request)
+            elif "file" in step:
                 await self.client.upload_file(row["chatId"], step["file"], step["caption"])
             elif "plain" in step:
                 await self.client.send_plain(row["chatId"], step["plain"])
@@ -210,15 +217,19 @@ class TelegramChannel(Channel):
             return
         deny = ("Deny", f"ap:{request.key}:d")
         row = [deny] if request.host_access else [("Allow", f"ap:{request.key}:a"), deny]
-        request.prompts[self.name] = await self.client.send_with_buttons(
-            self.owner_chat, telegram_prompt(request), [row]
-        )
+        pairing = self.binding()
+        sent = await self.client.send_with_buttons(self.owner_chat, telegram_prompt(request), [row])
+        request.prompts[self.name] = (pairing, sent)
+        request.asked.append(self.name)
+        if request.outcome is not None:
+            await self.approval_settled(request)
 
     async def approval_settled(self, request: "ApprovalRequest") -> None:
         from core.claw.approvals import telegram_outcome
 
-        message_id = request.prompts.get(self.name)
-        if self.client is None or self.owner_chat is None or message_id is None:
+        pairing, message_id = request.prompts.get(self.name) or (None, None)
+        # A bot or an account paired since then has no part in this question.
+        if self.client is None or pairing is None or pairing != self.binding():
             return
         await self.client.edit_message_text(self.owner_chat, message_id, telegram_outcome(request))
 

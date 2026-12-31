@@ -180,7 +180,7 @@ class FakeTelegram:
             return _error(400, refused)
         result: Any = True
         if method == "getMe":
-            result = _BOT
+            result = {**_BOT, "id": int(self.token.partition(":")[0])}
         elif method == "deleteWebhook":
             self.webhook = False
         elif method == "getUpdates":

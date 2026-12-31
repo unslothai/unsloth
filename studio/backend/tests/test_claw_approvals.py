@@ -876,3 +876,131 @@ def test_no_rule_of_a_long_message_comes_from_a_report_before_it(tmp_path):
         tools.deactivate(token)
     text = "\n".join(line for line, _ in made)
     assert "answer in Dutch" in text and "delete a log" not in text, text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answered", [False, True])
+async def test_a_question_left_in_an_open_window_also_goes_to_telegram(claw, monkeypatch, answered):  # noqa: F811
+    service, _, telegram = claw
+    monkeypatch.setattr(approvals, "UNANSWERED_S", 0.5, raising = False)
+    window = service.events.subscribe(None)
+    turn = approvals.TurnInfo("chat", "t1", None, ["studio"], 30.0, False)
+    try:
+        request = service.broker.open_browser({"prompt": "Open example.com?"}, turn)
+        await asyncio.sleep(0.2)
+        assert request.asked == ["studio"]
+        if answered:
+            await service.broker.decide(request.key, "allow", "studio")
+        await _until(lambda: "telegram" in request.asked, 2.0)
+    finally:
+        service.events.unsubscribe(window)
+    assert ("telegram" in request.asked) is not answered
+    if not answered:
+        await service.broker.decide(request.key, "deny", "studio")
+        assert await _until(lambda: any(m["method"] == "editMessageText" for m in telegram.sent))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("later", [None, 4242])
+async def test_a_question_waits_for_telegram_but_only_for_the_account_it_was_for(claw, later):  # noqa: F811
+    service, _, telegram = claw
+    window = service.events.subscribe(None)
+    turn = approvals.TurnInfo("chat", "t1", None, ["studio"], 6.0, False)
+    try:
+        request = service.broker.open_browser({"prompt": "Open example.com?"}, turn)
+        assert await _until(lambda: request.asked == ["studio"])
+        await service.pause_telegram()
+        await asyncio.sleep(3.2)
+        assert request.asked == ["studio"] and service.telegram is None
+        if later:
+            service.config["telegram"].update(owner_user_id = later, owner_chat_id = later)
+        service.telegram_paused = False
+        await service.refresh_telegram()
+        assert await _until(lambda: store.outbox_count("telegram") == 0, 2.6)
+        assert request.asked == (["studio"] if later else ["studio", "telegram"])
+        assert request.outcome is None
+    finally:
+        service.events.unsubscribe(window)
+    await service.broker.decide(request.key, "deny", "studio")
+    assert not [m for m in telegram.sent if m.get("chat_id") == 4242]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wanted", [True, False])
+@pytest.mark.parametrize("refused", [True, False])
+async def test_a_question_is_sent_again_unless_telegram_refused_it(
+    claw, monkeypatch, wanted, refused
+):  # noqa: F811
+    from core.claw import delivery
+    from core.claw.channels.telegram import TelegramError
+
+    service, _, _ = claw
+    monkeypatch.setattr(delivery, "OUTBOX_RETRY_S", 0.1)
+    monkeypatch.setattr(approvals, "UNANSWERED_S", 0.2)
+    send, tries = service.telegram.client.send_with_buttons, []
+
+    async def flaky(*args, **kwargs):
+        tries.append(args)
+        if refused:
+            raise TelegramError("sendMessage", 400, "Bad Request: can't parse entities")
+        if len(tries) < 3:
+            raise TelegramError("sendMessage", 0, "network error: unreachable")
+        return await send(*args, **kwargs)
+
+    monkeypatch.setattr(service.telegram.client, "send_with_buttons", flaky)
+    window = service.events.subscribe(None)
+    try:
+        origins = ["studio", "telegram"] if wanted else ["studio"]
+        turn = approvals.TurnInfo("chat", "t1", None, origins, 30.0, False)
+        request = service.broker.open_browser({"prompt": "Open example.com?"}, turn)
+        assert await _until(lambda: tries)
+        await asyncio.sleep(0.8)
+        assert len(tries) == (1 if refused else 3)
+        assert request.asked == (["studio"] if refused else ["studio", "telegram"])
+    finally:
+        service.events.unsubscribe(window)
+    await service.broker.decide(request.key, "deny", "studio")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("since", ["nothing", "account", "bot"])
+async def test_an_answer_is_shown_only_by_the_pairing_that_was_asked(claw, since):  # noqa: F811
+    service, _, telegram = claw
+    turn = approvals.TurnInfo("chat", "t1", None, ["studio", "telegram"], 30.0, False)
+    request = service.broker.open_browser({"prompt": "Open example.com?"}, turn)
+    assert await _until(lambda: "telegram" in request.asked)
+    if since == "account":
+        service.config["telegram"].update(owner_user_id = 4242, owner_chat_id = 4242)
+    elif since == "bot":
+        service.telegram.bot_id += 1
+    seq = max(m["seq"] for m in telegram.sent)
+    await service.broker.decide(request.key, "deny", "studio")
+    methods = [m["method"] for m in telegram.sent_after(seq)]
+    assert methods == (["editMessageText"] if since == "nothing" else [])
+
+
+@pytest.mark.asyncio
+async def test_a_question_asked_before_the_bot_ever_connected_is_sent_later(claw, monkeypatch):  # noqa: F811
+    from core.claw.channels import telegram_channel
+    from core.claw.channels.telegram import TelegramClient, TelegramError
+
+    service, _, _ = claw
+    await service.stop()
+    store.delete_state(telegram_channel.BOT_STATE_KEY)
+    get_me, reachable = TelegramClient.get_me, []
+
+    async def flaky(client):
+        if not reachable:
+            raise TelegramError("getMe", 0, "network error: unreachable")
+        return await get_me(client)
+
+    monkeypatch.setattr(TelegramClient, "get_me", flaky)
+    monkeypatch.setattr(telegram_channel, "CONNECT_RETRY_S", (0.2,))
+    await service.start(lease_id = "later", owner_subject = "unsloth")
+    turn = approvals.TurnInfo("chat", "t1", None, ["studio", "telegram"], 30.0, False)
+    request = service.broker.open_browser({"prompt": "Open example.com?"}, turn)
+    await asyncio.sleep(0.5)
+    assert request.asked == ["studio"] and not service.telegram.connected
+    reachable.append(True)
+    assert await _until(lambda: "telegram" in request.asked, 5.0)
+    await service.broker.decide(request.key, "deny", "studio")

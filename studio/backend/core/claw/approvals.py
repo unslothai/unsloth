@@ -15,12 +15,16 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from loggers import get_logger
 
+from core.claw import store
+
 if TYPE_CHECKING:
     from core.claw.service import ClawService
 
 logger = get_logger(__name__)
 
 VIEWER_GRACE_S = 15.0
+# An open window is not always a watched one: a question left there this long also goes to Telegram.
+UNANSWERED_S = 60.0
 SUMMARY_CHARS = 600
 DETAIL_CHARS = 20_000
 TELEGRAM_CHARS = 3000
@@ -567,17 +571,29 @@ class ApprovalBroker:
         )
 
     async def route(self, request: ApprovalRequest, origins: list[str]) -> None:
+        # Addressed now: the outbox never sends it to an account that is paired later.
+        rows = [
+            {"channel": channel.name, "source": "question", "steps": [{"approval": request.key}]}
+            | channel.address()
+            for channel in self.claw.delivery.targets(None)
+        ]
         for channel in self.claw.channels:
-            if channel.pushes:
-                if not channel.bound() or not self._wants_telegram(request, origins):
-                    continue
-            try:
-                await channel.ask_approval(request)
-                request.asked.append(channel.name)
-            except Exception:
-                logger.exception("claw: could not ask %s for an approval", channel.name)
+            if not channel.pushes:
+                try:
+                    await channel.ask_approval(request)
+                    request.asked.append(channel.name)
+                except Exception:
+                    logger.exception("claw: could not ask %s for an approval", channel.name)
         if request.outcome is not None:
             await self._tell_settled(request)
+        if rows and not self._wants_telegram(request, origins):
+            allowed_s = (request.expires_at - request.created_at) / 1000
+            await asyncio.sleep(min(UNANSWERED_S, allowed_s / 2))
+        if request.outcome is not None or request.answering is not None:
+            return
+        for row in rows:
+            await asyncio.to_thread(store.queue_outbox, row)
+            self.claw.delivery.wake(row["channel"])
 
     async def decide(self, key: str, decision: str, by: str) -> str:
         from state.tool_approvals import resolve_tool_decision
