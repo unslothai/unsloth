@@ -1367,6 +1367,24 @@ class TestEstimateMemoryRoute:
         live._healthy = False
         assert _estimate(**asked, loaded = True) == as_a_load
 
+    def test_a_loaded_adapter_is_not_priced_as_its_base(self, monkeypatch, gqa_gguf, tmp_path):
+        base = self._running(monkeypatch, gqa_gguf, ctx = 8192)
+        adapter = self._running(monkeypatch, gqa_gguf, ctx = 2048)
+        adapter._gguf_lora_path = str(tmp_path / "adapter.gguf")
+        # Both run the base's file, side by side.
+        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: base)
+        monkeypatch.setattr(ri.model_slots, "visible", lambda: [SimpleNamespace(llama = adapter)])
+        assert _estimate(model_path = "org/model", loaded = True).n_ctx == 8192
+        config = _local_config(gqa_gguf, gguf_lora_file = adapter._gguf_lora_path)
+        monkeypatch.setattr(ri, "_cached_estimate_config", lambda *a, **kw: config)
+        assert _estimate(model_path = "org/model", loaded = True).n_ctx == 2048
+
+    def test_another_accounts_loaded_model_stays_hidden(self, monkeypatch, gqa_gguf):
+        self._running(monkeypatch, gqa_gguf, ctx = 8192)
+        monkeypatch.setattr(ri.account_access, "resident_hidden", lambda *a: True)
+        asked = dict(model_path = "org/model", n_ctx = 4096)
+        assert _estimate(**asked, loaded = True) == _estimate(**asked)
+
     def test_a_loaded_qwen4_is_priced_with_what_its_launch_proved(self, monkeypatch, tmp_path):
         fields = {
             **_kv_mod.TestQwen4IndexerKV._FIELDS,

@@ -16570,14 +16570,21 @@ class _ResidentGguf(NamedTuple):
     draft_ubatch: Optional[int]
 
 
-def _resident_gguf(gguf_path: str) -> Optional[_ResidentGguf]:
+def _resident_gguf(gguf_path: str, lora_path: Optional[str]) -> Optional[_ResidentGguf]:
     from core.inference.llama_cpp import _child_spec_env, _draft_n_ubatch, _kv_offload_from_args
 
+    backends = [slot.llama for slot in model_slots.visible()]
+    # Another account's model stays hidden, else its launch settings show in the estimate.
+    if not account_access.resident_hidden("chat", _loaded_slot_ident()):
+        backends.insert(0, get_llama_cpp_backend())
     backend = next(
         (
             b
-            for b in (get_llama_cpp_backend(), *(slot.llama for slot in model_slots.visible()))
-            if b.is_loaded and b.gguf_path == gguf_path and not b.is_diffusion
+            for b in backends
+            if b.is_loaded
+            and not b.is_diffusion
+            # An adapter runs on its base's file, which may be loaded beside it.
+            and (b.gguf_path, b._gguf_lora_path) == (gguf_path, lora_path)
         ),
         None,
     )
@@ -26807,7 +26814,11 @@ async def estimate_memory(
             requested_slots,
             diffusion_kind = False,
         )
-        resident = _resident_gguf(gguf_path) if request.loaded else None
+        resident = (
+            _resident_gguf(gguf_path, getattr(config, "gguf_lora_file", None))
+            if request.loaded
+            else None
+        )
         if resident is not None:
             # Not validated again: a running -b can exceed what a load may ask for.
             request = request.model_copy(update = resident.settings)
