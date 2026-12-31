@@ -2,9 +2,12 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """Plain 16-bit save of packed experts, one weight per expert: vLLM refuses NVFP4 names, misreads MXFP8 silently."""
 
+import copy
 import json
 import os
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
@@ -135,3 +138,55 @@ def test_a_lora_checkpoint_is_the_adapter_alone(tmp_path, fmt):
     peft.get_peft_model(model, config).save_pretrained(str(tmp_path / "out"))
     files = set(os.listdir(tmp_path / "out")) - {"README.md"}
     assert files == {"adapter_config.json", "adapter_model.safetensors"}
+
+
+def _experts(folder):
+    from safetensors.torch import load_file
+    state = load_file(os.path.join(folder, "model.safetensors"))
+    return {k: v for k, v in state.items() if ".mlp.experts." in k}
+
+
+@pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
+def test_a_given_state_dict_is_saved_or_refused(tmp_path, fmt):
+    packed._write_checkpoint(str(tmp_path), fmt)
+    model = _merged(str(tmp_path), [])
+    model.save_pretrained(tmp_path / "plain")
+    want = _experts(tmp_path / "plain")
+    copied = copy.deepcopy(model.state_dict())
+    codes = {k: v.clone() for k, v in model.state_dict().items()}
+    model.save_pretrained(tmp_path / "codes", state_dict = codes)
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if "experts" in name:
+                param.data.zero_()
+    model.save_pretrained(tmp_path / "copied", state_dict = copied)
+    for name in ("codes", "copied"):
+        got = _experts(tmp_path / name)
+        assert got.keys() == want.keys() and all(torch.equal(got[k], want[k]) for k in want), name
+    with pytest.raises(ValueError, match = "deepcopy"):
+        model.save_pretrained(tmp_path / "old_codes", state_dict = codes)
+
+
+def test_two_saves_of_one_model_wait_for_each_other(tmp_path, monkeypatch):
+    packed._write_checkpoint(str(tmp_path), "nvfp4")
+    model = _merged(str(tmp_path), [])
+    model.save_pretrained(tmp_path / "plain")
+    want = _experts(tmp_path / "plain")
+    inside, most, write_config = [], [], type(model.config).save_pretrained
+
+    def slow(self, *args, **kwargs):
+        inside.append(1)
+        most.append(len(inside))
+        time.sleep(0.3)
+        try:
+            return write_config(self, *args, **kwargs)
+        finally:
+            inside.pop()
+
+    monkeypatch.setattr(type(model.config), "save_pretrained", slow)
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda name: model.save_pretrained(tmp_path / name), ["a", "b"]))
+    assert most == [1, 1]
+    for name in ("a", "b"):
+        got = _experts(tmp_path / name)
+        assert got.keys() == want.keys() and all(torch.equal(got[k], want[k]) for k in want), name
