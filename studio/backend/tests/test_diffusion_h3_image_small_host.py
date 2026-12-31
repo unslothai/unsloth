@@ -216,7 +216,6 @@ def test_the_ram_that_the_system_holds_is_not_promised_to_the_load(computer, mon
     free = SimpleNamespace(mib = 12 * 1024)
     monkeypatch.setattr(diffusion_memory, "_allocatable_host_memory_mib", lambda *_a: free.mib)
     assert h3i.ram_refusal(target, reclaimable_host_mib = 0) == said
-    # A PC that runs nothing else, and one where the loaded model makes the room: the load itself would say yes.
     assert h3i.ram_refusal(target, reclaimable_host_mib = 3 * 1024) is None
     free.mib = 15 * 1024
     assert h3i.ram_refusal(target, reclaimable_host_mib = 0) is None
@@ -233,7 +232,6 @@ def test_the_load_takes_a_layout_that_fits_the_free_ram():
     tight = h3i.plan_placement(host_gb = need - 0.1, **card)
     assert tight.layout != roomy.layout and any("GB of RAM" in why for why in tight.reasons)
     assert _dit_host(tight) + h3i.TE_MAPPED_HOST_GB + 1.0 <= need - 0.1
-    # The layout that was asked for stays.
     with pytest.raises(h3i.HostRamShort):
         h3i.plan_placement(host_gb = need - 0.1, park = False, **card)
 

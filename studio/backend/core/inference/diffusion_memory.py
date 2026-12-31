@@ -3820,7 +3820,7 @@ UNIFIED_OVERSIZE_REQUEST_FIELD = "allow_oversized_load"
 UNIFIED_OVERSIZE_SETTING_LABEL = "Allow oversized model loads"
 UNIFIED_OVERSIZE_SETTING_LOCATION = "Settings > System > Model loading"
 UNIFIED_OVERSIZE_REFUSAL_CODE = "unified-memory-load"
-# The files can still be downloaded, for a PC with more RAM.
+# The files can still be downloaded.
 HOST_RAM_REFUSAL_CODE = "host-ram"
 
 # The per-load flag does not lift the process-wide MPS cap.

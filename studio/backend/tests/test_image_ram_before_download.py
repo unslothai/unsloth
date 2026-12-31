@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A card without bfloat16 gets the 16-bit files converted in RAM: a PC that cannot hold that is told before the download."""
-
 from __future__ import annotations
 
 import types
@@ -23,7 +21,7 @@ GB = 1000**3
 
 @pytest.fixture
 def pc(monkeypatch):
-    """What an image load answers before the download on a PC of so much RAM. Windows has no scratch file for the weights."""
+    """The refusal before the download; Windows has no scratch file to spill the converted weights to."""
     for name in (
         small_host.SMALL_HOST_ENV,
         small_host.HOST_RAM_CHECK_ENV,
@@ -82,7 +80,6 @@ def pc(monkeypatch):
 def test_the_refusal_after_the_download_comes_before_it(pc):
     said = pc(16)
     assert "even the low-memory route needs about 18.9 GB" in said
-    # The same rule decides once the files are here.
     after = small_host.decide_small_host(
         {
             "transformer": small_host.StoredComponent(
@@ -100,17 +97,13 @@ def test_the_refusal_after_the_download_comes_before_it(pc):
 def test_what_loads_is_not_refused(pc):
     assert pc(24) is None
     assert pc.looked == []
-    # Bfloat16 cards read the files as they are, Precision Off maps them, and a hosted INT8 file needs no conversion.
     assert pc(16, dtype = torch.bfloat16) is None
     assert pc(16, transformer_quant = "none") is None
-    # The plan of a training asks about another load.
     assert pc(16, memory_verdict = False) is None
     assert pc(16, planned = "int8") is None
     assert pc(16, loras = [{"id": "x", "weight": 1.0}]) is None
-    # Linux spills the converted weights to the disk.
     assert pc(16, spill_mib = 200 * 1024) is None
     assert pc.looked == []
-    # Files stored in the card's own precision are not converted.
     assert pc(16, stored = "F16") is None
     assert pc.looked == [HIDREAM]
 
@@ -119,7 +112,6 @@ def test_ram_that_is_free_now_counts_and_ram_in_use_by_others_does_not_refuse(pc
     assert pc(20, 10) is not None
     assert pc(20, 1) is None
     assert pc(20, 10, returns_mib = 9 * 1024) is None
-    # 24 GB hold it once other programs are closed.
     assert pc(24, 12) is None
 
 
@@ -137,7 +129,6 @@ def test_ram_for_a_load():
 def test_a_card_that_reads_the_hosted_int8_file_is_not_refused(pc, base):
     assert pc(8, base = base) is None
     assert pc.looked == []
-    # Speed off and low-memory mode convert the 16-bit files.
     assert pc(8, base = base, speed_mode = "off") is not None
     assert pc(8, base = base, memory_mode = "low_vram") is not None
 

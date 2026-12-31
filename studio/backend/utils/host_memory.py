@@ -399,12 +399,10 @@ def host_ram_capacity_mib() -> Optional[int]:
     return usable_mib(system_total_mib(), cgroup_limit_mib())
 
 
-# What Windows or a Linux desktop holds with every other program closed.
 SYSTEM_RAM_MIB = 3 * 1024
 
 
 def ram_for_a_load_mib(total_mib: Optional[int], free_mib: Optional[int] = None) -> Optional[int]:
-    """The most RAM a load can get: all but the system's share, or ``free_mib`` where more is free now."""
     if total_mib is None:
         return None
     return min(int(total_mib), max(int(total_mib) - SYSTEM_RAM_MIB, int(free_mib or 0)))

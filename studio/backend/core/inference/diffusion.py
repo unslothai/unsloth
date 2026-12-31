@@ -8603,7 +8603,7 @@ class DiffusionBackend:
             return None
 
     def _small_host_ram_refusal(self, fam: Any, kwargs: dict) -> Optional[str]:
-        """What _small_host_decision refuses once the 16-bit files are here: a card without bf16 gets them converted in RAM."""
+        """The small-host refusal once the 16-bit files are here: a card without bf16 converts them in RAM."""
         from .diffusion_component_sizes import component_sizes
         from .diffusion_small_host import StoredComponent, dtype_of_tag
         from utils.host_memory import ram_for_a_load_mib
@@ -8637,11 +8637,9 @@ class DiffusionBackend:
                 spill_free_mib = spill_capacity_mib(),
             ).refuse
 
-        # The family table first: only a model that is too large by it costs a look at its files.
         mib = int(table[0] * 1000.0**3 / 2**20)
         if refusal({"transformer": StoredComponent("transformer", mib, "bfloat16")}) is None:
             return None
-        # A hosted INT8 file is read as it is.
         hosted = {**kwargs, "base_repo": base}
         if self._fp16_hosted_int8_source(fam, kwargs.get("hf_token"), hosted) is not None:
             return None
@@ -11902,7 +11900,7 @@ class DiffusionBackend:
                     cache_dir = hub_cache_dir(),
                     local_files_only = bool(kwargs.get("local_files_only")),
                 )
-        except Exception as exc:  # noqa: BLE001 - unanswerable keeps the dense shards in the plan
+        except Exception as exc:  # noqa: BLE001 - unanswerable keeps the dense shards
             logger.warning("diffusion.fp16_hosted_int8_plan_failed: %s", exc)
             return None
 

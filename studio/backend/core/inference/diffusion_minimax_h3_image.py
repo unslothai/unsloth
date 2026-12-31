@@ -2136,7 +2136,6 @@ def plan_placement(
         ]
 
         def _on_host(layout: str, resident: int) -> float:
-            # The encoder's parked pieces are already in te_gb.
             parked = 0.0 if layout == LAYOUT_TODAY else DIT_REFINER_GB
             return (
                 block_gb * (num_blocks - resident)
@@ -2248,9 +2247,6 @@ def ram_refusal(
     local_encoder: bool = False,
     reclaimable_host_mib: Optional[int] = None,
 ) -> Optional[str]:
-    """Why no layout of the load fits this computer, with other programs closed and the whole card free.
-
-    ``reclaimable_host_mib``: RAM that a model returns when it leaves; where more is free now, that counts."""
     import torch
 
     from .diffusion_memory import snapshot_device_memory
