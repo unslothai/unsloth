@@ -100,7 +100,7 @@ def test_tp_completion_table_keeps_each_replica_once(copies, cap, cp):
     rows = [1, 1, 2, 2, 3, 4, 5, 6]
     scope["log"](trainer, rows)
     for col in (logs["completion"], logs["rewards"]["score"], logs["extra"]["note"]):
-        assert list(col) == ([1, 1, 3, 4] if copies == 2 and not cp else rows)
+        assert list(col) == ([1, 1, 3, 4] if copies == 2 else rows)
 
 
 def test_completion_table_rewrite_takes_every_column_or_none():
