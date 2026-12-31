@@ -240,7 +240,7 @@ export function ItemCard({
   order = 0,
   day = currentDay(),
   ...card
-}: ItemCardProps & { order?: number; /** A card drawn yesterday is dated again. */ day?: string }) {
+}: ItemCardProps & { order?: number; day?: string }) {
   const placeholder = useRef<HTMLDivElement>(null);
   if (useBuilt(placeholder, order) === "built") return <BuiltItemCard {...card} day={day} />;
   return <div ref={placeholder} className="aspect-square" style={{ minHeight: CARD_MIN_HEIGHT }} />;
