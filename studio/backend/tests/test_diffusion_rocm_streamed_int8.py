@@ -170,6 +170,32 @@ def test_where_rocm_page_locks_nothing_auto_keeps_16_bits(load, monkeypatch, rep
     assert True not in build
 
 
+@pytest.mark.parametrize("card", [RX9060XT_8GB, RX9070GRE])
+@pytest.mark.parametrize("loras", [None, LORA])
+def test_the_ready_file_of_klein_streams_and_nothing_is_built(load, monkeypatch, card, loras):  # noqa: F811
+    from core.inference import diffusion as d
+    from core.inference import diffusion_denoiser_prequant as dp
+
+    from . import test_diffusion_backend as tb
+
+    read = []
+
+    def seed(*_a, **kwargs):
+        read.append(kwargs["scheme"])
+        return {"transformer": tb._FakeDenoiser()}
+
+    _loaded_pipe(monkeypatch, 10_584)
+    monkeypatch.setattr(dp, "denoiser_prequant_pipe_kwargs", seed)
+    monkeypatch.setattr(d, "_rocm_hosted_int8_route_reason", lambda *_a, **_k: "planned")
+    status, build, attached = load(KLEIN, card, loras, _pipeline_prequant_planned = "int8")
+    assert (read, build, status["transformer_quant"]) == (["int8"], [], "int8")
+    assert status["offload_policy"] in ("streaming", "group")
+    assert attached == ([0] if loras else [])
+    monkeypatch.setenv("UNSLOTH_ROCM_DISCRETE_STREAMED_INT8", "0")
+    assert load(KLEIN, card, _pipeline_prequant_planned = "int8")[0]["transformer_quant"] is None
+    assert len(read) == 1
+
+
 def test_only_small_int8_models_turn_whole_module_offload_into_streaming(monkeypatch):
     from types import SimpleNamespace
 

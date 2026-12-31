@@ -99,6 +99,21 @@ def rocm_discrete_int8_landing(family: Any, target: Any, landed: Any) -> Any:
     return torchao_streaming_plan(landed)
 
 
+def rocm_hosted_int8_placement(family: Any, target: Any, plan: Any) -> Any:
+    """Where the ready INT8 file of a denoiser runs under ``plan``, None where it is not read. The download plan and the
+    load both ask here. The file stays mapped, so its blocks need no RAM that cannot be given back."""
+    if plan is None:
+        return None
+    from .diffusion_memory import plan_keeps_transformer_resident
+
+    if plan_keeps_transformer_resident(plan):
+        return plan
+    if _family_name(family) not in ROCM_DISCRETE_SMALL_INT8_FAMILIES:
+        return None
+    landed = rocm_discrete_int8_landing(family, target, plan)
+    return landed if rocm_discrete_streams_int8(family, target, landed) else None
+
+
 def _rocm_target(target: Any) -> bool:
     return (
         getattr(target, "device", None) == "cuda"
