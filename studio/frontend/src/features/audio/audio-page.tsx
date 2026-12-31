@@ -2890,6 +2890,7 @@ export function AudioPage({
                     onPick={(voice) => {
                       if (voice?.saved)
                         return setVoiceToUse({ source: "saved", voiceId: voice.saved.id, builtin: null });
+                      takeScript();
                       setVoiceToUse(null);
                       if (simpleModel)
                         useAudioCloneStore

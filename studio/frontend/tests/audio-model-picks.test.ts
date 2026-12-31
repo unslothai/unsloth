@@ -628,20 +628,26 @@ test("Speech corrected before its model is fetched from the voices is what gets 
 });
 
 test("Speech corrected before a ready-made voice brings back the open model is what gets spoken", async () => {
-  const page = await audioPage({ here: [KOKORO], opened: KOKORO });
-  page.world.hold = true;
-  await page.type("First");
-  await page.press();
-  await page.tool("voices");
-  await page.act(() => page.voices().onUse({ option: null, name: "Mine", tags: [], saved: { id: "mine" } }));
-  await page.type("Our trane leaves.");
-  await page.press();
-  await page.type("Our train leaves.");
-  await page.tool("voices");
-  await page.act(() => page.voices().onUse({ option: "anna", name: "Anna", tags: [] }));
-  page.world.hold = false;
-  await page.act(() => page.world.release());
-  assert.deepEqual(made(page).map(([, , text]) => text), ["First", "Our train leaves."]);
+  const readyMade = async (page: Page) => {
+    await page.tool("voices");
+    await page.act(() => page.voices().onUse({ option: "anna", name: "Anna", tags: [] }));
+  };
+  const itsOwn = (page: Page) => page.act(() => page.voice().list.props.children[0].props.onPick(null));
+  for (const accept of [readyMade, itsOwn]) {
+    const page = await audioPage({ here: [KOKORO], opened: KOKORO });
+    page.world.hold = true;
+    await page.type("First");
+    await page.press();
+    await page.tool("voices");
+    await page.act(() => page.voices().onUse({ option: null, name: "Mine", tags: [], saved: { id: "mine" } }));
+    await page.type("Our trane leaves.");
+    await page.press();
+    await page.type("Our train leaves.");
+    await accept(page);
+    page.world.hold = false;
+    await page.act(() => page.world.release());
+    assert.deepEqual(made(page).map(([, , text]) => text), ["First", "Our train leaves."]);
+  }
 });
 
 test("Speech corrected while a model is looked for is what the chosen one speaks", async () => {
