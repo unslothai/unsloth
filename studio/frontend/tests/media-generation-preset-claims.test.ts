@@ -4,7 +4,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type * as PresetApi from "../src/features/generation-presets/api.ts";
+import type { useMediaGenerationPresets } from "../src/features/generation-presets/use-media-generation-presets.ts";
+import { open, react } from "./helpers/component-view.ts";
 import { readText } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const IMAGES = readText("../src/features/images/images-page.tsx");
 const VIDEO = readText("../src/features/video/video-page.tsx");
@@ -112,15 +116,15 @@ test("state writes go out one at a time, newest last", () => {
     HOOK,
     /inflightWriteRef\.current = inflightWriteRef\.current\s*\n?\s*\.catch\(\(\) => undefined\)\s*\n?\s*\.then\(write\);/,
   );
-  for (const site of [
-    "saveMediaGenerationPresetSettings(kind, settings)",
-    "saveMediaGenerationPresetSettings(kind, latest, true)",
+  for (const [recipe, site] of [
+    ["settings", "saveMediaGenerationPresetSettings(kind, settings)"],
+    ["latest", "saveMediaGenerationPresetSettings(kind, latest, true)"],
   ]) {
     const at = HOOK.indexOf(site);
     assert.ok(at > 0, site);
     assert.match(
       HOOK.slice(at - 120, at),
-      /queueWrite\(\(\) =>\s*$/,
+      new RegExp(`queueWrite\\(${recipe}, \\(\\) =>\\s*$`),
       `${site} must go through the queue`,
     );
   }
@@ -163,4 +167,135 @@ test("video defers both status seeds to a preset picked during the load", () => 
       seed.indexOf("modelSeeded.current = true;"),
     "the confirmed pick's question is answered once, in the later of the two effects",
   );
+});
+
+test("a preset copy is never resent on a network error, and a named save still is", async () => {
+  const calls: unknown[] = [];
+  const { upsertMediaGenerationPreset } = loadWithStubs<typeof PresetApi>(
+    new URL("../src/features/generation-presets/api.ts", import.meta.url),
+    {
+      "@/features/auth": {
+        authFetch: async (url: string, _init: RequestInit, options?: { retryNetworkErrors?: boolean }) => {
+          calls.push([url, options?.retryNetworkErrors ?? true]);
+          return Response.json({ saved: true });
+        },
+      },
+    },
+  );
+  const preset = { name: "Default 1", params: {} };
+  await upsertMediaGenerationPreset("image", preset, true);
+  await upsertMediaGenerationPreset("image", preset);
+  const url = "/api/settings/generation-presets/image/custom";
+  assert.deepEqual(calls, [[`${url}?copy=true`, false], [url, true]]);
+});
+
+type Recipe = { width: number; steps: number };
+type Row = { activePreset: string; currentParams: Recipe };
+
+const SAVE_AFTER_MS = 30;
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+function formOn(server: { row: Row; puts: Row[]; refuse?: boolean; loseAnswer?: boolean }, kind: "image" | "video" | "training") {
+  const leaving = new Set<() => void>();
+  const window = {
+    setTimeout: (run: () => void) => setTimeout(run, SAVE_AFTER_MS),
+    clearTimeout,
+    addEventListener: (_: string, run: () => void) => leaving.add(run),
+    removeEventListener: (_: string, run: () => void) => leaving.delete(run),
+  };
+  const { useMediaGenerationPresets: useForm } = loadWithStubs<{ useMediaGenerationPresets: typeof useMediaGenerationPresets }>(
+    new URL("../src/features/generation-presets/use-media-generation-presets.ts", import.meta.url),
+    {
+      react,
+      "@/lib/toast": { toast: { error: () => undefined } },
+      "./api": {
+        getMediaGenerationPresetSettings: async () => ({ saved: true, customPresets: [], ...server.row }),
+        saveMediaGenerationPresetSettings: async (_kind: string, row: Row) => {
+          server.puts.push(row);
+          if (server.refuse) throw new Error("no answer");
+          server.row = structuredClone(row);
+          if (server.loseAnswer) throw new Error("answer lost");
+          return { saved: true };
+        },
+      },
+    },
+    { relativePassthrough: true },
+  );
+  const defaults = { width: 1024, steps: 8 };
+  let params: Recipe = { ...defaults };
+  const applyParams = (next: Recipe) => (params = { ...next });
+  const page = open(() => {
+    useForm({ kind, defaultParams: defaults, currentParams: params, applyParams });
+    return null;
+  });
+  const draw = async () => {
+    Object.assign(globalThis, { window });
+    await page.settle();
+  };
+  const settle = async () => {
+    await draw();
+    await sleep(3 * SAVE_AFTER_MS);
+  };
+  const close = async () => {
+    for (const run of leaving) run();
+    await sleep(1);
+  };
+  return {
+    settle,
+    close,
+    change: async (next: Partial<Recipe>) => {
+      params = { ...params, ...next };
+      await settle();
+    },
+    changeAndClose: async (next: Partial<Recipe>) => {
+      params = { ...params, ...next };
+      await draw();
+      await close();
+    },
+  };
+}
+
+for (const kind of ["image", "video", "training"] as const) {
+  test(`${kind}: closing an untouched window leaves what another window stored since`, async () => {
+    const server = { row: { activePreset: "Default", currentParams: { width: 512, steps: 8 } }, puts: [] as Row[] };
+    const idle = formOn(server, kind);
+    await idle.settle();
+    const used = formOn(server, kind);
+    await used.settle();
+    await used.change({ width: 768, steps: 20 });
+    await used.close();
+    const written = server.puts.length;
+    await idle.close();
+    assert.equal(server.puts.length, written, "the untouched form is not sent again");
+    assert.deepEqual(server.row.currentParams, { width: 768, steps: 20 });
+
+    const again = formOn(server, kind);
+    await again.settle();
+    await again.changeAndClose({ steps: 30 });
+    assert.deepEqual(server.row.currentParams, { width: 768, steps: 30 }, "a last change is still stored on closing");
+  });
+}
+
+test("a form that could not be stored is sent again on closing", async () => {
+  const server = { row: { activePreset: "Default", currentParams: { width: 512, steps: 8 } }, puts: [] as Row[], refuse: false };
+  const page = formOn(server, "image");
+  await page.settle();
+  server.refuse = true;
+  await page.change({ width: 640 });
+  assert.equal(server.row.currentParams.width, 512);
+  server.refuse = false;
+  await page.close();
+  assert.equal(server.row.currentParams.width, 640);
+});
+
+test("going back to the last confirmed form is sent when the save between them lost its answer", async () => {
+  const server = { row: { activePreset: "Default", currentParams: { width: 512, steps: 8 } }, puts: [] as Row[], loseAnswer: false };
+  const page = formOn(server, "image");
+  await page.settle();
+  server.loseAnswer = true;
+  await page.change({ width: 640 });
+  assert.equal(server.row.currentParams.width, 640);
+  server.loseAnswer = false;
+  await page.change({ width: 512 });
+  assert.equal(server.row.currentParams.width, 512);
 });

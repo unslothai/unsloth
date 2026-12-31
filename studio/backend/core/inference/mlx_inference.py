@@ -40,6 +40,7 @@ from core.inference.runtime_context import (
     UNSET_GENERATION_BUDGET,
     generation_budget_for_window,
     runtime_context_length,
+    slot_save_min_read_s,
 )
 from core.inference.chat_template_helpers import (
     _ATEM_CLOSE,
@@ -1957,20 +1958,33 @@ def mlx_resolve_offload(
 MLX_AUTO_DRAFTER_ROOM = 0.04
 
 
-def mlx_resolve_drafter_offload(model_dir, knobs, drafter, *, auto: bool, **priced) -> tuple:
+def mlx_resolve_drafter_offload(
+    model_dir,
+    knobs,
+    drafter,
+    *,
+    auto: bool,
+    fast_verify = None,
+    **priced,
+) -> tuple:
     """Returns (plan, baseline); for an auto drafter, baseline is the target-only plan its costless check compares against."""
     if not drafter:
         return mlx_resolve_offload(model_dir, knobs, **priced), None
     from types import SimpleNamespace
+
+    source = SimpleNamespace(path = drafter[0], builtin = drafter[1])
+    fast_verify = mlx_expected_fast_verify(model_dir, fast_verify)
+    drafter = mlx_priced_drafter(source, fast_verify)
 
     def fits(plan, **kwargs):
         return mlx_drafter_fit(
             model_dir,
             mlx_checkpoint_window(model_dir),
             priced["pinned"],
-            SimpleNamespace(path = drafter[0], builtin = drafter[1]),
+            source,
             load_in_4bit = priced["load_in_4bit"],
             kv_bits = priced.get("kv_bits"),
+            fast_verify = fast_verify,
             **kwargs,
             **mlx_offload_route(plan),
         )[0]
@@ -2168,6 +2182,13 @@ def mlx_fast_verify_checkpoint_status(model_dir) -> tuple[bool, str]:
     return bool(verdict.available), verdict.reason
 
 
+def mlx_expected_fast_verify(model_dir, requested):
+    """Only a missing lane kernel surely turns it off; the load may find projections the headers do not show."""
+    if requested and mlx_fast_verify_checkpoint_status(model_dir)[1] == "no_lane_kernel":
+        return False
+    return requested
+
+
 def _vlm_generation_context():
     import mlx.core as mx
     from mlx_vlm.generate import generation_stream
@@ -2185,6 +2206,9 @@ def _iter_vlm_responses(responses):
                 except StopIteration:
                     return
             yield response
+            if getattr(response, "finish_reason", None):
+                # mlx-vlm clears its cache next, holding the GIL: let the queue's feeder send the last text first.
+                time.sleep(0.001)
     finally:
         close = getattr(iterator, "close", None)
         if close is not None:
@@ -4218,6 +4242,11 @@ def _fit_rank(outcome, context) -> tuple:
     return {"no_fit": 0, "fitted": 1, "fits": 2}.get(outcome, 3), context or 0
 
 
+def mlx_priced_drafter(source, fast_verify) -> tuple:
+    settled = fast_verify is not None and _fast_verify_zoo() is not None
+    return (source.path, source.builtin, *((fast_verify,) if settled else ()))
+
+
 def mlx_drafter_fit(
     model_dir,
     ceiling,
@@ -4231,6 +4260,7 @@ def mlx_drafter_fit(
     baseline = None,
     reserve = True,
     kv_bits = None,
+    fast_verify = None,
 ):
     """Returns (attaches, fitted context or None); attaches is None when the fit could not be priced."""
     budget = mlx_memory_budget(retains_history = reserve and mlx_vlm_snapshot_store_available())
@@ -4254,7 +4284,7 @@ def mlx_drafter_fit(
                 prefill_chunk = prefill_chunk,
                 kv_bits = kv_bits,
             )
-            outcome, fitted = fit(drafter = (source.path, source.builtin))
+            outcome, fitted = fit(drafter = mlx_priced_drafter(source, fast_verify))
             if outcome == "unsizable":
                 return None, fitted
             if costless and _fit_rank(outcome, fitted) < _fit_rank(*fit(**(baseline or {}))):
@@ -4274,6 +4304,7 @@ def mlx_prompt_cache_room(
     offload = None,
     prefill_chunk = None,
     kv_bits = None,
+    fast_verify = None,
 ):
     """Bytes MLX's own cap leaves the prompt cache beside source's drafter at n_ctx; None where unsized."""
     budget = mlx_memory_budget(retains_history = False)
@@ -4288,7 +4319,7 @@ def mlx_prompt_cache_room(
                 n_ctx = int(n_ctx),
                 load_in_4bit = load_in_4bit,
                 vision = True,
-                drafter = (source.path, source.builtin),
+                drafter = mlx_priced_drafter(source, fast_verify),
                 offload = offload,
                 prefill_chunk = prefill_chunk,
                 kv_bits = kv_bits,
@@ -6166,7 +6197,9 @@ class _TextBatchSession:
         return []
 
     def take_stats(self, handle):
-        return self._settled.pop(handle, None)
+        stats = self._settled.pop(handle, None)
+        self.backend._note_prompt_speed(stats)
+        return stats
 
     def watch_progress(self, handle, sink):
         """Send a reply's live progress to sink; from its admission if not yet admitted."""
@@ -6600,7 +6633,9 @@ class _VisionBatchSession:
         return [handle for handle, row in self._rows.items() if row.cancelled]
 
     def take_stats(self, handle):
-        return self._settled.pop(handle, None)
+        stats = self._settled.pop(handle, None)
+        self.backend._note_prompt_speed(stats)
+        return stats
 
     def admit(self, request, handle):
         from unsloth_zoo.mlx.generate import (
@@ -6908,7 +6943,36 @@ def _drop_clip_padding(model):
         tower.__class__ = _unpadded_tower_class(type(tower))
 
 
+_PROMPT_SPEED_MIN_TOKENS = 512
+
+
 class MLXInferenceBackend:
+    _last_generation_stats = None
+    _prompt_speed = None
+
+    @property
+    def last_generation_stats(self):
+        return self._last_generation_stats
+
+    @last_generation_stats.setter
+    def last_generation_stats(self, stats):
+        self._last_generation_stats = stats
+        self._note_prompt_speed(stats)
+
+    def _note_prompt_speed(self, stats):
+        timings = stats.get("timings") if isinstance(stats, dict) else None
+        if not timings:
+            return
+        tokens, speed = timings.get("prompt_n") or 0, timings.get("prompt_per_second") or 0
+        longest = self._prompt_speed[0] if self._prompt_speed else _PROMPT_SPEED_MIN_TOKENS
+        if tokens >= longest and speed > 0:
+            self._prompt_speed = (tokens, speed)
+
+    def _reads_again_quickly(self, items):
+        if not items or not self._prompt_speed:
+            return False
+        return max(len(i[1]) for i in items) / self._prompt_speed[1] < slot_save_min_read_s()
+
     def __init__(self):
         self.models = {}
         self.active_model_name = None
@@ -7084,7 +7148,22 @@ class MLXInferenceBackend:
                     (name, [] if store is None else store.resume_entries(include_held = held))
                     for name, store in self._resume_stores()
                 ]
-                kept = [(name, [i for i in items if replays or not i[3]]) for name, items in kept]
+                if any(items for _, items in kept) and all(
+                    not items or self._reads_again_quickly(items) for _, items in kept
+                ):
+                    logger.info(
+                        "MLX prompt cache: not saved, the model reads the chat again quickly"
+                    )
+                    return None
+                kept = [
+                    (
+                        name,
+                        []
+                        if self._reads_again_quickly(items)
+                        else [i for i in items if replays or not i[3]],
+                    )
+                    for name, items in kept
+                ]
                 total = sum(cache_entries_nbytes(i[2]) for _, items in kept for i in items)
                 if any(items for _, items in kept) and fits(total):
                     break
@@ -7102,6 +7181,7 @@ class MLXInferenceBackend:
                 "dir": directory,
                 "fingerprint": self._resume_fingerprint(),
                 "window": self._kv_cache_window,
+                "prompt_speed": self._prompt_speed,
                 "slots": slots,
             }
         finally:
@@ -7130,6 +7210,8 @@ class MLXInferenceBackend:
             logger.info("MLX prompt cache: the saved context belongs to another load; not restored")
             return 0
         restored = 0
+        if self._prompt_speed is None:
+            self._prompt_speed = manifest.get("prompt_speed")
         with self._generation_lock:
             # A store ever written to is newer than the save, even with its newest entry gone.
             text, vlm = self._prompt_cache_history, self._vlm_snapshot_store
@@ -8144,7 +8226,12 @@ class MLXInferenceBackend:
                     allowed = spec_drafters_allowed,
                 )
                 chosen, alone = mlx_resolve_drafter_offload(
-                    model_dir, wanted, drafter or None, auto = spec_mode == "auto", **priced
+                    model_dir,
+                    wanted,
+                    drafter or None,
+                    auto = spec_mode == "auto",
+                    fast_verify = fast_verify,
+                    **priced,
                 )
                 # A repeat call sees the fractions and plans no step: keep the first baseline.
                 if "auto" in wanted:
@@ -8337,6 +8424,7 @@ class MLXInferenceBackend:
                     baseline = offload_baseline["route"],
                     reserve = reserve,
                     kv_bits = _drafter_bits,
+                    fast_verify = self._fast_verify_decision(),
                     **_offloaded,
                 )
 
@@ -8416,6 +8504,7 @@ class MLXInferenceBackend:
                 _stretched[-1],
                 load_in_4bit = load_in_4bit,
                 kv_bits = _drafter_bits,
+                fast_verify = self._fast_verify_decision(),
                 **_offloaded,
             )
             if self._prompt_cache_room is not None:
@@ -8491,6 +8580,7 @@ class MLXInferenceBackend:
             )
 
         self.active_model_name = model_name
+        self._prompt_speed = None
         self._reasoning_budget = -1 if reasoning_budget is None else int(reasoning_budget)
         self._reasoning_budget_message = reasoning_budget_message or ""
         try:

@@ -723,6 +723,19 @@ def ltx23_variant_identifier(checkpoint_path: Path | str | None) -> Optional[str
     return f"ltx-2.3-22b-{variant}" if variant else None
 
 
+def ltx23_pipeline_identifier(pipe: Any, *names: Optional[str]) -> Optional[str]:
+    from .video_families import ltx_named_version
+
+    if ltx_named_version(*names) is not None or ltx2_distilled_ids(*names):
+        return None
+    transformer = getattr(getattr(pipe, "transformer", None), "config", None) or {}
+    scheduler = getattr(getattr(pipe, "scheduler", None), "config", None) or {}
+    if not transformer.get("gated_attn"):
+        return None
+    distilled = scheduler.get("use_dynamic_shifting") is False
+    return f"ltx-2.3-22b-{'distilled' if distilled else 'dev'}"
+
+
 def checkpoint_variant(checkpoint_path: Path | str) -> str:
     """The distilled-1.1 refresh only retrained the DiT, so it shares the distilled companions."""
     by_content = ltx23_checkpoint_variant(checkpoint_path)

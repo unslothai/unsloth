@@ -5138,9 +5138,7 @@ def _unsloth_extend_rollout_log(self, columns, key, rows):
     """The completion table takes one copy of world-gathered rows; equal answers of one rank all stay."""
     copies = _unsloth_rollout_copies(self)
     world = self.accelerator.num_processes
-    # Context parallel sets the same count; its table keeps TRL's rows.
-    cp = getattr(self, "_context_parallel_manager", None) is not None
-    if copies > 1 and not cp and rows and len(rows) % world == 0:
+    if copies > 1 and rows and len(rows) % world == 0:
         local = len(rows) // world
         rows = [row for i, row in enumerate(rows) if i // local % copies == 0]
         # TRL sizes the window for every rank, so the previous step's rows would stay in it.
@@ -5171,6 +5169,83 @@ def _unsloth_shuffle_like_peers(self):
         return None
     torch.set_rng_state(shared)
     return own
+
+
+def _unsloth_same_tool_results(
+    self,
+    results,
+    failures,
+    blocks = True,
+):
+    """Tensor parallel peers build one conversation: they all read the answers the first one got from its tools."""
+    if not getattr(self, "_unsloth_tensor_parallel", False) or _unsloth_own_rollouts(self):
+        return results, failures
+    from types import SimpleNamespace
+
+    from unsloth.context_parallel import _broadcast_from_group_root
+    from unsloth.models.tp_native import _tp_meshes
+
+    mesh = _tp_meshes(self.model)[0]
+    if mesh is None or mesh.size() == 1:
+        return results, failures
+
+    def as_text(value):  # what TRL writes into the message; content blocks (images) stay lists
+        return value if blocks and isinstance(value, list) else str(value)
+
+    if mesh.get_local_rank() == 0:
+        results = [
+            (row[0], as_text(row[1]))
+            if isinstance(row, tuple)
+            else [(name, as_text(value)) for name, value in row]
+            for row in results
+        ]
+    return _broadcast_from_group_root(
+        (results, failures), SimpleNamespace(group = mesh.get_group()), self.accelerator.device
+    )
+
+
+_TOOL_ANSWER_LOOPS = (
+    # Grouped (GRPO of TRL 1.20+): the answers of all rows are there before the first message.
+    (
+        r"^([ \t]*)for idx in range\(len\(idxs_with_tool\)\):\n(?:\1[ \t]+\S.*\n|[ \t]*\n)*?"
+        r"\1[ \t]+for name, result in tool_call_results\[idx\]:",
+        "tool_call_results",
+        "tool_call_results",
+    ),
+    # Row by row (TRL 0.28+).
+    (
+        r"^([ \t]*)for name, result in tool_call_results:",
+        "tool_call_results",
+        "tool_call_results",
+    ),
+    # Call by call (TRL 0.26 and 0.27).
+    (
+        r'^([ \t]*)tool_message = \{"role": "tool", "name": name, "content": str\(result\)\}',
+        "((name, result),)",
+        "[(name, result)]",
+    ),
+)
+
+
+def grpo_trainer_tp_tool_results(function_name, function):
+    """A loop of another shape stays as TRL wrote it."""
+    if (
+        function_name != "_tool_call_loop"
+        or "_unsloth_same_tool_results(" in function
+        or "tool_failure_count = 0" not in function
+    ):
+        return function
+    blocks = "" if "isinstance(result, list)" in function else ", blocks = False"
+    for loop, target, answers in _TOOL_ANSWER_LOOPS:
+        found = list(re.finditer(loop, function, re.MULTILINE))
+        if len(found) == 1:
+            start = found[0].start()
+            return (
+                f"{function[:start]}{found[0].group(1)}{target}, tool_failure_count = "
+                f"_unsloth_same_tool_results(self, {answers}, tool_failure_count{blocks})\n"
+                f"{function[start:]}"
+            )
+    return function
 
 
 def grpo_trainer_tp_rollout_statistics(function_name, function):
@@ -5646,6 +5721,11 @@ def trainer__tool_call_loop(function_name, function):
 
 RL_FUNCTIONS["grpo_trainer"].append(trainer__tool_call_loop)
 RL_FUNCTIONS["distillation_trainer"].append(trainer__tool_call_loop)
+# After the rewrite that runs the async tools of all rows together, which must see TRL's own loop.
+RL_PRE_ITEMS["distillation_trainer"].append(inspect.getsource(_unsloth_own_rollouts))
+for _trainer in ("grpo_trainer", "distillation_trainer"):
+    RL_PRE_ITEMS[_trainer].append(inspect.getsource(_unsloth_same_tool_results))
+    RL_FUNCTIONS[_trainer].append(grpo_trainer_tp_tool_results)
 
 
 # TRL 0.26-1.14.0 vLLM server keeps only prompts[::num_generations], so tool regen needs num_generations=1.

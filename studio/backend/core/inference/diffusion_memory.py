@@ -2221,19 +2221,23 @@ def credit_page_cache(
     total: int,
     device: Any = None,
 ) -> tuple[int, int]:
-    """On a CPU-shared NVIDIA chip (DGX Spark) the driver counts page cache as used; an allocation takes it back."""
+    """On a CPU-shared NVIDIA chip (DGX Spark) or Intel GPU (#28205) the driver counts page cache as used; an allocation takes it back."""
     if sys.platform == "win32":
         return free, total
     try:
         import torch
 
-        props = torch.cuda.get_device_properties(
-            torch.cuda.current_device() if device is None else device
-        )
-        if not (getattr(props, "integrated", False) or getattr(props, "is_integrated", False)):
-            return free, total
+        if str(getattr(device, "type", device)).split(":")[0] == "xpu":
+            from .host_pinning import xpu_is_integrated
+            shared = xpu_is_integrated(device)
+        else:
+            props = torch.cuda.get_device_properties(
+                torch.cuda.current_device() if device is None else device
+            )
+            shared = getattr(props, "integrated", False) or getattr(props, "is_integrated", False)
+            shared = shared and not _torch_is_rocm(torch)
         # WSL2: Windows sets the GPU's share of the RAM aside, and /proc/meminfo describes only the VM.
-        if _torch_is_rocm(torch) or _is_wsl2():
+        if not shared or _is_wsl2():
             return free, total
         free_mib, total_mib = _unified_reclaimable_memory_mib(int(free) >> 20, int(total) >> 20)
     except Exception:
@@ -2377,12 +2381,18 @@ def _windows_commit_headroom_mib() -> Optional[int]:
         return None
 
 
+def xpu_mem_get_info(device: Any = "xpu") -> tuple[int, int]:
+    import torch
+    free, total = torch.xpu.mem_get_info(device)
+    return credit_page_cache(int(free), int(total), device)
+
+
 def _xpu_memory() -> tuple[Optional[int], Optional[int]]:
     try:
         import torch
         mem_get_info = getattr(getattr(torch, "xpu", None), "mem_get_info", None)
         if callable(mem_get_info):
-            free, total = mem_get_info()
+            free, total = xpu_mem_get_info()
             return int(free // (1024 * 1024)), int(total // (1024 * 1024))
     except Exception:
         pass
@@ -3965,8 +3975,11 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
         )
     # Text encoders and VAE load dense whatever the quant, so past this floor no quant fits.
     floor = int(companions or 0) + int(overhead or 0)
-    largest = float(estimates.get("largest_gguf_gib") or 0)
-    if largest:
+    # The same number as the page's own limit for this model, see mac_native_route.
+    largest = estimates.get("largest_gguf_gib")
+    if largest is not None and largest <= 0:
+        advice = "No GGUF of this model loads on this device with the default options: use a smaller model."
+    elif largest is not None:
         advice = (
             f"A quant whose own GGUF file has at most {int(largest * 1.024**3 * 10) / 10:.1f} GB loads on this "
             "device with the default options; if this model has none, use a smaller model."
@@ -6237,6 +6250,7 @@ def refine_plan_from_loaded_weights(
     """Graphs never arm where guidance branches pair per streamed block, so the graph-free peak may size it."""
     try:
         pipe.__dict__.pop(PLANNED_GRAPHS_OFF_ATTR, None)
+        pipe.__dict__.pop(_CARD_BESIDE_BLOCKS_ATTR, None)
     except Exception:
         pass
     if (
@@ -6290,6 +6304,7 @@ def refine_plan_from_loaded_weights(
         pipe.__dict__.pop(_STARVED_HEADROOM_ATTR, None)
     except Exception:
         pass
+    _note_planned_card(pipe, chosen)
     return chosen
 
 
@@ -6652,6 +6667,9 @@ def prefer_whole_module_offload(
         dit = sum(m for m, r in sizes.values() if r == "dit") or transformer
         if not calibrated and int(getattr(refined, "resident_transformer_mib", None) or 0) >= dit:
             return refined
+        beside = getattr(pipe, _CARD_BESIDE_BLOCKS_ATTR, None)
+        if beside is not None and _windows_commit_short_mib(max(dit, te) + int(beside)) > 0:
+            return refined
         pageable = (
             None
             if switch in ("1", "on", "true", "yes", "always")
@@ -6734,7 +6752,7 @@ def prefer_whole_module_offload(
                     )
         except Exception:
             pass
-        return replace(
+        placed = replace(
             refined,
             offload_policy = OFFLOAD_MODEL,
             stream_text_encoders = False,
@@ -6746,6 +6764,8 @@ def prefer_whole_module_offload(
             reasons = refined.reasons + (reason,),
             estimates = {**kept, "whole_module_kept_below_floor_mib": floor, **priced},
         )
+        _note_planned_card(pipe, placed)
+        return placed
     except Exception as exc:  # noqa: BLE001 - keep the streamed refinement
         if logger is not None:
             logger.debug("diffusion.memory: whole-module comparison skipped (%s)", exc)
@@ -6888,36 +6908,150 @@ def pin_denoiser_for_call(
 
 # "0": blocks stay on the card on Windows whatever RAM plus page file can still back.
 WINDOWS_COMMIT_BLOCKS_ENV = "UNSLOTH_DIFFUSION_WINDOWS_COMMIT_BLOCKS"
-# Families whose blocks on the card are checked against it.
-_COMMIT_CHECKED_FAMILIES = frozenset({"krea-2"})
 _COMMIT_SPARE_MIB = 1024
 
 
-def _windows_commit_short_mib(
-    family: Optional[str], card_mib: int, encoders_mib: int, window_mib: int
-) -> int:
-    """MiB that RAM plus page file lack for a placement: Windows charges it for the card's memory too (#16015).
+# (weak pipe, MiB its plan puts on the card, a picture included): page locks leave that much of the limit free.
+_PLANNED_CARD: list = []
+_CARD_BESIDE_BLOCKS_ATTR = "_unsloth_card_beside_blocks_mib"
 
-    ``encoders_mib`` may be page-locked; copies on their way to the card take a window of RAM as well.
-    """
-    if (
-        sys.platform != "win32"
-        or str(family or "").lower() not in _COMMIT_CHECKED_FAMILIES
-        or _env_off(WINDOWS_COMMIT_BLOCKS_ENV)
-    ):
-        return 0
+
+def _windows_commit_room_for_blocks_mib() -> Optional[int]:
+    if sys.platform != "win32" or _env_off(WINDOWS_COMMIT_BLOCKS_ENV):
+        return None
     from .diffusion_fast_load import _commit_room_mib
+    return _commit_room_mib()
 
-    locked = int(encoders_mib) if int(encoders_mib) <= (_pin_budget_mib() or 0) else 0
-    need = int(card_mib) + locked + 2 * max(0, int(window_mib)) + _COMMIT_SPARE_MIB
-    room = _commit_room_mib()
-    return max(0, need - int(room)) if room is not None else need
+
+def _windows_commit_short_mib(card_mib: int) -> int:
+    """MiB that RAM plus page file lack for a placement: Windows charges them for the card's memory too (#16015).
+
+    Page locks are not counted: they take what the card leaves (``_pin_budget_mib``)."""
+    room = _windows_commit_room_for_blocks_mib()
+    return 0 if room is None else max(0, int(card_mib) + _COMMIT_SPARE_MIB - int(room))
+
+
+def _note_planned_card(pipe: Any, plan: MemoryPlan) -> None:
+    _PLANNED_CARD.clear()
+    beside = getattr(pipe, _CARD_BESIDE_BLOCKS_ATTR, None)
+    if beside is None or sys.platform != "win32":
+        return
+    sizes = _loaded_component_mib(pipe) or {}
+    dit, encoders = (
+        sum(m for m, r in sizes.values() if r == role) for role in ("dit", "text_encoder")
+    )
+    if plan.offload_policy == OFFLOAD_MODEL:
+        blocks = max(dit, encoders)
+    else:
+        blocks = dit if not plan.stream_transformer else int(plan.resident_transformer_mib or 0)
+        if plan.offload_policy == OFFLOAD_GROUP and not plan.stream_text_encoders:
+            blocks += encoders
+        else:
+            blocks += int(plan.resident_text_encoder_mib or 0)
+    with contextlib.suppress(
+        TypeError
+    ):  # a pipe without weak references: locks are sized as before
+        _PLANNED_CARD.append((weakref.ref(pipe), blocks + int(beside)))
+
+
+def _card_memory_to_come_mib() -> int:
+    """MiB the loaded picture model still takes on the card."""
+    for ref, planned in list(_PLANNED_CARD):
+        if ref() is None:
+            _PLANNED_CARD.clear()
+            break
+        try:
+            import torch
+            held = sum(torch.cuda.memory_reserved(i) for i in range(torch.cuda.device_count()))
+        except Exception:  # noqa: BLE001 - no reading: all of it is still to come
+            held = 0
+        return max(0, planned - (held >> 20))
+    return 0
+
+
+def _with_less_of_the_card(plan: MemoryPlan, mib: int) -> MemoryPlan:
+    memory, budget = plan.device_memory, plan.estimates.get("safe_device_budget_mib")
+    if mib <= 0 or memory.free_mib is None or budget is None:
+        return plan
+    return replace(
+        plan,
+        device_memory = replace(memory, free_mib = max(0, int(memory.free_mib) - mib)),
+        estimates = {**plan.estimates, "safe_device_budget_mib": max(0, int(budget) - mib)},
+    )
 
 
 def _refine_plan_from_loaded_weights(
     pipe: Any,
     plan: MemoryPlan,
     *,
+    logger: Any = None,
+    **labels: Any,
+) -> MemoryPlan:
+    """The refined plan; on Windows with no more on the card than RAM plus page file can back."""
+    lacks: list = []
+    new = _refine_for_the_card(pipe, plan, lacks = lacks, logger = logger, **labels)
+    if not lacks:
+        return new
+    # a small-host plan arrives with a flat resident part, which a refinement without room would keep
+    starts = [replace(plan, resident_transformer_mib = None, resident_text_encoder_mib = None)]
+    if not bool(getattr(plan, "stream_transformer", True)):
+        starts.append(replace(starts[0], stream_transformer = True))
+    if plan.offload_policy == OFFLOAD_GROUP and not bool(plan.stream_text_encoders):
+        starts.append(replace(starts[-1], stream_text_encoders = True))
+    short = lacks[0]
+
+    def placed(start: MemoryPlan, cut: int) -> Optional[MemoryPlan]:
+        lacks: list = []
+        less = _refine_for_the_card(
+            pipe, _with_less_of_the_card(start, cut), lacks = lacks, logger = None, **labels
+        )
+        return None if lacks else less
+
+    for start in starts:
+        # the largest part of the card, to 64 MiB, whose placement the limit still backs
+        over, cut = 0, int(plan.device_memory.free_mib or 0)
+        less = placed(start, cut)
+        if less is None:
+            continue
+        while cut - over > 64:
+            half = (over + cut) // 2
+            trial = placed(start, half)
+            if trial is None:
+                over = half
+            else:
+                cut, less = half, trial
+        less = placed(start, cut) or less  # the pipe keeps the figures of the last trial
+        if logger is not None:
+            logger.info(
+                "diffusion.memory: %d MiB of the transformer and %d MiB of the encoders stay on the card: as planned "
+                "they need %d MiB more than Windows can back with RAM plus page file",
+                int(less.resident_transformer_mib or 0),
+                int(less.resident_text_encoder_mib or 0),
+                short,
+            )
+        return replace(
+            less,
+            device_memory = plan.device_memory,
+            estimates = {
+                **less.estimates,
+                "safe_device_budget_mib": plan.estimates.get("safe_device_budget_mib"),
+                "windows_commit_short_mib": short,
+            },
+        )
+    if logger is not None:
+        logger.info(
+            "diffusion.memory: every block streams: on the card they need %d MiB more than Windows can back with RAM "
+            "plus page file",
+            short,
+        )
+    return starts[-1]
+
+
+def _refine_for_the_card(
+    pipe: Any,
+    plan: MemoryPlan,
+    *,
+    lacks: list,
     family: Optional[str],
     speed_mode: Optional[str],
     logger: Any = None,
@@ -7324,6 +7458,19 @@ def _refine_plan_from_loaded_weights(
                 te_room = wide_te
         if te_yields and te_room > 0:
             estimates["te_yields_to_edit"] = True
+        dit_on_card = dit
+        if bool(getattr(plan, "stream_transformer", True)):
+            dit_on_card = dit_room or int(plan.resident_transformer_mib or 0)
+        te_on_card = encoders if policy == OFFLOAD_GROUP and not stream_te else te_room
+        # a streamed block crosses a window of RAM and lies in one on the card
+        window = 0 if dit_on_card >= dit else 2 * max(0, _stream_window_mib(pipe))
+        beside = priced_other + headroom + window
+        with contextlib.suppress(Exception):
+            setattr(pipe, _CARD_BESIDE_BLOCKS_ATTR, beside)
+        if dit_on_card > 0 or te_on_card > 0:
+            short = _windows_commit_short_mib(dit_on_card + te_on_card + beside)
+            if short > 0:
+                lacks.append(short)
         if dit_room <= 0 and te_room <= 0 and not reference_cut:
             if learned:
                 # no room at a learned peak: refine_plan_from_loaded_weights must not read this as no reserve
@@ -7331,22 +7478,6 @@ def _refine_plan_from_loaded_weights(
                     pipe.__dict__[_STARVED_HEADROOM_ATTR] = (int(headroom), bool(cfg_off_only))
                 except Exception:
                     pass
-            return plan
-        te_on_card = encoders if policy == OFFLOAD_GROUP and not stream_te else te_room
-        short = _windows_commit_short_mib(
-            family,
-            dit_room + te_on_card + priced_other + headroom,
-            encoders - te_on_card,
-            0 if dit_room >= dit else _stream_window_mib(pipe),
-        )
-        if short > 0:
-            if logger is not None:
-                logger.info(
-                    "diffusion.memory: every block streams: %d MiB of them on the card need %d MiB more than Windows "
-                    "can back with RAM plus page file",
-                    int(dit_room),
-                    short,
-                )
             return plan
         if whole_dit or wide_dit:
             estimates["resident_dit_slack_mib"] = _resident_dit_slack_mib(memory)
@@ -10649,6 +10780,10 @@ def _pin_budget_mib(
         if headroom is None:
             return None
         available = min(available, int(headroom) + reclaimable_mib + commit_credit_mib)
+        to_come = _card_memory_to_come_mib()
+        room = _windows_commit_room_for_blocks_mib() if to_come else None
+        if room is not None:  # a page file that can grow holds both
+            available = min(available, int(room) + reclaimable_mib + commit_credit_mib - to_come)
     elif not pageable and _is_wsl2_nvidia() and not _WSL2_VIDEO_LOAD.is_set():
         reserve = max(reserve, int(int(total) * _WSL2_PIN_FREE_SHARE))
         locked = max(0, _locked_host_mib() - reclaimable_mib)

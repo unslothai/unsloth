@@ -3892,6 +3892,10 @@ def _run_mlx_training(
 
         elif format_type:
             _send("status", status_message = f"Formatting dataset ({format_type})...")
+            # The MLX loader leaves the template of the Hub file as it is.
+            from utils.datasets.chat_templates import with_loader_repairs
+
+            tokenizer = with_loader_repairs(tokenizer)
             info = format_and_template_dataset(
                 dataset,
                 model_name = model_name,
@@ -4127,16 +4131,20 @@ def _run_mlx_training(
         eval_dataset = eval_dataset,
         args = MLXTrainingConfig(**mlx_config_kwargs),
     )
-    max_steps, eval_steps_val = _configure_mlx_training_schedule(
-        trainer,
-        requested_max_steps,
-        None if dataset_streaming else len(dataset),
-        batch_size,
-        grad_accum,
-        num_epochs,
-        warmup_ratio = warmup_ratio if warmup_uses_ratio else None,
-        eval_steps_ratio = eval_steps_ratio,
-    )
+
+    def _set_schedule(rows):
+        return _configure_mlx_training_schedule(
+            trainer,
+            requested_max_steps,
+            rows,
+            batch_size,
+            grad_accum,
+            num_epochs,
+            warmup_ratio = warmup_ratio if warmup_uses_ratio else None,
+            eval_steps_ratio = eval_steps_ratio,
+        )
+
+    max_steps, eval_steps_val = _set_schedule(None if dataset_streaming else len(dataset))
     # A step-0 stop may remove only a folder this run created, never one that already existed.
     owns_output_dir = not os.path.exists(output_dir)
     _prepare_mlx_output_dir(trainer, output_dir, ensure_dir, event_queue)
@@ -4198,6 +4206,10 @@ def _run_mlx_training(
             ),
             dataset_template = dataset_template,
         )
+        if masking_applied and not (is_vlm or dataset_streaming):
+            # Chats whose answer was cut away are gone now: an epoch is a pass over the rest.
+            if len(trainer.train_dataset) < len(dataset):
+                max_steps, eval_steps_val = _set_schedule(len(trainer.train_dataset))
         if not masking_applied:
             _send(
                 "warning",
@@ -5475,6 +5487,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 eval_split = config.get("eval_split"),
                 dataset_streaming = config.get("dataset_streaming", False),
                 eval_steps = eval_steps,
+                audio_holdout = config.get("audio_holdout", True),
                 dataset_slice_start = config.get("dataset_slice_start"),
                 dataset_slice_end = config.get("dataset_slice_end"),
                 is_cpt = is_cpt_for_dataset,
@@ -6451,8 +6464,13 @@ def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
         if not isinstance(value, (bool, int, float)) or not math.isfinite(value):
             raise ValueError(
                 f"The '{column}' column must hold a number in every row, but one row has "
-                f"{'no value' if value is None else repr(value)}. Correct or remove such rows, "
-                "or remove the column if all pairs are matches."
+                f"{'no value' if value is None else repr(value)}. "
+                + (
+                    "Use 1 for a match and 0 for a different pair, "
+                    if isinstance(value, str)
+                    else "Correct or remove such rows, "
+                )
+                + "or remove the column if all pairs are matches."
             )
     # One value for all pairs tells none apart: the pairs are matches, as without the column.
     if len(values) < 2:
@@ -6479,23 +6497,41 @@ def _embedding_score_column(dataset) -> tuple[str | None, str | None]:
     return column, None
 
 
+def _scored_pair_columns(names) -> list[str]:
+    """The columns that train a named text pair with a score, or none if the file is something else."""
+    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
+    keep = ["sentence1", "sentence2", column]
+    third_text = any(
+        re.match(r"sentence_?\d+$|(hard_?)?neg", name.lower()) for name in names if name not in keep
+    )
+    return keep if column and set(keep).issubset(names) and not third_text else []
+
+
+def _drop_empty_pairs(dataset, text_columns, pair_columns):
+    """Without the rows that miss a text; an empty id or source next to a scored pair is no reason."""
+    used = [name for name in text_columns if name in pair_columns]
+    if not {"sentence1", "sentence2"}.issubset(used):
+        used = text_columns
+    return dataset.filter(
+        lambda *columns: [None not in cells for cells in zip(*columns)],
+        input_columns = used,
+        batched = True,
+    )
+
+
 def _embedding_scores(dataset, eval_dataset):
     """Both datasets as the loss for scores needs them, the score column and what to tell the user."""
     warnings = []
-    names = list(dataset.column_names)
-    column = next((c for c in _EMBEDDING_SCORE_COLUMNS if c in names), None)
-    keep = ["sentence1", "sentence2", column]
-    unused = [name for name in names if name not in keep]
-    third_text = any(re.match(r"sentence_?\d+$|(hard_?)?neg", name.lower()) for name in unused)
-    pair = {"sentence1", "sentence2"}
-    if column and pair.issubset(names) and not third_text:
+    keep = _scored_pair_columns(dataset.column_names)
+    if keep:
+        unused = [name for name in dataset.column_names if name not in keep]
         # The trainer would read an id or a genre as one more text.
         if unused:
             warnings.append(
                 f"Training uses the columns {', '.join(keep)}. Not used: {', '.join(unused)}."
             )
             dataset = dataset.select_columns(keep)
-        if eval_dataset is not None and pair.issubset(eval_dataset.column_names):
+        if eval_dataset is not None and set(keep[:2]).issubset(eval_dataset.column_names):
             eval_dataset = eval_dataset.select_columns(
                 [name for name in eval_dataset.column_names if name in keep]
             )
@@ -6848,12 +6884,9 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         if slice_start is not None or slice_end is not None:
             dataset = slice_dataset_rows(dataset, slice_start, slice_end)[0]
 
+        pair_columns = _scored_pair_columns(dataset.column_names)
         if csv_text_columns:
-            kept = dataset.filter(
-                lambda *columns: [None not in cells for cells in zip(*columns)],
-                input_columns = csv_text_columns,
-                batched = True,
-            )
+            kept = _drop_empty_pairs(dataset, csv_text_columns, pair_columns)
             if len(dataset) and not len(kept):
                 raise ValueError(f"All {len(dataset):,} rows have an empty text cell.")
             if len(kept) < len(dataset):
@@ -6893,11 +6926,7 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
                     config["local_eval_datasets"], EVAL_SPLITS
                 )
                 if csv_text_columns:
-                    eval_dataset = eval_dataset.filter(
-                        lambda *columns: [None not in cells for cells in zip(*columns)],
-                        input_columns = csv_text_columns,
-                        batched = True,
-                    )
+                    eval_dataset = _drop_empty_pairs(eval_dataset, csv_text_columns, pair_columns)
             else:
                 split_result = split_dataset_for_evaluation(dataset)
                 if split_result is None:

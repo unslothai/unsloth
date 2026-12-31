@@ -1,18 +1,18 @@
 {
   "schema_version": 1,
   "lemonade": {
-    "version": "2026.44.1",
+    "version": "2026.52.0",
     "repo": "lemonade-sdk/lemonade",
     "assets": {
       "linux-x64": {
-        "name": "lemonade-embeddable-2026.44.1-ubuntu-x64.tar.gz",
-        "sha256": "16f156a7f44a32b20936e76019b24dbccc7b82e60a3acea12e8614da8bca8e90",
-        "size": 7395871
+        "name": "lemonade-embeddable-2026.52.0-ubuntu-x64.tar.gz",
+        "sha256": "8072987e5696494bd812352b0feda26c42929a16bae5497803072e9b7564af8c",
+        "size": 9897828
       },
       "windows-x64": {
-        "name": "lemonade-embeddable-2026.44.1-windows-x64.zip",
-        "sha256": "7ff6c5d6ab612c33690411a7e53d6d0dd62eb515a073375c35015b0778a5a344",
-        "size": 5487764
+        "name": "lemonade-embeddable-2026.52.0-windows-x64.zip",
+        "sha256": "190020b0171979c163836604721decc310f8d01094de8c566f0ed9fcf17a62c2",
+        "size": 10712426
       }
     }
   },

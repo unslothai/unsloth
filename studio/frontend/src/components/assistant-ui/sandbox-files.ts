@@ -15,6 +15,15 @@ export type TablePreview = {
   rows: string[][];
 };
 
+export function pythonOutputForCopy(text: string, table: TablePreview | undefined, asText: boolean): string {
+  if (!table?.rows.length || asText) return text;
+  // Pandas' text summary can contain different rows than the rendered preview.
+  const cell = (value: string) => /["\t\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+  return [[...table.index, ...table.columns], ...table.rows]
+    .map((row) => row.map(cell).join("\t"))
+    .join("\n");
+}
+
 const TABLE_LINE = /\n__TABLE__:([^\n]*)(?=\n__|$)/;
 const FILES_MARKER = "\n__FILES__:";
 const FOLDER_MARKER = /\n__FOLDER__:(\d+)(?=\n__FILES__:|\n__IMAGES__:|$)/;
@@ -232,6 +241,28 @@ export function sandboxRoutePrefix(sessionId: string): {
   };
 }
 
+type SandboxRuns = { first?: RanIn; before: (RanIn | undefined)[] };
+const sandboxRuns = new WeakMap<readonly unknown[], SandboxRuns>();
+
+/** The first sandbox result, and the last one before each part. Every text block asks on each streamed update. */
+function sandboxRunsOf(parts: readonly unknown[]): SandboxRuns {
+  let runs = sandboxRuns.get(parts);
+  if (runs === undefined) {
+    let last: RanIn | undefined;
+    const before: (RanIn | undefined)[] = [undefined];
+    runs = { before };
+    for (const { toolName, result } of parts as readonly { toolName?: unknown; result?: unknown }[]) {
+      if (typeof toolName === "string" && SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)) {
+        last = result;
+        runs.first ??= last;
+      }
+      before.push(last);
+    }
+    sandboxRuns.set(parts, runs);
+  }
+  return runs;
+}
+
 export function replySandboxSession(
   message: { metadata?: { custom?: Record<string, unknown> }; parts: readonly unknown[] },
   partIndex = message.parts.length,
@@ -239,16 +270,10 @@ export function replySandboxSession(
   const details = message.metadata?.custom?.responseDetails as
     | { sessionId?: unknown; folder?: number }
     | undefined;
-  const ran = (message.parts as readonly { toolName?: unknown; result?: unknown }[]).map(
-    ({ toolName, result }) =>
-      typeof toolName === "string" && SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)
-        ? result
-        : undefined,
-  );
-  const first = ran.find(Boolean);
+  const { first, before: ran } = sandboxRunsOf(message.parts);
   const sessionId = typeof details?.sessionId === "string" ? details.sessionId : first?.sessionId;
   if (sessionId === undefined) return undefined;
-  const before = ran.slice(0, partIndex).filter(Boolean).at(-1);
+  const before = ran[Math.min(partIndex, message.parts.length)];
   const folder = before ? (before.folder ?? details?.folder) : (details?.folder ?? first?.folder);
   return folderSession({ sessionId, folder });
 }

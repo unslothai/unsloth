@@ -49,6 +49,7 @@ KEPT_SETTINGS = (
     "hugging_face_cache_home",
     "hugging_face_cache_history",
     "hugging_face_download_homes",
+    "media_model_folders",
     "custom_llama_cpp_path",
     "trusted_tool_folders",
     "network_settings",
@@ -329,10 +330,17 @@ def _copy_local_data(conn: sqlite3.Connection, database: Path) -> dict[str, tupl
     return {row[0]: row for row in rows}
 
 
-def _keep_current_settings(conn: sqlite3.Connection, current: Path, includes_media: bool) -> None:
+def _keep_current_settings(conn: sqlite3.Connection, current: Path, includes_media: bool) -> dict:
     kept = _copy_local_data(conn, current)
+    locations = kept.pop(_LOCATIONS_SETTING, None)
+    try:
+        chosen = json.loads(locations[1]) if locations else {}
+    except ValueError:
+        chosen = {}
+    if not isinstance(chosen, dict):
+        chosen = {}
     if not conn.execute("PRAGMA main.table_info(app_settings)").fetchone():
-        return
+        return chosen
     # Stamp restoreId even for empty backups so browsers reset instead of migrating local prefs.
     from utils.device_sync_settings import CLIENT_PREFERENCES_KEY
 
@@ -349,23 +357,18 @@ def _keep_current_settings(conn: sqlite3.Connection, current: Path, includes_med
         " ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json",
         (CLIENT_PREFERENCES_KEY, json.dumps(prefs)),
     )
-    locations = kept.pop(_LOCATIONS_SETTING, None)
-    if locations is not None:
+    if chosen:
         restored = {"uploads", *(contents.MEDIA_FOLDERS if includes_media else ())}
-        try:
-            chosen = json.loads(locations[1])
-        except ValueError:
-            chosen = None
-        chosen = chosen if isinstance(chosen, dict) else {}
-        chosen = {kind: place for kind, place in chosen.items() if kind not in restored}
-        if chosen:
-            kept[_LOCATIONS_SETTING] = (_LOCATIONS_SETTING, json.dumps(chosen), locations[2])
+        remaining = {kind: place for kind, place in chosen.items() if kind not in restored}
+        if remaining:
+            kept[_LOCATIONS_SETTING] = (_LOCATIONS_SETTING, json.dumps(remaining), locations[2])
     keys = (*KEPT_SETTINGS, _LOCATIONS_SETTING)
     conn.executemany("DELETE FROM main.app_settings WHERE key = ?", [(key,) for key in keys])
     conn.executemany(
         "INSERT INTO main.app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
         kept.values(),
     )
+    return chosen
 
 
 def _fold_log(database: Path) -> None:
@@ -453,6 +456,61 @@ def _chat_folder(chat: str) -> Path:
     return Path(os.path.realpath(folder))
 
 
+def _point_history_here(staged: Path, account_id: Optional[str]) -> None:
+    """Rebase only recorded managed folders with files in this account's staged restore."""
+    index = staged / "file_history" / "index.sqlite"
+    files = staged / contents.CHAT_FILES
+    if not index.is_file() or not files.is_dir():
+        return
+    with closing(sqlite3.connect(index)) as conn, conn:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "backup_chat_workdirs" not in tables:
+            return  # Older backups cannot distinguish a managed folder from a custom one.
+        related = (
+            "checkpoints",
+            "workdir_state",
+            "workdirs",
+            "chat_workdirs",
+            "attachment_writes",
+            "trimmed_changes",
+            "trimmed_writes",
+        )
+        conn.execute("BEGIN IMMEDIATE")
+        saved = dict(conn.execute("SELECT chat_id, workdir FROM backup_chat_workdirs"))
+        for chat in files.iterdir():
+            thread = unquote(chat.name)
+            old = saved.get(thread)
+            if not old or not chat.is_dir():
+                continue
+            owners = conn.execute("SELECT chat_id FROM chat_workdirs WHERE workdir=?", (old,))
+            if owners.fetchall() != [(thread,)]:
+                continue
+            names = {
+                path.relative_to(chat).as_posix() for path in chat.rglob("*") if path.is_file()
+            }
+            tracked = conn.execute("SELECT rel_path FROM workdir_state WHERE workdir=?", (old,))
+            if not any(name in names for (name,) in tracked.fetchall()):
+                continue
+            try:
+                new = str(run_as(contents.account_context(account_id), _chat_folder, thread))
+            except (OSError, ValueError):
+                continue  # The file restore will report the unavailable destination.
+            if new == old or any(
+                conn.execute(f"SELECT 1 FROM {table} WHERE workdir=?", (new,)).fetchone()
+                for table in related
+                if table in tables
+            ):
+                continue  # Never merge two histories.
+            for table in related:
+                if table in tables:
+                    conn.execute(f"UPDATE {table} SET workdir=? WHERE workdir=?", (new, old))
+            # Another file can be there with the same time and size, so the next sync reads them all.
+            conn.execute(
+                "UPDATE workdir_state SET size=NULL WHERE workdir=? AND kind='blob'", (new,)
+            )
+        conn.execute("DROP TABLE backup_chat_workdirs")
+
+
 def _add_file(source: Path, target: Path) -> None:
     if not same_path(os.path.realpath(target.parent), target.parent):
         raise OSError(f"{target.parent} is a link")
@@ -529,13 +587,20 @@ class _Swap:
             for name in contents.item_names(media)
         ]
         for account_id in (None, *accounts):
-            name = contents.account_prefix(account_id) + "studio.db"
+            prefix = contents.account_prefix(account_id)
+            locations = {}
+            name = prefix + "studio.db"
             current, staged = self.root / name, self.staged / name
             if current.is_file() or staged.is_file():
                 with closing(sqlite3.connect(staged, uri = True)) as conn, conn:
-                    _keep_current_settings(conn, current, media)
+                    locations = _keep_current_settings(conn, current, media)
                 _fold_log(current)
-            self._plan_skills(contents.account_prefix(account_id), names)
+            try:
+                _point_history_here(self.staged / prefix, account_id)
+            except sqlite3.Error as exc:
+                logger.warning("restore.history_not_moved", error = str(exc))
+            self._plan_pronunciations(prefix, names, media, locations)
+            self._plan_skills(prefix, names)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         kept, copy = f"{KEPT_PREFIX}{stamp}", 1
         while os.path.lexists(self.root / kept):
@@ -554,6 +619,28 @@ class _Swap:
             ],
             new = [name for name in names if os.path.lexists(self.staged / name)],
         )
+
+    def _plan_pronunciations(
+        self, prefix: str, names: list[str], media: bool, locations: dict
+    ) -> None:
+        from utils.paths import relocations
+
+        name = prefix + contents.PRONUNCIATIONS
+        staged = self.staged / name
+        if staged.is_file() or (self.staged / prefix / contents.VOICE_DICTIONARY).is_file():
+            return
+        # A media swap also replaces the folder holding older dictionaries.
+        if media and not (self.root / name).is_file():
+            audio = self.root / prefix / "audio"
+            if not prefix:
+                audio = relocations.saved_location(locations.get("audio"), audio)
+            source = contents.voice_dictionary(audio)
+            if source is not None:
+                scratch = staged.with_suffix(".tmp")
+                shutil.copyfile(source, scratch)
+                os.replace(scratch, staged)
+                return
+        names.remove(name)
 
     def _plan_skills(self, prefix: str, names: list[str]) -> None:
         name = prefix + "skills"

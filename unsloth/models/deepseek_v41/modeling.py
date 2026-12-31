@@ -54,6 +54,13 @@ except Exception:
 
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
+from ._fused_streams import (
+    fuse_streams_now,
+    fused_mixing,
+    read_streams,
+    weigh_run,
+    write_streams,
+)
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
 from ...out_of_memory import out_of_memory_errors
 
@@ -518,6 +525,13 @@ def _mixing_in_one_kernel(hc, x, rounds):
     return pre, post, rounds(comb.softmax(dim = -1) + eps, hc.sinkhorn_iters, eps)
 
 
+def _mixing(hc, x, one_token, fuse):
+    if one_token:
+        return _token_mixing(hc, x), hc_pre, hc_post
+    out = fused_mixing(hc, x, fuse)
+    return (hc(x), hc_pre, hc_post) if out is None else (out, _fused_pre, _fused_post)
+
+
 def _hc_pre_upcast(x, pre_mix):
     return torch.sum(pre_mix.unsqueeze(-1) * x.float(), dim = 2).to(x.dtype)
 
@@ -544,6 +558,16 @@ def hc_post(x, residual, post, comb):
     for i in range(1, comb.shape[-2]):
         mix = mix + comb[..., i, :].unsqueeze(-1) * residual[..., i, :].unsqueeze(-2)
     return (y + mix).type_as(x)
+
+
+def _fused_pre(x, pre_mix):
+    out = read_streams(x, pre_mix)
+    return hc_pre(x, pre_mix) if out is None else out
+
+
+def _fused_post(x, residual, post, comb):
+    out = write_streams(x, residual, post, comb)
+    return hc_post(x, residual, post, comb) if out is None else out
 
 
 def _window_idxs(
@@ -1622,6 +1646,7 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
         engram_rows = None,
         engram_mask = None,
         decode_cache = None,
+        fuse_streams = False,
         **kwargs,
     ):
         if shared is None:
@@ -1633,10 +1658,10 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
                 x = self.engram(x, engram_rows, engram_mask)
             residual = x
             one_token = decode_cache is not None and not decode_cache.prefilling
-            attn_pre, attn_post, attn_comb = (
-                _token_mixing(self.attn_hc, x) if one_token else self.attn_hc(x)
+            (attn_pre, attn_post, attn_comb), read, write = _mixing(
+                self.attn_hc, x, one_token, fuse_streams
             )
-            h = self.input_layernorm(hc_pre(x, pre_mix))
+            h = self.input_layernorm(read(x, pre_mix))
             # keyword: accelerate's offload hooks exempt `shared` (_skip_keys_device_placement)
             group = shared._d if hasattr(shared, "_d") else shared
             if one_token:
@@ -1647,14 +1672,14 @@ class DeepseekV41DecoderLayer(GradientCheckpointingLayer):
                 h = self.self_attn(h, positions, shared = group)
                 if decode_cache is not None:
                     decode_cache.capture(self.self_attn, attn_input, group)
-            x = hc_post(h, residual, attn_post, attn_comb)
+            x = write(h, residual, attn_post, attn_comb)
             residual = x
-            ffn_pre, ffn_post, ffn_comb = (
-                _token_mixing(self.ffn_hc, x) if one_token else self.ffn_hc(x)
+            (ffn_pre, ffn_post, ffn_comb), read, write = _mixing(
+                self.ffn_hc, x, one_token, fuse_streams
             )
-            h = self.post_attention_layernorm(hc_pre(x, attn_pre))
+            h = self.post_attention_layernorm(read(x, attn_pre))
             h = self.mlp(h)
-            x = hc_post(h, residual, ffn_post, ffn_comb)
+            x = write(h, residual, ffn_post, ffn_comb)
             return x, ffn_pre
 
 
@@ -2408,6 +2433,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             h, pre_mix = self.stream_from_embeddings(inputs_embeds)
             shared = _SharedState()
             all_hidden = () if output_hidden_states else None
+            weigh_run(self, self.layers, h)
             for layer in self.layers:
                 if output_hidden_states:
                     all_hidden = all_hidden + (hc_pre(h, pre_mix),)
@@ -2418,6 +2444,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     shared = shared,
                     engram_rows = engram_rows.get(layer.layer_idx),
                     engram_mask = token_mask,
+                    fuse_streams = fuse_streams_now(),
                 )
             h = self.norm(hc_pre(h, pre_mix))
             if output_hidden_states:
@@ -2474,6 +2501,10 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             cache.begin_step(input_ids)
         positions = torch.arange(seqlen, device = device)
         engram_rows = self.engram_rows(input_ids, token_mask, left_context)
+        stage = self.__dict__.get("_unsloth_stage_past")
+        if stage is not None:
+            stage.value = cache
+            cache.in_generate = False  # a recording would hold one step's received hidden states
 
         def through_the_layers(embeds, rows):
             h, pre_mix = self.stream_from_embeddings(embeds)
@@ -2507,6 +2538,8 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     cache.limit = limit
                     if device.type == "cuda":
                         torch.cuda.empty_cache()
+                    if stage is not None:
+                        stage.value = cache
                     h = through_the_layers(inputs_embeds, engram_rows)
             cache.prefilling = False
         else:
@@ -2592,6 +2625,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
         owned = [layer.layer_idx for layer in self.layers[start:end]]
         rows = self.engram_rows(input_ids, token_mask, layer_ids = set(owned))
         h = hidden_states
+        weigh_run(self, owned, h)
         for layer in self.layers[start:end]:
             h, pre_mix = layer(
                 h,
@@ -2600,6 +2634,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                 shared = group_state,
                 engram_rows = rows.get(layer.layer_idx),
                 engram_mask = token_mask,
+                fuse_streams = fuse_streams_now(),
             )
         if end >= len(self.layers):
             h = self.norm(hc_pre(h, pre_mix))
@@ -2834,9 +2869,10 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
             logits_to_keep = kwargs.get("num_logits_to_keep")
         input_ids, attention_mask = _inputs_to_model_card(self, input_ids, attention_mask)
         # Continue the cache only when it holds everything but the newest token; else start over.
+        pipelined = getattr(past_key_values, "_unsloth_pp", False)
         if not (
-            isinstance(past_key_values, DeepseekV41Cache)
-            and past_key_values.columns == input_ids.shape[1] - 1
+            (pipelined or isinstance(past_key_values, DeepseekV41Cache))
+            and past_key_values.get_seq_length() == input_ids.shape[1] - 1
         ):
             past_key_values = None
         if past_key_values is not None:

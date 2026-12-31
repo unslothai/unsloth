@@ -35,6 +35,7 @@ import {
   type AudioSourceSelection,
   EDIT_SOURCE_MAX_SECONDS,
   referenceLengthNote,
+  sourceLengthNote,
 } from "../audio-run-request";
 import { countChanges, diffSegments } from "../edit-diff";
 import {
@@ -584,6 +585,7 @@ export function ConvertBox({
 }: Shared & { convert: ConvertGeneration; listener: Listener }) {
   const store = useAudioConvertStore.getState();
   const { caps, source, target, builtinVoice } = convert;
+  const sourceSeconds = caps?.source_max_seconds ?? 300;
   return (
     <>
       <SourceBox
@@ -595,7 +597,8 @@ export function ConvertBox({
         handle={convert.sourceHandle}
         clips={clips}
         active={active}
-        seconds={caps?.source_max_seconds ?? 300}
+        seconds={sourceSeconds}
+        note={sourceLengthNote(sourceSeconds)}
       />
       {source &&
         (caps?.target === "builtin" ? (

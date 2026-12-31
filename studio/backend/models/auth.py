@@ -27,6 +27,12 @@ class DesktopLoginRequest(BaseModel):
     secret: str = Field(..., description = "Desktop local auth secret")
 
 
+class DesktopPathKeyResponse(BaseModel):
+    """The key a Desktop app signs its file and folder grants with."""
+
+    key: str = Field(..., description = "URL-safe base64 key, valid while this server runs")
+
+
 class RefreshTokenRequest(BaseModel):
     """Refresh token payload to obtain new access + refresh tokens."""
 

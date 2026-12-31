@@ -139,6 +139,10 @@ _ATTACHMENT = re.compile(
     r"|\[[^\n]*(?:: only the python tool can read this file| could not be uploaded, so it cannot be read)\]$)",
     re.MULTILINE,
 )
+_ANNOTATIONS = re.compile(
+    r'<document_annotations file="[^"<>\n]*"(?: url="[^"<>\n]*"| chat="true")?>$', re.MULTILINE
+)
+_ANNOTATIONS_END = "\n</document_annotations>"
 
 
 def enabled() -> bool:
@@ -157,6 +161,39 @@ def _text_of(message: dict) -> str:
         ]
         return "\n".join(parts)
     return ""
+
+
+def _annotation_requests(block: str) -> list[str]:
+    start = block.find("\n[")
+    if start < 0:
+        return []
+    try:
+        items = json.loads(block[start + 1 :])
+    except (ValueError, RecursionError):
+        return []
+    return [
+        item["request"].strip()
+        for item in items
+        if isinstance(item, dict)
+        and isinstance(item.get("selection"), str)
+        and isinstance(item.get("request"), str)
+    ]
+
+
+def _instruction_text(text: str, attachment: Optional[re.Match]) -> str:
+    """Studio's annotations contain both quoted material and the user's own requests."""
+    if not attachment:
+        return text.strip()
+    parts = [text[: attachment.start()].strip()]
+    # Stop at the first other attachment: its text can imitate an annotation.
+    while attachment and attachment["python_file"] == "annotations.txt":
+        opening = _ANNOTATIONS.match(text, attachment.end() + 1)
+        end = text.find(_ANNOTATIONS_END, opening.end()) if opening else -1
+        if end < 0:
+            break
+        parts += _annotation_requests(text[opening.end() : end])
+        attachment = _ATTACHMENT.match(text, end + len(_ANNOTATIONS_END) + 1)
+    return "\n".join(filter(None, parts))
 
 
 def _neutralise(text: str) -> str:
@@ -361,10 +398,9 @@ def _select_items(
             return None
         text = without_loop_notice(_user_text(head))
         attachment = _ATTACHMENT.search(text) if "[" in text or "<" in text else None
-        text = (text[: attachment.start()] if attachment else text).strip()
+        text = _instruction_text(text, attachment)
         if not text:
             return None
-        # Judge only the bullet: attachments do not reach the block.
         whole = not attachment and isinstance(head.get("content"), str)
         if not whole and not is_substantive({"role": "user", "content": text}, min_chars = min_chars):
             return None
@@ -1001,7 +1037,7 @@ def _notes(
             names.pop(name, None)
             names[name] = None
         attachment = _ATTACHMENT.search(text)
-        typed = (text[: attachment.start()] if attachment else text).strip()
+        typed = _instruction_text(text, attachment)
         item = _neutralise(typed)
         if not typed and attachment and (name := attachment["python_file"]):
             paste = _ATTACHED.match(text, attachment.end() + 1)
@@ -1326,6 +1362,7 @@ def fit_checkpoint_context(
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
     turn_record: Optional["TurnRecord"] = None,
+    most_kept: Optional[int] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
     """can_reset=False blocks new epochs but replays one in force; on_evict skips replays."""
     if context_length <= 1:
@@ -1354,7 +1391,7 @@ def fit_checkpoint_context(
 
     budget = min(MAX_TOKENS, max(0, int(prompt_target * MAX_FRACTION)))
     ratio = clamp_compaction_headroom_ratio(headroom_ratio)
-    hold_target = _with_headroom(prompt_target, ratio)
+    hold_target = min(_with_headroom(prompt_target, ratio), most_kept or prompt_target)
 
     # Adding or stripping a block would rewrite a pinned instruction.
     pinned_instruction = (
@@ -1649,6 +1686,33 @@ def fit_checkpoint_context(
     barely = not dropped and hold_target < current_tokens <= prompt_target
     barely = barely and initial_tokens > prompt_target + held and messages[-1].get("role") == "tool"
     over = current_tokens > _most() or force_reset or lost_tail or barely
+    if over and turn_record is not None and not force_reset and _resolved(can_reset):
+        finished = turn_record.cut_finished_run(
+            messages,
+            checkpoint_source,
+            prompt_target,
+            count_tokens,
+            lambda run, asked, count, most: fit_checkpoint_context(
+                run,
+                context_length = context_length,
+                max_tokens = max_tokens,
+                count_tokens = count,
+                protected_message_ids = protected_message_ids,
+                recalled_message_ids = recalled_message_ids,
+                can_reset = True,
+                searchable = searchable,
+                client_history = client_history,
+                estimate_message = estimate_message,
+                headroom_ratio = headroom_ratio,
+                checkpoint_source = asked,
+                retain_tool_receipts = retain_tool_receipts,
+                on_evict = on_evict,
+                turn_record = turn_record,
+                most_kept = most,
+            ),
+        )
+        if finished is not None:
+            return finished
     if over and _resolved(can_reset):
         if on_evict is not None:
             on_evict()

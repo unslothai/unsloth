@@ -10,6 +10,7 @@ export type CanvasConsoleEntry = {
   line: number;
   column: number;
   stack: string;
+  id?: number;
 };
 
 export type CanvasConsoleState = {

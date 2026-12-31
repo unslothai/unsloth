@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _cp_tp_rl_runs import WORKER  # noqa: E402
+from _cp_tp_rl_runs import _without_checkpointing  # noqa: E402
 from _cp_tp_rl_runs import close as _close  # noqa: E402
 from _cp_tp_rl_runs import run_worker as _run  # noqa: E402
 from _shared.warm_script import WarmScripts  # noqa: E402
@@ -83,8 +84,6 @@ def test_pp2_moe_trainers_match_one_process(launch, tmp_path, arch, kind, run):
         pytest.skip(reason = f"{arch} needs a newer transformers")
     if kind == "sft" and (arch, run) != ("deepseek_v41", "qlora"):
         pytest.skip(reason = "the test_pp_moe_*_gloo.py files and test_parallel_deepseek_v41_gloo.py")
-    if kind != "sft" and arch == "deepseek_v41":
-        pytest.skip(reason = "refused: its stages run a forward of their own")
     if run.endswith("router_loss") and (kind != "dpo" or "wen" not in arch):
         pytest.skip(reason = "DPO of the families with a router loss")
     if kind == "grpo" and not hasattr(
@@ -100,7 +99,12 @@ def test_pp2_moe_trainers_match_one_process(launch, tmp_path, arch, kind, run):
     for rank, res in enumerate(stages):
         assert f"stage {rank}" in res["stage"], res["stage"]
         assert res["ran"] == one["ran"] and res["ran"]["expert_lora"], (res["ran"], one["ran"])
-        assert res["ran"]["memory"] != "none", res["ran"]
+        assert (res["ran"]["memory"] == "none") == _without_checkpointing(run), res["ran"]
+    if arch == "deepseek_v41" and kind != "sft":
+        driver = stages[1]["driver"]  # the last stage drives
+        # Packed DPO rows and left-padded GRPO rows get rows of their own; an answer token runs from the cache.
+        assert driver["relayouts"], driver
+        assert (kind == "grpo") == (driver["decode_steps"] > 0), driver
     kept = [(r["four_bit"] + r["four_bit_experts"]) for r in (one, *stages)]
     assert kept[0] == kept[1] + kept[2] and bool(kept[0]) == four, kept
     first, last = (set(r["grads"]) for r in stages)

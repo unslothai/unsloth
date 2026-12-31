@@ -489,7 +489,7 @@ def _refuse_latent(layers, text):
         name + "."
         for name, module in layers.named_modules()
         if name.rsplit(".", 1)[-1] in _ATTN_NAMES
-        and (_is_mla(module) or _is_latent_mqa(module, text))
+        and (_is_mla(module) or _is_latent_mqa(module, text) or _is_nemochonk_attention(module))
     ]
     for name, _ in layers.named_modules():
         if name.rsplit(".", 1)[-1] in _MLA_NAMES and not any(name.startswith(p) for p in known):
@@ -699,6 +699,9 @@ def derive_tp_plan(
                 continue
             if kind == "attention" and _is_inkling2_attention(child):
                 regions.append(_inkling2_attention_region(path, child, compiled, user, tp_size))
+                continue
+            if kind == "attention" and _is_nemochonk_attention(child):
+                regions.append(_nemochonk_attention_region(path, child, compiled, user, tp_size))
                 continue
             regions.append(_region(path, child, kind, compiled, text, tp_size))
         # A pipeline parallel pass-through (a layer another stage owns) is not a replicated layer.
@@ -1196,6 +1199,91 @@ _INKLING2_ATTENTION_CHILDREN = (
     "sink_proj",
     "relative_position_bias",
 )
+
+
+def _is_nemochonk_attention(module):
+    return type(module).__name__ in ("NemoChonkLinearAttention", "NemoChonkSparseAttention")
+
+
+def _refuse_fixed_plan(path, module, compiled, user, what):
+    if not (user and compiled):
+        return
+    names = {name for name, _ in (*module.named_modules(), *module.named_parameters()) if name}
+    paths = [path, *(f"{path}.{name}" for name in names)]
+    hit = sorted({key for key, regex, _ in compiled for p in paths if regex.search(p)})
+    if hit:
+        raise ValueError(
+            f"Unsloth: tensor parallelism shards the {what} attention '{path}' by heads with a fixed rule; "
+            f"drop {hit[:3]} from the plan."
+        )
+
+
+def _nemochonk_attention_region(path, module, compiled, user, tp):
+    """Both token mixers by heads. Sparse: every rank keeps the one key / value head and the frozen indexer whole,
+    so all pick the same keys. Linear: convolution, decay and state are per head."""
+    _refuse_fixed_plan(path, module, compiled, user, "NemoChonk")
+    heads, children = module.heads, module._modules
+    _check_divisible("the number of heads", heads, tp, path)
+    child_params, head_params, replicated = [], [], []
+    if "indexer" in children:
+        width, kv_heads = module.head_dim, 1
+        columns = {"q_proj": heads * width}
+        whole = {"k_proj": width, "v_proj": width}
+        replicated.append(("indexer", module.indexer))
+        own = set()
+    else:
+        width, kv_heads, dk, r = module.dv, heads, module.dk, module.updates
+        whole = {}
+        columns = {
+            "q_proj": heads * dk,
+            "k_proj": heads * r * dk,
+            "v_proj": heads * r * width,
+            "output_gate": heads * width,
+            "decay_proj": heads,
+            "beta_proj": heads * r,
+        }
+        conv = (columns["q_proj"], columns["k_proj"], columns["v_proj"])
+        head_params = ["decay_log", "decay_bias"]
+        child_params = [
+            (module, "qkv_conv", conv),
+            (module.o_norm, "weight", (heads * width,)),
+        ]
+        own = {"qkv_conv", *head_params}
+    known = {*columns, *whole, "o_proj", "o_norm", "indexer"}
+    extra = sorted((set(children) - known) | (set(module._parameters) ^ own))
+    if extra:
+        raise ValueError(f"Unsloth: tensor parallelism has no rule for {extra} of '{path}'.")
+    projs = []
+    sizes = (
+        *((name, COLWISE, out) for name, out in columns.items()),
+        *((name, KV_REPLICATED, out) for name, out in whole.items()),
+        ("o_proj", ROWWISE, heads * width),
+    )
+    for name, style, size in sizes:
+        out_features, in_features = _logical_shape(*_weight(children[name]))
+        if size != (in_features if style == ROWWISE else out_features):
+            raise ValueError(
+                f"Unsloth: '{path}.{name}' is {out_features} x {in_features}, not {size} wide over its heads."
+            )
+        projs.append(_Proj(name, children[name], style, (out_features,)))
+    local_attrs = [(module, {"heads": heads // tp})]
+    if "o_norm" in children:
+        local_attrs.append((module.o_norm, {"groups": heads // tp}))
+    return _Region(
+        path,
+        module,
+        "attention",
+        projs,
+        [],
+        replicated = replicated,
+        heads = heads,
+        kv_heads = kv_heads,
+        head_dim = width,
+        kv_replicated = bool(whole),
+        head_params = head_params,
+        child_params = child_params,
+        local_attrs = local_attrs,
+    )
 
 
 def _is_inkling2_attention(module):
@@ -4606,10 +4694,12 @@ def _refuse_cached_forward(module):
         )
         if past is None and index is not None and len(args) > index:
             past = args[index]
+        # The cache is asked last: it may hold its length on the GPU, and reading it breaks a CUDA graph being recorded.
         if (
-            _cache_in_use(past)
+            past is not None
             and not _replica_in(module)
             and "_unsloth_pp_driver" not in module.__dict__  # its stages keep their shards' caches
+            and _cache_in_use(past)
         ):
             raise RuntimeError(
                 "Unsloth: cached decoding (past_key_values) is not supported on a tensor parallel model in "
@@ -4706,18 +4796,17 @@ def _set_local_heads(module, region, tp):
         kv_heads = heads  # one key / value head per local query head
     else:
         kv_heads = 1 if region.kv_replicated else region.kv_heads // tp
-    # What tp_replica puts back while a whole replica is gathered.
-    module.__dict__["_unsloth_tp_saved_attrs"] = {
-        name: module.__dict__.get(name, _MISSING)
-        for name in (
-            "num_heads",
-            "num_key_value_heads",
-            "num_attention_heads",
-            "num_kv_heads",
-            "num_key_value_groups",
-            "config",
-        )
-    }
+    # What tp_replica puts back while a whole replica is gathered; region.local_attrs are in already.
+    saved = module.__dict__.setdefault("_unsloth_tp_saved_attrs", {})
+    for name in (
+        "num_heads",
+        "num_key_value_heads",
+        "num_attention_heads",
+        "num_kv_heads",
+        "num_key_value_groups",
+        "config",
+    ):
+        saved.setdefault(name, module.__dict__.get(name, _MISSING))
     module._unsloth_tp_heads = heads
     module._unsloth_tp_kv_heads = kv_heads
     for name, value, always in (
