@@ -89,10 +89,10 @@ else:
 @triton.jit
 def rounded_product(a, b):
     """a * b. On Radeon gfx11 / gfx12 Triton before 3.9 cuts a bf16 product off instead of rounding it; fp32 does not."""
-    if a.dtype == tl.bfloat16 and b.dtype == tl.bfloat16:
+    product = a * b
+    # One comparison: Triton 3.2 fails to compile `and` between two dtype comparisons.
+    if product.dtype == tl.bfloat16:
         product = (a.to(tl.float32) * b.to(tl.float32)).to(tl.bfloat16)
-    else:
-        product = a * b
     return product
 
 
