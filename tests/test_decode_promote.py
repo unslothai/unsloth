@@ -1190,10 +1190,56 @@ def test_a_generate_that_runs_out_of_memory_beside_the_experts_keeps_fewer_of_th
     gen = mod.generate_with_decode_promote(generate)
     ids = torch.zeros(1, 10, dtype = torch.long)
     assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
-    # First with the small reserve, then with the large one, at last with whole layers.
+    # Each time with more memory left free, at last with whole layers.
     assert seen[1] < seen[0] and (seen[2:] == [None]) is (failures == 2)
     assert asked == [True, False] and dropped == [model]
     assert states == ["start"] * failures and mod._DISABLED[0] is (failures == 2)
+
+
+@pytest.mark.parametrize(
+    "tokens, takes, kept",
+    [(32, 1.5, 1.5), (32, 0.1, None), (4, 1.5, 1.25)],
+    ids = ["what it took", "never under the small reserve", "too few tokens to tell"],
+)
+def test_the_next_generate_leaves_free_what_the_last_one_took_beside_the_experts(
+    mod, monkeypatch, tokens, takes, kept
+):
+    sw = _ExpertSwapper(layers = 12)
+    model, free, room = _Model(sw), [0], []
+    monkeypatch.setattr(mod, "_card_free", lambda device: free[0])
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 0)
+    monkeypatch.setattr(mod, "_kv_bytes", lambda model, rows, length: rows * length * 1024)
+    monkeypatch.setattr(
+        mod,
+        "_expert_cache_room",
+        lambda model, rows, prompt_len, new_tokens, floor: room.append(floor) or (lambda device: 0),
+    )
+    hooks = []
+    model.register_forward_hook = lambda hook: hooks.append(hook) or types.SimpleNamespace(
+        remove = lambda: None
+    )
+
+    def generate(self, input_ids, **kwargs):
+        experts, device = sw._experts, sw._experts.spare.__self__.device
+        experts.slots, experts.per_slot, experts.stats = {device: 10}, {device: GIB // 10}, {}
+        experts.first = types.SimpleNamespace(experts = 8)
+        free[0] = 4 * GIB
+        experts.spare(device)
+        for i in range(tokens):
+            free[0] = 3 * GIB - int(takes * GIB * min(1, (i + 1) / 16)) - 2 * i * 1024
+            hooks[-1](self, None, None)
+        return torch.zeros(2, input_ids.shape[-1] + tokens)
+
+    gen = mod.generate_with_decode_promote(generate)
+    for _ in range(2):
+        gen(model, input_ids = torch.zeros(2, 10, dtype = torch.long), max_new_tokens = 32)
+        model.train()
+    assert room[0] == mod._FLOOR_BYTES
+    want = mod._HOST_FLOOR_BYTES if kept is None else kept * GIB
+    assert abs(room[1] - want) < GIB // 1000
+    mod._after_out_of_memory(sw)
+    assert mod._beside_floor(sw, 2) == 2 * mod._FLOOR_BYTES
 
 
 def test_the_redo_of_the_generic_decode_graphs_counts_too(monkeypatch):
