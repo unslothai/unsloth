@@ -504,7 +504,6 @@ def test_adapter_off_teacher_reads_no_neftune_noise(lora):
 
 
 def test_adapter_off_teacher_decoder_keeps_the_adapter_off():
-    # TRL's Liger GKD loss runs teacher.get_decoder() and the heads itself.
     student, frozen, _ = _neftune_student(target_modules = ["q_proj"], lora_dropout = 0.5)
     teacher, ids = opd.AdapterOffTeacher(student), torch.randint(1, 64, (2, 8))
     hidden = teacher.get_decoder()(input_ids = ids, use_cache = False).last_hidden_state
@@ -515,6 +514,18 @@ def test_adapter_off_teacher_decoder_keeps_the_adapter_off():
     with pytest.raises(ValueError):
         teacher.get_decoder()(input_ids = None)
     assert not student.base_model.model.model.layers[0].self_attn.q_proj.disable_adapters
+
+
+def test_adapter_off_teacher_decoder_follows_base_model_prefix():
+    model = ToyCausalLM()
+    student = FakeLora(model)
+    model.base_model_prefix = "transformer"
+    model.transformer = lambda: student.enabled
+    teacher = opd.AdapterOffTeacher(student)
+    assert teacher.get_decoder()() is False
+    model.get_decoder = lambda: None
+    assert teacher.get_decoder()() is False
+    assert student.enabled
 
 
 @pytest.mark.parametrize("targets", (["q_proj"], ["q_proj", "embed_tokens"]))
