@@ -278,6 +278,7 @@ import {
   unpinnedLoadContext,
   replayMaxTokensCap,
 } from "./presets/preset-policy";
+import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import {
   isExternalModelId,
@@ -1820,7 +1821,6 @@ export function SharedComposer({
         if (ownConfig.selectedGpuIds != null) {
           await ensureGpuDeviceCache();
         }
-        // A pane's own split is sent, but not the shared snapshot's: that is bounded by another GGUF.
         const {
           gpuMemoryMode: effectiveGpuMemoryMode,
           gpuLayers: effectiveGpuLayers,
@@ -1852,6 +1852,14 @@ export function SharedComposer({
                 compareLoadKnobs.selectedGpuIndexKind,
                 resolvedIsDiffusion === true,
                 llamaGguf,
+              );
+        const effectiveTensorSplit =
+          ownConfig.tensorSplit == null
+            ? compareLoadKnobs.splitRatio
+            : reconcileTensorSplit(
+                ownConfig.tensorSplit,
+                ownConfig.selectedGpuIds,
+                effectiveSelectedGpuIds,
               );
         // Own config only: inheriting the shared snapshot would be treated as a pin.
         const effectiveCustomContextLength = ownConfig.customContextLength;
@@ -1925,7 +1933,7 @@ export function SharedComposer({
                 gpu_memory_mode: effectiveGpuMemoryMode,
                 gpu_layers: effectiveGpuLayers,
                 n_cpu_moe: effectiveNCpuMoe,
-                tensor_split: compareLoadKnobs.splitRatio ?? undefined,
+                tensor_split: effectiveTensorSplit ?? undefined,
                 gpu_ids: effectiveSelectedGpuIds ?? undefined,
               }
             : {}),

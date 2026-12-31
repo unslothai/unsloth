@@ -8,6 +8,7 @@ import test from "node:test";
 
 import { DEFAULT_VRAM_FRACTION } from "../src/hooks/gpu-vram.ts";
 
+import { reconcileTensorSplit } from "../src/hooks/gpu-tensor-split.ts";
 import { readSrc, readText } from "./helpers/kit.ts";
 
 const CONFIG_PAGE = readSrc("features/model-picker/components/model-config-page.tsx");
@@ -73,6 +74,24 @@ test("a compare pane without its own settings never inherits the loaded model's 
     splitRatio: null,
   });
   assert.deepEqual(placement("manual"), store);
+});
+
+test("a compare pane sends its own saved split, not the loaded model's", () => {
+  const start = COMPOSER.indexOf("const effectiveTensorSplit =");
+  const block = COMPOSER.slice(start, COMPOSER.indexOf("const effectiveCustomContextLength", start));
+  const split = new Function(
+    "ownConfig",
+    "compareLoadKnobs",
+    "reconcileTensorSplit",
+    "effectiveSelectedGpuIds",
+    `${block}\nreturn effectiveTensorSplit;`,
+  );
+  const own = { tensorSplit: [3, 1], selectedGpuIds: [0, 1] };
+  assert.deepEqual(split(own, { splitRatio: null }, reconcileTensorSplit, [0, 1]), [3, 1]);
+  assert.deepEqual(split(own, { splitRatio: [1, 1] }, reconcileTensorSplit, [0, 1]), [3, 1]);
+  assert.equal(split(own, { splitRatio: [1, 1] }, reconcileTensorSplit, [0]), null);
+  assert.equal(split({}, { splitRatio: null }, reconcileTensorSplit, null), null);
+  assert.match(COMPOSER, /tensor_split: effectiveTensorSplit \?\? undefined,/);
 });
 
 test("the panel resolves the same absence the same way", () => {
