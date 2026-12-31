@@ -15135,6 +15135,11 @@ class VideoBackend:
                 plan = dataclasses.replace(
                     plan, device_memory = dataclasses.replace(capacity, free_mib = None)
                 )
+                if kind == "gguf":
+                    from .mac_native_route import largest_video_gguf_gib_of
+                    largest = largest_video_gguf_gib_of(fam)
+                    if largest is not None and largest < checkpoint_bytes / 1024**3:
+                        plan.estimates["largest_gguf_gib"] = largest
                 companions = plan.estimates.get("companion_dense_mib")
                 if sys.platform.startswith("linux") and companions is not None:
                     # Also with no model listed: idle helpers and a stopped load are freed too.

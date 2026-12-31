@@ -20303,9 +20303,12 @@ class DiffusionBackend:
             )
             plan = replace(plan, device_memory = replace(capacity, free_mib = None))
             if kind == "gguf":
-                from .mac_native_route import largest_gguf_gib
-                largest = largest_gguf_gib().get(repo_id.lower(), 0)
-                if largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3:
+                from .mac_native_route import largest_gguf_gib_of
+                largest = largest_gguf_gib_of(fam, base)
+                if (
+                    largest is not None
+                    and largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3
+                ):
                     plan.estimates["largest_gguf_gib"] = largest
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None

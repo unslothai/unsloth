@@ -166,7 +166,7 @@ def test_every_family_the_engine_may_take_over_has_its_encoder_size(monkeypatch)
     small = lambda tag: monkeypatch.setattr(route, "sd_cpp_text_encoder_quant", lambda: tag)  # noqa: E731
     sizes = {}
     for fam in families._FAMILIES:
-        if not families.family_sd_cpp_supported(fam) or fam.native_transformer_files_only:
+        if not families.family_sd_cpp_supported(fam):
             continue
         if fam.single_file_is_pipeline:
             continue
@@ -326,6 +326,19 @@ def test_the_page_learns_which_files_load(ryzen):
     assert largest_gguf_gib() == {}
     ryzen(16, integrated = False)
     assert largest_gguf_gib() == {}
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_every_image_gguf_that_is_offered_has_a_limit(ryzen, windows):
+    from core.inference.mac_native_route import largest_gguf_gib
+    from core.inference.media_offers import offered_ggufs
+
+    ryzen(16, windows = windows)
+    limits = largest_gguf_gib()
+    assert {repo.lower() for repo in offered_ggufs(video = False)} == set(limits)
+    for size in ("4b", "9b"):
+        klein, base = (f"unsloth/flux.2-klein-{name}{size}-gguf" for name in ("", "base-"))
+        assert limits[base] == limits[klein] > 0
 
 
 def test_a_16_gb_windows_pc_takes_the_small_text_encoder(ryzen, monkeypatch):
