@@ -20774,7 +20774,6 @@ def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _qwen4_16gb_can_lend_fast(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """Behind a fast link the missing experts go to the card: the processor computes none of them."""
     return (
         _LLAMA_MOE_CPU_MISS_ENV not in env
         and _extra_args_n_parallel(cmd, env) in (1, 2)
