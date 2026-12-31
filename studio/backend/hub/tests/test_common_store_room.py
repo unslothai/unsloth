@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The room check of a download, where huggingface_hub 1.32+ links files that another model has."""
-
 from __future__ import annotations
 
 import hashlib
@@ -33,7 +31,6 @@ ROOM = NEW + 1000
 
 @pytest.fixture
 def stored(tmp_path, hub):  # noqa: F811
-    """The first model is on the disk, its encoder and VAE in the common store, as an Xet download leaves them."""
     shared = pytest.importorskip("huggingface_hub.utils._shared_blobs")
     try:
         (tmp_path / "probe").symlink_to(tmp_path)
@@ -70,7 +67,6 @@ def test_with_too_little_room_nothing_is_fetched_and_nothing_stays(tmp_path, hub
     said = _download(tmp_path, hub, B, symlinks = "yes", xet = True, free = NEW - 1, ok = False)
     assert "Not enough disk space" in said
     assert _fetched(hub) == 0 and not _blobs(stored)
-    # The first model still has its files, and gives the room back when it is deleted.
     assert (_snapshot(tmp_path, A) / "text_encoder/model.safetensors").read_bytes() == ENCODER
 
 
@@ -91,7 +87,6 @@ def test_a_file_that_will_not_be_linked_needs_its_room(tmp_path, hub, stored, wh
 
 
 def test_a_change_to_http_after_the_check_fetches_no_linked_file(tmp_path, hub, stored):  # noqa: F811
-    """Stopped after the check: the links stay, and the next try, over HTTP, needs no more room."""
     real, hub.files[B] = hub.files[B], _Vanishing(hub.files[B])
     _download(tmp_path, hub, B, symlinks = "yes", xet = True, free = ROOM, ok = False)
     hub.files[B] = real
@@ -103,8 +98,6 @@ def test_a_change_to_http_after_the_check_fetches_no_linked_file(tmp_path, hub, 
 
 
 class _Vanishing(dict):
-    """The listing names the new weights, the Hub cannot send them."""
-
     def get(
         self,
         name,
@@ -119,7 +112,6 @@ def _link(
     repo_type = "model",
     head = None,
 ):  # noqa: F811
-    """What a worker does between the listing and the room check."""
     from hub.utils.common_store import link_stored_files
 
     files = [SimpleNamespace(path = _sha(d), size = len(d), sha256 = _sha(d)) for d in (ENCODER, VAE)]

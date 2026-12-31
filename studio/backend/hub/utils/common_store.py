@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Files that huggingface_hub 1.32+ keeps once on the disk for all models of a cache (needs symlinks and Xet)."""
-
 from __future__ import annotations
 
 import inspect
@@ -20,12 +18,11 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-# The stall watchdog ends a silent worker after 30 s.
+# The stall watchdog ends a silent worker after 30 s by default.
 _ASK_SECONDS = 15.0
 
 
 def _store():
-    """The private module, or None when it is not the one this file was written for."""
     try:
         from huggingface_hub.utils import _shared_blobs as store
 
@@ -57,10 +54,7 @@ def link_stored_files(
     head: Callable[[str], object],
     protected: frozenset[str] = frozenset(),
 ) -> list[Path]:
-    """Link now what huggingface_hub would link during this download, so that the room check sees it.
-
-    A link is certain where a forecast is not: the download may still change from Xet to HTTP, which does not share.
-    """
+    """Link now rather than forecast: the download may still switch from Xet to HTTP, which does not share."""
     linked: list[Path] = []
     pool = None
     try:
@@ -120,7 +114,6 @@ def link_stored_files(
     except Exception as exc:  # noqa: BLE001
         logger.info("the common store is not counted for %s: %s", repo_id, exc)
     except BaseException:
-        # Cancelled: no snapshot exists yet through which a delete would find these.
         unlink_stored_files(linked, root)
         raise
     finally:
@@ -137,9 +130,7 @@ def _in_a_snapshot(blob: Path) -> bool:
 
 
 def unlink_stored_files(blobs: Iterable[Path], root: Path) -> None:
-    """After a refusal: a name that is left behind would keep the file when its other models are deleted."""
     from filelock import FileLock
-
     store = _store()
     for blob in blobs:
         try:
@@ -157,7 +148,6 @@ def unlink_stored_files(blobs: Iterable[Path], root: Path) -> None:
 
 
 def remove_repo_dir(repo_dir: Path) -> None:
-    """Remove the folder of a model or dataset, and the stored files that only it used."""
     root, stored = repo_dir.parent, set()
     store = _store()
     if store is not None and store.is_shared_blobs_dir(root / "blobs"):
