@@ -75,6 +75,8 @@ def _case(
     aux = False,
     adapter_name = "default",
     modules_to_save = None,
+    data_seed = 1,
+    save_only_model = False,
 ):
     error = _import_checkout_unsloth()
     if error is not None:
@@ -178,7 +180,7 @@ def _case(
             return tp_env.tensor_parallel_env_peft(peft)(load(ckpt, load_in_4bit = False))
 
         vocab = 1000
-    g = torch.Generator().manual_seed(1)
+    g = torch.Generator().manual_seed(data_seed)
     data = _Rows(list(torch.randint(1, vocab, (_STEPS * _BATCH, 9), generator = g)))
     # Expert parallel and FSDP2 ranks read their own rows; tp / pp ranks read the same rows.
     data_parallel = "UNSLOTH_PARALLEL" in os.environ or "UNSLOTH_FSDP2" in os.environ
@@ -192,6 +194,7 @@ def _case(
         adam_epsilon = _ADAM_EPS,
         save_strategy = "steps",
         save_steps = _SAVE_AT,
+        save_only_model = save_only_model,
     )
     trainer = SequentialTrainer(model = fresh(), args = args, train_dataset = data, callbacks = [Grads()])
     trainer.train(resume_from_checkpoint = resume_from)
@@ -468,6 +471,51 @@ def _without_optimizer(tmp, src, name):
         elif os.path.exists(path):
             os.remove(path)
     return dst
+
+
+@pytest.mark.parametrize("later", ["one", "one_weights_only", "same_layout"])
+@pytest.mark.parametrize("layout", ["tp2", "pp2", "ep2", "fsdp2"])
+def test_rank_files_of_an_older_run_in_the_same_folder_are_not_resumed(
+    layout, later, refs, monkeypatch
+):
+    """The older run saves first, a run on other rows saves the same folder again, then `layout` resumes it."""
+    if layout == "fsdp2":
+        if later != "one":
+            pytest.skip("the sharded optimizer has no weights to compare with")
+        monkeypatch.setenv("UNSLOTH_FSDP2_DCP_OPTIM", "1")
+    _needs_pipelining([layout])
+    family = _family_of([layout])
+    tmp, ckpt, ref = refs(family)
+    run = dict(ckpt = ckpt, family = family)
+    if not os.path.isdir(os.path.join(tmp, "other")):
+        run["whole"] = _run(tmp, "one", out = "other", data_seed = 7, **run)
+        torch.save(run.pop("whole"), os.path.join(tmp, "other.pt"))
+    want = torch.load(os.path.join(tmp, "other.pt"), weights_only = False)
+    out = f"reused_{layout}_{later}"
+    folder = os.path.join(tmp, out, f"checkpoint-{_SAVE_AT}")
+    _run(tmp, layout, out = out, **run)
+    ranks = {"ep2": "unsloth_ep", "fsdp2": "optimizer_dcp"}.get(layout, "unsloth_tp")
+    assert os.path.isdir(os.path.join(folder, ranks)), os.listdir(folder)
+    _run(
+        tmp,
+        layout if later == "same_layout" else "one",
+        out = out,
+        data_seed = 7,
+        save_only_model = later == "one_weights_only",
+        **run,
+    )
+    assert os.path.isdir(os.path.join(folder, ranks)), os.listdir(folder)
+    got = _run(tmp, layout, out = f"{out}_resumed", data_seed = 7, resume_from = folder, **run)
+    if (
+        later == "one_weights_only"
+    ):  # the folder has no newer optimizer; its weights are the later run's
+        assert got["calls"]["weights"] == 1, got["calls"]
+        assert got["losses"][2] == pytest.approx(want["losses"][2], rel = 1e-5)
+        return
+    if layout != "fsdp2":
+        assert got["calls"]["weights"] == (0 if later == "same_layout" else 1), got["calls"]
+    _close(got, want, f"{layout} over {later}", grads = False)
+    assert got["losses"][2] != pytest.approx(ref["losses"][2], rel = 1e-5)
 
 
 def test_eight_bit_resume_between_tensor_parallel_and_one_process(refs):

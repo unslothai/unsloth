@@ -10494,12 +10494,21 @@ def _tp_resume_payload(self, checkpoint):
                     "its rank file would load another rank's rows, and the checkpoint has no 1-GPU optimizer.pt "
                     "to reshard from. Resume with the device mesh it was saved with."
                 )
+    from ._stale_rank_files import older_run_line, older_run_reason, older_run_refusal
+
+    older = None
+    if error is None and not self.__dict__.get("_unsloth_tp_best_load"):
+        older = older_run_reason(self.model, checkpoint, _CKPT_DIR, payload["trainables"])
+        if older is not None:
+            error = RuntimeError(older_run_refusal(checkpoint, _CKPT_DIR, older))
     from .portable_resume import _agree, portable_available
 
     if not _agree(error is None):
         if portable_available(checkpoint, self.model):
             _print_rank0(
-                f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU adapter "
+                older_run_line(checkpoint, _CKPT_DIR, older)
+                if older is not None
+                else f"Unsloth: {checkpoint} was written on another parallel layout; resuming from its 1-GPU adapter "
                 "and optimizer state, resharded."
             )
             self.__dict__["_unsloth_tp_resume"] = (checkpoint, _PORTABLE)

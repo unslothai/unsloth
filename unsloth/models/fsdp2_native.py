@@ -7452,7 +7452,14 @@ def _install_trainer_hooks():
                 f"Unsloth: native FSDP2 resume: the ranks see different optimizer / scheduler files "
                 f"in {checkpoint} (node-local storage?); every rank must read the same checkpoint."
             )
-        # The sharded directory wins when both formats are present.
+        if sharded and full:
+            # A sharded save removes optimizer.pt, so a later run on another layout wrote this one.
+            from .tp_native import _print_rank0
+            _print_rank0(
+                f"Unsloth: {checkpoint}/{_OPTIMIZER_DCP_DIR} was left by an older run; resuming from the "
+                f"checkpoint's {_OPTIMIZER_NAME}."
+            )
+            sharded = False
         loaded = native_load_optimizer(
             model,
             self.optimizer,
