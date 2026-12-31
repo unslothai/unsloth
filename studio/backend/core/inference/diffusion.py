@@ -857,7 +857,20 @@ def _negative_prompt_guidance_threshold(family: DiffusionFamily) -> Optional[flo
         return 1.0
     if family.cfg_kwarg == "guidance_scale":
         return 0.0 if family.name in _ZERO_THRESHOLD_NEGATIVE_PROMPT_FAMILIES else 1.0
+    if family.cfg_kwarg == "distilled_guidance_scale":
+        return 1.0
     return None
+
+
+def _set_guider_scale(pipe: Any, family: DiffusionFamily, guidance: float) -> None:
+    """HunyuanImage 2.1 reads the call's value only in the distilled build; the full one runs CFG from its guider files.
+    Set for every request. As in the makers' code, 1 or less runs without the negative branch."""
+    if family.cfg_kwarg != "distilled_guidance_scale":
+        return
+    for name in ("guider", "ocr_guider"):  # the second one: a prompt with quoted text
+        guider = getattr(pipe, name, None)
+        if guider is not None:
+            guider.guidance_scale = max(1.0, float(guidance))
 
 
 _LORA_FILE_SIGS_ATTR = "_unsloth_lora_file_sigs"
@@ -22839,6 +22852,7 @@ class DiffusionBackend:
                             )
                         else:
                             kwargs["guidance_schedule"] = None
+                _set_guider_scale(pipe, state.family, guidance)
                 if not _pipe_takes_kwarg(pipe, state.family.cfg_kwarg):
                     # A guidance-free pipeline (Flux2KleinKVPipeline) would raise on the kwarg.
                     kwargs.pop(state.family.cfg_kwarg, None)

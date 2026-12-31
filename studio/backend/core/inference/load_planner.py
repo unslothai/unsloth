@@ -95,11 +95,13 @@ class SubsetFacts:
     device_reserve_bytes: Callable[[int], int]
     # Contexts where the price can fall as the context grows.
     price_drops: Callable[[], Iterable[int]] = tuple
+    # Added to the pooled budget only: chats that take memory the plan leaves free.
+    extra_mib: float = 0.0
 
     @property
     def budget_mib(self) -> float:
         # Per-GPU sum, so an unknown-total GPU cannot add free with no cushion.
-        return sum(max(0.0, usable) for usable in self.usable_mib)
+        return sum(max(0.0, usable) for usable in self.usable_mib) + self.extra_mib
 
     def fits_pool(self, ctx: int) -> bool:
         return (self.fixed_bytes + self.ctx_bytes(ctx)) / MIB <= self.budget_mib
@@ -301,8 +303,10 @@ class DrafterSlotFacts:
     reach: Callable[[int, float, int, int], int]
     # Context share one slot may give up for the drafter.
     one_slot_trim: float
-    # More slots may give up this share against one slot; 0 turns that off.
-    near_share: float = 0.0
+    # More slots may give up this share against one slot; None turns that off.
+    near_share: Optional[float] = None
+    # (placement, slots) -> its MiB budget at that slot count; None keeps the placement's own.
+    budget_at: Optional[Callable[[tuple[int, int, float, int], int], float]] = None
     # (placement, context, share kept) -> False if one slot only keeps its share by rounding.
     one_slot_keeps: Optional[Callable[[tuple[int, int, float, int], int, float], bool]] = None
     # Best context reached at all slots by shrinking it; fewer slots may beat it.
@@ -336,6 +340,9 @@ def plan_drafter_slots(facts: DrafterSlotFacts) -> DrafterSlotPlan:
         keep = 1 - (facts.one_slot_trim if slots == 1 and not facts.fixed_ctx else 0)
         for placement in facts.placements:
             n_gpus, target_ctx, budget, checkpoints = placement
+            if facts.budget_at is not None:
+                budget = facts.budget_at(placement, slots)
+                placement = (n_gpus, target_ctx, budget, checkpoints)
             ctx = facts.ctx_with_drafter(n_gpus, target_ctx, budget, slots, checkpoints)
             if ctx <= 0:
                 continue
@@ -348,7 +355,7 @@ def plan_drafter_slots(facts: DrafterSlotFacts) -> DrafterSlotPlan:
                     close_call = True
                 else:
                     strict.append(choice(slots, ctx, placement))
-            elif facts.near_share and ctx >= target_ctx * (1 - facts.one_slot_trim):
+            elif facts.near_share is not None and ctx >= target_ctx * (1 - facts.one_slot_trim):
                 near.append(choice(slots, ctx, placement))
             break
     if not strict and facts.shrunk_ctx is not None and facts.placements:
@@ -363,7 +370,8 @@ def plan_drafter_slots(facts: DrafterSlotFacts) -> DrafterSlotPlan:
         )
         if ctx > facts.shrunk_ctx:
             strict = [choice(slots, ctx, placement)]
-    cands = admit_near_slots(strict, near, facts.near_share) if facts.near_share else strict
+    near_share = facts.near_share
+    cands = strict if near_share is None else admit_near_slots(strict, near, near_share)
     if not cands:
         return DrafterSlotPlan(close_call = close_call)
 
@@ -376,7 +384,7 @@ def plan_drafter_slots(facts: DrafterSlotFacts) -> DrafterSlotPlan:
         ]
         return slots_for_ctx(reaches, goal, share)
 
-    slots = pick(cands, facts.near_share)
+    slots = pick(cands, near_share or 0.0)
     return DrafterSlotPlan(
         next((c for c in cands if c.slots == slots), None), pick(strict, 0.0), close_call
     )

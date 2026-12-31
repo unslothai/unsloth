@@ -11692,6 +11692,12 @@ def _video_late_prefix(
     )
 
 
+# "0": a streamed video denoiser too big to pin whole pins nothing, so every step reads it through its file mapping.
+VIDEO_LATE_DENOISER_PIN_ENV = "UNSLOTH_VIDEO_LATE_DENOISER_PIN"
+# Left free beside the usual reserve: the prompt encode and the clip took 2.5 GB after the pin (LTX-2.5, 16 GB of RAM).
+_VIDEO_SHARE_SPARE_MIB = 1024
+
+
 def _late_encoder_pin_cap(
     pipe: Any,
     module: Any,
@@ -11732,13 +11738,14 @@ def _late_image_encoder_pin_cap(
     pipe: Any,
     module: Any,
     device: Any = None,
+    spare_mib: int = 0,
 ) -> Callable[[], int]:
     """Trim the heap first so the dropped denoiser host copy counts as free."""
     late = _late_encoder_pin_cap(pipe, module, device)
 
     def cap() -> int:
         trim_host_heap_after_load(None)
-        return max(0, late() - (_first_render_reserve_mib(pipe) << 20))
+        return max(0, late() - ((_first_render_reserve_mib(pipe) + spare_mib) << 20))
 
     return cap
 
@@ -11776,7 +11783,13 @@ def _pins_int8_later(module: Any) -> bool:
     )
 
 
-def _defer_late_denoiser_pin(pipe: Any, module: Any, device: Any, logger: Any) -> bool:
+def _defer_late_denoiser_pin(
+    pipe: Any,
+    module: Any,
+    device: Any,
+    logger: Any,
+    from_last: bool = False,
+) -> bool:
     try:
         return bool(
             _defer_pinning(
@@ -11785,11 +11798,14 @@ def _defer_late_denoiser_pin(pipe: Any, module: Any, device: Any, logger: Any) -
                 device,
                 logger,
                 fast = True,
-                byte_cap = _late_image_encoder_pin_cap(pipe, module, device),
+                byte_cap = _late_image_encoder_pin_cap(
+                    pipe, module, device, _VIDEO_SHARE_SPARE_MIB if from_last else 0
+                ),
                 skip_resident = True,
                 evicted_mib = (lambda: getattr(pipe, _ENCODE_SURPLUS_ATTR, 0))
                 if _pins_int8_later(module)
                 else None,
+                **({"from_last": True} if from_last else {}),
             )
         )
     except Exception as exc:  # noqa: BLE001 - the denoiser streams unpinned, as before
@@ -12900,10 +12916,14 @@ def _defer_pinning(
     lazy_resident: bool = False,
     skip_resident: bool = False,
     evicted_mib: Optional[Callable[[], int]] = None,
+    from_last: bool = False,
 ) -> bool:
+    """``from_last``: a capped pin takes the last groups; later clips keep the first ones on the card."""
     groups = _offload_groups(module)
     if not groups:
         return False
+    if from_last:
+        groups.reverse()
     if fast is None:
         fast = bool(getattr(pipe, _FAST_PIN_REQUEST_ATTR, False))
     fast = bool(fast) and _fast_pin_supported(device)
@@ -14661,15 +14681,24 @@ def _apply_streaming_offload(
                 if getattr(pipe, _HOST_INT8_ATTR, False)
                 else 0,
             )
-        late_prefix = (
+        late_shares = (
             defer
             and _video_late_prefix(pipe, onload, exact_defer)
             and prefetch
-            and not pin_encoders
             and not getattr(pipe, "_unsloth_small_host", None)
             and not _env_off(PARTIAL_ENCODER_PIN_ENV)
             and host_pinning_allowed(onload)
         )
+        # The denoiser is read every step, the encoder once per prompt: the denoiser takes the free RAM first.
+        late_video_dits = (
+            late_shares
+            and not pin_dits
+            and not _env_off(VIDEO_LATE_DENOISER_PIN_ENV)
+            and all(_late_denoiser_pin_enabled(m, use_stream, onload) for m in dits)
+        )
+        if late_video_dits:
+            pin_encoders = False  # what the denoiser leaves goes to the encoder's prefix
+        late_prefix = late_shares and not pin_encoders
         if late_prefix and logger is not None:
             logger.info(
                 "diffusion.memory: streamed encoders pin the prefix of their offload groups that fits the host RAM "
@@ -14751,7 +14780,9 @@ def _apply_streaming_offload(
                     onload,
                     logger,
                     fast = True,
-                    byte_cap = _late_image_encoder_pin_cap(pipe, module, onload),
+                    byte_cap = _late_image_encoder_pin_cap(
+                        pipe, module, onload, _VIDEO_SHARE_SPARE_MIB if late_video_dits else 0
+                    ),
                 )
             elif enc_defer and kwargs.get("use_stream") and kwargs.get("low_cpu_mem_usage"):
                 if pin:
@@ -14764,12 +14795,14 @@ def _apply_streaming_offload(
                 if not pin:
                     encoder_left_mib = max(0, encoder_left_mib - _module_registered_mib(module))
             elif (
-                (late_dits or later)
+                (late_dits or later or late_video_dits)
                 and offload_type == "block_level"
                 and kwargs.get("use_stream")
                 and kwargs.get("low_cpu_mem_usage")
                 and _late_denoiser_pin_enabled(module, True, onload)
-                and _defer_late_denoiser_pin(pipe, module, onload, logger)
+                and _defer_late_denoiser_pin(
+                    pipe, module, onload, logger, from_last = late_video_dits
+                )
             ):
                 deferred_dits += 1
             installed += 1
@@ -14801,8 +14834,10 @@ def _apply_streaming_offload(
             install_group_pin_wait()
             if logger is not None:
                 logger.info(
-                    "diffusion.memory: streamed denoiser groups pin the prefix that fits the host RAM free once the "
-                    "load returns"
+                    "diffusion.memory: streamed denoiser groups pin %s that fits the host RAM free once the load "
+                    "returns%s",
+                    "the share" if late_video_dits else "the prefix",
+                    ", last blocks first, before the encoders" if late_video_dits else "",
                 )
     except Exception as exc:
         raise_if_load_stopped()

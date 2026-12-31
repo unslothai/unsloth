@@ -50,6 +50,14 @@ def test_a_context_that_fits_is_kept():
     assert lp.fit_subset(_subset([4000, 4000]), 65536) == 65536
 
 
+def test_memory_for_more_chats_widens_the_pool_but_not_a_card():
+    facts = _subset([2000], ctx_mib = lambda _c: 1100)
+    assert not facts.fits_pool(8192)
+    facts = dataclasses.replace(facts, extra_mib = 100.0)
+    assert facts.fits_pool(8192) and facts.holds(8192)
+    assert not dataclasses.replace(facts, device_reserve_bytes = lambda _c: 2050 * lp.MIB).holds(8192)
+
+
 def test_a_small_card_shortens_the_context_the_pool_would_allow():
     facts = _subset([8000, 256])
     assert facts.fits_pool(65536)
@@ -146,6 +154,22 @@ def test_more_slots_win_within_the_near_share():
     plan = _slots({2: 97_000, 1: 100_000}, near_share = 0.05)
     assert (plan.choice.slots, plan.strict_slots) == (2, 1)
     assert _slots({2: 94_000, 1: 100_000}, near_share = 0.05).choice.slots == 1
+
+
+def test_a_near_share_of_zero_keeps_more_slots_at_an_equal_trimmed_context():
+    plan = _slots({2: 95_000, 1: 95_000}, near_share = 0.0)
+    assert (plan.choice.slots, plan.strict_slots) == (2, 1)
+    assert _slots({2: 94_999, 1: 95_000}, near_share = 0.0).choice.slots == 1
+
+
+def test_each_slot_count_is_priced_at_its_own_budget():
+    fits = {
+        "ctx_with_drafter": lambda _n, ctx, budget, slots, _c: ctx if budget >= 4000 * slots else 0,
+        "reach": lambda _n, budget, _s, _c: int(budget),
+    }
+    assert _slots({}, **fits).choice.slots == 2
+    wider = _slots({}, **fits, budget_at = lambda place, slots: place[2] + 4000 * (slots == 3))
+    assert (wider.choice.slots, wider.choice.reach) == (3, 12_000)
 
 
 def test_a_rounded_one_slot_fit_is_a_close_call():
