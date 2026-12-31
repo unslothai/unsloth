@@ -20,6 +20,7 @@ from auth.authentication import authenticated_via_api_key, get_current_subject
 from core.inference.video_families import (
     VIDEO_CANCELLED_MSG,
     VIDEO_NOT_LOADED_MSG,
+    detect_video_family,
 )
 import routes.video as video_routes
 from routes.video import router as video_router
@@ -34,9 +35,18 @@ def _shared_setup_1(client):
 
 def _nvfp4_not_rerouted(monkeypatch):
     """Blackwell host: explicit nvfp4 still reaches the precision gates."""
+    import types
+
     from core.inference import diffusion_nvfp4_route as nvfp4_route
+
     monkeypatch.setattr(
         nvfp4_route, "device_profile", lambda **kw: nvfp4_route.DeviceProfile("nvidia", ((10, 0),))
+    )
+    # A Mac refuses these picks for another reason first.
+    monkeypatch.setattr(
+        video_module,
+        "resolve_diffusion_device_target",
+        lambda **kw: types.SimpleNamespace(device = "cuda"),
     )
 
 
@@ -175,7 +185,7 @@ class _FakeBackend(video_module.VideoBackend):
             raise ValueError(
                 f"'{model_path}' is not a supported text-to-video model. Supported families: ltx-2."
             )
-        return object()
+        return detect_video_family("Lightricks/LTX-2")
 
     def begin_load(self, model_path, **kwargs):
         self.loaded = True
@@ -1332,6 +1342,15 @@ def test_video_download_plan_forwards_the_encoder_policy(client, monkeypatch):
     assert resp.status_code == 200
     assert seen["text_encoder_quant"] == "fp8"
     assert seen["hf_token"] == "hf_secret"
+    limits = resp.json()["video_limits"]  # before the load, and the files are not even here
+    assert [768, 512] in limits["resolution_presets"] and [512, 320] not in limits[
+        "resolution_presets"
+    ]
+    assert (limits["frame_step"], limits["frame_offset"], limits["resolution_multiple"]) == (
+        8,
+        1,
+        32,
+    )
 
 
 def test_video_download_plan_of_a_gated_repo_uses_a_managed_accounts_token(client, monkeypatch):
