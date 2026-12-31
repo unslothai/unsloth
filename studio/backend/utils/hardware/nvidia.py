@@ -958,13 +958,13 @@ def _engine_card(ordinal: int, mask: Optional[str]) -> Optional[tuple[str, int]]
     return _engine_cards[key]
 
 
-def wddm_engine_free_mib(device: str, mask: Optional[str] = None) -> Optional[int]:
-    """Free MiB on the whole card that sd.cpp calls ``device`` (CUDA0); None outside WDDM or when unknown."""
+def wddm_engine_memory_mib(device: str, mask: Optional[str] = None) -> Optional[tuple[int, int]]:
+    """(free, total) MiB of the whole card that sd.cpp calls ``device`` (CUDA0); None outside WDDM or when unknown."""
     if not _wddm_hides_others() or not device[4:].isdigit():
         return None
     card = _engine_card(int(device[4:]), mask)
     free = None if card is None else nvml_free_bytes(*card)
-    return None if free is None else free >> 20
+    return None if free is None else (free >> 20, card[1] >> 20)
 
 
 def nvml_free_bytes(uuid: Any, total_bytes: int) -> Optional[int]:

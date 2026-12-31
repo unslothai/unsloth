@@ -82,6 +82,9 @@ _AUTO_FIT_DEVICE_FREE_RE = re.compile(
 _ENGINE_KEEPS_MIB = 512
 # Short by up to this much is the desktop and a browser (up to about 1.5 GB held): sd.cpp plans alone, as before.
 _DESKTOP_SHORT_MIB = 1200
+# With the weights in RAM sd.cpp prints no plan: CUDA then counts this much of an empty card as not free (RTX 5090).
+_CUDA_KEEPS_BACK_MIB = 1616
+_BACKEND_RE = re.compile(r"\bInitializing backend: (CUDA\d+)\b")
 # Between two orders, a smaller change of the free memory is not worth reading the weights again.
 _ROOM_CHANGED_MIB = 2048
 _ROOM_SETTLE_S = 0.25
@@ -171,6 +174,9 @@ class SdCppServer:
         self._process: Optional[subprocess.Popen] = None
         self._resident_params_vram_gb: Optional[float] = None
         self._planned_free_vram_mib: dict[str, int] = {}
+        self._cuda_devices: set[str] = set()
+        # Free MiB as sd.cpp reads them, by its device name.
+        self._engine_reads_mib: dict[str, int] = {}
         # Windows: False starts sd.cpp without a limit for what other programs hold.
         self.limit_to_room = True
         # The --max-vram that this start got for other programs.
@@ -300,7 +306,7 @@ class SdCppServer:
         )
         with self._lifecycle_lock:
             self.room_cap, self._budgets_in_use = None, None
-            self._room_mib, self._idle_free_mib = {}, {}
+            self._room_mib, self._idle_free_mib, self._engine_reads_mib = {}, {}, {}
             self._card_mask = (env or {}).get("CUDA_VISIBLE_DEVICES")
             launch(extra_args = extra_args)
             cap = self._cap_for_other_programs([*(offload or []), *(extra_args or [])])
@@ -312,25 +318,27 @@ class SdCppServer:
 
     def _read_free_mib(self) -> dict[str, int]:
         """Free MiB on the whole card, by sd.cpp's device name; empty when unknown or not needed."""
-        from utils.hardware.nvidia import wddm_engine_free_mib
+        from utils.hardware.nvidia import wddm_engine_memory_mib
 
+        planned = self._planned_free_vram_mib
+        names = [name for name in planned if name.startswith("CUDA")]
         free = {}
-        for name in self._planned_free_vram_mib:
-            if name.startswith("CUDA"):
-                value = wddm_engine_free_mib(name, self._card_mask)
-                if value is None:
-                    return {}
-                free[name] = value
+        for name in names or sorted(self._cuda_devices):
+            card = wddm_engine_memory_mib(name, self._card_mask)
+            if card is None:
+                return {}
+            free[name] = card[0]
+            self._engine_reads_mib[name] = planned.get(name, card[1] - _CUDA_KEEPS_BACK_MIB)
         return free
 
     def _room_budgets(self, room: dict[str, int]) -> Optional[dict[str, int]]:
         """MiB per card that sd.cpp may plan with, or None where its own plan fits."""
-        planned = self._planned_free_vram_mib
-        if all(free >= planned[name] - _DESKTOP_SHORT_MIB for name, free in room.items()):
+        reads = self._engine_reads_mib
+        if all(free >= reads[name] - _DESKTOP_SHORT_MIB for name, free in room.items()):
             return None
         floor = GRAPH_CUT_MIN_BUDGET_BYTES >> 20
         return {
-            name: max(floor, min(free, planned[name]) - _ENGINE_KEEPS_MIB)
+            name: max(floor, min(free, reads[name]) - _ENGINE_KEEPS_MIB)
             for name, free in room.items()
         }
 
@@ -364,7 +372,7 @@ class SdCppServer:
             "sd_cpp.other_programs: --max-vram %s (free on the card, in MiB: %s; sd.cpp reads %s)",
             cap,
             room,
-            self._planned_free_vram_mib,
+            self._engine_reads_mib,
         )
         return cap
 
@@ -391,7 +399,7 @@ class SdCppServer:
             for name, free in self._room_mib.items()
         }
         self._room_mib, self._idle_free_mib = room, now
-        alone = {n: self._planned_free_vram_mib[n] - _ENGINE_KEEPS_MIB for n in room}
+        alone = {name: self._engine_reads_mib[name] - _ENGINE_KEEPS_MIB for name in room}
         budgets, used = self._room_budgets(room) or alone, self._budgets_in_use or alone
         return any(abs(budgets[name] - used[name]) >= _ROOM_CHANGED_MIB for name in budgets)
 
@@ -449,6 +457,7 @@ class SdCppServer:
         self._engine_log = EngineLog("sd-server")
         self._resident_params_vram_gb = None
         self._planned_free_vram_mib = {}
+        self._cuda_devices = set()
         self._weights_on_device = None
         self.model_dropped = False
         self._rendered = False
@@ -580,6 +589,9 @@ class SdCppServer:
                 match = _AUTO_FIT_DEVICE_FREE_RE.search(line)
                 if match is not None:
                     self._planned_free_vram_mib[match.group(1)] = int(match.group(2))
+                match = _BACKEND_RE.search(line)
+                if match is not None:
+                    self._cuda_devices.add(match.group(1))
                 match = _AUTO_FIT_MODULE_RE.search(line)
                 if match is not None:
                     same = match.group(1) == match.group(2)

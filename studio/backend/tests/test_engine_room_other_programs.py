@@ -68,10 +68,12 @@ def server(monkeypatch):
     """A server whose process only prints sd.cpp's plan; ``launches`` are the extra arguments of each start."""
     server = srv.SdCppServer("/x/sd-server")
     server.launches, server.kills, server.plan = [], [], {"CUDA0": BLIND}
+    server.backends = {"CUDA0"}
 
     def launch(_files, *, extra_args, **_kwargs):
         server.launches.append(list(extra_args or []))
         server._planned_free_vram_mib = dict(server.plan)
+        server._cuda_devices = set(server.backends)
 
     monkeypatch.setattr(server, "_launch_locked", launch)
     monkeypatch.setattr(server, "_kill_locked", lambda: server.kills.append(len(server.launches)))
@@ -100,6 +102,24 @@ def test_the_limit_is_what_is_really_free_less_the_engines_own_reserve(card, ser
     assert server.room_cap == cap and server.kills == [1]
 
 
+@pytest.mark.parametrize(
+    "free, cap", [(EMPTY, None), (EMPTY - 1400, None), (12_969, "12.16"), (3_000, "2.42")]
+)
+def test_weights_in_ram_without_a_plan_line(card, server, free, cap):
+    """``--offload-to-cpu``, the usual start without PyTorch: sd.cpp prints no plan."""
+    server.plan = {}
+    card.free[0] = free
+    assert _start(server, offload = ["--offload-to-cpu"])[1:] == (
+        [["--max-vram", cap]] if cap else []
+    )
+
+
+def test_the_device_is_read_from_the_engines_log():
+    line = "[V] Initializing backend: CUDA0 --- ggml_extend_backend.cpp:443"
+    assert srv._BACKEND_RE.search(line).group(1) == "CUDA0"
+    assert srv._BACKEND_RE.search(line.replace("CUDA0", "CPU")) is None
+
+
 def test_a_model_that_still_leaves_the_card_is_not_counted(card, server):
     card.free[0] = [9_000, EMPTY]
     assert _start(server) == [[]]
@@ -121,7 +141,7 @@ def test_no_limit(card, server, monkeypatch, why):
     elif why == "budget flag off":
         monkeypatch.setenv(GRAPH_CUT_EXPLICIT_BUDGET_ENV, "0")
     elif why == "vulkan":
-        server.plan = {"Vulkan0": BLIND}
+        server.plan, server.backends = {"Vulkan0": BLIND}, set()
     elif why == "no nvml":
         monkeypatch.setattr(nv, "nvml_free_bytes", lambda *_a: None)
     else:
