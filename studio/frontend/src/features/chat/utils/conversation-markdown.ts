@@ -486,7 +486,7 @@ export function contentBlocksToMarkdownBlocks(
           : typeof p.text === "string"
             ? p.text
             : "";
-      if (thinkText) blocks.push({ kind: "thinking", text: thinkText });
+      if (thinkText) blocks.push({ kind: "thinking", text: exportText(thinkText) });
     } else if (p.type === "tool-call") {
       const toolName = typeof p.toolName === "string" ? p.toolName : "unknown";
       blocks.push({
