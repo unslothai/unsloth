@@ -13196,13 +13196,11 @@ def _narrow_regex_leaf_targets(model, before, peft_config):
         peft_config.target_modules = narrowed
 
 
-# Transformers 4 has one Linear per expert, "...experts.3.up_proj"; Transformers 5 one stack for all of them.
 _NUMBERED_EXPERT = re.compile(r"(.*\bexperts)\.(\d+)\.([^.]+)\.(lora_[AB])\.weight")
 _PEFT_PREFIX = "base_model.model."
 
 
 def _adapter_tensor_shapes(source, hub_kwargs):
-    """{name: shape} of the saved adapter in a folder or on the Hub; the weights themselves are not read."""
     subfolder = hub_kwargs.get("subfolder")
     folder = os.path.join(source, subfolder) if subfolder else source
     for file in ("adapter_model.safetensors", "adapter_model.bin"):
@@ -13212,9 +13210,7 @@ def _adapter_tensor_shapes(source, hub_kwargs):
                 continue
             from huggingface_hub import hf_hub_download
             try:
-                path = hf_hub_download(
-                    source, file, **hub_kwargs
-                )  # the load that follows needs this file too
+                path = hf_hub_download(source, file, **hub_kwargs)
             except Exception:
                 continue  # not this file, or no network: then the load itself reports it
         if file.endswith(".bin"):
@@ -13231,7 +13227,6 @@ def _adapter_tensor_shapes(source, hub_kwargs):
 
 
 def _remember_adapter_source():
-    """A config read from a saved adapter keeps where it came from, so that a conversion can look at the weights."""
     from peft.config import PeftConfigMixin
 
     original = PeftConfigMixin.from_pretrained.__func__
@@ -13258,7 +13253,6 @@ def _remember_adapter_source():
 
 
 def _expert_stacks(model):
-    """{module holding stacked expert weights: {weight name: shape}}"""
     stacks = {}
     for name, module in model.named_modules():
         name = name.replace(".base_layer", "")
@@ -13273,7 +13267,6 @@ def _expert_stacks(model):
 
 
 def _numbered_expert_shapes(peft_config, model):
-    """{experts module: {index: {tensor: shape}}} of a saved adapter with one LoRA per expert, if the model has stacks."""
     # Read once and dropped: it may hold a Hub token, and the config is pickled with the model.
     source = vars(peft_config).pop("_unsloth_adapter_source", None)
     if (
@@ -13291,7 +13284,6 @@ def _numbered_expert_shapes(peft_config, model):
 
 
 def _numbered_expert_lora(twc, peft_config, model):
-    """{(experts module, stack): (rank, alpha)} for an adapter that was saved with one LoRA per expert, else {}."""
     blocks = _numbered_expert_shapes(peft_config, model)
     if not blocks:
         return {}
@@ -13326,7 +13318,6 @@ def _numbered_expert_lora(twc, peft_config, model):
     )
     found = {}
     for experts in blocks.values():
-        # One expert shows where PEFT's own weight conversion puts this block, and with which rank.
         saved = experts[min(experts)]
         scales = ranks_and_scales(saved)
         if any(ranks_and_scales(other) != scales for other in experts.values()):
@@ -13362,16 +13353,13 @@ def _numbered_expert_lora(twc, peft_config, model):
 
 
 def _retarget_numbered_experts(peft_config, model, found):
-    """Point a config saved with one LoRA per expert at the stacks its weights are converted to, at their scale."""
     from peft.utils.other import get_pattern_key
 
     every = {(owner, key) for owner, weights in _expert_stacks(model).items() for key in weights}
     parameters = set(peft_config.target_parameters or ())
     for stack in sorted({stack for _, stack in found}):
         mine = {owner: value for (owner, key), value in found.items() if key == stack}
-        inside = {
-            re.split(r"\.\d+\.", owner)[-1] for owner in mine
-        }  # "mlp.experts", as get_peft_model names it
+        inside = {re.split(r"\.\d+\.", owner)[-1] for owner in mine}
         short = f"{sorted(inside)[0]}.{stack}"
         whole = len(mine) == sum(key == stack for _, key in every)
         if whole and len(inside) == len(set(mine.values())) == 1:
@@ -13391,7 +13379,7 @@ def _retarget_numbered_experts(peft_config, model, found):
                 key = get_pattern_key(patterns.keys(), name)
                 if patterns.get(key, getattr(peft_config, default)) != value[i]:
                     if target == short and key == rf".*\.{re.escape(stack)}":
-                        pattern = key  # PEFT's own entry for this stack
+                        pattern = key
                     elif get_pattern_key(sorted([*patterns, pattern]), name) != pattern:
                         pattern = f"(){pattern}"  # matches the same and sorts before the others
                     fresh[pattern] = value[i]
@@ -13413,7 +13401,6 @@ def _peft_loads_numbered_experts():
 
 
 def _patch_peft_refuse_numbered_experts():
-    """PEFT before 0.19.1 cannot put one LoRA per expert on a stack: say so on every way to load an adapter."""
     from peft.tuners.tuners_utils import BaseTuner
 
     original = BaseTuner.inject_adapter
@@ -13436,7 +13423,6 @@ def _patch_peft_refuse_numbered_experts():
 
 
 def _patch_peft_expert_updates_must_fit():
-    """Stop when trained experts of a Transformers 4 adapter find no place: the model would answer without them."""
     try:
         import peft
         from peft.utils import save_and_load
@@ -13499,14 +13485,13 @@ def _patch_peft_expert_updates_must_fit():
 
 
 def patch_peft_numbered_expert_adapters():
-    """An adapter saved with one LoRA per MoE expert (Transformers 4) keeps its expert updates on Transformers 5."""
     if importlib.util.find_spec("peft") is None:
         return
     try:
         if int(importlib_version("transformers").split(".")[0]) < 5:
             return
         if os.environ.get("UNSLOTH_CONVERT_OLD_EXPERT_LORA", "1") == "0":
-            return  # as before: what does not fit is left out with a warning
+            return
         _remember_adapter_source()
         _patch_peft_refuse_numbered_experts()
         _patch_peft_expert_updates_must_fit()

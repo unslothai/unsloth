@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A LoRA saved with one adapter per MoE expert (Transformers 4) keeps its expert updates on Transformers 5."""
-
 import importlib.util
 import json
 import re
@@ -25,7 +23,7 @@ from safetensors.torch import load_file, save_file
 STACKED = Version(transformers.__version__).major >= 5
 try:
     from peft.utils import transformers_weight_conversion as twc
-except (ImportError, AttributeError):  # PEFT before 0.19, or Transformers 4
+except (ImportError, AttributeError):
     twc = None
 CONVERTS = twc is not None
 if STACKED and Version(peft.__version__) == Version("0.19.0"):
@@ -84,7 +82,6 @@ FAMILIES = {
 
 @pytest.fixture(autouse = True)
 def fixes(monkeypatch):
-    """import_fixes.py of this tree, applied to PEFT for one test."""
     if CONVERTS:
         for name in (
             "convert_peft_config_for_transformers",
@@ -132,7 +129,6 @@ def _model(family):
 
 
 def _old_linears(family):
-    """{name: (out, in)} of the Linears that Transformers 4 has in the attention and MLPs of this model."""
     config = _model(family).config
     hidden, dense = config.hidden_size, config.intermediate_size
     width = getattr(config, "moe_intermediate_size", None) or dense
@@ -167,7 +163,6 @@ def _adapter(
     skip = lambda name: False,
     **config,
 ):
-    """An adapter folder as Transformers 4 writes it; returns {module: update}."""
     names = ("q_proj", "w1", "w2", "w3") if family == "Mixtral" else NAMES
     if targets is None:
         targets = _written_by_unsloth(names, "block_sparse_moe" if family == "Mixtral" else "mlp")
@@ -198,7 +193,6 @@ def _adapter(
 
 
 def _live_updates(model, adapter = None):
-    """{module, one entry per expert: update} of what the model computes with."""
     out = {}
     base = model.get_base_model() if isinstance(model, PeftModel) else model
     for name, layer in base.named_modules():
@@ -244,7 +238,6 @@ def _open(model, folder, **kwargs):
 
 
 def _refused_without_conversion(load):
-    """PEFT before 0.19 cannot put per-expert LoRA on stacks: that has to be an error."""
     if CONVERTS or not STACKED:
         return False
     with pytest.raises(RuntimeError, match = "pip install --upgrade peft"):
@@ -408,16 +401,13 @@ def test_adapters_of_transformers_5_and_new_regexes_stay_as_they_are(tmp_path, m
     want = _live_updates(model)
     model.save_pretrained(tmp_path)
     before = _as_dict(PeftConfig.from_pretrained(tmp_path))
-    monkeypatch.setattr(
-        fixes, "_retarget_numbered_experts", None, raising = False
-    )  # must not be reached
+    monkeypatch.setattr(fixes, "_retarget_numbered_experts", None, raising = False)
     again = _open(_model("Olmoe"), tmp_path)
     after = _as_dict(again.peft_config["default"])
     assert {k: before[k] for k in before if k != "inference_mode"} == {
         k: after[k] for k in after if k != "inference_mode"
     }
     _assert_same(_live_updates(again), want)
-    # A regex for a new LoRA is no saved adapter, even when it would match one Linear per expert.
     fresh = get_peft_model(_model("Olmoe"), LoraConfig(r = R, target_modules = TARGETS["own_regex"]))
     assert {name.rpartition(".")[2] for name in _live_updates(fresh)} == {"q_proj"}
 
