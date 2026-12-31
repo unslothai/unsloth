@@ -5,6 +5,7 @@ import re
 
 import pytest
 import torch
+from packaging.version import Version
 from safetensors.torch import load_file, save_file
 
 transformers = pytest.importorskip("transformers")
@@ -175,6 +176,80 @@ def _names_the_other_tower(folder):
     tower = re.escape((WRAPPED if WRAPPED in saved else ".vision_tower.encoder.")[1:])
     targets = rf".*(?:{tower}|language_model\.).*(?:q_proj|v_proj)"
     _change_config(folder, target_modules = targets).save_pretrained(folder)
+
+
+def _auto_saved(
+    folder,
+    family = "llava",
+    **kwargs,
+):
+    _vision_model(family).save_pretrained(folder / "base")
+    auto = transformers.AutoModelForImageTextToText
+    model = auto.from_pretrained(folder / "base")
+    (folder / "lora").mkdir()
+    trained = _saved(folder / "lora", model, _config(**kwargs), _other_names)
+    want = {k.removeprefix("base_model.model."): v for k, v in _updates(trained).items()}
+    return auto, folder / "base", folder / "lora", want
+
+
+def _same_updates(
+    loaded,
+    want,
+    adapter = "default",
+):
+    got = {
+        k.replace(".default", f".{adapter}"): v
+        for k, v in _updates(loaded).items()
+        if f".{adapter}" in k
+    }
+    want = {k.replace(".default", f".{adapter}"): v for k, v in want.items()}
+    assert got.keys() == want.keys()
+    for name, weight in want.items():
+        assert torch.equal(got[name], weight.to(got[name].dtype)), name
+
+
+@pytest.mark.parametrize("use_dora", [False, True])
+@pytest.mark.parametrize("family", ["llava", "llava_next"])
+def test_auto_model_keeps_the_updates_of_renamed_layers(tmp_path, family, use_dora):
+    auto, _, lora, want = _auto_saved(tmp_path, family, use_dora = use_dora)
+    _same_updates(auto.from_pretrained(lora), want)
+
+
+@pytest.mark.parametrize("way", ["file", "tensors", "bin"])
+def test_load_adapter_keeps_the_updates_of_renamed_layers(tmp_path, way):
+    from transformers.integrations import peft as integration
+
+    if Version(peft.__version__) < Version(getattr(integration, "MIN_PEFT_VERSION", "0")):
+        pytest.skip("Transformers adds no adapter with this PEFT")
+    auto, base, lora, want = _auto_saved(tmp_path)
+    model = auto.from_pretrained(base, dtype = torch.bfloat16)
+    model.add_adapter(peft.LoraConfig(r = 1, target_modules = ["q_proj"]), adapter_name = "first")
+    first = {k: v.clone() for k, v in _updates(model).items()}
+    file = lora / "adapter_model.safetensors"
+    if way == "tensors":
+        config = peft.PeftConfig.from_pretrained(lora)
+        model.load_adapter(
+            adapter_state_dict = load_file(file), peft_config = config, adapter_name = "second"
+        )
+    else:
+        if way == "bin":
+            torch.save(load_file(file), lora / "adapter_model.bin")
+            file.unlink()
+        five = Version(transformers.__version__).major >= 5
+        more = dict(use_safetensors = False) if way == "bin" and five else {}
+        model.load_adapter(str(lora), adapter_name = "second", **more)
+    _same_updates(model, want, "second")
+    after = _updates(model)
+    assert all(torch.equal(after[name], weight) for name, weight in first.items())
+    dtypes = {v.dtype for k, v in after.items() if ".second" in k}
+    assert len(dtypes) == 1
+
+
+def test_auto_model_leaves_excluded_layers_without_lora(tmp_path):
+    exclude = r"model\.language_model\..*"
+    auto, _, lora, want = _auto_saved(tmp_path, exclude_modules = exclude)
+    _change_config(lora, exclude_modules = r"(?:language_model)(?:\..*)?").save_pretrained(lora)
+    _same_updates(auto.from_pretrained(lora), want)
 
 
 def test_an_update_without_a_place_stops_the_load(tmp_path):

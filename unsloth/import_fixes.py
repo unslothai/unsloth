@@ -17306,6 +17306,22 @@ def fix_transformers_lora_of_a_bare_encoder():
     setattr(integration, name, build_peft_weight_mapping)
 
 
+@contextlib.contextmanager
+def _open_adapter_tensors(source):
+    """(names, shape of a name, tensor of a name) of an adapter file or a state dict."""
+    if isinstance(source, dict):
+        tensors = source
+    elif str(source).endswith(".safetensors"):
+        from safetensors import safe_open
+        with safe_open(str(source), framework = "pt") as file:
+            yield list(file.keys()), lambda n: tuple(file.get_slice(n).get_shape()), file.get_tensor
+        return
+    else:
+        import torch
+        tensors = torch.load(source, map_location = "cpu", weights_only = True)
+    yield list(tensors), lambda name: tuple(tensors[name].shape), tensors.__getitem__
+
+
 def fix_transformers_adapter_tensor_names():
     """AutoModel on a LoRA folder skips DoRA magnitudes, and some versions also modules_to_save and token rows."""
     if importlib.util.find_spec("peft") is None:
@@ -17367,6 +17383,52 @@ def fix_transformers_adapter_tensor_names():
             if not known.intersection(entry.source_patterns):
                 mapping.append(entry)
 
+    def place_renamed_layers(model, adapter, given, info):
+        """A layer that another Transformers version names differently is both unexpected and missing."""
+        import torch
+
+        def saved_name(name):
+            match = _ADAPTER_TENSOR.fullmatch(name)
+            if match is None:
+                return None
+            path, tensor, rest = match.groups()
+            rest = "" if "magnitude" in tensor else rest.removeprefix(f".{adapter}")
+            return f"{path}.{tensor}{rest}"
+
+        unexpected = {_layer_across_versions(n) for n in map(saved_name, info.unexpected_keys) if n}
+        live = {
+            saved_name(name): name
+            for name in info.missing_keys
+            if (match := _ADAPTER_TENSOR.fullmatch(name))
+            and f"{match[3]}.".startswith(f".{adapter}.")
+        }
+        if not live:
+            return
+        placed = {}
+        weights = dict(model.named_parameters()) if unexpected else {}
+        for source in [given.get("state_dict"), *(given.get("checkpoint_files") or ())]:
+            if not unexpected or not source:
+                continue
+            with _open_adapter_tensors(source) as (names, shape, read):
+                lost = [n for n in names if _layer_across_versions(n) in unexpected]
+                renamed = _renamed_adapter_layers(
+                    lost, live, (shape, lambda name: tuple(weights[live[name]].shape))
+                )
+                with torch.no_grad():
+                    for saved, name in renamed.items():
+                        weights[live[name]].copy_(read(saved))
+                        placed[live[name]] = _layer_across_versions(saved)
+        info.missing_keys = {name for name in info.missing_keys if name not in placed}
+        done = set(placed.values())
+        info.unexpected_keys = {
+            name
+            for name in info.unexpected_keys
+            if (saved := saved_name(name)) is None or _layer_across_versions(saved) not in done
+        }
+        missing = list(info.missing_keys)
+        _drop_excluded_layers(model, adapter, missing)
+        info.missing_keys = set(missing)
+
     loading = threading.local()
 
     # The names are known once the adapter is in the model, which is right before this call.
@@ -17379,7 +17441,10 @@ def fix_transformers_adapter_tensor_names():
             mapping = getattr(given.get("load_config"), "weight_mapping", None)
             if isinstance(mapping, list):
                 add_names(given["model"], adapter, mapping)
-        return load.__func__(*args, **kwargs)
+        result = load.__func__(*args, **kwargs)
+        if adapter is not None:
+            place_renamed_layers(given["model"], adapter, given, result[0])
+        return result
 
     @functools.wraps(original)
     def load_adapter(self, *args, **kwargs):
