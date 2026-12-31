@@ -2193,8 +2193,10 @@ _EXTRAS_KEEP_S = 60.0
 _extras_inflight: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
-def _snapshot_engram_repo(path: str) -> Optional[tuple[str, bool]]:
-    """(repo, whether the last Hub answer names every table on disk) of a cached snapshot path."""
+def _snapshot_engram_repo(path: str, variants) -> Optional[tuple[str, bool]]:
+    """(repo, whether the last Hub answer names every table and split quant on disk) of a path."""
+    from hub.utils.gguf_lookup_tables import shard_names
+
     found = _hub_snapshot_of(path) if is_local_path(path) else None
     # The remembered answer is the installation's; the account may not have access to the repo.
     if found is None or account_access.managed_account():
@@ -2205,8 +2207,13 @@ def _snapshot_engram_repo(path: str) -> Optional[tuple[str, bool]]:
         for t in cached_engram_tables(Path(snapshot))
     }
     remembered = remembered_listing(repo_id)
-    named = {t.precision for t in remembered[0]} if remembered else set()
-    return (repo_id, on_disk <= named) if on_disk else None
+    if not on_disk:
+        return None
+    if remembered is None:
+        return repo_id, False
+    tables, own_by_quant = remembered
+    split = {v.quant.lower() for v in variants if v.quant and len(shard_names(v.filename)) > 1}
+    return repo_id, on_disk <= {t.precision for t in tables} and split <= own_by_quant.keys()
 
 
 async def _with_snapshot_engram(
@@ -2214,7 +2221,7 @@ async def _with_snapshot_engram(
 ) -> "VariantsAnswer":
     """A download made outside the app can hold tables no listing has named yet."""
     try:
-        found = await _details_thread(_snapshot_engram_repo, repo_id)
+        found = await _details_thread(_snapshot_engram_repo, repo_id, answer.response.variants)
         if found is None:
             return answer
         hub_repo, listed = found

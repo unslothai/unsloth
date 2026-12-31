@@ -701,7 +701,9 @@ class TestListing:
         assert gv._all_shards_cached("Org/M-GGUF", first, str(swapped)) is False
         assert gv._all_shards_cached("Org/M-GGUF", first, str(whole)) is True
 
-    @pytest.mark.parametrize("seen_online", ["never", "before the table", "with the table"])
+    @pytest.mark.parametrize(
+        "seen_online", ["never", "before the table", "before the quant", "since"]
+    )
     def test_a_model_in_another_cache_offers_the_tables_it_can_load(
         self, repo, monkeypatch, tmp_path, seen_online
     ):
@@ -712,9 +714,12 @@ class TestListing:
 
         if seen_online != "never":
             self._row()
-        if seen_online == "before the table":
+        if seen_online.startswith("before"):
             tables_then, own_then = et.remembered_listing("Org/M-GGUF")
-            tables_then = [t for t in tables_then if t.precision == "IQ4_NL"]
+            if seen_online == "before the table":
+                tables_then = [t for t in tables_then if t.precision == "IQ4_NL"]
+            else:
+                own_then = {}
             et.remember_listing("Org/M-GGUF", tables_then, own_then)
         other = tmp_path / "other" / "models--Org--M-GGUF" / "snapshots" / ("f" * 40)
         first, second, own = self.SHARDS
