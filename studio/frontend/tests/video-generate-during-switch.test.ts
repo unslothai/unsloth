@@ -15,7 +15,7 @@ type Scope = Record<string, any>;
 const PATH = "features/video/video-page.tsx";
 const PAGE = readSrc(PATH);
 const WANTED = [
-  "holdForLoad", "releaseLoad", "revertPick", "dropResidentState", "abandonPick", "releaseHiddenPick", "beginPick", "runStagedLoad", "planLoad", "loadOrStage",
+  "holdForLoad", "releaseLoad", "returnToCloud", "revertPick", "dropResidentState", "abandonPick", "releaseHiddenPick", "beginPick", "runStagedLoad", "planLoad", "loadOrStage",
   "loadGgufRepoPick", "handleReapply", "switchingModel", "runHeld",
 ];
 

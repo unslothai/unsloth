@@ -1364,9 +1364,12 @@ function VideoGenerator({
     cloudBeforePick.current = generator || (quantRevert.current ? cloudBeforePick.current : "");
     setGenerator("");
   }, [generator, setGenerator]);
-  const revertPick = useCallback((r: PickRevert) => {
+  const returnToCloud = useCallback(() => {
     if (cloudBeforePick.current) setGenerator(cloudBeforePick.current);
     cloudBeforePick.current = "";
+  }, [setGenerator]);
+  const revertPick = useCallback((r: PickRevert) => {
+    returnToCloud();
     setQuant(r.prev);
     setPickOnTrial(false);
     if (restoredClip.current) restoredClip.current.step = "waiting";
@@ -1384,7 +1387,7 @@ function VideoGenerator({
     dismissModelSettings("video");
     r.releaseRecipeClaim?.();
     r.releaseRecipeClaim = undefined;
-  }, [setGenerator]);
+  }, [returnToCloud]);
   const [pendingModelDefaults, setPendingModelDefaults] = useState<{
     steps: number;
     guidance: number;
@@ -3544,7 +3547,7 @@ function VideoGenerator({
         if (quantRevert.current === revert) {
           revertPick(revert);
           quantRevert.current = null;
-        }
+        } else if (quantRevert.current === null) returnToCloud();
       };
       const started = await runGgufRepoPick({
         isCurrent,
@@ -3570,7 +3573,7 @@ function VideoGenerator({
       if (!started && pickGuard.isLatest(token)) giveBack();
       return started;
     },
-    [applyVideoModelDefaults, guidance, holdForLoad, loadOrStage, pickGuard, quant, releaseLoad, revertPick, steps],
+    [applyVideoModelDefaults, guidance, holdForLoad, loadOrStage, pickGuard, quant, releaseLoad, returnToCloud, revertPick, steps],
   );
 
   const abandonPick = useCallback(() => {

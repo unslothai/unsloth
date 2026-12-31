@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { clipLorasNotLoaded } from "../src/features/video/video-lora.ts";
+import { runGgufRepoPick } from "../src/lib/diffusion-gguf-pick.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { effect, handler } from "./helpers/page-code.ts";
 
@@ -58,8 +59,10 @@ test("a pick taken back before its load gives the cloud model back", () => {
     assert.equal(generator, "");
     if (started) cloudBeforePick.current = "";
     handler<(revert: object) => void>(PAGE, "revertPick", {
-      cloudBeforePick,
-      setGenerator: (id: string) => (generator = id),
+      returnToCloud: handler(PAGE, "returnToCloud", {
+        cloudBeforePick,
+        setGenerator: (id: string) => (generator = id),
+      }),
       restoredClip: { current: null },
       pickRecipeSuperseded: { current: () => true },
     })({ prev: null });
@@ -142,5 +145,21 @@ test("Restyle's refusal is not replaced by why the job before it failed", async 
       setError: (text: string) => (error = text),
     })();
     assert.equal(error, shown);
+  }
+});
+
+test("a file name that cannot be found gives the cloud model back", async () => {
+  for (const newer of [false, true]) {
+    let returned = 0;
+    await handler<(repo: string, quant: null) => Promise<boolean>>(PAGE, "loadGgufRepoPick", {
+      pickGuard: { claim: () => 1, holds: () => !newer, isLatest: () => !newer },
+      isMounted: { current: true },
+      quantRevert: { current: null },
+      modelSelectionAction: "load",
+      runGgufRepoPick,
+      resolveDiffusionGgufFilename: async () => null,
+      returnToCloud: () => (returned += 1),
+    })("org/new-GGUF", null);
+    assert.equal(returned > 0, !newer);
   }
 });
