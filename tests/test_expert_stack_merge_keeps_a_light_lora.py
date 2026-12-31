@@ -201,7 +201,7 @@ def test_a_few_experts_at_a_time_give_the_same_stack(monkeypatch, kind, size, sa
     with monkeypatch.context() as patch:
         patch.setattr(lora_merge, "_merge_stack_in_parts", lambda *args: False)
         whole.merge_and_unload(safe_merge = safe_merge)
-    for experts in (1, 3, EXPERTS):  # 3: the last part is smaller
+    for experts in (1, 3, EXPERTS):
         monkeypatch.setattr(lora_merge, "_PART_ELEMENTS", experts * ROWS * COLUMNS)
         model, parts, _, _ = _lora(kind, size)
         monkeypatch.setattr(lora_merge, "_float32_stack", None)
@@ -236,7 +236,6 @@ def test_only_a_first_part_unlike_the_rest_costs_a_second_pass(
 
     for in_parts in (False, True):
         model, wrapper, _, _ = _lora("bfloat16", size)
-        # Rounding to nearest keeps a LoRA that is large beside the weights.
         wrapper.get_base_layer().down_proj.data[0] *= first_weight
         wrapper.lora_A["default"].weight.data[:8] *= first_lora
         if in_parts:
@@ -274,7 +273,7 @@ def test_a_final_merge_never_holds_a_float32_stack(monkeypatch):
     with Sizes():
         model.merge_and_unload()
     assert wrapper.merged_adapters == ["default"]
-    assert max(sizes) == ROWS * COLUMNS  # one expert of four
+    assert max(sizes) == ROWS * COLUMNS
 
 
 def test_two_adapters_a_few_experts_at_a_time(monkeypatch):
@@ -313,9 +312,7 @@ def test_without_room_for_the_second_part_the_whole_stack_merges_once(monkeypatc
         return plain(wrapper, adapter, start, *args)
 
     def float32_stack(experts, name):
-        if (
-            experts._parameters[name].dtype != torch.float32
-        ):  # a nested patch sees the float32 stack
+        if experts._parameters[name].dtype != torch.float32:
             tries.append(experts._parameters[name] is before)
         return whole(experts, name)
 

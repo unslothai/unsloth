@@ -373,7 +373,7 @@ def _delta_slice(
     stop,
     dtype = None,
 ):
-    """Must be bit identical to get_delta_weight(adapter)[start:stop]. `dtype`: in place of the stack's own."""
+    """Must be bit identical to get_delta_weight(adapter)[start:stop] up to the dtype cast."""
     if not _sliceable_delta(wrapper):
         return wrapper.get_delta_weight(adapter)[start:stop]
     num = int(wrapper.num_experts)

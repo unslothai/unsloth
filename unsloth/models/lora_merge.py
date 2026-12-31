@@ -245,13 +245,11 @@ def _float32_stack(experts, name):
     return param, dtype
 
 
-# Weights in float32 at a time: 64 MiB.
 _PART_ELEMENTS = 1 << 24
 
 
 @torch.no_grad()
 def _merge_stack_in_parts(wrapper, experts, name, key, adapters, safe_merge):
-    """Base + LoRA with one rounding, a few experts at a time; False if this stack or its LoRA needs the whole."""
     from ._qat_lora_merged_experts import (
         _delta_shape,
         _delta_slice,
@@ -298,16 +296,14 @@ def _merge_stack_in_parts(wrapper, experts, name, key, adapters, safe_merge):
             part = part.view(-1, rows, cols)
         out[start : start + step] = part
 
-    # The same rows as `sample_rows` of the whole stack decide the rounding; those of the first part foretell it.
-    out = torch.empty_like(
-        base, memory_format = torch.contiguous_format
-    )  # safetensors saves no other
+    # Same rows as `sample_rows` on the whole stack; the first part's rows foretell the rounding.
+    out = torch.empty_like(base, memory_format = torch.contiguous_format)
     every = max(1, experts_count * rows // _SAMPLE_ROWS)
     before, after = [], []
     for start, part in merged_parts():
         picked = slice(-start * rows % every, None, every)
         before.append(base[start : start + step].flatten(0, 1)[picked].float())
-        after.append(part.flatten(0, 1)[picked].clone())  # not a view, which would keep the part
+        after.append(part.flatten(0, 1)[picked].clone())  # a view would keep the whole part alive
         if start == 0:
             chance = not nearest_keeps_16bit(before[0], after[0], dtype)
         keep(start, part)
