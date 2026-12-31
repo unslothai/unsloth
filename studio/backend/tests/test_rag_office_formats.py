@@ -1098,6 +1098,9 @@ def test_pptx_reads_chart_titles_and_cached_data(tmp_path, cat, val):
             ("2024-01-01 18:00:00", "2024-06-01"),
             id = "scatter-x",
         ),
+        pytest.param("", "cat", "0.0%", ("0.125", "0.25"), ("12.5%", "25.0%"), id = "percent"),
+        pytest.param("", "xVal", "0%", ("0.285", "-0.5"), ("29%", "-50%"), id = "scatter-percent"),
+        pytest.param("", "cat", r"0\%", ("0.5", "2"), ("0.5", "2"), id = "escaped-percent"),
         pytest.param("", "cat", "h:mm", ("0.5", "0.75"), ("12:00:00", "18:00:00"), id = "time"),
         pytest.param("", "cat", "[h]:mm", ("1.5", "1e304"), ("36:00:00", "1e+304"), id = "duration"),
         pytest.param(
@@ -1133,9 +1136,7 @@ def test_pptx_reads_chart_titles_and_cached_data(tmp_path, cat, val):
         pytest.param("", "yVal", "[h]:mm", ("1.5", "2"), ("1.5", "2"), id = "scatter-y-stays-raw"),
     ],
 )
-def test_chart_formats_date_marked_numeric_categories(
-    date_system, field, num_format, serials, expected
-):
+def test_chart_formats_numeric_categories(date_system, field, num_format, serials, expected):
     scatter = field in ("xVal", "yVal")
     category, value = ("xVal", "yVal") if scatter else ("cat", "val")
     chart = "scatterChart" if scatter else "lineChart"
