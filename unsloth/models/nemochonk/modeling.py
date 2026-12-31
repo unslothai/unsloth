@@ -18,7 +18,7 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 
 from ..deepseek_v41.indexer_score import indexer_row_ranges, indexer_score, lowest_index_topk
 from ..deepseek_v41.modeling import fp32_linear, sequence_segments
-from ..deepseek_v41.packed_experts import stack_put_on_disk
+from ..deepseek_v41.packed_experts import packed_experts_load_pre_hook, stack_put_on_disk
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
 from .configuration import NemoChonkConfig
@@ -528,24 +528,7 @@ class NemoChonkExperts(nn.Module):
                 self.register_parameter(f"{name}_{kind}", raw)
         if packed:
             self._register_state_dict_hook(_packed_state_dict_hook)
-
-    def _load_from_state_dict(self, state_dict, prefix, meta, strict, missing, *args):
-        """A loaded model takes the names its own state_dict gives: TRL's reference model is filled this way."""
-        filled = set()
-        for name in ("gate_up", "down"):
-            param = self._parameters.get(f"{name}_proj")
-            keys = [f"{prefix}{name}_{kind}" for kind in ("blocks", "scales")]
-            old = (getattr(param, "data", None), getattr(param, "mxfp4_scales", None))
-            if old[1] is None or any(key not in state_dict for key in keys):
-                continue
-            if any(state_dict[key].shape != tensor.shape for key, tensor in zip(keys, old)):
-                continue  # reported as missing and unexpected keys
-            with torch.no_grad():
-                for key, tensor in zip(keys, old):
-                    tensor.copy_(state_dict.pop(key))
-            filled.add(f"{prefix}{name}_proj")
-        super()._load_from_state_dict(state_dict, prefix, meta, strict, missing, *args)
-        missing[:] = [key for key in missing if key not in filled]
+            self._register_load_state_dict_pre_hook(packed_experts_load_pre_hook, with_module = True)
 
     def finalize_packed(self):
         if not any(f"{name}_blocks" in self._parameters for name in ("gate_up", "down")):
