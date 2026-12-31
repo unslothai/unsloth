@@ -120,6 +120,10 @@ ALL = (
     "LLAMA_MOE_EXPERTS_AT",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "LLAMA_MOE_EXPERTS_AT",
+    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+    "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
     "LLAMA_MOE_PROMPT_JOIN",
     "LLAMA_KV_LEND_KEEP",
     "LLAMA_KV_LEND_KEEP",
@@ -4639,6 +4643,80 @@ def test_no_groups_of_6144_tokens_where_untimed(tmp_path, linux, case):
 @pytest.mark.parametrize("name", [*WIDE_GROUPS][1:])
 def test_a_user_value_keeps_today_s_groups(tmp_path, linux, name):
     assert _wide_groups(tmp_path, env = {name: "7"}) == {name: "7"}
+
+
+MAPPED = "LLAMA_MOE_PROMPT_CHAIN_MAPPED"
+MAPPED_CARDS = (86, 120)
+MAPPED_SETS = {CHAIN: "1", MAPPED: "1", EXPERTS_AT: "1", LAYER: "1", WHOLE_MAX: "0.10"}
+SMALL_RAM_CHAT = [
+    *("-m", Q4_GGUF, *CACHE, "--ubatch-size", "1536", "--batch-size", "3072"),
+    *("-c", "65536", "--parallel", "1", *Q8, *MTP),
+]
+
+
+def _mapped_prompts(
+    tmp_path,
+    args = SMALL_RAM_CHAT,
+    *,
+    lacks = "",
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {
+        "arch": "qwen4exp",
+        "cuda_sm": 86,
+        "gpu_free_mib": (11905,),
+        "link_gbps": 31.5,
+        **kw,
+        "env": {**LENDS, "LLAMA_KV_LEND": "8192", "LLAMA_KV_LEND_KEEP": "2", **kw.get("env", {})},
+    }
+    libs = {"libllama.so.1.1.1": tuple(x for x in MAPPED_SETS if x != lacks)}
+    env = _run(_build(at, libs), args, **kw)[1]
+    return {k: v for k, v in env.items() if k in MAPPED_SETS}
+
+
+def test_a_12_gb_card_reads_prompts_faster_from_a_mapped_file(tmp_path, linux, monkeypatch):
+    for sm in MAPPED_CARDS:
+        assert _mapped_prompts(tmp_path, cuda_sm = sm) == MAPPED_SETS
+    assert _mapped_prompts(tmp_path, [*SMALL_RAM_CHAT, "--load-mode", "mmap"]) == MAPPED_SETS
+    for off in ("0", "off"):
+        with monkeypatch.context() as m:
+            m.setenv("UNSLOTH_MOE_PROMPT_CHAIN", off)
+            assert _mapped_prompts(tmp_path) == {}
+    assert _mapped_prompts(tmp_path, env = {MAPPED: "0"}) == {MAPPED: "0"}
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _mapped_prompts(tmp_path) == {}
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert _mapped_prompts(tmp_path) == {}
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"lacks": MAPPED},
+        {"cuda_sm": 75},
+        {"cuda_sm": 89},
+        {"cuda_sm": None},
+        {"link_gbps": 7.88},
+        {"link_gbps": None},
+        {"gpu_free_mib": (10000,)},
+        {"gpu_free_mib": (15900,)},
+        {"gpu_free_mib": (11905, 11905), "n_gpus": 2},
+        {"env": {"LLAMA_MOE_CACHE_DEVICE": "0"}},
+        {"env": {"LLAMA_KV_LEND": "0"}},
+        {"env": {POOL: "192"}},
+        {"args": [*SMALL_RAM_CHAT, "--mlock"]},
+        {"args": [*SMALL_RAM_CHAT, "--load-mode", "dio"]},
+        {"args": [*SMALL_RAM_CHAT, "--moe-cache-mib", "0"]},
+        {"args": [*SMALL_RAM_CHAT, "--moe-cache-mib", "4096"]},
+        {"args": [*SMALL_RAM_CHAT, "--parallel", "2"]},
+        {"args": [*SMALL_RAM_CHAT, "--ubatch-size", "1024"]},
+        {"args": [*SMALL_RAM_CHAT, "-m", IQ3_GGUF]},
+        {"args": SMALL_RAM_CHAT[: -len(MTP)]},
+    ],
+)
+def test_a_mapped_file_keeps_today_s_prompts_where_untimed(tmp_path, linux, case):
+    assert _mapped_prompts(tmp_path, **case) == {}
 
 
 TWO_LONG_CHATS = [
