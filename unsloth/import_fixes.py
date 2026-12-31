@@ -13576,6 +13576,236 @@ def patch_peft_numbered_expert_adapters():
         )
 
 
+# Names that Transformers versions add to or drop from the path of the same layer.
+_WRAPPER_PARTS = frozenset(("model", "vision_model", "text_model", "language_model"))
+_NESTED_CODEC = re.compile(r"\b(encoder|decoder)\.(?=\1_transformer\b)")  # Mimi, in CSM, since 5.27
+_TOWER = re.compile(r"visi?on|visual|image|audio|speech")
+_ADAPTER_TENSOR = re.compile(r"(.+)\.(lora_(?:A|B|embedding_A|embedding_B|magnitude_vector))\b(.*)")
+
+
+def _layer_across_versions(name):
+    """(in a tower?, path without the wrapper names, tensor), equal for one layer in every Transformers version."""
+    match = _ADAPTER_TENSOR.fullmatch(name)
+    path, tensor = (match[1], match[2] + match[3]) if match else (name, "")
+    path = _NESTED_CODEC.sub("", path.removeprefix(_PEFT_PREFIX))
+    parts = tuple(p for p in path.split(".") if p not in _WRAPPER_PARTS)
+    return bool(_TOWER.search(path)), parts, tensor
+
+
+def _renamed_adapter_layers(unplaced, unfilled, shapes):
+    """{saved name: live name} where a layer only changed its path, both ends unique and of one shape."""
+    ends = {}
+    for side, names in enumerate((unplaced, unfilled)):
+        for name in names:
+            ends.setdefault(_layer_across_versions(name), ([], []))[side].append(name)
+    return {
+        saved[0]: live[0]
+        for saved, live in ends.values()
+        if len(saved) == len(live) == 1 and shapes[0](saved[0]) == shapes[1](live[0])
+    }
+
+
+def _names_across_versions(name):
+    """The names one layer may have in other Transformers versions: "language_model.model." is "model.language_model."."""
+    first, *rest = [p for p in name.split(".") if p not in ("model", "vision_model")] or [name]
+    for start in ([first], ["model", first]):
+        for wrapper in ([], ["model"], ["vision_model"]):
+            yield ".".join([*start, *wrapper, *rest])
+
+
+def _drop_excluded_layers(model, adapter_name, missing):
+    """Take back the fresh LoRA of layers that the saved exclude_modules names as another Transformers version did."""
+    exclude = getattr(model.peft_config[adapter_name], "exclude_modules", None)
+    if not exclude:
+        return
+    if isinstance(exclude, str):
+        excluded = re.compile(exclude).fullmatch
+    else:
+        endings = tuple(f".{name}" for name in exclude)
+        excluded = lambda name: name in exclude or name.endswith(endings)
+    fresh, dropped = {}, set()
+    for name in missing:
+        match = _ADAPTER_TENSOR.fullmatch(name)
+        if match and f"{match[3]}.".startswith(f".{adapter_name}."):
+            fresh.setdefault(match[1], []).append(name)
+    for path, tensors in fresh.items():
+        layer = model.get_submodule(path)
+        own = [n for n, _ in layer.named_parameters() if f".{adapter_name}" in n and "lora_" in n]
+        name = path.removeprefix(_PEFT_PREFIX)
+        if len(tensors) < len(own) or not any(map(excluded, _names_across_versions(name))):
+            continue
+        dropped.update(tensors)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # it was the active adapter of this layer
+            layer.delete_adapter(adapter_name)
+        if not layer.lora_A and not layer.lora_embedding_A:
+            parent, _, child = path.rpartition(".")
+            setattr(model.get_submodule(parent), child, layer.get_base_layer())
+    missing[:] = [name for name in missing if name not in dropped]
+
+
+def _turned_expert_factors(model, state_dict, error):
+    """The state dict with the LoRA factors of the stacked experts that `error` names in the other order.
+
+    PEFT 0.18 factors a stack as [in, out], newer versions as [out, in] where the model says so: W = B A in one is
+    W^T = A^T B^T in the other."""
+    from unsloth_zoo.temporary_patches.moe_lora_factor_swap import swap_expert_lora_factors
+
+    turned = {}
+    for name in dict.fromkeys(re.findall(r"size mismatch for (\S+?)\.lora_[AB]\.", str(error))):
+        experts = model.get_submodule(name)
+        while hasattr(experts, "base_layer"):
+            experts = experts.base_layer
+        count = getattr(experts, "num_experts", None) or getattr(experts, "num_local_experts", None)
+        for prefix in (name, name.removeprefix(_PEFT_PREFIX)):
+            keys = [f"{prefix}.lora_{side}.weight" for side in "AB"]
+            if count and all(key in state_dict for key in keys):
+                turned.update(
+                    zip(keys, swap_expert_lora_factors(*(state_dict[key] for key in keys), count))
+                )
+                break
+    return {**state_dict, **turned} if turned else None
+
+
+def patch_peft_adapter_updates_must_fit():
+    """Every trained update of a saved LoRA is used, or the load stops.
+
+    Transformers versions name the same vision layer differently. PEFT then only warns, and the layer starts from a
+    fresh LoRA. Costs nothing when all names fit."""
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        import peft
+        from peft.utils import save_and_load
+    except ImportError:
+        return
+    original = save_and_load.set_peft_model_state_dict
+    if getattr(original, "_unsloth_updates_must_fit", False):
+        return
+
+    @functools.wraps(original)
+    def set_peft_model_state_dict(
+        model,
+        peft_model_state_dict,
+        adapter_name = "default",
+        *args,
+        **kwargs,
+    ):
+        given = peft_model_state_dict
+        try:
+            result = original(model, given, adapter_name, *args, **kwargs)
+        except RuntimeError as error:
+            try:
+                turned = _turned_expert_factors(model, given, error)
+                given = turned or given
+                result = original(model, given, adapter_name, *args, **kwargs) if turned else None
+            except Exception:
+                result = None
+            if result is None:
+                raise
+
+        def saved_name(name):
+            path, tensor, rest = _ADAPTER_TENSOR.fullmatch(name).groups()
+            rest = rest.removeprefix(f".{adapter_name}")
+            return f"{path}.{tensor}" + ("" if "magnitude" in tensor else rest)
+
+        def unplaced(result):
+            """Saved names of the LoRA tensors that the model did not take."""
+            names = [
+                saved_name(name)
+                for name in getattr(result, "unexpected_keys", None) or ()
+                if _ADAPTER_TENSOR.fullmatch(name)
+            ]
+            names = [name if name in given else f"{_PEFT_PREFIX}{name}" for name in names]
+            return [name for name in names if name in given]
+
+        lost = unplaced(result)
+        if not hasattr(getattr(model, "config", None), "model_type"):
+            return result
+        if not lost:
+            _drop_excluded_layers(model, adapter_name, result.missing_keys)
+            return result
+        live = {
+            saved_name(name): name
+            for name in result.missing_keys
+            if (match := _ADAPTER_TENSOR.fullmatch(name))
+            and f"{match[3]}.".startswith(f".{adapter_name}.")
+        }
+        weights = model.state_dict(keep_vars = True) if live else {}
+        renamed = _renamed_adapter_layers(
+            lost, live, (lambda name: given[name].shape, lambda name: weights[live[name]].shape)
+        )
+        if renamed:
+            given = {renamed.get(k, k): v for k, v in given.items()}
+            result = original(model, given, adapter_name, *args, **kwargs)
+            lost = unplaced(result)
+        if lost:
+            layers = {_layer_across_versions(name)[:2] for name, _ in model.named_modules()}
+            lost = [
+                k
+                for k in lost
+                if "lora_A" not in k
+                and "lora_embedding_A" not in k
+                and _layer_across_versions(k)[:2] in layers
+                and bool(given[k].any())
+            ]
+        if lost:
+            raise RuntimeError(
+                f"Unsloth: {len(lost)} trained updates of this LoRA have no place in the model, for example "
+                f"`{lost[0].removeprefix(_PEFT_PREFIX)}`. Transformers {importlib_version('transformers')} names or "
+                "builds these layers differently, and the model would answer and train without the updates. Load the "
+                "LoRA with the Transformers version it was trained with."
+            )
+        _drop_excluded_layers(model, adapter_name, result.missing_keys)
+        return result
+
+    set_peft_model_state_dict._unsloth_updates_must_fit = True
+    for module in (
+        save_and_load,
+        peft.utils,
+        peft.peft_model,
+        peft,
+        getattr(peft, "functional", None),
+    ):
+        if getattr(module, "set_peft_model_state_dict", None) is original:
+            module.set_peft_model_state_dict = set_peft_model_state_dict
+
+
+def fix_transformers_load_adapter_of_renamed_models():
+    """Transformers 5.4 and 5.5 stop with KeyError when a LoRA folder of a model that was only renamed since
+    Transformers 4 (Qwen2.5-VL, Gemma 3) is opened: they look for its MoE targets, which only MoE models have."""
+    if importlib.util.find_spec("peft") is None:
+        return
+    try:
+        from transformers.integrations import peft as integration
+
+        families = integration._MODEL_TO_CONVERSION_PATTERN
+        targets = integration._MOE_TARGET_MODULE_MAPPING
+        convert = integration._convert_peft_config_moe
+        retarget = integration.patch_moe_parameter_targeting
+    except Exception:
+        return  # newer ones leave this to PEFT
+    if getattr(convert, "_unsloth_renamed_models", False):
+        return
+
+    @functools.wraps(convert)
+    def _convert_peft_config_moe(peft_config, model_type):
+        family = families.get(model_type)
+        if family is not None and family not in targets:
+            return peft_config
+        return convert(peft_config, model_type)
+
+    # This one changes PEFT's class for every later model in the process: only for a LoRA that has expert stacks.
+    @functools.wraps(retarget)
+    def patch_moe_parameter_targeting(model, peft_config):
+        if getattr(peft_config, "target_parameters", None):
+            retarget(model, peft_config)
+
+    _convert_peft_config_moe._unsloth_renamed_models = True
+    integration._convert_peft_config_moe = _convert_peft_config_moe
+    integration.patch_moe_parameter_targeting = patch_moe_parameter_targeting
+
+
 def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = False):
     original_convert = getattr(twc, "convert_peft_config_for_transformers", None)
     if original_convert is None or getattr(

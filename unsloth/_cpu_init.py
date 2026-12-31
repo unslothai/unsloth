@@ -212,6 +212,8 @@ from .import_fixes import (
     patch_peft_lora_only_bias,
     patch_peft_normed_embeddings,
     patch_peft_numbered_expert_adapters,
+    patch_peft_adapter_updates_must_fit,
+    fix_transformers_load_adapter_of_renamed_models,
     patch_peft_slow_adapter_filter,
     patch_peft_token_rows_head_bias,
 )
@@ -222,7 +224,10 @@ patch_peft_normed_embeddings()
 patch_peft_token_rows_head_bias()
 patch_peft_slow_adapter_filter()
 patch_peft_numbered_expert_adapters()
-del patch_peft_numbered_expert_adapters
+patch_peft_adapter_updates_must_fit()
+fix_transformers_load_adapter_of_renamed_models()
+del patch_peft_numbered_expert_adapters, patch_peft_adapter_updates_must_fit
+del fix_transformers_load_adapter_of_renamed_models
 del patch_peft_lora_only_bias, patch_peft_normed_embeddings, patch_peft_token_rows_head_bias
 del patch_peft_slow_adapter_filter, patch_peft_float8_adapter_upcast
 
