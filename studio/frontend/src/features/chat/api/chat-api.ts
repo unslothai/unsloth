@@ -480,6 +480,7 @@ export async function getApiMonitor(
   const params = new URLSearchParams();
   if (windowSeconds) params.set("window_seconds", String(windowSeconds));
   if (since != null) params.set("since", String(since));
+  // The token names the content, so an answer to another account or an older poll never matches.
   const held = heldEntries;
   params.set("known", held?.token ?? "");
   const response = await authFetch(`/api/inference/monitor?${params}`);
