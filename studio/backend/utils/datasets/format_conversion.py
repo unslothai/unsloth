@@ -1725,6 +1725,23 @@ def _names_media(row, skip):
     return False
 
 
+def _vision_chat_row(new_messages, sample, system_column, tokenizer):
+    from .chat_templates import _row_tools, accepted_tool_turns
+
+    messages = _with_system_column(new_messages, sample.get(system_column))
+    tools = _row_tools(sample.get("tools"))
+    if tokenizer is not None and (
+        tools
+        or any(
+            len(turn) > 2 or turn["role"] not in ("system", "user", "assistant")
+            for turn in messages
+        )
+    ):
+        plain = [{key: turn[key] for key in ("role", "content")} for turn in messages]
+        messages, tools = accepted_tool_turns(tokenizer, messages, tools) or (plain, None)
+    return {"messages": messages, **({"tools": tools} if tools else {})}
+
+
 def convert_sharegpt_with_images_to_vlm_format(
     dataset,
     image_column = "image",
@@ -1738,7 +1755,6 @@ def convert_sharegpt_with_images_to_vlm_format(
 ):
     from tqdm import tqdm
     from utils.account_context import current_account
-    from .chat_templates import _row_tools, accepted_tool_turns
     from .format_detection import is_text_chat
 
     account = current_account()
@@ -1882,22 +1898,10 @@ def convert_sharegpt_with_images_to_vlm_format(
                 {"type": "image", "image": image} for image in pil_images
             ]
 
-        messages = _with_system_column(new_messages, sample.get(system_column))
-        tools = _row_tools(sample.get("tools"))
-        if tokenizer is not None and (
-            tools
-            or any(
-                len(turn) > 2 or turn["role"] not in ("system", "user", "assistant")
-                for turn in messages
-            )
-        ):
-            plain = [{key: turn[key] for key in ("role", "content")} for turn in messages]
-            messages, tools = accepted_tool_turns(tokenizer, messages, tools) or (plain, None)
-        return {
-            "messages": messages,
-            **({"tools": tools} if tools else {}),
-            **({"images": pil_images} if placed and not marker_count else {}),
-        }
+        row = _vision_chat_row(new_messages, sample, system_column, tokenizer)
+        if placed and not marker_count:
+            row["images"] = pil_images
+        return row
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = PictureKeeper()
@@ -1996,7 +2000,11 @@ def convert_sharegpt_with_images_to_vlm_format(
     return converted_list.finish()
 
 
-def convert_llava_to_vlm_format(dataset, system_column = None):
+def convert_llava_to_vlm_format(
+    dataset,
+    system_column = None,
+    tokenizer = None,
+):
     """Llava {'type': 'image', 'index': N} blocks plus an images list become inline PIL images."""
     from PIL import Image
     from utils.account_context import current_account
@@ -2034,18 +2042,15 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
 
         new_messages = []
         for msg in messages:
-            new_content = []
-            message_content = msg["content"]
-
+            # An assistant that only calls a tool may have no content at all.
+            fields = _kept_turn_fields(msg) if len(msg) > 2 or "content" not in msg else {}
+            message_content = msg.get("content")
+            if message_content is None and fields:
+                message_content = []
             if isinstance(message_content, str):
-                new_messages.append(
-                    {
-                        "role": msg["role"],
-                        "content": [{"type": "text", "text": message_content}],
-                    }
-                )
-                continue
+                message_content = [{"type": "text", "text": message_content}]
 
+            new_content = []
             for item in message_content:
                 if item["type"] == "image":
                     img_idx = item.get("index")
@@ -2076,8 +2081,10 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
                 elif item["type"] == "text":
                     new_content.append({"type": "text", "text": item.get("text", "")})
 
-            new_messages.append({"role": msg["role"], "content": new_content})
+            new_messages.append({"role": msg["role"], "content": new_content, **fields})
 
+        if sample.get("tools") or any(len(turn) > 2 for turn in new_messages):
+            return _vision_chat_row(new_messages, sample, system_column, tokenizer)
         return {"messages": _with_system_column(new_messages, sample.get(system_column))}
 
     if is_iterable:

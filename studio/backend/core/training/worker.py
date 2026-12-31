@@ -2678,6 +2678,10 @@ def _mlx_training_size(model, processor, resize):
     )
 
 
+# Their converters try the tool calls and tools of a row on the chat template.
+_TURN_FIELD_FORMATS = ("sharegpt_with_images", "vlm_messages_llava")
+
+
 def _adapt_for_mlx_vlm(
     items,
     resize = None,
@@ -3855,7 +3859,7 @@ def _run_mlx_training(
                     resize = vision_image_size,
                     image_layout = vision_image_layout,
                     hub = clip_hub,
-                    turn_fields = vlm_info.get("detected_format") == "sharegpt_with_images",
+                    turn_fields = vlm_info.get("detected_format") in _TURN_FIELD_FORMATS,
                     fit = _mlx_training_size(model, tokenizer, vision_image_size),
                 )
             else:
@@ -3886,7 +3890,7 @@ def _run_mlx_training(
                         resize = vision_image_size,
                         image_layout = vision_image_layout,
                         hub = clip_hub,
-                        turn_fields = ev_info.get("detected_format") == "sharegpt_with_images",
+                        turn_fields = ev_info.get("detected_format") in _TURN_FIELD_FORMATS,
                         fit = _mlx_training_size(model, tokenizer, vision_image_size),
                     )
                 else:
