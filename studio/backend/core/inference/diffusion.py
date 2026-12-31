@@ -649,8 +649,8 @@ from .diffusion_hosted_vae import (
 )
 from .diffusion_fp16_variant import (
     fp16_variant_enabled,
-    is_fp16_dtype,
     is_fp16_twin,
+    load_takes_twins,
     local_fp16_variant,
     plan_fp16_twins,
     twin_of,
@@ -3234,6 +3234,7 @@ def _install_gguf_dim_restore(logger: Any) -> None:
         if getattr(original, "_unsloth_dim_restore", False):
             return
 
+        @functools.wraps(original)  # the load progress reads the signature
         def _restoring_loader(model, state_dict, *args: Any, **kwargs: Any):
             try:
                 state_dict = _restore_gguf_trimmed_dims(model, state_dict)
@@ -7999,7 +8000,8 @@ class DiffusionBackend:
         if not fp16_variant_enabled():
             return False
         try:
-            return is_fp16_dtype(getattr(self._target_for_ordinal(fam, ordinal), "dtype", None))
+            dtype = getattr(self._target_for_ordinal(fam, ordinal), "dtype", None)
+            return load_takes_twins(getattr(fam, "name", None), dtype)
         except Exception:  # noqa: BLE001 - no target: the defaults always load
             return False
 
@@ -19274,6 +19276,79 @@ class DiffusionBackend:
         )
         return torchao_survives_plan(plan, TQ_INT8, reclaimable_host_mib = reclaimable_host_mib)
 
+    def lacks_denoiser_files(
+        self,
+        fam: Any,
+        repo_id: str,
+        *,
+        kind: str,
+        transformer_quant: Optional[str] = None,
+        speed_mode: Optional[str] = None,
+        memory_mode: Optional[str] = None,
+        cpu_offload: bool = False,
+        loras: Any = None,
+        transformer_prequant_path: Any = None,
+        fast_accum: Optional[bool] = None,
+        gpu_ordinal: Optional[int] = None,
+        hf_token: Optional[str] = None,
+    ) -> bool:
+        """Whether a cache-only load of these settings would find no denoiser. Any doubt is False."""
+        from .diffusion_transformer_quant import TQ_SCHEMES
+        from .files_not_here import weights_missing
+
+        if (
+            kind != "pipeline"
+            or fam is None
+            or _is_local_path(repo_id)
+            or transformer_prequant_path
+            or getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME
+        ):
+            return False
+        component = getattr(fam, "denoiser_attr", None) or "transformer"
+        if not weights_missing((repo_id, prefer_ungated_mirror(repo_id)), (component,)):
+            return False
+        cache = hub_cache_dir()
+
+        def cached(scheme: Optional[str]) -> bool:
+            return denoiser_prequant_cached(fam, scheme, base_repo = repo_id, cache_dir = cache)
+
+        auto = transformer_quant is None or str(transformer_quant).strip().lower() in ("", "auto")
+        kept_exact = auto and str(speed_mode or "").strip().lower() == SPEED_OFF
+        if not kept_exact and not _memory_request_forces_offload(memory_mode, cpu_offload):
+            schemes = TQ_SCHEMES if auto else (transformer_quant,)
+            return not any(cached(scheme) for scheme in schemes)
+        if not auto and cached(TQ_INT8):
+            with diffusion_device_scope(gpu_ordinal):
+                # A float16-only card reads the hosted INT8 file for an INT8 pick under any memory setting.
+                if fp16_card_hosted_int8_planned_scheme(
+                    fam,
+                    self._target_for_ordinal(fam, gpu_ordinal),
+                    transformer_quant,
+                    kind = kind,
+                    speed_mode = speed_mode,
+                    forces_offload = True,
+                    has_lora = _has_active_lora(loras),
+                    base = repo_id,
+                    cache_dir = cache,
+                ):
+                    return False
+        planned = self._pipeline_planned_denoiser_scheme(
+            fam,
+            base = repo_id,
+            kind = kind,
+            transformer_quant = transformer_quant,
+            speed_mode = speed_mode,
+            memory_mode = memory_mode,
+            cpu_offload = cpu_offload,
+            loras = loras,
+            gpu_ordinal = gpu_ordinal,
+            repo_id = repo_id,
+            fast_accum = fast_accum,
+            local_files_only = True,
+            hf_token = hf_token,
+        )
+        return planned in (None, PIPELINE_SEED_DECLINED) or not cached(planned)
+
     def _released_transformer_on_disk(self, fetch_base: Any, base: Any, repo_id: Any) -> bool:
         repos = (fetch_base, base, repo_id, prefer_ungated_mirror(base or repo_id or ""))
         return any(self._released_transformer_cached(repo) for repo in dict.fromkeys(repos) if repo)
@@ -26327,13 +26402,23 @@ def _swap_in_fp16_twins(repo_id: str, info: Any, picked: list[Any], hf_token: An
         ):
             return picked
 
+        from hub.utils.snapshot_reuse import repo_cache_dir
+
+        blobs = repo_cache_dir("model", repo_id, hub_cache_dir()) / "blobs"
+
         def _cached(name: str) -> bool:
             hit = try_to_load_from_cache(
                 repo_id, name, cache_dir = hub_cache_dir(), revision = revision
             )
-            return isinstance(hit, str)
+            key = _sibling_blob_key(siblings[name])
+            return isinstance(hit, str) or bool(key and (blobs / key).is_file())
 
-        if all(_cached(n) for n in defaults) and not all(_cached(t) for t in plan.values()):
+        # An older commit's files count only where the download reuses them: by blob, or by verified copy.
+        missing = [n for n in (*sorted(defaults), *plan.values()) if not _cached(n)]
+        gone = set(missing) - DiffusionBackend._reusable_from_older_snapshot(
+            repo_id, missing, revision, {n: int(siblings[n].size or 0) for n in missing}, hf_token
+        )
+        if not gone & defaults and gone & set(plan.values()):
             return picked
         twins = [siblings[t] for t in plan.values()]
         return [s for s in picked if s.rfilename not in defaults] + twins
