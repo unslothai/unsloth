@@ -73,8 +73,10 @@ def _link(path, target):
 
 
 @pytest.fixture(autouse = True)
-def _no_helper_model(monkeypatch):
+def _torch_trainer_without_helper_model(monkeypatch):
     monkeypatch.setenv("UNSLOTH_HELPER_MODEL_DISABLE", "1")
+    # On a Mac UnslothTrainer() is an adapter that formats nothing.
+    monkeypatch.setattr(trainer_module, "should_use_mlx_training_backend", lambda: False)
 
 
 @pytest.fixture
