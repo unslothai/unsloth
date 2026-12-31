@@ -453,6 +453,23 @@ def _quantize_blocks(padded, sorted_code, min_code):
     return best_index.long(), best_scale
 
 
+def _launch_for(optimizer, base):
+    """What steps all weights of a plain `base` optimizer in one launch, or None."""
+    adam = issubclass(base, _bnb_base_classes()[0])
+    if _is_stand_in():
+        from bitsandbytes.optim.optimizer import _multi_tensor_launch
+        return _multi_tensor_launch if adam else getattr(base, "_step_all", None)
+    if not adam:
+        return None
+    try:
+        from ..optimizers.own_8bit import multi_tensor_launch
+    except Exception:
+        return None
+    params = (p for group in optimizer.param_groups for p in group["params"])
+    device = next((p.device for p in params if p.device.type == "cuda"), None)
+    return multi_tensor_launch(device) if device is not None else None
+
+
 class _LocalShardMixin:
     _unsloth_fsdp2_local_shards = True
 
@@ -495,8 +512,7 @@ class _LocalShardMixin:
         """Steps the local shards of all weights like one card's weights. False: nothing changed."""
         own = vars(self)
         if (
-            not _is_stand_in()
-            or any(k in own for k in ("update_step", "init_state", "get_config"))
+            any(k in own for k in ("update_step", "init_state", "get_config"))
             # Overrides of the state's kind (32-bit embeddings) are settled once the state exists.
             or any(
                 set(override) - {"optim_bits", "min_8bit_size"}
@@ -505,11 +521,8 @@ class _LocalShardMixin:
             )
         ):
             return False
-        from bitsandbytes.optim import optimizer as stand_in
-
         base = next(c for c in type(self).__mro__ if not issubclass(c, _LocalShardMixin))
-        two = issubclass(base, stand_in.Optimizer2State)
-        launch = stand_in._multi_tensor_launch if two else getattr(base, "_step_all", None)
+        launch = _launch_for(self, base)
         if launch is None:
             return False
         DTensor = _dtensor_class()
