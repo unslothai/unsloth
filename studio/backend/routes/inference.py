@@ -36069,6 +36069,18 @@ async def _proxy_to_external_provider(
         apply_to_request(payload, payload.context_window)
         size_memory = False
     if _request_has_video(payload):
+        if (
+            saved_provider_snapshot is not None
+            and "provider_base_url" in payload.model_fields_set
+            and (
+                (payload.provider_base_url or "").strip() != (base_url or "").strip()
+                or payload.provider_api_type != api_type
+            )
+        ):
+            raise HTTPException(
+                status_code = 409,
+                detail = "The video connection changed. Refresh and check the destination before retrying.",
+            )
         if provider_type not in _VIDEO_URL_PROVIDER_TYPES or (
             provider_type == "custom" and api_type == "responses"
         ):

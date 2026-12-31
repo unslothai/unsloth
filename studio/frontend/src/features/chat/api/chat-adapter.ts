@@ -2455,9 +2455,7 @@ function previousVideoTurn(
   messages: RunMessages,
   external?: { checkpoint: string; provider: ExternalProviderConfig },
 ) {
-  if (findLatestUserVideoBase64(messages)) return undefined;
   if (external) {
-    // Match the backend's _VIDEO_URL_PROVIDER_TYPES, including legacy custom rows.
     const { provider } = external;
     const type = provider.backendProviderType ?? provider.providerType;
     if (
@@ -2466,8 +2464,10 @@ function previousVideoTurn(
       provider.decisionsOnly
     ) return undefined;
   }
-  const earlier = messages.filter((message) => message.role === "user").slice(0, -1);
-  for (const message of earlier.reverse()) {
+  let latest = true;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message?.role !== "user") continue;
     const visible = modelVisibleMessage(message);
     const parts = [
       ...(visible.content ?? []),
@@ -2478,9 +2478,10 @@ function previousVideoTurn(
     for (const part of parts) {
       const base64 = extractVideoPartBase64(part);
       if (base64) {
+        if (latest) return undefined;
         if (external) {
           // A mismatched reply stamp must end the search, not fall back to an older clip.
-          const reply = messages[messages.indexOf(message) + 1];
+          const reply = messages[i + 1];
           const stamp = reply?.role === "assistant"
             ? reply.metadata?.custom?.modelStamp as ModelStamp | undefined
             : undefined;
@@ -2495,6 +2496,7 @@ function previousVideoTurn(
         return { id: message.id, url: `data:${mimeType};base64,${base64}` };
       }
     }
+    latest = false;
   }
   return undefined;
 }

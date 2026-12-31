@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 from starlette.requests import Request
 
 import routes.inference as ri
@@ -31,7 +32,7 @@ from test_external_auto_compaction import (  # noqa: E402
     _SummaryRefusingHandler,
     _truncations,
 )
-from test_external_provider_sampling_over_the_wire import _Handler  # noqa: E402
+from test_external_provider_sampling_over_the_wire import _Handler, _Server  # noqa: E402
 
 _SUMMARY = "## Goal\nThe user asked twelve questions about words."
 
@@ -1834,6 +1835,27 @@ def test_a_summarised_plain_chat_gets_the_room_its_fitted_prompt_leaves(monkeypa
         None,
     )
     assert abs(sent["max_tokens"] - room) < 256
+
+
+def test_video_request_stops_if_the_saved_address_changed_before_send(monkeypatch):
+    with _Server() as other:
+        saved = dict(id = "one", provider_type = "vllm", base_url = other.base_url, is_enabled = True)
+        monkeypatch.setattr(ri.providers_db, "get_provider", lambda _: saved)
+        monkeypatch.setattr(ri, "resolve_provider_api_key_or_400", lambda *a, **kw: None)
+        chat = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,QUJD"}}
+                ],
+            },
+            {"role": "assistant", "content": "OK"},
+            {"role": "user", "content": "What colour?"},
+        ]
+        with pytest.raises(HTTPException) as error:
+            _proxy("vllm", chat, provider_id = "one", reaches_provider = False)
+        assert error.value.status_code == 409
+        assert not other.bodies
 
 
 @pytest.mark.parametrize("too_long", [False, True])
