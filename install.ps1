@@ -10024,8 +10024,6 @@ main()
         return $code
     }
 
-    # Twin of install.sh's _write_studio_pins. The wheel just installed names the releases that studio setup pins; without
-    # them uv downloads the newest ones here and setup replaces them. $null: resolve without.
     function New-StudioPinsFile {
         param([string]$PythonExe, [string]$Package)
         if ($env:UV_CONSTRAINT) { return $null }

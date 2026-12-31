@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""install.sh and install.ps1 resolve with the pins of the wheel they just installed, and without them where that fails."""
-
 import importlib.metadata
 import json
 import os
@@ -79,7 +77,6 @@ def test_the_pins_of_the_dependency_pass_reach_the_installer(monkeypatch, tmp_pa
             if re.match(r"[A-Za-z]", line):
                 assert Requirement(line.split(" #", 1)[0]) in reqs, line
     assert _allows(reqs, "datasets", "4.3.0")
-    # Without these uv may settle a conflict with an older release of the core pair.
     for name, version in CORE.items():
         assert str(next(r for r in reqs if r.name == name).specifier) == f"=={version}"
     assert not [r for r in reqs if r.name == "triton-windows"]
@@ -144,7 +141,6 @@ ConvertTo-Json -Compress -InputObject @($rows)
         assert ours == want, torch
 
 
-# What the installers run. A line per command; $FAIL names the one that fails.
 _FAKE = """import os, sys
 args = " ".join(sys.argv[1:])
 if "{write}" in args:
@@ -161,7 +157,6 @@ def _calls(path):
     lines = path.read_text().splitlines() if path.exists() else []
     shown = []
     for line in lines:
-        # A PowerShell function, which stands in for uv here, does not get to see a bare `--`.
         line = re.sub(r" --python \S+| --(?= )", "", line)
         shown.append(re.sub(r"(-c|--overrides|" + WRITE + r") \S+", r"\1 FILE", line))
     return shown
@@ -276,7 +271,6 @@ FETCH = (
 
 
 def _plain(calls):
-    """The resolve of an installer that knows no pins."""
     return [c for c in calls if not re.search(f"--no-deps|{WRITE}|-c FILE", c)]
 
 
@@ -293,7 +287,6 @@ def test_a_fresh_install_resolves_with_the_pins_of_its_own_wheel(run, tmp_path):
 @pytest.mark.parametrize("run", INSTALLERS)
 @pytest.mark.parametrize("broken, before", [("--no-deps", 1), (WRITE, 2), (" -c ", 3)])
 def test_the_old_command_runs_when_the_pins_do_not_work(run, tmp_path, broken, before):
-    # A failed attempt uses up the mirror, which the old command may need.
     spare = "pypi|UV_DEFAULT_INDEX=https://mirror"
     code, calls = run(tmp_path, FAIL = broken, _UNSLOTH_MIRROR_SPARE = spare, WANT_SPARE = spare)
     assert code == 0

@@ -7577,8 +7577,7 @@ def _triton_windows_range(torch_version: str, win_arm64: bool) -> "str | None":
 
 
 def _write_installer_constraints(target: str) -> None:
-    """For install.sh and install.ps1, whose own resolve comes first: without the pins of this pass uv downloads the
-    newest releases there and this pass replaces them. The core pair is fixed, or uv could take an older one instead."""
+    """For install.sh and install.ps1's own resolve. The core pair is fixed, or uv could take an older one."""
     constraints, temps = _effective_constraints()
     try:
         text = [constraints.read_text(encoding = "utf-8")]

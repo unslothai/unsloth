@@ -8010,8 +8010,6 @@ for _p in ('torch', 'torchvision', 'torchaudio'):
     esac
 }
 
-# Twin of install.ps1's New-StudioPinsFile. The wheel just installed names the releases that studio setup pins; without
-# them uv downloads the newest ones here and setup replaces them. Empty: resolve without.
 _write_studio_pins() {
     _STUDIO_PINS=""
     [ "$OS" != "macos" ] && [ -z "${UV_CONSTRAINT:-}" ] || return 0
@@ -8028,7 +8026,6 @@ _drop_studio_pins() {
     _STUDIO_PINS=""
 }
 
-# A mirror works once: a failed attempt must leave it to the old command.
 _pinned_attempt() {
     _pa_spare=${_UNSLOTH_MIRROR_SPARE:-}
     run_install_cmd "$@" && return 0
