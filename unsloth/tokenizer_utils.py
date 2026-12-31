@@ -586,26 +586,25 @@ def _fix_mistral_tools_chat_template(tokenizer):
     return tokenizer
 
 
-_QWEN3_INSTRUCT_2507 = re.compile(r"qwen3-.*instruct-2507", re.IGNORECASE)
-
-
 def _repair_chat_template(tokenizer):
     # Also fix the stored template: saves, exports and Dataset.map cache keys read it.
-    from ._chat_template_repairs import repaired_chat_template
+    from ._chat_template_repairs import repaired_model_template
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
-        if isinstance(template, str) and repaired_chat_template(template) != template:
-            obj.chat_template = template = repaired_chat_template(template)
-        if isinstance(template, str) and _QWEN3_INSTRUCT_2507.search(
-            str(getattr(obj, "name_or_path", "") or "")
-        ):
-            new = template.replace(
-                "{%- if loop.last or (not loop.last and reasoning_content) %}",
-                "{%- if reasoning_content %}",
-            )
+        if isinstance(template, str):
+            new = repaired_model_template(template, getattr(obj, "name_or_path", None))
             if new != template:
                 obj.chat_template = new
     return tokenizer
+
+
+def _apply_post_load_template_fixes(tokenizer, config = None):
+    """The repairs that change rendered text; Studio also makes them on the tokenizer it loads before the model."""
+    tokenizer = _fix_gemma4_base_bos_token(tokenizer, config = config)
+    tokenizer = _mark_inline_reasoning_split(tokenizer)
+    tokenizer = _fix_mistral_tools_chat_template(tokenizer)
+    tokenizer = _repair_chat_template(tokenizer)
+    return _fix_post_load_chat_template(tokenizer)
 
 
 def _apply_post_load_tokenizer_fixes(
@@ -625,11 +624,7 @@ def _apply_post_load_tokenizer_fixes(
     tokenizer = _fix_llava_num_additional_image_tokens(tokenizer, config = config)
     if not fix_tokenizer:
         return tokenizer
-    tokenizer = _fix_gemma4_base_bos_token(tokenizer, config = config)
-    tokenizer = _mark_inline_reasoning_split(tokenizer)
-    tokenizer = _fix_mistral_tools_chat_template(tokenizer)
-    tokenizer = _repair_chat_template(tokenizer)
-    return _fix_post_load_chat_template(tokenizer)
+    return _apply_post_load_template_fixes(tokenizer, config = config)
 
 
 def _fix_post_load_chat_template(tokenizer):
