@@ -232,9 +232,14 @@ try:
 except (ImportError, AttributeError):
     pass
 else:
-    from .import_fixes import _patch_peft_moe_keep_linear_targets
+    from .import_fixes import _patch_peft_moe_keep_linear_targets, _patch_peft_weight_converter_init
+
     _patch_peft_moe_keep_linear_targets(_twc, preserve_parameter_targets = True)
-    del _patch_peft_moe_keep_linear_targets, _twc
+    if hasattr(_twc, "build_peft_weight_mapping"):
+        _patch_peft_weight_converter_init(
+            _twc
+        )  # PEFT 0.19 passes arguments that newer Transformers dropped
+    del _patch_peft_moe_keep_linear_targets, _patch_peft_weight_converter_init, _twc
 
 print(
     f"Unsloth {__version__}: no GPU found, training on CPU ({__import__('platform').machine()}, "
