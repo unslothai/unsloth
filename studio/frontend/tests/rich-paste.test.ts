@@ -156,6 +156,16 @@ test("KaTeX TeX with a dollar or a display equation still renders after a paste"
   assert.equal(htmlNodeToMarkdown(el("p", "So ", equation, " holds")), "So\n\n$$\nx^2\\tag{1}\n$$\n\nholds");
 });
 
+test("simple display math stays separate from prose, and TeX ties paste as spaces", () => {
+  const equation = el("mrow", el("mi", "x"), el("mo", "="), el("mn", "1"));
+  const mass = el("mrow", el("mn", "10"), el("mtext", "\u00a0"), el("mi", "k"), el("mi", "g"));
+  for (const annotated of [true, false]) {
+    const block = katex(equation, "x=1", annotated ? "x=1" : undefined, { display: "block" });
+    assert.equal(htmlNodeToMarkdown(el("p", "Before", block, "After")), "Before\n\n$$\nx=1\n$$\n\nAfter");
+    assert.equal(htmlNodeToMarkdown(katex(mass, "10 kg", annotated ? "10~kg" : undefined)), "10 kg");
+  }
+});
+
 test("partial KaTeX and unrelated spans still use normal rich paste", () => {
   const visible = el("span", { class: "katex-html", "aria-hidden": "true" }, el("strong", "10"));
   assert.equal(htmlNodeToMarkdown(el("span", { class: "katex" }, visible)), "**10**");

@@ -354,12 +354,15 @@ function katex(node: PasteNode): string | null {
   const tex = annotation?.nodeName.toUpperCase() === "ANNOTATION" && attr(annotation, "encoding") === "application/x-tex"
     ? text(annotation).trim()
     : "";
-  const shown = tex ? !/[\^_\\{*]/.test(tex) && tex : mathText(expression, true)?.trim();
-  if (shown) return shown;
+  const block = attr(math, "display") === "block";
+  if (!block) {
+    const shown = tex ? !/[\^_\\{*]/.test(tex) && tex.replaceAll("~", " ") : mathText(expression, true)?.trim();
+    if (shown) return shown;
+  }
   // Even an escaped dollar would end the formula.
   const value = tex ? tex.replaceAll("\\$", "\\textdollar ") : mathText(expression, false)?.trim();
   if (!value) return null;
-  return attr(math, "display") === "block" ? `\n\n$$\n${value}\n$$\n\n` : `$${value}$`;
+  return block ? `\n\n$$\n${value}\n$$\n\n` : `$${value}$`;
 }
 
 function convert(node: PasteNode, parent: Ctx): string {
