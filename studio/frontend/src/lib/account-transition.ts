@@ -12,8 +12,29 @@ export const BROWSER_ACCOUNT_FENCE_KEY = "unsloth.browser-account.fence.v1";
 export const ACCOUNT_FENCE_TIMEOUT_MS = 10_000;
 
 let transitionPending = false;
-export function accountTransitionPending(): boolean {
-  return transitionPending;
+export function accountTransitionPending(checkPage = false): boolean {
+  if (transitionPending) return true;
+  if (!checkPage || typeof window === "undefined" || !watchedBrowsers.has(window)) return false;
+  // A queued benchmark lookup can resume before the storage events arrive.
+  // Read the fence and marker together with the token, even on a retry.
+  const initial = watchedBrowsers.get(window);
+  if (initial === undefined) return true;
+  let current: string | null;
+  try {
+    const storage = window.localStorage;
+    if (storage.getItem(BROWSER_ACCOUNT_FENCE_KEY)) return true;
+    current = storage.getItem(BROWSER_ACCOUNT_KEY);
+  } catch {
+    return true;
+  }
+  if (current === initial) return false;
+  if (!isSameAccount(
+    parseAccountMarker(initial ?? OWNER_BROWSER_ACCOUNT),
+    parseAccountMarker(current ?? OWNER_BROWSER_ACCOUNT),
+  )) return true;
+  // A legacy username can acquire its immutable ID without reloading.
+  watchedBrowsers.set(window, current);
+  return false;
 }
 export const OWNER_BROWSER_ACCOUNT = "unsloth";
 
@@ -306,12 +327,17 @@ export async function transitionBrowserAccount(
   return changed;
 }
 
-const watchedBrowsers = new WeakSet<Window>();
+const watchedBrowsers = new WeakMap<Window, string | null | undefined>();
 export function installAccountTransitionListener(
   browser: Window = window,
 ): void {
   if (watchedBrowsers.has(browser)) return;
-  watchedBrowsers.add(browser);
+  try {
+    watchedBrowsers.set(browser, browser.localStorage.getItem(BROWSER_ACCOUNT_KEY));
+  } catch {
+    // Storage may be unavailable. Keep the listener, but do not mix sessions.
+    watchedBrowsers.set(browser, undefined);
+  }
   let reloading = false;
   let fenceTimer: ReturnType<typeof setTimeout> | null = null;
   const reload = () => {
