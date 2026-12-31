@@ -159,6 +159,16 @@ def test_with_ram_to_spare_a_slow_card_gets_the_whole_window_before_anyone_waits
     assert ss.MIN_SLOTS < pc.slots <= pf.window // MIB
 
 
+@pytest.mark.parametrize("spare", [0, 4096])
+def test_a_small_window_gets_no_more_slots_than_it_holds(pc, monkeypatch, spare):
+    """A text encoder's window can be smaller than the slots that are always allowed."""
+    pc.slow, pc.spare = True, spare
+    monkeypatch.setattr(ss, "MIN_SLOTS", 100)
+    net, pf = pc.load()
+    _run(pc, net)
+    assert pc.slots == pf.window // MIB
+
+
 def test_copies_that_have_landed_need_no_more_slots(pc):
     pc.spare = 4096
     net, _pf = pc.load()

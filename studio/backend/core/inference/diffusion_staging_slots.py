@@ -19,7 +19,7 @@ logger = get_logger(__name__)
 # "0": each such weight gets a page-locked copy of its own, which torch rounds up to a power of two and keeps.
 STAGING_SLOTS_ENV = "UNSLOTH_DIFFUSION_STAGING_SLOTS"
 SLOT_BYTES = 32 << 20
-# These many (512 MiB) may always be made; more only while the PC has RAM to spare.
+# These many (512 MiB) may always be made inside the window; more only while the PC has RAM to spare.
 MIN_SLOTS = 16
 # Smaller weights keep pin_memory(): one slot each would waste more than the rounding.
 SMALLEST_BYTES = 1 << 20
@@ -64,9 +64,8 @@ class StagingSlots:
             self._free.append(self._busy.popleft()[0])
         if self._free:
             return self._free.pop()
-        if self.count < MIN_SLOTS or (
-            (self.count + 1) * SLOT_BYTES <= window and self._ram_to_spare()
-        ):
+        inside = max(1, window // SLOT_BYTES)
+        if self.count < min(MIN_SLOTS, inside) or (self.count < inside and self._ram_to_spare()):
             try:
                 slot = _page_locked(SLOT_BYTES)
                 self.count += 1
