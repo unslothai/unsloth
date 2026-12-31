@@ -3586,7 +3586,11 @@ def gguf_packed_config_scope(fn):
                 notes = _GGUF_DENSE_NOTES.set([])
                 try:
                     # A dense load builds its tokenizer from the same GGUF metadata: same pre-tokenizer splits.
-                    with _extra_gguf_tokenizer_overrides(), _gguf_metadata_memo():
+                    with (
+                        _extra_gguf_tokenizer_overrides(),
+                        _gguf_metadata_memo(),
+                        reading_whole_gguf(),
+                    ):
                         loaded = fn(*args, **kwargs)
                     flush_gguf_dense_notes()
                 except Exception as error:
@@ -4446,6 +4450,8 @@ def _split_aware_gguf_metadata():
         saved = getattr(package, "read_gguf_metadata")
     except Exception:
         return None, None
+    if getattr(saved, "_unsloth_every_part", False):
+        return None, None  # a dense load has set it for good
 
     def read_gguf_metadata(gguf_path, *args, **kwargs):
         metadata, names = saved(gguf_path, *args, **kwargs)
@@ -4458,6 +4464,11 @@ def _split_aware_gguf_metadata():
             return metadata, names
         if len(paths) < 2 or paths[0] != os.fspath(gguf_path):
             return metadata, names
+        # Only native config builders consume these names. The fallback reopens
+        # the file with gguf.GGUFReader, which now sees every shard itself.
+        archs = getattr(package, "GGUF_CONFIG_ARCHS", None)
+        if archs is not None and metadata.get("general.architecture") not in archs:
+            return metadata, names
         seen = set(names)
         extra = [
             entry[0]
@@ -4467,6 +4478,7 @@ def _split_aware_gguf_metadata():
         ]
         return metadata, tuple(names) + tuple(extra)
 
+    read_gguf_metadata._unsloth_every_part = True
     setattr(package, "read_gguf_metadata", read_gguf_metadata)
     return package, saved
 
@@ -6609,6 +6621,79 @@ def gguf_packed_load(gguf_path = None):
             import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
             _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)
         yield
+
+
+@contextlib.contextmanager
+def reading_whole_gguf():
+    """For a dense load: every part of a split file, and the quantization types that transformers lacks (MXFP4)."""
+    _read_every_gguf_part()
+    try:
+        import transformers.integrations.gguf.dequant as dequant_module
+        import transformers.integrations.gguf.kernels as kernels_module
+        known, decode = frozenset(dequant_module._DEQUANT), kernels_module._dequantize_chunk
+    except Exception:
+        decode = None
+    if decode is None:  # an older transformers decodes with the gguf package, which has them
+        yield  # not in the except: this error would join the load's own
+        return
+    if decode.__module__ == kernels_module.__name__:
+
+        @functools.wraps(decode)
+        def decode_any(
+            weight,
+            ggml_type,
+            rows,
+            cols,
+            dtype,
+            indices = None,
+        ):
+            if ggml_type in known:
+                return decode(weight, ggml_type, rows, cols, dtype, indices)
+            weight = weight if indices is None else weight.index_select(0, indices)
+            return _ref.dequantize_gguf(weight.reshape(rows, -1), ggml_type, (rows, cols), dtype)
+
+        decode_any.__module__ = __name__
+        kernels_module._dequantize_chunk = decode_any
+    with _gguf_reader_types():
+        yield
+
+
+def _read_every_gguf_part():
+    """transformers' own readers stop at the first part of a split file, which llama.cpp's
+    --no-tensor-first-split leaves without a tensor. Acts only within `_scanning_gguf_splits`."""
+    try:
+        import transformers.quantizers.quantizer_gguf as quantizer_module
+        from transformers.integrations.gguf.reader import GgufHeader  # noqa: F401
+
+        quantizer_cls = quantizer_module.GgufHfQuantizer
+        read_header, get_state_dict = quantizer_cls.read_header, quantizer_cls.get_state_dict
+    except Exception:
+        return  # an older transformers has the legacy reader alone (gguf_fast_metadata.py)
+    # Already here, or a packed load is open, whose own patches read all parts: theirs are taken back later.
+    if read_header.__module__ != quantizer_module.__name__:
+        return
+
+    @functools.wraps(read_header)
+    def read_every_header(self, gguf_file):
+        dense = self.quantization_config.dequantize
+        result = read_header(self, gguf_file)
+        if dense and _SCAN_GGUF_SPLITS.get() and getattr(self, "header", None) is not None:
+            if len(gguf_split_paths(gguf_file)) > 1:
+                self.header, self._unsloth_part_owner = _merged_header(gguf_file)
+        return result
+
+    @functools.wraps(get_state_dict)
+    def read_every_tensor(self, checkpoint_file, model):
+        owners = getattr(self, "_unsloth_part_owner", None)
+        if owners and getattr(self, "supported", False):
+            return _split_state_dict(owners, self.header)
+        return get_state_dict(self, checkpoint_file, model)
+
+    for wrapper in (read_every_header, read_every_tensor):
+        wrapper.__module__ = __name__
+    quantizer_cls.read_header = read_every_header
+    quantizer_cls.get_state_dict = read_every_tensor
+    _split_aware_gguf_metadata()
 
 
 @_shared_patches
