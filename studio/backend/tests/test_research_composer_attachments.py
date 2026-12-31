@@ -102,7 +102,7 @@ def _run(
     question: str = HANDOFF,
     provider: dict | None = None,
     context_length = None,
-    search: str = SEARCH,
+    search = SEARCH,
     status: str = "completed",
     audit: str = "not json",
     refuse = None,
@@ -110,6 +110,8 @@ def _run(
     report: str = "## Findings\n\nBIRCH-114 had the highest yield.",
     finish: str = "stop",
     inline_pastes: list[str] | None = None,
+    max_steps: int = 2,
+    decision: str = "not json",
 ):
     from core import research_runs as worker
 
@@ -131,8 +133,8 @@ def _run(
             "question": question,
             **({"inlinePastes": inline_pastes, "pastedText": True} if inline_pastes else {}),
             "budgets": {
-                "maxSteps": 2,
-                "maxSources": 5,
+                "maxSteps": max_steps,
+                "maxSources": max(5, max_steps),
                 "modelTimeoutSeconds": 900,
                 "toolTimeoutSeconds": 10,
             },
@@ -143,7 +145,7 @@ def _run(
 
     def fake_execute_tool(name, arguments, **kwargs):
         tool_calls.append(arguments)
-        return search
+        return search(arguments) if callable(search) else search
 
     async def fake_stream_completion(run, messages, **kwargs):
         phase = kwargs.get("phase")
@@ -152,6 +154,8 @@ def _run(
             refuse(phase, messages)
         if phase == "planning":
             return json.dumps(PLAN), "", "stop", None
+        if phase == "decision":
+            return decision, "", "stop", None
         if phase == "synthesis":
             return report, "First <!-- UNSLOTH_FINAL_REPORT -->, then the text.", finish, None
         if phase == "synthesis_recovery":
@@ -811,3 +815,108 @@ def test_inline_paste_already_provided_to_research_is_not_duplicated(
     for phase in ("synthesis_audit", "synthesis"):
         assert _text(prompts, phase).count(HIGH) == 1
         assert _text(prompts, phase).count(LOW) == 1
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_links_in_pasted_notes_leave_a_step_for_the_planned_search(
+    research_home, monkeypatch, inline
+):
+    notes = "Yield targets are up. See https://docs.test/one and https://docs.test/two"
+    request = "Compare https://farm.test/results with independent yield reports."
+    message = (
+        _message("user-1", "user", notes + "\n" + request, None)
+        if inline
+        else _message("user-1", "user", request, None, [_paste(notes)])
+    )
+    prompts, calls = _run(
+        monkeypatch, [message], question = "", inline_pastes = [notes] if inline else None
+    )
+
+    assert calls[0] == {"url": "https://farm.test/results"}
+    assert calls[1]["query"] == PLAN["steps"][0]["query"]
+    assert "Yield targets" in _text(prompts, "synthesis")
+    assert "https://example.test/yield" in _text(prompts, "synthesis")
+
+
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "{0}",
+        "- {0}",
+        "1. [Yields]({0})",
+        "[{0}]({0})",
+        '- [Yields]({0} "First report")',
+        "- _[Yields]({0})_",
+        r"- [Yields \[2026\]]({0})",
+    ],
+)
+def test_pasted_link_list_is_read_in_full(research_home, monkeypatch, line, inline):
+    urls = ["https://docs.test/one", "https://docs.test/two"]
+    listed = "\n".join(line.format(url) for url in urls)
+    request = "Compare these pages."
+    message = (
+        _message("user-1", "user", request + "\n" + listed, None)
+        if inline
+        else _message("user-1", "user", request, None, [_paste(listed)])
+    )
+    _, calls = _run(monkeypatch, [message], inline_pastes = [listed] if inline else None)
+    assert calls == [{"url": url} for url in urls]
+
+
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Our trial improved yields ({0}).",
+        "- Yields rose again, as {0} reports.",
+        "[Our trial]({0}) improved yields.",
+        '[Our trial]({0} "First report") improved yields (again).',
+    ],
+)
+def test_article_with_one_link_per_paragraph_leaves_a_step_for_the_planned_search(
+    research_home, monkeypatch, line, inline
+):
+    urls = ["https://docs.test/one", "https://docs.test/two"]
+    article = "\n\n".join(line.format(url) for url in urls)
+    request = "How do these yields compare with independent reports?"
+    message = (
+        _message("user-1", "user", request + "\n" + article, None)
+        if inline
+        else _message("user-1", "user", request, None, [_paste(article)])
+    )
+    _, calls = _run(monkeypatch, [message], inline_pastes = [article] if inline else None)
+    assert calls == [{"url": urls[0]}, {"query": PLAN["steps"][0]["query"]}]
+
+
+def test_pasted_links_are_read_even_when_the_plan_fills_every_step(research_home, monkeypatch):
+    steps = [{**PLAN["steps"][0], "id": f"step-{n}", "query": f"yields {n}"} for n in range(6)]
+    monkeypatch.setitem(PLAN, "steps", steps)
+    listed = "Sources:\n" + "\n".join(f"- https://docs.test/{n}" for n in range(6))
+    message = _message("user-1", "user", "Read every page.", None, [_paste(listed)])
+    _, calls = _run(
+        monkeypatch, [message], question = "", max_steps = 6, decision = '{"action":"finish"}'
+    )
+    assert calls == [
+        *({"url": f"https://docs.test/{n}"} for n in range(4)),
+        {"query": "yields 0"},
+        {"query": "yields 1"},
+    ]
+
+
+def test_links_in_a_fully_pasted_request_are_read(research_home, monkeypatch):
+    request = "Compare https://docs.test/one with https://docs.test/two and nothing else."
+    message = _message("user-1", "user", request, None)
+    _, calls = _run(monkeypatch, [message], inline_pastes = [request])
+    assert calls == [{"url": "https://docs.test/one"}, {"url": "https://docs.test/two"}]
+
+
+def test_dead_link_in_pasted_notes_leaves_a_step_for_the_planned_search(research_home, monkeypatch):
+    notes = "Yield targets are up.\nSee https://docs.test/gone"
+    message = _message("user-1", "user", USER_TEXT, None, [_paste(notes)])
+    _, calls = _run(
+        monkeypatch,
+        [message],
+        search = lambda arguments: "Error: page returned HTTP 404" if "url" in arguments else SEARCH,
+    )
+    assert calls == [{"url": "https://docs.test/gone"}, {"query": PLAN["steps"][0]["query"]}]

@@ -11,7 +11,7 @@ import {
   annotationsContentText,
   parseAnnotationsContent,
 } from "../src/features/chat/utils/document-annotations.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import {
   type StubElement,
   loadWithStubs,
@@ -218,4 +218,68 @@ test("the toolbar's buttons take a formula once, and put the page back", () => {
 
   assert.deepEqual(taken, ["Take 10 mg", "Take 10 mg", "Take 10 mg"]);
   assert.equal(swapped, false);
+});
+
+test("selection drafts survive reload and clear when removed, staged or deleted", async () => {
+  const { store } = installLocalStorageFake();
+  const { bindQuoteDraft } = await import("../src/features/chat/quotes/selection-quotes-store.ts");
+  const { clearComposerDraft } = await import("../src/features/chat/utils/composer-draft.ts");
+  const quotes = useSelectionQuotes.getState();
+  const stop = bindQuoteDraft("saved", "first");
+  const id = quotes.add("first", "Train ticket", null);
+  quotes.setComment("first", id, "Overnight?");
+  quotes.add("first", "Flight", null);
+  stop();
+  quotes.clear("first");
+  const reload = bindQuoteDraft("saved", "second");
+  const restored = useSelectionQuotes.getState().byThread.second;
+  assert.deepEqual(restored.map(({ text, comment }) => [text, comment]), [
+    ["Train ticket", "Overnight?"], ["Flight", ""],
+  ]);
+  quotes.remove("second", id);
+  assert.equal(JSON.parse(store.get("chat-draft-quotes:saved")!).length, 1);
+  quotes.clear("second");
+  assert.equal(store.size, 0);
+  quotes.add("second", "Another", null);
+  clearComposerDraft("saved");
+  quotes.add("second", "Late", null);
+  assert.equal(store.size, 0);
+  reload();
+  quotes.clear("second");
+});
+
+test("saving a temporary chat stores the quotes it already has", async () => {
+  const { store } = installLocalStorageFake();
+  const { bindQuoteDraft } = await import("../src/features/chat/quotes/selection-quotes-store.ts");
+  const { markThreadIncognito, unmarkThreadIncognito } = await import("../src/features/chat/utils/incognito-threads.ts");
+  const quotes = useSelectionQuotes.getState();
+  const slot = "chat-draft-quotes:kept";
+  markThreadIncognito("kept");
+  quotes.add("item", "Train ticket", null);
+  bindQuoteDraft("kept", "item")();
+  assert.equal(store.size, 0);
+  unmarkThreadIncognito("kept");
+  bindQuoteDraft("kept", "item")();
+  assert.equal(JSON.parse(store.get(slot)!)[0].text, "Train ticket");
+  store.set(slot, "newer");
+  bindQuoteDraft("kept", "item")();
+  assert.equal(store.get(slot), "newer");
+  quotes.clear("item");
+});
+
+test("quotes respect temporary chats and newer edits in another window", async () => {
+  const { store } = installLocalStorageFake();
+  const { bindQuoteDraft } = await import("../src/features/chat/quotes/selection-quotes-store.ts");
+  const quotes = useSelectionQuotes.getState();
+  const stop = bindQuoteDraft("temporary-1", "temp");
+  quotes.add("temp", "Temporary", null);
+  assert.equal(store.size, 0);
+  stop();
+  quotes.clear("temp");
+  const end = bindQuoteDraft("permanent", "normal");
+  quotes.add("normal", "Original", null);
+  store.set("chat-draft-quotes:permanent", "newer");
+  quotes.clear("normal");
+  end();
+  assert.equal(store.get("chat-draft-quotes:permanent"), "newer");
 });

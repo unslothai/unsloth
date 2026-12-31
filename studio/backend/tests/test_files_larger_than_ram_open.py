@@ -4,6 +4,7 @@
 """A sparse file larger than RAM plus swap, against the kernel's own refusal. It takes no disk space and no memory."""
 
 import errno
+import gc
 import json
 import mmap
 import os
@@ -11,6 +12,7 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -52,6 +54,7 @@ def refused(tmp_path):
         return size
 
     yield grow
+    gc.collect()  # maps still held count against the limit of the next test
     resource.setrlimit(resource.RLIMIT_DATA, before)
 
 
@@ -60,7 +63,10 @@ def patched(monkeypatch):
     from utils import large_file_maps
 
     monkeypatch.setattr(torch.UntypedStorage, "from_file", torch.UntypedStorage.from_file)
-    assert large_file_maps.install()
+    skipped = []
+    assert large_file_maps.install(
+        SimpleNamespace(debug = lambda *said: skipped.append(said))
+    ), skipped
     return large_file_maps
 
 

@@ -18,7 +18,7 @@ from storage import studio_db
 logger = get_logger(__name__)
 
 SETTINGS_KEY = "external_import"
-# {source: {"lastImportedAt": ms, "excluded": [project keys], "path": folder (another Unsloth)}}
+# Source states carry "documentsCutoff": ms of the last import that kept no document marks.
 SOURCES_KEY = "external_import_sources"
 SYNC_INTERVAL_SECONDS = 15 * 60
 _FIRST_SYNC_DELAY_SECONDS = 60
@@ -85,7 +85,10 @@ def import_source(
             skip_unchanged = automatic,
         )
         with _state_lock:
-            entry = {**(source_states().get(key) or {}), "lastImportedAt": int(time.time() * 1000)}
+            entry, now = source_states().get(key) or {}, int(time.time() * 1000)
+            if sources()[key].copy_documents:
+                entry.setdefault("documentsCutoff", entry.get("lastImportedAt") or now)
+            entry["lastImportedAt"] = now
             if excluded is not None:
                 entry["excluded"] = sorted(set(excluded))
             if home is not None:
