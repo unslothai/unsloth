@@ -261,6 +261,28 @@ def test_an_engine_that_is_still_starting_is_asked_again(monkeypatch):
     assert server.send(reasoning_effort = "medium")["reasoning_effort"] == "low"
 
 
+def test_a_send_asks_the_server_each_thing_once(monkeypatch):
+    models = listing(owned_by = "llamacpp", meta = {"n_ctx": 4096})
+    server = _Server(monkeypatch, models, props(TEMPLATE))
+
+    async def use(client):
+        await client.served_engine("m")
+        return [x async for x in client.stream_chat_completion(messages, "m", **controls)]
+
+    messages, controls = [{"role": "user", "content": "q"}], {"reasoning_effort": "medium"}
+    server.run(use, CONFIG)
+    assert server.sent["reasoning_effort"] == "low"
+    asked = [url.split("?")[0] for url in server.asked]
+    assert sorted(asked) == sorted(set(asked))
+
+
+def test_an_answer_in_another_shape_does_not_stop_the_chat(monkeypatch):
+    body = {"models": [{**LM_MODEL, "key": ["a"]}]}
+    models = listing(owned_by = "organization_owner")
+    server = _Server(monkeypatch, models, {"/api/v1/models": body})
+    assert server.send(reasoning_effort = "high")["reasoning_effort"] == "high"
+
+
 def test_off_names_none_only_where_the_template_takes_it(monkeypatch):
     by_effort = props("{% if reasoning_effort in ['none', 'low', 'high'] %}L{% endif %}")
     lists = [listing(reasoning_efforts = [level]) for level in ("low", "none")]

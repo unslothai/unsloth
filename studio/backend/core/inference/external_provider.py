@@ -2307,6 +2307,9 @@ class ExternalProviderClient:
         self._listed_efforts: dict[str, list[str]] = {}
         self._asking_ahead = False
         self._sent_ahead: dict[str, asyncio.Task] = {}
+        # Read once by _custom_model_controls, so a send does not ask the same twice.
+        self._listed_models: Optional[list[dict[str, Any]]] = None
+        self._read_props: tuple[str, Any] = ("", None)
         self._answers_ahead: list[asyncio.Future] = []
         self._refused_ahead: set[str] = set()
         self._timeout = httpx.Timeout(timeout, connect = 10.0)
@@ -8314,6 +8317,7 @@ class ExternalProviderClient:
         if self.provider_type == "ollama":
             return await self._read_ollama_loaded_window(model)
         _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+        self._listed_models = entries
         if self.provider_type == "unsloth_studio":
             return remote_unsloth_running_window(entries, model)
         by_id = {e["id"]: e for e in entries if isinstance(e.get("id"), str)}
@@ -8670,12 +8674,14 @@ class ExternalProviderClient:
         reader = CustomEngineReader(self)
 
         async def read():
-            _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+            entries, self._listed_models = self._listed_models, None
+            if entries is None:
+                _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
             return await reader.capabilities(entries, model)
 
         try:
             engine, records = await asyncio.wait_for(read(), _SERVED_WINDOW_TIMEOUT_S)
-        except (httpx.HTTPError, ValueError, asyncio.TimeoutError) as exc:
+        except (httpx.HTTPError, ValueError, TypeError, asyncio.TimeoutError) as exc:
             logger.info("No controls from a Custom connection: %s", type(exc).__name__)
             starting = isinstance(exc, httpx.NetworkError) or (
                 isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
@@ -8756,6 +8762,7 @@ class ExternalProviderClient:
             lambda path: bodies.get(path) if isinstance(bodies.get(path), dict) else None
         )
         props = bodies.get("/props")
+        self._read_props = (model, props)
         template = props.get("chat_template") if isinstance(props, dict) else None
         template = template if isinstance(template, str) and template.strip() else None
         served_as = None if engine is not None else _served_as_kind(props, owner)

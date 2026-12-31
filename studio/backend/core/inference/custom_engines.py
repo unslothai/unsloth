@@ -405,10 +405,15 @@ class CustomEngineReader:
                     record["supported_efforts"] = _GUESSED_EFFORTS
             return found
         ids = [i for i in _resident_model_ids(entries) if any(e["id"] == i for e in wanted)]
-        # A router or llama-swap would otherwise load the model it is asked about.
-        answers = await self._each(
-            ids, lambda i: self._json("/props", params = {"model": i, "autoload": "false"})
-        )
+        (asked, known), self._client._read_props = self._client._read_props, ("", None)
+
+        async def ask(model: str) -> Any:
+            if known and asked == model:
+                return known
+            # A router or llama-swap would otherwise load the model it is asked about.
+            return await self._json("/props", params = {"model": model, "autoload": "false"})
+
+        answers = await self._each(ids, ask)
         return {i: _from_props(props, i) for i, props in zip(ids, answers)}
 
     async def _each(self, ids: list[str], ask) -> list[Any]:
