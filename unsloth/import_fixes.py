@@ -13342,7 +13342,6 @@ def _expert_stacks(model):
 
 
 def _routers(model):
-    """Routers that were a Linear in Transformers 4 and are a module with a weight of its own now."""
     return {
         name.replace(".base_layer", "")
         for name, module in model.named_modules()
@@ -13357,7 +13356,6 @@ def _layer_of(name):
 
 
 def _drop_old_targets(peft_config, model, routers):
-    """target_modules without the routers and the numbered experts, which PEFT finds as parameters or not at all."""
     targets = peft_config.target_modules
     if not isinstance(targets, str):
         live = [name for name, _ in model.named_modules() if name not in routers]

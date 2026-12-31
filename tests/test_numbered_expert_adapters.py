@@ -333,7 +333,6 @@ def test_a_trained_router_is_used(tmp_path, family, trained):
 
 
 def test_a_router_that_was_never_trained_stays_out(tmp_path):
-    # Transformers 4 has block_sparse_moe.gate, which this regex did not match; Transformers 5 has mlp.gate.
     saved = _adapter(
         tmp_path,
         "Mixtral",
