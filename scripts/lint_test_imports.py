@@ -27,7 +27,6 @@ def _parse(source: str) -> ast.Module:
 
 
 def _module_level(body):
-    """Every statement that runs on import, also below if / try / with / for."""
     for node in body:
         yield node
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -53,7 +52,6 @@ def names_of(source: str) -> set[str] | None:
             for part in ast.walk(node):
                 if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store):
                     names.add(part.id)
-                # globals().update(...) and exec(...) add names that are not written down.
                 elif isinstance(part, ast.Call) and isinstance(part.func, ast.Name):
                     if part.func.id in ("globals", "locals", "vars", "exec", "setattr"):
                         return None
