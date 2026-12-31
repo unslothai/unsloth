@@ -856,6 +856,15 @@ def test_autos_values_with_more_than_one_slot_or_its_drafter(tmp_path):
     on, off = H.plan_variants(
         tmp_path, [(names, {}, RELEASE), (names, {SWITCH: "0"}, RELEASE)], profiles
     )
+    # Here the typed context alone already gives Auto's launch; --fit-ctx does nothing beside -c.
+    alike = own.pop(NEMO_24)
+    for typed in (on[alike], off[alike]):
+        flags = [
+            {k: v for k, v in _server(row)[0].items() if "--fit-ctx" not in k}
+            for row in (typed, auto[NEMO_24 + "auto"])
+        ]
+        assert flags[0] == flags[1]
+        assert _server(typed)[1:] == _server(auto[NEMO_24 + "auto"])[1:]
     for cell, name in own.items():
         assert _server(on[name]) == _server(auto[cell + "auto"]) != _server(off[name]), cell
         assert _facts(on[name])[2] == _facts(off[name])[2], cell
