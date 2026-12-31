@@ -101,6 +101,19 @@ def test_an_answer_that_comes_back_after_tools_is_not_nudged_again(executed, dro
     assert len(transport.requests) == 4
 
 
+def test_thinking_parts_of_a_repeat_are_kept(executed):  # noqa: F811
+    """Mistral streams content as a list of thinking and text parts."""
+    thought = {"type": "thinking", "thinking": [{"type": "text", "text": "Hm."}]}
+    alone = _sse({"content": [thought]})
+    lines, _ = _nudged(_reply(ANSWER), [alone, *_reply(ANSWER)])
+    assert alone in lines
+    assert _visible_text(lines) == ANSWER
+
+    mixed = _sse({"content": [thought, {"type": "text", "text": ANSWER}]})
+    lines, _ = _nudged(_reply(ANSWER), [mixed, _sse(finish = "stop"), _DONE])
+    assert mixed in lines
+
+
 def test_text_before_a_tool_call_is_kept(executed):  # noqa: F811
     stall = "I'll look it up."
     lines, transport = _nudged(

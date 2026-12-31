@@ -1171,6 +1171,8 @@ async def _without_repeat(lines: AsyncIterator[str], shown: str, turn: _Turn) ->
         said = (held + text).strip()
         released = bool(
             not shown.startswith(said)
+            # Blanking a list would drop the thinking parts beside its text.
+            or (text and not isinstance(delta["content"], str))
             or (choice.get("finish_reason") and said != shown)
             or payload.get("_toolEvent")
             or delta.get("tool_calls")
