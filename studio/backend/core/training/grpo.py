@@ -1919,7 +1919,11 @@ def _first_prompt_row(dataset, column: str) -> Optional[dict]:
     return None
 
 
-def _lowercase_known_columns(dataset, prompt_column, answer_column):
+def lowercase_known_columns(
+    dataset,
+    prompt_column = None,
+    answer_column = None,
+):
     """Problem / Answer (AIME) become problem / answer, unless the run names that spelling or the
     lowercase column exists too."""
     known: set[str] = set()
@@ -1950,7 +1954,7 @@ def build_prompt_dataset(
     from utils.datasets.format_detection import option_columns
 
     rewards = list(rewards)
-    dataset = _lowercase_known_columns(dataset, prompt_column, answer_column)
+    dataset = lowercase_known_columns(dataset, prompt_column, answer_column)
     columns = list(getattr(dataset, "column_names", None) or [])
     # The worker passes the resolved selector back in for a separate eval split.
     choice = prompt_column if isinstance(prompt_column, _ChoicePrompt) else None
@@ -2121,6 +2125,7 @@ def auto_columns_warning(rows) -> Optional[str]:
     """`unseen_options` for the first rows of a dataset, which cannot show how its answers number the options."""
     from utils.datasets.format_detection import option_columns
     try:
+        rows = lowercase_known_columns(rows)
         # Mapping the rows would write a cache file next to a local dataset.
         _, prompt_col, answer_col = build_prompt_dataset(rows, columns_only = True)
         return (

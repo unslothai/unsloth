@@ -1987,6 +1987,24 @@ def test_capitalized_columns_are_found_like_lowercase_ones(row, prompt, answer):
         assert str(mapped[0]["answer"]) == answer
 
 
+def test_blank_answers_in_a_capitalized_column_warn():
+    rows = [{"Problem": f"{i}+0?", "Answer": str(i) if i else ""} for i in range(4)]
+    host = _prepare_harness()
+    info, evaluation = host._prepare_grpo_dataset(
+        _dataset(rows), _grpo(), eval_dataset = _dataset(rows)
+    )
+    assert len(info["dataset"]) == len(evaluation) == 4
+    warnings = [p["warning"] for p in host.progress if "have no answer" in p.get("warning", "")]
+    assert [w.startswith("Eval dataset: ") for w in warnings] == [False, True]
+
+
+def test_grpo_preview_warns_about_capitalized_columns():
+    rows = [
+        {"Question": f"q{i}?", "sentence": f"fact number {i}", "Label": i % 2} for i in range(4)
+    ]
+    assert "'sentence'" in _grpo_module().auto_columns_warning(_dataset(rows))
+
+
 def test_explicit_capitalized_columns_are_kept():
     build = _grpo_module().build_prompt_dataset
     ds = _dataset([{"Problem": "2*3", "Question": "no", "Answer": 6, "Label": 7}])
@@ -3061,6 +3079,7 @@ def _prepare_harness():
         "GRPOConfigError": grpo.GRPOConfigError,
         "check_answers": getattr(grpo, "check_answers", None),
         "unseen_options": getattr(grpo, "unseen_options", None),
+        "lowercase_known_columns": getattr(grpo, "lowercase_known_columns", None),
         "GRPO_EVAL_MAX_PROMPTS": grpo.GRPO_EVAL_MAX_PROMPTS,
         "hold_out_problems": getattr(grpo, "hold_out_problems", None),
     }

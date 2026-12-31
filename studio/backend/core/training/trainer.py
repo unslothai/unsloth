@@ -156,6 +156,7 @@ from .grpo import (
     merged_rl_metrics,
     GRPO_EVAL_MAX_PROMPTS,
     hold_out_problems,
+    lowercase_known_columns,
     total_grpo_steps,
     unseen_options,
 )
@@ -5911,6 +5912,10 @@ class UnslothTrainer:
         _raise_if_empty_train_split(dataset, "")
         if detect_streaming_dataset(dataset):
             raise ValueError("GRPO needs the whole prompt dataset; turn off dataset streaming.")
+        # check_answers and unseen_options read the columns that build_prompt_dataset resolves.
+        dataset = lowercase_known_columns(
+            dataset, grpo.get("prompt_column"), grpo.get("answer_column")
+        )
         try:
             mapped, prompt_col, answer_col = build_prompt_dataset(
                 dataset,
@@ -5940,6 +5945,7 @@ class UnslothTrainer:
             )
         eval_mapped = None
         if eval_dataset is not None:
+            eval_dataset = lowercase_known_columns(eval_dataset, prompt_col, answer_col)
             try:
                 eval_mapped, _, eval_answer_col = build_prompt_dataset(
                     eval_dataset,
