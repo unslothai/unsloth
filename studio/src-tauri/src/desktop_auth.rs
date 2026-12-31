@@ -159,6 +159,10 @@ fn read_secret_if_exists(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+fn backend_gone(port: u16) -> String {
+    format!("Port {port} no longer serves the Unsloth server this app was connected to. Retry to connect again.")
+}
+
 /// `window_port` is where the window sends its requests, so signing in anywhere else would not help it.
 async fn current_backend_port(
     state: &BackendState,
@@ -175,13 +179,15 @@ async fn current_backend_port(
             SIGN_IN_TIMEOUT,
         )
         .await;
-        return match probe {
-            crate::desktop_backend_owner::OwnedBackendProbe::Verified(verified) => {
+        return match (probe, adopted.port) {
+            (crate::desktop_backend_owner::OwnedBackendProbe::Verified(verified), _) => {
                 Ok(BackendPort {
                     port: verified.port,
                     source: PortSource::Cached,
                 })
             }
+            // "Not ready" makes the window retry forever without a word.
+            (_, Some(gone)) => Err(backend_gone(gone)),
             _ => Err("Backend is not ready".to_string()),
         };
     }
@@ -228,11 +234,7 @@ async fn current_backend_port(
     }
     let port = match (found, known_port) {
         (Some(port), _) if window_port.is_none_or(|window| window == port) => port,
-        (found, Some(gone)) if found.or(cached_port).is_some() => {
-            return Err(format!(
-                "Port {gone} no longer serves the Unsloth server this app was connected to. Retry to connect again."
-            ))
-        }
+        (found, Some(gone)) if found.or(cached_port).is_some() => return Err(backend_gone(gone)),
         _ => return Err("Backend is not ready".to_string()),
     };
 
@@ -893,6 +895,10 @@ mod tests {
                 *owner_token.lock().unwrap() = "another-server";
                 assert!(ask().await.is_err(), "another server took the adopted port");
                 assert_eq!(asked.load(Ordering::SeqCst), 3);
+                let diagnostics = diagnostics::new_diagnostics_state();
+                let sign_in = || desktop_auth_inner(&state, &diagnostics, Some(port));
+                let error = sign_in().await.unwrap_err();
+                assert!(error.contains("no longer serves"), "the window must show it: {error}");
                 state.lock().unwrap().owned = None;
                 assert_eq!(provisioned(), 0);
 
@@ -921,8 +927,6 @@ mod tests {
                 swap_server();
                 assert!(ask().await.is_err(), "swapped before the key request");
                 assert_eq!((asked.load(Ordering::SeqCst), provisioned()), (8, 3));
-                let diagnostics = diagnostics::new_diagnostics_state();
-                let sign_in = || desktop_auth_inner(&state, &diagnostics, Some(port));
                 swap_server();
                 assert!(sign_in().await.is_err(), "swapped before the sign-in");
                 assert_eq!((logins.load(Ordering::SeqCst), provisioned()), (0, 4));
