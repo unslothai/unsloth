@@ -592,6 +592,78 @@ def test_more_layers_in_ram_for_a_larger_batch(
     _close(w0, w1)
 
 
+@pytest.mark.parametrize(
+    "why", ["out of memory", "slower", "rows", "field", "second run", "joined"]
+)
+def test_layers_return_when_the_larger_batch_does_not_come(room, tmp_path, monkeypatch, why):
+    """They would stay in RAM for the whole run, which main's plan runs with fewer."""
+    from unsloth.models import _utils
+
+    need = {2: 95, 3: 97, 4: 97}  # one batch of 4 where both free layers move
+    monkeypatch.setattr(
+        merge, "_step_bytes", lambda trainer, model, count: need.get(count, 80) * GIB
+    )
+    monkeypatch.setattr(
+        _utils, "_auto_offload_host_bytes", lambda layers, picks: len(picks) * 2 * GIB
+    )
+    monkeypatch.setattr(_utils, "host_offload_budget_bytes", lambda: 100 * GIB)
+    back = []
+
+    class Swap(_Growing):
+        blocks = property(lambda self: [types.SimpleNamespace(sizes = {"cuda:0": 2 * GIB})] * 4)
+
+        def promote_host_to_vram(self, budgets):
+            back.append((step[0], budgets))
+            self.__dict__.setdefault("_host_promoted", []).append(0)
+
+    step, model, swap = [0], _model(), Swap()
+    model._unsloth_offload_layers_auto = 2
+    monkeypatch.setattr(
+        merge,
+        "_usable",
+        lambda model, layers: {torch.device("cpu"): (96 + 2 * len(swap.indices)) * GIB},
+    )
+
+    class Counts(transformers.TrainerCallback):
+        def on_step_end(self, args, state, control, **kwargs):
+            step[0] = state.global_step
+
+    real = merge._run_group
+    if why == "out of memory":
+        monkeypatch.setattr(
+            merge, "_run_group", lambda *a: (_ for _ in ()).throw(torch.OutOfMemoryError("CUDA"))
+        )
+    elif why == "slower":
+
+        def turn_off(trainer, inner, model, group, state, *args):
+            state["next"] = 0
+            return real(trainer, inner, model, group, state, *args)
+
+        monkeypatch.setattr(merge, "_run_group", turn_off)
+    elif why == "rows":
+        monkeypatch.setattr(merge, "_PAD_TOKENS", 0)
+    elif why == "field":
+        monkeypatch.setattr(
+            merge,
+            "_check",
+            lambda samples: (_ for _ in ()).throw(merge.NotMergeable("a field"))
+            if swap.indices == [0, 1, 2, 3]
+            else None,
+        )
+    kwargs = dict(trainer_kwargs = {"callbacks": [Counts()]}, steps = 7)
+    _train(tmp_path, True, monkeypatch, model = model, swap = swap, **kwargs)
+    if why == "second run":
+        assert back == []
+        step[0] = 0
+        monkeypatch.setattr(merge, "_blocker", lambda *args: "a reason")
+        _train(tmp_path, True, monkeypatch, model = model, swap = swap, **kwargs)
+    assert swap.indices == [0, 1, 2, 3]
+    first = {"out of memory": 1, "slower": 1, "rows": 4, "field": 4, "second run": 0}.get(why)
+    # Both layers at once, and never again. An evaluation must not send them to RAM.
+    assert back == ([] if first is None else [(first, {"cuda:0": 4 * GIB})])
+    assert not swap.__dict__.get("_host_promoted")
+
+
 def test_no_layers_move_beyond_the_free_ram(room, tmp_path, monkeypatch):
     from unsloth.models import _utils
 
