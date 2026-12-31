@@ -27,7 +27,7 @@ export function ClawSetupCard(): ReactElement {
   const t = useT();
   const status = useClawStore((state) => state.status);
   const { busy, start } = useClawLifecycle();
-  const { setPane } = useClawView();
+  const { openSettings } = useClawView();
   const [model, setModel] = useState<string | null>(status?.model.id ?? null);
   const detected = browserTimeZone();
   const [now] = useState(() => Date.now());
@@ -87,7 +87,7 @@ export function ClawSetupCard(): ReactElement {
                     {t("claw.setup.telegramConnected", { bot: telegram.bot_username })}
                   </span>
                 ) : (
-                  <Button variant="outline" size="sm" className="rounded-full" onClick={() => setPane("settings")}>
+                  <Button variant="outline" size="sm" className="rounded-full" onClick={() => openSettings("telegram")}>
                     <TelegramLogo />
                     {t("claw.setup.telegramConnect")}
                   </Button>
