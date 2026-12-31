@@ -6113,6 +6113,7 @@ export const sv = {
         "Dropout-sannolikhet för LoRA-lager som minskar överanpassning.",
       visionLayers: "Bildlager",
       languageLayers: "Språklager",
+      audioLayers: "Ljudlager",
       attentionModules: "Uppmärksamhetsmoduler",
       mlpModules: "MLP-moduler",
       targetModules: "Målmoduler",
@@ -6275,6 +6276,8 @@ export const sv = {
         preferencePromptLength: "Den maximala promptlängden måste vara kortare än kontextlängden.",
         embeddingLearningRateRange:
           "Ange en inlärningshastighet för inbäddning som är större än 0 och mindre än 1.",
+        audioLoraTargetRequired:
+          "Inget att träna. Slå på språk- eller ljudlager, och uppmärksamhets- eller MLP-moduler.",
         imageLoraTargetRequired:
           "Inget att träna. Slå på bild- eller språklager, och uppmärksamhets- eller MLP-moduler.",
         cptLoraTargetRequired:

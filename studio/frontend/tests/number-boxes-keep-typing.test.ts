@@ -67,6 +67,7 @@ function load(hooks: ReturnType<typeof react>) {
         "@/config/training": { getUiTargetModules: () => [], isCptTargetModuleActive: () => false },
         "@/features/training": {
           isTrainingLoraVariantSupportedOnDevice: () => true,
+          showsAudioLoraSwitch: () => false,
           showsImageLoraSwitches: () => false,
           useTrainingConfigStore: (select: (s: Props) => Props) =>
             select({ trainingMethod: "qlora", targetModules: [], ...state }),

@@ -729,10 +729,27 @@ def _widened_embed_mib(comp: StoredComponent, compute: str) -> int:
     return comp.embed_mib * _itemsize(compute) // _itemsize(comp.dtype)
 
 
-def _refusal(need: int, reserve: int, available: Optional[int], what: str) -> str:
-    return (
+def _refusal(
+    need: int,
+    reserve: int,
+    available: Optional[int],
+    what: str,
+    total: Optional[int] = None,
+    instead: Optional[str] = None,
+) -> str:
+    """With ``total``, a need above all the RAM says so: closing other applications would not help there."""
+    needs = (
         f"Not enough system RAM to load this model: {what} needs about {(need + reserve) / 1024:.1f} GB "
-        f"of host memory and {((available or 0)) / 1024:.1f} GB is available. Close other applications, "
+        f"of host memory and"
+    )
+    if total and need + reserve > int(total):
+        advice = instead or "Pick a smaller or GGUF model"
+        return (
+            f"{needs} this computer has {int(total) / 1024:.1f} GB. {advice}, or set "
+            f"{HOST_RAM_CHECK_ENV}=0 to try anyway."
+        )
+    return (
+        f"{needs} {((available or 0)) / 1024:.1f} GB is available. Close other applications, "
         f"pick a smaller or GGUF model, or set {HOST_RAM_CHECK_ENV}=0 to try anyway."
     )
 

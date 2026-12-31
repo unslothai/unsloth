@@ -102,6 +102,8 @@ export interface DiffusionStatus {
   supports_inpaint_only_masked?: boolean;
   // Negative prompt applies above this guidance; null when not gated.
   negative_prompt_min_guidance?: number | null;
+  default_negative_prompt?: string | null;
+  default_negative_prompt_workflows?: string[];
   supports_guidance?: boolean;
   supports_cfg_interval?: boolean;
   supports_live_preview?: boolean;
@@ -474,6 +476,15 @@ export async function getDiffusionStatus(
   return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
 }
 
+export async function getImageModelTools(repoIds: string[]): Promise<Record<string, string[]>> {
+  const response = await authFetch("/api/inference/images/model-tools", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo_ids: repoIds }),
+  });
+  return (await parseJson<{ models: Record<string, string[]> }>(response)).models;
+}
+
 export interface ChatImageModel {
   name: string;
   repo_id: string | null;
@@ -580,7 +591,7 @@ export interface DiffusionDownloadPlan {
 export async function getDiffusionDownloadPlan(
   body: DiffusionLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
-  return parseJson(
+  return parseLoadJson(
     await authFetch("/api/inference/images/download-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

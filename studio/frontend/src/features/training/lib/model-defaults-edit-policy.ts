@@ -50,6 +50,7 @@ export const MODEL_DEFAULT_STATE_KEYS = [
   "finetuneLanguageLayers",
   "finetuneAttentionModules",
   "finetuneMLPModules",
+  "finetuneAudioLayers",
   "targetModules",
 ] as const satisfies readonly (keyof TrainingConfigState)[];
 
