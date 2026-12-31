@@ -333,7 +333,7 @@ def test_short_rows_keep_one_form(pieces, monkeypatch):
         assert _forms(monkeypatch, batches, pieces) == [True] * 4
 
 
-@pytest.mark.parametrize("pieces", PLANS)
+@pytest.mark.parametrize("pieces", [(2, 2, 2545, None), (4, 1, 200, None), None])
 def test_long_rows_pack_only_when_clearly_cheaper(pieces, monkeypatch):
     assert _forms(monkeypatch, [FULL, NEAR, FULL], pieces) == [False] * 3
     # Also in a run that has packed its short rows.
