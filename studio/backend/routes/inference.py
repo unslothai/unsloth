@@ -35176,8 +35176,9 @@ def _external_token_counter(
         estimate_messages, image_parts = _openai_llama_admission_messages_for_estimate(fitted)
         media_tokens = _openai_llama_admission_media_tokens(
             payload,
-            message_image_parts = image_parts,
-            message_video_clips = _conversation_video_clips(fitted),
+            # A clip counts like a picture: by file size, any real one would fill the window.
+            message_image_parts = image_parts + len(_conversation_video_clips(fitted)),
+            message_video_clips = [],
         )
         return (
             estimate_messages_tokens_conservative(
@@ -36280,6 +36281,18 @@ async def _proxy_to_external_provider(
         apply_to_request(payload, payload.context_window)
         size_memory = False
     if _request_has_video(payload):
+        if (
+            saved_provider_snapshot is not None
+            and "provider_base_url" in payload.model_fields_set
+            and (
+                (payload.provider_base_url or "").strip() != (base_url or "").strip()
+                or payload.provider_api_type != api_type
+            )
+        ):
+            raise HTTPException(
+                status_code = 409,
+                detail = "The video connection changed. Refresh and check the destination before retrying.",
+            )
         if provider_type not in _VIDEO_URL_PROVIDER_TYPES or (
             provider_type == "custom" and api_type == "responses"
         ):
@@ -62128,15 +62141,27 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     if temporary_media.temporary_chat.get() is not None:
         # A temporary chat leaves nothing the user sent on the disk.
         return {"init": {"id": source_id}} if source_id else None
-    return image_sources.record(
+    viewer_marked = (
+        request.init_has_marks
+        and request.workflow in ("edit", "reference")
+        and request.localized_edit is None
+        and request.mask_image is None
+    )
+    if viewer_marked and not (source_id or request.source_image):
+        return None
+    marks = request.localized_edit.image if request.localized_edit is not None else None
+    sources = image_sources.record(
         image_gallery.gallery_dir(),
         init_image = request.source_image or request.init_image,
         init_id = source_id,
         mask_image = request.mask_image,
-        marks = request.localized_edit.image if request.localized_edit is not None else None,
+        marks = request.init_image if viewer_marked else marks,
         reference_images = request.reference_images or (),
         init_is_built = request.workflow == "outpaint",
     )
+    if viewer_marked and sources and "marks" in sources:
+        sources["viewer_marked"] = True
+    return sources
 
 
 def _picture_before_marks(request: DiffusionGenerateRequest, size: tuple[int, int]) -> Any:
