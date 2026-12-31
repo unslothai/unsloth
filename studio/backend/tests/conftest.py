@@ -122,6 +122,8 @@ os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
 os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("UNSLOTH_SETTLE_DELAY_S", "0")
+# Placement tests plan for made-up cards; a Windows test machine has its own page file.
+os.environ.setdefault("UNSLOTH_DIFFUSION_WINDOWS_COMMIT_BLOCKS", "0")
 
 
 @pytest.fixture(scope = "session")
