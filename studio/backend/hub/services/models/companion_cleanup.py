@@ -158,6 +158,8 @@ def _variant_bytes(
     repo_info,
     variant: str,
     preferred_path: Optional[str] = None,
+    *,
+    freed: bool = True,
 ) -> int:
     from hub.services.models.deletion import (
         _audio_cpp_package_scope,
@@ -179,7 +181,7 @@ def _variant_bytes(
             )
         )
 
-    return _repo_blob_bytes(repo_info, only = _matches, freed = True)
+    return _repo_blob_bytes(repo_info, only = _matches, freed = freed)
 
 
 def _remaining_main_gguf_variants(
@@ -411,7 +413,9 @@ def _delete_impact_blocking(
         )
         # The deleted file can be one of the parts itself.
         left -= sum(
-            _variant_bytes(r, variant, preferred_path) for r in repos if not _repo_holds_denoiser(r)
+            _variant_bytes(r, variant, preferred_path, freed = False)
+            for r in repos
+            if not _repo_holds_denoiser(r)
         )
         holders = sorted(required_after.get(stored_id.strip().lower(), ()))
         if left and (holders or not own.unread):
