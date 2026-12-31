@@ -37,7 +37,6 @@ from core.inference.sse_control_frames import is_sse_error, sanitize_provider_ss
 from core.inference.stream_errors import LlamaStreamError
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
-    _normalize_for_repeat,
     answered_before_tools,
     is_reprompt_repeat,
     is_short_intent_without_action,
@@ -66,7 +65,6 @@ def _append_mcp_images_owned(
     )
 
 
-from core.inference.repeat_gate import RepeatGate
 from core.inference.usage_cap import TokenLimitReached
 from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
@@ -654,6 +652,7 @@ class _Turn:
     hosted_results: dict[str, dict[str, Any]] = field(default_factory = dict)
     provider_compaction: dict[str, Any] | None = None
     usage: dict[str, Any] | None = None
+    repeated: bool = False
 
     def note_reasoning_extra(self, extra: Any) -> None:
         if not isinstance(extra, dict):
@@ -1152,6 +1151,41 @@ def _split_turn_end(
         }
     ]
     return now, _sse(held_payload)
+
+
+async def _without_repeat(lines: AsyncIterator[str], shown: str, turn: _Turn) -> AsyncIterator[str]:
+    """Blanks a nudged reply's text while it only says `shown` again, and gives it back if it
+    turns out to say anything else. Chunks are never held, so usage and finishes stay in order."""
+    held = ""
+    released = False
+    async for line in lines:
+        payload = _chunk_payload(line) or {}
+        choices = payload.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        if released or not isinstance(choice, dict):
+            yield line
+            continue
+        delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+        text = _delta_text(delta.get("content"))
+        said = (held + text).strip()
+        released = bool(
+            not shown.startswith(said)
+            or (choice.get("finish_reason") and said != shown)
+            or payload.get("_toolEvent")
+            or delta.get("tool_calls")
+            or delta.get("extra_content")
+        )
+        if released and held:
+            yield _sse({"choices": [{"index": 0, "delta": {"content": held}}]})
+        elif text and not released:
+            held += text
+            choice["delta"] = {**delta, "content": ""}
+            line = _sse(payload)
+        yield line
+    if held and not released:
+        turn.repeated = held.strip() == shown
+        if not turn.repeated:
+            yield _sse({"choices": [{"index": 0, "delta": {"content": held}}]})
 
 
 def _unrun_provenance(tool_name: str, round_id: int) -> dict[str, Any]:
@@ -1697,9 +1731,6 @@ async def _stream_with_studio_tools(
     last_reprompt_text = ""
     # The reply a nudge followed, until a tool runs.
     nudged_reply = ""
-    # Per reply, until a tool brings something new: the same words on a new page are a new step.
-    nudged_counts: dict[str, int] = {}
-    seen_results: set[int] = set()
     thought_nudged = False
     reply_before_tools = ""
     provider_turns = 0
@@ -1763,12 +1794,10 @@ async def _stream_with_studio_tools(
             tool_choice = turn_tool_choice,
             cancel_event = cancel_event,
         )
-        repeat_gate = RepeatGate(nudged_reply) if nudged_reply else None
-        if repeat_gate is not None:
-            generator = repeat_gate.stream(generator)
+        lines = _without_repeat(generator, nudged_reply, turn) if nudged_reply else generator
         limit_reached: TokenLimitReached | None = None
         try:
-            async for line in generator:
+            async for line in lines:
                 if _is_done_sentinel(line):
                     continue
                 # Provider copies of our card vocabulary would paint cards for tools that never ran.
@@ -2101,13 +2130,12 @@ async def _stream_with_studio_tools(
             if provider_error_line is not None:
                 yield provider_error_line
                 break
-            if repeat_gate is not None and repeat_gate.repeated:
+            if turn.repeated:
                 break
             visible_answer = "".join(turn.text)
             # A turn that only thought leaves a blank reply (#23890).
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
             intent_text = "".join(turn.thought) if thought_only else visible_answer
-            stall = _normalize_for_repeat(visible_answer)
             # Not nudged when truncated: the next round's stop would hide the length stop.
             if (
                 tools_available
@@ -2120,18 +2148,14 @@ async def _stream_with_studio_tools(
                     and not answered_before_tools(conversation, reply_before_tools)
                     if thought_only
                     # Asked once and still no call: the reply was the answer (#28572).
-                    else not nudged_reply
-                    and nudged_counts.get(stall, 0) < MAX_ACT_REPROMPTS
-                    and is_short_intent_without_action(visible_answer)
+                    else not nudged_reply and is_short_intent_without_action(visible_answer)
                 )
                 and not is_reprompt_repeat(intent_text, last_reprompt_text)
             ):
                 reprompts += 1
                 thought_nudged = thought_nudged or thought_only
                 last_reprompt_text = intent_text
-                if not thought_only:
-                    nudged_reply = visible_answer
-                    nudged_counts[stall] = nudged_counts.get(stall, 0) + 1
+                nudged_reply = nudged_reply or visible_answer.strip()
                 prompt = reprompt_to_act_message(tool_hint)
                 stalled_hosted = turn.hosted_replay_text()
                 if stalled_hosted or visible_answer.strip():
@@ -2650,11 +2674,6 @@ async def _stream_with_studio_tools(
             turn_executed_real_tool = True
             executed_any = True
             last_reprompt_text = nudged_reply = ""
-            # A hash: results can carry whole screenshots.
-            seen_result = hash((decision.key, str(completion.result)))
-            if seen_result not in seen_results:
-                seen_results.add(seen_result)
-                nudged_counts.clear()
             yield _sse(completion.tool_end_event())
             tool_messages.append(completion.tool_message())
             _completion_images = (
