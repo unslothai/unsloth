@@ -642,7 +642,6 @@ def offline_seed_cached(
     fam: Any,
     loras: Optional[list[dict]] = None,
 ) -> bool:
-    """Without an answer from the Hub: does this load read a pre-quantized denoiser that is on disk?"""
     from core.inference.diffusion import get_diffusion_backend, hub_cache_dir
     from core.inference.diffusion_denoiser_prequant import denoiser_prequant_cached
 
@@ -698,7 +697,7 @@ def _shortfall(missing: Optional[int]) -> float:
     return float("inf") if missing is None or missing < 0 else float(missing)
 
 
-# Last search per pick (and LoRAs): (time, HF cache epoch, planned card, auto shortfall, overrides or None).
+# Last search per pick (and LoRAs): (time, HF cache epoch, planned card, auto missing bytes, overrides or None).
 _SEARCHES: dict[tuple, tuple[float, Any, Any, int, Optional[dict]]] = {}
 _SEARCH_TTL_S = 300.0
 

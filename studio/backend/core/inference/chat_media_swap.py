@@ -743,7 +743,6 @@ _FULL_BUILD = {"transformer_quant": "none", "text_encoder_quant": "none"}
 
 
 def build_on_disk(pick, loras: Optional[list[dict]] = None) -> tuple[Optional[int], dict]:
-    """(missing bytes, load settings) of the build that a swap loads, with the LoRAs the load attaches."""
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_locality import (
         cached_build,

@@ -104,7 +104,6 @@ def test_a_named_precision_needs_its_own_file_or_the_16_bit_weights(cache):
 @pytest.mark.parametrize("quant", [None, "int8"])
 @pytest.mark.parametrize("planned, lacks", [("int8", False), (None, True), ("fp8", True)])
 def test_with_a_lora_the_loads_own_plan_decides(cache, monkeypatch, quant, planned, lacks):
-    """The INT8 file takes a LoRA only on some cards, and not every LoRA."""
     root, hosted = cache
     _snapshot(root, KLEIN)
     hosted.append("int8")
@@ -119,7 +118,6 @@ def test_with_a_lora_the_loads_own_plan_decides(cache, monkeypatch, quant, plann
     )
     assert _image_lacks(transformer_quant = quant, loras = [("sketch", 1.0)]) is lacks
     assert asked == [([("sketch", 1.0)], True)]
-    # A LoRA at weight 0 is not attached.
     assert not _image_lacks(transformer_quant = quant, loras = [("sketch", 0.0)])
     assert len(asked) == 1
 

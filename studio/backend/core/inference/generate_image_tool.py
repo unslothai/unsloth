@@ -295,7 +295,6 @@ def _installed_offers(
     return offers
 
 
-# Asked for every chat message: (time, missing bytes) per pick, build, kind of LoRA and state of the model cache.
 _LORA_LOADS: dict[tuple, tuple[float, Optional[int]]] = {}
 _LORA_LOADS_TTL_S = 300.0
 
@@ -327,7 +326,6 @@ def _lora_load_missing(pick, fam, offer: _ChatLora, dense: bool) -> Optional[int
 
 
 def _loadable_offers(pick, fam, offers: list[_ChatLora]) -> tuple[list[_ChatLora], dict[str, str]]:
-    """The full-size denoiser is not on disk: the LoRAs whose load needs no download, and why the others wait."""
     from core.inference.chat_media_swap import lora_needs_download
     from core.inference.diffusion_denoiser_prequant import hosted_int8_takes_lora_files
 
@@ -350,7 +348,6 @@ def swap_loras(name: Optional[str]) -> list[_ChatLora]:
 
 
 def _swap_loras(name: Optional[str]) -> tuple[list[_ChatLora], dict]:
-    """The LoRAs the swap can load, and what a refusal of another one says (keys of a load status)."""
     if not name:
         return [], {}
     from core.inference import diffusion_lora

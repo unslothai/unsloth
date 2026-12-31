@@ -430,8 +430,6 @@ def test_a_swapped_out_generator_still_offers_its_loras(swapped):
 
 
 class _Planner:
-    """Studio's download plan for a model whose INT8 file is on disk and whose full-size transformer is not."""
-
     def __init__(self, with_lora):
         self.with_lora, self.asked, self.online = with_lora, [], True
 
@@ -542,7 +540,6 @@ def test_without_the_hub_the_file_on_disk_decides(
     monkeypatch.setattr(seeds, "denoiser_prequant_cached", lambda fam, s, **k: s == "int8")
     _install_klein("sketch", _PLAIN)
     assert _offered_ids() == offered
-    # A half snapshot folder, as an earlier download leaves it, is planned under its repository.
     monkeypatch.setattr(media_locality, "snapshot_load_repo", lambda *_a: "org/klein")
     (tmp_path / "model_index.json").write_text(
         json.dumps({"_class_name": "Flux2KleinPipeline", "transformer": ["diffusers", "X"]})
