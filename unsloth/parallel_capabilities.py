@@ -1284,7 +1284,7 @@ _MOE_PP_BLOCK_COMPILE = {
         "[1f1b|gpipe]"
     ),
 }
-_PP4_MOE = "tests/test_pp_driver_gloo.py::test_pp4_moe_with_checkpointing_matches_one_process"
+_PP4_MOE = "tests/test_pp_driver_moe_gloo.py::test_pp4_moe_with_checkpointing_matches_one_process"
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
 _MOE_CP2 = "tests/test_cp_moe_trainer_gloo.py::test_cp2_moe_trainer_matches_one_process"
 _MOE_CP2_GC = (
@@ -1356,7 +1356,7 @@ def _ep_pp_proof(family, precision, split):
 
 
 _PP_DRIVER_MOE = (
-    "tests/test_pp_driver_gloo.py::"
+    "tests/test_pp_driver_moe_gloo.py::"
     "test_pp2_moe_router_loss_of_preference_trainers_matches_one_process"
 )
 _KIMI_MOE = "tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process"
@@ -1820,7 +1820,9 @@ def _moe_cells():
                         if precision != "qlora" and not more:
                             four = {**two, "pp": (4,), "packing": (False,)}  # only padded rows ran
                             rl = {"trainer": ("dpo", "grpo", "other_rl")}
-                            one_moe = "KTO and GRPO: Qwen3-MoE only (tests/test_pp_driver_gloo.py)"
+                            one_moe = (
+                                "KTO and GRPO: Qwen3-MoE only (tests/test_pp_driver_{,moe_}gloo.py)"
+                            )
                             rows += [
                                 (
                                     "two stages, preference and RL trainers",
@@ -2051,7 +2053,7 @@ _PP_ENGAGED = "tests/test_pp_env_engagement_gloo.py::test_pp_env_composed_axis_e
 _PP_API = "tests/test_pp_fsdp2_gloo.py::"
 _TP_ENV = "tests/test_tp_env_gloo.py::"
 _TP_PARITY = _TP_ENV + "test_env_tp2_x_dp2_trainer_matches_one_process"
-_TP_RESUME = _TP_ENV + "test_env_tp_checkpoint_resume_equals_uninterrupted"
+_TP_RESUME = "tests/test_tp_env_resume_gloo.py::test_env_tp_checkpoint_resume_equals_uninterrupted"
 _LEGACY_EAGER = "eager: no compiled region"
 _LEGACY_NOTE = (
     "not measured here: SFTTrainer / TRL trainers, other families, QLoRA, sdpa / flash attention, gradient "
