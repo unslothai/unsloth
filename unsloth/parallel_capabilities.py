@@ -2632,6 +2632,7 @@ def settle_pipeline_moe_defaults(
     model = None,
     args = None,
     cp_backend = None,
+    peft_config = None,
 ) -> bool:
     """Context parallel too. Never turns gradient checkpointing off: a model that needs two cards would run out of memory."""
     import os
@@ -2640,7 +2641,9 @@ def settle_pipeline_moe_defaults(
     if not (pipeline or cp > 1) or model is None:
         return False
     backend = None if pipeline else _settled_cp_backend(layout, model, args, cp, cp_backend)
-    query = query_from(layout, trainer_cls, model, args, cp_backend = backend)
+    query = query_from(
+        layout, trainer_cls, model, args, cp_backend = backend, peft_config = peft_config
+    )
     if not query.moe:
         return False
     if pipeline and query.router_aux_loss and query.memory != "none":
@@ -2659,13 +2662,15 @@ def settle_pipeline_moe_defaults(
 
     layers = disable_block_compile(model)
     if int(os.environ.get("RANK", "0") or 0) == 0:
-        name, where = (
-            ("pipeline", "over several stages") if pipeline else ("context", "under this layout")
+        name, where, what = (
+            ("pipeline", "over several stages", "family it was tested on")
+            if pipeline
+            else ("context", "under this layout", "setup it was tested with")
         )
         print(
             f"Unsloth: {name} parallel runs the {layers} decoder layers of this mixture-of-experts model without "
             f"torch.compile ({where} it needs torch {'.'.join(map(str, BLOCK_COMPILE_TORCH))} or newer and a "
-            "family it was tested on). Gradient checkpointing stays as you set it."
+            f"{what}). Gradient checkpointing stays as you set it."
         )
     return True
 
