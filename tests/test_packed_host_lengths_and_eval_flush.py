@@ -62,7 +62,7 @@ def test_document_starts_take_the_index_of_the_smoother(enable):
     collator = _padding_free_collator()
     examples = [{"input_ids": [1, 2, 3]}, {"input_ids": [4, 5]}]
     trainers = [type("Trainer", (), {})() for _ in range(2)]
-    for trainer in trainers:  # the collator serves the last one
+    for trainer in trainers:
         trainer.data_collator, trainer.args = collator, SimpleNamespace()
         enable(torch.nn.Module(), trainer)
     assert collator(examples)["labels"].tolist() == [[-100, 2, 3, -100, 5]]

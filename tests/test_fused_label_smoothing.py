@@ -252,7 +252,6 @@ def test_added_labels_take_the_index_the_loss_skips():
     assert index(label_smoother = LabelSmoother(epsilon = 0.1)) == -100
     assert index(label_smoother = smoother) == 60
     assert index(label_smoother = smoother, compute_loss_func = "non-None value") == 60
-    # compute_loss_func wins over the smoother in Trainer.
     assert index(label_smoother = smoother, compute_loss_func = _loss_with_its_own_index) == 7
     assert index(compute_loss_func = _loss_without_one) is None
     assert index(masked, compute_loss_func = _loss_without_one) == -100

@@ -97,7 +97,6 @@ def _router_logits_requested(trainer, model, inputs):
 
 
 def ignore_index_in_force(trainer, labels):
-    """The label this trainer's loss skips, for labels Unsloth adds or masks; None if nobody can tell."""
     loss = getattr(trainer, "compute_loss_func", None)
     if not callable(loss):  # TRL also sets a text here
         loss = getattr(trainer, "label_smoother", None)
@@ -119,7 +118,6 @@ def ignore_index_in_force(trainer, labels):
         index = getattr(collator, name, None)
         if type(index) is int:
             return index
-    # A loss that meets -100 in the batch has to skip it: it is no token.
     if isinstance(labels, torch.Tensor) and (labels == -100).any():
         return -100
     return None
@@ -291,7 +289,7 @@ class _StepLabelSmoother:
         model_output,
         labels,
         shift_labels = False,
-        num_items_in_batch = None,  # Transformers 5.15+: counts another ignore_index as targets
+        num_items_in_batch = None,
     ):
         loss = self.original(model_output, labels, shift_labels = shift_labels)
         if shift_labels:

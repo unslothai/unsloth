@@ -326,7 +326,7 @@ def _scope_flash_attention_impl(
 def _serve_labels_of(collator, trainer) -> None:
     try:
         collator._unsloth_label_trainer = weakref.ref(trainer)
-    except TypeError:  # an object that takes no weak reference
+    except TypeError:
         collator._unsloth_label_trainer = None
 
 
@@ -342,7 +342,7 @@ def _mask_padding_free_boundary_labels(batch, collator = None) -> None:
         from ..models.fused_label_smoothing import ignore_index_in_force
         ignore_index = ignore_index_in_force(trainer, labels)
     if ignore_index is None:
-        ignore_index = -100  # as TRL's own collator does
+        ignore_index = -100
     batch["labels"] = mask_packed_boundary_labels(
         labels, batch["packed_seq_lengths"], ignore_index = ignore_index
     )

@@ -1364,7 +1364,6 @@ def bucket_training_inputs(
 
 
 def _added_label(trainer, batch):
-    """The label for added tokens; None keeps the batch: its loss may score any label we could add."""
     from unsloth.models.fused_label_smoothing import ignore_index_in_force
 
     labels = batch.get("labels") if isinstance(batch, Mapping) else None
