@@ -11,7 +11,6 @@ import {
   notAppliedNote,
   recipeSettings,
 } from "../src/features/images/lib/image-metadata.ts";
-import { isJoinedClip } from "../src/features/video/join-clips-order.ts";
 
 type Nodes = Record<string, [string, Record<string, unknown>]>;
 const DEFAULTS = { width: 1024, height: 1024, steps: 8, guidance: 3.5 };
@@ -143,10 +142,4 @@ test("the pictures of an imported edit open the tool that takes them", () => {
   assert.deepEqual(seen(["reference", "edit"]), ["reference", 1, []]);
   assert.deepEqual(seen(["edit"]), ["edit", 1, []]);
   assert.deepEqual(seen([]), [undefined, 1, ["2 reference pictures"]]);
-});
-
-test("a joined clip has no settings of its own", () => {
-  assert.equal(isJoinedClip({ prompt: "Joined from 2 clips" }), true);
-  assert.equal(isJoinedClip({ prompt: "Joined from 2 clips", steps: 20 }), false);
-  assert.equal(isJoinedClip({ prompt: "waves" }), false);
 });

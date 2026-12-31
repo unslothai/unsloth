@@ -170,7 +170,6 @@ import {
 import { isSecondClick, submitsOnEnter } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
 import { JoinBeforeMenuItem } from "./join-clips-menu-item";
-import { isJoinedClip } from "./join-clips-order";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
 import { type MoreClip, clipUnknown, runSeeds, watchForLoss } from "./more-clips";
@@ -2446,12 +2445,6 @@ function VideoGenerator({
         if (!settings) {
           toast.error("No settings found in this video", {
             description: "Clips made in Unsloth or ComfyUI keep theirs, unless another app has saved them again.",
-          });
-          return;
-        }
-        if (isJoinedClip(settings)) {
-          toast.info("A joined video has no single set of settings", {
-            description: "Load settings from one of the original clips instead.",
           });
           return;
         }
