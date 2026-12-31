@@ -158,6 +158,7 @@ from core.inference.context_window import (
     truncate_oldest_messages as _truncate_oldest_messages,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
+from core.inference.media_folder import load_folder as media_load_folder, plan_in_best_folder
 from core.inference.media_plan import media_plan_route, media_plan_scope
 from core.inference.memory_contract import (
     build_memory_estimate,
@@ -5903,16 +5904,52 @@ def _reject_confirm_gate_without_channel(
     )
 
 
-def _mark_claude_code_thinking(payload, request) -> None:
-    """Claude Code omits `thinking` when thinking is off on a model id it does not know."""
+def _from_claude_code(request) -> bool:
     headers = getattr(request, "headers", None)
     if headers is None:
-        return
+        return False
     betas = (beta.strip() for beta in headers.get("anthropic-beta", "").split(","))
-    if headers.get("user-agent", "").startswith("claude-cli/") or any(
+    return headers.get("user-agent", "").startswith("claude-cli/") or any(
         beta.startswith("claude-code-") for beta in betas
-    ):
+    )
+
+
+def _mark_claude_code_thinking(payload, request) -> None:
+    """Claude Code omits `thinking` when thinking is off on a model id it does not know."""
+    if _from_claude_code(request):
         payload._omitted_thinking_is_off = True
+
+
+# How Claude Code opens the message that asks for a compaction summary.
+_CLAUDE_CODE_SUMMARY_LEAD = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools."
+
+
+def _claude_code_wants_summary(payload, request) -> bool:
+    """Claude Code compacts with its tools still attached, and a tool call there fails the compaction."""
+    choice = payload.tool_choice
+    if isinstance(choice, dict) and choice.get("type") not in (None, "auto"):
+        return False
+    if not payload.messages or not _from_claude_code(request):
+        return False
+    last = payload.messages[-1]
+    if last.role != "user":
+        return False
+    if isinstance(last.content, str):
+        texts = [last.content]
+    else:
+        texts = [getattr(block, "text", None) for block in last.content]
+    return any(
+        isinstance(text, str) and text.lstrip().startswith(_CLAUDE_CODE_SUMMARY_LEAD)
+        for text in texts
+    )
+
+
+async def _summary_logit_bias(llama_backend, payload, request) -> Optional[list]:
+    """Bans the call openers rather than sending tool_choice none, which leaves the call in the text."""
+    lookup = getattr(llama_backend, "tool_call_opener_ids", None)
+    if lookup is None or not _claude_code_wants_summary(payload, request):
+        return None
+    return [[token_id, False] for token_id in await asyncio.to_thread(lookup)] or None
 
 
 def _anthropic_reasoning_args(payload) -> dict:
@@ -55709,6 +55746,9 @@ async def anthropic_messages(
 
     if client_tools or response_format is not None:
         openai_tools = openai_client_tools if client_tools else []
+        logit_bias = (
+            await _summary_logit_bias(llama_backend, payload, request) if client_tools else None
+        )
 
         if payload.stream:
             return await _admitted_anthropic(
@@ -55738,6 +55778,7 @@ async def anthropic_messages(
                     parse_think = _think_parsing_expected(llama_backend, payload),
                     context_overflow = _overflow_truncation_policy(payload),
                     payload = payload,
+                    logit_bias = logit_bias,
                     **_reasoning_args,
                 )
             )
@@ -55767,6 +55808,7 @@ async def anthropic_messages(
                 parse_think = _think_parsing_expected(llama_backend, payload),
                 context_overflow = _overflow_truncation_policy(payload),
                 payload = payload,
+                logit_bias = logit_bias,
                 **_reasoning_args,
                 monitor_id = monitor_id,
             )
@@ -56984,6 +57026,7 @@ async def _anthropic_passthrough_stream(
     thinking_budget_tokens = None,
     context_overflow = None,
     payload = None,
+    logit_bias = None,
 ):
     body = _build_passthrough_payload(
         openai_messages,
@@ -56998,6 +57041,7 @@ async def _anthropic_passthrough_stream(
         min_p = min_p,
         repetition_penalty = repetition_penalty,
         presence_penalty = presence_penalty,
+        logit_bias = logit_bias,
         seed = seed,
         tool_choice = tool_choice,
         response_format = response_format,
@@ -57443,6 +57487,7 @@ async def _anthropic_passthrough_non_streaming(
     thinking_budget_tokens = None,
     context_overflow = None,
     payload = None,
+    logit_bias = None,
     monitor_id = None,
 ):
     body = _build_passthrough_payload(
@@ -57458,6 +57503,7 @@ async def _anthropic_passthrough_non_streaming(
         min_p = min_p,
         repetition_penalty = repetition_penalty,
         presence_penalty = presence_penalty,
+        logit_bias = logit_bias,
         seed = seed,
         tool_choice = tool_choice,
         response_format = response_format,
@@ -59940,7 +59986,9 @@ def _plan_image_files(
 @hub_replay.replays_plan("image")
 @media_plan_route
 async def diffusion_download_plan(
-    request: DiffusionLoadRequest, current_subject: str = Depends(get_current_subject)
+    request: DiffusionLoadRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """The repos + files this pick needs, so the frontend can stage them through the Hub
     download manager (one mechanism, one panel) instead of the loader downloading inline.
@@ -60085,7 +60133,17 @@ async def diffusion_download_plan(
                     transformer_prequant_path = request.transformer_prequant_path,
                 )
         plan = await asyncio.to_thread(
-            _plan_image_files, request, planner, kind, gpu_ordinal, memory_verdict = not training
+            plan_in_best_folder,
+            functools.partial(
+                _plan_image_files,
+                request,
+                planner,
+                kind,
+                gpu_ordinal,
+                memory_verdict = not training,
+            ),
+            request,
+            via_api_key,
         )
         if fam is not None and planner is backend:
             from utils.torch_warmup import warm_media_imports_on_page_open
@@ -60218,8 +60276,12 @@ async def load_diffusion_model(
     from core.inference.chat_swap_kv import preparing_load
 
     try:
-        with preparing_load("image", request.load_token), hub_replay.load_request("image", request):
-            loaded = await load_diffusion_model_gated(request, current_subject, user_initiated = True)
+        with preparing_load("image", request.load_token):
+            folder = await asyncio.to_thread(media_load_folder, request, via_api_key)
+            with folder, hub_replay.load_request("image", request):
+                loaded = await load_diffusion_model_gated(
+                    request, current_subject, user_initiated = True
+                )
     except HTTPException as exc:
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
@@ -61752,6 +61814,7 @@ async def _remote_unsloth_image_generation(
             "provider_type": REMOTE_UNSLOTH_PROVIDER_TYPE,
             "created_at": records[0]["created_at"] if records else time.time(),
             **_unfinished_mark(body),
+            **_extend_recipe(body),
             **snapped,
             **({"sources": kept_sources} if kept_sources else {}),
         }
@@ -62162,6 +62225,12 @@ def _plain_txt2img(request: DiffusionGenerateRequest, enhancement: Any, detailer
     )
 
 
+def _extend_recipe(request: DiffusionGenerateRequest) -> dict:
+    if request.workflow == "outpaint" and request.extend_canvas is not None:
+        return {"extend_canvas": request.extend_canvas.model_dump()}
+    return {}
+
+
 def _unfinished_mark(request: DiffusionGenerateRequest) -> dict[str, str]:
     return {"unfinished": request.unfinished} if request.unfinished else {}
 
@@ -62463,6 +62532,7 @@ async def _generate_diffusion_image_run(
                         "localized_edit": result.get("localized_edit"),
                         **snapped,
                         **_unfinished_mark(request),
+                        **_extend_recipe(request),
                         **({"sources": kept_sources} if kept_sources else {}),
                         "sampler": result.get("sampler"),
                         "schedule_type": result.get("schedule_type"),

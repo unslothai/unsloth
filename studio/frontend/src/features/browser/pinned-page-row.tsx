@@ -9,6 +9,7 @@ import {
 import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
 import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { useT } from "@/i18n";
+import { isImeKey } from "@/lib/ime-key";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
@@ -193,6 +194,7 @@ function RenameField({
       onFocus={(event) => event.currentTarget.select()}
       onBlur={(event) => finish(event.currentTarget.value)}
       onKeyDown={(event) => {
+        if (isImeKey(event.nativeEvent)) return;
         if (event.key === "Enter") finish(event.currentTarget.value);
         else if (event.key === "Escape") finish(null);
       }}

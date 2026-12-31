@@ -504,6 +504,7 @@ _ROUTES_WITHOUT_HOST_PATHS = {
     "is_sdxl_checkpoint": "a boolean; repo_id must be a Hub id",
     "download_model": "job id and status",
     "cancel_download_model": "job id and status",
+    "register_download_folder": "status only",
     "get_active_downloads": "repo ids and byte counts",
     "delete_impact": "repo ids, byte counts and blockers",
     "delete_cached_model": "status, repo id and variant",

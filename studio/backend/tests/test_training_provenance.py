@@ -478,6 +478,32 @@ def test_vision_target_policy_survives_repeated_resume(legacy):
         assert stored["auto_vision_targets"] is not legacy
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+def test_audio_holdout_survives_repeated_resume(legacy):
+    from core.training.training import _build_training_worker_config, _sanitize_db_config
+    from models.training import TrainingStartRequest
+
+    route = _load_training_route()
+    request = TrainingStartRequest(
+        model_name = "org/model",
+        training_type = "LoRA/QLoRA",
+        format_type = "auto",
+        is_dataset_audio = True,
+        hf_dataset = "org/data",
+        eval_split = "train",
+        eval_steps = 0.1,
+    )
+    stored = _sanitize_db_config(_build_training_worker_config(request.model_dump()))
+    assert stored["audio_holdout"] is True
+    if legacy:
+        del stored["audio_holdout"]
+    for _ in range(2):
+        *_, overrides = route._prepare_resume_resource_provenance(request, {"config_json": stored})
+        values = {**request.model_dump(), **overrides, "resume_from_checkpoint": "checkpoint-5"}
+        stored = _sanitize_db_config(_build_training_worker_config(values))
+        assert stored["audio_holdout"] is not legacy
+
+
 def test_4bit_attestation_rejects_full_precision_selected_snapshot(tmp_path):
     _model_snapshot(tmp_path, "org/selected", "selected-commit")
     dataset = _dataset_snapshot(tmp_path, "org/dataset", "dataset-commit")

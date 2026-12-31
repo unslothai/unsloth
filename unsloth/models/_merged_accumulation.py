@@ -5,8 +5,10 @@
 
 import contextlib
 import functools
+import gc
 import os
 import statistics
+import sys
 import time
 import traceback
 from collections.abc import Mapping
@@ -18,6 +20,7 @@ __all__ = ["patch_merged_accumulation", "merge_micro_batches"]
 _ENV = "UNSLOTH_OFFLOAD_MERGE_MICRO_BATCHES"
 _STATE = "_unsloth_merged_accumulation"
 _PROMOTION_KEEP = "_unsloth_host_promotion_keep"
+_MOVED = "_unsloth_moved_for_a_larger_batch"
 _FIT_MARGIN = 1024**3
 _FIT_MARGIN_SHARE = 16
 _LEAST_ROOM = 640 * 1024**2
@@ -33,6 +36,10 @@ _CONTROL_MIN_STEPS = 50
 _WINDOW_LINK = 0.75
 # Steps without a window before the joined batches come back: two of the windows' probe, one each to learn random draws and compile.
 _WINDOW_STEPS = 4
+# More layers go to RAM for a larger batch only if a step then copies at least this much less.
+_FEWER_COPIES = 0.03
+_MOVED_STEPS = 4
+_OFF = ("0", "false", "no", "off")
 _ROW_KEYS = {"input_ids": 0, "labels": -100, "attention_mask": 0, "token_type_ids": 0}
 _ROUTER_LOSS = "load_balancing_loss_func"
 _DOC_KEYS = ("packed_seq_lengths", "cu_seq_lens_q", "cu_seq_lens_k", "seq_idx")
@@ -428,14 +435,100 @@ def _fitting_size(trainer, model, layers, n):
         return max(_sizes(n), default = 0), 0
     short = 0
     for size in _sizes(n):
-        need = _step_bytes(trainer, model, size)
-        short = max(
-            need + max(_FIT_MARGIN, (left + _held(device)) // _FIT_MARGIN_SHARE) - left
-            for device, left in free.items()
-        )
+        short = _short(free, _step_bytes(trainer, model, size))
         if short <= 0:
             return size, 0
     return 0, short
+
+
+def _short(free, need):
+    return max(
+        need + max(_FIT_MARGIN, (left + _held(device)) // _FIT_MARGIN_SHARE) - left
+        for device, left in free.items()
+    )
+
+
+def _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
+    """An "auto" plan sends further layers to RAM where the larger batch they make room for still copies fewer bytes per step."""
+    from . import _utils as u
+
+    if (
+        getattr(model, "_unsloth_offload_layers_auto", None) is None
+        and getattr(model, "_unsloth_offload_layers_optim", None) is None
+    ) or not hasattr(swapper, "more_layers"):
+        return False
+    if os.environ.get("UNSLOTH_OFFLOAD_HOST_TO_VRAM", "1").strip().lower() in _OFF:
+        return False  # they could not return
+    free, held = _usable(model, layers), swapper.host_bytes()
+    least, best = held * (-(-n // size) if size else n) * (1 - _FEWER_COPIES), None
+    budget = u.host_offload_budget_bytes() if u.host_offload_budget_bytes is not None else None
+    with u._gguf_planner_view(model):
+        for larger in _sizes(n):
+            if larger <= size or not free:
+                break
+            short = _short(free, _step_bytes(trainer, model, larger))
+            # Room to spare: a card found nearly full after the first step would go back to smaller batches.
+            target = min(free.values()) + short + _LEAST_ROOM
+            picks, room = swapper.more_layers(layers, target, free)
+            if not picks or min(room.values()) < target:
+                continue
+            more = u._auto_offload_host_bytes(layers, picks)
+            copied = (held + more) * -(-n // larger)
+            if copied < least and (budget is None or more <= budget):
+                least, best = copied, (larger, picks, more)
+    if best is None:
+        return False
+    larger, picks, more = best
+    try:
+        u._drop_layer_int8(layers, picks)
+        moved = swapper.extend(layers, picks)
+    except Exception as error:
+        _say(
+            f"offload_layers = 'auto' kept its layers on the GPU ({type(error).__name__}: {error})."
+        )
+        return False
+    if not moved:
+        return False
+    from ._qat_lora_merged_experts import place_masters_for_offload
+
+    place_masters_for_offload(model)
+    swapper.__dict__[_MOVED] = dict(
+        layers = list(moved), held = held, more = more, size = size, steps = 0, now = 0, before = 0
+    )
+    for i in moved:
+        # A swapped layer must recompute in backward, else its weights stay on the card.
+        layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+    _say(
+        f"offload_layers = 'auto' moved {len(moved)} more layers ({more / 2**30:.2f} GiB) to RAM, which makes room for "
+        f"{larger} micro-batches as one batch: {len(swapper.indices)} of {len(layers)} layers are there now."
+    )
+    return True
+
+
+def _moved_layers_back(swapper):
+    """Without the larger batch, the layers that made room for it return to the GPU, where the plan had them."""
+    moved = None if swapper is None else swapper.__dict__.pop(_MOVED, None)
+    if moved is None:
+        return
+    _empty_cache()
+    try:
+        blocks, room = dict(zip(swapper.indices, swapper.blocks)), {}
+        for i in moved["layers"]:
+            for device, nbytes in blocks[i].sizes.items():
+                room[device] = room.get(device, 0) + nbytes
+        back = getattr(swapper, "_host_vram_promoted_bytes", 0)
+        kept = list(swapper.__dict__.get("_host_promoted") or ())
+        swapper.promote_host_to_vram({device: n - back for device, n in room.items() if n > back})
+        # An evaluation sends promoted layers to RAM for its own room. The plan counted these on the GPU then too.
+        swapper.__dict__["_host_promoted"] = kept
+    except Exception as error:
+        _say(f"offload_layers kept its host RAM layers in host RAM ({error}).")
+
+
+def _moved_for_nothing(swapper):
+    """Rows of very different lengths stay apart, and then more layers in RAM only mean more copies."""
+    moved = None if swapper is None else swapper.__dict__.get(_MOVED)
+    return moved is not None and moved["steps"] >= _MOVED_STEPS and moved["now"] >= moved["before"]
 
 
 def _packed(model, layers):
@@ -470,6 +563,7 @@ def _start(trainer, samples, items):
     layers, swapper = ga._block_swap_layers(model)
     if swapper is None or not getattr(swapper, "indices", None) or not _packed(model, layers):
         return state
+    state["swapper"] = swapper
     why = _blocker(trainer, model, samples, items)
     if why is None:
         try:
@@ -480,6 +574,8 @@ def _start(trainer, samples, items):
         _say(f"offload_layers keeps the {n} micro-batches of each step apart: {why}.")
         return state
     size, short = _fitting_size(trainer, model, layers, n)
+    if size < n and _move_layers_for_a_larger_batch(trainer, model, layers, swapper, n, size):
+        size, short = _fitting_size(trainer, model, layers, n)
     if not size:
         _say(
             f"offload_layers keeps the {n} micro-batches of each step apart: two of them as one batch need "
@@ -605,9 +701,13 @@ def _plan_step(trainer, samples, items):
     state = trainer.__dict__.get(_STATE)
     if state is None:
         state = _start(trainer, samples, items)
-    state["step"] = None
+    state["step"], swapper = None, state.get("swapper")
+    if state["size"] and _moved_for_nothing(swapper):
+        state["size"] = swapper.__dict__[_MOVED]["size"]
+        _moved_layers_back(swapper)
     if not state["size"]:
         _own_room_again(state)
+        _moved_layers_back(swapper)
     if not state["size"] and "planned" in state:
         _layers_back_for_apart(trainer, state)
     if not state["size"] or len(samples) < 2:
@@ -617,13 +717,16 @@ def _plan_step(trainer, samples, items):
         control, "should_training_stop", False
     ):
         return
-    if _substep_callback(trainer) is not None or not _clean(trainer.model):
-        return
-    try:
-        _check(samples)
-    except NotMergeable:
-        return
-    groups = _groups(samples, state["size"])
+    groups = [[s] for s in samples]
+    if _substep_callback(trainer) is None and _clean(trainer.model):
+        with contextlib.suppress(NotMergeable):
+            _check(samples)
+            groups = _groups(samples, state["size"])
+    moved = swapper.__dict__.get(_MOVED)
+    if moved is not None:
+        moved["steps"] += 1
+        moved["now"] += len(groups) * (moved["held"] + moved["more"])
+        moved["before"] += len(_groups(samples, max(1, moved["size"]))) * moved["held"]
     if all(len(g) == 1 for g in groups):
         return
     if len(groups) > 1 and _left_to_windows(trainer, state):
@@ -696,13 +799,40 @@ def _apart_again(trainer, state, step, model):
         if kept is not None:
             kept.reset_kept_outputs()
 
-    for clean in (getattr(state["swapper"], "reset", None), kept_outputs, _empty_cache):
+    def peaks():
+        # The room for more layers on the GPU is measured by the peak: it must be the user's own batch's.
+        if "planned" in state and not state["planned"][0].get("done"):
+            for device in _cards(state):
+                torch.cuda.reset_peak_memory_stats(device)
+
+    clean_up = (
+        getattr(state["swapper"], "reset", None),
+        kept_outputs,
+        _checkpoint_buffers_again if step.get("full") else None,
+        _empty_cache,
+        peaks,
+    )
+    for clean in clean_up:
         if clean is not None:
             try:
                 clean()
             except Exception:
                 pass
     trainer.__dict__.update(step["counters"])
+
+
+def _checkpoint_buffers_again():
+    """They never shrink from the joined batch by themselves, and a failed forward leaves its layers counted."""
+    checkpoints = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    if checkpoints is None or not (checkpoints.CURRENT_GC_INDEX or checkpoints._CPU_SLOT_TOP):
+        return
+    gc.collect()
+    # The inputs of a graph that is still alive, such as an outer training's, must stay.
+    if checkpoints._CPU_SLOT_TOP != len(checkpoints._FREE_CPU_SLOTS) or any(
+        checkpoints._graph_retained(graph) for graph in checkpoints._SLOT_HOLDERS.values()
+    ):
+        return
+    checkpoints.reset_unsloth_gradient_checkpointing_buffers()
 
 
 def _run_group(trainer, inner, model, group, state, items, args, kwargs):
@@ -765,10 +895,11 @@ def _step(trainer, inner, model, inputs, items, args, kwargs):
                     None,
                 )
             except Exception as error:
+                step["full"] = isinstance(error, out_of_memory_errors())
                 # The user's own error comes again below, from the user's own micro-batch.
                 why = (
                     f"offload_layers ran out of GPU memory with {len(group)} micro-batches as one batch"
-                    if isinstance(error, out_of_memory_errors())
+                    if step["full"]
                     else f"offload_layers cannot run these micro-batches as one batch ({type(error).__name__}: {error})"
                 )
                 # The frames hold the failed batch's tensors.
