@@ -35,7 +35,6 @@ CASES = {
     "one_chat": ("win", QWEN4, RTX_5090, 23_000, {"n_parallel": 1}, set()),
     "whole": ("win", QWEN4, RTX_5090, 26_500, {}, set()),
     "slow_link": ("win", QWEN4, RTX_5090, 23_000, {"width": 4}, set()),
-    # The whole model on the card, timed at 28,000 MiB: 1.05x to 1.12x in writing.
     "writing_timed": ("win", QWEN4, RTX_5090, 28_000, {}, WRITING),
     "writing_edge": ("win", QWEN4, RTX_5090, 28_672, {}, WRITING),
     "writing_free": ("win", QWEN4, RTX_5090, 29_000, {}, WRITING),
