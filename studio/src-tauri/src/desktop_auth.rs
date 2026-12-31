@@ -550,7 +550,6 @@ async fn path_key_from(state: &BackendState, mut port: u16) -> Result<Option<Vec
                 warn!("{error}");
                 return Ok(None);
             }
-            // As in desktop_auth_inner: ask again who is on the port.
             port = current_backend_port(state, Some(port)).await?.port;
         }
         let Some(secret) = read_secret_if_exists(&desktop_secret_path()?)? else {
@@ -928,7 +927,6 @@ mod tests {
                 assert!(sign_in().await.is_err(), "swapped before the sign-in");
                 assert_eq!((logins.load(Ordering::SeqCst), provisioned()), (0, 4));
 
-                // The same server: the new secret is used, and the swap above left no cooldown.
                 std::fs::write(install_id_path(home), ROOT_ID).unwrap();
                 assert_eq!(ask().await.unwrap(), [8u8; 32]);
                 std::fs::write(&secret, "stale-secret").unwrap();

@@ -89,7 +89,6 @@ pub fn encode_secret_env(secret: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(secret)
 }
 
-/// Reads the key handed out by a server this process did not start.
 pub fn decode_secret(encoded: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD
         .decode(encoded)
