@@ -65,7 +65,6 @@ _INT_MM_CHUNK_ELEMS = 1 << 25
 # Keeps the compiled linear's peak memory (6 B per element) within eager's.
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
 # Cards whose cuBLAS refused an int8 product: a GTX 1660 Ti takes rows and out_features in multiples of 32 only.
-# No layer that Studio quantises has other out_features.
 _INT_MM_IN_32S: set = set()
 # Rotated fp16 + int8 codes: 3 bytes per input feature per row.
 _CUT16_CHUNK_BYTES = 6 * _INT_MM_FUSED_CHUNK_ELEMS
@@ -350,7 +349,7 @@ def _missing_rows(rows: int) -> int:
 
 
 def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
-    """The same bits in parts of 32, 64, 96, ... rows, the last one filled up with zeros."""
+    """The same bits in parts of 32, 64, 96, ... rows, the last one filled up with zeros; None: refused in any size."""
 
     @functools.wraps(forward)
     def run(self: Any, x: Any) -> Any:
@@ -364,6 +363,8 @@ def rows_of_32_where_refused(forward: Callable[..., Any]) -> Callable[..., Any]:
                 if not product_refused(exc):
                     raise
             _INT_MM_IN_32S.add(x.device)
+        if self.out_features % 32:
+            return None
         import torch
 
         x2 = x.reshape(-1, self.in_features)
@@ -1358,7 +1359,9 @@ def native_linear_class():
                 and x.is_cuda
                 and self._int_mm_ok(x.numel() // max(1, self.in_features))
             ):
-                return self._forward_int_mm(x)
+                out = self._forward_int_mm(x)
+                if out is not None:
+                    return out
             return F.linear(x, self._forward_weight(x), self.bias)
 
         def extra_repr(self) -> str:

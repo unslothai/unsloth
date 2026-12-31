@@ -30,7 +30,7 @@ def refusing(monkeypatch):
 
     def int_mm(a, b):
         asked.append(a.shape[0])
-        if a.shape[0] % 32:
+        if a.shape[0] % 32 or b.shape[1] % 32:
             raise RuntimeError(REFUSED)
         return INT_MM(a, b)
 
@@ -38,9 +38,13 @@ def refusing(monkeypatch):
     return asked
 
 
-def _int8_layer(bias = True, rot = 0):
+def _int8_layer(
+    bias = True,
+    rot = 0,
+    out = 64,
+):
     torch.manual_seed(0)
-    dense = torch.nn.Linear(32, 64, bias = bias, dtype = torch.float32)
+    dense = torch.nn.Linear(32, out, bias = bias, dtype = torch.float32)
     return nq.native_linear_class()(dense, nq.NATIVE_INT8, act_int8 = True, rot_group = rot)
 
 
@@ -116,6 +120,47 @@ def test_a_grouped_layer_asks_for_less_too(monkeypatch, refusing):
         want = run(Layer(), x)
     assert torch.equal(run(Layer(), x), want)
     assert refusing == [200, 224]
+
+
+@pytest.mark.parametrize("compiled", [True, False])
+def test_a_layer_of_another_width_is_computed_without_int8(monkeypatch, refusing, compiled):
+    """72 columns are refused in any number of rows; such a layer can come in a file from elsewhere."""
+    layer = _int8_layer(rot = 16, out = 72)
+    x = torch.randn(1, 224, 32)
+    fused = layer._forward_fused
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    monkeypatch.setattr(nq, "_fused_w8a8", lambda _device: nq._w8a8_rows if compiled else None)
+    monkeypatch.setattr(layer, "_forward_rotq75", lambda *_a: None)
+    monkeypatch.setitem(nq._FUSED_STATE, "into", None)
+    monkeypatch.setitem(nq._FUSED_STATE, "codes", None)
+    for _ in range(2):
+        assert fused(x) is None and layer._forward_int_mm(x) is None
+    assert refusing == [224]  # asked once
+    if not compiled:
+        monkeypatch.setattr(layer, "_forward_fused", lambda _x: None)
+
+    class OnCard(torch.Tensor):
+        is_cuda = True
+        __torch_function__ = torch._C._disabled_torch_function_impl
+
+    got = layer(x.as_subclass(OnCard))
+    rotated = layer._rotate(x)
+    want = torch.nn.functional.linear(rotated, layer._forward_weight(rotated), layer.bias)
+    assert torch.equal(torch.as_tensor(got), want)
+
+
+def test_a_grouped_layer_of_another_width_too():
+    from types import SimpleNamespace
+    from core.inference import diffusion_grouped_int8 as grouped
+
+    layer = SimpleNamespace(
+        _mode = "int8",
+        _int8_ok = lambda _x: True,
+        _placed = lambda _x: None,
+        _int8 = lambda _x: None,
+        _dense = lambda _x: "without int8",
+    )
+    assert grouped.grouped_linear_class().forward(layer, torch.randn(1, 200, 32)) == "without int8"
 
 
 @pytest.mark.parametrize("text", ["CUDA error: an illegal memory access was encountered", REFUSED])

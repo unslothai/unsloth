@@ -951,7 +951,9 @@ def grouped_linear_class():
                         return self._fused(x)
                     if route == "int8r":
                         return self._int8r(x)
-                    return self._int8(x)
+                    out = self._int8(x)
+                    if out is not None:
+                        return out
             if not _thread_compiling():
                 _CALLS["dense"] += 1
             return self._dense(x)
