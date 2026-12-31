@@ -5677,11 +5677,14 @@ def _cached_gguf_snapshots(repo_id: str):
 
     seen = set()
     for snapshots in (_iter_hf_cache_snapshots(repo_id), gguf_cache_snapshots(repo_id)):
-        for snapshot in snapshots:
-            key = str(snapshot.resolve())
-            if key not in seen:
-                seen.add(key)
-                yield snapshot
+        try:
+            for snapshot in snapshots:
+                key = str(snapshot.resolve())
+                if key not in seen:
+                    seen.add(key)
+                    yield snapshot
+        except Exception as e:  # An unreadable cache folder must not hide the others.
+            logger.debug("Cached snapshots of %s not read: %s", repo_id, e)
 
 
 def _cached_colocated_split_main(
@@ -7500,11 +7503,11 @@ class _AsAutoPlan(Exception):
             and (now.blank_ubatch or auto.ubatch == own.ubatch)
         ):
             kept["batch"] = "2048"
-        # One chat ended at the shortest context, for a larger expert cache, although two would share a longer one.
+        # One chat got a shorter context, for a larger expert cache, although two would share a longer one.
         if (
             now.auto_slots
             and ctx <= 0
-            and own.ctx == _REASONING_SLOT_CTX_FLOOR * own.slots < auto.ctx
+            and own.ctx < min(auto.ctx, _REASONING_SLOT_CTX_FLOOR * auto.slots)
             and own.slots < auto.slots
             and not own.resident
         ):
@@ -8533,6 +8536,9 @@ _CUDA_FIT_COUNTS_OTHERS_ENV = "UNSLOTH_CUDA_FIT_COUNTS_OTHERS"
 _CUDA_FIT_OTHERS_MIN_GAP_MIB = 512
 # Reserve a new CUDA context (431 MiB) that nvidia-smi misses, or the model loaded first runs at half speed.
 _CUDA_FIT_OWN_CONTEXT_MIB = 512
+_CUDA_CONTEXT_MIB = 32
+_CUDA_CONTEXT_MIB_PER_SM = 2.8
+_CUDA_CONTEXT_SPARE_MIB = 128
 # WSL2 needs a larger reserve at a full context.
 _CUDA_FIT_OWN_CONTEXT_WSL_MIB = 704
 
@@ -8541,9 +8547,22 @@ def _cuda_fit_counts_others() -> bool:
     return not _env_switch_off(_CUDA_FIT_COUNTS_OTHERS_ENV)
 
 
-def _cuda_own_context_room_mib(device_free_mib: int, pending_mib: float) -> int:
+def _cuda_own_context_mib_of(sms: Optional[int]) -> int:
+    if _is_wsl():
+        return _CUDA_FIT_OWN_CONTEXT_WSL_MIB
+    if not sms or sms < 0:
+        return _CUDA_FIT_OWN_CONTEXT_MIB
+    own = _CUDA_CONTEXT_MIB + _CUDA_CONTEXT_MIB_PER_SM * sms + _CUDA_CONTEXT_SPARE_MIB
+    return min(_CUDA_FIT_OWN_CONTEXT_MIB, math.ceil(own))
+
+
+def _cuda_own_context_room_mib(
+    device_free_mib: int,
+    pending_mib: float,
+    sms: Optional[int] = None,
+) -> int:
     room = device_free_mib - _LLAMA_FIT_TARGET_DEFAULT_MIB - pending_mib
-    own = _CUDA_FIT_OWN_CONTEXT_WSL_MIB if _is_wsl() else _CUDA_FIT_OWN_CONTEXT_MIB
+    own = _cuda_own_context_mib_of(sms)
     return int(min(own, max(0, room - _VRAM_FLOOR_RESERVE_MIB)))
 
 
@@ -19564,6 +19583,9 @@ _HIP_QWEN4_CACHED_PROMPT_KERNELS = (
 _QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
 _QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
 _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
+_HIP_FA_256_GROUP_SWITCH = "UNSLOTH_HIP_FA_256_GROUP"
+_HIP_FA_256_Q8_ENV = "GGML_HIP_FA_256_Q8"
+_HIP_FA_256_Q8_ARCHS = frozenset({"gfx1200", "gfx1201"})
 # Not in _HIP_PROMPT_KERNELS_ARCHS: gfx1151 was measured without the R9700's mask and 2048 ubatch.
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
@@ -19786,6 +19808,21 @@ def _hip_bit_mask_argv_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 def _hip_qsa_bit_mask_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _hip_bit_mask_argv_ok(cmd, env) and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
+
+
+def _hip_q8_grouped_prompts_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _hip_prompt_kernels_on()
+        and _moe_switch(_QSA_BIT_MASK_SWITCH) != "off"
+        and _moe_switch(_HIP_FA_256_GROUP_SWITCH) != "off"
+        and env.get(_HIP_FA_256_GROUP_ENV, "1") == "1"
+        and _flash_attn_enabled_from_args(cmd, default = True, env = env)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and (_argv_moe_cache_auto(cmd) or _argv_fully_gpu_resident(cmd, env))
+        and (_extra_args_n_parallel(cmd, env) == 1 or _kv_unified_from_args(cmd, env = env))
+        and _hip_bit_mask_env_free(env)
+        and _hip_libs_have_bit_mask(_llama_lib_dir(cmd[0]))
+    )
 
 
 # llama.cpp's verdict on LLAMA_KV_LEND at context creation.
@@ -20385,6 +20422,36 @@ def _qwen4_12gb_wide_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -
         and _extra_args_n_parallel(cmd, env) == 1
         and _moe_switch(_MOE_GROUPS_ENV) != "off"
         and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _QWEN4_12GB_GROUP_SETS)))
+    )
+
+
+_PROMPT_CHAIN_MAPPED_ENV = "LLAMA_MOE_PROMPT_CHAIN_MAPPED"
+
+
+def _mapped_experts_locked_for_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return (
+        _moe_cache_on_mapped(cmd, env)
+        and _argv_moe_cache_auto(cmd)
+        and not resolve_effective_load_state(list(cmd), env)[0]
+        and env.get(_MOE_CACHE_DEVICE_ENV) != "0"
+        and env.get(_PROMPT_CHAIN_MAPPED_ENV, "1") == "1"
+    )
+
+
+def _qwen4_q4_k_xl_mapped_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    try:
+        room = tuple(int(env.get(name) or 0) for name in _PROMPT_ROOM_ENVS)
+    except ValueError:
+        return False
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and _mapped_experts_locked_for_card(cmd, env)
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) == "1536"
+        and _lends_kv(env)
+        and _extra_args_requests_mtp(cmd, env)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and min(room) >= 384
     )
 
 
@@ -22955,6 +23022,44 @@ _PIN_OPT_INS = (
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
+    # Model file left mapped (about 32 GB of RAM), 2026-12-30, 32K prompts: RTX 5070 1.41x, RTX 3060 1.25x.
+    *(
+        _PinOptIn(
+            name,
+            name.replace("LLAMA_", "UNSLOTH_", 1),
+            _LLAMA_LIB_GLOBS,
+            _QWEN4_ARCHS,
+            value = value,
+            requires = requires,
+            when = _qwen4_q4_k_xl_mapped_prompts,
+            host = lambda: _x86_64_linux() and not _is_wsl(),
+            free_mib = _KV_LEND_FREE_MIB,
+            sets = sets,
+            markers = (_PROMPT_CHAIN_MAPPED_ENV.encode(),),
+            cuda_sms = frozenset({86, 120}),
+            min_link_gbps = _PCIE_4_X8_GBPS,
+        )
+        for name, value, requires, sets in (
+            ("LLAMA_MOE_PROMPT_CHAIN", "1", (), ((_PROMPT_CHAIN_MAPPED_ENV, "1"),)),
+            ("LLAMA_MOE_EXPERTS_AT", "1", ("LLAMA_MOE_PROMPT_CHAIN",), ()),
+            (
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                "1",
+                ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT"),
+                (),
+            ),
+            (
+                "LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX",
+                "0.10",
+                (
+                    "LLAMA_MOE_PROMPT_CHAIN",
+                    "LLAMA_MOE_EXPERTS_AT",
+                    "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+                ),
+                (),
+            ),
+        )
+    ),
     # RTX 3060 at PCIe 4.0 x16, 2026-12-30: 8K / 32K / 60K prompts 1.04x / 1.07x / 1.07x, writing 1.00x.
     _PinOptIn(
         "LLAMA_MOE_PROMPT_JOIN",
@@ -23269,7 +23374,7 @@ _PIN_OPT_INS = (
     ),
     _PinOptIn(
         _HIP_FA_256_GROUP_ENV,
-        "UNSLOTH_HIP_FA_256_GROUP",
+        _HIP_FA_256_GROUP_SWITCH,
         _GGML_GPU_LIB_GLOBS["hip"],
         _QWEN4_ARCHS,
         backends = frozenset({"rocm"}),
@@ -23277,6 +23382,21 @@ _PIN_OPT_INS = (
         when = _hip_prompt_kernels_resident,
         gpu_only = True,
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+    ),
+    _PinOptIn(
+        _HIP_FA_256_Q8_ENV,
+        "UNSLOTH_HIP_FA_256_Q8",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _QWEN4_ARCHS,
+        backends = frozenset({"rocm"}),
+        when = _hip_q8_grouped_prompts_ok,
+        gpu_only = True,
+        sets = (
+            (_HIP_FA_256_GROUP_ENV, "1"),
+            (_QSA_COMPACT_INDEXER_ENV, "1"),
+            (_QSA_BIT_MASK_ENV, "1"),
+        ),
+        hip_archs = _HIP_FA_256_Q8_ARCHS,
     ),
     # After the gfx1200 / gfx1201 rows: switches apply in first-seen order, and those need the mask first.
     *(
@@ -46729,8 +46849,10 @@ class LlamaCppBackend:
             ):
                 logger.warning("mmproj download failed; using the cached %s", cached_f16)
                 return cached_f16
+            if skip_fetch is not None or cancel_event.is_set():
+                return None
             # The fetch dropped: retry on next Apply rather than launch a hand-added file.
-            return None
+            return self._mmproj_from_any_snapshot(hf_repo, pick, f16_unsafe)
         if not near_path or cancel_event.is_set():
             return None
         from utils.models.model_config import _hf_cached_local_mmproj
@@ -46738,7 +46860,26 @@ class LlamaCppBackend:
         cached = _hf_cached_local_mmproj(near_path)
         if cached is not None:
             logger.info("Reusing hand-added mmproj from the HF cache: %s", cached)
+        elif skip_fetch is None and outcome.get("listed_live") is None:
+            cached = self._mmproj_from_any_snapshot(hf_repo, pick, f16_unsafe)
         return cached
+
+    @staticmethod
+    def _mmproj_from_any_snapshot(
+        hf_repo: str, pick: Callable[[list[str]], Optional[str]], f16_unsafe: bool
+    ) -> Optional[str]:
+        """The repo's projector from another commit or cache folder, for a Hub that does not deliver it."""
+        from utils.models.model_config import mmproj_precision
+
+        for snapshot in _cached_gguf_snapshots(hf_repo):
+            name = pick(_gguf_snapshot_files(snapshot))
+            if not name or (f16_unsafe and mmproj_precision(name) == "f16"):
+                continue
+            with contextlib.suppress(OSError):
+                if (snapshot / name).stat().st_size > 0:
+                    logger.info("Reusing the mmproj of another download: %s", snapshot / name)
+                    return str(snapshot / name)
+        return None
 
     def _cached_repo_mtp_drafter(
         self,
@@ -65840,8 +65981,9 @@ class LlamaCppBackend:
                         _fit_target_delta_mib += _extra_mib
                         if _cuda_fit_counts_others():
                             _cuda_fit_raise_mib = _extra_mib
+                            from utils.hardware.nvidia import lone_cuda_sm_count
                             _cuda_own_context_mib = _cuda_own_context_room_mib(
-                                _windows_fit_probe[1], _pending_mib
+                                _windows_fit_probe[1], _pending_mib, lone_cuda_sm_count()
                             )
                         if _fit_target_delta_by_idx:
                             _fit_target_delta_by_idx[0] += _extra_mib

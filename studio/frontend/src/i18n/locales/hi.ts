@@ -6106,6 +6106,8 @@ export const hi = {
         preferencePromptLength: "अधिकतम प्रॉम्प्ट लंबाई कॉन्टेक्स्ट लंबाई से कम होनी चाहिए।",
         embeddingLearningRateRange:
           "0 से अधिक और 1 से कम एम्बेडिंग लर्निंग रेट दर्ज करें।",
+        imageLoraTargetRequired:
+          "ट्रेन करने के लिए कुछ नहीं है। विज़न या लैंग्वेज लेयर्स, और अटेंशन या MLP मॉड्यूल चालू करें।",
         cptLoraTargetRequired:
           "कम से कम एक प्रोजेक्शन मॉड्यूल चुनें, जैसे q_proj। embed_tokens और lm_head LoRA के साथ ट्रेन होते हैं, अकेले नहीं।",
         decisionColumnsMissing:
