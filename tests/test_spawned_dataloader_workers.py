@@ -54,6 +54,8 @@ def test_training_with_a_spawned_worker_gives_the_same_losses():
     for name in ("torchvision", "trl", "unsloth_zoo"):
         if importlib.util.find_spec(name) is None:
             pytest.skip(reason = f"needs {name}")
+    if sys.platform == "darwin" and importlib.util.find_spec("mlx") is not None:
+        pytest.skip(reason = "SFTTrainer is the MLX trainer here, which has no dataloader workers")
     root = os.path.dirname(HERE)
     path = os.pathsep.join(filter(None, [root, os.environ.get("PYTHONPATH")]))
     done = subprocess.run(
