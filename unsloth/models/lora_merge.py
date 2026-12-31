@@ -31,25 +31,29 @@ _HALF = (torch.float16, torch.bfloat16)
 
 
 @contextlib.contextmanager
-def _writes_offloaded_tensors(layer):
-    """compressed-tensors >= 0.19 hands out copies of an offloaded layer's tensors, and PEFT merges into the copy:
-    merge into one set of copies, then write them back."""
-    base = layer.get_base_layer()
-    cache = sys.modules.get(
-        "compressed_tensors.offload.cache.base"
-    )  # no import: no such layers without it
+def onloaded_tensors(base):
+    """compressed-tensors >= 0.19 hands out copies of an offloaded layer's tensors. Inside, `base` holds one set of
+    copies; changes to them reach the layer only through the store this yields (None: not such a layer)."""
+    # Not imported: without it there are no such layers.
+    cache = sys.modules.get("compressed_tensors.offload.cache.base")
     store = base._parameters
     if cache is None or not isinstance(store, cache.OffloadCache):
-        yield
+        yield None
         return
-    before = list(layer.merged_adapters)
-    tensors = {name: store[name] for name in store}
-    base._parameters = tensors
+    base._parameters = {name: store[name] for name in store}
     try:
-        yield
+        yield store
     finally:
         base._parameters = store
-    if layer.merged_adapters == before:
+
+
+@contextlib.contextmanager
+def _writes_offloaded_tensors(layer):
+    base, before = layer.get_base_layer(), list(layer.merged_adapters)
+    with onloaded_tensors(base) as store:
+        yield
+        tensors = base._parameters
+    if store is None or layer.merged_adapters == before:
         return
     for name, tensor in tensors.items():
         old = store.offloaded_values.get(name)

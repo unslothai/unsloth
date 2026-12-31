@@ -134,3 +134,16 @@ def test_a_failed_merge_keeps_the_layer_offloaded(tmp_path):
         layer.merge(safe_merge = True)
     assert isinstance(layer.base_layer._parameters, OffloadCache)
     assert torch.equal(layer.base_layer.weight.data, before)
+
+
+@pytest.mark.parametrize("place", ["cpu", "disk"])
+def test_the_vllm_sync_leaves_the_stored_weights_alone(tmp_path, place):
+    from unsloth.models.rl_replacements import _unsloth_vllm_peft_merge_out_of_place
+
+    model = _model(place, tmp_path)
+    layer = model.base_model.model.first
+    before = layer.base_layer.weight.data.clone()
+    merged = _unsloth_vllm_peft_merge_out_of_place(layer.base_layer, [layer])
+    assert not any(torch.equal(tensor, before) for tensor in merged.values())
+    assert isinstance(layer.base_layer._parameters, OffloadCache) and not layer.merged
+    assert torch.equal(layer.base_layer.weight.data, before)

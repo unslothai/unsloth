@@ -6133,6 +6133,12 @@ def _unsloth_vllm_tuner_groups(model):
 
 def _unsloth_vllm_peft_merge_out_of_place(base, layers):
     """Runs PEFT's own merge on copies of the base tensors; the live parameters keep their exact bytes."""
+    from unsloth.models.lora_merge import onloaded_tensors
+    with onloaded_tensors(base):  # else the merge writes into a layer in RAM or on disk
+        return _unsloth_vllm_peft_merge_of_copies(base, layers)
+
+
+def _unsloth_vllm_peft_merge_of_copies(base, layers):
     params = list(base.parameters(recurse = False))
     originals = [param.data for param in params]
     fp8 = base.__dict__.get("_unsloth_fp8_lora")
