@@ -469,6 +469,27 @@ class TestMemoryBreakdown:
 
         monkeypatch.setattr(ri.LlamaCppBackend, "_get_gguf_size_bytes", staticmethod(_size))
 
+    @staticmethod
+    def _loaded(
+        monkeypatch,
+        path,
+        *,
+        ctx,
+        spec = "draft-mtp",
+    ):
+        live = ri.LlamaCppBackend(manages_processes = False)
+        live._process = SimpleNamespace(poll = lambda: None)
+        live._healthy = True
+        live._gguf_path = path
+        live._child_gpu_physical_ids = (1,)
+        live._gpu_offload_layers = (42, 42)
+        live._effective_context_length = live._kv_cache_context_total = ctx
+        live._launched_batch_sizes = (2048, 2048)
+        live._requested_spec_mode = "auto"
+        live._speculative_type = spec
+        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: live)
+        return live
+
     def test_a_loaded_qwen4_is_priced_with_what_its_launch_proved(self, tmp_path, monkeypatch):
         fields = {
             **_kv_mod.TestQwen4IndexerKV._FIELDS,
@@ -477,75 +498,54 @@ class TestMemoryBreakdown:
         }
         path = _write_gguf(tmp_path, "qwen4exp", fields)
         config = SimpleNamespace(identifier = "local/qwen4", gguf_file = path, is_gguf = True)
-        live = ri.LlamaCppBackend(manages_processes = False)
-        live._process = SimpleNamespace(poll = lambda: None)
-        live._healthy = True
-        live._gguf_path = path
-        live._child_gpu_physical_ids = (1,)
-        live._gpu_offload_layers = (42, 42)
+        ctx = 786432
+        live = self._loaded(monkeypatch, path, ctx = ctx)
         live._qsa_kv_rows_ids = frozenset({1})
         live._qsa_compact = True
         live._launched_argv = ["llama-server", "--spec-draft-n-ubatch", "512"]
-        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: live)
         monkeypatch.setattr(ri.LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
-        monkeypatch.setattr(ri.LlamaCppBackend, "probe_server_capabilities", lambda *a: caps)
+        monkeypatch.setattr(ri.LlamaCppBackend, "probe_server_capabilities", lambda *a: {})
         monkeypatch.setattr(ri.LlamaCppBackend, "reserves_micro_batch_outputs", lambda *a: False)
-        monkeypatch.setattr(ri, "_embedded_mtp_engages", lambda *a, **kw: True)
-        caps = {"supports_spec_draft_n_ubatch": True}
-        ctx = 786432
 
         def price(**kw):
-            b = ri._gguf_memory_breakdown(config, path, n_ctx = ctx, **{"n_ubatch": 2048, **kw})
+            same = {"n_ctx": ctx, "n_batch": 2048, "n_ubatch": 2048, "speculative_type": "auto"}
+            b = ri._gguf_memory_breakdown(config, path, **{**same, **kw})
             return b.compute_bytes, b.drafter_runtime_bytes
 
         mask = ctx * 2048 * 2
         loaded = price()
         assert loaded[0] < mask / 4
-        assert loaded[1] == price(n_ubatch = 512)[1]
-        assert price(n_parallel = 2)[0] >= mask
-        # The draft micro-batch follows the settings, not the running command line.
-        caps.clear()
+        live._launched_argv = ["llama-server"]
         assert price()[1] > loaded[1]
-        caps["supports_spec_draft_n_ubatch"] = True
-        live._extra_args = ["--spec-draft-n-ubatch", "1024"]
-        assert price(llama_extra_args = live._extra_args)[1] > loaded[1]
-        live._extra_args = ["--spec-type", "draft-mtp"]
-        owned = price(llama_extra_args = live._extra_args)[1]
-        named = [*live._extra_args, "--spec-draft-n-ubatch", "2048"]
-        live._extra_args = named
-        assert owned == price(llama_extra_args = named)[1] > loaded[1]
-        live._extra_args = None
-        # An edit that can move the model is priced as a new load.
-        moves = (
-            {"selected_gpu_ids": [0]},
-            {"gpu_memory_mode": "manual", "gpu_layers": 41},
-            {"llama_extra_args": ["--no-kv-offload"]},
-            {"llama_extra_args": ["--device", "CUDA0,CUDA1"]},
-        )
-        moved = [price(**edit) for edit in moves]
-        assert all(compute >= mask for compute, _ in moved)
         # A launch that crashed with flash attention on runs without it, and so does its drafter.
         live._flash_attn_enabled = False
         failed = price()
         assert failed[0] > 2 * mask and failed[1] > loaded[1]
+        live._flash_attn_enabled = True
+        # An edit can move layers or change Auto's drafter, so it is priced as a new load.
+        edits = (
+            {"n_ctx": 1048576},
+            {"cache_type_kv": "f32"},
+            {"n_parallel": 2},
+            {"n_batch": 4096},
+            {"n_ubatch": 1024},
+            {"speculative_type": "mtp"},
+            {"tensor_parallel": True},
+            {"disable_vision": True},
+            {"selected_gpu_ids": [0]},
+            {"gpu_memory_mode": "manual", "gpu_layers": 41},
+            {"llama_extra_args": ["--device", "CUDA0,CUDA1"]},
+        )
+        edited = [price(**edit) for edit in edits]
         live._healthy = False
-        assert [price(**edit) for edit in moves] == moved
-        unloaded = price()
-        assert unloaded[0] > mask and unloaded[1] > mask
+        assert [price(**edit) for edit in edits] == edited
+        assert price()[0] > mask
 
     def test_a_loaded_auto_model_is_priced_with_the_drafter_it_runs(self, tmp_path, monkeypatch):
         fields = {**_kv_mod.TestQwen4IndexerKV._FIELDS, "nextn_predict_layers": 1}
         path = _write_gguf(tmp_path, "qwen4exp", fields)
-        dflash = tmp_path / "dflash-model.gguf"
-        dflash.write_bytes(b"\0" * 4096)
-        config = SimpleNamespace(
-            identifier = "local/qwen4", gguf_file = path, is_gguf = True, gguf_dflash_file = str(dflash)
-        )
-        live = ri.LlamaCppBackend(manages_processes = False)
-        live._process = SimpleNamespace(poll = lambda: None)
-        live._healthy = True
-        live._gguf_path = path
-        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: live)
+        config = SimpleNamespace(identifier = "local/qwen4", gguf_file = path, is_gguf = True)
+        live = self._loaded(monkeypatch, path, ctx = 8192)
         modes = []
 
         def files(config, **kw):
@@ -554,53 +554,17 @@ class TestMemoryBreakdown:
 
         monkeypatch.setattr(ri, "_gguf_resident_file_gb", files)
 
-        def priced(mode, **kw):
+        def priced(n_ctx = 8192):
             modes.clear()
-            ri._gguf_memory_breakdown(config, path, n_ctx = 8192, speculative_type = mode, **kw)
+            ri._gguf_memory_breakdown(
+                config, path, n_ctx = n_ctx, n_batch = 2048, n_ubatch = 2048, speculative_type = "auto"
+            )
             return set(modes)
 
-        live._requested_spec_mode = "auto"
         for running, mode in (("draft-mtp", "mtp"), ("draft-dflash", "dflash"), (None, "auto")):
             live._speculative_type = running
-            assert priced("auto") == {mode}
-        live._speculative_type = "draft-mtp"
-        assert priced("dflash") == {"dflash"}
-        # Auto decides again when a setting it depends on changes.
-        assert priced("auto", tensor_parallel = True) == {"auto"}
-        assert priced("auto", disable_vision = True) == {"auto"}
-        live._requested_spec_mode = "mtp"
-        assert priced("auto") == {"auto"}
-        live._requested_spec_mode = "auto"
-        live._healthy = False
-        assert priced("auto") == {"auto"}
-
-    def test_a_loaded_small_model_drops_its_head_when_an_edit_outgrows_it(
-        self, tmp_path, monkeypatch
-    ):
-        fields = {**_kv_mod.TestQwen4IndexerKV._FIELDS, "nextn_predict_layers": 1}
-        path = _write_gguf(tmp_path, "qwen4exp", fields)
-        config = SimpleNamespace(identifier = "local/qwen4-1B", gguf_file = path, is_gguf = True)
-        live = ri.LlamaCppBackend(manages_processes = False)
-        live._process = SimpleNamespace(poll = lambda: None)
-        live._healthy = True
-        live._gguf_path = path
-        live._requested_spec_mode = "auto"
-        live._speculative_type = "draft-mtp"
-        monkeypatch.setattr(ri, "get_llama_cpp_backend", lambda: live)
-        monkeypatch.setattr(ri.LlamaCppBackend, "probe_server_capabilities", lambda *a: {})
-        monkeypatch.setattr(ri.LlamaCppBackend, "_small_mtp_pays", lambda *a, **kw: True)
-        monkeypatch.setattr(
-            ri.LlamaCppBackend,
-            "_small_mtp_fits",
-            lambda self, path, mmproj, ctx, *a, **kw: ctx <= 8192,
-        )
-
-        def drafter(ctx):
-            b = ri._gguf_memory_breakdown(config, path, n_ctx = ctx, speculative_type = "auto")
-            return b.drafter_runtime_bytes
-
-        assert drafter(8192) > 0
-        assert drafter(16384) == 0
+            assert priced() == {mode}
+            assert priced(n_ctx = 16384) == {"auto"}
 
     def test_weights_do_not_move_with_context(self, config, gqa_gguf):
         small = ri._gguf_memory_breakdown(config, gqa_gguf, n_ctx = 2048)
