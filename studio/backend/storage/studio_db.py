@@ -8106,7 +8106,11 @@ def _load_chat_pins_in_conn(
     ).fetchone()
     if row is None:
         return None, False
-    value = _json_loads(row["value_json"], None)
+    try:
+        # As stored: a damaged id is not repaired but kept for recovery.
+        value = json.loads(row["value_json"])
+    except (json.JSONDecodeError, TypeError):
+        value = None
     normalized = _normalized_chat_pin_ids(value)
     pins = _existing_chat_pin_ids(conn, normalized)
     dirty = value != pins
