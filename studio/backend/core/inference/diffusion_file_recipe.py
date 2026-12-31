@@ -203,7 +203,9 @@ def apply_few_step_grid(
 _FEW_STEP_LORA_GUIDANCE = 2.0
 
 
-def few_step_lora_scheduler(pipe: Any, fam: Any, steps: int, guidance: Optional[float]) -> Any:
+def few_step_lora_scheduler(
+    pipe: Any, fam: Any, steps: int, guidance: Optional[float], loras: Any
+) -> Any:
     """The same grid for a distilled SDXL LoRA (sdxl_lightning_4step_lora) at its few steps and low guidance; None keeps the model's own."""
     if (
         getattr(fam, "name", None) != "sdxl"
@@ -211,7 +213,7 @@ def few_step_lora_scheduler(pipe: Any, fam: Any, steps: int, guidance: Optional[
         or (guidance or 0.0) > _FEW_STEP_LORA_GUIDANCE
     ):
         return None
-    for _name, path, weight in getattr(pipe, "_unsloth_loras", ()) or ():
+    for _name, path, weight in loras or ():
         path = str(path).replace("\\", "/")
         name = path if "models--" in path else PurePosixPath(path).name
         if weight and fast_name_steps("image", (name,), lambda _segment: False) is not None:

@@ -251,6 +251,8 @@ _FAST_SDXL = [
     ("Lykon/dreamshaper-xl-v2-turbo", None, 8),
     ("/files", "ponyDiffusionV6XL_hyper.safetensors", 8),
     ("/files", "juggernautXL_v9.safetensors", None),
+    ("/turbo", "sd_xl_base_1.0.safetensors", None),
+    ("/files", "sd_xl_base_1.0_lightning.safetensors", 6),
     ("cagliostrolab/animagine-xl-3.1", None, None),
     (SDXL, "sd_xl_base_1.0.safetensors", None),
     (SDXL, None, None),
@@ -342,10 +344,10 @@ _LIGHTNING_LORA = "/loras/sdxl_lightning_4step_lora.safetensors"
 def test_a_distilled_sdxl_lora_draws_from_full_noise(path, weight, steps, guidance, first):
     from core.inference.diffusion_file_recipe import few_step_lora_scheduler
 
-    pipe = types.SimpleNamespace(
-        scheduler = _scheduler("sdxl"), _unsloth_loras = (("a", path, weight),)
+    pipe = types.SimpleNamespace(scheduler = _scheduler("sdxl"))
+    own = few_step_lora_scheduler(
+        pipe, families.detect_family("sdxl"), steps, guidance, (("a", path, weight),)
     )
-    own = few_step_lora_scheduler(pipe, families.detect_family("sdxl"), steps, guidance)
     assert (own is not None) is (first == 999)
     scheduler = own or pipe.scheduler
     scheduler.set_timesteps(steps)
@@ -354,19 +356,28 @@ def test_a_distilled_sdxl_lora_draws_from_full_noise(path, weight, steps, guidan
 
 @pytest.mark.allow_network
 @pytest.mark.parametrize(
-    "folder, steps, lora, sampler, first",
+    "folder, steps, lora, sampler, redraw, first",
     [
-        ("some_xl_lightning", 6, None, None, 999),
-        ("some_xl_mix", 25, None, None, 961),
-        ("some_xl_mix", 4, _LIGHTNING_LORA, None, 999),
-        ("some_xl_mix", 4, _LIGHTNING_LORA, "euler_a", 751),
-        ("some_xl_mix", 4, None, None, 751),
+        ("some_xl_lightning", 6, None, None, None, 999),
+        ("some_xl_lightning", 4, None, None, "img2img", 249),
+        ("some_xl_mix", 25, None, None, None, 961),
+        ("some_xl_mix", 4, _LIGHTNING_LORA, None, None, 999),
+        ("some_xl_mix", 4, _LIGHTNING_LORA, None, "img2img", 249),
+        ("some_xl_mix", 4, _LIGHTNING_LORA, None, "inpaint", 249),
+        ("some_xl_mix", 4, _LIGHTNING_LORA, None, "upscale", 249),
+        ("some_xl_mix", 4, _LIGHTNING_LORA, "euler_a", None, 751),
+        ("some_xl_mix", 4, None, None, None, 751),
+        ("some_xl_mix", 4, None, None, "img2img", 1),
     ],
 )
 def test_a_fast_sdxl_folder_is_drawn_from_full_noise(
-    tmp_path, monkeypatch, folder, steps, lora, sampler, first
+    tmp_path, monkeypatch, folder, steps, lora, sampler, redraw, first
 ):
+    import base64
+    import io
     import shutil
+
+    from PIL import Image
 
     from huggingface_hub import snapshot_download
 
@@ -400,6 +411,16 @@ def test_a_fast_sdxl_folder_is_drawn_from_full_noise(
             else {"steps": 25, "guidance": 7.0}
         )
         own = pipe.scheduler
+        source = io.BytesIO()
+        Image.new("RGB", (128, 128) if redraw == "upscale" else (256, 256), "white").save(
+            source, "PNG"
+        )
+        picture = base64.b64encode(source.getvalue()).decode()
+        extra = {"init_image": picture, "strength": 0.35} if redraw else {}
+        if redraw == "inpaint":
+            extra["mask_image"] = picture
+        elif redraw == "upscale":
+            extra["upscale"] = 2.0
         pipe.unet.register_forward_pre_hook(lambda _m, args: seen.append(int(args[1])))
         loader.generate(
             prompt = "a fox",
@@ -409,11 +430,12 @@ def test_a_fast_sdxl_folder_is_drawn_from_full_noise(
             guidance = 0.0,
             sampler = sampler,
             seed = 1,
+            **extra,
         )
         assert pipe.scheduler is own
     finally:
         loader.unload()
-    assert len(seen) == steps and seen[0] == first
+    assert len(seen) == (1 if redraw else steps) and seen[0] == first
 
 
 def test_an_sdxl_turbo_file_offers_one_step():
