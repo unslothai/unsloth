@@ -11281,9 +11281,9 @@ sys.exit(2 if conflict else (0 if installed else 1))
 $script:WoaResolverEnvSaved = $null
 $script:MirrorEnvSaved = @{}
 $script:InstallTorchMirror = $null
+$script:StudioPinsFile = $null
 $script:WoaSessionOverrides = $null
 $script:TorchOverridesFile = $null
-$script:StudioPinsFile = $null
 try {
     Install-UnslothStudio @args
 } finally {
