@@ -2948,7 +2948,10 @@ def _calls_the_trained_model(model, trained):
         head = model.get_output_embeddings()
     except Exception:
         return False
-    return head is not None and any(head is module for module in trained.modules())
+    inside = {id(module) for module in trained.modules()}
+    # A module set with object.__setattr__ is no child: one from outside the trained model is a teacher of its own.
+    held = [value for value in vars(model).values() if isinstance(value, torch.nn.Module)]
+    return id(head) in inside and all(id(module) in inside for module in held)
 
 
 def _wrap_grpo_hidden_states_fallback(trainer_cls, attributes = ("model", "ref_model")):
