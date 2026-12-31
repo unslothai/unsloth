@@ -22256,8 +22256,7 @@ _QSA_ALLFIT_LIMIT_VULKAN = _PinOptIn(
 )
 
 # unslothai/llama.cpp#1085: a prompt shares each list of attention cells between 2 tokens instead of 8, and sums the
-# experts in one pass. 8K / 32K prompts of UD-Q4_K_XL: Strix Halo 1.06x / 1.11x on Linux and 1.05x / 1.09x on Windows.
-# An RX 9060 XT, with experts in RAM, gained nothing.
+# experts in one pass. An RX 9060 XT, with experts in RAM, gained nothing.
 _QSA_PROMPT_GROUP_ENV = "LLAMA_QSA_PROMPT_GROUP"
 _VK_MOE_SUM_ENV = "GGML_VK_MOE_SUM"
 _QWEN4_VK_PROMPTS_SWITCH = "UNSLOTH_QWEN4_VK_PROMPTS"
@@ -22268,18 +22267,26 @@ def _qwen4_vk_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _qwen4_vk_quant(model) == "q4" and _argv_fully_gpu_resident(cmd, env)
 
 
-_QWEN4_VK_PROMPT_PIN = _PinOptIn(
-    _VK_MOE_SUM_ENV,
-    _QWEN4_VK_PROMPTS_SWITCH,
-    _GGML_VULKAN_LIB_GLOBS,
-    _QWEN4_ARCHS,
-    backends = frozenset({"vulkan"}),
-    when = _qwen4_vk_prompts,
-    host = _x86_64_linux_or_windows,
-    # The shorter lists alone missed the gain on 8K prompts.
-    sets = ((_QSA_PROMPT_GROUP_ENV, "2"),),
-    hip_archs = frozenset({"gfx1151"}),
-    measured_card_only = True,
+_QWEN4_VK_PROMPT_PINS = tuple(
+    _PinOptIn(
+        _VK_MOE_SUM_ENV,
+        _QWEN4_VK_PROMPTS_SWITCH,
+        _GGML_VULKAN_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        backends = frozenset({"vulkan"}),
+        requires = requires,
+        when = _qwen4_vk_prompts,
+        host = host,
+        # The shorter lists alone missed the gain on 8K prompts.
+        sets = ((_QSA_PROMPT_GROUP_ENV, "2"),),
+        hip_archs = chips,
+        measured_card_only = True,
+    )
+    for requires, host, chips in (
+        ((), _x86_64_linux_or_windows, frozenset({"gfx1151"})),
+        # _vk_pin_env sets both only for one MTP chat on an R9700, the measured launch.
+        (("GGML_VK_HC_POST_NORM", _VK_GDN_PENDING_ENV), _x86_64_linux, frozenset()),
+    )
 )
 
 _PIN_OPT_INS = (
@@ -23841,7 +23848,7 @@ _PIN_OPT_INS = (
         host = _x86_64_linux_or_windows,
         hip_archs = frozenset({"gfx1151"}),
     ),
-    _QWEN4_VK_PROMPT_PIN,
+    *_QWEN4_VK_PROMPT_PINS,
     # _plan_inkling2_hip_prompts asks the first and the last of these too.
     *(
         _PinOptIn(

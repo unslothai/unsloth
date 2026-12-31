@@ -9183,7 +9183,12 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     from ..parallel_capabilities import check_layout, settle_pipeline_moe_defaults
 
     cp = env_cp_size()
-    if cp > 1 and not getattr(type(trainer), "__unsloth_context_parallel__", False):
+    # Over pipeline stages the stages cut the rows (pp_env._attach_context_parallel), whatever the trainer.
+    if (
+        cp > 1
+        and not pp_env_set
+        and not getattr(type(trainer), "__unsloth_context_parallel__", False)
+    ):
         raise NotImplementedError(_cp_trainer_refusal(type(trainer), cp))
     from .tp_env import env_layout
 
