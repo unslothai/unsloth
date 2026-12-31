@@ -25,9 +25,11 @@ _MOST_PROCESSORS = 24
 # Measured 4.7 on a GTX 1660 Ti.
 _LEAD = 1.5
 # No float32 copy of an operand or a result is larger.
-PART_BYTES = 64 << 20
-# A single row or column is quick in float16: 0.04 ms against 0.21, two rows 0.64 against 0.21 (GTX 1660 Ti).
+PART_BYTES = 16 << 20
+# A single row or column is quick in float16. From two rows on the time grows with the other operand: with 3 million
+# values 0.84 ms against 0.27, with few of them the float32 copies cost more than they save.
 FEW_ROWS = 2
+SMALL_ROWS, SMALL_VALUES = 16, 1 << 20
 HALF, FULL = torch.float16, torch.float32
 CALLS = {"float32": 0, "stock": 0, "no_memory": 0, "attention": 0, "convolution": 0}
 # Card indices whose float16 products are slow.
@@ -90,6 +92,7 @@ def _product(out, start, a, b, beta, alpha):
                         left, right = a[at, row, part].to(FULL), b[at, part, column].to(FULL)
                         _multiply(total, left, right, scale, alpha, total)
                         scale = 1
+                        left = right = None  # before the next copies are made
                 except torch.OutOfMemoryError:
                     total = left = right = None
                     CALLS["no_memory"] += 1
@@ -103,15 +106,17 @@ def _product(out, start, a, b, beta, alpha):
 
 def _wanted(out, start, a, b, out_dtype) -> bool:
     right = (HALF,) if out_dtype is None else (HALF, FULL)
+    batch, rows, inner = a.shape
+    few, many = sorted((rows, b.shape[-1]))
     return (
         a.dtype == b.dtype == HALF
         and out.dtype == (out_dtype or HALF)
         and out.dtype in right
         and start.dtype in right
         and a.device.index in SLOW
-        and min(a.shape[-2], b.shape[-1]) >= FEW_ROWS
-        and a.shape[-1] > 0
-        and a.shape[0] > 0
+        and few >= FEW_ROWS
+        and (few >= SMALL_ROWS or batch * inner * many >= SMALL_VALUES)
+        and batch * inner > 0
     )
 
 
@@ -160,6 +165,10 @@ def _mm(
     b,
     out_dtype = None,
 ):
+    if a.shape[0] == 1 and out_dtype is None and a.dtype == b.dtype and a.shape[1:] == b.shape[:1]:
+        CALLS["stock"] += 1  # a generated token: hundreds of them, so the shortest way
+        out = a.new_empty((1, 1, b.shape[1]))
+        return _multiply(out, a[None], b[None], 0, 1, out)[0]
     out = a.new_empty(_checked(a, b, 2, "mm"), dtype = out_dtype)
     return _mm_out(a, b, out_dtype, out = out)
 

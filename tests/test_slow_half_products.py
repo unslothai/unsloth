@@ -298,6 +298,43 @@ def test_convolutions_are_float32_inside(monkeypatch, last):
     assert S.CALLS["convolution"] == 2
 
 
+def test_small_products_of_few_rows_stay_float16(on_the_cpu):
+    on_the_cpu()
+    for rows, inner, columns, wide in (
+        (1, 1024, 2048, False),
+        (2, 64, 1024, False),
+        (2, 512, 2048, True),
+        (15, 512, 1024, False),
+        (16, 8, 16, True),
+        (2048, 512, 1, False),
+        (2048, 512, 2, True),
+    ):
+        a, b = torch.zeros(rows, inner).half(), torch.zeros(inner, columns).half()
+        before = dict(S.CALLS)
+        assert (a @ b).shape == (rows, columns)
+        assert (S.CALLS["float32"] > before["float32"]) == wide, (rows, inner, columns)
+        assert (S.CALLS["stock"] > before["stock"]) != wide
+
+
+def test_the_copies_of_a_part_are_gone_before_the_next(monkeypatch, on_the_cpu):
+    import weakref
+
+    on_the_cpu()
+    monkeypatch.setattr(S, "PART_BYTES", 40_000)
+    alive = []
+
+    def stock(start, a, b, beta, alpha, out):
+        if out.dtype == FULL:
+            assert not [ref for ref in alive if ref() is not None]
+            alive[:] = [weakref.ref(a), weakref.ref(b)]
+        return _stock(start, a, b, beta, alpha, out)
+
+    monkeypatch.setattr(S, "_multiply", stock)
+    a, b = torch.randn(64, 4000).half(), torch.randn(4000, 64).half()
+    a @ b
+    assert len(alive) == 2
+
+
 def test_mistakes_still_raise(on_the_cpu):
     on_the_cpu()
     for a, b in (
