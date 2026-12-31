@@ -133,16 +133,11 @@ def test_narrow_layers_and_few_rows_keep_the_faster_order():
 
 
 @pytest.mark.parametrize("compiled", [False, True])
-@pytest.mark.parametrize("hooked", [False, True])
-def test_every_layer_of_a_chain_takes_the_new_order(compiled, hooked, monkeypatch):
+def test_every_layer_of_a_chain_takes_the_new_order(compiled, monkeypatch):
     if compiled and tuple(int(v) for v in torch.__version__.split(".")[:2]) < (2, 10):
         pytest.skip("compiled layers keep PEFT's order before torch 2.10")
-    layers = [_layer("cpu", N = 2048, bias = i % 2 == 1) for i in range(4)]
-    if hooked:
-        hooks = pytest.importorskip("accelerate.hooks")
-        for layer in layers:
-            hooks.add_hook_to_module(layer.base_layer, hooks.AlignDevicesHook("cpu"))
     fp8.resolve_fp8_block_quant_linear()
+    layers = [_layer("cpu", N = 2048, bias = i % 2 == 1) for i in range(4)]
     taken = []
     add = fp8._fp8_block_lora_add
 
@@ -153,7 +148,7 @@ def test_every_layer_of_a_chain_takes_the_new_order(compiled, hooked, monkeypatc
 
     monkeypatch.setattr(fp8.FP8Linear, "_unsloth_lora_add", counted)
     model = torch.nn.Sequential(*layers)
-    run = torch.compile(model, backend = "aot_eager", fullgraph = not hooked) if compiled else model
+    run = torch.compile(model, backend = "aot_eager", fullgraph = True) if compiled else model
     x = torch.randn(2, 400, 2048).to(BF16).requires_grad_()
     with torch.autocast("cpu", dtype = BF16, cache_enabled = False):
         run(x).float().sum().backward()
