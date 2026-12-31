@@ -59,9 +59,12 @@ def embedding_export_limits(checkpoint_path: str) -> Optional[dict]:
     from utils.models.diffusion_lm import _local_adapter_base
     from utils.models.model_config import _read_raw_config_json
 
-    source = _local_adapter_base(checkpoint_path) or checkpoint_path
-    config = _read_raw_config_json(source, None, True, None) or {}
-    refusal = gguf_refusal(config.get("model_type"))
+    try:
+        source = _local_adapter_base(checkpoint_path) or checkpoint_path
+        refusal = gguf_refusal(_read_raw_config_json(source, None, True, None)["model_type"])
+    except Exception:
+        # The base left the cache or is unreadable: the export itself says what is wrong.
+        return None
     if refusal is None:
         return None
     return {"profile": "embedding", "disabled_methods": ["gguf"], "reason": refusal}

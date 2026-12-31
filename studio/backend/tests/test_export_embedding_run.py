@@ -162,6 +162,23 @@ def test_the_page_disables_gguf_only_where_llama_cpp_has_no_converter(tmp_path, 
     assert embedding.embedding_export_limits(str(tmp_path / "c")) is None
 
 
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        ("adapter_config.json", '{"base_model_name_or_path": "unsloth/not-in-the-cache"}'),
+        ("adapter_config.json", '{"base_model_name_or_path": "/deleted/base"}'),
+        ("adapter_config.json", '{"base_model_name_or_path": 5}'),
+        ("config.json", "{"),
+        ("config.json", "[1]"),
+        ("config.json", '{"model_type": ["mpnet"]}'),
+    ],
+)
+def test_the_page_opens_when_the_base_of_the_run_cannot_be_read(tmp_path, name, text):
+    (tmp_path / "modules.json").write_text("[]")
+    (tmp_path / name).write_text(text)
+    assert embedding.embedding_export_limits(str(tmp_path)) is None
+
+
 def test_the_inventory_marks_embedding_runs_and_exports(tmp_path, monkeypatch):
     encoder = _run_folder(tmp_path / "outputs" / "encoder", "bert")
     merged = _run_folder(tmp_path / "exports" / "merged", "bert", adapter = False)
