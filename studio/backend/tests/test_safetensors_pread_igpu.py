@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import sys
 import types
 
@@ -75,11 +76,11 @@ def _record_backends(monkeypatch):
     seen = []
     real = modeling_utils.safe_open
 
+    @functools.wraps(real)  # `import unsloth` in another test may have wrapped it already
     def spy(*args, **kwargs):
         seen.append(kwargs.get("backend"))
         return real(*args, **kwargs)
 
-    spy.__text_signature__ = real.__text_signature__
     monkeypatch.setattr(modeling_utils, "safe_open", spy)
     return seen
 

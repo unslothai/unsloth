@@ -6,8 +6,6 @@
 import glob
 import json
 import os
-import subprocess
-import sys
 
 import pytest
 
@@ -35,15 +33,12 @@ def test_ctx_policy_switch_takes_the_old_floor(monkeypatch):
 
 @pytest.mark.timeout(600)
 def test_12gb_rocm_plan_logs_the_share_and_floor(tmp_path):
-    from _launch_plan_harness import needs_fork
+    import _launch_plan_harness as H
 
-    needs_fork()
-    here = os.path.dirname(os.path.abspath(__file__))
+    H.needs_fork()
     out = tmp_path / "plan.json"
-    r = subprocess.run(
+    H.run(
         [
-            sys.executable,
-            os.path.join(here, "_launch_plan_harness.py"),
             "--only",
             "rocm-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|r9700x_hip",
             "-j",
@@ -53,12 +48,8 @@ def test_12gb_rocm_plan_logs_the_share_and_floor(tmp_path):
             "--root",
             str(tmp_path / "work"),
         ],
-        capture_output = True,
-        text = True,
-        timeout = 540,
         env = dict(os.environ, LAUNCH_PLAN_LOG_LEVEL = "INFO"),
     )
-    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
     res = json.loads(out.read_text(encoding = "utf-8"))["results"]
     assert res
     for cid, row in res.items():

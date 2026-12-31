@@ -54,6 +54,7 @@ export interface BackendLoraInfo {
   size_bytes?: number | null;
   audio_type?: string | null;
   is_decision?: boolean;
+  is_embedding?: boolean;
   gguf_base?: string | null;
   gguf_adapter?: string | null;
 }
@@ -113,6 +114,8 @@ export interface LoadModelRequest {
   load_mode?: string | null;
   spec_draft_cache_type?: string | null;
   ctx_checkpoints?: number | null;
+  /** Tokens the open chat holds, so an automatic context stays large enough for it. */
+  open_chat_tokens?: number | null;
   /** MiB; null = 8192, 0 off, -1 unlimited */
   cache_ram?: number | null;
   /** Managed flags get a 4xx; null inherits, [] none. */
@@ -311,6 +314,7 @@ export interface LoadModelResponse {
   disable_vision?: boolean;
   engram_precision?: string | null;
   vision_disabled_by_user?: boolean;
+  vision_needs_gpu?: boolean;
   gpu_memory_mode?: "auto" | "manual";
   gpu_layers?: number;
   offloaded_layers?: number | null;
@@ -386,6 +390,7 @@ export interface InferenceStatusResponse {
   audio_gguf_file?: string | null;
   memory_warning?: string | null;
   gpu_memory_squeezed?: boolean | null;
+  gpu_memory_squeeze_cause?: "other" | "own" | "left_over" | null;
   is_audio?: boolean;
   audio_type?: string | null;
   audio_family?: string | null;
@@ -474,6 +479,7 @@ export interface InferenceStatusResponse {
   disable_vision?: boolean;
   engram_precision?: string | null;
   vision_disabled_by_user?: boolean;
+  vision_needs_gpu?: boolean;
   gpu_memory_mode?: "auto" | "manual";
   gpu_layers?: number;
   offloaded_layers?: number | null;
@@ -729,6 +735,7 @@ export interface OpenAIChatCompletionsRequest {
   mcp_enabled?: boolean;
   mcp_image?: string;
   image_generator?: string;
+  image_generator_build?: "full" | "diffusers" | "sd_cpp";
   confirm_paid_images?: boolean;
   create_image_server?: string;
   temporary_chat?: boolean;

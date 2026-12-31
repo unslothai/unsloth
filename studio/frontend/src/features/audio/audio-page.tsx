@@ -9,6 +9,7 @@ import {
   TRAIN_TOOL,
   useTrainBlocked,
   useTrainNeedsPyTorch,
+  useTrainUnchecked,
   useOverPictures,
   CreateHeader,
   CreateNews,
@@ -150,7 +151,7 @@ import { TranscribePage } from "./pages/transcribe-page";
 import { AUDIO_CPP_REPO, audioCppModelFor, isAudioCppFolderId } from "./audio-cpp-catalog";
 import { AUDIO_DEVICE_KEY } from "./audio-workspace-constants";
 import { selectionExpired } from "./audio-run-request";
-import type { AudioSourceStatus } from "./hooks/audio-source-state";
+import { type AudioSourceStatus, sourceCardEmpty } from "./hooks/audio-source-state";
 import { useAlignerDownload } from "./hooks/use-aligner-download";
 import { useTranscribeCapabilities } from "./hooks/use-transcribe-capabilities";
 import { useAudioTranscribeStore } from "./stores/audio-transcribe-store";
@@ -519,8 +520,9 @@ export function AudioPage({
   useEffect(() => onAudioModelRefused(() => void refreshStatus()), [refreshStatus]);
 
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
-  const trainBlocked = useTrainBlocked();
-  const trainNeedsPyTorch = useTrainNeedsPyTorch();
+  const trainBlocked = useTrainBlocked("audio");
+  const trainNeedsPyTorch = useTrainNeedsPyTorch("audio");
+  const trainUnchecked = useTrainUnchecked("audio");
   const audioCatalog = useAudioCatalog(active);
   const pagePrefs = useMemo<PageModelPrefs>(
     () => ({ isMac, catalog: audioCatalog.byId }),
@@ -1852,6 +1854,8 @@ export function AudioPage({
                   : { reason: "Add a recording first." }
             : transcribeSourceExpired
               ? { reason: "That recording is no longer kept here. Add it again." }
+              : transcribeSourceStatus.phase === "error" && transcribeSourceStatus.gone
+                ? { reason: transcribeSourceStatus.message }
               : transcribeSourceStatus.phase === "uploading" ||
                   transcribeSourceStatus.phase === "loading"
                 ? { reason: "Wait for the upload to finish." }
@@ -2516,13 +2520,18 @@ export function AudioPage({
   };
   const tools = {
     label: "Tools",
+    page: "/audio" as const,
     apart: {
       ...TRAIN_TOOL,
-      blocked: trainBlocked,
+      // The rest cannot be trained on any install, and openTraining says so.
+      blocked: workflowTab.createTrain ? trainBlocked : undefined,
       needsPyTorch: trainNeedsPyTorch,
+      unchecked: workflowTab.createTrain && trainUnchecked,
       onOpen: openTraining,
     },
     value: wallOpen ? "" : tabOf(activeIntent),
+    workflow: activeIntent,
+    making: busy === "generating",
     onPick: (id: string) => {
       const pillar = id as AudioPillarId;
       if (!voicesOpen && storyOpen === null) keepSide(toolKey);
@@ -2978,19 +2987,38 @@ export function AudioPage({
     (connection !== null ||
       audioToolPanelsFor("speak", toolContext).some(({ id }) => isInstructionPanel(id)));
   const missing = inputsThere && modelFits && !busyIsOpening ? generateBlocker : null;
+  const emptyCard = (picked: AudioSourceSelection | null, status: AudioSourceStatus) =>
+    picked === null || sourceCardEmpty(status) || status.phase === "recording";
+  const convertSourceEmpty = emptyCard(convert.source, convert.sourceStatus);
   const slot =
     toolKey === "clone"
-      ? { handle: clone.referenceHandle, voices: true, empty: clone.reference === null }
+      ? {
+          handle: clone.referenceHandle,
+          voices: true,
+          empty: emptyCard(clone.reference, clone.referenceStatus),
+        }
       : toolKey === "convert"
-        ? convert.source && !convertsToOwn && !convert.target
+        ? !convertSourceEmpty && !convertsToOwn && emptyCard(convert.target, convert.targetStatus)
           ? { handle: convert.targetHandle, voices: true, empty: true }
-          : { handle: convert.sourceHandle, voices: false, empty: convert.source === null }
+          : { handle: convert.sourceHandle, voices: false, empty: convertSourceEmpty }
         : toolKey === "edit"
-          ? { handle: edit.sourceHandle, voices: false, empty: edit.source === null }
+          ? {
+              handle: edit.sourceHandle,
+              voices: false,
+              empty: emptyCard(edit.source, edit.sourceStatus),
+            }
           : toolKey === "separate" || toolKey === "clean"
-            ? { handle: separate.sourceHandle, voices: false, empty: separate.source === null }
+            ? {
+                handle: separate.sourceHandle,
+                voices: false,
+                empty: emptyCard(separate.source, separate.sourceStatus),
+              }
             : changingSong
-              ? { handle: music.sourceHandle, voices: false, empty: musicDraftEdit.source === null }
+              ? {
+                  handle: music.sourceHandle,
+                  voices: false,
+                  empty: emptyCard(musicDraftEdit.source, music.sourceStatus),
+                }
               : null;
   const genderPick = (className: string) =>
     job === "design" && (

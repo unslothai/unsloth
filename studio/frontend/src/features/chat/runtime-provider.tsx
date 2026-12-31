@@ -582,6 +582,7 @@ class VisionImageAdapter implements AttachmentAdapter {
           modelLoaded,
           loadError: state.lastModelLoadError,
           visionDisabledByUser: state.loadedVisionDisabledByUser,
+          visionNeedsGpu: state.loadedVisionNeedsGpu,
           mmprojFallbackReason: state.mmprojFallbackReason,
         });
     const mcpToolOnlyState = await mcpToolOnlyEnabled();
@@ -4989,7 +4990,9 @@ export function useInDetachedChat(): boolean {
 }
 
 export function useChatShortcutsActive(): boolean {
-  return useContext(ChatActiveContext) && !useContext(DetachedChatContext);
+  const active = useChatActive();
+  const detached = useInDetachedChat();
+  return active && !detached;
 }
 
 export function ChatRuntimeProvider({

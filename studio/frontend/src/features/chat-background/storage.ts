@@ -103,6 +103,23 @@ async function ownCopy(stored: unknown): Promise<Blob | null> {
 		() => stored,
 	);
 }
+/** A closing page can drop its last database write, so a patch is also kept here until it is stored. */
+function keepUnsaved(value: ChatBackgroundValue | null) {
+	try {
+		const key = `${account}:unsaved`;
+		if (value) localStorage.setItem(key, JSON.stringify(sanitizeAdjustments(value)));
+		else localStorage.removeItem(key);
+	} catch {
+		// Storage can be blocked or full.
+	}
+}
+function readUnsaved(): Partial<BackgroundAdjustments> | null {
+	try {
+		return JSON.parse(localStorage.getItem(`${account}:unsaved`) ?? "null");
+	} catch {
+		return null;
+	}
+}
 export function hydrateBackground(): Promise<void> {
 	const db = currentDatabase();
 	if (!hydration) {
@@ -117,6 +134,9 @@ export function hydrateBackground(): Promise<void> {
 				committedSha =
 					committed && typeof row?.sha256 === "string" ? row.sha256 : null;
 				useBackgroundStore.setState({ value: committed, ready: true });
+				const unsaved = readUnsaved();
+				if (unsaved) patchBackground(unsaved);
+				await writes;
 			})
 			.catch(() => {
 				if (ticket === revision)
@@ -148,6 +168,7 @@ async function persist(
 	if (optimistic) {
 		patchRevision = ticket;
 		useBackgroundStore.setState({ value, error: null });
+		keepUnsaved(value);
 	}
 	const write = writes.then(async () => {
 		// A patch is skipped only for a newer patch: both keep the image and its sha256.
@@ -169,17 +190,21 @@ async function persist(
 	writes = write.catch(() => undefined);
 	try {
 		await write;
-		if (ticket === revision)
+		if (ticket === revision) {
+			keepUnsaved(null);
 			useBackgroundStore.setState({ value, error: null, ready: true });
+		}
 		if (!fromServer) onLocalChange?.();
 		return true;
 	} catch {
-		if (ticket === revision)
+		if (ticket === revision) {
+			keepUnsaved(null);
 			useBackgroundStore.setState({
 				value: committed,
 				error: "storage",
 				ready: true,
 			});
+		}
 		return false;
 	}
 }

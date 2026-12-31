@@ -45,6 +45,7 @@ export interface DiffusionStatus {
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
   text_encoder_options?: Record<string, string | null> | null;
+  native_unused_settings?: Record<string, Record<string, string>> | null;
   precision_options_card?: number | null;
   // False: another account's model; nothing else is sent.
   yours?: boolean;
@@ -66,6 +67,8 @@ export interface DiffusionStatus {
   cpu_offload: boolean;
   // Engaged runtime build, not the request; null = GGUF ran as-is.
   transformer_quant?: string | null;
+  transformer_stored_precision?: string | null;
+  text_encoder_stored_precision?: string | null;
   transformer_quant_backend?: string | null;
   transformer_quant_backend_reason?: string | null;
   text_encoder_quant?: string | null;
@@ -101,6 +104,8 @@ export interface DiffusionStatus {
   supports_inpaint_only_masked?: boolean;
   // Negative prompt applies above this guidance; null when not gated.
   negative_prompt_min_guidance?: number | null;
+  default_negative_prompt?: string | null;
+  default_negative_prompt_workflows?: string[];
   supports_guidance?: boolean;
   supports_cfg_interval?: boolean;
   supports_live_preview?: boolean;
@@ -111,7 +116,10 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
+  slower_notice?: string | null;
+  slower_command?: string | null;
   processor_notice?: string | null;
+  engine_build?: { name: string; reason: string } | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
   /** The file says which model it is, so its name does not decide the recipe. */
   generation_defaults_from_header?: boolean;
@@ -141,6 +149,7 @@ export interface DiffusionConditioning {
   unified_edit: boolean;
   multi_image_edit?: boolean;
   localized_edit_modes: LocalizedEditMode[];
+  restores_unchanged_areas?: boolean;
   notes?: string[];
 }
 
@@ -237,6 +246,7 @@ export interface DiffusionGenerateRequest {
   prompt: string;
   saved_prompt?: string;
   source_image?: string;
+  init_has_marks?: boolean;
   temporary_chat?: string;
   unfinished?: string;
   live_preview?: boolean;
@@ -470,6 +480,15 @@ export async function getDiffusionStatus(
   return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
 }
 
+export async function getImageModelTools(repoIds: string[]): Promise<Record<string, string[]>> {
+  const response = await authFetch("/api/inference/images/model-tools", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo_ids: repoIds }),
+  });
+  return (await parseJson<{ models: Record<string, string[]> }>(response)).models;
+}
+
 export interface ChatImageModel {
   name: string;
   repo_id: string | null;
@@ -565,6 +584,7 @@ export interface DiffusionDownloadPlan {
   total_bytes: number;
   required_bytes?: number;
   checkpoint_bytes?: number;
+  engine?: "diffusers" | "sd_cpp" | "mlx" | null;
   incompatible_reason?: string | null;
   memory_notice?: string | null;
   incompatible_code?: string | null;
@@ -575,7 +595,7 @@ export interface DiffusionDownloadPlan {
 export async function getDiffusionDownloadPlan(
   body: DiffusionLoadRequest,
 ): Promise<DiffusionDownloadPlan> {
-  return parseJson(
+  return parseLoadJson(
     await authFetch("/api/inference/images/download-plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

@@ -591,10 +591,15 @@ async def remove_scan_folder_endpoint(
     folder_id: int, current_subject: str = Depends(get_current_subject)
 ):
     """Remove a registered custom scan folder."""
-    from storage.studio_db import remove_scan_folder
+    from hub.utils.companion_assets import forget_local_folders
+    from storage.studio_db import list_scan_folders, remove_scan_folder
 
+    folders = await asyncio.to_thread(list_scan_folders)
     removed = await asyncio.to_thread(remove_scan_folder, folder_id)
     if removed:
+        for folder in folders:
+            if folder["id"] == folder_id:
+                await asyncio.to_thread(forget_local_folders, folder["path"])
         logger.info("Scan folder removed: id=%s", folder_id)
         from core.inference.local_model_resolver import invalidate_index, warm_index_soon
 
@@ -2494,6 +2499,7 @@ def _adapter_gguf_beside(folder: str) -> Optional[str]:
 def _scan_loras_sync(
     resolved_outputs_dir: str, resolved_exports_dir: str, hf_token: Optional[str]
 ) -> List[LoRAInfo]:
+    from core.export.embedding import is_embedding_folder
     from utils.models.checkpoints import parse_adapter_features
 
     lora_list: List[LoRAInfo] = []
@@ -2515,6 +2521,7 @@ def _scan_loras_sync(
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
                 is_decision = _is_decision_folder(model_path),
+                is_embedding = is_embedding_folder(model_path),
             )
         )
 
@@ -2537,6 +2544,7 @@ def _scan_loras_sync(
                 size_bytes = _disk_bytes(model_path, export_type),
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
+                is_embedding = is_embedding_folder(model_path),
             )
         )
 
@@ -3894,7 +3902,7 @@ async def get_kv_cache_estimate(
                 except Exception as e:
                     logger.debug(f"auto sidecar probe failed for '{repo_id}' {quant}: {e}")
 
-            projector = None
+            projector = mmproj = None
             if not disable_vision:
                 try:
                     from core.inference.llama_cpp import LlamaCppBackend as _Be
@@ -3943,12 +3951,14 @@ async def get_kv_cache_estimate(
                         _extract_model_size_b,
                         _is_mtp_model_name,
                         _mla_mtp_auto_enabled,
+                        _small_mtp_stands_down,
+                        _trained_drafter_sidecar,
                     )
+                    from routes.inference import _estimate_sees_a_gpu
 
                     drafter_path, drafter_bytes = _resolve_mtp_drafter(
                         path, search_root = repo_id if is_local else None
                     )
-                    # Auto declines MTP on a sub-3B embedded head (per-token cost regresses); separate drafter exempt
                     _mode = (speculative_type or "").lower()
 
                     _binary_lacks_mtp = not (be.probe_server_capabilities() or {}).get("mtp_token")
@@ -3974,7 +3984,22 @@ async def get_kv_cache_estimate(
                         or _auto_mode_drops_mtp(
                             _mode,
                             _extract_model_size_b(repo_id),
-                            has_separate_drafter = bool(drafter_path),
+                            # The launch keeps a head that the user trained at every size.
+                            has_separate_drafter = bool(drafter_path)
+                            or _trained_drafter_sidecar(path)[1],
+                            small_pays = not tensor_parallel
+                            and not _small_mtp_stands_down(None)
+                            and be._small_mtp_pays(repo_id, gpus = _estimate_sees_a_gpu())
+                            and be._small_mtp_fits(
+                                path,
+                                mmproj if projector else None,
+                                n_ctx,
+                                _effective_cache_type,
+                                n_parallel,
+                                n_ubatch,
+                                draft_n_max = spec_draft_n_max,
+                                draft_cache_type = spec_draft_cache_type,
+                            ),
                         )
                     ):
                         pass
@@ -4942,7 +4967,7 @@ async def delete_cached_model(
     from hub.services.models import deletion
 
     # API-key callers can only name a copy by reference; omitting it acts on the active root.
-    return await deletion.delete_cached_model_response(
+    return await deletion.delete_model_and_its_parts_response(
         repo_id, variant, hf_token, resolve_host_path_reference(cache_path) or cache_path
     )
 

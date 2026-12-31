@@ -5,19 +5,23 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import glob
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import stat as stat_module
+import sys
 import threading
+import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequence
 
 from loggers import get_logger
 
@@ -32,6 +36,13 @@ _PATHS_INFO_BATCH = 100
 # Old snapshots a plan asks the Hub about; the rest stay counted (the plan is on the request path).
 _REMOTE_DIGEST_COMMITS = 3
 _digest_cache_lock = threading.Lock()
+
+# A background hash stands back while anyone else hashes, and hands on how far it got.
+_turn = threading.Condition()
+_callers = 0
+_quiet_from = 0.0
+_background_key: Optional[str] = None
+_left_off: dict[str, "_Position"] = {}
 
 RemoteDigests = Callable[[str, Sequence[str]], Mapping[str, str]]
 
@@ -59,27 +70,54 @@ class HashCancelled(OSError):
     """An OSError so ``cached_file_digest`` reports no digest and caches nothing."""
 
 
+@dataclass
+class _Position:
+    hash: Any = field(default_factory = hashlib.sha256)
+    done: int = 0
+
+
 def file_digest(
     path: Path,
     kind: str,
     cancel: Optional[Callable[[], bool]] = None,
+    progress: Optional[Callable[[int, int], None]] = None,
+    position: Optional[_Position] = None,
+    ahead: bool = True,
 ) -> str:
-    if kind == "sha256":
-        h = hashlib.sha256()
-    elif kind == "git-sha1":
-        h = hashlib.sha1()
-        h.update(b"blob %d\x00" % os.stat(path).st_size)
+    from core.inference.cached_weight_sha import read_blocks
+    from core.inference.page_read_ahead import _open_shared
+
+    size = os.stat(path).st_size
+    if position is None:
+        position = _Position()
+        if kind == "git-sha1":
+            position.hash = hashlib.sha1(b"blob %d\x00" % size)
+        elif kind != "sha256":
+            raise ValueError(f"unsupported digest kind: {kind}")
+    elif progress is not None:
+        progress(position.done, size)
+    with _open_shared(str(path)) as f:
+        f.seek(position.done)
+        with contextlib.closing(read_blocks(f, _HASH_CHUNK, ahead)) as blocks:
+            for chunk in blocks:
+                if cancel is not None and cancel():
+                    raise HashCancelled(path)
+                position.hash.update(chunk)
+                position.done += len(chunk)
+                if progress is not None:
+                    progress(position.done, size)
+    return position.hash.hexdigest()
+
+
+def digest_workers(paths: Iterable[str | Path]) -> int:
+    from core.inference.page_read_ahead import _drive_is_fast
+
+    files = [os.path.realpath(path) for path in paths]
+    if sys.platform == "darwin":
+        fast = platform.machine() == "arm64" and not any(f.startswith("/Volumes/") for f in files)
     else:
-        raise ValueError(f"unsupported digest kind: {kind}")
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(_HASH_CHUNK)
-            if not chunk:
-                break
-            if cancel is not None and cancel():
-                raise HashCancelled(path)
-            h.update(chunk)
-    return h.hexdigest()
+        fast = all(map(_drive_is_fast, files))
+    return max(1, min(4, len(files))) if fast else 1
 
 
 def _digest_cache_path() -> Optional[Path]:
@@ -150,6 +188,7 @@ def cached_file_digest(
     learned: Optional[dict] = None,
     persisted: Optional[Callable[[], Mapping[str, str]]] = None,
     cancel: Optional[Callable[[], bool]] = None,
+    progress: Optional[Callable[[int, int], None]] = None,
 ) -> tuple[Optional[str], int]:
     """(digest, bytes hashed). Stat metadata cannot prove unchanged bytes, so the persisted cache only serves ``compute=False`` estimates."""
     try:
@@ -159,19 +198,107 @@ def cached_file_digest(
     key = _digest_cache_key(path, kind, st)
     if not compute:
         cached = (persisted or _load_digest_cache)().get(key)
-        return (cached, 0) if isinstance(cached, str) and digest_kind(cached) == kind else (None, 0)
+        if not isinstance(cached, str) or digest_kind(cached) != kind:
+            return None, 0
+        if progress is not None:
+            progress(st.st_size, st.st_size)
+        return cached, 0
+    known = 0
     try:
-        digest = file_digest(path, kind, cancel)
+        with _before_background(key) as position:
+            known = position.done if position else 0
+            extra = () if progress is None and position is None else (progress, position)
+            digest = file_digest(path, kind, cancel, *extra)
         after = os.stat(path)
     except OSError:
         return None, 0
     if (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
-        return None, st.st_size
+        return None, st.st_size - known
+    if _digest_cache_key(path, kind, after) != key:
+        return digest, st.st_size - known
     if learned is None:
         _remember_digests({key: digest})
     else:
         learned[key] = digest  # the caller persists a whole pass in one write
-    return digest, st.st_size
+    return digest, st.st_size - known
+
+
+@contextlib.contextmanager
+def _before_background(key: str) -> Iterator[Optional[_Position]]:
+    global _callers, _quiet_from
+    with _turn:
+        _callers += 1
+        _turn.wait_for(lambda: _background_key != key, timeout = 2)
+        position = _left_off.pop(key, None)
+    try:
+        yield position
+    finally:
+        with _turn:
+            _callers -= 1
+            # The caller stores its digests after its last file.
+            _quiet_from = time.monotonic() + 1
+
+
+def digest_in_background(path: Path, stopped: Callable[[], bool], busy: Callable[[], bool]) -> None:
+    global _background_key
+    while not stopped():
+        quiet = not busy()
+        try:
+            st = os.stat(path)
+        except OSError:
+            return
+        key = _digest_cache_key(path, "sha256", st)
+        with _turn:
+            if not quiet or _callers or time.monotonic() < _quiet_from:
+                _turn.wait(0.2)
+                continue
+        if key in _load_digest_cache():
+            return
+        with _turn:
+            if _callers:
+                continue
+            position = _left_off.pop(key, None) or _Position()
+            _left_off.clear()
+            _background_key = key
+        digest = None
+        left = False
+        try:
+            digest = file_digest(
+                path,
+                "sha256",
+                lambda: _callers or stopped() or busy(),
+                position = position,
+                ahead = False,
+            )
+            left = _digest_cache_key(path, "sha256", os.stat(path)) == key
+        except HashCancelled:
+            left = not stopped()
+        except OSError:
+            return
+        finally:
+            with _turn:
+                _background_key = None
+                if left:
+                    _left_off[key] = position
+                _turn.notify_all()
+        if digest is None and left:
+            continue
+        if left:
+            # A load may name the file through the real folder of a linked cache.
+            real = Path(os.path.realpath(path.parent)) / path.name
+            with contextlib.suppress(OSError):
+                _flush(path)
+                _remember_digests({key: digest, _digest_cache_key(real, "sha256", st): digest})
+                with _turn:
+                    _left_off.pop(key, None)
+        return
+
+
+def _flush(path: Path) -> None:
+    """Fsync first: a power cut must not keep a digest whose bytes were still only in RAM."""
+    from core.inference.page_read_ahead import _open_shared
+    with _open_shared(str(path), flush = True) as f:
+        os.fsync(f.fileno())
 
 
 def repo_cache_dir(

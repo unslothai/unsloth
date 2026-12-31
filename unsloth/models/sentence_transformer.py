@@ -468,13 +468,17 @@ def _copy_sentence_encoder_for_merge(model, dtype):
     return model.to(dtype = dtype)
 
 
+def _encoder_dir(self, save_directory):
+    # sentence-transformers before 3.1 has no save_in_root and puts a Transformer in the root.
+    if getattr(self[0], "save_in_root", type(self[0]).__name__ == "Transformer"):
+        return str(save_directory)
+    return os.path.join(str(save_directory), "0_" + type(self[0]).__name__)
+
+
 def _encoder_folder_without_lora(self, save_directory):
     from ..save import _is_main_rank, _move_aside_lora_adapter
 
-    encoder_dir = str(save_directory)
-    # sentence-transformers before 3.1 has no save_in_root and puts a Transformer in the root.
-    if not getattr(self[0], "save_in_root", type(self[0]).__name__ == "Transformer"):
-        encoder_dir = os.path.join(encoder_dir, "0_" + type(self[0]).__name__)
+    encoder_dir = _encoder_dir(self, save_directory)
     if _is_main_rank():
         _move_aside_lora_adapter(encoder_dir)
     return encoder_dir
@@ -502,6 +506,91 @@ def _one_process_writes(fn):
     return wrapper
 
 
+def _create_repo_before_export(api, repo_id, private):
+    """A refusal stops the push now; another failure may be over after the export, and a mirror may lack this call."""
+    try:
+        api.create_repo(repo_id = repo_id, private = private, exist_ok = True, repo_type = "model")
+    except Exception as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status in (401, 403) or (status == 404 and not api.repo_exists(repo_id)):
+            raise
+        print(f"Unsloth Warning: Could not create repo: {e}")
+
+
+def _upload_sentence_model(
+    self,
+    repo_id,
+    write,
+    token = None,
+    private = None,
+    commit_message = "Upload model",
+    commit_description = None,
+    create_pr = False,
+    revision = None,
+):
+    """`write(folder)` saves the whole sentence model, which is then uploaded from a temporary folder."""
+    from ..save import (
+        _keep_hub_model_card,
+        _names_in,
+        _refuse_private_push_to_public_repo,
+        _say_what_stays_on_the_hub,
+        _temporary_merge_parent,
+    )
+
+    token = token or get_token()
+    if token is None:
+        raise ValueError(
+            "No HF token provided. Please provide a token or login with `hf auth login`"
+        )
+    api = HfApi(token = token)
+    if "/" not in repo_id:
+        repo_id = f"{api.whoami()['name']}/{repo_id}"
+    _create_repo_before_export(api, repo_id, private)
+    _refuse_private_push_to_public_repo(repo_id, private, api = api)
+    with tempfile.TemporaryDirectory(
+        prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
+    ) as temp_dir:
+        write(temp_dir)
+        written = _names_in(_encoder_dir(self, temp_dir))
+        commit = api.upload_folder(
+            folder_path = temp_dir,
+            repo_id = repo_id,
+            commit_message = commit_message,
+            commit_description = commit_description,
+            create_pr = create_pr,
+            revision = revision,
+            ignore_patterns = (
+                ["README.md"] if _keep_hub_model_card(api, repo_id, revision) else None
+            ),
+        )
+    revision = getattr(commit, "pr_revision", None) or revision
+    _say_what_stays_on_the_hub(repo_id, written, token, _encoder_dir(self, ""), revision)
+    print(f"Unsloth: Pushed to https://huggingface.co/{repo_id}")
+
+
+@_one_process_writes
+def _push_to_hub_merged(
+    self,
+    repo_id,
+    tokenizer = None,
+    save_method = "merged_16bit",
+    **kwargs,
+):
+    kwargs.pop("push_to_hub", None)
+    upload = {
+        name: kwargs.pop(name)
+        for name in ("private", "commit_message", "commit_description", "create_pr", "revision")
+        if name in kwargs
+    }
+    _upload_sentence_model(
+        self,
+        str(repo_id),
+        lambda folder: self.save_pretrained_merged(folder, tokenizer, save_method, **kwargs),
+        token = kwargs.get("token"),
+        **upload,
+    )
+
+
 @_one_process_writes
 def _save_pretrained_torchao(
     self,
@@ -510,7 +599,16 @@ def _save_pretrained_torchao(
     torchao_config = None,
     push_to_hub = False,
     token = None,
+    private = None,
 ):
+    if push_to_hub:
+        return _upload_sentence_model(
+            self,
+            str(save_directory),
+            lambda folder: self.save_pretrained_torchao(folder, tokenizer, torchao_config),
+            token = token,
+            private = private,
+        )
     encoder_dir = _encoder_folder_without_lora(self, save_directory)
     self.save_pretrained(save_directory)
 
@@ -540,25 +638,23 @@ def _save_pretrained_torchao(
     os.makedirs(parent, exist_ok = True)
     temporary = tempfile.mkdtemp(prefix = ".unsloth-torchao-", dir = parent)
     try:
-        written = transformer_dir if push_to_hub else os.path.join(temporary, "model")
+        written = os.path.join(temporary, "model")
         with patch_unsloth_save():
             unsloth_save_pretrained_torchao(
                 inner_model,
                 written,
                 tokenizer = tokenizer,
                 torchao_config = torchao_config,
-                push_to_hub = push_to_hub,
                 token = token,
             )
-        if not push_to_hub:
-            written = next((d for d in (written + "-torchao", written) if os.path.isdir(d)), None)
-            if written is not None:
-                shutil.copytree(written, transformer_dir, dirs_exist_ok = True)
-                for name in ("model.safetensors", "model.safetensors.index.json"):
-                    stale = os.path.join(transformer_dir, name)
-                    if os.path.exists(stale) and not os.path.exists(os.path.join(written, name)):
-                        os.remove(stale)
-                _remove_lora_files(encoder_dir)
+        written = next((d for d in (written + "-torchao", written) if os.path.isdir(d)), None)
+        if written is not None:
+            shutil.copytree(written, transformer_dir, dirs_exist_ok = True)
+            for name in ("model.safetensors", "model.safetensors.index.json"):
+                stale = os.path.join(transformer_dir, name)
+                if os.path.exists(stale) and not os.path.exists(os.path.join(written, name)):
+                    os.remove(stale)
+            _remove_lora_files(encoder_dir)
     finally:
         shutil.rmtree(temporary, ignore_errors = True)
 
@@ -566,6 +662,10 @@ def _save_pretrained_torchao(
         FastSentenceTransformer._add_unsloth_branding(save_directory)
     except:
         pass
+    print(
+        "Unsloth: `encode()` of this quantized model needs sentence-transformers 6.2.0 or newer. "
+        "With an older version, put `import unsloth` at the top of your script (needs a GPU)."
+    )
 
 
 def _reads_config_as_complete_model():
@@ -872,6 +972,15 @@ def _save_pretrained_gguf(
     inner_model = self[0].auto_model
     if hasattr(inner_model, "_orig_mod"):
         inner_model = inner_model._orig_mod
+    architectures = getattr(getattr(inner_model, "config", None), "architectures", None) or ()
+    if (
+        getattr(self, "_unsloth_fast_encoder", False)
+        and hasattr(inner_model, "merge_and_unload")
+        and any(name.endswith("ForMaskedLM") for name in architectures)
+    ):
+        # The saver's merge copies the base's config: llama.cpp converts RobertaModel, not RobertaForMaskedLM.
+        dtype = self._dtype if isinstance(self._dtype, torch.dtype) else torch.float16
+        inner_model = _copy_sentence_encoder_for_merge(inner_model, dtype)
     # The GGUF saver reads the load's remote-code consent off the model it converts.
     if getattr(self, "_unsloth_trust_remote_code", False) is True:
         try:
@@ -1025,15 +1134,7 @@ def _push_to_hub_gguf(
 
     model_name = full_repo_id.split("/")[-1]
 
-    try:
-        api.create_repo(
-            repo_id = full_repo_id,
-            private = private,
-            exist_ok = True,
-            repo_type = "model",
-        )
-    except Exception as e:
-        print(f"Unsloth Warning: Could not create repo: {e}")
+    _create_repo_before_export(api, full_repo_id, private)
     from ..save import (
         _hub_model_card_with,
         _keep_hub_model_card,
@@ -3172,6 +3273,10 @@ class FastSentenceTransformer(FastModel):
                 **save_kwargs,
             ):
                 # tokenizer and save_method are positional to match FastLanguageModel.save_pretrained_merged.
+                if save_kwargs.pop("push_to_hub", False):
+                    return self.push_to_hub_merged(
+                        save_directory, tokenizer, save_method, **save_kwargs
+                    )
                 save_method = _normalize_save_method(save_method)
                 if save_method not in ("merged_16bit", None):
                     # This path always merges, so accepting "lora" would write full weights for an adapter request.
@@ -3205,41 +3310,6 @@ class FastSentenceTransformer(FastModel):
             st_model.save_pretrained_gguf = types.MethodType(_save_pretrained_gguf, st_model)
 
             st_model.push_to_hub_gguf = types.MethodType(_push_to_hub_gguf, st_model)
-
-            def _push_to_hub_merged(self, repo_id, **push_kwargs):
-                hub_token = push_kwargs.get("token", None) or get_token()
-                if hub_token is None:
-                    raise ValueError("No HF token provided")
-                api = HfApi(token = hub_token)
-                try:
-                    api.create_repo(
-                        repo_id = repo_id,
-                        private = push_kwargs.get("private"),
-                        exist_ok = True,
-                        repo_type = "model",
-                    )
-                except:
-                    pass
-                from ..save import (
-                    _keep_hub_model_card,
-                    _refuse_private_push_to_public_repo,
-                    _temporary_merge_parent,
-                )
-
-                _refuse_private_push_to_public_repo(repo_id, push_kwargs.get("private"), api = api)
-                with tempfile.TemporaryDirectory(
-                    prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
-                ) as temp_dir:
-                    self.save_pretrained_merged(temp_dir, **push_kwargs)
-                    api.upload_folder(
-                        folder_path = temp_dir,
-                        repo_id = repo_id,
-                        commit_message = push_kwargs.get("commit_message", "Upload model"),
-                        ignore_patterns = (
-                            ["README.md"] if _keep_hub_model_card(api, repo_id) else None
-                        ),
-                    )
-                print(f"Unsloth: Pushed to https://huggingface.co/{repo_id}")
 
             st_model.push_to_hub_merged = types.MethodType(_push_to_hub_merged, st_model)
 
@@ -3406,6 +3476,8 @@ class FastSentenceTransformer(FastModel):
             **kwargs,
         ):
             # tokenizer and save_method are positional to match FastLanguageModel.save_pretrained_merged.
+            if kwargs.pop("push_to_hub", False):
+                return self.push_to_hub_merged(save_directory, tokenizer, save_method, **kwargs)
             save_method = _normalize_save_method(save_method)
             if self.no_modules and save_method not in ("merged_16bit", None):
                 # The no_modules branch below always merges, so "lora" would write full weights for an adapter request.
@@ -3470,47 +3542,6 @@ class FastSentenceTransformer(FastModel):
         st_model.save_pretrained_gguf = types.MethodType(_save_pretrained_gguf, st_model)
 
         st_model.push_to_hub_gguf = types.MethodType(_push_to_hub_gguf, st_model)
-
-        def _push_to_hub_merged(self, repo_id, **kwargs):
-            token = kwargs.get("token", None) or get_token()
-            if token is None:
-                raise ValueError(
-                    "No HF token provided. Please provide a token or login with `hf auth login`"
-                )
-            private = kwargs.get("private", None)
-            commit_message = kwargs.get("commit_message", "Upload model")
-
-            from huggingface_hub import HfApi
-
-            api = HfApi(token = token)
-            try:
-                api.create_repo(
-                    repo_id = repo_id,
-                    private = private,
-                    exist_ok = True,
-                    repo_type = "model",
-                )
-            except:
-                pass
-            from ..save import (
-                _keep_hub_model_card,
-                _refuse_private_push_to_public_repo,
-                _temporary_merge_parent,
-            )
-
-            _refuse_private_push_to_public_repo(repo_id, private, api = api)
-
-            with tempfile.TemporaryDirectory(
-                prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
-            ) as temp_dir:
-                self.save_pretrained_merged(temp_dir, **kwargs)
-                api.upload_folder(
-                    folder_path = temp_dir,
-                    repo_id = repo_id,
-                    commit_message = commit_message,
-                    ignore_patterns = ["README.md"] if _keep_hub_model_card(api, repo_id) else None,
-                )
-            print(f"Unsloth: Successfully pushed merged model to https://huggingface.co/{repo_id}")
 
         st_model.push_to_hub_merged = types.MethodType(_push_to_hub_merged, st_model)
         st_model._unsloth_trust_remote_code = trust_remote_code
@@ -4056,11 +4087,48 @@ def _patch_dense_input_dtype():
     Dense._unsloth_input_dtype = True
 
 
+def _has_torchao_weights(model):
+    # A plain loop: every encode() asks, and parameters() takes six times as long.
+    modules = [model]
+    for module in modules:
+        if module is None:
+            continue
+        if module._parameters:
+            for param in module._parameters.values():
+                if type(param) is not torch.nn.Parameter and type(param).__module__.startswith(
+                    "torchao."
+                ):
+                    return True
+        if module._modules:
+            modules.extend(module._modules.values())
+    return False
+
+
+def _patch_moves_of_torchao_models():
+    """encode() before sentence-transformers 6.2 moves the model in inference mode, where torch cannot swap torchao tensors."""
+    from sentence_transformers import SentenceTransformer
+
+    if getattr(SentenceTransformer.to, "_unsloth_leaves_inference_mode", False):
+        return
+    original = SentenceTransformer.to
+
+    @functools.wraps(original)
+    def to(self, *args, **kwargs):
+        if torch.is_inference_mode_enabled() and _has_torchao_weights(self):
+            with torch.inference_mode(False):
+                return original(self, *args, **kwargs)
+        return original(self, *args, **kwargs)
+
+    to._unsloth_leaves_inference_mode = True
+    SentenceTransformer.to = to
+
+
 def _apply_sentence_transformers_patches():
     _patch_sentence_transformer_trainer()
     _patch_st_trainer_load_from_checkpoint()
     _patch_pooling_float16_accumulation()
     _patch_dense_input_dtype()
+    _patch_moves_of_torchao_models()
 
 
 class _PatchAfterImportLoader(importlib.abc.Loader):

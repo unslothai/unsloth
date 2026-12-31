@@ -228,6 +228,7 @@ export const es = {
     noResult: "El modelo no devolvió ninguna imagen. Inténtalo de nuevo.",
     loadFailed: "No se pudo cargar {model}. Ábrelo una vez en la página Imágenes y vuelve a intentarlo.",
     cannotEdit: "{model} solo puede crear imágenes nuevas. Elige otro modelo para editar esta.",
+    pickGone: "{model} no está disponible en este momento. Elige otro modelo para esta edición.",
     notExtended: "No se pudo ampliar la imagen",
     notExtendedHint: "El modelo dejó vacíos los bordes nuevos. No se cambió nada.",
     notExtendedPaid: "El modelo dejó vacíos los bordes nuevos. El proveedor cobra igualmente este pedido. Su imagen aparecerá en tu galería en unos minutos, marcada como «{mark}».",
@@ -1145,6 +1146,10 @@ export const es = {
     title: "El modelo va más lento",
     description:
       "Otro programa está usando la memoria de la tarjeta gráfica. Ciérralo para recuperar toda la velocidad.",
+    ownDescription:
+      "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Descárgalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
+    reloadDescription:
+      "La memoria de la tarjeta gráfica vuelve a estar libre, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3425,19 +3430,20 @@ export const es = {
         descriptionCpu:
           "Instalación ligera (GGUF). No se ha encontrado una GPU compatible, así que la instalación completa añade entrenamiento en la CPU.",
         action: "Actualizar a la instalación completa",
+        enableFast: "Activar generación rápida",
         confirmTitle: "Hay que instalar PyTorch",
         confirmDescription:
-          "El entrenamiento, la exportación, el vídeo y la generación rápida de imágenes necesitan PyTorch, que ocupa 5 GB de espacio en disco.",
+          "La generación de vídeo e imágenes 4 veces más rápida, el entrenamiento y la exportación necesitan PyTorch, que ocupa 5 GB de espacio en disco.",
         confirmDescriptionCpu:
           "El entrenamiento en la CPU de este ordenador necesita PyTorch, que ocupa 5 GB de espacio en disco. Es mucho más lento que en una tarjeta gráfica.",
         runCommand: "Cierra Unsloth y después ejecuta esto en el ordenador donde está instalado:",
         modelTitle: "Este modelo necesita PyTorch",
         modelDescription:
-          "PyTorch ocupa 5 GB de espacio en disco. La versión GGUF funciona sin él.",
+          "La generación de vídeo e imágenes 4 veces más rápida, el entrenamiento y la exportación necesitan PyTorch, que ocupa 5 GB de espacio en disco. La versión GGUF funciona sin él.",
         modelDescriptionNoGguf:
-          "PyTorch ocupa 5 GB de espacio en disco. Este modelo no tiene versión GGUF.",
+          "La generación de vídeo e imágenes 4 veces más rápida, el entrenamiento y la exportación necesitan PyTorch, que ocupa 5 GB de espacio en disco. Este modelo no tiene versión GGUF.",
         useGguf: "Usar GGUF",
-        installPyTorch: "Instalar PyTorch",
+        install: "Instalar",
         keywords:
           "full install upgrade tipo de instalación instalación completa actualizar solo chat chat only gguf add training entrenamiento entrenar train fine-tune pytorch torch exportar vídeo generación de imágenes safetensors",
       },
@@ -3969,6 +3975,8 @@ export const es = {
         title: "Dispositivos GPU",
         memory: "Memoria GPU",
         sharedWithSystemRam: "Compartida con la RAM del sistema",
+        noGgufKernels:
+          "Los modelos GGUF no usan esta tarjeta: el motor llama.cpp instalado no tiene código para ella.",
         estimatedAvailable: "Disponible estimado: {value}",
         alsoSystemRam: "Puede usar además hasta {value} de RAM del sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, compilación {backend}",
@@ -5974,6 +5982,7 @@ export const es = {
         "Probabilidad de dropout para las capas de LoRA para reducir el sobreajuste.",
       visionLayers: "Capas de visión",
       languageLayers: "Capas de lenguaje",
+      audioLayers: "Capas de audio",
       attentionModules: "Módulos de atención",
       mlpModules: "Módulos MLP",
       targetModules: "Módulos objetivo",
@@ -6153,6 +6162,10 @@ export const es = {
         preferencePromptLength: "La longitud máxima del prompt debe ser menor que la longitud de contexto.",
         embeddingLearningRateRange:
           "Introduce una tasa de aprendizaje de embeddings mayor que 0 y menor que 1.",
+        audioLoraTargetRequired:
+          "No hay nada que entrenar. Activa las capas de lenguaje o de audio, y los módulos de atención o MLP.",
+        imageLoraTargetRequired:
+          "No hay nada que entrenar. Activa las capas de visión o de lenguaje, y los módulos de atención o MLP.",
         cptLoraTargetRequired:
           "Selecciona al menos un módulo de proyección, como q_proj. embed_tokens y lm_head se entrenan junto con LoRA, no por sí solos.",
         decisionColumnsMissing:
@@ -7441,6 +7454,7 @@ export const es = {
     selectItem: "Seleccionar {name}",
     selection: {
       startChat: "Iniciar chat",
+      joinClips: "Unir clips",
       move: "Mover",
       selectAll: "Seleccionar todo",
       countOfTotal: "{count} de {total} seleccionados",
@@ -7452,6 +7466,7 @@ export const es = {
       chatWithModel: "Chatear con este modelo",
       editImage: "Editar imagen",
       makeVideo: "Crear un vídeo",
+      joinBefore: "Unir con el clip anterior",
       addToFavorites: "Añadir a Favoritos",
       regenerateTitle: "Regenerar título",
       removeFromFavorites: "Quitar de Favoritos",
@@ -7657,6 +7672,7 @@ export const es = {
       chatFilesWaiting: "{count} se adjuntarán cuando se cargue un modelo que pueda leerlos.",
       openFilesFailed: "No se pudieron abrir los archivos",
       editImageFailed: "No se pudo abrir la imagen para editarla",
+      notChatModel: "{name} no es un modelo de chat",
       speechModel: "{name} es un modelo de voz",
       speechModelDescription: "Selecciónalo en el menú de modelos de la página Audio.",
       noMediaLink: "El servidor no devolvió ningún enlace para reproducir este archivo.",
@@ -9730,6 +9746,10 @@ export const es = {
       localCounting: "Comprobando qué archivos pertenecen a este modelo…",
       localFiles: "Archivos que se eliminarán: {count} ({size})",
       localKept: "No forma parte de este modelo y se queda en la carpeta: {names}",
+      foreign: "Esta carpeta también contiene archivos que no son de Unsloth: {names}. También se eliminarán.",
+      foreignMore: "{names} y {count} más",
+      foreignFolder: "{name} (carpeta, {count} archivos)",
+      foreignFolderOne: "{name} (carpeta, 1 archivo)",
       namesPair: "{first} y {second}",
       namesMore: "{first}, {second} y {count} más",
       blocked: "Son recursos compartidos que {models} todavía necesita, así que aún no se pueden eliminar. Elimina primero esos modelos.",
@@ -9738,8 +9758,11 @@ export const es = {
       deleteAll: "Eliminar los {count}",
       folder: "Carpeta: {path}",
       reclaimed: "Libera {size} de espacio en disco.",
+      ownParts: "Esto incluye los archivos de este modelo en {assets} ({size}).",
       retained: "{size} de recursos compartidos se quedan en el disco: {models} todavía necesita {assets}.",
       freeable: "También quedan {size} de recursos compartidos ({assets}) que nada más necesita. Elimínalos con Liberar espacio en la pestaña En el dispositivo.",
+      unread: "Unsloth no puede leer {path} ahora. Un modelo que esté ahí puede necesitar estos archivos.",
+      ownFiles: "{names} está en una de tus propias carpetas. Unsloth también deja de contarlo si quitas esa carpeta de las carpetas de modelos.",
     },
     transport: {
       title: "Modo de transferencia diferente",

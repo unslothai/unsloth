@@ -17,6 +17,7 @@ import test_llama_cpp_placement as placement  # noqa: E402, I001
 from test_llama_cpp_placement import _discrete_linux_host, _pinned_host_ram  # noqa: F401, E402
 
 import core.inference.llama_cpp as lc  # noqa: E402
+from core.inference import load_planner  # noqa: E402
 from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 
 MIB = 1024**2
@@ -277,19 +278,19 @@ def test_the_pick_takes_the_first_type_reaching_the_target():
         seen.append(kv_type)
         return reach[kv_type]
 
-    assert lc._kv_step_pick(at, 150, ("q8_0", "q4_0"))[0] == "q8_0"
+    assert load_planner.pick_kv_type(at, 150, ("q8_0", "q4_0"))[0] == "q8_0"
     assert seen == [None, "q8_0"]
-    assert lc._kv_step_pick(at, 100, ("q8_0", "q4_0"))[0] is None
-    assert lc._kv_step_pick(at, 999, ("q8_0", "q4_0")) == (
+    assert load_planner.pick_kv_type(at, 100, ("q8_0", "q4_0"))[0] is None
+    assert load_planner.pick_kv_type(at, 999, ("q8_0", "q4_0")) == (
         "q4_0",
         [("f16", 100), ("q8_0", 200), ("q4_0", 400)],
     )
     flat = lambda _t: 8192
-    assert lc._kv_step_pick(flat, 131072, ("q8_0", "q4_0"))[0] is None
+    assert load_planner.pick_kv_type(flat, 131072, ("q8_0", "q4_0"))[0] is None
     dip = {None: 100, "q8_0": 90, "q4_0": 120}
-    assert lc._kv_step_pick(dip.get, 999, ("q8_0", "q4_0"))[0] == "q4_0"
+    assert load_planner.pick_kv_type(dip.get, 999, ("q8_0", "q4_0"))[0] == "q4_0"
     dip = {None: 100, "q8_0": 90, "q4_0": 95}
-    assert lc._kv_step_pick(dip.get, 999, ("q8_0", "q4_0"))[0] is None
+    assert load_planner.pick_kv_type(dip.get, 999, ("q8_0", "q4_0"))[0] is None
 
 
 def test_the_target_context():
@@ -532,29 +533,38 @@ def test_the_kv_step_prefers_a_type_that_keeps_the_floor_on_the_gpu():
     # Qwen3.8-27B on a 15 GB T4: f16 and q8_0 reach the 32K floor only by spilling; q4_0 holds it on the GPU.
     plans = {None: 32768, "q8_0": 32768, "q4_0": 36864}
     spills = {None: True, "q8_0": True, "q4_0": False}
-    pick = lambda **kw: lc._kv_step_pick(  # noqa: E731
+    pick = lambda **kw: load_planner.pick_kv_type(  # noqa: E731
         plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get, **kw
     )
     assert pick(resident_floor = 32768)[0] == "q4_0"
     assert pick()[0] == "q4_0"
     plans["q4_0"] = 24576
     assert pick(resident_floor = 32768)[0] is None
-    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"))[0] is None
+    assert load_planner.pick_kv_type(plans.get, 131072, ("q8_0", "q4_0"))[0] is None
 
 
 def test_the_kv_step_keeps_a_pick_that_does_not_spill():
     plans = {None: 65536, "q8_0": 131072, "q4_0": 131072}
     spills = {None: True, "q8_0": False, "q4_0": False}
-    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] == "q8_0"
+    assert (
+        load_planner.pick_kv_type(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0]
+        == "q8_0"
+    )
     spills[None] = False
     plans[None] = 131072
-    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] is None
+    assert (
+        load_planner.pick_kv_type(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0]
+        is None
+    )
 
 
 def test_a_non_reasoning_model_never_trades_context_for_residency():
     plans = {None: 131072, "q8_0": 98304, "q4_0": 120000}
     spills = {None: True, "q8_0": False, "q4_0": False}
-    assert lc._kv_step_pick(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0] is None
+    assert (
+        load_planner.pick_kv_type(plans.get, 131072, ("q8_0", "q4_0"), spills_at = spills.get)[0]
+        is None
+    )
 
 
 # Qwen4 on a CUDA prebuilt with unslothai/llama.cpp#501: q8_0 decodes near f16, so no 131K f16 floor.
@@ -865,7 +875,7 @@ def test_a_non_qwen4_model_on_rocm_is_unchanged(tmp_path, monkeypatch):
 def test_the_rocm_f16_floor_needs_f16_on_the_gpu():
     plans = {None: 70_000, "q8_0": 95_000, "q4_0": 120_000}
     spills = {None: False, "q8_0": False, "q4_0": False}
-    pick = lambda **kw: lc._kv_step_pick(  # noqa: E731
+    pick = lambda **kw: load_planner.pick_kv_type(  # noqa: E731
         plans.get, 262144, ("q8_0",), spills_at = spills.get, **kw
     )
     assert pick(f16_enough_resident = 65536)[0] is None

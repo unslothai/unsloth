@@ -1199,6 +1199,9 @@ def test_fewer_chats_than_auto_keep_the_context_of_all_of_them():
     assert (
         _verdict(plan, one._replace(experts = 0.38), 0) == "own"
     ), "a smaller expert cache than Auto's"
+    longer = _next(auto, own = own._replace(ctx = 56832, kv_types = q8))
+    assert (longer.now.keep_slots, longer.now.keep_kv_type) == (1, "")
+    assert _verdict(longer, one, 0) == "auto"
     eight = _next(auto._replace(kv_types = q8))
     assert eight.now.keep_kv_type == "q8_0"
     assert _verdict(eight, one._replace(kv_types = q8), 0) == "auto"
@@ -1211,24 +1214,27 @@ def test_fewer_chats_than_auto_keep_the_context_of_all_of_them():
     assert eight.now is None and eight.own == own
     for other in (
         _next(auto._replace(ctx = 32768)),
-        _next(auto, own = own._replace(ctx = 40960)),
+        _next(auto, own = own._replace(ctx = 65536)),
+        _next(auto._replace(ctx = 131072), own = own._replace(ctx = 98304)),
         _next(auto, 32768),
     ):
         assert other.now is None
 
 
 ONE_CHAT = {
-    "cuda-win|qwen4_35b_a3b_iq3xxs_v35|v16|g4|r32|": (16380, 15000, 24000),
-    "cuda-linux|qwen4_35b_a3b_q4kxl_v35|v16|g4|r64|": (16380, 15000, 55000),
+    "cuda-win|qwen4_35b_a3b_iq3xxs_v35|v16|g4|r32|": (16380, 15000, 24000, 32768),
+    "cuda-linux|qwen4_35b_a3b_q4kxl_v35|v16|g4|r64|": (16380, 15000, 55000, 32768),
+    # A nearly empty card: one chat got less than two share, and with 8 bits.
+    "cuda-linux|qwen4_35b_a3b_iq3xxs_v35|v16|g4|r64|": (16380, 15700, 55000, 50688),
     # Here Auto itself steps the K/V cache to 8 bits.
-    "cuda-win|qwen4_35b_a3b_q4kxl_v35|v16|g4|r32|": (16380, 15000, 24000),
+    "cuda-win|qwen4_35b_a3b_q4kxl_v35|v16|g4|r32|": (16380, 15000, 24000, 32768),
 }
 
 
 def test_one_chat_on_a_16_gb_card_has_autos_context(tmp_path):
     H.needs_fork()
     profiles, cells = {}, []
-    for i, (cell, (total, free, ram)) in enumerate(ONE_CHAT.items()):
+    for i, (cell, (total, free, ram, _short)) in enumerate(ONE_CHAT.items()):
         card = {
             "cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"),
             "total_mib": total,
@@ -1249,12 +1255,12 @@ def test_one_chat_on_a_16_gb_card_has_autos_context(tmp_path):
         profiles,
     )
     assert on[f16 + "f16"][2] == on[f16 + "auto"][2]
-    for i, cell in enumerate(ONE_CHAT):
+    for i, (cell, (*_card, short)) in enumerate(ONE_CHAT.items()):
         auto, one = (on[f"{cell}{n}{i}"][2] for n in ("auto", "one"))
         assert (H.flag(auto, "--parallel"), H.flag(one, "--parallel")) == ("2", "1")
         assert H.flag(one, "-c") == H.flag(auto, "-c") == "65536"
         assert H.flag(one, "--spec-type") == H.flag(auto, "--spec-type")
-        assert H.flag(off[f"{cell}one{i}"][2], "-c") == "32768"
+        assert H.flag(off[f"{cell}one{i}"][2], "-c") == str(short)
         now, ran = (on[f"{cell}{n}{i}"][0]["started"] for n in ("auto", "one"))
         assert ran["reused"]
         for key in ("cache_type_kv", "effective_cache_type_kv", "cache_type_kv_auto_stepped"):
@@ -1393,6 +1399,13 @@ def test_launch_facts_read_every_spelling():
     assert short.args == tuple(base) and short.fit_target_mib == 608
     odd = facts("--spec-draft-n-max", "x", **{L._LM_BATCH_ENV: "auto"})
     assert odd.draft_depth == odd.prompt_group == 0
+
+
+def test_room_for_a_prompt_is_no_switch_to_keep():
+    room = dict.fromkeys(L._PROMPT_ROOM_ENVS, "224")
+    own = OWN._replace(launch = ((), {**room, "LLAMA_KV_LEND": "1"}))
+    assert AUTO_FACTS._replace(launch = ((), {"LLAMA_KV_LEND": "1"})).keeps_switches(own)
+    assert not AUTO_FACTS._replace(launch = ((), room)).keeps_switches(own)
 
 
 def test_a_smaller_micro_batch_in_the_extra_arguments_keeps_lending(tmp_path):

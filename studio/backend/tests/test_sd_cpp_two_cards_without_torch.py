@@ -151,6 +151,13 @@ def test_the_card_planned_for_the_load_draws_unless_it_filled_up(pc, planned):
     assert pin(DESKTOP_12, (24576, 15), memory_mode = "fast") is None
 
 
+@pytest.mark.parametrize("mode", [None, "fast"])
+def test_an_old_card_with_more_room_is_never_the_one_that_draws(pc, monkeypatch, mode):
+    monkeypatch.setattr(bk, "cuda_ordinals_older_than_engine", lambda: {0})
+    flags = pc((24576, 15), CHAT_12, gpu_ordinal = 1, memory_mode = mode)
+    assert "CUDA1" in _pin(flags) and "CUDA0" not in _pin(flags)
+
+
 @pytest.mark.parametrize(
     "cards, mode, held, priced",
     [
