@@ -46,6 +46,8 @@ class JobRunner:
         # Swaps whose load the agent's stop ended: the job's model is not there, nor maybe the earlier one.
         self.cut_short: list[Any] = []
         self.borrowing: set[str] = set()
+        # The going jobs that need a local model; True for one that brings its own in place of what is loaded.
+        self.local: dict[str, bool] = {}
         self._giving_back = asyncio.Lock()
 
     def reset(self) -> None:
@@ -56,9 +58,22 @@ class JobRunner:
             return (self.claw.config.get("heartbeat") or {}).get("model")
         return job.get("model")
 
-    def waits_for_model(self, job: dict) -> bool:
-        model = self.own_model(job) or self.claw.config.get("model")
-        return bool(self.swaps or self.cut_short) and not is_connection(model)
+    async def takes_model(self, job: dict) -> bool:
+        """Whether the job can start now. A job that brings its own model runs alone among the local ones,
+        from its start until the earlier model is back: another would lose its model, or put back the wrong one.
+        """
+        from core.scheduled_tasks.scheduler import _model_is_loaded
+
+        own = self.own_model(job)
+        if is_connection(own or self.claw.config.get("model")):
+            return True
+        if self.swaps or self.cut_short or any(self.local.values()):
+            return False
+        brings = bool(own) and not await asyncio.to_thread(_model_is_loaded, own)
+        if brings and self.local:
+            return False
+        self.local[job["id"]] = brings
+        return True
 
     async def give_back_models(self) -> None:
         # A restart can come while the stopped agent is still giving a model back.
@@ -107,7 +122,7 @@ class JobRunner:
                 if not job["enabled"] and run["source"] == "schedule":
                     await asyncio.to_thread(store.delete_run, run["id"])
                     continue
-                if self.waits_for_model(job):
+                if not await self.takes_model(job):
                     continue
                 task = asyncio.create_task(self.run_job(job, run), name = f"claw-job-{job['slug']}")
                 self.tasks[job["id"]] = task
@@ -156,6 +171,7 @@ class JobRunner:
         self.slugs.pop(job_id, None)
         self.live.pop(job_id, None)
         self.cancels.pop(job_id, None)
+        self.local.pop(job_id, None)
         self.stopping.discard(job_id)
         if self.wake is not None:
             self.wake.set()

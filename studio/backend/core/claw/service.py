@@ -484,6 +484,7 @@ class ClawService:
             self.runner.slugs.clear()
             self.runner.live.clear()
             self.runner.cancels.clear()
+            self.runner.local.clear()
             self.runner.stopping.clear()
             if self.telegram is not None:
                 await self.telegram.stop()

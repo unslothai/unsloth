@@ -528,3 +528,49 @@ async def test_a_load_that_the_agents_stop_ends_gives_the_earlier_model_back(
         assert restored == []
     else:
         assert await _until(lambda: restored == [False] and not service.runner.cut_short)
+
+
+@pytest.mark.asyncio
+async def test_jobs_that_bring_their_own_model_run_one_at_a_time(claw, monkeypatch):
+    from core.inference import llama_keepwarm
+
+    service, script, _ = claw
+    resident, seen = ["chat"], []
+
+    async def planned(task, model, *_):
+        swap = SimpleNamespace(task_id = task["id"], model = model, previous = resident[0])
+        await asyncio.sleep(0.05)
+        swap.attended = llama_keepwarm.attended_stamp()
+        return swap
+
+    async def load(model, *_, **__):
+        await asyncio.sleep(0.05)
+        resident[0] = model
+        return True, ""
+
+    async def restore(swap, app):
+        resident[0] = swap.previous
+
+    async def state(model = None):
+        ready = {"ready": True, "loading": False, "model": resident[0]}
+        return {**ready, "context": 32768, "vision": False}
+
+    def reply(messages, context, thread):
+        seen.append((context.job_slug, resident[0]))
+        return "ok"
+
+    script.reply, script.delay = reply, 0.2
+    monkeypatch.setattr(llama_keepwarm, "idle_for", lambda seconds: True)
+    monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: model == resident[0])
+    monkeypatch.setattr(scheduler, "_plan_swap", planned)
+    monkeypatch.setattr(scheduler, "_restore_after_swap", restore)
+    monkeypatch.setattr(service.models, "load_model", load)
+    monkeypatch.setattr(service.models, "model_state", state)
+    own = {"one": "org/one-GGUF:Q4", "two": "org/two-GGUF:Q4", "plain": None}
+    for name, model in own.items():
+        store.update_job(_add_job(name)["id"], model = model, nextRunAt = store.now_ms() - 1)
+    service.runner.wake.set()
+    assert await _until(lambda: {name for name, _ in seen} == set(own), 20)
+    assert await _until(lambda: not service.runner.tasks and not service.runner.swaps, 20)
+    assert set(seen) == {(name, model or "chat") for name, model in own.items()}
+    assert resident == ["chat"] and service.runner.local == {}
