@@ -84,7 +84,7 @@ import {
 } from "../audio-workspace-utils";
 import {
   audioModelRequiresRemoteCode,
-  audioTaskFor,
+  audioPageTaskFor,
   ggufSiblingFor,
   musicGenerationRequiresCuda,
   sttSidecarKeyFor,
@@ -1127,7 +1127,7 @@ export function useAudioModelSlot({
         ? (tools.includes(tool) ? tool === "transcribe" : tools.every((one) => one === "transcribe"))
           ? "stt"
           : "tts"
-        : resolveAudioPickTask(audioTaskFor(id), meta.pipelineTag);
+        : resolveAudioPickTask(audioPageTaskFor(id), meta.pipelineTag);
       if (
         busyRef.current !== null &&
         !(busyRef.current === "generating" && task !== "stt")

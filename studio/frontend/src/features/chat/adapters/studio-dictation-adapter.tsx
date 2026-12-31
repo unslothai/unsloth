@@ -34,6 +34,7 @@ import {
   type StudioDictationSession,
   StudioWebSpeechDictationAdapter,
 } from "./studio-web-speech-dictation-adapter";
+import { getVoiceMode, startVoiceListen } from "../voice/voice-loop-bridge";
 
 // assistant-ui only exposes stop, which transcribes.
 let activeSession: StudioDictationSession | null = null;
@@ -89,6 +90,7 @@ export class StudioDictationAdapter implements DictationAdapter {
   private readonly language: string | undefined;
   private readonly detectLanguage: boolean;
   private readonly getThreadId: (() => string) | undefined;
+  private readonly voiceLoop: boolean;
 
   constructor(
     options: {
@@ -97,6 +99,7 @@ export class StudioDictationAdapter implements DictationAdapter {
       language?: string;
       detectLanguage?: boolean;
       getThreadId?: () => string;
+      voiceLoop?: boolean;
     } = {},
   ) {
     this.chatId = options.chatId;
@@ -104,6 +107,7 @@ export class StudioDictationAdapter implements DictationAdapter {
     this.language = options.language;
     this.detectLanguage = options.detectLanguage === true;
     this.getThreadId = options.getThreadId;
+    this.voiceLoop = options.voiceLoop !== false;
   }
 
   static isSupported(
@@ -143,6 +147,11 @@ export class StudioDictationAdapter implements DictationAdapter {
   }
 
   private createSession(): StudioDictationSession {
+    // First, whatever the mic target; a null chatId (annotations, Compare) and the side chat keep plain dictation.
+    if (this.voiceLoop && this.chatId !== null && getVoiceMode() === "active") {
+      const session = startVoiceListen();
+      if (session) return session;
+    }
     const threadId = this.getThreadId?.() ?? "";
     const clipTarget = audioClipTargets.get(threadId);
     if (clipTarget && micRecordsForModel(threadId)) {

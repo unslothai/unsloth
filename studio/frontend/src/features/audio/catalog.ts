@@ -27,11 +27,11 @@ export {
   type AudioSttEngine,
 };
 
-export type AudioTask = "tts" | "stt";
+export type AudioTask = "tts" | "stt" | "vad";
 
 // GGUF-runtime speech and music need no remote code.
 const AUDIO_CPP_GENERATION_IDS = AUDIO_CPP_MODELS.filter(
-  (model) => model.task !== "asr",
+  (model) => model.task !== "asr" && model.task !== "vad",
 ).map((model) => model.id.toLowerCase());
 const AUDIO_CPP_MUSIC_IDS = AUDIO_CPP_MODELS.filter(
   (model) => model.task === "music",
@@ -119,6 +119,11 @@ export function musicGenerationRequiresCuda(
 export function audioTaskFor(repoId: string): AudioTask | null {
   if (isKnownSttArtifactRepoId(repoId)) return "stt";
   return groupForRepoId(repoId, AUDIO_CATALOG)?.task ?? null;
+}
+
+export function audioPageTaskFor(repoId: string): "tts" | "stt" | null {
+  const task = audioTaskFor(repoId);
+  return task === "vad" ? null : task;
 }
 
 export function ggufSiblingFor(repoId: string): string | null {

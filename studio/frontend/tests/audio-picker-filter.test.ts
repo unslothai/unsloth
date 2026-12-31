@@ -12,6 +12,9 @@ const { audioModelsForTask, isMusicGenerationModel } = await import(
   "../src/features/audio/catalog.ts"
 );
 
+const { audioRowMatchesWorkflow } = await import(
+  "../src/features/audio/picker-filter.ts"
+);
 const { AUDIO_CPP_MODELS, audioCppToolsFor } =
   await import("../src/features/audio/audio-cpp-catalog.ts");
 const { searchRowFitsDevice } = await import(
@@ -249,18 +252,20 @@ test("a Hub music model tagged text-to-speech stays on Music", () => {
 test("every seeded audio GGUF lists on exactly the pages it runs on", () => {
   const pages = [
     "speak", "clone", "design", "edit", "convert", "music", "sounds", "separate", "clean", "transcribe",
+    "detect",
   ] as const;
   const hubTask = {
     tts: "text-to-speech",
     music: "text-to-audio",
     asr: "automatic-speech-recognition",
     sep: null,
+    vad: "voice-activity-detection",
   };
   const listed = (id: string) => {
     const model = AUDIO_CPP_MODELS.find((entry) => entry.id.endsWith(`/${id}`));
     assert.ok(model, id);
     const row = { id: model.id, task: hubTask[model.task] };
-    return pages.filter((page) => listsOn(row, page));
+    return pages.filter((page) => audioRowMatchesWorkflow(row, page));
   };
   for (const model of AUDIO_CPP_MODELS) {
     const tools = [...audioCppToolsFor(model)].sort();
